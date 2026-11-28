@@ -56,7 +56,9 @@ export function structuredContentIndex( entries: StructuredContentEntry[], route
 			if (!path) { diagnostic(image.src, 'Catalog image could not be materialized within portable limits'); return []; }
 			return [{ ...image, src: path.replace(/^\/?website\//, '').replace(/^\//, '') }];
 		});
-		return [{ ...row, ...(localized?.length ? { images: localized } : {}), ...(paths.has(entry.permalink) ? { source_path: paths.get(entry.permalink)! } : {}) }];
+		// The permalink is the product's canonical source route whether or not its page was captured,
+		// so links to uncaptured products still resolve to the seeded product.
+		return [{ ...row, ...(localized?.length ? { images: localized } : {}), source_route: new URL(entry.permalink).pathname, ...(paths.has(entry.permalink) ? { source_path: paths.get(entry.permalink)! } : {}) }];
 	});
 	return {
 		schema: CONTENT_INDEX_SCHEMA,

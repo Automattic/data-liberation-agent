@@ -52,7 +52,8 @@ it('reads every sitemap product into catalog rows with description, price, stock
 		const { products } = JSON.parse(readFileSync(join(directory, 'website/content-index.json'), 'utf8'));
 		expect(products[0]).toMatchObject({ name: 'PSU 750W', slug: 'psu-750', description: '<ul><li>Wattage=750W</li></ul><p>Refurbished.</p>', currency: 'USD',
 			category: 'Power Supplies', categories: ['Power Supplies'], regular_price: '99.00', sale_price: '81.00', sku: 'PSU-750', stock_status: 'instock' });
-		expect(products[1]).toMatchObject({ slug: 'psu-495', regular_price: '40.50', stock_status: 'outofstock' });
+		// Uncaptured products still carry their storefront route for link resolution.
+		expect(products[1]).toMatchObject({ slug: 'psu-495', regular_price: '40.50', stock_status: 'outofstock', source_route: '/shop/psu-495/' });
 		expect(products[1]).not.toHaveProperty('sale_price');
 		expect(products[1]).not.toHaveProperty('sku');
 	} finally {

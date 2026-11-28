@@ -7,7 +7,7 @@ it('omits unresolved catalog images with diagnostics and retains products outsid
 		product: { name: 'Cup', slug: 'cup', regular_price: '9.00', stock_status: 'instock', images: [{ src: 'https://cdn.test/cup.jpg', alt: 'Cup' }] } };
 	const diagnostics: string[] = [];
 	const content = structuredContentIndex([entry], [], { termName: () => undefined, termArchiveUrl: () => '' }, 'https://shop.test/', new Map(), url => diagnostics.push(url));
-	expect(content.products).toEqual([{ name: 'Cup', slug: 'cup', regular_price: '9.00', stock_status: 'instock' }]);
+	expect(content.products).toEqual([{ name: 'Cup', slug: 'cup', source_route: '/products/cup', regular_price: '9.00', stock_status: 'instock' }]);
 	expect(content.posts).toEqual([]);
 	expect(diagnostics).toEqual(['https://cdn.test/cup.jpg']);
 	expect(structuredContentIndex([], [], { termName: () => undefined, termArchiveUrl: () => '' }, 'https://shop.test/')).not.toHaveProperty('products');
