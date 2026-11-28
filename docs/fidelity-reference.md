@@ -70,6 +70,12 @@ the preview origin; candidate requests to the recorded source origin are blocked
 Browser imports remain lazy. Missing references return unproven before a browser
 is needed; an old capture requires recapture to obtain frozen evidence.
 
+On browser capture with `--resume`, a saved desktop or phone document with
+fewer native form selects than its ready, verified reference at the same
+profile and width is recaptured instead of reused. This refreshes the affected
+profile's capture artifacts without replacing its ready reference or forcing a
+recapture of unrelated routes.
+
 Frozen cells share one browser and preview server, but each owns a fresh browser
 context with its recorded source profile. Reports retain required-cell order,
 regardless of completion order. Cell failures remain pending while other cells

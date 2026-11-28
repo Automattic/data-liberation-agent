@@ -4,6 +4,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { BrowserContext, Page, Request, Response } from 'playwright';
 import { installProbeIntrinsics } from '../browser-kit/probe-intrinsics.js';
 import { PNG } from 'pngjs';
+import { load } from 'cheerio';
 import { observePage, routeSourceMap } from './check.js';
 import { spreadSample } from '../route-budget.js';
 import { cleanupPolicy, cleanupPolicyForResponse, readSourceCleanup, type CleanupReport } from '../source-cleanup.js';
@@ -133,6 +134,15 @@ export function readReferenceArtifact( directory: string, artifact: ReferenceArt
 	const bytes = readFileSync( path );
 	if ( digest( bytes ) !== artifact.sha256 ) throw new Error( `Reference digest mismatch: ${ artifact.path }` );
 	return bytes;
+}
+
+function formSelectCount( html: string ): number {
+	const $ = load( html );
+	const formIds = new Set( $( 'form[id]' ).map( ( _, form ) => $( form ).attr( 'id' ) ).get() );
+	return $( 'select' ).filter( ( _, select ) => {
+		const owner = $( select ).attr( 'form' );
+		return owner === undefined ? $( select ).closest( 'form' ).length > 0 : formIds.has( owner );
+	} ).length;
 }
 
 /** A single capture invocation owns this collector. Resume never invents evidence for skipped sessions. */
@@ -436,6 +446,21 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			else for ( const cell of referenceCells ) await observeCell( cell );
 		},
 		checkpoint,
+		incompleteSavedProfile( url: string, profile: CaptureProfile, htmlPath: string ): boolean {
+			// Compare at the snapshot's own width, not a different responsive
+			// layout. Keep the frozen evidence; recapture the incomplete input.
+			const entry = options.resume?.entries.find( candidate => candidate.sourceUrl === url &&
+				candidate.profile === profile.id && candidate.viewport === profile.width &&
+				candidate.state === 'baseline' && candidate.readiness.ready && candidate.document );
+			if ( ! entry?.document ) return false;
+			try {
+				const expected = formSelectCount( readReferenceArtifact( directory, entry.document ).toString() );
+				return expected > 0 && formSelectCount( readFileSync( htmlPath, 'utf8' ) ) < expected;
+			} catch {
+				// Unavailable evidence cannot establish that the saved DOM is incomplete.
+				return false;
+			}
+		},
 		readyDocuments() {
 			return entries.flatMap( entry => entry.readiness.ready && entry.document && entry.profile === 'desktop'
 				? [ { sourceUrl: entry.sourceUrl, viewport: entry.viewport, document: entry.document } ] : [] );

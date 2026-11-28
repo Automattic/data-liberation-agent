@@ -705,6 +705,7 @@ async function runCaptureWebsite(
 		deviceDocumentSelection: Boolean( adapter.liberation?.documentSelection ),
 		referenceWidths: adapter.liberation?.referenceWidths,
 		declareSourceProfile: reference.declare,
+		incompleteSavedProfile: options.resume ? reference.incompleteSavedProfile : undefined,
 		captureImages: options.captureImages === true,
 		learnFluid: options.learnFluid !== false,
 		force: options.resume !== true,
