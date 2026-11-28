@@ -47,6 +47,12 @@ export interface ReferenceCollectorOptions {
 	adapterId?: string;
 	trustedOrigins?: string[];
 	handoff?: ReferenceHandoff;
+	/**
+	 * The fidelity reference a resumed capture already froze. Its ready cells
+	 * stand for the reused routes, which are never navigated again, and only the
+	 * cells a resumed route re-observes are replaced.
+	 */
+	resume?: FidelityReference;
 	initializePage?: (page: Page) => Promise<void>;
 	routeScope?: import('../../platform/types.js').SiteRouteScope;
 	publicUrlsOnly?: boolean;
@@ -111,6 +117,15 @@ export function digest( bytes: string | Buffer ): string {
 }
 
 /** Paths in evidence are relative, confined to the run, and verified before use. */
+/** The fidelity reference a previous run froze in `directory` for `sourceUrl`, if any. */
+export function priorFidelityReference( directory: string, sourceUrl: string ): FidelityReference | undefined {
+	const path = join( directory, 'fidelity-reference.json' );
+	if ( ! existsSync( path ) ) return undefined;
+	try {
+		const manifest = JSON.parse( readFileSync( path, 'utf8' ) ) as FidelityReference;
+		return manifest.schema === 'blocks-engine-capture/fidelity-reference/v1' && manifest.sourceUrl === sourceUrl && Array.isArray( manifest.entries ) ? manifest : undefined;
+	} catch { return undefined; }
+}
 export function readReferenceArtifact( directory: string, artifact: ReferenceArtifact ): Buffer {
 	const root = resolve( directory );
 	const path = resolve( root, artifact.path );
@@ -122,9 +137,9 @@ export function readReferenceArtifact( directory: string, artifact: ReferenceArt
 
 /** A single capture invocation owns this collector. Resume never invents evidence for skipped sessions. */
 export function createReferenceCollector( directory: string, sourceUrl: string, sourceUrls: string[], options: ReferenceCollectorOptions = {} ) {
-	const captureId = options.handoff?.captureId ?? randomUUID();
-	const entries: ReferenceEntry[] = options.handoff?.entries ?? [];
-	const cells = new Map<string, ReferenceCell>( ( options.handoff?.cells ?? [] ).map( cell => [ JSON.stringify( cell ), cell ] ) );
+	const captureId = options.handoff?.captureId ?? options.resume?.captureId ?? randomUUID();
+	const entries: ReferenceEntry[] = options.handoff?.entries ?? options.resume?.entries ?? [];
+	const cells = new Map<string, ReferenceCell>( ( options.handoff?.cells ?? options.resume?.scope.cells ?? [] ).map( cell => [ JSON.stringify( cell ), cell ] ) );
 	const jobs: ReferenceHandoff['jobs'] = options.handoff?.jobs ?? [];
 	const checkpoint = ( receipt?: ReferenceArtifact ): void => {
 		const state: ReferenceHandoff = {
@@ -185,7 +200,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			declare( url, recipe );
 			// A resumed stage keeps its ready cells and replaces only the rest.
 			const sameCell = ( entry: ReferenceEntry, cell: ReferenceCell ) => entry.sourceUrl === cell.sourceUrl && entry.profile === cell.profile && entry.viewport === cell.viewport;
-			const referenceCells = [ ...cells.values() ].filter( cell => cell.sourceUrl === url && cell.profile === device && ! ( options.handoff && entries.some( entry => entry.readiness.ready && sameCell( entry, cell ) ) ) );
+			const referenceCells = [ ...cells.values() ].filter( cell => cell.sourceUrl === url && cell.profile === device && ! ( ( options.handoff || options.resume ) && entries.some( entry => entry.readiness.ready && sameCell( entry, cell ) ) ) );
 			for ( let index = entries.length - 1; index >= 0; index-- ) {
 				if ( referenceCells.some( cell => sameCell( entries[ index ], cell ) ) ) entries.splice( index, 1 );
 			}

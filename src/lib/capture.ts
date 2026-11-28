@@ -612,7 +612,7 @@ async function runCaptureWebsite(
 	}
 
 	const { captureScreenshots } = await import( './screenshot/screenshotter.js' );
-	const { createReferenceCollector } = await import( './fidelity/reference.js' );
+	const { createReferenceCollector, priorFidelityReference } = await import( './fidelity/reference.js' );
 	const telemetryRequest = adapter.liberation?.telemetryRequest?.bind( adapter.liberation );
 	const initializePage = adapter.liberation?.loadDocument || adapter.liberation?.initScript ? async (page: import('playwright').Page): Promise<void> => {
 		if (adapter.liberation?.loadDocument) {
@@ -626,6 +626,8 @@ async function runCaptureWebsite(
 	} : undefined;
 	const reference = createReferenceCollector( outputDir, sourceUrl, urls, {
 		defer: options.deferReference,
+		// Reused routes are not navigated again: their frozen reference carries over.
+		resume: options.resume === true ? priorFidelityReference( outputDir, sourceUrl ) : undefined,
 		adapterId: adapter.id,
 		trustedOrigins: options.trustedOrigins,
 		routeScope,
