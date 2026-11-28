@@ -612,7 +612,7 @@ async function runCaptureWebsite(
 	}
 
 	const { captureScreenshots } = await import( './screenshot/screenshotter.js' );
-	const { createReferenceCollector } = await import( './fidelity/reference.js' );
+	const { createReferenceCollector, priorFidelityReference } = await import( './fidelity/reference.js' );
 	const telemetryRequest = adapter.liberation?.telemetryRequest?.bind( adapter.liberation );
 	const initializePage = adapter.liberation?.loadDocument || adapter.liberation?.initScript ? async (page: import('playwright').Page): Promise<void> => {
 		if (adapter.liberation?.loadDocument) {
@@ -626,6 +626,8 @@ async function runCaptureWebsite(
 	} : undefined;
 	const reference = createReferenceCollector( outputDir, sourceUrl, urls, {
 		defer: options.deferReference,
+		// Reused routes are not navigated again: their frozen reference carries over.
+		resume: options.resume === true ? priorFidelityReference( outputDir, sourceUrl ) : undefined,
 		adapterId: adapter.id,
 		trustedOrigins: options.trustedOrigins,
 		routeScope,
@@ -703,6 +705,7 @@ async function runCaptureWebsite(
 		deviceDocumentSelection: Boolean( adapter.liberation?.documentSelection ),
 		referenceWidths: adapter.liberation?.referenceWidths,
 		declareSourceProfile: reference.declare,
+		incompleteSavedProfile: options.resume ? reference.incompleteSavedProfile : undefined,
 		captureImages: options.captureImages === true,
 		learnFluid: options.learnFluid !== false,
 		force: options.resume !== true,
@@ -989,6 +992,7 @@ async function runCaptureWebsite(
 		failures,
 		discoveryDiagnostics: captureDiagnostics,
 		limits: captureExportLimits( options ),
+		imageRenditionDocuments: reference.readyDocuments(),
 	};
 	const precollected = await precollectCapturedRoutes( exportOptions );
 	let captureReceiptPath: string;

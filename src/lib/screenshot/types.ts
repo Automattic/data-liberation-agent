@@ -49,6 +49,8 @@ export interface ScreenshotOpts {
 	referenceWidths?: number[];
 	/** Declare required cells before navigating, so failed profiles stay pending. */
 	declareSourceProfile?: (url: string, profile: import('./capture-profiles.js').CaptureProfile) => void;
+	/** A reused profile may need a fresh browser snapshot when frozen evidence proves it incomplete. */
+	incompleteSavedProfile?: ( url: string, profile: Viewport, htmlPath: string ) => boolean;
 	/** Maximum route workers. Explicit values override runtime-memory admission;
 	 * defaults to 6 on unconstrained hosts, measured admission under a Node memory constraint. */
 	concurrency?: number;

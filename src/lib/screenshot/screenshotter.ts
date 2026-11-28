@@ -1646,6 +1646,13 @@ export async function captureScreenshots( opts: ScreenshotOpts ): Promise< Scree
 			}
 		};
 		if ( ! force && existing?.html && existsSync( join( opts.outputDir, existing.html ) ) ) declareAdditional( readFileSync( join( opts.outputDir, existing.html ), 'utf8' ) );
+		const repairProfile = ( profile: Viewport, plan: ArtifactPlan, htmlPath: string, recapture: () => ArtifactPlan ): ArtifactPlan =>
+			! plan.captureHtml && ! plan.captureMobileHtml && opts.incompleteSavedProfile?.( url, profile, htmlPath ) ? recapture() : plan;
+		const desktop = routeProfiles.find( profile => profile.id === 'desktop' );
+		const mobile = routeProfiles.find( profile => profile.id === 'mobile' );
+		const forcedPlan = () => planArtifacts( { outputDir: opts.outputDir, slug, force: true, captureImages: opts.captureImages } );
+		if ( desktop ) effectivePlan.desktop = repairProfile( desktop, effectivePlan.desktop, effectivePlan.desktop.paths.html, () => forcedPlan().desktop );
+		if ( mobile ) effectivePlan.mobile = repairProfile( mobile, effectivePlan.mobile, effectivePlan.mobile.paths.htmlMobile, () => forcedPlan().mobile );
 		// A resumed run that reuses the desktop document instead of loading it.
 		const reusedDesktop = ! force && ! effectivePlan.desktop.needsLoad && Boolean( existing?.html ) && ! existing?.redirectedTo;
 		// A prior run found the phone identity sent to a separate mobile site;
