@@ -10,7 +10,7 @@ afterEach(() => vi.unstubAllGlobals());
 const source = 'https://store.example/';
 // Stencil product document: JSON-LD offer, BCData attributes, breadcrumbs, gallery and description tab.
 const page = (slug: string, { name, price, bc, availability, options = '' }: { name: string; price: string; bc?: object; availability: string; options?: string }) => `<!doctype html><html><head><title>${name}</title>
-<script type="application/ld+json">{"@context":"https://schema.org/","@type":"Product","name":"${name}  ","url":"${source}shop/${slug}/","description":"flat text",
+<script type="application/ld+json">{"@context":"https://schema.org/","@type":"Product","name":"${name}  ","url":"${source}shop/${slug}/","description":"flat text","brand":{"@type":"Brand","url":"${source}apc/","name":" APC "},
 "image":"https://cdn.store.example/1280/${slug}.jpg","offers":{"@type":"Offer","priceCurrency":"USD","price":"${price}","availability":"https://schema.org/${availability}","url":"${source}shop/${slug}/"}}</script>
 ${bc ? `<script type="text/javascript"> var BCData = ${JSON.stringify({ product_attributes: bc })}; </script>` : ''}
 </head><body><ol class="breadcrumbs"><li class="breadcrumb"><a href="/">Home</a></li><li class="breadcrumb"><a href="/shop/">Shop</a></li>
@@ -51,7 +51,7 @@ it('reads every sitemap product into catalog rows with description, price, stock
 		exportWebsiteCapture({ outputDir: directory, sourceUrl: source, platform: 'bigcommerce', summary: {}, failures: [], structuredContent: { source: bigcommerceStructuredContent, entries: result.entries } });
 		const { products } = JSON.parse(readFileSync(join(directory, 'website/content-index.json'), 'utf8'));
 		expect(products[0]).toMatchObject({ name: 'PSU 750W', slug: 'psu-750', description: '<ul><li>Wattage=750W</li></ul><p>Refurbished.</p>', currency: 'USD',
-			category: 'Power Supplies', categories: ['Power Supplies'], regular_price: '99.00', sale_price: '81.00', sku: 'PSU-750', stock_status: 'instock' });
+			category: 'Power Supplies', categories: ['Power Supplies'], brands: ['APC'], regular_price: '99.00', sale_price: '81.00', sku: 'PSU-750', stock_status: 'instock' });
 		// Uncaptured products still carry their storefront route for link resolution.
 		expect(products[1]).toMatchObject({ slug: 'psu-495', regular_price: '40.50', stock_status: 'outofstock', source_route: '/shop/psu-495/' });
 		expect(products[1]).not.toHaveProperty('sale_price');

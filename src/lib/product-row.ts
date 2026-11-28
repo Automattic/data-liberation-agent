@@ -18,6 +18,8 @@ export interface ProductRow {
 	description?: string;
 	category?: string;
 	categories?: string[];
+	/** Manufacturer or brand names the source publishes for this product. */
+	brands?: string[];
 	tags?: string[];
 	/** ISO 4217 code shared by this row's prices and variants, when known. */
 	currency?: string;
