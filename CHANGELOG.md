@@ -15,6 +15,15 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.41.12] - 2026-11-28
+
+### Changed
+- regenerate plugin bundles
+
+### Fixed
+- wait for deferred form controls after network readiness
+- recover resolved content from frozen references
+
 ## [0.41.11] - 2026-11-28
 
 ### Changed
