@@ -30,7 +30,7 @@ import { ROUTE_ALIAS_CANONICAL, probeCanonicalRouteAliases } from './route-alias
 import { writeSourceFindings } from './source-findings.js';
 import { sourceRequestContext, SourceRequestGovernors, THROTTLE_STATUSES } from './source-request-governor.js';
 import { completeSourceTlsChain } from './tls-aia.js';
-import { AssetAcquisitionQueue } from './asset-acquisition-queue.js';
+import { AssetAcquisitionQueue, catalogImageHtml } from './asset-acquisition-queue.js';
 import { captureTimeBudgetWindow, validateTimeBudgetMs, validateRouteReserveMs, validateRouteDeadlineMs } from './capture-time-budget.js';
 import { validateMaxFileBytes } from './export-file-limit.js';
 import { captureExportLimits, recordFinalWebsiteSize, validateMaxFiles, validateMaxTotalBytes } from './export-total-budget.js';
@@ -384,7 +384,7 @@ export async function downloadCaptureSectionMedia(
 	}
 	function* imageDocuments() {
 		// Catalog references share asset verification, reuse and source governance with page images.
-		if (catalogImages.length) yield { url: urls[0]!, html: catalogImages.map(src => `<img src="${src.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}">`).join('') };
+		if (catalogImages.length) yield { url: urls[0]!, html: catalogImageHtml(catalogImages) };
 		for ( const document of documents ) {
 			const text = readFileSync( document.path, 'utf8' );
 			yield { url: document.url, html: document.css ? `<style>${ text }</style>` : text };
@@ -651,6 +651,8 @@ async function runCaptureWebsite(
 	let frontierRemaining = frontierGroupingLimits?.maxRoutes === 'all' ? 1000 : frontierGroupingLimits?.maxRoutes ?? 0;
 	let frontierDeadline: number | undefined;
 	const assetQueue = new AssetAcquisitionQueue( outputDir, timeBudget?.abandonAt, adapter.resolveImageOriginal?.bind( adapter ), undefined, timeBudget?.admitUntil );
+	const catalogImages = catalogImageSources( contentEntries.map( entry => entry.product ) ).sources;
+	assetQueue.enqueueCatalog( sourceUrl, catalogImages );
 	// Deferral and post-capture derivation derive members under one contract:
 	// a member the deferral check accepts must derive after capture too.
 	const derivationContract = {
@@ -799,7 +801,7 @@ async function runCaptureWebsite(
 	);
 	progress( { phase: 'media', current: screenshotResult.captured, total: screenshotResult.urls.length } );
 	const mediaStartedAt = Date.now();
-	const downloadedSectionMedia = sourceGovernors.forOrigin( sourceUrl ).blockedClient ? 0 : await downloadCaptureSectionMedia( outputDir, screenshotResult.urls, timeBudget?.abandonAt, adapter.resolveImageOriginal?.bind( adapter ), catalogImageSources( contentEntries.map( entry => entry.product ) ).sources );
+	const downloadedSectionMedia = sourceGovernors.forOrigin( sourceUrl ).blockedClient ? 0 : await downloadCaptureSectionMedia( outputDir, screenshotResult.urls, timeBudget?.abandonAt, adapter.resolveImageOriginal?.bind( adapter ), catalogImages );
 	process.stderr.write(
 		`[timing] section-media ${ Date.now() - mediaStartedAt }ms (${ downloadedSectionMedia } downloaded)\n`
 	);

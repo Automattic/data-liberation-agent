@@ -8,7 +8,7 @@ import { captureWebsite } from '../index.js';
 import { defaultAdapter } from '../adapters/default/index.js';
 import { nextjsAdapter } from '../adapters/nextjs/index.js';
 import { captureAssets, collectAssets as collectImageAssets, imageContentType, resourceContentType, resolvedImageOriginal, svgDeclaredSize } from './image-assets.js';
-import { AssetAcquisitionQueue } from './asset-acquisition-queue.js';
+import { AssetAcquisitionQueue, catalogImageHtml } from './asset-acquisition-queue.js';
 import { runWithTrustedOrigins } from './media-fetch/safe-fetch.js';
 import { downloadCaptureSectionMedia } from './capture.js';
 import { MediaStubStore } from './resume-state/index.js';
@@ -334,6 +334,34 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('Next.js-shaped public 
     expect(record.original).toMatchObject({ width: 40, height: 20 });
    });
    expect(hits).toBe(1);
+  } finally {
+
+   rmSync(root, { recursive: true, force: true });
+  }
+ });
+
+ it('downloads catalog images during route capture, after route assets, so assets verify them past the deadline', async ({ serve }) => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>';
+  const hits: string[] = [];
+  const { server } = await serve((request, response) => { hits.push(request.url!); response.writeHead(200, { 'content-type': 'image/svg+xml' }); response.end(svg); });
+
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
+  mkdirSync('.tmp-test', { recursive: true });
+  const root = mkdtempSync(join(process.cwd(), '.tmp-test', 'asset-queue-catalog-'));
+  try {
+   mkdirSync(join(root, 'html'), { recursive: true });
+   writeFileSync(join(root, 'html/index.html'), '<img src="/route.svg">');
+   const catalog = ['a', 'b', 'c'].map(name => `${url}catalog/${name}.svg`);
+   await runWithTrustedOrigins([url], async () => {
+    const queue = new AssetAcquisitionQueue(root, Date.now() + 60_000, undefined, 1);
+    queue.enqueueCatalog(url, catalog);
+    queue.enqueueRoute(url, ['html/index.html']);
+    await queue.drain();
+    // The asset stage starts with the budget spent: only reused bytes verify.
+    const records = await captureAssets(root, [{ url, html: catalogImageHtml(catalog) }], Date.now() - 1000);
+    expect(records.map(record => [record.resolved_original, record.error, record.original?.width])).toEqual(catalog.map(source => [source, undefined, 40]));
+   });
+   expect(hits).toEqual(['/catalog/a.svg', '/route.svg', '/catalog/b.svg', '/catalog/c.svg']);
   } finally {
 
    rmSync(root, { recursive: true, force: true });
