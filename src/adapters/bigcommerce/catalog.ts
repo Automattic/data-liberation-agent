@@ -97,6 +97,7 @@ export function bigcommerceProductRow(html: string, pageUrl: string): { row?: Pr
 	const crumbs = $('.breadcrumbs .breadcrumb').toArray().map(item => clean($(item).text()));
 	// Home leads the trail and the product closes it; the leaf category precedes the product.
 	const category = crumbs.length >= 3 ? crumbs[crumbs.length - 2] : undefined;
+	const brands = [...new Set(list(node.brand).map(brand => clean(typeof brand === 'string' ? brand : object(brand) && typeof brand.name === 'string' ? brand.name : '')).filter(Boolean))];
 	const gallery = $('[data-image-gallery-item]').toArray().map(link => $(link).attr('href') ?? '');
 	const images = [...new Set([...gallery, ...list(node.image).map(image => typeof image === 'string' ? image : object(image) ? image.url : '')])]
 		.filter((src): src is string => typeof src === 'string' && /^https?:\/\//.test(src))
@@ -112,6 +113,7 @@ export function bigcommerceProductRow(html: string, pageUrl: string): { row?: Pr
 		row: {
 			name, slug, ...(description ? { description } : {}), ...(currency ? { currency } : {}),
 			...(category ? { category, categories: [category] } : {}),
+			...(brands.length ? { brands } : {}),
 			regular_price: sale ? listed! : current, ...(sale ? { sale_price: current } : {}),
 			...(sku ? { sku } : {}), stock_status: instock ? 'instock' : 'outofstock',
 			...(images.length ? { images } : {}),
