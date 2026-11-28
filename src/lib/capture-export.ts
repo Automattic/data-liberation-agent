@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { imageSize } from 'image-size';
 import { normalizedUrl } from './url/route-key.js';
 import { retainObservedImageRenditions } from './observed-image-renditions.js';
+import { recoverLoadingRegions } from './loading-region-recovery.js';
 import { readReferenceArtifact, type ReferenceEntry } from './fidelity/reference.js';
 import * as cheerio from 'cheerio';
 import type { WebsiteInventory } from './website-inventory.js';
@@ -433,7 +434,9 @@ function buildExportCapture(
 		if ( ! samples?.length || entry.responsiveVariants || entry.documentSelection || entry.hasMobileDocument ) continue;
 		const html = readFileSync( entry.htmlPath, 'utf8' );
 		const documents = samples.map( ( { viewport, document } ) => ( { viewport, html: readReferenceArtifact( outputDir, document ).toString() } ) );
-		const responsiveHtml = retainObservedImageRenditions( html, entry.url, documents, capturedWidth );
+		const recovered = recoverLoadingRegions( html, entry.url, documents, capturedWidth,
+			document => safeCapturedPageHtml( document, embeddedSources, entry.url ).html );
+		const responsiveHtml = retainObservedImageRenditions( recovered, entry.url, documents, capturedWidth );
 		if ( responsiveHtml !== html ) writeFileSync( entry.htmlPath, responsiveHtml );
 	}
 	if ( ! httpInput ) routeCaptureDiagnostics.push( ...writeSemanticEvidence( stageDir, semanticEvidencePages( outputDir, retainedEntries, routePathOf ) ) );

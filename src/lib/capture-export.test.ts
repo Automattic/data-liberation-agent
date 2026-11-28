@@ -1875,6 +1875,32 @@ describe( 'exportWebsiteCapture', () => {
 		expect( readFileSync( join( outputDir, 'website/media/hydrated.jpg' ), 'utf8' ) ).toBe( 'sharp' );
 	} );
 
+	it( 'exports a loading region resolved in the ready reference documents', () => {
+		const capture = exportFixture();
+		const outputDir = capture.build();
+		const sourceUrl = 'https://example.com/';
+		const page = ( region: string ) => `<main><h1>Catalog</h1>${ region }<p>Contact us</p></main>`;
+		const photo = 'https://example.com/product.png';
+		const bytes = PNG.sync.write( new PNG( { width: 2, height: 2 } ) );
+		capture.resource( photo, bytes, 'image/png' );
+		capture.page( sourceUrl, page( '<div><span role="progressbar"></span></div>' ) );
+		const ready = page( `<div><h2>Products</h2><img src="${ photo }" onload="track()"></div>` );
+		const imageRenditionDocuments = [ 390, 1440 ].map( viewport => {
+			const path = `reference/${ viewport }.html`;
+			capture.file( path, ready );
+			return { sourceUrl, viewport, document: { path, sha256: createHash( 'sha256' ).update( ready ).digest( 'hex' ) } };
+		} );
+		exportWebsiteCapture( { outputDir, sourceUrl, platform: 'generic', summary: {}, failures: [], imageRenditionDocuments } );
+		const website = join( outputDir, 'website' );
+		const $ = cheerio.load( readResolvedPage( website, join( website, 'index.html' ) ) );
+		expect( $( 'main h2' ).text() ).toBe( 'Products' );
+		expect( $( '[role="progressbar"]' ) ).toHaveLength( 0 );
+		expect( $( 'main img' ).attr( 'onload' ) ).toBeUndefined();
+		const local = $( 'main img' ).attr( 'src' )!;
+		expect( local ).toMatch( /^\// );
+		expect( readFileSync( join( website, local ) ) ).toEqual( bytes );
+	} );
+
 	it( 'exports density renditions observed at other widths as selectable local files', async () => {
 		const capture = exportFixture();
 		const outputDir = capture.build();
