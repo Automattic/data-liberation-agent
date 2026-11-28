@@ -1,0 +1,61 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+import { bigcommerceStructuredContent, enumerateBigcommerceProducts } from './catalog.js';
+import { SourceRequestGovernors } from '../../lib/source-request-governor.js';
+import { exportWebsiteCapture } from '../../lib/capture-export.js';
+
+afterEach(() => vi.unstubAllGlobals());
+
+const source = 'https://store.example/';
+// Stencil product document: JSON-LD offer, BCData attributes, breadcrumbs, gallery and description tab.
+const page = (slug: string, { name, price, bc, availability, options = '' }: { name: string; price: string; bc?: object; availability: string; options?: string }) => `<!doctype html><html><head><title>${name}</title>
+<script type="application/ld+json">{"@context":"https://schema.org/","@type":"Product","name":"${name}  ","url":"${source}shop/${slug}/","description":"flat text",
+"image":"https://cdn.store.example/1280/${slug}.jpg","offers":{"@type":"Offer","priceCurrency":"USD","price":"${price}","availability":"https://schema.org/${availability}","url":"${source}shop/${slug}/"}}</script>
+${bc ? `<script type="text/javascript"> var BCData = ${JSON.stringify({ product_attributes: bc })}; </script>` : ''}
+</head><body><ol class="breadcrumbs"><li class="breadcrumb"><a href="/">Home</a></li><li class="breadcrumb"><a href="/shop/">Shop</a></li>
+<li class="breadcrumb"><a href="/shop/power/">Power Supplies</a></li><li class="breadcrumb is-active">${name}</li></ol>
+<a data-image-gallery-item href="https://cdn.store.example/1280/${slug}.jpg"></a><a data-image-gallery-item href="https://cdn.store.example/1280/${slug}-back.jpg"></a>
+<form data-product-option-change>${options}</form>
+<div class="tab-content is-active" id="tab-description"><ul><li>Wattage=750W</li></ul><p>Refurbished.</p></div></body></html>`;
+
+it('reads every sitemap product into catalog rows with description, price, stock, category and gallery', async () => {
+	const pages: Record<string, string> = {
+		'/shop/psu-750/': page('psu-750', { name: 'PSU 750W', price: '81', availability: 'InStock',
+			bc: { sku: 'PSU-750', instock: true, price: { without_tax: { value: 81, currency: 'USD' }, non_sale_price_without_tax: { value: 99 } } } }),
+		'/shop/psu-495/': page('psu-495', { name: 'PSU 495W', price: '40.5', availability: 'OutOfStock' }),
+		'/shop/ram-kit/': page('ram-kit', { name: 'RAM kit', price: '10', availability: 'InStock', options: '<div data-product-attribute="set-select"><select required></select></div>' }),
+		'/shop/board/': page('board', { name: 'System board', price: '25', availability: 'InStock', options: '<div data-product-attribute="input-text"><input type="text"></div>' }),
+	};
+	vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+		const url = new URL(String(input));
+		if (url.pathname === '/xmlsitemap.php') return url.searchParams.get('page') === '1'
+			? new Response(`<urlset>${Object.keys(pages).map(path => `<url><loc>${source.slice(0, -1)}${path}</loc></url>`).join('')}<url><loc>https://other.example/x/</loc></url></urlset>`, { headers: { 'Content-Type': 'text/xml' } })
+			: new Response('', { status: 404 });
+		return pages[url.pathname] ? new Response(pages[url.pathname], { headers: { 'Content-Type': 'text/html' } }) : new Response('', { status: 404 });
+	}));
+	const result = await enumerateBigcommerceProducts(source, { governors: new SourceRequestGovernors() });
+	expect(result.diagnostics).toEqual(expect.arrayContaining([
+		expect.objectContaining({ code: 'product_row_omitted', url: `${source}shop/ram-kit/`, reason: 'Product options need variant evidence' }),
+		expect.objectContaining({ code: 'product_modifier_not_carried', url: `${source}shop/board/` }),
+	]));
+	expect(result.diagnostics).toHaveLength(2);
+	expect(result.entries.map(entry => entry.slug)).toEqual(['psu-750', 'psu-495', 'board']);
+
+	mkdirSync('.tmp-test', { recursive: true });
+	const directory = mkdtempSync(join(process.cwd(), '.tmp-test/bigcommerce-catalog-'));
+	try {
+		for (const folder of ['html', 'screenshots', 'resources']) mkdirSync(join(directory, folder));
+		writeFileSync(join(directory, 'html/home.html'), '<!doctype html><html><head><title>Store</title></head><body>Store</body></html>');
+		writeFileSync(join(directory, 'screenshots/manifest.json'), JSON.stringify({ version: 1, entries: { [source]: { html: 'html/home.html' } } }));
+		exportWebsiteCapture({ outputDir: directory, sourceUrl: source, platform: 'bigcommerce', summary: {}, failures: [], structuredContent: { source: bigcommerceStructuredContent, entries: result.entries } });
+		const { products } = JSON.parse(readFileSync(join(directory, 'website/content-index.json'), 'utf8'));
+		expect(products[0]).toMatchObject({ name: 'PSU 750W', slug: 'psu-750', description: '<ul><li>Wattage=750W</li></ul><p>Refurbished.</p>', currency: 'USD',
+			category: 'Power Supplies', categories: ['Power Supplies'], regular_price: '99.00', sale_price: '81.00', sku: 'PSU-750', stock_status: 'instock' });
+		expect(products[1]).toMatchObject({ slug: 'psu-495', regular_price: '40.50', stock_status: 'outofstock' });
+		expect(products[1]).not.toHaveProperty('sale_price');
+		expect(products[1]).not.toHaveProperty('sku');
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
