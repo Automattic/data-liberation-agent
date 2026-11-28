@@ -15,6 +15,12 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.41.14] - 2026-11-28
+
+### Changed
+- regenerate plugin bundles
+- Download catalog images during route capture
+
 ## [0.41.13] - 2026-11-28
 
 ### Changed
