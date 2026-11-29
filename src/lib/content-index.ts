@@ -51,10 +51,16 @@ export function structuredContentIndex( entries: StructuredContentEntry[], route
 	const products = entries.flatMap(entry => {
 		if (!entry.product) return [];
 		const { images, source_path: _path, ...row } = entry.product;
+		// Distinct source URLs (a gallery link and the JSON-LD image) can
+		// materialize as one file; the row lists each file once.
+		const seen = new Set<string>();
 		const localized = images?.flatMap(image => {
 			const path = mediaPaths.get(image.src);
 			if (!path) { diagnostic(image.src, 'Catalog image could not be materialized within portable limits'); return []; }
-			return [{ ...image, src: path.replace(/^\/?website\//, '').replace(/^\//, '') }];
+			const src = path.replace(/^\/?website\//, '').replace(/^\//, '');
+			if (seen.has(src)) return [];
+			seen.add(src);
+			return [{ ...image, src }];
 		});
 		// The permalink is the product's canonical source route whether or not its page was captured,
 		// so links to uncaptured products still resolve to the seeded product.
