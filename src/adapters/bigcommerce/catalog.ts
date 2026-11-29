@@ -95,8 +95,11 @@ export function bigcommerceProductRow(html: string, pageUrl: string): { row?: Pr
 	const description = ($('#tab-description').first().html() ?? $('[itemprop="description"]').first().html() ?? '').trim()
 		|| (typeof node.description === 'string' ? node.description.trim() : '');
 	const crumbs = $('.breadcrumbs .breadcrumb').toArray().map(item => clean($(item).text()));
-	// Home leads the trail and the product closes it; the leaf category precedes the product.
-	const category = crumbs.length >= 3 ? crumbs[crumbs.length - 2] : undefined;
+	// Home leads the trail and the product closes it. Every crumb between is a
+	// category holding the product, so ancestor listings carry it too; the leaf
+	// precedes the product.
+	const trail = [...new Set(crumbs.slice(1, -1).filter(Boolean))];
+	const category = trail.at(-1);
 	const brands = [...new Set(list(node.brand).map(brand => clean(typeof brand === 'string' ? brand : object(brand) && typeof brand.name === 'string' ? brand.name : '')).filter(Boolean))];
 	const gallery = $('[data-image-gallery-item]').toArray().map(link => $(link).attr('href') ?? '');
 	const images = [...new Set([...gallery, ...list(node.image).map(image => typeof image === 'string' ? image : object(image) ? image.url : '')])]
@@ -112,7 +115,7 @@ export function bigcommerceProductRow(html: string, pageUrl: string): { row?: Pr
 		modifiers: modifiers.length,
 		row: {
 			name, slug, ...(description ? { description } : {}), ...(currency ? { currency } : {}),
-			...(category ? { category, categories: [category] } : {}),
+			...(category ? { category, categories: trail } : {}),
 			...(brands.length ? { brands } : {}),
 			regular_price: sale ? listed! : current, ...(sale ? { sale_price: current } : {}),
 			...(sku ? { sku } : {}), stock_status: instock ? 'instock' : 'outofstock',
