@@ -23,7 +23,8 @@ qa-screenshots/
 .superpowers/
 .worktrees/
 /.*.mjs
-/.tmp-*/
+/*.tmp.*
+/.tmp-*
 /agent-task-*
 TODOS.md
 # Streaming compose-then-install scratch dir

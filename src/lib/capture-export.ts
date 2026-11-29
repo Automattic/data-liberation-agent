@@ -15,7 +15,6 @@ import * as cheerio from 'cheerio';
 import type { WebsiteInventory } from './website-inventory.js';
 import { renderRoutePages, projectPortableWebsite } from './capture-export-render.js';
 import { materializeSharedStylesheets } from './shared-stylesheets.js';
-export { portableInlineStyle } from './shared-stylesheets.js';
 import { allocateCaptureRoutes, type RouteDiagnostic } from './capture-export-routes.js';
 import { renderSourceData, type SourceDataScript } from './source-data.js';
 import { routeInScope, validateRouteScope } from './url/route-scope.js';
@@ -37,7 +36,6 @@ import { projectWidthGatedFontFaces } from './width-gated-font-faces.js';
 import { assetExceedsFileLimit, DEFAULT_MAX_FILE_BYTES, validateMaxFileBytes } from './export-file-limit.js';
 import { assetExceedsTotalBudget, emptyExportBudgetExclusions, planExportBudget, redundantRenditionDropped, resolveExportTotalBudget, type DroppableAsset, type ExportBudgetExclusions, type ExportTotalBudget } from './export-total-budget.js';
 import { collectAssetEvidenceReferences, writeCaptureEvidence, writeSemanticEvidence, type SemanticEvidencePage } from './capture-export-evidence.js';
-export { CAPTURE_RECEIPT_SCHEMA, SOURCE_PROFILE_SCHEMA, ASSET_EVIDENCE_SCHEMA, CAPTURED_INTERACTIONS_SCHEMA, CAPTURED_SCROLL_STATES_SCHEMA, INDEXED_SEMANTIC_EVIDENCE_SCHEMA } from './capture-export-evidence.js';
 import { loadHttpExportInput, type HttpExportInput } from './http-export-input.js';
 import { loadEmbeddedDocuments, projectEmbeddedRegions } from './embedded-documents.js';
 import {
