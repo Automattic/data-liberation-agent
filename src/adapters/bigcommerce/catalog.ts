@@ -189,7 +189,7 @@ export async function enumerateBigcommerceProducts(sourceUrl: string, options: O
 				diagnostics.push({ code: title ? 'product_row_omitted' : 'product_rejected', url, reason: reason ?? 'Unrepresentable product' });
 				return;
 			}
-			// A listing whose trail extends or repeats one already held adds nothing.
+			// Repeated trails, and trails another one extends (its ancestors), add nothing.
 			const paths = new Map([...(row.category_paths ?? []), ...(listed.get(new URL(url).pathname) ?? [])].map(trail => [trail.join('\u0000'), trail]));
 			const leaves = [...paths.values()].filter(trail => ![...paths.keys()].some(key => key !== trail.join('\u0000') && key.startsWith(trail.join('\u0000') + '\u0000')));
 			if (leaves.length) Object.assign(row, { category: row.category ?? leaves[0]!.at(-1), category_paths: leaves });
