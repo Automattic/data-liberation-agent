@@ -1362,10 +1362,8 @@ export function rewriteThroughMediaMap(src: string, mediaMap: Record<string, str
   // Basename fallback. Shopify CDN serves the same asset at many sizes via
   // `?v=...&width=...` query strings (and `assets.replocdn.com` adds `?width=`),
   // so the captured media-stub key and the in-page src rarely match exactly.
-  // The image bytes are identical regardless of the size param, so matching on
-  // filename recovers the WP-library URL — consistent with media-install.php's
-  // basename matching and the WXR attachment-URL rewrite. Without this, Shopify
-  // images leak through as remote CDN URLs and validate-artifacts rejects them.
+  // Matching on filename can recover a mapped URL instead of leaving the
+  // original remote CDN reference in the section.
   const b = urlBasename(src);
   if (b) {
     const hit = basenameIndexFor(mediaMap).get(b);

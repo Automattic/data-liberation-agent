@@ -13,14 +13,9 @@ import { canonicalizeWixCapturedHtml } from '../adapters/wix/instance-ids.js';
 import * as sharedChrome from './shared-chrome.js';
 import { probeCanonicalRouteAliases } from './route-aliases.js';
 import { includeReferences, readResolvedPage } from './site-includes.js';
-import {
-	CAPTURED_INTERACTIONS_SCHEMA,
-	CAPTURE_RECEIPT_SCHEMA,
-	ASSET_EVIDENCE_SCHEMA,
-	exportWebsiteCapture,
-	INDEXED_SEMANTIC_EVIDENCE_SCHEMA,
-	portableInlineStyle,
-} from './capture-export.js';
+import { exportWebsiteCapture } from './capture-export.js';
+import { CAPTURED_INTERACTIONS_SCHEMA } from './captured-interactions.js';
+import { portableInlineStyle } from './shared-stylesheets.js';
 import { canonicalizeUnreferencedRuntimeIds } from './capture-export-render.js';
 import { canonicalizeGoogleSitesHtml } from '../adapters/google-sites/index.js';
 import { SectionSpecsStore } from './replicate/section-specs-store.js';
@@ -30,7 +25,7 @@ import { startStaticServer } from './replicate/local-site/static-server.js';
 import { cleanupPolicy } from './source-cleanup.js';
 import { inspectSourceInteractivity } from './source-interactivity.js';
 import { documentsDiffer } from './responsive-assembly.js';
-import { collectAssetEvidenceReferences } from './capture-export-evidence.js';
+import { ASSET_EVIDENCE_SCHEMA, CAPTURE_RECEIPT_SCHEMA, INDEXED_SEMANTIC_EVIDENCE_SCHEMA, collectAssetEvidenceReferences } from './capture-export-evidence.js';
 import { IntegrityError } from './failure-class.js';
 import { EXPORT_PUBLICATION_OWNED } from './export-publication.js';
 import { sanitizeFrozenHtml } from './screenshot/freeze.js';

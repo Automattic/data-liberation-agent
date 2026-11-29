@@ -301,8 +301,8 @@ platforms by id, and the MCP liberation and discovery workflows route to them.
 1. Create `src/adapters/<platform>/` with `index.ts` (assembling the adapter)
    and `detection.ts` (its `PlatformDetection` signals) — the signals live
    with the platform, not in a central table.
-2. Add ONE `registerPlatform(...)` line in `src/platform/builtins.ts`.
+2. Import the adapter in `src/platform/builtins.ts` and add it to the `builtins` list.
 3. Update the supported-platforms table in `README.md`.
 
 There is no enum, no switch, and no second registry to edit: detection and
-adapter resolution read the same registry your line populated.
+adapter resolution read the same registry populated by the built-in registration loop.

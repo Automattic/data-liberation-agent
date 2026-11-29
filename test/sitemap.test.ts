@@ -74,9 +74,6 @@ describe('classifyUrl', () => {
   });
 
   it('classifies bare blog/news paths as page (listing pages, not posts)', () => {
-    // Bare /blog, /news, /articles are blog *listing* pages, not individual
-    // posts. They should be classified as `page` so they are not written to
-    // WXR as authorless post items.
     expect(classifyUrl('https://example.com/blog')).toBe('page');
     expect(classifyUrl('https://example.com/blog/')).toBe('page');
     expect(classifyUrl('https://example.com/news')).toBe('page');
