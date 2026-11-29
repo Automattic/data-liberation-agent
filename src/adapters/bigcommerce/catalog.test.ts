@@ -29,11 +29,13 @@ it('reads every sitemap product into catalog rows with description, price, stock
 	};
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
 		const url = new URL(String(input));
-		const sitemap = url.searchParams.get('type') === 'categories' ? ['/shop/servers/'] : Object.keys(pages);
+		const sitemap = url.searchParams.get('type') === 'categories' ? ['/shop/servers/', '/shop/'] : Object.keys(pages);
 		if (url.pathname === '/xmlsitemap.php') return url.searchParams.get('page') === '1'
 			? new Response(`<urlset>${sitemap.map(path => `<url><loc>${source.slice(0, -1)}${path}</loc></url>`).join('')}<url><loc>https://other.example/x/</loc></url></urlset>`, { headers: { 'Content-Type': 'text/xml' } })
 			: new Response('', { status: 404 });
 		// A listing enumerates members a product's one breadcrumb path omits, across its pages.
+		if (url.pathname === '/shop/' && url.searchParams.get('limit') === '100') return new Response(`<ol class="breadcrumbs"><li class="breadcrumb"><a href="/">Home</a></li><li class="breadcrumb is-active">Shop</li></ol>
+<h4 class="card-title"><a href="${source}shop/psu-750/">psu</a></h4>`, { headers: { 'Content-Type': 'text/html' } });
 		if (url.pathname === '/shop/servers/' && url.searchParams.get('limit') === '100') {
 			const [slug, next] = url.searchParams.get('page') === '1' ? ['psu-495', '<li class="pagination-item pagination-item--next"><a href="?page=2">Next</a></li>'] : ['board', ''];
 			return new Response(`<ol class="breadcrumbs"><li class="breadcrumb"><a href="/">Home</a></li><li class="breadcrumb"><a href="/shop/">Shop</a></li><li class="breadcrumb is-active">Servers</li></ol>
@@ -58,11 +60,13 @@ it('reads every sitemap product into catalog rows with description, price, stock
 		exportWebsiteCapture({ outputDir: directory, sourceUrl: source, platform: 'bigcommerce', summary: {}, failures: [], structuredContent: { source: bigcommerceStructuredContent, entries: result.entries } });
 		const { products } = JSON.parse(readFileSync(join(directory, 'website/content-index.json'), 'utf8'));
 		expect(products[0]).toMatchObject({ name: 'PSU 750W', slug: 'psu-750', description: '<ul><li>Wattage=750W</li></ul><p>Refurbished.</p>', currency: 'USD',
-			category: 'Power Supplies', categories: ['Shop', 'Power Supplies'], brands: ['APC'], regular_price: '99.00', sale_price: '81.00', sku: 'PSU-750', stock_status: 'instock' });
+			category: 'Power Supplies', category_paths: [['Shop', 'Power Supplies']], brands: ['APC'], regular_price: '99.00', sale_price: '81.00', sku: 'PSU-750', stock_status: 'instock' });
 		// Uncaptured products still carry their storefront route for link resolution.
 		expect(products[1]).toMatchObject({ slug: 'psu-495', regular_price: '40.50', stock_status: 'outofstock', source_route: '/shop/psu-495/',
-			category: 'Power Supplies', categories: ['Shop', 'Power Supplies', 'Servers'] });
-		expect(products[2]).toMatchObject({ slug: 'board', categories: ['Shop', 'Power Supplies', 'Servers'] });
+			category: 'Power Supplies', category_paths: [['Shop', 'Power Supplies'], ['Shop', 'Servers']] });
+		expect(products[2]).toMatchObject({ slug: 'board', category_paths: [['Shop', 'Power Supplies'], ['Shop', 'Servers']] });
+		// The root listing's trail is already the start of the product's own path.
+		expect(products[0].category_paths).toEqual([['Shop', 'Power Supplies']]);
 		expect(products[1]).not.toHaveProperty('sale_price');
 		expect(products[1]).not.toHaveProperty('sku');
 	} finally {
