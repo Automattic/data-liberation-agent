@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { StructuredContentEntry, StructuredContentSource } from '../platform/types.js';
+import type { CatalogCategory, StructuredContentEntry, StructuredContentSource } from '../platform/types.js';
 
 export const CONTENT_INDEX_SCHEMA = 'data-liberation-agent/content-index/v1';
 
@@ -14,6 +14,8 @@ export interface ContentIndex {
 	schema: typeof CONTENT_INDEX_SCHEMA;
 	/** generic/products/v1 catalog rows, including products without captured pages. */
 	products?: import('./product-row.js').ProductRow[];
+	/** Each catalog category's trail and source route, so routes without captured pages still reach the category. */
+	product_categories?: CatalogCategory[];
 	/** Entry facts without their bodies: each post's body ships in its own exported document. */
 	posts: Array< Omit< StructuredContentEntry, 'contentHtml' | 'product' > & { path: string } >;
 	terms: ContentIndexTerm[];
@@ -30,7 +32,7 @@ export function structuredTermArchiveUrls( entries: StructuredContentEntry[], so
  * Paths come from the exporter's allocated routes; a term without a captured
  * archive gets a deterministic generated path.
  */
-export function structuredContentIndex( entries: StructuredContentEntry[], routes: Array< { url: string; path: string } >, source: Pick< StructuredContentSource, 'termArchiveUrl' | 'termName' >, sourceUrl: string, mediaPaths: ReadonlyMap<string, string> = new Map(), diagnostic: (url: string, reason: string) => void = () => {} ): ContentIndex {
+export function structuredContentIndex( entries: StructuredContentEntry[], routes: Array< { url: string; path: string } >, source: Pick< StructuredContentSource, 'termArchiveUrl' | 'termName' >, sourceUrl: string, mediaPaths: ReadonlyMap<string, string> = new Map(), diagnostic: (url: string, reason: string) => void = () => {}, categories: CatalogCategory[] = [] ): ContentIndex {
 	const paths = new Map( routes.map( route => [ route.url, `/${ route.path.replace( /^website\//, '' ) }` ] ) );
 	// A term's archive belongs to the collection of the entries carrying it.
 	const archiveUrl = ( name: string ) => source.termArchiveUrl( name, entries.find( entry => entry.terms.includes( name ) )?.permalink ?? sourceUrl );
@@ -69,6 +71,7 @@ export function structuredContentIndex( entries: StructuredContentEntry[], route
 	return {
 		schema: CONTENT_INDEX_SCHEMA,
 		...(products.length ? { products } : {}),
+		...(products.length && categories.length ? { product_categories: categories } : {}),
 		posts,
 		terms,
 		redirects: [ ...posts.map( post => ( { from: post.permalink, to: post.path } ) ), ...terms.map( term => ( { from: term.sourceUrl, to: term.path } ) ) ],

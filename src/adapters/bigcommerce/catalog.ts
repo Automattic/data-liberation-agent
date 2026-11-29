@@ -1,5 +1,5 @@
 import * as cheerio from 'cheerio';
-import type { StructuredContentEntry, StructuredContentSource } from '../../platform/types.js';
+import type { CatalogCategory, StructuredContentEntry, StructuredContentSource } from '../../platform/types.js';
 import type { ProductRow } from '../../lib/product-row.js';
 import { safeFetch } from '../../lib/media-fetch/safe-fetch.js';
 import { describesPage, list, object, type JsonLdNode } from '../product-jsonld.js';
@@ -138,8 +138,9 @@ const runPool = async <T>(items: T[], task: (item: T) => Promise<void>) => {
  * product page's breadcrumb shows one category path; the listings are what
  * enumerate every category a product appears in.
  */
-async function listingCategories(origin: string, options: Options, diagnostics: Diagnostic[]): Promise<Map<string, string[][]>> {
+async function listingCategories(origin: string, options: Options, diagnostics: Diagnostic[]): Promise<{ trails: Map<string, string[][]>; categories: CatalogCategory[] }> {
 	const trails = new Map<string, string[][]>();
+	const categories: CatalogCategory[] = [];
 	await runPool(await sitemapUrls(origin, 'categories', options, diagnostics), async categoryUrl => {
 		const seen = new Set<string>();
 		for (let page = 1; page <= MAX_LISTING_PAGES; page++) {
@@ -166,11 +167,12 @@ async function listingCategories(origin: string, options: Options, diagnostics: 
 				} catch { /* Not a URL. */ }
 			});
 			if (!trail.length) return;
+			if (page === 1) categories.push({ path: trail, source_route: new URL(categoryUrl).pathname });
 			for (const path of seen) trails.set(path, [...(trails.get(path) ?? []), trail]);
 			if (seen.size === before || !$('.pagination-item--next a[href]').length) return;
 		}
 	});
-	return trails;
+	return { trails, categories };
 }
 
 /** Every published product, read from the products sitemap and each product's server document. */
@@ -178,7 +180,7 @@ export async function enumerateBigcommerceProducts(sourceUrl: string, options: O
 	const origin = new URL(sourceUrl).origin;
 	const diagnostics: Diagnostic[] = [];
 	const urls = await sitemapUrls(origin, 'products', options, diagnostics);
-	const listed = await listingCategories(origin, options, diagnostics);
+	const { trails: listed, categories } = await listingCategories(origin, options, diagnostics);
 	const entries: StructuredContentEntry[] = [];
 	await runPool(urls, async url => {
 		try {
@@ -204,7 +206,8 @@ export async function enumerateBigcommerceProducts(sourceUrl: string, options: O
 	// Concurrent completion order is arbitrary; keep the sitemap's order.
 	const order = new Map(urls.map((url, index) => [url, index]));
 	entries.sort((a, b) => order.get(a.permalink)! - order.get(b.permalink)!);
-	return { entries, diagnostics };
+	categories.sort((a, b) => a.source_route.localeCompare(b.source_route));
+	return { entries, categories, diagnostics };
 }
 
 /**

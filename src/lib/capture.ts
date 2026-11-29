@@ -979,7 +979,7 @@ async function runCaptureWebsite(
 	const { exportWebsiteCapture } = await import( './capture-export.js' );
 	const { precollectCapturedRoutes } = await import( './capture-export-parallel.js' );
 	const exportOptions: import( './capture-export.js' ).ExportCaptureOptions = {
-		...( contentSource && contentEntries.length ? { structuredContent: { source: contentSource, entries: contentEntries } } : {} ),
+		...( contentSource && contentEntries.length ? { structuredContent: { source: contentSource, entries: contentEntries, categories: structuredContent?.categories } } : {} ),
 		outputDir,
 		sourceUrl,
 		platform: detection.platform,

@@ -152,8 +152,16 @@ export interface StructuredContentEntry {
 	image?: string;
 }
 
+/** A catalog category's trail of names, root first, and the source route that lists it. */
+export interface CatalogCategory {
+	path: string[];
+	source_route: string;
+}
+
 export interface StructuredContentEnumeration {
 	entries: StructuredContentEntry[];
+	/** Every catalog category the source lists, including those without captured pages. */
+	categories?: CatalogCategory[];
 	diagnostics: Array< { code: string; url: string; reason: string } >;
 }
 
