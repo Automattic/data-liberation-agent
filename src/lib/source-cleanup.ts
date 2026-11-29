@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from './browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { documentRequestUrl } from './url/route-key.js';
 import { detectHosts, hostResidue } from '../platform/host.js';
@@ -354,17 +355,7 @@ export function installCleanupInPage(args: { policy: CleanupPolicy; recovered?: 
     }
     return false;
   };
-  const selectorFor = (node: Element) => {
-    const parts: string[] = [];
-    let current: Element | null = node;
-    while (current && parts.length < 6) {
-      if (current.id) { parts.unshift(`#${CSS.escape(current.id.slice(0, 120))}`); break; }
-      const siblings: Element[] = current.parentElement ? [...current.parentElement.children] : [];
-      parts.unshift(`${current.tagName.toLowerCase()}:nth-child(${siblings.indexOf(current) + 1})`);
-      current = current.parentElement;
-    }
-    return parts.join(' > ');
-  };
+  const selectorFor = (node: Element) => window.__dlaPage.selectorPath(node, { index: 'child', id: 'ancestor', maxDepth: 6, maxIdLength: 120 });
   const eligible = (node: Element, rule: CleanupRule) => {
     if (rule.shadowSelector) {
       try { if (!node.shadowRoot?.querySelector(rule.shadowSelector)) return false; }
@@ -562,6 +553,7 @@ const INSTALL_RELOADS = 4;
  * that document to load and installs there. A different document still fails.
  */
 export async function applySourceCleanup(page: Page, policy: CleanupPolicy, opts: { recovered?: boolean } = {}): Promise<CleanupReport> {
+  await ensurePageHelpers(page);
   validateCleanupPolicy(policy);
   const address = documentRequestUrl(page.url());
   for (let reloads = 0; ; reloads++) {

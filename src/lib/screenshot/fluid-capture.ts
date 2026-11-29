@@ -7,6 +7,7 @@
 // replaces the runtime-written inline pixels, which is what lets the liberated
 // copy keep reflowing after that runtime is stripped.
 //
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import { parseClipPath, learnClipPath } from './fluid-clip-path.js';
 import { RUNTIME_STYLE_WRITES_KEY, restoreLoadTimeSheets, type RuntimeStyleWrites } from './runtime-style-writes.js';
 import { VIEWPORT_WORK_KEY, observeViewportWork, type ViewportWork } from './viewport-work.js';
@@ -281,7 +282,7 @@ export async function reserveSweep(
  */
 export function templateSignatures( state: { elements(): HTMLElement[] }, attribute: string ): Record< string, string[] > {
 	const step = ( node: Element, withId: boolean ) => {
-		const position = node.parentElement ? [ ...node.parentElement.children ].filter( sibling => sibling.tagName === node.tagName ).indexOf( node ) : 0;
+		const position = node.parentElement ? window.__dlaPage.nthOfType( node ) - 1 : 0;
 		const classes = node === document.body || node === document.documentElement ? [] : [ ...node.classList ];
 		return `${ node.tagName }${ withId && node.id ? `#${ node.id }` : '' }${ classes.sort().map( name => `.${ name }` ).join( '' ) }:${ position }`;
 	};
@@ -610,6 +611,7 @@ async function learnFluidGeometry(
 	}
 	await restoreLoadTimeSheets( page );
 	await bindRuntimeSheets( page );
+	if ( adaptive && options.memo ) await ensurePageHelpers( page );
 	const signatures = adaptive && options.memo ? await baseline.evaluate( templateSignatures, ID_ATTRIBUTE ) : null;
 	// A banded sweep stores band-limited series: only the same band may reuse them.
 	const memoScope = band ? `${ options.document ?? '' }@${ band.min ?? '' }-${ band.max ?? '' }` : options.document ?? '';

@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { BrowserContext, BrowserContextOptions } from 'playwright';
 import { captureTriggeredDialogs } from './interaction-capture.js';
 import { captureSelectableSetStates } from './selectable-set-capture.js';
@@ -374,22 +375,12 @@ function retargetState< T >( state: T, from: string, to: string ): T | null {
  * Without candidates, establish the complete entrypoint rendering evidence.
  */
 export async function readChromeLandmarks( page: Page, mark = false, builderRoots: readonly string[] = [], candidates?: readonly ChromeLandmark[] ): Promise< ChromeLandmark[] > {
+	await ensurePageHelpers(page);
 	await normalizeCaptureState( page );
 	await normalizeGeneratedIds( page );
 	const raw = await page.evaluate( ( { selector, attributes, rootAttribute, mark, builderRoots, signatures, properties } ) => {
 		const skipped = new Set( [ 'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE' ] );
 		const kept = ( element: Element ) => ! skipped.has( element.tagName );
-		const sameTag = ( element: Element ) => Array.from( element.parentElement?.children ?? [] ).filter( sibling => sibling.tagName === element.tagName );
-		const positional = ( element: Element ) => `${ element.tagName.toLowerCase() }:nth-of-type(${ sameTag( element ).indexOf( element ) + 1 })`;
-		const compact = ( element: Element ) => sameTag( element ).length > 1 ? positional( element ) : element.tagName.toLowerCase();
-		const chain = ( element: Element, part: ( element: Element ) => string, stopAtId: boolean ) => {
-			const parts: string[] = [];
-			for ( let node: Element | null = element; node && node !== document.body; node = node.parentElement ) {
-				if ( stopAtId && node.id ) return [ `#${ CSS.escape( node.id ) }`, ...parts ].join( ' > ' );
-				parts.unshift( part( node ) );
-			}
-			return `body > ${ parts.join( ' > ' ) }`;
-		};
 		const landmarks = Array.from( document.querySelectorAll( selector ) )
 			.filter( element => ! element.closest( 'script,style,noscript,template' ) && kept( element ) );
 		const identities = new Map< Element, string >();
@@ -528,7 +519,7 @@ export async function readChromeLandmarks( page: Page, mark = false, builderRoot
 				styles: needsStyles ? elements.map( styleOf ) : [],
 				current,
 				raw: signature,
-				prefixes: [ chain( root, compact, false ), chain( root, positional, false ), chain( root, positional, true ) ],
+				prefixes: [ window.__dlaPage.selectorPath(root, { stop: document.body, prefix: 'body > ', index: 'if-repeated' }), window.__dlaPage.selectorPath(root, { stop: document.body, prefix: 'body > ' }), window.__dlaPage.selectorPath(root, { stop: document.body, prefix: 'body > ', id: 'ancestor' }) ],
 				label: `${ root.tagName.toLowerCase() }${ root.getAttribute( 'role' ) ? `[role=${ root.getAttribute( 'role' ) }]` : '' }${ root.classList[ 0 ] ? `.${ root.classList[ 0 ] }` : '' }`,
 				identity: identities.get( root ),
 				parent: roots.indexOf( root.parentElement?.closest( selector )! ),
@@ -565,7 +556,7 @@ export async function builderChromeRoots( page: Page, states: readonly CapturedD
 			let root = element;
 			while ( root.parentElement && root.parentElement !== document.body && ! root.parentElement.querySelector( content ) ) root = root.parentElement;
 			if ( root.querySelector( selector ) || ! root.classList.length ) continue;
-			const identity = root.tagName.toLowerCase() + Array.from( root.classList ).map( name => `.${ CSS.escape( name ) }` ).join( '' );
+			const identity = root.tagName.toLowerCase() + Array.from( root.classList ).map( name => `.${ window.__dlaPage.cssEscape( name ) }` ).join( '' );
 			if ( document.querySelectorAll( identity ).length === 1 ) roots.add( identity );
 		}
 		return [ ...roots ];

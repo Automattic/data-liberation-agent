@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 // src/lib/replicate/section-extract.ts
 //
 // Two extraction paths, two fidelity levels:
@@ -1379,16 +1380,11 @@ export async function extractFull(
   mediaMap: Record<string, string>,
   timeoutMs = 15_000,
 ): Promise<{ specs: SectionSpec[]; landmarks: SourceLandmark[] }> {
+  await ensurePageHelpers(page);
   const raw = await withEvaluateTimeout(
     page.evaluate(() => {
       // ====== ported helpers (extract.js / extract-section.js) ==============
-      const isVisible = (el: Element): boolean => {
-        if (!el || el.nodeType !== 1) return false;
-        const he = el as unknown as HTMLElement;
-        if (he.offsetParent === null && getComputedStyle(el).position !== 'fixed') return false;
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      };
+      const isVisible = (element: Element) => window.__dlaPage.visible(element, { offsetParentOrFixed: true, display: false, visibility: false });
       // Chrome-bound exclusion for BODY-section candidates. A header's mega-menu
       // dropdown (e.g. Shopify Dawn's #MegaMenu-Content-N) hides via
       // visibility/opacity — NOT display:none — so offsetParent stays non-null and
@@ -1410,10 +1406,7 @@ export async function extractFull(
         isChromeDescendant(el) || isHiddenOverlay(el);
       const selectorPartsOf = (el: Element) => {
         const tag = el.tagName.toLowerCase();
-        let nth = 1;
-        for (let s = el.previousElementSibling; s; s = s.previousElementSibling) {
-          if (s.tagName.toLowerCase() === tag) nth++;
-        }
+        const nth = window.__dlaPage.nthOfType(el, 'lowercase');
         return { tag, id: (el as HTMLElement).id || null, classes: Array.from(el.classList), nthOfType: nth };
       };
       const absTop = (el: Element): number => {
@@ -2358,7 +2351,7 @@ export async function extractFull(
               let labelText = '';
               const fid = fe.getAttribute('id');
               if (fid) {
-                const lab = document.querySelector(`label[for="${CSS.escape(fid)}"]`);
+                const lab = document.querySelector(`label[for="${window.__dlaPage.cssEscape(fid)}"]`);
                 if (lab) labelText = (lab.textContent || '').replace(/\s+/g, ' ').trim();
               }
               if (!labelText) {

@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 // src/lib/fidelity/dialog-probe.ts
 //
 // Click candidate dialog triggers on a live page and report which opened.
@@ -16,6 +17,7 @@ import type { DialogProbe } from './score.js';
  * aria-label after its first toggle.
  */
 export async function probeDialogs( page: Page ): Promise< DialogProbe[] > {
+	await ensurePageHelpers(page);
 	// A synthetic summary click can both fail to open its native details and
 	// activate a different delegated menu that intercepts the later real click.
 	// Probe summaries with the same trusted pointer a visitor uses, first.
@@ -26,7 +28,7 @@ export async function probeDialogs( page: Page ): Promise< DialogProbe[] > {
 				const style = getComputedStyle( element );
 				return {
 					index,
-					shown: rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden',
+					shown: window.__dlaPage.visible(element, {}, { rect, style }),
 					disabled: element.getAttribute( 'aria-disabled' ) === 'true',
 					label: ( element.getAttribute( 'aria-label' ) || element.getAttribute( 'data-blocks-engine-capture-disclosure-label' ) ||
 						element.querySelector( '[data-blocks-engine-capture-disclosure-label]' )?.getAttribute( 'data-blocks-engine-capture-disclosure-label' ) ||
@@ -58,11 +60,7 @@ export async function probeDialogs( page: Page ): Promise< DialogProbe[] > {
 		summaryProbes.push( { label, opened } );
 	}
 	const probes = ( await page.evaluate( `(async () => {
-			const isShown = (element) => {
-				const rect = element.getBoundingClientRect();
-				const style = getComputedStyle(element);
-				return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
-			};
+			const isShown = (element) => window.__dlaPage.visible(element);
 			const openCount = () =>
 				[...document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]')].filter(isShown).length;
 			const triggers = [...document.querySelectorAll('button,a[aria-haspopup],summary,[aria-expanded]')]

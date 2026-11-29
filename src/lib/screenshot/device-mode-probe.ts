@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import { installResourceReplay, type CapturedResourceStore } from './resource-capture.js';
 import { attributeSourceDevice, categorizeSourceContext, getSourceResponse, sourceDocumentHtml } from '../browser-kit/source-traffic.js';
 import { createSourceContext } from '../browser-kit/index.js';
@@ -37,13 +38,10 @@ export async function probePhoneOnlyChrome(
 	roots: readonly string[],
 	phone: { width: number; height: number }
 ): Promise< CapturedDialogInteraction[] > {
+	await ensurePageHelpers(page);
 	const marks = [ CHROME_ROOT_ATTRIBUTE, DESKTOP_CONTROL_ATTRIBUTE ];
 	const concealed = await page.evaluate( ( { roots, rootAttribute, desktopAttribute, reusedAttribute } ) => {
-		const shown = ( element: Element ) => {
-			const rect = element.getBoundingClientRect();
-			const style = getComputedStyle( element );
-			return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
-		};
+		const shown = (element: Element) => window.__dlaPage.visible(element);
 		const control = 'button,summary,[role="button"],[aria-controls],[aria-expanded],[aria-haspopup]';
 		let hidden = 0;
 		for ( const selector of roots ) {

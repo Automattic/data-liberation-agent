@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { documentCanScroll, settleDocument } from './page-helpers.js';
 import { orElse } from '../failure-class.js';
@@ -344,56 +345,11 @@ async function settledSnapshot( page: Page ): Promise< ContainerSnapshot[] > {
 }
 
 async function snapshotContainers( page: Page ): Promise< ContainerSnapshot[] > {
+	await ensurePageHelpers(page);
 	return page.evaluate(
 		( { maxContainers, maxStyleTargets, band } ) => {
-			const cssEscape = ( value: string ) =>
-				globalThis.CSS?.escape
-					? globalThis.CSS.escape( value )
-					: value.replace( /[^a-zA-Z0-9_-]/g, '\\$&' );
-			const bodyRootedSelector = ( element: Element ): string => {
-				if ( element.id ) return `#${ cssEscape( element.id ) }`;
-				const parts: string[] = [];
-				for (
-					let node: Element | null = element;
-					node && node !== document.body;
-					node = node.parentElement
-				) {
-					const tag = node.tagName.toLowerCase();
-					const siblings = node.parentElement
-						? Array.from( node.parentElement.children ).filter(
-								( sibling ) => sibling.tagName === node!.tagName
-						  )
-						: [];
-					parts.unshift(
-						siblings.length > 1
-							? `${ tag }:nth-of-type(${ siblings.indexOf( node ) + 1 })`
-							: tag
-					);
-				}
-				return `body > ${ parts.join( ' > ' ) }`;
-			};
-			const relativeSelector = ( root: Element, element: Element ): string => {
-				if ( element.id ) return `#${ cssEscape( element.id ) }`;
-				const parts: string[] = [];
-				for (
-					let node: Element | null = element;
-					node && node !== root;
-					node = node.parentElement
-				) {
-					const tag = node.tagName.toLowerCase();
-					const siblings = node.parentElement
-						? Array.from( node.parentElement.children ).filter(
-								( sibling ) => sibling.tagName === node!.tagName
-						  )
-						: [];
-					parts.unshift(
-						siblings.length > 1
-							? `${ tag }:nth-of-type(${ siblings.indexOf( node ) + 1 })`
-							: tag
-					);
-				}
-				return parts.join( ' > ' );
-			};
+			const bodyRootedSelector = (element: Element) => window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ', id: 'target', index: 'if-repeated', escape: 'punctuation' });
+			const relativeSelector = (root: Element, element: Element) => window.__dlaPage.selectorPath(element, { stop: root, id: 'target', index: 'if-repeated', escape: 'punctuation' });
 
 			const inBand = ( element: Element ): boolean => {
 				const rect = element.getBoundingClientRect();
