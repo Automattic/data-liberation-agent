@@ -3,7 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as fetching from './media-fetch/safe-fetch.js';
-import { enqueueMedia, readMediaQueue, runMediaQueue } from './media-queue.js';
+import { enqueueMedia } from './media-queue.js';
+// The job runs through the package entry, as library callers of `captureWebsite` run it.
+import { readMediaQueue, runMediaQueue } from '../index.js';
 
 const PNG = Buffer.from( [ 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3 ] );
 const response = ( url: string, status: number, headers: Record< string, string > = {}, body = PNG ) =>
