@@ -16,28 +16,15 @@ ${bc ? `<script type="text/javascript"> var BCData = ${JSON.stringify({ product_
 </head><body><ol class="breadcrumbs"><li class="breadcrumb"><a href="/">Home</a></li><li class="breadcrumb"><a href="/shop/">Shop</a></li>
 <li class="breadcrumb"><a href="/shop/power/">Power Supplies</a></li><li class="breadcrumb is-active">${name}</li></ol>
 <a data-image-gallery-item href="https://cdn.store.example/1280/${slug}.jpg"></a><a data-image-gallery-item href="https://cdn.store.example/1280/${slug}-back.jpg"></a>
-<form><input type="hidden" name="product_id" value="${slug.length}"><div data-product-option-change>${options}</div></form>
+<form data-product-option-change>${options}</form>
 <div class="tab-content is-active" id="tab-description"><ul><li>Wattage=750W</li></ul><p>Refurbished.</p></div></body></html>`;
-
-// A required priced select; the merchant's label claims +$5 but the store charges +$7.
-const memory = `<div class="form-field" data-product-attribute="set-select"><label class="form-label">Memory: <small>*</small></label>
-<select name="attribute[42]" required><option value="">Choose Options</option><option data-product-attribute-value="1" value="1" selected data-default>None</option>
-<option data-product-attribute-value="2" value="2">8GB [+$5]</option></select></div>`;
-// Storefront price endpoint, keyed by product id (the slug length in this fixture).
-const quote = (url: URL) => {
-	const chosen = url.searchParams.get('attribute[42]') === '2';
-	const product = url.pathname.split('/').pop();
-	const price = product === '7' ? (chosen ? 17 : 10) : (chosen ? 35 : 30);
-	return Response.json({ data: { price: { without_tax: { value: price } }, v3_variant_id: product === '11' && chosen ? 9 : 1, sku: null } });
-};
 
 it('reads every sitemap product into catalog rows with description, price, stock, category and gallery', async () => {
 	const pages: Record<string, string> = {
 		'/shop/psu-750/': page('psu-750', { name: 'PSU 750W', price: '81', availability: 'InStock',
 			bc: { sku: 'PSU-750', instock: true, price: { without_tax: { value: 81, currency: 'USD' }, non_sale_price_without_tax: { value: 99 } } } }),
 		'/shop/psu-495/': page('psu-495', { name: 'PSU 495W', price: '40.5', availability: 'OutOfStock' }),
-		'/shop/ram-kit/': page('ram-kit', { name: 'RAM kit', price: '10', availability: 'InStock', options: memory }),
-		'/shop/drive-sized/': page('drive-sized', { name: 'Sized drive', price: '30', availability: 'InStock', options: memory }),
+		'/shop/ram-kit/': page('ram-kit', { name: 'RAM kit', price: '10', availability: 'InStock', options: '<div data-product-attribute="set-select"><select required></select></div>' }),
 		'/shop/board/': page('board', { name: 'System board', price: '25', availability: 'InStock', options: '<div data-product-attribute="input-text"><input type="text"></div>' }),
 	};
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
@@ -45,16 +32,15 @@ it('reads every sitemap product into catalog rows with description, price, stock
 		if (url.pathname === '/xmlsitemap.php') return url.searchParams.get('page') === '1'
 			? new Response(`<urlset>${Object.keys(pages).map(path => `<url><loc>${source.slice(0, -1)}${path}</loc></url>`).join('')}<url><loc>https://other.example/x/</loc></url></urlset>`, { headers: { 'Content-Type': 'text/xml' } })
 			: new Response('', { status: 404 });
-		if (url.pathname.startsWith('/remote/v1/product-attributes/')) return quote(url);
 		return pages[url.pathname] ? new Response(pages[url.pathname], { headers: { 'Content-Type': 'text/html' } }) : new Response('', { status: 404 });
 	}));
 	const result = await enumerateBigcommerceProducts(source, { governors: new SourceRequestGovernors() });
 	expect(result.diagnostics).toEqual(expect.arrayContaining([
-		expect.objectContaining({ code: 'product_row_omitted', url: `${source}shop/drive-sized/`, reason: 'Product variant options need variant rows' }),
+		expect.objectContaining({ code: 'product_row_omitted', url: `${source}shop/ram-kit/`, reason: 'Product options need variant evidence' }),
 		expect.objectContaining({ code: 'product_modifier_not_carried', url: `${source}shop/board/` }),
 	]));
 	expect(result.diagnostics).toHaveLength(2);
-	expect(result.entries.map(entry => entry.slug)).toEqual(['psu-750', 'psu-495', 'ram-kit', 'board']);
+	expect(result.entries.map(entry => entry.slug)).toEqual(['psu-750', 'psu-495', 'board']);
 
 	mkdirSync('.tmp-test', { recursive: true });
 	const directory = mkdtempSync(join(process.cwd(), '.tmp-test/bigcommerce-catalog-'));
@@ -70,8 +56,6 @@ it('reads every sitemap product into catalog rows with description, price, stock
 		expect(products[1]).toMatchObject({ slug: 'psu-495', regular_price: '40.50', stock_status: 'outofstock', source_route: '/shop/psu-495/' });
 		expect(products[1]).not.toHaveProperty('sale_price');
 		expect(products[1]).not.toHaveProperty('sku');
-		expect(products[2]).toMatchObject({ slug: 'ram-kit', regular_price: '10.00', options: [{ key: '42', label: 'Memory', required: true,
-			choices: [{ key: '1', label: 'None', price_delta: '0.00', default: true }, { key: '2', label: '8GB [+$5]', price_delta: '7.00' }] }] });
 	} finally {
 		rmSync(directory, { recursive: true, force: true });
 	}
