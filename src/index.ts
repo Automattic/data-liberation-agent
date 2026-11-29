@@ -33,6 +33,10 @@ export { inspectSource, InspectError, INSPECTION_SCHEMA_VERSION } from './lib/in
 export type { AssetRecord, AssetReference, ImageAssetRecord, ImageAssetReference } from './lib/image-assets.js';
 export { captureWebsite, UnsupportedCapturePlatformError, IncompleteCaptureError, SourceHasNoContentError, isUsableCapture, USABLE_PARTIAL_CAPTURE_POLICY, DEFAULT_CAPTURE_TIME_BUDGET_MS, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_TOTAL_BYTES, DEFAULT_MAX_FILES } from './lib/capture.js';
 export type { CaptureOptions, CaptureResult, CaptureProgress, CaptureDependencies, UnresolvedAnchor, MissingRoute, RouteLimit } from './lib/capture.js';
+// Media is its own stage after the export (docs/media-stage.md); a library
+// caller of `captureWebsite` runs it the way `data-liberation <url>` does.
+export { readMediaQueue, runMediaQueue } from './lib/media-queue.js';
+export type { MediaQueue, MediaQueueEntry, MediaJobOptions, MediaJobReport } from './lib/media-queue.js';
 export type { HttpCaptureOptions } from './lib/capture-http.js';
 export { acquireHttpDocuments } from './lib/http-acquisition.js';
 export type { HttpAcquisitionOptions, AcquiredHttpDocument } from './lib/http-acquisition.js';
