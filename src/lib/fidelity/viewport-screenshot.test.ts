@@ -53,6 +53,35 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		expect( [ ...raster.data.subarray( ( 150 * 400 + 200 ) * 4, ( 150 * 400 + 200 ) * 4 + 4 ) ] ).toEqual( [ 200, 40, 90, 255 ] );
 		expect( await page.evaluate( () => [ ...document.images ].map( image => image.getAttribute( 'decoding' ) ) ) ).toEqual( [ 'async', 'auto', null ] );
 	}, 30_000 );
+	it( 'keeps each responsive image on its selected candidate while the full-page frame resizes', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 390, height: 300 } } );
+		const solid = ( rgb: number[] ) => {
+			const png = new PNG( { width: 4, height: 4 } );
+			for ( let i = 0; i < png.data.length; i += 4 ) png.data.set( [ ...rgb, 255 ], i );
+			return PNG.sync.write( png );
+		};
+		// Served over HTTP: Chromium treats data: candidates as already cached and
+		// prefers the denser one, which would hide the selection under test.
+		const srcset = 'http://fixture.test/narrow.png 4w, http://fixture.test/wide.png 8w';
+		const files: Record<string, { body: Buffer | string; contentType: string }> = {
+			'/': { contentType: 'text/html', body: `<style>body{margin:0}img{display:block;width:390px;height:300px}main{height:2000px}</style>
+				<img sizes="(width: 390px) 4px, 8px" srcset="${ srcset }"><main></main>` },
+			'/narrow.png': { contentType: 'image/png', body: solid( [ 200, 40, 90 ] ) },
+			'/wide.png': { contentType: 'image/png', body: solid( [ 20, 160, 60 ] ) },
+		};
+		await page.route( 'http://fixture.test/**', route => route.fulfill( files[ new URL( route.request().url() ).pathname ]! ) );
+		await page.goto( 'http://fixture.test/' );
+		await page.evaluate( () => document.images[ 0 ]!.decode() );
+		// An exact-width size condition (a reference-width rendition) holds for the
+		// visitor's viewport but not while CDP lays the page out beyond it.
+		expect( await page.evaluate( () => document.images[ 0 ]!.currentSrc ) ).toBe( 'http://fixture.test/narrow.png' );
+		// A visitor's cache usually already holds the other rendition, so the
+		// reselection can paint in the captured frame instead of losing the race.
+		await page.evaluate( () => { const wide = new Image(); wide.src = 'http://fixture.test/wide.png'; return wide.decode(); } );
+		const raster = PNG.sync.read( await captureFullPageScreenshot( page ) );
+		expect( [ ...raster.data.subarray( ( 150 * 390 + 195 ) * 4, ( 150 * 390 + 195 ) * 4 + 4 ) ] ).toEqual( [ 200, 40, 90, 255 ] );
+		expect( await page.evaluate( () => [ document.images[ 0 ]!.getAttribute( 'sizes' ), document.images[ 0 ]!.getAttribute( 'srcset' ) ] ) ).toEqual( [ '(width: 390px) 4px, 8px', srcset ] );
+	}, 30_000 );
 	it( 'captures desktop CSS dimensions with the fractional capture DPR', async ({ newPage }) => {
 
 		{
