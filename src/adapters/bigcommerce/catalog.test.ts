@@ -59,8 +59,8 @@ it('reads every sitemap product into catalog rows with description, price, stock
 		for (const folder of ['html', 'screenshots', 'resources']) mkdirSync(join(directory, folder));
 		writeFileSync(join(directory, 'html/home.html'), '<!doctype html><html><head><title>Store</title></head><body>Store</body></html>');
 		writeFileSync(join(directory, 'screenshots/manifest.json'), JSON.stringify({ version: 1, entries: { [source]: { html: 'html/home.html' } } }));
-		exportWebsiteCapture({ outputDir: directory, sourceUrl: source, platform: 'bigcommerce', summary: {}, failures: [], structuredContent: { source: bigcommerceStructuredContent, entries: result.entries } });
-		const { products } = JSON.parse(readFileSync(join(directory, 'website/content-index.json'), 'utf8'));
+		exportWebsiteCapture({ outputDir: directory, sourceUrl: source, platform: 'bigcommerce', summary: {}, failures: [], structuredContent: { source: bigcommerceStructuredContent, entries: result.entries, categories: result.categories } });
+		const { products, product_categories } = JSON.parse(readFileSync(join(directory, 'website/content-index.json'), 'utf8'));
 		expect(products[0]).toMatchObject({ name: 'PSU 750W', slug: 'psu-750', description: '<ul><li>Wattage=750W</li></ul><p>Refurbished.</p>', currency: 'USD',
 			category: 'Power Supplies', category_paths: [['Shop', 'Power Supplies']], brands: ['APC'], regular_price: '99.00', sale_price: '81.00', sku: 'PSU-750', stock_status: 'instock' });
 		// Uncaptured products still carry their storefront route for link resolution.
@@ -69,6 +69,8 @@ it('reads every sitemap product into catalog rows with description, price, stock
 		expect(products[3]).toMatchObject({ slug: 'board', category_paths: [['Shop', 'Power Supplies'], ['Shop', 'Servers']] });
 		// The root listing's trail is already the start of the product's own path.
 		expect(products[0].category_paths).toEqual([['Shop', 'Power Supplies']]);
+		// Every listed category keeps its storefront route, captured or not.
+		expect(product_categories).toEqual([{ path: ['Shop'], source_route: '/shop/' }, { path: ['Shop', 'Servers'], source_route: '/shop/servers/' }]);
 		expect(products[1]).not.toHaveProperty('sale_price');
 		expect(products[1]).not.toHaveProperty('sku');
 	} finally {
