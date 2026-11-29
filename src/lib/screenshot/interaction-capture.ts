@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page, Request } from 'playwright';
 import { randomUUID } from 'node:crypto';
 import { PORTABLE_WIDGET_OWNERSHIP_SOURCE } from './portable-widget-ownership.js';
@@ -35,6 +36,7 @@ export interface CapturedRouteNavigation {
 
 /** Observe the result of clicking visible navigation buttons, never infer a route from a label. */
 export async function captureRouteNavigation( page: Page, sourceUrl: string, options: { skip?: string } = {} ): Promise< CapturedRouteNavigation[] > {
+	await ensurePageHelpers(page);
 	const candidates = await page.evaluate( ( { limit, skip, runtimeRoots }: { limit: number; skip?: string; runtimeRoots: string } ) => {
 		const runtimeOwned = new Function( 'return (' + runtimeRoots + ')' )() as (element: Element) => boolean;
 		return Array.from( document.querySelectorAll< HTMLButtonElement >( 'header button,[role="banner"] button,nav button,[role="navigation"] button' ) )
@@ -48,13 +50,8 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 					! button.matches( '[aria-haspopup],[aria-expanded],[aria-controls],[role="tab"],[aria-pressed]' ) &&
 					! button.querySelector( 'a' );
 			} ).slice( 0, limit ).map( button => {
-				const parts: string[] = [];
-				for ( let node: Element | null = button; node && node !== document.body; node = node.parentElement ) {
-					const siblings = Array.from( node.parentElement?.children ?? [] ).filter( sibling => sibling.tagName === node!.tagName );
-					parts.unshift( `${ node.tagName.toLowerCase() }:nth-of-type(${ siblings.indexOf( node ) + 1 })` );
-				}
 				return {
-					selector: `body > ${ parts.join( ' > ' ) }`,
+					selector: window.__dlaPage.selectorPath(button, { stop: document.body, prefix: 'body > ' }),
 					...( button.id ? { id: button.id } : {} ),
 					label: ( button.getAttribute( 'aria-label' ) || button.textContent || '' ).replace( /\s+/g, ' ' ).trim(),
 					siblings: Array.from( button.parentElement?.children ?? [] ).filter( child => child.tagName === 'BUTTON' )
@@ -274,6 +271,7 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 	restored: boolean;
 	dismissal?: { selector: string; action: 'click' | 'keyboard' };
 } > {
+	await ensurePageHelpers(page);
 	await rememberBaselinePanels( page );
 	await markVisibleBeforeActivation( page );
 	await rememberDropdownAncestors( page, selector );
@@ -289,7 +287,7 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 	trigger.selector = selector;
 	const baselinePanel = await page.locator( selector ).evaluate( element => {
 		const id = element.getAttribute( 'aria-controls' );
-		return id ? '#' + CSS.escape( id ) : undefined;
+		return id ? '#' + window.__dlaPage.cssEscape( id ) : undefined;
 	} );
 	await activateTrigger( page, selector, async () => {
 		if ( baselinePanel ) await panelFootprintRestored( page, baselinePanel, true );
@@ -338,6 +336,7 @@ export async function captureTriggeredDialogs(
 	sourceUrl: string,
 	options: { skip?: string; navigationSkip?: string } = {}
 ): Promise< InteractionStatesReport > {
+	await ensurePageHelpers(page);
 	const viewport = page.viewportSize() ?? { width: 0, height: 0 };
 	// The page's resting root classes, before any probe clicks a control.
 	const pageRoots = await rootClasses( page ).catch( orElse( undefined ) );
@@ -351,46 +350,13 @@ export async function captureTriggeredDialogs(
 	const triggers = ( await page.evaluate( ( { limit, popupTypes, plainLimit, navLimit, skip, runtimeRoots }: { limit: number; popupTypes: string[]; plainLimit: number; navLimit: number; skip?: string; runtimeRoots: string } ) => {
 		const runtimeOwned = new Function( 'return (' + runtimeRoots + ')' )() as (element: Element) => boolean;
 		const owned = ( element: Element ): boolean => runtimeOwned( element ) || skip !== undefined && element.matches( skip );
-		const visible = ( element: Element ): boolean => {
-			const rect = element.getBoundingClientRect();
-			const style = getComputedStyle( element );
-			return (
-				rect.width > 0 &&
-				rect.height > 0 &&
-				style.display !== 'none' &&
-				style.visibility !== 'hidden' &&
-				Number.parseFloat( style.opacity || '1' ) > 0.1
-			);
-		};
-		const cssEscape = ( value: string ) =>
-			globalThis.CSS?.escape
-				? globalThis.CSS.escape( value )
-				: value.replace( /[^a-zA-Z0-9_-]/g, '\\$&' );
-		const sourceSelector = ( element: Element ): string => {
-			if ( element.id ) return `#${ cssEscape( element.id ) }`;
-			const parts: string[] = [];
-			for (
-				let node: Element | null = element;
-				node && node !== document.body;
-				node = node.parentElement
-			) {
-				const tag = node.tagName.toLowerCase();
-				const siblings = node.parentElement
-					? Array.from( node.parentElement.children ).filter(
-							( sibling ) => sibling.tagName === node!.tagName
-					  )
-					: [];
-				parts.unshift(
-					siblings.length > 1 ? `${ tag }:nth-of-type(${ siblings.indexOf( node ) + 1 })` : tag
-				);
-			}
-			return `body > ${ parts.join( ' > ' ) }`;
-		};
+		const visible = (element: Element) => window.__dlaPage.visible(element, { opacity: 'own' });
+		const sourceSelector = (element: Element) => window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ', id: 'target', index: 'if-repeated', escape: 'punctuation' });
 		const probeTriggers = new Map< string, Element >();
 		( globalThis as typeof globalThis & { __dlaProbeTriggers?: Map< string, Element > } ).__dlaProbeTriggers = probeTriggers;
 		const probeSelector = ( element: Element, index: number ): string => {
 			if ( ! element.id ) element.setAttribute( 'data-lib-interaction-trigger', String( index ) );
-			const selector = element.id ? `#${ cssEscape( element.id ) }` : `[data-lib-interaction-trigger="${ index }"]`;
+			const selector = element.id ? `#${ window.__dlaPage.cssEscape(element.id, 'punctuation') }` : `[data-lib-interaction-trigger="${ index }"]`;
 			probeTriggers.set( selector, element );
 			return selector;
 		};
@@ -410,9 +376,7 @@ export async function captureTriggeredDialogs(
 			if ( ( element.textContent ?? '' ).replace( /\s+/g, '' ).length === 0 ) return false;
 			// Scroll-reveal sections start at opacity 0 until scrolled into view; the probe
 			// click scrolls them in, so only layout presence is required here.
-			const rect = element.getBoundingClientRect();
-			const style = getComputedStyle( element );
-			return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+			return window.__dlaPage.visible( element );
 		};
 		// A navigation item that is a button rather than a link opens a panel of
 		// links (React-state dropdowns). It declares no popup semantics, so it is
@@ -866,26 +830,10 @@ function triggerRecord( trigger: TriggerDescriptor ): CapturedDialogInteraction[
 async function visibleDialogSelectors( page: Page ): Promise< string[] > {
 	return page.evaluate(
 		( { surfaceSelector, semanticSelector }: { surfaceSelector: string; semanticSelector: string } ) => {
-			const visible = ( element: Element ): boolean => {
-				const rect = element.getBoundingClientRect();
-				const style = getComputedStyle( element );
-				let opacity = Number.parseFloat( style.opacity || '1' );
-				for ( let ancestor = element.parentElement; ancestor && opacity > 0.1; ancestor = ancestor.parentElement ) {
-					opacity *= Number.parseFloat( getComputedStyle( ancestor ).opacity || '1' );
-				}
-				return (
-					rect.width > 0 &&
-					rect.height > 0 &&
-					style.display !== 'none' &&
-					style.visibility !== 'hidden' &&
-					opacity > 0.1
-				);
-			};
+			const visible = (element: Element) => window.__dlaPage.visible(element, { opacity: 'ancestors' });
 			const selector = ( element: Element, index: number ): string => {
 				if ( element.id ) {
-					const id = globalThis.CSS?.escape
-						? globalThis.CSS.escape( element.id )
-						: element.id.replace( /[^a-zA-Z0-9_-]/g, '\\$&' );
+					const id = window.__dlaPage.cssEscape(element.id, 'punctuation');
 					return `#${ id }`;
 				}
 				return `dialog-candidate:${ index }`;
@@ -905,21 +853,14 @@ async function visibleDialogSelectors( page: Page ): Promise< string[] > {
 async function visibleSemanticDialogs( page: Page ): Promise< DialogDescriptor[] > {
 	return page.evaluate( ( { limit, runtimeRoots }: { limit: number; runtimeRoots: string } ) => {
 		const runtimeOwned = new Function( 'return (' + runtimeRoots + ')' )() as (element: Element) => boolean;
-		const visible = ( element: Element ): boolean => {
-			const rect = element.getBoundingClientRect();
-			const style = getComputedStyle( element );
-			return rect.width > 0 && rect.height > 0 && style.display !== 'none' &&
-				style.visibility !== 'hidden' && Number.parseFloat( style.opacity || '1' ) > 0.1;
-		};
-		const cssEscape = ( value: string ) => globalThis.CSS?.escape
-			? globalThis.CSS.escape( value ) : value.replace( /[^a-zA-Z0-9_-]/g, '\\$&' );
+		const visible = (element: Element) => window.__dlaPage.visible(element, { opacity: 'own' });
 		return Array.from( document.querySelectorAll( 'dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]' ) )
 			.filter( element => !runtimeOwned( element ) )
 			.filter( visible )
 			.slice( 0, limit )
 			.map( ( dialog, index ) => {
 				const selector = dialog.id
-					? `#${ cssEscape( dialog.id ) }`
+					? `#${ window.__dlaPage.cssEscape(dialog.id, 'punctuation') }`
 					: `[data-lib-initial-dialog="${ index }"]`;
 				if ( !dialog.id ) dialog.setAttribute( 'data-lib-initial-dialog', String( index ) );
 				const clone = dialog.cloneNode( true ) as Element;
@@ -954,11 +895,7 @@ async function clickAuthoredCloseControl( page: Page, dialogSelector: string ): 
 		if ( ! dialog ) return undefined;
 		const named = '[aria-label*="close" i],[title*="close" i],button[class*="close" i],[data-dismiss],[data-close],[data-testid*="close" i]';
 		const label = ( element: Element ) => ( element.getAttribute( 'aria-label' ) || element.getAttribute( 'title' ) || element.textContent || '' ).replace( /\s+/g, ' ' ).trim();
-		const shown = ( element: Element ) => {
-			const rect = element.getBoundingClientRect();
-			const style = getComputedStyle( element );
-			return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
-		};
+		const shown = ( element: Element ) => window.__dlaPage.visible( element );
 		const pointer = ( element: Element ) => getComputedStyle( element ).cursor === 'pointer';
 		const control = Array.from( dialog.querySelectorAll( '*' ) ).find( element => shown( element ) && (
 			element.matches( named ) ||
@@ -995,13 +932,11 @@ async function findCloseControl(
 		const control = Array.from( dialog.querySelectorAll(
 			'[aria-label*="close" i],[title*="close" i],button[class*="close" i],[data-dismiss],[data-testid*="close" i]'
 		) ).find( ( element ) => {
-			const rect = element.getBoundingClientRect();
-			const style = getComputedStyle( element );
-			return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+			return window.__dlaPage.visible( element );
 		} );
 		if ( !control ) return undefined;
 		if ( control.id ) return {
-			selector: `#${ globalThis.CSS?.escape ? globalThis.CSS.escape( control.id ) : control.id }`,
+			selector: `#${ window.__dlaPage.cssEscape(control.id, 'raw') }`,
 			tag: control.tagName.toLowerCase(),
 			...( ( control.getAttribute( 'aria-label' ) || control.textContent?.trim() )
 				? { label: ( control.getAttribute( 'aria-label' ) || control.textContent!.trim() ).slice( 0, 80 ) }
@@ -1091,10 +1026,8 @@ async function rememberBaselinePanels( page: Page ): Promise< void > {
 		const selectors = new WeakMap< Element, string >();
 		selectors.set( document.body, 'body' );
 		for ( const element of document.body.querySelectorAll( '*' ) ) {
-			const siblings = Array.from( element.parentElement!.children ).filter( sibling => sibling.tagName === element.tagName );
-			const tag = element.tagName.toLowerCase();
-			selectors.set( element, element.id ? `#${ CSS.escape( element.id ) }` :
-				`${ selectors.get( element.parentElement! ) } > ${ tag }:nth-of-type(${ siblings.indexOf( element ) + 1 })` );
+			selectors.set( element, element.id ? `#${ window.__dlaPage.cssEscape( element.id ) }` :
+				`${ selectors.get( element.parentElement! ) } > ${ window.__dlaPage.selectorStep(element) }` );
 		}
 		( globalThis as unknown as { __dlaPanelSelectors?: WeakMap< Element, string > } ).__dlaPanelSelectors = selectors;
 	} );
@@ -1122,14 +1055,6 @@ async function markVisibleBeforeActivation( page: Page ): Promise< void > {
 		// Same rule as the post-activation check, including an ancestor's
 		// opacity: a menu faded in by its wrapper was not visible before.
 		const opacityOf = new Map< Element, number >();
-		const effectiveOpacity = ( element: Element ): number => {
-			const known = opacityOf.get( element );
-			if ( known !== undefined ) return known;
-			const own = Number.parseFloat( getComputedStyle( element ).opacity || '1' );
-			const value = own * ( element.parentElement ? effectiveOpacity( element.parentElement ) : 1 );
-			opacityOf.set( element, value );
-			return value;
-		};
 		const inViewport = ( rect: DOMRect ): boolean =>
 			rect.bottom > 0 &&
 			rect.right > 0 &&
@@ -1137,8 +1062,7 @@ async function markVisibleBeforeActivation( page: Page ): Promise< void > {
 			rect.left < window.innerWidth;
 		for ( const element of Array.from( document.body?.querySelectorAll( '*' ) ?? [] ) ) {
 			const rect = element.getBoundingClientRect();
-			const style = getComputedStyle( element );
-			if ( rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden' && effectiveOpacity( element ) > 0.1 ) {
+			if ( window.__dlaPage.visible( element, {}, { rect, opacityCache: opacityOf } ) ) {
 				element.setAttribute( 'data-lib-visible-before', '' );
 				if ( ! inViewport( rect ) ) {
 					element.setAttribute(
@@ -1229,13 +1153,8 @@ async function observeSpontaneousPanelChanges( page: Page ): Promise< void > {
 		const sample = ( baseline = false ) => {
 			for ( const element of Array.from( document.body.querySelectorAll( '*' ) ) ) {
 				const rect = element.getBoundingClientRect();
-				const style = getComputedStyle( element );
-				let opacity = Number.parseFloat( style.opacity || '1' );
-				for ( let ancestor = element.parentElement; ancestor && opacity > 0.1; ancestor = ancestor.parentElement ) {
-					opacity *= Number.parseFloat( getComputedStyle( ancestor ).opacity || '1' );
-				}
 				const state = {
-					visible: rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden' && opacity > 0.1,
+					visible: window.__dlaPage.visible(element, { opacity: 'ancestors' }, { rect }),
 					left: rect.left + window.scrollX,
 					top: rect.top + window.scrollY,
 				};
@@ -1264,28 +1183,10 @@ async function firstNewVisibleDialog(
 ): Promise< DialogDescriptor | undefined > {
 	return page.evaluate( ( { existing, surfaceSelector, semanticSelector, triggerSelector, runtimeRoots, controlledDisclosure }: { existing: string[]; surfaceSelector: string; semanticSelector: string; triggerSelector: string; runtimeRoots: string; controlledDisclosure: boolean } ) => {
 		const runtimeOwned = new Function( 'return (' + runtimeRoots + ')' )() as (element: Element) => boolean;
-		const visible = ( element: Element ): boolean => {
-			if ( runtimeOwned( element ) ) return false;
-			const rect = element.getBoundingClientRect();
-			const style = getComputedStyle( element );
-			// A descendant's own opacity can be 1 while its opening menu is transparent.
-			let opacity = Number.parseFloat( style.opacity || '1' );
-			for ( let ancestor = element.parentElement; ancestor && opacity > 0.1; ancestor = ancestor.parentElement ) {
-				opacity *= Number.parseFloat( getComputedStyle( ancestor ).opacity || '1' );
-			}
-			return (
-				rect.width > 0 &&
-				rect.height > 0 &&
-				style.display !== 'none' &&
-				style.visibility !== 'hidden' &&
-				opacity > 0.1
-			);
-		};
+		const visible = (element: Element) => !runtimeOwned(element) && window.__dlaPage.visible(element, { opacity: 'ancestors' });
 		const selector = ( element: Element, index: number ): string => {
 			if ( element.id ) {
-				const id = globalThis.CSS?.escape
-					? globalThis.CSS.escape( element.id )
-					: element.id.replace( /[^a-zA-Z0-9_-]/g, '\\$&' );
+				const id = window.__dlaPage.cssEscape(element.id, 'punctuation');
 				return `#${ id }`;
 			}
 			return `dialog-candidate:${ index }`;
@@ -1505,13 +1406,7 @@ async function closeCapturedDialog( page: Page, selector: string, triggerSelecto
 		.first();
 	if ( await close.isVisible().catch( orElse( false ) ) ) {
 		const closeSelector = await close.evaluate( element => {
-			const parts: string[] = [];
-			for ( let node: Element | null = element; node && node !== document.body; node = node.parentElement ) {
-				if ( node.id ) { parts.unshift( '#' + CSS.escape( node.id ) ); break; }
-				const siblings = Array.from( node.parentElement?.children ?? [] ).filter( sibling => sibling.tagName === node!.tagName );
-				parts.unshift( `${node.tagName.toLowerCase()}:nth-of-type(${siblings.indexOf( node ) + 1})` );
-			}
-			return parts.join( ' > ' );
+			return window.__dlaPage.selectorPath(element, { stop: document.body, id: 'ancestor' });
 		} );
 		await close.click( { timeout: 1_000 } ).catch( orElse( undefined ) );
 		// Let the authored closing animation restore the baseline before toggling.
@@ -1531,13 +1426,7 @@ async function panelFootprintRestored( page: Page, selector: string, remember = 
 		const state = globalThis as unknown as { __dlaPanelFootprints?: Map<string, Set<Element>> };
 		const baselines = state.__dlaPanelFootprints ??= new Map();
 		const panel = document.querySelector( selector );
-		const visible = new Set( panel ? [ panel, ...panel.querySelectorAll( '*' ) ].filter( node => {
-			const rect = node.getBoundingClientRect();
-			const style = getComputedStyle( node );
-			if ( style.display === 'none' || style.visibility === 'hidden' ) return false;
-			return Math.min( rect.right, innerWidth ) - Math.max( rect.left, 0 ) > 8 &&
-				Math.min( rect.bottom, innerHeight ) - Math.max( rect.top, 0 ) > 8;
-		} ) : [] );
+		const visible = new Set( panel ? [ panel, ...panel.querySelectorAll( '*' ) ].filter( node => window.__dlaPage.visible(node, { geometry: 'viewport-overlap', minSize: 8 }) ) : [] );
 		if ( remember ) baselines.set( selector, visible );
 		const baseline = baselines.get( selector );
 		return !! baseline && baseline.size === visible.size && [ ...visible ].every( node => baseline.has( node ) );
@@ -1550,12 +1439,9 @@ async function panelIntersectsViewport( page: Page, selector: string ): Promise<
 		.first()
 		.evaluate( ( element ) => {
 			return [ element, ...element.querySelectorAll( '*' ) ].some( node => {
-				const rect = node.getBoundingClientRect();
 				const style = getComputedStyle( node );
-				if ( style.display === 'none' || style.visibility === 'hidden' || node !== element && style.position !== 'fixed' ) return false;
-				const width = Math.min( rect.right, window.innerWidth ) - Math.max( rect.left, 0 );
-				const height = Math.min( rect.bottom, window.innerHeight ) - Math.max( rect.top, 0 );
-				return width > 8 && height > 8;
+				return ( node === element || style.position === 'fixed' ) &&
+					window.__dlaPage.visible( node, { geometry: 'viewport-overlap', minSize: 8 }, { style } );
 			} );
 		}, undefined, { timeout: 1_000 } )
 		.catch( orElse( false ) );

@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 // src/lib/fidelity/check.ts
 //
 // Compare a liberated copy against its live source at viewports the capture
@@ -1194,6 +1195,7 @@ async function verifyCapturedRouteTabs(
 	observations: CapturedRouteNavigation[],
 	sources: Map< string, string >
 ): Promise< string[] > {
+	await ensurePageHelpers(page);
 	const sourceRoutes = new Map( [ ...sources ].map( ( [ route, url ] ) => [ normalizedUrl( url ), route ] ) );
 	const tabs = new Map< string, { route: string; siblings: string[] } >();
 	for ( const observation of observations ) {
@@ -1223,27 +1225,12 @@ async function verifyCapturedRouteTabs(
 			// lowering wraps each bottom-tab label as a > mark this way).
 			// Children of a display:none or visibility:hidden link never
 			// paint, so hidden links stay rejected.
-			function visible(element) {
-				const style = getComputedStyle(element);
-				if (style.display === 'none' || style.visibility === 'hidden') return false;
-				const rect = element.getBoundingClientRect();
-				if (rect.width > 0 && rect.height > 0) return true;
-				if (style.display !== 'contents') return false;
-				for (const child of element.children) if (visible(child)) return true;
-				for (const node of element.childNodes) {
-					if (node.nodeType !== 3 || !node.textContent.trim()) continue;
-					const range = document.createRange();
-					range.selectNode(node);
-					const textRect = range.getBoundingClientRect();
-					if (textRect.width > 0 && textRect.height > 0) return true;
-				}
-				return false;
-			}
+
 			for ( const nav of Array.from(document.querySelectorAll('nav,[role="navigation"]')).slice(0, 4) ) {
 				const members = Array.from(nav.querySelectorAll('a,button')).slice(0, 64);
 				const names = members.map(name);
 				if (!siblings.every(sibling => names.includes(sibling))) continue;
-				const link = members.find(member => member.tagName === 'A' && member.hasAttribute('href') && name(member) === label && visible(member));
+				const link = members.find(member => member.tagName === 'A' && member.hasAttribute('href') && name(member) === label && window.__dlaPage.visible(member, { displayContents: true }));
 				if (!link) continue;
 				link.setAttribute('data-blocks-engine-capture-check-route-tab', '');
 				return link.href;

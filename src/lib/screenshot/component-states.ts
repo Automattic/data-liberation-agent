@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { snapshotCarousels, exploreCarousel, type Slideshow } from './carousel-components.js';
 import { activateTrigger, captureControlledDisclosure, type CapturedDialogInteraction, type InteractionStatesReport } from './interaction-capture.js';
@@ -32,15 +33,7 @@ export interface ComponentBaseline {
 export async function snapshotComponents(page: Page): Promise<ComponentBaseline> {
 	const carousels = await snapshotCarousels(page);
 	const baseline = await page.evaluate((carousels) => {
-		const selector = (element: Element): string => {
-			if (element.id && document.querySelectorAll('#' + CSS.escape(element.id)).length === 1) return '#' + CSS.escape(element.id);
-			const parts: string[] = [];
-			for (let node: Element | null = element; node && node !== document.body; node = node.parentElement) {
-				const siblings = Array.from(node.parentElement?.children ?? []).filter(sibling => sibling.tagName === node!.tagName);
-				parts.unshift(`${node.tagName.toLowerCase()}:nth-of-type(${siblings.indexOf(node) + 1})`);
-			}
-			return 'body > ' + parts.join(' > ');
-		};
+		const selector = (element: Element) => window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ', id: 'unique-target' });
 		const components: CapturedComponent[] = carousels;
 		const controls: ComponentBaseline['controls'] = [];
 		const roots: string[] = carousels.map(node => node.selector);
@@ -102,15 +95,7 @@ const siblingPanel = ({ selector, panel, before, initial, state, index }: { sele
 	});
 	const region = panel ? document.querySelector(panel) : regions[changed];
 	if (!root || !region || region.contains(root)) return null;
-	const path = (element: Element): string => {
-		if (element.id && document.querySelectorAll('#' + CSS.escape(element.id)).length === 1) return '#' + CSS.escape(element.id);
-		const parts: string[] = [];
-		for (let node: Element | null = element; node && node !== document.body; node = node.parentElement) {
-			const siblings = Array.from(node.parentElement?.children ?? []).filter(sibling => sibling.tagName === node!.tagName);
-			parts.unshift(`${node.tagName.toLowerCase()}:nth-of-type(${siblings.indexOf(node) + 1})`);
-		}
-		return 'body > ' + parts.join(' > ');
-	};
+	const path = (element: Element) => window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ', id: 'unique-target' });
 	// The initial panel keeps the region's id so route styling still applies.
 	const base = region.id || `capture-tabpanel-${index}`;
 	const asPanel = (element: Element, id: string) => {
@@ -126,6 +111,7 @@ const siblingPanel = ({ selector, panel, before, initial, state, index }: { sele
 
 /** Exploration owns only component states. It never returns replacement route HTML. */
 export async function exploreComponents(page: Page, baseline: ComponentBaseline, skip?: string, viewports: Array<{ id?: string; width: number; height: number }> = []): Promise<CapturedComponent[]> {
+	await ensurePageHelpers(page);
 	const components = structuredClone(baseline.components);
 	const deadline = Date.now() + 30_000;
 	const originalViewport = page.viewportSize();
@@ -146,9 +132,7 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 			const size = page.viewportSize();
 			if (size?.width !== viewport.width || size?.height !== viewport.height) await page.setViewportSize({ width: viewport.width, height: viewport.height });
 			rendered = await page.locator(controls[0]?.selector ?? component.selector).first().evaluate(element => {
-				const box = element.getBoundingClientRect();
-				const style = getComputedStyle(element);
-				return box.width > 0 && box.height > 0 && style.visibility !== 'hidden' && style.visibility !== 'collapse' && style.display !== 'none';
+				return window.__dlaPage.visible(element, { visibility: 'include-collapse' });
 			}).catch(orElse( false ));
 			if (rendered) { component.viewport = { ...viewport }; break; }
 		}

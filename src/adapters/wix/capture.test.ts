@@ -54,13 +54,20 @@ function stubPageGlobals( dom: JSDOM ) {
 	vi.stubGlobal( 'scrollX', 0 );
 	vi.stubGlobal( 'scrollY', 0 );
 	// jsdom's CSS object omits escape; the walker only escapes fragment ids.
-	vi.stubGlobal( 'CSS', { escape: ( value: string ) => value.replace( /([^a-zA-Z0-9_\u00A0-\uFFFF-])/g, '\\$1' ) } );
+	const css = { escape: ( value: string ) => value.replace( /([^a-zA-Z0-9_\u00A0-\uFFFF-])/g, '\\$1' ) };
+	Object.defineProperty( dom.window, 'CSS', { value: css } );
+	vi.stubGlobal( 'CSS', css );
 	vi.stubGlobal( 'getComputedStyle', dom.window.getComputedStyle.bind( dom.window ) );
 }
 
 function fakePreparePage( dom: JSDOM ) {
+	const context = { addInitScript: async () => {} };
 	return {
-		evaluate: async ( fn: ( arg: never ) => unknown, arg: never ) => fn( arg ),
+		context: () => context,
+		evaluate: async ( fn: string | (( arg: never ) => unknown), arg: never ) => {
+			if ( typeof fn === 'function' ) return fn( arg );
+			return new Function( 'globalThis', fn )( dom.window );
+		},
 		waitForFunction: fakeWaitForFunction( 500 ),
 		mouse: { move: async () => undefined },
 		// Locator counts read the staged document: revealAndCollectWixSlideshows

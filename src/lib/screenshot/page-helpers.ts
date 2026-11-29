@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page, Request } from 'playwright';
 import { fluidConsentShapes, mergeConsentLayouts, sameConsentLayout } from '../consent-banner-layout.js';
 import { expandCollapsedContent, waitForAppWidgets } from './dynamic-content.js';
@@ -79,6 +80,7 @@ export async function settleDocument(
   const started = Date.now();
   let result: Pick<SettleOutcome, 'reason' | 'excludedMotion' | 'pendingMedia'> = { reason: 'deadline' };
   try {
+    await withEvaluateTimeout(ensurePageHelpers(page), timeoutMs);
     result = await withEvaluateTimeout(
       page.evaluate(
         ({ quietMs, timeoutMs, animations, selector, media, timerOnly }) =>
@@ -164,14 +166,7 @@ export async function settleDocument(
                   sibling !== image && sibling.matches('img, source') && (sibling.getAttribute('src')?.trim() || sibling.getAttribute('srcset')?.trim()));
                 if (variants) pending.push(image);
               }
-              return pending.map(element => {
-                if (element.id) return `#${CSS.escape(element.id)}`;
-                const path: string[] = [];
-                for (let node: Element | null = element; node; node = node.parentElement) {
-                  path.unshift(`${node.localName}:nth-child(${node.parentElement ? [...node.parentElement.children].indexOf(node) + 1 : 1})`);
-                }
-                return path.join(' > ');
-              });
+              return pending.map(element => window.__dlaPage.selectorPath(element, { id: 'target', tag: 'localName', index: 'child', detachedIndex: 1 }));
             };
             const settled = () => performance.now() - lastMutation >= quietMs && !animating() && pendingMedia().length === 0;
             let finished = false;
@@ -181,13 +176,8 @@ export async function settleDocument(
               finished = true;
               clearTimeout(deadlineTimer);
               observer.disconnect();
-              const excludedMotion = [...candidates].filter(([, candidate]) => candidate.excluded).map(([element]) => {
-                const path: string[] = [];
-                for (let node: Element | null = element; node; node = node.parentElement) {
-                  path.unshift(`${node.localName}:nth-child(${node.parentElement ? [...node.parentElement.children].indexOf(node) + 1 : 1})`);
-                }
-                return path.join(' > ');
-              });
+              const excludedMotion = [...candidates].filter(([, candidate]) => candidate.excluded).map(([element]) =>
+                window.__dlaPage.selectorPath(element, { tag: 'localName', index: 'child', detachedIndex: 1 }));
               const pending = reason === 'deadline' ? pendingMedia() : [];
               resolve({ reason, ...(excludedMotion.length ? { excludedMotion } : {}), ...(pending.length ? { pendingMedia: pending } : {}) });
             };
@@ -1227,7 +1217,8 @@ export function selectOverlayTargets(d: OverlayDetection): OverlayTarget[] {
  * data-lib-overlay="<idx>" (and its close control with data-lib-overlay-close)
  * so Node can target them, and return descriptors + the page scroll-lock state.
  */
-function detectOverlays(page: Page): Promise<OverlayDetection> {
+async function detectOverlays(page: Page): Promise<OverlayDetection> {
+  await ensurePageHelpers(page);
   return page.evaluate(() => {
     const globalWithName = globalThis as typeof globalThis & { __name?: (fn: unknown) => unknown };
     if (typeof globalWithName.__name === 'undefined') globalWithName.__name = (fn) => fn;
@@ -1237,8 +1228,8 @@ function detectOverlays(page: Page): Promise<OverlayDetection> {
     const vh = window.innerHeight || 1;
     const vpArea = vw * vh || 1;
     const cls = (el: Element) => (typeof el.className === 'string' ? el.className : '');
-    const visible = (cs: CSSStyleDeclaration) =>
-      cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0.1;
+    const visible = (el: Element, style: CSSStyleDeclaration) =>
+      window.__dlaPage.visible(el, { geometry: 'none', opacity: 'own' }, { style });
 
     const lockActive = [document.body, document.documentElement].some((el) => {
       if (!el) return false;
@@ -1304,7 +1295,7 @@ function detectOverlays(page: Page): Promise<OverlayDetection> {
     let idx = 0;
     for (const el of Array.from(document.querySelectorAll('*'))) {
       const cs = getComputedStyle(el);
-      if ((cs.position !== 'fixed' && cs.position !== 'sticky') || !visible(cs) || pointerInert(el)) continue;
+      if ((cs.position !== 'fixed' && cs.position !== 'sticky') || !visible(el, cs) || pointerInert(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.width < vw * 0.1 && r.height < vh * 0.1) continue; // drop trackers/badges
       el.setAttribute('data-lib-overlay', String(idx));
@@ -1349,7 +1340,7 @@ function detectOverlays(page: Page): Promise<OverlayDetection> {
       if (!positionedHost) continue;
       const cs = getComputedStyle(el);
       const r = el.getBoundingClientRect();
-      if (!visible(cs) || r.width < vw * 0.1 || r.height < 24 || r.height > vh * 0.5) continue;
+      if (!visible(el, cs) || r.width < vw * 0.1 || r.height < 24 || r.height > vh * 0.5) continue;
       el.setAttribute('data-lib-overlay', String(idx));
       const close = findClose(el);
       if (close) close.setAttribute('data-lib-overlay-close', String(idx));
@@ -1409,11 +1400,7 @@ function overlayPresent(page: Page, idx: number): Promise<boolean> {
   return page.evaluate((i: number) => {
     const el = document.querySelector(`[data-lib-overlay="${i}"]`);
     if (!el) return false;
-    const shown = (node: Element) => {
-      const rect = node.getBoundingClientRect();
-      const style = getComputedStyle(node);
-      return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden' && parseFloat(style.opacity || '1') > 0.1;
-    };
+    const shown = (node: Element) => window.__dlaPage.visible(node, { opacity: 'own' });
     if (el.shadowRoot) {
       const viewport = (window.innerWidth || 1) * (window.innerHeight || 1) || 1;
       return Array.from(el.shadowRoot.querySelectorAll('*')).some((node) => {
@@ -1422,8 +1409,7 @@ function overlayPresent(page: Page, idx: number): Promise<boolean> {
         return (rect.width * rect.height) / viewport >= 0.12;
       });
     }
-    const cs = getComputedStyle(el);
-    return cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0.1;
+    return window.__dlaPage.visible(el, { geometry: 'none', opacity: 'own' });
   }, idx);
 }
 
@@ -1624,7 +1610,7 @@ async function readConsentBanner(page: Page, target: OverlayTarget): Promise<imp
     for (const animation of root.getAnimations({ subtree: true })) {
       try { animation.finish(); } catch { /* Infinite animations have no end state. */ }
     }
-    const visible = (node: HTMLElement) => !!node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden';
+    const visible = (node: HTMLElement) => window.__dlaPage.visible(node, { geometry: 'client-rects', display: false });
     if (!visible(root)) return;
     const label = (node: HTMLElement) => (node.innerText || node.getAttribute('aria-label') || (node as HTMLInputElement).value || '').trim();
     // Screen-reader-only text (a 1px clipped box) is not rendered prose.

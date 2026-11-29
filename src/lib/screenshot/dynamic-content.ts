@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import * as cheerio from 'cheerio';
@@ -319,6 +320,7 @@ async function disclosureEscapeBinding(page: Page): Promise<string> {
  * observable with the same `candidate_count`/`captured_count` conventions.
  */
 export async function hydrateDisclosureContent(page: Page, rootSelector = 'body'): Promise<CapturedDialogInteraction[]> {
+  await ensurePageHelpers(page);
   let raw: RawDisclosureRecord[];
   try {
     const escapeBinding = await disclosureEscapeBinding(page);
@@ -329,21 +331,8 @@ export async function hydrateDisclosureContent(page: Page, rootSelector = 'body'
       const hasContent = (element: Element) =>
         Boolean((element.textContent || '').trim()) ||
         Boolean(element.querySelector('img,video,audio,picture,svg,canvas'));
-      const cssEscape = (value: string) =>
-        globalThis.CSS?.escape ? globalThis.CSS.escape(value) : value.replace(/[^a-zA-Z0-9_-]/g, '\\$&');
-      const elementPath = (element: Element): string => {
-        const parts: string[] = [];
-        for (let node: Element | null = element; node && node !== document.body; node = node.parentElement) {
-          const tag = node.tagName.toLowerCase();
-          const siblings = node.parentElement
-            ? Array.from(node.parentElement.children).filter((sibling) => sibling.tagName === node!.tagName)
-            : [];
-          parts.unshift(siblings.length > 1 ? `${tag}:nth-of-type(${siblings.indexOf(node) + 1})` : tag);
-        }
-        return `body > ${parts.join(' > ')}`;
-      };
       const describe = (element: Element) => ({
-        selector: element.id ? `#${cssEscape(element.id)}` : elementPath(element),
+        selector: window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ', id: 'target', index: 'if-repeated', escape: 'punctuation' }),
         tag: element.tagName.toLowerCase(),
         ...(element.id ? { id: element.id } : {}),
       });
@@ -357,11 +346,7 @@ export async function hydrateDisclosureContent(page: Page, rootSelector = 'body'
         const text = labelOf(element).toLowerCase();
         return labels.some((label) => text === label || text.startsWith(label));
       };
-      const visible = (element: Element) => {
-        const rect = element.getBoundingClientRect();
-        const style = getComputedStyle(element);
-        return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
-      };
+      const visible = (element: Element) => window.__dlaPage.visible(element);
       const safeToActivate = (element: Element) => {
         if (element.matches('[role="listbox"],[role="combobox"],[role="menu"],[role="menuitem"],[role="option"]')) return false;
         if (element.hasAttribute('aria-haspopup')) return false;
@@ -1321,7 +1306,7 @@ export async function hydrateDisclosureContent(page: Page, rootSelector = 'body'
               swap.node.setAttribute(`data-blocks-engine-capture-disclosure-open-${swap.name}`, swap.open);
               swap.node.setAttribute(`data-blocks-engine-capture-disclosure-closed-${swap.name}`, swap.closed);
             }
-            if (!panel.id || document.querySelectorAll(`#${cssEscape(panel.id)}`).length !== 1) {
+            if (!panel.id || document.querySelectorAll(`#${window.__dlaPage.cssEscape(panel.id, 'punctuation')}`).length !== 1) {
               let index = 0;
               while (document.getElementById(`data-blocks-engine-capture-disclosure-panel-${index}`)) index++;
               panel.id = `data-blocks-engine-capture-disclosure-panel-${index}`;

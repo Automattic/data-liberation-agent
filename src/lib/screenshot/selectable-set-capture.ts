@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { dialogDismissalBinding, type CapturedDialogInteraction } from './interaction-capture.js';
 import { hydrateDisclosureContent } from './dynamic-content.js';
@@ -89,6 +90,7 @@ export async function captureSelectableSetStates(
 	page: Page,
 	options: SelectableSetCaptureOptions = {}
 ): Promise< CapturedDialogInteraction[] > {
+	await ensurePageHelpers(page);
 	const started = Date.now();
 	const maxSets = options.maxSets ?? SELECTABLE_SET_LIMITS.maxSets;
 	const maxMembers = options.maxMembers ?? SELECTABLE_SET_LIMITS.maxMembers;
@@ -125,43 +127,8 @@ export async function captureSelectableSetStates(
 				}
 				const wait = ( ms: number ) => new Promise( ( resolve ) => setTimeout( resolve, ms ) );
 				const observationWindowMs = Math.min( 2_500, Math.max( limits.settleMs * 4, 1_200 ) );
-				const cssEscape = ( value: string ) =>
-					globalThis.CSS?.escape
-						? globalThis.CSS.escape( value )
-						: value.replace( /[^a-zA-Z0-9_-]/g, '\\$&' );
-				const sourceSelector = ( element: Element ): string => {
-					if ( element.id && document.querySelectorAll( `#${ cssEscape( element.id ) }` ).length === 1 ) return `#${ cssEscape( element.id ) }`;
-					const parts: string[] = [];
-					for (
-						let node: Element | null = element;
-						node && node !== document.body;
-						node = node.parentElement
-					) {
-						const tag = node.tagName.toLowerCase();
-						const siblings = node.parentElement
-							? Array.from( node.parentElement.children ).filter(
-									( sibling ) => sibling.tagName === node!.tagName
-							  )
-							: [];
-						parts.unshift(
-							siblings.length > 1
-								? `${ tag }:nth-of-type(${ siblings.indexOf( node ) + 1 })`
-								: tag
-						);
-					}
-					return `body > ${ parts.join( ' > ' ) }`;
-				};
-				const visible = ( element: Element ): boolean => {
-					const rect = element.getBoundingClientRect();
-					const style = getComputedStyle( element );
-					return (
-						rect.width > 0 &&
-						rect.height > 0 &&
-						style.display !== 'none' &&
-						style.visibility !== 'hidden' &&
-						Number.parseFloat( style.opacity || '1' ) > 0.1
-					);
-				};
+				const sourceSelector = (element: Element) => window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ', id: 'unique-target', index: 'if-repeated', escape: 'punctuation' });
+				const visible = (element: Element) => window.__dlaPage.visible(element, { opacity: 'own' });
 				const textOf = ( element: Element ) =>
 					( element.textContent || '' ).replace( /\s+/g, ' ' ).trim();
 				// innerText reflects rendered visibility, unlike textContent which includes
@@ -628,7 +595,7 @@ export async function captureSelectableSetStates(
 				};
 				const describeRegion = ( element: Element, html?: string ) => ( {
 					selector: element.id
-						? `#${ cssEscape( element.id ) }`
+						? `#${ window.__dlaPage.cssEscape(element.id, 'punctuation') }`
 						: sourceSelector( element ),
 					tag: element.tagName.toLowerCase(),
 					...( element.id ? { id: element.id } : {} ),

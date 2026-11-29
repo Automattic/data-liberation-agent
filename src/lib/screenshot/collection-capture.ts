@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import { installResourceReplay, type CapturedResourceStore } from './resource-capture.js';
 import type { Page } from 'playwright';
 import type { CapturedComponent } from './component-states.js';
@@ -21,17 +22,9 @@ export async function collectionRegions(page: Page, skip?: string): Promise<Arra
 
 /** Discovery and probing share exactly the same control-ownership rules. */
 async function collectionCandidates(page: Page, skip?: string) {
+	await ensurePageHelpers(page);
 	return page.evaluate(excluded => {
-		const selector = (node: Element): string => {
-			if (node.id) return '#' + CSS.escape(node.id);
-			const parts: string[] = [];
-			while (node !== document.body && node.parentElement) {
-				const siblings = Array.from(node.parentElement.children).filter(other => other.tagName === node.tagName);
-				parts.unshift(`${node.tagName.toLowerCase()}:nth-of-type(${siblings.indexOf(node) + 1})`);
-				node = node.parentElement;
-			}
-			return 'body > ' + parts.join(' > ');
-		};
+		const selector = (element: Element) => window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ', id: 'target' });
 		const controlsFor = (root: Element, owner: Element) => {
 			const boundary = 'main,section,article,aside,[role="main"],[role="region"],[role="complementary"]';
 			const branch = (node: Element): Element => {

@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Browser, Page } from 'playwright';
 import { createSourcePage, sourceContextOptions } from '../browser-kit/browser-kit.js';
 
@@ -71,6 +72,7 @@ export function validateMotionContract( contract: MotionContract ): void {
 }
 
 async function visit( page: Page, url: string, ready: string, text: string[], visibility: string[], settleMs = 0 ): Promise< { values: Record< string, string >; changes: Record< string, string[] >; observedAt: number; initialVisibility: Record< string, boolean >; finalVisibility: Record< string, boolean > } > {
+	await ensurePageHelpers(page);
 	await page.addInitScript( ( selectors ) => {
 		const start = () => {
 			const changes = Object.fromEntries( selectors.map( ( selector ) => [ selector, [] as string[] ] ) );
@@ -93,7 +95,7 @@ async function visit( page: Page, url: string, ready: string, text: string[], vi
 	await page.waitForTimeout( 200 );
 	const initialVisibility = await page.evaluate( ( selectors ) => Object.fromEntries( selectors.map( ( selector ) => {
 		const element = document.querySelector( selector );
-		return [ selector, !! element && getComputedStyle( element ).display !== 'none' && getComputedStyle( element ).visibility !== 'hidden' ];
+		return [ selector, window.__dlaPage.visible(element, { geometry: 'none' }) ];
 	} ) ), visibility );
 	await page.waitForSelector( ready, { state: 'attached', timeout: 25_000 } );
 	await page.waitForTimeout( 150 + settleMs );
@@ -108,7 +110,7 @@ async function visit( page: Page, url: string, ready: string, text: string[], vi
 	}, text );
 	const finalVisibility = await page.evaluate( ( selectors ) => Object.fromEntries( selectors.map( ( selector ) => {
 		const element = document.querySelector( selector );
-		return [ selector, !! element && getComputedStyle( element ).display !== 'none' && getComputedStyle( element ).visibility !== 'hidden' ];
+		return [ selector, window.__dlaPage.visible(element, { geometry: 'none' }) ];
 	} ) ), visibility );
 	return { ...result, initialVisibility, finalVisibility };
 }

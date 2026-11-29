@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../../lib/browser-kit/page-helpers.js';
 // src/adapters/wix/capture.ts
 //
 // Wix-specific capture knowledge. None of this belongs in the shared capture
@@ -434,11 +435,7 @@ async function openCollapsedMenu( page: Page, linkIndex: number ): Promise< bool
 		const navigation = link?.closest( 'nav,[role="navigation"],[data-hook="menu-root"]' );
 		if ( ! navigation ) return -1;
 		const buttons = [ ...document.querySelectorAll< HTMLButtonElement >( 'button' ) ];
-		const visible = buttons.filter( ( button ) => {
-			const rect = button.getBoundingClientRect();
-			const style = getComputedStyle( button );
-			return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.opacity !== '0';
-		} );
+		const visible = buttons.filter( button => window.__dlaPage.visible( button, { display: false, opacity: 'not-zero-string' } ) );
 		const disclosure = visible.find( ( button ) => {
 			if ( ! [ 'false', 'true' ].includes( button.getAttribute( 'aria-expanded' ) ?? '' ) ) return false;
 			const controls = ( button.getAttribute( 'aria-controls' ) ?? '' ).split( /\s+/ )
@@ -467,11 +464,7 @@ async function openCollapsedMenu( page: Page, linkIndex: number ): Promise< bool
 			}
 			await page.waitForFunction(
 				() => [ ...document.querySelectorAll< HTMLElement >( '[data-blocks-engine-capture-anchor-menu] a' ) ].some(
-					( link ) => {
-						const rect = link.getBoundingClientRect();
-						const style = getComputedStyle( link );
-						return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.opacity !== '0';
-					}
+					link => window.__dlaPage.visible( link, { display: false, opacity: 'not-zero-string' } )
 				),
 				undefined,
 				{ timeout: WIX_ANCHOR_SCROLL_MAX_MILLISECONDS }
@@ -757,6 +750,7 @@ export const capture: LiberationHooks = {
 	 * fragment and leave a real target behind.
 	 */
 	prepare: async ( page, ctx ) => {
+		await ensurePageHelpers(page);
 		// Keep the runtime-owned overflow control and resting link visibility.
 		// Generic interaction capture observes its panel after baseline artifacts
 		// are complete and portable dialog wiring replays that observed state.
@@ -815,7 +809,7 @@ export const capture: LiberationHooks = {
 					}
 				};
 				const links = [ ...document.querySelectorAll< HTMLAnchorElement >(
-					`a[data-blocks-engine-capture-anchor-fragment="${ CSS.escape( fragment ) }"]`
+					`a[data-blocks-engine-capture-anchor-fragment="${ window.__dlaPage.cssEscape( fragment ) }"]`
 				) ].filter( samePage );
 				const markUnresolved = ( reason: string ) => {
 					for ( const link of links ) link.dataset.blocksEngineCaptureAnchorUnresolved = reason;
@@ -885,12 +879,12 @@ export const capture: LiberationHooks = {
 			if ( trigger.menu && ( await openCollapsedMenu( page, trigger.index ) ) ) {
 				// Re-read intent from fresh nodes: Wix may use a page href plus data-anchor.
 				await page.evaluate( collectWixAnchorFragments, WIX_CAPTURE_CHROME_SELECTOR );
-				const escaped = await page.evaluate( ( fragment ) => CSS.escape( fragment ), fragment );
+				const escaped = await page.evaluate( ( fragment ) => window.__dlaPage.cssEscape( fragment ), fragment );
 				link = page.locator( `[data-blocks-engine-capture-anchor-menu] a[data-blocks-engine-capture-anchor-fragment="${ escaped }"]` ).filter( { visible: true } ).first();
 			} else if ( trigger.menu ) {
 				await page.evaluate( ( fragment ) => {
 					for ( const anchor of document.querySelectorAll< HTMLAnchorElement >(
-						`a[data-blocks-engine-capture-anchor-fragment="${ CSS.escape( fragment ) }"]`
+						`a[data-blocks-engine-capture-anchor-fragment="${ window.__dlaPage.cssEscape( fragment ) }"]`
 					) ) {
 						anchor.dataset.blocksEngineCaptureAnchorUnresolved = 'no rendered fragment trigger';
 					}
@@ -910,7 +904,7 @@ export const capture: LiberationHooks = {
 				if ( trigger.menu ) await closeOpenedMenu( page );
 				await page.evaluate( ( fragment ) => {
 					for ( const anchor of document.querySelectorAll< HTMLAnchorElement >(
-						`a[data-blocks-engine-capture-anchor-fragment="${ CSS.escape( fragment ) }"]`
+						`a[data-blocks-engine-capture-anchor-fragment="${ window.__dlaPage.cssEscape( fragment ) }"]`
 					) ) {
 						anchor.dataset.blocksEngineCaptureAnchorUnresolved = 'runtime trigger click failed';
 					}
@@ -931,7 +925,7 @@ export const capture: LiberationHooks = {
 				} );
 				return page.evaluate( ( { fragment, initialScroll, moved } ) => {
 				const links = [ ...document.querySelectorAll< HTMLAnchorElement >(
-					`a[data-blocks-engine-capture-anchor-fragment="${ CSS.escape( fragment ) }"]`
+					`a[data-blocks-engine-capture-anchor-fragment="${ window.__dlaPage.cssEscape( fragment ) }"]`
 				) ].filter( ( link ) => {
 					try {
 						return new URL( link.href, location.href ).pathname === location.pathname;
@@ -1021,9 +1015,8 @@ export const capture: LiberationHooks = {
 					try {
 						const isVisible = () => link.evaluate( ( element ) => {
 							const rect = element.getBoundingClientRect();
-							const style = getComputedStyle( element );
-							return rect.width > 0 && rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight &&
-								rect.left >= 0 && rect.right <= innerWidth && style.visibility !== 'hidden' && style.opacity !== '0';
+							return rect.top >= 0 && rect.bottom <= innerHeight && rect.left >= 0 && rect.right <= innerWidth &&
+								window.__dlaPage.visible( element, { display: false, opacity: 'not-zero-string' }, { rect } );
 						} );
 						let visible = await isVisible();
 						if ( ! visible ) {

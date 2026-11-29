@@ -37,7 +37,7 @@ function makePage( mobile: boolean, routedRequest?: object ) {
 	const routeHandlers: Array<(route: object) => Promise<void>> = [];
 	let currentUrl = '';
 	return {
-		context: vi.fn().mockReturnValue({}),
+		context: vi.fn().mockReturnValue({ addInitScript: vi.fn().mockResolvedValue(undefined) }),
 		exposeBinding: vi.fn().mockResolvedValue(undefined),
 		once: vi.fn(),
 		on: vi.fn(),
