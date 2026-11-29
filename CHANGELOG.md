@@ -15,6 +15,14 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.41.19] - 2026-11-29
+
+### Changed
+- regenerate plugin bundles
+- Store deferred document downloads in the media stage
+- Export the media stage from the package entry
+- Carry every BigCommerce breadcrumb category on a product row
+
 ## [0.41.18] - 2026-11-29
 
 ### Changed
