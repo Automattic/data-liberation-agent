@@ -12,21 +12,6 @@ export interface ProductVariant {
 	stock_status: 'instock' | 'outofstock';
 	attributes: ProductAttribute[];
 }
-/** One choice of a product option, priced relative to the row's default configuration. */
-export interface ProductOptionChoice {
-	key: string;
-	label: string;
-	/** Signed decimal the source adds to `regular_price` when this choice replaces the default. */
-	price_delta: string;
-	default?: true;
-}
-/** A shopper-configured option the source prices per choice, with no SKU per combination. */
-export interface ProductOption {
-	key: string;
-	label: string;
-	required: boolean;
-	choices: ProductOptionChoice[];
-}
 export interface ProductRow {
 	name: string;
 	slug: string;
@@ -43,7 +28,6 @@ export interface ProductRow {
 	sku?: string;
 	stock_status: 'instock' | 'outofstock';
 	variants?: ProductVariant[];
-	options?: ProductOption[];
 	images?: Array<{ src: string; alt: string }>;
 	source_path?: string;
 }
