@@ -10,6 +10,10 @@ it('omits unresolved catalog images with diagnostics and retains products outsid
 	expect(content.products).toEqual([{ name: 'Cup', slug: 'cup', source_route: '/products/cup', regular_price: '9.00', stock_status: 'instock' }]);
 	expect(content.posts).toEqual([]);
 	expect(diagnostics).toEqual(['https://cdn.test/cup.jpg']);
+	// A gallery link and the JSON-LD image are distinct URLs for one file; the row lists it once.
+	const [ product ] = structuredContentIndex([{ ...entry, product: { ...entry.product!, images: [{ src: 'https://cdn.test/1280/cup.jpg', alt: 'Cup' }, { src: 'https://cdn.test/cup.jpg?c=1', alt: 'Cup' }, { src: 'https://cdn.test/back.jpg', alt: 'Back' }] } }], [], { termName: () => undefined, termArchiveUrl: () => '' }, 'https://shop.test/',
+		new Map([['https://cdn.test/1280/cup.jpg', 'website/media/cup.jpg'], ['https://cdn.test/cup.jpg?c=1', 'website/media/cup.jpg'], ['https://cdn.test/back.jpg', 'website/media/back.jpg']])).products!;
+	expect(product.images).toEqual([{ src: 'media/cup.jpg', alt: 'Cup' }, { src: 'media/back.jpg', alt: 'Back' }]);
 	expect(structuredContentIndex([], [], { termName: () => undefined, termArchiveUrl: () => '' }, 'https://shop.test/')).not.toHaveProperty('products');
 });
 
