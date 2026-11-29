@@ -15,6 +15,13 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.41.22] - 2026-11-29
+
+### Changed
+- regenerate plugin bundles
+- share one in-page helper module for visibility, CSS escaping and selector paths
+- remove dead code and unused compat shims (part of #2320)
+
 ## [0.41.21] - 2026-11-29
 
 ### Changed
