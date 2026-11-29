@@ -98,10 +98,9 @@ export function bigcommerceProductRow(html: string, pageUrl: string): { row?: Pr
 	const description = ($('#tab-description').first().html() ?? $('[itemprop="description"]').first().html() ?? '').trim()
 		|| (typeof node.description === 'string' ? node.description.trim() : '');
 	const crumbs = $('.breadcrumbs .breadcrumb').toArray().map(item => clean($(item).text()));
-	// Home leads the trail and the product closes it. Every crumb between is a
-	// category holding the product, so ancestor listings carry it too; the leaf
-	// precedes the product.
-	const trail = [...new Set(crumbs.slice(1, -1).filter(Boolean))];
+	// Home leads the trail and the product closes it; the crumbs between are
+	// the category path, root first, with the leaf preceding the product.
+	const trail = crumbs.slice(1, -1).filter(Boolean);
 	const category = trail.at(-1);
 	const brands = [...new Set(list(node.brand).map(brand => clean(typeof brand === 'string' ? brand : object(brand) && typeof brand.name === 'string' ? brand.name : '')).filter(Boolean))];
 	const gallery = $('[data-image-gallery-item]').toArray().map(link => $(link).attr('href') ?? '');
@@ -118,7 +117,7 @@ export function bigcommerceProductRow(html: string, pageUrl: string): { row?: Pr
 		modifiers: modifiers.length,
 		row: {
 			name, slug, ...(description ? { description } : {}), ...(currency ? { currency } : {}),
-			...(category ? { category, categories: trail } : {}),
+			...(category ? { category, category_paths: [trail] } : {}),
 			...(brands.length ? { brands } : {}),
 			regular_price: sale ? listed! : current, ...(sale ? { sale_price: current } : {}),
 			...(sku ? { sku } : {}), stock_status: instock ? 'instock' : 'outofstock',
@@ -138,8 +137,8 @@ const runPool = async <T>(items: T[], task: (item: T) => Promise<void>) => {
  * product page's breadcrumb shows one category path; the listings are what
  * enumerate every category a product appears in.
  */
-async function listingCategories(origin: string, options: Options, diagnostics: Diagnostic[]): Promise<Map<string, string[]>> {
-	const trails = new Map<string, string[]>();
+async function listingCategories(origin: string, options: Options, diagnostics: Diagnostic[]): Promise<Map<string, string[][]>> {
+	const trails = new Map<string, string[][]>();
 	await runPool(await sitemapUrls(origin, 'categories', options, diagnostics), async categoryUrl => {
 		const seen = new Set<string>();
 		for (let page = 1; page <= MAX_LISTING_PAGES; page++) {
@@ -157,7 +156,7 @@ async function listingCategories(origin: string, options: Options, diagnostics: 
 				return;
 			}
 			// Home leads a listing's trail and the category itself closes it.
-			const trail = [...new Set($('.breadcrumbs .breadcrumb').toArray().map(item => clean($(item).text())).slice(1).filter(Boolean))];
+			const trail = $('.breadcrumbs .breadcrumb').toArray().map(item => clean($(item).text())).slice(1).filter(Boolean);
 			const before = seen.size;
 			$('.card-title a[href]').each((_, link) => {
 				try {
@@ -166,7 +165,7 @@ async function listingCategories(origin: string, options: Options, diagnostics: 
 				} catch { /* Not a URL. */ }
 			});
 			if (!trail.length) return;
-			for (const path of seen) trails.set(path, [...new Set([...(trails.get(path) ?? []), ...trail])]);
+			for (const path of seen) trails.set(path, [...(trails.get(path) ?? []), trail]);
 			if (seen.size === before || !$('.pagination-item--next a[href]').length) return;
 		}
 	});
@@ -190,8 +189,10 @@ export async function enumerateBigcommerceProducts(sourceUrl: string, options: O
 				diagnostics.push({ code: title ? 'product_row_omitted' : 'product_rejected', url, reason: reason ?? 'Unrepresentable product' });
 				return;
 			}
-			const categories = [...new Set([...(row.categories ?? []), ...(listed.get(new URL(url).pathname) ?? [])])];
-			if (categories.length) Object.assign(row, { category: row.category ?? categories.at(-1), categories });
+			// A listing whose trail extends or repeats one already held adds nothing.
+			const paths = new Map([...(row.category_paths ?? []), ...(listed.get(new URL(url).pathname) ?? [])].map(trail => [trail.join('\u0000'), trail]));
+			const leaves = [...paths.values()].filter(trail => ![...paths.keys()].some(key => key !== trail.join('\u0000') && key.startsWith(trail.join('\u0000') + '\u0000')));
+			if (leaves.length) Object.assign(row, { category: row.category ?? leaves[0]!.at(-1), category_paths: leaves });
 			if (modifiers) diagnostics.push({ code: 'product_modifier_not_carried', url, reason: `${modifiers} optional text modifier(s) have no product row field` });
 			entries.push({ product: row, permalink: url, slug: row.slug, kind: 'page', title: title!, contentHtml: description ?? '', published: '', updated: '', author: '', terms: [] });
 		} catch (error) {

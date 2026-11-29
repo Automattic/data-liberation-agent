@@ -18,6 +18,8 @@ export interface ProductRow {
 	description?: string;
 	category?: string;
 	categories?: string[];
+	/** Root-to-leaf category-name trails, one per category the product is listed in; same-named categories under different parents stay distinct. */
+	category_paths?: string[][];
 	/** Manufacturer or brand names the source publishes for this product. */
 	brands?: string[];
 	tags?: string[];
