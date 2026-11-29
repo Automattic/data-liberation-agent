@@ -186,7 +186,8 @@ function summarize( queue: MediaQueue, downloaded: number ): MediaJobReport {
 	};
 }
 
-const MEDIA_CONTENT_TYPE = /^(?:image|video|audio)\/|^application\/octet-stream|^$/i;
+// Capture defers linked document downloads (`isDocumentDownloadLink`) with media.
+const MEDIA_CONTENT_TYPE = /^(?:image|video|audio)\/|^application\/(?:octet-stream|pdf|msword|vnd\.openxmlformats-officedocument\.wordprocessingml\.document)$|^$/i;
 
 /**
  * Download every pending or failed queue entry. Requests go through the
