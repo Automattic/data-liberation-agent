@@ -24,7 +24,8 @@ describe( 'media queue job', () => {
 		{ name: '429 with Retry-After, then 200', url: 'https://cdn.example/a/photo.png', responses: [ [ 429, { 'retry-after': '7' } ], [ 200, { 'content-type': 'image/png' } ] ], status: 'done', waits: [ 7000 ], requests: 2 },
 		{ name: 'persistent 500', url: 'https://cdn.example/a/broken.png', responses: [ [ 500, {} ] ], status: 'failed', waits: [ 1000, 2000 ], requests: 3 },
 		{ name: 'extensionless URL takes its extension from the content type', url: 'https://cdn.example/img/AVvXsE=s0', responses: [ [ 200, { 'content-type': 'image/png' } ] ], status: 'done', waits: [], requests: 1 },
-	] as const )( '$name', async ( { url, responses, status, waits, requests } ) => {
+		{ name: 'linked PDF download', url: 'https://cdn.example/content/PDFs/Line%20UP.pdf', responses: [ [ 200, { 'content-type': 'application/pdf' } ] ], status: 'done', waits: [], requests: 1, extension: 'pdf' },
+	] as const )( '$name', async ( { url, responses, status, waits, requests, ...expected } ) => {
 		enqueueMedia( outputDir, [ url ] );
 		const provisional = readMediaQueue( outputDir ).entries[ 0 ]!.path;
 		writeFileSync( join( outputDir, 'website', 'index.html' ), `<img src="/${ provisional }">` );
@@ -45,7 +46,7 @@ describe( 'media queue job', () => {
 		const receipt = JSON.parse( readFileSync( join( outputDir, 'capture-receipt.json' ), 'utf8' ) );
 		expect( receipt.discoveryDiagnostics[ 0 ].code ).toBe( 'route_template_derived' );
 		if ( status === 'done' ) {
-			expect( entry!.path ).toMatch( /\.png$/ );
+			expect( entry!.path.endsWith( `.${ 'extension' in expected ? expected.extension : 'png' }` ) ).toBe( true );
 			expect( readFileSync( join( outputDir, entry!.path ) ) ).toEqual( PNG );
 			expect( readFileSync( join( outputDir, 'website', entry!.path ) ) ).toEqual( PNG );
 			expect( readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' ) ).toBe( `<img src="/${ entry!.path }">` );
