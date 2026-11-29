@@ -12,6 +12,7 @@ import { appendScrollDrivenAnimations } from './scroll-driven-animations.js';
 import { cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './replicate/css-scope.js';
 import { FLUID_RULES_STYLE_ATTRIBUTE } from './screenshot/fluid-capture.js';
 import { documentElementTags } from './screenshot/document-integrity.js';
+import { LOAD_STYLE_RULES_ATTRIBUTE } from './screenshot/initial-document.js';
 import { VIEWPORT_CLASS_PREFIX, VIEWPORT_CLASS_RULES_ATTRIBUTE } from './screenshot/viewport-class-states.js';
 import { isElementNode, isYuiRuntimeId } from './html-nodes.js';
 import { CONSENT_OVERLAY_DIALOG_SELECTOR, CONSENT_VENDOR_RE, isConsentOverlayRoot } from './consent-overlay.js';
@@ -2522,12 +2523,12 @@ function resolveResponsivePair(
 
 /**
  * Stylesheet content visible to the responsive assembly. Style blocks the
- * capture generated itself (fluid and viewport-class rules) are not source styles: the
+ * capture generated itself (fluid, viewport-class, and load-style rules) are not source styles: the
  * collapse compares what the source served to each viewport, and viewport
  * scoping must never narrow a rule that carries its own media conditions.
  */
 function isWidthConditionedCaptureStyle( attributes: string ): boolean {
-	return FLUID_RULES_STYLE_ATTRIBUTE.test( attributes ) || attributes.includes( VIEWPORT_CLASS_RULES_ATTRIBUTE );
+	return FLUID_RULES_STYLE_ATTRIBUTE.test( attributes ) || attributes.includes( VIEWPORT_CLASS_RULES_ATTRIBUTE ) || attributes.includes( LOAD_STYLE_RULES_ATTRIBUTE );
 }
 
 function styleBlocks( html: string ): string[] {

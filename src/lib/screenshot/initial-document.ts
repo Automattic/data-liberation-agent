@@ -1,10 +1,57 @@
+import { createHash } from 'node:crypto';
 import * as cheerio from 'cheerio';
 import type { Element } from 'domhandler';
 import postcss from 'postcss';
 import type { Page } from 'playwright';
 import { isStackingArtifact } from './document-integrity.js';
 import { RUNTIME_SHEET_PRUNED_ATTRIBUTE } from './fluid-runtime-sheets.js';
-import { WIDTH_CLASSES_ATTRIBUTE, projectViewportClassRules } from './viewport-class-states.js';
+import { WIDTH_CLASSES_ATTRIBUTE, presenceMedia, projectViewportClassRules } from './viewport-class-states.js';
+import { importantRule, inlineDeclarations } from '../viewport-correspondence.js';
+import type { LoadStyleSample } from './runtime-style-writes.js';
+
+export const LOAD_STYLE_RULES_ATTRIBUTE = 'data-blocks-engine-capture-load-style-rules';
+const LOAD_STYLE_HOOK = 'data-blocks-engine-capture-load-style';
+
+export interface LoadStyleBand {
+	min?: number;
+	max: number;
+	declarations: LoadStyleSample;
+}
+
+/** Carry only fresh-load deltas onto the matching nodes in the desktop copy. */
+export function projectLoadStyles(html: string, band?: LoadStyleBand): string {
+	if (!band || isStackingArtifact(html)) return html;
+	const $ = cheerio.load(html);
+	const rules: string[] = [];
+	const property = (declaration: string) => declaration.slice(0, declaration.indexOf(':')).trim();
+	const normalize = (declaration: string) => declaration.replace(/:\s*/, ':').replace(/\s*!important$/i, '!important');
+	for (const sample of band.declarations) {
+		const target = $(sample.selector);
+		if (target.length !== 1) continue;
+		const identity = JSON.stringify([target.attr('id') ?? '', (target.attr('class') ?? '').split(/\s+/).filter(Boolean).sort().join(' '), target.text().trim().slice(0, 160)]);
+		if (sample.selector !== 'body' && identity !== sample.identity) continue;
+		const base = inlineDeclarations(target.attr('style') ?? '');
+		const existing = new Set(base.map(normalize));
+		// Don't move desktop inline-important declarations just to override them.
+		const pinned = new Set(base.filter(declaration => /!important\s*$/i.test(declaration)).map(property));
+		const changed = sample.declarations.filter(declaration => !existing.has(normalize(declaration)) && !pinned.has(property(declaration)));
+		if (!changed.length) continue;
+		const hook = createHash('sha256').update(sample.selector).digest('hex').slice(0, 12);
+		const selector = sample.selector === 'body' ? 'body' : `[${LOAD_STYLE_HOOK}="${hook}"]`;
+		const rule = importantRule(selector, changed.join(';'));
+		// CSSOM values can contain strings with HTML closing-tag spellings.
+		if (/<\/style/i.test(rule)) continue;
+		if (sample.selector !== 'body') target.attr(LOAD_STYLE_HOOK, hook);
+		rules.push(rule);
+	}
+	if (!rules.length) return html;
+	const media = presenceMedia([
+		...(band.min === undefined ? [] : [{ width: band.min - 1, present: false }]),
+		{ width: band.min ?? 0, present: true }, { width: band.max + 1, present: false },
+	]);
+	$('head').append(`<style ${LOAD_STYLE_RULES_ATTRIBUTE}>@media ${media}{${rules.join('')}}</style>`);
+	return $.html();
+}
 
 const NODE = 'data-blocks-engine-capture-initial-node';
 export const INITIAL_SCROLL_CLASS_ATTRIBUTE = 'data-blocks-engine-capture-initial-scroll-class';

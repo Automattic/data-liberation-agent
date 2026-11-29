@@ -20,6 +20,7 @@ import {
 } from './responsive-assembly.js';
 import { scopeCss } from './replicate/css-scope.js';
 import { middleLayoutSampleWidth } from './screenshot/device-mode.js';
+import { projectLoadStyles } from './screenshot/initial-document.js';
 import { projectViewportClassRules, VIEWPORT_CLASS_RULES_ATTRIBUTE } from './screenshot/viewport-class-states.js';
 
 const dirs: string[] = [];
@@ -70,6 +71,28 @@ describe( 'media query intersection (#1780)', () => {
 			expect( parsed.every( query => query !== 'not all' ) ).toBe( true );
 		} finally { await browser.close(); }
 	} );
+} );
+
+it( 'keeps fresh-load offsets on the desktop nodes and real body only inside their band', async () => {
+	const raw = page( '<header style="top:0px;position:relative">Wide</header><main>Desktop</main>' );
+	const band = { min: 701, max: 1023, declarations: [
+		{ selector: 'body', identity: '', declarations: [ 'padding-top:86px' ] },
+		{ selector: 'body > header:nth-of-type(1)', identity: JSON.stringify( [ '', '', 'Wide' ] ), declarations: [ 'top:30px' ] },
+	] };
+	expect( projectLoadStyles( raw, { ...band, declarations: [ { ...band.declarations[ 1 ]!, declarations: [ 'top:0px' ] } ] } ) ).toBe( raw );
+	const desktop = projectLoadStyles( raw, band );
+	const mobile = page( '<article>Phone</article><footer>Additional phone content</footer>' );
+	const { html } = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile, switchWidth: 700 } );
+	const browser = await chromium.launch();
+	try {
+		const tab = await browser.newPage();
+		await tab.setContent( html );
+		for ( const [ width, top, padding ] of [ [ 700, '0px', '0px' ], [ 701, '30px', '86px' ], [ 1023, '30px', '86px' ], [ 1024, '0px', '0px' ], [ 1440, '0px', '0px' ] ] as const ) {
+			await tab.setViewportSize( { width, height: 900 } );
+			expect( await tab.locator( 'header' ).evaluate( node => getComputedStyle( node ).top ) ).toBe( top );
+			expect( await tab.locator( 'body' ).evaluate( node => getComputedStyle( node ).paddingTop ) ).toBe( padding );
+		}
+	} finally { await browser.close(); }
 } );
 
 it( 'projects viewport-dependent pagination classes through equivalent and correspondence trees', async () => {

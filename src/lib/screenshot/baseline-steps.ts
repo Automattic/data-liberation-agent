@@ -25,7 +25,7 @@ import { fluidSweepLogLine, learnAndApplyFluidGeometry, type FluidSeriesMemo, ty
 import { sanitizeFrozenHtml } from './freeze.js';
 import { markGalleryRoots } from './gallery-capture.js';
 import { GlyphColorCache, recordGlyphColors } from './glyph-color.js';
-import { markInitialDocument, projectInitialDocument } from './initial-document.js';
+import { markInitialDocument, projectInitialDocument, projectLoadStyles, type LoadStyleBand } from './initial-document.js';
 import { loadSourceBaseline } from './load-baseline.js';
 import { type FailureEntry, type ManifestEntry, type ProfileDiagnostic } from './manifest-queue.js';
 import { captureNativeViewTimelines } from './native-view-timelines.js';
@@ -101,6 +101,7 @@ export interface CapturePerViewportArgs {
 	canonicalQueryAlias?: boolean;
 	initScript?: ScreenshotOpts['initScript'];
 	beforeFluid?: ScreenshotOpts['beforeFluid'];
+	sampleLoadStyles?: () => Promise< LoadStyleBand | undefined >;
 	beforeSerialize?: (
 		page: import( 'playwright' ).Page,
 		ctx: import( '../../adapters/page-actions.js' ).LiberationContext
@@ -381,6 +382,7 @@ async function captureLayoutGeometry( page: Page, viewport: Viewport ): Promise<
 export interface BaselineState {
 	componentBaseline: ComponentBaseline;
 	initialDocument: string;
+	loadStyleBand?: LoadStyleBand;
 	boxTree?: Awaited<ReturnType<typeof captureBoxTree>>;
 	/** Why the baseline observation produced no tree, when it did not. */
 	boxTreeMismatch?: BoxTreeMismatch;
@@ -491,7 +493,7 @@ export function baselineSteps(
 			const resource = resourceStore.getReplayableResponse( absolute, 'stylesheet' );
 			return resource ? { css: readFileSync( resource.path, 'utf8' ), url: absolute } : undefined;
 		};
-		const projected = await resourceStore.withProfileStylesheets( page, projectRootClassContracts( projectInitialDocument( state.initialDocument, learned, linkedSheet ), state.rootClassWidths, linkedSheet ), baseUrl );
+		const projected = await resourceStore.withProfileStylesheets( page, projectRootClassContracts( projectLoadStyles( projectInitialDocument( state.initialDocument, learned, linkedSheet ), state.loadStyleBand ), state.rootClassWidths, linkedSheet ), baseUrl );
 		const captured = typeof state.initialTitle === 'string' ? withDocumentTitle( projected, state.initialTitle ) : projected;
 		state.rawDocument = frozen ? sanitizeFrozenHtml( captured ) : captured;
 		const html = canonicalize( state.rawDocument );
@@ -638,6 +640,11 @@ export function baselineSteps(
 				// browser reported for it, before exploration could retitle the page.
 				state.initialTitle = await page.evaluate( () => document.title ).catch ( orElse( undefined ) );
 
+			}
+		},
+		{
+			id: 'load-style-sample', continuePhase: true, when: () => Boolean( args.sampleLoadStyles ) && ! args.entry.accessGate && ! sourceLoad.externalNavigation, onFailure: 'best-effort', run: async () => {
+				state.loadStyleBand = await args.sampleLoadStyles?.();
 			}
 		},
 		{

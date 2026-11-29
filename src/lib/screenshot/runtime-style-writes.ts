@@ -1,5 +1,44 @@
 import type { Page } from 'playwright';
 
+export type LoadStyleSample = Array< { selector: string; identity: string; declarations: string[] } >;
+
+/** Read only declarations changed by script, not width-dependent server styles. */
+export async function readLoadStyleSample( page: Page ): Promise< LoadStyleSample > {
+	return page.evaluate( key => {
+		const writes = ( window as unknown as Record< symbol, RuntimeStyleWrites | undefined > )[ Symbol.for( key ) ];
+		if ( ! writes ) return [];
+		const before = document.createElement( 'div' ).style;
+		const result: LoadStyleSample = [];
+		for ( const element of document.querySelectorAll< HTMLElement >( 'body[style],body [style]' ) ) {
+			const original = writes.originalStyle( element );
+			if ( original === undefined || ! element.style ) continue;
+			before.cssText = original ?? '';
+			const declarations = Array.from( element.style ).flatMap( property => {
+				const value = element.style.getPropertyValue( property );
+				const priority = element.style.getPropertyPriority( property );
+				if ( value === before.getPropertyValue( property ) && priority === before.getPropertyPriority( property ) ) return [];
+				if ( property === 'transform' && writes.movingTransform( element ) ) return [];
+				return [ `${ property }:${ value }${ priority ? '!important' : '' }` ];
+			} );
+			if ( ! declarations.length ) continue;
+			const parts: string[] = [];
+			for ( let node: Element | null = element; node && node !== document.body; node = node.parentElement ) {
+				let position = 1;
+				for ( let sibling = node.previousElementSibling; sibling; sibling = sibling.previousElementSibling ) {
+					if ( sibling.localName === node.localName ) position++;
+				}
+				parts.unshift( `${ CSS.escape( node.localName ) }:nth-of-type(${ position })` );
+			}
+			result.push( {
+				selector: [ 'body', ...parts ].join( ' > ' ),
+				identity: JSON.stringify( [ element.id, [ ...element.classList ].sort().join( ' ' ), ( element.textContent ?? '' ).trim().slice( 0, 160 ) ] ),
+				declarations,
+			} );
+		}
+		return result;
+	}, RUNTIME_STYLE_WRITES_KEY );
+}
+
 /**
  * Records whether the source can produce width-dependent inline geometry.
  *
@@ -27,6 +66,8 @@ export const RUNTIME_STYLE_WRITES_KEY = 'data-liberation.runtime-style-writes';
 export interface RuntimeStyleWrites {
 	/** Script wrote this element's inline style or created the element. */
 	written( element: Element ): boolean;
+	/** Inline attribute before the first observed write, or undefined if untouched. */
+	originalStyle( element: Element ): string | null | undefined;
 	/** Script registered something that can react to a viewport change. */
 	viewportReactive(): boolean;
 	/** Distinct inline transforms written without an intervening viewport resize or scroll. */
@@ -43,7 +84,7 @@ export interface RuntimeStyleWrites {
 export function observeRuntimeStyleWrites(): void {
 	const key = Symbol.for( 'data-liberation.runtime-style-writes' );
 	if ( key in window ) return;
-	const styled = new WeakSet< Node >();
+	const styled = new WeakMap< Node, string | null >();
 	const inserted = new WeakSet< Node >();
 	const movingTransforms = new WeakSet< Element >();
 	let transforms = new WeakMap< Element, string >();
@@ -84,7 +125,7 @@ export function observeRuntimeStyleWrites(): void {
 				mutation.addedNodes.forEach( node => { if ( node instanceof HTMLStyleElement ) bornElsewhere.add( node ); } );
 			}
 			if ( mutation.type === 'attributes' ) {
-				styled.add( mutation.target );
+				if ( ! styled.has( mutation.target ) ) styled.set( mutation.target, mutation.oldValue );
 				if ( mutation.target instanceof HTMLElement ) {
 					// A batch can contain several writes to one style attribute.
 					const next = mutations.slice( index + 1 ).find( entry => entry.type === 'attributes' && entry.target === mutation.target );
@@ -142,6 +183,10 @@ export function observeRuntimeStyleWrites(): void {
 			if ( styled.has( element ) ) return true;
 			for ( let node: Node | null = element; node; node = node.parentNode ) if ( inserted.has( node ) ) return true;
 			return false;
+		},
+		originalStyle( element ) {
+			record( observer.takeRecords() );
+			return styled.get( element );
 		},
 		movingTransform( element ) {
 			record( observer.takeRecords() );

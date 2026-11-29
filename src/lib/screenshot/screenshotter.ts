@@ -11,7 +11,7 @@ import { canonicalizeInteractionReport } from './canonicalize-interaction-report
 import { probeDeviceMode, checkRouteDeviceMode, type DeviceComparisonArgs } from './device-mode-probe.js';
 import { probeSharedChrome } from './chrome-reuse.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
-import { incompleteDeviceDocument } from '../responsive-assembly.js';
+import { DEFAULT_SWITCH_WIDTH, incompleteDeviceDocument } from '../responsive-assembly.js';
 import { join } from 'node:path';
 import { resolveDocumentReferences } from '../document-resource-base.js';
 import { CURRENT_SOURCE_ATTRIBUTE, parseSrcset, isSrcsetShaped } from '../srcset.js';
@@ -35,7 +35,7 @@ import { type ViewportClassMemo } from './viewport-class-states.js';
 import { RootClassEvidence } from './root-class-contracts.js';
 import { type CapturedDialogInteraction, type InteractionStatesReport } from './interaction-capture.js';
 import { observeViewportEntrances } from '../viewport-entrances.js';
-import { observeRuntimeStyleWrites } from './runtime-style-writes.js';
+import { observeRuntimeStyleWrites, readLoadStyleSample } from './runtime-style-writes.js';
 import { observeViewportWork } from './viewport-work.js';
 import { attributeSourcePhase } from '../browser-kit/source-traffic.js';
 import { createPhaseBudget } from './phase-budget.js';
@@ -47,7 +47,7 @@ import { ManifestQueue, type ManifestEntry, type FailureEntry, type ProfileDiagn
 import { createPhaseLedger, routePhaseBreakdown } from './phase-ledger.js';
 import { validateOutputDir, planArtifacts, planDocumentArtifacts, type ArtifactPlan } from './output-layout.js';
 import { validateCaptureProfile, publicCaptureProfile, replayBrowserIdentity } from './capture-profiles.js';
-import { waitForStable, dismissOverlays, reportReadiness, restoreTopScrollState, settleDocument, waitForFonts } from './page-helpers.js';
+import { waitForStable, dismissOverlays, reportReadiness, restoreTopScrollState, settleDocument, waitForFonts, withEvaluateTimeout } from './page-helpers.js';
 import { CapturedResourceStore, installResourceReplay } from './resource-capture.js';
 import { enforceSameOrigin, offOriginUrls } from './same-origin.js';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
@@ -61,7 +61,7 @@ import { stateChangingAction } from '../url/action-url.js';
 import { normalizedUrl, documentRequestUrl } from '../url/route-key.js';
 import { guardPageErrors, PAGE_ERROR_STORM } from './page-error-guard.js';
 import { defaultViewports, SCREENSHOT_DEVICE_SCALE_FACTOR, type CaptureLogSink, type ScreenshotOpts, type ScreenshotResult, type Viewport } from './types.js';
-import { RouteDeviceEvidence, summarizeRouteDecisions, type DeviceModeDecision, type RouteDeviceDecision, MIDDLE_PROFILE_ID, middleLayoutSampleWidth, servedWidthRange } from './device-mode.js';
+import { RouteDeviceEvidence, summarizeRouteDecisions, type DeviceModeDecision, type RouteDeviceDecision, MIDDLE_PROFILE_ID, middleLayoutSampleWidth, servedWidthRange, stylesheetSwitchBoundaries } from './device-mode.js';
 import { summarizeSharedChrome, type SharedChromeProbe, type SharedChromeRouteDecision } from './chrome-reuse.js';
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright';
 
@@ -1909,6 +1909,34 @@ export async function captureScreenshots( opts: ScreenshotOpts ): Promise< Scree
 							...( opts.fluidWidths ? { fluidWidths: opts.fluidWidths } : {} ),
 							// #2210: each dual document sweeps only the widths export serves it at.
 							fluidWidthRange: routeDevice?.mode === 'dual' ? servedWidthRange( routeDevice, viewport.id ) : undefined,
+							sampleLoadStyles: viewport.id !== 'desktop' || ! vpPlan.captureHtml ? undefined : async () => {
+								const min = routeDevice?.mode === 'dual' ? ( routeDevice.middleLayout?.maxWidth ?? routeDevice.switchWidth ?? DEFAULT_SWITCH_WIDTH ) + 1 : undefined;
+								const band = { minWidth: min ?? ( phoneProfile?.width ?? 390 ), maxWidth: viewport.width - 1 };
+								// Prefer 768 when the desktop document serves it, even if the
+								// traditional 1024px tablet width is also in the band.
+								const width = band.minWidth <= 768 && 768 <= band.maxWidth ? 768 : middleLayoutSampleWidth( band );
+								if ( width === undefined ) return;
+								let probe: Page | undefined;
+								try {
+									probe = await context!.newPage();
+									await probe.setViewportSize( { width, height: viewport.height } );
+									await installResourceReplay( probe, resourceStore, opts.publicUrlsOnly ?? false );
+									await opts.initScript?.( probe ).catch( orElse( undefined ) );
+									const navigation = await navigateSourceDocument( probe, page.url(), {
+										publicUrlsOnly: opts.publicUrlsOnly ?? false, routeScope: opts.routeScope, timeoutMs: 5_000,
+									} );
+									if ( navigation.response?.status() !== 200 || navigation.boundary || navigation.redirectedTo || navigation.scriptNavigationUrl || navigation.loadIncomplete || navigation.subresourceLoss || probe.url() !== page.url() ) return;
+									const declarations = await withEvaluateTimeout( readLoadStyleSample( probe ), evaluateTimeoutMs );
+									if ( ! declarations.length ) return;
+									// A single sample cannot locate a script breakpoint. Bound its
+									// replay by the next authored CSS edge where available.
+									const boundaries = await withEvaluateTimeout( stylesheetSwitchBoundaries( page ), evaluateTimeoutMs );
+									const max = Math.min( ...boundaries.filter( edge => edge >= width && edge < viewport.width ), viewport.width - 1 );
+									return { min, max, declarations };
+								} finally {
+									await probe?.close().catch( orElse( undefined ) );
+								}
+							},
 							prepareCapture: opts.prepareCapture,
 							sharedChrome: sharedChromeFor( viewport ),
 							consentViewports: viewports,
