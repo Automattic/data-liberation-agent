@@ -45,11 +45,13 @@ it('reads every sitemap product into catalog rows with description, price, stock
 	}));
 	const result = await enumerateBigcommerceProducts(source, { governors: new SourceRequestGovernors() });
 	expect(result.diagnostics).toEqual(expect.arrayContaining([
-		expect.objectContaining({ code: 'product_row_omitted', url: `${source}shop/ram-kit/`, reason: 'Product options need variant evidence' }),
+		expect.objectContaining({ code: 'product_options_not_carried', url: `${source}shop/ram-kit/` }),
 		expect.objectContaining({ code: 'product_modifier_not_carried', url: `${source}shop/board/` }),
 	]));
 	expect(result.diagnostics).toHaveLength(2);
-	expect(result.entries.map(entry => entry.slug)).toEqual(['psu-750', 'psu-495', 'board']);
+	// A configurator lists at its published price; its options are reported.
+	expect(result.entries.map(entry => entry.slug)).toEqual(['psu-750', 'psu-495', 'ram-kit', 'board']);
+	expect(result.entries[2]!.product).toMatchObject({ slug: 'ram-kit', regular_price: '10.00', stock_status: 'instock' });
 
 	mkdirSync('.tmp-test', { recursive: true });
 	const directory = mkdtempSync(join(process.cwd(), '.tmp-test/bigcommerce-catalog-'));
@@ -64,7 +66,7 @@ it('reads every sitemap product into catalog rows with description, price, stock
 		// Uncaptured products still carry their storefront route for link resolution.
 		expect(products[1]).toMatchObject({ slug: 'psu-495', regular_price: '40.50', stock_status: 'outofstock', source_route: '/shop/psu-495/',
 			category: 'Power Supplies', category_paths: [['Shop', 'Power Supplies'], ['Shop', 'Servers']] });
-		expect(products[2]).toMatchObject({ slug: 'board', category_paths: [['Shop', 'Power Supplies'], ['Shop', 'Servers']] });
+		expect(products[3]).toMatchObject({ slug: 'board', category_paths: [['Shop', 'Power Supplies'], ['Shop', 'Servers']] });
 		// The root listing's trail is already the start of the product's own path.
 		expect(products[0].category_paths).toEqual([['Shop', 'Power Supplies']]);
 		expect(products[1]).not.toHaveProperty('sale_price');

@@ -70,19 +70,19 @@ function productAttributes(html: string): Record<string, any> | undefined {
 
 /**
  * One Stencil product page as a generic/products/v1 row. Fail closed rather
- * than inventing a price or availability; option-driven products need
- * variant evidence the server document does not carry.
+ * than inventing a price or availability. A product with options (a server
+ * configurator) is a row at its published price; its options are counted for
+ * the caller to report, since a products row has no field for them.
  */
-export function bigcommerceProductRow(html: string, pageUrl: string): { row?: ProductRow; title?: string; description?: string; reason?: string; modifiers?: number } {
+export function bigcommerceProductRow(html: string, pageUrl: string): { row?: ProductRow; title?: string; description?: string; reason?: string; modifiers?: number; options?: number } {
 	const node = productNode(html, pageUrl);
 	if (!node || typeof node.name !== 'string' || !clean(node.name)) return { reason: 'No Product JSON-LD describes this page' };
 	const $ = cheerio.load(html);
 	const name = clean(node.name);
 	// Optional free-text modifiers (an order note) leave the product simple;
-	// choice or required options select a variant the document cannot price.
+	// choice or required options configure it.
 	const options = $('[data-product-option-change] [data-product-attribute]').toArray();
 	const modifiers = options.filter(option => ['input-text', 'textarea'].includes($(option).attr('data-product-attribute') ?? '') && !$(option).find('[required]').length);
-	if (modifiers.length !== options.length) return { title: name, reason: 'Product options need variant evidence' };
 	const attributes = productAttributes(html);
 	const offer = list(node.offers).find(object);
 	const price = attributes?.price ?? {};
@@ -115,6 +115,7 @@ export function bigcommerceProductRow(html: string, pageUrl: string): { row?: Pr
 		title: name,
 		description,
 		modifiers: modifiers.length,
+		options: options.length - modifiers.length,
 		row: {
 			name, slug, ...(description ? { description } : {}), ...(currency ? { currency } : {}),
 			...(category ? { category, category_paths: [trail] } : {}),
@@ -184,7 +185,7 @@ export async function enumerateBigcommerceProducts(sourceUrl: string, options: O
 			const response = await safeFetch(url, { governors: options.governors, timeoutMs: 20_000, maxBytes: 8 * 1024 * 1024 });
 			// failure-class: operational
 			if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
-			const { row, title, description, reason, modifiers } = bigcommerceProductRow(response.body.toString('utf8'), url);
+			const { row, title, description, reason, modifiers, options: configured } = bigcommerceProductRow(response.body.toString('utf8'), url);
 			if (!row) {
 				diagnostics.push({ code: title ? 'product_row_omitted' : 'product_rejected', url, reason: reason ?? 'Unrepresentable product' });
 				return;
@@ -194,6 +195,7 @@ export async function enumerateBigcommerceProducts(sourceUrl: string, options: O
 			const leaves = [...paths.values()].filter(trail => ![...paths.keys()].some(key => key !== trail.join('\u0000') && key.startsWith(trail.join('\u0000') + '\u0000')));
 			if (leaves.length) Object.assign(row, { category: row.category ?? leaves[0]!.at(-1), category_paths: leaves });
 			if (modifiers) diagnostics.push({ code: 'product_modifier_not_carried', url, reason: `${modifiers} optional text modifier(s) have no product row field` });
+			if (configured) diagnostics.push({ code: 'product_options_not_carried', url, reason: `${configured} product option(s) have no product row field; the row carries the published price` });
 			entries.push({ product: row, permalink: url, slug: row.slug, kind: 'page', title: title!, contentHtml: description ?? '', published: '', updated: '', author: '', terms: [] });
 		} catch (error) {
 			diagnostics.push({ code: 'product_page_failed', url, reason: error instanceof Error ? error.message : 'Product request failed' });
