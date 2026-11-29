@@ -9,17 +9,20 @@ type Options = Parameters<StructuredContentSource['enumerate']>[1];
 
 const MAX_SITEMAP_PAGES = 100;
 const CONCURRENCY = 6;
+// Stencil listings honour `?limit=` up to 100 products per page.
+const LISTING_LIMIT = 100;
+const MAX_LISTING_PAGES = 50;
 const decimal = (value: unknown): string | undefined => {
 	const text = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.trim() : '';
 	return /^\d+(?:\.\d+)?$/.test(text) && Number.isFinite(Number(text)) ? Number(text).toFixed(2) : undefined;
 };
 const clean = (value: string) => value.replace(/\s+/g, ' ').trim();
 
-/** Product URLs a Stencil store publishes in its paginated products sitemap. */
-async function productUrls(origin: string, options: Options, diagnostics: Diagnostic[]): Promise<string[]> {
+/** URLs a Stencil store publishes in one of its paginated sitemaps (`products`, `categories`). */
+async function sitemapUrls(origin: string, type: 'products' | 'categories', options: Options, diagnostics: Diagnostic[]): Promise<string[]> {
 	const urls = new Set<string>();
 	for (let page = 1; page <= MAX_SITEMAP_PAGES; page++) {
-		const url = `${origin}/xmlsitemap.php?type=products&page=${page}`;
+		const url = `${origin}/xmlsitemap.php?type=${type}&page=${page}`;
 		try {
 			const response = await safeFetch(url, { governors: options.governors, timeoutMs: 15_000, maxBytes: 16 * 1024 * 1024 });
 			// Stencil answers 404 past the last sitemap page.
@@ -36,7 +39,7 @@ async function productUrls(origin: string, options: Options, diagnostics: Diagno
 			});
 			if (urls.size === before) break;
 		} catch (error) {
-			diagnostics.push({ code: 'product_sitemap_failed', url, reason: error instanceof Error ? error.message : 'Sitemap request failed' });
+			diagnostics.push({ code: `${type === 'products' ? 'product' : 'category'}_sitemap_failed`, url, reason: error instanceof Error ? error.message : 'Sitemap request failed' });
 			break;
 		}
 	}
@@ -124,33 +127,77 @@ export function bigcommerceProductRow(html: string, pageUrl: string): { row?: Pr
 	};
 }
 
+const runPool = async <T>(items: T[], task: (item: T) => Promise<void>) => {
+	let next = 0;
+	const worker = async () => { while (next < items.length) await task(items[next++]!); };
+	await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, worker));
+};
+
+/**
+ * Category trails by product path, read from every category listing. A
+ * product page's breadcrumb shows one category path; the listings are what
+ * enumerate every category a product appears in.
+ */
+async function listingCategories(origin: string, options: Options, diagnostics: Diagnostic[]): Promise<Map<string, string[]>> {
+	const trails = new Map<string, string[]>();
+	await runPool(await sitemapUrls(origin, 'categories', options, diagnostics), async categoryUrl => {
+		const seen = new Set<string>();
+		for (let page = 1; page <= MAX_LISTING_PAGES; page++) {
+			const url = new URL(categoryUrl);
+			url.searchParams.set('limit', String(LISTING_LIMIT));
+			url.searchParams.set('page', String(page));
+			let $: cheerio.CheerioAPI;
+			try {
+				const response = await safeFetch(url.href, { governors: options.governors, timeoutMs: 20_000, maxBytes: 8 * 1024 * 1024 });
+				// failure-class: operational
+				if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
+				$ = cheerio.load(response.body.toString('utf8'));
+			} catch (error) {
+				diagnostics.push({ code: 'category_listing_failed', url: url.href, reason: error instanceof Error ? error.message : 'Category request failed' });
+				return;
+			}
+			// Home leads a listing's trail and the category itself closes it.
+			const trail = [...new Set($('.breadcrumbs .breadcrumb').toArray().map(item => clean($(item).text())).slice(1).filter(Boolean))];
+			const before = seen.size;
+			$('.card-title a[href]').each((_, link) => {
+				try {
+					const product = new URL($(link).attr('href') ?? '', url);
+					if (product.origin === origin) seen.add(product.pathname);
+				} catch { /* Not a URL. */ }
+			});
+			if (!trail.length) return;
+			for (const path of seen) trails.set(path, [...new Set([...(trails.get(path) ?? []), ...trail])]);
+			if (seen.size === before || !$('.pagination-item--next a[href]').length) return;
+		}
+	});
+	return trails;
+}
+
 /** Every published product, read from the products sitemap and each product's server document. */
 export async function enumerateBigcommerceProducts(sourceUrl: string, options: Options) {
 	const origin = new URL(sourceUrl).origin;
 	const diagnostics: Diagnostic[] = [];
-	const urls = await productUrls(origin, options, diagnostics);
+	const urls = await sitemapUrls(origin, 'products', options, diagnostics);
+	const listed = await listingCategories(origin, options, diagnostics);
 	const entries: StructuredContentEntry[] = [];
-	let next = 0;
-	const worker = async () => {
-		while (next < urls.length) {
-			const url = urls[next++]!;
-			try {
-				const response = await safeFetch(url, { governors: options.governors, timeoutMs: 20_000, maxBytes: 8 * 1024 * 1024 });
-				// failure-class: operational
-				if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
-				const { row, title, description, reason, modifiers } = bigcommerceProductRow(response.body.toString('utf8'), url);
-				if (!row) {
-					diagnostics.push({ code: title ? 'product_row_omitted' : 'product_rejected', url, reason: reason ?? 'Unrepresentable product' });
-					continue;
-				}
-				if (modifiers) diagnostics.push({ code: 'product_modifier_not_carried', url, reason: `${modifiers} optional text modifier(s) have no product row field` });
-				entries.push({ product: row, permalink: url, slug: row.slug, kind: 'page', title: title!, contentHtml: description ?? '', published: '', updated: '', author: '', terms: [] });
-			} catch (error) {
-				diagnostics.push({ code: 'product_page_failed', url, reason: error instanceof Error ? error.message : 'Product request failed' });
+	await runPool(urls, async url => {
+		try {
+			const response = await safeFetch(url, { governors: options.governors, timeoutMs: 20_000, maxBytes: 8 * 1024 * 1024 });
+			// failure-class: operational
+			if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
+			const { row, title, description, reason, modifiers } = bigcommerceProductRow(response.body.toString('utf8'), url);
+			if (!row) {
+				diagnostics.push({ code: title ? 'product_row_omitted' : 'product_rejected', url, reason: reason ?? 'Unrepresentable product' });
+				return;
 			}
+			const categories = [...new Set([...(row.categories ?? []), ...(listed.get(new URL(url).pathname) ?? [])])];
+			if (categories.length) Object.assign(row, { category: row.category ?? categories.at(-1), categories });
+			if (modifiers) diagnostics.push({ code: 'product_modifier_not_carried', url, reason: `${modifiers} optional text modifier(s) have no product row field` });
+			entries.push({ product: row, permalink: url, slug: row.slug, kind: 'page', title: title!, contentHtml: description ?? '', published: '', updated: '', author: '', terms: [] });
+		} catch (error) {
+			diagnostics.push({ code: 'product_page_failed', url, reason: error instanceof Error ? error.message : 'Product request failed' });
 		}
-	};
-	await Promise.all(Array.from({ length: Math.min(CONCURRENCY, urls.length) }, worker));
+	});
 	// Concurrent completion order is arbitrary; keep the sitemap's order.
 	const order = new Map(urls.map((url, index) => [url, index]));
 	entries.sort((a, b) => order.get(a.permalink)! - order.get(b.permalink)!);

@@ -19,7 +19,7 @@ ${bc ? `<script type="text/javascript"> var BCData = ${JSON.stringify({ product_
 <form data-product-option-change>${options}</form>
 <div class="tab-content is-active" id="tab-description"><ul><li>Wattage=750W</li></ul><p>Refurbished.</p></div></body></html>`;
 
-it('reads every sitemap product into catalog rows with description, price, stock, breadcrumb categories and gallery', async () => {
+it('reads every sitemap product into catalog rows with description, price, stock, breadcrumb and listing categories and gallery', async () => {
 	const pages: Record<string, string> = {
 		'/shop/psu-750/': page('psu-750', { name: 'PSU 750W', price: '81', availability: 'InStock',
 			bc: { sku: 'PSU-750', instock: true, price: { without_tax: { value: 81, currency: 'USD' }, non_sale_price_without_tax: { value: 99 } } } }),
@@ -29,9 +29,16 @@ it('reads every sitemap product into catalog rows with description, price, stock
 	};
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
 		const url = new URL(String(input));
+		const sitemap = url.searchParams.get('type') === 'categories' ? ['/shop/servers/'] : Object.keys(pages);
 		if (url.pathname === '/xmlsitemap.php') return url.searchParams.get('page') === '1'
-			? new Response(`<urlset>${Object.keys(pages).map(path => `<url><loc>${source.slice(0, -1)}${path}</loc></url>`).join('')}<url><loc>https://other.example/x/</loc></url></urlset>`, { headers: { 'Content-Type': 'text/xml' } })
+			? new Response(`<urlset>${sitemap.map(path => `<url><loc>${source.slice(0, -1)}${path}</loc></url>`).join('')}<url><loc>https://other.example/x/</loc></url></urlset>`, { headers: { 'Content-Type': 'text/xml' } })
 			: new Response('', { status: 404 });
+		// A listing enumerates members a product's one breadcrumb path omits, across its pages.
+		if (url.pathname === '/shop/servers/' && url.searchParams.get('limit') === '100') {
+			const [slug, next] = url.searchParams.get('page') === '1' ? ['psu-495', '<li class="pagination-item pagination-item--next"><a href="?page=2">Next</a></li>'] : ['board', ''];
+			return new Response(`<ol class="breadcrumbs"><li class="breadcrumb"><a href="/">Home</a></li><li class="breadcrumb"><a href="/shop/">Shop</a></li><li class="breadcrumb is-active">Servers</li></ol>
+<h4 class="card-title"><a href="${source}shop/${slug}/">${slug}</a></h4><ul class="pagination-list">${next}</ul>`, { headers: { 'Content-Type': 'text/html' } });
+		}
 		return pages[url.pathname] ? new Response(pages[url.pathname], { headers: { 'Content-Type': 'text/html' } }) : new Response('', { status: 404 });
 	}));
 	const result = await enumerateBigcommerceProducts(source, { governors: new SourceRequestGovernors() });
@@ -53,7 +60,9 @@ it('reads every sitemap product into catalog rows with description, price, stock
 		expect(products[0]).toMatchObject({ name: 'PSU 750W', slug: 'psu-750', description: '<ul><li>Wattage=750W</li></ul><p>Refurbished.</p>', currency: 'USD',
 			category: 'Power Supplies', categories: ['Shop', 'Power Supplies'], brands: ['APC'], regular_price: '99.00', sale_price: '81.00', sku: 'PSU-750', stock_status: 'instock' });
 		// Uncaptured products still carry their storefront route for link resolution.
-		expect(products[1]).toMatchObject({ slug: 'psu-495', regular_price: '40.50', stock_status: 'outofstock', source_route: '/shop/psu-495/' });
+		expect(products[1]).toMatchObject({ slug: 'psu-495', regular_price: '40.50', stock_status: 'outofstock', source_route: '/shop/psu-495/',
+			category: 'Power Supplies', categories: ['Shop', 'Power Supplies', 'Servers'] });
+		expect(products[2]).toMatchObject({ slug: 'board', categories: ['Shop', 'Power Supplies', 'Servers'] });
 		expect(products[1]).not.toHaveProperty('sale_price');
 		expect(products[1]).not.toHaveProperty('sku');
 	} finally {
