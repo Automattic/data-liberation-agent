@@ -3,6 +3,7 @@ import type { CatalogCategory, StructuredContentEntry, StructuredContentSource }
 import type { ProductRow } from '../../lib/product-row.js';
 import { safeFetch } from '../../lib/media-fetch/safe-fetch.js';
 import { describesPage, list, object, type JsonLdNode } from '../product-jsonld.js';
+import { bigcommerceBlogPost, bigcommerceBlogTag, bigcommerceBlogTagUrl } from './blog.js';
 
 type Diagnostic = { code: string; url: string; reason: string };
 type Options = Parameters<StructuredContentSource['enumerate']>[1];
@@ -18,8 +19,8 @@ const decimal = (value: unknown): string | undefined => {
 };
 const clean = (value: string) => value.replace(/\s+/g, ' ').trim();
 
-/** URLs a Stencil store publishes in one of its paginated sitemaps (`products`, `categories`). */
-async function sitemapUrls(origin: string, type: 'products' | 'categories', options: Options, diagnostics: Diagnostic[]): Promise<string[]> {
+/** URLs a Stencil store publishes in one of its paginated sitemaps (`products`, `categories`, `news`). */
+async function sitemapUrls(origin: string, type: 'products' | 'categories' | 'news', options: Options, diagnostics: Diagnostic[]): Promise<string[]> {
 	const urls = new Set<string>();
 	for (let page = 1; page <= MAX_SITEMAP_PAGES; page++) {
 		const url = `${origin}/xmlsitemap.php?type=${type}&page=${page}`;
@@ -39,7 +40,7 @@ async function sitemapUrls(origin: string, type: 'products' | 'categories', opti
 			});
 			if (urls.size === before) break;
 		} catch (error) {
-			diagnostics.push({ code: `${type === 'products' ? 'product' : 'category'}_sitemap_failed`, url, reason: error instanceof Error ? error.message : 'Sitemap request failed' });
+			diagnostics.push({ code: `${({ products: 'product', categories: 'category', news: 'blog' } as const)[type]}_sitemap_failed`, url, reason: error instanceof Error ? error.message : 'Sitemap request failed' });
 			break;
 		}
 	}
@@ -175,8 +176,8 @@ async function listingCategories(origin: string, options: Options, diagnostics: 
 	return { trails, categories };
 }
 
-/** Every published product, read from the products sitemap and each product's server document. */
-export async function enumerateBigcommerceProducts(sourceUrl: string, options: Options) {
+/** Every published product and blog post, read from the store's sitemaps and each item's server document. */
+export async function enumerateBigcommerceContent(sourceUrl: string, options: Options) {
 	const origin = new URL(sourceUrl).origin;
 	const diagnostics: Diagnostic[] = [];
 	const urls = await sitemapUrls(origin, 'products', options, diagnostics);
@@ -203,21 +204,37 @@ export async function enumerateBigcommerceProducts(sourceUrl: string, options: O
 			diagnostics.push({ code: 'product_page_failed', url, reason: error instanceof Error ? error.message : 'Product request failed' });
 		}
 	});
-	// Concurrent completion order is arbitrary; keep the sitemap's order.
-	const order = new Map(urls.map((url, index) => [url, index]));
-	entries.sort((a, b) => order.get(a.permalink)! - order.get(b.permalink)!);
+	// Blog posts are the store's dated content, listed in its news sitemap.
+	const posts = await sitemapUrls(origin, 'news', options, diagnostics);
+	await runPool(posts, async url => {
+		try {
+			const response = await safeFetch(url, { governors: options.governors, timeoutMs: 20_000, maxBytes: 8 * 1024 * 1024 });
+			// failure-class: operational
+			if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
+			const entry = bigcommerceBlogPost(response.body.toString('utf8'), url);
+			if (entry) entries.push(entry);
+			else diagnostics.push({ code: 'blog_post_rejected', url, reason: 'No dated Stencil blog post' });
+		} catch (error) {
+			diagnostics.push({ code: 'blog_post_failed', url, reason: error instanceof Error ? error.message : 'Blog post request failed' });
+		}
+	});
+	// Concurrent completion order is arbitrary; keep the sitemaps' order.
+	const productOrder = new Map(urls.map((url, index) => [url, index]));
+	const postOrder = new Map(posts.map((url, index) => [url, urls.length + index]));
+	const order = (entry: StructuredContentEntry) => (entry.kind === 'post' ? postOrder : productOrder).get(entry.permalink)!;
+	entries.sort((a, b) => order(a) - order(b));
 	categories.sort((a, b) => a.source_route.localeCompare(b.source_route));
 	return { entries, categories, diagnostics };
 }
 
 /**
- * Catalog data only: product documents still use ordinary acquisition, so
- * no captured page is ever synthesized from an entry.
+ * Catalog and blog data only: product and post documents still use ordinary
+ * acquisition, so no captured page is ever synthesized from an entry.
  */
 export const bigcommerceStructuredContent: StructuredContentSource = {
-	enumerate: enumerateBigcommerceProducts,
+	enumerate: enumerateBigcommerceContent,
 	bodyEquivalent: () => false,
 	memberDocument: () => undefined,
-	termArchiveUrl: (_term, url) => url,
-	termName: () => undefined,
+	termArchiveUrl: bigcommerceBlogTagUrl,
+	termName: bigcommerceBlogTag,
 };
