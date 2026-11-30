@@ -6,12 +6,19 @@ import { isSourcePromotion } from '../source-cleanup.js';
 import { isConsentNotice } from '../consent-overlay.js';
 import { VIEWPORT_WORK_KEY, type ViewportWork } from './viewport-work.js';
 import { orElse } from '../failure-class.js';
+import { sourceRequestHeld, sourceRequestReleasedAt } from '../browser-kit/source-traffic.js';
 
 /** Slack given to an in-page step beyond its own budget before Node gives up on it. */
 const EVALUATE_GRACE_MS = 5_000;
 
 /** Default bound of one quiet wait, and the longest a pending data request may hold quiet. */
 const READINESS_BOUND_MS = 5_000;
+
+/**
+ * Longest one readiness wait may stretch beyond its own bound while this
+ * capture's origin limiter holds requests the page has already issued.
+ */
+const LIMITER_HOLD_BOUND_MS = 30_000;
 
 export interface SettleOutcome {
   /** `quiet`: the document met every requested condition; `deadline`: the bound fired first. */
@@ -567,14 +574,54 @@ function trafficLedger( page: Page, telemetry?: TelemetryRequest ): PageTrafficL
   return ledger;
 }
 
-/** Poll `quiet()` every ≤50ms until it holds or the bound is spent. */
-function awaitQuiet( quiet: () => boolean, timeoutMs: number ): Promise< 'quiet' | 'deadline' > {
+/**
+ * A readiness bound whose clock stops while `held()` is true: the page is
+ * waiting on this capture's own origin limiter, not on the source, so that
+ * time is not the source's to spend. Bounded by [[LIMITER_HOLD_BOUND_MS]].
+ */
+function readinessClock( timeoutMs: number, held: () => boolean = () => false ): { expired(): boolean; remaining(): number } {
   const started = Date.now();
+  let spent = 0;
+  let last = started;
+  const tick = () => {
+    const now = Date.now();
+    if ( ! held() ) spent += now - last;
+    last = now;
+    return now;
+  };
+  return {
+    expired: () => {
+      const now = tick();
+      return spent >= timeoutMs || now - started >= timeoutMs + LIMITER_HOLD_BOUND_MS;
+    },
+    remaining: () => {
+      const now = tick();
+      return Math.max( 0, Math.min( timeoutMs - spent, started + timeoutMs + LIMITER_HOLD_BOUND_MS - now ) );
+    },
+  };
+}
+
+/** Requests the page issued that can mount content and that the capture's limiter still holds. */
+function ledgerHeldByLimiter( ledger: PageTrafficLedger ): boolean {
+  for ( const request of ledger.pendingData.keys() ) if ( sourceRequestHeld( request ) ) return true;
+  for ( const request of ledger.renderActive ) {
+    if ( request.resourceType() === 'script' && sourceRequestHeld( request ) ) return true;
+  }
+  return false;
+}
+
+/**
+ * Poll `quiet()` every ≤50ms until it holds or the bound is spent. Time the
+ * capture's own limiter holds the page's data or script requests does not
+ * spend the bound (see [[readinessClock]]).
+ */
+function awaitQuiet( quiet: () => boolean, timeoutMs: number, held?: () => boolean ): Promise< 'quiet' | 'deadline' > {
+  const clock = readinessClock( timeoutMs, held );
   return new Promise( ( resolve ) => {
     const check = () => {
-      if ( Date.now() - started >= timeoutMs ) { resolve( 'deadline' ); return; }
+      if ( clock.expired() ) { resolve( 'deadline' ); return; }
       if ( quiet() ) { resolve( 'quiet' ); return; }
-      setTimeout( check, Math.min( 50, Math.max( 1, timeoutMs - ( Date.now() - started ) ) ) );
+      setTimeout( check, Math.min( 50, Math.max( 1, clock.remaining() ) ) );
     };
     check();
   } );
@@ -600,8 +647,11 @@ function awaitQuiet( quiet: () => boolean, timeoutMs: number ): Promise< 'quiet'
 function networkQuiet( ledger: PageTrafficLedger, quietMs: number ): boolean {
   if ( ledger.renderActive.size !== 0 ) return false;
   const now = Date.now();
-  for ( const started of ledger.pendingData.values() ) {
-    if ( now - started < READINESS_BOUND_MS ) return false;
+  for ( const [ request, issued ] of ledger.pendingData ) {
+    // A request still queued in the capture's own limiter has not reached
+    // the source; its bound starts when the limiter releases it.
+    if ( sourceRequestHeld( request ) ) return false;
+    if ( now - ( sourceRequestReleasedAt( request ) ?? issued ) < READINESS_BOUND_MS ) return false;
   }
   return now - ledger.lastRenderActivity >= quietMs;
 }
@@ -618,6 +668,7 @@ export async function waitForFormChoices( page: Page ): Promise<void> {
     request.method() === 'GET' && new URL( request.url() ).origin === origin );
   if ( ! reads.length ) return;
   const started = Date.now();
+  const clock = readinessClock( READINESS_BOUND_MS, () => reads.some( sourceRequestHeld ) );
   // Only recover a missing choice control. Do not move the snapshot of a
   // page that already rendered its choices just because another read is open.
   // Browser form ownership includes controls with a form attribute.
@@ -627,8 +678,8 @@ export async function waitForFormChoices( page: Page ): Promise<void> {
   if ( initial !== 'missing' ) return;
   let lastReadSettled: number | undefined;
   let reason: SettleOutcome['reason'] = 'deadline';
-  while ( Date.now() - started < READINESS_BOUND_MS ) {
-    const current = await withEvaluateTimeout( page.evaluate( formChoiceState ), Math.max( 1, READINESS_BOUND_MS - ( Date.now() - started ) ) ).catch( orElse( null ) );
+  while ( ! clock.expired() ) {
+    const current = await withEvaluateTimeout( page.evaluate( formChoiceState ), Math.max( 1, clock.remaining() ) ).catch( orElse( null ) );
     if ( current === null || current === 'no-form' ) break;
     // Stop when choices change, not at the end of unrelated reads or
     // a second page-wide quiet period. Keep a short grace window when the
@@ -661,7 +712,7 @@ export async function waitForRenderIdle(
     return;
   }
   await action();
-  ledger.renderDeadline = await awaitQuiet( () => networkQuiet( ledger, quietMs ), timeoutMs ) === 'deadline';
+  ledger.renderDeadline = await awaitQuiet( () => networkQuiet( ledger, quietMs ), timeoutMs, () => ledgerHeldByLimiter( ledger ) ) === 'deadline';
 }
 
 /**
@@ -695,7 +746,7 @@ export async function waitForNetworkQuiet(
          spend the bound rather than race a hydration fetch */
     }
   } else {
-    reason = await awaitQuiet( () => networkQuiet( ledger, quietMs ), timeoutMs );
+    reason = await awaitQuiet( () => networkQuiet( ledger, quietMs ), timeoutMs, () => ledgerHeldByLimiter( ledger ) );
   }
   if ( ledger && wait === 'render-quiet' ) ledger.renderDeadline = reason === 'deadline';
   readinessSinks.get( page )?.( wait, { reason, ms: Date.now() - started } );
