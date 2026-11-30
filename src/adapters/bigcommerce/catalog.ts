@@ -1,5 +1,5 @@
 import * as cheerio from 'cheerio';
-import type { CatalogCategory, StructuredContentEntry, StructuredContentSource } from '../../platform/types.js';
+import type { CatalogBrand, CatalogCategory, StructuredContentEntry, StructuredContentSource } from '../../platform/types.js';
 import type { ProductRow } from '../../lib/product-row.js';
 import { safeFetch } from '../../lib/media-fetch/safe-fetch.js';
 import { describesPage, list, object, type JsonLdNode } from '../product-jsonld.js';
@@ -75,7 +75,7 @@ function productAttributes(html: string): Record<string, any> | undefined {
  * configurator) is a row at its published price; its options are counted for
  * the caller to report, since a products row has no field for them.
  */
-export function bigcommerceProductRow(html: string, pageUrl: string): { row?: ProductRow; title?: string; description?: string; reason?: string; modifiers?: number; options?: number } {
+export function bigcommerceProductRow(html: string, pageUrl: string): { row?: ProductRow; brandRoutes?: CatalogBrand[]; title?: string; description?: string; reason?: string; modifiers?: number; options?: number } {
 	const node = productNode(html, pageUrl);
 	if (!node || typeof node.name !== 'string' || !clean(node.name)) return { reason: 'No Product JSON-LD describes this page' };
 	const $ = cheerio.load(html);
@@ -104,6 +104,12 @@ export function bigcommerceProductRow(html: string, pageUrl: string): { row?: Pr
 	const trail = crumbs.slice(1, -1).filter(Boolean);
 	const category = trail.at(-1);
 	const brands = [...new Set(list(node.brand).map(brand => clean(typeof brand === 'string' ? brand : object(brand) && typeof brand.name === 'string' ? brand.name : '')).filter(Boolean))];
+	// A brand's JSON-LD url is its storefront listing on this store.
+	const brandRoutes = list(node.brand).flatMap(brand => {
+		const name = object(brand) && typeof brand.name === 'string' ? clean(brand.name) : '';
+		const url = object(brand) && typeof brand.url === 'string' ? URL.parse(brand.url, pageUrl) : null;
+		return name && url && url.origin === new URL(pageUrl).origin && url.pathname !== '/' ? [{ name, source_route: url.pathname }] : [];
+	});
 	const gallery = $('[data-image-gallery-item]').toArray().map(link => $(link).attr('href') ?? '');
 	const images = [...new Set([...gallery, ...list(node.image).map(image => typeof image === 'string' ? image : object(image) ? image.url : '')])]
 		.filter((src): src is string => typeof src === 'string' && /^https?:\/\//.test(src))
@@ -117,6 +123,7 @@ export function bigcommerceProductRow(html: string, pageUrl: string): { row?: Pr
 		description,
 		modifiers: modifiers.length,
 		options: options.length - modifiers.length,
+		...(brandRoutes.length ? { brandRoutes } : {}),
 		row: {
 			name, slug, ...(description ? { description } : {}), ...(currency ? { currency } : {}),
 			...(category ? { category, category_paths: [trail] } : {}),
@@ -183,12 +190,13 @@ export async function enumerateBigcommerceContent(sourceUrl: string, options: Op
 	const urls = await sitemapUrls(origin, 'products', options, diagnostics);
 	const { trails: listed, categories } = await listingCategories(origin, options, diagnostics);
 	const entries: StructuredContentEntry[] = [];
+	const brands = new Map<string, CatalogBrand>();
 	await runPool(urls, async url => {
 		try {
 			const response = await safeFetch(url, { governors: options.governors, timeoutMs: 20_000, maxBytes: 8 * 1024 * 1024 });
 			// failure-class: operational
 			if (response.status !== 200) throw new Error(`HTTP ${response.status}`);
-			const { row, title, description, reason, modifiers, options: configured } = bigcommerceProductRow(response.body.toString('utf8'), url);
+			const { row, brandRoutes, title, description, reason, modifiers, options: configured } = bigcommerceProductRow(response.body.toString('utf8'), url);
 			if (!row) {
 				diagnostics.push({ code: title ? 'product_row_omitted' : 'product_rejected', url, reason: reason ?? 'Unrepresentable product' });
 				return;
@@ -199,6 +207,7 @@ export async function enumerateBigcommerceContent(sourceUrl: string, options: Op
 			if (leaves.length) Object.assign(row, { category: row.category ?? leaves[0]!.at(-1), category_paths: leaves });
 			if (modifiers) diagnostics.push({ code: 'product_modifier_not_carried', url, reason: `${modifiers} optional text modifier(s) have no product row field` });
 			if (configured) diagnostics.push({ code: 'product_options_not_carried', url, reason: `${configured} product option(s) have no product row field; the row carries the published price` });
+			for (const brand of brandRoutes ?? []) brands.set(brand.source_route, brand);
 			entries.push({ product: row, permalink: url, slug: row.slug, kind: 'page', title: title!, contentHtml: description ?? '', published: '', updated: '', author: '', terms: [] });
 		} catch (error) {
 			diagnostics.push({ code: 'product_page_failed', url, reason: error instanceof Error ? error.message : 'Product request failed' });
@@ -224,7 +233,7 @@ export async function enumerateBigcommerceContent(sourceUrl: string, options: Op
 	const order = (entry: StructuredContentEntry) => (entry.kind === 'post' ? postOrder : productOrder).get(entry.permalink)!;
 	entries.sort((a, b) => order(a) - order(b));
 	categories.sort((a, b) => a.source_route.localeCompare(b.source_route));
-	return { entries, categories, diagnostics };
+	return { entries, categories, brands: [...brands.values()].sort((a, b) => a.source_route.localeCompare(b.source_route)), diagnostics };
 }
 
 /**

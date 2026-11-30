@@ -164,10 +164,18 @@ export interface StorePage {
 	route: string;
 }
 
+/** A catalog brand's name and the source route that lists its products. */
+export interface CatalogBrand {
+	name: string;
+	source_route: string;
+}
+
 export interface StructuredContentEnumeration {
 	entries: StructuredContentEntry[];
 	/** Every catalog category the source lists, including those without captured pages. */
 	categories?: CatalogCategory[];
+	/** Every catalog brand a product names with its listing route. */
+	brands?: CatalogBrand[];
 	diagnostics: Array< { code: string; url: string; reason: string } >;
 }
 
