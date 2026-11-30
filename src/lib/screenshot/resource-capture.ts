@@ -15,6 +15,7 @@ import { MAX_REDIRECTS, assertPublicHttpUrl, safeFetch, type SafeFetchResult } f
 import { uniqueAssetPath } from '../portable-assets.js';
 import type { BrowserContext, Page, Request, Response } from 'playwright';
 import { orElse } from '../failure-class.js';
+import { profileStylesheetKey } from './profile-stylesheet.js';
 
 const CAPTURED_RESOURCE_TYPES = new Set( [
 	'script',
@@ -27,8 +28,6 @@ const CAPTURED_RESOURCE_TYPES = new Set( [
 const REPLAYABLE_RESOURCE_TYPES = new Set( [ 'script', 'stylesheet', 'font', 'image' ] );
 // The browser identity that owns a stored response nobody else claimed.
 const DEFAULT_RESOURCE_PROFILE = 'desktop';
-// Fragment that qualifies a stylesheet url with the profile whose bytes it holds.
-const PROFILE_STYLESHEET_FRAGMENT = 'blocks-engine-capture-profile=';
 
 // Chromium classifies link prefetches as `other`, not as the eventual asset
 // type. Do not admit arbitrary `other` responses (documents, telemetry, etc.).
@@ -626,7 +625,7 @@ export class CapturedResourceStore {
 		if ( ! body ) return undefined;
 		try {
 			if ( readFileSync( resolve( this.resourceDir, stored.path.replace( /^resources\//, '' ) ) ).equals( body ) ) return undefined;
-			const key = `${ url }#${ PROFILE_STYLESHEET_FRAGMENT }${ encodeURIComponent( profile ) }`;
+			const key = profileStylesheetKey( url, profile );
 			if ( ! this.manifest.resources[ key ] ) {
 				const relativePath = resourcePath( new URL( url ), stored.contentType, this.origin );
 				const destination = resolve( this.resourceDir, relativePath );

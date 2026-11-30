@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import * as cheerio from 'cheerio';
 import type { AnyNode, Element } from 'domhandler';
 import { srcsetCandidates } from './srcset.js';
+import { stylesheetSourceUrl } from './screenshot/profile-stylesheet.js';
 import { elementDescriptor, styleBlocks, templateFingerprint, TEMPLATE_FINGERPRINT_VERSION, type TemplateStyleBlock, type TemplateStyleNormalization } from './template-groups.js';
 
 /**
@@ -947,8 +948,12 @@ export function compareDerivedWithCapture( input: {
 			[ ...( ( element as Element ).attribs.style ?? '' ).matchAll( /url\(\s*(?:&quot;|["'])?([^"')&]+)/g ) ]
 				.map( match => [ 'background', imageUrl( match[ 1 ]! ) ] ) ),
 	].map( image => JSON.stringify( image ) ).sort() );
+	// A capture can qualify a stylesheet href with the profile whose bytes it
+	// stored; whichever document loaded the url second carries the
+	// qualification, so it names the same source stylesheet.
+	const stylesheets = ( $: cheerio.CheerioAPI ): string[] => collect( $, 'link[rel~="stylesheet"]', 'href' ).map( stylesheetSourceUrl ).sort();
 	const serverStyles = input.repServerHtml !== undefined && input.memberServerHtml !== undefined
-		? new Set( [ input.repServerHtml, input.memberServerHtml ].flatMap( html => collect( cheerio.load( html ), 'link[rel~="stylesheet"]', 'href' ) ) )
+		? new Set( [ input.repServerHtml, input.memberServerHtml ].flatMap( html => stylesheets( cheerio.load( html ) ) ) )
 		: undefined;
 	const styleText = ( block: TemplateStyleBlock ): string => normalizedWhitespace( input.styleNormalization?.pageStyles( [ block ] ) ?? block.text );
 	const serverStyleTexts = serverStyles && new Set( [ input.repServerHtml!, input.memberServerHtml! ].flatMap( html => styleBlocks( cheerio.load( html ) ).map( styleText ) ) );
@@ -972,7 +977,7 @@ export function compareDerivedWithCapture( input: {
 		: [] );
 	const styles = ( $: cheerio.CheerioAPI, inline: typeof derivedInline ): string[] =>
 		[ ...inline.map( style => style.text ).filter( text => ! ignored.has( text ) ),
-			...collect( $, 'link[rel~="stylesheet"]', 'href' ).filter( href => ! serverStyles || serverStyles.has( href ) ) ].filter( value => value !== '' ).sort();
+			...stylesheets( $ ).filter( href => ! serverStyles || serverStyles.has( href ) ) ].filter( value => value !== '' ).sort();
 	const fluidSheets = ( $: cheerio.CheerioAPI ): string[] =>
 		$( 'style[data-blocks-engine-capture-fluid-sheet-rules]' ).toArray()
 			.map( element => normalizedWhitespace( $( element ).text() ) )
