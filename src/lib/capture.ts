@@ -773,7 +773,12 @@ async function runCaptureWebsite(
 		// Memory admission reserves for what a route opens: bounded samples
 		// leave most routes without fresh reference pages.
 		...( options.deferReference ? { referenceSampleUrls: [] } : reference.sampledSourceUrls ? { referenceSampleUrls: reference.sampledSourceUrls } : {} ),
-		onRouteAlias: reference.alias,
+		// A menu link the source redirects lands on its target: that page is the
+		// navigation destination, so it keeps the navigation link's priority.
+		onRouteAlias: ( url: string, target: string ) => {
+			if ( navigationTargets.has( normalizedUrl( url ) ) ) navigationTargets.add( normalizedUrl( target ) );
+			reference.alias( url, target );
+		},
 		withdrawSourceProfile: reference.withdraw,
 		...( adapter.liberation?.canonicalizeHtml
 			? { canonicalizeHtml: adapter.liberation.canonicalizeHtml.bind( adapter.liberation ) }
