@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { profileStylesheetKey } from './screenshot/profile-stylesheet.js';
 import { compareDerivedWithCapture, deriveMemberDocument, runtimeMountSelector, TEMPLATE_CLUSTERS_SCHEMA, writeTemplateClusters } from './template-clusters.js';
 import { TEMPLATE_FINGERPRINT_VERSION, templateFingerprint } from './template-groups.js';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
@@ -104,6 +105,15 @@ it('ignores only adapter-declared runtime state classes in the comparison skelet
 		expect(compareDerivedWithCapture({ ...input, runtimeStateClasses }).equal).toBe(true);
 	}
 	expect(compareDerivedWithCapture({ ...input, runtimeStateClasses, realHtml: page('revealed alternate-layout') }).checks.skeleton).toBe(false);
+});
+
+it('compares a profile-qualified stylesheet capture as the source stylesheet it names', () => {
+	const fonts = 'https://fonts.example/css?family=Slab';
+	const page = (href: string) => `<head><link rel="stylesheet" href="${href.replace(/&/g, '&amp;')}"></head><body><main>Same member</main></body>`;
+	const input = { baseUrl: 'https://store.example/blog/a/', repServerHtml: page(fonts), memberServerHtml: page(fonts), derivedHtml: page(fonts) };
+	// The member loaded the font sheet after another profile stored it, so its capture names the profile's bytes.
+	expect(compareDerivedWithCapture({ ...input, realHtml: page(profileStylesheetKey(fonts, 'desktop')) }).checks.headStyles).toBe(true);
+	expect(compareDerivedWithCapture({ ...input, realHtml: page(`${fonts}&display=swap`), memberServerHtml: page(`${fonts}&display=swap`) }).checks.headStyles).toBe(false);
 });
 
 it('compares capture-fitted affine head rules within one pixel across the sweep', () => {
