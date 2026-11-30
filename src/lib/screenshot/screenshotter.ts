@@ -336,7 +336,7 @@ export async function capturePageHtml( page: Page, diagnostics?: ProfileDiagnost
 		// The installed source cleanup sweeps first, in this same task: the
 		// settle and media waits above give the source time to mount a widget
 		// after the last sweep, and no source script runs between these two.
-		const result = await page.evaluate( async ( { normalizeDocumentSource, boxTreeSource, boxTreeProperties, captureBoxes, stampSource, nodeIdAttribute, observeControlSource, controlAttribute, portMapsSource, mapHostSource, iframeEvidenceAttributes, scaffoldingSource, shadowSource, parseSrcsetSource, srcsetShapedSource, initialScrollClassAttribute, currentSourceAttribute } ) => {
+		const result = await page.evaluate( async ( { normalizeDocumentSource, boxTreeSource, boxTreeProperties, captureBoxes, stampSource, nodeIdAttribute, observeControlSource, controlAttribute, portMapsSource, mapHostSource, iframeEvidenceAttributes, scaffoldingSource, shadowSource, parseSrcsetSource, srcsetShapedSource, initialScrollClassAttribute, currentSourceAttribute, serverHtml } ) => {
 			( window as unknown as { __dlaCleanup?: { sweep: () => void } } ).__dlaCleanup?.sweep();
 			// Entrance poses are read in the serializing task, under the motion hold:
 			// read any earlier, an autoplaying slide can rotate out of the pose it
@@ -402,6 +402,24 @@ export async function capturePageHtml( page: Page, diagnostics?: ProfileDiagnost
 				element.remove();
 				if ( box( parent ) + box( sibling ) === before ) detached.push( { element, parent, next } );
 				else parent.insertBefore( element, next );
+			}
+			// A script can append a closed overlay shell (a lightbox or modal
+			// container) to <body> at startup. One the server document never
+			// declared, and that CSS hides entirely now, is runtime chrome rather than
+			// page content: leave it out of the copy, then restore it so later
+			// probes still see the live page. Without the server document, keep it.
+			const omittedOverlays: string[] = [];
+			if ( serverHtml && document.body ) {
+				const key = ( element: Element ) => `${ element.localName }#${ element.id }`;
+				const declared = new Set( Array.from( new DOMParser().parseFromString( serverHtml, 'text/html' ).body.children, key ) );
+				const shown = ( element: Element ) => element.checkVisibility( { checkOpacity: true, checkVisibilityCSS: true } );
+				for ( const element of Array.from( document.body.children ) ) {
+					if ( element.namespaceURI !== 'http://www.w3.org/1999/xhtml' || /^(?:script|style|link|meta|template|noscript)$/.test( element.localName ) ) continue;
+					if ( declared.has( key( element ) ) || shown( element ) || Array.from( element.querySelectorAll( '*' ) ).some( shown ) ) continue;
+					detached.push( { element, parent: document.body, next: element.nextSibling } );
+					omittedOverlays.push( key( element ) );
+					element.remove();
+				}
 			}
 			// A lazy loader leaves the 1x1 GIF, or a density list, in the src
 			// attribute while the loaded file is currentSrc (or a data-* / source
@@ -630,7 +648,7 @@ export async function capturePageHtml( page: Page, diagnostics?: ProfileDiagnost
 					await new Promise(resolve => setTimeout(resolve, 250));
 					boxNodes = checkedObservation();
 				}
-				return { html: `<!DOCTYPE html>${ snapshot.outerHTML }`, boxNodes, findings, omittedStyles: ( window as typeof window & { __dlaOmittedRuntimeStyles?: Array<{ bytes: number; rules: number }> } ).__dlaOmittedRuntimeStyles ?? [] };
+				return { html: `<!DOCTYPE html>${ snapshot.outerHTML }`, boxNodes, findings, omittedOverlays, omittedStyles: ( window as typeof window & { __dlaOmittedRuntimeStyles?: Array<{ bytes: number; rules: number }> } ).__dlaOmittedRuntimeStyles ?? [] };
 			} finally {
 				restoreParagraphDescendants();
 				for ( const boundary of textBoundaries ) boundary.remove();
@@ -656,10 +674,11 @@ export async function capturePageHtml( page: Page, diagnostics?: ProfileDiagnost
 				}
 				for ( const { element, parent, next } of detached.reverse() ) parent.insertBefore( element, next );
 			}
-		}, { normalizeDocumentSource: normalizeRetainedDocument.toString(), boxTreeSource: observeBoxTree.toString(), boxTreeProperties: BOX_TREE_STYLES, captureBoxes: Boolean(onBoxTree), stampSource: assignNodeIds.toString(), nodeIdAttribute: NODE_ID_ATTRIBUTE, initialScrollClassAttribute: INITIAL_SCROLL_CLASS_ATTRIBUTE, observeControlSource: observeNativeControlState.toString(), controlAttribute: NATIVE_CONTROL_STATE_ATTRIBUTE, portMapsSource: portRenderedGoogleMaps.toString(), mapHostSource: isGoogleMapHost.toString(), iframeEvidenceAttributes, scaffoldingSource: cleanPortableScaffolding.toString(), shadowSource: portStaticShadowContent.toString(), parseSrcsetSource: parseSrcset.toString(), srcsetShapedSource: isSrcsetShaped.toString(), currentSourceAttribute: CURRENT_SOURCE_ATTRIBUTE } );
+		}, { normalizeDocumentSource: normalizeRetainedDocument.toString(), boxTreeSource: observeBoxTree.toString(), boxTreeProperties: BOX_TREE_STYLES, captureBoxes: Boolean(onBoxTree), stampSource: assignNodeIds.toString(), nodeIdAttribute: NODE_ID_ATTRIBUTE, initialScrollClassAttribute: INITIAL_SCROLL_CLASS_ATTRIBUTE, observeControlSource: observeNativeControlState.toString(), controlAttribute: NATIVE_CONTROL_STATE_ATTRIBUTE, portMapsSource: portRenderedGoogleMaps.toString(), mapHostSource: isGoogleMapHost.toString(), iframeEvidenceAttributes, scaffoldingSource: cleanPortableScaffolding.toString(), shadowSource: portStaticShadowContent.toString(), parseSrcsetSource: parseSrcset.toString(), srcsetShapedSource: isSrcsetShaped.toString(), currentSourceAttribute: CURRENT_SOURCE_ATTRIBUTE, serverHtml: serverHtml ?? '' } );
 		if ( onPainted ) onPainted( await readPaintState( page ) );
 		onBoxTree?.(result.boxNodes);
 		diagnostics?.push( ...result.findings );
+		for ( const overlay of result.omittedOverlays ?? [] ) diagnostics?.push( { code: 'runtime_hidden_overlay_omitted', reason: `Omitted hidden runtime-appended body child ${ overlay } that the server document does not declare` } );
 		for ( const omitted of result.omittedStyles ?? [] ) diagnostics?.push( { code: 'runtime_stylesheet_omitted', reason: `Omitted unmatched runtime stylesheet (${ omitted.bytes } bytes, ${ omitted.rules } rules)` } );
 		return wireNativeControlState( result.html );
 	} finally {
