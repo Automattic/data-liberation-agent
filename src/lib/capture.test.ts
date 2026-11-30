@@ -1085,6 +1085,39 @@ describe( 'captureWebsite route selection', () => {
 		expect( clusters ).toContain( selected[ 3 ] );
 	} );
 
+	it( 'ranks the redirect target of a navigation link with the navigation it replaces', async () => {
+		// The menu links /why-us/, which the source redirects to /our-core-values/.
+		// The target is the page the menu shows, so it outranks template seeds.
+		const templates = [ 'article', 'section' ];
+		const clusters = templates.flatMap( tag => [ 1, 2, 3 ].map( index => `${ sourceUrl }${ tag }-${ index }/` ) );
+		const menu = `${ sourceUrl }why-us/`;
+		const target = `${ sourceUrl }our-core-values/`;
+		const page = ( url: string ): string => {
+			const path = new URL( url ).pathname;
+			const tag = templates.find( name => path.startsWith( `/${ name }-` ) );
+			const main = tag ? `<${ tag } class="${ tag }-template"><h1>${ path }</h1></${ tag }>` : '<section class="hero"><h1>Home</h1></section>';
+			return `<html><head></head><body><header><nav><a href="/why-us/">Why us</a></nav></header><main>${ main }</main></body></html>`;
+		};
+		vi.mocked( safeFetch ).mockImplementation( async ( url: string ) => ( {
+			finalUrl: url, status: 200, headers: new Headers( { 'content-type': 'text/html' } ), body: Buffer.from( page( url ) ),
+		} ) );
+		let ranked: string[] = [];
+		captureScreenshotsMock.mockImplementationOnce( async ( opts ) => {
+			const { urls, onRouteAlias, prioritizePendingRoutes } = opts as unknown as ScreenshotOpts & { urls: string[] };
+			onRouteAlias?.( menu, target );
+			ranked = prioritizePendingRoutes!( [ ...clusters, target ] );
+			return { urls, captured: 1, skipped: 0, failed: 0, durationMs: 1 };
+		} );
+		await captureWebsite( { url: sourceUrl, outputDir: root, templateClusters: true }, {
+			findAdapter: () => ( {
+				id: 'generic', platform: 'generic',
+				discover: async () => ( { urls: [ ...clusters, menu ].map( url => ( { url, type: 'page' } ) ) } ),
+				extract: async () => ( { title: '', content: '' } ),
+			} ),
+		} );
+		expect( ranked[ 0 ] ).toBe( target );
+	} );
+
 	it( 'rejects an unknown route selection before any fetch', async () => {
 		await expect( captureWebsite( { url: sourceUrl, outputDir: root, routeSelection: 'clusters' as never }, adapter() ) )
 			.rejects.toThrow( 'routeSelection must be one of discovery-order, template-coverage' );
