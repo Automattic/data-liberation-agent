@@ -154,6 +154,10 @@ function entrypointAbsenceCause(
 			return `${ failure }. The page needs a login; send the published public URL or an export of the site.`;
 		if ( /\bHTTP 403\b/.test( recorded.reason ) )
 			return `${ failure }. The site refused the request; send a publicly accessible URL or an export.`;
+		if ( /\bHTTP (?:404|410)\b/.test( recorded.reason ) )
+			return `${ failure }. The page does not exist; check the URL or send the site's current homepage address.`;
+		if ( /\bHTTP 5\d\d\b/.test( recorded.reason ) )
+			return `${ failure }. The site's server failed; retry later or send an export.`;
 		const nonHtml = /Not an HTML document \(([^)]+)\)/.exec( recorded.reason );
 		if ( nonHtml )
 			return `${ failure }. The URL returns ${ nonHtml[ 1 ] }, not a web page; send the address of the site's HTML homepage.`;
