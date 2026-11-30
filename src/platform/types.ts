@@ -158,6 +158,12 @@ export interface CatalogCategory {
 	source_route: string;
 }
 
+/** A storefront page the source serves at its own route and the destination store provides natively. */
+export interface StorePage {
+	role: 'cart' | 'account';
+	route: string;
+}
+
 export interface StructuredContentEnumeration {
 	entries: StructuredContentEntry[];
 	/** Every catalog category the source lists, including those without captured pages. */
@@ -197,6 +203,8 @@ export interface StructuredContentSource {
 	termArchiveUrl( term: string, url: string ): string;
 	/** The term named by a term-archive URL, or undefined for other routes. */
 	termName( url: string ): string | undefined;
+	/** Storefront pages (cart, account) at platform routes capture never visits. */
+	storePages?: StorePage[];
 }
 
 /** Serializable, segment-bounded route ownership; query strings retain document identity. */

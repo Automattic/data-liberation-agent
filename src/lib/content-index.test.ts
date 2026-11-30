@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { structuredContentIndex } from './content-index.js';
+import { bigcommerceStructuredContent } from '../adapters/bigcommerce/catalog.js';
 import type { StructuredContentEntry } from '../platform/types.js';
 
 it('omits unresolved catalog images with diagnostics and retains products outside route coverage', () => {
@@ -15,6 +16,10 @@ it('omits unresolved catalog images with diagnostics and retains products outsid
 		new Map([['https://cdn.test/1280/cup.jpg', 'website/media/cup.jpg'], ['https://cdn.test/cup.jpg?c=1', 'website/media/cup.jpg'], ['https://cdn.test/back.jpg', 'website/media/back.jpg']])).products!;
 	expect(product.images).toEqual([{ src: 'media/cup.jpg', alt: 'Cup' }, { src: 'media/back.jpg', alt: 'Back' }]);
 	expect(structuredContentIndex([], [], { termName: () => undefined, termArchiveUrl: () => '' }, 'https://shop.test/')).not.toHaveProperty('products');
+	// A BigCommerce store's cart and account live at platform routes; the index names them.
+	expect(structuredContentIndex([entry], [], bigcommerceStructuredContent, 'https://shop.test/').store_pages).toEqual([
+		{ role: 'cart', route: '/cart.php' }, { role: 'account', route: '/login.php' }, { role: 'account', route: '/account.php' },
+	]);
 });
 
 it( 'prefers the canonical captured archive over a query variant for the same term', () => {
