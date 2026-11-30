@@ -462,7 +462,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			}
 		},
 		readyDocuments() {
-			return entries.flatMap( entry => entry.readiness.ready && entry.document && entry.profile === 'desktop'
+			return entries.flatMap( entry => entry.readiness.ready && entry.document && ( entry.profile === 'desktop' || entry.profile === 'mobile' )
 				? [ { sourceUrl: entry.sourceUrl, viewport: entry.viewport, document: entry.document } ] : [] );
 		},
 		finalize( receiptPath: string ): string {

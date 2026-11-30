@@ -15,7 +15,8 @@ import { pathWithin } from './portable-assets.js';
  * identity's binaries win at every width. Selection must not depend on the
  * gate or on order. Each gated face therefore declares its own `font-stretch`
  * and the import's media requests that stretch from the root: under the media
- * the gated face is the exact match, elsewhere the default face is. Its file
+ * the gated face is the exact match, elsewhere the default face is; form
+ * controls inherit that stretch there instead of the UA reset. Its file
  * url is qualified so a consumer that registers faces by file keeps the gated
  * face with its stylesheet instead of merging it into the unconditional set.
  *
@@ -24,6 +25,11 @@ import { pathWithin } from './portable-assets.js';
  */
 export const WIDTH_GATED_FACE_QUERY = 'blocks-engine-capture-width-gated';
 const FIRST_GATED_STRETCH = 101;
+// The UA font shorthand on form controls resets font-stretch, and resets that
+// inherit family and weight (Tailwind preflight) leave it reset, so a control
+// would keep the default face where the source's identity painted the gated
+// one. Zero specificity: any authored font-stretch still wins.
+const GATED_CONTROLS = ':where(button,input,select,textarea)';
 const MAX_GATED_FACE_SETS = 16;
 
 /** An `@import url("…") media;` style the responsive assembly emits for a variant stylesheet. */
@@ -62,7 +68,7 @@ export function projectWidthGatedFontFaces( websiteDir: string, htmlPaths: reado
 			try { href = JSON.parse( quoted ); } catch { return match; }
 			const stretch = stretchFor( href );
 			if ( stretch === undefined ) return match;
-			return `${ open }${ rule }@media ${ media.trim() }{:root{font-stretch:${ stretch }%}}${ close }`;
+			return `${ open }${ rule }@media ${ media.trim() }{:root{font-stretch:${ stretch }%}${ GATED_CONTROLS }{font-stretch:inherit}}${ close }`;
 		} );
 		if ( projected !== html ) writeFileSync( htmlPath, projected );
 	}

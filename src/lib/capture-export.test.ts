@@ -1896,6 +1896,35 @@ describe( 'exportWebsiteCapture', () => {
 		expect( readFileSync( join( website, local ) ) ).toEqual( bytes );
 	} );
 
+	it( 'exports phone and desktop cell renditions on a route whose phone document collapsed', () => {
+		const capture = exportFixture();
+		const outputDir = capture.build();
+		const sourceUrl = 'https://example.com/';
+		const rendition = ( width: number ) => `https://cdn.example/dish.jpg?w=${ width }&h=2`;
+		const markup = ( width: number ) => `<html><body><main><img alt="Dish" class="cover" src="${ rendition( width ) }" srcset="${ rendition( width ) } 1x, ${ rendition( width * 2 ) } 2x"></main></body></html>`;
+		const bytes = new Map( [ 165, 330, 171, 342, 222, 444, 286, 572 ].map( width => [ width, PNG.sync.write( new PNG( { width, height: 2 } ) ) ] ) );
+		for ( const [ width, png ] of bytes ) capture.resource( rendition( width ), png, 'image/png' );
+		// The phone check kept the route dual, but its phone document is the
+		// desktop structure, so assembly ships one document.
+		capture.page( sourceUrl, markup( 286 ), { mobile: markup( 171 ) } );
+		const cells = [ [ 'mobile', 390, 165 ], [ 'desktop', 768, 222 ] ] as const;
+		const imageRenditionDocuments = cells.map( ( [ profile, viewport, width ] ) => {
+			const path = `reference/${ profile }-${ viewport }.html`;
+			const html = markup( width );
+			capture.file( path, html );
+			return { sourceUrl, viewport, document: { path, sha256: createHash( 'sha256' ).update( html ).digest( 'hex' ) } };
+		} );
+		const receipt = JSON.parse( readFileSync( exportWebsiteCapture( { outputDir, sourceUrl, platform: 'generic', summary: {}, failures: [], imageRenditionDocuments } ), 'utf8' ) );
+		expect( receipt.routes[ 0 ].responsiveVariants ).toMatchObject( { variants: 1, outcome: 'collapsed-equivalent' } );
+		const website = join( outputDir, 'website' );
+		const $ = cheerio.load( readResolvedPage( website, join( website, 'index.html' ) ) );
+		const image = $( 'img' );
+		expect( image ).toHaveLength( 1 );
+		expect( image.attr( 'sizes' ) ).toBe( '(width: 390px) 165px, (width: 768px) 222px, 286px' );
+		const urls = new Map( image.attr( 'srcset' )!.split( ', ' ).map( candidate => candidate.split( ' ' ).reverse() as [ string, string ] ) );
+		for ( const width of [ 165, 222, 286 ] ) expect( readFileSync( join( website, decodeURIComponent( urls.get( `${ width }w` )! ) ) ) ).toEqual( bytes.get( width ) );
+	} );
+
 	it( 'exports density renditions observed at other widths as selectable local files', async () => {
 		const capture = exportFixture();
 		const outputDir = capture.build();

@@ -101,7 +101,7 @@ export interface ExportCaptureOptions {
 	limits?: ExportLimits;
 	/** Routes collected ahead of export from these same options (see capture-export-parallel.ts). */
 	precollectedRoutes?: ReadonlyMap< string, CollectedRoute | FailedRouteCollection >;
-	/** Ready desktop baseline documents captured at other widths in this run. */
+	/** Ready desktop and phone baseline documents captured at other widths in this run. */
 	imageRenditionDocuments?: readonly ( Pick< ReferenceEntry, 'sourceUrl' | 'viewport' > & { document: NonNullable< ReferenceEntry['document'] > } )[];
 }
 
@@ -429,10 +429,12 @@ function buildExportCapture(
 	};
 	for ( const entry of retainedEntries ) {
 		const samples = renditionDocuments.get( normalizedUrl( entry.url ) );
-		if ( ! samples?.length || entry.responsiveVariants || entry.documentSelection || entry.hasMobileDocument ) continue;
+		// A collapsed phone/desktop pair ships one document, so its phone and
+		// desktop cells both describe that document's image slots.
+		if ( ! samples?.length || entry.documentSelection || entry.hasMobileDocument ) continue;
 		const html = readFileSync( entry.htmlPath, 'utf8' );
 		const documents = samples.map( ( { viewport, document } ) => ( { viewport, html: readReferenceArtifact( outputDir, document ).toString() } ) );
-		const recovered = recoverLoadingRegions( html, entry.url, documents, capturedWidth,
+		const recovered = entry.responsiveVariants ? html : recoverLoadingRegions( html, entry.url, documents, capturedWidth,
 			document => safeCapturedPageHtml( document, embeddedSources, entry.url ).html );
 		const responsiveHtml = retainObservedImageRenditions( recovered, entry.url, documents, capturedWidth );
 		if ( responsiveHtml !== html ) writeFileSync( entry.htmlPath, responsiveHtml );
