@@ -69,8 +69,8 @@ it('reads every sitemap product into catalog rows with description, price, stock
 		writeFileSync(join(directory, 'html/home.html'), '<!doctype html><html><head><title>Store</title></head><body>Store</body></html>');
 		writeFileSync(join(directory, 'html/reset.html'), post);
 		writeFileSync(join(directory, 'screenshots/manifest.json'), JSON.stringify({ version: 1, entries: { [source]: { html: 'html/home.html' }, [`${source}blog/reset/`]: { html: 'html/reset.html' } } }));
-		exportWebsiteCapture({ outputDir: directory, sourceUrl: source, platform: 'bigcommerce', summary: {}, failures: [], structuredContent: { source: bigcommerceStructuredContent, entries: result.entries, categories: result.categories } });
-		const { products, product_categories, posts } = JSON.parse(readFileSync(join(directory, 'website/content-index.json'), 'utf8'));
+		exportWebsiteCapture({ outputDir: directory, sourceUrl: source, platform: 'bigcommerce', summary: {}, failures: [], structuredContent: { source: bigcommerceStructuredContent, entries: result.entries, categories: result.categories, brands: result.brands } });
+		const { products, product_categories, product_brands, posts } = JSON.parse(readFileSync(join(directory, 'website/content-index.json'), 'utf8'));
 		// A captured blog post is a dated post with its byline and tags; tag archives round-trip their source URLs.
 		expect(posts).toEqual([expect.objectContaining({ permalink: `${source}blog/reset/`, slug: 'reset', kind: 'post', title: 'Reset the controller', published: '2020-01-21', author: 'Ann Lee, Technician', terms: ['tech tip', '#Dell'], image: 'https://cdn.store.example/blog/reset.jpg' })]);
 		expect(bigcommerceStructuredContent.termArchiveUrl('tech tip', `${source}blog/reset/`)).toBe(`${source}blog/tag/tech+tip`);
@@ -85,6 +85,8 @@ it('reads every sitemap product into catalog rows with description, price, stock
 		expect(products[0].category_paths).toEqual([['Shop', 'Power Supplies']]);
 		// Every listed category keeps its storefront route, captured or not.
 		expect(product_categories).toEqual([{ path: ['Shop'], source_route: '/shop/' }, { path: ['Shop', 'Servers'], source_route: '/shop/servers/' }]);
+		// Each brand keeps its storefront listing route from the product JSON-LD.
+		expect(product_brands).toEqual([{ name: 'APC', source_route: '/apc/' }]);
 		expect(products[1]).not.toHaveProperty('sale_price');
 		expect(products[1]).not.toHaveProperty('sku');
 	} finally {
