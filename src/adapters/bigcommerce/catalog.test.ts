@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { bigcommerceStructuredContent, enumerateBigcommerceProducts } from './catalog.js';
+import { bigcommerceStructuredContent, enumerateBigcommerceContent } from './catalog.js';
 import { SourceRequestGovernors } from '../../lib/source-request-governor.js';
 import { exportWebsiteCapture } from '../../lib/capture-export.js';
 
@@ -19,6 +19,12 @@ ${bc ? `<script type="text/javascript"> var BCData = ${JSON.stringify({ product_
 <form data-product-option-change>${options}</form>
 <div class="tab-content is-active" id="tab-description"><ul><li>Wattage=750W</li></ul><p>Refurbished.</p></div></body></html>`;
 
+// Stencil blog post document: dated header, author byline, body and tag list.
+const post = `<!doctype html><html><head><title>Reset</title><meta property="og:image" content="https://cdn.store.example/blog/reset.jpg"></head><body>
+<article class="blog"><div class="blog-post-body"><header class="blog-header"><h1 class="blog-title"><a href="${source}blog/reset/"> Reset the controller </a></h1>
+<p class="blog-date">Posted by Ann Lee, Technician on 21st Jan 2020</p></header><div class="blog-post"><p>Hold the button.</p></div>
+<ul class="tags"><li class="tag"><a href="${source}blog/tag/tech+tip">#tech tip</a></li><li class="tag"><a href="${source}blog/tag/%23Dell">##Dell</a></li></ul></div></article></body></html>`;
+
 it('reads every sitemap product into catalog rows with description, price, stock, breadcrumb and listing categories and gallery', async () => {
 	const pages: Record<string, string> = {
 		'/shop/psu-750/': page('psu-750', { name: 'PSU 750W', price: '81', availability: 'InStock',
@@ -26,10 +32,12 @@ it('reads every sitemap product into catalog rows with description, price, stock
 		'/shop/psu-495/': page('psu-495', { name: 'PSU 495W', price: '40.5', availability: 'OutOfStock' }),
 		'/shop/ram-kit/': page('ram-kit', { name: 'RAM kit', price: '10', availability: 'InStock', options: '<div data-product-attribute="set-select"><select required></select></div>' }),
 		'/shop/board/': page('board', { name: 'System board', price: '25', availability: 'InStock', options: '<div data-product-attribute="input-text"><input type="text"></div>' }),
+		'/blog/reset/': post,
 	};
 	vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
 		const url = new URL(String(input));
-		const sitemap = url.searchParams.get('type') === 'categories' ? ['/shop/servers/', '/shop/'] : Object.keys(pages);
+		// The news sitemap lists blog posts; a product listed there is not one.
+		const sitemap = { categories: ['/shop/servers/', '/shop/'], news: ['/blog/reset/', '/shop/board/'] }[url.searchParams.get('type') as string] ?? Object.keys(pages).filter(path => path.startsWith('/shop/'));
 		if (url.pathname === '/xmlsitemap.php') return url.searchParams.get('page') === '1'
 			? new Response(`<urlset>${sitemap.map(path => `<url><loc>${source.slice(0, -1)}${path}</loc></url>`).join('')}<url><loc>https://other.example/x/</loc></url></urlset>`, { headers: { 'Content-Type': 'text/xml' } })
 			: new Response('', { status: 404 });
@@ -43,14 +51,15 @@ it('reads every sitemap product into catalog rows with description, price, stock
 		}
 		return pages[url.pathname] ? new Response(pages[url.pathname], { headers: { 'Content-Type': 'text/html' } }) : new Response('', { status: 404 });
 	}));
-	const result = await enumerateBigcommerceProducts(source, { governors: new SourceRequestGovernors() });
+	const result = await enumerateBigcommerceContent(source, { governors: new SourceRequestGovernors() });
 	expect(result.diagnostics).toEqual(expect.arrayContaining([
 		expect.objectContaining({ code: 'product_options_not_carried', url: `${source}shop/ram-kit/` }),
 		expect.objectContaining({ code: 'product_modifier_not_carried', url: `${source}shop/board/` }),
 	]));
-	expect(result.diagnostics).toHaveLength(2);
+	expect(result.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'blog_post_rejected', url: `${source}shop/board/` })]));
+	expect(result.diagnostics).toHaveLength(3);
 	// A configurator lists at its published price; its options are reported.
-	expect(result.entries.map(entry => entry.slug)).toEqual(['psu-750', 'psu-495', 'ram-kit', 'board']);
+	expect(result.entries.map(entry => entry.slug)).toEqual(['psu-750', 'psu-495', 'ram-kit', 'board', 'reset']);
 	expect(result.entries[2]!.product).toMatchObject({ slug: 'ram-kit', regular_price: '10.00', stock_status: 'instock' });
 
 	mkdirSync('.tmp-test', { recursive: true });
@@ -58,9 +67,14 @@ it('reads every sitemap product into catalog rows with description, price, stock
 	try {
 		for (const folder of ['html', 'screenshots', 'resources']) mkdirSync(join(directory, folder));
 		writeFileSync(join(directory, 'html/home.html'), '<!doctype html><html><head><title>Store</title></head><body>Store</body></html>');
-		writeFileSync(join(directory, 'screenshots/manifest.json'), JSON.stringify({ version: 1, entries: { [source]: { html: 'html/home.html' } } }));
+		writeFileSync(join(directory, 'html/reset.html'), post);
+		writeFileSync(join(directory, 'screenshots/manifest.json'), JSON.stringify({ version: 1, entries: { [source]: { html: 'html/home.html' }, [`${source}blog/reset/`]: { html: 'html/reset.html' } } }));
 		exportWebsiteCapture({ outputDir: directory, sourceUrl: source, platform: 'bigcommerce', summary: {}, failures: [], structuredContent: { source: bigcommerceStructuredContent, entries: result.entries, categories: result.categories } });
-		const { products, product_categories } = JSON.parse(readFileSync(join(directory, 'website/content-index.json'), 'utf8'));
+		const { products, product_categories, posts } = JSON.parse(readFileSync(join(directory, 'website/content-index.json'), 'utf8'));
+		// A captured blog post is a dated post with its byline and tags; tag archives round-trip their source URLs.
+		expect(posts).toEqual([expect.objectContaining({ permalink: `${source}blog/reset/`, slug: 'reset', kind: 'post', title: 'Reset the controller', published: '2020-01-21', author: 'Ann Lee, Technician', terms: ['tech tip', '#Dell'], image: 'https://cdn.store.example/blog/reset.jpg' })]);
+		expect(bigcommerceStructuredContent.termArchiveUrl('tech tip', `${source}blog/reset/`)).toBe(`${source}blog/tag/tech+tip`);
+		expect(bigcommerceStructuredContent.termName(`${source}blog/tag/%23Dell`)).toBe('#Dell');
 		expect(products[0]).toMatchObject({ name: 'PSU 750W', slug: 'psu-750', description: '<ul><li>Wattage=750W</li></ul><p>Refurbished.</p>', currency: 'USD',
 			category: 'Power Supplies', category_paths: [['Shop', 'Power Supplies']], brands: ['APC'], regular_price: '99.00', sale_price: '81.00', sku: 'PSU-750', stock_status: 'instock' });
 		// Uncaptured products still carry their storefront route for link resolution.
