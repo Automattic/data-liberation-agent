@@ -95,6 +95,12 @@ describe( 'per-device server documents (#2152)', () => {
 	} );
 } );
 
+it('ignores page-load progress classes a capture records at different moments', () => {
+	// Pace.js marks <body> while the page loads; each capture catches it at its own moment.
+	const page = (state: string) => `<body class="blog_post ${state}"><main><div class="content">Same member</div></main></body>`;
+	expect(compareDerivedWithCapture({ baseUrl: 'https://store.example/blog/a/', derivedHtml: page('pace-running'), realHtml: page('pace-done pace-running') }).checks.skeleton).toBe(true);
+});
+
 it('ignores only adapter-declared runtime state classes in the comparison skeleton', () => {
 	const page = (state: string) => `<body><header class="site-title ${state}">Title</header><main><div class="content ${state}">Same member</div></main></body>`;
 	const input = { baseUrl: 'https://fixture.example/post', derivedHtml: page('beforeReveal'), realHtml: page('revealed') };

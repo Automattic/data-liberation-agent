@@ -28,7 +28,7 @@ export const TEMPLATE_GROUPS_SCHEMA = 'data-liberation-agent/template-groups/v1'
 export const TEMPLATE_GROUPS_FILE = 'template-groups.json';
 
 /** Version of the fingerprint rules below; bump when they change. */
-export const TEMPLATE_FINGERPRINT_VERSION = 3;
+export const TEMPLATE_FINGERPRINT_VERSION = 4;
 
 export const TEMPLATE_GROUPING_LIMITS = {
 	/**
@@ -78,7 +78,7 @@ const MAX_SKELETON_DEPTH = 32;
  * terms (`category-news`, `tag-travel`, `author-matt`), comment parity, and
  * state words (`active`, `current-menu-item`, `is-open`).
  */
-const VOLATILE_CLASS = /\d|^(?:css|sc|jsx|svelte|emotion|styled)-|^_|^(?:category|tag|post_tag|author|comment-author|term|product_cat|product_tag|product_type|tax|taxonomy)-|^(?:odd|even|alt|thread-odd|thread-even|thread-alt|bypostauthor|byuser)$|current[-_]|^(?:is-|has-)?(?:active|open|opened|closed|current|selected|expanded|collapsed|hidden|visible|loaded|loading|focus|focused|hover|show|showing)$/i;
+const VOLATILE_CLASS = /\d|^(?:css|sc|jsx|svelte|emotion|styled)-|^_|^(?:category|tag|post_tag|author|comment-author|term|product_cat|product_tag|product_type|tax|taxonomy)-|^(?:odd|even|alt|thread-odd|thread-even|thread-alt|bypostauthor|byuser)$|current[-_]|^(?:is-|has-)?(?:active|open|opened|closed|current|selected|expanded|collapsed|hidden|visible|loaded|loading|focus|focused|hover|show|showing)$|^pace-(?:running|done|active|inactive)$/i;
 
 const JAVASCRIPT_TYPES = new Set( [ '', 'text/javascript', 'application/javascript', 'module', 'text/ecmascript', 'application/ecmascript' ] );
 
