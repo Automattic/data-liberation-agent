@@ -237,4 +237,9 @@ export const bigcommerceStructuredContent: StructuredContentSource = {
 	memberDocument: () => undefined,
 	termArchiveUrl: bigcommerceBlogTagUrl,
 	termName: bigcommerceBlogTag,
+	storePages: [
+		{ role: 'cart', route: '/cart.php' },
+		{ role: 'account', route: '/login.php' },
+		{ role: 'account', route: '/account.php' },
+	],
 };
