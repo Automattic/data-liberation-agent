@@ -136,6 +136,31 @@ export function readReferenceArtifact( directory: string, artifact: ReferenceArt
 	return bytes;
 }
 
+/**
+ * A later stage (media) rewrote a pinned run file from `before` to `after`.
+ * Carry each pin forward only where it held exactly the bytes replaced, so a
+ * file changed by anything else still fails its digest check.
+ */
+export function repinReferenceArtifact( directory: string, path: string, before: string | Buffer, after: string | Buffer ): void {
+	const previous = digest( before );
+	const next = digest( after );
+	if ( previous === next ) return;
+	const repin = ( artifact: ReferenceArtifact | undefined ): boolean => {
+		if ( artifact?.path !== path || artifact.sha256 !== previous ) return false;
+		artifact.sha256 = next;
+		return true;
+	};
+	for ( const name of [ 'reference-stage.json', 'fidelity-reference.json' ] ) {
+		const manifestPath = join( directory, name );
+		if ( ! existsSync( manifestPath ) ) continue;
+		const manifest = JSON.parse( readFileSync( manifestPath, 'utf8' ) ) as { receipt?: ReferenceArtifact; capture?: ReferenceArtifact[] };
+		const changed = [ manifest.receipt, ...( manifest.capture ?? [] ) ].map( repin ).some( Boolean );
+		if ( ! changed ) continue;
+		writeFileSync( `${ manifestPath }.tmp`, `${ JSON.stringify( manifest, null, 2 ) }\n` );
+		renameSync( `${ manifestPath }.tmp`, manifestPath );
+	}
+}
+
 function formSelectCount( html: string ): number {
 	const $ = load( html );
 	const formIds = new Set( $( 'form[id]' ).map( ( _, form ) => $( form ).attr( 'id' ) ).get() );
