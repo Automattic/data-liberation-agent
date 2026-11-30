@@ -25,8 +25,9 @@ picks a new moment. Unlike in-capture cells, a deferred cell cannot feed
 viewport-entrance startup poses or responsive image renditions back into the
 already-exported site.
 
-On a single-document route, export can use ready desktop cells to retain image
-renditions that the source runtime selected at other sampled widths. It only
+On a route that ships one document, export can use ready desktop cells (and,
+when a captured phone document collapsed into it, ready phone cells) to retain
+image renditions that the source runtime selected at other sampled widths. It only
 updates unambiguously matched density-based image lists with captured image
 bytes. It emits width descriptors and a `sizes` rule for each observed viewport,
 with the capture-width image still serving as the default at unsampled widths.
