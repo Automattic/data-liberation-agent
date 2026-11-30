@@ -48,6 +48,7 @@ export const RUNTIME_OWNED_REGIONS_EVIDENCE_KEY = 'runtime-owned-regions';
 export const THIRD_PARTY_RUNTIME_REGION_MARKED = 'third_party_runtime_region_marked';
 const MAX_RUNTIME_OWNED_REGIONS = 32;
 const MAX_RUNTIME_OWNER_DATA_ATTRIBUTES = 32;
+const RUNTIME_STAMP_ATTRIBUTES = [ 'siq_id' ];
 const MAX_RUNTIME_OWNER_DATA_VALUE = 1024;
 
 export interface RuntimeOwnedRegion {
@@ -313,6 +314,16 @@ export function safeCapturedPageHtml( html: string, embeddedSources: ReadonlySet
 		}
 	} );
 	const formActionDiagnostics = new Map< string, { code: string; reason: string } >();
+	// Runtime residue that renders nothing: a third-party runtime's random
+	// per-load stamp (Zoho SalesIQ's `siq_id="autopick_…"` on every form) and a
+	// style attribute a script emptied. Left in place, either makes one page's
+	// copy of shared chrome differ from the next.
+	$( `[${ RUNTIME_STAMP_ATTRIBUTES.join( '],[' ) }]` ).each( ( _index, element ) => {
+		for ( const attribute of RUNTIME_STAMP_ATTRIBUTES ) $( element ).removeAttr( attribute );
+	} );
+	$( '[style]' ).each( ( _index, element ) => {
+		if ( ( $( element ).attr( 'style' ) ?? '' ).trim() === '' ) $( element ).removeAttr( 'style' );
+	} );
 	$( '*' ).each( ( _index, element ) => {
 		const node = $( element );
 		for ( const [ attribute, rawValue ] of Object.entries(
