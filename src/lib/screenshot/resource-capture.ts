@@ -10,7 +10,7 @@ import { metadataImageReferences } from '../identity-resources.js';
 import { decodeCssUrl } from '../css-url-escapes.js';
 import { srcsetCandidates } from '../srcset.js';
 import { portableSrcsetRepresentative } from '../portable-media-limits.js';
-import { BROWSER_IMAGE_ACCEPT, createSourceContext } from '../browser-kit/source-identity.js';
+import { BROWSER_IMAGE_ACCEPT, BROWSER_USER_AGENT, createSourceContext } from '../browser-kit/source-identity.js';
 import { MAX_REDIRECTS, assertPublicHttpUrl, safeFetch, type SafeFetchResult } from '../media-fetch/safe-fetch.js';
 import { uniqueAssetPath } from '../portable-assets.js';
 import type { BrowserContext, Page, Request, Response } from 'playwright';
@@ -143,7 +143,9 @@ const MEDIA_EXTENSION_RE =
 /**
  * Request headers for a direct fetch of a DOM-referenced resource. A url that
  * could name a stylesheet or font is fetched with no Accept override — a
- * negotiation-happy server must not turn a stylesheet into an image. Every
+ * negotiation-happy server must not turn a stylesheet into an image — and with
+ * the desktop browser's identity, since font services select the faces a
+ * stylesheet declares by user agent. Every
  * other direct fetch (images above all) negotiates like the browser that
  * rendered the page: format-negotiating image CDNs (Cloudflare
  * `format=auto`, Cloudinary `f_auto`, imgix `auto=format`) pick the served
@@ -151,7 +153,7 @@ const MEDIA_EXTENSION_RE =
  * format, which can be many times larger than what a visitor receives.
  */
 export function resourceRequestHeaders( url: string ): Record< string, string > | undefined {
-	return mayBeRenderCriticalUrl( url ) ? undefined : { accept: BROWSER_IMAGE_ACCEPT };
+	return mayBeRenderCriticalUrl( url ) ? { 'User-Agent': BROWSER_USER_AGENT } : { accept: BROWSER_IMAGE_ACCEPT };
 }
 
 /**

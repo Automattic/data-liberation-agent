@@ -60,7 +60,7 @@ export async function acquireEscalatedMembers( input: {
 		: member.gate === 'route_omitted_by_budget' && ! input.clusterMemberUrls?.has( normalizedUrl( member.url ) ) ? 1 : 2;
 	input = { ...input, members: [ ...input.members ].sort( ( a, b ) => priority( a ) - priority( b ) ), deadline: input.deadline ?? Date.now() + HTTP_FALLBACK_BUDGET_MS };
 	const { acquireHttpDocuments } = await import( './http-acquisition.js' );
-	const { CapturedResourceStore } = await import( './screenshot/resource-capture.js' );
+	const { CapturedResourceStore, resourceRequestHeaders } = await import( './screenshot/resource-capture.js' );
 	const { slugify } = await import( './url/index.js' );
 	const result: EscalationFallback = { acquired: [], failed: new Map(), diagnostics: [], runtime: new Map() };
 	const failAll = ( reason: string ) => {
@@ -86,7 +86,7 @@ export async function acquireEscalatedMembers( input: {
 	const signal = input.deadline === undefined ? undefined : AbortSignal.timeout( Math.max( 1, input.deadline - Date.now() ) );
 	const store = new CapturedResourceStore( input.outputDir, input.sourceUrl, signal ? async ( url, maxBytes, timeoutMs ) => {
 		const { safeFetch } = await import( './media-fetch/safe-fetch.js' );
-		return safeFetch( url, { maxBytes, timeoutMs, signal, governors: input.governors, category: 'subresource' } );
+		return safeFetch( url, { maxBytes, timeoutMs, signal, governors: input.governors, category: 'subresource', headers: resourceRequestHeaders( url ) } );
 	} : undefined, input.maxTotalBytes );
 	const sourcePath = ( url: string ): string | undefined => {
 		const document = byUrl.get( url );
