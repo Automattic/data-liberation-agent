@@ -86,6 +86,8 @@ function makePage( mobile: boolean, routedRequest?: object ) {
 			if ( source.includes( 'motionAnimatedElements' ) ) return { rows: [], landmarks: [] };
 			if ( source.includes( 'scrollHeight' ) ) return 0;
 			if ( source.includes( 'querySelectorAll' ) && source.includes( "'img'" ) ) return {};
+			// site-analysis facts collector
+			if ( source.includes( 'tokenRules' ) ) return { backgrounds: [], typography: {}, components: {}, document: { title: '', metaDescription: '', openGraph: {}, jsonLd: [], htmlBytes: 0 }, media: [], tokenRules: [] };
 			return {
 				palette: [],
 				typography: {},
