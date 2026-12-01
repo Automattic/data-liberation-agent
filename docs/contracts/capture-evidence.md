@@ -65,7 +65,7 @@ Matching leading root compounds in inline and available captured linked styleshe
 Every sidecar schema is `blocks-engine-capture/<name>/v<n>`. The full list is `CAPTURE_SCHEMAS`. Blocks Engine reads five of them:
 
 - `captured-interactions/v3` (`interaction-states.json`; component nodes with shared-component references)
-- `capture-receipt/v1` — its `reports` array names the capture-root JSON sidecars to forward to an importer (additive; schema stays `v1`)
+- `capture-receipt/v1` — its `reports` array names the capture-root JSON sidecars to forward to an importer (additive; schema stays `v1`). `producer` (`name`, `version`, optional caller-supplied `package`) and `captureOptions` record the release and resolved options that made the capture (additive)
 - `source-interactivity/v1`
 - `finite-bootstrap/v1`
 - `collection-status/v1`

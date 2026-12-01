@@ -48,6 +48,8 @@ export interface LiberateOptions {
 	 */
 	referenceSample?: number | 'all';
 	deferReference?: boolean;
+	/** Release package or asset URL recorded as the receipt's `producer.package`; see `CaptureOptions.producerPackage`. */
+	producerPackage?: string;
 	/** Capture time budget in ms until export must begin; see `CaptureOptions.timeBudgetMs`. Default: 17 minutes unless routeLimit is explicit. */
 	timeBudgetMs?: number;
 	/** Milliseconds of the time budget reserved per started route for downstream work; see `CaptureOptions.routeReserveMs`. No effect without a time budget. Default: 0. */
@@ -105,6 +107,7 @@ export async function liberateSite( options: LiberateOptions ): Promise< Liberat
 		learnFluid: options.learnFluid !== false,
 		referenceSample: options.referenceSample,
 		deferReference: options.deferReference,
+		...( options.producerPackage !== undefined ? { producerPackage: options.producerPackage } : {} ),
 		timeBudgetMs: options.timeBudgetMs,
 		routeReserveMs: options.routeReserveMs,
 		routeDeadlineMs: options.routeDeadlineMs,
