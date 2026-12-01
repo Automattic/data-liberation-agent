@@ -1903,7 +1903,9 @@ export async function captureScreenshots( opts: ScreenshotOpts ): Promise< Scree
 							} };
 							for ( const diagnostic of profileDiagnostics ) sendLog( server, `[${ diagnostic.code }] ${ url } (${ viewport.id }): ${ diagnostic.reason }` );
 						}
-						if ( additional && profileEntry.redirectedTo ) throw new Error( `Source profile ${ viewport.id } redirected to another document; identity was not captured` );
+						// Additional profiles run after the built-in ones merge. Following
+						// the route's agreed alias is that alias, not a lost identity.
+						if ( additional && profileEntry.redirectedTo && profileEntry.redirectedTo !== entry.redirectedTo ) throw new Error( `Source profile ${ viewport.id } redirected to another document; identity was not captured` );
 					}
 				} catch ( err ) {
 					profileFailures.push( {
