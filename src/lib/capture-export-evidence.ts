@@ -23,6 +23,7 @@ import { SITE_ANALYSIS_FILES } from './screenshot/aggregator.js';
 import { sourceGenerator } from './source-generator.js';
 import { extractTitle } from './html-extract/html-extract.js';
 import { declaredSiteName, siteNameFromRouteTitles } from './site-name.js';
+import { captureProducer, type CaptureProvenance } from './capture-provenance.js';
 
 export interface CaptureFluidEvidence {
 	applied: number;
@@ -54,6 +55,7 @@ export interface CaptureEvidenceInput {
 		summary: Record< string, unknown >;
 		failures: ReadonlyArray< { url: unknown; error: unknown } >;
 		discoveryDiagnostics?: ReadonlyArray< RouteDiagnostic >;
+		provenance?: CaptureProvenance;
 	};
 	capture: {
 		entries: Readonly< Record< string, Pick< ManifestEntry, 'cleanup' | 'redirectedTo' | 'externalRedirect' | 'sourceOutcomes' | 'nativeViewTimelines' | 'dismissed' | 'scriptedLinks' | 'sourceDeadFragments' | 'profiles' > > >;
@@ -766,6 +768,9 @@ export function writeCaptureEvidence( input: CaptureEvidenceInput ): string {
 		`${ JSON.stringify(
 			{
 				schema: CAPTURE_RECEIPT_SCHEMA,
+				// Which release wrote this capture and with which resolved options (#2346).
+				producer: options.provenance?.producer ?? captureProducer(),
+				...( options.provenance?.captureOptions ? { captureOptions: options.provenance.captureOptions } : {} ),
 				...( httpInput ? { acquisition: httpInput.acquisition } : {} ),
 				...( embedded ? { embeddedDocuments: embedded.evidence } : {} ),
 				...(cleanup ? { cleanup } : {}),

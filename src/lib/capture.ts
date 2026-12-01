@@ -36,6 +36,7 @@ import { validateMaxFileBytes } from './export-file-limit.js';
 import { captureExportLimits, recordFinalWebsiteSize, validateMaxFiles, validateMaxTotalBytes } from './export-total-budget.js';
 import { assertEntrypointHasContent } from './source-content.js';
 import { structuredTermArchiveUrls } from './content-index.js';
+import { captureProvenance, validateProducerPackage } from './capture-provenance.js';
 
 export { isUsableCapture, USABLE_PARTIAL_CAPTURE_POLICY, type MissingRoute } from './capture-usability.js';
 export { DEFAULT_CAPTURE_TIME_BUDGET_MS, DEFAULT_ROUTE_SELECTION, ROUTE_SELECTIONS, type RouteLimit, type RouteSelection } from './route-budget.js';
@@ -132,6 +133,13 @@ export interface CaptureOptions {
 	referenceSample?: number | 'all';
 	/** Export now; freeze capture-declared reference cells with the reference command later. */
 	deferReference?: boolean;
+	/**
+	 * The release package or asset URL this tool was installed from, when the
+	 * caller knows it. Recorded verbatim as the receipt's `producer.package`;
+	 * `producer.name` and `producer.version` always come from this tool's own
+	 * package metadata. Default: omitted.
+	 */
+	producerPackage?: string;
 	/**
 	 * Capture time budget in milliseconds, measured from the start of this call
 	 * until export must begin (browser acquisition only). Route admission
@@ -453,6 +461,7 @@ async function runCaptureWebsite(
 	const referenceSample = options.referenceSample === 'all' ? undefined : options.referenceSample ?? DEFAULT_REFERENCE_SAMPLE;
 	validateRouteLimit( options.routeLimit );
 	validateRouteSelection( options.routeSelection );
+	validateProducerPackage( options.producerPackage );
 	validateTimeBudgetMs( options.timeBudgetMs );
 	validateRouteReserveMs( options.routeReserveMs );
 	validateRouteDeadlineMs( options.routeDeadlineMs );
@@ -571,6 +580,7 @@ async function runCaptureWebsite(
 		unit: 'route' as const,
 	} ) );
 	const routeSelection = options.routeSelection ?? ( templateClusters || adapter.templateIdentity ? 'template-coverage' : undefined );
+	const provenance = captureProvenance( options, { referenceSample, routeSelection, templateClusters, timeBudgetMs } );
 	const templateGrouping = routeSelection === 'template-coverage'
 		? await groupInventoryTemplates( { contentEntries, sourceUrl, urls: prunedInventoryUrls, routeScope, styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses, outputDir, timeBudgetMs, wholeInventory: options.routeLimit === 'all' || templateClusters, governors: sourceGovernors } )
 		: undefined;
@@ -605,7 +615,7 @@ async function runCaptureWebsite(
 	if ( omitted.length ) process.stderr.write( `[capture] route budget ${ routeLimit }: capturing ${ urls.length } of ${ urls.length + omitted.length } routes\n` );
 	progress( { phase: 'capturing', current: 0, total: urls.length, urls: [ ...urls ] } );
 	if ( options.acquisition === 'http' ) {
-		const result = await ( await import( './capture-http.js' ) ).captureHttpWebsite( { options, sourceUrl, platform: adapter, detection, routeScope, urls, startedAt, progress, title: inventory.siteMeta?.title, discoveryDiagnostics, templateGroups, templateClustersDecision, canonicalAliases: aliasProbe.aliases, governors: sourceGovernors } );
+		const result = await ( await import( './capture-http.js' ) ).captureHttpWebsite( { options, sourceUrl, platform: adapter, detection, routeScope, urls, startedAt, progress, title: inventory.siteMeta?.title, discoveryDiagnostics, templateGroups, templateClustersDecision, canonicalAliases: aliasProbe.aliases, governors: sourceGovernors, provenance } );
 		assertEntrypointHasContent( outputDir, options.url, sourceUrl );
 		if ( options.strict && ! result.complete ) throw new IncompleteCaptureError( result );
 		return result;
@@ -999,6 +1009,7 @@ async function runCaptureWebsite(
 		failures,
 		discoveryDiagnostics: captureDiagnostics,
 		limits: captureExportLimits( options ),
+		provenance,
 		imageRenditionDocuments: reference.readyDocuments(),
 	};
 	const precollected = await precollectCapturedRoutes( exportOptions );

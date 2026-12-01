@@ -99,6 +99,8 @@ export interface ExportCaptureOptions {
 	/** Routes skipped before capture because their rel=canonical is another inventory route; reported exactly as collapsed duplicates (#835). */
 	canonicalAliases?: ReadonlyArray< import( './route-aliases.js' ).CanonicalRouteAlias >;
 	limits?: ExportLimits;
+	/** The receipt's `producer` and resolved `captureOptions`; without it, `producer` alone from package metadata. */
+	provenance?: import( './capture-provenance.js' ).CaptureProvenance;
 	/** Routes collected ahead of export from these same options (see capture-export-parallel.ts). */
 	precollectedRoutes?: ReadonlyMap< string, CollectedRoute | FailedRouteCollection >;
 	/** Ready desktop and phone baseline documents captured at other widths in this run. */
