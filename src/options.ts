@@ -4,7 +4,7 @@ import { parseDurationMs } from './lib/duration.js';
 import { resolveOutputBase } from './lib/paths.js';
 import { packageMetadata } from './package-metadata.js';
 
-export const version = packageMetadata.version;
+export const version = packageMetadata()!.version;
 export type Verb = 'liberate' | 'inspect' | 'compare' | 'publish';
 type Kind = 'string' | 'boolean' | 'integer' | 'duration' | 'count' | 'json' | 'strings';
 export interface OptionDescriptor {

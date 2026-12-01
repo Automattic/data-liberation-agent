@@ -768,7 +768,8 @@ export function writeCaptureEvidence( input: CaptureEvidenceInput ): string {
 		`${ JSON.stringify(
 			{
 				schema: CAPTURE_RECEIPT_SCHEMA,
-				// Which release wrote this capture and with which resolved options (#2346).
+				// Which release wrote this capture and with which resolved options (#2346);
+				// undefined (omitted) in a bundle copied away from its package.
 				producer: options.provenance?.producer ?? captureProducer(),
 				...( options.provenance?.captureOptions ? { captureOptions: options.provenance.captureOptions } : {} ),
 				...( httpInput ? { acquisition: httpInput.acquisition } : {} ),
