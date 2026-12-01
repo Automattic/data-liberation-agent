@@ -99,6 +99,7 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 	const mayRetry = () => attempt < MAX_NAV_ATTEMPTS && ! timedOut && ! governor?.blockedClient;
 	let redirectedTo: string | undefined;
 	let pacedBefore = 0;
+	const throttleWaitUntil = Date.now() + maxSourceNavigationBudgetMs();
 	while ( ++attempt <= MAX_NAV_ATTEMPTS ) {
 		try {
 			// Refusal confirmation waits here, outside the navigation budget.
@@ -123,7 +124,15 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 				: undefined);
 			const status = response ? response.status() : 0;
 			if ( status >= 400 ) {
-				if ( RETRYABLE_STATUS.has( status ) && mayRetry() ) continue;
+				if ( RETRYABLE_STATUS.has( status ) && mayRetry() ) {
+					// The source said slow down. Ask again only after this
+					// capture's throttle episode has ended, so retries one
+					// Retry-After apart do not meet the same pause and end the
+					// capture as a blocked client. Bounded like the paced
+					// timeout below; persistent pacing is not waited out.
+					await governor?.awaitUnpaced( throttleWaitUntil );
+					continue;
+				}
 				// Evidence only: a body that cannot be read leaves the plain status.
 				const rejectedBody = status === 403 ? await Promise.resolve().then( () => response?.text() ).catch( orElse( undefined ) ) : undefined;
 				fail( 'goto', rejectedNavigationReason( status, response?.headers?.(), rejectedBody ), attempt );
