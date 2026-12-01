@@ -23,6 +23,7 @@
 import { build } from 'esbuild';
 import { relative, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -65,6 +66,21 @@ function perModuleImportMetaUrl(outDir) {
   };
 }
 
+/** Inline this package's name and version: a bundle copied away from the
+ *  package (the browserless capture engine) has no package.json to read. */
+function inlinePackageMetadata() {
+  const { name, version } = JSON.parse(readFileSync(resolve(pkgRoot, 'package.json'), 'utf8'));
+  return {
+    name: 'inline-package-metadata',
+    setup(pluginBuild) {
+      pluginBuild.onLoad({ filter: /[\\/]src[\\/]package-metadata\.ts$/ }, () => ({
+        contents: `export const packageMetadata = ${JSON.stringify({ name, version })};`,
+        loader: 'ts',
+      }));
+    },
+  };
+}
+
 const shared = {
   bundle: true,
   platform: 'node',
@@ -89,14 +105,14 @@ const server = await build({
   ...shared,
   entryPoints: [resolve(srcDir, 'mcp-server.ts')],
   outfile: serverOutfile,
-  plugins: [perModuleImportMetaUrl(dirname(serverOutfile))],
+  plugins: [inlinePackageMetadata(), perModuleImportMetaUrl(dirname(serverOutfile))],
 });
 
 const capture = await build({
   ...shared,
   entryPoints: [resolve(srcDir, 'capture-engine.ts')],
   outfile: captureOutfile,
-  plugins: [perModuleImportMetaUrl(dirname(captureOutfile))],
+  plugins: [inlinePackageMetadata(), perModuleImportMetaUrl(dirname(captureOutfile))],
 });
 
 await Promise.all([escapeTrailingBundleWhitespace(serverOutfile), escapeTrailingBundleWhitespace(captureOutfile)]);
