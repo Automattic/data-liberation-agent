@@ -48,7 +48,15 @@ function makeHarvestPage() {
 
 function makePage() {
 	let currentUrl = '';
-	return {
+	// In-page probes (selectable sets) reach their shared object through a handle;
+	// it answers with this fixture's evaluate fallback like the page does.
+	const handle = (): Record< string, unknown > => ( {
+		evaluate: ( fn: unknown, arg?: unknown ) => page.evaluate( fn, arg ),
+		evaluateHandle: async () => handle(),
+		dispose: vi.fn().mockResolvedValue( undefined ),
+	} );
+	const page = {
+		evaluateHandle: vi.fn().mockImplementation( async () => handle() ),
 		route: vi.fn().mockResolvedValue(undefined),
 		unroute: vi.fn().mockResolvedValue(undefined),
 		exposeBinding: vi.fn().mockResolvedValue(undefined),
@@ -87,6 +95,7 @@ function makePage() {
 			};
 		} ),
 	};
+	return page;
 }
 
 describe( 'captureScreenshots interactions', () => {

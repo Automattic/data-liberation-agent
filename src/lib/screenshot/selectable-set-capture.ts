@@ -195,7 +195,10 @@ async function driveSelectableGroups(
 	limits: { maxSets: number; maxMembers: number; maxProbeGroups: number }
 ): Promise< RawSelectableRecord[] > {
 	const records: RawSelectableRecord[] = [];
-	const groupCount = await probe.evaluate( collectSelectableGroups );
+	// Main's single callback kept only an array result; anything else meant no
+	// records. Keep that: a non-count answer drives no group.
+	const counted: unknown = await probe.evaluate( collectSelectableGroups );
+	const groupCount = Number.isInteger( counted ) ? counted as number : 0;
 	let capturedSets = 0;
 	let probedGroups = 0;
 	for ( let groupIndex = 0; groupIndex < groupCount; groupIndex++ ) {
