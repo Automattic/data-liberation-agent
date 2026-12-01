@@ -1,0 +1,439 @@
+// src/lib/fidelity/measure-decisions.ts
+//
+// Node-side decisions over the facts an observed page reported. The in-page
+// collectors (page-facts.ts) only read the live document; every threshold,
+// comparison, filter and aggregation that turns those facts into one
+// observation's measurements lives here, so it is testable without a browser.
+//
+import { srcsetReferences } from '../srcset.js';
+import { normalizeImageKey, type HashTarget, type RenderedImage, type RenderedTextStyle } from './score.js';
+
+export interface Box { x: number; y: number; width: number; height: number }
+
+/** One <img>: its painted content box and the identity it declared. */
+export interface ImageFact extends Box {
+	src: string;
+	role: string;
+	decoded: boolean;
+	/** Raw srcset/data-srcset values of the image and its <picture> sources. */
+	srcsets: string[];
+	/** visibility:hidden, or clipped out of the horizontal viewport. */
+	hidden: boolean;
+}
+
+/** One element whose computed background-image is not `none`. */
+export interface BackgroundFact extends Box {
+	backgroundImage: string;
+	hidden: boolean;
+}
+
+/** One assembled painted text run with its computed style and font checks. */
+export interface TypographyFact {
+	key: string;
+	fontFamily: string;
+	fontWeight: string;
+	fontSize: string;
+	lineHeight: string;
+	letterSpacing: string;
+	advance: number;
+	/** FontFaceSet check of the full computed font. */
+	fontLoaded: boolean;
+	/** FontFaceSet check of the primary family alone. */
+	primaryLoaded: boolean;
+	top: number;
+	left: number;
+}
+
+export interface FontFaceRuleFact { family: string; src: string }
+export interface FontFaceFact { family: string; status: string }
+
+/** One DOM text node (or closed select) in document order. */
+export interface TextNodeFact { text: string; clipped: boolean; replacement?: string; caseless?: boolean }
+
+/** One named finite animation at one moment. */
+export interface AnimationFact { key: number; name: string; time: string; state: string; clock: boolean }
+
+export interface LinkFact { href: string; rendered: boolean }
+export interface AnchorFact { id: string; name: string | null }
+
+export interface PageFacts {
+	innerHeight: number;
+	images: ImageFact[];
+	backgrounds: BackgroundFact[];
+	typography: TypographyFact[];
+	fontFaceRules: FontFaceRuleFact[];
+	fontFaces: FontFaceFact[];
+	textNodes: TextNodeFact[];
+	bodyText: string;
+	title: string;
+	animationsBefore: AnimationFact[];
+	/** Null when the scroll probe was skipped. */
+	animationsAfter: AnimationFact[] | null;
+	location: string;
+	links: LinkFact[];
+	anchors: AnchorFact[];
+}
+
+/** Fetched bytes of one image: their digest and an 8x8 grayscale downscale. */
+export type ImageHashFact = { assetHash: string | null; grays: number[] | null } | null;
+
+export interface EntranceAnimationFact { css: boolean; documentTimeline: boolean; state: string; currentTime: number | null; infinite: boolean }
+export interface EntranceTargetFact { id: string; loss: string; animations: EntranceAnimationFact[] }
+
+/** Facts read after any fragment probe clicks, as the document finally rests. */
+export interface DocumentFacts {
+	entranceTransitions: string[];
+	/** Rendered viewport-entrance-loss targets. */
+	entranceTargets: EntranceTargetFact[];
+	docWidth: number;
+	docHeight: number;
+	quirks: boolean;
+	innerWidth: number;
+}
+
+export interface MeasuredImage extends Box {
+	key: string;
+	role: string;
+	decoded: boolean;
+	inViewport: boolean;
+	srcsets: string[];
+	contentHash: string | null;
+	assetHash: string | null;
+}
+
+export interface PageDecisions {
+	title: string;
+	textChars: number;
+	widestImage: number | null;
+	/** Images kept for measurement, before their identity hashes are known. */
+	images: Array< Omit< MeasuredImage, 'contentHash' | 'assetHash' > >;
+	backgrounds: Box[];
+	typography: RenderedTextStyle[];
+	animations: string[];
+	responsiveAnimations: string[];
+	hashTargets: HashTarget[];
+	internalPaths: string[];
+}
+
+export interface Measured extends Omit< PageDecisions, 'images' > {
+	images: MeasuredImage[];
+	entranceTransitions: string[];
+	entranceLosses: string[];
+	entranceUnrevealed: string[];
+	docWidth: number;
+	docHeight: number;
+	quirks: boolean;
+	overflow: boolean;
+}
+
+/** The image floor shared by images and backgrounds: tracking pixels add no signal. */
+const MIN_IMAGE_SIDE = 50;
+/** Fragment probe clicks per observation. */
+export const MAX_FRAGMENT_CLICKS = 8;
+
+/**
+ * Images that occupy real layout space at this viewport: wider and taller than
+ * 50px and not hidden. opacity:0 is deliberately kept — a carousel's parked
+ * slides are transparent yet still hold the slideshow's layout box. Below-the-
+ * fold images stay for whole-page geometry; cards parked outside the
+ * horizontal viewport in lazy rails arrive as hidden.
+ */
+export function measuredImages( images: ImageFact[], innerHeight: number ): PageDecisions[ 'images' ] {
+	return images
+		.filter( ( { hidden, width, height } ) => ! hidden && width > MIN_IMAGE_SIDE && height > MIN_IMAGE_SIDE )
+		.map( ( { src, role, decoded, srcsets, x, y, width, height } ) => ( {
+			key: src,
+			role,
+			decoded,
+			inViewport: y + height > 0 && y < innerHeight,
+			srcsets,
+			x: Math.round( x ),
+			y: Math.round( y ),
+			width: Math.round( width ),
+			height: Math.round( height ),
+		} ) );
+}
+
+/** Sources whose bytes can identify an image; data: and blob: URLs cannot. */
+export function hashableSource( src: string ): boolean {
+	return !! src && ! src.startsWith( 'data:' ) && ! src.startsWith( 'blob:' );
+}
+
+/** Distinct sources the page should fetch and digest, in first-seen order. */
+export function imageHashSources( images: Array< { key: string } > ): string[] {
+	return [ ...new Set( images.map( image => image.key ).filter( hashableSource ) ) ];
+}
+
+/** 8x8 mean-threshold perceptual hash over 64 grayscale samples, as 16 hex nibbles. */
+export function perceptualHash( grays: number[] ): string {
+	const mean = grays.reduce( ( sum, value ) => sum + value, 0 ) / grays.length;
+	let value = '';
+	for ( let nibble = 0; nibble < grays.length; nibble += 4 ) {
+		let bits = 0;
+		for ( let bit = 0; bit < 4; bit++ ) bits = ( bits << 1 ) | ( grays[ nibble + bit ] >= mean ? 1 : 0 );
+		value += bits.toString( 16 );
+	}
+	return value;
+}
+
+/**
+ * Resource and perceptual identity. A failed fetch leaves both null and the
+ * key-only matcher covers it; an undecodable format (SVG) keeps byte identity.
+ */
+export function imageIdentity( fact: ImageHashFact | undefined ): { contentHash: string | null; assetHash: string | null } {
+	if ( ! fact ) return { contentHash: null, assetHash: null };
+	if ( fact.grays ) return { contentHash: perceptualHash( fact.grays ), assetHash: fact.assetHash };
+	return fact.assetHash ? { contentHash: null, assetHash: fact.assetHash } : { contentHash: null, assetHash: null };
+}
+
+/** Attach the fetched identity to each kept image, by source. */
+export function identifiedImages( images: PageDecisions[ 'images' ], sources: string[], hashes: ImageHashFact[] ): MeasuredImage[] {
+	const bySource = new Map( sources.map( ( source, index ) => [ source, hashes[ index ] ] ) );
+	return images.map( image => ( { ...image, ...imageIdentity( hashableSource( image.key ) ? bySource.get( image.key ) : null ) } ) );
+}
+
+/**
+ * Painted boxes of elements with a CSS url() background. Gradients alone are
+ * decoration, not image candidates.
+ */
+export function paintedBackgrounds( backgrounds: BackgroundFact[] ): Box[] {
+	return backgrounds
+		.filter( fact => fact.width > MIN_IMAGE_SIDE && fact.height > MIN_IMAGE_SIDE && ! fact.hidden && /url\(\s*["']?[^\s"')]/i.test( fact.backgroundImage ) )
+		.map( ( { x, y, width, height } ) => ( { x: Math.round( x ), y: Math.round( y ), width: Math.round( width ), height: Math.round( height ) } ) );
+}
+
+/** Widest image or url() background, or null when the page shows neither. */
+export function widestImage( images: Array< { width: number } >, backgrounds: Array< { width: number } > ): number | null {
+	let widest: number | null = images.length ? Math.max( ...images.map( image => image.width ) ) : null;
+	for ( const background of backgrounds ) widest = Math.max( widest ?? 0, background.width );
+	return widest;
+}
+
+export function unquoteFamily( family: string ): string {
+	return family.trim().replace( /^(["'])(.*)\1$/s, '$2' ).replace( /\\(.)/g, '$1' );
+}
+
+/**
+ * Families every one of whose @font-face sources is local(): they name a host
+ * font, not a source asset (Framer's `src: local("Arial")` placeholder).
+ */
+export function localOnlyFamilies( rules: FontFaceRuleFact[] ): Map< string, boolean > {
+	const families = new Map< string, boolean >();
+	for ( const rule of rules ) {
+		const family = unquoteFamily( rule.family );
+		families.set( family, ( families.get( family ) ?? true ) && /\blocal\(/i.test( rule.src ) && ! /\burl\(/i.test( rule.src ) );
+	}
+	return families;
+}
+
+/**
+ * Whether every fallback family's faces have settled. A local-only fallback
+ * face that errored cannot leave the run unready; a failed url() face does.
+ */
+export function fallbackFacesSettled( fontFamily: string, faces: FontFaceFact[], localOnly: Map< string, boolean > ): boolean {
+	const families = ( fontFamily.match( /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,])+/g ) ?? [] ).slice( 1 ).map( unquoteFamily );
+	return faces.every( face => ! families.includes( unquoteFamily( face.family ) ) || face.status === 'loaded' ||
+		face.status === 'error' && localOnly.get( unquoteFamily( face.family ) ) === true );
+}
+
+export function typographyStyles( runs: TypographyFact[], rules: FontFaceRuleFact[], faces: FontFaceFact[] ): RenderedTextStyle[] {
+	const localOnly = localOnlyFamilies( rules );
+	return runs.map( run => {
+		const fontSize = Number.parseFloat( run.fontSize ) || 0;
+		return {
+			key: run.key,
+			fontFamily: run.fontFamily,
+			fontWeight: run.fontWeight,
+			fontSize,
+			lineHeight: Number.parseFloat( run.lineHeight ) || fontSize * 1.2,
+			letterSpacing: Number.parseFloat( run.letterSpacing ) || 0,
+			advance: Math.round( run.advance * 100 ) / 100,
+			loaded: run.fontLoaded || run.primaryLoaded && fallbackFacesSettled( run.fontFamily, faces, localOnly ),
+			primaryLoaded: run.primaryLoaded,
+			// The run's first painted line box, in the same frame as image boxes.
+			top: Math.round( run.top ),
+			left: Math.round( run.left ),
+		};
+	} );
+}
+
+/**
+ * Visible text length. innerText reports unpainted zero-font and clipped
+ * content: map each text node in document order onto the normalized stream,
+ * delete a node none of whose boxes paints, and replace a closed select's
+ * options with its selected label. Advancing past visible nodes keeps identical
+ * later text from being mistaken for an earlier occurrence.
+ */
+export function visibleTextChars( innerText: string, textNodes: TextNodeFact[] ): number {
+	let bodyText = innerText.replace( /\s+/g, ' ' ).trim();
+	let textSearchFrom = 0;
+	for ( const { text, clipped, replacement, caseless } of textNodes ) {
+		const normalizedText = text.replace( /\s+/g, ' ' ).trim();
+		if ( ! normalizedText ) continue;
+		const lowered = caseless ? bodyText.toLowerCase() : '';
+		const at = caseless && lowered.length === bodyText.length
+			? lowered.indexOf( normalizedText.toLowerCase(), textSearchFrom )
+			: bodyText.indexOf( normalizedText, textSearchFrom );
+		if ( at < 0 ) continue;
+		if ( replacement !== undefined ) {
+			const label = replacement.replace( /\s+/g, ' ' ).trim();
+			bodyText = bodyText.slice( 0, at ) + label + bodyText.slice( at + normalizedText.length );
+			textSearchFrom = at + label.length;
+		} else if ( clipped ) {
+			// The stream shrinks on deletion; later identical visible occurrences keep their position.
+			bodyText = bodyText.slice( 0, at ) + bodyText.slice( at + normalizedText.length );
+			textSearchFrom = at;
+		} else textSearchFrom = at + normalizedText.length;
+	}
+	return bodyText.replace( /\s+/g, ' ' ).trim().length;
+}
+
+/**
+ * Finite animations that appeared, advanced, or changed play state during the
+ * scroll probe. A document-timeline effect already in flight advances with the
+ * clock, not the scroll: its progress or completion is not a response.
+ */
+export function responsiveAnimations( before: AnimationFact[], after: AnimationFact[] | null ): string[] {
+	if ( ! after ) return [];
+	const previous = new Map( before.map( animation => [ animation.key, animation ] ) );
+	return after
+		.filter( animation => {
+			const prior = previous.get( animation.key );
+			if ( ! prior ) return true;
+			if ( animation.clock && prior.state === 'running' && ( animation.state === 'running' || animation.state === 'finished' ) &&
+				Number( animation.time ) >= Number( prior.time ) ) return false;
+			return prior.time !== animation.time || prior.state !== animation.state;
+		} )
+		.map( animation => animation.name )
+		.sort();
+}
+
+/** `/`, `/index.html` and a trailing slash all name the same document. */
+function documentPath( pathname: string ): string {
+	return pathname.replace( /\/index\.html?$/i, '/' ).replace( /\/+$/, '' ) || '/';
+}
+
+/**
+ * Same-page fragment targets and other same-origin paths the page links to.
+ * Only a fragment on this document is an in-page anchor: following a fragment
+ * on another page navigates away. Several links to one fragment are rendered
+ * when any of them is.
+ */
+export function linkTargets( location: string, links: LinkFact[], anchors: AnchorFact[] ): { hashTargets: HashTarget[]; internalPaths: string[] } {
+	const page = new URL( location );
+	const hashTargets: HashTarget[] = [];
+	const internalPaths: string[] = [];
+	const seen = new Set< string >();
+	for ( const link of links ) {
+		if ( ! link.href || link.href === '#' ) continue;
+		let target: URL;
+		try {
+			target = new URL( link.href, page.href );
+		} catch {
+			continue;
+		}
+		if ( target.origin !== page.origin ) continue;
+		if ( target.hash && documentPath( target.pathname ) === documentPath( page.pathname ) && target.search === page.search ) {
+			let fragment: string;
+			try {
+				fragment = decodeURIComponent( target.hash.slice( 1 ) );
+			} catch {
+				continue;
+			}
+			if ( ! fragment ) continue;
+			if ( seen.has( `#${ fragment }` ) ) {
+				const existing = hashTargets.find( entry => entry.fragment === fragment );
+				if ( existing && ! existing.rendered ) existing.rendered = link.rendered;
+				continue;
+			}
+			seen.add( `#${ fragment }` );
+			const targets = anchors.filter( anchor => anchor.id === fragment || anchor.name === fragment ).length;
+			hashTargets.push( { fragment, resolved: targets > 0, targets, rendered: link.rendered } );
+		}
+		if ( target.pathname && target.pathname !== page.pathname && ! seen.has( target.pathname ) ) {
+			seen.add( target.pathname );
+			internalPaths.push( target.pathname );
+		}
+	}
+	return { hashTargets, internalPaths };
+}
+
+/** Fragments worth a probe click: those no element resolves. */
+export function unresolvedFragments( hashTargets: HashTarget[] ): string[] {
+	return hashTargets.filter( target => ! target.resolved ).map( target => target.fragment );
+}
+
+export function decidePageFacts( facts: PageFacts ): PageDecisions {
+	const images = measuredImages( facts.images, facts.innerHeight );
+	const backgrounds = paintedBackgrounds( facts.backgrounds );
+	return {
+		title: facts.title,
+		textChars: visibleTextChars( facts.bodyText, facts.textNodes ),
+		widestImage: widestImage( images, backgrounds ),
+		images,
+		backgrounds,
+		typography: typographyStyles( facts.typography, facts.fontFaceRules, facts.fontFaces ),
+		animations: facts.animationsBefore.map( animation => animation.name ).sort(),
+		responsiveAnimations: responsiveAnimations( facts.animationsBefore, facts.animationsAfter ),
+		...linkTargets( facts.location, facts.links, facts.anchors ),
+	};
+}
+
+const entranceLabel = ( target: EntranceTargetFact ) => `${ target.id || 'anonymous target' }: ${ target.loss }`;
+
+/**
+ * A lost binding whose authored entrance never started still paints its
+ * pending pose: what is measured is not what a visitor sees after entry.
+ */
+function entranceNeverStarted( target: EntranceTargetFact ): boolean {
+	return target.animations.some( animation => animation.css && animation.documentTimeline && animation.state === 'paused' &&
+		animation.currentTime === 0 && ! animation.infinite );
+}
+
+export function completeMeasurement(
+	decisions: PageDecisions,
+	identity: { sources: string[]; hashes: ImageHashFact[] },
+	clickedFragments: string[],
+	document: DocumentFacts
+): Measured {
+	const clicked = new Set( clickedFragments );
+	const hashTargets = decisions.hashTargets.map( target => clicked.has( target.fragment ) ? { ...target, resolved: true } : target );
+	return {
+		title: decisions.title,
+		textChars: decisions.textChars,
+		widestImage: decisions.widestImage,
+		images: identifiedImages( decisions.images, identity.sources, identity.hashes ),
+		backgrounds: decisions.backgrounds,
+		typography: decisions.typography,
+		animations: decisions.animations,
+		responsiveAnimations: decisions.responsiveAnimations,
+		entranceTransitions: document.entranceTransitions,
+		entranceLosses: document.entranceTargets.map( entranceLabel ),
+		entranceUnrevealed: document.entranceTargets.filter( entranceNeverStarted ).map( entranceLabel ),
+		docWidth: document.docWidth,
+		docHeight: document.docHeight,
+		quirks: document.quirks,
+		overflow: document.docWidth > document.innerWidth,
+		hashTargets,
+		internalPaths: decisions.internalPaths,
+	};
+}
+
+/**
+ * Portable image identity: the normalized loaded key plus the other
+ * renditions the element declared. The file a viewport loaded is the
+ * rendition, not the identity.
+ */
+export function observedImages( images: MeasuredImage[] ): RenderedImage[] {
+	return images.map( image => {
+		const { srcsets, ...observed } = image;
+		const key = normalizeImageKey( image.key );
+		const renditions: string[] = [];
+		for ( const url of srcsets.flatMap( srcsetReferences ) ) {
+			const rendition = normalizeImageKey( url );
+			if ( ! rendition || rendition === key || renditions.includes( rendition ) || rendition.startsWith( 'data:' ) || rendition.startsWith( 'blob:' ) ) continue;
+			renditions.push( rendition );
+		}
+		return { ...observed, key, renditions };
+	} );
+}
