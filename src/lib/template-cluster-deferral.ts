@@ -189,7 +189,7 @@ export class TemplateClusterDeferral {
 			if ( ! ( 'html' in rep ) || ! ( 'html' in member ) ) continue;
 			const media = this.input.rewriteDerivedMedia ? await this.document( verifier, 'rendered' ) : undefined;
 			const derivation = derive( rep.html, member.html, media && 'html' in media ? media.html : undefined );
-			if ( derivation.ok && compareDerivedWithCapture( { derivedHtml: derivation.html, realHtml, repServerHtml: rep.html, memberServerHtml: member.html, styleNormalization: this.input.styleNormalization, runtimeStateClasses: this.input.runtimeStateClasses, baseUrl: group.representative } ).equal ) {
+			if ( derivation.ok && compareDerivedWithCapture( { derivedHtml: derivation.html, realHtml, repServerHtml: rep.html, memberServerHtml: member.html, styleNormalization: this.input.styleNormalization, runtimeStateClasses: this.input.runtimeStateClasses, runtimeWidgetSelectors: this.input.runtimeWidgetSelectors, baseUrl: group.representative } ).equal ) {
 				source = candidate;
 				repServerHtml = rep.html;
 				verifiedHtml = derivation.html;

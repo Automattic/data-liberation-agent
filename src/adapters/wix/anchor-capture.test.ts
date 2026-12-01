@@ -361,4 +361,20 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix runtime ancho
 			expect( page.url() ).toBe( 'https://anchor.test/project' );
 		}
 	}, 20_000 );
+
+	it( 'marks the menu again when the runtime rerenders it after prepare', async ({ newPage }) => {
+		const page = await newPage();
+		const menu = '<ul><li><a href="https://anchor.test/" data-anchor="dataItem-home-section">Expertise</a></li>' +
+			'<li id="menu__more__"><div data-testid="linkElement" tabindex="0" aria-haspopup="true">More</div></li></ul>' +
+			'<div id="menu-hiddenA11ySubMenuIndication" style="display:none">Use tab to navigate through the menu items.</div>';
+		await page.route( 'https://anchor.test/**', ( route ) => route.fulfill( { contentType: 'text/html', body: `<nav>${ menu }</nav><main>Project</main>` } ) );
+		await page.goto( 'https://anchor.test/project' );
+		await capture.prepare!( page, { url: page.url(), viewport: 'desktop' } );
+		// A scroll-driven rerender restores the server's menu markup.
+		await page.evaluate( ( markup ) => { document.querySelector( 'nav' )!.innerHTML = markup; }, menu );
+		await capture.beforeSerialize!( page, { url: page.url(), viewport: 'desktop' } );
+		expect( await page.locator( 'nav a' ).getAttribute( 'href' ) ).toBe( '/#dataItem-home-section' );
+		expect( await page.locator( '#menu__more__ [data-testid="linkElement"]' ).getAttribute( 'role' ) ).toBe( 'button' );
+		expect( await page.locator( '#menu-hiddenA11ySubMenuIndication' ).count() ).toBe( 0 );
+	}, 20_000 );
 } );

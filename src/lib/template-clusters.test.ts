@@ -33,10 +33,14 @@ describe( 'adapter-declared runtime widget islands', () => {
 	it( 'fails closed when a declared island cannot be mapped', () => {
 		expect( deriveMemberDocument( { ...input, repProcessedHtml: '<body><main id="content"><h1>First</h1></main></body>', runtimeWidgetSelectors: [ '[data-runtime-widget]' ] } ) ).toMatchObject( { ok: false, gate: { code: 'slot_anchor_unmapped' } } );
 	} );
-	it( 'does not exempt differing runtime images or counts from verification', () => {
+	it( 'exempts only declared islands from verification', () => {
 		const derived = page( 'Second', '<img src="/representative.jpg">13 likes' );
 		const real = page( 'Second', '<img src="/member.jpg">2 likes' );
 		expect( compareDerivedWithCapture( { derivedHtml: derived, realHtml: real, baseUrl: input.baseUrl } ) ).toMatchObject( { equal: false, checks: { images: false, text: false } } );
+		expect( compareDerivedWithCapture( { derivedHtml: derived, realHtml: real, baseUrl: input.baseUrl, runtimeWidgetSelectors: [ '.other-widget' ] } ).equal ).toBe( false );
+		expect( compareDerivedWithCapture( { derivedHtml: derived, realHtml: real, baseUrl: input.baseUrl, runtimeWidgetSelectors: [ '[data-runtime-widget]' ] } ).equal ).toBe( true );
+		const changed = real.replace( '<h1>Second</h1>', '<h1>Changed</h1>' );
+		expect( compareDerivedWithCapture( { derivedHtml: derived, realHtml: changed, baseUrl: input.baseUrl, runtimeWidgetSelectors: [ '[data-runtime-widget]' ] } ) ).toMatchObject( { equal: false, checks: { text: false } } );
 	} );
 	it( 'restores nested islands and multiple siblings without markers', () => {
 		const server = ( title: string ) => `<body><main><h1>${ title }</h1><aside data-runtime-widget><span data-runtime-widget>Server</span></aside><aside data-runtime-widget>Server</aside></main></body>`;

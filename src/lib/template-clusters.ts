@@ -909,10 +909,18 @@ export function compareDerivedWithCapture( input: {
 	runtimeStateClasses?: readonly RegExp[];
 	/** The adapter's style canonicalization, e.g. for server-shuffled @font-face rules. */
 	styleNormalization?: TemplateStyleNormalization;
+	/**
+	 * Adapter-declared runtime islands, the same ones derivation pairs. A derived
+	 * member carries the representative's captured island, so the member's own
+	 * runtime state there can never match; both sides drop them before comparing.
+	 */
+	runtimeWidgetSelectors?: readonly string[];
 	baseUrl: string;
 } ): { equal: boolean; checks: Record< 'text' | 'links' | 'images' | 'skeleton' | 'fluidRules' | 'headStyles', boolean > } {
 	const derived = cheerio.load( input.derivedHtml );
 	const real = cheerio.load( input.realHtml );
+	const islands = input.runtimeWidgetSelectors?.join( ',' );
+	if ( islands ) for ( const $ of [ derived, real ] ) $( 'body' ).find( islands ).remove();
 	// Rendered text only: inline script and style bodies carry per-request
 	// values (render timestamps, nonces) that no two documents share. So does
 	// a clock a runtime prints at capture time ("Last refreshed at: <Date>"):

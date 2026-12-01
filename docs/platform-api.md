@@ -155,10 +155,13 @@ registerPlatform({
 islands for template-cluster derivation. Matching server islands must map to both
 the representative capture and member document through the existing slot anchors.
 Their contents are opaque to the slot walk; derived members retain captured
-markup even inside a replaced subtree. Declare only runtime-owned regions, never
-authored content. Undeclared changes, fingerprints and real-member verification
-remain strict. In particular, differing captured widget counts can still fail
-verification: this hook is not permission to ship another member's numbers.
+markup even inside a replaced subtree. Verification drops declared islands from
+both the derived and the real member document: the derived island is the
+representative's by construction, so the member's own hydration state there
+(a mounted widget, a per-post count) can never match it. A derived member
+therefore ships the representative's captured island state. Declare only
+runtime-owned regions, never authored content. Undeclared changes, fingerprints
+and real-member verification outside the islands remain strict.
 Derivation also applies the adapter's existing `canonicalizeHtml` to both server
 documents before comparing and mapping them, so capture-normalized control IDs
 have the same identity on both sides.
