@@ -138,6 +138,8 @@ function makeGoodPage(gotoStatus: number | ((url: string) => number) = 200) {
       if (s.includes('scrollHeight')) return 3000;
       if (s.includes('scrollTo')) return undefined;
       const isHomepage = new URL(currentUrl).pathname === '/';
+      // site-analysis facts collector
+      if (s.includes('tokenRules')) return { backgrounds: Array(10).fill(isHomepage ? 'rgb(17, 17, 17)' : 'rgb(34, 34, 34)'), typography: {}, components: {}, document: { title: '', metaDescription: '', openGraph: {}, jsonLd: [], htmlBytes: 0 }, media: [], tokenRules: [] };
       return {
         palette: [{ hex: isHomepage ? '#111111' : '#222222', count: 10 }],
         typography: {},
@@ -766,6 +768,7 @@ describe('captureScreenshots', () => {
           if (s.includes('document.documentElement.classList')) return { width: 1440, html: [], body: [] };
           if (s.includes('scrollHeight')) return 500;
           // site-analysis evaluate
+          if (s.includes('tokenRules')) return { backgrounds: [], typography: {}, components: {}, document: { title: '', metaDescription: '', openGraph: {}, jsonLd: [], htmlBytes: 0 }, media: [], tokenRules: [] };
           return { palette: [], typography: {}, metadata: { title: '', metaDescription: '', openGraph: {}, jsonLdTypes: [], htmlBytes: 0 }, breakpoints: { minWidth: [], maxWidth: [] } };
         });
         return p;
