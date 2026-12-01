@@ -1341,9 +1341,10 @@ export async function deriveTemplateClusterMembers( input: {
 	/** The browser pass's deferral: its light renders verify and supply clusters whose runtime rewrites server content. */
 	deferral?: import('./template-cluster-deferral.js').TemplateClusterDeferral;
 } ): Promise< TemplateClusterDerivation > {
-	const { deriveMemberDocument: derive, compareDerivedWithCapture, TEMPLATE_CLUSTER_LIMITS, writeTemplateClusters, TEMPLATE_CLUSTERS_FILE } =
+	const { deriveMemberDocument: derive, compareDerivedWithCapture: compare, TEMPLATE_CLUSTER_LIMITS, writeTemplateClusters, TEMPLATE_CLUSTERS_FILE } =
 		await import( './template-clusters.js' );
 	const deriveMemberDocument: typeof derive = options => derive( { ...options, runtimeWidgetSelectors: input.runtimeWidgetSelectors, canonicalizeHtml: input.canonicalizeHtml } );
+	const compareDerivedWithCapture: typeof compare = options => compare( { ...options, runtimeWidgetSelectors: input.runtimeWidgetSelectors } );
 	const { templateClusterUnits } = await import( './template-groups.js' );
 	const { chromeInteractionStates } = await import( './static-dialogs.js' );
 	const { interactionReportMismatch, projectInteractionReport } = await import( './interaction-projection.js' );
