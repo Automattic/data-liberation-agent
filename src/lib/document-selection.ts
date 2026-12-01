@@ -112,10 +112,10 @@ export function assembleDeviceDocuments( documents: Record<string, string>, sele
 		if ( documents[ key ] === undefined ) continue;
 		const source = readDocument( documents[ key ] );
 		// This is a page-level runtime dependency, not a selected-device flag.
-		// Keep it when any captured document needs WordPress emoji support.
-		if ( source( 'html' ).attr( 'data-blocks-engine-capture-runtime-emoji' ) === 'wordpress' ) {
-			$( 'html' ).attr( 'data-blocks-engine-capture-runtime-emoji', 'wordpress' );
-		}
+		// Keep it when any captured document declares an emoji runtime; the
+		// adapter that restored the emoji owns the declared value.
+		const runtimeEmoji = source( 'html' ).attr( 'data-blocks-engine-capture-runtime-emoji' );
+		if ( runtimeEmoji ) $( 'html' ).attr( 'data-blocks-engine-capture-runtime-emoji', runtimeEmoji );
 		const viewport = source( 'meta[name="viewport"]' );
 		if ( viewport.length !== 1 || ! viewport.attr( 'content' ) ) throw new Error( `Device document ${ key } has no unique viewport metadata` );
 		viewports[ key ] = { name: 'viewport', content: viewport.attr( 'content' )!, ...( viewport.attr( 'id' ) ? { id: viewport.attr( 'id' )! } : {} ) };

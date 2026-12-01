@@ -1,5 +1,9 @@
 /**
- * Runtime emoji replacement restoration (#954).
+ * WordPress-origin runtime emoji replacement restoration (#954).
+ *
+ * WordPress source knowledge, supplied to core through the platform adapter
+ * contract (`LiberationHooks.runtimeEmoji`, see `wordpressOriginHooks`).
+ * Capture and compare never name the runtime themselves.
  *
  * WordPress core's emoji script (`wp-emoji.js` + Twemoji) replaces emoji
  * characters in the live DOM with images:
@@ -36,7 +40,14 @@
  * predicate as its argument, so browser and Node compose the same two pieces.
  */
 import type { Page } from 'playwright';
-import type { ProfileDiagnostic } from './manifest-queue.js';
+import type { RuntimeEmojiHooks } from '../page-actions.js';
+import type { ProfileDiagnostic } from '../../lib/screenshot/manifest-queue.js';
+
+/**
+ * The portable `data-blocks-engine-capture-runtime-emoji` value this runtime
+ * writes on `<html>`. Static-site-importer reads it; do not change it.
+ */
+export const WORDPRESS_EMOJI_DECLARATION = 'wordpress';
 
 /** The attributes of one `<img>`, as `getAttribute` reports them. */
 export interface EmojiImageAttributes {
@@ -142,6 +153,7 @@ function createEmojiTextRestore( isReplacementImage: ( attrs: EmojiImageAttribut
 		// source ships WordPress's emoji runtime. Record that dependency too.
 		const settings = ( root.defaultView as ( Window & { _wpemojiSettings?: unknown } ) | null )?._wpemojiSettings;
 		if ( restored > 0 || ( settings !== null && typeof settings === 'object' ) ) {
+			// Literal, because this factory runs from its own source text: WORDPRESS_EMOJI_DECLARATION.
 			root.documentElement.setAttribute( 'data-blocks-engine-capture-runtime-emoji', 'wordpress' );
 		}
 		return restored;
@@ -183,3 +195,25 @@ export async function restoreRuntimeEmoji( page: Page ): Promise< ProfileDiagnos
 		return [ { code: 'runtime_emoji_restore_failed', reason: `runtime emoji restoration unproven: ${ error instanceof Error ? error.message : String( error ) }` } ];
 	}
 }
+
+/**
+ * The source URLs of the runtime emoji replacement images in the live page,
+ * read before `restoreRuntimeEmoji` turns them back into text. Compare exempts
+ * exactly these image requests when the captured website declares the runtime.
+ */
+export async function runtimeEmojiImageUrls( page: Page ): Promise< string[] > {
+	return page.evaluate( ( { factorySrc } ) => {
+		const matches = new Function( 'return (' + factorySrc + ')' )()();
+		return Array.from( document.querySelectorAll<HTMLImageElement>( 'img.emoji' ) ).filter( img => matches( {
+			className: img.className, draggable: img.getAttribute( 'draggable' ), role: img.getAttribute( 'role' ),
+			alt: img.getAttribute( 'alt' ), src: img.getAttribute( 'src' ),
+		} ) ).map( img => img.src );
+	}, RUNTIME_EMOJI_PREDICATE_SOURCE );
+}
+
+/** WordPress core's emoji runtime, as the adapter contract describes it. */
+export const wordpressRuntimeEmoji: RuntimeEmojiHooks = {
+	declaration: WORDPRESS_EMOJI_DECLARATION,
+	restore: restoreRuntimeEmoji,
+	replacementImageUrls: runtimeEmojiImageUrls,
+};

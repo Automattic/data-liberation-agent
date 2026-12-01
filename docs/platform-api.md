@@ -99,8 +99,28 @@ interface LiberationHooks {
    * region found is recorded as an `interaction_probe_region_excluded`
    * profile diagnostic. */
   probeExclusions?: Array<{ id: string; selector: string; reason: string }>;
+  /** A source runtime that swaps emoji text for images. Capture restores the
+   * text and the runtime writes `declaration` as
+   * `data-blocks-engine-capture-runtime-emoji` on `<html>`; compare restores
+   * the source the same way only for a website carrying that declaration. */
+  runtimeEmoji?: {
+    declaration: string;
+    restore(page: Page): Promise<Array<{ code: string; reason: string }>>;
+    replacementImageUrls(page: Page): Promise<string[]>;
+  };
+  /** Self-contained factory source building `(classTokens) => string | undefined`
+   * in the page. Compare names a failing pixel region after the nearest
+   * ancestor it labels; without it, the owning tag name. */
+  regionLabel?: { factorySrc: string };
 }
 ```
+
+WordPress has no detected platform: its origins resolve to the `default`
+fallback, which supplies the WordPress-origin hooks from
+`src/adapters/wordpress-origin/` (`runtimeEmoji` for core's wp-emoji/Twemoji
+runtime, declaring `wordpress`; `regionLabel` naming `wp-block-*` wrappers as
+`core/<block>`). Core capture and compare ask the adapter for these and do not
+match WordPress markup themselves.
 
 ## Detection signals
 

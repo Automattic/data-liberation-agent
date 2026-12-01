@@ -34,7 +34,6 @@ import { dismissOverlays, pageResponds, settleDocument, withEvaluateTimeout } fr
 import { type PhaseLedger } from './phase-ledger.js';
 import { CapturedResourceStore } from './resource-capture.js';
 import { projectRootClassContracts, rootClassContracts, RootClassEvidence, sampleRootClassLadder, type RootClassContract } from './root-class-contracts.js';
-import { restoreRuntimeEmoji } from './runtime-emoji.js';
 import { restoreLoadTimeSheets } from './runtime-style-writes.js';
 import { removeRuntimeWidgets } from './runtime-widgets.js';
 import { alignSourceMotion, motionChanges, type PaintReading, readPaintedTokens, recordSourceMotion, type RouteMotionEvidence } from './motion-hold.js';
@@ -106,6 +105,7 @@ export interface CapturePerViewportArgs {
 		page: import( 'playwright' ).Page,
 		ctx: import( '../../adapters/page-actions.js' ).LiberationContext
 	) => Promise<void>;
+	restoreRuntimeEmoji?: ScreenshotOpts['restoreRuntimeEmoji'];
 	observeSource?: ScreenshotOpts['observeSource'];
 	/**
 	 * Receives the rendered initial document once source observation is done,
@@ -210,6 +210,9 @@ export function baselineSteps(
 		if ( outcome?.swept ) process.stderr.write( `[timing] script-motion ${JSON.stringify( { url, viewport: viewport.id, ...outcome } )}\n` );
 	};
 
+	// The source adapter owns which runtime replaces emoji text with images.
+	const restoreRuntimeEmoji = async (): Promise<ProfileDiagnostic[]> => args.restoreRuntimeEmoji ? args.restoreRuntimeEmoji( page ) : [];
+
 	const recordLateConsent = async () => {
 		const consent = await dismissOverlays( page, { kinds: [ 'consent' ] } );
 		if ( consent.length ) args.entry.dismissed = [ ...( args.entry.dismissed ?? [] ), ...consent ];
@@ -234,7 +237,7 @@ export function baselineSteps(
 		}
 		await preserveStreamedVideoPosters( page, resourceStore, url ).catch ( orElse( undefined ) );
 		// Source width changes can rerender emoji replacement images (#954).
-		args.diagnostics?.push( ...await restoreRuntimeEmoji( page ) );
+		args.diagnostics?.push( ...await restoreRuntimeEmoji() );
 		// Consent managers can mount (or remount) after the load-time checks.
 		// Keep route-local facts even when their copy differs from the entrypoint.
 		await recordLateConsent();
@@ -383,7 +386,7 @@ export function baselineSteps(
 				// Initial component states are immutable evidence, read before exploration.
 				await sampleMotion();
 				args.diagnostics?.push( ...await removeRuntimeWidgets( page ) );
-				args.diagnostics?.push( ...await restoreRuntimeEmoji( page ) );
+				args.diagnostics?.push( ...await restoreRuntimeEmoji() );
 				if ( args.beforeSerialize ) await args.beforeSerialize( page, { url, viewport: viewport.id, serverHtml } ).catch ( orElse( undefined ) );
 				await recordLateConsent();
 				const snapshot = await snapshotComponents( page ).catch ( orElse( undefined ) );
@@ -538,7 +541,7 @@ export function baselineSteps(
 				// Restore runtime emoji replacement images to their authored text (#954),
 				// so screenshots, interaction evidence and HTML all record text where the
 				// source's emoji script had swapped in Twemoji images.
-				args.diagnostics?.push( ...await restoreRuntimeEmoji( page ) );
+				args.diagnostics?.push( ...await restoreRuntimeEmoji() );
 
 			}
 		},
