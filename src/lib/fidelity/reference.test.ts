@@ -116,6 +116,40 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 30_000 );
 
+	// About 5 seconds: one cell whose first render loses its stylesheet (#2258).
+	it( 'observes a cell again rather than freezing a render whose linked stylesheet failed', async ({ serve, newContext }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-stylesheet-' ) );
+		let sheetRequests = 0;
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url === '/site.css' ) {
+				const fails = sheetRequests++ === 0;
+				response.writeHead( fails ? 503 : 200, { 'content-type': 'text/css', 'cache-control': 'no-store' } );
+				response.end( fails ? 'Unavailable' : 'h1{font-size:48px;font-family:monospace}' );
+				return;
+			}
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			response.end( '<!doctype html><link rel="stylesheet" href="/site.css"><h1>Styled heading</h1>' );
+		} );
+		const url = `${ origin }/`;
+		const context = await newContext();
+		try {
+			const collector = createReferenceCollector( directory, url, [ url ] );
+			await collector.observe( await context.newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+			const receipt = join( directory, 'receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const { entries } = JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference;
+			expect( entries ).toHaveLength( 1 );
+			expect( entries[ 0 ]!.readiness.ready, entries[ 0 ]!.readiness.reasons.join( ', ' ) ).toBe( true );
+			expect( sheetRequests ).toBeGreaterThan( 1 );
+			const { observation } = readFrozenObservation( directory, entries[ 0 ]! );
+			expect( observation.typography?.find( text => text.key.startsWith( 'Styled' ) ) ).toMatchObject( { fontSize: 48 } );
+		} finally {
+			await context.close();
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 60_000 );
+
 	// About 5 seconds: one reference cell and one offline replay.
 	it( 'proves a settled HTTP-broken source image and reports its URL and status', async ({ serve, newContext }) => {
 		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );

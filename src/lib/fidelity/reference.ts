@@ -18,6 +18,7 @@ import { navigateSourceDocument, storeExternalBoundary, boundaryIdentity, type E
 import { lockMainFrameNavigation } from '../screenshot/probe-guards.js';
 import { publicCaptureProfile, replayBrowserIdentity, type CaptureProfile } from '../screenshot/capture-profiles.js';
 import { observeViewportEntrances, collectViewportEntranceStartup } from '../viewport-entrances.js';
+import { observeStylesheetLoadErrors, trackStylesheetLoads, unappliedStylesheets } from '../screenshot/stylesheet-load.js';
 import { watchSourceRuntimeErrors } from '../source-readiness.js';
 import { alignSourceMotion, MOTION_ALIGN_TIMEOUT_MS, observeMotionHold, readPaintedTokens, recordedSourceMotion, type SourceMotion } from '../screenshot/motion-hold.js';
 
@@ -25,6 +26,12 @@ import { alignSourceMotion, MOTION_ALIGN_TIMEOUT_MS, observeMotionHold, readPain
 const MEDIA_READY_TIMEOUT_MS = 10_000;
 /** Upper bound for images whose successful response is still streaming its body. */
 const MEDIA_STREAM_TIMEOUT_MS = 60_000;
+/** Upper bound for the document's linked stylesheets to load before the reference is observed. */
+const STYLESHEET_READY_TIMEOUT_MS = 15_000;
+/** Readiness reason for a reference frozen while a linked stylesheet was unapplied. */
+const SOURCE_STYLESHEETS_UNAPPLIED = 'source stylesheets pending or failed';
+/** Fresh attempts a cell gets after its frozen render lost a linked stylesheet. */
+const STYLESHEET_CELL_RETRIES = 2;
 
 export interface ReferenceHandoff {
 	schema: 'blocks-engine-capture/reference-stage/v1';
@@ -237,7 +244,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 				await probe.close();
 				supportsSiblingPages = true;
 			} catch { /* Convenience-owned contexts can only use the caller's page. */ }
-			const observeCell = async ( cell: ReferenceCell ): Promise<void> => {
+			const observeCell = async ( cell: ReferenceCell ): Promise<ReferenceEntry> => {
 					const viewport = cell.viewport;
 					const entry: ReferenceEntry = { sourceUrl: url, viewport, viewportHeight: 900, device, profile: device, context: identity, state: 'baseline', readiness: { ready: false, reasons: [] } };
 					entries.push( entry );
@@ -293,7 +300,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							entry.browserProfile = browserProfile;
 							entry.readiness.reasons.push(...errors);
 							entry.readiness.ready = entry.readiness.reasons.length === 0;
-							return;
+							return entry;
 						}
 						// Only completed browser image requests prove settled HTTP breakage.
 						// A response alone is insufficient: its body may still fail in transit.
@@ -324,6 +331,11 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							referencePage!.off( 'requestfinished', imageFinished );
 							referencePage!.off( 'requestfailed', imageFailed );
 						};
+						// A borrowed capture page already tracks its own stylesheet loads.
+						if ( referencePage !== page ) {
+							await referencePage.addInitScript( observeStylesheetLoadErrors );
+							trackStylesheetLoads( referencePage );
+						}
 						await options.initializePage?.(referencePage);
 						runtimeErrors = await watchSourceRuntimeErrors( referencePage );
 						referencePage.on( 'crash', rendererCrash );
@@ -348,6 +360,9 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						entry.deviceScaleFactor = await referencePage.evaluate( () => window.devicePixelRatio );
 						entry.browserProfile = browserProfile;
 						if ( ! browserProfile ) entry.readiness.reasons.push( 'source browser profile unproven' );
+						// Observation measures computed styles: a sheet still loading (or one
+						// whose request failed) would freeze the unstyled document as the source.
+						await unappliedStylesheets( referencePage, STYLESHEET_READY_TIMEOUT_MS );
 						const observation = await observePage( referencePage, url, viewport, 0, null, referencePolicy, async () => {
 							await applyCaptureRemovals( referencePage!, { removeSelectors: options.removeSelectors, prepare: options.prepareCapture, ctx: { url, viewport: device } } );
 							// Scrolling and adapter preparation can swap a decoded image's
@@ -415,6 +430,11 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						const motion = await alignSourceMotion( referencePage, capturedMotion, paintedEarlier );
 						releaseMotion = motion.release;
 						if ( motion.disagreement.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], `source motion disagrees with capture after ${ MOTION_ALIGN_TIMEOUT_MS / 1000 }s: ${ motion.disagreement.slice( 0, 5 ).join( ', ' ) }` ];
+						const unapplied = await unappliedStylesheets( referencePage, 0 );
+						if ( unapplied.length ) {
+							entry.readiness.reasons.push( SOURCE_STYLESHEETS_UNAPPLIED );
+							entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...unapplied.slice( 0, 10 ).map( href => `source stylesheet pending or failed: ${ href }` ) ];
+						}
 						const html = await referencePage.content();
 						const shell = matchClientErrorShell( html, options.clientErrorShellSelectors );
 						if ( shell ) entry.readiness.reasons.push( `source client error shell: ${ shell }` );
@@ -441,9 +461,19 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							await ownedResource?.close().catch( () => {} );
 						}
 					}
+					return entry;
 				};
-			if ( supportsSiblingPages ) await Promise.all( referenceCells.map( observeCell ) );
-			else for ( const cell of referenceCells ) await observeCell( cell );
+			// A transient stylesheet failure is the session's, not the source's:
+			// observe the cell again rather than freeze (or withhold) an unstyled render.
+			const observeStyledCell = async ( cell: ReferenceCell ): Promise<void> => {
+				for ( let attempt = 0; ; attempt++ ) {
+					const entry = await observeCell( cell );
+					if ( attempt >= STYLESHEET_CELL_RETRIES || ! entry.readiness.reasons.includes( SOURCE_STYLESHEETS_UNAPPLIED ) ) return;
+					entries.splice( entries.indexOf( entry ), 1 );
+				}
+			};
+			if ( supportsSiblingPages ) await Promise.all( referenceCells.map( observeStyledCell ) );
+			else for ( const cell of referenceCells ) await observeStyledCell( cell );
 		},
 		checkpoint,
 		incompleteSavedProfile( url: string, profile: CaptureProfile, htmlPath: string ): boolean {
