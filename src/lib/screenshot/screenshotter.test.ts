@@ -102,6 +102,19 @@ function makeGoodPage(gotoStatus: number | ((url: string) => number) = 200) {
     content: vi.fn().mockResolvedValue('<html><body>hello</body></html>'),
     screenshot: vi.fn().mockResolvedValue(Buffer.from('fakepng')),
     waitForLoadState: vi.fn().mockResolvedValue(undefined),
+    // extractFull's section probe: a DOM-free page has no section candidates,
+    // so the desktop pass writes an empty sections/<slug>.json.
+    // Other handle-based probes are unavailable in this fixture.
+    evaluateHandle: vi.fn().mockImplementation(async (fn: unknown) => {
+      if (!String(fn).includes('isExcludedBodyCandidate')) throw new TypeError('evaluateHandle unavailable in fixture');
+      return {
+        evaluate: vi.fn().mockResolvedValue({
+          minimumSectionWidth: 600, elements: [], semantic: [], band: [], tiles: [], bodyScrollHeight: 3000, documentScrollHeight: 3000,
+          dividers: [], gradientLayers: [], innerWidth: 1440, innerHeight: 900, location: { href: currentUrl, origin: new URL(currentUrl).origin }, landmarks: [],
+        }),
+        dispose: vi.fn().mockResolvedValue(undefined),
+      };
+    }),
     evaluate: vi.fn().mockImplementation(async (fn: unknown) => {
       const s = String(fn);
       // DOM-free fixture: no runtime viewport writes.
@@ -115,12 +128,6 @@ function makeGoodPage(gotoStatus: number | ((url: string) => number) = 200) {
       // capturePageHtml serializes in-renderer rather than via page.content().
       if (s.includes('DOCTYPE')) return { html: '<html><body>hello</body></html>', findings: [] };
       if (s.includes('__dlaCleanup')) return { url: currentUrl, viewport: 1440, removed: 0, records: [], truncated: false, failures: [], residual: 0 };
-      // extractFull's section-spec closure — return an empty raw-section array so
-      // the desktop pass writes sections/<slug>.json (no real DOM in the mock).
-      // Checked FIRST: this closure also references `scrollHeight`, so it would be
-      // mis-caught by the scroll branch below. Match a code identifier (comments
-      // are stripped by the transpiler).
-      if (s.includes('motionAnimatedElements')) return { rows: [], landmarks: [] };
       // Post-baseline gallery discovery sees no roots in this DOM-free fixture.
       if (s.includes('data-blocks-engine-capture-gallery-capture-width') || s.includes('runtimeOwned') || s.includes('popupTypes') || s.includes('maxStyleTargets')) return [];
       if (s.includes('scrollHeight')) return 3000;
