@@ -1,5 +1,7 @@
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
-import type { Page, Request } from 'playwright';
+import type { JSHandle, Page, Request } from 'playwright';
+import { collectConsentElementFacts, collectConsentGeometry, collectConsentText, createConsentBannerProbe, type ConsentBannerProbe } from './consent-banner-facts.js';
+import { chooseConsentControls, chooseConsentProse, consentBannerFromFacts, consentGeometryRequest } from './consent-banner-decisions.js';
 import { fluidConsentShapes, mergeConsentLayouts, sameConsentLayout } from '../consent-banner-layout.js';
 import { expandCollapsedContent, waitForAppWidgets } from './dynamic-content.js';
 import { isSourcePromotion } from '../source-cleanup.js';
@@ -1638,204 +1640,29 @@ async function dismissOne(
   return null;
 }
 
-/** Read intent while the banner and its rendered controls are still visible. */
+/**
+ * Read intent while the banner and its rendered controls are still visible.
+ *
+ * The banner's elements stay on one in-page probe (`consent-banner-facts.ts`);
+ * Node chooses its controls, prose, surface and presentation between evaluates
+ * (`consent-banner-decisions.ts`).
+ */
 async function readConsentBanner(page: Page, target: OverlayTarget): Promise<import('../consent-banner.js').ConsentBanner | undefined> {
-  return page.evaluate(async ({ idx, selector, viewportWidth }) => {
-    const root = document.querySelector<HTMLElement>(`[data-lib-overlay="${idx}"]`);
-    if (!root) return;
-    // Read the resting panel, not a frame of its slide-in. A panel parked
-    // off-screen may still be waiting for its entrance to start. A root with
-    // no area (a shadow host whose banner renders in its shadow tree) is not
-    // a parked panel.
-    const settleBy = performance.now() + 1500;
-    const offscreen = () => {
-      const box = root.getBoundingClientRect();
-      if (!box.width || !box.height) return false;
-      return box.bottom <= 0 || box.top >= innerHeight || box.right <= 0 || box.left >= innerWidth;
-    };
-    while (offscreen() && !root.getAnimations({ subtree: true }).length && performance.now() < settleBy) {
-      await new Promise(resolve => requestAnimationFrame(resolve));
-    }
-    // The banner is dismissed after this read, so jumping its finite entrance
-    // and resize transitions to their end state is safe and keeps probes fast.
-    for (const animation of root.getAnimations({ subtree: true })) {
-      try { animation.finish(); } catch { /* Infinite animations have no end state. */ }
-    }
-    const visible = (node: HTMLElement) => window.__dlaPage.visible(node, { geometry: 'client-rects', display: false });
-    if (!visible(root)) return;
-    const label = (node: HTMLElement) => (node.innerText || node.getAttribute('aria-label') || (node as HTMLInputElement).value || '').trim();
-    // Screen-reader-only text (a 1px clipped box) is not rendered prose.
-    const visuallyHidden = (node: HTMLElement) => {
-      const box = node.getBoundingClientRect();
-      return box.width <= 1 && box.height <= 1 && getComputedStyle(node).overflow !== 'visible';
-    };
-    // Navigating anchors are links even when styled or labelled as buttons.
-    // Classify by structure first; language-specific keywords only rank candidates.
-    const documentUrl = new URL(location.href);
-    documentUrl.hash = '';
-    const links = Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]')).filter(node => {
-      if (!visible(node)) return false;
-      try {
-        const url = new URL(node.href);
-        url.hash = '';
-        return /^https?:$/.test(url.protocol) && url.href !== documentUrl.href;
-      } catch {
-        return false;
-      }
-    });
-    const controls = Array.from(root.querySelectorAll<HTMLElement>('button, [role="button"], input[type="button"], input[type="submit"], a'))
-      .filter(node => visible(node) && !links.includes(node as HTMLAnchorElement));
-    const reject = controls.find(node => /reject|decline|deny|refuse|disagree|weigeren|ablehnen/i.test(label(node)));
-    // A policy link reads as text; an icon-only link (a vendor logo) is branding.
-    const textLinks = links.filter(node => node.innerText.trim());
-    const policy = textLinks.find(node => /privacy|policy|cookie|datenschutz/i.test(`${label(node)} ${node.href}`)) ?? textLinks[0];
-    // Several consent controls can match (`Allow selection`, `Accept all`): an
-    // explicit accept outranks a softer allow/ok, and accepting all outranks a subset.
-    const acceptRank = (node: HTMLElement) => (/accept|agree|akkoord|zustimm/i.test(label(node)) ? 2 : 0) + (/\ball\b/i.test(label(node)) ? 1 : 0);
-    const accept = controls.filter(node => node !== reject && node !== policy && /accept|agree|allow|\bok\b|akkoord|zustimm|verstanden/i.test(label(node)))
-      .sort((a, b) => acceptRank(b) - acceptRank(a))[0]
-      ?? controls.find(node => node !== reject && node !== policy && !/close|dismiss|settings|preferences|manage/i.test(label(node)))
-      ?? (controls.length === 0 ? links.find(node => node !== policy) : undefined);
-    if (!accept || !label(accept)) return;
-    // Read rendered prose without mutating live DOM. Keep inline link and
-    // in-prose control labels so sentences remain whole.
-    const clone = root.cloneNode(true) as HTMLElement;
-    const originals = Array.from(root.querySelectorAll<HTMLElement>('*'));
-    const copies = Array.from(clone.querySelectorAll<HTMLElement>('*'));
-    // The message body is the element with the most prose of its own; a short
-    // heading above it does not set the banner's typography. Control labels and
-    // screen-reader-only text are not prose.
-    const ownText = (node: HTMLElement) => Array.from(node.childNodes)
-      .filter(child => child.nodeType === Node.TEXT_NODE).map(child => child.textContent ?? '').join('').trim().length;
-    // A heading that leads the prose is the banner's title, with its own type.
-    const heading = originals.find(node => node.matches('h1, h2, h3, h4, h5, h6, [role="heading"]') && visible(node)
-      && !visuallyHidden(node) && !node.closest('button, [role="button"], a') && !!node.innerText.trim());
-    const proseCandidates = originals.filter(node => visible(node) && !visuallyHidden(node) && ownText(node) > 0
-      && !heading?.contains(node) && !node.closest('button, [role="button"], input, label, a, script, style'))
-      .sort((a, b) => ownText(b) - ownText(a));
-    const prose = proseCandidates[0];
-    const title = heading && prose && heading.compareDocumentPosition(prose) & Node.DOCUMENT_POSITION_FOLLOWING
-      ? heading.innerText.replace(/\s+/g, ' ').trim() : undefined;
-    for (let i = originals.length - 1; i >= 0; i--) {
-      const node = originals[i];
-      if (!visible(node) || visuallyHidden(node) || node === accept || node === reject || (title && node === heading)
-        || node.matches('input, label, script, style')) copies[i].remove();
-      else if (node.matches('button, [role="button"]')
-        && (!getComputedStyle(node).display.startsWith('inline') || !proseCandidates.some(parent => parent.contains(node)))) copies[i].remove();
-      else if (node.matches('a') && !getComputedStyle(node).display.startsWith('inline')) copies[i].remove();
-    }
-    // textContent drops boundaries between block elements. Insert whitespace at
-    // rendered block boundaries while retaining inline text (including link labels).
-    for (let i = originals.length - 1; i >= 0; i--) {
-      const display = getComputedStyle(originals[i]).display;
-      if (display === 'block' || display === 'flex' || display === 'grid' || display === 'list-item' || display === 'table') {
-        copies[i].prepend(document.createTextNode(' '));
-        copies[i].append(document.createTextNode(' '));
-      }
-    }
-    const text = (clone.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const viewportWidth = page.viewportSize()?.width;
+  const probe = await page.evaluateHandle(createConsentBannerProbe, target.idx) as JSHandle<ConsentBannerProbe>;
+  try {
+    const facts = await probe.evaluate(collectConsentElementFacts);
+    if (!facts) return;
+    const controls = chooseConsentControls(facts.elements, facts.documentHref);
+    if (!controls) return;
+    const prose = chooseConsentProse(facts.elements, controls);
+    const text = (await probe.evaluate(collectConsentText, { remove: prose.remove, pad: prose.pad })).replace(/\s+/g, ' ').trim();
     if (!text) return;
-    // Measure the nearest painted element containing both prose and accept
-    // control; transparent viewport wrappers are positioning, not the surface.
-    const paintsBox = (node: HTMLElement) => {
-      const s = getComputedStyle(node);
-      const channels = s.backgroundColor.match(/[\d.]+/g) ?? [];
-      const alpha = s.backgroundColor.startsWith('rgb(') && channels.length === 3
-        ? 1 : parseFloat(channels[channels.length - 1] ?? '1');
-      return alpha > 0
-        || (s.borderStyle !== 'none' && s.borderWidth.split(/\s+/).some(width => parseFloat(width) > 0))
-        || s.boxShadow !== 'none';
-    };
-    let surface = root;
-    if (prose) {
-      const queue: HTMLElement[] = [root];
-      while (queue.length) {
-        const node = queue.shift()!;
-        if (node !== root && (!node.contains(prose) || !node.contains(accept))) continue;
-        if (paintsBox(node)) { surface = node; break; }
-        queue.push(...Array.from(node.children) as HTMLElement[]);
-      }
-    }
-    const bounds = surface.getBoundingClientRect();
-    const style = getComputedStyle(surface);
-    const button = getComputedStyle(accept);
-    // Pixel-snapped viewport geometry of the resting panel.
-    const viewport = document.documentElement.clientWidth || innerWidth;
-    // A panel resting wholly in view is measured; a partly hidden one keeps
-    // its computed inset, since a pending transform still displaces it.
-    const settled = bounds.top >= -1 && bounds.bottom <= innerHeight + 1;
-    const position = bounds.top <= innerHeight * .1 ? 'top' as const : bounds.bottom >= innerHeight * .9 ? 'bottom' as const : 'center' as const;
-    const typography = getComputedStyle(prose ?? root);
-    const cssValues = (values: Record<string, string>) => Object.fromEntries(
-      Object.entries(values).filter(([, value]) => value.trim() && value !== 'normal'),
-    );
-    // Computed insets ignore slide-in transforms; geometry is only a fallback for auto.
-    // Snap measured geometry to whole CSS pixels; stringifying -0 yields "0px".
-    const pixels = (value: number) => `${Math.round(value)}px`;
-    const roundedPadding = (value: string) => value.replace(/\d*\.?\d+px/g, length => pixels(parseFloat(length)));
-    const buttonPresentation = cssValues({
-      border_radius: button.borderRadius, padding: roundedPadding(button.padding),
-      ...(button.borderStyle !== 'none' && button.borderWidth.split(/\s+/).some(width => parseFloat(width) > 0)
-        ? { border_width: button.borderWidth, border_style: button.borderStyle, border_color: button.borderColor } : {}),
-      font_size: button.fontSize, font_family: button.fontFamily, line_height: button.lineHeight,
-      font_weight: button.fontWeight, letter_spacing: button.letterSpacing,
-      ...(parseFloat(button.minHeight) > 0 ? { min_height: pixels(parseFloat(button.minHeight)) } : {}),
-      ...(/[1-9]/.test(button.margin) ? { margin: roundedPadding(button.margin) } : {}),
-    });
-    // Use the common content container when controls are nested in a wrapper.
-    let content = accept.parentElement ?? root;
-    while (content !== root && prose && !content.contains(prose)) content = content.parentElement ?? root;
-    const contentStyle = getComputedStyle(content);
-    const rowGap = contentStyle.rowGap === 'normal' ? '0px' : contentStyle.rowGap;
-    const columnGap = contentStyle.columnGap === 'normal' ? '0px' : contentStyle.columnGap;
-    const contentBounds = content.getBoundingClientRect();
-    const controlBounds = accept.getBoundingClientRect();
-    const start = contentBounds.left + parseFloat(contentStyle.borderLeftWidth) + parseFloat(contentStyle.paddingLeft);
-    const end = contentBounds.right - parseFloat(contentStyle.borderRightWidth) - parseFloat(contentStyle.paddingRight);
-    const fromStart = Math.abs(controlBounds.left - start) <= 2;
-    const toEnd = Math.abs(controlBounds.right - end) <= 2;
-    const buttonAlign = fromStart && toEnd ? 'stretch' as const : fromStart ? 'start' as const : toEnd ? 'end' as const : undefined;
-    const full = Math.abs(bounds.width - viewport) <= 1;
-    const startGap = bounds.left;
-    const endGap = viewport - bounds.right;
-    const inline = Math.abs(startGap - endGap) <= 2 ? 'center' as const : startGap < endGap ? 'start' as const : 'end' as const;
-    const titleStyle = title && heading ? getComputedStyle(heading) : undefined;
-    // Only a fixed surface's computed inset is a viewport offset; measure others.
-    const edgeOffset = position === 'center' ? {} : { edge_offset: pixels(position === 'bottom'
-      ? (settled || style.position !== 'fixed' || style.bottom === 'auto' ? innerHeight - bounds.bottom : parseFloat(style.bottom))
-      : (settled || style.position !== 'fixed' || style.top === 'auto' ? bounds.top : parseFloat(style.top))) };
-    const proseBounds = prose?.getBoundingClientRect();
-    const proseStacked = !!proseBounds && controlBounds.top >= proseBounds.bottom - 2;
-    const direction = contentStyle.flexDirection === 'column' || proseStacked ? 'column' as const : 'row' as const;
-    return {
-      schema: 'static-site-importer/consent-banner/v1' as const,
-      text, ...(title ? { title } : {}), accept_label: label(accept),
-      ...(reject ? { reject_label: label(reject) } : {}),
-      ...(policy ? { policy_link: { label: label(policy), href: policy.href } } : {}),
-      position,
-      presentation: {
-        span: full ? 'full' as const : 'inset' as const,
-        gap: rowGap === columnGap ? rowGap : `${rowGap} ${columnGap}`,
-        ...edgeOffset,
-        ...cssValues({ padding: roundedPadding(style.padding), font_family: typography.fontFamily, font_size: typography.fontSize, line_height: typography.lineHeight, text_margin: typography.margin }),
-        ...(style.boxShadow !== 'none' ? { box_shadow: style.boxShadow } : {}),
-        ...(titleStyle ? { title: cssValues({ font_size: titleStyle.fontSize, line_height: titleStyle.lineHeight, font_weight: titleStyle.fontWeight, margin: roundedPadding(titleStyle.margin), padding: roundedPadding(titleStyle.padding) }) } : {}),
-        layout: [{ min_width: viewportWidth, max_width: viewportWidth, direction,
-          ...cssValues({ align_items: contentStyle.alignItems, text_margin: typography.margin }),
-          ...(buttonAlign ? { button_align: buttonAlign } : {}),
-          ...edgeOffset,
-          ...(/[1-9]/.test(style.borderRadius) ? { border_radius: roundedPadding(style.borderRadius) } : {}),
-          ...(full ? { span: 'full' as const } : { span: 'inset' as const, inline, width: Math.round(bounds.width),
-            ...(inline === 'center' ? {} : { inline_offset: Math.max(0, Math.round(inline === 'start' ? startGap : endGap)) }) }),
-        }],
-        ...(Object.keys(buttonPresentation).length ? { button: buttonPresentation } : {}),
-      },
-      colors: { background: style.backgroundColor, text: typography.color, button_background: button.backgroundColor, button_text: button.color,
-        ...(policy ? { link: getComputedStyle(policy).color } : {}),
-      },
-      source_selector: selector,
-    };
-  }, { idx: target.idx, selector: target.selector, viewportWidth: page.viewportSize()?.width });
+    const geometry = await probe.evaluate(collectConsentGeometry, consentGeometryRequest(facts.elements, controls, prose));
+    return consentBannerFromFacts({ elements: facts.elements, controls, prose, text, geometry, viewportWidth, selector: target.selector });
+  } finally {
+    await probe.dispose().catch(orElse(undefined));
+  }
 }
 
 /**
