@@ -15,6 +15,17 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.42.0] - 2026-12-01
+
+### Added
+- record the producer release and capture options in capture-receipt.json
+
+### Changed
+- collect dynamic-content facts in-browser and decide in Node
+
+### Fixed
+- read package metadata at runtime so releases stay reproducible
+
 ## [0.41.37] - 2026-12-01
 
 ### Changed
