@@ -1215,6 +1215,8 @@ export async function groupInventoryTemplates( input: { contentEntries?: import(
 		}
 		const { coverage } = report;
 		process.stderr.write( `[template-groups] ${ coverage.routes } routes: ${ coverage.fingerprinted } fingerprinted into ${ coverage.groups } groups (${ coverage.singletons } singletons), ${ coverage.unfingerprinted } unfingerprinted, ${ report.throttle.events } throttle events, ${ Date.now() - startedAt }ms\n` );
+		const lowYield = report.unfingerprinted.filter( row => row.reason === 'low_yield' ).length;
+		if ( lowYield ) process.stderr.write( `[template-groups] stopped early: too few fetched routes were fingerprinted; ${ lowYield } routes not fetched\n` );
 		const source = input.governors.forOrigin( input.sourceUrl ).stats();
 		process.stderr.write( `[timing] template-groups source ${ source.origin }: ${ source.requests } requests (${ JSON.stringify(source.requestCounts) }), ${ source.throttleEvents } throttled, sustained ${ source.sustainedRate.toFixed( 2 ) } req/s, ${ source.concurrency } in flight\n` );
 		return { report, representatives: templateRepresentatives( report ) };

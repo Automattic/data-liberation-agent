@@ -48,6 +48,17 @@ export const TEMPLATE_GROUPING_LIMITS = {
 	maxDocumentBytes: SOURCE_DOCUMENT_MAX_BYTES,
 	/** Response bytes for the whole pass; no new fetch starts past it. */
 	maxTotalBytes: 256 * 1024 * 1024,
+	/**
+	 * Low-yield stop. Once this many fetches have finished, no new fetch
+	 * starts while fewer than `minFingerprintShare` of them were fingerprinted.
+	 * The fetch order is an even spread, so the finished prefix stands for the
+	 * whole inventory: a sitemap of mostly errors, redirects or other sites'
+	 * pages (a shared host's origin sitemap) gives grouping nothing to use,
+	 * and fetching the rest would only send the source thousands of discarded
+	 * requests. Passes with fewer routes never reach the check.
+	 */
+	minFetchesBeforeYieldCheck: 500,
+	minFingerprintShare: 0.05,
 } as const;
 
 export type TemplateGroupingLimits = { -readonly [ K in keyof typeof TEMPLATE_GROUPING_LIMITS ]: K extends 'maxRoutes' ? number | 'all' : number };
@@ -271,6 +282,7 @@ export type UnfingerprintedReason =
 	| 'not_sampled' // over `maxRoutes`
 	| 'time_budget' // the pass ran out of time before or while fetching it, throttle waits included
 	| 'byte_budget' // the pass ran out of response bytes before fetching it
+	| 'low_yield' // the pass stopped: too few finished fetches were fingerprinted
 	| 'http_status' // non-2xx response
 	| 'not_html' // response is not text/html
 	| 'redirected' // the response is another route's document
@@ -389,6 +401,8 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 	const governor = input.governors?.forOrigin( input.sourceUrl, { concurrency: limits.concurrency } ) ?? new SourceRequestGovernor( new URL( input.sourceUrl ).origin, { concurrency: limits.concurrency } );
 	let bytes = 0;
 	let throttleEvents = 0;
+	let fetched = 0;
+	let fingerprinted = 0;
 	try {
 		await mapPool( order, limits.concurrency, async index => {
 			outcomes[ index ] = await fingerprintRoute( urls[ index ]! );
@@ -410,6 +424,15 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 	async function fingerprintRoute( url: string ): Promise< RouteOutcome > {
 		if ( deadline.signal.aborted ) return { reason: 'time_budget' };
 		if ( bytes >= limits.maxTotalBytes ) return { reason: 'byte_budget' };
+		if ( fetched >= limits.minFetchesBeforeYieldCheck && fingerprinted < fetched * limits.minFingerprintShare ) return { reason: 'low_yield' };
+		const outcome = await fetchAndFingerprint( url );
+		if ( 'reason' in outcome && outcome.reason === 'time_budget' ) return outcome;
+		fetched++;
+		if ( 'fingerprint' in outcome ) fingerprinted++;
+		return outcome;
+	}
+
+	async function fetchAndFingerprint( url: string ): Promise< RouteOutcome > {
 		let response;
 		try {
 			( { response } = await governor.run( () => request( url ), { signal: deadline.signal, onThrottle: () => throttleEvents++, attribution: { phase: 'template-groups', url } } ) );
