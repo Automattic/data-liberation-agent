@@ -7,10 +7,10 @@
 //
 import { join } from 'node:path';
 import { captureWebsite } from '../lib/capture.js';
-import type { CaptureOptions, UnresolvedAnchor } from '../lib/capture.js';
+import type { CaptureOptions, CaptureProgress, UnresolvedAnchor } from '../lib/capture.js';
 import { isUsableCapture, type MissingRoute } from '../lib/capture-usability.js';
 import { siteOutputDir } from '../lib/paths.js';
-import { readMediaQueue, runMediaQueue } from '../lib/media-queue.js';
+import { readMediaQueue, runMediaQueue, type MediaJobReport } from '../lib/media-queue.js';
 import { startStaticServer } from '../lib/replicate/local-site/static-server.js';
 import type { StaticServer } from '../lib/replicate/local-site/static-server.js';
 import { authorPortableMotion, type PortableMotionRecipe } from '../lib/portable-motion.js';
@@ -67,6 +67,8 @@ export interface LiberateOptions {
 	/** Optional authored runtime; installed only after live source/portable behavior comparison passes. */
 	portableMotion?: PortableMotionRecipe;
 	log?: ( message: string ) => void;
+	/** Receives every capture progress event. When set, `log` no longer receives the per-event progress lines. */
+	onProgress?: ( progress: CaptureProgress ) => void;
 }
 
 export interface LiberateResult {
@@ -74,6 +76,8 @@ export interface LiberateResult {
 	resumable?: boolean;
 	outputDir: string;
 	websiteDir: string;
+	/** Path of `capture-receipt.json` (`capture-checkpoint.json` for a checkpoint). */
+	receipt: string;
 	routesDiscovered: number;
 	routesCaptured: number;
 	/** Routes already on disk and reused instead of recaptured. */
@@ -87,6 +91,8 @@ export interface LiberateResult {
 	/** Recommended policy (README "Usable partial captures"): entrypoint captured, regardless of missing routes. */
 	usable: boolean;
 	unresolvedAnchors: UnresolvedAnchor[];
+	/** Media queue totals when the media stage ran after export. */
+	media?: Pick< MediaJobReport, 'total' | 'done' | 'failed' | 'pending' >;
 	/** Running local server, or null when serving is disabled. */
 	server: StaticServer | null;
 }
@@ -116,6 +122,10 @@ export async function liberateSite( options: LiberateOptions ): Promise< Liberat
 		maxFiles: options.maxFiles,
 		...( options.deviceMode !== undefined ? { deviceMode: options.deviceMode } : {} ),
 		onProgress: ( progress ) => {
+			if ( options.onProgress ) {
+				options.onProgress( progress );
+				return;
+			}
 			if ( progress.phase === 'capturing' && progress.total ) {
 				log(
 					`[liberate] ${ progress.current ?? 0 }/${ progress.total } ${ progress.unit ? `${ progress.unit } ` : '' }${ progress.url ?? '' }`.trim()
@@ -128,9 +138,11 @@ export async function liberateSite( options: LiberateOptions ): Promise< Liberat
 
 	const websiteDir = join( outputDir, 'website' );
 	// Media is its own stage (#1701): the export above is already complete.
+	let media: LiberateResult['media'];
 	if ( ! capture.checkpoint && ! options.deferMedia && readMediaQueue( outputDir ).entries.length ) {
 		log( '[liberate] media' );
-		await runMediaQueue( outputDir, { log } );
+		const { total, done, failed, pending } = await runMediaQueue( outputDir, { log } );
+		media = { total, done, failed, pending };
 	}
 	if ( options.portableMotion && capture.complete ) {
 		log( '[liberate] verifying authored portable motion against the live source' );
@@ -139,6 +151,7 @@ export async function liberateSite( options: LiberateOptions ): Promise< Liberat
 	return {
 		outputDir,
 		websiteDir,
+		receipt: capture.captureReceiptPath,
 		...( capture.checkpoint ? { checkpoint: true, resumable: true } : {} ),
 		routesDiscovered: capture.summary.routesDiscovered,
 		routesCaptured: capture.summary.routesCaptured,
@@ -150,6 +163,7 @@ export async function liberateSite( options: LiberateOptions ): Promise< Liberat
 		missingRoutes: capture.missingRoutes,
 		usable: ! capture.checkpoint && isUsableCapture( capture ),
 		unresolvedAnchors: capture.unresolvedAnchors,
+		...( media ? { media } : {} ),
 		server: options.serve === false || capture.checkpoint ? null : await startStaticServer( websiteDir ),
 	};
 }
