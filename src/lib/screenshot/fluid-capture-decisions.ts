@@ -1,0 +1,832 @@
+// src/lib/screenshot/fluid-capture-decisions.ts
+//
+// Node decisions for fluid learning. The in-page collectors in
+// `fluid-capture-facts.ts` return plain facts; these pure functions turn them
+// into per-width observations and final-state verdicts. No browser needed.
+//
+import { learnClipPath, parseClipPath } from './fluid-clip-path.js';
+import {
+	breakpointsFrom,
+	learnFluidModel,
+	learnSegmentedFluidModel,
+	learnWidestFluidModel,
+	segmentedCss,
+	type FluidModel,
+	type FluidModelSegment,
+	type GeometrySample,
+	type ViewportFluidModel,
+} from './fluid-model.js';
+import { offsetSegments } from './fluid-runtime-sheets.js';
+import type {
+	FluidFinalGeometryFacts,
+	FluidInlineFacts,
+	FluidMeasurementFacts,
+	FluidPositionFacts,
+	FluidVerificationFacts,
+	ViewportHeightFacts,
+	ViewportHeightMark,
+} from './fluid-capture-facts.js';
+
+/** One tagged element's learnable values at one sampled width. */
+export interface FluidMeasurement {
+	id: string;
+	values: Record< string, number | null >;
+	/** Declared non-pixel custom-property values (`100%`, a calc()). */
+	declared: Record< string, string >;
+	/** The parent dimension a percentage of each property would resolve against. */
+	containers: Record< string, number | null >;
+	relative: boolean;
+	transformOrigin: string;
+	redundantMinHeight: boolean;
+	clip: string;
+	clipWidth: number;
+	clipHeight: number;
+}
+
+const TRANSFORM_OR_INSET = new Set( [ 'transform-scale', 'transform-x', 'transform-y', 'inset-top', 'inset-left' ] );
+
+/** Interpret one element's literal declarations as learnable values. */
+export function fluidMeasurement( facts: FluidMeasurementFacts, properties: readonly string[] ): FluidMeasurement {
+	const style = facts.literal;
+	const values: Record< string, number | null > = {};
+	const declared: Record< string, string > = {};
+	const containers: Record< string, number | null > = {};
+	const customProperties = [ ...style.matchAll( /(?:^|;)\s*(--[-a-zA-Z0-9_]+)\s*:\s*[^;]+/g ) ].map( match => match[ 1 ]! );
+	const elementProperties = [ ...new Set( [ ...properties, ...customProperties ] ) ];
+	const parent = facts.parent;
+	for ( const property of elementProperties ) {
+		if ( property === 'inset-top' || property === 'inset-left' ) {
+			values[ property ] = facts.inset?.[ property === 'inset-top' ? 'top' : 'left' ] ?? null;
+			containers[ property ] = null;
+			continue;
+		}
+		if ( property === 'transform-scale' ) {
+			// Fit in pixel-sized units so the existing two-pixel tolerance
+			// means 0.2% scale error, not two whole scale factors.
+			values[ property ] = facts.scale === null ? Number.NaN : facts.scale * 1000;
+			continue;
+		}
+		if ( property === 'transform-x' || property === 'transform-y' ) {
+			values[ property ] = facts.translation?.[ property === 'transform-x' ? 'x' : 'y' ] ?? null;
+			continue;
+		}
+		// `font-size` is excluded: CSS resolves a font percentage against the
+		// parent font size, not its width, and container-query units assume the
+		// exported copy reflows the parent box the way the source did — which a
+		// canvas/grid layout frozen into static flow does not. `padding-top` is
+		// excluded as well: its percentage resolves against the containing
+		// block's width, which the sweep does not observe on the vertical axis.
+		containers[ property ] =
+			parent &&
+			! property.startsWith( '--' ) &&
+			property !== 'font-size' &&
+			property !== 'padding-top' &&
+			property !== 'min-height' &&
+			property !== 'transform-x'
+				? property === 'width' || property === 'left'
+					? parent.width
+					: parent.height
+				: null;
+	}
+	for ( const property of elementProperties ) {
+		if ( TRANSFORM_OR_INSET.has( property ) ) continue;
+		if ( property === 'left' && ! facts.relative ) {
+			values[ property ] = null;
+			continue;
+		}
+		const match = new RegExp( `(?:^|;)\\s*${ property }\\s*:\\s*(-?\\d+(?:\\.\\d+)?)px` ).exec( style );
+		values[ property ] = match ? Number( match[ 1 ] ) : null;
+		if ( property.startsWith( '--' ) && ! match ) {
+			// Keep the declared non-pixel value (`100%`, a calc()) so the
+			// learner can carry that regime instead of discarding it.
+			const raw = new RegExp( `(?:^|;)\\s*${ property }\\s*:\\s*([^;]+)` ).exec( style )?.[ 1 ]
+				?.replace( /\s*!\s*important\s*$/i, '' ).trim();
+			if ( raw ) declared[ property ] = raw;
+		}
+	}
+	return {
+		id: facts.id, values, declared, containers, relative: facts.relative, transformOrigin: facts.transformOrigin,
+		redundantMinHeight: facts.redundantMinHeight, clip: facts.clip, clipWidth: facts.clipWidth, clipHeight: facts.clipHeight,
+	};
+}
+
+/** Observations accumulated across sampled widths, keyed `${id}:${property}`. */
+export interface FluidObservationState {
+	observations: Map< string, GeometrySample[] >;
+	redundantMinHeight: Map< string, boolean >;
+	clips: Map< string, { template: string; count: number; valid: boolean } >;
+	nonRelative: Set< string >;
+}
+
+/**
+ * Fold one width's measurements into the accumulated observations.
+ *
+ * `firstSample` is whether this is the first sampled width: a clip-path
+ * template is only valid when it was present from the first sample on.
+ */
+export function foldFluidMeasurements( state: FluidObservationState, measured: readonly FluidMeasurement[], width: number, firstSample: boolean ): void {
+	const { observations, redundantMinHeight, clips, nonRelative } = state;
+	for ( const entry of measured ) {
+		// A minimum is redundant only when it was redundant at every width.
+		if ( ! redundantMinHeight.has( entry.id ) ) redundantMinHeight.set( entry.id, entry.redundantMinHeight );
+		else if ( ! entry.redundantMinHeight ) redundantMinHeight.set( entry.id, false );
+		if ( ! entry.relative ) nonRelative.add( entry.id );
+		const shape = parseClipPath( entry.clip );
+		if ( shape || clips.has( entry.id ) || /^(polygon|inset|rect)\(/.test( entry.clip ) ) {
+			const clip = clips.get( entry.id ) ?? { template: shape?.template ?? '', count: shape?.values.length ?? 0, valid: shape !== null && firstSample };
+			clip.valid &&= shape !== null && shape.template === clip.template;
+			clips.set( entry.id, clip );
+			for ( let index = 0; index < clip.count; index++ ) {
+				const key = `${ entry.id }:clip-${ index }`;
+				const list = observations.get( key ) ?? [];
+				list.push( { viewport: width, value: shape?.values[ index ] ?? NaN,
+					container: clip.template.startsWith( 'inset(' ) && clip.count === 1 ? null
+						: shape?.vertical[ index ] ? entry.clipHeight : entry.clipWidth } );
+				observations.set( key, list );
+			}
+		}
+		for ( const property of Object.keys( entry.values ) ) {
+			const value = entry.values[ property ];
+			const key = `${ entry.id }:${ property }`;
+			const list = observations.get( key ) ?? [];
+			if ( value === null || value === undefined ) {
+				if ( property.startsWith( '--' ) || property === 'min-height' ) {
+					const cssValue = entry.declared?.[ property ];
+					list.push( { viewport: width, value: Number.NaN, ...( cssValue ? { cssValue } : {} ) } );
+					observations.set( key, list );
+				}
+				continue;
+			}
+			list.push( { viewport: width, value, container: entry.containers?.[ property ] ?? null,
+				...( property === 'transform-scale' ? { transformOrigin: entry.transformOrigin } : {} ),
+			} );
+			observations.set( key, list );
+		}
+	}
+}
+
+/** The fields of a learned declaration that final-state validation reads. */
+export interface FluidLearnedOwner {
+	id: string;
+	property: string;
+	css: string;
+}
+
+/** Owner ids whose capture-width state final validation must read. */
+export function finalGeometryIds( learned: readonly FluidLearnedOwner[], learnRelativeOffsets: boolean ): string[] {
+	return [ ...new Set( learned
+		.filter( entry => entry.property === 'transform' || ( entry.property === 'left' && learnRelativeOffsets ) )
+		.map( entry => entry.id ) ) ];
+}
+
+/**
+ * Validate learned declarations against the final capture-width state.
+ *
+ * The resize back to the capture viewport can switch a transform to another
+ * matrix, or a relative offset's owner to another position, after the sweep.
+ * A rejected declaration is unmodelled. The origin belongs to the scale: a
+ * rejected transform must not leave an otherwise-unlearned origin behind.
+ */
+export function retainFinalGeometry< Entry extends FluidLearnedOwner >(
+	learned: readonly Entry[],
+	facts: readonly FluidFinalGeometryFacts[],
+	learnRelativeOffsets: boolean
+): { kept: Entry[]; rejected: number } {
+	const byId = new Map( facts.map( fact => [ fact.id, fact ] ) );
+	let rejected = 0;
+	const validated = learned.filter( entry => {
+		const fact = byId.get( entry.id );
+		if ( entry.property === 'left' && learnRelativeOffsets ) {
+			if ( fact?.relative ) return true;
+			rejected++;
+			return false;
+		}
+		if ( entry.property !== 'transform' ) return true;
+		if ( entry.css.startsWith( 'scale(' ) ? fact?.scaled : fact?.translated ) return true;
+		rejected++;
+		return false;
+	} );
+	const kept = validated.filter( entry => entry.property !== 'transform-origin' ||
+		validated.some( candidate => candidate.id === entry.id && candidate.property === 'transform' ) );
+	return { kept, rejected };
+}
+
+
+/** Keys segmented stylesheet rules to their element; survives serialization. */
+export const SEGMENT_ATTRIBUTE = 'data-blocks-engine-capture-fluid-segment';
+/** How far a container percentage may miss the size it replaced at the capture width. */
+export const CONTAINER_VERIFY_TOLERANCE_PX = 2;
+
+/**
+ * Whether a series ever held pixels. A non-pixel custom property (a colour, a
+ * font stack, `auto`) is observed only because it shares an inline style with
+ * a pixel one; it carries no geometry, so nothing could be learned from it.
+ */
+function holdsPixels( series: readonly GeometrySample[] ): boolean {
+	return series.some( sample => Number.isFinite( sample.value ) );
+}
+
+/**
+ * Whether every observed series, outside perpetually animated elements and
+ * series that never held pixels, holds one finite value at each of `samples`
+ * widths: nothing the sweep could learn varies with width.
+ */
+export function constantAcross( observations: ReadonlyMap< string, readonly GeometrySample[] >, samples: number, perpetual: ReadonlySet< string > ): boolean {
+	for ( const [ key, series ] of observations ) {
+		if ( perpetual.has( key.slice( 0, key.indexOf( ':' ) ) ) || ! holdsPixels( series ) ) continue;
+		if ( series.length !== samples ) return false;
+		const first = series[ 0 ]!.value;
+		if ( ! Number.isFinite( first ) || series.some( sample => sample.value !== first ) ) return false;
+	}
+	return true;
+}
+
+/** Fit paired translations only inside shared regimes, never across a wrap. */
+export function translationSegments( x: GeometrySample[], y: GeometrySample[], cuts: number[] ): FluidModelSegment[] {
+	const result: FluidModelSegment[] = [];
+	const bounds = [ null, ...cuts, null ];
+	for ( let index = 0; index < bounds.length - 1; index++ ) {
+		const minWidth = bounds[ index ]!;
+		const maxWidth = bounds[ index + 1 ] === null ? null : bounds[ index + 1 ]! - 1;
+		const inside = ( sample: GeometrySample ) => ( minWidth === null || sample.viewport >= minWidth ) && ( maxWidth === null || sample.viewport <= maxWidth );
+		const xs = x.filter( inside ), ys = y.filter( inside );
+		if ( ! xs.length || ! ys.length ) continue;
+		const fit = ( samples: GeometrySample[] ) => learnFluidModel( samples.map( ( { viewport, value } ) => ( { viewport, value } ) ) );
+		const xm = fit( xs ), ym = fit( ys );
+		if ( xm.kind !== 'breakpoint' && ym.kind !== 'breakpoint' ) {
+			result.push( { minWidth, maxWidth, model: { kind: 'constant', value: 0, css: `translate(${ xm.css }, ${ ym.css })` } } );
+			continue;
+		}
+		// No credible fit: hold each band's own measured pair, not desktop inline
+		// geometry. Even a single observation must have a complete declaration.
+		for ( let sample = 0; sample < xs.length; sample++ ) {
+			const current = xs[ sample ]!;
+			const vertical = ys.find( entry => entry.viewport === current.viewport );
+			if ( ! vertical ) continue;
+			result.push( {
+				minWidth: sample === 0 ? minWidth : current.viewport,
+				maxWidth: sample === xs.length - 1 ? maxWidth : xs[ sample + 1 ]!.viewport - 1,
+				model: { kind: 'constant', value: 0, css: `translate(${ current.value }px, ${ vertical.value }px)` },
+			} );
+		}
+	}
+	return result;
+}
+
+
+/**
+ * Bounded rules for a custom property that switches between pixel runs and
+ * declared non-pixel values (`100%`) with width.
+ *
+ * Each contiguous run of the width-sorted series is one regime, governing from
+ * its first sampled width up to the width before the next regime begins (the
+ * outermost regimes extend indefinitely). A pixel run is fitted alone; a
+ * non-pixel run carries its declared literal when every sample agrees on it,
+ * and is otherwise left unmodelled.
+ */
+export function customPropertyRegimes( samples: readonly GeometrySample[] ): { segments: FluidModelSegment[]; unmodelled: number } {
+	const regimes: GeometrySample[][] = [];
+	for ( const sample of [ ...samples ].sort( ( a, b ) => a.viewport - b.viewport ) ) {
+		const current = regimes.at( -1 );
+		if ( current && Number.isFinite( current[ 0 ]!.value ) === Number.isFinite( sample.value ) ) current.push( sample );
+		else regimes.push( [ sample ] );
+	}
+	const segments: FluidModelSegment[] = [];
+	let unmodelled = 0;
+	const constantPx = ( value: number ): ViewportFluidModel => {
+		const rounded = Math.round( value * 100 ) / 100;
+		return { kind: 'constant', css: `${ rounded }px`, value: rounded };
+	};
+	regimes.forEach( ( run, index ) => {
+		const minWidth = index === 0 ? null : run[ 0 ]!.viewport;
+		const maxWidth = index === regimes.length - 1 ? null : regimes[ index + 1 ]![ 0 ]!.viewport - 1;
+		const clip = ( segment: FluidModelSegment ): FluidModelSegment => ( {
+			model: segment.model,
+			minWidth: segment.minWidth === null ? minWidth : minWidth === null ? segment.minWidth : Math.max( segment.minWidth, minWidth ),
+			maxWidth: segment.maxWidth === null ? maxWidth : maxWidth === null ? segment.maxWidth : Math.min( segment.maxWidth, maxWidth ),
+		} );
+		if ( ! Number.isFinite( run[ 0 ]!.value ) ) {
+			const literal = run[ 0 ]!.cssValue;
+			if ( literal && run.every( sample => sample.cssValue === literal ) ) {
+				segments.push( { model: { kind: 'constant', css: literal, value: Number.NaN }, minWidth, maxWidth } );
+			} else unmodelled++;
+			return;
+		}
+		if ( run.length < 3 ) {
+			// Too few observations for a relationship: hold each one from its width.
+			const sub = run.map( ( sample, at ) => ( {
+				model: constantPx( sample.value ),
+				minWidth: at === 0 ? null : sample.viewport,
+				maxWidth: at === run.length - 1 ? null : run[ at + 1 ]!.viewport - 1,
+			} ) );
+			segments.push( ...sub.map( clip ) );
+			return;
+		}
+		const fitted = learnWidestFluidModel( run );
+		const model = fitted.kind === 'container'
+			? learnWidestFluidModel( run.map( ( { viewport, value } ) => ( { viewport, value } ) ) )
+			: fitted;
+		if ( model.kind !== 'breakpoint' && model.kind !== 'container' ) {
+			segments.push( { model, minWidth, maxWidth } );
+			return;
+		}
+		const segmented = learnSegmentedFluidModel( run, { holdUnfitted: true, holdNarrowForBoundedAffine: true } );
+		if ( segmented === null ) { unmodelled++; return; }
+		segments.push( ...segmented.segments.map( clip ).filter( segment =>
+			segment.minWidth === null || segment.maxWidth === null || segment.minWidth <= segment.maxWidth ) );
+	} );
+	return { segments, unmodelled };
+}
+
+/** Ids whose position is not `relative`: their relative offsets are never learned. */
+export function nonRelativeIds( positions: readonly FluidPositionFacts[] ): string[] {
+	return positions.filter( fact => fact.position !== 'relative' ).map( fact => fact.id );
+}
+
+/** Ids positioned out of flow, whose varying dimensions hold sampled regimes. */
+export function positionedIds( positions: readonly FluidPositionFacts[] ): string[] {
+	return positions.filter( fact => [ 'absolute', 'fixed' ].includes( fact.position ) ).map( fact => fact.id );
+}
+
+/**
+ * Regime boundaries shared by sibling translations.
+ *
+ * A wrap observed on one item also bounds the fits of items whose X alone
+ * looks linear there, so every sibling receives the group's cuts.
+ */
+export function translationCuts( groups: readonly string[][], observations: ReadonlyMap< string, GeometrySample[] > ): Map< string, number[] > {
+	const result = new Map< string, number[] >();
+	for ( const ids of groups ) {
+		const cuts = new Set< number >();
+		for ( const id of ids ) for ( const axis of [ 'x', 'y' ] ) {
+			const samples = observations.get( `${ id }:transform-${ axis }` ) ?? [];
+			if ( learnFluidModel( samples ).kind !== 'breakpoint' ) continue;
+			const segmented = learnSegmentedFluidModel( samples, { holdUnfitted: true, holdNarrowForBoundedAffine: true } );
+			for ( const segment of segmented?.segments ?? [] ) if ( segment.minWidth !== null ) cuts.add( segment.minWidth );
+		}
+		for ( const id of ids ) result.set( id, [ ...cuts ].sort( ( a, b ) => a - b ) );
+	}
+	return result;
+}
+
+/**
+ * Owners whose capture-width translation learning must read: every observed
+ * horizontal translation outside script-moved transforms.
+ */
+export function translationReadIds( observations: ReadonlyMap< string, unknown >, movingTransforms: ReadonlySet< string > ): string[] {
+	const ids = new Set< string >();
+	for ( const key of observations.keys() ) {
+		const [ id, property ] = key.split( ':' ) as [ string, string ];
+		if ( property === 'transform-x' && ! movingTransforms.has( id ) ) ids.add( id );
+	}
+	return [ ...ids ];
+}
+
+/** One learned declaration, before capture-width verification. */
+export interface FluidLearnedDeclaration {
+	id: string;
+	property: string;
+	css: string;
+	fallbackCss: string | null;
+	/** The declaration is a percentage of the parent, which must be verified. */
+	containerRelative: boolean;
+	/** Media-scoped rules replace the inline declaration entirely. */
+	segmentedCss: string | null;
+	/** Media-scoped rules from the sampled sizes, for a percentage that fails verification. */
+	sampledCss: string | null;
+	/** Whole-range model kind, used when capture-width validation rejects it. */
+	kind?: FluidModel['kind'];
+}
+
+/** Everything the sweep observed that declaration learning reads. */
+export interface FluidLearningInput {
+	/** Width-sorted observations keyed `${id}:${property}`. */
+	observations: ReadonlyMap< string, GeometrySample[] >;
+	clips: ReadonlyMap< string, { template: string; count: number; valid: boolean } >;
+	nonRelative: ReadonlySet< string >;
+	positioned: ReadonlySet< string >;
+	movingTransforms: ReadonlySet< string >;
+	/** Perpetually animated elements; their clips are never learned. */
+	perpetual: ReadonlySet< string >;
+	/** Sibling translation regime boundaries (see translationCuts). */
+	translationCuts: ReadonlyMap< string, number[] >;
+	/** Capture-width translation per id from translationReadIds; null when gone or no longer a pure translation. */
+	translations: ReadonlyMap< string, { x: number; y: number } | null >;
+}
+
+export interface FluidLearningDecision {
+	learned: FluidLearnedDeclaration[];
+	byKind: Record< string, number >;
+	breakpoints: Set< number >;
+	canvasFloor: number | null;
+	unmodelled: number;
+}
+
+/**
+ * Fit a model per element and property and choose the declaration that
+ * carries it: an inline relationship, media-scoped segments, or nothing (a
+ * frozen value is the honest outcome when no formula fits).
+ */
+export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearningDecision {
+	const { observations, clips, nonRelative, positioned, movingTransforms, perpetual, translations } = input;
+	const translationCuts = input.translationCuts;
+	const learned: FluidLearnedDeclaration[] = [];
+	const byKind: Record< string, number > = {};
+	const breakpoints = new Set< number >();
+	let canvasFloor: number | null = null;
+	let unmodelled = 0;
+
+	for ( const [ key, samples ] of observations ) {
+		// Not a geometry series, so neither learned nor unmodelled.
+		if ( ! holdsPixels( samples ) || key.includes( ':clip-' ) ) continue;
+		const [ id, property ] = key.split( ':' ) as [ string, string ];
+		// Any non-relative sample invalidates the entire offset relationship.
+		// Fitting the remaining relative samples would erase authored positioning.
+		if ( property === 'left' && nonRelative.has( id ) ) continue;
+		if ( property.startsWith( 'transform-' ) && movingTransforms.has( id ) ) continue;
+		if ( property === 'transform-scale' ) {
+			// Never fit a partial series through rotation, skew, translation or absence.
+			if ( samples.some( sample => ! Number.isFinite( sample.value ) ) ) continue;
+			const model = learnFluidModel( samples );
+			if ( model.kind === 'constant' ) continue;
+			// Scale has no percentage length basis: fit container-dependent series
+			// against the viewport and carry each fitted regime as a media rule.
+			// Hold unfitted observations rather than rejecting fitted desktop runs
+			// because the same document has a nonlinear narrow-screen regime.
+			const segmented = model.kind === 'breakpoint' || model.kind === 'container'
+				? learnSegmentedFluidModel( samples.map( ( { viewport, value } ) => ( { viewport, value } ) ), { holdUnfitted: true, holdNarrowForBoundedAffine: true } )
+				: null;
+			if ( ( model.kind === 'breakpoint' || model.kind === 'container' ) && segmented === null ) { unmodelled++; continue; }
+			// Only actual non-identity observations own the origin; the reference
+			// may have neither transform nor origin. Never invent an origin model.
+			const origins = new Set( samples.filter( sample => sample.value !== 1000 && sample.transformOrigin !== undefined )
+				.map( sample => sample.transformOrigin! ) );
+			if ( origins.size !== 1 ) { unmodelled++; continue; }
+			const kind = segmented ? 'segmented' : model.kind;
+			byKind[ kind ] = ( byKind[ kind ] ?? 0 ) + 1;
+			for ( const segment of segmented?.segments ?? [] ) {
+				if ( segment.minWidth !== null ) breakpoints.add( segment.minWidth );
+			}
+			learned.push( {
+				// Keep the scale owner identifiable during final-state validation;
+				// segmented rules, not this inline placeholder, own its value.
+				id, property: 'transform', css: model.kind === 'breakpoint' || model.kind === 'container' ? 'scale(1)' : `scale(calc(${ model.css } / 1000px))`,
+				fallbackCss: null, containerRelative: false, sampledCss: null,
+				segmentedCss: segmented ? segmentedCss( `[${ SEGMENT_ATTRIBUTE }="${ id }"]`, 'transform', segmented.segments.map( segment => ( {
+					...segment, model: { ...segment.model, css: `scale(calc(${ segment.model.css } / 1000px))` },
+				} ) ) ) : null,
+			}, {
+				id, property: 'transform-origin', css: [ ...origins ][ 0 ]!,
+				fallbackCss: null, containerRelative: false, sampledCss: null, segmentedCss: null,
+			} );
+			continue;
+		}
+		if ( property === 'transform-y' ) continue; // Both axes have one transform owner.
+		const transformX = property === 'transform-x';
+		// Identity scale samples also parse as translations. A partial translation
+		// fit must not overwrite the scale owner's rules in those wider regimes.
+		const scales = observations.get( `${ id }:transform-scale` );
+		if ( transformX && scales?.some( sample => Number.isFinite( sample.value ) && sample.value !== 1000 ) ) continue;
+		// Preserve fitted dimension regimes even when an isolated observation
+		// fits no run: holding that observation locally is better than freezing
+		// the capture width everywhere. Heights also follow this path in normal
+		// flow: content wrapping need not fit a formula, and freezing the desktop
+		// height can clip taller content at narrower widths. Constant dimensions
+		// keep their existing path.
+		const varyingDimension = ( property === 'width' || property === 'height' ) &&
+			( property === 'height' || positioned.has( id ) || scales?.some( sample => Number.isFinite( sample.value ) && sample.value !== 1000 ) ) &&
+			! constantAcross( new Map( [ [ key, samples ] ] ), samples.length, new Set() );
+		const insetAxis = property === 'inset-top' || property === 'inset-left';
+		const customProperty = property.startsWith( '--' );
+		// A constant minimum already survives serialization without learned CSS.
+		if ( property === 'min-height' && constantAcross( new Map( [ [ key, samples ] ] ), samples.length, new Set() ) ) continue;
+		// A runtime can switch a custom property between pixels and a declared
+		// non-pixel value (`100%`) with width. Each contiguous regime gets its
+		// own bounded rule so no fit leaks into a width range it never observed.
+		if ( customProperty && samples.some( sample => ! Number.isFinite( sample.value ) ) ) {
+			const regimes = customPropertyRegimes( samples );
+			unmodelled += regimes.unmodelled;
+			if ( regimes.segments.length === 0 ) continue;
+			byKind.segmented = ( byKind.segmented ?? 0 ) + 1;
+			for ( const segment of regimes.segments ) if ( segment.minWidth !== null ) breakpoints.add( segment.minWidth );
+			learned.push( {
+				id,
+				property,
+				css: '',
+				fallbackCss: null,
+				containerRelative: false,
+				sampledCss: null,
+				segmentedCss: segmentedCss( `[${ SEGMENT_ATTRIBUTE }="${ id }"]`, property, regimes.segments ),
+			} );
+			continue;
+		}
+		const modelSamples = samples;
+		const wholeRangeModel = learnFluidModel( modelSamples );
+		const model: FluidModel = learnWidestFluidModel( modelSamples );
+		byKind[ model.kind ] = ( byKind[ model.kind ] ?? 0 ) + 1;
+		if ( wholeRangeModel.kind === 'breakpoint' ) {
+			for ( const width of breakpointsFrom( wholeRangeModel.samples ) ) breakpoints.add( width );
+		}
+		// Absolute insets share one offset owner with runtime-written sheet offsets.
+		if ( insetAxis ) {
+			const segments = offsetSegments( modelSamples );
+			if ( segments === null ) continue;
+			learned.push( {
+				id,
+				property: property === 'inset-top' ? 'top' : 'left',
+				css: '',
+				fallbackCss: null,
+				containerRelative: false,
+				sampledCss: null,
+				segmentedCss: segmentedCss( `[${ SEGMENT_ATTRIBUTE }="${ id }"]`, property === 'inset-top' ? 'top' : 'left', segments ),
+			} );
+			continue;
+		}
+		// A single relationship may fit no single stretch of the sampled range
+		// yet still be recoverable piecewise: sources routinely obey one rule
+		// above their mobile breakpoint and another below it. Where every
+		// segment fits a viewport-expressible model, ship media-scoped rules
+		// instead of freezing.
+		const segmented =
+			( wholeRangeModel.kind === 'breakpoint' || ( property === 'min-height' && samples.some( sample => ! Number.isFinite( sample.value ) ) ) )
+				? learnSegmentedFluidModel( property === 'left'
+					? modelSamples.map( ( { viewport, value } ) => ( { viewport, value } ) ) : modelSamples, customProperty
+					? { holdUnfitted: true, holdNarrowForBoundedAffine: true }
+					: { holdUnfitted: transformX || varyingDimension || property === 'min-height', holdNarrowForBoundedAffine: true, preserveAbsence: property === 'min-height' } )
+				: null;
+		if ( customProperty && model.kind !== 'breakpoint' && modelSamples.length >= 3 ) {
+			const customModel =
+				model.kind === 'container'
+					? learnWidestFluidModel( modelSamples.map( ( sample ) => ( { viewport: sample.viewport, value: sample.value } ) ) )
+					: model;
+			if ( customModel.kind === 'breakpoint' || customModel.kind === 'container' ) {
+				unmodelled++;
+				continue;
+			}
+			learned.push( {
+				id,
+				property,
+				css: customModel.kind === 'constant' ? customModel.css : '',
+				fallbackCss: null,
+				containerRelative: false,
+				sampledCss: null,
+				segmentedCss:
+					customModel.kind === 'constant'
+						? null
+						: segmentedCss( `[${ SEGMENT_ATTRIBUTE }="${ id }"]`, property, [
+								{
+									model: customModel,
+									minWidth: modelSamples[ 0 ]!.viewport,
+									maxWidth: null,
+								},
+							] ),
+			} );
+			continue;
+		}
+		if ( transformX ) {
+			const vertical = observations.get( `${ id }:transform-y` ) ?? [];
+			if ( wholeRangeModel.kind === 'constant' && learnFluidModel( vertical ).kind === 'constant' && ! translationCuts.get( id )?.length ) continue;
+			// Source resize handlers can remove measured nodes; absence is final,
+			// not a reason to auto-wait for the old identity to reappear.
+			if ( ( translations.get( id ) ?? null ) === null ) {
+				// The runtime may have switched this transform after the sweep; do not
+				// replace a newly rotated, scaled, or skewed matrix.
+				unmodelled++;
+				continue;
+			}
+			const transformSegments = translationSegments( samples, vertical, translationCuts.get( id ) ?? [] );
+			learned.push( {
+				id,
+				property: 'transform',
+				css: '',
+				fallbackCss: null,
+				containerRelative: false,
+				sampledCss: null,
+				segmentedCss: segmentedCss(
+					`[${ SEGMENT_ATTRIBUTE }="${ id }"]`,
+					'transform',
+					transformSegments
+				),
+			} );
+			continue;
+		}
+		if ( segmented !== null ) {
+			byKind[ model.kind ] = Math.max( 0, ( byKind[ model.kind ] ?? 0 ) - 1 );
+			byKind.segmented = ( byKind.segmented ?? 0 ) + 1;
+			for ( const segment of segmented.segments ) {
+				if ( segment.minWidth !== null ) breakpoints.add( segment.minWidth );
+			}
+			learned.push( {
+				id,
+				property,
+				css: '',
+				fallbackCss: null,
+				containerRelative: false,
+				sampledCss: null,
+				segmentedCss: segmentedCss(
+					`[${ SEGMENT_ATTRIBUTE }="${ id }"]`,
+					property,
+					segmented.segments
+				),
+			} );
+			continue;
+		}
+		if ( model.kind === 'breakpoint' || ( property === 'min-height' && samples.some( sample => ! Number.isFinite( sample.value ) ) ) ) {
+			// Leaving the frozen value is the honest outcome: a wrong formula
+			// would be worse than an admittedly fixed one.
+			unmodelled++;
+			continue;
+		}
+		if ( model.kind === 'floored' && property === 'width' ) {
+			canvasFloor = Math.max( canvasFloor ?? 0, model.floor );
+		}
+		// A percentage only resolves against a parent that has a definite size on
+		// that axis. Carry the viewport fit so a container model that collapses
+		// can fall back to the previous behaviour instead of to nothing.
+		let fallbackCss: string | null = null;
+		let sampledCss: string | null = null;
+		if ( model.kind === 'container' ) {
+			const viewportSamples = samples.map( ( sample ) => ( { viewport: sample.viewport, value: sample.value } ) );
+			// A height fallback is applied eagerly to keep runtime-owned parents
+			// definite. It must fit every width, not just the widest regime:
+			// otherwise it replaces a correct container fit with desktop-only vw.
+			const viewportOnly = property === 'height'
+				? learnFluidModel( viewportSamples )
+				: learnWidestFluidModel( viewportSamples );
+			const varying = Math.max( ...viewportSamples.map( ( sample ) => sample.value ) ) -
+				Math.min( ...viewportSamples.map( ( sample ) => sample.value ) ) > CONTAINER_VERIFY_TOLERANCE_PX;
+			// A shrink-to-fit intermediate can make 100% collapse. The widest
+			// shortcut may fit only its narrow constant regime, even though the
+			// source grew across the rest of the sweep. Try the complete bounded
+			// viewport relationship before accepting that frozen constant.
+			const sampled = viewportOnly.kind === 'breakpoint' || ( viewportOnly.kind === 'constant' && varying )
+				? learnSegmentedFluidModel( viewportSamples, { holdUnfitted: true } )
+				: null;
+			if ( sampled !== null ) {
+				sampledCss = segmentedCss( `[${ SEGMENT_ATTRIBUTE }="${ id }"]`, property, sampled.segments );
+			} else if ( viewportOnly.kind !== 'breakpoint' ) {
+				fallbackCss = viewportOnly.css;
+			}
+		}
+		// A captured runtime can give a parent a definite height that disappears
+		// when its scripts are removed. A viewport fit keeps a learned height
+		// definite in the static document instead of collapsing to 0px.
+		const css = property === 'height' && fallbackCss !== null ? fallbackCss : model.css;
+		learned.push( {
+			id,
+			property,
+			css,
+			fallbackCss,
+			containerRelative: model.kind === 'container' && css === model.css,
+			segmentedCss: null,
+			sampledCss,
+			kind: model.kind,
+		} );
+	}
+
+	for ( const [ id, clip ] of clips ) {
+		if ( perpetual.has( id ) ) { unmodelled++; continue; }
+		const series = Array.from( { length: clip.count }, ( _, index ) => observations.get( `${ id }:clip-${ index }` ) ?? [] );
+		const shape = clip.valid ? learnClipPath( clip.template, series, `[${ SEGMENT_ATTRIBUTE }="${ id }"]`, `capture-clip-${ id }` ) : null;
+		if ( ! shape ) { unmodelled++; continue; }
+		for ( const kind of shape.kinds ) byKind[ kind ] = ( byKind[ kind ] ?? 0 ) + 1;
+		learned.push( { id, property: 'clip-path', css: shape.css, fallbackCss: null, containerRelative: false,
+			sampledCss: null, segmentedCss: shape.rules ? `${ shape.rules }\n[${ SEGMENT_ATTRIBUTE }="${ id }"] { clip-path: ${ shape.css }; }` : null } );
+	}
+	return { learned, byKind, breakpoints, canvasFloor, unmodelled };
+}
+
+/**
+ * Adopt what capture-width verification kept: the inline value each entry now
+ * carries, and the sampled-size rules that replaced a collapsing percentage.
+ */
+export function adoptVerifiedDeclarations( learned: FluidLearnedDeclaration[], facts: FluidVerificationFacts ): void {
+	for ( const [ index, css ] of facts.appliedCss.entries() ) learned[ index ]!.css = css;
+	for ( const index of facts.sampled ) learned[ index ]!.segmentedCss = learned[ index ]!.sampledCss;
+}
+
+/** Media-scoped rules the capture-owned stylesheet carries, in learned order. */
+export function learnedSegmentedRules( learned: readonly FluidLearnedDeclaration[] ): string[] {
+	return learned.map( entry => entry.segmentedCss ).filter( ( css ): css is string => css !== null );
+}
+
+/**
+ * Authority entries the baseline enforces after learning. A redundant minimum
+ * is held removed like a segmented declaration with no rule: the source
+ * rewrites it on every resize, including the last one.
+ */
+export function activationEntries(
+	learned: readonly FluidLearnedDeclaration[],
+	redundantMinHeight: ReadonlyMap< string, boolean >
+): Array< { id: string; property: string; css: string; segmented: boolean } > {
+	return [
+		...learned.map( entry => ( { id: entry.id, property: entry.property, css: entry.css, segmented: entry.segmentedCss !== null } ) ),
+		...[ ...redundantMinHeight ].filter( ( [ , redundant ] ) => redundant ).map( ( [ id ] ) => ( { id, property: 'min-height', css: '', segmented: true } ) ),
+	];
+}
+
+/**
+ * Move verified outcomes between model kinds: a reverted container fit is
+ * proportional, a frozen one is no longer learned, sampled rules are segmented.
+ */
+export function foldVerifiedKinds( byKind: Record< string, number >, learned: readonly FluidLearnedDeclaration[], facts: FluidVerificationFacts ): void {
+	const { reverted, frozen, frozenWidths, sampled } = facts;
+	if ( reverted > 0 ) {
+		byKind.container = Math.max( 0, ( byKind.container ?? 0 ) - reverted );
+		byKind.proportional = ( byKind.proportional ?? 0 ) + reverted;
+	}
+	if ( frozen > 0 ) byKind.container = Math.max( 0, ( byKind.container ?? 0 ) - frozen );
+	for ( const index of frozenWidths ) {
+		const kind = learned[ index ]!.kind!;
+		byKind[ kind ] = Math.max( 0, ( byKind[ kind ] ?? 0 ) - 1 );
+	}
+	if ( sampled.length > 0 ) {
+		byKind.container = Math.max( 0, ( byKind.container ?? 0 ) - sampled.length );
+		byKind.segmented = ( byKind.segmented ?? 0 ) + sampled.length;
+	}
+}
+
+/** One viewport-height candidate length as the probes refine it. */
+export interface ViewportHeightSample extends ViewportHeightMark {
+	slope?: number;
+	probe?: number;
+	probeHeight?: number;
+	intercept?: number;
+}
+
+const PIXEL_LENGTH = /^-?\d+(?:\.\d+)?px$/;
+
+/**
+ * The first probe height: keep lengths the tracker saw change that moved by
+ * more than a pixel, with their first live sample.
+ */
+export function followViewportHeightProbe( samples: readonly ViewportHeightSample[], element: ViewportHeightFacts['elements'][number], height: number ): ViewportHeightSample[] {
+	return samples.flatMap( sample => {
+		const value = element.values[ sample.property ] ?? '';
+		if ( ! element.changed || ! PIXEL_LENGTH.test( value ) ) return [];
+		const delta = parseFloat( value ) - sample.initial;
+		if ( Math.abs( delta ) <= 1 ) return [];
+		return [ { ...sample, slope: delta / ( height - sample.height ), probe: parseFloat( value ), probeHeight: height } ];
+	} );
+}
+
+/**
+ * The second probe height: derive the slope from the two live probes (the
+ * restored rest pose may be normalized) and keep lengths that moved again.
+ */
+export function fitViewportHeightProbe( samples: readonly ViewportHeightSample[], element: ViewportHeightFacts['elements'][number], height: number ): ViewportHeightSample[] {
+	return samples.flatMap( sample => {
+		const value = element.values[ sample.property ] ?? '';
+		if ( ! PIXEL_LENGTH.test( value ) || Math.abs( parseFloat( value ) - sample.probe! ) <= 1 ) return [];
+		const slope = ( parseFloat( value ) - sample.probe! ) / ( height - sample.probeHeight! );
+		return [ { ...sample, slope, intercept: sample.probe! - slope * sample.probeHeight! } ];
+	} );
+}
+
+/**
+ * The viewport CSS for one candidate back at the capture height. A fitted
+ * length must have returned to its initial value within a pixel. A proven
+ * viewport-relative height carries its bounds with it: a px max-height or
+ * min-height equal to the same capture viewport height was set to that
+ * viewport height alongside it (a runtime may write a bound once at load and
+ * not refresh it, or learned authority may hold it through the probe). Left
+ * in px it would clamp the lifted height back to the capture viewport at any
+ * other viewport height.
+ */
+export function viewportHeightLifts(
+	samples: readonly ViewportHeightSample[],
+	element: ViewportHeightFacts['elements'][number],
+	height: number
+): Array< { index: string; property: string; css: string } > {
+	const viewportSized = ( property: string ) => {
+		const value = /^(-?\d+(?:\.\d+)?)px$/.exec( element.values[ property ] ?? '' );
+		return value !== null && Math.abs( Number( value[ 1 ] ) - height ) <= 1;
+	};
+	const followed = samples.filter( sample => {
+		const value = element.values[ sample.property ] ?? '';
+		return PIXEL_LENGTH.test( value ) && Math.abs( parseFloat( value ) - sample.initial ) <= 1;
+	} ).map( sample => sample.property );
+	const lift = followed.includes( 'height' ) && viewportSized( 'height' )
+		? [ ...new Set( [ ...followed, 'max-height', 'min-height' ] ) ]
+		: followed;
+	const lifts: Array< { index: string; property: string; css: string } > = [];
+	for ( const property of lift ) {
+		const sample = samples.find( sample => sample.property === property && followed.includes( property ) );
+		if ( ! sample && ! viewportSized( property ) ) continue;
+		const css = sample
+			? `calc(${ Number( ( sample.slope! * 100 ).toFixed( 5 ) ) }vh + ${ Number( ( sample.intercept! ).toFixed( 5 ) ) }px)`
+			: '100vh';
+		lifts.push( { index: element.index, property, css } );
+	}
+	return lifts;
+}
+
+/**
+ * The literal styles of a document whose only tagged pixel geometry is
+ * `min-height`, or null when anything else (a pixel length, a translation, an
+ * inset) is tagged. Such minima are tested with the cheap resize probe.
+ */
+export function minimaOnlyLiterals( facts: readonly FluidInlineFacts[] ): string[] | null {
+	if ( ! facts.every( fact => fact.pixelProperties.every( property => property === 'min-height' ) && ! fact.translated && ! fact.inset ) ) return null;
+	return facts.map( fact => fact.literal );
+}
