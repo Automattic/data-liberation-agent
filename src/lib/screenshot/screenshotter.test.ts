@@ -106,6 +106,11 @@ function makeGoodPage(gotoStatus: number | ((url: string) => number) = 200) {
     // so the desktop pass writes an empty sections/<slug>.json.
     // Other handle-based probes are unavailable in this fixture.
     evaluateHandle: vi.fn().mockImplementation(async (fn: unknown) => {
+      // Layout-geometry probe: a DOM-free page has no wrapper candidates.
+      if (String(fn).includes('div,section,article,main')) return {
+        evaluate: vi.fn().mockResolvedValue({ wrapperCount: 0, runtimeSources: [], atomicMove: true }),
+        dispose: vi.fn().mockResolvedValue(undefined),
+      };
       if (!String(fn).includes('isExcludedBodyCandidate')) throw new TypeError('evaluateHandle unavailable in fixture');
       return {
         evaluate: vi.fn().mockResolvedValue({

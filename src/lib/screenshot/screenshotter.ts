@@ -674,53 +674,7 @@ export async function capturePageHtml( page: Page, diagnostics?: ProfileDiagnost
 	}
 }
 
-export function geometryCandidateIsSafe( candidate: {
-	tag: string;
-	attributes: Record< string, string >;
-	runtimeSources: string[];
-} ): boolean {
-	const tag = candidate.tag.toLowerCase();
-	if ( /^(?:article|aside|footer|form|header|main|nav|section)$/.test( tag ) ) return false;
-	const identity = `${ candidate.attributes.class ?? '' } ${ candidate.attributes.id ?? '' }`;
-	if (
-		/(?:^|[^a-z0-9])(?:band|carousel|loop|marquee|mask|rail|scroller|slider|ticker|track|viewport)(?:[^a-z0-9]|$)/i.test(
-			identity
-		)
-	)
-		return false;
-	for ( const [ name, value ] of Object.entries( candidate.attributes ) ) {
-		const attribute = name.toLowerCase();
-		if (
-			/^on/.test( attribute ) ||
-			/^aria-/.test( attribute ) ||
-			/^(?:id|role|tabindex|contenteditable|action|method|name|for|href|type|disabled)$/.test(
-				attribute
-			)
-		)
-			return false;
-		const references =
-			attribute === 'id'
-				? [
-						`#${ value }`,
-						`getElementById(${ value }`,
-						`getElementById('${ value }`,
-						`getElementById("${ value }`,
-				  ]
-				: attribute === 'class'
-				? value
-						.split( /\s+/ )
-						.filter( Boolean )
-						.map( ( className ) => `.${ className }` )
-				: [ `[${ attribute }`, `${ attribute }=` ];
-		if (
-			references.some( ( reference ) =>
-				candidate.runtimeSources.some( ( source ) => source.includes( reference ) )
-			)
-		)
-			return false;
-	}
-	return true;
-}
+export { geometryCandidateIsSafe } from './layout-geometry-decisions.js';
 
 async function capturePerViewport( args: CapturePerViewportArgs ): Promise< void > {
 	const {
