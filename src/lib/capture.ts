@@ -302,6 +302,7 @@ export interface CaptureDependencies {
 }
 
 export { SourceHasNoContentError } from './source-content.js';
+export { EntrypointNotCapturedError } from './capture-export-routes.js';
 
 export class UnsupportedCapturePlatformError extends Error {}
 

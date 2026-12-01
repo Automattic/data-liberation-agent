@@ -138,6 +138,22 @@ function entrypointAbsenceReason(
 	return cause && originContext.length ? `${ cause } (source origin: ${ originContext.join( '; ' ) })` : cause;
 }
 
+/**
+ * The capture holds no single rendered page for the source URL, so there is
+ * nothing to import. The message carries the recorded cause; `code` and
+ * `evidence` let the CLI report it as a machine-readable error.
+ */
+export class EntrypointNotCapturedError extends Error {
+	readonly code = 'entrypoint_not_captured';
+	readonly evidence: { sourceUrl: string };
+
+	constructor( message: string, sourceUrl: string ) {
+		super( message );
+		this.name = 'EntrypointNotCapturedError';
+		this.evidence = { sourceUrl };
+	}
+}
+
 function entrypointAbsenceCause(
 	sourceUrl: string,
 	sourceIdentity: string,
@@ -221,7 +237,7 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 				routeDiagnostics
 			)
 			: undefined;
-		throw new Error( absence ?? `Capture does not identify one rendered homepage for the source URL: ${ sourceUrl }` );
+		throw new EntrypointNotCapturedError( absence ?? `Capture does not identify one rendered homepage for the source URL: ${ sourceUrl }`, sourceUrl ); // failure-class: operational
 	}
 	const entrypointUrl = entrypointCandidates[ 0 ].url;
 	const originRootCaptured = capturedOriginRoot( capturedEntries.map( ( entry ) => entry.url ), new URL( sourceUrl ).origin );

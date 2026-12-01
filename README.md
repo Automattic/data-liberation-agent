@@ -35,6 +35,8 @@ That is the whole surface. Inspection is bounded and read-only; it reports measu
 
 See [rendered inspection and complexity](docs/inspection.md) and [source cleanup, comparison, and destination attribution](docs/source-cleanup.md) for their API contracts, evidence, and limits.
 
+Hosts that run captures for an importer (Studio, WordPress.com's capture runner) run the CLI from the release package with `--json`: stdout carries one result object (capture root, `website/`, receipt path, the `complete`/`entrypointCaptured`/`missingRoutes` verdict, route counts, media totals), exit 1 means no importable capture, and `--progress=json` streams NDJSON progress on stderr. See the [CLI host contract](docs/runtime-api.md#cli-host-contract).
+
 Embedded Node consumers can import the same operations from [`data-liberation/runtime`](docs/runtime-api.md), or use the committed standalone `dist/capture-engine.bundle.mjs`. Both expose inspect, capture, compare, publish, and their extension registries.
 
 Comparison defaults to [immutable capture-session evidence](docs/fidelity-reference.md) at 390/768/1440px. `--candidate <url>` compares the portable capture to another rendered copy; `--stage drift` explicitly revisits the live source. Missing reference evidence stays unproven.
@@ -60,6 +62,8 @@ The JSON result is versioned and destination-neutral. It samples the entry route
 | `--runtime-route-limit <n>` | Observe declared runtime regions on at most 0–50 HTTP routes (default 0) |
 | `--screenshots` | Also write full-page desktop and mobile PNGs |
 | `--serve` | Keep a local server running until interrupted |
+| `--json` | Write one JSON result object to stdout (human lines go to stderr); exit 1 with a JSON error when the entrypoint was not captured. Not combinable with `--serve` or `--checkpoint`. See the [CLI host contract](docs/runtime-api.md#cli-host-contract) |
+| `--progress=json` | Write capture progress events to stderr as NDJSON lines: `{"phase","current","total","url","unit"}` |
 | `--no-learn-fluid` | Freeze the layout at one width instead of learning how it reflows |
 | `--device-mode <mode>` | `auto` (default) checks the homepage once before capture. When the adapter declares no per-device documents and phones receive the same server HTML (nonces, CSRF tokens and timestamps ignored), each route first gets a cheap phone check (images, media and fonts blocked, a few seconds). A route whose server HTML, element structure or body classes differ at phone width is captured in both profiles; every other route is captured once at desktop and the copied CSS supplies its phone layout. Otherwise every route is captured in both profiles. A phone-width probe of the homepage keeps controls that only appear on phones, such as a hamburger menu. The receipt's `deviceMode` records the decisions, the dual routes and why. `dual` always captures both profiles; `reflow-only` always captures desktop only |
 | `--defer-reference` | Export without freezing compare reference cells; capture persists the alignment evidence to `reference-stage.json` and reports the reference as pending. Run `data-liberation reference <dir>` before `compare` (see [deferred reference stage](docs/fidelity-reference.md#deferred-reference-stage)) |

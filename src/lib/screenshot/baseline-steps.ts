@@ -706,7 +706,7 @@ export function baselineSteps(
 					join( outputDir, 'screenshots' ),
 					CHROME_AUDIT_PROPERTIES
 				);
-				console.info( `[chrome-fidelity] ${ url } -> ${ n } elements` );
+				console.error( `[chrome-fidelity] ${ url } -> ${ n } elements` );
 			}
 		},
 		{
