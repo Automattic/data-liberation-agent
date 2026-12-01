@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.42.2] - 2026-12-01
+
+### Changed
+- collect section facts in-browser and decide in Node
+
 ## [0.42.1] - 2026-12-01
 
 ### Changed
