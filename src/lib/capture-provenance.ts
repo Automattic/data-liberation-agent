@@ -47,7 +47,7 @@ export interface CaptureOptionsRecord {
 }
 
 export interface CaptureProvenance {
-	producer: CaptureProducer;
+	producer?: CaptureProducer;
 	captureOptions?: CaptureOptionsRecord;
 }
 
@@ -56,15 +56,17 @@ export function validateProducerPackage( value: unknown ): void {
 	if ( value !== undefined && ( typeof value !== 'string' || value.trim() === '' ) ) throw new TypeError( 'producerPackage must be a non-empty string' );
 }
 
-export function captureProducer( packageUrl?: string ): CaptureProducer {
-	return { name: packageMetadata.name, version: packageMetadata.version, ...( packageUrl ? { package: packageUrl } : {} ) };
+/** Undefined in a bundle copied away from the package, which cannot name its release. */
+export function captureProducer( packageUrl?: string ): CaptureProducer | undefined {
+	const metadata = packageMetadata();
+	return metadata ? { name: metadata.name, version: metadata.version, ...( packageUrl ? { package: packageUrl } : {} ) } : undefined;
 }
 
 /** The receipt's `producer` and `captureOptions` for one capture, after its defaults are resolved. */
 export function captureProvenance(
 	options: CaptureOptions,
 	resolved: { referenceSample?: number; routeSelection?: RouteSelection; templateClusters: boolean; timeBudgetMs?: number },
-): Required< CaptureProvenance > {
+): CaptureProvenance & { captureOptions: CaptureOptionsRecord } {
 	const http = options.acquisition === 'http';
 	return {
 		producer: captureProducer( options.producerPackage ),
