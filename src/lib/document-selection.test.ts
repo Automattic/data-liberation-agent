@@ -441,6 +441,27 @@ window.embeddingBeforeFrame=embeddingSnapshot();window.embeddingFrames=[];functi
 		} finally {  await site.close(); }
 	} );
 
+	it( 'keeps an inline theme sheet for every device when one copy has a stray closing parenthesis', async ({ newPage }) => {
+		// Browsers drop only the declaration with the stray `)`; the custom
+		// properties beside it still define the theme for that device.
+		const theme = ( key: string ) => `<style>:root{--accent:252,207,126}.shadow{--shd:0 1px 4px rgba(0,0,0,0.6);${ key === 'mobile' ? '' : ');' }}h1{color:rgb(var(--accent))}</style>`;
+		const dir = directory();
+		const html = exported( dir, true, ( source, key ) => source.replace( '</head>', `${ theme( key ) }</head>` ) );
+		const $ = cheerio.load( html );
+		const devices = $( 'style[data-blocks-engine-capture-device-style]' ).toArray()
+			.filter( node => $( node ).text().includes( '--accent' ) )
+			.flatMap( node => $( node ).attr( 'data-blocks-engine-capture-device-style' )!.split( ' ' ) );
+		expect( devices.sort() ).toEqual( [ 'desktop', 'mobile', 'tablet' ] );
+		const site = await startStaticServer( join( dir, 'website' ) );
+		try {
+			for ( const userAgent of [ 'NeutralDesktop', 'Neutral iPad', 'Neutral iPhone' ] ) {
+				const page = await newPage( { userAgent } ); await page.goto( site.url );
+				const visible = page.locator( '.canvas h1' ).filter( { visible: true } );
+				expect( await visible.evaluate( node => getComputedStyle( node ).color ), userAgent ).toBe( 'rgb(252, 207, 126)' );
+			}
+		} finally {  await site.close(); }
+	} );
+
 	it( 'exposes an uncaptured tablet without substituting a phone or desktop tree', async ({ newPage }) => {
 		const dir = directory(); exported( dir, false );
 		const receipt = JSON.parse( readFileSync( join( dir, 'capture-receipt.json' ), 'utf8' ) );
