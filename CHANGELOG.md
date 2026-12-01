@@ -15,6 +15,13 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.43.5] - 2026-12-01
+
+### Fixed
+- Shopify catalog images lose the export budget to extra page renditions (499 → 306 kept on kafesia.com)
+- re-pin reference digests over files the media stage rewrites
+- alias a redirected route in its middle profile too
+
 ## [0.43.4] - 2026-12-01
 
 ### Changed
