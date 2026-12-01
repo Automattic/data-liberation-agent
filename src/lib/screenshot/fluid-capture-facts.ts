@@ -36,6 +36,8 @@ export interface FluidMeasurementFacts {
 	clip: string;
 	clipWidth: number;
 	clipHeight: number;
+	/** The computed font size in pixels when the inline font size is a percentage, else null. */
+	percentFontSize: number | null;
 }
 
 /**
@@ -68,6 +70,7 @@ export function collectFluidMeasurementFacts( state: FluidBaselineState, attribu
 			id: element.getAttribute( attribute )!, literal: geometry.literal, relative: geometry.position === 'relative',
 			inset: geometry.inset, translation: geometry.translation, scale, parent, transformOrigin, redundantMinHeight,
 			clip: element.style.clipPath, clipWidth: rect.width, clipHeight: rect.height,
+			percentFontSize: /%\s*$/.test( element.style.fontSize ) ? Number.parseFloat( getComputedStyle( element ).fontSize ) : null,
 		};
 	} );
 }
@@ -138,10 +141,15 @@ export function tagFluidElements( state: FluidBaselineState, { attribute, proper
 			( property !== 'left' || geometry.position === 'relative' ) &&
 			state.pixel( geometry.style.getPropertyValue( property ) ) !== null
 		);
+		// A runtime text fitter can scale a wrapper with a percentage font size
+		// (`100%` at the capture width, `60%` on a phone). Its computed pixel size
+		// is learnable like a pixel declaration. Only script can rewrite it.
+		const carriesPercentFontSize = properties.includes( 'font-size' ) && document.scripts.length > 0 && ! blankParagraph &&
+			/^\d+(?:\.\d+)?%$/.test( geometry.style.getPropertyValue( 'font-size' ).trim() );
 		const carriesPixelCustomProperty = /(?:^|;)\s*--[-a-zA-Z0-9_]+\s*:\s*-?\d+(?:\.\d+)?px\s*(?:;|$)/.test( style );
 		const carriesMatrixTransform = /(?:^|;)\s*transform\s*:\s*(?:matrix\(|translate(?:3d|x)?\()/i.test( style );
 		const carriesAbsoluteInset = geometry.inset !== null;
-		if ( ! carriesPixelSize && ! carriesPixelCustomProperty && ! carriesMatrixTransform && ! carriesAbsoluteInset && ! /^(polygon|inset|rect)\(/.test( element.style.clipPath ) ) {
+		if ( ! carriesPixelSize && ! carriesPercentFontSize && ! carriesPixelCustomProperty && ! carriesMatrixTransform && ! carriesAbsoluteInset && ! /^(polygon|inset|rect)\(/.test( element.style.clipPath ) ) {
 			continue;
 		}
 		element.setAttribute( attribute, `${ prefix }${ index++ }` );
