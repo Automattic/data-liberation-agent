@@ -113,6 +113,7 @@ Naming an unknown target lists the registered ones.
 | BigCommerce (Stencil) | Ready |
 | Soloist | Tenant-scoped authored links + Next page metadata discovery |
 | atom.bio | Tenant-scoped profile discovery |
+| BrandCrowd (brand.site) | Tenant-scoped homepage-link discovery |
 | Odoo | Generic discovery; application routes excluded |
 | Squarespace | Ready |
 | Substack | Ready |
@@ -138,6 +139,11 @@ from both homepage links and published page metadata remain undiscovered.
 atom.bio profiles (`https://www.atom.bio/<handle>/` or `https://atom.bio/<handle>/`)
 use the same tenant boundary and homepage-link discovery, without Next metadata.
 Platform pages and other tenants remain external destinations.
+
+BrandCrowd website builder sites on the shared host (`https://brand.site/<handle>/`)
+use the same tenant boundary and homepage-link discovery. The host sitemap lists
+every customer and is never read. Custom domains are not detected as BrandCrowd
+and keep whole-origin generic discovery.
 
 Registered HTTP profiles can acquire route response evidence and shared dependencies through the [HTTP acquisition API](/docs/http-acquisition.md). Portable preparation and rendered acceptance remain separate from acquisition coverage.
 
