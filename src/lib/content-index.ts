@@ -8,6 +8,8 @@ export interface ContentIndexTerm {
 	kind: 'term-archive';
 	sourceUrl: string;
 	path: string;
+	/** The exporter wrote this archive for a term the source never rendered. */
+	generated?: true;
 }
 
 export interface ContentIndex {
@@ -34,7 +36,7 @@ export function structuredTermArchiveUrls( entries: StructuredContentEntry[], so
 /**
  * Portable semantic index of a platform's structured content (`website/content-index.json`).
  * Paths come from the exporter's allocated routes; a term without a captured
- * archive gets a deterministic generated path.
+ * archive gets a deterministic generated path and is marked `generated`.
  */
 export function structuredContentIndex( entries: StructuredContentEntry[], routes: Array< { url: string; path: string } >, source: Pick< StructuredContentSource, 'termArchiveUrl' | 'termName' | 'storePages' >, sourceUrl: string, mediaPaths: ReadonlyMap<string, string> = new Map(), diagnostic: (url: string, reason: string) => void = () => {}, categories: CatalogCategory[] = [], brands: CatalogBrand[] = [] ): ContentIndex {
 	const paths = new Map( routes.map( route => [ route.url, `/${ route.path.replace( /^website\//, '' ) }` ] ) );
@@ -51,7 +53,7 @@ export function structuredContentIndex( entries: StructuredContentEntry[], route
 	const terms = [ ...capturedTerms.values() ];
 	for ( const name of new Set( entries.flatMap( entry => entry.terms ) ) ) {
 		if ( terms.some( term => term.name === name ) ) continue;
-		terms.push( { name, kind: 'term-archive', sourceUrl: archiveUrl( name ), path: `/terms/${ createHash( 'sha256' ).update( name ).digest( 'hex' ) }.html` } );
+		terms.push( { name, kind: 'term-archive', sourceUrl: archiveUrl( name ), path: `/terms/${ createHash( 'sha256' ).update( name ).digest( 'hex' ) }.html`, generated: true } );
 	}
 	const posts = entries.filter( entry => paths.has( entry.permalink ) ).map( ( { contentHtml: _body, product: _product, ...entry } ) => ( { ...entry, path: paths.get( entry.permalink )! } ) );
 	const products = entries.flatMap(entry => {
