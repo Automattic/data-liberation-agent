@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { CatalogBrand, CatalogCategory, StorePage, StructuredContentEntry, StructuredContentSource } from '../platform/types.js';
-
-export const CONTENT_INDEX_SCHEMA = 'data-liberation-agent/content-index/v1';
+import { CONTENT_INDEX_SCHEMA } from './diagnostics/schemas.js';
 
 export interface ContentIndexTerm {
 	name: string;

@@ -1,3 +1,5 @@
+import { CONSENT_BANNER_SCHEMA } from './diagnostics/schemas.js';
+
 export interface ConsentBannerLayout {
   min_width?: number;
   max_width?: number;
@@ -19,7 +21,7 @@ export interface ConsentBannerLayout {
 
 /** Portable consent intent; field names are shared with static-site-importer. */
 export interface ConsentBanner {
-  schema: 'static-site-importer/consent-banner/v1';
+  schema: typeof CONSENT_BANNER_SCHEMA;
   /** Body prose. A leading heading is recorded separately as `title`. */
   text: string;
   title?: string;

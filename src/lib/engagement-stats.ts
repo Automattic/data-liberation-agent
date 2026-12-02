@@ -22,6 +22,7 @@
  * from its document, so a document shared between routes cannot carry another
  * route's numbers.
  */
+import { ENGAGEMENT_STATS_SCHEMA } from './diagnostics/schemas.js';
 
 /** Marks an emptied engagement counter; the value names the provider. */
 export const ENGAGEMENT_STATS_ATTRIBUTE = 'data-blocks-engine-capture-engagement-stats';
@@ -51,8 +52,6 @@ export function markEngagementStats( args: EngagementStats & { attribute: string
 	}
 	return marked;
 }
-
-export const ENGAGEMENT_STATS_SCHEMA = 'blocks-engine-capture/engagement-stats/v1';
 
 /** One route's source counters at capture time. */
 export interface RouteEngagementCounts {

@@ -7,6 +7,7 @@ import { PNG } from 'pngjs';
 import { load } from 'cheerio';
 import { observePage, routeSourceMap } from './check.js';
 import { spreadSample } from '../route-budget.js';
+import { TimeoutError, withTimeout } from '../concurrency.js';
 import { cleanupPolicy, cleanupPolicyForResponse, readSourceCleanup, type CleanupReport } from '../source-cleanup.js';
 import type { LayoutObservation } from './score.js';
 import { isRouteDrift, navigationDocumentUrl, matchClientErrorShell } from '../screenshot/document-integrity.js';
@@ -18,16 +19,25 @@ import { navigateSourceDocument, storeExternalBoundary, boundaryIdentity, type E
 import { lockMainFrameNavigation } from '../screenshot/probe-guards.js';
 import { publicCaptureProfile, replayBrowserIdentity, type CaptureProfile } from '../screenshot/capture-profiles.js';
 import { observeViewportEntrances, collectViewportEntranceStartup } from '../viewport-entrances.js';
+import { observeStylesheetLoadErrors, trackStylesheetLoads, unappliedStylesheets } from '../screenshot/stylesheet-load.js';
 import { watchSourceRuntimeErrors } from '../source-readiness.js';
 import { alignSourceMotion, MOTION_ALIGN_TIMEOUT_MS, observeMotionHold, readPaintedTokens, recordedSourceMotion, type SourceMotion } from '../screenshot/motion-hold.js';
+import { FIDELITY_REFERENCE_SCHEMA, REFERENCE_STAGE_SCHEMA } from '../diagnostics/schemas.js';
 
 /** Upper bound for in-flight source images to settle before the reference is frozen. */
 const MEDIA_READY_TIMEOUT_MS = 10_000;
 /** Upper bound for images whose successful response is still streaming its body. */
 const MEDIA_STREAM_TIMEOUT_MS = 60_000;
+/** Upper bound for the document's linked stylesheets to load before the reference is observed. */
+const STYLESHEET_READY_TIMEOUT_MS = 15_000;
+/** Readiness reason for a reference frozen while a linked stylesheet was unapplied. */
+const SOURCE_STYLESHEETS_UNAPPLIED = 'source stylesheets pending or failed';
+/** Fresh attempts a cell gets after its frozen render lost a linked stylesheet. */
+const STYLESHEET_CELL_RETRIES = 2;
+const REFERENCE_BUDGET_EXCEEDED = 'reference observation exceeded its budget';
 
 export interface ReferenceHandoff {
-	schema: 'blocks-engine-capture/reference-stage/v1';
+	schema: typeof REFERENCE_STAGE_SCHEMA;
 	status: 'pending' | 'complete';
 	captureId: string;
 	sourceUrl: string;
@@ -98,7 +108,7 @@ export interface ReferenceEntry {
 	document?: ReferenceArtifact;
 }
 export interface FidelityReference {
-	schema: 'blocks-engine-capture/fidelity-reference/v1';
+	schema: typeof FIDELITY_REFERENCE_SCHEMA;
 	captureId: string;
 	sourceUrl: string;
 	createdAt: string;
@@ -124,7 +134,7 @@ export function priorFidelityReference( directory: string, sourceUrl: string ): 
 	if ( ! existsSync( path ) ) return undefined;
 	try {
 		const manifest = JSON.parse( readFileSync( path, 'utf8' ) ) as FidelityReference;
-		return manifest.schema === 'blocks-engine-capture/fidelity-reference/v1' && manifest.sourceUrl === sourceUrl && Array.isArray( manifest.entries ) ? manifest : undefined;
+		return manifest.schema === FIDELITY_REFERENCE_SCHEMA && manifest.sourceUrl === sourceUrl && Array.isArray( manifest.entries ) ? manifest : undefined;
 	} catch { return undefined; }
 }
 export function readReferenceArtifact( directory: string, artifact: ReferenceArtifact ): Buffer {
@@ -134,6 +144,31 @@ export function readReferenceArtifact( directory: string, artifact: ReferenceArt
 	const bytes = readFileSync( path );
 	if ( digest( bytes ) !== artifact.sha256 ) throw new Error( `Reference digest mismatch: ${ artifact.path }` );
 	return bytes;
+}
+
+/**
+ * A later stage (media) rewrote a pinned run file from `before` to `after`.
+ * Carry each pin forward only where it held exactly the bytes replaced, so a
+ * file changed by anything else still fails its digest check.
+ */
+export function repinReferenceArtifact( directory: string, path: string, before: string | Buffer, after: string | Buffer ): void {
+	const previous = digest( before );
+	const next = digest( after );
+	if ( previous === next ) return;
+	const repin = ( artifact: ReferenceArtifact | undefined ): boolean => {
+		if ( artifact?.path !== path || artifact.sha256 !== previous ) return false;
+		artifact.sha256 = next;
+		return true;
+	};
+	for ( const name of [ 'reference-stage.json', 'fidelity-reference.json' ] ) {
+		const manifestPath = join( directory, name );
+		if ( ! existsSync( manifestPath ) ) continue;
+		const manifest = JSON.parse( readFileSync( manifestPath, 'utf8' ) ) as { receipt?: ReferenceArtifact; capture?: ReferenceArtifact[] };
+		const changed = [ manifest.receipt, ...( manifest.capture ?? [] ) ].map( repin ).some( Boolean );
+		if ( ! changed ) continue;
+		writeFileSync( `${ manifestPath }.tmp`, `${ JSON.stringify( manifest, null, 2 ) }\n` );
+		renameSync( `${ manifestPath }.tmp`, manifestPath );
+	}
 }
 
 function formSelectCount( html: string ): number {
@@ -153,7 +188,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 	const jobs: ReferenceHandoff['jobs'] = options.handoff?.jobs ?? [];
 	const checkpoint = ( receipt?: ReferenceArtifact ): void => {
 		const state: ReferenceHandoff = {
-			schema: 'blocks-engine-capture/reference-stage/v1', status: 'pending', captureId, sourceUrl, sourceUrls,
+			schema: REFERENCE_STAGE_SCHEMA, status: 'pending', captureId, sourceUrl, sourceUrls,
 			adapterId: options.adapterId, trustedOrigins: options.trustedOrigins, options: { routeScope: options.routeScope, publicUrlsOnly: options.publicUrlsOnly,
 				cleanupPolicy: options.cleanupPolicy, removeSelectors: options.removeSelectors, clientErrorShellSelectors: options.clientErrorShellSelectors, referenceSample: sampleLimit },
 			sampledUrls: [ ...sampledUrls ], cells: [ ...cells.values() ], jobs, entries, receipt: receipt ?? options.handoff?.receipt,
@@ -202,7 +237,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			for ( const [ key, cell ] of cells ) if ( cell.sourceUrl === url ) cells.delete( key );
 			if ( sampleLimit !== undefined && sampledUrls.delete( url ) ) sampledUrls.add( target );
 		},
-		async observe( page: Page, url: string, device: string, errors: readonly string[] = [], browserProfile?: ReferenceEntry['browserProfile'], profile?: CaptureProfile, expectedBoundary?: ExternalBoundary ): Promise<void> {
+		async observe( page: Page, url: string, device: string, errors: readonly string[] = [], browserProfile?: ReferenceEntry['browserProfile'], profile?: CaptureProfile, expectedBoundary?: ExternalBoundary, budgetMs?: number ): Promise<void> {
 			// A bounded sample leaves unsampled routes without reference evidence:
 			// no cells, no entries, and no reference page or context is opened.
 			if ( ! inSample( url ) ) return;
@@ -222,25 +257,55 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 				checkpoint();
 				return;
 			}
-			const sourceContext = page.context();
-			const browser = sourceContext.browser();
-			// Capture resolves the preset before applying explicit context overrides.
-			// References must use that same identity: mobile viewport metadata changes
-			// clientWidth/clientHeight, which key the observed entrance startup poses.
-			const preset = profile?.device ? ( await import( 'playwright' ) ).devices[ profile.device ] : undefined;
-			const identity = preset || profile?.context ? replayBrowserIdentity( { ...preset, ...profile?.context } ) : undefined;
-			let supportsSiblingPages = false;
-			// Playwright exposes convenience ownership by rejecting newPage(). A
-			// preset-screen cell needs a separate context, so it cannot use this page.
-			try {
-				const probe = await sourceContext.newPage();
-				await probe.close();
-				supportsSiblingPages = true;
-			} catch { /* Convenience-owned contexts can only use the caller's page. */ }
-			const observeCell = async ( cell: ReferenceCell ): Promise<void> => {
+			if ( referenceCells.length === 0 ) return;
+			const finished = new Map<ReferenceCell, ReferenceEntry>();
+			const resources = new Map<BrowserContext | Page, Promise<void> | undefined>();
+			let stopped = false;
+			const close = ( resource: BrowserContext | Page ): Promise<void> => {
+				const closing = resources.get( resource ) ?? resource.close().catch( () => {} ).finally( () => { resources.delete( resource ); } );
+				resources.set( resource, closing );
+				return closing;
+			};
+			// Register each acquisition immediately. If it arrives after expiry,
+			// the probe or the cell's finally block closes it instead.
+			const own = <T extends BrowserContext | Page>( resource: T ): T => {
+				resources.set( resource, undefined );
+				return resource;
+			};
+			const publish = ( reason: string ) => {
+				for ( const cell of referenceCells ) entries.push( finished.get( cell ) ?? {
+					...cell, device, viewportHeight: 900, readiness: { ready: false, reasons: [ reason ] },
+				} );
+			};
+			if ( budgetMs !== undefined && budgetMs < 1 ) {
+				publish( REFERENCE_BUDGET_EXCEEDED );
+				return;
+			}
+			let unfinishedReason = 'reference observation requires an independent page';
+			const observeCells = async () => {
+				const sourceContext = page.context();
+				const browser = sourceContext.browser();
+				// Capture resolves the preset before applying explicit context overrides.
+				// References must use that same identity: mobile viewport metadata changes
+				// clientWidth/clientHeight, which key the observed entrance startup poses.
+				const preset = profile?.device ? ( await import( 'playwright' ) ).devices[ profile.device ] : undefined;
+				const identity = preset || profile?.context ? replayBrowserIdentity( { ...preset, ...profile?.context } ) : undefined;
+				if ( stopped ) return;
+				// Bounded observation must never borrow (and potentially strand) the capture page.
+				const independentContexts = budgetMs !== undefined && browser && profile;
+				let supportsSiblingPages = Boolean( independentContexts );
+				// Playwright exposes convenience ownership by rejecting newPage().
+				if ( ! independentContexts ) {
+					try {
+						const probe = own( await sourceContext.newPage() );
+						await close( probe );
+						supportsSiblingPages = true;
+					} catch { /* Convenience-owned contexts can only use the caller's page. */ }
+				}
+				if ( stopped || ( budgetMs !== undefined && ! supportsSiblingPages ) ) return;
+				const observeCell = async ( cell: ReferenceCell ): Promise<ReferenceEntry> => {
 					const viewport = cell.viewport;
 					const entry: ReferenceEntry = { sourceUrl: url, viewport, viewportHeight: 900, device, profile: device, context: identity, state: 'baseline', readiness: { ready: false, reasons: [] } };
-					entries.push( entry );
 					let referencePage: Page | undefined;
 					let ownedResource: BrowserContext | Page | undefined;
 					let stopImageRequests: (() => void) | undefined;
@@ -269,10 +334,13 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							// Page.setViewportSize resets screen even on an explicitly screened
 							// device context. Give every reference cell its own context at the
 							// target viewport; session state stays runtime-only, never in entry.
-							const referenceContext = await browser.newContext( { ...identity, viewport: { width: viewport, height: 900 },
-								storageState: await sourceContext.storageState(), ignoreHTTPSErrors: true,
-							} );
+							const storageState = await sourceContext.storageState();
+							if ( stopped ) return entry;
+							const referenceContext = own( await browser.newContext( { ...identity, viewport: { width: viewport, height: 900 },
+								storageState, ignoreHTTPSErrors: true,
+							} ) );
 							ownedResource = referenceContext;
+							if ( stopped ) return entry;
 							await installProbeIntrinsics( referenceContext );
 							await referenceContext.addInitScript( "if(typeof globalThis.__name==='undefined')globalThis.__name=function(fn){return fn;};" );
 							referencePage = await referenceContext.newPage();
@@ -282,18 +350,23 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							// contexts borrow serially; after sibling support is proven,
 							// acquisition failures stay per-cell rather than borrowing concurrently.
 							referencePage = supportsSiblingPages ? await sourceContext.newPage() : page;
-							if ( supportsSiblingPages ) { ownedResource = referencePage; observePageTraffic( referencePage, options.telemetryRequest ); }
+							if ( supportsSiblingPages ) {
+								ownedResource = own( referencePage );
+								if ( stopped ) return entry;
+								observePageTraffic( referencePage, options.telemetryRequest );
+							}
 							await referencePage.setViewportSize( { width: viewport, height: 900 } );
 						}
 						if (expectedBoundary) {
 							const navigation = await navigateSourceDocument(referencePage, url, {publicUrlsOnly: options.publicUrlsOnly, routeScope: options.routeScope ?? expectedBoundary.routeScope});
+							if ( stopped ) return entry;
 							if (!navigation.boundary || !browserProfile) throw new Error('Reference external boundary or browser profile unproven');
 							entry.outcome = storeExternalBoundary(directory, navigation.boundary, viewport, browserProfile);
 							if (boundaryIdentity(entry.outcome) !== boundaryIdentity(expectedBoundary)) throw new Error('Reference external outcome disagrees with capture');
 							entry.browserProfile = browserProfile;
 							entry.readiness.reasons.push(...errors);
 							entry.readiness.ready = entry.readiness.reasons.length === 0;
-							return;
+							return entry;
 						}
 						// Only completed browser image requests prove settled HTTP breakage.
 						// A response alone is insufficient: its body may still fail in transit.
@@ -324,7 +397,13 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							referencePage!.off( 'requestfinished', imageFinished );
 							referencePage!.off( 'requestfailed', imageFailed );
 						};
+						// A borrowed capture page already tracks its own stylesheet loads.
+						if ( referencePage !== page ) {
+							await referencePage.addInitScript( observeStylesheetLoadErrors );
+							trackStylesheetLoads( referencePage );
+						}
 						await options.initializePage?.(referencePage);
+						if ( stopped ) return entry;
 						runtimeErrors = await watchSourceRuntimeErrors( referencePage );
 						referencePage.on( 'crash', rendererCrash );
 						await referencePage.addInitScript( observeViewportEntrances );
@@ -348,6 +427,9 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						entry.deviceScaleFactor = await referencePage.evaluate( () => window.devicePixelRatio );
 						entry.browserProfile = browserProfile;
 						if ( ! browserProfile ) entry.readiness.reasons.push( 'source browser profile unproven' );
+						// Observation measures computed styles: a sheet still loading (or one
+						// whose request failed) would freeze the unstyled document as the source.
+						await unappliedStylesheets( referencePage, STYLESHEET_READY_TIMEOUT_MS );
 						const observation = await observePage( referencePage, url, viewport, 0, null, referencePolicy, async () => {
 							await applyCaptureRemovals( referencePage!, { removeSelectors: options.removeSelectors, prepare: options.prepareCapture, ctx: { url, viewport: device } } );
 							// Scrolling and adapter preparation can swap a decoded image's
@@ -406,6 +488,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						if ( ! entry.readiness.fontsReady ) entry.readiness.reasons.push( 'source fonts pending or failed' );
 						const stem = `${ digest( url ).slice( 0, 24 ) }-${ digest( device ).slice( 0, 12 ) }-${ viewport }`;
 						entry.viewportMeta = await referencePage.evaluate( () => document.querySelector( 'meta[name="viewport"]' )?.getAttribute( 'content' ) ?? undefined );
+						if ( stopped ) return entry;
 						entry.observation = store( `${ stem }.json`, JSON.stringify( observation ) );
 						const stability = await settleDocument( referencePage, 'reference-admission', { quietMs: 500, timeoutMs: 5_000, animations: true } );
 						if ( stability.reason !== 'quiet' ) entry.readiness.reasons.push( 'source document did not settle' );
@@ -415,17 +498,26 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						const motion = await alignSourceMotion( referencePage, capturedMotion, paintedEarlier );
 						releaseMotion = motion.release;
 						if ( motion.disagreement.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], `source motion disagrees with capture after ${ MOTION_ALIGN_TIMEOUT_MS / 1000 }s: ${ motion.disagreement.slice( 0, 5 ).join( ', ' ) }` ];
+						const unapplied = await unappliedStylesheets( referencePage, 0 );
+						if ( unapplied.length ) {
+							entry.readiness.reasons.push( SOURCE_STYLESHEETS_UNAPPLIED );
+							entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...unapplied.slice( 0, 10 ).map( href => `source stylesheet pending or failed: ${ href }` ) ];
+						}
 						const html = await referencePage.content();
 						const shell = matchClientErrorShell( html, options.clientErrorShellSelectors );
 						if ( shell ) entry.readiness.reasons.push( `source client error shell: ${ shell }` );
 						if ( isRouteDrift( referencePage.url(), navigationUrl ) && ! entry.readiness.reasons.includes( 'source route drift' ) ) entry.readiness.reasons.push( 'source route drift' );
+						const screenshot = await captureViewportScreenshot( referencePage );
+						if ( stopped ) return entry;
 						entry.document = store( `${ stem }.html`, html );
-						entry.screenshot = store( `${ stem }.png`, await captureViewportScreenshot( referencePage ) );
+						entry.screenshot = store( `${ stem }.png`, screenshot );
 						// CDP's beyond-viewport capture can temporarily change the mobile
 						// layout viewport. Bind startup evidence to the measured baseline,
 						// not the screenshot compositor's transient canvas.
 						await collectViewportEntranceStartup( referencePage, page );
-						entry.fullPageScreenshot = store( `${ stem }-full.png`, await captureFullPageScreenshot( referencePage, stability.excludedMotion ) );
+						const fullPageScreenshot = await captureFullPageScreenshot( referencePage, stability.excludedMotion );
+						if ( stopped ) return entry;
+						entry.fullPageScreenshot = store( `${ stem }-full.png`, fullPageScreenshot );
 						recordRuntimeErrors();
 						entry.readiness.ready = entry.readiness.reasons.length === 0;
 					} catch ( error ) {
@@ -434,16 +526,46 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// Idempotent: a failed cell still reports its runtime errors.
 						recordRuntimeErrors();
 						stopImageRequests?.();
-						await releaseMotion?.();
-						try { await releaseNavigation?.(); }
-						finally {
+						try {
+							await releaseMotion?.();
+							await releaseNavigation?.();
+						} finally {
 							referencePage?.off( 'crash', rendererCrash );
-							await ownedResource?.close().catch( () => {} );
+							if ( ownedResource ) await close( ownedResource );
+						}
+					}
+					return entry;
+				};
+				// A transient stylesheet failure is the session's, not the source's:
+				// observe the cell again rather than freeze (or withhold) an unstyled render.
+				const observeStyledCell = async ( cell: ReferenceCell ): Promise<void> => {
+					for ( let attempt = 0; ! stopped; attempt++ ) {
+						const entry = await observeCell( cell );
+						if ( stopped ) return;
+						if ( attempt >= STYLESHEET_CELL_RETRIES || ! entry.readiness.reasons.includes( SOURCE_STYLESHEETS_UNAPPLIED ) ) {
+							finished.set( cell, entry );
+							return;
 						}
 					}
 				};
-			if ( supportsSiblingPages ) await Promise.all( referenceCells.map( observeCell ) );
-			else for ( const cell of referenceCells ) await observeCell( cell );
+				if ( supportsSiblingPages ) await Promise.all( referenceCells.map( observeStyledCell ) );
+				else for ( const cell of referenceCells ) await observeStyledCell( cell );
+			};
+			if ( budgetMs === undefined ) {
+				await observeCells();
+			} else {
+				// Reserve a small slice for closing Chromium resources. A wedged close
+				// must not hold the route either, but the close requests stay in flight.
+				const closeMs = Math.min( 500, budgetMs / 4 );
+				try {
+					await withTimeout( observeCells(), budgetMs - closeMs, 'reference observation' );
+				} catch ( error ) {
+					stopped = true;
+					unfinishedReason = error instanceof TimeoutError && error.label === 'reference observation' ? REFERENCE_BUDGET_EXCEEDED : String( error );
+					await withTimeout( Promise.all( [ ...resources.keys() ].map( close ) ), closeMs, 'reference resource close' ).catch( () => {} );
+				}
+			}
+			publish( unfinishedReason );
 		},
 		checkpoint,
 		incompleteSavedProfile( url: string, profile: CaptureProfile, htmlPath: string ): boolean {
@@ -496,7 +618,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			const unfrozenRoutes = scopeSourceUrls.filter( url => ! sampledUrls.has( url ) ).length;
 			if ( sampleLimit !== undefined && unfrozenRoutes > 0 ) unknowns.push( `${ unfrozenRoutes } of ${ scopeSourceUrls.length } routes have no frozen reference because the caller bounded the reference sample.` );
 			const manifest: FidelityReference = {
-				schema: 'blocks-engine-capture/fidelity-reference/v1', captureId, sourceUrl, createdAt: new Date().toISOString(),
+				schema: FIDELITY_REFERENCE_SCHEMA, captureId, sourceUrl, createdAt: new Date().toISOString(),
 				receipt: { path: relative( directory, receiptPath ), sha256: digest( receiptBytes ) }, capture: files,
 				scope: { sourceUrls: scopeSourceUrls, widths: cells.size ? [ ...new Set( [ ...cells.values() ].map( cell => cell.viewport ) ) ].sort( ( a, b ) => a - b ) : [ ...REFERENCE_WIDTHS ], states: [ 'baseline' ], cells: [ ...cells.values() ],
 					...( sampleLimit !== undefined ? { referenceSample: sampleLimit } : {} ), unknowns },

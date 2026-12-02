@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { CapturedComponent } from './screenshot/component-states.js';
+import { CAPTURED_INTERACTIONS_SCHEMA } from './diagnostics/schemas.js';
+import type { Registered } from './diagnostics/codes.js';
 
-export const CAPTURED_INTERACTIONS_SCHEMA = 'blocks-engine-capture/captured-interactions/v3';
 export interface ComponentReference { ref: string }
 export interface ComponentPage {
 	schema?: string;
@@ -53,7 +54,7 @@ export function resolveInteractionComponents<T extends ComponentPage>(report: {
 	pages?: T[];
 	sharedComponents?: Record<string, CapturedComponent>;
 }) {
-	const diagnostics: Array<{ code: 'unresolved_component_ref'; sourceUrl?: string; componentIndex: number; ref: string }> = [];
+	const diagnostics: Array<{ code: Registered<'unresolved_component_ref'>; sourceUrl?: string; componentIndex: number; ref: string }> = [];
 	const pages = (report.pages ?? []).map((page): Omit<T, 'components'> & { components: CapturedComponent[] } => ({
 		...page,
 		components: (page.components ?? []).flatMap((component, componentIndex): CapturedComponent[] => {

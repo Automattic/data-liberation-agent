@@ -110,6 +110,28 @@ or unrelated stylesheet boundary cannot override this declaration. Undeclared
 legacy captures retain their existing assembly and do not gain a claim of measured
 device selection.
 
+### Responsive strategy decision table
+
+[`RESPONSIVE_DECISION_TABLE`](../src/lib/responsive-strategy/decisions.ts) is
+ordered within each stage: the first matching rule wins. Capture and export
+supply facts and execute the verdict. A later stage can use evidence that was
+not available to an earlier one; in particular, the capture mode is not a
+promise about how many documents export will ship.
+
+| Stage | Precedence and result |
+|---|---|
+| Site gate | An explicit request wins. Otherwise adapter-declared device documents, a failed entrypoint probe, or different or unavailable server HTML keep the site `dual`. Matching server HTML permits route-local `reflow-only`. |
+| Route check | A covering rendered proof or an alike failure can avoid a second document. Otherwise a failed check, different or unavailable server HTML, or missing structure keeps the route `dual`. Body-class and keyed runtime-style differences take precedence over DOM equivalence. A DOM difference can still reflow if export treats the documents as equivalent. Other dual or failed checks retry once unless the recheck already confirmed the identity difference. |
+| Width and middle capture | For dual routes served matching HTML, probe above stylesheet boundaries. The first non-phone rendering sets the switch; if it is not the desktop rendering, probe for where that middle rendering ends. Capture a middle profile only when the range is bounded and the desktop/phone pair is being captured. |
+| Fluid learning | Learn only when capturing new HTML with learning enabled. Desktop runs the viewport-class sweep before geometry; other profiles learn geometry alone. Explicit ladders are sampled as given. Adaptive sweeps use the phone or bounded middle band when known, and the full ladder for desktop, which may ship at every width. |
+| Export width and middle | Device selection bypasses width selection. Otherwise use the observed adapter width, then the probed switch, then the phone width for identity-specific server HTML, then the measured canvas floor, then the phone/stylesheet fallback. A matching, bounded middle range with a captured document ships in its own wrapper; an observed range that cannot ship records `responsive_layout_uncaptured`. |
+| Export assembly | No phone capture or a deficient shell ships only the substantive document. For a pair, a source phone-only class gate binds the portable render. Otherwise a raw collapse reuses the raw analysis before normalization; a source dual or middle range uses the portable pair. Missing bodies cannot form a dual render, and valid middle documents never collapse. Native effects, root-state interactions and native cascade constraints keep a pair structural; equivalence and identity reconciliation can collapse it. Node correspondence is attempted only on the portable pair. |
+
+The strategy table supplies the existing receipt reasons (`deviceMode` and
+`responsiveVariants`) and the middle-layout diagnostic reason and code. A rule
+ID is internal to the table, not a new receipt field. Each rule has a case in
+the browser-free decision test.
+
 ### Middle width ranges
 
 Width selection is not limited to two documents. When a dual route's phone

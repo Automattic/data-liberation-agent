@@ -5,6 +5,14 @@
 // layout-geometry-facts.ts (structural reads, the real wrapper removal and
 // identity marks) and every decision is in layout-geometry-decisions.ts; this
 // driver runs them in order, deciding in Node between evaluates.
+//
+// The facts module holds the wrapper list on one in-page probe and writes the
+// `data-blocks-engine-capture-geometry-id` marks. The decisions module owns
+// eligibility, the removal verdict, identities and omission counts
+// (browser-free table test). Removals run in batches no larger than the
+// observations still allowed, so no wrapper moves that a one-at-a-time pass
+// would not move. `layout-geometry-realm.test.ts` runs it through the probe
+// realm.
 
 import type { JSHandle, Page } from 'playwright';
 import { orElse } from '../failure-class.js';
@@ -31,6 +39,7 @@ import {
 } from './layout-geometry-facts.js';
 import type { GeometryCapture } from './layout-geometry-proof.js';
 import type { Viewport } from './types.js';
+import { LAYOUT_GEOMETRY_CAPTURE_SCHEMA } from '../diagnostics/schemas.js';
 
 /** Wrappers whose structure is read per evaluate. */
 const WRAPPER_READ_BATCH = 128;
@@ -99,7 +108,7 @@ export async function captureLayoutGeometry( page: Page, viewport: Viewport ): P
 		}
 		await flush();
 		await page.evaluate( settleLayoutGeometryFrames );
-		return { schema: 'blocks-engine-capture/layout-geometry-capture/v1', observations, omissions: foldGeometryOmissions( verdicts ) };
+		return { schema: LAYOUT_GEOMETRY_CAPTURE_SCHEMA, observations, omissions: foldGeometryOmissions( verdicts ) };
 	} finally {
 		await probe.dispose().catch( orElse( undefined ) );
 	}

@@ -6,7 +6,7 @@ import { Session } from 'node:inspector/promises';
 import { chromium, devices, type Page } from 'playwright';
 import * as cheerio from 'cheerio';
 import { exportWebsiteCapture } from './capture-export.js';
-import { startStaticServer } from './replicate/local-site/static-server.js';
+import { startStaticServer } from './static-server.js';
 import { assembleDeviceDocuments, installDeviceSelection, type DeviceDocumentSelection } from './document-selection.js';
 
 const directories: string[] = [];

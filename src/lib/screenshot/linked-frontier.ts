@@ -5,9 +5,10 @@ import { ROUTE_OMITTED_BY_BUDGET, routeBudgetReason } from '../route-budget.js';
 import type { CanonicalRouteAlias } from '../route-aliases.js';
 import { actionUrlExclusion, platformRuntimeExclusion } from '../url/action-url.js';
 import { isNonDocumentUrl } from '../extraction/sitemap.js';
+import type { DiagnosticCode } from '../diagnostics/codes.js';
 
 /** A link target that names a resource, never a page: owned by media or resource acquisition, not route capture. */
-export const NON_DOCUMENT_URL = 'non_document_url';
+export const NON_DOCUMENT_URL = 'non_document_url' as const satisfies DiagnosticCode;
 
 export interface LinkedPageLimits {
 	maxPages?: number;
@@ -16,7 +17,7 @@ export interface LinkedPageLimits {
 	timeoutMs?: number;
 }
 export interface FrontierDiagnostic {
-	code: string;
+	code: DiagnosticCode;
 	url: string;
 	reason: string;
 }
@@ -126,7 +127,7 @@ export class LinkedFrontier {
 		return true;
 	}
 
-	private omit(url: string, code: string, reason: string): void {
+	private omit(url: string, code: DiagnosticCode, reason: string): void {
 		if (!this.diagnostics.some(row => row.url === url && row.code === code)) this.diagnostics.push({code, url, reason});
 	}
 

@@ -23,6 +23,7 @@ import { SOURCE_DOCUMENT_MAX_BYTES } from './source-document-policy.js';
 import { documentRequestUrl } from './url/route-key.js';
 import { routeInScope } from './url/route-scope.js';
 import { isRouteDrift } from './screenshot/document-integrity.js';
+import type { DiagnosticCode } from './diagnostics/codes.js';
 
 export const ROUTE_ALIAS_LIMITS = {
 	/** Requests in flight at once, as in rendered inspection (#746). */
@@ -32,7 +33,7 @@ export const ROUTE_ALIAS_LIMITS = {
 } as const;
 
 /** Discovery diagnostic code for a route skipped because its canonical is another inventory route. */
-export const ROUTE_ALIAS_CANONICAL = 'route_alias_canonical';
+export const ROUTE_ALIAS_CANONICAL = 'route_alias_canonical' as const satisfies DiagnosticCode;
 
 export interface CanonicalRouteAlias {
 	/** The inventory route that was skipped. */

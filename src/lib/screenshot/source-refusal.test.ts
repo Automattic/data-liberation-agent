@@ -63,3 +63,42 @@ it( 'bounds requests after a persistent cross-route refusal, but preserves healt
 		}
 	}
 }, 180_000 );
+
+it( 'waits out an open throttle episode before retrying a challenged document', async () => {
+	// A source behind a bot challenge: every document answers 429 with
+	// cf-mitigated: challenge (no Retry-After) for 10 s, then serves again.
+	let challengeEndsAt = 0;
+	let challenged = 0;
+	const server = createServer( ( request, response ) => {
+		if ( request.url?.includes( 'liberation-absent-' ) ) { response.writeHead( 404 ); response.end(); return; }
+		challengeEndsAt ||= Date.now() + 10_000;
+		if ( Date.now() < challengeEndsAt ) {
+			challenged++;
+			response.writeHead( 429, { 'content-type': 'text/html', 'cf-mitigated': 'challenge' } );
+			response.end( '<!doctype html><html><body>Just a moment...</body></html>' );
+			return;
+		}
+		response.writeHead( 200, { 'content-type': 'text/html' } );
+		response.end( '<!doctype html><html><head><title>Fixture</title></head><body><main><h1>Local route</h1><p>A neutral capture fixture with stable content.</p></main></body></html>' );
+	} );
+	await new Promise<void>( resolve => server.listen( 0, '127.0.0.1', resolve ) );
+	const origin = `http://127.0.0.1:${ ( server.address() as { port: number } ).port }`;
+	const outputDir = join( process.cwd(), '.tmp-test', 'source-refusal-challenge' );
+	await mkdir( outputDir, { recursive: true } );
+	try {
+		const result = await captureScreenshots( {
+			governors: new SourceRequestGovernors( { recoveryWindowMs: 12_000 } ),
+			urls: [ `${ origin }/`, `${ origin }/route-1` ],
+			outputDir, concurrency: 2, viewports: [ { id: 'desktop', width: 900, height: 600 } ],
+			learnFluid: false, referenceWidths: [],
+		} );
+		expect( result.routeDiagnostics ?? [] ).not.toContainEqual( expect.objectContaining( { code: 'source_blocked_client' } ) );
+		expect( result.captured ).toBe( 2 );
+		// The entry's first probe and one load per route; no retry inside the challenge.
+		expect( challenged ).toBe( 3 );
+	} finally {
+		server.closeAllConnections();
+		await new Promise<void>( resolve => server.close( () => resolve() ) );
+		await rm( outputDir, { recursive: true, force: true } );
+	}
+}, 60_000 );

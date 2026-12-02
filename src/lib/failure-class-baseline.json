@@ -48,15 +48,6 @@
 			"throw new Error( 'Runtime route limit must be an integer from 0 to 50' )": 1,
 			"throw new Error( `Platform ${ platform.id } has no HTTP acquisition profile` )": 1
 		},
-		"src/lib/capture.ts": {
-			"throw new Error( \"referenceSample must be a positive integer or 'all'\" )": 1,
-			"throw new Error( 'HTTP capture options require HTTP acquisition' )": 1,
-			"throw new Error( 'Source URL is outside its adapter route scope' )": 1,
-			"throw new Error( 'Unknown capture acquisition mode' )": 1,
-			"throw new IncompleteCaptureError( result )": 2,
-			"throw new UnsupportedCapturePlatformError( `No adapter available for platform: ${ detection.platform }` )": 1,
-			"throw new UnsupportedCapturePlatformError( `Platform ${ adapter.id } has no HTTP acquisition profile` )": 1
-		},
 		"src/lib/document-selection.ts": {
 			"throw new Error( 'Default device document was not captured' )": 1,
 			"throw new Error( `Device document ${ key } has no unique viewport metadata` )": 1
@@ -205,7 +196,7 @@
 			"throw new Error( `Portable motion route was not captured: ${ route }` )": 1,
 			"throw new Error( `Portable motion script missing or changed: ${ script.path }` )": 1
 		},
-		"src/lib/replicate/css-scope.ts": {
+		"src/lib/css-scope.ts": {
 			"throw error": 5
 		},
 		"src/lib/resume-state/faultpoint.ts": {
@@ -286,22 +277,6 @@
 		"src/lib/screenshot/route-admission.ts": {
 			"throw new Error( 'Capture memory admission: runtime available memory is invalid' )": 1,
 			"throw new Error( `Capture memory admission: no available memory at the one-route floor (limit=${ memoryLimit }, observedWorkingSet=${ observedWorkingSet })` )": 1
-		},
-		"src/lib/screenshot/screenshotter.ts": {
-			"throw new Error( 'Duplicate source capture profile' )": 1,
-			"throw new Error( `Duplicate source capture profile: ${ profile.id }` )": 1,
-			"throw new Error( `Source profile ${ viewport.id } redirected to another document; identity was not captured` )": 1,
-			"throw new Error( `Unknown source device profile: ${ viewport.device }` )": 1,
-			"throw new Error('Source URL is outside its adapter route scope')": 1
-		},
-		"src/lib/screenshot/site-analysis.ts": {
-			"throw new Error('analyzePage: bad shape')": 1,
-			"throw new Error('analyzePage: breakpoints shape')": 1,
-			"throw new Error('analyzePage: breakpoints.minWidth / maxWidth must be arrays')": 1,
-			"throw new Error('analyzePage: cssVariables must be an array when present')": 1,
-			"throw new Error('analyzePage: metadata shape')": 1,
-			"throw new Error('analyzePage: palette must be array')": 1,
-			"throw new Error('analyzePage: typography shape')": 1
 		},
 		"src/lib/screenshot/typed-search-capture.ts": {
 			"throw new Error( 'Empty-state content depends on query or category' )": 1,

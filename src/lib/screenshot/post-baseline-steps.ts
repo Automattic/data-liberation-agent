@@ -18,6 +18,7 @@ import { probeScriptedLinks, SCRIPTED_LINK_BUDGET_MS } from './scripted-links.js
 import { captureSelectableSetStates } from './selectable-set-capture.js';
 import { captureTypedSearchStates } from './typed-search-capture.js';
 import type { Viewport } from './types.js';
+import { INTERACTION_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
 export interface PostBaselineState {
 	chrome?: ChromeReuse;
@@ -67,7 +68,7 @@ export function retainPartialPostBaseline( c: PostBaselineContext ): void {
 	const s = c.state;
 	if ( s.promoted ) return;
 	if ( ! s.interactions ) {
-		s.interactions = { schema: 'blocks-engine-capture/interaction-states/v2', sourceUrl: c.url, viewport: { width: c.viewport.width, height: c.viewport.height }, capturedAt: new Date().toISOString(), states: [ ...( s.chrome?.states ?? [] ) ] };
+		s.interactions = { schema: INTERACTION_STATES_SCHEMA, sourceUrl: c.url, viewport: { width: c.viewport.width, height: c.viewport.height }, capturedAt: new Date().toISOString(), states: [ ...( s.chrome?.states ?? [] ) ] };
 	}
 	if ( ! s.interactions.components ) {
 		s.interactions.components = popupComponents( s.interactions.states, s.components.length ? s.components : s.collections );
@@ -141,7 +142,7 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		if ( c.state.chrome?.states.length ) c.state.interactions.states.push( ...c.state.chrome.states );
 		c.state.chromeProbed.dialogs = true;
 	}, partial: c => {
-		c.state.interactions = { schema: 'blocks-engine-capture/interaction-states/v2', sourceUrl: c.url, viewport: { width: c.viewport.width, height: c.viewport.height }, capturedAt: new Date().toISOString(), states: [] };
+		c.state.interactions = { schema: INTERACTION_STATES_SCHEMA, sourceUrl: c.url, viewport: { width: c.viewport.width, height: c.viewport.height }, capturedAt: new Date().toISOString(), states: [] };
 		if ( c.state.chrome?.states.length ) c.state.interactions.states.push( ...c.state.chrome.states );
 	} } ),
 	step( { id: 'shared-chrome', bound: 'probe-budget', guard: 'read-only', when: phoneOnlyChrome, run: async c => {

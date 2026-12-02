@@ -6,6 +6,8 @@ import { isSourcePromotion } from './source-cleanup.js';
 import { portableFormAction } from './url/form-action.js';
 import { portableVisualIframeWidth } from './visual-iframe-geometry.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
+import { RUNTIME_OWNED_REGIONS_SCHEMA } from './diagnostics/schemas.js';
+import type { DiagnosticCode } from './diagnostics/codes.js';
 
 /** Captured page HTML preparation shared by route collection and export rendering. */
 const MAX_DECLARATIVE_FORM_EMBEDS = 32;
@@ -43,9 +45,8 @@ export const RUNTIME_OWNER_ATTRIBUTE = 'data-blocks-engine-capture-runtime-owner
 /** Capture-time stamps the marker and its evidence are projected from. */
 const RUNTIME_OWNER_SCRIPT_ATTRIBUTE = 'data-blocks-engine-capture-runtime-owner-script';
 const RUNTIME_OWNER_DATA_ATTRIBUTE = 'data-blocks-engine-capture-runtime-owner-data';
-export const RUNTIME_OWNED_REGIONS_SCHEMA = 'blocks-engine-capture/runtime-owned-regions/v1';
 export const RUNTIME_OWNED_REGIONS_EVIDENCE_KEY = 'runtime-owned-regions';
-export const THIRD_PARTY_RUNTIME_REGION_MARKED = 'third_party_runtime_region_marked';
+export const THIRD_PARTY_RUNTIME_REGION_MARKED = 'third_party_runtime_region_marked' as const satisfies DiagnosticCode;
 const MAX_RUNTIME_OWNED_REGIONS = 32;
 const MAX_RUNTIME_OWNER_DATA_ATTRIBUTES = 32;
 const RUNTIME_STAMP_ATTRIBUTES = [ 'siq_id' ];
@@ -217,12 +218,12 @@ export function normalizedDeclarativeFormEmbeds( html: string ): string {
 	return $.html();
 }
 
-export function safeCapturedPageHtml( html: string, embeddedSources: ReadonlySet<string> = new Set(), pageUrl?: string ): { html: string; sourceData: SourceDataScript[]; diagnostics: Array<{ code: string; reason: string }> } {
+export function safeCapturedPageHtml( html: string, embeddedSources: ReadonlySet<string> = new Set(), pageUrl?: string ): { html: string; sourceData: SourceDataScript[]; diagnostics: Array<{ code: DiagnosticCode; reason: string }> } {
 	const $ = cheerio.load( html );
 	// Relative form actions resolve against the document base, which is removed below.
 	const baseUrl = documentBaseUrl( $( 'base[href]' ).first().attr( 'href' ), pageUrl );
 	const sourceData: SourceDataScript[] = [];
-	const diagnostics: Array<{ code: string; reason: string }> = [];
+	const diagnostics: Array<{ code: DiagnosticCode; reason: string }> = [];
 	let sourceEvidenceScriptCount = 0;
 	let jsonLdScriptCount = 0;
 	const runtimeOwned = projectRuntimeOwnedRegions( $ );
@@ -315,7 +316,7 @@ export function safeCapturedPageHtml( html: string, embeddedSources: ReadonlySet
 			$( element ).remove();
 		}
 	} );
-	const formActionDiagnostics = new Map< string, { code: string; reason: string } >();
+	const formActionDiagnostics = new Map< string, { code: DiagnosticCode; reason: string } >();
 	// Runtime residue that renders nothing: a third-party runtime's random
 	// per-load stamp (Zoho SalesIQ's `siq_id="autopick_…"` on every form) and a
 	// style attribute a script emptied. Left in place, either makes one page's
@@ -385,7 +386,7 @@ export function safeCapturedPageHtml( html: string, embeddedSources: ReadonlySet
  * itself is removed with every other script, so provenance is data only.
  * Malformed stamps are dropped without a marker.
  */
-function projectRuntimeOwnedRegions( $: cheerio.CheerioAPI ): { regions: RuntimeOwnedRegion[]; diagnostics: Array< { code: string; reason: string } > } {
+function projectRuntimeOwnedRegions( $: cheerio.CheerioAPI ): { regions: RuntimeOwnedRegion[]; diagnostics: Array< { code: DiagnosticCode; reason: string } > } {
 	const regions = new Map< string, RuntimeOwnedRegion >();
 	$( `[${ RUNTIME_OWNER_SCRIPT_ATTRIBUTE }]` ).each( ( _index, element ) => {
 		const node = $( element );

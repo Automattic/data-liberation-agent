@@ -1,7 +1,7 @@
 
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
-import { capturePageHtml } from './screenshotter.js';
+import { capturePageHtml } from './page-serialization.js';
 
 // Visual-iframe evidence only records https sources, so the bug (an empty src
 // resolving to the document's own URL) only shows on an https document.

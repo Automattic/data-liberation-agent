@@ -1,3 +1,4 @@
+import { decideResponsiveStrategy } from './responsive-strategy/decisions.js';
 import { createHash } from 'node:crypto';
 import { buildEquivalentClassRenames, renameClassTokensInDocument } from './build-equivalent-classes.js';
 import { mergeViewportEntranceStates, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
@@ -9,10 +10,10 @@ import type { AnyNode, Element } from 'domhandler';
 import { escapeHtmlAttr } from './html-escape.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
 import { appendScrollDrivenAnimations } from './scroll-driven-animations.js';
-import { cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './replicate/css-scope.js';
+import { cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './css-scope.js';
 import { FLUID_RULES_STYLE_ATTRIBUTE } from './screenshot/fluid-capture.js';
 import { documentElementTags } from './screenshot/document-integrity.js';
-import { VIEWPORT_CLASS_PREFIX, VIEWPORT_CLASS_RULES_ATTRIBUTE } from './screenshot/viewport-class-states.js';
+import { VIEWPORT_CLASS_PREFIX, VIEWPORT_CLASS_RULES_ATTRIBUTE, VIEWPORT_CLASS_SOURCE_ATTRIBUTE } from './screenshot/viewport-class-states.js';
 import { isElementNode, isYuiRuntimeId } from './html-nodes.js';
 import { CONSENT_OVERLAY_DIALOG_SELECTOR, CONSENT_VENDOR_RE, isConsentOverlayRoot } from './consent-overlay.js';
 import {
@@ -24,6 +25,7 @@ import {
 	isUnstableResponsiveId,
 	learnedTransformSelectors,
 	placeholderLinkSide,
+	reconcileTruncatedText,
 	RESPONSIVE_DESKTOP_ONLY_CLASS,
 	RESPONSIVE_MOBILE_ONLY_CLASS,
 	RESPONSIVE_PROJECTION_CLASS_PREFIX,
@@ -41,6 +43,16 @@ import {
  * when that different pair is what ships. A pair neither the structural
  * signature nor stable ids reconcile is reconciled by node correspondence on
  * the portable pair that ships (#1034 point 5).
+ *
+ * A raw collapse is rendered from that same raw analysis. A raw structural dual
+ * is assembled from the already-normalized portable pair, and that emitted
+ * analysis — not a second look at the source pair — is what the receipt
+ * records. Portable rendering stays ordered around the choice: dual inputs are
+ * already normalized; a raw collapse is normalized after assembly. A missing
+ * body ships the desktop document alone and records that, even when the source
+ * pair had a binding gate. Middle width-range documents (`portableMiddleHtml`)
+ * always take the structural dual path and ship as further wrappers between the
+ * mobile and desktop documents, never collapsed.
  */
 
 /**
@@ -269,8 +281,6 @@ export interface ResponsiveVariantEvidence {
 type ResponsivePairRole = 'source' | 'emitted';
 
 interface ResolvedResponsivePair {
-	role: ResponsivePairRole;
-	missingBody: boolean;
 	gate?: string;
 	/** Reused when this same pair is rendered. Not applied to a different pair. */
 	merge?: ViewportTreeReconciliation;
@@ -466,6 +476,56 @@ export function identitySubsetMerge(
 	const learnedTransforms = learnedTransformSelectors( desktopHtml );
 	const mobileBody = responsiveBodyContent( mobileHtml );
 	if ( desktopBody === undefined || mobileBody === undefined ) return undefined;
+	const indexed = indexResponsiveIdentities( desktopBody, mobileBody );
+	const { desktop: { $: $d, ids: desktopIds }, mobile: { $: $m, ids: mobileIds }, identityOf } = indexed;
+	const aliases = responsiveClassAliases( $d, desktopHtml, mobileHtml, deviceKey );
+	const ancestry = reconcileIdentityAncestry( indexed, deviceKey, cannotMerge );
+	if ( ! ancestry ) return undefined;
+	const { shared, sharedIdCount } = ancestry;
+	const islands = placeIdentityIslands( indexed, ancestry, cannotMerge );
+	if ( ! islands ) return undefined;
+	const { classAliases, retainedClassTokens, desktopClassAliases } = aliases;
+	const projection = identityProjection( { indexed, shared, switchWidth, deviceKey, defaultKey, learnedTransforms, aliases } );
+	const { pairChildren, projectPair, state } = projection;
+	const { divergedRoots, deviceInlineRestores, desktopRules, mobileRules } = state;
+	// Chrome no identified component encloses (a builder's navbar) pairs from
+	// <body> down, like the content of a shared component. Device documents
+	// place components by request identity instead, one component at a time.
+	if ( ! deviceKey ) pairChildren( $d( 'body' ), $m( 'body' ), BODY_PATH );
+	for ( const [ id, desktopElement ] of desktopIds ) {
+		const mobileElement = mobileIds.get( id );
+		if ( mobileElement ) projectPair( $d( desktopElement ), $m( mobileElement ), id );
+	}
+	if ( state.incompatibleEntrance ) return cannotMerge( 'Viewport entrance evidence is invalid or incompatible across device documents' );
+	deviceInlineRestores.forEach( restore => restore() );
+	const divergedComponents = splitDivergedComponents( $d, $m, divergedRoots, desktopIds, mobileIds, deviceKey, identityOf );
+	if ( divergedComponents === undefined ) return cannotMerge( 'Divergent component anchor identity or placement cannot be preserved' );
+	$d( '[class]' ).each( ( _index, node ) => {
+		const element = $d( node );
+		const phoneRendered = element.closest( `.${ RESPONSIVE_MOBILE_ONLY_CLASS }` ).length > 0;
+		element.attr( 'class', ( element.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean ).map( ( token ) => ( phoneRendered || ! retainedClassTokens.has( token ) ) ? classAliases.get( token ) ?? token : token ).join( ' ' ) );
+	} );
+	const css =
+		( desktopRules.length > 0
+			? `@media(min-width:${ switchWidth + 1 }px){${ desktopRules.join( '' ) }}`
+			: '' ) +
+		( mobileRules.length > 0 ? `@media(max-width:${ switchWidth }px){${ mobileRules.join( '' ) }}` : '' );
+	return {
+		body: $d( 'body' ).html() ?? desktopBody,
+		matchedNodes: sharedIdCount,
+		desktopOnlyElements: islands.hiddenDesktopOnly + state.hiddenDesktopOnly,
+		mobileOnlyElements: islands.inserted + state.anonymousMobileOnly,
+		projectedElements: state.projectedElements,
+		css,
+		classAliases,
+		retainedClassTokens,
+		desktopClassAliases,
+		divergedComponents,
+		identityBasis: 'ids',
+	};
+}
+
+function indexResponsiveIdentities( desktopBody: string, mobileBody: string ) {
 	// An id a document repeats (a builder's per-instance icon id) names a
 	// component template, not one element, so like a runtime id it carries no
 	// identity: those elements pair by position under their identified parent.
@@ -509,7 +569,7 @@ export function identitySubsetMerge(
 		}
 	}
 	const identityOf = ( node: Element ): string | undefined => identities.get( node );
-	const nearestIdentityId = ( $: cheerio.CheerioAPI, node: AnyNode ): string | undefined => {
+	const nearestIdentityId = ( node: AnyNode ): string | undefined => {
 		for ( let current = node.parent; current; current = current.parent ) {
 			if ( ! isElementNode( current ) ) continue;
 			const id = identityOf( current );
@@ -517,7 +577,7 @@ export function identitySubsetMerge(
 		}
 		return undefined;
 	};
-	const identityChain = ( $: cheerio.CheerioAPI, element: Element ): string[] => {
+	const identityChain = ( element: Element ): string[] => {
 		const chain: string[] = [];
 		for ( let current = element.parent; current; current = current.parent ) {
 			if ( ! isElementNode( current ) ) continue;
@@ -526,26 +586,12 @@ export function identitySubsetMerge(
 		}
 		return chain;
 	};
-	const { $: $d, ids: desktopIds } = desktop;
-	const { $: $m, ids: mobileIds } = mobile;
-	const classAliases = new Map<string, string>();
-	const desktopClassTokens = new Set<string>();
-	$d( '[class]' ).each( ( _index, node ) =>
-		( $d( node ).attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean ).forEach( ( token ) => desktopClassTokens.add( token ) )
-	);
-	const retainedClassTokens = new Set<string>();
-	const desktopClassAliases = new Map<string, string>();
-	const desktopStyledClasses = new Set( [ ...styleBlocks( desktopHtml ).join( '' ).matchAll( /\.(-?[_a-zA-Z][\w-]*)/g ) ].map( match => match[ 1 ] as string ) );
-	const bodyClasses = ( html: string ) => {
-		const attributes = bodyAttributes( html );
-		return ( cheerio.load( `<body${ attributes }></body>` )( 'body' ).attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean );
-	};
-	const desktopBodyClasses = new Set( bodyClasses( desktopHtml ) );
-	for ( const token of deviceKey ? [] : bodyClasses( mobileHtml ) ) {
-		if ( desktopBodyClasses.has( token ) ) continue;
-		if ( desktopClassTokens.has( token ) ) retainedClassTokens.add( token );
-		classAliases.set( token, `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }class-${ createHash( 'sha256' ).update( token ).digest( 'hex' ).slice( 0, 12 ) }` );
-	}
+	return { desktop, mobile, identityOf, isIdentityId, nearestIdentityId, identityChain };
+}
+
+/** Check whether the stable identities anchor a safe merge and locate the unmatched roots. */
+function reconcileIdentityAncestry( indexed: ReturnType< typeof indexResponsiveIdentities >, deviceKey: string | undefined, cannotMerge: ( reason: string ) => undefined ) {
+	const { desktop: { ids: desktopIds }, mobile: { $: $m, ids: mobileIds }, identityOf, nearestIdentityId, identityChain } = indexed;
 	const mobileOnlyIds: string[] = [];
 	const desktopOnlyIds: string[] = [];
 	let sharedIdCount = 0;
@@ -562,7 +608,7 @@ export function identitySubsetMerge(
 	// of their own; an outermost element with no shared ancestor has none.
 	const outermostMobileOnlyIds: string[] = [];
 	for ( const id of mobileOnlyIds ) {
-		const ancestor = nearestIdentityId( $m, mobileIds.get( id ) as Element );
+		const ancestor = nearestIdentityId( mobileIds.get( id ) as Element );
 		if ( ancestor && ! desktopIds.has( ancestor ) && mobileIds.has( ancestor ) ) continue;
 		// Without an identified ancestor the element hangs from <body>, which
 		// both documents share by construction.
@@ -593,8 +639,8 @@ export function identitySubsetMerge(
 	};
 	for ( const [ id, desktopElement ] of desktopIds ) {
 		if ( ! mobileIds.has( id ) ) continue;
-		const desktopChain = identityChain( $d, desktopElement ).filter( shared );
-		const mobileChain = identityChain( $m, mobileIds.get( id ) as Element ).filter( shared );
+		const desktopChain = identityChain( desktopElement ).filter( shared );
+		const mobileChain = identityChain( mobileIds.get( id ) as Element ).filter( shared );
 		if (
 			desktopChain.length !== mobileChain.length ||
 			desktopChain.some( ( value, index ) => value !== mobileChain[ index ] )
@@ -613,7 +659,7 @@ export function identitySubsetMerge(
 	const unmappedText = ( node: AnyNode ): boolean => {
 		for ( const child of childNodes( node ) ) {
 			if ( child.type === 'text' ) {
-				if ( ( child.data ?? '' ).trim() !== '' && nearestIdentityId( $m, child ) === undefined )
+				if ( ( child.data ?? '' ).trim() !== '' && nearestIdentityId( child ) === undefined )
 					return true;
 			} else if (
 				isElementNode( child ) &&
@@ -626,6 +672,13 @@ export function identitySubsetMerge(
 	};
 	if ( unmappedText( $m.root()[ 0 ] ) ) return cannotMerge( 'Device text has no stable identified parent' );
 
+	return { shared, sharedIdCount, desktopOnlyIds, outermostMobileOnlyIds };
+}
+
+/** Preserve device-only islands under the corresponding desktop parents. */
+function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdentities >, ancestry: NonNullable< ReturnType< typeof reconcileIdentityAncestry > >, cannotMerge: ( reason: string ) => undefined ) {
+	const { desktop: { $: $d, ids: desktopIds }, mobile: { $: $m, ids: mobileIds }, identityOf, nearestIdentityId } = indexed;
+	const { shared, desktopOnlyIds, outermostMobileOnlyIds } = ancestry;
 	// A desktop-only wrapper around shared components must keep rendering on
 	// mobile, or hiding it would hide them too; only leaf-side desktop-only
 	// elements are hidden at or below the switch width.
@@ -656,7 +709,7 @@ export function identitySubsetMerge(
 	const insertedWrappers = new Set< Element >();
 	for ( const id of outermostMobileOnlyIds ) {
 		const mobileElement = mobileIds.get( id ) as Element;
-		const ancestorId = nearestIdentityId( $m, mobileElement );
+		const ancestorId = nearestIdentityId( mobileElement );
 		const path: Element[] = [];
 		for ( let current = mobileElement.parent; current; current = current.parent ) {
 			if ( ! isElementNode( current ) ) continue;
@@ -714,6 +767,88 @@ export function identitySubsetMerge(
 		if ( insertion.index < children.length ) children.eq( insertion.index ).before( insertion.html );
 		else parent.append( insertion.html );
 	}
+	return { hiddenDesktopOnly, inserted: insertions.length };
+}
+
+function responsiveClassAliases( $d: cheerio.CheerioAPI, desktopHtml: string, mobileHtml: string, deviceKey: string | undefined ) {
+	const classAliases = new Map<string, string>();
+	const desktopClassTokens = new Set<string>();
+	$d( '[class]' ).each( ( _index, node ) =>
+		( $d( node ).attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean ).forEach( ( token ) => desktopClassTokens.add( token ) )
+	);
+	const retainedClassTokens = new Set<string>();
+	const desktopClassAliases = new Map<string, string>();
+	const desktopStyledClasses = new Set( [ ...styleBlocks( desktopHtml ).join( '' ).matchAll( /\.(-?[_a-zA-Z][\w-]*)/g ) ].map( match => match[ 1 ] as string ) );
+	const bodyClasses = ( html: string ) => {
+		const attributes = bodyAttributes( html );
+		return ( cheerio.load( `<body${ attributes }></body>` )( 'body' ).attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean );
+	};
+	const desktopBodyClasses = new Set( bodyClasses( desktopHtml ) );
+	for ( const token of deviceKey ? [] : bodyClasses( mobileHtml ) ) {
+		if ( desktopBodyClasses.has( token ) ) continue;
+		if ( desktopClassTokens.has( token ) ) retainedClassTokens.add( token );
+		classAliases.set( token, `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }class-${ createHash( 'sha256' ).update( token ).digest( 'hex' ).slice( 0, 12 ) }` );
+	}
+	return { classAliases, desktopClassTokens, retainedClassTokens, desktopClassAliases, desktopStyledClasses };
+}
+
+function projectDeviceAttributes( d: cheerio.Cheerio< Element >, m: cheerio.Cheerio< Element >, path: string, deviceKey: string, defaultKey: string | undefined, divergedRoots: Set< string >, deviceInlineRestores: Array< () => void > ): boolean {
+	// Stable ids cannot override each document's resolved URL identity: a
+	// component whose viewports link or embed different destinations (a
+	// rotating partner strip) ships once per viewport, like a re-parented one.
+		if ( d.get( 0 )!.tagName !== m.get( 0 )!.tagName ||
+			d.contents().filter( ( _i, node ) => node.type === 'text' ).text() !== m.contents().filter( ( _i, node ) => node.type === 'text' ).text() ||
+			d.attr( 'sizes' ) !== m.attr( 'sizes' ) ) {
+			divergedRoots.add( path.split( '/' )[ 0 ] as string );
+			return false;
+		}
+		// A class token is a per-device attribute like an inline style, not
+		// a structural difference: the selected device's runtime swaps the
+		// recorded tokens, leaving any token added after reconciliation.
+		const ownClasses = ( d.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( token => token && token !== RESPONSIVE_DESKTOP_ONLY_CLASS && token !== RESPONSIVE_MOBILE_ONLY_CLASS ).join( ' ' );
+		if ( ownClasses !== ( m.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean ).join( ' ' ) ) {
+			d.attr( 'data-blocks-engine-capture-device-class', JSON.stringify( { ...( defaultKey ? { [ defaultKey ]: ownClasses } : {} ), [ deviceKey ]: m.attr( 'class' ) ?? '' } ) );
+			const original = m.attr( 'class' );
+			deviceInlineRestores.push( () => { if ( original === undefined ) m.removeAttr( 'class' ); else m.attr( 'class', original ); } );
+			m.attr( 'class', d.attr( 'class' ) ?? '' );
+		}
+		// Keep native inline priority instead of promoting declarations to !important.
+		if ( ! sameInlineStyle( d.attr( 'style' ), m.attr( 'style' ) ) ) {
+			d.attr( 'data-blocks-engine-capture-device-inline', JSON.stringify( { [ deviceKey ]: m.attr( 'style' ) ?? '' } ) );
+			const original = m.attr( 'style' );
+			deviceInlineRestores.push( () => { if ( original === undefined ) m.removeAttr( 'style' ); else m.attr( 'style', original ); } );
+			m.attr( 'style', d.attr( 'style' ) ?? '' );
+		}
+	return true;
+}
+
+interface IdentityProjectionOptions {
+	indexed: ReturnType< typeof indexResponsiveIdentities >;
+	shared: ( id: string ) => boolean;
+	switchWidth: number;
+	deviceKey?: string;
+	defaultKey?: string;
+	learnedTransforms: string[];
+	aliases: ReturnType< typeof responsiveClassAliases >;
+}
+
+interface IdentityProjectionState {
+	divergedRoots: Set< string >;
+	deviceInlineRestores: Array< () => void >;
+	desktopRules: string[];
+	mobileRules: string[];
+	incompatibleEntrance: boolean;
+	projectedElements: number;
+	anonymousMobileOnly: number;
+	hiddenDesktopOnly: number;
+}
+
+type IdentityWalk = ( desktop: cheerio.Cheerio< Element >, mobile: cheerio.Cheerio< Element >, path: string ) => void;
+
+/** Build the mutually recursive presentation and child-placement walks for one merge. */
+function identityProjection( options: IdentityProjectionOptions ) {
+	const { indexed, shared, deviceKey } = options;
+	const { desktop: { $: $d, ids: desktopIds }, mobile: { $: $m, ids: mobileIds }, identityOf } = indexed;
 	// One element now serves both viewports, but each capture rendered it with
 	// its own presentation: a builder rescales text for phones through inline
 	// styles on id-less descendants, too. Walk each shared component's subtree
@@ -721,18 +856,12 @@ export function identitySubsetMerge(
 	// difference instead of keeping only the desktop's. Class tokens union
 	// (each capture's class rules are already scoped to its side of the
 	// switch), and an image's `sizes` answers per viewport.
-	const desktopRules: string[] = [];
-	const mobileRules: string[] = [];
-	let projectedElements = 0;
 	// A shared component the two captures hold under different id-less
 	// containers (a form field a phone layout moves into its own row) is
 	// re-parented, not restyled; one tree cannot render both placements. The
 	// walk records the shared component it started from, and only that
 	// component ships once per viewport.
 	const divergedRoots = new Set< string >();
-	let anonymousMobileOnly = 0;
-	const deviceInlineRestores: Array<() => void> = [];
-	let incompatibleEntrance = false;
 	if ( deviceKey ) {
 		// A wrapper with an identity only one device renders (a desktop page
 		// transition layer) stays in the tree and keeps rendering around the
@@ -751,18 +880,24 @@ export function identitySubsetMerge(
 			if ( other && placement( $d, node ) !== placement( $m, other ) ) divergedRoots.add( id );
 		}
 	}
-	const sharedIdsIn = ( $: cheerio.CheerioAPI, node: Element ): string =>
-		$( node )
-			.find( '*' )
-			.toArray()
-			.map( ( child ) => identityOf( child ) ?? '' )
-			.filter( ( id ) => shared( id ) )
-			.sort()
-			.join( ' ' );
+	const state: IdentityProjectionState = {
+		divergedRoots, deviceInlineRestores: [], desktopRules: [], mobileRules: [],
+		incompatibleEntrance: false, projectedElements: 0, anonymousMobileOnly: 0, hiddenDesktopOnly: 0,
+	};
+	const projectPair = identityPairProjector( options, state, ( d, m, path ) => pairChildren( d, m, path ) );
+	const pairChildren = identityChildWalker( options, state, projectPair );
+	return { pairChildren, projectPair, state };
+}
+
+function identityPairProjector( options: IdentityProjectionOptions, state: IdentityProjectionState, pairChildren: IdentityWalk ): IdentityWalk {
+	const { indexed, switchWidth, deviceKey, defaultKey, learnedTransforms, aliases } = options;
+	const { identityOf, isIdentityId } = indexed;
+	const { classAliases, desktopClassTokens, retainedClassTokens, desktopClassAliases, desktopStyledClasses } = aliases;
+	const { divergedRoots, deviceInlineRestores, desktopRules, mobileRules } = state;
 	// Hook names derive from where an element sits below its nearest shared
 	// component, never from document order, so chrome repeated on every route
 	// serializes identically and stays recognizable as shared downstream.
-	const projectPair = (
+	return (
 		d: cheerio.Cheerio< Element >,
 		m: cheerio.Cheerio< Element >,
 		path: string
@@ -788,46 +923,22 @@ export function identitySubsetMerge(
 			}
 			return;
 		}
-		// Stable ids cannot override each document's resolved URL identity: a
-		// component whose viewports link or embed different destinations (a
-		// rotating partner strip) ships once per viewport, like a re-parented one.
-		if ( deviceKey ) {
-			if ( d.get( 0 )!.tagName !== m.get( 0 )!.tagName ||
-				d.contents().filter( ( _i, node ) => node.type === 'text' ).text() !== m.contents().filter( ( _i, node ) => node.type === 'text' ).text() ||
-				d.attr( 'sizes' ) !== m.attr( 'sizes' ) ) {
-				divergedRoots.add( path.split( '/' )[ 0 ] as string );
-				return;
-			}
-			// A class token is a per-device attribute like an inline style, not
-			// a structural difference: the selected device's runtime swaps the
-			// recorded tokens, leaving any token added after reconciliation.
-			const ownClasses = ( d.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( token => token && token !== RESPONSIVE_DESKTOP_ONLY_CLASS && token !== RESPONSIVE_MOBILE_ONLY_CLASS ).join( ' ' );
-			if ( ownClasses !== ( m.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean ).join( ' ' ) ) {
-				d.attr( 'data-blocks-engine-capture-device-class', JSON.stringify( { ...( defaultKey ? { [ defaultKey ]: ownClasses } : {} ), [ deviceKey ]: m.attr( 'class' ) ?? '' } ) );
-				const original = m.attr( 'class' );
-				deviceInlineRestores.push( () => { if ( original === undefined ) m.removeAttr( 'class' ); else m.attr( 'class', original ); } );
-				m.attr( 'class', d.attr( 'class' ) ?? '' );
-			}
-			// Keep native inline priority instead of promoting declarations to !important.
-			if ( ! sameInlineStyle( d.attr( 'style' ), m.attr( 'style' ) ) ) {
-				d.attr( 'data-blocks-engine-capture-device-inline', JSON.stringify( { [ deviceKey ]: m.attr( 'style' ) ?? '' } ) );
-				const original = m.attr( 'style' );
-				deviceInlineRestores.push( () => { if ( original === undefined ) m.removeAttr( 'style' ); else m.attr( 'style', original ); } );
-				m.attr( 'style', d.attr( 'style' ) ?? '' );
-			}
-		}
+		if ( deviceKey && ! projectDeviceAttributes( d, m, path, deviceKey, defaultKey, divergedRoots, deviceInlineRestores ) ) return;
 		if ( referenceOf( d.get( 0 )! ) !== referenceOf( m.get( 0 )! ) ) {
 			divergedRoots.add( path.split( '/' )[ 0 ] as string );
 			return;
 		}
 		if ( deviceKey && ( d.attr( VIEWPORT_ENTRANCE_ATTRIBUTE ) !== undefined || m.attr( VIEWPORT_ENTRANCE_ATTRIBUTE ) !== undefined ) ) {
 			const scope = defaultKey ? { left: [ defaultKey ], right: [ deviceKey ], all: [ defaultKey, deviceKey ] } : undefined;
-			const state = mergeViewportEntranceStates( d.attr( VIEWPORT_ENTRANCE_ATTRIBUTE ), m.attr( VIEWPORT_ENTRANCE_ATTRIBUTE ), scope );
-			if ( state === undefined ) incompatibleEntrance = true;
-			else d.attr( VIEWPORT_ENTRANCE_ATTRIBUTE, state );
+			const entrance = mergeViewportEntranceStates( d.attr( VIEWPORT_ENTRANCE_ATTRIBUTE ), m.attr( VIEWPORT_ENTRANCE_ATTRIBUTE ), scope );
+			if ( entrance === undefined ) state.incompatibleEntrance = true;
+			else d.attr( VIEWPORT_ENTRANCE_ATTRIBUTE, entrance );
 		}
 		let projected = false;
-		if ( ! deviceKey ) adoptAuthoredInlineStyle( d, m );
+		if ( ! deviceKey ) {
+			reconcileTruncatedText( d.get( 0 )!, m.get( 0 )! );
+			adoptAuthoredInlineStyle( d, m );
+		}
 		const desktopStyle = d.attr( 'style' ) ?? '';
 		const mobileStyle = m.attr( 'style' ) ?? '';
 		if ( desktopStyle.trim() !== mobileStyle.trim() ) {
@@ -904,10 +1015,24 @@ export function identitySubsetMerge(
 			d.attr( 'sizes', `(max-width:${ switchWidth }px) ${ mobileSizes }, ${ desktopSizes }` );
 			projected = true;
 		}
-		if ( projected ) projectedElements++;
+		if ( projected ) state.projectedElements++;
 		pairChildren( d, m, path );
 	};
-	const pairChildren = (
+}
+
+function identityChildWalker( options: IdentityProjectionOptions, state: IdentityProjectionState, projectPair: IdentityWalk ): IdentityWalk {
+	const { indexed, shared, deviceKey } = options;
+	const { desktop: { $: $d }, mobile: { $: $m }, identityOf } = indexed;
+	const { divergedRoots } = state;
+	const sharedIdsIn = ( $: cheerio.CheerioAPI, node: Element ): string =>
+		$( node )
+			.find( '*' )
+			.toArray()
+			.map( ( child ) => identityOf( child ) ?? '' )
+			.filter( ( id ) => shared( id ) )
+			.sort()
+			.join( ' ' );
+	return (
 		d: cheerio.Cheerio< Element >,
 		m: cheerio.Cheerio< Element >,
 		path: string
@@ -989,7 +1114,7 @@ export function identitySubsetMerge(
 		if ( ! deviceKey ) for ( const child of desktopChildren ) {
 			if ( matchedDesktop.has( child ) || identityOf( child ) || sharedIdsIn( $d, child ) !== '' ) continue;
 			$d( child ).addClass( RESPONSIVE_DESKTOP_ONLY_CLASS );
-			hiddenDesktopOnly++;
+			state.hiddenDesktopOnly++;
 		}
 		if ( ! deviceKey ) mobileChildren.forEach( ( mobileChild, index ) => {
 			if ( pairedDesktop.has( mobileChild ) || settled.has( mobileChild ) || ! anonymous( $m, mobileChild ) ) return;
@@ -997,43 +1122,8 @@ export function identitySubsetMerge(
 			const next = mobileChildren.slice( index + 1 ).map( sibling => pairedDesktop.get( sibling ) ).find( Boolean );
 			if ( next ) $d( next ).before( $m.html( island ) ?? '' );
 			else d.append( $m.html( island ) ?? '' );
-			anonymousMobileOnly++;
+			state.anonymousMobileOnly++;
 		} );
-	};
-	// Chrome no identified component encloses (a builder's navbar) pairs from
-	// <body> down, like the content of a shared component. Device documents
-	// place components by request identity instead, one component at a time.
-	if ( ! deviceKey ) pairChildren( $d( 'body' ), $m( 'body' ), BODY_PATH );
-	for ( const [ id, desktopElement ] of desktopIds ) {
-		const mobileElement = mobileIds.get( id );
-		if ( mobileElement ) projectPair( $d( desktopElement ), $m( mobileElement ), id );
-	}
-	if ( incompatibleEntrance ) return cannotMerge( 'Viewport entrance evidence is invalid or incompatible across device documents' );
-	deviceInlineRestores.forEach( restore => restore() );
-	const divergedComponents = splitDivergedComponents( $d, $m, divergedRoots, desktopIds, mobileIds, deviceKey, identityOf );
-	if ( divergedComponents === undefined ) return cannotMerge( 'Divergent component anchor identity or placement cannot be preserved' );
-	$d( '[class]' ).each( ( _index, node ) => {
-		const element = $d( node );
-		const phoneRendered = element.closest( `.${ RESPONSIVE_MOBILE_ONLY_CLASS }` ).length > 0;
-		element.attr( 'class', ( element.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean ).map( ( token ) => ( phoneRendered || ! retainedClassTokens.has( token ) ) ? classAliases.get( token ) ?? token : token ).join( ' ' ) );
-	} );
-	const css =
-		( desktopRules.length > 0
-			? `@media(min-width:${ switchWidth + 1 }px){${ desktopRules.join( '' ) }}`
-			: '' ) +
-		( mobileRules.length > 0 ? `@media(max-width:${ switchWidth }px){${ mobileRules.join( '' ) }}` : '' );
-	return {
-		body: $d( 'body' ).html() ?? desktopBody,
-		matchedNodes: sharedIdCount,
-		desktopOnlyElements: hiddenDesktopOnly,
-		mobileOnlyElements: insertions.length + anonymousMobileOnly,
-		projectedElements,
-		css,
-		classAliases,
-		retainedClassTokens,
-		desktopClassAliases,
-		divergedComponents,
-		identityBasis: 'ids',
 	};
 }
 
@@ -1144,6 +1234,7 @@ function equivalentInlineProjection(
 		path: string
 	): void => {
 		let projected = false;
+		reconcileTruncatedText( d.get( 0 )!, m.get( 0 )! );
 		adoptAuthoredInlineStyle( d, m );
 		const desktopStyle = d.attr( 'style' ) ?? '';
 		const mobileStyle = m.attr( 'style' ) ?? '';
@@ -1555,7 +1646,7 @@ export function incompleteDeviceDocument( desktopHtml: string, mobileHtml: strin
 		( b.sections >= 4 && a.sections <= b.sections / 4 && b.textLength >= 400 && a.textLength < b.textLength / 2 ) ||
 		empty( a, b ) ||
 		( a.main !== undefined && b.main !== undefined && empty( a.main, b.main ) );
-	const device = deficient( mobile, desktop ) ? 'mobile' : deficient( desktop, mobile ) ? 'desktop' : undefined;
+	const device: 'mobile' | 'desktop' | undefined = deficient( mobile, desktop ) ? 'mobile' : deficient( desktop, mobile ) ? 'desktop' : undefined;
 	return device ? { device, desktop, mobile } : undefined;
 }
 
@@ -1603,65 +1694,48 @@ export interface ResponsiveAssembly {
  */
 export function assembleResponsiveCapture( input: ResponsiveAssemblyInput ): ResponsiveAssembly {
 	const switchWidth = input.switchWidth ?? DEFAULT_SWITCH_WIDTH;
-	if ( input.rawMobileHtml === undefined ) {
-		return {
-			html: input.portableDesktopHtml,
-			hasMobileDocument: false,
-			portableNormalization: 'absent',
-		};
-	}
-	// Last line of defence for old captures and unsuccessful capture retries:
-	// never scope the only substantive document to just one device.
-	const incomplete = incompleteDeviceDocument( input.rawDesktopHtml, input.rawMobileHtml );
-	if ( incomplete ) {
-		return {
-			html: incomplete.device === 'mobile' ? input.portableDesktopHtml : ( input.portableMobileHtml ?? input.rawMobileHtml ),
-			hasMobileDocument: false,
-			portableNormalization: 'absent',
-		};
-	}
-	// Class names a different build of the same stylesheet gave the phone
-	// document are the desktop's names: no rendering tells them apart.
-	const buildRenames = buildEquivalentClassRenames( input.rawDesktopHtml, input.rawMobileHtml );
-	if ( buildRenames.size ) {
-		input = {
-			...input,
-			rawMobileHtml: renameClassTokensInDocument( input.rawMobileHtml, buildRenames ),
-			...( input.portableMobileHtml !== undefined ? { portableMobileHtml: renameClassTokensInDocument( input.portableMobileHtml, buildRenames ) } : {} ),
-		};
-	}
-	const rawMobileHtml = input.rawMobileHtml!;
-	const portableMobileHtml = input.portableMobileHtml ?? rawMobileHtml;
+	const { rawDesktopHtml, rawMobileHtml, portableDesktopHtml, portableMobileHtml, onUnparseableStylesheet } = input;
 	const middles = input.portableMiddleHtml ?? [];
-	const source = resolveResponsivePair( input.rawDesktopHtml, rawMobileHtml, switchWidth, 'source' );
-	if ( source.gate ) {
-		const assembled = responsiveHtml(
-			input.portableDesktopHtml,
-			portableMobileHtml,
-			switchWidth,
-			source,
-			source.gate,
-			input.onUnparseableStylesheet,
-			middles
-		);
-		return emittedAssembly( assembled, 'applied' );
+	let incompleteDevice: 'mobile' | 'desktop' | undefined;
+	let prepared: ReturnType< typeof prepareResponsivePair > | undefined;
+	const sourcePair = () => prepared ??= prepareResponsivePair( rawDesktopHtml, rawMobileHtml!, portableMobileHtml, switchWidth );
+	const decision = decideResponsiveStrategy( 'assembly', {
+		mobileCaptured: rawMobileHtml !== undefined,
+		get incompleteDevice() { return incompleteDevice = incompleteDeviceDocument( rawDesktopHtml, rawMobileHtml! )?.device; },
+		get sourceGate() { return sourcePair().source.gate; },
+		get sourceDual() { return sourcePair().source.dual; },
+		middleRanges: middles.length,
+	} );
+	if ( decision.strategy === 'desktop-only' || decision.strategy === 'substantive-document' ) {
+		return {
+			html: incompleteDevice === 'desktop'
+				? portableMobileHtml ?? rawMobileHtml! : portableDesktopHtml,
+			hasMobileDocument: false,
+			portableNormalization: 'absent',
+		};
 	}
-	if ( source.dual || middles.length ) {
-		const emitted = resolveResponsivePair(
-			input.portableDesktopHtml,
-			portableMobileHtml,
-			switchWidth,
-			'emitted'
-		);
-		return emittedAssembly(
-			responsiveHtml( input.portableDesktopHtml, portableMobileHtml, switchWidth, emitted, undefined, input.onUnparseableStylesheet, middles ),
-			'applied'
-		);
+	const { rawPhone, portablePhone, source } = sourcePair();
+	switch ( decision.strategy ) {
+		case 'binding-gate-dual':
+			return emittedAssembly( responsiveHtml( portableDesktopHtml, portablePhone, switchWidth, source, source.gate, onUnparseableStylesheet, middles ), 'applied' );
+		case 'middle-document':
+		case 'structural-dual': {
+			const emitted = resolveResponsivePair( portableDesktopHtml, portablePhone, switchWidth, 'emitted' );
+			return emittedAssembly( responsiveHtml( portableDesktopHtml, portablePhone, switchWidth, emitted, undefined, onUnparseableStylesheet, middles ), 'applied' );
+		}
+		case 'raw-collapse':
+			return emittedAssembly( responsiveHtml( rawDesktopHtml, rawPhone, switchWidth, source, undefined, onUnparseableStylesheet ), 'pending' );
 	}
-	return emittedAssembly(
-		responsiveHtml( input.rawDesktopHtml, rawMobileHtml, switchWidth, source, undefined, input.onUnparseableStylesheet ),
-		'pending'
-	);
+}
+
+/** Align build-equivalent class names before analyzing the raw pair. */
+function prepareResponsivePair( desktopHtml: string, rawPhone: string, portablePhone: string | undefined, switchWidth: number ) {
+	const buildRenames = buildEquivalentClassRenames( desktopHtml, rawPhone );
+	if ( buildRenames.size ) {
+		rawPhone = renameClassTokensInDocument( rawPhone, buildRenames );
+		if ( portablePhone !== undefined ) portablePhone = renameClassTokensInDocument( portablePhone, buildRenames );
+	}
+	return { rawPhone, portablePhone: portablePhone ?? rawPhone, source: resolveResponsivePair( desktopHtml, rawPhone, switchWidth, 'source' ) };
 }
 
 function emittedAssembly(
@@ -1688,10 +1762,12 @@ function withVariantLinkedStyles( html: string, mobileHtml: string, media: strin
 		const $ = cheerio.load( head, undefined, false );
 		const mobile = cheerio.load( mobileHead, undefined, false );
 		const selector = 'style,link[rel~="stylesheet" i][href]:not([rel~="alternate" i]):not([disabled])';
-		const key = ( node: cheerio.Cheerio< AnyNode > ): string =>
-			node.is( 'style' )
-				? `style:${ node.html()?.trim() }`
-				: `link:${ node.attr( 'href' ) }:${ node.attr( 'media' ) ?? '' }`;
+		// A width-projected copy of a linked sheet still is that sheet: the
+		// variant document's link to it is already loaded at every width.
+		const key = ( node: cheerio.Cheerio< AnyNode > ): string => {
+			const source = node.is( 'style' ) ? node.attr( VIEWPORT_CLASS_SOURCE_ATTRIBUTE ) : node.attr( 'href' );
+			return source === undefined ? `style:${ node.html()?.trim() }` : `link:${ source }:${ node.attr( 'media' ) ?? '' }`;
+		};
 		const existing = new Map< string, cheerio.Cheerio< AnyNode > >(
 			$( selector ).toArray().map( node => [ key( $( node ) ), $( node ) ] )
 		);
@@ -1869,13 +1945,13 @@ export function projectResponsiveIdentityCss( source: string, renamed: ReadonlyM
 	return css.toString();
 }
 
-export function routePhoneDocumentFragments( html: string, documentPath: string, identities?: { ids: Map<string, string | string[]>; namedAliases: boolean; svgIds?: Set<string> }, onUnparseable?: UnparseableStylesheetSink ): string {
+export function routePhoneDocumentFragments( html: string, documentPath: string, identities?: FragmentIdentities, onUnparseable?: UnparseableStylesheetSink ): string {
 	// Named aliases need reconciliation even when the responsive source
 	// collapsed to a single document. Preserve the cheap path for other pages.
 	if ( ! html.includes( MOBILE_DOCUMENT_CLASS ) && ! /<a\b[^>]*\bname\s*=/i.test( html ) ) return html;
 	const $ = cheerio.load( html );
 	// Every non-default document: the phone one, then middle width ranges.
-	const variants: Array< { document: cheerio.Cheerio< Element >; suffix: string } > = [
+	const variants: FragmentVariant[] = [
 		{ document: $( `.${ MOBILE_DOCUMENT_CLASS }` ).first() as cheerio.Cheerio< Element >, suffix: '--data-blocks-engine-capture-mobile' },
 	];
 	for ( let index = 0; ; index++ ) {
@@ -1997,6 +2073,15 @@ export function routePhoneDocumentFragments( html: string, documentPath: string,
 			if ( fragment && ! fragment.endsWith( variant.suffix ) ) variantTarget( variant, fragment );
 		} );
 	}
+	projectVariantFragmentReferences( $, variants, renamed, aliases, identities, onUnparseable );
+	if ( responsiveFragments ) $( 'body' ).append( `<script data-blocks-engine-capture-responsive-fragments>${ RESPONSIVE_FRAGMENT_RUNTIME }</script>` );
+	return changed ? $.html() : html;
+}
+
+type FragmentIdentities = { ids: Map<string, string | string[]>; namedAliases: boolean; svgIds?: Set<string> };
+type FragmentVariant = { document: cheerio.Cheerio< Element >; suffix: string };
+
+function projectVariantFragmentReferences( $: cheerio.CheerioAPI, variants: FragmentVariant[], renamed: Map< string, string[] >, aliases: Set< string >, identities?: FragmentIdentities, onUnparseable?: UnparseableStylesheetSink ): void {
 	if ( renamed.size > 0 || aliases.size > 0 ) {
 		for ( const variant of variants ) {
 			const own = new Map( [ ...renamed ].flatMap( ( [ fragment, ids ] ) => ids.filter( id => id.endsWith( variant.suffix ) ).map( id => [ fragment, id ] as const ) ) );
@@ -2024,10 +2109,22 @@ export function routePhoneDocumentFragments( html: string, documentPath: string,
 			identities.namedAliases ||= aliases.size > 0;
 		}
 	}
-	if ( responsiveFragments ) $( 'body' ).append( `<script data-blocks-engine-capture-responsive-fragments>${ RESPONSIVE_FRAGMENT_RUNTIME }</script>` );
-	return changed ? $.html() : html;
 }
 
+/** One pair as the render executors read it: both documents and their real bodies. */
+interface RenderPair {
+	desktopHtml: string;
+	mobileHtml: string;
+	desktop: DocumentElement;
+	mobile: DocumentElement;
+	switchWidth: number;
+	onUnparseable?: UnparseableStylesheetSink;
+}
+
+/**
+ * Render one analyzed pair. The `render` stage of `RESPONSIVE_DECISION_TABLE`
+ * chooses the strategy; the executors below only carry it out.
+ */
 function assembleResponsiveHtml(
 	desktopHtml: string,
 	mobileHtml: string,
@@ -2038,99 +2135,201 @@ function assembleResponsiveHtml(
 	/** Middle width ranges, ordered and contiguous from `switchWidth + 1`. Ship as further dual documents. */
 	middles: readonly ResponsiveWidthDocument[] = []
 ): { html: string; evidence: ResponsiveVariantEvidence } {
-	const desktopBodyMatch = documentElement( desktopHtml, 'body' );
-	let desktopBody = desktopBodyMatch?.content;
-	const mobileBodyMatch = documentElement( mobileHtml, 'body' );
-	let mobileBody = mobileBodyMatch?.content;
-	if ( desktopBody === undefined || mobileBody === undefined ) {
+	const desktop = documentElement( desktopHtml, 'body' );
+	const mobile = documentElement( mobileHtml, 'body' );
+	const gate = bindingGate ?? resolved.gate;
+	const decision = decideResponsiveStrategy( 'render', {
+		missingBody: desktop === undefined || mobile === undefined,
+		middleRanges: middles.length,
+		get middleDocuments() { return middles.filter( middle => documentElement( middle.html, 'body' ) !== undefined ).length; },
+		gate,
+		dual: resolved.dual,
+		reconciled: resolved.merge !== undefined,
+		pairReason: resolved.evidence.reason,
+	} );
+	const pair: RenderPair = { desktopHtml, mobileHtml, desktop: desktop!, mobile: mobile!, switchWidth, onUnparseable };
+	switch ( decision.strategy ) {
 		// The desktop document is what ships. A source gate cannot claim two
 		// documents when this pair has no body to wrap.
-		return { html: desktopHtml, evidence: missingBodyEvidence() };
+		case 'desktop-only': return { html: desktopHtml, evidence: missingBodyEvidence( decision.reason ) };
+		case 'raw-collapse': return { html: collapsedEquivalentHtml( pair, resolved.projection ), evidence: resolved.evidence };
+		case 'identity-subset': return { html: identitySubsetHtml( pair, resolved.merge! ), evidence: resolved.evidence };
+		case 'middle-document':
+		case 'structural-dual': return structuralDualHtml( pair, gate, middles, decision.reason );
 	}
-	const mobileViewport = /<meta\b[^>]*\bname\s*=\s*(["'])viewport\1[^>]*>/i.exec(
-		mobileHtml
-	)?.[ 0 ];
-	const gatedByMobileClass = bindingGate ?? resolved.gate;
-	const withMobileViewport = ( html: string ): string => {
-		if ( ! mobileViewport ) return html;
-		return /<meta\b[^>]*\bname\s*=\s*(["'])viewport\1[^>]*>/i.test( html )
-			? html.replace( /<meta\b[^>]*\bname\s*=\s*(["'])viewport\1[^>]*>/i, mobileViewport )
-			: insertBeforeHeadClose( html, mobileViewport );
-	};
-	// A middle width range is a third structural layout: never collapse.
-	if ( ! middles.length && gatedByMobileClass === undefined && ! resolved.dual && ! resolved.merge ) {
-		// Equivalent trees can still carry different inline presentation: the
-		// signature compares structure, never style attributes. Project those
-		// differences the way an identity-subset collapse does, so one editable
-		// body renders both captured viewports instead of freezing mobile at the
-		// desktop's inline geometry.
-		const projection = resolved.projection;
-		const evidence = resolved.evidence;
-		const projectionStyle = projection ? `<style>${ projection.css }</style>` : '';
-		const withProjectedBody = ( html: string ): string =>
-			projection
-				? replaceDocumentElement( html, 'body', ( { open, close } ) => `${ open }${ projection.body }${ close }` )
-				: html;
-		// Projection rules are inserted before </head>; a document without one
-		// would silently lose them.
-		const withProjectionStyle = ( html: string ): string => {
-			if ( ! projectionStyle ) return html;
-			return insertBeforeHeadClose( withHeadElement( html ), projectionStyle );
-		};
-		if ( styleBlocks( desktopHtml ).join( '\n' ) === styleBlocks( mobileHtml ).join( '\n' ) )
-			return { html: withMobileViewport( withProjectionStyle( withProjectedBody( desktopHtml ) ) ), evidence };
-		// A stylesheet present in both captures must apply at every width, so it is
-		// left out of both scoping passes below and kept exactly once, unscoped, from
-		// the desktop copy that already carries it.
-		const shared = sharedStyleContents( desktopHtml, mobileHtml );
-		return {
-			html: withProjectionStyle(
-				insertBeforeHeadClose(
-					withMobileViewport(
-						scopedStyles( withProjectedBody( desktopHtml ), `(min-width:${ switchWidth + 1 }px)`, shared )
-					),
-					responsiveMobileStyles( mobileHtml, undefined, switchWidth, shared )
-				)
-			),
-			evidence,
-		};
-	}
-	const identitySubset = gatedByMobileClass || middles.length ? undefined : resolved.merge;
-	if ( identitySubset ) {
-		// One body carries both renderings: mobile-only elements join the desktop
-		// tree under their mapped parents and width-scoped visibility hides each
-		// side's unique elements on the other regime. Anchor, media, and
-		// counterpart evidence stay single-document; no mobile namespacing.
-		const classes = ( attributes: string ) => ( cheerio.load( `<body${ attributes }></body>` )( 'body' ).attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean );
-		const moved = responsiveMovedBodyClasses( classes( desktopBodyMatch?.attributes ?? '' ), classes( mobileBodyMatch?.attributes ?? '' ) );
-		const rewrite = ( html: string ) => html.replace( /(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi, ( _, open, css, close ) => `${ open }${ projectStylesheet( () => projectCollapsedBodyClassCss( css, moved, identitySubset.classAliases, switchWidth ), onUnparseable ) ?? css }${ close }` );
-		desktopHtml = rewrite( desktopHtml );
-		mobileHtml = rewrite( mobileHtml );
-		const mergedBody = rewrite( identitySubset.body );
-		const desktopBodyAliases = new Map( [ ...moved ].filter( ( [ , scope ] ) => scope === DESKTOP_DOCUMENT_CLASS ).map( ( [ token ] ) => [ token, `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }desktop-${ token }` ] ) );
-		const shared = sharedStyleContents( desktopHtml, mobileHtml );
-		// Projection and visibility rules are inserted before </head>; a document
-		// without one would silently lose them.
-		const withBody = replaceDocumentElement(
-			withMobileViewport( withHeadElement( scopedStyles( desktopHtml, `(min-width:${ switchWidth + 1 }px)`, shared ) ) ),
-			'body',
-			( { open, close } ) =>
-				`${ withBodyClasses( open.replace( /class=(['"])(.*?)\1/i, ( _, quote, tokens ) => `class=${ quote }${ tokens.split( /\s+/ ).map( ( token: string ) => desktopBodyAliases.get( token ) ?? token ).join( ' ' ) }${ quote }` ), mobileBodyMatch?.attributes ?? '', identitySubset.classAliases ) }${ scopedStyles( mergedBody, `(min-width:${ switchWidth + 1 }px)`, shared ) }${ close }`
-		);
-		return {
-			html: insertBeforeHeadClose(
-				projectDesktopClassAliases( withBody, identitySubset.desktopClassAliases ?? new Map(), switchWidth, onUnparseable ),
-				`${ responsiveMobileStyles( mobileHtml, undefined, switchWidth, shared, identitySubset.classAliases, onUnparseable, identitySubset.retainedClassTokens ) }${ identitySubsetVisibilityCss( switchWidth ) }${
-					identitySubset.css ? `<style>${ identitySubset.css }</style>` : ''
-				}`
-			),
-			evidence: resolved.evidence,
-		};
-	}
-	( { desktopBody, mobileBody } = markResponsiveCounterparts( desktopBody, mobileBody ) );
+}
 
-	// Both documents ship in one file from here on, so their anchor targets would
-	// collide on a shared id. Namespace the mobile targets, not authored links.
+const VIEWPORT_META = /<meta\b[^>]*\bname\s*=\s*(["'])viewport\1[^>]*>/i;
+
+/** The mobile capture's viewport META replaces (or joins) the shipped document's. */
+function withMobileViewport( html: string, mobileHtml: string ): string {
+	const mobileViewport = VIEWPORT_META.exec( mobileHtml )?.[ 0 ];
+	if ( ! mobileViewport ) return html;
+	return VIEWPORT_META.test( html ) ? html.replace( VIEWPORT_META, mobileViewport ) : insertBeforeHeadClose( html, mobileViewport );
+}
+
+function bodyClassTokens( bodyAttributes: string ): string[] {
+	return ( cheerio.load( `<body${ bodyAttributes }></body>` )( 'body' ).attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean );
+}
+
+/**
+ * Raw collapse: one equivalent tree ships. Equivalent trees can still carry
+ * different inline presentation: the signature compares structure, never
+ * style attributes. Project those differences the way an identity-subset
+ * collapse does, so one editable body renders both captured viewports instead
+ * of freezing mobile at the desktop's inline geometry.
+ */
+function collapsedEquivalentHtml( { desktopHtml, mobileHtml, switchWidth }: RenderPair, projection: EquivalentInlineProjection | undefined ): string {
+	const projectionStyle = projection ? `<style>${ projection.css }</style>` : '';
+	const withProjectedBody = ( html: string ): string =>
+		projection
+			? replaceDocumentElement( html, 'body', ( { open, close } ) => `${ open }${ projection.body }${ close }` )
+			: html;
+	// Projection rules are inserted before </head>; a document without one
+	// would silently lose them.
+	const withProjectionStyle = ( html: string ): string => {
+		if ( ! projectionStyle ) return html;
+		return insertBeforeHeadClose( withHeadElement( html ), projectionStyle );
+	};
+	if ( styleBlocks( desktopHtml ).join( '\n' ) === styleBlocks( mobileHtml ).join( '\n' ) )
+		return withMobileViewport( withProjectionStyle( withProjectedBody( desktopHtml ) ), mobileHtml );
+	// A stylesheet present in both captures must apply at every width, so it is
+	// left out of both scoping passes below and kept exactly once, unscoped, from
+	// the desktop copy that already carries it.
+	const shared = sharedStyleContents( desktopHtml, mobileHtml );
+	return withProjectionStyle(
+		insertBeforeHeadClose(
+			withMobileViewport(
+				scopedStyles( withProjectedBody( desktopHtml ), `(min-width:${ switchWidth + 1 }px)`, shared ),
+				mobileHtml
+			),
+			responsiveMobileStyles( mobileHtml, undefined, switchWidth, shared )
+		)
+	);
+}
+
+/**
+ * Identity-subset collapse: one body carries both renderings. Mobile-only
+ * elements join the desktop tree under their mapped parents and width-scoped
+ * visibility hides each side's unique elements on the other regime. Anchor,
+ * media, and counterpart evidence stay single-document; no mobile namespacing.
+ */
+function identitySubsetHtml( pair: RenderPair, identitySubset: ViewportTreeReconciliation ): string {
+	const { switchWidth, onUnparseable } = pair;
+	const moved = responsiveMovedBodyClasses( bodyClassTokens( pair.desktop.attributes ), bodyClassTokens( pair.mobile.attributes ) );
+	const rewrite = ( html: string ) => html.replace( /(<style\b[^>]*>)([\s\S]*?)(<\/style\s*>)/gi, ( _, open, css, close ) => `${ open }${ projectStylesheet( () => projectCollapsedBodyClassCss( css, moved, identitySubset.classAliases, switchWidth ), onUnparseable ) ?? css }${ close }` );
+	const desktopHtml = rewrite( pair.desktopHtml );
+	const mobileHtml = rewrite( pair.mobileHtml );
+	const mergedBody = rewrite( identitySubset.body );
+	const desktopBodyAliases = new Map( [ ...moved ].filter( ( [ , scope ] ) => scope === DESKTOP_DOCUMENT_CLASS ).map( ( [ token ] ) => [ token, `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }desktop-${ token }` ] ) );
+	const shared = sharedStyleContents( desktopHtml, mobileHtml );
+	// Projection and visibility rules are inserted before </head>; a document
+	// without one would silently lose them.
+	const withBody = replaceDocumentElement(
+		withMobileViewport( withHeadElement( scopedStyles( desktopHtml, `(min-width:${ switchWidth + 1 }px)`, shared ) ), pair.mobileHtml ),
+		'body',
+		( { open, close } ) =>
+			`${ withBodyClasses( open.replace( /class=(['"])(.*?)\1/i, ( _, quote, tokens ) => `class=${ quote }${ tokens.split( /\s+/ ).map( ( token: string ) => desktopBodyAliases.get( token ) ?? token ).join( ' ' ) }${ quote }` ), pair.mobile.attributes, identitySubset.classAliases ) }${ scopedStyles( mergedBody, `(min-width:${ switchWidth + 1 }px)`, shared ) }${ close }`
+	);
+	return insertBeforeHeadClose(
+		projectDesktopClassAliases( withBody, identitySubset.desktopClassAliases ?? new Map(), switchWidth, onUnparseable ),
+		`${ responsiveMobileStyles( mobileHtml, undefined, switchWidth, shared, identitySubset.classAliases, onUnparseable, identitySubset.retainedClassTokens ) }${ identitySubsetVisibilityCss( switchWidth ) }${
+			identitySubset.css ? `<style>${ identitySubset.css }</style>` : ''
+		}`
+	);
+}
+
+/** A namespaced middle width-range document, ready to wrap. */
+interface MiddleDocument extends ResponsiveWidthDocument {
+	key: string;
+	className: string;
+	attributes: string;
+	body: string;
+	variables: string[];
+}
+
+/** One shipped document wrapper: its class, its body's attributes and the custom properties it carries. */
+interface DocumentWrapper { className: string; attributes: string; classes: string[] }
+
+/**
+ * The wrapper's attributes. A body's inline style rides on its
+ * `display:contents` wrapper, which keeps inherited and custom properties.
+ */
+function wrapperAttributes( baseClass: string, bodyAttributes: string, variables: readonly string[] = [] ): string {
+	const body = cheerio.load( `<body${ bodyAttributes }></body>` )( 'body' );
+	const className = [ baseClass, body.attr( 'class' ) ].filter( Boolean ).join( ' ' );
+	const style = [ body.attr( 'style' ), variables.join( ';' ) ].filter( Boolean ).join( ';' );
+	return `class="${ escapeHtmlAttr( className ) }"${
+		style ? ` style="${ escapeHtmlAttr( style ) }"` : ''
+	}`;
+}
+
+/**
+ * A `display:contents` wrapper has no box: padding, margin, border and
+ * background would vanish. Re-apply those on the real body under the
+ * document's own width gate; !important keeps the inline precedence over
+ * ordinary author body rules.
+ */
+function bodyBoxCss( bodyAttributes: string, media: string ): string {
+	const style = cheerio.load( `<body${ bodyAttributes }></body>` )( 'body' ).attr( 'style' ) ?? '';
+	const box = inlineDeclarations( style ).flatMap( declaration => {
+		const colon = declaration.indexOf( ':' );
+		const property = declaration.slice( 0, colon ).trim().toLowerCase();
+		if ( colon < 1 || ! /^(?:padding|margin|border|background)(?:-|$)/.test( property ) ) return [];
+		return [ `${ property }:${ declaration.slice( colon + 1 ).replace( /!\s*important\s*$/i, '' ).trim() }!important` ];
+	} );
+	return box.length ? `@media${ media }{body{${ box.join( ';' ) }}}` : '';
+}
+
+/**
+ * Which wrapper each body class token moves to. Two documents use
+ * `responsiveMovedBodyClasses`. With middle documents, a body token every
+ * document shares stays on the real body; any other token moves to the
+ * wrapper of the document whose stylesheet names it (another owner's wrapper
+ * otherwise).
+ */
+function movedBodyClassesFor( documents: readonly DocumentWrapper[], twoDocuments: Map< string, string > | undefined ): ( className: string ) => Map< string, string > {
+	return className => {
+		if ( twoDocuments ) return twoDocuments;
+		const moved = new Map< string, string >();
+		const own = documents.find( body => body.className === className );
+		for ( const body of [ ...( own ? [ own ] : [] ), ...documents ] ) {
+			for ( const token of body.classes ) {
+				if ( moved.has( token ) || documents.every( other => other.classes.includes( token ) ) ) continue;
+				moved.set( token, body.className );
+			}
+		}
+		return moved;
+	};
+}
+
+/**
+ * The real body every document wrapper sits in: the class tokens and id every
+ * document shares. Linked stylesheets are not projected, so a body id every
+ * document shares (`#dmRoot.responsiveTablet …`) must stay on the real body.
+ */
+function outerBodyTag( documents: readonly DocumentWrapper[] ): string {
+	const sharedBodyClasses = [ ...new Set( documents[ 0 ]!.classes ) ].filter(
+		( className ) => documents.slice( 1 ).every( body => body.classes.includes( className ) )
+	);
+	const bodyIds = documents.map( document => cheerio.load( `<body${ document.attributes }></body>` )( 'body' ).attr( 'id' ) );
+	const sharedBodyId = bodyIds[ 0 ] && bodyIds.every( id => id === bodyIds[ 0 ] ) ? bodyIds[ 0 ] : undefined;
+	return `<body${ sharedBodyId ? ` id="${ escapeHtmlAttr( sharedBodyId ) }"` : '' }${
+		sharedBodyClasses.length > 0
+			? ` class="${ escapeHtmlAttr( sharedBodyClasses.join( ' ' ) ) }"`
+			: ''
+	}>`;
+}
+
+/**
+ * Both documents ship in one file from here on, so their anchor targets would
+ * collide on a shared id. Namespace the phone and middle documents' targets
+ * (not authored links) against the desktop copy.
+ */
+function namespacedVariants( desktopBody: string, mobileBody: string, mobileHtml: string, middles: readonly ResponsiveWidthDocument[] ): {
+	phone: { body: string; html: string; variables: string[] };
+	middles: MiddleDocument[];
+} {
 	const desktop = cheerio.load( `<body>${ desktopBody }</body>` );
 	const desktopTargets = new Map< string, string >();
 	desktop( '[data-blocks-engine-capture-anchor-target][data-blocks-engine-capture-anchor-source-id]' ).each( ( _index, element ) => {
@@ -2141,76 +2340,49 @@ function assembleResponsiveHtml(
 	} );
 	const occupied = new Set( desktop( '[id]' ).toArray().map( node => ( node as Element ).attribs.id ) );
 	const phone = namespaceVariantDocument( desktop, desktopTargets, mobileBody, mobileHtml, 'mobile', occupied );
-	mobileBody = phone.body;
-	mobileHtml = phone.html;
 	// Middle width ranges (#1379) ship as further wrappers, each namespaced the
 	// same way under its own id suffix.
-	const middleDocuments = middles.flatMap( ( middle, index ) => {
-		const match = documentElement( middle.html, 'body' );
-		if ( match === undefined ) return [];
-		const variant = middleVariant( index );
-		const namespaced = namespaceVariantDocument( desktop, desktopTargets, match.content, middle.html, variant.key, occupied );
-		return [ { ...middle, ...variant, attributes: match.attributes, body: namespaced.body, html: namespaced.html, variables: namespaced.variables } ];
-	} );
+	return {
+		phone,
+		middles: middles.flatMap( ( middle, index ) => {
+			const match = documentElement( middle.html, 'body' );
+			if ( match === undefined ) return [];
+			const variant = middleVariant( index );
+			const namespaced = namespaceVariantDocument( desktop, desktopTargets, match.content, middle.html, variant.key, occupied );
+			return [ { ...middle, ...variant, attributes: match.attributes, body: namespaced.body, html: namespaced.html, variables: namespaced.variables } ];
+		} ),
+	};
+}
+
+/**
+ * Structural dual (and middle width ranges): every document ships in its own
+ * `display:contents` wrapper, each selected at the source's own boundaries.
+ */
+function structuralDualHtml( pair: RenderPair, gate: string | undefined, middles: readonly ResponsiveWidthDocument[], reason: string ): { html: string; evidence: ResponsiveVariantEvidence } {
+	const { switchWidth, onUnparseable } = pair;
+	let { desktopHtml, mobileHtml } = pair;
+	const counterparts = markResponsiveCounterparts( pair.desktop.content, pair.mobile.content );
+	let desktopBody = counterparts.desktopBody;
+	const namespaced = namespacedVariants( desktopBody, counterparts.mobileBody, mobileHtml, middles );
+	const { phone, middles: middleDocuments } = namespaced;
+	let mobileBody = phone.body;
+	mobileHtml = phone.html;
 	const documentClasses = middleDocuments.length ? [ DESKTOP_DOCUMENT_CLASS, MOBILE_DOCUMENT_CLASS, ...middleDocuments.map( middle => middle.className ) ] : undefined;
 	// The desktop document starts above the widest middle range.
 	const desktopMedia = `(min-width:${ ( middleDocuments.at( -1 )?.maxWidth ?? switchWidth ) + 1 }px)`;
-
-	const wrapperAttributes = ( baseClass: string, bodyAttributes: string, variables: readonly string[] = [] ): string => {
-		const body = cheerio.load( `<body${ bodyAttributes }></body>` )( 'body' );
-		const className = [ baseClass, body.attr( 'class' ) ].filter( Boolean ).join( ' ' );
-		const style = [ body.attr( 'style' ), variables.join( ';' ) ].filter( Boolean ).join( ';' );
-		return `class="${ escapeHtmlAttr( className ) }"${
-			style ? ` style="${ escapeHtmlAttr( style ) }"` : ''
-		}`;
-	};
-	// A body's inline style rides on its display:contents wrapper, which keeps
-	// inherited and custom properties but has no box: padding, margin, border
-	// and background would vanish. Re-apply those on the real body under the
-	// document's own width gate; !important keeps the inline precedence over
-	// ordinary author body rules.
-	const bodyBoxCss = ( bodyAttributes: string, media: string ): string => {
-		const style = cheerio.load( `<body${ bodyAttributes }></body>` )( 'body' ).attr( 'style' ) ?? '';
-		const box = inlineDeclarations( style ).flatMap( declaration => {
-			const colon = declaration.indexOf( ':' );
-			const property = declaration.slice( 0, colon ).trim().toLowerCase();
-			if ( colon < 1 || ! /^(?:padding|margin|border|background)(?:-|$)/.test( property ) ) return [];
-			return [ `${ property }:${ declaration.slice( colon + 1 ).replace( /!\s*important\s*$/i, '' ).trim() }!important` ];
-		} );
-		return box.length ? `@media${ media }{body{${ box.join( ';' ) }}}` : '';
-	};
-	const bodyClasses = ( bodyAttributes: string ): string[] =>
-		( cheerio.load( `<body${ bodyAttributes }></body>` )( 'body' ).attr( 'class' ) ?? '' )
-			.split( /\s+/ )
-			.filter( Boolean );
-	const movedBodyClasses = responsiveMovedBodyClasses( bodyClasses( desktopBodyMatch?.attributes ?? '' ), bodyClasses( mobileBodyMatch?.attributes ?? '' ) );
-	// With middle documents, a body token every document shares stays on the
-	// real body; any other token moves to the wrapper of the document whose
-	// stylesheet names it (another owner's wrapper otherwise).
-	const documentBodies = [
-		{ className: DESKTOP_DOCUMENT_CLASS, classes: bodyClasses( desktopBodyMatch?.attributes ?? '' ) },
-		{ className: MOBILE_DOCUMENT_CLASS, classes: bodyClasses( mobileBodyMatch?.attributes ?? '' ) },
-		...middleDocuments.map( middle => ( { className: middle.className, classes: bodyClasses( middle.attributes ) } ) ),
+	const documentBodies: DocumentWrapper[] = [
+		{ className: DESKTOP_DOCUMENT_CLASS, attributes: pair.desktop.attributes, classes: bodyClassTokens( pair.desktop.attributes ) },
+		{ className: MOBILE_DOCUMENT_CLASS, attributes: pair.mobile.attributes, classes: bodyClassTokens( pair.mobile.attributes ) },
+		...middleDocuments.map( middle => ( { className: middle.className, attributes: middle.attributes, classes: bodyClassTokens( middle.attributes ) } ) ),
 	];
-	const movedFor = ( className: string ): Map< string, string > => {
-		if ( ! middleDocuments.length ) return movedBodyClasses;
-		const moved = new Map< string, string >();
-		const own = documentBodies.find( body => body.className === className );
-		for ( const body of [ ...( own ? [ own ] : [] ), ...documentBodies ] ) {
-			for ( const token of body.classes ) {
-				if ( moved.has( token ) || documentBodies.every( other => other.classes.includes( token ) ) ) continue;
-				moved.set( token, body.className );
-			}
-		}
-		return moved;
-	};
+	const movedFor = movedBodyClassesFor( documentBodies, middleDocuments.length ? undefined : responsiveMovedBodyClasses( documentBodies[ 0 ]!.classes, documentBodies[ 1 ]!.classes ) );
 	// Use the same stylesheet projection before either shared/scoped branch.
 	// This includes styles inside the captured body content as well as head styles.
 	const rewrite = ( html: string, className = DESKTOP_DOCUMENT_CLASS ) => scopedStyles( html, undefined, new Set(), movedFor( className ), onUnparseable, documentClasses );
 	desktopHtml = rewrite( desktopHtml );
 	mobileHtml = rewrite( mobileHtml, MOBILE_DOCUMENT_CLASS );
 	for ( const middle of middleDocuments ) middle.html = rewrite( middle.html, middle.className );
-	const shared = gatedByMobileClass
+	const shared = gate
 		? new Set< string >()
 		: middleDocuments.length
 			// A stylesheet every document carries applies at every width.
@@ -2226,34 +2398,21 @@ function assembleResponsiveHtml(
 	const sharedBodyLinks = new Set( [ ...bodyLinkKeys[ 0 ] ].filter( key => bodyLinkKeys.every( keys => keys.has( key ) ) ) );
 	desktopBody = widthLocalBodyLinks( scopedStyles( rewrite( desktopBody ), desktopMedia, shared ), desktopMedia, sharedBodyLinks, true );
 	mobileBody = widthLocalBodyLinks( mobileBody.replace( /<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, '' ), `(max-width:${ switchWidth }px)`, sharedBodyLinks );
-	const sharedBodyClasses = [ ...new Set( documentBodies[ 0 ].classes ) ].filter(
-		( className ) => documentBodies.slice( 1 ).every( body => body.classes.includes( className ) )
-	);
-	// Linked stylesheets are not projected, so a body id every document shares
-	// (`#dmRoot.responsiveTablet …`) must stay on the real body.
-	const bodyIds = [ desktopBodyMatch?.attributes ?? '', mobileBodyMatch?.attributes ?? '', ...middleDocuments.map( middle => middle.attributes ) ]
-		.map( attributes => cheerio.load( `<body${ attributes }></body>` )( 'body' ).attr( 'id' ) );
-	const sharedBodyId = bodyIds[ 0 ] && bodyIds.every( id => id === bodyIds[ 0 ] ) ? bodyIds[ 0 ] : undefined;
-	const outerBody = `<body${ sharedBodyId ? ` id="${ escapeHtmlAttr( sharedBodyId ) }"` : '' }${
-		sharedBodyClasses.length > 0
-			? ` class="${ escapeHtmlAttr( sharedBodyClasses.join( ' ' ) ) }"`
-			: ''
-	}>`;
 	const responsiveBody = `<div ${ wrapperAttributes(
 		DESKTOP_DOCUMENT_CLASS,
-		desktopBodyMatch?.attributes ?? ''
+		pair.desktop.attributes
 	) } data-blocks-engine-capture-document-scope>${ desktopBody }</div>${ middleDocuments.map( middle => `<div ${ wrapperAttributes(
 		middle.className,
 		middle.attributes,
 		middle.variables
 	) } data-blocks-engine-capture-document-scope>${ widthLocalBodyLinks( middle.body.replace( /<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, '' ), middleMedia( middle ), sharedBodyLinks ) }</div>` ).join( '' ) }<div ${ wrapperAttributes(
 		MOBILE_DOCUMENT_CLASS,
-		mobileBodyMatch?.attributes ?? '',
+		pair.mobile.attributes,
 		phone.variables
 	) } data-blocks-engine-capture-document-scope>${ mobileBody }</div>`;
 	const evidence = middleDocuments.length
-		? widthRangeEvidence( gatedByMobileClass, switchWidth, middleDocuments )
-		: dualStructuralEvidence( gatedByMobileClass );
+		? widthRangeEvidence( reason, switchWidth, middleDocuments )
+		: dualStructuralEvidence( reason );
 	const mobileStyles = responsiveMobileStyles(
 		mobileHtml,
 		`.${ MOBILE_DOCUMENT_CLASS }`,
@@ -2281,17 +2440,17 @@ function assembleResponsiveHtml(
 		html: replaceDocumentElement(
 			insertBeforeHeadClose(
 				insertAfterHeadOpen(
-					withMobileViewport( scopedStyles( desktopHtml, desktopMedia, shared ) ),
+					withMobileViewport( scopedStyles( desktopHtml, desktopMedia, shared ), pair.mobileHtml ),
 					RESPONSIVE_DOCUMENT_RESET_CSS
 				),
 				`${ middleStyles }${ mobileStyles }<style>${ RESPONSIVE_DOCUMENT_CSS }${ middleSwitch }${ documentSwitchCss( switchWidth ) }${
-					bodyBoxCss( desktopBodyMatch?.attributes ?? '', desktopMedia )
+					bodyBoxCss( pair.desktop.attributes, desktopMedia )
 				}${ middleDocuments.map( middle => bodyBoxCss( middle.attributes, middleMedia( middle ) ) ).join( '' ) }${
-					bodyBoxCss( mobileBodyMatch?.attributes ?? '', `(max-width:${ switchWidth }px)` )
+					bodyBoxCss( pair.mobile.attributes, `(max-width:${ switchWidth }px)` )
 				}</style>`
 			),
 			'body',
-			( { close } ) => `${ outerBody }${ responsiveBody }${ close }`
+			( { close } ) => `${ outerBodyTag( documentBodies ) }${ responsiveBody }${ close }`
 		),
 		evidence,
 	};
@@ -2374,7 +2533,8 @@ function namespaceVariantDocument(
 function equivalentEvidence(
 	desktopHtml: string,
 	mobileHtml: string,
-	projection: EquivalentInlineProjection | undefined
+	projection: EquivalentInlineProjection | undefined,
+	reason: string
 ): ResponsiveVariantEvidence {
 	const sharedStyles = styleBlocks( desktopHtml ).join( '\n' ) === styleBlocks( mobileHtml ).join( '\n' );
 	// Structural equivalence is total correspondence: every element of the one
@@ -2384,8 +2544,7 @@ function equivalentEvidence(
 	return {
 		variants: 1,
 		outcome: 'collapsed-equivalent',
-		reason:
-			'mobile document is structurally equivalent to desktop once capture-infrastructure attributes are normalized; shipped one document',
+		reason,
 		css: sharedStyles ? 'shared' : 'viewport-scoped',
 		...( matchedNodes > 0 ? { matchedNodes } : {} ),
 		...( projection && projection.projectedElements > 0
@@ -2397,15 +2556,14 @@ function equivalentEvidence(
 function identitySubsetEvidence(
 	desktopHtml: string,
 	mobileHtml: string,
-	merge: ViewportTreeReconciliation
+	merge: ViewportTreeReconciliation,
+	reason: string
 ): ResponsiveVariantEvidence {
 	const sharedStyles = styleBlocks( desktopHtml ).join( '\n' ) === styleBlocks( mobileHtml ).join( '\n' );
 	return {
 		variants: 1,
 		outcome: 'collapsed-identity-subset',
-		reason: `mobile document reconciles with desktop by ${ merge.identityBasis === 'ids' ? 'element identity' : 'node correspondence (text and media identity)' } (${ merge.matchedNodes } matched nodes; ${ merge.mobileOnlyElements } mobile-only, ${ merge.desktopOnlyElements } desktop-only elements${
-			merge.divergedComponents > 0 ? `, ${ merge.divergedComponents } re-parented component${ merge.divergedComponents === 1 ? '' : 's' } shipped per viewport` : ''
-		}); shipped one document`,
+		reason,
 		css: sharedStyles ? 'shared' : 'viewport-scoped',
 		matchedNodes: merge.matchedNodes,
 		desktopOnlyElements: merge.desktopOnlyElements,
@@ -2414,29 +2572,19 @@ function identitySubsetEvidence(
 	};
 }
 
-function dualStructuralEvidence( gatedClass: string | undefined ): ResponsiveVariantEvidence {
-	return gatedClass
-		? {
-				variants: 2,
-				outcome: 'dual-structural',
-				reason: `a phone-only body class gates desktop CSS (body:not(.${ gatedClass })); both variants shipped`,
-			}
-		: {
-				variants: 2,
-				outcome: 'dual-structural',
-				reason: 'mobile document differs structurally from desktop; both variants shipped',
-			};
+function dualStructuralEvidence( reason: string ): ResponsiveVariantEvidence {
+	return { variants: 2, outcome: 'dual-structural', reason };
 }
 
 function widthRangeEvidence(
-	gatedClass: string | undefined,
+	reason: string,
 	switchWidth: number,
 	middles: ReadonlyArray< { key: string; minWidth: number; maxWidth: number } >
 ): ResponsiveVariantEvidence {
 	return {
 		variants: 2 + middles.length,
 		outcome: 'dual-structural',
-		reason: `the source selects ${ 2 + middles.length } layouts by width${ gatedClass ? ` and a phone-only body class gates desktop CSS (body:not(.${ gatedClass }))` : '' }; every layout shipped and is selected at the source's own boundaries`,
+		reason,
 		widthRanges: [
 			{ document: 'mobile', maxWidth: switchWidth },
 			...middles.map( middle => ( { document: middle.key, minWidth: middle.minWidth, maxWidth: middle.maxWidth } ) ),
@@ -2445,11 +2593,11 @@ function widthRangeEvidence(
 	};
 }
 
-function missingBodyEvidence(): ResponsiveVariantEvidence {
+function missingBodyEvidence( reason: string ): ResponsiveVariantEvidence {
 	return {
 		variants: 1,
 		outcome: 'collapsed-equivalent',
-		reason: 'a captured document is missing its body, so assembly shipped the desktop document alone',
+		reason,
 	};
 }
 
@@ -2469,74 +2617,35 @@ function resolveResponsivePair(
 		mobileHtml,
 		styleBlocks( desktopHtml ).join( '\n' )
 	);
-	if ( gate !== undefined ) {
-		return {
-			role,
-			missingBody: false,
-			gate,
-			dual: true,
-			evidence: dualStructuralEvidence( gate ),
-		};
-	}
 	const desktopBody = documentElement( desktopHtml, 'body' )?.content;
 	const mobileBody = documentElement( mobileHtml, 'body' )?.content;
-	if ( desktopBody === undefined || mobileBody === undefined ) {
-		return { role, missingBody: true, dual: false, evidence: missingBodyEvidence() };
-	}
-	// Native effects bind target and subject within one source document. A tree
-	// collapse must not discard one profile's effects or redirect its subjects.
-	if ( /data-blocks-engine-capture-native-effects=/.test( desktopHtml + mobileHtml ) ) {
-		return { role, missingBody: false, dual: true, evidence: { ...dualStructuralEvidence( undefined ), reason: 'Native view timelines retain profile-scoped target and subject identities.' } };
-	}
-	// Root-mutating interactions were captured against each profile's native
-	// class list. A collapsed body with aliased phone flags cannot replay that
-	// contract faithfully; retain the two roots rather than guessing state.
+	const pairHtml = desktopHtml + mobileHtml;
 	const rootClasses = ( html: string ) => ( readDocument( html )( 'body' ).attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean ).sort().join( ' ' );
-	if ( rootClasses( desktopHtml ) !== rootClasses( mobileHtml ) &&
-		/(?:data-blocks-engine-capture-dialog-ancestor-state|aria-expanded)=/.test( desktopHtml + mobileHtml ) ) {
-		return { role, missingBody: false, dual: true, evidence: { ...dualStructuralEvidence( undefined ), reason: 'Profile-specific root classes with ancestor-state interactions retain native document roots.' } };
+	let merge: ViewportTreeReconciliation | undefined;
+	const decision = decideResponsiveStrategy( 'pair', {
+		gate,
+		missingBody: desktopBody === undefined || mobileBody === undefined,
+		get nativeEffects() { return /data-blocks-engine-capture-native-effects=/.test( pairHtml ); },
+		get rootStateInteractions() {
+			return rootClasses( desktopHtml ) !== rootClasses( mobileHtml ) && /(?:data-blocks-engine-capture-dialog-ancestor-state|aria-expanded)=/.test( pairHtml );
+		},
+		get nativeInlineCascade() { return requiresNativeInlineCascade( desktopHtml, mobileHtml ); },
+		get equivalent() { return responsiveBodySignature( desktopBody!, pairHtml ) === responsiveBodySignature( mobileBody!, pairHtml ); },
+		get reconciled() {
+			// Correspondence is evidence about the pair that ships, not the raw tree.
+			return merge ??= identitySubsetMerge( desktopHtml, mobileHtml, switchWidth ) ??
+				( role === 'emitted' ? correspondenceMerge( desktopHtml, mobileHtml, switchWidth ) : undefined );
+		},
+	} );
+	switch ( decision.strategy ) {
+		case 'missing-body': return { dual: false, evidence: missingBodyEvidence( decision.reason ) };
+		case 'structural-dual': return { gate, dual: true, evidence: dualStructuralEvidence( decision.reason ) };
+		case 'identity-subset': return { dual: false, merge, evidence: identitySubsetEvidence( desktopHtml, mobileHtml, merge!, decision.reason ) };
+		case 'raw-collapse': {
+			const projection = equivalentInlineProjection( desktopHtml, mobileHtml, switchWidth );
+			return { dual: false, projection, evidence: equivalentEvidence( desktopHtml, mobileHtml, projection, decision.reason ) };
+		}
 	}
-	if ( requiresNativeInlineCascade( desktopHtml, mobileHtml ) ) {
-		return {
-			role,
-			missingBody: false,
-			dual: true,
-			evidence: {
-				...dualStructuralEvidence( undefined ),
-				reason: 'Normal inline state conflicts with authored important CSS; both variants retain their native cascade without priority promotion.',
-			},
-		};
-	}
-	if ( responsiveBodySignature( desktopBody, desktopHtml + mobileHtml ) === responsiveBodySignature( mobileBody, desktopHtml + mobileHtml ) ) {
-		const projection = equivalentInlineProjection( desktopHtml, mobileHtml, switchWidth );
-		return {
-			role,
-			missingBody: false,
-			dual: false,
-			projection,
-			evidence: equivalentEvidence( desktopHtml, mobileHtml, projection ),
-		};
-	}
-	// Node correspondence (#1034 point 5) reconciles the pair that ships: the
-	// source pair keeps the honest dual verdict, because rendering normalization
-	// may still remove the very difference a raw-tree match would have recorded.
-	const merge = identitySubsetMerge( desktopHtml, mobileHtml, switchWidth ) ??
-		( role === 'emitted' ? correspondenceMerge( desktopHtml, mobileHtml, switchWidth ) : undefined );
-	if ( merge ) {
-		return {
-			role,
-			missingBody: false,
-			dual: false,
-			merge,
-			evidence: identitySubsetEvidence( desktopHtml, mobileHtml, merge ),
-		};
-	}
-	return {
-		role,
-		missingBody: false,
-		dual: true,
-		evidence: dualStructuralEvidence( undefined ),
-	};
 }
 
 /**

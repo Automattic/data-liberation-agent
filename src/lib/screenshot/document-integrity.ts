@@ -16,6 +16,7 @@
 import * as cheerio from 'cheerio';
 
 import { sameHttpSite } from './same-origin.js';
+import type { DiagnosticCode } from '../diagnostics/codes.js';
 
 // Content the HTML parser treats as text (or inert markup), so a `<body` inside
 // it is not an element: serialized script/style/textarea/title/template bodies
@@ -227,7 +228,7 @@ export function navigationDocumentUrl(requestedUrl: string, responseUrl: string,
 }
 
 /** Route diagnostic: the phone identity was sent to another same-site route while desktop rendered the route. */
-export const PHONE_REDIRECT_DESKTOP_ONLY = 'phone_redirect_desktop_only';
+export const PHONE_REDIRECT_DESKTOP_ONLY = 'phone_redirect_desktop_only' as const satisfies DiagnosticCode;
 
 /** What one capture profile observed when it loaded a route. */
 export interface ProfileRouteOutcome {

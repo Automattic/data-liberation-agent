@@ -6,7 +6,7 @@ const PROPERTIES = [ 'width', 'height', 'font-size', 'padding-top', 'transform-x
 
 const facts = ( overrides: Partial< FluidMeasurementFacts > = {} ): FluidMeasurementFacts => ( {
 	id: 'a', literal: '', relative: false, inset: null, translation: null, scale: 1, parent: { width: 800, height: 400 },
-	transformOrigin: '0px 0px', redundantMinHeight: false, clip: '', clipWidth: 100, clipHeight: 50, ...overrides,
+	transformOrigin: '0px 0px', redundantMinHeight: false, clip: '', clipWidth: 100, clipHeight: 50, percentFontSize: null, ...overrides,
 } );
 
 describe( 'fluidMeasurement', () => {

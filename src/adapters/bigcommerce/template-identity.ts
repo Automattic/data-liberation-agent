@@ -1,5 +1,5 @@
 import * as cheerio from 'cheerio';
-import type { TemplateIdentity } from '../../lib/template-groups.js';
+import type { TemplateIdentity } from '../../lib/template-grouping/index.js';
 
 const templates = ['default', 'category', 'product', 'page', 'blog', 'blog_post', 'brand', 'search'];
 

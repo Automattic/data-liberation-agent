@@ -1,0 +1,381 @@
+/**
+ * Profile phase: capture one route profile in its own browser context.
+ *
+ *   attempt: open context → profile pass (profile-pass.ts) → record profile → settle and close context
+ *   retry:   a crashed renderer, client error shell, failed stylesheet or empty
+ *            linked render gets one fresh context (after a browser relaunch when
+ *            the browser itself disconnected)
+ */
+import { rmSync } from 'node:fs';
+import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright';
+import { createSourceContext, sourceContextOptions } from '../browser-kit/index.js';
+import { attributeSourcePhase, forgetSourceDocument } from '../browser-kit/source-traffic.js';
+import { isIntegrityError, orElse } from '../failure-class.js';
+import { navigateSourceDocument, SOURCE_NAVIGATION_LIMITS } from '../source-navigation.js';
+import { documentRequestUrl } from '../url/route-key.js';
+import { observeViewportEntrances } from '../viewport-entrances.js';
+import { isSourceCaptureUrl } from './absent-document.js';
+import { CLIENT_ERROR_SHELL_FAILURE, type CapturePerViewportArgs } from './baseline-steps.js';
+import { sendLog } from './capture-log.js';
+import { replayBrowserIdentity } from './capture-profiles.js';
+import type { CaptureRun } from './capture-run.js';
+import { servedWidthRange } from './device-mode.js';
+import type { FailureEntry, ManifestEntry, ProfileDiagnostic } from './manifest-queue.js';
+import { observeMotionHold } from './motion-hold.js';
+import { planArtifacts, type ArtifactPlan } from './output-layout.js';
+import { dismissOverlays, reportReadiness, waitForStable } from './page-helpers.js';
+import { guardPageErrors, PAGE_ERROR_STORM } from './page-error-guard.js';
+import { createPhaseLedger, type PhaseLedger } from './phase-ledger.js';
+import { capturePerViewport } from './profile-pass.js';
+import { capturedAt, type RouteCapture } from './route-plan.js';
+import { observeRuntimeStyleWrites } from './runtime-style-writes.js';
+import { installRuntimeWidgetAttribution } from './runtime-widgets.js';
+import { STYLESHEET_LOAD_FAILURE, observeStylesheetLoadErrors, stylesheetLoadFailure, trackStylesheetLoads } from './stylesheet-load.js';
+import type { Viewport } from './types.js';
+import { observeViewportWork } from './viewport-work.js';
+
+export interface ProfileResult {
+	profileEntry: ManifestEntry;
+	failures: FailureEntry[];
+	/** A profile beyond the built-in desktop and phone ones. */
+	additional: boolean;
+}
+
+/** One profile's evidence, kept across its attempts. */
+interface ProfileState {
+	viewport: Viewport;
+	plan: ArtifactPlan;
+	recovery: boolean;
+	additional: boolean;
+	profileEntry: ManifestEntry;
+	failures: FailureEntry[];
+	identity?: ReturnType< typeof replayBrowserIdentity >;
+	contextOptions?: BrowserContextOptions;
+}
+
+/** One attempt's browser, context and guards. */
+interface ProfileAttempt {
+	browser: Browser;
+	failuresBefore: number;
+	retry: boolean;
+	context?: BrowserContext;
+	rendererCrashed: boolean;
+	errorGuard?: ReturnType< typeof guardPageErrors >;
+	phases: PhaseLedger;
+	diagnostics: ProfileDiagnostic[];
+}
+
+export async function captureProfile( run: CaptureRun, route: RouteCapture, viewport: Viewport, recovery = false ): Promise< ProfileResult | undefined > {
+	const { url, slug } = route.claim;
+	const { lifecycle } = run;
+	// A route abandoned at its deadline captures no further profiles.
+	if ( lifecycle.retired( url ) ) return undefined;
+	const plan = recovery
+		? planArtifacts( { outputDir: run.config.run.outputDir, slug, force: true, captureImages: run.config.profile.captureImages } )[ viewport.id as 'desktop' | 'mobile' ]
+		: route.profiles.planFor( viewport );
+	if ( ! plan.needsLoad ) return undefined;
+	const state: ProfileState = {
+		viewport, plan, recovery, additional: ! [ 'desktop', 'mobile' ].includes( viewport.id ),
+		profileEntry: { slug, capturedAt: capturedAt() }, failures: [],
+	};
+	for ( let retry = false; ; retry = true ) {
+		if ( lifecycle.retired( url ) ) return undefined;
+		if ( retry ) forgetSourceDocument( run.config.source.governors, url );
+		const attempt = startAttempt( run, route, state, retry );
+		await runAttempt( run, route, state, attempt );
+		markAttemptFailures( url, state, attempt );
+		// Deadline/teardown disconnects are intentional, not crashes. A late
+		// observer must never resurrect the browser after capture returned.
+		if ( lifecycle.retired( url ) ) return undefined;
+		if ( attemptFailures( state, attempt ).some( failure => failure.error.startsWith( STYLESHEET_LOAD_FAILURE ) ) ) discardProfileArtifacts( state, slug );
+		if ( ! await retryProfile( run, route, state, attempt ) ) break;
+		state.failures.length = attempt.failuresBefore;
+		state.profileEntry.blockLosses = undefined;
+	}
+	return { profileEntry: state.profileEntry, failures: state.failures, additional: state.additional };
+}
+
+function startAttempt( run: CaptureRun, route: RouteCapture, state: ProfileState, retry: boolean ): ProfileAttempt {
+	const { url } = route.claim;
+	const attempt: ProfileAttempt = {
+		browser: run.browser.current, failuresBefore: state.failures.length, retry, rendererCrashed: false, diagnostics: [],
+		// A stalled route names the step it entered last (#817) through the
+		// per-route deadline's abandonment reason; `route-phases` times the rest.
+		phases: createPhaseLedger( Date.now, ( phase ) => {
+			run.lifecycle.note( url, state.viewport.id, phase );
+			if ( attempt.context ) attributeSourcePhase( attempt.context, phase );
+		} ),
+	};
+	return attempt;
+}
+
+const attemptFailures = ( state: ProfileState, attempt: ProfileAttempt ): FailureEntry[] => state.failures.slice( attempt.failuresBefore );
+
+async function runAttempt( run: CaptureRun, route: RouteCapture, state: ProfileState, attempt: ProfileAttempt ): Promise< void > {
+	const { url } = route.claim;
+	const { viewport } = state;
+	attempt.phases.enter( 'context' );
+	try {
+		const page = await openProfilePage( run, url, state, attempt );
+		try {
+			await capturePerViewport( profilePassArgs( run, route, state, attempt, page ) );
+			const stylesheetFailure = await stylesheetLoadFailure( page );
+			if ( stylesheetFailure && ! state.failures.some( failure => failure.error === stylesheetFailure ) ) {
+				state.failures.push( { url, viewport: viewport.id, stage: 'content', error: stylesheetFailure, timestamp: capturedAt(), attempt: 1 } );
+			}
+		} finally {
+			recordProfile( run, route, state, attempt );
+		}
+	} catch ( err ) {
+		state.failures.push( {
+			url,
+			viewport: viewport.id,
+			stage: 'goto',
+			error: err instanceof Error ? err.message : String( err ),
+			timestamp: new Date().toISOString(),
+			attempt: 1,
+		} );
+	} finally {
+		await closeProfileContext( run, route, state, attempt );
+	}
+}
+
+async function openProfilePage( run: CaptureRun, url: string, state: ProfileState, attempt: ProfileAttempt ): Promise< Page > {
+	const { source, page: pageConfig, profile } = run.config;
+	const { entryUrl } = run.inventory;
+	const { viewport } = state;
+	// entryUrl (not `url`) is what gets navigated to harvest a session:
+	// some sources gate every route/asset behind a session only the
+	// tokenized ENTRY url establishes. Keyed by origin, so this navigates
+	// once per run — every worker and viewport for every route reuses it.
+	state.contextOptions = run.profiles.contextOptions( viewport, await sourceContextOptions( attempt.browser, entryUrl, { publicUrlsOnly: source.publicUrlsOnly, governors: source.governors } ) );
+	state.identity = replayBrowserIdentity( state.contextOptions );
+	const context = attempt.context = await createSourceContext( attempt.browser, state.contextOptions, { governors: source.governors, sourceUrl: entryUrl, sourceTelemetry: source.sourceTelemetry } );
+	run.lifecycle.track( url, context );
+	// tsx/esbuild's keepNames transform wraps named const arrows with
+	// `__name(fn, 'name')` calls; that helper doesn't exist in the browser
+	// context. Polyfill as a no-op so our evaluate() closures can run.
+	// String-form init script bypasses tsx transformation entirely.
+	await context.addInitScript( `
+	          if (typeof globalThis.__name === 'undefined') {
+	            globalThis.__name = function (fn) { return fn; };
+	          }
+	        ` );
+	await installRuntimeWidgetAttribution( context );
+	await context.addInitScript( observeViewportEntrances );
+	await context.addInitScript( observeRuntimeStyleWrites );
+	await context.addInitScript( observeViewportWork );
+	await context.addInitScript( observeMotionHold );
+	await context.addInitScript( observeStylesheetLoadErrors );
+	const page = await context.newPage();
+	trackStylesheetLoads( page );
+	await pageConfig.initScript?.( page ).catch( orElse( undefined ) );
+	attempt.errorGuard = guardPageErrors( page, reason => {
+		attempt.diagnostics.push( { code: PAGE_ERROR_STORM, reason } );
+		state.failures.push( { url, viewport: viewport.id, stage: 'evaluate', error: `${ PAGE_ERROR_STORM }: ${ reason }`, timestamp: new Date().toISOString(), attempt: 1 } );
+	}, profile.maxPageErrorsPerSecond );
+	reportReadiness( page, ( name, outcome ) => attempt.phases.wait( name, outcome ), pageConfig.telemetryRequest );
+	page.once( 'crash', () => { attempt.rendererCrashed = true; } );
+	return page;
+}
+
+/**
+ * Same identity and source-governed context, but never navigate the
+ * candidate itself or add the nonce to the discovery frontier.
+ */
+function absentDocumentProbe( run: CaptureRun, url: string, attempt: ProfileAttempt ): CapturePerViewportArgs['absentDocument'] {
+	const { source } = run.config;
+	return html => run.evidence.absentDocumentProbes.matches( url, html, async sibling => {
+		let probe: Page | undefined;
+		try {
+			probe = await attempt.context!.newPage();
+			const navigation = await navigateSourceDocument( probe, sibling, { publicUrlsOnly: source.publicUrlsOnly, routeScope: source.routeScope, timeoutMs: SOURCE_NAVIGATION_LIMITS.timeoutMs } );
+			const status = navigation.response?.status() ?? 0;
+			if ( status !== 200 || navigation.boundary || navigation.redirectedTo || navigation.scriptNavigationUrl ) return undefined;
+			await waitForStable( probe );
+			await dismissOverlays( probe );
+			return { status, html: await probe.content() };
+		} catch ( error ) {
+			if ( isIntegrityError( error ) ) throw error; // failure-class: integrity
+			return undefined;
+		} finally {
+			await probe?.close().catch( orElse( undefined ) );
+		}
+	} );
+}
+
+/** Everything one profile pass reads: run evidence, the route's profile config, and this attempt. */
+function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileState, attempt: ProfileAttempt, page: Page ): CapturePerViewportArgs {
+	const { source, page: pageConfig, profile } = run.config;
+	const { primaryUrl } = run.config.inventory;
+	const { entryUrl, urls, primaryRef } = run.inventory;
+	const { url, slug, startedAt, shouldAnalyze } = route.claim;
+	const { viewport, contextOptions, identity } = state;
+	const routeDevice = route.device.decision;
+	const routeDeadlineMs = run.lifecycle.deadlineMs;
+	const linked = ! isSourceCaptureUrl( url, primaryUrl ?? urls[ 0 ] );
+	const { phoneProfile } = run.profiles;
+	const { evidence, artifacts } = run;
+	return {
+		page,
+		sourceContextOptions: contextOptions,
+		sourceTraffic: { governors: source.governors, sourceUrl: entryUrl, sourceTelemetry: source.sourceTelemetry },
+		rootClassEvidence: evidence.rootClassEvidence,
+		routeMotion: evidence.routeMotion,
+		requireNonEmptyDocument: linked,
+		absentDocument: linked ? absentDocumentProbe( run, url, attempt ) : undefined,
+		routeDeadlineMs,
+		routeRemainingMs: () => routeDeadlineMs ? Math.max( 1, routeDeadlineMs - ( Date.now() - startedAt ) ) : 600_000,
+		// This profile and the ones still to load share what the route has left.
+		routeProfilesLeft: () => Math.max( 1, route.profiles.profiles.filter( other => ! route.merged.has( other.id ) && route.profiles.planFor( other ).needsLoad ).length ),
+		probeOverrun: ms => evidence.probeOverruns.set( url, ( evidence.probeOverruns.get( url ) ?? 0 ) + ms ),
+		serverLinks: evidence.serverLinks.get( url ) ?? ( evidence.serverLinks.set( url, new Set() ), evidence.serverLinks.get( url )! ),
+		phases: attempt.phases,
+		rendererCrashed: () => attempt.rendererCrashed || Boolean( attempt.errorGuard?.stopped() ),
+		browserProfile: { isMobile: contextOptions!.isMobile ?? false, hasTouch: contextOptions!.hasTouch ?? false },
+		viewport: { ...viewport, context: identity },
+		plan: state.plan,
+		url,
+		slug,
+		settleMs: profile.settleMs,
+		recoverIncompleteDocument: state.recovery,
+		screenshotTimeoutMs: profile.screenshotTimeoutMs,
+		evaluateTimeoutMs: profile.evaluateTimeoutMs,
+		failures: state.failures,
+		diagnostics: attempt.diagnostics,
+		entry: state.profileEntry,
+		aggregator: artifacts.aggregator,
+		shouldAnalyze: viewport.id === 'desktop' && shouldAnalyze,
+		outputDir: run.config.run.outputDir,
+		responsiveImages: artifacts.responsiveImages,
+		mobileHeights: artifacts.mobileHeights,
+		resourceStore: artifacts.resourceStore,
+		glyphColors: artifacts.glyphColors,
+		publicUrlsOnly: source.publicUrlsOnly,
+		routeScope: source.routeScope,
+		removeSelectors: pageConfig.removeSelectors,
+		clientErrorShellSelectors: pageConfig.clientErrorShellSelectors,
+		cleanupPolicy: pageConfig.cleanupPolicy,
+		...( pageConfig.collectResponsiveImages
+			? { collectResponsiveImages: pageConfig.collectResponsiveImages }
+			: {} ),
+		...( profile.learnFluid ? { learnFluid: true, fluidMemo: evidence.fluidMemo, classBreakpoints: evidence.classBreakpoints, classMemo: evidence.classMemo } : {} ),
+		...( profile.fluidWidths ? { fluidWidths: profile.fluidWidths } : {} ),
+		// #2210: each dual document sweeps only the widths export serves it at.
+		fluidWidthRange: servedWidthRange( routeDevice ?? {}, viewport.id ),
+		prepareCapture: pageConfig.prepareCapture,
+		sharedChrome: run.site.sharedChrome.for( viewport ),
+		consentViewports: run.profiles.viewports,
+		...( routeDevice?.mode === 'reflow-only' && viewport.id === 'desktop' && phoneProfile
+			? { reflowPhoneViewport: { width: phoneProfile.width, height: phoneProfile.height } }
+			: {} ),
+		resolveClientRedirect: pageConfig.resolveClientRedirect,
+		// The entrypoint is the capture's own identity, never an alias.
+		canonicalQueryAlias: ! primaryRef || documentRequestUrl( url ) !== documentRequestUrl( primaryRef ),
+		beforeFluid: pageConfig.beforeFluid,
+		beforeSerialize: pageConfig.beforeSerialize,
+		restoreRuntimeEmoji: pageConfig.restoreRuntimeEmoji,
+		observeSource: pageConfig.observeSource,
+		...( url === urls[ 0 ] && viewport.id === 'desktop' ? { publishRenderedLinks: run.entryLinks.publish } : {} ),
+		...( pageConfig.canonicalizeHtml ? { canonicalizeHtml: pageConfig.canonicalizeHtml } : {} ),
+		...( pageConfig.probeExclusions ? { probeExclusions: pageConfig.probeExclusions } : {} ),
+	};
+}
+
+/**
+ * HTML and successful interaction evidence precede the final cleanup audit.
+ * A late audit failure must record a failure, not erase those artifacts.
+ */
+function recordProfile( run: CaptureRun, route: RouteCapture, state: ProfileState, attempt: ProfileAttempt ): void {
+	const { url } = route.claim;
+	const { viewport, identity, contextOptions, profileEntry } = state;
+	attempt.phases.enter( 'record' );
+	if ( identity && contextOptions ) {
+		const documentUrl = profileEntry.documents?.[ viewport.id ];
+		profileEntry.profiles = { [ viewport.id ]: {
+			recipe: viewport, viewport: { width: viewport.width, height: viewport.height }, identity,
+			userAgent: contextOptions.userAgent, browserProfile: { isMobile: contextOptions.isMobile ?? false, hasTouch: contextOptions.hasTouch ?? false },
+			deviceScaleFactor: contextOptions.deviceScaleFactor ?? 1, html: viewport.id === 'mobile' ? profileEntry.mobileHtml : profileEntry.html,
+			...( documentUrl ? { documentUrl } : {} ),
+			fluid: viewport.id === 'desktop' ? profileEntry.fluid : profileEntry.fluidMobile,
+			nativeViewTimelines: profileEntry.nativeViewTimelines,
+			interactions: profileEntry.interactions, scrollStates: profileEntry.scrollStates,
+			...( profileEntry.sharedChrome ? { sharedChrome: profileEntry.sharedChrome } : {} ),
+			...( attempt.diagnostics.length ? { diagnostics: attempt.diagnostics } : {} ),
+		} };
+		for ( const diagnostic of attempt.diagnostics ) sendLog( run.config.run.server, `[${ diagnostic.code }] ${ url } (${ viewport.id }): ${ diagnostic.reason }` );
+	}
+	// Additional profiles run after the built-in ones merge. Following
+	// the route's agreed alias is that alias, not a lost identity.
+	// failure-class: representability:profile
+	if ( state.additional && profileEntry.redirectedTo && profileEntry.redirectedTo !== route.entry.redirectedTo ) throw new Error( `Source profile ${ viewport.id } redirected to another document; identity was not captured` );
+}
+
+async function closeProfileContext( run: CaptureRun, route: RouteCapture, state: ProfileState, attempt: ProfileAttempt ): Promise< void > {
+	const { context, phases } = attempt;
+	const { viewport } = state;
+	attempt.errorGuard?.dispose();
+	if ( context ) {
+		phases.enter( 'resource-settle' );
+		try {
+			const pages = context.pages();
+			await Promise.all( pages.map( ( page ) => run.artifacts.resourceStore.settle( page ) ) );
+		} catch {
+			/* best-effort; failures are retained in the resource manifest */
+		}
+		phases.enter( 'context-close' );
+		try {
+			await context.close();
+		} catch {
+			/* best-effort */
+		}
+		run.lifecycle.untrack( route.claim.url, context );
+	}
+	const profileRecord = state.profileEntry.profiles?.[ viewport.id ];
+	if ( profileRecord ) {
+		profileRecord.phases = phases.finish();
+		const deviceCheckMs = route.device.checkMs;
+		if ( viewport.id === 'desktop' && deviceCheckMs !== undefined && ! profileRecord.phases.some( phase => phase.phase === 'device-check' ) ) profileRecord.phases.unshift( { phase: 'device-check', ms: deviceCheckMs } );
+		profileRecord.readiness = phases.readiness();
+	}
+}
+
+function markAttemptFailures( url: string, state: ProfileState, attempt: ProfileAttempt ): void {
+	if ( attempt.rendererCrashed && state.failures.length === attempt.failuresBefore ) {
+		state.failures.push( {
+			url,
+			viewport: state.viewport.id,
+			stage: 'evaluate',
+			error: 'source renderer crashed',
+			timestamp: new Date().toISOString(),
+			attempt: attempt.retry ? 2 : 1,
+		} );
+	}
+	for ( const failure of attemptFailures( state, attempt ) ) {
+		failure.attempt = attempt.retry ? 2 : failure.attempt;
+	}
+}
+
+/** A stylesheet failure leaves nothing of this attempt behind: no artifact and no partial entry. */
+function discardProfileArtifacts( state: ProfileState, slug: string ): void {
+	for ( const path of Object.values( state.plan.paths ) ) rmSync( path, { force: true } );
+	for ( const key of Object.keys( state.profileEntry ) ) delete ( state.profileEntry as unknown as Record<string, unknown> )[ key ];
+	Object.assign( state.profileEntry, { slug, capturedAt: capturedAt() } );
+}
+
+/** Whether the failed attempt gets one fresh context; relaunches a disconnected browser first. */
+async function retryProfile( run: CaptureRun, route: RouteCapture, state: ProfileState, attempt: ProfileAttempt ): Promise< boolean > {
+	const failed = state.failures.length > attempt.failuresBefore;
+	if ( ! failed || attempt.retry || attempt.errorGuard?.stopped() ) return false;
+	if ( ! attempt.browser.isConnected() ) return run.browser.replaceCrashed( attempt.browser );
+	const failures = attemptFailures( state, attempt );
+	const shellCrashed = failures.some( failure => failure.error.startsWith( CLIENT_ERROR_SHELL_FAILURE ) );
+	const stylesheetFailed = failures.some( failure => failure.error.startsWith( STYLESHEET_LOAD_FAILURE ) );
+	const emptyRender = failures.some( failure => failure.error === 'rendered document is empty' );
+	if ( ! attempt.rendererCrashed && ! shellCrashed && ! stylesheetFailed && ! emptyRender ) return false;
+	// The source governor retains Retry-After admission deadlines. Add
+	// the normal first-attempt backoff for failures it does not pace.
+	if ( stylesheetFailed || emptyRender ) await new Promise( resolve => setTimeout( resolve, 1000 ) );
+	sendLog( run.config.run.server, `[retry] ${ emptyRender ? 'rendered document is empty' : stylesheetFailed ? STYLESHEET_LOAD_FAILURE : attempt.rendererCrashed ? 'renderer crashed' : CLIENT_ERROR_SHELL_FAILURE } for ${ route.claim.url } (${ state.viewport.id }); using a fresh context` );
+	return true;
+}

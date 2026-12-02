@@ -21,8 +21,8 @@ vi.mock( './media-fetch/safe-fetch.js', async ( importOriginal ) => ( {
 } ) );
 
 const { buildTemplateGroupsMock } = vi.hoisted( () => ( { buildTemplateGroupsMock: vi.fn() } ) );
-vi.mock( './template-groups.js', async ( importOriginal ) => {
-	const actual = await importOriginal< typeof import('./template-groups.js') >();
+vi.mock( './template-grouping/fingerprint.js', async ( importOriginal ) => {
+	const actual = await importOriginal< typeof import('./template-grouping/fingerprint.js') >();
 	buildTemplateGroupsMock.mockImplementation( actual.buildTemplateGroups );
 	return { ...actual, buildTemplateGroups: buildTemplateGroupsMock };
 } );
@@ -70,7 +70,11 @@ import { safeFetch } from './media-fetch/safe-fetch.js';
 import { renderedEntryNavigation } from './entry-navigation.js';
 import { spreadSample } from './route-budget.js';
 import { RouteTimeBudget } from './capture-time-budget.js';
-import { captureWebsite, DEFAULT_REFERENCE_SAMPLE, DEFAULT_CAPTURE_TIME_BUDGET_MS, downloadCaptureSectionMedia, IncompleteCaptureError, isUsableCapture, templateGroupingLimits } from './capture.js';
+import { captureWebsite, IncompleteCaptureError } from './capture.js';
+import { DEFAULT_CAPTURE_TIME_BUDGET_MS } from './route-budget.js';
+import { isUsableCapture } from './capture-usability.js';
+import { DEFAULT_REFERENCE_SAMPLE } from './capture/config.js';
+import { downloadCaptureSectionMedia } from './capture/section-media.js';
 import type { CaptureProgress } from './capture.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { captureSitePreview } from './site-preview.js';
@@ -99,8 +103,7 @@ describe( 'downloadCaptureSectionMedia', () => {
 					{ url: 'https://cdn.example.com/desktop.jpg' },
 					{ url: 'https://cdn.example.com/failed.jpg' },
 				] ),
-			],
-			[]
+			]
 		);
 		SectionSpecsStore.loadMobile( root ).set(
 			sourceUrl,
@@ -109,9 +112,7 @@ describe( 'downloadCaptureSectionMedia', () => {
 					{ url: 'https://cdn.example.com/desktop.jpg' },
 					{ url: 'https://cdn.example.com/mobile.jpg' },
 				] ),
-			],
-			[],
-			{ width: 402, height: 681 }
+			]
 		);
 
 		expect( await downloadCaptureSectionMedia( root, [ sourceUrl ] ) ).toBe( 2 );
@@ -123,7 +124,7 @@ describe( 'downloadCaptureSectionMedia', () => {
 	} );
 
 	it( 'starts no downloads past the time budget deadline and records nothing for them', async () => {
-		SectionSpecsStore.load( root ).set( sourceUrl, [ section( [ { url: 'https://cdn.example.com/desktop.jpg' } ] ) ], [] );
+		SectionSpecsStore.load( root ).set( sourceUrl, [ section( [ { url: 'https://cdn.example.com/desktop.jpg' } ] ) ] );
 		expect( await downloadCaptureSectionMedia( root, [ sourceUrl ], Date.now() - 1 ) ).toBe( 0 );
 		// Not marked failed, so a resumed capture still attempts it.
 		expect( Object.fromEntries( MediaStubStore.load( root ).list() ) ).toEqual( {} );
@@ -139,14 +140,11 @@ describe( 'downloadCaptureSectionMedia', () => {
 					{ url: '   ' },
 					{ url: 'https://cdn.example.com/desktop.jpg' },
 				] ),
-			],
-			[]
+			]
 		);
 		SectionSpecsStore.loadMobile( root ).set(
 			sourceUrl,
-			[ section( [ { url: 'https://example.com/about' } ] ) ],
-			[],
-			{ width: 402, height: 681 }
+			[ section( [ { url: 'https://example.com/about' } ] ) ]
 		);
 
 		expect(
@@ -967,15 +965,6 @@ describe( 'captureWebsite route selection', () => {
 		expect( buildTemplateGroupsMock.mock.calls.at( -1 )![ 0 ] ).toMatchObject( { limits: { maxRoutes: 'all' } } );
 		const report = JSON.parse( readFileSync( join( root, 'template-groups.json' ), 'utf8' ) );
 		expect( report ).toMatchObject( { limits: { maxRoutes: 'all' }, throttle: { events: 0 }, coverage: { routes: inventory.length + 1, fingerprinted: inventory.length + 1 } } );
-	} );
-
-	it( 'derives the grouping time budget from the capture time budget', async () => {
-		expect( await templateGroupingLimits( { wholeInventory: false } ) ).toEqual( { timeBudgetMs: 120_000 } );
-		expect( await templateGroupingLimits( { wholeInventory: false, timeBudgetMs: 600_000 } ) ).toEqual( { timeBudgetMs: 60_000 } );
-		expect( await templateGroupingLimits( { wholeInventory: false, timeBudgetMs: 7_200_000 } ) ).toEqual( { timeBudgetMs: 120_000 } );
-		expect( await templateGroupingLimits( { wholeInventory: true } ) ).toEqual( { maxRoutes: 'all', timeBudgetMs: 120_000 } );
-		// Whole-inventory grouping is not held to the default 120 s.
-		expect( await templateGroupingLimits( { wholeInventory: true, timeBudgetMs: 7_200_000 } ) ).toEqual( { maxRoutes: 'all', timeBudgetMs: 1_800_000 } );
 	} );
 
 	it( 'never fails the capture when grouping fails: one finding, discovery-order selection', async () => {

@@ -2,6 +2,7 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import { installResourceReplay, type CapturedResourceStore } from './resource-capture.js';
 import type { Page } from 'playwright';
 import type { CapturedComponent } from './component-states.js';
+import type { Registered } from '../diagnostics/codes.js';
 
 export interface CollectionMember { key: string; url?: string; text: string; html: string }
 export interface CollectionEvidence {
@@ -76,7 +77,7 @@ async function collectionCandidates(page: Page, skip?: string) {
  * Probe a disposable document: exploratory state can never overwrite the initial route tree.
  * Every control click is exploratory, so the probe page only ever sends read-only requests.
  */
-export async function captureCollections(page: Page, skip?: string, record?: (diagnostic: { code: 'interaction_request_blocked'; reason: string }) => void, resourceStore?: CapturedResourceStore): Promise<CapturedComponent[]> {
+export async function captureCollections(page: Page, skip?: string, record?: (diagnostic: { code: Registered<'interaction_request_blocked'>; reason: string }) => void, resourceStore?: CapturedResourceStore): Promise<CapturedComponent[]> {
 	const regions = await collectionRegions(page, skip);
 	if (!regions.length) return [];
 	const probe = await page.context().newPage();

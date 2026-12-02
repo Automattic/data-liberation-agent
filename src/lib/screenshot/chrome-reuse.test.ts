@@ -7,13 +7,14 @@ import { chromium } from 'playwright';
 import * as cheerio from 'cheerio';
 import { captureScreenshots } from './screenshotter.js';
 import { exportWebsiteCapture } from '../capture-export.js';
-import { CAPTURED_INTERACTIONS_SCHEMA, resolveInteractionComponents, type ComponentPage } from '../captured-interactions.js';
+import { resolveInteractionComponents, type ComponentPage } from '../captured-interactions.js';
 import { routeComponents, type CapturedComponent } from './component-states.js';
-import { startStaticServer } from '../replicate/local-site/static-server.js';
+import { startStaticServer } from '../static-server.js';
 import { anchorChromeStates, readChromeLandmarks, retargetCurrentRoute, reuseSharedChrome, rebaseChromeState, selectorFields, summarizeSharedChrome } from './chrome-reuse.js';
 import { captureTriggeredDialogs, type CapturedDialogInteraction } from './interaction-capture.js';
 import type { ManifestEntry } from './manifest-queue.js';
 import type { ScreenshotResult } from './types.js';
+import { CAPTURED_INTERACTIONS_SCHEMA } from '../diagnostics/schemas.js';
 
 describe( 'shared chrome selectors', () => {
 	const state: CapturedDialogInteraction = {

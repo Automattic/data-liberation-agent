@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { enumerateShopifyProducts, shopifyStructuredContent } from './template-content.js';
 import { SourceRequestGovernors, sourceRequestContext } from '../../lib/source-request-governor.js';
-import { downloadCaptureSectionMedia } from '../../lib/capture.js';
+import { downloadCaptureSectionMedia } from '../../lib/capture/section-media.js';
 import { exportWebsiteCapture } from '../../lib/capture-export.js';
 import { catalogImageSources } from '../../lib/product-row.js';
 import { shopifyAdapter } from './index.js';

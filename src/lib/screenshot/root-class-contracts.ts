@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import * as cheerio from 'cheerio';
 import postcss from 'postcss';
 import selectorParser from 'postcss-selector-parser';
-import { parseSelectorList, projectStylesheet } from '../replicate/css-scope.js';
+import { parseSelectorList, projectStylesheet } from '../css-scope.js';
 import { resolveDocumentReferences } from '../document-resource-base.js';
 import { DEFAULT_SWEEP_WIDTHS } from './fluid-capture.js';
 import { withRootClassesRestored } from './page-helpers.js';

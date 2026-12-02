@@ -45,6 +45,15 @@ export interface FluidMeasurement {
 
 const TRANSFORM_OR_INSET = new Set( [ 'transform-scale', 'transform-x', 'transform-y', 'inset-top', 'inset-left' ] );
 
+/**
+ * Observation key for a runtime-written percentage font size, measured as its
+ * computed size in tenths of a pixel. Text inside it is usually sized in `em`,
+ * so a whole-pixel error here grows several times over in the text; the finer
+ * unit keeps the fit's two-unit tolerance at 0.2px.
+ */
+export const PERCENT_FONT_SIZE = 'percent-font-size';
+const PERCENT_FONT_SIZE_SCALE = 10;
+
 /** Interpret one element's literal declarations as learnable values. */
 export function fluidMeasurement( facts: FluidMeasurementFacts, properties: readonly string[] ): FluidMeasurement {
 	const style = facts.literal;
@@ -103,6 +112,10 @@ export function fluidMeasurement( facts: FluidMeasurementFacts, properties: read
 				?.replace( /\s*!\s*important\s*$/i, '' ).trim();
 			if ( raw ) declared[ property ] = raw;
 		}
+	}
+	if ( properties.includes( 'font-size' ) && facts.percentFontSize !== null ) {
+		values[ PERCENT_FONT_SIZE ] = facts.percentFontSize * PERCENT_FONT_SIZE_SCALE;
+		containers[ PERCENT_FONT_SIZE ] = null;
 	}
 	return {
 		id: facts.id, values, declared, containers, relative: facts.relative, transformOrigin: facts.transformOrigin,
@@ -478,6 +491,32 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 			}, {
 				id, property: 'transform-origin', css: [ ...origins ][ 0 ]!,
 				fallbackCss: null, containerRelative: false, sampledCss: null, segmentedCss: null,
+			} );
+			continue;
+		}
+		if ( property === PERCENT_FONT_SIZE ) {
+			// A width where the element held no percentage leaves no basis.
+			if ( samples.some( sample => ! Number.isFinite( sample.value ) ) ) { unmodelled++; continue; }
+			const model = learnFluidModel( samples );
+			if ( model.kind === 'constant' ) continue;
+			// A font percentage resolves against the parent font, not a box:
+			// fit the viewport and carry each regime as a media rule.
+			const segmented = model.kind === 'breakpoint' || model.kind === 'container'
+				? learnSegmentedFluidModel( samples.map( ( { viewport, value } ) => ( { viewport, value } ) ), { holdUnfitted: true, holdNarrowForBoundedAffine: true } )
+				: null;
+			if ( ( model.kind === 'breakpoint' || model.kind === 'container' ) && segmented === null ) { unmodelled++; continue; }
+			const kind = segmented ? 'segmented' : model.kind;
+			byKind[ kind ] = ( byKind[ kind ] ?? 0 ) + 1;
+			for ( const segment of segmented?.segments ?? [] ) {
+				if ( segment.minWidth !== null ) breakpoints.add( segment.minWidth );
+			}
+			const pixels = ( css: string ) => `calc(${ css } / ${ PERCENT_FONT_SIZE_SCALE })`;
+			learned.push( {
+				id, property: 'font-size', css: segmented || model.kind === 'breakpoint' ? '' : pixels( model.css ),
+				fallbackCss: null, containerRelative: false, sampledCss: null,
+				segmentedCss: segmented ? segmentedCss( `[${ SEGMENT_ATTRIBUTE }="${ id }"]`, 'font-size', segmented.segments.map( segment => ( {
+					...segment, model: { ...segment.model, css: pixels( segment.model.css ) },
+				} ) ) ) : null,
 			} );
 			continue;
 		}

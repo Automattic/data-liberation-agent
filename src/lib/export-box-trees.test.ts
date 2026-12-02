@@ -5,9 +5,10 @@ import { expect, it, vi } from 'vitest';
 // @ts-ignore TS6059: test fixture lives outside production rootDir.
 import { exportFixture } from '../../test/export-fixture.js';
 import { exportWebsiteCapture } from './capture-export.js';
-import { BOX_TREE_SCHEMA, type BoxTree } from './screenshot/box-tree.js';
+import type { BoxTree } from './screenshot/box-tree.js';
 import { compactBoxTree, namespaceExportBoxTreeIds, projectExportBoxTree, writeExportBoxTrees, type CompactExportBoxTree, type ExportBoxTree } from './export-box-trees.js';
 import { WebsiteInventory } from './website-inventory.js';
+import { BOX_TREE_SCHEMA } from './diagnostics/schemas.js';
 
 const source: BoxTree = {
 	schema: BOX_TREE_SCHEMA, source_path: 'html/home.html', source_hash: 'raw',

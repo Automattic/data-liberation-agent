@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { describe, expect, it, vi } from 'vitest';
-import { captureScreenshots, createLinkedFrontier } from './screenshotter.js';
+import { captureScreenshots } from './screenshotter.js';
+import { createLinkedFrontier } from './route-inventory.js';
 import { captureTimeBudgetWindow } from '../capture-time-budget.js';
 import { LinkedFrontier } from './linked-frontier.js';
 import { createReferenceCollector, readReferenceArtifact } from '../fidelity/reference.js';

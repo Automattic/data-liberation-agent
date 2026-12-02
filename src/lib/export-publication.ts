@@ -15,6 +15,7 @@ import {
 } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { faultpoint } from './resume-state/faultpoint.js';
+import { EXPORT_PUBLICATION_LOCK_SCHEMA } from './diagnostics/schemas.js';
 
 /**
  * Export-owned public names. Receipt is the commit marker and is published last.
@@ -37,7 +38,6 @@ export const EXPORT_PUBLICATION_OWNED = [
 	{ path: 'capture-receipt.json', kind: 'file', required: true, commit: true },
 ] as const;
 
-export const EXPORT_PUBLICATION_LOCK_SCHEMA = 'blocks-engine-capture/export-publication-lock/v1';
 export const EXPORT_PUBLICATION_SCRATCH = '.capture-export-html';
 export const EXPORT_PUBLICATION_KILL = 'DLA_EXPORT_PUBLICATION_KILL';
 export const EXPORT_PUBLICATION_HOLD = 'DLA_EXPORT_PUBLICATION_HOLD';

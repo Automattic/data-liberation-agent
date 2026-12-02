@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, cpSync } from 'node
 import { join, resolve } from 'node:path';
 import { captureWebsite } from '../src/lib/capture.js';
 import { shopifyAdapter } from '../src/adapters/shopify/index.js';
-import { startStaticServer } from '../src/lib/replicate/local-site/static-server.js';
+import { startStaticServer } from '../src/lib/static-server.js';
 import { chromium, type Page } from 'playwright';
 import { waitForFonts, waitForDomQuiescence } from '../src/lib/screenshot/page-helpers.js';
 import { assertPublicHttpUrl } from '../src/lib/media-fetch/safe-fetch.js';

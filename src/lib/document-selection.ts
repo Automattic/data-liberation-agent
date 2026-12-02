@@ -3,7 +3,7 @@ import { ownDocument, readDocument } from './parsed-documents.js';
 import type { Element } from 'domhandler';
 import postcss from 'postcss';
 import selectorParser from 'postcss-selector-parser';
-import { CssProjectionMemo, cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './replicate/css-scope.js';
+import { CssProjectionMemo, cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './css-scope.js';
 import { reconcileDeviceDocuments, deviceIslandCss, RESPONSIVE_FRAGMENT, type DeviceReconciliationEvidence, type LinkedStylesheetReader } from './device-reconciliation.js';
 import { IntegrityError } from './failure-class.js';
 import { RESPONSIVE_FRAGMENT_RUNTIME } from './responsive-assembly.js';
@@ -112,10 +112,10 @@ export function assembleDeviceDocuments( documents: Record<string, string>, sele
 		if ( documents[ key ] === undefined ) continue;
 		const source = readDocument( documents[ key ] );
 		// This is a page-level runtime dependency, not a selected-device flag.
-		// Keep it when any captured document needs WordPress emoji support.
-		if ( source( 'html' ).attr( 'data-blocks-engine-capture-runtime-emoji' ) === 'wordpress' ) {
-			$( 'html' ).attr( 'data-blocks-engine-capture-runtime-emoji', 'wordpress' );
-		}
+		// Keep it when any captured document declares an emoji runtime; the
+		// adapter that restored the emoji owns the declared value.
+		const runtimeEmoji = source( 'html' ).attr( 'data-blocks-engine-capture-runtime-emoji' );
+		if ( runtimeEmoji ) $( 'html' ).attr( 'data-blocks-engine-capture-runtime-emoji', runtimeEmoji );
 		const viewport = source( 'meta[name="viewport"]' );
 		if ( viewport.length !== 1 || ! viewport.attr( 'content' ) ) throw new Error( `Device document ${ key } has no unique viewport metadata` );
 		viewports[ key ] = { name: 'viewport', content: viewport.attr( 'content' )!, ...( viewport.attr( 'id' ) ? { id: viewport.attr( 'id' )! } : {} ) };

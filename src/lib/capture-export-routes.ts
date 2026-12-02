@@ -8,6 +8,7 @@ import { sameHttpSite } from './screenshot/same-origin.js';
 import type { CanonicalRouteAlias } from './route-aliases.js';
 import type { SourceDataScript } from './source-data.js';
 import { IntegrityError } from './failure-class.js';
+import type { DiagnosticCode, Registered } from './diagnostics/codes.js';
 
 export interface RouteEntry {
 	url: string;
@@ -92,7 +93,7 @@ function declaresCanonicalRoute( entry: RouteEntry, claimed: RouteEntry ): boole
  * of its evidence); a row without `unit` describes the route.
  */
 export interface RouteDiagnostic {
-	code: string;
+	code: DiagnosticCode;
 	url: string;
 	reason: string;
 	unit?: 'route' | 'profile' | 'stylesheet' | 'block' | 'asset';
@@ -102,7 +103,7 @@ export interface RouteDiagnostic {
 	/** The exported file the finding is about. */
 	path?: string;
 	metrics?: Record< string, number >;
-	stopReason?: 'source_blocked_client';
+	stopReason?: Registered<'source_blocked_client'>;
 	learnedRateCeiling?: number;
 	/** `origin`: the row describes the whole source origin (its `url` is the origin), not one route. */
 	scope?: 'origin';
@@ -144,7 +145,7 @@ function entrypointAbsenceReason(
  * `evidence` let the CLI report it as a machine-readable error.
  */
 export class EntrypointNotCapturedError extends Error {
-	readonly code = 'entrypoint_not_captured';
+	readonly code = 'entrypoint_not_captured' satisfies DiagnosticCode;
 	readonly evidence: { sourceUrl: string };
 
 	constructor( message: string, sourceUrl: string ) {
@@ -198,7 +199,7 @@ export interface RouteStage<T extends RouteEntry> {
 	duplicateRoutes: Array< { url: string; canonicalUrl: string; path: string } >;
 	canonicalRouteAliases: Map< string, string >;
 	portableRedirects: Array< { from: string; to: string } >;
-	missingRedirectTargets: Array< { code: string; url: string; reason: string } >;
+	missingRedirectTargets: Array< { code: DiagnosticCode; url: string; reason: string } >;
 	/** Inert metadata carried by collapsed aliases is applied to the retained document. */
 	duplicateSourceData: Array< { claimed: T; sourceData: SourceDataScript[] } >;
 	/**
