@@ -2,7 +2,7 @@ import { load } from 'cheerio';
 
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
-import { capturePageHtml } from '../../lib/screenshot/screenshotter.js';
+import { capturePageHtml } from '../../lib/screenshot/page-serialization.js';
 import { godaddyWmAdapter } from './index.js';
 
 it('ports the GoDaddy marker independently of the Google view centre using scoped runtime props', async ({ newPage }) => {

@@ -287,13 +287,6 @@
 			"throw new Error( 'Capture memory admission: runtime available memory is invalid' )": 1,
 			"throw new Error( `Capture memory admission: no available memory at the one-route floor (limit=${ memoryLimit }, observedWorkingSet=${ observedWorkingSet })` )": 1
 		},
-		"src/lib/screenshot/screenshotter.ts": {
-			"throw new Error( 'Duplicate source capture profile' )": 1,
-			"throw new Error( `Duplicate source capture profile: ${ profile.id }` )": 1,
-			"throw new Error( `Source profile ${ viewport.id } redirected to another document; identity was not captured` )": 1,
-			"throw new Error( `Unknown source device profile: ${ viewport.device }` )": 1,
-			"throw new Error('Source URL is outside its adapter route scope')": 1
-		},
 		"src/lib/screenshot/typed-search-capture.ts": {
 			"throw new Error( 'Empty-state content depends on query or category' )": 1,
 			"throw new Error( 'Source results do not support the normalized text predicate' )": 1,

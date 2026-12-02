@@ -1,7 +1,7 @@
 import { chromium } from 'playwright';
 import { expect, it } from 'vitest';
 import { bindBoxTree, bindBoxTreeEvidence, BOX_TREE_STYLES, captureBoxTree, describeBoxTreeMismatch, stampNodeIds, type BoxTree, type BoxTreeMismatch, type BoxTreeObservation } from './box-tree.js';
-import { capturePageHtml } from './screenshotter.js';
+import { capturePageHtml } from './page-serialization.js';
 import { observeStylesheetLoadErrors } from './stylesheet-load.js';
 
 it('uses paint longhands without shorthand aliases', () => {

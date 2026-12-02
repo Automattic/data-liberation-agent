@@ -9,7 +9,8 @@ import { describe, expect } from 'vitest';
 import { it, type BrowserFixtures } from '../../../test/browser.js';
 import { type Browser, type Page } from 'playwright';
 import { exportWebsiteCapture } from '../capture-export.js';
-import { capturePageHtml, captureScreenshots } from './screenshotter.js';
+import { captureScreenshots } from './screenshotter.js';
+import { capturePageHtml } from './page-serialization.js';
 import { GLYPH_COLOR_ATTRIBUTE, GLYPH_PENDING_ATTRIBUTE, GlyphColorCache, monochromeGlyphColor, recordGlyphColors } from './glyph-color.js';
 
 const ORIGIN = 'https://glyph-color.test';

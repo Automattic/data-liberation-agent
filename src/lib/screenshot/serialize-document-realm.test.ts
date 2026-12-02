@@ -3,7 +3,7 @@ import { chromium, type Page } from 'playwright';
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { installProbeIntrinsics } from '../browser-kit/probe-intrinsics.js';
-import { capturePageHtml } from './screenshotter.js';
+import { capturePageHtml } from './page-serialization.js';
 
 const skipBrowser = Boolean(process.env.SKIP_BROWSER_TESTS) || !existsSync(chromium.executablePath());
 

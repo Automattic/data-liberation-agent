@@ -154,7 +154,8 @@ export interface CapturePerViewportArgs {
 }
 
 const SCROLL_OFFSET_RATIO = 1.5;
-const CLIENT_ERROR_SHELL_FAILURE = 'client error shell';
+/** Failure reason for a route whose source app crashed into its client error shell. */
+export const CLIENT_ERROR_SHELL_FAILURE = 'client error shell';
 async function withScreenshotTimeout<T>( p: Promise<T>, ms: number ): Promise<T> {
 	let timer: NodeJS.Timeout | undefined;
 	const timeout = new Promise<never>( ( _, reject ) => {
