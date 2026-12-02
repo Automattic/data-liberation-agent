@@ -10,7 +10,7 @@ import { nextjsAdapter } from '../adapters/nextjs/index.js';
 import { captureAssets, collectAssets as collectImageAssets, imageContentType, resourceContentType, resolvedImageOriginal, svgDeclaredSize } from './image-assets.js';
 import { AssetAcquisitionQueue, catalogImageHtml } from './asset-acquisition-queue.js';
 import { runWithTrustedOrigins } from './media-fetch/safe-fetch.js';
-import { downloadCaptureSectionMedia } from './capture.js';
+import { downloadCaptureSectionMedia } from './capture/section-media.js';
 import { MediaStubStore } from './resume-state/index.js';
 import { SectionSpecsStore } from './replicate/section-specs-store.js';
 
@@ -471,7 +471,7 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('Next.js-shaped public 
    await runWithTrustedOrigins([url], async () => {
     // Two CDN renditions of one image share a basename, as Wix transform URLs do.
     const [record] = await captureAssets(root, [{ url, html: '<img src="/small/photo.svg">' }]);
-    SectionSpecsStore.load(root).set(url, [{ sectionIndex: 0, images: [{ url: `${url}large/photo.svg` }], cells: [] } as never], []);
+    SectionSpecsStore.load(root).set(url, [{ sectionIndex: 0, images: [{ url: `${url}large/photo.svg` }], cells: [] } as never]);
     expect(await downloadCaptureSectionMedia(root, [url])).toBe(1);
     expect(readFileSync(record.local_path!, 'utf8')).toBe(svg(20));
    });

@@ -3,7 +3,8 @@ import { join } from 'node:path';
 
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
-import { capturePageHtml, captureScreenshots } from './screenshotter.js';
+import { captureScreenshots } from './screenshotter.js';
+import { capturePageHtml } from './page-serialization.js';
 import { exportWebsiteCapture } from '../capture-export.js';
 import { checkFidelity } from '../fidelity/check.js';
 import { createReferenceCollector } from '../fidelity/reference.js';

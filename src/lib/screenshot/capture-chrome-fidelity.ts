@@ -1,13 +1,12 @@
 import type { Page } from 'playwright';
-import { chromeKey, type ChromeKeyParts } from '../replicate/chrome-key.js';
+import { chromeKey, type ChromeKeyParts } from './chrome-key.js';
 import {
   CHROME_FIDELITY_SCHEMA,
   type ChromeFidelity,
   type ChromeFidelityEntry,
   type ChromeRegion,
-} from '../replicate/chrome-audit-types.js';
-import { writeChromeFidelity } from '../replicate/chrome-fidelity-store.js';
-import { builtSelectorFor, type BuiltRow } from '../replicate/carry-chrome-audit.js';
+} from './chrome-audit-types.js';
+import { writeChromeFidelity } from './chrome-fidelity-store.js';
 
 export interface ChromeRow extends ChromeKeyParts {
   props: ChromeFidelityEntry['props'];
@@ -140,161 +139,4 @@ export async function captureChromeFidelity(
   const fid = assembleChromeFidelity(sourceUrl, rows);
   writeChromeFidelity(outputDir, fid);
   return rows.length;
-}
-
-/**
- * Extract chrome rows from the BUILT carry site page.
- *
- * Key difference from `extractChromeRows` (source-side): WordPress wraps
- * template-part chrome in `wp-block-template-part` container elements. The
- * UNWRAP step removes these wrappers so the region root is the SAME real
- * chrome element (footer/header/nav) as on the source page — ensuring that
- * `pathIndex` paths and `chromeKey` values match those captured at source
- * extraction time.
- *
- * UNWRAP logic (both shapes are handled):
- *
- *   Case 1 — `<footer class="wp-block-template-part"><footer class="footer">…`
- *     querySelectorAll finds both footers. The outer footer (no chrome ancestor)
- *     passes the top-level filter. It has `wp-block-template-part` → unwrap →
- *     inner `<footer class="footer">` is the region root with pathIndex [].
- *
- *   Case 2 — `<div class="wp-block-template-part"><footer class="footer">…`
- *     querySelectorAll finds only the inner footer (div is not a chrome tag).
- *     The inner footer has no chrome ancestor → passes the filter. It does NOT
- *     have `wp-block-template-part` → no unwrap needed. pathIndex [] already.
- *
- * Both shapes yield pathIndex [] at the real footer/header/nav. ✓
- *
- * Selectors are built Node-side (after the eval returns) via `builtSelectorFor`
- * to keep the browser payload simple.
- *
- * Integration-tested via the audit driver; no unit test (requires a real browser).
- */
-export async function extractBuiltChromeRows(
-  page: Page,
-  properties: readonly string[],
-): Promise<BuiltRow[]> {
-  const propsArr = [...properties];
-  const raw = (await page.evaluate(
-    (props: string[]) => {
-      const CHROME_TAGS = new Set(['header', 'footer', 'nav']);
-      const TEMPLATE_PART_CLASS = 'wp-block-template-part';
-      // html-carry.ts strips exactly these non-rendered tags from the source HTML;
-      // excluding them here keeps source/built pathIndex values aligned so that
-      // the same element gets the same chromeKey on both sides.
-      const SKIP_TAGS: Record<string, number> = { script:1, style:1, noscript:1, template:1, base:1, link:1, meta:1 };
-
-      // Collect all top-level chrome elements.
-      const allRoots = Array.from(
-        document.querySelectorAll('header, footer, nav'),
-      ) as HTMLElement[];
-
-      // Keep only roots that have no chrome ancestor (prevents double-counting
-      // nested chrome, e.g. a <nav> inside a <header>).
-      const topRoots = allRoots.filter((root) => {
-        let el: HTMLElement | null = root.parentElement;
-        while (el) {
-          if (CHROME_TAGS.has(el.tagName.toLowerCase())) return false;
-          el = el.parentElement;
-        }
-        return true;
-      });
-
-      const rows: Array<{
-        anchor: string;
-        region: string;
-        pathIndex: number[];
-        tag: string;
-        className: string;
-        props: Record<string, string>;
-      }> = [];
-
-      for (const outerRoot of topRoots) {
-        const outerTag = outerRoot.tagName.toLowerCase();
-
-        // UNWRAP: descend through wp-block-template-part wrappers to the real
-        // chrome element. Handles multi-level nesting (while, not if).
-        let root: HTMLElement = outerRoot;
-        while (root.classList.contains(TEMPLATE_PART_CLASS) && root.firstElementChild) {
-          root = root.firstElementChild as HTMLElement;
-        }
-
-        const realTag = root.tagName.toLowerCase();
-        // Derive region from the real element's tag; fall back to outer chrome tag.
-        const region = CHROME_TAGS.has(realTag)
-          ? realTag
-          : CHROME_TAGS.has(outerTag)
-            ? outerTag
-            : realTag;
-
-        // Build region-root anchor selector: tag + first class (if any).
-        // E.g. 'footer.footer', 'header.site-header', 'nav' (no class).
-        // Only use the class when it's a safe CSS identifier — class names can
-        // legally contain metacharacters ({ } : >) that would corrupt the emitted
-        // selector in site.css; fall back to the bare tag in that case.
-        const rawFirstClass = root.classList.length > 0 ? root.classList[0] : '';
-        const firstClass = /^[A-Za-z_-][\w-]*$/.test(rawFirstClass) ? rawFirstClass : '';
-        const anchor = firstClass ? `${realTag}.${firstClass}` : realTag;
-
-        let count = 0;
-        const MAX = 400;
-
-        const walk = (el: HTMLElement, pathIndex: number[]): void => {
-          if (count >= MAX) return;
-          count++;
-
-          const style = window.getComputedStyle(el);
-          const elProps: Record<string, string> = {};
-          for (const p of props) {
-            elProps[p] = style.getPropertyValue(p).trim();
-          }
-
-          rows.push({
-            anchor,
-            region,
-            pathIndex,
-            tag: el.tagName.toLowerCase(),
-            className: typeof el.className === 'string' ? el.className : '',
-            props: elProps,
-          });
-
-          const children = (Array.from(el.children) as HTMLElement[]).filter(
-            (c) => !SKIP_TAGS[c.tagName.toLowerCase()],
-          );
-          for (let i = 0; i < children.length; i++) {
-            if (count >= MAX) break;
-            walk(children[i], [...pathIndex, i]);
-          }
-        };
-
-        walk(root, []);
-      }
-
-      return rows;
-    },
-    propsArr,
-  )) as unknown;
-
-  // Guard: non-array result (e.g. test mock) → no rows.
-  if (!Array.isArray(raw)) return [];
-
-  // Build BuiltRow[] Node-side: add the deterministic selector.
-  return (
-    raw as Array<{
-      anchor: string;
-      region: string;
-      pathIndex: number[];
-      tag: string;
-      className: string;
-      props: Record<string, string>;
-    }>
-  ).map((r) => ({
-    region: r.region as 'header' | 'footer' | 'nav',
-    pathIndex: r.pathIndex,
-    tag: r.tag,
-    className: r.className,
-    props: r.props,
-    selector: builtSelectorFor(r.anchor, r.pathIndex),
-  }));
 }

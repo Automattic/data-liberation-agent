@@ -15,6 +15,113 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.43.20] - 2026-12-02
+
+### Fixed
+- bound inline reference observation by the route deadline
+
+## [0.43.19] - 2026-12-02
+
+### Changed
+- Treat a width-projected copy of a linked sheet as that sheet for variant documents
+
+## [0.43.18] - 2026-12-02
+
+### Fixed
+- stop template fingerprinting when the source throttles
+
+## [0.43.17] - 2026-12-02
+
+### Changed
+- one decision table for responsive document strategy
+- runCaptureWebsite as an explicit phase sequence
+
+## [0.43.16] - 2026-12-02
+
+### Fixed
+- strip pre-hydration classes from HTTP-acquired routes using site-wide learned rules
+- retry template-cluster documents within the capture deadline
+- visual parity: pixel_region:page
+
+## [0.43.15] - 2026-12-02
+
+### Changed
+- one cssEscape and one positional selector-path implementation
+
+## [0.43.14] - 2026-12-02
+
+### Fixed
+- keep known glyph colours when a clip overruns its deadline
+
+## [0.43.13] - 2026-12-02
+
+### Changed
+- explicit per-route phases instead of god functions
+- typed DiagnosticCode union, one schema registry, and AGENTS.md as pointers
+
+### Fixed
+- clamp matching viewport-truncated text to captured line count
+
+## [0.43.12] - 2026-12-02
+
+### Changed
+- move capture infrastructure out of replicate/ and trim SectionSpec to what export reads
+
+### Fixed
+- visual parity: pixel_region:core/image
+
+## [0.43.11] - 2026-12-02
+
+### Changed
+- Leave hidden runtime overlays out of the captured page
+
+## [0.43.10] - 2026-12-02
+
+### Changed
+- drop Blog like counts from captured posts
+
+## [0.43.9] - 2026-12-02
+
+### Changed
+- split the document serialization callback
+
+## [0.43.8] - 2026-12-02
+
+### Changed
+- one template-grouping model with an explicit decision table
+
+## [0.43.7] - 2026-12-02
+
+### Changed
+- move WordPress-origin checks behind the platform adapter
+
+## [0.43.6] - 2026-12-02
+
+### Changed
+- split the fluid-baseline, interaction and dynamic-content callbacks
+
+## [0.43.5] - 2026-12-01
+
+### Fixed
+- Shopify catalog images lose the export budget to extra page renditions (499 → 306 kept on kafesia.com)
+- re-pin reference digests over files the media stage rewrites
+- alias a redirected route in its middle profile too
+
+## [0.43.4] - 2026-12-01
+
+### Changed
+- Verify Wix blog-post clusters across runtime hydration state
+
+## [0.43.3] - 2026-12-01
+
+### Changed
+- collect site-analysis facts in-browser and decide in Node
+
+## [0.43.2] - 2026-12-01
+
+### Changed
+- split the last oversized page-helpers and fluid-capture callbacks
+
 ## [0.43.1] - 2026-12-01
 
 ### Changed

@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { AcquiredHttpDocument } from './http-acquisition.js';
+import { HTTP_ACQUISITION_SCHEMA } from './diagnostics/schemas.js';
+import type { DiagnosticCode } from './diagnostics/codes.js';
 
 export interface HttpExportInput {
 	kind: 'http';
@@ -19,9 +21,9 @@ export function loadHttpExportInput( outputDir: string, sourceUrl: string, input
 	const receiptPath = join( root, 'http-acquisition.json' );
 	const bytes = readFileSync( receiptPath );
 	const receipt = JSON.parse( bytes.toString( 'utf8' ) ) as { schema: string; sourceUrl: string; documents: AcquiredHttpDocument[] };
-	if ( receipt.schema !== 'blocks-engine-capture/http-acquisition/v1' || receipt.sourceUrl !== sourceUrl || ! Array.isArray( receipt.documents ) ) throw new Error( 'Invalid HTTP acquisition receipt or source identity' );
+	if ( receipt.schema !== HTTP_ACQUISITION_SCHEMA || receipt.sourceUrl !== sourceUrl || ! Array.isArray( receipt.documents ) ) throw new Error( 'Invalid HTTP acquisition receipt or source identity' );
 	const entries: Record<string, { slug: string; html?: string; mobileHtml?: string }> = {};
-	const diagnostics: Array<{ code: string; url: string; reason: string }> = [];
+	const diagnostics: Array<{ code: DiagnosticCode; url: string; reason: string }> = [];
 	const seen = new Set<string>();
 	const selected = [ input.desktopVariant, ...( input.mobileVariant ? [ input.mobileVariant ] : [] ) ];
 	const origin = new URL( sourceUrl ).origin;

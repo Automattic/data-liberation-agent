@@ -1,0 +1,135 @@
+/**
+ * Section-media phase: every image the captured documents, their section
+ * specs, gallery frames and captured stylesheets reference, verified as
+ * capture assets, plus section media downloaded into `media/`.
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import type { Platform } from '../../platform/types.js';
+import { catalogImageHtml } from '../asset-acquisition-queue.js';
+import { captureAssets } from '../image-assets.js';
+import { downloadSectionMedia } from '../media-fetch/download-section-media.js';
+import { downloadMedia, existingMediaNames } from '../media-fetch/media.js';
+import { pathWithin } from '../portable-assets.js';
+import { SectionSpecsStore } from '../replicate/section-specs-store.js';
+import { MediaStubStore } from '../resume-state/index.js';
+import { galleryFrameMediaUrls } from '../screenshot/gallery-capture.js';
+import type { ManifestEntry } from '../screenshot/manifest-queue.js';
+import type { SourceRequestGovernors } from '../source-request-governor.js';
+import { normalizedUrl } from '../url/route-key.js';
+import type { SectionMediaConfig } from './config.js';
+import type { BrowserPass } from './browser-pass.js';
+import type { EntrySource } from './entry-source.js';
+import type { CaptureProgressClock } from './progress.js';
+
+/** Runs the section-media phase and returns when it started, for later phase timing. */
+export async function collectSectionMedia( config: SectionMediaConfig, source: EntrySource, pass: BrowserPass, governors: SourceRequestGovernors, progress: CaptureProgressClock ): Promise< number > {
+	const { screenshotResult } = pass;
+	progress.emit( { phase: 'media', current: screenshotResult.captured, total: screenshotResult.urls.length } );
+	const mediaStartedAt = Date.now();
+	const downloadedSectionMedia = governors.forOrigin( source.sourceUrl ).blockedClient ? 0 : await downloadCaptureSectionMedia( config.outputDir, screenshotResult.urls, config.deadline, source.adapter.resolveImageOriginal?.bind( source.adapter ), pass.catalogImages );
+	process.stderr.write(
+		`[timing] section-media ${ Date.now() - mediaStartedAt }ms (${ downloadedSectionMedia } downloaded)\n`
+	);
+	return mediaStartedAt;
+}
+
+/** `deadline` (epoch ms) stops new downloads; media not started stays unlocalized. */
+export async function downloadCaptureSectionMedia(
+	outputDir: string,
+	urls: string[],
+	deadline?: number,
+	resolveImageOriginal?: Platform['resolveImageOriginal'],
+	catalogImages: string[] = [],
+): Promise< number > {
+	const pageRoutes = new Set(
+		urls.flatMap( ( url ) => {
+			try {
+				return [ normalizedUrl( url ) ];
+			} catch {
+				return [];
+			}
+		} )
+	);
+	const sectionUrls: string[] = [...catalogImages];
+	for ( const store of [
+		SectionSpecsStore.load( outputDir ),
+		SectionSpecsStore.loadMobile( outputDir ),
+	] ) {
+		for ( const url of urls ) {
+			for ( const section of store.get( url ) ?? [] ) {
+				for ( const image of [
+					...( section.images ?? [] ),
+					...( section.cells ?? [] ).flatMap( ( cell ) => ( cell.image ? [ cell.image ] : [] ) ),
+				] ) {
+					const mediaUrl = ( image.sourceUrl || image.url || '' ).trim();
+					if ( ! mediaUrl ) continue;
+					try {
+						if ( pageRoutes.has( normalizedUrl( mediaUrl ) ) ) continue;
+					} catch {
+						// Invalid media URLs are dropped by downloadSectionMedia.
+					}
+					sectionUrls.push( mediaUrl );
+				}
+			}
+		}
+	}
+	const manifestPath = join( outputDir, 'screenshots', 'manifest.json' );
+	if ( existsSync( manifestPath ) ) {
+		const manifest = JSON.parse( readFileSync( manifestPath, 'utf8' ) ) as { entries?: Record< string, ManifestEntry > };
+		for ( const [ pageUrl, entry ] of Object.entries( manifest.entries ?? {} ) ) {
+			sectionUrls.push( ...galleryFrameMediaUrls( entry.interactions?.states ?? [], pageUrl, entry.interactions?.components ) );
+		}
+	}
+
+	// Serialized documents retain every srcset candidate, not just currentSrc.
+	const documents: Array<{ path: string; url: string; css?: boolean }> = [];
+	if ( existsSync( manifestPath ) ) {
+		const manifest = JSON.parse( readFileSync( manifestPath, 'utf8' ) ) as { entries?: Record<string, ManifestEntry> };
+		for ( const [ url, entry ] of Object.entries( manifest.entries ?? {} ) ) {
+			for ( const path of new Set( [ entry.html, entry.mobileHtml, ...Object.values( entry.profiles ?? {} ).map( profile => profile.html ) ] ) ) {
+				if ( path && existsSync( join( outputDir, path ) ) ) documents.push( { path: join( outputDir, path ), url } );
+			}
+		}
+	}
+	const resourceManifestPath = join( outputDir, 'resources', 'manifest.json' );
+	if ( existsSync( resourceManifestPath ) ) {
+		const resources = JSON.parse( readFileSync( resourceManifestPath, 'utf8' ) ).resources ?? {};
+		for ( const [ url, resource ] of Object.entries( resources ) as Array<[string, { path: string; contentType: string }]> ) {
+			if ( /^text\/css/.test( resource.contentType ) && pathWithin( outputDir, resolve( outputDir, resource.path ) ) && existsSync( join( outputDir, resource.path ) ) ) {
+				documents.push( { url, path: join( outputDir, resource.path ), css: true } );
+			}
+		}
+	}
+	function* imageDocuments() {
+		// Catalog references share asset verification, reuse and source governance with page images.
+		if (catalogImages.length) yield { url: urls[0]!, html: catalogImageHtml(catalogImages) };
+		for ( const document of documents ) {
+			const text = readFileSync( document.path, 'utf8' );
+			yield { url: document.url, html: document.css ? `<style>${ text }</style>` : text };
+		}
+	}
+	// Most of this phase is verifying every captured asset, not section downloads.
+	const verificationStartedAt = Date.now();
+	const imageAssets = await captureAssets( outputDir, imageDocuments(), deadline, resolveImageOriginal );
+	process.stderr.write(
+		`[timing] asset-verification ${ Date.now() - verificationStartedAt }ms (${ imageAssets.filter( record => record.original ).length } of ${ imageAssets.length } verified)\n`
+	);
+	const recordedImageUrls = new Set( imageAssets.flatMap( record => record.source_urls ) );
+	const stubs = MediaStubStore.load( outputDir );
+	const mediaDir = join( outputDir, 'media' );
+	const seenNames = existingMediaNames( mediaDir );
+	const { downloaded } = await downloadSectionMedia( {
+		srcUrls: sectionUrls,
+		isAlreadyDone: ( url ) => recordedImageUrls.has( url ) || ! stubs.shouldAttempt( url ),
+		download: async ( url ) => {
+			if ( deadline !== undefined && Date.now() >= deadline ) return null;
+			const result = await downloadMedia( url, mediaDir, seenNames );
+			if ( result.error ) stubs.markFailure( url, result.error );
+			return result.localPath;
+		},
+		onSuccess: ( url, localPath ) => stubs.markSuccess( url, localPath ),
+	} );
+	stubs.flush();
+	return downloaded;
+}

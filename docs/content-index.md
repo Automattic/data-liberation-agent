@@ -2,7 +2,7 @@
 
 `website/content-index.json` keeps its `data-liberation-agent/content-index/v1`
 schema, posts, terms and redirects. Adapters may additionally attach a typed
-`product` to a `StructuredContentEntry`. Export projects these provider-neutral
+`product` to a `StructuredContentEntry`. Export projects these portable
 `generic/products/v1` rows into an optional top-level `products` array. Product
 rows are independent of route coverage: `source_path` is present only when the
 product's permalink has an allocated exported route. Product data is not copied
@@ -15,6 +15,29 @@ price. Named options produce variants with explicit attribute labels and slug
 keys/values; Title/Default Title is simple. Missing prices or availability,
 ambiguous option identities and duplicate combinations omit the row with a
 `product_row_omitted` enumeration diagnostic, without dropping its page entry.
+
+## Portable product contract
+
+A product row (`ProductRow` in `src/lib/product-row.ts`) is a published artifact
+that static-site-importer reads; its field names do not change. They are not
+source-neutral: `regular_price`, `sale_price` and `stock_status` with the values
+`instock` and `outofstock` are WooCommerce's product vocabulary. That is a
+deliberate choice. The importer turns each row into a WooCommerce product, so
+rows use the destination's names, and every source adapter maps its own catalog
+into them.
+
+| Field | Meaning |
+| --- | --- |
+| `name`, `slug`, `description` | Product title, URL handle and description HTML. |
+| `category`, `categories`, `category_paths`, `brands`, `tags` | Source taxonomy; `category_paths` are root-to-leaf name trails. |
+| `currency` | Optional ISO 4217 code for every price in the row. |
+| `regular_price` | Decimal list price, as a string. |
+| `sale_price` | Optional decimal sale price, lower than `regular_price`. |
+| `sku` | Optional stock-keeping unit. |
+| `stock_status` | `instock` or `outofstock`. |
+| `variants` | Optional per-option rows with the same price, SKU and stock fields plus `attributes` (`key`, `label`, `value`, `value_label`). |
+| `images` | `{ src, alt }` list, primary first; `src` is relative to the website root. |
+| `source_path` | Exported route of the product's page, when one was allocated. |
 
 Rows may carry `currency`, an optional ISO 4217 code applying to all prices and
 variants in the row. Shopify reads the store currency once per catalog enumeration

@@ -26,8 +26,7 @@ After browser capture, `image-assets.json` (version 1, historical filename and
   verified bytes, dimensions and digest. Optional `rendition_widths` and
   `rendered_width` retain acquisition sizing hints.
 
-The public API exports `AssetRecord` and `AssetReference`. The older
-`ImageAssetRecord` and `ImageAssetReference` names remain type aliases. Older
+The public API exports `AssetRecord` and `AssetReference`. Older
 records default to image kind, Media Library ownership and empty references.
 Older captures without records retain their legacy export behavior.
 

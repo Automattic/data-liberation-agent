@@ -12,6 +12,7 @@ import { routeInScope, validateRouteScope } from './url/route-scope.js';
 import { SOURCE_DOCUMENT_MAX_BYTES } from './source-document-policy.js';
 import { SourceRequestGovernor, type SourceRequestGovernors } from './source-request-governor.js';
 import { decodeHtml } from './decode-html.js';
+import { HTTP_ACQUISITION_SCHEMA } from './diagnostics/schemas.js';
 
 export interface AcquiredHttpDocument {
 	url: string;
@@ -167,7 +168,7 @@ export async function acquireHttpDocuments( options: HttpAcquisitionOptions, dep
 		resources = { manifestPath: 'resources/manifest.json', captured: Object.keys( manifest.resources ).length, failures: manifest.failures.length };
 	}
 	const receipt = {
-		schema: 'blocks-engine-capture/http-acquisition/v1', sourceUrl: options.url, profile: options.profile.id,
+		schema: HTTP_ACQUISITION_SCHEMA, sourceUrl: options.url, profile: options.profile.id,
 		coverage: { routes: urls.length, requiredDocuments: tasks.length, acquired: documents.filter( document => document.status === 'acquired' ).length,
 			browserRequired: documents.filter( document => document.status === 'browser_required' ).length, failed: documents.filter( document => document.status === 'failed' ).length },
 		durationMs: performance.now() - started,

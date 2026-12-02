@@ -6,7 +6,7 @@ import { WebsiteInventory } from './website-inventory.js';
 import { createHash } from 'node:crypto';
 import { structuredContentIndex } from './content-index.js';
 import { imageSize } from 'image-size';
-import { projectStylesheet } from './replicate/css-scope.js';
+import { projectStylesheet } from './css-scope.js';
 import { onSiteOrigin } from './screenshot/same-origin.js';
 import { ACTION_URL_REASON, stateChangingAction } from './url/action-url.js';
 import { portableFormAction } from './url/form-action.js';
@@ -449,7 +449,7 @@ function localizeStringsInPlace( value: unknown, localize: ( text: string ) => s
  * wins over the generic re-check of the same anchor:
  *
  *  1. `a[data-blocks-engine-capture-anchor-fragment]` — anchors a platform's `prepare()` hook
- *     already resolved against its own click runtime (see AGENTS.md — Wix
+ *     already resolved against its own click runtime (see `adapters/wix/capture.ts` —
  *     same-page anchors), carrying an optional `data-blocks-engine-capture-anchor-unresolved`
  *     reason straight from that runtime. A marked link naming ANOTHER captured
  *     route resolves against that route's document, so this document's target

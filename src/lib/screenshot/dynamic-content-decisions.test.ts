@@ -18,6 +18,14 @@ import {
   retryRemainderControl,
   selectDisclosureCandidates,
   styleDeclarations,
+  LOAD_MORE_LABELS,
+  expandControlSafe,
+  expandPanelCandidates,
+  isExpandToggleLabel,
+  nextExpandActivation,
+  populatedRestingControls,
+  type ExpandControlFact,
+  type ExpandPanelFact,
   type ClickActivationFact,
   type ClipStateFact,
   type DisclosureCandidateFact,
@@ -230,5 +238,82 @@ describe('disclosure records', () => {
     expect(bounded.bytes).toBe(MAX_DISCLOSURE_HTML_BYTES * 2);
     expect(bounded.truncated).toBe(true);
     expect(Buffer.byteLength(bounded.html)).toBeLessThanOrEqual(MAX_DISCLOSURE_HTML_BYTES + 3);
+  });
+});
+
+const control = (ref: number, overrides: Partial<ExpandControlFact> = {}): ExpandControlFact => ({
+  ref, label: 'question', text: 'question', chooserRole: false, hasPopup: false, inNavigation: false, inSiteChrome: false,
+  controlsNavigation: false, controlsSiteChrome: false, controlsDialog: false, submitsForm: false, anchor: false, href: null, ...overrides,
+});
+const toggleLabels = ['show more', 'read more'];
+
+describe('expandControlSafe', () => {
+  interface Case { name: string; fact: ExpandControlFact; expected: boolean }
+  it.each<Case>([
+    { name: 'a plain button', fact: control(0), expected: true },
+    { name: 'a chooser role', fact: control(0, { chooserRole: true }), expected: false },
+    { name: 'a popup control', fact: control(0, { hasPopup: true }), expected: false },
+    { name: 'inside navigation', fact: control(0, { inNavigation: true }), expected: false },
+    { name: 'inside site chrome', fact: control(0, { inSiteChrome: true }), expected: false },
+    { name: 'controlling navigation', fact: control(0, { controlsNavigation: true }), expected: false },
+    { name: 'controlling site chrome', fact: control(0, { controlsSiteChrome: true }), expected: false },
+    { name: 'controlling a dialog', fact: control(0, { controlsDialog: true }), expected: false },
+    { name: 'submitting a form', fact: control(0, { submitsForm: true }), expected: false },
+    { name: 'an anchor without href', fact: control(0, { anchor: true }), expected: true },
+    { name: 'an anchor to a fragment', fact: control(0, { anchor: true, href: ' #faq' }), expected: true },
+    { name: 'an anchor to a bare hash', fact: control(0, { anchor: true, href: '#' }), expected: true },
+    { name: 'an anchor to another document', fact: control(0, { anchor: true, href: '/faq' }), expected: false },
+    { name: 'a non-anchor with an href attribute', fact: control(0, { href: '/faq' }), expected: true },
+  ])('$name', ({ fact, expected }) => {
+    expect(expandControlSafe(fact)).toBe(expected);
+  });
+});
+
+describe('isExpandToggleLabel', () => {
+  interface Case { label: string; expected: boolean }
+  it.each<Case>([
+    { label: 'show more', expected: true },
+    { label: 'read more about shipping', expected: true },
+    { label: 'more', expected: false },
+    { label: '', expected: false },
+  ])('$label', ({ label, expected }) => {
+    expect(isExpandToggleLabel(label, toggleLabels)).toBe(expected);
+  });
+});
+
+describe('expandPanelCandidates / populatedRestingControls', () => {
+  it('resolves panels only for safe controls that are not first-view toggles', () => {
+    expect(expandPanelCandidates([control(0), control(1, { hasPopup: true }), control(2, { label: 'show more' }), control(3)], toggleLabels)).toEqual([0, 3]);
+  });
+
+  interface Case { name: string; panels: ExpandPanelFact[]; expected: number[] }
+  it.each<Case>([
+    { name: 'a populated region rests', panels: [{ ref: 0, panel: { role: 'region', hasContent: true } }], expected: [0] },
+    { name: 'an empty region is hydrated', panels: [{ ref: 0, panel: { role: 'region', hasContent: false } }], expected: [] },
+    { name: 'a populated non-region is hydrated', panels: [{ ref: 0, panel: { role: null, hasContent: true } }], expected: [] },
+    { name: 'an unresolved panel is hydrated', panels: [{ ref: 0, panel: null }], expected: [] },
+  ])('$name', ({ panels, expected }) => {
+    expect([...populatedRestingControls(panels)]).toEqual(expected);
+  });
+});
+
+describe('nextExpandActivation', () => {
+  interface Case { name: string; facts: ExpandControlFact[]; options: Parameters<typeof nextExpandActivation>[1]; expected: number }
+  it.each<Case>([
+    { name: 'the first safe disclosure', facts: [control(0, { inNavigation: true }), control(1), control(2)], options: { toggleLabels }, expected: 1 },
+    { name: 'skips toggles and resting populated controls', facts: [control(0, { label: 'read more' }), control(1), control(2)], options: { toggleLabels, resting: new Set([1]) }, expected: 2 },
+    { name: 'none left', facts: [control(0, { submitsForm: true })], options: { toggleLabels }, expected: -1 },
+    {
+      name: 'a load-more control by its trimmed text',
+      facts: [control(0, { text: '' , label: '' }), control(1, { text: 'more' }), control(2, { text: 'view all products' })],
+      options: { toggleLabels, loadMoreLabels: LOAD_MORE_LABELS }, expected: 2,
+    },
+    {
+      name: 'a load-more label split by inner whitespace is not trimmed text',
+      facts: [control(0, { text: 'load\n  more', label: 'load more' })],
+      options: { toggleLabels, loadMoreLabels: LOAD_MORE_LABELS }, expected: -1,
+    },
+  ])('$name', ({ facts, options, expected }) => {
+    expect(nextExpandActivation(facts, options)).toBe(expected);
   });
 });

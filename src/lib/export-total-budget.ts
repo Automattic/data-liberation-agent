@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { extname, join, posix } from 'node:path';
 import type { RouteDiagnostic } from './capture-export-routes.js';
 import { imageSetSites, isSrcsetShaped, srcsetCandidates } from './srcset.js';
+import type { DiagnosticCode } from './diagnostics/codes.js';
 
 /**
  * Total budget for what export writes into `website/` (`maxTotalBytes`,
@@ -48,9 +49,9 @@ export const DEFAULT_MAX_FILES = 5000;
  */
 export const POST_EXPORT_RESERVE = { bytes: 8 * 1024 * 1024, files: 16 } as const;
 
-export const ASSET_EXCEEDS_TOTAL_BUDGET = 'asset_exceeds_total_budget';
-export const ROUTE_EXCEEDS_TOTAL_BUDGET = 'route_exceeds_total_budget';
-export const REDUNDANT_RENDITION_DROPPED = 'redundant_rendition_dropped';
+export const ASSET_EXCEEDS_TOTAL_BUDGET = 'asset_exceeds_total_budget' as const satisfies DiagnosticCode;
+export const ROUTE_EXCEEDS_TOTAL_BUDGET = 'route_exceeds_total_budget' as const satisfies DiagnosticCode;
+export const REDUNDANT_RENDITION_DROPPED = 'redundant_rendition_dropped' as const satisfies DiagnosticCode;
 
 export interface ExportTotalBudget {
 	maxTotalBytes: number;

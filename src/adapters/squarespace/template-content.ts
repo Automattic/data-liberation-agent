@@ -6,6 +6,7 @@ import { extractSameOriginLinks } from '../../lib/extraction/sitemap.js';
 import { fetchSqsJson } from './content.js';
 import { discoveredCollectionProbes } from './discover.js';
 import type { SquarespaceInventory } from './types.js';
+import type { DiagnosticCode } from '../../lib/diagnostics/codes.js';
 
 // 7.1 and 7.0 blog item templates respectively (never the listing excerpt).
 const BODY = '.blog-item-content, .blog-list-article-content-body';
@@ -159,7 +160,7 @@ export const squarespaceStructuredContent: StructuredContentSource = {
 		}
 		const seenEntries = new Set<string>();
 		const collections = new Set<string>();
-		const diagnostic = (code: string, url: string, reason: string) => result.diagnostics.push({ code, url, reason });
+		const diagnostic = (code: DiagnosticCode, url: string, reason: string) => result.diagnostics.push({ code, url, reason });
 		// The same public links used by discovery, without invoking sitemap or
 		// browser discovery (and without any ungoverned source requests).
 		try {

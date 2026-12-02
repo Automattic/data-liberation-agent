@@ -114,6 +114,32 @@ describe( 'learnAndApplyFluidGeometry', () => {
 		} finally { await page.close(); }
 	}, 20_000 );
 
+	// One sweep (~6s). A text fitter scales a wrapper by percentage (100% at the
+	// capture width) and the heading inside it is sized in em.
+	it( 'learns runtime-written percentage font sizes for em-sized text', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		const copy = await newPage();
+		try {
+			await page.setContent( `<style>body{font-size:16px}h1{font-size:4.5em;margin:0}</style>
+				<div class="wrapper" style="font-size:100%"><h1>Scaled heading</h1></div>
+				<script>const fit=()=>document.querySelector('.wrapper').style.fontSize=
+					Math.min(100,40+innerWidth*0.05).toFixed(4)+'%';
+				addEventListener('resize',fit);fit();</script>` );
+			const result = await learnAndApplyFluidGeometry( page, { settleMs: 10 } );
+			expect( result.applied ).toBeGreaterThan( 0 );
+			await page.locator( 'script' ).evaluateAll( nodes => nodes.forEach( node => node.remove() ) );
+			await copy.setContent( await page.content() );
+			const sizes: number[] = [];
+			for ( const width of [ 390, 768, 1440 ] ) {
+				await copy.setViewportSize( { width, height: 900 } );
+				sizes.push( await copy.locator( 'h1' ).evaluate( node => Number.parseFloat( getComputedStyle( node ).fontSize ) ) );
+			}
+			// The source renders 72px * min(100%, 40% + width * 0.05%).
+			const expected = [ 390, 768, 1440 ].map( width => 72 * Math.min( 100, 40 + width * 0.05 ) / 100 );
+			sizes.forEach( ( size, index ) => expect( size ).toBeCloseTo( expected[ index ]!, 0 ) );
+		} finally { await page.close(); await copy.close(); }
+	}, 30_000 );
+
 	// Two real sweeps (~8s) cover initial learning and cross-route memo reuse.
 	it( 'preserves integer-fitted phone titles inside headers hidden at wide widths', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 1440, height: 900 } } );

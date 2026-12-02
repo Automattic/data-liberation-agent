@@ -3,7 +3,7 @@ import { isEmptyDocumentRender } from './absent-document.js';
 import { bindBoxTreeEvidence, captureBoxTree, describeBoxTreeMismatch, stampNodeIds, writeBoxTree, type BoxTree, type BoxTreeMismatch, type BoxTreeObservation } from './box-tree.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
-import { CHROME_AUDIT_PROPERTIES } from '../replicate/chrome-audit-types.js';
+import { CHROME_AUDIT_PROPERTIES } from './chrome-audit-types.js';
 import { extractFull } from '../replicate/section-extract.js';
 import { SectionSpecsStore } from '../replicate/section-specs-store.js';
 import { reassertAccessGatePlaceholder } from '../access-gate.js';
@@ -21,6 +21,7 @@ import {
 	matchClientErrorShell
 } from './document-integrity.js';
 import { withDocumentTitle } from './document-title.js';
+import { decideResponsiveStrategy } from '../responsive-strategy/decisions.js';
 import { fluidSweepLogLine, learnAndApplyFluidGeometry, type FluidSeriesMemo, type FluidSweepStats, type FluidWidthRange } from './fluid-capture.js';
 import { sanitizeFrozenHtml } from './freeze.js';
 import { markGalleryRoots } from './gallery-capture.js';
@@ -34,13 +35,13 @@ import { dismissOverlays, pageResponds, settleDocument, withEvaluateTimeout } fr
 import { type PhaseLedger } from './phase-ledger.js';
 import { CapturedResourceStore } from './resource-capture.js';
 import { projectRootClassContracts, rootClassContracts, RootClassEvidence, sampleRootClassLadder, type RootClassContract } from './root-class-contracts.js';
-import { restoreRuntimeEmoji } from './runtime-emoji.js';
 import { restoreLoadTimeSheets } from './runtime-style-writes.js';
 import { removeRuntimeWidgets } from './runtime-widgets.js';
 import { alignSourceMotion, motionChanges, type PaintReading, readPaintedTokens, recordSourceMotion, type RouteMotionEvidence } from './motion-hold.js';
 import { analyzePage } from './site-analysis.js';
 import { preserveStreamedVideoPosters } from './streamed-video.js';
 import { captureViewportClassStates, viewportClassSweepBudgetMs, type ViewportClassMemo } from './viewport-class-states.js';
+import { referenceObservationBudgetMs } from '../route-budget.js';
 
 import type { Page } from 'playwright';
 import { type SharedChromeProbe } from './chrome-reuse.js';
@@ -53,9 +54,9 @@ import {
 	type Viewport
 } from './types.js';
 
-
 import type { CaptureStep } from './capture-steps.js';
 import { orElse } from '../failure-class.js';
+import { LAYOUT_GEOMETRY_CAPTURE_SCHEMA } from '../diagnostics/schemas.js';
 
 export interface CapturePerViewportArgs {
 	page: Page;
@@ -106,6 +107,7 @@ export interface CapturePerViewportArgs {
 		page: import( 'playwright' ).Page,
 		ctx: import( '../../adapters/page-actions.js' ).LiberationContext
 	) => Promise<void>;
+	restoreRuntimeEmoji?: ScreenshotOpts['restoreRuntimeEmoji'];
 	observeSource?: ScreenshotOpts['observeSource'];
 	/**
 	 * Receives the rendered initial document once source observation is done,
@@ -153,9 +155,9 @@ export interface CapturePerViewportArgs {
 	routeScope?: ScreenshotOpts['routeScope'];
 }
 
-
 const SCROLL_OFFSET_RATIO = 1.5;
-const CLIENT_ERROR_SHELL_FAILURE = 'client error shell';
+/** Failure reason for a route whose source app crashed into its client error shell. */
+export const CLIENT_ERROR_SHELL_FAILURE = 'client error shell';
 async function withScreenshotTimeout<T>( p: Promise<T>, ms: number ): Promise<T> {
 	let timer: NodeJS.Timeout | undefined;
 	const timeout = new Promise<never>( ( _, reject ) => {
@@ -203,12 +205,21 @@ export function baselineSteps(
 		...( args.consentViewports ?? [] ), viewport,
 	].filter( item => item.id === 'desktop' || item.id === 'tablet' || item.id === 'mobile' ).map( item => [ item.id!, { width: item.width, height: item.height } ] ) );
 	const isDesktop = viewport.id === 'desktop';
+	const fluidStrategy = () => decideResponsiveStrategy( 'fluidLearning', {
+		capturingHtml: plan.captureHtml || plan.captureMobileHtml,
+		enabled: Boolean( args.learnFluid ),
+		profileEnabled: viewport.learnFluid !== false,
+		desktop: isDesktop,
+	} ).strategy;
 	const isMobile = viewport.id === 'mobile';
 	const canonicalize = ( html: string ) => args.canonicalizeHtml ? args.canonicalizeHtml( html ) : html;
 	const settleScriptEntrances = async () => {
 		const outcome = await settleScriptMotion( page );
 		if ( outcome?.swept ) process.stderr.write( `[timing] script-motion ${JSON.stringify( { url, viewport: viewport.id, ...outcome } )}\n` );
 	};
+
+	// The source adapter owns which runtime replaces emoji text with images.
+	const restoreRuntimeEmoji = async (): Promise<ProfileDiagnostic[]> => args.restoreRuntimeEmoji ? args.restoreRuntimeEmoji( page ) : [];
 
 	const recordLateConsent = async () => {
 		const consent = await dismissOverlays( page, { kinds: [ 'consent' ] } );
@@ -234,7 +245,7 @@ export function baselineSteps(
 		}
 		await preserveStreamedVideoPosters( page, resourceStore, url ).catch ( orElse( undefined ) );
 		// Source width changes can rerender emoji replacement images (#954).
-		args.diagnostics?.push( ...await restoreRuntimeEmoji( page ) );
+		args.diagnostics?.push( ...await restoreRuntimeEmoji() );
 		// Consent managers can mount (or remount) after the load-time checks.
 		// Keep route-local facts even when their copy differs from the entrypoint.
 		await recordLateConsent();
@@ -328,7 +339,7 @@ export function baselineSteps(
 				} catch {
 					// Evidence-producing omission, not a step failure policy.
 					capture = {
-						schema: 'blocks-engine-capture/layout-geometry-capture/v1',
+						schema: LAYOUT_GEOMETRY_CAPTURE_SCHEMA,
 						observations: [],
 						omissions: { capture_failed: 1 },
 					};
@@ -383,7 +394,7 @@ export function baselineSteps(
 				// Initial component states are immutable evidence, read before exploration.
 				await sampleMotion();
 				args.diagnostics?.push( ...await removeRuntimeWidgets( page ) );
-				args.diagnostics?.push( ...await restoreRuntimeEmoji( page ) );
+				args.diagnostics?.push( ...await restoreRuntimeEmoji() );
 				if ( args.beforeSerialize ) await args.beforeSerialize( page, { url, viewport: viewport.id, serverHtml } ).catch ( orElse( undefined ) );
 				await recordLateConsent();
 				const snapshot = await snapshotComponents( page ).catch ( orElse( undefined ) );
@@ -432,7 +443,8 @@ export function baselineSteps(
 		},
 		{
 			id: 'observe-source', onFailure: 'throw', run: async () => {
-				await args.observeSource?.( page, url, viewport.id, sourceErrors(), args.browserProfile, viewport );
+				await args.observeSource?.( page, url, viewport.id, sourceErrors(), args.browserProfile, viewport, undefined,
+					referenceObservationBudgetMs( Math.min( args.routeDeadlineMs || 600_000, args.routeRemainingMs() ), args.routeProfilesLeft?.() ?? 1 ) );
 				if ( args.publishRenderedLinks && state.initialDocument ) {
 					// Evidence only: an unreadable location leaves admission to route completion.
 					const location = await withEvaluateTimeout( page.evaluate( () => ( { url: document.URL, baseUrl: document.baseURI } ) ), evaluateTimeoutMs ).catch( orElse( undefined ) );
@@ -475,12 +487,12 @@ export function baselineSteps(
 			}
 		},
 		{
-			id: 'fluid', when: () => ( plan.captureHtml || plan.captureMobileHtml ) && Boolean( args.learnFluid ) && viewport.learnFluid !== false, onFailure: 'throw', run: async () => {
+			id: 'fluid', when: () => fluidStrategy() !== 'skip', onFailure: 'throw', run: async () => {
 
 				// Sweep classes before learning: resize-driven ancestor state changes can
 				// suspend fluid authority and remove segment markers. Learn from the
 				// settled post-sweep state, with no class-probe resizes left to undo it.
-				const classes = isDesktop ? await captureViewportClassStates( page, {
+				const classes = fluidStrategy() === 'classes-and-geometry' ? await captureViewportClassStates( page, {
 					...( args.fluidWidths ? { widths: args.fluidWidths } : {} ),
 					settleMs: Math.max( args.settleMs, 800 ),
 					...( args.classBreakpoints ? { breakpoints: args.classBreakpoints } : {} ),
@@ -538,7 +550,7 @@ export function baselineSteps(
 				// Restore runtime emoji replacement images to their authored text (#954),
 				// so screenshots, interaction evidence and HTML all record text where the
 				// source's emoji script had swapped in Twemoji images.
-				args.diagnostics?.push( ...await restoreRuntimeEmoji( page ) );
+				args.diagnostics?.push( ...await restoreRuntimeEmoji() );
 
 			}
 		},
@@ -630,11 +642,7 @@ export function baselineSteps(
 		{
 			id: 'sections', when: () => isDesktop && plan.captureSections, onFailure: 'best-effort', run: async () => {
 
-				const { specs, landmarks } = await extractFull( page, {}, evaluateTimeoutMs );
-				SectionSpecsStore.load( outputDir ).set( url, specs, landmarks, {
-					width: viewport.width,
-					height: viewport.height,
-				} );
+				SectionSpecsStore.load( outputDir ).set( url, await extractFull( page, evaluateTimeoutMs ) );
 				// Point at the store's ACTUAL path (keyed by slugify(url)); the screenshot
 				// `slug` may be a collision-deduped variant (`-2`), which the store doesn't use.
 				entry.sections = `sections/${ slugify( url ) }.json`;
@@ -643,11 +651,7 @@ export function baselineSteps(
 		{
 			id: 'sections', when: () => isMobile && plan.captureMobileSections, onFailure: 'best-effort', run: async () => {
 
-				const { specs, landmarks } = await extractFull( page, {}, evaluateTimeoutMs );
-				SectionSpecsStore.loadMobile( outputDir ).set( url, specs, landmarks, {
-					width: viewport.width,
-					height: viewport.height,
-				} );
+				SectionSpecsStore.loadMobile( outputDir ).set( url, await extractFull( page, evaluateTimeoutMs ) );
 			}
 		},
 		{

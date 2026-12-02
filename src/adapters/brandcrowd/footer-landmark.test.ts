@@ -1,6 +1,7 @@
 import * as cheerio from 'cheerio';
 import { describe, expect, it } from 'vitest';
 import { resolvePlatform } from '../../index.js';
+import { defaultAdapter } from '../default/index.js';
 
 // A BrandCrowd-like page: `<header>` copies, then one footer component per
 // responsive copy, marked only by its component attribute.
@@ -24,6 +25,18 @@ describe( 'BrandCrowd footer landmark', () => {
 		] );
 		expect( $( '[role]' ).length ).toBe( 2 );
 		expect( $( 'header' ).attr( 'role' ) ).toBeUndefined();
+	} );
+
+	it( 'retains the default liberation hooks alongside footer canonicalization', () => {
+		expect( resolvePlatform( 'brandcrowd' )?.liberation ).toMatchObject( defaultAdapter.liberation! );
+	} );
+
+	it( 'ignores tag-shaped text in comments, scripts and attribute values', () => {
+		const inert = `<!-- <div data-component="page-footer"></div> -->
+<script>const example = '<div data-component="page-footer"></div>';</script>
+<div title='example data-component="page-footer"'></div>`;
+		const footer = `<div DATA-COMPONENT=page-footer title='literal > and role="example"'></div>`;
+		expect( canonicalize( inert + footer ) ).toBe( inert + footer.replace( 'page-footer', 'page-footer role="contentinfo"' ) );
 	} );
 
 	it( 'changes nothing else and is idempotent', () => {

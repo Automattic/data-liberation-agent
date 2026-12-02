@@ -11,8 +11,8 @@ import type { CaptureOptions, CaptureProgress, UnresolvedAnchor } from '../lib/c
 import { isUsableCapture, type MissingRoute } from '../lib/capture-usability.js';
 import { siteOutputDir } from '../lib/paths.js';
 import { readMediaQueue, runMediaQueue, type MediaJobReport } from '../lib/media-queue.js';
-import { startStaticServer } from '../lib/replicate/local-site/static-server.js';
-import type { StaticServer } from '../lib/replicate/local-site/static-server.js';
+import { startStaticServer } from '../lib/static-server.js';
+import type { StaticServer } from '../lib/static-server.js';
 import { authorPortableMotion, type PortableMotionRecipe } from '../lib/portable-motion.js';
 
 export interface LiberateOptions {

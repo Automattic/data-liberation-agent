@@ -1,4 +1,5 @@
 import type { PlatformAdapter } from '../../types.js';
+import { defaultAdapter } from '../default/index.js';
 import { discoverTenantHandle, tenantHandleRouteScope } from '../tenant-handle.js';
 import { markBrandcrowdFooterLandmark } from './footer-landmark.js';
 
@@ -14,6 +15,7 @@ export const brandcrowdAdapter: PlatformAdapter = {
 	routeScope: tenantHandleRouteScope,
 	discover: (url) => discoverTenantHandle(url),
 	liberation: {
+		...defaultAdapter.liberation,
 		canonicalizeHtml: markBrandcrowdFooterLandmark,
 	},
 };

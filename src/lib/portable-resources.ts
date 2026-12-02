@@ -1,3 +1,16 @@
+/**
+ * Captured-resource materialization. Owns recursive dependency copying, cycles,
+ * collision/deduplication state and captured-response media fallback. Media
+ * indexes from `portable-media.ts` are read-only seeds; the stage returns
+ * assets, local paths, replacements and diagnostics for page and evidence
+ * projection. Embedded HTML uses the caller's page-sanitization policy.
+ *
+ * A captured stylesheet is rewritten only by its own references, keyed by the
+ * URL resolved against that stylesheet, so identical relative spellings in
+ * different sheets stay distinct. Shared asset/path primitives live in
+ * `portable-assets.ts`; dependency and replacement semantics live in
+ * `portable-references.ts`.
+ */
 import { WebsiteInventory } from './website-inventory.js';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';

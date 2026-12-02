@@ -4,7 +4,7 @@ import { describe, expect, beforeAll, afterAll } from 'vitest';
 import { it, type BrowserFixtures } from '../../../test/browser.js';
 import { type Browser, type Page } from 'playwright';
 import { CapturedResourceStore } from './resource-capture.js';
-import { capturePageHtml } from './screenshotter.js';
+import { capturePageHtml } from './page-serialization.js';
 import { preserveStreamedVideoPosters } from './streamed-video.js';
 
 const PAGE_URL = 'https://streamed-video.test/';

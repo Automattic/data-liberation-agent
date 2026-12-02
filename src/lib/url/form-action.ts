@@ -1,15 +1,16 @@
 import { sameHttpSite } from '../screenshot/same-origin.js';
+import type { DiagnosticCode } from '../diagnostics/codes.js';
 
 /** Route diagnostic for a submission URL removed because its scheme is not a destination. */
-export const FORM_ACTION_REMOVED = 'form_action_removed';
+export const FORM_ACTION_REMOVED = 'form_action_removed' as const satisfies DiagnosticCode;
 
 /** Route diagnostic for a form that submits to the source site's own handler. */
-export const FORM_ACTION_SOURCE_HANDLER = 'form_action_source_handler';
+export const FORM_ACTION_SOURCE_HANDLER = 'form_action_source_handler' as const satisfies DiagnosticCode;
 
 export type PortableFormAction = {
 	/** The attribute value to keep, or undefined to remove the attribute. */
 	value?: string;
-	diagnostic?: { code: string; reason: string };
+	diagnostic?: { code: DiagnosticCode; reason: string };
 };
 
 /**

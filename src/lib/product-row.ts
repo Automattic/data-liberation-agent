@@ -1,4 +1,16 @@
-/** Provider-neutral generic/products/v1 row. Image sources become artifact-relative paths at export. */
+/**
+ * The portable product contract: one `generic/products/v1` row in
+ * `website/content-index.json`'s `products` array, which static-site-importer
+ * reads. Image sources become artifact-relative paths at export.
+ *
+ * Source adapters (Shopify, BigCommerce) map their catalogs into these rows,
+ * but the field names are not source-neutral: `regular_price`, `sale_price`
+ * and `stock_status: 'instock' | 'outofstock'` are WooCommerce's own product
+ * vocabulary. That is deliberate. The importer creates WooCommerce products
+ * from these rows, so the row speaks the destination's language and needs no
+ * renaming table. Do not rename fields; they are a published artifact
+ * contract (see docs/content-index.md and Blocks Engine's `products.md`).
+ */
 export interface ProductAttribute {
 	key: string;
 	label: string;
