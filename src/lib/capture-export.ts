@@ -140,19 +140,6 @@ function isUsableSectionEvidence( sections: unknown ): sections is Record< strin
 	);
 }
 
-function semanticSectionEvidence(
-	sections: Record< string, unknown >[]
-): Record< string, unknown >[] {
-	return sections.map( ( section ) => {
-		// These snapshots are reconstruction inputs already represented by the
-		// captured page HTML, not semantic evidence. Each may be up to 600 KB.
-		const evidence = { ...section };
-		delete evidence.sectionHtml;
-		delete evidence.styledHtml;
-		return evidence;
-	} );
-}
-
 /** One route's section evidence at a time, read from its section specs as it is written. */
 function* semanticEvidencePages( outputDir: string, entries: ReadonlyArray< { url: string } >, routePathOf: ( url: string ) => string ): Generator< SemanticEvidencePage > {
 	const desktopSections = SectionSpecsStore.load( outputDir );
@@ -165,9 +152,9 @@ function* semanticEvidencePages( outputDir: string, entries: ReadonlyArray< { ur
 			path: `website/${ routePathOf( entry.url ) }`,
 			url: entry.url,
 			viewports: {
-				desktop: semanticSectionEvidence( desktop ),
+				desktop,
 				...( isUsableSectionEvidence( mobile )
-					? { mobile: semanticSectionEvidence( mobile ) }
+					? { mobile }
 					: {} ),
 			},
 		};

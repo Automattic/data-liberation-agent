@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { captureWebsite } from '../lib/capture.js';
 import { liberateSite } from './liberate.js';
-import type { StaticServer } from '../lib/replicate/local-site/static-server.js';
+import type { StaticServer } from '../lib/static-server.js';
 
 vi.mock( '../lib/capture.js', () => ( { captureWebsite: vi.fn() } ) );
 

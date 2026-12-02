@@ -21,7 +21,7 @@ import { canonicalizeGoogleSitesHtml } from '../adapters/google-sites/index.js';
 import { SectionSpecsStore } from './replicate/section-specs-store.js';
 import { MediaStubStore } from './resume-state/index.js';
 import { checkSelfConsistency } from './fidelity/self-consistency.js';
-import { startStaticServer } from './replicate/local-site/static-server.js';
+import { startStaticServer } from './static-server.js';
 import { cleanupPolicy } from './source-cleanup.js';
 import { inspectSourceInteractivity } from './source-interactivity.js';
 import { documentsDiffer } from './responsive-assembly.js';
@@ -431,12 +431,10 @@ describe( 'exportWebsiteCapture', () => {
 			headings: [ 'Tianna Wolfson' ],
 			images: [],
 			layout: {},
-			sectionHtml: `<section>${ 'source'.repeat( 100_000 ) }</section>`,
-			styledHtml: `<section style="color:red">${ 'styled'.repeat( 100_000 ) }</section>`,
 		} as never;
 		const specs = Array.from( { length: 5 }, () => spec );
-		SectionSpecsStore.load( outputDir ).set( 'https://example.com/', specs, [] );
-		SectionSpecsStore.loadMobile( outputDir ).set( 'https://example.com/', specs, [] );
+		SectionSpecsStore.load( outputDir ).set( 'https://example.com/', specs );
+		SectionSpecsStore.loadMobile( outputDir ).set( 'https://example.com/', specs );
 		exportWebsiteCapture( {  outputDir,  sourceUrl: 'https://example.com/',  platform: 'generic',  summary: {},  failures: [],  } );
 		const index = JSON.parse( readFileSync( join( outputDir, 'semantic-evidence.index.json' ), 'utf8' ) );
 		const evidence = JSON.parse( readFileSync( join( outputDir, index.shards[ 0 ].path ), 'utf8' ) );
@@ -447,21 +445,13 @@ describe( 'exportWebsiteCapture', () => {
 		expect( evidence.pages[ 0 ].viewports.desktop[ 0 ] ).toMatchObject( {
 			headings: [ 'Tianna Wolfson' ],
 		} );
-		for ( const sections of Object.values( evidence.pages[ 0 ].viewports ) as Array<
-			Record< string, unknown >[]
-		> ) {
-			for ( const section of sections ) {
-				expect( section ).not.toHaveProperty( 'sectionHtml' );
-				expect( section ).not.toHaveProperty( 'styledHtml' );
-			}
-		}
 	} );
 
 	it( 'retains the HTML-only fallback when section evidence is invalid', () => {
 		const capture = exportFixture( { directories: [ 'html', 'screenshots' ] } );
 		const outputDir = capture.build();
 		capture.page( "https://example.com/", '<main><h1>Captured fallback</h1></main>', { entry: { html: 'html/homepage.html',  slug: 'homepage' } } );
-		SectionSpecsStore.load( outputDir ).set( 'https://example.com/', [ {} as never ], [] );
+		SectionSpecsStore.load( outputDir ).set( 'https://example.com/', [ {} as never ] );
 		exportWebsiteCapture( {  outputDir,  sourceUrl: 'https://example.com/',  platform: 'generic',  summary: {},  failures: [],  } );
 		expect( existsSync( join( outputDir, 'semantic-evidence.index.json' ) ) ).toBe( false );
 	} );
@@ -482,8 +472,7 @@ describe( 'exportWebsiteCapture', () => {
 		page.viewports.desktop[ 0 ].content = 'x'.repeat( maxFileBytes - emptyBytes );
 		SectionSpecsStore.load( outputDir ).set(
 			'https://example.com/',
-			page.viewports.desktop as never,
-			[]
+			page.viewports.desktop as never
 		);
 		exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'generic', summary: {}, failures: [] } );
 		const index = JSON.parse( readFileSync( join( outputDir, 'semantic-evidence.index.json' ), 'utf8' ) );
@@ -497,12 +486,12 @@ describe( 'exportWebsiteCapture', () => {
 		const outputDir = capture.build();
 		capture.page( 'https://example.com/', '<main><h1>Home</h1></main>', { entry: { html: 'html/homepage.html', slug: 'homepage' } } );
 		capture.page( 'https://example.com/product/planter/', '<main><h1>Planter</h1></main>', { entry: { html: 'html/planter.html', slug: 'planter' } } );
-		SectionSpecsStore.load( outputDir ).set( 'https://example.com/', [ { selector: 'main', headings: [ 'Home' ] } as never ], [] );
+		SectionSpecsStore.load( outputDir ).set( 'https://example.com/', [ { selector: 'main', headings: [ 'Home' ] } as never ] );
 		SectionSpecsStore.load( outputDir ).set( 'https://example.com/product/planter/', [ {
 			selector: 'main',
 			headings: [ 'Planter' ],
 			samples: 'x'.repeat( 11 * 1024 * 1024 ),
-		} as never ], [] );
+		} as never ] );
 		const receiptPath = exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'generic', summary: {}, failures: [] } );
 		expect( existsSync( join( outputDir, 'website', 'index.html' ) ) ).toBe( true );
 		expect( readFileSync( join( outputDir, 'website', 'product', 'planter', 'index.html' ), 'utf8' ) ).toContain( 'Planter' );
@@ -2767,7 +2756,7 @@ describe( 'exportWebsiteCapture', () => {
 			capture.file( join( 'html', `${ name }.html` ), `<main><h1>Desktop ${ index }</h1>${ next }<img src="/shared.png"><p>${ content }</p></main>` );
 			capture.file( join( 'html-mobile', `${ name }.html` ), `<main><h1>Mobile ${ index }</h1>${ next }<img src="/shared.png"><p>${ content }</p></main>` );
 			entries[ route ] = { html: `html/${ name }.html` };
-			sections.set( route, [ { selector: 'main', text: `Section ${ index } `.repeat( 160 * 1024 ) } as never ], [] );
+			sections.set( route, [ { selector: 'main', text: `Section ${ index } `.repeat( 160 * 1024 ) } as never ] );
 		}
 		capture.manifest( { version: 1, entries } );
 		const runnerPath = join( outputDir, 'export-under-limit.ts' );
@@ -2816,8 +2805,8 @@ if ( existsSync( ${ JSON.stringify( join( outputDir, '.capture-export-html' ) ) 
 			headings: [ 'Caminos y sabores 🍜' ],
 			layout: { samples: Array.from( { length: 600_000 }, () => 'evidence' ) },
 		} as never;
-		SectionSpecsStore.load( outputDir ).set( 'https://example.com/', [ spec ], [] );
-		SectionSpecsStore.load( outputDir ).set( 'https://example.com/about', [ spec ], [] );
+		SectionSpecsStore.load( outputDir ).set( 'https://example.com/', [ spec ] );
+		SectionSpecsStore.load( outputDir ).set( 'https://example.com/about', [ spec ] );
 		exportWebsiteCapture( {  outputDir,  sourceUrl: 'https://example.com/',  platform: 'generic',  summary: {},  failures: [],  } );
 		const index = JSON.parse( readFileSync( join( outputDir, 'semantic-evidence.index.json' ), 'utf8' ) );
 		const shards = index.shards.map( ( shard: { path: string } ) =>

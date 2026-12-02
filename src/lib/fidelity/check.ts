@@ -20,7 +20,7 @@ import { documentRequestUrl } from '../url/route-key.js';
 import { spreadSample } from '../route-budget.js';
 import { boundaryIdentity, validateExternalBoundary, type ExternalBoundary } from '../source-navigation.js';
 import type { CapturedRouteNavigation } from '../screenshot/interaction-capture.js';
-import { startStaticServer } from '../replicate/local-site/static-server.js';
+import { startStaticServer } from '../static-server.js';
 import {
 	dismissOverlays,
 	settleDocument,

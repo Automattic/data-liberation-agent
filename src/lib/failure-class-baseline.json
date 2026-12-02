@@ -205,7 +205,7 @@
 			"throw new Error( `Portable motion route was not captured: ${ route }` )": 1,
 			"throw new Error( `Portable motion script missing or changed: ${ script.path }` )": 1
 		},
-		"src/lib/replicate/css-scope.ts": {
+		"src/lib/css-scope.ts": {
 			"throw error": 5
 		},
 		"src/lib/resume-state/faultpoint.ts": {

@@ -43,7 +43,7 @@ describe.skipIf(!!process.env.SKIP_BROWSER_TESTS || !existsSync(chromium.executa
 			source.closeAllConnections(); await new Promise<void>(resolve => source.close(() => resolve())); stopped = true;
 			for (const stage of ['capture', 'materialization'] as const) {
 				// Materialization has its own local server; no live source is needed.
-				const {startStaticServer} = await import('../replicate/local-site/static-server.js');
+				const {startStaticServer} = await import('../static-server.js');
 				const candidate = await startStaticServer(join(directory, 'website'));
 				try {
 					const report = await checkFidelity({directory, stage, ...(stage === 'materialization' ? {candidateUrl: candidate.url} : {})});

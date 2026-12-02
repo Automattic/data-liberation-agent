@@ -3,7 +3,7 @@ import { isEmptyDocumentRender } from './absent-document.js';
 import { bindBoxTreeEvidence, captureBoxTree, describeBoxTreeMismatch, stampNodeIds, writeBoxTree, type BoxTree, type BoxTreeMismatch, type BoxTreeObservation } from './box-tree.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
-import { CHROME_AUDIT_PROPERTIES } from '../replicate/chrome-audit-types.js';
+import { CHROME_AUDIT_PROPERTIES } from './chrome-audit-types.js';
 import { extractFull } from '../replicate/section-extract.js';
 import { SectionSpecsStore } from '../replicate/section-specs-store.js';
 import { reassertAccessGatePlaceholder } from '../access-gate.js';
@@ -633,11 +633,7 @@ export function baselineSteps(
 		{
 			id: 'sections', when: () => isDesktop && plan.captureSections, onFailure: 'best-effort', run: async () => {
 
-				const { specs, landmarks } = await extractFull( page, {}, evaluateTimeoutMs );
-				SectionSpecsStore.load( outputDir ).set( url, specs, landmarks, {
-					width: viewport.width,
-					height: viewport.height,
-				} );
+				SectionSpecsStore.load( outputDir ).set( url, await extractFull( page, evaluateTimeoutMs ) );
 				// Point at the store's ACTUAL path (keyed by slugify(url)); the screenshot
 				// `slug` may be a collision-deduped variant (`-2`), which the store doesn't use.
 				entry.sections = `sections/${ slugify( url ) }.json`;
@@ -646,11 +642,7 @@ export function baselineSteps(
 		{
 			id: 'sections', when: () => isMobile && plan.captureMobileSections, onFailure: 'best-effort', run: async () => {
 
-				const { specs, landmarks } = await extractFull( page, {}, evaluateTimeoutMs );
-				SectionSpecsStore.loadMobile( outputDir ).set( url, specs, landmarks, {
-					width: viewport.width,
-					height: viewport.height,
-				} );
+				SectionSpecsStore.loadMobile( outputDir ).set( url, await extractFull( page, evaluateTimeoutMs ) );
 			}
 		},
 		{

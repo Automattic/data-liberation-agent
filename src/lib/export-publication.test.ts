@@ -154,7 +154,7 @@ describe( 'export publication', () => {
 			headings: [ 'Copy' ],
 			images: [],
 			layout: {},
-		} as never ], [] );
+		} as never ] );
 		const manifest = JSON.parse( readFileSync( join( outputDir, 'screenshots', 'manifest.json' ), 'utf8' ) );
 		manifest.entries[ sourceUrl ].interactions = {
 			schema: INTERACTION_STATES_SCHEMA,
@@ -171,7 +171,7 @@ describe( 'export publication', () => {
 		const resourceBytes = readFileSync( join( outputDir, 'resources', 'kept.txt' ) );
 		writeFileSync( join( outputDir, 'layout-geometry', 'homepage.desktop.json' ), '{"schema":"invalid"}' );
 		writeFileSync( join( outputDir, 'layout-geometry', 'homepage.mobile.json' ), '{"schema":"invalid"}' );
-		SectionSpecsStore.load( outputDir ).set( sourceUrl, [ {} as never ], [] );
+		SectionSpecsStore.load( outputDir ).set( sourceUrl, [ {} as never ] );
 		delete manifest.entries[ sourceUrl ].interactions;
 		writeFileSync( join( outputDir, 'screenshots', 'manifest.json' ), JSON.stringify( manifest ) );
 		const manifestBytes = readFileSync( join( outputDir, 'screenshots', 'manifest.json' ) );
@@ -415,7 +415,7 @@ describe( 'export publication', () => {
 			headings: [ 'Copy' ],
 			images: [],
 			layout: {},
-		} as never ], [] );
+		} as never ] );
 		const manifest = JSON.parse( readFileSync( join( outputDir, 'screenshots', 'manifest.json' ), 'utf8' ) );
 		manifest.entries[ sourceUrl ].interactions = { schema: INTERACTION_STATES_SCHEMA, states: [], initialDialogs: [] };
 		manifest.entries[ sourceUrl ].scrollStates = {

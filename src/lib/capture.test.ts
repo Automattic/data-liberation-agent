@@ -99,8 +99,7 @@ describe( 'downloadCaptureSectionMedia', () => {
 					{ url: 'https://cdn.example.com/desktop.jpg' },
 					{ url: 'https://cdn.example.com/failed.jpg' },
 				] ),
-			],
-			[]
+			]
 		);
 		SectionSpecsStore.loadMobile( root ).set(
 			sourceUrl,
@@ -109,9 +108,7 @@ describe( 'downloadCaptureSectionMedia', () => {
 					{ url: 'https://cdn.example.com/desktop.jpg' },
 					{ url: 'https://cdn.example.com/mobile.jpg' },
 				] ),
-			],
-			[],
-			{ width: 402, height: 681 }
+			]
 		);
 
 		expect( await downloadCaptureSectionMedia( root, [ sourceUrl ] ) ).toBe( 2 );
@@ -123,7 +120,7 @@ describe( 'downloadCaptureSectionMedia', () => {
 	} );
 
 	it( 'starts no downloads past the time budget deadline and records nothing for them', async () => {
-		SectionSpecsStore.load( root ).set( sourceUrl, [ section( [ { url: 'https://cdn.example.com/desktop.jpg' } ] ) ], [] );
+		SectionSpecsStore.load( root ).set( sourceUrl, [ section( [ { url: 'https://cdn.example.com/desktop.jpg' } ] ) ] );
 		expect( await downloadCaptureSectionMedia( root, [ sourceUrl ], Date.now() - 1 ) ).toBe( 0 );
 		// Not marked failed, so a resumed capture still attempts it.
 		expect( Object.fromEntries( MediaStubStore.load( root ).list() ) ).toEqual( {} );
@@ -139,14 +136,11 @@ describe( 'downloadCaptureSectionMedia', () => {
 					{ url: '   ' },
 					{ url: 'https://cdn.example.com/desktop.jpg' },
 				] ),
-			],
-			[]
+			]
 		);
 		SectionSpecsStore.loadMobile( root ).set(
 			sourceUrl,
-			[ section( [ { url: 'https://example.com/about' } ] ) ],
-			[],
-			{ width: 402, height: 681 }
+			[ section( [ { url: 'https://example.com/about' } ] ) ]
 		);
 
 		expect(

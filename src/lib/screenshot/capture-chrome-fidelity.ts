@@ -1,12 +1,12 @@
 import type { Page } from 'playwright';
-import { chromeKey, type ChromeKeyParts } from '../replicate/chrome-key.js';
+import { chromeKey, type ChromeKeyParts } from './chrome-key.js';
 import {
   CHROME_FIDELITY_SCHEMA,
   type ChromeFidelity,
   type ChromeFidelityEntry,
   type ChromeRegion,
-} from '../replicate/chrome-audit-types.js';
-import { writeChromeFidelity } from '../replicate/chrome-fidelity-store.js';
+} from './chrome-audit-types.js';
+import { writeChromeFidelity } from './chrome-fidelity-store.js';
 
 export interface ChromeRow extends ChromeKeyParts {
   props: ChromeFidelityEntry['props'];

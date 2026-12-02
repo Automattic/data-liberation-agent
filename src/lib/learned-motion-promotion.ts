@@ -10,7 +10,7 @@ import type { LearnedMotion } from './learned-motion.js';
 import { MOTION_RUNTIME } from './motion-runtime.js';
 import { buildCanvasSandbox, drawsOnCanvas, type SandboxedSource } from './canvas-sandbox.js';
 import { PORTABLE_MOTION_SCHEMA, type PortableMotionReceipt } from './portable-motion.js';
-import { startStaticServer } from './replicate/local-site/static-server.js';
+import { startStaticServer } from './static-server.js';
 
 export interface LearnedPromotion {
 	promoted: boolean;
