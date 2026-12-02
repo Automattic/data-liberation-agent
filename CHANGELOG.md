@@ -15,6 +15,12 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.43.17] - 2026-12-02
+
+### Changed
+- one decision table for responsive document strategy
+- runCaptureWebsite as an explicit phase sequence
+
 ## [0.43.16] - 2026-12-02
 
 ### Fixed
