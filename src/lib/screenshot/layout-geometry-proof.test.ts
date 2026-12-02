@@ -155,6 +155,33 @@ describe( 'buildLayoutGeometryProof', () => {
 		expect( bounded.report.omissions ).toMatchObject( { viewport_bounds_invalid: 1 } );
 	} );
 
+	it( 'reduces a wrapper repeated across routes on every route or on none', () => {
+		// Every route repeats the banner; on half of them a deeper body wrapper
+		// outranks it, so the shared budget runs out mid-way through the banner.
+		const route = ( index: number ) => {
+			const body = index % 2 === 0 ? `<div g="b"><section g="t2"><span>Copy ${ index }</span></section></div>` : '';
+			const identityHtml = `<header><div g="w"><p g="t">Warranty</p></div></header><main>${ body }</main>`;
+			return {
+				sourcePath: `website/route-${ String( index ).padStart( 2, '0' ) }.html`,
+				html: identityHtml.replace( / g="[^"]+"/g, '' ),
+				identityHtml: identityHtml.replace( / g="([^"]+)"/g, ' data-blocks-engine-capture-geometry-id="$1"' ),
+				observations: [
+					{ ...observation( 1440 ), wrapperIdentity: 'w', targetIdentity: 't' },
+					...( body ? [ { ...observation( 1440 ), wrapperIdentity: 'b', targetIdentity: 't2' } ] : [] ),
+				],
+			};
+		};
+		const proof = buildLayoutGeometryProof( Array.from( { length: 60 }, ( _, index ) => route( index ) ) ).proof as {
+			nodes: Array< { id: string; source_path: string; selector: string } >;
+			reductions: Array< { wrapper: string } >;
+		};
+		const nodesById = new Map( proof.nodes.map( ( node ) => [ node.id, node ] ) );
+		const bannerRoutes = proof.reductions
+			.map( ( reduction ) => nodesById.get( reduction.wrapper )! )
+			.filter( ( node ) => node.selector.startsWith( 'header' ) );
+		expect( [ 0, 60 ] ).toContain( bannerRoutes.length );
+	} );
+
 	it( 'allocates deterministically across documents without combining nested reductions', () => {
 		const inputs = [
 			deepInput( 'website/a-early.html', 70 ),

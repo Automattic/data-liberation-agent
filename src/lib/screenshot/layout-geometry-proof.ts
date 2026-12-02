@@ -63,6 +63,8 @@ interface GeometryCandidate {
 	wrapperDepth: number;
 	deepestChainImpact: number;
 	kind: 'article_image_well' | 'generic';
+	/** Same wrapper and target subtrees, wherever they sit: repeated chrome. */
+	repeatKey: string;
 }
 
 function hash( value: string ): string {
@@ -130,6 +132,26 @@ function collectDocumentGeometry( html: string ): DocumentGeometry {
 	};
 }
 
+/**
+ * A digest of the wrapper's subtree without capture bookkeeping attributes, so
+ * the same chrome captured on two routes yields the same fingerprint. Digests
+ * are memoized per node: nested candidates hash each node once.
+ */
+function subtreeFingerprint( node: AnyNode, digests: Map< AnyNode, string > ): string {
+	if ( node.type === 'text' ) return hash( node.data );
+	if ( node.type !== 'tag' ) return '';
+	const known = digests.get( node );
+	if ( known !== undefined ) return known;
+	const attributes = Object.entries( node.attribs )
+		.filter( ( [ name ] ) => ! name.startsWith( 'data-blocks-engine-' ) )
+		.sort( ( [ left ], [ right ] ) => left.localeCompare( right ) );
+	const digest = hash(
+		JSON.stringify( [ node.name, attributes, node.children.map( ( child ) => subtreeFingerprint( child, digests ) ) ] )
+	);
+	digests.set( node, digest );
+	return digest;
+}
+
 /** Levels of element descendants under `node`, counting `node` itself. */
 function subtreeHeight( node: AnyNode ): number {
 	let height = 0;
@@ -177,6 +199,7 @@ export function buildLayoutGeometryProof(
 		const document = collectDocumentGeometry( input.html );
 		const identityDocument = geometryIdentityIndex( parseLocatedStructure( input.identityHtml ) );
 		const sourceHash = hash( input.html );
+		const digests = new Map< AnyNode, string >();
 		const byPair = new Map< string, GeometryObservation[] >();
 		for ( const observation of input.observations ) {
 			const key = `${ observation.wrapperIdentity }\0${ observation.targetIdentity }`;
@@ -257,6 +280,7 @@ export function buildLayoutGeometryProof(
 				wrapperDepth,
 				deepestChainImpact,
 				kind,
+				repeatKey: `${ subtreeFingerprint( wrapperNode, digests ) }\0${ subtreeFingerprint( targetNode!, digests ) }`,
 			} );
 		}
 	}
@@ -275,36 +299,56 @@ export function buildLayoutGeometryProof(
 		] );
 	}
 	for ( const queue of queues.values() ) queue.sort( candidateOrder );
+	// A wrapper repeated across routes (shared chrome) is admitted on every
+	// route that proved it or on none: reducing it on some routes only would
+	// give the same chrome two shapes and split its shared template part.
+	const repeats = new Map< string, GeometryCandidate[] >();
+	for ( const candidate of candidates )
+		repeats.set( candidate.repeatKey, [ ...( repeats.get( candidate.repeatKey ) ?? [] ), candidate ] );
+	const decided = new Set< string >();
 	const selected: GeometryCandidate[] = [];
 	const selectedWrappersBySource = new Map< string, Array< { start: number; end: number } > >();
+	const overlaps = ( candidate: GeometryCandidate ) =>
+		overlapsSelectedWrapper( selectedWrappersBySource.get( candidate.sourcePath ) ?? [], {
+			start: candidate.subtreeStart,
+			end: candidate.subtreeEnd,
+		} );
+	const admit = ( candidate: GeometryCandidate ): boolean => {
+		const group = repeats.get( candidate.repeatKey )!;
+		if ( decided.has( candidate.repeatKey ) ) return false;
+		decided.add( candidate.repeatKey );
+		if ( group.some( overlaps ) ) {
+			for ( const _member of group ) omit( 'overlapping_reduction_unproven' );
+			return false;
+		}
+		if ( selected.length + group.length > MAX_CANDIDATES ) {
+			for ( const _member of group ) omit( 'candidate_limit' );
+			return false;
+		}
+		for ( const member of group ) {
+			selectedWrappersBySource.set( member.sourcePath, [
+				...( selectedWrappersBySource.get( member.sourcePath ) ?? [] ),
+				{ start: member.subtreeStart, end: member.subtreeEnd },
+			] );
+			selected.push( member );
+		}
+		return true;
+	};
 	const sourcePaths = [ ...queues.keys() ].sort();
 	while ( selected.length < MAX_CANDIDATES ) {
 		let progress = false;
 		for ( const sourcePath of sourcePaths ) {
 			const queue = queues.get( sourcePath )!;
-			const selectedWrappers = selectedWrappersBySource.get( sourcePath ) ?? [];
 			let candidate = queue.shift();
-			while (
-				candidate &&
-				overlapsSelectedWrapper( selectedWrappers, {
-					start: candidate.subtreeStart,
-					end: candidate.subtreeEnd,
-				} )
-			) {
-				omit( 'overlapping_reduction_unproven' );
-				candidate = queue.shift();
-			}
+			while ( candidate && ! admit( candidate ) ) candidate = queue.shift();
 			if ( ! candidate ) continue;
-			selectedWrappers.push( { start: candidate.subtreeStart, end: candidate.subtreeEnd } );
-			selectedWrappersBySource.set( sourcePath, selectedWrappers );
-			selected.push( candidate );
 			progress = true;
 			if ( selected.length >= MAX_CANDIDATES ) break;
 		}
 		if ( ! progress ) break;
 	}
 	for ( const queue of queues.values() ) {
-		for ( const _candidate of queue ) omit( 'candidate_limit' );
+		for ( const candidate of queue ) if ( ! decided.has( candidate.repeatKey ) ) omit( 'candidate_limit' );
 	}
 
 	for ( const candidate of selected.sort( ( left, right ) =>
