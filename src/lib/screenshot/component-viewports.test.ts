@@ -82,6 +82,29 @@ it('explores responsive disclosures where they render and restores the capture v
 	}
 });
 
+it('does not wait for missing baseline controls before exploring the next component', async ({ newPage }) => {
+	const page = await newPage({ viewport: { width: 1440, height: 900 } });
+	page.setDefaultTimeout(5_000);
+	await page.setContent(`<header><details id="retired"><summary>Old menu</summary></details></header>
+		<details id="missing-control"><summary>Removed control</summary></details>
+		<details id="faq"><summary>Question?</summary>Answer</details>`);
+	const baseline = await snapshotComponents(page);
+	// A runtime update between baseline serialization and the probe removes
+	// a component root and, separately, the trigger of a still-mounted root.
+	await page.evaluate(() => {
+		document.querySelector('#retired')!.remove();
+		document.querySelector('#missing-control summary')!.remove();
+	});
+	const started = Date.now();
+	const components = await withReadOnlyProbes(page, () => exploreComponents(page, baseline, 'header, header *'));
+	expect(Date.now() - started).toBeLessThan(4_000);
+	expect(components).toMatchObject([
+		{ selector: '#retired', status: 'unsupported', reason: 'interaction probe region excluded', states: [{ id: 'closed' }] },
+		{ selector: '#missing-control', status: 'partial', reason: 'trigger not rendered at captured viewports', states: [{ id: 'closed' }] },
+		{ selector: '#faq', status: 'captured', states: [{ id: 'closed' }, { id: 'open' }] },
+	]);
+});
+
 // A loaded browser hydrates slowly: an initially open FAQ toggle is still
 // settling when exploration reaches it, and closing it uses the same
 // activation budget and fallback as opening a closed disclosure.

@@ -121,7 +121,13 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 		let current = component.initial;
 		const controls = baseline.controls.filter(control => control.component === index);
 		if (!controls.length && !component.slideshow) continue;
-		if (skip && await page.locator(component.selector).first().evaluate((root, excluded) => root.matches(excluded), skip).catch(orElse( true ))) {
+		// Exclusion and visibility are observations of the current DOM, not
+		// requests to wait for a baseline element to remount. A responsive
+		// runtime can remove a control entirely after the snapshot.
+		if (skip && await page.evaluate(({ selector, excluded }) => {
+			const root = document.querySelector(selector);
+			return !root || root.matches(excluded);
+		}, { selector: component.selector, excluded: skip }).catch(orElse( true ))) {
 			component.status = 'unsupported'; component.reason = 'interaction probe region excluded'; continue;
 		}
 		// Visibility, unlike click actionability, is a layout fact. Do not spend a
@@ -131,9 +137,9 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 			if (Date.now() > deadline) break;
 			const size = page.viewportSize();
 			if (size?.width !== viewport.width || size?.height !== viewport.height) await page.setViewportSize({ width: viewport.width, height: viewport.height });
-			rendered = await page.locator(controls[0]?.selector ?? component.selector).first().evaluate(element => {
-				return window.__dlaPage.visible(element, { visibility: 'include-collapse' });
-			}).catch(orElse( false ));
+			rendered = await page.evaluate(selector => {
+				return window.__dlaPage.visible(document.querySelector(selector), { visibility: 'include-collapse' });
+			}, controls[0]?.selector ?? component.selector).catch(orElse( false ));
 			if (rendered) { component.viewport = { ...viewport }; break; }
 		}
 		if (!rendered) {
