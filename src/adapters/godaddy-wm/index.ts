@@ -43,6 +43,13 @@ export const godaddyWmAdapter: PlatformAdapter = {
   liberation: {
     cleanupRules: [
       { id: 'godaddy-freemium-acquisition', category: 'source-attribution', selector: '[data-freemium-ad="true"]' },
+      // Website Builder 7 places an image-only "Powered by WebsiteBuilder"
+      // badge in an absolutely positioned canvas element; its link carries
+      // the `wsb_badge` tracking source. No credit text, so match the link.
+      {
+        id: 'godaddy-website-builder-badge', category: 'source-attribution',
+        selector: '.wsb-element-image:has(a[href*="wsb_badge"]),a[href*="secureserver.net"][href*="wsb_badge"]',
+      },
       ...providerCreditRules('godaddy', ['godaddy.com'], 'GoDaddy'),
     ],
     beforeSerialize: async (page) => {

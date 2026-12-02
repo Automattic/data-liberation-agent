@@ -20,3 +20,25 @@ it('removes a nested GoDaddy acquisition overlay without discarding its spacer o
     expect(await page.locator('main').evaluate((element) => element.getBoundingClientRect().top)).toBe(50);
   }
 });
+
+it('removes the Website Builder badge from an absolutely positioned footer canvas, keeping owner elements in place', async ({ newPage }) => {
+  const page = await newPage({ viewport: { width: 1280, height: 600 } });
+  await page.setContent(`<!doctype html><html><head><style>body{margin:0}.footer{position:relative;height:102px;width:960px}.footer-container{position:absolute}[id^=wsb-element-]{position:absolute}</style></head><body>
+    <div class="wsb-canvas-page-footer footer"><div class="footer-container">
+      <div id="wsb-element-badge" class="wsb-element-image" style="top:40px;left:20px"><div class="wsb-image-inner"><div class="img">
+        <a href="https://www.secureserver.net/websites/website-builder?pl_id=1&amp;cvosrc=assets.wsb_badge.wsb_badge"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" style="width:98px;height:35px"></a>
+      </div></div></div>
+      <div id="wsb-element-logo" class="wsb-element-image" style="top:10px;left:300px"><div class="wsb-image-inner"><div class="img">
+        <a href="https://example.com/partner"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="Partner" style="width:60px;height:30px"></a>
+      </div></div></div>
+      <div id="wsb-element-text" class="wsb-element-text" style="top:40px;left:400px"><div class="txt"><h6>© Example Org</h6></div></div>
+    </div></div></body></html>`);
+  const before = await page.locator('#wsb-element-text').boundingBox();
+  await applySourceCleanup(page, cleanupPolicy(godaddyWmAdapter.liberation?.cleanupRules));
+  expect(await page.locator('a[href*="wsb_badge"]').count()).toBe(0);
+  expect(await page.locator('#wsb-element-badge').count()).toBe(0);
+  expect(await page.locator('#wsb-element-logo img[alt="Partner"]').count()).toBe(1);
+  expect(await page.locator('#wsb-element-text').innerText()).toBe('© Example Org');
+  expect(await page.locator('#wsb-element-text').boundingBox()).toEqual(before);
+  expect(await page.locator('.footer').evaluate((element) => element.getBoundingClientRect().height)).toBe(102);
+});
