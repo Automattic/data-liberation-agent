@@ -51,3 +51,32 @@ describe( 'Wix blog-post template verification', () => {
 		} ).equal ).toBe( equal );
 	} );
 } );
+
+// The like button as eddlaplace.com serves it with and without likes (#2372).
+const likeButton = ( count?: number ) => '<div class="yFrqzV"><button aria-label="Like post" aria-describedby="TPAMultiSection_k0nn4y8w-like-button-eff20915" class="Kh5HMz">' +
+	`<span id="TPAMultiSection_k0nn4y8w-like-button-eff20915" aria-live="polite" class="laz8E8">${ count ? `${ count } j'aime. ` : '' }Vous n'aimez plus ce post</span>` +
+	'<span aria-hidden="true" class="h7K_lu" data-hook="like-button-with-count__like-count">' +
+	( count ? `<span aria-hidden="true" class="FYRNvd like-button-with-count__like-count">${ count }</span>` : '' ) +
+	'<span class="like-button G5Aa3J" data-hook="like-button" aria-hidden="true"></span></span></button></div>';
+const stats = ( count?: number ) => `<div data-hook="post-stats" class="TAdeda"></div>${ likeButton( count ) }`;
+
+describe( 'Wix blog like counts', () => {
+	it( 'drops like counts from captured and derived posts, keeping the like button and post content', () => {
+		const repServerHtml = page( representative );
+		const memberServerHtml = page( member );
+		const repCaptured = captured( page( { ...representative, likes: stats( 13 ) } ) );
+		const derivation = deriveMemberDocument( {
+			repServerHtml, memberServerHtml, baseUrl, repProcessedHtml: repCaptured,
+			runtimeWidgetSelectors: capture.runtimeWidgetSelectors,
+			canonicalizeHtml: html => capture.canonicalizeHtml!( html ),
+		} );
+		expect( derivation.ok ).toBe( true );
+		if ( ! derivation.ok ) return;
+		const zeroLikes = likeButton();
+		for ( const [ html, post ] of [ [ repCaptured, representative ], [ captured( page( { ...member, likes: stats( 2 ) } ) ), member ], [ derivation.html, member ] ] as const ) {
+			expect( html ).not.toMatch( /like-button-with-count__like-count"[^>]*>\d|\d+ j'aime/ );
+			expect( html ).toContain( zeroLikes );
+			expect( html ).toContain( `<h1>${ post.title }</h1><p>${ post.body }</p>` );
+		}
+	} );
+} );

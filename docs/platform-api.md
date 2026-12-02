@@ -179,7 +179,10 @@ markup even inside a replaced subtree. Verification drops declared islands from
 both the derived and the real member document: the derived island is the
 representative's by construction, so the member's own hydration state there
 (a mounted widget, a per-post count) can never match it. A derived member
-therefore ships the representative's captured island state. Declare only
+therefore ships the representative's captured island state, so an island must
+not carry per-member values. Capture removes them first: Wix empties its Blog
+view/comment counters and drops its like counts in `canonicalizeHtml`, so no
+post shows another post's numbers. Declare only
 runtime-owned regions, never authored content. Undeclared changes, fingerprints
 and real-member verification outside the islands remain strict.
 Derivation also applies the adapter's existing `canonicalizeHtml` to both server

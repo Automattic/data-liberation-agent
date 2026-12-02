@@ -36,7 +36,12 @@ vi.mock( './resource-capture.js', async ( importOriginal ) => ( {
 function makePage( mobile: boolean, routedRequest?: object ) {
 	const routeHandlers: Array<(route: object) => Promise<void>> = [];
 	let currentUrl = '';
-	return {
+	const page = {
+		// The serialization probe's collectors reach this page's evaluate.
+		evaluateHandle: async (): Promise< unknown > => ( {
+			evaluate: ( fn: unknown, arg?: unknown ): Promise< unknown > => page.evaluate( fn, arg ),
+			dispose: vi.fn().mockResolvedValue( undefined ),
+		} ),
 		context: vi.fn().mockReturnValue({ addInitScript: vi.fn().mockResolvedValue(undefined) }),
 		exposeBinding: vi.fn().mockResolvedValue(undefined),
 		once: vi.fn(),
@@ -102,6 +107,7 @@ function makePage( mobile: boolean, routedRequest?: object ) {
 			};
 		} ),
 	};
+	return page;
 }
 
 describe( 'screenshot resource capture', () => {
