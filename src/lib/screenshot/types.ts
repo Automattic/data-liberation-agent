@@ -20,16 +20,73 @@ export function defaultViewports(mobile: { width: number; height: number }): Vie
  * (e.g. Canva's frame sizing), even at an unchanged CSS viewport. */
 export const SCREENSHOT_DEVICE_SCALE_FACTOR = 1;
 
-export interface ScreenshotOpts {
-	maxTotalBytes?: number;
+/**
+ * Source access shared by every phase that touches the source: one governor
+ * per origin, the platform's telemetry, request publicity and the adapter's
+ * route scope.
+ */
+export interface SourceAccessConfig {
 	governors?: import('../source-request-governor.js').SourceRequestGovernors;
 	sourceTelemetry?: import('../../platform/types.js').Platform['sourceTelemetry'];
-	urls: string[];
-	outputDir: string;
-	primaryUrl?: string; // reference for same-origin enforcement
+	/** Reject non-public requests and redirect targets during browser capture. */
+	publicUrlsOnly?: boolean;
 	routeScope?: import('../../platform/types.js').SiteRouteScope;
+}
+
+/** Inventory phase: which routes the capture starts with and how the linked frontier admits more. */
+export interface RouteInventoryConfig {
+	urls: string[];
+	primaryUrl?: string; // reference for same-origin enforcement
 	/** Platform runtime namespaces on the primary source origin, excluded from route admission. */
 	runtimePaths?: string[];
+	types?: UrlType[];
+	/** Route budget for the whole capture: initial routes and linked admissions together. */
+	limit?: number;
+	/** Expand rendered same-origin links through the normal capture queue. */
+	linkedPages?: import('./linked-frontier.js').LinkedPageLimits;
+	/** Routes whose rel=canonical is another inventory route; links to them count as links to that route. */
+	linkedCanonicalAliases?: readonly import('../route-aliases.js').CanonicalRouteAlias[];
+	/**
+	 * Capture time budget window (see `capture-time-budget.ts`). The entrypoint
+	 * starts first; no other route starts after `admitUntil`; routes still
+	 * running at `abandonAt` are abandoned. Uncaptured routes are reported as
+	 * `route_capture_skipped_budget` and counted in `failed`. Default: none.
+	 */
+	timeBudget?: import('../capture-time-budget.js').CaptureTimeBudgetWindow;
+	/**
+	 * Per-route deadline in milliseconds: a route that exceeds it is abandoned,
+	 * its contexts closed, and it records `route_capture_timeout` -- or, when a
+	 * profile completed before the deadline, keeps that profile and records
+	 * `route_profile_capture_timeout` per lost profile. 0 disables it.
+	 * Default: derived from the capture time budget and the admitted
+	 * concurrency (budget/concurrency, never below `ROUTE_DEADLINE_MIN_MS`), or
+	 * `ROUTE_DEADLINE_MIN_MS` without a budget.
+	 */
+	routeDeadlineMs?: number;
+}
+
+/** Run phase: output directory, resource limits, browser lifetime and route workers. */
+export interface CaptureRunConfig {
+	outputDir: string;
+	maxTotalBytes?: number;
+	/** Maximum route workers. Explicit values override runtime-memory admission;
+	 * defaults to 6 on unconstrained hosts, measured admission under a Node memory constraint. */
+	concurrency?: number;
+	browserRestartEvery?: number; // default: 100
+	force?: boolean;
+	server?: CaptureLogSink;
+	verbose?: boolean;
+	/**
+	 * Routes that produce fresh reference pages. When given, memory admission
+	 * estimates these routes and the routes outside the bounded reference
+	 * sample separately, so a route without reference pages reserves its own
+	 * smaller working set. Default: every route opens reference pages.
+	 */
+	referenceSampleUrls?: readonly string[];
+}
+
+/** Site-probe phase: which profiles exist and what the entrypoint decides once for every route. */
+export interface SiteProbeConfig {
 	viewports?: Viewport[];
 	/**
 	 * Whether the default phone profile is captured as its own document (see
@@ -47,64 +104,10 @@ export interface ScreenshotOpts {
 	sharedChrome?: boolean;
 	additionalProfiles?: import('../../adapters/page-actions.js').LiberationHooks['additionalProfiles'];
 	referenceWidths?: number[];
-	/** Declare required cells before navigating, so failed profiles stay pending. */
-	declareSourceProfile?: (url: string, profile: import('./capture-profiles.js').CaptureProfile) => void;
-	/** A reused profile may need a fresh browser snapshot when frozen evidence proves it incomplete. */
-	incompleteSavedProfile?: ( url: string, profile: Viewport, htmlPath: string ) => boolean;
-	/** Maximum route workers. Explicit values override runtime-memory admission;
-	 * defaults to 6 on unconstrained hosts, measured admission under a Node memory constraint. */
-	concurrency?: number;
-	browserRestartEvery?: number; // default: 100
-	force?: boolean;
-	types?: UrlType[];
-	/** Route budget for the whole capture: initial routes and linked admissions together. */
-	limit?: number;
-	/** Expand rendered same-origin links through the normal capture queue. */
-	linkedPages?: import('./linked-frontier.js').LinkedPageLimits;
-	/** Routes whose rel=canonical is another inventory route; links to them count as links to that route. */
-	linkedCanonicalAliases?: readonly import('../route-aliases.js').CanonicalRouteAlias[];
-	screenshotTimeoutMs?: number; // default: 30_000
-	/** Capture full-page and scrolled PNGs. Default: false; HTML/CSS and sidecars remain enabled. */
-	captureImages?: boolean;
-	evaluateTimeoutMs?: number; // default: 5_000
-	/** Per-profile uncaught-error ceiling in a one-second bucket (default 2,000). */
-	maxPageErrorsPerSecond?: number;
-	settleMs?: number; // default: 1_000
-	server?: CaptureLogSink;
-	verbose?: boolean;
-	/** Reject non-public requests and redirect targets during browser capture. */
-	publicUrlsOnly?: boolean;
-	/**
-	 * Per-URL progress callback. Fired after each URL finishes (success,
-	 * fail, or skip). `current` is the count of completed URLs (1-indexed),
-	 * `total` is the total to capture. Used by the watch TUI so the
-	 * "discovery → extraction" gap stops looking like a hang.
-	 */
-	onProgress?: ( current: number, total: number, url: string ) => void;
-	/**
-	 * Fired once per route whose documents were saved, with their paths
-	 * relative to `outputDir`, whether the capture already stored a URL's bytes,
-	 * and the separate interaction states export wires onto its documents.
-	 */
-	onRouteCaptured?: ( url: string, documents: string[], stored: ( resourceUrl: string ) => boolean, interactions: import('./interaction-capture.js').InteractionStatesReport | undefined, profiles?: import('./manifest-queue.js').ManifestEntry['profiles'] ) => void;
-	/**
-	 * Learn how the source sizes itself by sweeping viewport widths with its
-	 * runtime alive, then emit the learned CSS instead of the pixels that
-	 * runtime happened to compute at the capture width. Costs one sweep per
-	 * captured responsive document, with the same ladder spanning phone,
-	 * tablet and desktop widths so each document can reflow wherever it is served.
-	 */
-	learnFluid?: boolean;
-	/** Exact widths to observe when learning. Defaults to an adaptive sample of DEFAULT_SWEEP_WIDTHS. */
-	fluidWidths?: number[];
-	/**
-	 * Adapter hook returning the viewport-specific image variants a platform's
-	 * runtime swapped in (seam 2). The capture path stays CDN-agnostic.
-	 */
-	collectResponsiveImages?: (
-		page: import('playwright').Page,
-		ctx: import('../../adapters/page-actions.js').LiberationContext
-	) => Promise< Record< string, string > >;
+}
+
+/** Source-page hooks: adapter behaviour run on every source page the capture opens. */
+export interface SourcePageConfig {
 	/** Adapter-declared selectors removed from each page before capture (seam 1). */
 	removeSelectors?: string[];
 	initScript?: (page: import('playwright').Page) => Promise<void>;
@@ -124,6 +127,14 @@ export interface ScreenshotOpts {
 	canonicalizeHtml?: ( html: string, document?: string ) => string;
 	/** Adapter-declared platform-runtime regions interaction probing never drives. */
 	probeExclusions?: readonly import('./probe-exclusions.js').ProbeExclusion[];
+	/**
+	 * Adapter hook returning the viewport-specific image variants a platform's
+	 * runtime swapped in (seam 2). The capture path stays CDN-agnostic.
+	 */
+	collectResponsiveImages?: (
+		page: import('playwright').Page,
+		ctx: import('../../adapters/page-actions.js').LiberationContext
+	) => Promise< Record< string, string > >;
 	/** Adapter hook run immediately before fluid learning. Best-effort. */
 	beforeFluid?: (
 		page: import('playwright').Page,
@@ -138,13 +149,62 @@ export interface ScreenshotOpts {
 	restoreRuntimeEmoji?: ( page: import('playwright').Page ) => Promise< import('./manifest-queue.js').ProfileDiagnostic[] >;
 	/** Product-owned evidence observer, after source cleanup and before geometry rewriting. */
 	observeSource?: ( page: import('playwright').Page, url: string, device: string, errors: readonly string[], browserProfile?: Readonly<{ isMobile: boolean; hasTouch: boolean }>, profile?: import('./capture-profiles.js').CaptureProfile, boundary?: import('../source-navigation.js').ExternalBoundary ) => Promise<void>;
+}
+
+/** Profile phase: how one profile pass renders, learns and saves its document. */
+export interface ProfileCaptureConfig {
+	screenshotTimeoutMs?: number; // default: 30_000
+	/** Capture full-page and scrolled PNGs. Default: false; HTML/CSS and sidecars remain enabled. */
+	captureImages?: boolean;
+	evaluateTimeoutMs?: number; // default: 5_000
+	/** Per-profile uncaught-error ceiling in a one-second bucket (default 2,000). */
+	maxPageErrorsPerSecond?: number;
+	settleMs?: number; // default: 1_000
 	/**
-	 * Routes that produce fresh reference pages. When given, memory admission
-	 * estimates these routes and the routes outside the bounded reference
-	 * sample separately, so a route without reference pages reserves its own
-	 * smaller working set. Default: every route opens reference pages.
+	 * Learn how the source sizes itself by sweeping viewport widths with its
+	 * runtime alive, then emit the learned CSS instead of the pixels that
+	 * runtime happened to compute at the capture width. Costs one sweep per
+	 * captured responsive document, with the same ladder spanning phone,
+	 * tablet and desktop widths so each document can reflow wherever it is served.
 	 */
-	referenceSampleUrls?: readonly string[];
+	learnFluid?: boolean;
+	/** Exact widths to observe when learning. Defaults to an adaptive sample of DEFAULT_SWEEP_WIDTHS. */
+	fluidWidths?: number[];
+	/** A reused profile may need a fresh browser snapshot when frozen evidence proves it incomplete. */
+	incompleteSavedProfile?: ( url: string, profile: Viewport, htmlPath: string ) => boolean;
+}
+
+/** Route-evidence callbacks: what the caller is told about each route as it settles. */
+export interface RouteEvidenceConfig {
+	/** Declare required cells before navigating, so failed profiles stay pending. */
+	declareSourceProfile?: (url: string, profile: import('./capture-profiles.js').CaptureProfile) => void;
+	/**
+	 * A route's `profile` rendered no document of the route (see
+	 * `ManifestEntry.phoneSentTo`): its declared reference cells are withdrawn.
+	 */
+	withdrawSourceProfile?: ( url: string, profile: string ) => void;
+	/**
+	 * A route resolved to a server redirect alias of `target`, the queued route
+	 * that captures its document. Evidence owed to the alias follows the target.
+	 */
+	onRouteAlias?: ( url: string, target: string ) => void;
+	/**
+	 * Per-URL progress callback. Fired after each URL finishes (success,
+	 * fail, or skip). `current` is the count of completed URLs (1-indexed),
+	 * `total` is the total to capture. Used by the watch TUI so the
+	 * "discovery → extraction" gap stops looking like a hang.
+	 */
+	onProgress?: ( current: number, total: number, url: string ) => void;
+	/**
+	 * Fired once per route whose documents were saved, with their paths
+	 * relative to `outputDir`, whether the capture already stored a URL's bytes,
+	 * and the separate interaction states export wires onto its documents.
+	 */
+	onRouteCaptured?: ( url: string, documents: string[], stored: ( resourceUrl: string ) => boolean, interactions: import('./interaction-capture.js').InteractionStatesReport | undefined, profiles?: import('./manifest-queue.js').ManifestEntry['profiles'] ) => void;
+}
+
+/** Pool phase: caller-owned ordering, deferral and grouping of pending routes. */
+export interface RoutePoolConfig {
 	/** Reorder only unstarted inventory routes after the entrypoint has rendered. */
 	prioritizePendingRoutes?: ( urls: string[] ) => string[];
 	/** Asked when a route comes up for admission: true leaves it to the caller (template-cluster derivation). */
@@ -157,34 +217,14 @@ export interface ScreenshotOpts {
 	groupLinkedRoutes?: ( urls: string[] ) => Promise< readonly import('../route-aliases.js').CanonicalRouteAlias[] | void >;
 	/** Prove frontier aliases before budget admission, independently of grouping. */
 	probeLinkedRouteAliases?: ( urls: string[] ) => Promise< readonly import('../route-aliases.js').CanonicalRouteAlias[] >;
-	/**
-	 * A route resolved to a server redirect alias of `target`, the queued route
-	 * that captures its document. Evidence owed to the alias follows the target.
-	 */
-	onRouteAlias?: ( url: string, target: string ) => void;
-	/**
-	 * A route's `profile` rendered no document of the route (see
-	 * `ManifestEntry.phoneSentTo`): its declared reference cells are withdrawn.
-	 */
-	withdrawSourceProfile?: ( url: string, profile: string ) => void;
-	/**
-	 * Capture time budget window (see `capture-time-budget.ts`). The entrypoint
-	 * starts first; no other route starts after `admitUntil`; routes still
-	 * running at `abandonAt` are abandoned. Uncaptured routes are reported as
-	 * `route_capture_skipped_budget` and counted in `failed`. Default: none.
-	 */
-	timeBudget?: import('../capture-time-budget.js').CaptureTimeBudgetWindow;
-	/**
-	 * Per-route deadline in milliseconds: a route that exceeds it is abandoned,
-	 * its contexts closed, and it records `route_capture_timeout` -- or, when a
-	 * profile completed before the deadline, keeps that profile and records
-	 * `route_profile_capture_timeout` per lost profile. 0 disables it.
-	 * Default: derived from the capture time budget and the admitted
-	 * concurrency (budget/concurrency, never below `ROUTE_DEADLINE_MIN_MS`), or
-	 * `ROUTE_DEADLINE_MIN_MS` without a budget.
-	 */
-	routeDeadlineMs?: number;
 }
+
+/**
+ * The caller-facing options of `captureScreenshots`: every phase's config in
+ * one flat record. `screenshotPhaseConfig` (screenshot-config.ts) splits it,
+ * once, into the per-phase objects the phases receive.
+ */
+export interface ScreenshotOpts extends SourceAccessConfig, RouteInventoryConfig, CaptureRunConfig, SiteProbeConfig, SourcePageConfig, ProfileCaptureConfig, RouteEvidenceConfig, RoutePoolConfig {}
 
 export interface ScreenshotResult {
 	captured: number;

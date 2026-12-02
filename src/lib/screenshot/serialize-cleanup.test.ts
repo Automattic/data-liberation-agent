@@ -1,7 +1,7 @@
 
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
-import { capturePageHtml } from './screenshotter.js';
+import { capturePageHtml } from './page-serialization.js';
 import { applySourceCleanup, cleanupPolicy, sweepSourceCleanup } from '../source-cleanup.js';
 
 it( 'keeps head metadata in the head when a script inserted flow content there', async ({ newPage }) => {

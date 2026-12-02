@@ -1,7 +1,7 @@
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 
-import { capturePageHtml } from './screenshotter.js';
+import { capturePageHtml } from './page-serialization.js';
 import type { ProfileDiagnostic } from './manifest-queue.js';
 import { INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, markInitialDocument } from './initial-document.js';
 import { sanitizeFrozenHtml } from './freeze.js';

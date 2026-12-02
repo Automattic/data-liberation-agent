@@ -63,7 +63,10 @@ vi.mock('./collection-capture.js', () => ({
 	captureCollections: vi.fn().mockResolvedValue([]),
 }));
 
-import { capturePageHtml, captureScreenshots, geometryCandidateIsSafe, getHomepageUrl } from './screenshotter.js';
+import { captureScreenshots } from './screenshotter.js';
+import { capturePageHtml } from './page-serialization.js';
+import { geometryCandidateIsSafe } from './layout-geometry-decisions.js';
+import { getHomepageUrl } from './route-inventory.js';
 import { classifyUrl } from '../extraction/sitemap.js';
 import { connectBrowser } from '../browser-kit/index.js';
 
