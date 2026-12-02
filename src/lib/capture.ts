@@ -732,6 +732,7 @@ async function runCaptureWebsite(
 		resolveClientRedirect: adapter.liberation?.resolveClientRedirect,
 		beforeFluid: adapter.liberation?.beforeFluid,
 		beforeSerialize: adapter.liberation?.beforeSerialize,
+		restoreRuntimeEmoji: adapter.liberation?.runtimeEmoji?.restore,
 		observeSource: async ( ...args ) => {
 			const [ page, url ] = args;
 			if ( normalizedUrl( url ) === normalizedUrl( sourceUrl ) ) {

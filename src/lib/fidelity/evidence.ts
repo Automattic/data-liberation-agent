@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { PNG } from 'pngjs';
 import pixelmatch from 'pixelmatch';
 import type { Page } from 'playwright';
+import type { RegionLabelSource } from '../../adapters/page-actions.js';
 
 export interface PixelEvidence {
 	score: number;
@@ -107,11 +108,16 @@ export function pixelRegionFailures( sourcePng: Buffer, candidatePng: Buffer ): 
 	return pixelRegions( sourcePng, candidatePng ).map( region => regionFailure( region ) );
 }
 
-/** Attribute full-page screenshot tiles without scrolling or changing the candidate. */
-export async function attributedPixelRegionFailures( page: Page, sourcePng: Buffer, candidatePng: Buffer ): Promise<string[]> {
+/**
+ * Attribute full-page screenshot tiles without scrolling or changing the candidate.
+ * `regionLabel` is the source adapter's component namer (`LiberationHooks.regionLabel`);
+ * without one, a region is attributed to its owning tag name.
+ */
+export async function attributedPixelRegionFailures( page: Page, sourcePng: Buffer, candidatePng: Buffer, regionLabel?: RegionLabelSource ): Promise<string[]> {
 	const regions = pixelRegions( sourcePng, candidatePng );
 	if ( ! regions.length ) return [];
-	const descriptors = await page.evaluate( ( { regions, screenshotWidth } ) => {
+	const descriptors = await page.evaluate( ( { regions, screenshotWidth, labelSrc } ) => {
+		const label = labelSrc ? new Function( 'return (' + labelSrc + ')' )()() as ( classTokens: string[] ) => string | undefined : undefined;
 		// Full-page evidence is normalized to the emulated screen width, which
 		// can differ from CSS pixels on pages with a source-selected viewport.
 		const scale = screenshotWidth / ( window.visualViewport?.width ?? innerWidth );
@@ -136,13 +142,12 @@ export async function attributedPixelRegionFailures( page: Page, sourcePng: Buff
 				else while ( common && ! common.contains( owner ) ) common = common.parentElement;
 			}
 			if ( ! common || common === document.body || common === document.documentElement ) return 'page';
-			for ( let ancestor: Element | null = common; ancestor && ancestor !== document.body; ancestor = ancestor.parentElement ) {
-				// Layout state classes (`wp-block-group-is-layout-flex`) name a variant, not the block.
-				const block = [ ...ancestor.classList ].find( token => /^wp-block-[a-z0-9]+(?:-[a-z0-9]+)*$/.test( token ) && ! token.includes( '-is-layout-' ) );
-				if ( block ) return `core/${ block.slice( 'wp-block-'.length ) }`;
+			if ( label ) for ( let ancestor: Element | null = common; ancestor && ancestor !== document.body; ancestor = ancestor.parentElement ) {
+				const component = label( [ ...ancestor.classList ] );
+				if ( component ) return component;
 			}
 			return common.tagName.toLowerCase();
 		} );
-	}, { regions, screenshotWidth: page.viewportSize()!.width } );
+	}, { regions, screenshotWidth: page.viewportSize()!.width, labelSrc: regionLabel?.factorySrc } );
 	return regions.map( ( region, index ) => regionFailure( region, descriptors[ index ] ) );
 }

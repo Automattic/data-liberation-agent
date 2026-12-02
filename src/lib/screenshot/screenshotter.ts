@@ -1874,6 +1874,7 @@ export async function captureScreenshots( opts: ScreenshotOpts ): Promise< Scree
 							canonicalQueryAlias: ! primaryRef || documentRequestUrl( url ) !== documentRequestUrl( primaryRef ),
 							beforeFluid: opts.beforeFluid,
 							beforeSerialize: opts.beforeSerialize,
+							restoreRuntimeEmoji: opts.restoreRuntimeEmoji,
 							observeSource: opts.observeSource,
 							...( url === urls[ 0 ] && viewport.id === 'desktop' ? { publishRenderedLinks: publishEntryLinks } : {} ),
 							...( opts.canonicalizeHtml ? { canonicalizeHtml: opts.canonicalizeHtml } : {} ),
