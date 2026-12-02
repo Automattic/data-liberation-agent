@@ -143,7 +143,9 @@ Platform pages and other tenants remain external destinations.
 BrandCrowd website builder sites on the shared host (`https://brand.site/<handle>/`)
 use the same tenant boundary and homepage-link discovery. The host sitemap lists
 every customer and is never read. Custom domains are not detected as BrandCrowd
-and keep whole-origin generic discovery.
+and keep whole-origin generic discovery. The builder's footer component
+(`data-component="page-footer"`) is exported with `role="contentinfo"` so
+converters recognize it as the site footer.
 
 Registered HTTP profiles can acquire route response evidence and shared dependencies through the [HTTP acquisition API](/docs/http-acquisition.md). Portable preparation and rendered acceptance remain separate from acquisition coverage.
 

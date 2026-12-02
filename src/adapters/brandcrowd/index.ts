@@ -1,6 +1,7 @@
 import type { PlatformAdapter } from '../../types.js';
 import { defaultAdapter } from '../default/index.js';
 import { discoverTenantHandle, tenantHandleRouteScope } from '../tenant-handle.js';
+import { markBrandcrowdFooterLandmark } from './footer-landmark.js';
 
 // BrandCrowd's builder serves every customer under one shared host as
 // `/<handle>/...`. The host sitemap lists all customers, so discovery reads
@@ -13,5 +14,8 @@ export const brandcrowdAdapter: PlatformAdapter = {
 	},
 	routeScope: tenantHandleRouteScope,
 	discover: (url) => discoverTenantHandle(url),
-	liberation: defaultAdapter.liberation,
+	liberation: {
+		...defaultAdapter.liberation,
+		canonicalizeHtml: markBrandcrowdFooterLandmark,
+	},
 };
