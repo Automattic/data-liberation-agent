@@ -14,6 +14,7 @@ import { publicCaptureProfile, validateCaptureProfile } from './capture-profiles
 import type { CaptureRun } from './capture-run.js';
 import { checkRouteDeviceMode } from './device-mode-probe.js';
 import { MIDDLE_PROFILE_ID, middleLayoutSampleWidth, type RouteDeviceDecision } from './device-mode.js';
+import { decideResponsiveStrategy } from '../responsive-strategy/decisions.js';
 import type { FailureEntry, ManifestEntry } from './manifest-queue.js';
 import { planArtifacts, planDocumentArtifacts, type ArtifactPlan, type CapturePlan } from './output-layout.js';
 import type { Viewport } from './types.js';
@@ -134,10 +135,11 @@ export function planRouteProfiles( run: CaptureRun, claim: RouteClaim, device: R
 	// A dual route whose source renders a bounded third layout between its
 	// phone and desktop documents captures that layout too: one desktop-identity
 	// viewport inside the range, assembled as the middle document (#1379).
-	const middleWidth = device.decision?.mode === 'dual' ? middleLayoutSampleWidth( device.decision.middleLayout ) : undefined;
+	const middleWidth = middleLayoutSampleWidth( device.decision?.middleLayout );
 	const { desktopProfile } = run.profiles;
-	if ( middleWidth !== undefined && desktopProfile && profiles.some( profile => profile.id === 'mobile' ) ) {
-		profiles.push( { ...publicCaptureProfile( desktopProfile ), id: MIDDLE_PROFILE_ID, width: middleWidth, referenceWidths: [ middleWidth ] } );
+	const middle = decideResponsiveStrategy( 'middleCapture', { mode: device.decision?.mode, sampleWidth: middleWidth, desktopProfile: Boolean( desktopProfile ), mobileProfile: profiles.some( profile => profile.id === 'mobile' ) } );
+	if ( middle.strategy === 'middle-document' ) {
+		profiles.push( { ...publicCaptureProfile( desktopProfile! ), id: MIDDLE_PROFILE_ID, width: middleWidth!, referenceWidths: [ middleWidth! ] } );
 	}
 	let additionalDeclared = false;
 	const declareAdditional = ( html: string ): void => {

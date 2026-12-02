@@ -37,7 +37,7 @@ export interface PortableMediaMaterialization {
 	portablePathsBySource: Map< string, string >;
 	/** Captured image identities backed by a retained rendition of the same family. */
 	metadataPathsBySource: Map< string, string >;
-	assets: Array< { sourceUrl: string; source_url?: string; source_urls?: string[]; references?: import('./image-assets.js').ImageAssetReference[]; original?: import('./image-assets.js').ImageAssetRecord['original']; kind?: import('./image-assets.js').ImageAssetRecord['kind']; destination_owner?: import('./image-assets.js').ImageAssetRecord['destination_owner']; path: string } >;
+	assets: Array< { sourceUrl: string; source_url?: string; source_urls?: string[]; references?: import('./image-assets.js').AssetReference[]; original?: import('./image-assets.js').AssetRecord['original']; kind?: import('./image-assets.js').AssetRecord['kind']; destination_owner?: import('./image-assets.js').AssetRecord['destination_owner']; path: string } >;
 	unresolvedMedia: Array< { url: string; error: string } >;
 	portableMedia: {
 		selected_count: number;
@@ -89,7 +89,7 @@ export function materializePortableMedia( input: PortableMediaMaterializationInp
 	const portablePathsBySource = new Map< string, string >();
 	const metadataPathsBySource = new Map< string, string >();
 	const assetsByPath = new Map< string, PortableMediaMaterialization[ 'assets' ][ number ] >();
-	const assetReferences: import('./image-assets.js').ImageAssetReference[] = [];
+	const assetReferences: import('./image-assets.js').AssetReference[] = [];
 	const seenReferences = new Set< string >();
 	for ( const decision of plan.families ) {
 		const { family, candidates, admitted } = decision;

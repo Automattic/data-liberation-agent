@@ -262,7 +262,7 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		...( profile.learnFluid ? { learnFluid: true, fluidMemo: evidence.fluidMemo, classBreakpoints: evidence.classBreakpoints, classMemo: evidence.classMemo } : {} ),
 		...( profile.fluidWidths ? { fluidWidths: profile.fluidWidths } : {} ),
 		// #2210: each dual document sweeps only the widths export serves it at.
-		fluidWidthRange: routeDevice?.mode === 'dual' ? servedWidthRange( routeDevice, viewport.id ) : undefined,
+		fluidWidthRange: servedWidthRange( routeDevice ?? {}, viewport.id ),
 		prepareCapture: pageConfig.prepareCapture,
 		sharedChrome: run.site.sharedChrome.for( viewport ),
 		consentViewports: run.profiles.viewports,

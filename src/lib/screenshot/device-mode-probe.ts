@@ -17,6 +17,7 @@ import { installReadOnlyProbeGuard, withReadOnlyProbes, lockMainFrameNavigation 
 import { canonicalizeInteractionReport } from './canonicalize-interaction-report.js';
 import { boundSharedChromeProbe, probeChromeOnPage } from './chrome-reuse.js';
 import { orElse } from '../failure-class.js';
+import { decideResponsiveStrategy } from '../responsive-strategy/decisions.js';
 
 /** Marks phone-page controls the desktop pass already probes; removed from evidence. */
 const DESKTOP_CONTROL_ATTRIBUTE = 'data-lib-desktop-control';
@@ -264,7 +265,7 @@ export async function checkRouteDeviceMode( args: DeviceComparisonArgs ): Promis
 				const serverHtml = compareServerHtml( desktop, phone );
 				const scripts = externalScriptSources( desktop, args.url );
 				const inheritedFrom = serverHtml !== 'different' ? args.deviceEvidence?.covering( scripts, inlineRuntimeHash( desktop, args.url ) ) : undefined;
-				if ( inheritedFrom ) return { mode: 'reflow-only', reason: 'same server HTML and external scripts covered by a rendered route check', serverHtml, inheritedFrom, externalScripts: scripts };
+				if ( inheritedFrom ) return { ...decideRouteMode( { inheritedFrom } ), serverHtml, inheritedFrom, externalScripts: scripts };
 			}
 		} finally {
 			await Promise.all( contexts.map( context => context.close().catch( orElse( undefined ) ) ) );
@@ -277,8 +278,8 @@ export async function checkRouteDeviceMode( args: DeviceComparisonArgs ): Promis
 	// The same HTML renders differently per identity: find the width where it
 	// stops. A failed probe observes nothing and export keeps its fallback.
 	const serverHtml = result.serverHtml;
-	if ( result.mode === 'dual' && ( serverHtml === 'identical' || serverHtml === 'identical-after-normalization' ) && switchCandidates?.widths.length ) {
-		const observed = await probeSwitchWidth( args, serverHtml, switchCandidates ).catch( orElse( undefined ) );
+	if ( decideResponsiveStrategy( 'switchProbe', { mode: result.mode, serverHtml, boundaries: switchCandidates?.widths.length ?? 0 } ).strategy === 'probe' ) {
+		const observed = await probeSwitchWidth( args, serverHtml as 'identical' | 'identical-after-normalization', switchCandidates! ).catch( orElse( undefined ) );
 		if ( observed !== undefined ) {
 			result.switchWidth = observed.switchWidth;
 			if ( observed.middleLayout ) result.middleLayout = observed.middleLayout;
@@ -356,7 +357,7 @@ async function renderedRouteDeviceMode( args: DeviceComparisonArgs, onSwitchCand
 	} catch ( error ) {
 		// Both identities failed alike (an absent route, an off-site redirect):
 		// there is no phone document to keep, and capture records the outcome once.
-		if ( error instanceof ComparisonUnavailable && error.same ) return { mode: 'reflow-only', reason: `no document in either identity: ${ error.message }`, checkMs: Date.now() - startedAt, checkTimings };
+		if ( error instanceof ComparisonUnavailable && error.same ) return { ...decideRouteMode( { unavailableAlike: error.message } ), checkMs: Date.now() - startedAt, checkTimings };
 		return { ...decideRouteMode( { error: error instanceof Error ? error.message : String( error ) } ), checkMs: Date.now() - startedAt, checkTimings };
 	} finally {
 		await Promise.all( contexts.map( context => context.close().catch( orElse( undefined ) ) ) );
@@ -405,8 +406,9 @@ export async function probeDeviceMode( args: DeviceModeProbeArgs ): Promise< { d
 	const { requested } = args;
 	const ignored = { serverHtml: SERVER_HTML_IGNORED, structure: STRUCTURE_IGNORED };
 	const deviceDocuments = args.deviceDocuments.join( ', ' );
-	if ( requested === 'dual' || ( requested === 'auto' && deviceDocuments ) ) {
-		return { url: args.url, decision: { ...decideSiteMode( { requested, deviceDocuments } ), requested, durationMs: Date.now() - startedAt } };
+	const preflight = decideResponsiveStrategy( 'site', { requested, deviceDocuments } );
+	if ( preflight.rule === 'site-dual-requested' || preflight.rule === 'site-device-documents' ) {
+		return { url: args.url, decision: { mode: preflight.strategy, reason: preflight.reason, requested, durationMs: Date.now() - startedAt } };
 	}
 	const contexts: BrowserContext[] = [];
 	let url = args.url;

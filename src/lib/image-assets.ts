@@ -45,11 +45,6 @@ export interface AssetRecord {
 	error?: string;
 }
 
-/** @deprecated Use AssetRecord. */
-export type ImageAssetRecord = AssetRecord;
-/** @deprecated Use AssetReference. */
-export type ImageAssetReference = AssetReference;
-
 export interface AssetReference {
 	kind: 'content' | 'navigation' | 'head' | 'CSS';
 	document_url: string;
@@ -87,7 +82,7 @@ export function imageContentType( bytes: Buffer ): string | undefined {
 }
 
 /** Fail closed on unknown signatures; response headers and extensions are not evidence. */
-export function resourceContentType( bytes: Buffer, kind: NonNullable<ImageAssetRecord['kind']>, declaredPath?: string ): string | undefined {
+export function resourceContentType( bytes: Buffer, kind: NonNullable<AssetRecord['kind']>, declaredPath?: string ): string | undefined {
 	const magic = bytes.toString( 'latin1', 0, 4 );
 	if ( kind === 'font' ) {
 		if ( bytes.length < 12 ) return undefined;
@@ -137,20 +132,20 @@ export function resourceContentType( bytes: Buffer, kind: NonNullable<ImageAsset
 	return undefined;
 }
 
-export function readAssets( root: string ): ImageAssetRecord[] {
+export function readAssets( root: string ): AssetRecord[] {
 	const path = join( root, 'image-assets.json' );
-	return existsSync( path ) ? JSON.parse( readFileSync( path, 'utf8' ) ).images.map( ( record: ImageAssetRecord ) => ( { ...record, kind: record.kind ?? 'image', destination_owner: record.destination_owner ?? ( record.kind === 'font' ? 'theme' : 'media-library' ), references: record.references ?? [] } ) ) : [];
+	return existsSync( path ) ? JSON.parse( readFileSync( path, 'utf8' ) ).images.map( ( record: AssetRecord ) => ( { ...record, kind: record.kind ?? 'image', destination_owner: record.destination_owner ?? ( record.kind === 'font' ? 'theme' : 'media-library' ), references: record.references ?? [] } ) ) : [];
 }
 
 /** Inventory all retained resource uses. Explicit image relationships join before fetching;
  * other URL aliases join only after their hashes verify identical bytes.
  * Documents are streamed: only the identity inventory outlives each parsed page.
  */
-export function collectAssets( documents: ImageDocuments, resolve?: ImageResolver, storedFont: ( url: string ) => boolean = () => true ): ImageAssetRecord[] {
-	const groups: Array<{ urls: Set<string>; original: string; size: number; references: ImageAssetReference[]; kind: NonNullable<ImageAssetRecord['kind']> }> = [];
+export function collectAssets( documents: ImageDocuments, resolve?: ImageResolver, storedFont: ( url: string ) => boolean = () => true ): AssetRecord[] {
+	const groups: Array<{ urls: Set<string>; original: string; size: number; references: AssetReference[]; kind: NonNullable<AssetRecord['kind']> }> = [];
 	type Use = typeof groups[number] & { candidates: Set<string>; fallback: Set<string> };
 	const uses: Use[] = [];
-	const normalizedUrls = ( values: string[], base: string, kind: NonNullable<ImageAssetRecord['kind']> ) => {
+	const normalizedUrls = ( values: string[], base: string, kind: NonNullable<AssetRecord['kind']> ) => {
 		const urls = new Set<string>();
 		for ( const value of values ) {
 			try {
@@ -163,7 +158,7 @@ export function collectAssets( documents: ImageDocuments, resolve?: ImageResolve
 		}
 		return urls;
 	};
-	const add = ( values: string[], preferred: string, base: string, references: ImageAssetReference[], size = 0, kind: NonNullable<ImageAssetRecord['kind']> = 'image', srcset: string[] = [], src?: string ) => {
+	const add = ( values: string[], preferred: string, base: string, references: AssetReference[], size = 0, kind: NonNullable<AssetRecord['kind']> = 'image', srcset: string[] = [], src?: string ) => {
 		const urls = normalizedUrls( values, base, kind );
 		if ( ! urls.size ) return;
 		let original: string;
@@ -181,7 +176,7 @@ export function collectAssets( documents: ImageDocuments, resolve?: ImageResolve
 		let url = documentUrl;
 		try { url = new URL( $( 'base[href]' ).first().attr( 'href' ) ?? documentUrl, documentUrl ).href; }
 		catch { /* Malformed base: retain the document URL. */ }
-		const reference = ( value: string, kind: ImageAssetReference['kind'], location: string ): ImageAssetReference[] => {
+		const reference = ( value: string, kind: AssetReference['kind'], location: string ): AssetReference[] => {
 			try {
 				const source = new URL( value, url );
 				return /^https?:$/.test( source.protocol ) ? [ { kind, document_url: documentUrl, location, source_url: source.href } ] : [];
@@ -297,7 +292,7 @@ export function collectAssets( documents: ImageDocuments, resolve?: ImageResolve
 			fallbackCandidates.set( source, previous );
 		}
 	}
-	const joinGroup = ( urls: Set<string>, original: string, size: number, references: ImageAssetReference[], kind: NonNullable<ImageAssetRecord['kind']> ) => {
+	const joinGroup = ( urls: Set<string>, original: string, size: number, references: AssetReference[], kind: NonNullable<AssetRecord['kind']> ) => {
 		if ( ! urls.size ) return;
 		const overlapping = groups.filter( group => group.kind === kind && [ ...urls ].some( url => group.urls.has( url ) ) );
 		for ( const group of overlapping ) {
@@ -443,7 +438,7 @@ interface Acquired {
  * Stub aliases are a compatibility projection, never evidence of rendition bytes.
  * Alternatives use the same download/signature/decode path and remain distinct records.
  */
-export async function captureAssets( root: string, documents: ImageDocuments, deadline?: number, resolve?: ImageResolver ): Promise<ImageAssetRecord[]> {
+export async function captureAssets( root: string, documents: ImageDocuments, deadline?: number, resolve?: ImageResolver ): Promise<AssetRecord[]> {
 	const widths = new Map<string, { width: number; rendered: number }>();
 	// Preserve responsive hints while streaming documents through identity collection.
 	function* inventory(): ImageDocuments {
@@ -521,7 +516,7 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 			else idlePages.push( page );
 		}
 	};
-	const verify = async ( record: ImageAssetRecord, source: string, bytes: Buffer ): Promise<Verified> => {
+	const verify = async ( record: AssetRecord, source: string, bytes: Buffer ): Promise<Verified> => {
 		const contentType = record.kind === 'image' ? imageContentType( bytes ) : resourceContentType( bytes, record.kind!, source );
 		if ( ! contentType ) throw new Error( 'unverified resource bytes or placeholder' ); // failure-class: operational
 		const decoded = record.kind === 'image' ? await withPage( page => decodeImage( page, bytes, contentType ) ) : undefined;
@@ -539,7 +534,7 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 		if ( images.length ) {
 			// Captured aliases must pass the original's signature/decode/extension
 			// checks too. Uncaptured alternatives retain bounded fallback acquisition.
-			const jobs: Array<{ record: ImageAssetRecord; rendition: boolean; parent?: ImageAssetRecord; rest?: ImageAssetRecord[] }> =
+			const jobs: Array<{ record: AssetRecord; rendition: boolean; parent?: AssetRecord; rest?: AssetRecord[] }> =
 				images.map( record => ( { record, rendition: false } ) );
 			for ( const parent of images ) {
 				if ( parent.kind !== 'image' ) continue;
@@ -552,7 +547,7 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 					}, rendition: true, parent } );
 				}
 			}
-			const encodedRenditions: Array<{ record: ImageAssetRecord; encoded: { data: string; width: number; height: number }; alpha: boolean }> = [];
+			const encodedRenditions: Array<{ record: AssetRecord; encoded: { data: string; width: number; height: number }; alpha: boolean }> = [];
 			// Acquisition (download, read, decode) is independent per job and runs
 			// in a bounded window; publication into media/ (names, moves, records,
 			// stubs, follow-up jobs) stays strictly in job order, so every name and
@@ -634,7 +629,7 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 					// Try the nearest adequate rendition, then smaller fallbacks. Each
 					// request remains deadline-bound and bypasses aliased stub bytes.
 					const ordered = adequate < 0 ? widths.reverse() : [ widths[ adequate ], ...widths.slice( 0, adequate ).reverse() ];
-					const children: ImageAssetRecord[] = ordered.map( ( [ url ] ) => ( {
+					const children: AssetRecord[] = ordered.map( ( [ url ] ) => ( {
 						kind: 'image', destination_owner: record.destination_owner,
 						source_urls: [ url ], references: record.references,
 						resolved_original: url, original: null,
@@ -695,7 +690,7 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 		if ( stagingRoot ) rmSync( stagingRoot, { recursive: true, force: true } );
 	}
 	// Query aliases collapse only after verification: query parameters can select different bytes.
-	const verified = new Map<string, ImageAssetRecord>();
+	const verified = new Map<string, AssetRecord>();
 	for ( let i = 0; i < images.length; i++ ) {
 		const record = images[ i ];
 		if ( ! record.original || record.kind === 'image' ) continue;

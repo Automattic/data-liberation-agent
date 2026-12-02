@@ -39,6 +39,7 @@ import type { HttpExportInput } from './http-export-input.js';
 import { projectEmbeddedRegions, projectRuntimePresentation, mergeResponsiveEmbeddedRegions, loadEmbeddedDocuments } from './embedded-documents.js';
 import { lowerScriptedLinks } from './screenshot/scripted-links.js';
 import { MIDDLE_PROFILE_ID, type MiddleLayout, type DeviceMode } from './screenshot/device-mode.js';
+import { decideResponsiveStrategy } from './responsive-strategy/decisions.js';
 import { withoutPlatformDefaultIcons } from './platform-default-icons.js';
 import { structuredContentIndex } from './content-index.js';
 import { normalizedDeclarativeFormEmbeds, renderedHtml, safeCapturedPageHtml } from './captured-page-html.js';
@@ -470,25 +471,35 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		result.widthSelections.push( { url, ...selection } );
 	}
 	const deviceMode = entry.deviceMode;
-	const detectedFloor =
-		selection?.kind === 'device' ? undefined : selection?.kind === 'width' ? selection.switchWidth : entry.deviceMode?.switchWidth !== undefined ? entry.deviceMode.switchWidth : deviceMode?.mode === 'dual' && deviceMode.serverHtml === 'different'
-			? phoneSwitchWidth ?? entry.profiles?.mobile?.viewport.width
-			: typeof entry.fluid?.canvasFloor === 'number' && entry.fluid.canvasFloor > 0
-			? Math.round( entry.fluid.canvasFloor )
-			: phoneResponsiveSwitchWidth( entry, siteSwitchWidth );
+	const canvasFloor = entry.fluid?.canvasFloor;
+	const switchSource = decideResponsiveStrategy( 'switchWidth', {
+		selection: selection?.kind,
+		probedSwitch: deviceMode?.switchWidth !== undefined,
+		dualDifferentHtml: deviceMode?.mode === 'dual' && deviceMode.serverHtml === 'different',
+		canvasFloor: typeof canvasFloor === 'number' && canvasFloor > 0,
+	} ).strategy;
+	const detectedFloor = {
+		'device-selection': () => undefined,
+		'observed-selection': () => selection?.kind === 'width' ? selection.switchWidth : undefined,
+		'probed-switch': () => deviceMode?.switchWidth,
+		'phone-document': () => phoneSwitchWidth ?? entry.profiles?.mobile?.viewport.width,
+		'canvas-floor': () => Math.round( canvasFloor! ),
+		'phone-responsive': () => phoneResponsiveSwitchWidth( entry, siteSwitchWidth ),
+	}[ switchSource ]();
 	if ( detectedFloor ) result.switchWidths.push( detectedFloor );
 	// A source that selects a third layout by width (#1379): a bounded range
 	// with its captured document ships as the middle document; otherwise
 	// the copy serves the desktop document there and says so.
-	const middle = entry.deviceMode?.switchWidth === detectedFloor
-		? entry.deviceMode?.middleLayout ?? ( entry.deviceMode as { uncapturedLayout?: MiddleLayout } | undefined )?.uncapturedLayout
+	const middle = deviceMode?.switchWidth === detectedFloor
+		? deviceMode?.middleLayout ?? ( deviceMode as { uncapturedLayout?: MiddleLayout } | undefined )?.uncapturedLayout
 		: undefined;
-	const rawMiddleHtml = middle?.maxWidth !== undefined && selection?.kind !== 'device' && rawMobileHtml !== undefined
-		? sourceDocuments[ MIDDLE_PROFILE_ID ]
-		: undefined;
-	if ( middle && rawMiddleHtml === undefined ) result.diagnostics.push( {
-		code: 'responsive_layout_uncaptured', url, unit: 'profile', severity: 'warning',
-		reason: `source renders a third layout, neither the phone nor the desktop document, from ${ middle.minWidth }px${ middle.maxWidth === undefined ? '' : ` to ${ middle.maxWidth }px` }; the copy serves the desktop document there`,
+	const middleExport = decideResponsiveStrategy( 'middleExport', {
+		layout: middle, deviceSelected: selection?.kind === 'device', mobileCaptured: rawMobileHtml !== undefined, documentCaptured: sourceDocuments[ MIDDLE_PROFILE_ID ] !== undefined,
+	} );
+	const rawMiddleHtml = middleExport.strategy === 'middle-document' ? sourceDocuments[ MIDDLE_PROFILE_ID ] : undefined;
+	if ( middle && middleExport.code ) result.diagnostics.push( {
+		code: middleExport.code, url, unit: 'profile', severity: 'warning',
+		reason: middleExport.reason,
 		metrics: { minWidth: middle.minWidth, ...( middle.maxWidth === undefined ? {} : { maxWidth: middle.maxWidth } ) },
 	} );
 	if ( entry.fluid ) result.fluidReports.push( entry.fluid );
