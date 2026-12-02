@@ -18,6 +18,7 @@ import { type FailureEntry } from './manifest-queue.js';
 import { installResourceReplay } from './resource-capture.js';
 import { hasPromotableInteractionEvidence, mergeInteractionReports } from './interaction-report-merge.js';
 import { capturePageHtml } from './page-serialization.js';
+import { referenceObservationBudgetMs } from '../route-budget.js';
 
 export async function capturePerViewport( args: CapturePerViewportArgs ): Promise< void > {
 	const {
@@ -65,6 +66,7 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 	};
 	await installResourceReplay( page, resourceStore, publicUrlsOnly );
 
+	const { observeSource } = args;
 	const sourceLoad = await loadSourceBaseline( {
 		page, url, viewport, outputDir, entry, publicUrlsOnly, sourceErrors, fail, settleMs, evaluateTimeoutMs,
 		diagnostics: args.diagnostics,
@@ -76,7 +78,10 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 		cleanupPolicy: args.cleanupPolicy,
 		resolveClientRedirect: args.resolveClientRedirect,
 		canonicalQueryAlias: args.canonicalQueryAlias,
-		observeSource: args.observeSource,
+		// An external boundary exits during navigation, before the observe-source step.
+		observeSource: observeSource && ( ( page, url, device, errors, browserProfile, profile, boundary ) =>
+			observeSource( page, url, device, errors, browserProfile, profile, boundary,
+				referenceObservationBudgetMs( Math.min( args.routeDeadlineMs || 600_000, args.routeRemainingMs() ), args.routeProfilesLeft?.() ?? 1 ) ) ),
 		recoverIncompleteDocument: args.recoverIncompleteDocument,
 		consentViewports: args.consentViewports,
 		learnFluid: args.learnFluid,
