@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { CheerioAPI } from 'cheerio';
-import type { AnyNode, Element } from 'domhandler';
+import type { AnyNode } from 'domhandler';
+import { positionalChainResolver, positionalSelectorPath } from '../positional-selector.js';
 import { parseLocatedStructure } from '../site-includes.js';
 import { LAYOUT_GEOMETRY_CAPTURE_SCHEMA, LAYOUT_GEOMETRY_PROOF_SCHEMA } from '../diagnostics/schemas.js';
 
@@ -90,21 +91,11 @@ function selectorForIdentity( identities: ReadonlyMap< string, AnyNode[] >, iden
 	// Identities are attribute tokens; one with selector syntax never matched.
 	if ( ! identity || /[\s"\\]/.test( identity ) ) return undefined;
 	const nodes = identities.get( identity );
-	if ( nodes?.length !== 1 ) return undefined;
-	const parts: string[] = [];
-	let current: AnyNode | null = nodes[ 0 ]!;
-	while ( current?.type === 'tag' ) {
-		const name = current.name;
-		if ( name === 'body' ) break;
-		const siblings = ( current.parent?.children ?? [] ).filter(
-			( sibling ) => sibling.type === 'tag' && sibling.name === name
-		);
-		const index = siblings.indexOf( current );
-		if ( index < 0 ) return undefined;
-		parts.unshift( `${ name }:nth-of-type(${ index + 1 })` );
-		current = current.parent?.type === 'tag' ? current.parent : null;
-	}
-	return parts.length > 0 ? parts.join( ' > ' ) : undefined;
+	if ( nodes?.length !== 1 || nodes[ 0 ]!.type !== 'tag' ) return undefined;
+	// Body-relative, without a prefix; outside `<body>` the walk reaches the root.
+	let body: AnyNode | null = nodes[ 0 ]!;
+	while ( body?.type === 'tag' && body.name !== 'body' ) body = body.parent?.type === 'tag' ? body.parent : null;
+	return positionalSelectorPath( nodes[ 0 ]!, { stop: body?.type === 'tag' ? body : null } ) || undefined;
 }
 
 function sameBox( left: GeometryBox, right: GeometryBox ): boolean {
@@ -123,51 +114,6 @@ function elementDepth( node: AnyNode ): number {
 	return depth;
 }
 
-const isElementNode = ( node: AnyNode ): node is Element => node.type === 'tag' || node.type === 'script' || node.type === 'style';
-
-/**
- * The first element in document order matching a `name:nth-of-type(n) > …`
- * chain, as `querySelector` resolves it, from a per-document position index
- * rather than a whole-document selector scan per lookup.
- */
-function nthOfTypeChainResolver( $: CheerioAPI ): ( selector: string ) => AnyNode | undefined {
-	const byStep = new Map< string, Element[] >();
-	const position = new Map< Element, number >();
-	const keyOf = ( name: string, nth: number ) => `${ name }\0${ nth }`;
-	const visit = ( parent: AnyNode ) => {
-		if ( ! ( 'children' in parent ) ) return;
-		const counts = new Map< string, number >();
-		for ( const child of parent.children ) {
-			if ( ! isElementNode( child ) ) continue;
-			const nth = ( counts.get( child.name ) ?? 0 ) + 1;
-			counts.set( child.name, nth );
-			position.set( child, nth );
-			const key = keyOf( child.name, nth );
-			const list = byStep.get( key ) ?? [];
-			list.push( child );
-			byStep.set( key, list );
-			visit( child );
-		}
-	};
-	visit( $.root()[ 0 ] as AnyNode );
-	return selector => {
-		const steps = selector.split( ' > ' ).map( part => /^([^:\s>]+):nth-of-type\((\d+)\)$/.exec( part ) );
-		if ( ! steps.length || steps.some( step => ! step ) ) return $( selector )[ 0 ];
-		const chain = ( steps as RegExpExecArray[] ).map( step => ( { name: step[ 1 ]!.toLowerCase(), nth: Number( step[ 2 ] ) } ) );
-		const last = chain[ chain.length - 1 ]!;
-		candidates: for ( const candidate of byStep.get( keyOf( last.name, last.nth ) ) ?? [] ) {
-			let current: Element = candidate;
-			for ( let i = chain.length - 2; i >= 0; i-- ) {
-				const parent = current.parent;
-				if ( ! parent || ! isElementNode( parent ) || parent.name !== chain[ i ]!.name || position.get( parent ) !== chain[ i ]!.nth ) continue candidates;
-				current = parent;
-			}
-			return candidate;
-		}
-		return undefined;
-	};
-}
-
 function collectDocumentGeometry( html: string ): DocumentGeometry {
 	const $ = parseLocatedStructure( html );
 	const intervals = new Map< AnyNode, { start: number; end: number } >();
@@ -179,7 +125,7 @@ function collectDocumentGeometry( html: string ): DocumentGeometry {
 	};
 	visit( $.root()[ 0 ] );
 	return {
-		nodeForSelector: nthOfTypeChainResolver( $ ),
+		nodeForSelector: positionalChainResolver( $ ),
 		intervalFor: ( node ) => intervals.get( node ),
 	};
 }

@@ -1,5 +1,6 @@
 import * as cheerio from 'cheerio';
 import type { AnyNode, Element } from 'domhandler';
+import { positionalSelectorPath } from './positional-selector.js';
 import type { CapturedComponent } from './screenshot/component-states.js';
 import type { InteractionStatesReport } from './screenshot/interaction-capture.js';
 
@@ -65,12 +66,9 @@ function byId( $: cheerio.CheerioAPI, id: string | undefined ): Element | undefi
 
 /** The capture's positional address: `body > tag:nth-of-type(n) > …`. */
 function positionalSelector( element: Element ): string {
-	const steps: string[] = [];
-	for ( let node = element; node.tagName !== 'body' && node.parent?.type === 'tag'; node = node.parent as Element ) {
-		const index = elementChildren( node.parent ).filter( sibling => sibling.tagName === node.tagName ).indexOf( node ) + 1;
-		steps.unshift( `${ node.tagName }:nth-of-type(${ index })` );
-	}
-	return [ 'body', ...steps ].join( ' > ' );
+	let root = element;
+	while ( root.tagName !== 'body' && root.parent?.type === 'tag' ) root = root.parent as Element;
+	return root === element ? 'body' : positionalSelectorPath( element, { stop: root, prefix: 'body > ' } );
 }
 
 /** What makes two elements instances of one widget part. */

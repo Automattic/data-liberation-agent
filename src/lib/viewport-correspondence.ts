@@ -3,6 +3,7 @@ import * as cheerio from 'cheerio';
 import postcss from 'postcss';
 import type { AnyNode, Element } from 'domhandler';
 import { isElementNode, isYuiRuntimeId } from './html-nodes.js';
+import { positionalSelectorPath } from './positional-selector.js';
 import { FLUID_RULES_STYLE_ATTRIBUTE } from './screenshot/fluid-capture.js';
 import { documentElementTags } from './screenshot/document-integrity.js';
 
@@ -168,6 +169,7 @@ export interface ViewportTreeReconciliation {
 
 /** Inert containers whose per-viewport copies carry no content identity. */
 const RECONCILE_SKIP = new Set( [ 'script', 'style', 'noscript', 'template' ] );
+const RECONCILE_SKIP_TAGS = [ ...RECONCILE_SKIP ];
 
 const SOURCE_REFERENCE_ATTRIBUTES: Record< string, readonly string[] > = {
 	a: [ 'href' ],
@@ -598,12 +600,7 @@ export function correspondenceMerge(
 		// a second copy when the desktop ancestry has a different shape.
 		for ( const node of [ insertion.element, ...$m( insertion.element ).find( '*' ).toArray().filter( isElementNode ) ] ) {
 			if ( node.attribs.id ) continue;
-			const parts: string[] = [];
-			for ( let current: Element | undefined = node; current && current !== bodyM; current = parentOf( current ) ) {
-				const siblings = childElements( parentOf( current )! ).filter( sibling => sibling.tagName === current!.tagName );
-				parts.unshift( siblings.length > 1 ? `${ current.tagName }:nth-of-type(${ siblings.indexOf( current ) + 1 })` : current.tagName );
-			}
-			$m( node ).attr( 'data-blocks-engine-capture-source-selector', `body > ${ parts.join( ' > ' ) }` );
+			$m( node ).attr( 'data-blocks-engine-capture-source-selector', positionalSelectorPath( node, { stop: bodyM, prefix: 'body > ', index: 'if-repeated', unindexedTags: RECONCILE_SKIP_TAGS } ) );
 		}
 		$m( insertion.element ).addClass( RESPONSIVE_MOBILE_ONLY_CLASS );
 		// Raw sibling indexes include viewport-only and inert nodes. Anchor to

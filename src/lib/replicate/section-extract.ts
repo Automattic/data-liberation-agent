@@ -11,7 +11,7 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { JSHandle, Page } from 'playwright';
 import { extractReviewsFromHtml, type ExtractedReview } from './review-extract.js';
 import { extractFaqsFromHtml, type ExtractedFaq } from './faq-extract.js';
-import { buildSelector, type SelectorParts } from './section-selector.js';
+import { buildSectionSelector, type SelectorParts } from './section-selector.js';
 import {
   assembleRawSection,
   chooseSectionBands,
@@ -388,7 +388,7 @@ export interface SectionSpecButton {
  * One recognized field of a captured source form. The browser walk emits raw
  * field records (tag/type/label/geometry); classification into these shapes
  * happens in Node via the pure `buildSectionForms` — same split as
- * `buildSelector`/`filterIconCandidate`. Consumed by the blocks reconstruction
+ * `buildSectionSelector`/`filterIconCandidate`. Consumed by the blocks reconstruction
  * to emit `jetpack/field-*` blocks in place of the source form.
  */
 export interface SectionSpecFormField {
@@ -1080,7 +1080,7 @@ export async function extractFull(page: Page, timeoutMs = 15_000): Promise<Secti
 
     return {
       sectionIndex: i,
-      selector: buildSelector((rr as unknown as { selectorParts: SelectorParts }).selectorParts),
+      selector: buildSectionSelector((rr as unknown as { selectorParts: SelectorParts }).selectorParts),
       interactionModel,
       top: rr.features.top,
       height: rr.features.height,

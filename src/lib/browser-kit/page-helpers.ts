@@ -6,6 +6,8 @@ type StepOptions = {
   tag?: TagSpelling | 'omit';
   index?: 'always' | 'if-repeated' | 'child';
   detachedIndex?: number;
+  /** Tags written bare: Node's correspondence reconciler never indexes non-rendering elements. */
+  unindexedTags?: readonly string[];
 };
 type PathOptions = StepOptions & {
   stop?: Element | null;
@@ -47,8 +49,14 @@ function createPageHelpers() {
     return spelling === 'localName' ? element.localName : spelling === 'tagName' ? element.tagName : element.tagName.toLowerCase();
   }
 
+  // `parentElement` through `parentNode`, so parsed (domhandler) trees walk the same way in Node.
+  function parentElementOf(node: Node): Element | null {
+    const parent = node.parentNode;
+    return parent && parent.nodeType === 1 ? parent as Element : null;
+  }
+
   function siblingPosition(element: Element, match: TagSpelling | 'all', detachedIndex: number, includeFragment = false) {
-    const parent = includeFragment ? element.parentNode : element.parentElement;
+    const parent = includeFragment ? element.parentNode : parentElementOf(element);
     if (!parent) return { index: detachedIndex, count: 0 };
     const tag = match === 'all' ? '' : tagOf(element, match);
     let index = 0, count = 0;
@@ -67,6 +75,7 @@ function createPageHelpers() {
   function selectorStep(element: Element, options: StepOptions = {}): string {
     const child = options.index === 'child';
     const tag = options.tag === 'omit' ? '' : tagOf(element, options.tag);
+    if (options.unindexedTags?.includes(tag)) return tag;
     const { index, count } = siblingPosition(element, child ? 'all' : options.tag === 'localName' ? 'localName' : 'tagName', options.detachedIndex ?? 0);
     return options.index === 'if-repeated' && count <= 1 ? tag : `${tag}:nth-${child ? 'child' : 'of-type'}(${index})`;
   }
@@ -75,7 +84,7 @@ function createPageHelpers() {
     const { stop, prefix = '', separator = ' > ', id, escape, maxIdLength, maxDepth = Infinity, requireStop } = options;
     const parts: string[] = [];
     let node: Element | null = element;
-    for (; node && parts.length < maxDepth; node = node.parentElement) {
+    for (; node && parts.length < maxDepth; node = parentElementOf(node)) {
       const useId = id === 'ancestor' ? node !== stop : node === element && id;
       if (node.id && useId) {
         const selector = '#' + cssEscape(maxIdLength === undefined ? node.id : node.id.slice(0, maxIdLength), escape);
@@ -157,6 +166,14 @@ function createPageHelpers() {
 
   return { cssEscape, nthOfType, selectorStep, selectorPath, visible, hiddenBodyFrame };
 }
+
+/**
+ * The same helpers for Node callers. Only realm-neutral calls belong here: Node
+ * has no `CSS` (so `cssEscape` needs the `'punctuation'` fallback), no
+ * `document` and no layout. Selector paths over parsed trees go through
+ * `src/lib/positional-selector.ts`.
+ */
+export const nodePageHelpers = createPageHelpers();
 
 declare global {
   interface Window { readonly __dlaPage: ReturnType<typeof createPageHelpers> }
