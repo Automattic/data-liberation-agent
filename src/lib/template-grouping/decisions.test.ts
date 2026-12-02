@@ -19,7 +19,8 @@ type Row = { stage: string; name: string; rules: readonly DecisionRule< never, u
 const row = < F, O >( stage: string, name: string, rules: readonly DecisionRule< F, O >[], facts: F, rule: string, outcome: O ): Row =>
 	( { stage, name, rules: rules as unknown as Row['rules'], facts, rule, outcome } );
 
-const fetchFacts = { deadlinePassed: false, bytesSpent: 0, maxTotalBytes: 10 };
+const fetchFacts = { stopped: false, deadlinePassed: false, bytesSpent: 0, maxTotalBytes: 10 };
+const fetchErrorFacts = { stoppedBeforeStart: false, deadlinePassed: false, tooLarge: false };
 const response = { status: 200, contentType: 'text/html; charset=utf-8', drifted: false };
 const frontier = { candidates: 4, round: 0, now: 0, deadline: 10, requiresCluster: false, hasCluster: false };
 const check = { size: 4, started: false, verifier: 'https://a.example/b', representativeCaptured: true, verifierCaptured: true };
@@ -36,12 +37,14 @@ const byteOnlyMismatch = interactionReportMismatch( panelReport( 128 ), panelRep
 
 const ROWS: Row[] = [
 	// Grouping: one route's fetch and response.
+	row( 'grouping', 'no fetch starts after a throttle', T.grouping.routeFetch, { ...fetchFacts, stopped: true }, 'fetch-throttled', 'throttled' ),
 	row( 'grouping', 'no fetch starts past the pass deadline', T.grouping.routeFetch, { ...fetchFacts, deadlinePassed: true }, 'fetch-deadline', 'time_budget' ),
 	row( 'grouping', 'no fetch starts past the byte budget', T.grouping.routeFetch, { ...fetchFacts, bytesSpent: 10 }, 'fetch-bytes', 'byte_budget' ),
 	row( 'grouping', 'a fetch starts inside both budgets', T.grouping.routeFetch, fetchFacts, 'fetch-start', 'fetch' ),
-	row( 'grouping', 'a fetch aborted by the deadline is a time-budget miss', T.grouping.routeFetchError, { deadlinePassed: true, tooLarge: true }, 'error-deadline', 'time_budget' ),
-	row( 'grouping', 'an oversized document is too large', T.grouping.routeFetchError, { deadlinePassed: false, tooLarge: true }, 'error-too-large', 'too_large' ),
-	row( 'grouping', 'any other fetch error fails the route', T.grouping.routeFetchError, { deadlinePassed: false, tooLarge: false }, 'error-fetch', 'fetch_failed' ),
+	row( 'grouping', 'a queued fetch cancelled on throttle stays unfingerprinted', T.grouping.routeFetchError, { ...fetchErrorFacts, stoppedBeforeStart: true }, 'error-throttled', 'throttled' ),
+	row( 'grouping', 'a fetch aborted by the deadline is a time-budget miss', T.grouping.routeFetchError, { ...fetchErrorFacts, deadlinePassed: true, tooLarge: true }, 'error-deadline', 'time_budget' ),
+	row( 'grouping', 'an oversized document is too large', T.grouping.routeFetchError, { ...fetchErrorFacts, tooLarge: true }, 'error-too-large', 'too_large' ),
+	row( 'grouping', 'any other fetch error fails the route', T.grouping.routeFetchError, fetchErrorFacts, 'error-fetch', 'fetch_failed' ),
 	row( 'grouping', 'a non-2xx response is not fingerprinted', T.grouping.routeResponse, { ...response, status: 404 }, 'response-status', 'http_status' ),
 	row( 'grouping', 'a non-HTML response is not fingerprinted', T.grouping.routeResponse, { ...response, contentType: 'application/json' }, 'response-not-html', 'not_html' ),
 	row( 'grouping', 'a response for another route is not fingerprinted', T.grouping.routeResponse, { ...response, drifted: true }, 'response-redirected', 'redirected' ),

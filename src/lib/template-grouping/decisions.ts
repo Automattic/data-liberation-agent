@@ -114,6 +114,7 @@ const always = () => true;
 export type UnfingerprintedReason =
 	| 'canonical_alias' // server canonical names a surviving inventory route
 	| 'not_sampled' // over `maxRoutes`
+	| 'throttled' // optional fetch never started because grouping encountered source throttling
 	| 'time_budget' // the pass ran out of time before or while fetching it, throttle waits included
 	| 'byte_budget' // the pass ran out of response bytes before fetching it
 	| 'http_status' // non-2xx response
@@ -123,9 +124,9 @@ export type UnfingerprintedReason =
 	| 'fetch_failed'; // network, SSRF or scope refusal, decode error
 
 /** Grouping: may a route's document fetch start? */
-export interface RouteFetchFacts { deadlinePassed: boolean; bytesSpent: number; maxTotalBytes: number }
+export interface RouteFetchFacts { stopped: boolean; deadlinePassed: boolean; bytesSpent: number; maxTotalBytes: number }
 /** Grouping: a fetch that threw. */
-export interface RouteFetchErrorFacts { deadlinePassed: boolean; tooLarge: boolean }
+export interface RouteFetchErrorFacts { stoppedBeforeStart: boolean; deadlinePassed: boolean; tooLarge: boolean }
 /** Grouping: a fetched response. */
 export interface RouteResponseFacts { status: number; contentType: string; drifted: boolean }
 
@@ -225,11 +226,13 @@ export type ClusterVerdict =
 export const TEMPLATE_DECISION_TABLE = {
 	grouping: {
 		routeFetch: [
+			{ id: 'fetch-throttled', when: f => f.stopped, outcome: 'throttled' },
 			{ id: 'fetch-deadline', when: f => f.deadlinePassed, outcome: 'time_budget' },
 			{ id: 'fetch-bytes', when: f => f.bytesSpent >= f.maxTotalBytes, outcome: 'byte_budget' },
 			{ id: 'fetch-start', when: always, outcome: 'fetch' },
 		] as DecisionRule< RouteFetchFacts, 'fetch' | UnfingerprintedReason >[],
 		routeFetchError: [
+			{ id: 'error-throttled', when: f => f.stoppedBeforeStart, outcome: 'throttled' },
 			{ id: 'error-deadline', when: f => f.deadlinePassed, outcome: 'time_budget' },
 			{ id: 'error-too-large', when: f => f.tooLarge, outcome: 'too_large' },
 			{ id: 'error-fetch', when: always, outcome: 'fetch_failed' },

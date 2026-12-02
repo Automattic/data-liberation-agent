@@ -2,8 +2,8 @@
  * Per-origin source request governor (#907).
  *
  * Every HTTP request a capture makes to one source origin can go through one
- * governor: template grouping and HTTP acquisition share it, so source
- * throttling slows the whole capture instead of stopping one pass.
+ * governor: template grouping and HTTP acquisition share its throttle state.
+ * Optional fingerprinting stops on a throttle rather than retrying.
  *
  * - At most `concurrency` HTTP requests are in flight at once. Browser
  *   fan-out never takes a slot: after a throttle it waits out the pause and
@@ -129,8 +129,8 @@ export interface GovernedRequestOptions {
 	signal?: AbortSignal;
 	/** Requests at most, the first included. Default `SOURCE_REQUEST_GOVERNOR_DEFAULTS.maxAttempts`. */
 	maxAttempts?: number;
-	/** Called for each throttle response, before the governor waits to retry it. */
-	onThrottle?: ( status: number ) => void;
+	/** Called for each throttle, before retrying. Transport throttles have no HTTP status. */
+	onThrottle?: ( status: number | undefined ) => void;
 }
 
 export interface GovernedResponse< T > {
@@ -382,6 +382,12 @@ export class SourceRequestGovernor {
 		let throttles = 0;
 		for ( let attempt = 1; ; attempt++ ) {
 			await this.acquire( options.signal, options.browser );
+			// Admission and task start are separate turns; a queued caller may
+			// have been cancelled in between.
+			if (options.signal?.aborted) {
+				this.release();
+				throw abortReason(options.signal); // failure-class: operational
+			}
 			const refusalAdmission = this.refusalAdmission();
 			let response: T;
 			try {
@@ -392,6 +398,8 @@ export class SourceRequestGovernor {
 				this.observeAccess(undefined, error, options.category ?? 'document', options.routeUrl, refusalAdmission);
 				throttles++;
 				this.recordThrottle(this.fallbackRetryAfterMs);
+				options.onThrottle?.(undefined);
+				if (options.signal?.aborted) throw abortReason(options.signal); // failure-class: operational
 				if (this.confirmation) {
 					await this.admitSourceRequest();
 					// Confirmation recovered: retry this interrupted acquisition, even

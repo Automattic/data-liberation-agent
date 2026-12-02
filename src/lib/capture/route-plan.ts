@@ -3,8 +3,8 @@
  *
  *   discoverRoutes  adapter discovery, structured content, scope and action
  *                   exclusions, canonical-alias pruning
- *   selectRoutes    template grouping, entry navigation priority, the route
- *                   budget, and the discovery diagnostics for what it left out
+ *   selectRoutes    template grouping and its source cooldown, entry navigation
+ *                   priority, the route budget, and diagnostics for omissions
  *
  * The plan is shared state for the rest of the run: the browser pass adds
  * navigation targets, canonical aliases, discovery diagnostics and frontier
@@ -20,7 +20,7 @@ import { normalizeDiscoveredRoutes } from '../extraction/sitemap.js';
 import { extractNavigationLandmarkLinks } from '../html-extract/index.js';
 import { probeCanonicalRouteAliases, ROUTE_ALIAS_CANONICAL, type CanonicalRouteAlias } from '../route-aliases.js';
 import { ROUTE_OMITTED_BY_BUDGET, routeBudgetReason, selectRouteBudget } from '../route-budget.js';
-import type { SourceRequestGovernors } from '../source-request-governor.js';
+import { SOURCE_REQUEST_GOVERNOR_DEFAULTS, type SourceRequestGovernors } from '../source-request-governor.js';
 import { rankTemplateClusterRoutes, templateClusterRankingGroups } from '../template-grouping/decisions.js';
 import { groupInventoryTemplates, recordTemplateSelection, structuredMemberShape } from '../template-grouping/derivation.js';
 import { actionUrlExclusion, platformRuntimeExclusion } from '../url/action-url.js';
@@ -141,6 +141,12 @@ export async function selectRoutes( config: RoutePlanConfig, source: EntrySource
 	const templateGrouping = routeSelection === 'template-coverage'
 		? await groupInventoryTemplates( { contentEntries, sourceUrl, urls: prunedInventoryUrls, routeScope, styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses, outputDir, timeBudgetMs: config.timeBudgetMs, wholeInventory: config.wholeInventory, governors } )
 		: undefined;
+	if ( config.acquisition !== 'http' && templateGrouping?.report?.throttle.events ) {
+		// The entry navigation probe below can be the first browser document,
+		// even before the browser pass. Give a transient episode its full cooldown.
+		const { maxRetryAfterMs, recoveryWindowMs } = SOURCE_REQUEST_GOVERNOR_DEFAULTS;
+		await governors.forOrigin( sourceUrl ).awaitUnpaced( Date.now() + maxRetryAfterMs + recoveryWindowMs );
+	}
 	const navigationTargets = new Set( extractNavigationLandmarkLinks( source.entryHtml, sourceUrl ).map( link => normalizedUrl( link.href ) ) );
 	// Shape sub-clusters (#1805) seed their own representative and verifier.
 	const clusterRankingGroups = templateGrouping?.report

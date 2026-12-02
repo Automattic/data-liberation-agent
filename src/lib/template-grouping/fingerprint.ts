@@ -17,8 +17,9 @@ import { TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
 /**
  * Template grouping (#784, slice 0).
  *
- * Fetches the server HTML of every discovered route (bounded), computes a
- * structural fingerprint of each document, and groups routes that share one.
+ * Fetches server HTML within the grouping limits, computes a structural
+ * fingerprint of each document, and groups routes that share one. A source
+ * throttle stops new fingerprint fetches; already started fetches do not retry.
  * Each group has a representative: its first member in discovery order. The
  * report is evidence for route selection (`routeSelection:
  * 'template-coverage'`); nothing in the website artifact depends on it.
@@ -320,9 +321,9 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 	const order = progressiveOrder( urls.length ).filter( index => sampled.has( urls[ index ]! ) );
 	const deadline = new AbortController();
 	const timer = setTimeout( () => deadline.abort(), limits.timeBudgetMs );
-	// Throttling (429/503) is paced by the origin's governor: it honours
-	// Retry-After, drops to one request in flight and retries, so a throttled
-	// route still gets fingerprinted unless the time budget runs out.
+	// Cancel queued admissions on throttle without aborting requests already on the wire.
+	const stop = new AbortController();
+	const admissionSignal = AbortSignal.any( [ deadline.signal, stop.signal ] );
 	const governor = input.governors?.forOrigin( input.sourceUrl, { concurrency: limits.concurrency } ) ?? new SourceRequestGovernor( new URL( input.sourceUrl ).origin, { concurrency: limits.concurrency } );
 	let bytes = 0;
 	let throttleEvents = 0;
@@ -345,13 +346,23 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 	}
 
 	async function fingerprintRoute( url: string ): Promise< RouteOutcome > {
-		const admission = decide( TEMPLATE_DECISION_TABLE.grouping.routeFetch, { deadlinePassed: deadline.signal.aborted, bytesSpent: bytes, maxTotalBytes: limits.maxTotalBytes } ).outcome;
+		const admission = decide( TEMPLATE_DECISION_TABLE.grouping.routeFetch, { stopped: stop.signal.aborted, deadlinePassed: deadline.signal.aborted, bytesSpent: bytes, maxTotalBytes: limits.maxTotalBytes } ).outcome;
 		if ( admission !== 'fetch' ) return { reason: admission };
 		let response;
+		let started = false;
 		try {
-			( { response } = await governor.run( () => request( url ), { signal: deadline.signal, onThrottle: () => throttleEvents++, attribution: { phase: 'template-groups', url } } ) );
+			( { response } = await governor.run( () => {
+				started = true;
+				return request( url );
+			}, {
+				signal: admissionSignal, maxAttempts: 1, attribution: { phase: 'template-groups', url },
+				onThrottle: () => {
+					throttleEvents++;
+					stop.abort();
+				},
+			} ) );
 		} catch ( error ) {
-			return { reason: decide( TEMPLATE_DECISION_TABLE.grouping.routeFetchError, { deadlinePassed: deadline.signal.aborted, tooLarge: error instanceof BodyTooLargeError } ).outcome };
+			return { reason: decide( TEMPLATE_DECISION_TABLE.grouping.routeFetchError, { stoppedBeforeStart: ! started && stop.signal.aborted, deadlinePassed: deadline.signal.aborted, tooLarge: error instanceof BodyTooLargeError } ).outcome };
 		}
 		if ( input.canonicalAliasInventory ) responses.set( url, response );
 		bytes += response.body.length;
