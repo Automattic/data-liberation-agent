@@ -471,6 +471,23 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 		canonicalRouteAliases.set( documentRequestUrl( entry.url ), routePath );
 		if ( entry.sourceData.length > 0 ) duplicateSourceData.push( { claimed: target, sourceData: entry.sourceData } );
 	}
+	// A homepage served at the root and at a second path (`/` and `/home.html`)
+	// names that second path as its own address. When the route there renders
+	// the same document, it is the homepage again: keep the entrypoint, so the
+	// root stays the homepage and links to the second path resolve to it. The
+	// address only selects which route to compare; matching content is the proof.
+	const entrypointEntry = entrypointCandidates[ 0 ];
+	const entrypointAddress = entrypointEntry.canonicalLinkUrl ?? entrypointEntry.canonicalUrl;
+	const homepageAlias = entrypointAddress && new URL( entrypointAddress ).origin === new URL( entrypointUrl ).origin
+		? entryForAddress( entrypointAddress ) : undefined;
+	if ( homepageAlias && homepageAlias !== entrypointEntry && retained.has( homepageAlias ) && contentDigest( homepageAlias ) === contentDigest( entrypointEntry ) ) {
+		const routePath = routePathOf( entrypointUrl );
+		retained.delete( homepageAlias );
+		allocatedPaths.set( homepageAlias.url, routePath );
+		duplicateRoutes.push( { url: homepageAlias.url, canonicalUrl: entrypointUrl, path: `website/${ routePath }` } );
+		canonicalRouteAliases.set( documentRequestUrl( homepageAlias.url ), routePath );
+		if ( homepageAlias.sourceData.length > 0 ) duplicateSourceData.push( { claimed: entrypointEntry, sourceData: homepageAlias.sourceData } );
+	}
 	// Retained pages keep capture order, entrypoint first.
 	const retainedEntries = [
 		...capturedEntries.filter( ( { url } ) => url === entrypointUrl ),
