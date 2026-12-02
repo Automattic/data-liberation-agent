@@ -130,7 +130,9 @@ source/copy/diff PNGs per stage/route/width/state; failing cells always write th
 Fresh captures also freeze `fullPageScreenshot` after the lazy-media sweep, cleanup,
 readiness and motion normalization. Both frozen stages compare candidate pixels to
 that cleaned full-page reference, never a live source. Four-connected 48px tiles
-with more than 10% of pixels exceeding luminance delta 40 form separate blockers:
+with more than 10% of pixels exceeding luminance delta 40 form separate blockers
+(a pixel counts only when neither image paints its value within one pixel of the
+other, so glyph-advance rounding that moves a text run by one pixel is not a defect):
 `pixel region x,y WIDTHxHEIGHT (N tiles)`. Height differences retain the existing
 `page height` check and pixel comparison covers the overlap; the diff covers that
 overlap while source/copy PNGs retain their original dimensions. Aggregate pixel
