@@ -80,7 +80,8 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('data-liberation <url> 
 
     const events = result.stderr.split('\n').filter((line) => line.startsWith('{')).map((line) => JSON.parse(line));
     expect(events.length).toBeGreaterThan(0);
-    for (const event of events) expect(Object.keys(event).every((key) => ['phase', 'current', 'total', 'url', 'unit'].includes(key))).toBe(true);
+    for (const event of events) expect(Object.keys(event).every((key) => ['phase', 'current', 'total', 'url', 'unit', 'urls'].includes(key))).toBe(true);
+    expect(events).toContainEqual(expect.objectContaining({ phase: 'capturing', current: 0, urls: [url, new URL('/about', url).href] }));
     expect(events.map((event) => event.phase)).toEqual(expect.arrayContaining(['discovering', 'capturing', 'complete']));
     expect(events).toContainEqual(expect.objectContaining({ phase: 'capturing', total: 2, url: expect.any(String) }));
   }, 240_000);
