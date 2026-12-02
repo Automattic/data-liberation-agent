@@ -12,7 +12,7 @@ import {
 } from './export-total-budget.js';
 import { MediaStubStore } from './resume-state/index.js';
 import { TRANSPARENT_IMAGE_DATA_URL } from './portable-assets.js';
-import { BOX_TREE_SCHEMA } from './screenshot/box-tree.js';
+import { BOX_TREE_SCHEMA } from './diagnostics/schemas.js';
 
 const SOURCE = 'https://example.com/';
 const ABOUT = 'https://example.com/about';

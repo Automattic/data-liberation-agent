@@ -1,6 +1,7 @@
 import * as cheerio from 'cheerio';
 import type { CapturedDialogInteraction } from './screenshot/interaction-capture.js';
 import { collectionItemHasResource } from './screenshot/finite-bootstrap.js';
+import { COLLECTION_STATUS_SCHEMA, FINITE_BOOTSTRAP_SCHEMA } from './diagnostics/schemas.js';
 
 const RUNTIME = `(function(){var configs=__CONFIG__;
 function nodes(selector,root){return Array.prototype.slice.call((root||document).querySelectorAll(selector));}
@@ -26,7 +27,7 @@ export function wireCapturedCollections( html: string, states: CapturedDialogInt
 	const configs: Array<{ mode: string; order?: string[]; categoryOrders?: string[][]; emptyTemplate?: string; categories: Array<{active: Record<string, string|null>; inactive: Record<string, string|null>}> }> = [];
 	for ( const state of verified ) {
 		const evidence = state.collectionFilter!;
-		const finite = evidence.finiteBootstrap?.schema === 'blocks-engine-capture/finite-bootstrap/v1' && evidence.finiteBootstrap.mode === 'category-or-global-search' && evidence.finiteBootstrap.coverage === 'complete' && evidence.network.dataRequests === 'observed-response-replay' && evidence.network.verification === 'intercepted-observed-responses';
+		const finite = evidence.finiteBootstrap?.schema === FINITE_BOOTSTRAP_SCHEMA && evidence.finiteBootstrap.mode === 'category-or-global-search' && evidence.finiteBootstrap.coverage === 'complete' && evidence.network.dataRequests === 'observed-response-replay' && evidence.network.verification === 'intercepted-observed-responses';
 		if ( ! finite && evidence.network.dataRequests !== 'blocked' ) continue;
 		const copies = collectionCopies( $, evidence );
 		if ( ! copies.length ) continue;
@@ -85,7 +86,7 @@ export function wireCapturedCollections( html: string, states: CapturedDialogInt
 		}
 		target.attr( 'data-blocks-engine-capture-collection', key ).attr( 'data-blocks-engine-capture-collection-category', String( evidence.initialCategory ) ).attr( 'data-blocks-engine-capture-collection-mode', finite ? 'category-or-global-search' : 'category-and-query' );
 		field.attr( 'data-blocks-engine-capture-collection-field', key );
-		if ( finite && evidence.finiteBootstrap?.status?.schema === 'blocks-engine-capture/collection-status/v1' ) insertObservedStatus( $, target, evidence.finiteBootstrap.status, key );
+		if ( finite && evidence.finiteBootstrap?.status?.schema === COLLECTION_STATUS_SCHEMA ) insertObservedStatus( $, target, evidence.finiteBootstrap.status, key );
 		const empty = `<div data-blocks-engine-capture-collection-empty="${key}" hidden>${ evidence.emptyHtml }</div>`;
 		if ( evidence.emptyPlacement === 'after' ) target.after( empty ); else target.append( empty );
 		const attributes = ( markup: string ) => {

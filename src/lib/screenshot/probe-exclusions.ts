@@ -6,6 +6,7 @@
 //
 import type { Page } from 'playwright';
 import type { ProfileDiagnostic } from './manifest-queue.js';
+import type { DiagnosticCode } from '../diagnostics/codes.js';
 
 /** A platform-runtime region excluded from interaction probing. */
 export interface ProbeExclusion {
@@ -17,7 +18,7 @@ export interface ProbeExclusion {
 	reason: string;
 }
 
-export const PROBE_REGION_EXCLUDED = 'interaction_probe_region_excluded';
+export const PROBE_REGION_EXCLUDED = 'interaction_probe_region_excluded' as const satisfies DiagnosticCode;
 
 /** The probe skip selector for the given regions: each root and everything inside it. */
 export function probeExclusionSkip( exclusions: readonly ProbeExclusion[] ): string | undefined {

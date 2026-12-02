@@ -8,6 +8,7 @@ import { sameHttpSite } from './screenshot/same-origin.js';
 import type { CanonicalRouteAlias } from './route-aliases.js';
 import type { SourceDataScript } from './source-data.js';
 import { IntegrityError } from './failure-class.js';
+import type { DiagnosticCode, Registered } from './diagnostics/codes.js';
 
 export interface RouteEntry {
 	url: string;
@@ -92,7 +93,7 @@ function declaresCanonicalRoute( entry: RouteEntry, claimed: RouteEntry ): boole
  * of its evidence); a row without `unit` describes the route.
  */
 export interface RouteDiagnostic {
-	code: string;
+	code: DiagnosticCode;
 	url: string;
 	reason: string;
 	unit?: 'route' | 'profile' | 'stylesheet' | 'block' | 'asset';
@@ -102,7 +103,7 @@ export interface RouteDiagnostic {
 	/** The exported file the finding is about. */
 	path?: string;
 	metrics?: Record< string, number >;
-	stopReason?: 'source_blocked_client';
+	stopReason?: Registered<'source_blocked_client'>;
 	learnedRateCeiling?: number;
 	/** `origin`: the row describes the whole source origin (its `url` is the origin), not one route. */
 	scope?: 'origin';
@@ -138,6 +139,22 @@ function entrypointAbsenceReason(
 	return cause && originContext.length ? `${ cause } (source origin: ${ originContext.join( '; ' ) })` : cause;
 }
 
+/**
+ * The capture holds no single rendered page for the source URL, so there is
+ * nothing to import. The message carries the recorded cause; `code` and
+ * `evidence` let the CLI report it as a machine-readable error.
+ */
+export class EntrypointNotCapturedError extends Error {
+	readonly code = 'entrypoint_not_captured' satisfies DiagnosticCode;
+	readonly evidence: { sourceUrl: string };
+
+	constructor( message: string, sourceUrl: string ) {
+		super( message );
+		this.name = 'EntrypointNotCapturedError';
+		this.evidence = { sourceUrl };
+	}
+}
+
 function entrypointAbsenceCause(
 	sourceUrl: string,
 	sourceIdentity: string,
@@ -154,6 +171,10 @@ function entrypointAbsenceCause(
 			return `${ failure }. The page needs a login; send the published public URL or an export of the site.`;
 		if ( /\bHTTP 403\b/.test( recorded.reason ) )
 			return `${ failure }. The site refused the request; send a publicly accessible URL or an export.`;
+		if ( /\bHTTP (?:404|410)\b/.test( recorded.reason ) )
+			return `${ failure }. The page does not exist; check the URL or send the site's current homepage address.`;
+		if ( /\bHTTP 5\d\d\b/.test( recorded.reason ) )
+			return `${ failure }. The site's server failed; retry later or send an export.`;
 		const nonHtml = /Not an HTML document \(([^)]+)\)/.exec( recorded.reason );
 		if ( nonHtml )
 			return `${ failure }. The URL returns ${ nonHtml[ 1 ] }, not a web page; send the address of the site's HTML homepage.`;
@@ -178,7 +199,7 @@ export interface RouteStage<T extends RouteEntry> {
 	duplicateRoutes: Array< { url: string; canonicalUrl: string; path: string } >;
 	canonicalRouteAliases: Map< string, string >;
 	portableRedirects: Array< { from: string; to: string } >;
-	missingRedirectTargets: Array< { code: string; url: string; reason: string } >;
+	missingRedirectTargets: Array< { code: DiagnosticCode; url: string; reason: string } >;
 	/** Inert metadata carried by collapsed aliases is applied to the retained document. */
 	duplicateSourceData: Array< { claimed: T; sourceData: SourceDataScript[] } >;
 	/**
@@ -217,7 +238,7 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 				routeDiagnostics
 			)
 			: undefined;
-		throw new Error( absence ?? `Capture does not identify one rendered homepage for the source URL: ${ sourceUrl }` );
+		throw new EntrypointNotCapturedError( absence ?? `Capture does not identify one rendered homepage for the source URL: ${ sourceUrl }`, sourceUrl ); // failure-class: operational
 	}
 	const entrypointUrl = entrypointCandidates[ 0 ].url;
 	const originRootCaptured = capturedOriginRoot( capturedEntries.map( ( entry ) => entry.url ), new URL( sourceUrl ).origin );

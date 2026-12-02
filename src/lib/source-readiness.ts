@@ -1,11 +1,12 @@
 import type { CDPSession, Frame, Page } from 'playwright';
+import type { DiagnosticCode } from './diagnostics/codes.js';
 
 /** Ignore only Chromium's unhandled media play/pause or reload lifecycle rejection. */
 export function isMediaPlaybackLifecycleAbort( error: { name?: string; message?: string } ): boolean {
 	return error.name === 'AbortError' && /The play\(\) request was interrupted by (?:a call to pause\(\)|a new load request)/i.test( error.message ?? '' );
 }
 
-export const SOURCE_SUBFRAME_RUNTIME_ERROR = 'source_subframe_runtime_error';
+export const SOURCE_SUBFRAME_RUNTIME_ERROR = 'source_subframe_runtime_error' as const satisfies DiagnosticCode;
 
 function frameOrigin( url: string ): string {
 	try {

@@ -1,6 +1,7 @@
 import type { BehaviorTrace, SourceBehavior } from './screenshot/behavior-capture.js';
 import { learnTextReveals, timeDependentTargets, type LearnedTextReveal } from './behavior-model.js';
 import { learnClockBindings } from './clock-behavior.js';
+import { LEARNED_MOTION_SCHEMA } from './diagnostics/schemas.js';
 
 /**
  * Learned behavior expressed in the Blocks Engine authorable motion vocabulary
@@ -9,7 +10,6 @@ import { learnClockBindings } from './clock-behavior.js';
  * WordPress blocks. Values are inferred from browser evidence; nothing here is
  * authored per site. Anything the vocabulary cannot express is reported.
  */
-export const LEARNED_MOTION_SCHEMA = 'blocks-engine-capture/learned-motion/v1';
 
 export interface MotionReveal { selector: string; hideWith: 'visibility' | 'display' }
 export interface MotionStep {

@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { orElse } from '../failure-class.js';
 
@@ -45,6 +46,7 @@ type CaptureGlobals = typeof globalThis & {
 
 /** Reuse identities recorded before source actions can mount or reorder nodes. */
 export async function rememberDropdownAncestors( page: Page, triggerSelector: string ): Promise< void > {
+	await ensurePageHelpers(page);
 	await page.locator( triggerSelector ).first().evaluate( ( trigger, pattern ) => {
 		const globals = globalThis as CaptureGlobals;
 		const allowed = new RegExp( pattern );
@@ -55,12 +57,9 @@ export async function rememberDropdownAncestors( page: Page, triggerSelector: st
 		for ( const node of nodes ) {
 			const selector = globals.__dlaPanelSelectors?.get( node );
 			if ( !selector ) { snapshot.reason = 'source-identity-unavailable'; return; }
-			const path: string[] = [];
-			for ( let child = node; child !== trigger; child = child.parentElement! ) {
-				path.unshift( `:nth-child(${ Array.prototype.indexOf.call( child.parentElement!.children, child ) + 1 })` );
-			}
+			const path = node === trigger ? '' : window.__dlaPage.selectorPath(node, { stop: trigger, prefix: ':scope > ', tag: 'omit', index: 'child' });
 			snapshot.rows.push( { node, selector, tag: node.tagName.toLowerCase(), depth: 0,
-				closed: { class: node.getAttribute( 'class' ) }, relativeSelector: path.length ? ':scope > ' + path.join( ' > ' ) : '' } );
+				closed: { class: node.getAttribute( 'class' ) }, relativeSelector: path } );
 		}
 		let depth = 0;
 		for ( let node = trigger.parentElement; node; node = node.parentElement ) {
@@ -164,13 +163,8 @@ export async function verifyDropdownRestoration( page: Page, state: CapturedDrop
 				const current = node.getAttribute( name );
 				return current === closed || name === 'class' && tokens( current ) === tokens( closed );
 			};
-			const panelVisible = Array.from( document.querySelectorAll( selector ) ).some( panel => {
-				const rect = panel.getBoundingClientRect(), style = getComputedStyle( panel );
-				let opacity = Number.parseFloat( style.opacity || '1' );
-				for ( let parent = panel.parentElement; parent; parent = parent.parentElement ) opacity *= Number.parseFloat( getComputedStyle( parent ).opacity || '1' );
-				return style.display !== 'none' && style.visibility !== 'hidden' && opacity > .1 &&
-					Math.min( rect.right, innerWidth ) - Math.max( rect.left, 0 ) > 8 && Math.min( rect.bottom, innerHeight ) - Math.max( rect.top, 0 ) > 8;
-			} );
+			const panelVisible = Array.from( document.querySelectorAll( selector ) ).some( panel =>
+				window.__dlaPage.visible( panel, { geometry: 'viewport-overlap', minSize: 8, opacity: 'all-ancestors' } ) );
 			return Boolean( snapshot && snapshot.rows.every( row =>
 				row.node.isConnected && document.querySelectorAll( row.selector ).length === 1 &&
 				document.querySelector( row.selector ) === row.node &&

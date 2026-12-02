@@ -36,8 +36,13 @@ vi.mock( './resource-capture.js', async ( importOriginal ) => ( {
 function makePage( mobile: boolean, routedRequest?: object ) {
 	const routeHandlers: Array<(route: object) => Promise<void>> = [];
 	let currentUrl = '';
-	return {
-		context: vi.fn().mockReturnValue({}),
+	const page = {
+		// The serialization probe's collectors reach this page's evaluate.
+		evaluateHandle: async (): Promise< unknown > => ( {
+			evaluate: ( fn: unknown, arg?: unknown ): Promise< unknown > => page.evaluate( fn, arg ),
+			dispose: vi.fn().mockResolvedValue( undefined ),
+		} ),
+		context: vi.fn().mockReturnValue({ addInitScript: vi.fn().mockResolvedValue(undefined) }),
 		exposeBinding: vi.fn().mockResolvedValue(undefined),
 		once: vi.fn(),
 		on: vi.fn(),
@@ -86,6 +91,8 @@ function makePage( mobile: boolean, routedRequest?: object ) {
 			if ( source.includes( 'motionAnimatedElements' ) ) return { rows: [], landmarks: [] };
 			if ( source.includes( 'scrollHeight' ) ) return 0;
 			if ( source.includes( 'querySelectorAll' ) && source.includes( "'img'" ) ) return {};
+			// site-analysis facts collector
+			if ( source.includes( 'tokenRules' ) ) return { backgrounds: [], typography: {}, components: {}, document: { title: '', metaDescription: '', openGraph: {}, jsonLd: [], htmlBytes: 0 }, media: [], tokenRules: [] };
 			return {
 				palette: [],
 				typography: {},
@@ -100,6 +107,7 @@ function makePage( mobile: boolean, routedRequest?: object ) {
 			};
 		} ),
 	};
+	return page;
 }
 
 describe( 'screenshot resource capture', () => {

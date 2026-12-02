@@ -5,6 +5,11 @@ import { downloadMedia, existingMediaNames } from './media-fetch/media.js';
 import { MediaStubStore } from './resume-state/index.js';
 import { SOURCE_REQUEST_GOVERNOR_DEFAULTS } from './source-request-governor.js';
 
+/** The synthetic document `captureAssets()` also reads catalog image sources from. */
+export function catalogImageHtml( sources: readonly string[] ): string {
+	return sources.map( src => `<img src="${ src.replace( /&/g, '&amp;' ).replace( /"/g, '&quot;' ) }">` ).join( '' );
+}
+
 /**
  * Capture-wide asset byte acquisition (#1049).
  *
@@ -23,6 +28,8 @@ export class AssetAcquisitionQueue {
 	private readonly stubs: MediaStubStore;
 	private readonly seen = new Set< string >();
 	private readonly waiting: string[] = [];
+	/** Catalog sources: fetched only when no route asset waits, and outside `backlog()`, so they never delay route admission. */
+	private readonly catalog: string[] = [];
 	private readonly pending = new Set< Promise< void > >();
 	private fetched = 0;
 	private failed = 0;
@@ -47,20 +54,35 @@ export class AssetAcquisitionQueue {
 
 	/** Enqueue the asset originals referenced by one captured route's documents (paths relative to outputDir). */
 	enqueueRoute( url: string, documentPaths: string[], stored: ( resourceUrl: string ) => boolean = () => false ): void {
-		const documents = documentPaths
+		this.enqueue( documentPaths
 			.map( path => join( this.outputDir, path ) )
 			.filter( path => existsSync( path ) )
-			.map( path => ( { url, html: readFileSync( path, 'utf8' ) } ) );
+			.map( path => ( { url, html: readFileSync( path, 'utf8' ) } ) ), stored );
+		this.routes++;
+		this.pump();
+	}
+
+	/**
+	 * Enqueue catalog image sources before any route is captured. A catalog
+	 * names far more images than the captured routes render, and its sources
+	 * are known once structured content is read, so they download during route
+	 * capture rather than in the asset-verification tail of the budget.
+	 */
+	enqueueCatalog( pageUrl: string, sources: readonly string[] ): void {
+		if ( ! sources.length ) return;
+		this.enqueue( [ { url: pageUrl, html: catalogImageHtml( sources ) } ], undefined, this.catalog );
+		this.pump();
+	}
+
+	private enqueue( documents: Array< { url: string; html: string } >, stored: ( resourceUrl: string ) => boolean = () => false, lane = this.waiting ): void {
 		for ( const record of collectAssets( documents, this.resolve, stored ) ) {
 			const source = record.resolved_original;
 			if ( this.seen.has( source ) ) continue;
 			this.seen.add( source );
 			if ( stored( source ) || this.stubs.get( source )?.status === 'success' ) continue;
-			this.waiting.push( source );
-			this.queued++;
+			lane.push( source );
+			if ( lane === this.waiting ) this.queued++;
 		}
-		this.routes++;
-		this.pump();
 	}
 
 	private pump(): void {
@@ -68,8 +90,8 @@ export class AssetAcquisitionQueue {
 		const limit = this.admissionClosesAt !== undefined && Date.now() >= this.admissionClosesAt
 			? Math.max( this.concurrency, SOURCE_REQUEST_GOVERNOR_DEFAULTS.concurrency )
 			: this.concurrency;
-		while ( this.pending.size < limit && this.waiting.length ) {
-			const task = this.fetch( this.waiting.shift()! ).finally( () => {
+		while ( this.pending.size < limit && ( this.waiting.length || this.catalog.length ) ) {
+			const task = this.fetch( ( this.waiting.shift() ?? this.catalog.shift() )! ).finally( () => {
 				this.pending.delete( task );
 				this.pump();
 			} );

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import * as cheerio from 'cheerio';
 import { resolveDocumentReferences } from '../document-resource-base.js';
 import postcss from 'postcss';
@@ -509,12 +510,13 @@ export async function captureViewportClassStates( page: Page, options: { widths?
 				return `${ chrome.signature }\n${ chrome.elements.indexOf( element ) }`;
 			} );
 		}, STATE_KEY );
+		await ensurePageHelpers( page );
 		const signatures = await page.evaluate( key => {
 			const elements = ( window as unknown as Record< symbol, { elements: Element[] } > )[ Symbol.for( key ) ]!.elements;
 			return elements.map( element => {
 				const parts: string[] = [];
 				for ( let node: Element | null = element; node; node = node.parentElement ) {
-					const position = node.parentElement ? [ ...node.parentElement.children ].filter( sibling => sibling.tagName === node.tagName ).indexOf( node ) : 0;
+					const position = node.parentElement ? window.__dlaPage.nthOfType( node ) - 1 : 0;
 					parts.push( `${ node.tagName }${ node.id ? `#${ node.id }` : '' }${ [ ...node.classList ].sort().map( name => `.${ name }` ).join( '' ) }:${ position }` );
 					if ( node !== element && node.id ) break;
 				}

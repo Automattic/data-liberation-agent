@@ -1,6 +1,8 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import { installResourceReplay, type CapturedResourceStore } from './resource-capture.js';
 import type { Page } from 'playwright';
 import type { CapturedComponent } from './component-states.js';
+import type { Registered } from '../diagnostics/codes.js';
 
 export interface CollectionMember { key: string; url?: string; text: string; html: string }
 export interface CollectionEvidence {
@@ -21,17 +23,9 @@ export async function collectionRegions(page: Page, skip?: string): Promise<Arra
 
 /** Discovery and probing share exactly the same control-ownership rules. */
 async function collectionCandidates(page: Page, skip?: string) {
+	await ensurePageHelpers(page);
 	return page.evaluate(excluded => {
-		const selector = (node: Element): string => {
-			if (node.id) return '#' + CSS.escape(node.id);
-			const parts: string[] = [];
-			while (node !== document.body && node.parentElement) {
-				const siblings = Array.from(node.parentElement.children).filter(other => other.tagName === node.tagName);
-				parts.unshift(`${node.tagName.toLowerCase()}:nth-of-type(${siblings.indexOf(node) + 1})`);
-				node = node.parentElement;
-			}
-			return 'body > ' + parts.join(' > ');
-		};
+		const selector = (element: Element) => window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ', id: 'target' });
 		const controlsFor = (root: Element, owner: Element) => {
 			const boundary = 'main,section,article,aside,[role="main"],[role="region"],[role="complementary"]';
 			const branch = (node: Element): Element => {
@@ -83,7 +77,7 @@ async function collectionCandidates(page: Page, skip?: string) {
  * Probe a disposable document: exploratory state can never overwrite the initial route tree.
  * Every control click is exploratory, so the probe page only ever sends read-only requests.
  */
-export async function captureCollections(page: Page, skip?: string, record?: (diagnostic: { code: 'interaction_request_blocked'; reason: string }) => void, resourceStore?: CapturedResourceStore): Promise<CapturedComponent[]> {
+export async function captureCollections(page: Page, skip?: string, record?: (diagnostic: { code: Registered<'interaction_request_blocked'>; reason: string }) => void, resourceStore?: CapturedResourceStore): Promise<CapturedComponent[]> {
 	const regions = await collectionRegions(page, skip);
 	if (!regions.length) return [];
 	const probe = await page.context().newPage();

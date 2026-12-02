@@ -8,6 +8,7 @@ import { recordSourceMotion } from '../screenshot/motion-hold.js';
 import { createReferenceCollector, readReferenceArtifact, type ReferenceHandoff } from './reference.js';
 import { IntegrityError } from '../failure-class.js';
 import { runWithTrustedOrigins } from '../media-fetch/safe-fetch.js';
+import { REFERENCE_STAGE_SCHEMA } from '../diagnostics/schemas.js';
 
 /** Resume only capture-declared cells; never rediscover routes or choose a new moment. */
 export async function runReferenceStage( directory: string, dependencies: { findAdapter?: typeof findAdapter } = {} ): Promise<{ status: 'pending' | 'complete'; path: string }> {
@@ -18,7 +19,7 @@ export async function runReferenceStage( directory: string, dependencies: { find
 
 async function runStage( directory: string, state: ReferenceHandoff, dependencies: { findAdapter?: typeof findAdapter } ): Promise<{ status: 'pending' | 'complete'; path: string }> {
 	const statePath = join( directory, 'reference-stage.json' );
-	if ( state.schema !== 'blocks-engine-capture/reference-stage/v1' || ! state.receipt ) throw new IntegrityError( 'Invalid reference stage handoff' );
+	if ( state.schema !== REFERENCE_STAGE_SCHEMA || ! state.receipt ) throw new IntegrityError( 'Invalid reference stage handoff' );
 	readReferenceArtifact( directory, state.receipt );
 	if ( state.status === 'complete' ) return { status: 'complete', path: join( directory, 'fidelity-reference.json' ) };
 	const adapter = state.adapterId ? ( dependencies.findAdapter ?? findAdapter )( state.adapterId ) : undefined;

@@ -23,7 +23,8 @@ qa-screenshots/
 .superpowers/
 .worktrees/
 /.*.mjs
-/.tmp-*/
+/*.tmp.*
+/.tmp-*
 /agent-task-*
 TODOS.md
 # Streaming compose-then-install scratch dir
@@ -41,3 +42,6 @@ pnpm-lock.yaml
 # CI restores dependencies with actions/setup-node `cache: npm`, so nothing here
 # belongs in git.
 vendor/
+
+# One-off investigation output stays local; durable findings belong in docs/ or the issue.
+/artifacts/

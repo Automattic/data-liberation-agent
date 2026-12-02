@@ -34,9 +34,6 @@
 			"throw new Error( 'schema_invalid' )": 1,
 			"throw new Error( `Semantic evidence index exceeds sidecar file limit: ${ Buffer.byteLength( index ) } bytes.` )": 1
 		},
-		"src/lib/capture-export-routes.ts": {
-			"throw new Error( absence ?? `Capture does not identify one rendered homepage for the source URL: ${ sourceUrl }` )": 1
-		},
 		"src/lib/capture-export.ts": {
 			"throw new Error( 'Runtime attachment has no corresponding acquired variant' )": 1,
 			"throw new Error( 'Runtime attachments require explicit HTTP input' )": 1,
@@ -208,7 +205,7 @@
 			"throw new Error( `Portable motion route was not captured: ${ route }` )": 1,
 			"throw new Error( `Portable motion script missing or changed: ${ script.path }` )": 1
 		},
-		"src/lib/replicate/css-scope.ts": {
+		"src/lib/css-scope.ts": {
 			"throw error": 5
 		},
 		"src/lib/resume-state/faultpoint.ts": {
@@ -289,22 +286,6 @@
 		"src/lib/screenshot/route-admission.ts": {
 			"throw new Error( 'Capture memory admission: runtime available memory is invalid' )": 1,
 			"throw new Error( `Capture memory admission: no available memory at the one-route floor (limit=${ memoryLimit }, observedWorkingSet=${ observedWorkingSet })` )": 1
-		},
-		"src/lib/screenshot/screenshotter.ts": {
-			"throw new Error( 'Duplicate source capture profile' )": 1,
-			"throw new Error( `Duplicate source capture profile: ${ profile.id }` )": 1,
-			"throw new Error( `Source profile ${ viewport.id } redirected to another document; identity was not captured` )": 1,
-			"throw new Error( `Unknown source device profile: ${ viewport.device }` )": 1,
-			"throw new Error('Source URL is outside its adapter route scope')": 1
-		},
-		"src/lib/screenshot/site-analysis.ts": {
-			"throw new Error('analyzePage: bad shape')": 1,
-			"throw new Error('analyzePage: breakpoints shape')": 1,
-			"throw new Error('analyzePage: breakpoints.minWidth / maxWidth must be arrays')": 1,
-			"throw new Error('analyzePage: cssVariables must be an array when present')": 1,
-			"throw new Error('analyzePage: metadata shape')": 1,
-			"throw new Error('analyzePage: palette must be array')": 1,
-			"throw new Error('analyzePage: typography shape')": 1
 		},
 		"src/lib/screenshot/typed-search-capture.ts": {
 			"throw new Error( 'Empty-state content depends on query or category' )": 1,

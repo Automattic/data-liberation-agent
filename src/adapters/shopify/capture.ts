@@ -8,9 +8,7 @@ import { preserveShopifyProductJsonLd } from './product-jsonld.js';
  * Shopify Inbox chat and Shop Pay cart-sync are provider-service UI: they need
  * Shopify's Inbox backend and Shop Pay iframe, so a portable copy ships them broken.
  * Remove them on the live page before capture so they pollute neither the
- * screenshots nor the carried HTML/SectionSpec. Product content comes from the
- * Admin GraphQL/JSON API, so the WXR body is unaffected regardless — this is
- * purely a rendered-capture concern.
+ * screenshots nor the carried HTML/SectionSpec.
  */
 export const capture: LiberationHooks = {
   runtimeWidgetSelectors: [ '[id^="shopify-block-"][id*="__"]' ],

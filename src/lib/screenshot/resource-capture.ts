@@ -10,11 +10,12 @@ import { metadataImageReferences } from '../identity-resources.js';
 import { decodeCssUrl } from '../css-url-escapes.js';
 import { srcsetCandidates } from '../srcset.js';
 import { portableSrcsetRepresentative } from '../portable-media-limits.js';
-import { BROWSER_IMAGE_ACCEPT, createSourceContext } from '../browser-kit/source-identity.js';
+import { BROWSER_IMAGE_ACCEPT, BROWSER_USER_AGENT, createSourceContext } from '../browser-kit/source-identity.js';
 import { MAX_REDIRECTS, assertPublicHttpUrl, safeFetch, type SafeFetchResult } from '../media-fetch/safe-fetch.js';
 import { uniqueAssetPath } from '../portable-assets.js';
 import type { BrowserContext, Page, Request, Response } from 'playwright';
 import { orElse } from '../failure-class.js';
+import { profileStylesheetKey } from './profile-stylesheet.js';
 
 const CAPTURED_RESOURCE_TYPES = new Set( [
 	'script',
@@ -27,8 +28,6 @@ const CAPTURED_RESOURCE_TYPES = new Set( [
 const REPLAYABLE_RESOURCE_TYPES = new Set( [ 'script', 'stylesheet', 'font', 'image' ] );
 // The browser identity that owns a stored response nobody else claimed.
 const DEFAULT_RESOURCE_PROFILE = 'desktop';
-// Fragment that qualifies a stylesheet url with the profile whose bytes it holds.
-const PROFILE_STYLESHEET_FRAGMENT = 'blocks-engine-capture-profile=';
 
 // Chromium classifies link prefetches as `other`, not as the eventual asset
 // type. Do not admit arbitrary `other` responses (documents, telemetry, etc.).
@@ -144,7 +143,9 @@ const MEDIA_EXTENSION_RE =
 /**
  * Request headers for a direct fetch of a DOM-referenced resource. A url that
  * could name a stylesheet or font is fetched with no Accept override — a
- * negotiation-happy server must not turn a stylesheet into an image. Every
+ * negotiation-happy server must not turn a stylesheet into an image — and with
+ * the desktop browser's identity, since font services select the faces a
+ * stylesheet declares by user agent. Every
  * other direct fetch (images above all) negotiates like the browser that
  * rendered the page: format-negotiating image CDNs (Cloudflare
  * `format=auto`, Cloudinary `f_auto`, imgix `auto=format`) pick the served
@@ -152,7 +153,7 @@ const MEDIA_EXTENSION_RE =
  * format, which can be many times larger than what a visitor receives.
  */
 export function resourceRequestHeaders( url: string ): Record< string, string > | undefined {
-	return mayBeRenderCriticalUrl( url ) ? undefined : { accept: BROWSER_IMAGE_ACCEPT };
+	return mayBeRenderCriticalUrl( url ) ? { 'User-Agent': BROWSER_USER_AGENT } : { accept: BROWSER_IMAGE_ACCEPT };
 }
 
 /**
@@ -626,7 +627,7 @@ export class CapturedResourceStore {
 		if ( ! body ) return undefined;
 		try {
 			if ( readFileSync( resolve( this.resourceDir, stored.path.replace( /^resources\//, '' ) ) ).equals( body ) ) return undefined;
-			const key = `${ url }#${ PROFILE_STYLESHEET_FRAGMENT }${ encodeURIComponent( profile ) }`;
+			const key = profileStylesheetKey( url, profile );
 			if ( ! this.manifest.resources[ key ] ) {
 				const relativePath = resourcePath( new URL( url ), stored.contentType, this.origin );
 				const destination = resolve( this.resourceDir, relativePath );

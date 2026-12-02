@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as cheerio from 'cheerio';
-import { deriveMemberDocument, compareDerivedWithCapture } from '../../lib/template-clusters.js';
+import { deriveMemberDocument, compareDerivedWithCapture } from '../../lib/template-grouping/index.js';
 import { rewriteWixDerivedMedia } from './derived-media.js';
 
 const rendition = ( uri: string, width = 342 ) => `https://static.wixstatic.com/media/${ uri }/v1/fill/w_${ width },h_${ width },q_85/${ uri }`;

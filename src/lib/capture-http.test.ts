@@ -478,3 +478,35 @@ describe('orchestrated HTTP review capture', () => {
 		expect(browserCapture).not.toHaveBeenCalled();
 	});
 });
+
+describe('capture receipt provenance (#2346)', () => {
+	const pkg = 'https://github.com/Automattic/data-liberation-agent/releases/download/v1/data-liberation.tgz';
+	it.each([
+		{
+			path: 'CLI',
+			run: async (base: string) => {
+				const { parseCliOptions } = await import('../options.js');
+				const { liberateSite } = await import('../ui/liberate.js');
+				const { registerPlatform, findPlatform } = await import('../platform/registry.js');
+				if (!findPlatform('fixture')) registerPlatform(adapter());
+				const { positional, options } = parseCliOptions('liberate', [url, '--acquisition', 'http', '--route-limit', '1', '--reference-sample', 'all', '--producer-package', pkg, '--output', base]);
+				return (await liberateSite({ ...options as Omit<Parameters<typeof liberateSite>[0], 'url'>, url: positional! })).outputDir;
+			},
+			producerPackage: pkg,
+			captureOptions: { acquisition: 'http', referenceSample: 'all', deferReference: false, routeLimit: 1 },
+		},
+		{
+			path: 'captureWebsite deferReference',
+			run: async (outputDir: string) => (await captureWebsite({ url, outputDir, acquisition: 'http', deferReference: true }, { findAdapter: () => adapter() })).outputDir,
+			producerPackage: undefined,
+			captureOptions: { acquisition: 'http', referenceSample: 1, deferReference: true, routeLimit: 'all' },
+		},
+	])('records the producer release and resolved capture options from $path', async ({ run, producerPackage, captureOptions }) => {
+		const outputDir = await run(directory());
+		const receipt = JSON.parse(readFileSync(join(outputDir, 'capture-receipt.json'), 'utf8'));
+		const metadata = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'package.json'), 'utf8'));
+		expect(receipt.producer).toEqual({ name: metadata.name, version: metadata.version, ...(producerPackage ? { package: producerPackage } : {}) });
+		expect(receipt.captureOptions).toMatchObject({ ...captureOptions, routeSelection: 'discovery-order', templateClusters: false, runtimeRouteLimit: 0 });
+		expect(browserCapture).not.toHaveBeenCalled();
+	});
+});

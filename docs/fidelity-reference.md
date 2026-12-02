@@ -22,7 +22,15 @@ aligned to the recorded motion, then writes the same `fidelity-reference.json`
 compare accepts and marks the receipt `complete`. It checkpoints after each route;
 a re-run keeps ready cells and retries the rest. It never rediscovers routes or
 picks a new moment. Unlike in-capture cells, a deferred cell cannot feed
-viewport-entrance startup poses back into the already-serialized capture page.
+viewport-entrance startup poses or responsive image renditions back into the
+already-exported site.
+
+On a route that ships one document, export can use ready desktop cells (and,
+when a captured phone document collapsed into it, ready phone cells) to retain
+image renditions that the source runtime selected at other sampled widths. It only
+updates unambiguously matched density-based image lists with captured image
+bytes. It emits width descriptors and a `sizes` rule for each observed viewport,
+with the capture-width image still serving as the default at unsampled widths.
 
 ## Public API
 
@@ -62,6 +70,12 @@ Neither frozen stage navigates to the source. Portable requests are restricted t
 the preview origin; candidate requests to the recorded source origin are blocked.
 Browser imports remain lazy. Missing references return unproven before a browser
 is needed; an old capture requires recapture to obtain frozen evidence.
+
+On browser capture with `--resume`, a saved desktop or phone document with
+fewer native form selects than its ready, verified reference at the same
+profile and width is recaptured instead of reused. This refreshes the affected
+profile's capture artifacts without replacing its ready reference or forcing a
+recapture of unrelated routes.
 
 Frozen cells share one browser and preview server, but each owns a fresh browser
 context with its recorded source profile. Reports retain required-cell order,
@@ -116,7 +130,9 @@ source/copy/diff PNGs per stage/route/width/state; failing cells always write th
 Fresh captures also freeze `fullPageScreenshot` after the lazy-media sweep, cleanup,
 readiness and motion normalization. Both frozen stages compare candidate pixels to
 that cleaned full-page reference, never a live source. Four-connected 48px tiles
-with more than 10% of pixels exceeding luminance delta 40 form separate blockers:
+with more than 10% of pixels exceeding luminance delta 40 form separate blockers
+(a pixel counts only when neither image paints its value within one pixel of the
+other, so glyph-advance rounding that moves a text run by one pixel is not a defect):
 `pixel region x,y WIDTHxHEIGHT (N tiles)`. Height differences retain the existing
 `page height` check and pixel comparison covers the overlap; the diff covers that
 overlap while source/copy PNGs retain their original dimensions. Aggregate pixel

@@ -18,11 +18,46 @@ import {
 	type ResponsiveAssembly,
 	routePhoneDocumentFragments,
 } from './responsive-assembly.js';
-import { scopeCss } from './replicate/css-scope.js';
+import { scopeCss } from './css-scope.js';
 import { middleLayoutSampleWidth } from './screenshot/device-mode.js';
 import { projectViewportClassRules, VIEWPORT_CLASS_RULES_ATTRIBUTE } from './screenshot/viewport-class-states.js';
 
 const dirs: string[] = [];
+
+it.each( [
+	{ name: 'truncated prefixes', desktop: 'The same excerpt continues with more words…', mobile: 'The same excerpt…', clamped: true },
+	{ name: 'different content', desktop: 'Desktop news and events…', mobile: 'Mobile offers and updates…', clamped: false },
+	{ name: 'different line counts', desktop: 'The same excerpt continues…', mobile: 'The same excerpt…', clamped: false, mobileHeight: 75 },
+	{ name: 'missing geometry', desktop: 'The same excerpt continues…', mobile: 'The same excerpt…', clamped: false, missing: true },
+] )( 'assembles $name using captured line evidence', async ( { desktop, mobile, clamped, ...options } ) => {
+	const document = ( text: string, height: number ) => `<html><head></head><body><main><h1>Shared title</h1><article><a href="/post" ${ 'missing' in options ? '' : `data-blocks-engine-capture-text-lines='[${ height },25]'` }>${ text }</a></article></main></body></html>`;
+	const d = document( desktop, 50 );
+	const m = document( mobile, 'mobileHeight' in options ? options.mobileHeight! : 50 ).replace( '<main>', '<main><button>Phone menu</button>' );
+	const result = assembleResponsiveCapture( { rawDesktopHtml: d, rawMobileHtml: m, portableDesktopHtml: d, portableMobileHtml: m } );
+	const $ = cheerio.load( result.html );
+	expect( $( 'a[href="/post"]' ) ).toHaveLength( clamped ? 1 : 2 );
+	if ( clamped ) {
+		const excerpt = $( 'a[href="/post"]' );
+		expect( excerpt.text() ).toBe( desktop.replace( /…$/, '' ) );
+		expect( excerpt.attr( 'class' ) ?? '' ).not.toMatch( /capture-(?:desktop|mobile)-only/ );
+		for ( const declaration of [ 'display:-webkit-box', '-webkit-box-orient:vertical', '-webkit-line-clamp:2', 'overflow:hidden' ] ) {
+			expect( excerpt.attr( 'style' ) ).toContain( declaration );
+		}
+		const browser = await chromium.launch( { headless: true } );
+		try {
+			const page = await browser.newPage();
+			await page.setContent( result.html );
+			await page.addStyleTag( { content: 'a{width:40vw;max-width:200px;font:20px/25px monospace}' } );
+			for ( const width of [ 1440, 768, 390 ] ) {
+				await page.setViewportSize( { width, height: 900 } );
+				expect( await page.locator( 'a[href="/post"]' ).evaluate( node => node.getBoundingClientRect().height ) ).toBe( 50 );
+			}
+		} finally { await browser.close(); }
+	} else {
+		expect( $( '.data-blocks-engine-capture-desktop-only' ) ).toHaveLength( 1 );
+		expect( $( 'a.data-blocks-engine-capture-mobile-only' ) ).toHaveLength( 1 );
+	}
+} );
 
 const mediaCases = [
 	[ '(min-width:768px)', 'all', '(min-width:768px)' ],
@@ -1181,4 +1216,27 @@ describe( 'one route, two builds of a component', () => {
 		expect( $( '.icon' ).toArray().map( node => $( node ).attr( 'style' ) ) ).toEqual( Array( $( '.icon' ).length ).fill( 'padding-bottom:119.5260663507109%' ) );
 		expect( $( '.icon' ).attr( 'class' ) ).toBe( 'icon' );
 	} );
+} );
+
+it( 'keeps a document body inline box on the real body at that document widths', async () => {
+	// A Stencil theme writes the phone body's padding under its fixed banner and
+	// header at load; author CSS says 55px. The wrapper carrying the style is
+	// display:contents, so the real body must take the padding.
+	const css = '<style>body{padding-top:55px;color:rgb(1,2,3)}</style>';
+	const desktop = `<html><head>${ css }</head><body class="site"><main>Desktop</main><nav>Wide</nav></body></html>`;
+	const mobile = `<html><head>${ css }</head><body class="site" style="padding-top: 103.98px; color: rgb(9, 9, 9)"><main>Phone</main><button>Menu</button></body></html>`;
+	const { html } = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+	const browser = await chromium.launch();
+	try {
+		const tab = await browser.newPage();
+		const read = async ( width: number ) => {
+			await tab.setViewportSize( { width, height: 800 } );
+			await tab.setContent( html );
+			return tab.evaluate( () => [ getComputedStyle( document.body ).paddingTop, getComputedStyle( [ ...document.querySelectorAll( 'main' ) ].find( main => main.getClientRects().length )! ).color ] );
+		};
+		expect( { phone: await read( 390 ), desktop: await read( 1440 ) } ).toEqual( {
+			phone: [ '103.98px', 'rgb(9, 9, 9)' ],
+			desktop: [ '55px', 'rgb(1, 2, 3)' ],
+		} );
+	} finally { await browser.close(); }
 } );

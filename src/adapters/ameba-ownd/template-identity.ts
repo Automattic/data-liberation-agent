@@ -1,4 +1,4 @@
-import type { TemplateIdentity } from '../../lib/template-groups.js';
+import type { TemplateIdentity } from '../../lib/template-grouping/index.js';
 import { amebaNextState } from './next-data.js';
 
 const SHARED_TEMPLATES = new Set( [ 'blog_post_detail', 'blog_post_category', 'blog_post_archive' ] );

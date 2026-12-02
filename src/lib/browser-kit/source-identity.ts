@@ -7,6 +7,15 @@ import { installProbeIntrinsics } from './probe-intrinsics.js';
 export const SOURCE_USER_AGENT = 'Mozilla/5.0 (compatible; DataLiberation/1.0)';
 
 /**
+ * Desktop browser identity for Node-side fetches that stand in for a browser
+ * load: a render dependency the crawler fetches because the browser did not.
+ * Font services (Google Fonts) choose a stylesheet's face formats from the
+ * user agent and hand an unknown client legacy TTF faces; the stored sheet
+ * must be the one a visitor's browser receives.
+ */
+export const BROWSER_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36';
+
+/**
  * DLA's Accept header for image requests, independent of Chromium's codecs.
  * Format-negotiating CDNs (Wix, Squarespace, Cloudinary f_auto, imgix
  * auto=format, Photon) choose the served encoding from it; without it they

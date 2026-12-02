@@ -9,7 +9,7 @@ import type { AnyNode, Element } from 'domhandler';
 import { escapeHtmlAttr } from './html-escape.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
 import { appendScrollDrivenAnimations } from './scroll-driven-animations.js';
-import { cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './replicate/css-scope.js';
+import { cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './css-scope.js';
 import { FLUID_RULES_STYLE_ATTRIBUTE } from './screenshot/fluid-capture.js';
 import { documentElementTags } from './screenshot/document-integrity.js';
 import { VIEWPORT_CLASS_PREFIX, VIEWPORT_CLASS_RULES_ATTRIBUTE } from './screenshot/viewport-class-states.js';
@@ -24,6 +24,7 @@ import {
 	isUnstableResponsiveId,
 	learnedTransformSelectors,
 	placeholderLinkSide,
+	reconcileTruncatedText,
 	RESPONSIVE_DESKTOP_ONLY_CLASS,
 	RESPONSIVE_MOBILE_ONLY_CLASS,
 	RESPONSIVE_PROJECTION_CLASS_PREFIX,
@@ -41,6 +42,16 @@ import {
  * when that different pair is what ships. A pair neither the structural
  * signature nor stable ids reconcile is reconciled by node correspondence on
  * the portable pair that ships (#1034 point 5).
+ *
+ * A raw collapse is rendered from that same raw analysis. A raw structural dual
+ * is assembled from the already-normalized portable pair, and that emitted
+ * analysis — not a second look at the source pair — is what the receipt
+ * records. Portable rendering stays ordered around the choice: dual inputs are
+ * already normalized; a raw collapse is normalized after assembly. A missing
+ * body ships the desktop document alone and records that, even when the source
+ * pair had a binding gate. Middle width-range documents (`portableMiddleHtml`)
+ * always take the structural dual path and ship as further wrappers between the
+ * mobile and desktop documents, never collapsed.
  */
 
 /**
@@ -827,7 +838,10 @@ export function identitySubsetMerge(
 			else d.attr( VIEWPORT_ENTRANCE_ATTRIBUTE, state );
 		}
 		let projected = false;
-		if ( ! deviceKey ) adoptAuthoredInlineStyle( d, m );
+		if ( ! deviceKey ) {
+			reconcileTruncatedText( d.get( 0 )!, m.get( 0 )! );
+			adoptAuthoredInlineStyle( d, m );
+		}
 		const desktopStyle = d.attr( 'style' ) ?? '';
 		const mobileStyle = m.attr( 'style' ) ?? '';
 		if ( desktopStyle.trim() !== mobileStyle.trim() ) {
@@ -1144,6 +1158,7 @@ function equivalentInlineProjection(
 		path: string
 	): void => {
 		let projected = false;
+		reconcileTruncatedText( d.get( 0 )!, m.get( 0 )! );
 		adoptAuthoredInlineStyle( d, m );
 		const desktopStyle = d.attr( 'style' ) ?? '';
 		const mobileStyle = m.attr( 'style' ) ?? '';
@@ -2164,6 +2179,21 @@ function assembleResponsiveHtml(
 			style ? ` style="${ escapeHtmlAttr( style ) }"` : ''
 		}`;
 	};
+	// A body's inline style rides on its display:contents wrapper, which keeps
+	// inherited and custom properties but has no box: padding, margin, border
+	// and background would vanish. Re-apply those on the real body under the
+	// document's own width gate; !important keeps the inline precedence over
+	// ordinary author body rules.
+	const bodyBoxCss = ( bodyAttributes: string, media: string ): string => {
+		const style = cheerio.load( `<body${ bodyAttributes }></body>` )( 'body' ).attr( 'style' ) ?? '';
+		const box = inlineDeclarations( style ).flatMap( declaration => {
+			const colon = declaration.indexOf( ':' );
+			const property = declaration.slice( 0, colon ).trim().toLowerCase();
+			if ( colon < 1 || ! /^(?:padding|margin|border|background)(?:-|$)/.test( property ) ) return [];
+			return [ `${ property }:${ declaration.slice( colon + 1 ).replace( /!\s*important\s*$/i, '' ).trim() }!important` ];
+		} );
+		return box.length ? `@media${ media }{body{${ box.join( ';' ) }}}` : '';
+	};
 	const bodyClasses = ( bodyAttributes: string ): string[] =>
 		( cheerio.load( `<body${ bodyAttributes }></body>` )( 'body' ).attr( 'class' ) ?? '' )
 			.split( /\s+/ )
@@ -2269,7 +2299,11 @@ function assembleResponsiveHtml(
 					withMobileViewport( scopedStyles( desktopHtml, desktopMedia, shared ) ),
 					RESPONSIVE_DOCUMENT_RESET_CSS
 				),
-				`${ middleStyles }${ mobileStyles }<style>${ RESPONSIVE_DOCUMENT_CSS }${ middleSwitch }${ documentSwitchCss( switchWidth ) }</style>`
+				`${ middleStyles }${ mobileStyles }<style>${ RESPONSIVE_DOCUMENT_CSS }${ middleSwitch }${ documentSwitchCss( switchWidth ) }${
+					bodyBoxCss( desktopBodyMatch?.attributes ?? '', desktopMedia )
+				}${ middleDocuments.map( middle => bodyBoxCss( middle.attributes, middleMedia( middle ) ) ).join( '' ) }${
+					bodyBoxCss( mobileBodyMatch?.attributes ?? '', `(max-width:${ switchWidth }px)` )
+				}</style>`
 			),
 			'body',
 			( { close } ) => `${ outerBody }${ responsiveBody }${ close }`

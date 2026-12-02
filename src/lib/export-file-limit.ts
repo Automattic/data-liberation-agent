@@ -1,4 +1,5 @@
 import type { RouteDiagnostic } from './capture-export-routes.js';
+import type { DiagnosticCode } from './diagnostics/codes.js';
 
 /**
  * Per-file cap on what export writes into `website/` (`maxFileBytes`).
@@ -12,7 +13,7 @@ import type { RouteDiagnostic } from './capture-export-routes.js';
 export const DEFAULT_MAX_FILE_BYTES = 50 * 1024 * 1024;
 
 /** A captured asset over `maxFileBytes`: not written; its references stay unresolved. */
-export const ASSET_EXCEEDS_FILE_LIMIT = 'asset_exceeds_file_limit';
+export const ASSET_EXCEEDS_FILE_LIMIT = 'asset_exceeds_file_limit' as const satisfies DiagnosticCode;
 
 export function validateMaxFileBytes( maxFileBytes: unknown ): void {
 	if ( maxFileBytes !== undefined && ( typeof maxFileBytes !== 'number' || ! Number.isSafeInteger( maxFileBytes ) || maxFileBytes < 1 ) )

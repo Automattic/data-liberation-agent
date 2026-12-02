@@ -1,12 +1,12 @@
 import { type CaptureEntry, type CapturedRoutes, type MediaCandidates, type RouteLinks, mediaFamily, mediaDimension } from './capture-export-collection.js';
 import type { RouteDiagnostic } from './capture-export-routes.js';
-import type { StructuredContentSource, StructuredContentEntry } from '../platform/types.js';
+import type { CatalogBrand, CatalogCategory, StructuredContentSource, StructuredContentEntry } from '../platform/types.js';
 import type { preparePortableReplacements } from './portable-references.js';
 import { WebsiteInventory } from './website-inventory.js';
 import { createHash } from 'node:crypto';
 import { structuredContentIndex } from './content-index.js';
 import { imageSize } from 'image-size';
-import { projectStylesheet } from './replicate/css-scope.js';
+import { projectStylesheet } from './css-scope.js';
 import { onSiteOrigin } from './screenshot/same-origin.js';
 import { ACTION_URL_REASON, stateChangingAction } from './url/action-url.js';
 import { portableFormAction } from './url/form-action.js';
@@ -449,7 +449,7 @@ function localizeStringsInPlace( value: unknown, localize: ( text: string ) => s
  * wins over the generic re-check of the same anchor:
  *
  *  1. `a[data-blocks-engine-capture-anchor-fragment]` — anchors a platform's `prepare()` hook
- *     already resolved against its own click runtime (see AGENTS.md — Wix
+ *     already resolved against its own click runtime (see `adapters/wix/capture.ts` —
  *     same-page anchors), carrying an optional `data-blocks-engine-capture-anchor-unresolved`
  *     reason straight from that runtime. A marked link naming ANOTHER captured
  *     route resolves against that route's document, so this document's target
@@ -740,7 +740,7 @@ export function renderRoutePages( { retainedEntries, websiteDir, resourceReplace
 
 export function projectPortableWebsite( { websiteDir, stageDir, sourceUrl, responsiveIdentities, responsiveBodyClassProjections, collapsedBodyClassProjections, sourceHashesByPortablePath, retainedEntries, routePathOf, interactionPages, scrollStatesPages, structuredContent, routes, portableRedirects, productMediaPaths }: {
  websiteDir: string; stageDir: string; sourceUrl: string; responsiveIdentities: RenderedRoutes['responsiveIdentities']; responsiveBodyClassProjections: CapturedRoutes['responsiveBodyClassProjections']; collapsedBodyClassProjections: CapturedRoutes['collapsedBodyClassProjections']; sourceHashesByPortablePath: Map<string, string>;
- retainedEntries: CaptureEntry[]; routePathOf: (url: string) => string; interactionPages: CapturedRoutes['interactionPages']; scrollStatesPages: CapturedRoutes['scrollStatesPages']; structuredContent?: { source: StructuredContentSource; entries: StructuredContentEntry[] }; routes: RouteLinks['routes']; portableRedirects: Array<{ from: string; to: string }>; productMediaPaths?: Map<string, string>;
+ retainedEntries: CaptureEntry[]; routePathOf: (url: string) => string; interactionPages: CapturedRoutes['interactionPages']; scrollStatesPages: CapturedRoutes['scrollStatesPages']; structuredContent?: { source: StructuredContentSource; entries: StructuredContentEntry[]; categories?: CatalogCategory[]; brands?: CatalogBrand[] }; routes: RouteLinks['routes']; portableRedirects: Array<{ from: string; to: string }>; productMediaPaths?: Map<string, string>;
 } ): { inventory: WebsiteInventory; diagnostics: RouteDiagnostic[] } {
  const diagnostics: RouteDiagnostic[] = [];
 	const inventory = new WebsiteInventory( websiteDir );
@@ -784,8 +784,8 @@ export function projectPortableWebsite( { websiteDir, stageDir, sourceUrl, respo
 		if ( scroll >= 0 ) scrollStatesPages[ scroll ] = JSON.parse( renameIdTokens( JSON.stringify( scrollStatesPages[ scroll ] ), stable.ids ) );
 	}
 	if ( structuredContent?.entries.length ) {
-		const { source, entries } = structuredContent;
-		const content = structuredContentIndex( entries, routes, source, sourceUrl, productMediaPaths, (url, reason) => diagnostics.push({ code: 'product_image_omitted', url, reason, unit: 'asset', severity: 'warning' }) );
+		const { source, entries, categories, brands } = structuredContent;
+		const content = structuredContentIndex( entries, routes, source, sourceUrl, productMediaPaths, (url, reason) => diagnostics.push({ code: 'product_image_omitted', url, reason, unit: 'asset', severity: 'warning' }), categories, brands );
 		for ( const term of content.terms ) {
 			if ( routes.some( route => route.url === term.sourceUrl ) ) continue;
 			const page = cheerio.load( '<!doctype html><html><head><meta charset="utf-8"><title></title></head><body><main><h1></h1><ul></ul></main></body></html>' );

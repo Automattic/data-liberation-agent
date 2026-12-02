@@ -40,7 +40,7 @@ it.each([
 		] : [{ name: 'docs', has_pages: true }])),
 		};
 	});
-	const diagnostics: Array<{ code: string; url: string; reason: string }> = [];
+	const diagnostics: NonNullable<Parameters<typeof githubPagesRouteScope>[1]> = [];
 	expect(await githubPagesRouteScope(entry, diagnostics)).toEqual(expected);
 	expect(safeFetch).toHaveBeenCalledTimes(requests);
 	expect(diagnostics.map(row => row.code)).toEqual(failure ? ['github_pages_scope_unavailable'] : []);

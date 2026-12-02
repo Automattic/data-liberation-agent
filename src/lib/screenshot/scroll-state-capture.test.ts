@@ -1,7 +1,8 @@
 
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
-import { captureScrollStates, SCROLL_STATES_SCHEMA } from './scroll-state-capture.js';
+import { captureScrollStates } from './scroll-state-capture.js';
+import { SCROLL_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
 const STICKY_HEADER_FIXTURE = `<!doctype html><html><head><style>
 	body { margin: 0; height: 3000px; }

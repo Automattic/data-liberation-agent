@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { startStaticServer } from './replicate/local-site/static-server.js';
+import { startStaticServer } from './static-server.js';
 import { launchChromium } from './browser-kit/browser-kit.js';
 
 /** Render the portable entrypoint, independent of optional full-page evidence. */

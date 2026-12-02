@@ -16,4 +16,9 @@ export { extractGalleryFromHtml } from './gallery.js';
 
 export { wixMediaVariant } from './capture.js';
 
-export const wixAdapter: PlatformAdapter = { id: 'wix', detection, discover, liberation: capture, templateStyleNormalization, inspection, engagementStats: readWixEngagementStats };
+export const wixAdapter: PlatformAdapter = {
+	id: 'wix', detection, discover, liberation: capture, templateStyleNormalization, inspection, engagementStats: readWixEngagementStats,
+	// The site's focus manager adds `no-outline` to the server's bare <body>
+	// and drops it after keyboard use, which capture probes trigger.
+	runtimeStateClasses: [ /^no-outline$/ ],
+};

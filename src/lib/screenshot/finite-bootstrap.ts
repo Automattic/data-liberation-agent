@@ -1,12 +1,12 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page, Route } from 'playwright';
 import * as cheerio from 'cheerio';
 import { hydrateDisclosureContent } from './dynamic-content.js';
 import { dismissOverlays } from './page-helpers.js';
 import type { CapturedCollectionFilter } from './typed-search-capture.js';
 import { orElse } from '../failure-class.js';
+import { COLLECTION_STATUS_SCHEMA, FINITE_BOOTSTRAP_SCHEMA } from '../diagnostics/schemas.js';
 
-export const FINITE_BOOTSTRAP_SCHEMA = 'blocks-engine-capture/finite-bootstrap/v1' as const;
-export const COLLECTION_STATUS_SCHEMA = 'blocks-engine-capture/collection-status/v1' as const;
 export const BOOTSTRAP_PROBE = 'data-blocks-engine-capture-finite-probe-7f39b2';
 const NO_MATCH = 'data-blocks-engine-capture-no-match-7f39b2';
 const NO_MATCH_AGAIN = 'data-blocks-engine-capture-no-match-2c81e4';
@@ -317,10 +317,9 @@ function answerCoverage( items: Array<{ text: string; html: string }> ): 'observ
 }
 
 async function visible( page: Page, selector: string ): Promise<boolean> {
+	await ensurePageHelpers(page);
 	return page.locator( selector ).evaluate( element => {
-		const style = getComputedStyle( element );
-		const rect = element.getBoundingClientRect();
-		return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0 && ! element.closest( '[hidden]' );
+		return window.__dlaPage.visible(element) && ! element.closest( '[hidden]' );
 	} ).catch( orElse( false ) );
 }
 

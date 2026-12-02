@@ -305,7 +305,7 @@ describe( 'CapturedResourceStore', () => {
 		const [ desktopFont ] = fontsOf( read( linked ) );
 		// The phone face is the exact match only for the stretch its own media requests.
 		const [ , path, media ] = /@import url\("([^"]+)"\) ([^;]+);/.exec( document )!;
-		expect( document ).toContain( `@media ${ media }{:root{font-stretch:101%}}` );
+		expect( document ).toContain( `@media ${ media }{:root{font-stretch:101%}:where(button,input,select,textarea){font-stretch:inherit}}` );
 		const phone = read( path );
 		expect( phone ).toMatch( /font-stretch:\s*101%/ );
 		const [ phoneFont ] = fontsOf( phone );

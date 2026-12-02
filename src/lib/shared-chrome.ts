@@ -1,3 +1,20 @@
+/**
+ * Shared chrome parts: the final export step, after evidence projection and
+ * before atomic publication. Exact site-level semantic landmark ranges become
+ * `website/parts/<role>-<sha256>.html` only when two or more route documents
+ * share them and total bytes decrease (including the part). Neutral root
+ * wrappers are allowed; content-local chrome and real variants stay distinct. A
+ * region whose route copies differ only in route-local attributes
+ * (`data-blocks-engine-node-id`, `aria-current`, `aria-selected`, and class
+ * names with an `active`/`current`/`selected` token such as
+ * `header-nav-item--active`; grouping key only) is shared on no route, so every
+ * route keeps the same landmark structure.
+ *
+ * All replacements apply against one original byte sequence, without DOM
+ * serialization. An existing resource is never overwritten. Parts are
+ * resources, never receipt routes; no parallel authoring tree or manifest owns
+ * them.
+ */
 import type { WebsiteInventory } from './website-inventory.js';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
