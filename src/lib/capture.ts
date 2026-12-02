@@ -1,51 +1,48 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { catalogImageSources } from './product-row.js';
-import { dirname, join, resolve } from 'node:path';
-import { pathWithin } from './portable-assets.js';
+/**
+ * `captureWebsite`: one capture run, as an explicit phase sequence.
+ *
+ *   config          `captureRunConfig` validates `CaptureOptions` and splits it
+ *                   into per-phase config (capture/config.ts)
+ *   entry source    entry document, platform detection, adapter, route scope
+ *                   (capture/entry-source.ts)
+ *   route plan      discovery and inventory pruning, then template grouping and
+ *                   the route budget (capture/route-plan.ts)
+ *   HTTP branch     `acquisition: 'http'` hands the plan to capture-http.ts
+ *   browser pass    `captureScreenshots` with reference collection, the asset
+ *                   queue, deferral and linked-route hooks (capture/browser-pass.ts)
+ *   section media   asset verification and section media (capture/section-media.ts)
+ *   derivation      template-cluster derivation and the HTTP fallback for
+ *                   budget omissions (capture/template-derivation.ts)
+ *   outcome         diagnostics and counters; with `checkpoint`, a resumable
+ *                   receipt instead of an export (capture/outcome.ts)
+ *   export          `website/` and the amended receipt (capture/export-site.ts)
+ *   finalize        completeness, source findings, the fidelity reference
+ *                   (capture/finalize.ts)
+ *
+ * Each phase takes its own config plus the typed outputs of the phases before
+ * it. The route plan is the one shared, mutable record: the browser pass adds
+ * linked canonical aliases, navigation targets and frontier cluster groups to it.
+ */
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { findAdapter } from '../adapters/index.js';
-import { resolveEntryUrl } from '../platform/registry.js';
 import type { PlatformAdapter } from '../types.js';
-import { detect } from './detect-platform/index.js';
-import { normalizeTrustedOrigins, runWithTrustedOrigins, safeFetch } from './media-fetch/safe-fetch.js';
-import { downloadMedia, existingMediaNames } from './media-fetch/media.js';
-import { establishSourceSession, sourceSessionCookieHeader } from './browser-kit/browser-kit.js';
-import { captureAssets } from './image-assets.js';
-import { downloadSectionMedia } from './media-fetch/download-section-media.js';
-import { SectionSpecsStore } from './replicate/section-specs-store.js';
-import { MediaStubStore } from './resume-state/index.js';
-import { documentRequestUrl, normalizedUrl } from './url/route-key.js';
-import { extractNavigationLandmarkLinks } from './html-extract/index.js';
-import { decodeHtml } from './decode-html.js';
-import { normalizeDiscoveredRoutes } from './extraction/sitemap.js';
-import { routeInScope, scopedRouteKey, validateRouteScope } from './url/route-scope.js';
-import { githubPagesRouteScope } from '../hosts/github-pages.js';
-import { actionUrlExclusion, platformRuntimeExclusion, ROUTE_EXCLUDED_ACTION_URL } from './url/action-url.js';
-import { NON_DOCUMENT_URL } from './screenshot/linked-frontier.js';
-import { galleryFrameMediaUrls } from './screenshot/gallery-capture.js';
-import type { ManifestEntry } from './screenshot/manifest-queue.js';
-import { budgetOmittedRoutes, hasUncapturedProfiles, missingRoutes, withExportDroppedRoutes, type MissingRoute } from './capture-usability.js';
-import { DEFAULT_CAPTURE_TIME_BUDGET_MS, ROUTE_OMITTED_BY_BUDGET, routeBudgetReason, dedupeRouteInventory, selectRouteBudget, validateRouteLimit, validateRouteSelection, type RouteLimit } from './route-budget.js';
+import { normalizeTrustedOrigins, runWithTrustedOrigins } from './media-fetch/safe-fetch.js';
+import type { MissingRoute } from './capture-usability.js';
 import type { RouteDiagnostic } from './capture-export-routes.js';
-import { ROUTE_ALIAS_CANONICAL, probeCanonicalRouteAliases } from './route-aliases.js';
-import { writeSourceFindings } from './source-findings.js';
-import { sourceRequestContext, SourceRequestGovernors, THROTTLE_STATUSES } from './source-request-governor.js';
-import { completeSourceTlsChain } from './tls-aia.js';
-import { AssetAcquisitionQueue, catalogImageHtml } from './asset-acquisition-queue.js';
-import { captureTimeBudgetWindow, validateTimeBudgetMs, validateRouteReserveMs, validateRouteDeadlineMs } from './capture-time-budget.js';
-import { validateMaxFileBytes } from './export-file-limit.js';
-import { captureExportLimits, recordFinalWebsiteSize, validateMaxFiles, validateMaxTotalBytes } from './export-total-budget.js';
+import type { RouteLimit } from './route-budget.js';
+import { sourceRequestContext, SourceRequestGovernors } from './source-request-governor.js';
 import { assertEntrypointHasContent } from './source-content.js';
-import { structuredTermArchiveUrls } from './content-index.js';
-import { captureProvenance, validateProducerPackage } from './capture-provenance.js';
-import { decide, frontierGroupingLimits as templateFrontierLimits, frontierRoundLimits, frontierRouteAllowance, rankTemplateClusterRoutes, runtimeRenderBudgetMs, templateClusterRankingGroups, TEMPLATE_DECISION_TABLE } from './template-grouping/decisions.js';
-import { deriveTemplateClusterMembers, groupInventoryTemplates, recordTemplateSelection, ROUTE_TEMPLATE_ESCALATED, structuredMemberShape } from './template-grouping/derivation.js';
-import type { DiagnosticCode } from './diagnostics/codes.js';
-
-export { isUsableCapture, USABLE_PARTIAL_CAPTURE_POLICY, type MissingRoute } from './capture-usability.js';
-export { DEFAULT_CAPTURE_TIME_BUDGET_MS, DEFAULT_ROUTE_SELECTION, ROUTE_SELECTIONS, type RouteLimit, type RouteSelection } from './route-budget.js';
-export { DEFAULT_MAX_FILE_BYTES } from './export-file-limit.js';
-export { deriveTemplateClusterMembers, groupInventoryTemplates, ROUTE_TEMPLATE_DERIVED, ROUTE_TEMPLATE_ESCALATED, TEMPLATE_SLOT_RUNTIME_UNOBSERVED, type TemplateClusterDerivation } from './template-grouping/derivation.js';
-export { DEFAULT_MAX_FILES, DEFAULT_MAX_TOTAL_BYTES } from './export-total-budget.js';
+import { runBrowserPass } from './capture/browser-pass.js';
+import { captureRunConfig, type CaptureRunConfig } from './capture/config.js';
+import { resolveEntrySource, type EntrySource } from './capture/entry-source.js';
+import { exportSite } from './capture/export-site.js';
+import { finalizeCapture } from './capture/finalize.js';
+import { checkpointCapture, summarizeCapture } from './capture/outcome.js';
+import { CaptureProgressClock } from './capture/progress.js';
+import { discoverRoutes, selectRoutes, type RoutePlan } from './capture/route-plan.js';
+import { collectSectionMedia } from './capture/section-media.js';
+import { deriveTemplateRoutes } from './capture/template-derivation.js';
 
 export interface CaptureProgress {
 	unit?: 'routes' | 'documents';
@@ -62,14 +59,6 @@ export interface CaptureProgress {
 	elapsedMs?: number;
 	phaseElapsedMs?: number;
 }
-
-/**
- * Routes that receive frozen baseline reference evidence by default: the
- * entrypoint. Reference navigations are the largest per-route capture cost
- * (#634), and callers that compare bounded samples or drift against the live
- * source never consume the rest. Full-route parity opts in with 'all'.
- */
-export const DEFAULT_REFERENCE_SAMPLE = 1;
 
 export interface CaptureOptions {
 	/** Opt-in source-only review capture; browser rendering remains the default. */
@@ -305,11 +294,6 @@ export interface CaptureDependencies {
 	findAdapter( platform: string ): PlatformAdapter | null;
 }
 
-export { SourceHasNoContentError } from './source-content.js';
-export { EntrypointNotCapturedError } from './capture-export-routes.js';
-
-export class UnsupportedCapturePlatformError extends Error {}
-
 export class IncompleteCaptureError extends Error {
 	readonly result: CaptureResult;
 
@@ -321,112 +305,6 @@ export class IncompleteCaptureError extends Error {
 }
 
 const defaultDependencies: CaptureDependencies = { findAdapter };
-
-interface CaptureInventory {
-	siteMeta?: { title?: string };
-	urls?: Array< { url: string } >;
-	diagnostics?: Array< { code: DiagnosticCode; url: string; reason: string } >;
-}
-
-/** `deadline` (epoch ms) stops new downloads; media not started stays unlocalized. */
-export async function downloadCaptureSectionMedia(
-	outputDir: string,
-	urls: string[],
-	deadline?: number,
-	resolveImageOriginal?: import('../platform/types.js').Platform['resolveImageOriginal'],
-	catalogImages: string[] = [],
-): Promise< number > {
-	const pageRoutes = new Set(
-		urls.flatMap( ( url ) => {
-			try {
-				return [ normalizedUrl( url ) ];
-			} catch {
-				return [];
-			}
-		} )
-	);
-	const sectionUrls: string[] = [...catalogImages];
-	for ( const store of [
-		SectionSpecsStore.load( outputDir ),
-		SectionSpecsStore.loadMobile( outputDir ),
-	] ) {
-		for ( const url of urls ) {
-			for ( const section of store.get( url ) ?? [] ) {
-				for ( const image of [
-					...( section.images ?? [] ),
-					...( section.cells ?? [] ).flatMap( ( cell ) => ( cell.image ? [ cell.image ] : [] ) ),
-				] ) {
-					const mediaUrl = ( image.sourceUrl || image.url || '' ).trim();
-					if ( ! mediaUrl ) continue;
-					try {
-						if ( pageRoutes.has( normalizedUrl( mediaUrl ) ) ) continue;
-					} catch {
-						// Invalid media URLs are dropped by downloadSectionMedia.
-					}
-					sectionUrls.push( mediaUrl );
-				}
-			}
-		}
-	}
-	const manifestPath = join( outputDir, 'screenshots', 'manifest.json' );
-	if ( existsSync( manifestPath ) ) {
-		const manifest = JSON.parse( readFileSync( manifestPath, 'utf8' ) ) as { entries?: Record< string, ManifestEntry > };
-		for ( const [ pageUrl, entry ] of Object.entries( manifest.entries ?? {} ) ) {
-			sectionUrls.push( ...galleryFrameMediaUrls( entry.interactions?.states ?? [], pageUrl, entry.interactions?.components ) );
-		}
-	}
-
-	// Serialized documents retain every srcset candidate, not just currentSrc.
-	const documents: Array<{ path: string; url: string; css?: boolean }> = [];
-	if ( existsSync( manifestPath ) ) {
-		const manifest = JSON.parse( readFileSync( manifestPath, 'utf8' ) ) as { entries?: Record<string, ManifestEntry> };
-		for ( const [ url, entry ] of Object.entries( manifest.entries ?? {} ) ) {
-			for ( const path of new Set( [ entry.html, entry.mobileHtml, ...Object.values( entry.profiles ?? {} ).map( profile => profile.html ) ] ) ) {
-				if ( path && existsSync( join( outputDir, path ) ) ) documents.push( { path: join( outputDir, path ), url } );
-			}
-		}
-	}
-	const resourceManifestPath = join( outputDir, 'resources', 'manifest.json' );
-	if ( existsSync( resourceManifestPath ) ) {
-		const resources = JSON.parse( readFileSync( resourceManifestPath, 'utf8' ) ).resources ?? {};
-		for ( const [ url, resource ] of Object.entries( resources ) as Array<[string, { path: string; contentType: string }]> ) {
-			if ( /^text\/css/.test( resource.contentType ) && pathWithin( outputDir, resolve( outputDir, resource.path ) ) && existsSync( join( outputDir, resource.path ) ) ) {
-				documents.push( { url, path: join( outputDir, resource.path ), css: true } );
-			}
-		}
-	}
-	function* imageDocuments() {
-		// Catalog references share asset verification, reuse and source governance with page images.
-		if (catalogImages.length) yield { url: urls[0]!, html: catalogImageHtml(catalogImages) };
-		for ( const document of documents ) {
-			const text = readFileSync( document.path, 'utf8' );
-			yield { url: document.url, html: document.css ? `<style>${ text }</style>` : text };
-		}
-	}
-	// Most of this phase is verifying every captured asset, not section downloads.
-	const verificationStartedAt = Date.now();
-	const imageAssets = await captureAssets( outputDir, imageDocuments(), deadline, resolveImageOriginal );
-	process.stderr.write(
-		`[timing] asset-verification ${ Date.now() - verificationStartedAt }ms (${ imageAssets.filter( record => record.original ).length } of ${ imageAssets.length } verified)\n`
-	);
-	const recordedImageUrls = new Set( imageAssets.flatMap( record => record.source_urls ) );
-	const stubs = MediaStubStore.load( outputDir );
-	const mediaDir = join( outputDir, 'media' );
-	const seenNames = existingMediaNames( mediaDir );
-	const { downloaded } = await downloadSectionMedia( {
-		srcUrls: sectionUrls,
-		isAlreadyDone: ( url ) => recordedImageUrls.has( url ) || ! stubs.shouldAttempt( url ),
-		download: async ( url ) => {
-			if ( deadline !== undefined && Date.now() >= deadline ) return null;
-			const result = await downloadMedia( url, mediaDir, seenNames );
-			if ( result.error ) stubs.markFailure( url, result.error );
-			return result.localPath;
-		},
-		onSuccess: ( url, localPath ) => stubs.markSuccess( url, localPath ),
-	} );
-	stubs.flush();
-	return downloaded;
-}
 
 export async function captureWebsite(
 	options: CaptureOptions,
@@ -456,735 +334,39 @@ export async function captureWebsite(
 async function runCaptureWebsite(
 	options: CaptureOptions,
 	dependencies: CaptureDependencies,
-	sourceGovernors: SourceRequestGovernors
+	governors: SourceRequestGovernors
 ): Promise< CaptureResult > {
-	if ( options.acquisition !== undefined && ! [ 'browser', 'http' ].includes( options.acquisition ) ) throw new Error( 'Unknown capture acquisition mode' );
-	if ( options.acquisition === 'http' ) ( await import( './capture-http.js' ) ).validateHttpCaptureOptions( options );
-	else if ( options.http !== undefined ) throw new Error( 'HTTP capture options require HTTP acquisition' );
-	// Reject before discovery or any browser starts.
-	if ( options.referenceSample !== undefined && options.referenceSample !== 'all' && ( ! Number.isInteger( options.referenceSample ) || options.referenceSample < 1 ) ) throw new Error( "referenceSample must be a positive integer or 'all'" );
-	const referenceSample = options.referenceSample === 'all' ? undefined : options.referenceSample ?? DEFAULT_REFERENCE_SAMPLE;
-	validateRouteLimit( options.routeLimit );
-	validateRouteSelection( options.routeSelection );
-	validateProducerPackage( options.producerPackage );
-	validateTimeBudgetMs( options.timeBudgetMs );
-	validateRouteReserveMs( options.routeReserveMs );
-	validateRouteDeadlineMs( options.routeDeadlineMs );
-	if ( options.timeBudgetMs !== undefined && options.acquisition === 'http' ) throw new RangeError( 'timeBudgetMs applies to browser acquisition only' );
-	if ( options.routeReserveMs !== undefined && options.acquisition === 'http' ) throw new RangeError( 'routeReserveMs applies to browser acquisition only' );
-	validateMaxFileBytes( options.maxFileBytes );
-	validateMaxTotalBytes( options.maxTotalBytes );
-	validateMaxFiles( options.maxFiles );
-	if ( options.deviceMode !== undefined ) {
-		const { DEVICE_MODE_REQUESTS } = await import( './screenshot/device-mode.js' );
-		if ( ! DEVICE_MODE_REQUESTS.includes( options.deviceMode ) ) throw new RangeError( `deviceMode must be one of ${ DEVICE_MODE_REQUESTS.join( ', ' ) }` );
-		if ( options.acquisition === 'http' ) throw new RangeError( 'deviceMode applies to browser acquisition only' );
-	}
-	const routeLimit = options.routeLimit === 'all' ? undefined : options.routeLimit;
-	const { onProgress } = options;
-	const startedAt = Date.now();
-	const timeBudgetMs = options.timeBudgetMs ?? ( options.acquisition !== 'http' && options.routeLimit === undefined ? DEFAULT_CAPTURE_TIME_BUDGET_MS : undefined );
-	const timeBudget = timeBudgetMs === undefined ? undefined : { ...captureTimeBudgetWindow( startedAt, timeBudgetMs, options.routeReserveMs ), projectAdmission: options.routeLimit === undefined, checkpoint: options.checkpoint };
-	// One governor per source origin for every HTTP pass of this capture (#907).
-	let phase = '';
-	let phaseStartedAt = startedAt;
-	const progress = ( event: CaptureProgress ): void => {
-		const now = Date.now();
-		if ( event.phase !== phase ) {
-			phase = event.phase;
-			phaseStartedAt = now;
-		}
-		const timedEvent = {
-			...event,
-			elapsedMs: now - startedAt,
-			phaseElapsedMs: now - phaseStartedAt,
-		};
-		onProgress?.( timedEvent );
-	};
+	const config = await captureRunConfig( options );
+	const progress = new CaptureProgressClock( config.startedAt, config.onProgress );
+	const source = await resolveEntrySource( config.entry, dependencies, governors );
+	const discovered = await discoverRoutes( config.routes, source, governors, progress );
+	const plan = await selectRoutes( config.routes, source, discovered, governors );
+	progress.emit( { phase: 'capturing', current: 0, total: plan.urls.length, urls: [ ...plan.urls ] } );
+	if ( config.acquisition === 'http' ) return captureOverHttp( config, source, plan, governors, progress );
 
-	if ( options.acquisition !== 'http' ) await ( await import( './browser-kit/ensure-capture-browser.js' ) ).ensureCaptureBrowser();
-	const response = await fetchEntryDocument( await resolveEntryUrl( options.url ), sourceGovernors, { session: options.acquisition !== 'http' } );
-	// The governor already waited out Retry-After; a still-throttled entry would
-	// detect from a throttle page. Other statuses keep their browser capture.
-	if ( THROTTLE_STATUSES.has( response.status ) ) {
-		throw new Error( `entry_document_throttled: Entry document ${ response.finalUrl } is still throttled (HTTP ${ response.status }) after Retry-After` ); // failure-class: operational
-	}
-	let sourceUrl = response.finalUrl;
-	const entryHtml = response.body && response.headers
-		? decodeHtml( new Uint8Array( response.body ), response.headers.get( 'content-type' ) ?? '', { fatal: false } )
-		: '';
-	const outputDir = options.outputDir;
-	const detection = await detect( sourceUrl, { headers: response.headers, html: entryHtml } );
-	process.stderr.write( `[capture] platform detection ${ JSON.stringify( { status: response.status, ...detection } ) }\n` );
-	const adapter = dependencies.findAdapter( detection.platform );
-	if ( ! adapter )
-		throw new UnsupportedCapturePlatformError(
-			`No adapter available for platform: ${ detection.platform }`
-		);
-	const templateClusters = options.templateClusters ?? options.acquisition !== 'http';
-	const templateClustersDecision = { enabled: templateClusters, source: options.templateClusters !== undefined ? 'explicit' : 'default' };
-	if ( options.templateClusters === true && options.acquisition === 'http' ) throw new Error( 'templateClusters applies to browser acquisition only' ); // failure-class: programmer
-	const scopeDiagnostics: NonNullable<CaptureInventory['diagnostics']> = [];
-	const routeScope = await githubPagesRouteScope( sourceUrl, scopeDiagnostics ) ?? adapter.routeScope?.( sourceUrl );
-	if ( routeScope ) {
-		validateRouteScope( routeScope );
-		if ( !routeInScope( sourceUrl, routeScope ) ) throw new Error( 'Source URL is outside its adapter route scope' );
-		sourceUrl = scopedRouteKey( sourceUrl, routeScope );
-	}
-	if ( options.acquisition === 'http' && ! adapter.acquisition ) throw new UnsupportedCapturePlatformError( `Platform ${ adapter.id } has no HTTP acquisition profile` );
-
-	progress( { phase: 'discovering', url: sourceUrl } );
-	const inventory = ( await adapter.discover( sourceUrl, {
-		outputDir,
-		entryHtml,
-		resume: options.resume === true,
-	} ) ) as CaptureInventory;
-	process.stderr.write( `[timing] discovery ${ Date.now() - phaseStartedAt }ms\n` );
-	// Structured content (#1701) only feeds template-cluster derivation.
-	const contentSource = templateClusters ? adapter.structuredContent : undefined;
-	const structuredContent = contentSource ? await contentSource.enumerate( sourceUrl, { governors: sourceGovernors, inventory } ) : undefined;
-	const contentEntries = structuredContent?.entries ?? [];
-	if ( structuredContent ) process.stderr.write( `[timing] structured content ${ adapter.id }: ${ contentEntries.length } entries, ${ structuredContent.diagnostics.length } diagnostics, ${ Date.now() - phaseStartedAt }ms\n` );
-	inventory.diagnostics = [ ...scopeDiagnostics, ...( inventory.diagnostics ?? [] ), ...( structuredContent?.diagnostics ?? [] ) ];
-	const sourceRoute = documentRequestUrl( sourceUrl );
-	// Action URLs and declared runtime paths leave before the budget sees them, so they never
-	// spend, and never appear as omitted, failed or missing routes.
-	const excludedActions = new Map< string, { code: DiagnosticCode; url: string; reason: string } >();
-	const inventoryUrls = await normalizeDiscoveredRoutes( [
-		sourceUrl,
-		...contentEntries.map( entry => entry.permalink ),
-		...( contentSource ? structuredTermArchiveUrls( contentEntries, contentSource ) : [] ),
-		...( inventory.urls ?? [] )
-			.map( ( entry ) => entry.url )
-			.filter( ( url ) => {
-				if ( ! routeInScope( url, routeScope ) ) {
-					excludedActions.set( url, { code: 'route_outside_adapter_scope', url, reason: 'Route is outside the adapter-owned site route scope' } );
-					return false;
-				}
-				if ( documentRequestUrl( url ) === sourceRoute ) return false;
-				const action = platformRuntimeExclusion( url, sourceUrl, adapter.runtimePaths ) ?? actionUrlExclusion( url );
-				if ( action ) excludedActions.set( action.url, action );
-				return ! action;
-			} ),
-	].map( url => scopedRouteKey( url, routeScope ) ) );
-	// Structured content already declares each entry's canonical permalink. Do
-	// not fetch every entry merely to rediscover that identity before derivation.
-	const feedPermalinks = new Set( contentEntries.map( entry => entry.permalink ) );
-	const aliasProbe = await probeCanonicalRouteAliases( { sourceUrl, urls: inventoryUrls.filter( url => ! feedPermalinks.has( url ) ), routeScope } );
-	const aliasKeys = new Set( aliasProbe.aliases.map( ( { url } ) => documentRequestUrl( url ) ) );
-	if ( aliasProbe.aliases.length ) {
-		process.stderr.write( `[capture] canonical route aliases: ${ aliasProbe.aliases.length } of ${ inventoryUrls.length } inventory routes skipped before capture; their rel=canonical is another inventory route (${ aliasProbe.probes } server-HTML probes)\n` );
-	}
-	const prunedInventoryUrls = aliasProbe.aliases.length
-		? inventoryUrls.filter( url => ! aliasKeys.has( documentRequestUrl( url ) ) )
-		: inventoryUrls;
-	const aliasDiagnostics = aliasProbe.aliases.map( ( { url, canonicalUrl } ) => ( {
-		code: ROUTE_ALIAS_CANONICAL,
-		url: documentRequestUrl( url ),
-		reason: `Route skipped before capture: its server-HTML rel=canonical resolves to ${ documentRequestUrl( canonicalUrl ) }, another inventory route`,
-		unit: 'route' as const,
-	} ) );
-	const routeSelection = options.routeSelection ?? ( templateClusters || adapter.templateIdentity ? 'template-coverage' : undefined );
-	const provenance = captureProvenance( options, { referenceSample, routeSelection, templateClusters, timeBudgetMs } );
-	const templateGrouping = routeSelection === 'template-coverage'
-		? await groupInventoryTemplates( { contentEntries, sourceUrl, urls: prunedInventoryUrls, routeScope, styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses, outputDir, timeBudgetMs, wholeInventory: options.routeLimit === 'all' || templateClusters, governors: sourceGovernors } )
-		: undefined;
-	const navigationTargets = new Set( extractNavigationLandmarkLinks( entryHtml, sourceUrl ).map( link => normalizedUrl( link.href ) ) );
-	// Shape sub-clusters (#1805) seed their own representative and verifier.
-	let clusterRankingGroups = templateGrouping?.report
-		? templateClusterRankingGroups( templateGrouping.report.groups, structuredMemberShape( contentSource, contentEntries ) )
-		: [];
-	// Explicit count budgets select before capture observes the entry DOM. Only
-	// pay for an early render when server chrome cannot supply that priority.
-	if ( routeLimit !== undefined && prunedInventoryUrls.length > routeLimit && navigationTargets.size === 0 && options.acquisition !== 'http' ) {
-		const { renderedEntryNavigation } = await import( './entry-navigation.js' );
-		for ( const href of await renderedEntryNavigation( sourceUrl, sourceGovernors, adapter.sourceTelemetry ) ) navigationTargets.add( normalizedUrl( href ) );
-	}
-	const entryNavigationRoutes = prunedInventoryUrls.filter( url => navigationTargets.has( normalizedUrl( url ) ) );
-	// Navigation targets come first, then cluster seeds that unlock whole
-	// collections. Without clusters, navigation then representatives and spread.
-	const preferred = templateClusters
-		? rankTemplateClusterRoutes( prunedInventoryUrls, sourceUrl, clusterRankingGroups, navigationTargets, contentSource?.termName.bind( contentSource ) )
-		: [ ...entryNavigationRoutes, ...( templateGrouping?.representatives ?? [] ) ];
-	const { selected: urls, omitted } = selectRouteBudget( prunedInventoryUrls, routeLimit, preferred, timeBudget?.projectAdmission && ! options.checkpoint );
-	let templateGroups = templateGrouping?.report ? await recordTemplateSelection( outputDir, templateGrouping.report, urls, routeLimit ) : undefined;
-	const discoveryDiagnostics = [
-		...( inventory.diagnostics ?? [] ),
-		...excludedActions.values(),
-		...( templateGrouping?.diagnostic ? [ templateGrouping.diagnostic ] : [] ),
-		...aliasDiagnostics,
-		// Request identity, as the linked frontier records it, so a link to an
-		// omitted route is the same diagnostic rather than a second one.
-		...omitted.map( url => ( { code: ROUTE_OMITTED_BY_BUDGET, url: documentRequestUrl( url ), reason: routeBudgetReason( routeLimit! ) } ) ),
-	];
-	if ( omitted.length ) process.stderr.write( `[capture] route budget ${ routeLimit }: capturing ${ urls.length } of ${ urls.length + omitted.length } routes\n` );
-	progress( { phase: 'capturing', current: 0, total: urls.length, urls: [ ...urls ] } );
-	if ( options.acquisition === 'http' ) {
-		const result = await ( await import( './capture-http.js' ) ).captureHttpWebsite( { options, sourceUrl, platform: adapter, detection, routeScope, urls, startedAt, progress, title: inventory.siteMeta?.title, discoveryDiagnostics, templateGroups, templateClustersDecision, canonicalAliases: aliasProbe.aliases, governors: sourceGovernors, provenance } );
-		assertEntrypointHasContent( outputDir, options.url, sourceUrl );
-		if ( options.strict && ! result.complete ) throw new IncompleteCaptureError( result );
-		return result;
-	}
-
-	const { captureScreenshots } = await import( './screenshot/screenshotter.js' );
-	const { createReferenceCollector, priorFidelityReference } = await import( './fidelity/reference.js' );
-	const telemetryRequest = adapter.liberation?.telemetryRequest?.bind( adapter.liberation );
-	const initializePage = adapter.liberation?.loadDocument || adapter.liberation?.initScript ? async (page: import('playwright').Page): Promise<void> => {
-		if (adapter.liberation?.loadDocument) {
-			const { installSourceDocumentLoader } = await import('./source-navigation.js');
-			installSourceDocumentLoader(page, async (url, timeout) => {
-				const document = await adapter.liberation!.loadDocument!(page, url, timeout);
-				return document && { url, status: 200, headers: document.headers, body: Buffer.from(document.html) };
-			});
-		}
-		await adapter.liberation?.initScript?.(page);
-	} : undefined;
-	const reference = createReferenceCollector( outputDir, sourceUrl, urls, {
-		defer: options.deferReference,
-		// Reused routes are not navigated again: their frozen reference carries over.
-		resume: options.resume === true ? priorFidelityReference( outputDir, sourceUrl ) : undefined,
-		adapterId: adapter.id,
-		trustedOrigins: options.trustedOrigins,
-		routeScope,
-		publicUrlsOnly: true,
-		cleanupPolicy: ( await import( './source-cleanup.js' ) ).cleanupPolicy( adapter.liberation?.cleanupRules ),
-		telemetryRequest,
-		removeSelectors: adapter.liberation?.removeSelectors,
-		prepareCapture: adapter.liberation?.prepare,
-		initializePage,
-		clientErrorShellSelectors: adapter.liberation?.clientErrorShellSelectors,
-		referenceSample,
-	} );
-	// Frontier grouping shares the bounded HTTP fingerprint implementation and
-	// source governors with inventory grouping. Never use whole-inventory limits.
-	const frontierGroupingLimits = templateClusters ? templateFrontierLimits( timeBudgetMs ) : undefined;
-	const frontierOffered = new Set< string >();
-	let frontierRounds = 0;
-	let frontierRemaining = frontierGroupingLimits ? frontierRouteAllowance( frontierGroupingLimits ) : 0;
-	let frontierDeadline: number | undefined;
-	const assetQueue = new AssetAcquisitionQueue( outputDir, timeBudget?.abandonAt, adapter.resolveImageOriginal?.bind( adapter ), undefined, timeBudget?.admitUntil );
-	const catalogImages = catalogImageSources( contentEntries.map( entry => entry.product ) ).sources;
-	assetQueue.enqueueCatalog( sourceUrl, catalogImages );
-	// Deferral and post-capture derivation derive members under one contract:
-	// a member the deferral check accepts must derive after capture too.
-	const derivationContract = {
-		templateIdentity: adapter.templateIdentity,
-		styleNormalization: adapter.templateStyleNormalization,
-		rewriteDerivedMedia: adapter.liberation?.rewriteDerivedMedia?.bind( adapter.liberation ),
-		runtimeWidgetSelectors: adapter.liberation?.runtimeWidgetSelectors,
-		canonicalizeHtml: adapter.liberation?.canonicalizeHtml?.bind( adapter.liberation ),
-		runtimeStateClasses: adapter.runtimeStateClasses,
-	};
-	// Verified clusters' members leave the browser pass for derivation (#784).
-	const deferral = templateClusters && templateGrouping?.report
-		? new ( await import( './template-grouping/deferral.js' ) ).TemplateClusterDeferral( {
-				sourceUrl, outputDir, routeScope, governors: sourceGovernors,
-				...derivationContract,
-				// Light renders stop with the capture window, or the default one without a time budget.
-				deadline: timeBudget?.abandonAt ?? startedAt + DEFAULT_CAPTURE_TIME_BUDGET_MS,
-			}, () => clusterRankingGroups )
-		: undefined;
-	const aliasInventory = new Set( inventoryUrls );
-	const aliasOffered = new Set< string >();
-	const screenshotResult = await captureScreenshots( {
-		governors: sourceGovernors,
-		maxTotalBytes: options.maxTotalBytes,
-		urls,
-		routeScope,
-		runtimePaths: adapter.runtimePaths,
-		sourceTelemetry: adapter.sourceTelemetry,
-		outputDir,
-		linkedPages: options.linkedPages ?? {},
-		probeLinkedRouteAliases: async ( candidates: string[] ) => {
-			for ( const url of candidates ) aliasInventory.add( url );
-			const candidateUrls = candidates.filter( url => ! aliasOffered.has( url ) && ! actionUrlExclusion( url ) && ! platformRuntimeExclusion( url, sourceUrl, adapter.runtimePaths ) );
-			for ( const url of candidateUrls ) aliasOffered.add( url );
-			const { aliases } = await probeCanonicalRouteAliases( {
-				sourceUrl, urls: [ ...aliasInventory ], candidateUrls, routeScope,
-			}, { fetch: ( url, opts ) => safeFetch( url, { ...opts, governors: sourceGovernors } ) } );
-			aliasProbe.aliases.push( ...aliases );
-			for ( const { url, canonicalUrl } of aliases ) discoveryDiagnostics.push( {
-				code: ROUTE_ALIAS_CANONICAL, url: documentRequestUrl( url ),
-				reason: `Route skipped before capture: its server-HTML rel=canonical resolves to ${ documentRequestUrl( canonicalUrl ) }, another inventory route`,
-			} );
-			return aliases;
-		},
-		...( aliasProbe.aliases.length ? { linkedCanonicalAliases: aliasProbe.aliases } : {} ),
-		// The same budget bounds linked-page admissions, so the frontier cannot
-		// push the total past it.
-		...( routeLimit !== undefined ? { limit: routeLimit } : {} ),
-		primaryUrl: sourceUrl,
-		additionalProfiles: adapter.liberation?.additionalProfiles,
-		deviceMode: options.deviceMode ?? 'auto',
-		deviceDocumentSelection: Boolean( adapter.liberation?.documentSelection ),
-		referenceWidths: adapter.liberation?.referenceWidths,
-		declareSourceProfile: reference.declare,
-		incompleteSavedProfile: options.resume ? reference.incompleteSavedProfile : undefined,
-		captureImages: options.captureImages === true,
-		learnFluid: options.learnFluid !== false,
-		force: options.resume !== true,
-		removeSelectors: adapter.liberation?.removeSelectors,
-		initScript: initializePage,
-		clientErrorShellSelectors: adapter.liberation?.clientErrorShellSelectors,
-		probeExclusions: adapter.liberation?.probeExclusions,
-		cleanupPolicy: (await import('./source-cleanup.js')).cleanupPolicy(adapter.liberation?.cleanupRules),
-		prepareCapture: adapter.liberation?.prepare,
-		telemetryRequest,
-		resolveClientRedirect: adapter.liberation?.resolveClientRedirect,
-		beforeFluid: adapter.liberation?.beforeFluid,
-		beforeSerialize: adapter.liberation?.beforeSerialize,
-		restoreRuntimeEmoji: adapter.liberation?.runtimeEmoji?.restore,
-		observeSource: async ( ...args ) => {
-			const [ page, url ] = args;
-			if ( normalizedUrl( url ) === normalizedUrl( sourceUrl ) ) {
-				for ( const link of extractNavigationLandmarkLinks( await page.content(), url ) ) navigationTargets.add( normalizedUrl( link.href ) );
-			}
-			await reference.observe( ...args );
-		},
-		// Source evidence already renders the entrypoint. Promote its client-only
-		// menu before subsequent admissions, without opening another browser page.
-		...( templateClusters && templateGrouping?.report && frontierGroupingLimits ? {
-			groupLinkedRoutes: async ( candidates: string[] ) => {
-				const report = templateGrouping.report!;
-				const grouped = new Set( report.groups.flatMap( group => group.members ) );
-				const urls = candidates.filter( url => ! aliasProbe.aliases.some( alias => alias.url === url ) && ! grouped.has( url ) && ! frontierOffered.has( url ) && ! actionUrlExclusion( url ) && ! platformRuntimeExclusion( url, sourceUrl, adapter.runtimePaths ) ).slice( 0, frontierRemaining );
-				frontierDeadline ??= Date.now() + frontierGroupingLimits.timeBudgetMs;
-				if ( decide( TEMPLATE_DECISION_TABLE.grouping.frontierRound, { candidates: urls.length, round: frontierRounds, now: Date.now(), deadline: frontierDeadline, requiresCluster: false, hasCluster: true } ).outcome !== 'extend' ) return;
-				frontierRounds++;
-				frontierRemaining -= urls.length;
-				for ( const url of urls ) frontierOffered.add( url );
-				try {
-					const { extendTemplateGroups } = await import( './template-grouping/fingerprint.js' );
-					await extendTemplateGroups( report, {
-						sourceUrl, urls, routeScope, governors: sourceGovernors,
-						styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses,
-						limits: frontierRoundLimits( frontierGroupingLimits, urls.length, frontierDeadline, Date.now() ),
-					}, true );
-					const aliases = report.frontier?.canonicalAliases ?? [];
-					aliasProbe.aliases.push( ...aliases );
-					for ( const { url, canonicalUrl } of aliases ) discoveryDiagnostics.push( {
-						code: ROUTE_ALIAS_CANONICAL, url: documentRequestUrl( url ),
-						reason: `Route skipped before capture: its server-HTML rel=canonical resolves to ${ documentRequestUrl( canonicalUrl ) }, another inventory route`,
-					} );
-					// Rank pending work against the groups this frontier pass admitted.
-					clusterRankingGroups = templateClusterRankingGroups( report.groups, structuredMemberShape( contentSource, contentEntries ) );
-					return aliases;
-				} catch ( error ) {
-					process.stderr.write( `[template-groups] frontier grouping unavailable: ${ error instanceof Error ? error.message : String( error ) }\n` );
-				}
-			},
-		} : {} ),
-		...( timeBudget?.projectAdmission || templateClusters ? {
-			prioritizePendingRoutes: ( pending: string[] ) => {
-				if ( templateClusters ) return rankTemplateClusterRoutes( pending, sourceUrl, clusterRankingGroups, navigationTargets, contentSource?.termName.bind( contentSource ) );
-				const pendingRoutes = new Set( pending );
-				const promoted = [ ...prunedInventoryUrls.filter( url => navigationTargets.has( normalizedUrl( url ) ) ), ...( templateGrouping?.representatives ?? [] ) ].filter( url => pendingRoutes.has( url ) );
-				const promotedRoutes = new Set( promoted );
-				return [ ...promotedRoutes, ...pending.filter( url => ! promotedRoutes.has( url ) ) ];
-			},
-		} : {} ),
-		// Memory admission reserves for what a route opens: bounded samples
-		// leave most routes without fresh reference pages.
-		...( options.deferReference ? { referenceSampleUrls: [] } : reference.sampledSourceUrls ? { referenceSampleUrls: reference.sampledSourceUrls } : {} ),
-		// A menu link the source redirects lands on its target: that page is the
-		// navigation destination, so it keeps the navigation link's priority.
-		onRouteAlias: ( url: string, target: string ) => {
-			if ( navigationTargets.has( normalizedUrl( url ) ) ) navigationTargets.add( normalizedUrl( target ) );
-			reference.alias( url, target );
-		},
-		withdrawSourceProfile: reference.withdraw,
-		...( adapter.liberation?.canonicalizeHtml
-			? { canonicalizeHtml: adapter.liberation.canonicalizeHtml.bind( adapter.liberation ) }
-			: {} ),
-		...( adapter.liberation?.responsiveImages
-			? { collectResponsiveImages: adapter.liberation.responsiveImages.bind( adapter.liberation ) }
-			: {} ),
-		publicUrlsOnly: true,
-		...( timeBudget ? { timeBudget: { ...timeBudget, assetBacklog: () => assetQueue.backlog() } } : {} ),
-		...( options.routeDeadlineMs !== undefined ? { routeDeadlineMs: options.routeDeadlineMs } : {} ),
-		onProgress: ( current, total, url ) => progress( { phase: 'capturing', current, total, url } ),
-		onRouteCaptured: ( url, documents, stored, interactions, profiles ) => {
-			assetQueue.enqueueRoute( url, documents, stored );
-			deferral?.routeCaptured( url, documents[ 0 ], interactions, profiles );
-		},
-		...( deferral ? {
-			deferRoute: ( url: string ) => deferral.defers( url ),
-			pendingRoute: ( url: string ) => deferral.pending( url ),
-			waitForPendingRoute: () => deferral.waitForCheck(),
-		} : {} ),
-	} );
-	await assetQueue.drain();
-	process.stderr.write(
-		`[timing] browser-capture ${ screenshotResult.durationMs }ms (${ screenshotResult.captured } captured, ${ screenshotResult.failed } failed)\n`
-	);
-	progress( { phase: 'media', current: screenshotResult.captured, total: screenshotResult.urls.length } );
-	const mediaStartedAt = Date.now();
-	const downloadedSectionMedia = sourceGovernors.forOrigin( sourceUrl ).blockedClient ? 0 : await downloadCaptureSectionMedia( outputDir, screenshotResult.urls, timeBudget?.abandonAt, adapter.resolveImageOriginal?.bind( adapter ), catalogImages );
-	process.stderr.write(
-		`[timing] section-media ${ Date.now() - mediaStartedAt }ms (${ downloadedSectionMedia } downloaded)\n`
-	);
-
-	// Phase 1 of #784: derive every ungated member of a verified multi-member
-	// cluster from its representative's captured document. Enabled by
-	// (`templateClusters`), bounded by TEMPLATE_CLUSTER_LIMITS, and recorded in
-	// `template-clusters.json` next to `website/`. Derived entries become
-	// ordinary manifest entries before export, so export needs no second input
-	// kind. Any failure degrades to the pre-derivation state: the member keeps
-	// its `route_omitted_by_budget` diagnostic.
-	const budgetHttp = { acquired: [] as string[], diagnostics: [] as RouteDiagnostic[] };
-	const acquireRemaining = async ( escalations: readonly import('./template-grouping/fallback.js').EscalatedMember[] ) => {
-		const { ManifestQueue } = await import( './screenshot/manifest-queue.js' );
-		const { acquireEscalatedMembers } = await import( './template-grouping/fallback.js' );
-		const queue = new ManifestQueue( join( outputDir, 'screenshots', 'manifest.json' ) );
-		await queue.init();
-		const escalationIdentities = new Set( escalations.map( member => normalizedUrl( member.url ) ) );
-		const omissions = timeBudget ? dedupeRouteInventory( [
-			...( screenshotResult.routeDiagnostics ?? [] ),
-			...( screenshotResult.linkedPageCoverage?.diagnostics ?? [] ),
-		].filter( row => row.code === ROUTE_OMITTED_BY_BUDGET || row.code === 'linked_page_budget_exhausted' ).map( row => row.url ) )
-			.filter( url => ! escalationIdentities.has( normalizedUrl( url ) ) && ! queue.getEntry( url )?.html ) : [];
-		try {
-			const fallback = await acquireEscalatedMembers( {
-				outputDir, sourceUrl, routeScope, profile: adapter.acquisition!, governors: sourceGovernors, queue,
-				members: [ ...escalations, ...omissions.map( url => ( { url, gate: ROUTE_OMITTED_BY_BUDGET, reason: 'browser admission closed' } ) ) ],
-				navigationTargets,
-				clusterMemberUrls: new Set( clusterRankingGroups.filter( group => group.size > 2 ).flatMap( group => group.members.map( normalizedUrl ) ) ),
-				maxTotalBytes: options.maxTotalBytes,
-				runtimeRenderBudgetMs: runtimeRenderBudgetMs( options.timeBudgetMs ),
-			} );
-			budgetHttp.acquired.push( ...fallback.acquired.filter( url => ! escalationIdentities.has( normalizedUrl( url ) ) ) );
-			budgetHttp.diagnostics.push( ...budgetHttp.acquired.map( url => ( {
-				code: ROUTE_TEMPLATE_ESCALATED, url, reason: `browser admission closed; captured through governed HTTP acquisition (${ adapter.acquisition!.id })`,
-				unit: 'route' as const, severity: 'warning' as const,
-			} ) ) );
-			budgetHttp.diagnostics.push( ...fallback.diagnostics );
-			// Cluster receipts count only escalations, not unrelated budget omissions.
-			return { ...fallback, diagnostics: [], acquired: fallback.acquired.filter( url => escalationIdentities.has( normalizedUrl( url ) ) ) };
-		} finally {
-			await queue.flush();
-		}
-	};
-	const derivedTemplateClusters = ! sourceGovernors.forOrigin( sourceUrl ).blockedClient && templateClusters && templateGrouping?.report
-		? await deriveTemplateClusterMembers( {
-				contentEntries,
-				contentSource,
-				sourceUrl,
-				outputDir,
-				report: templateGrouping.report,
-				...derivationContract,
-				routeScope,
-				timeBudgetMs: options.timeBudgetMs,
-				deadline: timeBudget?.abandonAt,
-				frontierUrls: screenshotResult.linkedPageCoverage?.requiredUrls ?? [],
-				aliasUrls: new Set( aliasProbe.aliases.map( alias => normalizedUrl( alias.url ) ) ),
-				governors: sourceGovernors,
-				maxTotalBytes: options.maxTotalBytes,
-				resolveImageOriginal: adapter.resolveImageOriginal?.bind( adapter ),
-				acquisition: adapter.acquisition,
-				deferral,
-				acquireRemaining,
-			} )
-		: undefined;
-	await deferral?.close();
-	if ( templateGrouping?.report?.frontier ) {
-		templateGroups = await recordTemplateSelection( outputDir, templateGrouping.report, urls, routeLimit );
-	}
-	if ( derivedTemplateClusters ) {
-		process.stderr.write(
-			`[template-clusters] ${ derivedTemplateClusters.summary.derived } derived, ${ derivedTemplateClusters.summary.escalated } escalated (${ derivedTemplateClusters.summary.httpAcquired } HTTP-acquired), ${ derivedTemplateClusters.summary.unavailable } unavailable, ${ Date.now() - mediaStartedAt }ms\n`
-		);
-	}
-
-	// Without template grouping there are still browser-budget omissions to acquire.
-	if ( decide( TEMPLATE_DECISION_TABLE.fallback.stage, {
-		blockedClient: Boolean( sourceGovernors.forOrigin( sourceUrl ).blockedClient ), acquisition: Boolean( adapter.acquisition ),
-		escalations: 0, sharedPass: true, derivationRan: Boolean( derivedTemplateClusters ), timeBudget: Boolean( timeBudget ),
-	} ).outcome === 'run-budget-omissions' ) {
-		const fallback = await acquireRemaining( [] );
-		budgetHttp.diagnostics.push( ...fallback.diagnostics );
-	}
-
+	const pass = await runBrowserPass( config.browser, source, plan, governors, progress );
+	const mediaStartedAt = await collectSectionMedia( config.media, source, pass, governors, progress );
+	const derivation = await deriveTemplateRoutes( config.derivation, source, plan, pass, governors, mediaStartedAt );
 	const exportStartedAt = Date.now();
-	progress( { phase: 'finalizing', current: screenshotResult.captured, total: screenshotResult.urls.length } );
-	const failuresPath = join( outputDir, 'screenshots', 'failures.json' );
-	const failures = existsSync( failuresPath )
-		? ( JSON.parse( readFileSync( failuresPath, 'utf8' ) ) as Array< {
-				url: unknown;
-				error: unknown;
-		  } > )
-		: [];
-	// One diagnostic per budget-omitted or action-excluded route: initial
-	// inventory selection refused it, or the linked frontier did.
-	const initialRefusals = new Set( discoveryDiagnostics
-		.filter( row => row.code === ROUTE_OMITTED_BY_BUDGET || row.code === ROUTE_EXCLUDED_ACTION_URL )
-		.map( row => `${ row.code } ${ row.url }` ) );
-	const linkedDiagnostics = ( screenshotResult.linkedPageCoverage?.diagnostics ?? [] ).filter( row =>
-		! initialRefusals.has( `${ row.code } ${ row.url }` ) );
-	// A derived route is no longer omitted by budget: it shipped as a
-	// template-cluster derivative, so its omission row is replaced by the
-	// derivation's own loss row (`route_template_derived`).
-	const derivedUrls = new Set( [ ...derivedTemplateClusters?.summary.derivedUrls ?? [], ...derivedTemplateClusters?.summary.httpAcquiredUrls ?? [], ...budgetHttp.acquired ] );
-	const derivedIdentities = new Set( [ ...derivedUrls ].map( normalizedUrl ) );
-	// A confirmed canonical alias is held by its canonical route, never omitted.
-	const aliasIdentities = new Set( aliasProbe.aliases.map( alias => normalizedUrl( alias.url ) ) );
-	const blockedClient = sourceGovernors.forOrigin( sourceUrl ).blockedClient;
-	// Frontier timeouts and late-pass refusals are capture-budget omissions too.
-	// Keep the first explanation per document, regardless of which stage found
-	// it or which slash spelling it used; derived documents keep no omission.
-	const budgetRows = new Set< string >();
-	// A deferred route derivation did not produce stays a missing route.
-	const underived = ( screenshotResult.deferredUrls ?? [] ).filter( url => ! derivedIdentities.has( normalizedUrl( url ) ) ).map( url => ( {
-		code: ROUTE_OMITTED_BY_BUDGET, url: documentRequestUrl( url ),
-		reason: 'deferred from browser capture to template-cluster derivation, which did not produce it (see template-clusters.json)',
-	} ) );
-	const captureDiagnostics = [
-		...discoveryDiagnostics, ...( screenshotResult.routeDiagnostics ?? [] ), ...linkedDiagnostics,
-		...( derivedTemplateClusters?.diagnostics ?? [] ), ...underived, ...budgetHttp.diagnostics,
-	].map( row => row.code === 'linked_page_budget_exhausted' ? { ...row, code: ROUTE_OMITTED_BY_BUDGET } : row )
-		.filter( row => {
-			if ( row.code !== ROUTE_OMITTED_BY_BUDGET ) return true;
-			const identity = normalizedUrl( row.url );
-			if ( derivedIdentities.has( identity ) || aliasIdentities.has( identity ) || budgetRows.has( identity ) ) return false;
-			budgetRows.add( identity );
-			return true;
-		} );
-	const summary = {
-		// Same route set `captured`, `skipped` and `failed` are counted over.
-		routesDiscovered: screenshotResult.urls.length - ( screenshotResult.routeDiagnostics ?? [] ).filter( row => row.code === ROUTE_OMITTED_BY_BUDGET ).length,
-		routesCaptured: screenshotResult.captured + ( derivedTemplateClusters?.summary.derived ?? 0 ) + ( derivedTemplateClusters?.summary.httpAcquired ?? 0 ) + budgetHttp.acquired.length,
-		routesSkipped: screenshotResult.skipped,
-		routesPending: captureDiagnostics.filter(row => row.code === 'route_capture_pending').length,
-		sourceRequests: sourceGovernors.stats(),
-		...(blockedClient ? { resumable: true, stopReason: blockedClient.code } : {}),
-		routesFailed: screenshotResult.failed,
-		routesOmitted: budgetOmittedRoutes( captureDiagnostics ).length,
-		...( derivedTemplateClusters ? { routesDerived: derivedTemplateClusters.summary.derived } : {} ),
-		durationMs: screenshotResult.durationMs,
-		...( screenshotResult.deviceMode ? { deviceMode: screenshotResult.deviceMode.mode } : {} ),
-		...( screenshotResult.deviceMode?.routes ? { dualRoutes: screenshotResult.deviceMode.routes.dual.length } : {} ),
-	};
-	// Export writes reused pages too. Decide only after capture so even the last
-	// new route can progress without holding reserve for earlier runs' pages.
-	let exportPending = false;
-	if ( options.checkpoint && timeBudget && ( timeBudget.routeReserveMs ?? 0 ) > 0 ) {
-		// Read the export's manifest, including retained entries from earlier runs.
-		const manifest = JSON.parse( readFileSync( screenshotResult.manifestPath, 'utf8' ) ) as { entries: Record< string, ManifestEntry > };
-		const exportRoutes = Object.entries( manifest.entries ).filter( ( [ url, entry ] ) => {
-			if ( new URL( url ).origin !== new URL( sourceUrl ).origin || ! routeInScope( url, routeScope ) ||
-				! entry.html || entry.redirectedTo || entry.externalRedirect || entry.sourceAbsentStatus ) return false;
-			const htmlPath = resolve( outputDir, entry.html );
-			return pathWithin( outputDir, htmlPath ) && existsSync( htmlPath );
-		} ).length;
-		exportPending = exportRoutes * timeBudget.routeReserveMs! > timeBudget.abandonAt - Date.now();
-	}
-	if ( options.checkpoint && ( exportPending || captureDiagnostics.some( row => row.code === 'route_capture_skipped_budget' ) ) ) {
-		const entrypointCaptured = screenshotResult.captured + screenshotResult.skipped > 0 &&
-			! missingRoutes( captureDiagnostics ).some( row => normalizedUrl( row.url ) === normalizedUrl( sourceUrl ) );
-		const captureReceiptPath = join( outputDir, 'capture-checkpoint.json' );
-		const result: CaptureResult = {
-			captureReceiptPath, outputDir, checkpoint: true, resumable: true, exportPending,
-			summary: { ...summary, complete: false, entrypointCaptured },
-			complete: false, entrypointCaptured,
-			missingRoutes: missingRoutes( captureDiagnostics ), failures,
-			discoveryDiagnostics: captureDiagnostics, unresolvedAnchors: [],
-			provenance: { provider: 'data-liberation/browser-capture', platform: detection.platform },
-			...( screenshotResult.deviceMode ? { deviceMode: screenshotResult.deviceMode } : {} ),
-			...( screenshotResult.sharedChrome ? { sharedChrome: screenshotResult.sharedChrome } : {} ),
-		};
-		writeFileSync( captureReceiptPath, `${ JSON.stringify( result, null, 2 ) }\n` );
-		progress( { phase: 'complete', current: screenshotResult.captured + screenshotResult.skipped, total: screenshotResult.urls.length } );
-		// A refusal after the entrypoint truncates the capture like a spent
-		// budget: the receipt carries the evidence and the partial site ships.
-		if ( blockedClient && ! entrypointCaptured ) throw blockedClient; // failure-class: operational
-		return result;
-	}
-	const { exportWebsiteCapture } = await import( './capture-export.js' );
-	const { precollectCapturedRoutes } = await import( './capture-export-parallel.js' );
-	const exportOptions: import( './capture-export.js' ).ExportCaptureOptions = {
-		...( contentSource && contentEntries.length ? { structuredContent: { source: contentSource, entries: contentEntries, categories: structuredContent?.categories, brands: structuredContent?.brands } } : {} ),
-		outputDir,
-		sourceUrl,
-		platform: detection.platform,
-		nonContentAttributes: adapter.nonContentAttributes,
-		canonicalizeHtml: adapter.liberation?.canonicalizeHtml?.bind( adapter.liberation ),
-		routeScope,
-		resolveDocumentSelection: adapter.liberation?.documentSelection,
-		...( screenshotResult.deviceMode ? { deviceMode: screenshotResult.deviceMode.mode } : {} ),
-		title: inventory.siteMeta?.title,
-		summary,
-		canonicalAliases: aliasProbe.aliases,
-		failures,
-		discoveryDiagnostics: captureDiagnostics,
-		limits: captureExportLimits( options ),
-		provenance,
-		imageRenditionDocuments: reference.readyDocuments(),
-	};
-	const precollected = await precollectCapturedRoutes( exportOptions );
-	let captureReceiptPath: string;
-	try {
-		captureReceiptPath = exportWebsiteCapture( { ...exportOptions, ...( precollected ? { precollectedRoutes: precollected.routes } : {} ) } );
-	} finally {
-		precollected?.release();
-	}
-	process.stderr.write( `[timing] export ${ Date.now() - exportStartedAt }ms\n` );
-	assertEntrypointHasContent( outputDir, options.url, sourceUrl );
-	const previewStartedAt = Date.now();
-	// A portable homepage preview is a deliverable, not optional capture evidence.
-	// Its failure must not turn an otherwise usable website into a failed capture.
-	const { captureSitePreview } = await import( './site-preview.js' );
-	let preview;
-	try {
-		preview = { status: 'captured', ...await captureSitePreview( join( outputDir, 'website' ) ) };
-	} catch ( error ) {
-		preview = { status: 'failed', reason: error instanceof Error ? error.message : String( error ) };
-	}
-	const receipt = JSON.parse( readFileSync( captureReceiptPath, 'utf8' ) );
-	receipt.source.detection = detection;
-	receipt.preview = preview;
-	receipt.reference = { status: options.deferReference ? 'pending' : 'complete' };
-	receipt.templateClustersDecision = templateClustersDecision;
-	if ( templateGroups ) receipt.templateGroups = templateGroups;
-	if ( derivedTemplateClusters ) {
-		receipt.templateClusters = derivedTemplateClusters.receiptSummary;
-		// Next to `website/`, like template-groups.json: evidence of what was
-		// derived and on what cluster verdict, hashed into the fidelity reference.
-		( await import( './template-grouping/transplant.js' ) ).writeTemplateClusters( outputDir, derivedTemplateClusters.receipt );
-	}
-	if ( screenshotResult.deviceMode ) receipt.deviceMode = screenshotResult.deviceMode;
-	if ( screenshotResult.sharedChrome ) receipt.sharedChrome = screenshotResult.sharedChrome;
-	if ( adapter.engagementStats && ! blockedClient ) {
-		const engagementStartedAt = Date.now();
-		if ( timeBudget && engagementStartedAt >= timeBudget.abandonAt ) process.stderr.write( '[budget] engagement stats skipped: capture time budget spent\n' );
-		else {
-			const reading = await adapter.engagementStats( [ ...screenshotResult.urls, ...derivedUrls ], { deadline: timeBudget?.abandonAt } ).catch( () => undefined );
-			if ( reading && ( reading.pages.length || reading.unavailable.length ) ) {
-				receipt.engagementStats = ( await import( './engagement-stats.js' ) ).engagementStatsRecord( reading, new Date( engagementStartedAt ).toISOString() );
-			}
-			process.stderr.write( `[timing] engagement-stats ${ Date.now() - engagementStartedAt }ms (${ reading?.pages.length ?? 0 } read)\n` );
-		}
-	}
-	writeFileSync( captureReceiptPath, `${ JSON.stringify( receipt, null, 2 ) }\n` );
-	process.stderr.write( `[timing] homepage-preview ${ Date.now() - previewStartedAt }ms\n` );
-	const unresolvedAnchors = readUnresolvedAnchors( outputDir );
-	// Diagnosed dynamic pages need causal evidence, not an author-authored site
-	// recipe. Discovery remains explicit untranslated evidence until a portable
-	// implementation passes the independent source fidelity gate.
-	// It revisits the live source, so once the time budget is spent it is skipped:
-	// the caller's remaining headroom belongs to finishing the artifact.
-	const behaviorStartedAt = Date.now();
-	if ( timeBudget && behaviorStartedAt >= timeBudget.abandonAt ) process.stderr.write( '[budget] behavior discovery skipped: capture time budget spent\n' );
-	else await ( await import( './behavior-discovery.js' ) ).discoverCapturedBehavior( outputDir );
-	process.stderr.write( `[timing] behavior-discovery ${ Date.now() - behaviorStartedAt }ms\n` );
-	const finalSummary = withExportDroppedRoutes( summary, receipt.discoveryDiagnostics );
-	const complete =
-		! blockedClient &&
-		finalSummary.routesFailed === 0 &&
-		! hasUncapturedProfiles( receipt.discoveryDiagnostics ) &&
-		! ( receipt.sourceProfile?.documentSelection?.routes ?? [] ).some( ( route: { missing?: string[] } ) => ( route.missing?.length ?? 0 ) > 0 ) &&
-		// Budget omission is the caller's scope choice, and neither an action URL
-		// nor a non-document resource is a page (see `budgetOmittedRoutes`,
-		// `actionUrlExclusion`, `NON_DOCUMENT_URL`); links to them carry their own reason.
-		! linkedDiagnostics.some( row => row.code !== ROUTE_OMITTED_BY_BUDGET && row.code !== ROUTE_EXCLUDED_ACTION_URL && row.code !== NON_DOCUMENT_URL ) &&
-		unresolvedAnchors.every( ( anchor ) => anchor.reason !== 'target route was not captured' );
-	const result: CaptureResult = {
-		captureReceiptPath,
-		reference: { status: options.deferReference ? 'pending' : 'complete' },
-		outputDir,
-		...(blockedClient ? { resumable: true } : {}),
-		summary: { ...finalSummary, complete, entrypointCaptured: true },
-		complete,
-		entrypointCaptured: true,
-		missingRoutes: missingRoutes( receipt.discoveryDiagnostics ),
-		failures,
-		discoveryDiagnostics: captureDiagnostics,
-		unresolvedAnchors,
-		provenance: { provider: 'data-liberation/browser-capture', platform: detection.platform },
-		...( screenshotResult.deviceMode ? { deviceMode: screenshotResult.deviceMode } : {} ),
-		...( screenshotResult.sharedChrome ? { sharedChrome: screenshotResult.sharedChrome } : {} ),
-	};
-	// Inside website/, so the findings travel with the artifact and the
-	// fidelity reference hashes them with the rest of the capture.
-	writeSourceFindings( outputDir, { ...result, discoveryDiagnostics: receipt.discoveryDiagnostics ?? [] } );
-	recordFinalWebsiteSize( outputDir, captureReceiptPath );
-	const referenceStartedAt = Date.now();
-	reference.requireUrls(screenshotResult.linkedPageCoverage?.requiredUrls ?? screenshotResult.urls);
-	reference.finalize( captureReceiptPath );
-	process.stderr.write( `[timing] reference-finalize ${ Date.now() - referenceStartedAt }ms\n` );
-	progress( { phase: 'complete', current: urls.length, total: urls.length } );
-
-	if ( options.strict && ! complete ) throw new IncompleteCaptureError( result );
+	progress.emit( { phase: 'finalizing', current: pass.screenshotResult.captured, total: pass.screenshotResult.urls.length } );
+	const outcome = summarizeCapture( config.completion, source, plan, pass, derivation, governors );
+	const checkpoint = checkpointCapture( config.completion, source, pass, outcome, progress );
+	if ( checkpoint ) return checkpoint;
+	const exported = await exportSite( config.completion, source, plan, pass, derivation, outcome, config.templateClustersDecision, exportStartedAt );
+	const result = await finalizeCapture( config.completion, source, plan, pass, outcome, exported, progress );
+	if ( config.strict && ! result.complete ) throw new IncompleteCaptureError( result ); // failure-class: operational
 	return result;
 }
 
-
-/**
- * Fetch the entry document. With `session`, the entry URL's own session is
- * harvested first: a tokenized link may set it on a redirect that drops the
- * token, and every later step continues from the redirected URL.
- */
-export async function fetchEntryDocument( url: string, governors: SourceRequestGovernors, options: { session: boolean } ): ReturnType< typeof safeFetch > {
-	if ( options.session ) await establishSourceSession( url, { publicUrlsOnly: true, governors } );
-	const entryFetchOptions = {
-		timeoutMs: 10_000,
-		governors,
-		headersForOrigin: async ( origin: string ) => {
-			const cookie = await sourceSessionCookieHeader( origin );
-			return cookie ? { Cookie: cookie } : undefined;
-		},
-	};
-	const fetchEntry = ( entryUrl: string ) => safeFetch( entryUrl, entryFetchOptions ).catch( async error => {
-		if ( await completeSourceTlsChain( entryUrl, error ) ) return safeFetch( entryUrl, entryFetchOptions );
-		throw error; // failure-class: operational
+/** `acquisition: 'http'`: the plan's routes acquired as server HTML, no browser. */
+async function captureOverHttp( config: CaptureRunConfig, source: EntrySource, plan: RoutePlan, governors: SourceRequestGovernors, progress: CaptureProgressClock ): Promise< CaptureResult > {
+	const { captureHttpWebsite } = await import( './capture-http.js' );
+	const result = await captureHttpWebsite( {
+		options: config.http, sourceUrl: source.sourceUrl, platform: source.adapter, detection: source.detection, routeScope: source.routeScope,
+		urls: plan.urls, startedAt: config.startedAt, progress: progress.emit, title: plan.title, discoveryDiagnostics: plan.discoveryDiagnostics,
+		templateGroups: plan.templateGroups, templateClustersDecision: config.templateClustersDecision, canonicalAliases: plan.aliases, governors, provenance: plan.provenance,
 	} );
-	return fetchEntry( url ).catch( async error => {
-		const insecure = httpFallbackUrl( url, error );
-		if ( ! insecure ) throw error; // failure-class: operational
-		// Capture continues from the HTTP address, as if it had been entered.
-		// HTTP that redirects back to the broken HTTPS reports the original failure.
-		return fetchEntry( insecure ).catch( () => { throw error; } ); // failure-class: operational
-	} );
-}
-
-/**
- * Node error codes for an HTTPS certificate that fails verification. A bare
- * domain is entered as HTTPS, and many shared hosts serve the host's own
- * certificate for a customer domain whose site works over HTTP.
- */
-const CERTIFICATE_FAILURES = new Set( [
-	'ERR_TLS_CERT_ALTNAME_INVALID',
-	'CERT_HAS_EXPIRED',
-	'CERT_NOT_YET_VALID',
-	'DEPTH_ZERO_SELF_SIGNED_CERT',
-	'SELF_SIGNED_CERT_IN_CHAIN',
-	'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
-	'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
-] );
-
-/** The `http:` form of an HTTPS entry URL whose certificate failed verification. */
-function httpFallbackUrl( url: string, failure: unknown ): string | undefined {
-	const parsed = new URL( url );
-	if ( parsed.protocol !== 'https:' ) return undefined;
-	let cause = failure;
-	for ( let i = 0; i < 5 && cause && typeof cause === 'object'; i++ ) {
-		if ( CERTIFICATE_FAILURES.has( String( ( cause as NodeJS.ErrnoException ).code ) ) ) {
-			parsed.protocol = 'http:';
-			return parsed.href;
-		}
-		cause = ( cause as Error ).cause;
-	}
-	return undefined;
-}
-
-
-function readUnresolvedAnchors( outputDir: string ): UnresolvedAnchor[] {
-	const diagnosticsPath = join( outputDir, 'diagnostics.json' );
-	if ( ! existsSync( diagnosticsPath ) ) return [];
-	try {
-		const diagnostics = JSON.parse( readFileSync( diagnosticsPath, 'utf8' ) ) as {
-			unresolvedAnchors?: UnresolvedAnchor[];
-		};
-		return Array.isArray( diagnostics.unresolvedAnchors ) ? diagnostics.unresolvedAnchors : [];
-	} catch {
-		return [];
-	}
+	assertEntrypointHasContent( config.completion.outputDir, config.completion.entryUrl, source.sourceUrl );
+	if ( config.strict && ! result.complete ) throw new IncompleteCaptureError( result ); // failure-class: operational
+	return result;
 }

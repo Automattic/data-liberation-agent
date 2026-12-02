@@ -10,7 +10,7 @@ import {
 } from './browser-kit.js';
 import { captureScreenshots } from '../screenshot/screenshotter.js';
 import { downloadMedia } from '../media-fetch/media.js';
-import { fetchEntryDocument } from '../capture.js';
+import { fetchEntryDocument } from '../capture/entry-source.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
 
 // validateOutputDir rejects paths outside cwd, so outputDirs live under a

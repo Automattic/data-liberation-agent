@@ -33,7 +33,9 @@ const browserCapture = vi.hoisted(() =>
 );
 vi.mock('./screenshot/screenshotter.js', () => ({ captureScreenshots: browserCapture }));
 
-import { captureWebsite, IncompleteCaptureError, SourceHasNoContentError, UnsupportedCapturePlatformError } from './capture.js';
+import { captureWebsite, IncompleteCaptureError } from './capture.js';
+import { SourceHasNoContentError } from './source-content.js';
+import { UnsupportedCapturePlatformError } from './capture/entry-source.js';
 import { safeFetch } from './media-fetch/safe-fetch.js';
 import { discoverTenantHandle } from '../adapters/tenant-handle.js';
 

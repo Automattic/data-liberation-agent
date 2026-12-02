@@ -1,0 +1,137 @@
+/**
+ * Template-derivation phase: routes the browser pass did not render.
+ *
+ * Phase 1 of #784: derive every ungated member of a verified multi-member
+ * cluster from its representative's captured document. Enabled by
+ * (`templateClusters`), bounded by TEMPLATE_CLUSTER_LIMITS, and recorded in
+ * `template-clusters.json` next to `website/`. Derived entries become
+ * ordinary manifest entries before export, so export needs no second input
+ * kind. Any failure degrades to the pre-derivation state: the member keeps
+ * its `route_omitted_by_budget` diagnostic.
+ *
+ * Escalated members and browser-budget omissions go through the governed HTTP
+ * fallback (`template-grouping/fallback.ts`); without template grouping there
+ * are still browser-budget omissions to acquire.
+ */
+import { join } from 'node:path';
+import type { RouteDiagnostic } from '../capture-export-routes.js';
+import { dedupeRouteInventory, ROUTE_OMITTED_BY_BUDGET } from '../route-budget.js';
+import type { SourceRequestGovernors } from '../source-request-governor.js';
+import { decide, runtimeRenderBudgetMs, TEMPLATE_DECISION_TABLE } from '../template-grouping/decisions.js';
+import { deriveTemplateClusterMembers, recordTemplateSelection, ROUTE_TEMPLATE_ESCALATED } from '../template-grouping/derivation.js';
+import type { EscalatedMember } from '../template-grouping/fallback.js';
+import { normalizedUrl } from '../url/route-key.js';
+import type { BrowserPass } from './browser-pass.js';
+import type { DerivationConfig } from './config.js';
+import type { EntrySource } from './entry-source.js';
+import type { RoutePlan } from './route-plan.js';
+
+/** Budget-omitted routes the HTTP fallback acquired outside any cluster. */
+export interface BudgetHttpAcquisition {
+	acquired: string[];
+	diagnostics: RouteDiagnostic[];
+}
+
+export interface TemplateDerivation {
+	derived?: Awaited< ReturnType< typeof deriveTemplateClusterMembers > >;
+	budgetHttp: BudgetHttpAcquisition;
+	/** Receipt counts from template grouping, re-recorded when the frontier extended it. */
+	templateGroups: RoutePlan['templateGroups'];
+}
+
+interface FallbackInput {
+	config: DerivationConfig;
+	source: EntrySource;
+	plan: RoutePlan;
+	pass: BrowserPass;
+	governors: SourceRequestGovernors;
+	budgetHttp: BudgetHttpAcquisition;
+}
+
+/**
+ * Acquire escalated cluster members plus browser-budget omissions over HTTP.
+ * Budget omissions land in `budgetHttp`; the returned result carries only the
+ * escalations, so cluster receipts count only escalations.
+ */
+async function acquireRemaining( { config, source, plan, pass, governors, budgetHttp }: FallbackInput, escalations: readonly EscalatedMember[] ) {
+	const { outputDir, timeBudget } = config;
+	const { screenshotResult } = pass;
+	const { adapter } = source;
+	const { ManifestQueue } = await import( '../screenshot/manifest-queue.js' );
+	const { acquireEscalatedMembers } = await import( '../template-grouping/fallback.js' );
+	const queue = new ManifestQueue( join( outputDir, 'screenshots', 'manifest.json' ) );
+	await queue.init();
+	const escalationIdentities = new Set( escalations.map( member => normalizedUrl( member.url ) ) );
+	const omissions = timeBudget ? dedupeRouteInventory( [
+		...( screenshotResult.routeDiagnostics ?? [] ),
+		...( screenshotResult.linkedPageCoverage?.diagnostics ?? [] ),
+	].filter( row => row.code === ROUTE_OMITTED_BY_BUDGET || row.code === 'linked_page_budget_exhausted' ).map( row => row.url ) )
+		.filter( url => ! escalationIdentities.has( normalizedUrl( url ) ) && ! queue.getEntry( url )?.html ) : [];
+	try {
+		const fallback = await acquireEscalatedMembers( {
+			outputDir, sourceUrl: source.sourceUrl, routeScope: source.routeScope, profile: adapter.acquisition!, governors, queue,
+			members: [ ...escalations, ...omissions.map( url => ( { url, gate: ROUTE_OMITTED_BY_BUDGET, reason: 'browser admission closed' } ) ) ],
+			navigationTargets: plan.navigationTargets,
+			clusterMemberUrls: new Set( plan.clusterRankingGroups.filter( group => group.size > 2 ).flatMap( group => group.members.map( normalizedUrl ) ) ),
+			maxTotalBytes: config.maxTotalBytes,
+			runtimeRenderBudgetMs: runtimeRenderBudgetMs( config.requestedTimeBudgetMs ),
+		} );
+		budgetHttp.acquired.push( ...fallback.acquired.filter( url => ! escalationIdentities.has( normalizedUrl( url ) ) ) );
+		budgetHttp.diagnostics.push( ...budgetHttp.acquired.map( url => ( {
+			code: ROUTE_TEMPLATE_ESCALATED, url, reason: `browser admission closed; captured through governed HTTP acquisition (${ adapter.acquisition!.id })`,
+			unit: 'route' as const, severity: 'warning' as const,
+		} ) ) );
+		budgetHttp.diagnostics.push( ...fallback.diagnostics );
+		// Cluster receipts count only escalations, not unrelated budget omissions.
+		return { ...fallback, diagnostics: [], acquired: fallback.acquired.filter( url => escalationIdentities.has( normalizedUrl( url ) ) ) };
+	} finally {
+		await queue.flush();
+	}
+}
+
+export async function deriveTemplateRoutes( config: DerivationConfig, source: EntrySource, plan: RoutePlan, pass: BrowserPass, governors: SourceRequestGovernors, mediaStartedAt: number ): Promise< TemplateDerivation > {
+	const { outputDir } = config;
+	const { sourceUrl, adapter } = source;
+	const { screenshotResult, deferral } = pass;
+	const budgetHttp: BudgetHttpAcquisition = { acquired: [], diagnostics: [] };
+	const fallback: FallbackInput = { config, source, plan, pass, governors, budgetHttp };
+	const report = plan.templateGrouping?.report;
+	const derived = ! governors.forOrigin( sourceUrl ).blockedClient && config.templateClusters && report
+		? await deriveTemplateClusterMembers( {
+				contentEntries: plan.contentEntries,
+				contentSource: plan.contentSource,
+				sourceUrl,
+				outputDir,
+				report,
+				...pass.derivationContract,
+				routeScope: source.routeScope,
+				timeBudgetMs: config.requestedTimeBudgetMs,
+				deadline: config.timeBudget?.abandonAt,
+				frontierUrls: screenshotResult.linkedPageCoverage?.requiredUrls ?? [],
+				aliasUrls: new Set( plan.aliases.map( alias => normalizedUrl( alias.url ) ) ),
+				governors,
+				maxTotalBytes: config.maxTotalBytes,
+				resolveImageOriginal: adapter.resolveImageOriginal?.bind( adapter ),
+				acquisition: adapter.acquisition,
+				deferral,
+				acquireRemaining: escalations => acquireRemaining( fallback, escalations ),
+			} )
+		: undefined;
+	await deferral?.close();
+	const templateGroups = report?.frontier
+		? await recordTemplateSelection( outputDir, report, plan.urls, config.routeLimit )
+		: plan.templateGroups;
+	if ( derived ) {
+		process.stderr.write(
+			`[template-clusters] ${ derived.summary.derived } derived, ${ derived.summary.escalated } escalated (${ derived.summary.httpAcquired } HTTP-acquired), ${ derived.summary.unavailable } unavailable, ${ Date.now() - mediaStartedAt }ms\n`
+		);
+	}
+	if ( decide( TEMPLATE_DECISION_TABLE.fallback.stage, {
+		blockedClient: Boolean( governors.forOrigin( sourceUrl ).blockedClient ), acquisition: Boolean( adapter.acquisition ),
+		escalations: 0, sharedPass: true, derivationRan: Boolean( derived ), timeBudget: Boolean( config.timeBudget ),
+	} ).outcome === 'run-budget-omissions' ) {
+		const omissions = await acquireRemaining( fallback, [] );
+		budgetHttp.diagnostics.push( ...omissions.diagnostics );
+	}
+	return { derived, budgetHttp, templateGroups };
+}

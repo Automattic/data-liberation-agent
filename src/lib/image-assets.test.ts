@@ -10,7 +10,7 @@ import { nextjsAdapter } from '../adapters/nextjs/index.js';
 import { captureAssets, collectAssets as collectImageAssets, imageContentType, resourceContentType, resolvedImageOriginal, svgDeclaredSize } from './image-assets.js';
 import { AssetAcquisitionQueue, catalogImageHtml } from './asset-acquisition-queue.js';
 import { runWithTrustedOrigins } from './media-fetch/safe-fetch.js';
-import { downloadCaptureSectionMedia } from './capture.js';
+import { downloadCaptureSectionMedia } from './capture/section-media.js';
 import { MediaStubStore } from './resume-state/index.js';
 import { SectionSpecsStore } from './replicate/section-specs-store.js';
 
