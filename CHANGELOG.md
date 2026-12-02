@@ -15,6 +15,15 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.43.26] - 2026-12-02
+
+### Changed
+- collapse a second homepage path the homepage names as its address
+- remove the Website Builder badge from imported footers
+
+### Fixed
+- stop waiting for missing component controls
+
 ## [0.43.25] - 2026-12-02
 
 ### Changed
