@@ -13,7 +13,7 @@ import { appendScrollDrivenAnimations } from './scroll-driven-animations.js';
 import { cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './css-scope.js';
 import { FLUID_RULES_STYLE_ATTRIBUTE } from './screenshot/fluid-capture.js';
 import { documentElementTags } from './screenshot/document-integrity.js';
-import { VIEWPORT_CLASS_PREFIX, VIEWPORT_CLASS_RULES_ATTRIBUTE } from './screenshot/viewport-class-states.js';
+import { VIEWPORT_CLASS_PREFIX, VIEWPORT_CLASS_RULES_ATTRIBUTE, VIEWPORT_CLASS_SOURCE_ATTRIBUTE } from './screenshot/viewport-class-states.js';
 import { isElementNode, isYuiRuntimeId } from './html-nodes.js';
 import { CONSENT_OVERLAY_DIALOG_SELECTOR, CONSENT_VENDOR_RE, isConsentOverlayRoot } from './consent-overlay.js';
 import {
@@ -1762,10 +1762,12 @@ function withVariantLinkedStyles( html: string, mobileHtml: string, media: strin
 		const $ = cheerio.load( head, undefined, false );
 		const mobile = cheerio.load( mobileHead, undefined, false );
 		const selector = 'style,link[rel~="stylesheet" i][href]:not([rel~="alternate" i]):not([disabled])';
-		const key = ( node: cheerio.Cheerio< AnyNode > ): string =>
-			node.is( 'style' )
-				? `style:${ node.html()?.trim() }`
-				: `link:${ node.attr( 'href' ) }:${ node.attr( 'media' ) ?? '' }`;
+		// A width-projected copy of a linked sheet still is that sheet: the
+		// variant document's link to it is already loaded at every width.
+		const key = ( node: cheerio.Cheerio< AnyNode > ): string => {
+			const source = node.is( 'style' ) ? node.attr( VIEWPORT_CLASS_SOURCE_ATTRIBUTE ) : node.attr( 'href' );
+			return source === undefined ? `style:${ node.html()?.trim() }` : `link:${ source }:${ node.attr( 'media' ) ?? '' }`;
+		};
 		const existing = new Map< string, cheerio.Cheerio< AnyNode > >(
 			$( selector ).toArray().map( node => [ key( $( node ) ), $( node ) ] )
 		);
