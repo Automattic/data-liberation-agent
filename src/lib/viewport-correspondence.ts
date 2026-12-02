@@ -3,6 +3,7 @@ import * as cheerio from 'cheerio';
 import postcss from 'postcss';
 import type { AnyNode, Element } from 'domhandler';
 import { isElementNode, isYuiRuntimeId } from './html-nodes.js';
+import { positionalSelectorPath } from './positional-selector.js';
 import { FLUID_RULES_STYLE_ATTRIBUTE } from './screenshot/fluid-capture.js';
 import { documentElementTags } from './screenshot/document-integrity.js';
 
@@ -168,6 +169,7 @@ export interface ViewportTreeReconciliation {
 
 /** Inert containers whose per-viewport copies carry no content identity. */
 const RECONCILE_SKIP = new Set( [ 'script', 'style', 'noscript', 'template' ] );
+const RECONCILE_SKIP_TAGS = [ ...RECONCILE_SKIP ];
 
 const SOURCE_REFERENCE_ATTRIBUTES: Record< string, readonly string[] > = {
 	a: [ 'href' ],
@@ -203,6 +205,43 @@ function ownText( element: Element ): string {
 		.join( '' )
 		.replace( /\s+/g, ' ' )
 		.trim();
+}
+
+/** Reconcile a runtime-truncated leaf only with positive, equal line evidence. */
+export function reconcileTruncatedText( desktop: Element, mobile: Element ): boolean {
+	if ( desktop.tagName !== mobile.tagName || childElements( desktop ).length || childElements( mobile ).length ||
+		referenceOf( desktop ) !== referenceOf( mobile ) ) return false;
+	const d = ownText( desktop );
+	const m = ownText( mobile );
+	if ( d === m || ! [ d, m ].some( text => /(?:…|\.{3})$/.test( text ) ) ) return false;
+	const strip = ( text: string ) => text.replace( /(?:…|\.{3})$/, '' ).trimEnd();
+	const left = strip( d );
+	const right = strip( m );
+	if ( ! left || ! right || ! ( left.startsWith( right ) || right.startsWith( left ) ) ) return false;
+	const lines = ( element: Element ): number | undefined => {
+		try {
+			const [ height, lineHeight ] = JSON.parse( element.attribs[ 'data-blocks-engine-capture-text-lines' ] ?? 'null' );
+			if ( ! Number.isFinite( height ) || ! Number.isFinite( lineHeight ) || height <= 0 || lineHeight <= 0 ) return undefined;
+			const count = Math.round( height / lineHeight );
+			return count > 0 && Math.abs( height - count * lineHeight ) <= 1 ? count : undefined;
+		} catch { return undefined; }
+	};
+	const count = lines( desktop );
+	if ( count === undefined || count !== lines( mobile ) ) return false;
+	const longest = left.length >= right.length ? left : right;
+	for ( const element of [ desktop, mobile ] ) {
+		const text = childNodes( element ).find( node => node.type === 'text' );
+		if ( text?.type !== 'text' ) return false;
+		text.data = longest;
+		for ( const other of childNodes( element ) ) if ( other !== text && other.type === 'text' ) other.data = '';
+		// Ordinary inline CSS follows the existing portable/WordPress style path.
+		const clampProperties = new Set( [ 'display', '-webkit-box-orient', '-webkit-line-clamp', 'overflow' ] );
+		const style = inlineDeclarations( element.attribs.style ?? '' ).filter( declaration =>
+			! clampProperties.has( declaration.split( ':' )[ 0 ]!.trim().toLowerCase() ) );
+		element.attribs.style = [ ...style, 'display:-webkit-box', '-webkit-box-orient:vertical', `-webkit-line-clamp:${ count }`, 'overflow:hidden' ].join( ';' );
+		delete element.attribs[ 'data-blocks-engine-capture-text-lines' ];
+	}
+	return true;
 }
 
 /** Absolute spellings compare canonically; relative references stay literal. */
@@ -453,7 +492,7 @@ export function correspondenceMerge(
 			if ( j >= mKids.length ) return; // remaining desktop children are one-sided; the classification pass marks them
 			const dKid = dKids[ i ];
 			const mKid = mKids[ j ];
-			if ( sameIdentity( dKid, mKid ) ) {
+			if ( sameIdentity( dKid, mKid ) || reconcileTruncatedText( dKid, mKid ) ) {
 				pair( dKid, mKid );
 				i++;
 				j++;
@@ -561,12 +600,7 @@ export function correspondenceMerge(
 		// a second copy when the desktop ancestry has a different shape.
 		for ( const node of [ insertion.element, ...$m( insertion.element ).find( '*' ).toArray().filter( isElementNode ) ] ) {
 			if ( node.attribs.id ) continue;
-			const parts: string[] = [];
-			for ( let current: Element | undefined = node; current && current !== bodyM; current = parentOf( current ) ) {
-				const siblings = childElements( parentOf( current )! ).filter( sibling => sibling.tagName === current!.tagName );
-				parts.unshift( siblings.length > 1 ? `${ current.tagName }:nth-of-type(${ siblings.indexOf( current ) + 1 })` : current.tagName );
-			}
-			$m( node ).attr( 'data-blocks-engine-capture-source-selector', `body > ${ parts.join( ' > ' ) }` );
+			$m( node ).attr( 'data-blocks-engine-capture-source-selector', positionalSelectorPath( node, { stop: bodyM, prefix: 'body > ', index: 'if-repeated', unindexedTags: RECONCILE_SKIP_TAGS } ) );
 		}
 		$m( insertion.element ).addClass( RESPONSIVE_MOBILE_ONLY_CLASS );
 		// Raw sibling indexes include viewport-only and inert nodes. Anchor to

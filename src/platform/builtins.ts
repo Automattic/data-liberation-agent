@@ -19,6 +19,7 @@ import { atombioAdapter } from '../adapters/atombio/index.js';
 import { amebaOwndAdapter } from '../adapters/ameba-ownd/index.js';
 import { carrdAdapter } from '../adapters/carrd/index.js';
 import { bloggerAdapter } from '../adapters/blogger/index.js';
+import { brandcrowdAdapter } from '../adapters/brandcrowd/index.js';
 import { defaultAdapter } from '../adapters/default/index.js';
 import { dudaAdapter } from '../adapters/duda/index.js';
 import { emdashAdapter } from '../adapters/emdash/index.js';
@@ -55,6 +56,7 @@ const builtins: Platform[] = [
 	amebaOwndAdapter,
 	atombioAdapter,
 	bloggerAdapter,
+	brandcrowdAdapter,
 	carrdAdapter,
 	dudaAdapter,
 	emdashAdapter,

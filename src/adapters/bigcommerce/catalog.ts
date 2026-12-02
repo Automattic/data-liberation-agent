@@ -4,8 +4,9 @@ import type { ProductRow } from '../../lib/product-row.js';
 import { safeFetch } from '../../lib/media-fetch/safe-fetch.js';
 import { describesPage, list, object, type JsonLdNode } from '../product-jsonld.js';
 import { bigcommerceBlogPost, bigcommerceBlogTag, bigcommerceBlogTagUrl } from './blog.js';
+import type { DiagnosticCode } from '../../lib/diagnostics/codes.js';
 
-type Diagnostic = { code: string; url: string; reason: string };
+type Diagnostic = { code: DiagnosticCode; url: string; reason: string };
 type Options = Parameters<StructuredContentSource['enumerate']>[1];
 
 const MAX_SITEMAP_PAGES = 100;

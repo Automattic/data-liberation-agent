@@ -134,7 +134,7 @@ describe( 'SourceRequestGovernor', () => {
 
 	it( 'stops after maxAttempts and returns the last throttle response', async () => {
 		const governor = new SourceRequestGovernor( 'https://source.example' );
-		const throttles: number[] = [];
+		const throttles: Array< number | undefined > = [];
 		const result = await governor.run( async () => throttle( '0', 503 ), { maxAttempts: 3, onThrottle: status => throttles.push( status ) } );
 		expect( result ).toMatchObject( { response: { status: 503 }, attempts: 3, throttles: 3 } );
 		expect( throttles ).toEqual( [ 503, 503, 503 ] );

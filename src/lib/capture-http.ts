@@ -21,8 +21,10 @@ export function validateHttpCaptureOptions( options: CaptureOptions ): void {
 	if ( runtimeLimit !== undefined && ( ! Number.isSafeInteger( runtimeLimit ) || runtimeLimit < 0 || runtimeLimit > 50 ) ) throw new Error( 'Runtime route limit must be an integer from 0 to 50' );
 }
 
+export type HttpCaptureConfig = Pick< CaptureOptions, 'outputDir' | 'http' | 'maxFileBytes' | 'maxTotalBytes' | 'maxFiles' >;
+
 export async function captureHttpWebsite( input: {
-	options: CaptureOptions; sourceUrl: string; platform: Platform; startedAt: number;
+	options: HttpCaptureConfig; sourceUrl: string; platform: Platform; startedAt: number;
 	detection: import('./detect-platform/index.js').DetectionResult;
 	routeScope?: import('../platform/types.js').SiteRouteScope;
 	progress: ( progress: CaptureProgress ) => void; title?: string;

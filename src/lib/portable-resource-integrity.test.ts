@@ -5,7 +5,7 @@ import { expect } from 'vitest';
 import { it } from '../../test/browser.js';
 
 import { exportWebsiteCapture } from './capture-export.js';
-import { startStaticServer } from './replicate/local-site/static-server.js';
+import { startStaticServer } from './static-server.js';
 
 it( 'loads rebased CSS offline without stale integrity and retains unchanged integrity', async ({ newPage }) => {
 	mkdirSync( '.tmp-test', { recursive: true } );

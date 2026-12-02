@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { FluidMeasurementFacts } from './fluid-capture-facts.js';
-import { finalGeometryIds, fluidMeasurement, foldFluidMeasurements, retainFinalGeometry, type FluidMeasurement, type FluidObservationState } from './fluid-capture-decisions.js';
+import { finalGeometryIds, fluidMeasurement, fluidRestOutcome, foldFluidMeasurements, retainFinalGeometry, reuseFluidSweep, type FluidMeasurement, type FluidObservationState, type FluidRestStartFacts } from './fluid-capture-decisions.js';
 
 const PROPERTIES = [ 'width', 'height', 'font-size', 'padding-top', 'transform-x', 'transform-y', 'transform-scale', 'inset-top', 'inset-left', 'min-height' ];
 
 const facts = ( overrides: Partial< FluidMeasurementFacts > = {} ): FluidMeasurementFacts => ( {
 	id: 'a', literal: '', relative: false, inset: null, translation: null, scale: 1, parent: { width: 800, height: 400 },
-	transformOrigin: '0px 0px', redundantMinHeight: false, clip: '', clipWidth: 100, clipHeight: 50, ...overrides,
+	transformOrigin: '0px 0px', redundantMinHeight: false, clip: '', clipWidth: 100, clipHeight: 50, percentFontSize: null, ...overrides,
 } );
 
 describe( 'fluidMeasurement', () => {
@@ -153,5 +153,35 @@ describe( 'final geometry validation', () => {
 	it( 'reads only transform owners and, when learned, relative offsets', () => {
 		expect( finalGeometryIds( learned, true ) ).toEqual( [ 'scale', 'move', 'offset' ] );
 		expect( finalGeometryIds( learned, false ) ).toEqual( [ 'scale', 'move' ] );
+	} );
+} );
+
+describe( 'reuseFluidSweep', () => {
+	const start = ( overrides: Partial< FluidRestStartFacts > = {} ): FluidRestStartFacts => ( {
+		priorContent: true, priorHeight: 3000, capturedHeight: 2800, revealedPending: false, ...overrides,
+	} );
+	interface Case { name: string; lazy: boolean; reuseSweep: boolean; start: FluidRestStartFacts; reuse: boolean }
+	it.each< Case >( [
+		{ name: 'a document inside the swept extent with nothing newly pending reuses the sweep', lazy: true, reuseSweep: true, start: start(), reuse: true },
+		{ name: 'a document exactly at the swept extent reuses it', lazy: true, reuseSweep: true, start: start( { capturedHeight: 3000 } ), reuse: true },
+		{ name: 'a document grown past the swept extent sweeps', lazy: true, reuseSweep: true, start: start( { capturedHeight: 3001 } ), reuse: false },
+		{ name: 'a newly rendered pending image sweeps', lazy: true, reuseSweep: true, start: start( { revealedPending: true } ), reuse: false },
+		{ name: 'the first width has no prior sweep', lazy: true, reuseSweep: true, start: start( { priorContent: false, priorHeight: null } ), reuse: false },
+		{ name: 'a caller that does not allow reuse sweeps', lazy: true, reuseSweep: false, start: start(), reuse: false },
+		{ name: 'a non-lazy wait never reuses', lazy: false, reuseSweep: true, start: start(), reuse: false },
+	] )( '$name', ( { lazy, reuseSweep, start, reuse } ) => {
+		expect( reuseFluidSweep( { lazy, reuseSweep, start } ) ).toBe( reuse );
+	} );
+} );
+
+describe( 'fluidRestOutcome', () => {
+	interface Case { name: string; swept: boolean; reuse: boolean; ended: 'quiet' | 'deadline'; sweep: 'sweep' | 'reused' | 'none' }
+	it.each< Case >( [
+		{ name: 'a wait that swept reports the sweep', swept: true, reuse: false, ended: 'quiet', sweep: 'sweep' },
+		{ name: 'a reused wait that had to sweep again still reports the sweep', swept: true, reuse: true, ended: 'deadline', sweep: 'sweep' },
+		{ name: 'a reused wait that never swept reports reuse', swept: false, reuse: true, ended: 'quiet', sweep: 'reused' },
+		{ name: 'a non-lazy wait reports none', swept: false, reuse: false, ended: 'deadline', sweep: 'none' },
+	] )( '$name', ( { swept, reuse, ended, sweep } ) => {
+		expect( fluidRestOutcome( { swept, ended }, reuse ) ).toEqual( { sweep, ended } );
 	} );
 } );

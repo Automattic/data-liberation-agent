@@ -3,6 +3,7 @@ import type { Browser, Page } from 'playwright';
 import { desktopContextOptions, launchChromium, sourceSessionCookieHeader } from './browser-kit/browser-kit.js';
 import { createSourceContext } from './browser-kit/source-identity.js';
 import { safeFetch, assertPublicHttpUrl } from './media-fetch/safe-fetch.js';
+import { SOURCE_CAPABILITY_VOCABULARY } from './diagnostics/schemas.js';
 
 /**
  * The capability vocabulary is a public contract, not an implementation
@@ -11,7 +12,6 @@ import { safeFetch, assertPublicHttpUrl } from './media-fetch/safe-fetch.js';
  * added under a new vocabulary version; removing or repurposing one is a
  * breaking change, because someone's acceptance policy is keyed on it.
  */
-export const SOURCE_CAPABILITY_VOCABULARY = 'blocks-engine-capture/source-capability-vocabulary/v2';
 export const SOURCE_CAPABILITIES = ['booking', 'commerce', 'dialogs', 'embeds', 'events', 'forms', 'media', 'membership', 'navigation'] as const;
 /**
  * HTML document ceiling for inspect. Page-builder homepages routinely exceed

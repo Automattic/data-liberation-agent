@@ -14,6 +14,8 @@ import { routeInScope, validateRouteScope } from './url/route-scope.js';
 import { SOURCE_DOCUMENT_MAX_BYTES } from './source-document-policy.js';
 
 import { holdMobileRedirects, type MobileRedirect } from './mobile-redirect.js';
+import { SOURCE_OUTCOME_SCHEMA } from './diagnostics/schemas.js';
+import type { DiagnosticCode } from './diagnostics/codes.js';
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 export const SOURCE_NAVIGATION_LIMITS = { hops: 4, timeoutMs: 30_000, refreshDelayMs: 5_000 } as const;
@@ -34,9 +36,9 @@ export const SLOW_SOURCE_BUDGET_FACTOR = 2;
 /** The longest budget any single source navigation may use. */
 export function maxSourceNavigationBudgetMs(): number { return SOURCE_NAVIGATION_LIMITS.timeoutMs * SLOW_SOURCE_BUDGET_FACTOR; }
 /** Diagnostic code for a document that only arrived on the single slow-source retry. */
-export const SOURCE_NAVIGATION_SLOW = 'source_navigation_slow';
+export const SOURCE_NAVIGATION_SLOW = 'source_navigation_slow' as const satisfies DiagnosticCode;
 /** Diagnostic code for a navigation retried because this capture's own rate ceiling, not the source, made it time out. */
-export const SOURCE_NAVIGATION_PACED = 'source_navigation_paced';
+export const SOURCE_NAVIGATION_PACED = 'source_navigation_paced' as const satisfies DiagnosticCode;
 /**
  * True for a navigation that ran out of time, as opposed to a policy or
  * transport failure. The redirect chain's own "time budget exhausted" is a
@@ -48,9 +50,9 @@ export function isNavigationTimeout(error: unknown): boolean {
 	return error.name === 'TimeoutError' || /\bTimeout \d+ms exceeded\b/.test(error.message);
 }
 /** Diagnostic code for a delivered source document whose `load` event did not fire within the navigation budget. */
-export const SOURCE_LOAD_INCOMPLETE = 'source_load_incomplete';
+export const SOURCE_LOAD_INCOMPLETE = 'source_load_incomplete' as const satisfies DiagnosticCode;
 /** Diagnostic code for a delivered document whose script re-navigated to its own route with a different query. */
-export const SOURCE_SCRIPT_NAVIGATION = 'source_script_navigation';
+export const SOURCE_SCRIPT_NAVIGATION = 'source_script_navigation' as const satisfies DiagnosticCode;
 /**
  * True when a script navigation from the delivered document `executed` to
  * `address` stays on the same route: same origin and path, differing at most
@@ -75,7 +77,7 @@ interface DocumentResponse { url: string; status: number; headers: Record<string
 interface RenderedResponse { url: string; status: number; headers: Record<string, string>; body: Buffer }
 interface RedirectDeclaration { mechanism: RedirectMechanism; target: string; delayMs: number; reload?: true }
 export interface ExternalBoundary {
-	schema: 'blocks-engine-capture/source-outcome/v1';
+	schema: typeof SOURCE_OUTCOME_SCHEMA;
 	kind: 'external-redirect';
 	requestedUrl: string;
 	/** Shared-origin ownership boundary, when narrower than the HTTP site. */
@@ -198,7 +200,7 @@ export function storeExternalBoundary(directory: string, observation: BoundaryOb
 	const path = `source-outcomes/${randomUUID()}.json`;
 	mkdirSync(join(directory, 'source-outcomes'), {recursive: true});
 	writeFileSync(join(directory, path), bytes);
-	return {schema: 'blocks-engine-capture/source-outcome/v1', kind: 'external-redirect', requestedUrl: observation.requestedUrl,
+	return {schema: SOURCE_OUTCOME_SCHEMA, kind: 'external-redirect', requestedUrl: observation.requestedUrl,
 		...(observation.routeScope ? {routeScope: observation.routeScope} : {}),
 		initialStatus: observation.responses[0]!.status, mechanism: observation.declaration.mechanism,
 		target: {origin: new URL(observation.declaration.target).origin, sha256: navigationDigest(observation.declaration.target), fetched: false},
@@ -211,7 +213,7 @@ export function boundaryIdentity(outcome: ExternalBoundary): string {
 
 /** Re-derive the frozen boundary from hashed raw responses, never from the current source. */
 export function validateExternalBoundary(outcome: ExternalBoundary, bytes: Buffer): void {
-	if (outcome.schema !== 'blocks-engine-capture/source-outcome/v1' || outcome.kind !== 'external-redirect' || outcome.target?.fetched !== false ||
+	if (outcome.schema !== SOURCE_OUTCOME_SCHEMA || outcome.kind !== 'external-redirect' || outcome.target?.fetched !== false ||
 		!Number.isFinite(outcome.viewport) || outcome.viewport <= 0 || typeof outcome.browserProfile?.isMobile !== 'boolean' || typeof outcome.browserProfile?.hasTouch !== 'boolean') throw new Error('Invalid external source outcome');
 	const evidence = JSON.parse(bytes.toString()) as BoundaryObservation;
 	if (evidence.routeScope) validateRouteScope(evidence.routeScope);

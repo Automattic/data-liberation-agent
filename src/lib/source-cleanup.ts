@@ -2,8 +2,8 @@ import { ensurePageHelpers } from './browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { documentRequestUrl } from './url/route-key.js';
 import { detectHosts, hostResidue } from '../platform/host.js';
+import { CLEANUP_SCHEMA } from './diagnostics/schemas.js';
 
-export const CLEANUP_SCHEMA = 'blocks-engine-capture/source-cleanup/v10';
 export const CLEANUP_CATEGORIES = ['advertisement', 'source-attribution', 'provider-service', 'tracking'] as const;
 export type CleanupCategory = typeof CLEANUP_CATEGORIES[number];
 export interface CleanupRule {

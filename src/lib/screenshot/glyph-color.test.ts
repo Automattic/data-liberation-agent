@@ -9,7 +9,8 @@ import { describe, expect } from 'vitest';
 import { it, type BrowserFixtures } from '../../../test/browser.js';
 import { type Browser, type Page } from 'playwright';
 import { exportWebsiteCapture } from '../capture-export.js';
-import { capturePageHtml, captureScreenshots } from './screenshotter.js';
+import { captureScreenshots } from './screenshotter.js';
+import { capturePageHtml } from './page-serialization.js';
 import { GLYPH_COLOR_ATTRIBUTE, GLYPH_PENDING_ATTRIBUTE, GlyphColorCache, monochromeGlyphColor, recordGlyphColors } from './glyph-color.js';
 
 const ORIGIN = 'https://glyph-color.test';
@@ -109,6 +110,20 @@ describe( 'rendered glyph colour', () => {
 		expect( await recordGlyphColors( page, { maxGlyphs: 2 } ) ).toEqual( { candidates: 6, sampled: 1, recorded: 6 } );
 		expect( await page.locator( `footer img[${ GLYPH_COLOR_ATTRIBUTE }="${ BLUE }"]` ).count() ).toBe( 6 );
 		expect( await capturePageHtml( page ) ).not.toContain( 'data-blocks-engine-capture-glyph-probe' );
+		await page.close();
+	} );
+
+	it( 'keeps the colours it knows when a clip overruns its deadline', async ({ browser, newPage }) => {
+		const shared = `<footer><a href="https://social.example/brand">${ SVG_GLYPH( BLUE ) }</a></footer>`;
+		const cache = new GlyphColorCache();
+		const first = await open({ newPage },  browser, shared );
+		await recordGlyphColors( first, {}, cache );
+		await first.close();
+		// A long product page: its new glyph's clip outlasts the time left.
+		const page = await open({ newPage },  browser, `<a href="/new"><img id="new" src="/icons/glyph.png" width="16" height="16" alt=""></a>${ shared }` );
+		expect( await recordGlyphColors( page, { screenshotTimeoutMs: 1 }, cache ) ).toEqual( { candidates: 2, sampled: 0, recorded: 1 } );
+		expect( await page.locator( `footer svg[${ GLYPH_COLOR_ATTRIBUTE }="${ BLUE }"]` ).count() ).toBe( 1 );
+		expect( await page.locator( `#new[${ GLYPH_PENDING_ATTRIBUTE }]` ).count() ).toBe( 1 );
 		await page.close();
 	} );
 

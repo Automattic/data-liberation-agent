@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Page } from 'playwright';
 import { isRouteDrift } from './screenshot/document-integrity.js';
 import type { RuntimeRegionRequirement } from '../platform/acquisition.js';
+import { RUNTIME_REGIONS_SCHEMA } from './diagnostics/schemas.js';
 
 export interface RuntimeRegionNode {
 	index: number;
@@ -23,7 +24,7 @@ export interface RuntimeRegionNode {
 }
 
 export interface RuntimeRegionObservation {
-	schema: 'blocks-engine-capture/runtime-regions/v1';
+	schema: typeof RUNTIME_REGIONS_SCHEMA;
 	sourceUrl: string;
 	finalUrl: string;
 	viewport: { width: number; height: number } | null;
@@ -240,7 +241,7 @@ export async function observeRuntimeRegions(
 		document = { ...metadata, stylesSha256: hash(metadata.styles) };
 	}
 	return {
-		schema: 'blocks-engine-capture/runtime-regions/v1',
+		schema: RUNTIME_REGIONS_SCHEMA,
 		sourceUrl,
 		finalUrl: page.url(),
 		viewport: page.viewportSize(),

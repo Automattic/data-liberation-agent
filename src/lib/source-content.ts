@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as cheerio from 'cheerio';
+import type { DiagnosticCode } from './diagnostics/codes.js';
 
 /** Elements that are page content without carrying text of their own. */
 const CONTENT_ELEMENTS = 'img,picture,video,audio,svg,canvas,iframe,embed,object,a[href],button,select,textarea,input:not([type="hidden" i])';
@@ -12,7 +13,7 @@ const CONTENT_ELEMENTS = 'img,picture,video,audio,svg,canvas,iframe,embed,object
  * hand the importer an empty document.
  */
 export class SourceHasNoContentError extends Error {
-	readonly code = 'source_has_no_content';
+	readonly code = 'source_has_no_content' satisfies DiagnosticCode;
 
 	constructor( readonly requestedUrl: string, readonly finalUrl: string, readonly title?: string ) {
 		const redirect = finalUrl !== requestedUrl ? ` (redirected to ${ finalUrl })` : '';

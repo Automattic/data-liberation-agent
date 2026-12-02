@@ -62,9 +62,14 @@ export function captureProducer( packageUrl?: string ): CaptureProducer | undefi
 	return metadata ? { name: metadata.name, version: metadata.version, ...( packageUrl ? { package: packageUrl } : {} ) } : undefined;
 }
 
+export type CaptureProvenanceOptions = Pick< CaptureOptions,
+	'acquisition' | 'producerPackage' | 'deferReference' | 'routeLimit' | 'routeReserveMs' | 'routeDeadlineMs' |
+	'deviceMode' | 'learnFluid' | 'captureImages' | 'resume' | 'linkedPages' | 'http' | 'maxFileBytes' | 'maxTotalBytes' | 'maxFiles'
+>;
+
 /** The receipt's `producer` and `captureOptions` for one capture, after its defaults are resolved. */
 export function captureProvenance(
-	options: CaptureOptions,
+	options: CaptureProvenanceOptions,
 	resolved: { referenceSample?: number; routeSelection?: RouteSelection; templateClusters: boolean; timeBudgetMs?: number },
 ): CaptureProvenance & { captureOptions: CaptureOptionsRecord } {
 	const http = options.acquisition === 'http';

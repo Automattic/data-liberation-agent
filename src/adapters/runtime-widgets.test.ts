@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deriveMemberDocument } from '../lib/template-clusters.js';
+import { deriveMemberDocument } from '../lib/template-grouping/index.js';
 import { wixAdapter } from './wix/index.js';
 import { shopifyAdapter } from './shopify/index.js';
 import { canonicalizeWixCapturedHtml } from './wix/instance-ids.js';

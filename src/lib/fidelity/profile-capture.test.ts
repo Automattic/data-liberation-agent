@@ -134,7 +134,7 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'profile acquisiti
 		}
 		const tablet = await checkFidelity( { directory, profiles: [ 'tablet' ], widths: [ 768 ], settleMs: 50 } );
 		expect( tablet.pass ).toBe( true ); expect( tablet.scores ).toHaveLength( 1 ); expect( tablet.scores[ 0 ]!.profile ).toBe( 'tablet' );
-		const candidate = await ( await import('../replicate/local-site/static-server.js') ).startStaticServer( join( directory, 'website' ) );
+		const candidate = await ( await import('../static-server.js') ).startStaticServer( join( directory, 'website' ) );
 		try {
 			const materialization = await checkFidelity( { directory, candidateUrl: candidate.url, profiles: [ 'tablet' ], widths: [ 768 ], settleMs: 50 } );
 			expect( materialization.pass ).toBe( true ); expect( materialization.scores[ 0 ]!.profile ).toBe( 'tablet' );

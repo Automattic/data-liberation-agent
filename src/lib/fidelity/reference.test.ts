@@ -15,11 +15,12 @@ import { checkImageGeometry } from './rendered-contract-checks.js';
 import { waitForFonts } from '../screenshot/page-helpers.js';
 import { squareFont } from './font-fixture.js';
 import { attributedPixelRegionFailures } from './evidence.js';
+import { WORDPRESS_BLOCK_LABEL } from '../../adapters/wordpress-origin/index.js';
 
 describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'capture-session reference replay', () => {
 
 	// One page, no capture pipeline (~1s): tile ownership and stable descriptors.
-	it( 'attributes tiles to block ancestors, shared blocks, tags and the page', async ({ newContext }) => {
+	it( 'attributes tiles to adapter-named block ancestors, shared blocks, tags and the page', async ({ newContext }) => {
 		const context = await newContext( { viewport: { width: 384, height: 384 } } );
 		try {
 			const page = await context.newPage();
@@ -36,10 +37,10 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 				'pixel region 48,240 96x48 (2 tiles) in svg',
 				'pixel region 240,336 48x48 (1 tiles) in page',
 			];
-			expect( await attributedPixelRegionFailures( page, source, candidate ) ).toEqual( expected );
+			expect( await attributedPixelRegionFailures( page, source, candidate, WORDPRESS_BLOCK_LABEL ) ).toEqual( expected );
 			await page.evaluate( () => { document.querySelectorAll( 'section' ).forEach( element => { element.id = 'unstable'; element.classList.add( 'unrelated' ); } ); scrollTo( 0, 100 ); } );
 			expect( await page.evaluate( () => scrollY ) ).toBe( 100 );
-			expect( await attributedPixelRegionFailures( page, source, candidate ) ).toEqual( expected );
+			expect( await attributedPixelRegionFailures( page, source, candidate, WORDPRESS_BLOCK_LABEL ) ).toEqual( expected );
 		} finally { await context.close(); }
 	} );
 
@@ -115,6 +116,81 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			rmSync( directory, { recursive: true, force: true } );
 		}
 	}, 30_000 );
+
+	it( 'returns within the inline reference budget and closes a stalled reference context', async ({ serve, newContext }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-budget-' ) );
+		let scriptRequested = false;
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url === '/stall.js' ) {
+				scriptRequested = true;
+				response.writeHead( 200, { 'content-type': 'text/javascript' } );
+				response.flushHeaders();
+				return; // Never release the parser to finish navigation.
+			}
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			response.end( '<!doctype html><script src="/stall.js"></script><h1>Stalled navigation</h1>' );
+		} );
+		const url = `${ origin }/`;
+		const context = await newContext();
+		try {
+			const page = await context.newPage();
+			const browser = context.browser()!;
+			const contextsBefore = browser.contexts();
+			const collector = createReferenceCollector( directory, url, [ url ] );
+			const budgetMs = 3_000;
+			const start = performance.now();
+			await collector.observe( page, url, 'desktop', [], { isMobile: false, hasTouch: false },
+				{ id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] }, undefined, budgetMs );
+			expect( performance.now() - start ).toBeLessThan( budgetMs );
+			expect( scriptRequested ).toBe( true );
+			expect( browser.contexts() ).toEqual( contextsBefore );
+			expect( context.pages() ).toEqual( [ page ] );
+			const receipt = join( directory, 'receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const manifest = JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference;
+			expect( manifest.entries ).toMatchObject( [ {
+				sourceUrl: url, viewport: 1440, readiness: { ready: false, reasons: [ 'reference observation exceeded its budget' ] },
+			} ] );
+		} finally {
+			await context.close();
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 10_000 );
+
+	// About 5 seconds: one cell whose first render loses its stylesheet (#2258).
+	it( 'observes a cell again rather than freezing a render whose linked stylesheet failed', async ({ serve, newContext }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-stylesheet-' ) );
+		let sheetRequests = 0;
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url === '/site.css' ) {
+				const fails = sheetRequests++ === 0;
+				response.writeHead( fails ? 503 : 200, { 'content-type': 'text/css', 'cache-control': 'no-store' } );
+				response.end( fails ? 'Unavailable' : 'h1{font-size:48px;font-family:monospace}' );
+				return;
+			}
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			response.end( '<!doctype html><link rel="stylesheet" href="/site.css"><h1>Styled heading</h1>' );
+		} );
+		const url = `${ origin }/`;
+		const context = await newContext();
+		try {
+			const collector = createReferenceCollector( directory, url, [ url ] );
+			await collector.observe( await context.newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+			const receipt = join( directory, 'receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const { entries } = JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference;
+			expect( entries ).toHaveLength( 1 );
+			expect( entries[ 0 ]!.readiness.ready, entries[ 0 ]!.readiness.reasons.join( ', ' ) ).toBe( true );
+			expect( sheetRequests ).toBeGreaterThan( 1 );
+			const { observation } = readFrozenObservation( directory, entries[ 0 ]! );
+			expect( observation.typography?.find( text => text.key.startsWith( 'Styled' ) ) ).toMatchObject( { fontSize: 48 } );
+		} finally {
+			await context.close();
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 60_000 );
 
 	// About 5 seconds: one reference cell and one offline replay.
 	it( 'proves a settled HTTP-broken source image and reports its URL and status', async ({ serve, newContext }) => {

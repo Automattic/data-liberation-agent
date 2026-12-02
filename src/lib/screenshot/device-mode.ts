@@ -1,3 +1,64 @@
+/**
+ * Device mode: capture decides per route whether the phone profile needs its
+ * own document. The entrypoint gates the site: per-device adapter documents,
+ * different server HTML or a failed probe keep every route `dual`.
+ *
+ * Under a `reflow-only` site, each route first gets paired document-only
+ * requests with replayable navigation headers. Matching server HTML can inherit
+ * a rendered pass from this capture only when one covering route contains every
+ * external script src and its normalized inline scripts/event handlers match.
+ * The manifest records the server comparison and covering URL; inherited
+ * decisions never seed another proof. Otherwise both identities load in
+ * separate comparison contexts with images, media, fonts and sub-frame
+ * documents blocked. Failed or dual checks retry once in fresh contexts before
+ * keeping the route dual.
+ *
+ * Never compare this blocked-resource DOM with capture's fully loaded desktop:
+ * resource load handlers can change structure. The `device-check` profile phase
+ * owns this work; per-route `checkTimings` and `[timing] device-check` logs
+ * expose navigate, settle, equivalence and recheck milliseconds.
+ *
+ * Server HTML, body element structure and body classes are compared (`<head>`
+ * path differences are recorded as `structure.headDifferingPaths`, never a
+ * reason for `dual`); export-equivalent path-only differences avoid the delayed
+ * recheck, while other differences settle and are read again.
+ *
+ * A dual route with identical server HTML probes the phone identity just above
+ * each stylesheet width boundary (`max-width:N`, or `min-width:N` as N − 1):
+ * the first boundary above which it stops rendering the phone document is the
+ * export's switch width. If that rendering is not the desktop document either,
+ * the source has a middle layout (`middleLayout`). The range ends at the first
+ * later boundary above which the phone identity stops rendering that middle
+ * rendering (compared by structure, body classes and the class tokens below
+ * `<body>`, since width-selected frames can share one tag tree; a token only
+ * one identity renders at its capture width never decides a match; an exact
+ * desktop-identity match is not required, since a runtime can render the
+ * desktop frame with its own injected styles). Probe classification ignores
+ * empty `<body>` children, which are runtime mount points.
+ *
+ * Capture then samples one viewport inside the range as the `middle` profile
+ * and export assembles the documents as ordered width ranges
+ * (`data-blocks-engine-capture-middle-document` between the mobile and desktop
+ * wrappers, each selected at the source's own boundaries; see
+ * `docs/document-selection.md`). An unbounded range keeps two documents and is
+ * reported as `responsive_layout_uncaptured`.
+ *
+ * A route that differs is captured in both profiles; every other route at
+ * desktop only, because the desktop fluid sweep already spans phone widths.
+ *
+ * On a dual route with an observed switch, the phone document's fluid sweep
+ * samples only widths up to `switchWidth` and a bounded middle document's only
+ * its range, edges included (`servedWidthRange` → `widthRange`); the desktop
+ * document keeps the full ladder because an export collapse ships it at every
+ * width. One phone-width probe of the entrypoint keeps controls that only
+ * appear on phones. The receipt's `deviceMode` records the site decision, the
+ * dual routes and their reasons.
+ *
+ * Every verdict above (site gate, route mode, retry, switch boundary, middle
+ * range, fluid sweep band) is a row of `RESPONSIVE_DECISION_TABLE`
+ * (`../responsive-strategy/decisions.ts`); this module gathers the facts and
+ * acts on the verdicts.
+ */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { load } from 'cheerio';
@@ -5,6 +66,7 @@ import { createHash } from 'node:crypto';
 import { documentsDiffer } from '../responsive-assembly.js';
 import { CONSENT_OVERLAY_DIALOG_SELECTOR, CONSENT_VENDOR_RE, isConsentOverlayRoot, type ConsentOverlayElement } from '../consent-overlay.js';
 import { orElse } from '../failure-class.js';
+import { decideResponsiveStrategy } from '../responsive-strategy/decisions.js';
 
 /**
  * Whether a capture renders the phone profile as its own document.
@@ -404,13 +466,8 @@ export function decideSiteMode( input: {
 	serverHtml?: DeviceModeDecision['serverHtml'];
 	probeError?: string;
 } ): Pick< DeviceModeDecision, 'mode' | 'reason' > {
-	if ( input.requested === 'dual' ) return { mode: 'dual', reason: 'dual capture was requested' };
-	if ( input.requested === 'reflow-only' ) return { mode: 'reflow-only', reason: 'reflow-only capture was requested; routes are not checked' };
-	if ( input.deviceDocuments ) return { mode: 'dual', reason: `the adapter declares per-device documents (${ input.deviceDocuments })` };
-	if ( input.probeError ) return { mode: 'dual', reason: `the entrypoint probe failed: ${ input.probeError }` };
-	if ( input.serverHtml === 'different' ) return { mode: 'dual', reason: 'the entrypoint serves different HTML to the desktop and phone identities' };
-	if ( input.serverHtml !== 'identical' && input.serverHtml !== 'identical-after-normalization' ) return { mode: 'dual', reason: 'the entrypoint server HTML could not be compared' };
-	return { mode: 'reflow-only', reason: 'the entrypoint serves the same HTML to the desktop and phone identities; each route is captured at desktop only unless its phone check finds a different document' };
+	const { strategy: mode, reason } = decideResponsiveStrategy( 'site', input );
+	return { mode, reason };
 }
 
 /** Detect viewport-dependent text in keyed style elements without treating ordinary head noise as a device variant. */
@@ -421,8 +478,17 @@ function runtimeStyleTextDiffers( desktop: Array<[ string, string ]>, phone: Arr
 	return false;
 }
 
-/** One route's decision under a `reflow-only` site, from its cheap phone check. */
+/**
+ * One route's decision under a `reflow-only` site, from its cheap phone check.
+ * Gathers the route facts (`runtimeStyleTextDiffers`, and export's own
+ * `documentsDiffer` only once every earlier rule has declined) for the
+ * `route` stage of `RESPONSIVE_DECISION_TABLE`.
+ */
 export function decideRouteMode( input: {
+	/** A rendered route check of this capture covers the route's server HTML and scripts. */
+	inheritedFrom?: string;
+	/** Neither identity produced a document, for the same reason. */
+	unavailableAlike?: string;
 	serverHtml?: DeviceModeDecision['serverHtml'];
 	structure?: StructureComparison;
 	/** Settled keyed style text, collected directly from both rendered pages. */
@@ -431,21 +497,21 @@ export function decideRouteMode( input: {
 	renderedDocuments?: { desktop: string; phone: string };
 	bodyClasses?: { desktopOnly: string[]; phoneOnly: string[] };
 	error?: string;
+	threw?: boolean;
 } ): Pick< DeviceModeDecision, 'mode' | 'reason' > {
-	if ( input.error ) return { mode: 'dual', reason: `the phone check failed: ${ input.error }` };
-	if ( input.serverHtml === 'different' ) return { mode: 'dual', reason: 'the route serves different HTML to the desktop and phone identities' };
-	if ( input.serverHtml !== 'identical' && input.serverHtml !== 'identical-after-normalization' ) return { mode: 'dual', reason: 'the route server HTML could not be compared' };
-	if ( ! input.structure ) return { mode: 'dual', reason: 'the rendered structure could not be compared' };
-	const classes = input.bodyClasses ? [ ...input.bodyClasses.desktopOnly.map( token => `-${ token }` ), ...input.bodyClasses.phoneOnly.map( token => `+${ token }` ) ] : [];
-	if ( classes.length ) return { mode: 'dual', reason: `the phone identity renders different body classes (${ classes.join( ' ' ) })` };
-	if ( input.runtimeStyles && runtimeStyleTextDiffers( input.runtimeStyles.desktop, input.runtimeStyles.phone ) ) {
-		return { mode: 'dual', reason: 'the phone profile has different runtime-injected style rules' };
-	}
-	if ( input.structure.differingPaths > 0 && input.renderedDocuments && ! documentsDiffer( input.renderedDocuments.desktop, input.renderedDocuments.phone ) ) {
-		return { mode: 'reflow-only', reason: 'the phone DOM differs only in runtime-injected nodes or other differences that export treats as equivalent' };
-	}
-	if ( input.structure.differingPaths > 0 ) return { mode: 'dual', reason: `the phone profile renders a different DOM (${ input.structure.differingPaths } differing element paths${ input.structure.firstDifference ? `; first: ${ input.structure.firstDifference }` : '' })` };
-	return { mode: 'reflow-only', reason: `same HTML and the same ${ input.structure.desktopElements }-element DOM at phone width` };
+	const { renderedDocuments, runtimeStyles } = input;
+	const { strategy: mode, reason } = decideResponsiveStrategy( 'route', {
+		inheritedFrom: input.inheritedFrom,
+		unavailableAlike: input.unavailableAlike,
+		error: input.error,
+		threw: input.threw,
+		serverHtml: input.serverHtml,
+		structure: input.structure,
+		bodyClassChanges: input.bodyClasses ? [ ...input.bodyClasses.desktopOnly.map( token => `-${ token }` ), ...input.bodyClasses.phoneOnly.map( token => `+${ token }` ) ] : [],
+		get runtimeStylesDiffer() { return runtimeStyles !== undefined && runtimeStyleTextDiffers( runtimeStyles.desktop, runtimeStyles.phone ); },
+		get renderedEquivalent() { return renderedDocuments ? ! documentsDiffer( renderedDocuments.desktop, renderedDocuments.phone ) : undefined; },
+	} );
+	return { mode, reason };
 }
 
 /** Per-route outcome recorded on the manifest entry and summarized in the receipt. */
@@ -514,12 +580,13 @@ export function middleLayoutSampleWidth( layout: MiddleLayout | undefined ): num
  * (equivalent, identity-subset or missing body) ships the desktop document at
  * every width, so its learned rules must hold below its band too.
  */
-export function servedWidthRange( decision: Pick< RouteDeviceDecision, 'switchWidth' | 'middleLayout' >, profile: string ): { min?: number; max?: number } | undefined {
-	if ( decision.switchWidth === undefined ) return undefined;
-	if ( profile === 'mobile' ) return { max: decision.switchWidth };
-	const middle = decision.middleLayout;
-	if ( profile === MIDDLE_PROFILE_ID && middle?.maxWidth !== undefined && middle.minWidth <= middle.maxWidth ) return { min: middle.minWidth, max: middle.maxWidth };
-	return undefined;
+export function servedWidthRange( decision: Pick< RouteDeviceDecision, 'switchWidth' | 'middleLayout' > & { mode?: DeviceMode }, profile: string ): { min?: number; max?: number } | undefined {
+	const { mode, switchWidth, middleLayout } = decision;
+	switch ( decideResponsiveStrategy( 'fluidSweep', { mode, switchWidth, profile, middleLayout } ).strategy ) {
+		case 'phone-band': return { max: switchWidth };
+		case 'middle-band': return { min: middleLayout!.minWidth, max: middleLayout!.maxWidth };
+		case 'full-ladder': return undefined;
+	}
 }
 
 /** Each probe loads the phone identity once more; stop after the nearest few boundaries. */
@@ -601,11 +668,13 @@ export async function observeSwitchWidth< R >(
 		.slice( 0, SWITCH_PROBE_LIMIT );
 	for ( const [ index, width ] of widths.entries() ) {
 		const middle = await probe( width + 1 );
-		if ( middle.rendered === 'phone' ) continue;
-		if ( middle.rendered === 'desktop' ) return { switchWidth: width };
+		const boundary = decideResponsiveStrategy( 'switchBoundary', { rendered: middle.rendered } ).strategy;
+		if ( boundary === 'next-boundary' ) continue;
+		if ( boundary === 'switch' ) return { switchWidth: width };
 		for ( const wider of widths.slice( index + 1 ) ) {
 			const next = await probe( wider + 1 );
-			if ( next.rendered === 'desktop' || ! sameRendering( middle.rendering, next.rendering ) ) return { switchWidth: width, middleLayout: { minWidth: width + 1, maxWidth: wider } };
+			const range = decideResponsiveStrategy( 'middleRange', { rendered: next.rendered, get sameAsMiddle() { return sameRendering( middle.rendering, next.rendering ); } } );
+			if ( range.strategy === 'bounded' ) return { switchWidth: width, middleLayout: { minWidth: width + 1, maxWidth: wider } };
 		}
 		return { switchWidth: width, middleLayout: { minWidth: width + 1 } };
 	}
@@ -736,6 +805,9 @@ export class RouteDeviceEvidence {
 	record( url: string, scripts: readonly string[], inlineHash: string ): void { this.passed.set( url, { scripts, inlineHash } ); }
 }
 
+/** A route check runs at most twice: once, then once more in fresh contexts. */
+const ROUTE_CHECK_ATTEMPTS = 2;
+
 /**
  * Retry errors and degraded/differing rendered loads once, in fresh contexts.
  * A retry can only turn `dual` into `reflow-only`; an identity difference the
@@ -743,12 +815,11 @@ export class RouteDeviceEvidence {
  * second pair of source loads.
  */
 export async function retryRouteDeviceCheck( check: () => Promise< RouteDeviceDecision > ): Promise< RouteDeviceDecision > {
-	let result: RouteDeviceDecision = { mode: 'dual', reason: 'check unavailable' };
-	for ( let attempt = 1; attempt <= 2; attempt++ ) {
+	for ( let attempt = 1; ; attempt++ ) {
+		let result: RouteDeviceDecision;
 		try { result = await check(); }
-		catch ( error ) { result = { mode: 'dual', reason: `the phone check failed: ${ String( error ) }` }; }
+		catch ( error ) { result = decideRouteMode( { error: String( error ), threw: true } ); }
 		result.attempts = attempt;
-		if ( result.mode === 'reflow-only' || result.identityConfirmed ) break;
+		if ( decideResponsiveStrategy( 'routeRetry', { mode: result.mode, identityConfirmed: Boolean( result.identityConfirmed ), attempt, attempts: ROUTE_CHECK_ATTEMPTS } ).strategy === 'accept' ) return result;
 	}
-	return result;
 }

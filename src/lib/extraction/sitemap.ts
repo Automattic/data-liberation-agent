@@ -46,6 +46,7 @@ export function parseSitemapDocument(xml: string): SitemapDocument {
 import { onSiteOrigin } from '../screenshot/same-origin.js';
 import { normalizedUrl } from '../url/route-key.js';
 import { canonicalLinkHref } from '../route-aliases.js';
+import type { DiagnosticCode } from '../diagnostics/codes.js';
 
 /** Merge slash variants in discovery order, preferring a same-route canonical when observed. */
 export async function normalizeDiscoveredRoutes(urls: readonly string[]): Promise<string[]> {
@@ -82,7 +83,7 @@ export function parseSitemapXml(xml: string): string[] {
 export type UrlType = 'homepage' | 'post' | 'product' | 'gallery' | 'event' | 'page';
 
 export interface SitemapDiagnostic {
-  code: string;
+  code: DiagnosticCode;
   url: string;
   reason: string;
 }

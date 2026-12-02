@@ -2,8 +2,9 @@ import { existsSync } from 'node:fs';
 import { chromium as playwrightChromium } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
-import { captureRouteNavigation, captureTriggeredDialogs, INTERACTION_STATES_SCHEMA } from './interaction-capture.js';
+import { captureRouteNavigation, captureTriggeredDialogs } from './interaction-capture.js';
 import { wireCapturedDialogs, wireCapturedRouteNavigation } from '../static-dialogs.js';
+import { INTERACTION_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
 // Browser-backed tests skip — not fail — in checkouts without Playwright's
 // Chromium (`npm install` does not download it; `npm run setup:browser` does).

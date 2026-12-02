@@ -11,7 +11,8 @@ import type { Frame, Page, Request } from 'playwright';
 import { mapPool } from '../concurrency.js';
 import { resolveInteractionComponents, type ComponentPage } from '../captured-interactions.js';
 import * as cheerio from 'cheerio';
-import { restoreRuntimeEmoji, RUNTIME_EMOJI_PREDICATE_SOURCE } from '../screenshot/runtime-emoji.js';
+import { declaredRuntimeEmoji, findAdapter } from '../../adapters/index.js';
+import type { RuntimeEmojiHooks } from '../../adapters/page-actions.js';
 import { replayBrowserIdentity } from '../screenshot/capture-profiles.js';
 import { createSourcePage, launchChromium, sourceContextOptions } from '../browser-kit/browser-kit.js';
 import { load } from 'cheerio';
@@ -19,7 +20,7 @@ import { documentRequestUrl } from '../url/route-key.js';
 import { spreadSample } from '../route-budget.js';
 import { boundaryIdentity, validateExternalBoundary, type ExternalBoundary } from '../source-navigation.js';
 import type { CapturedRouteNavigation } from '../screenshot/interaction-capture.js';
-import { startStaticServer } from '../replicate/local-site/static-server.js';
+import { startStaticServer } from '../static-server.js';
 import {
 	dismissOverlays,
 	settleDocument,
@@ -51,6 +52,7 @@ import {
 	type LayoutObservation,
 	type ViewportScore,
 } from './score.js';
+import { CANDIDATE_MOTION_SCHEMA, COMPARE_OVERLAYS_SCHEMA, FIDELITY_REFERENCE_SCHEMA, SOURCE_INTERACTIVITY_SCHEMA } from '../diagnostics/schemas.js';
 
 const MAX_ROUTE_CHECKS = 32;
 
@@ -205,7 +207,7 @@ interface CaptureReceipt {
 	sourceOutcomes?: ExternalBoundary[];
 	cleanup?: { policy: CleanupPolicy; complete: boolean; evidencePath?: string };
 	sourceInteractivity?: { schema: string; path: string; unreproduced_route_count: number };
-	source?: { url?: string };
+	source?: { url?: string; platform?: string };
 	websiteRoot?: string;
 	routes?: Array< { url?: string; path?: string; documentSelection?: { kind: string }; accessGate?: unknown } >;
 	duplicateRoutes?: Array< { url?: string; canonicalUrl?: string; path?: string } >;
@@ -334,7 +336,7 @@ export async function observePage(
 	captureSession = false,
 	/** Skip scroll probes for frozen baseline observations; drift observations keep them enabled. */
 	skipScrollProbe = false,
-	measurement: { runtimeEmoji?: boolean; navigate?: boolean } = {}
+	measurement: { runtimeEmoji?: RuntimeEmojiHooks; navigate?: boolean } = {}
 ): Promise< LayoutObservation > {
 	const requests: Array<{ url: string; image: boolean }> = [];
 	// A cross-origin <iframe> (a map or video embed) is the embedding page's
@@ -389,22 +391,15 @@ export async function observePage(
 		// Drift observations keep the controlled sweep for lazy content/motion.
 		const sweepInterruption = skipScrollProbe ? null : await triggerLazyLoad( page, false, { expandContent: !captureSession } );
 		dismissedOverlays.push( ...( await dismissOverlays( page, { kinds: COMPARED_OVERLAY_KINDS } ) ) );
-		// Capture serializes core emoji replacements as text. Measure the same
-		// canonical DOM here or a faithful WordPress runtime loses textChars and
+		// Capture serializes runtime emoji replacements as text. Measure the same
+		// canonical DOM here or a faithful emoji runtime loses textChars and
 		// gains an external host solely by restoring the source's emoji images.
 		// Only the source declaration authorizes canonicalization. A candidate
 		// cannot exempt its own network traffic by declaring runtime support.
 		const emojiUrls = new Set<string>();
 		if ( measurement.runtimeEmoji ) {
-			const urls = await page.evaluate( ( { factorySrc } ) => {
-				const matches = new Function( 'return (' + factorySrc + ')' )()();
-				return Array.from( document.querySelectorAll<HTMLImageElement>( 'img.emoji' ) ).filter( img => matches( {
-					className: img.className, draggable: img.getAttribute( 'draggable' ), role: img.getAttribute( 'role' ),
-					alt: img.getAttribute( 'alt' ), src: img.getAttribute( 'src' ),
-				} ) ).map( img => img.src );
-			}, RUNTIME_EMOJI_PREDICATE_SOURCE );
-			for ( const url of urls ) emojiUrls.add( url );
-			await restoreRuntimeEmoji( page );
+			for ( const url of await measurement.runtimeEmoji.replacementImageUrls( page ) ) emojiUrls.add( url );
+			await measurement.runtimeEmoji.restore( page );
 		}
 		// The sweep owes the top pose back. Image and text geometry are
 		// viewport-relative, so a page still parked where an interrupted sweep
@@ -605,7 +600,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 	const log = options.log ?? ( () => {} );
 	const { websiteDir, receiptPath } = resolveCheckDirectory( options.directory );
 	const receipt = JSON.parse( readFileSync( receiptPath, 'utf8' ) ) as CaptureReceipt;
-	const motionPages = receipt.sourceInteractivity?.schema === 'blocks-engine-capture/source-interactivity/v1'
+	const motionPages = receipt.sourceInteractivity?.schema === SOURCE_INTERACTIVITY_SCHEMA
 		&& receipt.sourceInteractivity.path === 'source-interactivity.json'
 		? JSON.parse( readFileSync( join( dirname( receiptPath ), receipt.sourceInteractivity.path ), 'utf8' ) ) as { pages?: Array< { url: string; status: string; signals: string[] } > }
 		: undefined;
@@ -709,7 +704,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 			let liberatedPng: Buffer | undefined;
 			const source = await observePage( page, sourceHref, viewport, Math.max( settleMs, sourceSettleMs ), null, receipt.cleanup?.policy,
 				options.screenshots ? async () => { await holdVideoFrames( page! ); sourcePng = await page!.screenshot(); } : undefined );
-			const runtimeEmoji = await page.evaluate( () => document.documentElement.getAttribute( 'data-blocks-engine-capture-runtime-emoji' ) === 'wordpress' );
+			const runtimeEmoji = declaredRuntimeEmoji( await page.evaluate( () => document.documentElement.getAttribute( 'data-blocks-engine-capture-runtime-emoji' ) ) );
 			if (receipt.cleanup) {
 				const report = await readSourceCleanup(page);
 				cleanupSink.push(report);
@@ -929,10 +924,10 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 		// to support, and a missing file cannot say that.
 		writeFileSync(
 			join(evidenceDir, 'overlay-evidence.json'),
-			JSON.stringify({ schema: 'blocks-engine-capture/compare-overlays/v1', completed: comparisonCompleted, kinds: COMPARED_OVERLAY_KINDS, observations: overlays }, null, 2)
+			JSON.stringify({ schema: COMPARE_OVERLAYS_SCHEMA, completed: comparisonCompleted, kinds: COMPARED_OVERLAY_KINDS, observations: overlays }, null, 2)
 		);
 		if ( motionContract ) writeFileSync( join( evidenceDir, 'candidate-motion-evidence.json' ),
-			JSON.stringify( { schema: 'blocks-engine-capture/candidate-motion/v1', completed: comparisonCompleted, observations: motionEvidence }, null, 2 ) );
+			JSON.stringify( { schema: CANDIDATE_MOTION_SCHEMA, completed: comparisonCompleted, observations: motionEvidence }, null, 2 ) );
 	}
 
 	const summary = scoreReport( scores );
@@ -988,6 +983,8 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	await finishDeferredReference( directory, options.log );
 	const receipt = JSON.parse( readFileSync( receiptPath, 'utf8' ) ) as CaptureReceipt;
 	const sources = routeSourceMap( receipt );
+	// The source adapter names the components pixel regions are attributed to.
+	const regionLabel = findAdapter( receipt.source?.platform ?? '' )?.liberation?.regionLabel;
 	let widths = options.widths ?? [ ...REFERENCE_WIDTHS ];
 	const states = options.states ?? [ 'baseline' ];
 	const selfConsistency = checkSelfConsistency( websiteDir, routeFiles( receipt ) );
@@ -998,7 +995,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	let invalid: string | undefined;
 	try {
 		manifest = JSON.parse( readFileSync( join( directory, 'fidelity-reference.json' ), 'utf8' ) ) as FidelityReference;
-		if ( manifest.schema !== 'blocks-engine-capture/fidelity-reference/v1' || manifest.sourceUrl !== receipt.source?.url || ! manifest.captureId ) throw new Error( 'Invalid reference schema or source identity' );
+		if ( manifest.schema !== FIDELITY_REFERENCE_SCHEMA || manifest.sourceUrl !== receipt.source?.url || ! manifest.captureId ) throw new Error( 'Invalid reference schema or source identity' );
 		if ( manifest.scope.cells ) {
 			const keys = new Set<string>();
 			for ( const cell of manifest.scope.cells ) {
@@ -1149,7 +1146,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					if ( ! capturedPath ) throw new Error( 'Captured route document missing' );
 					// Read the route itself, not its includes: authorization lives on <html>.
 					const capturedDocument = cheerio.load( readFileSync( resolve( websiteDir, capturedPath ), 'utf8' ) );
-					const runtimeEmoji = capturedDocument( 'html' ).attr( 'data-blocks-engine-capture-runtime-emoji' ) === 'wordpress';
+					const runtimeEmoji = declaredRuntimeEmoji( capturedDocument( 'html' ).attr( 'data-blocks-engine-capture-runtime-emoji' ) );
 					let sourceViewport = entry.viewportMeta ?? sourceDocument?.( 'meta[name="viewport"]' ).attr( 'content' );
 					const readViewport = () => page.evaluate( () => document.querySelector( 'meta[name="viewport"]' )?.getAttribute( 'content' ) ?? undefined );
 					const excludedMotion = ( entry.readiness.diagnostics ?? [] ).filter( diagnostic => diagnostic.startsWith( 'source perpetual motion excluded: ' ) ).map( diagnostic => diagnostic.slice( 'source perpetual motion excluded: '.length ) );
@@ -1168,7 +1165,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					const evidenceDir = join( directory, 'compare', stage, evidenceSlug( route ), ...( profile ? [ evidenceSlug( profile ) ] : [] ), String( viewport ), state );
 					const regionEvidence = !! frozen.fullPagePng;
 					const candidatePng = regionEvidence ? await captureFullPageScreenshot( page, excludedMotion ) : options.screenshots ? await captureViewportScreenshot( page ) : undefined;
-					const pixelFailures = candidatePng && regionEvidence ? await attributedPixelRegionFailures( page, sourcePng, candidatePng ) : [];
+					const pixelFailures = candidatePng && regionEvidence ? await attributedPixelRegionFailures( page, sourcePng, candidatePng, regionLabel ) : [];
 					const checked = await runFidelityChecks( { ...attribution, sourceUrl: stage === 'capture' ? `frozen:${ entries[0]!.observation!.path }` : local, candidateUrl: candidate, source, candidate: liberated, evidenceDir } );
 					// The foreign document is outside scope, but authored links to the
 					// requested source route must retain their query/hash meaning in both stages.

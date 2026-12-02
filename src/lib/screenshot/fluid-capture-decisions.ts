@@ -45,6 +45,15 @@ export interface FluidMeasurement {
 
 const TRANSFORM_OR_INSET = new Set( [ 'transform-scale', 'transform-x', 'transform-y', 'inset-top', 'inset-left' ] );
 
+/**
+ * Observation key for a runtime-written percentage font size, measured as its
+ * computed size in tenths of a pixel. Text inside it is usually sized in `em`,
+ * so a whole-pixel error here grows several times over in the text; the finer
+ * unit keeps the fit's two-unit tolerance at 0.2px.
+ */
+export const PERCENT_FONT_SIZE = 'percent-font-size';
+const PERCENT_FONT_SIZE_SCALE = 10;
+
 /** Interpret one element's literal declarations as learnable values. */
 export function fluidMeasurement( facts: FluidMeasurementFacts, properties: readonly string[] ): FluidMeasurement {
 	const style = facts.literal;
@@ -103,6 +112,10 @@ export function fluidMeasurement( facts: FluidMeasurementFacts, properties: read
 				?.replace( /\s*!\s*important\s*$/i, '' ).trim();
 			if ( raw ) declared[ property ] = raw;
 		}
+	}
+	if ( properties.includes( 'font-size' ) && facts.percentFontSize !== null ) {
+		values[ PERCENT_FONT_SIZE ] = facts.percentFontSize * PERCENT_FONT_SIZE_SCALE;
+		containers[ PERCENT_FONT_SIZE ] = null;
 	}
 	return {
 		id: facts.id, values, declared, containers, relative: facts.relative, transformOrigin: facts.transformOrigin,
@@ -481,6 +494,32 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 			} );
 			continue;
 		}
+		if ( property === PERCENT_FONT_SIZE ) {
+			// A width where the element held no percentage leaves no basis.
+			if ( samples.some( sample => ! Number.isFinite( sample.value ) ) ) { unmodelled++; continue; }
+			const model = learnFluidModel( samples );
+			if ( model.kind === 'constant' ) continue;
+			// A font percentage resolves against the parent font, not a box:
+			// fit the viewport and carry each regime as a media rule.
+			const segmented = model.kind === 'breakpoint' || model.kind === 'container'
+				? learnSegmentedFluidModel( samples.map( ( { viewport, value } ) => ( { viewport, value } ) ), { holdUnfitted: true, holdNarrowForBoundedAffine: true } )
+				: null;
+			if ( ( model.kind === 'breakpoint' || model.kind === 'container' ) && segmented === null ) { unmodelled++; continue; }
+			const kind = segmented ? 'segmented' : model.kind;
+			byKind[ kind ] = ( byKind[ kind ] ?? 0 ) + 1;
+			for ( const segment of segmented?.segments ?? [] ) {
+				if ( segment.minWidth !== null ) breakpoints.add( segment.minWidth );
+			}
+			const pixels = ( css: string ) => `calc(${ css } / ${ PERCENT_FONT_SIZE_SCALE })`;
+			learned.push( {
+				id, property: 'font-size', css: segmented || model.kind === 'breakpoint' ? '' : pixels( model.css ),
+				fallbackCss: null, containerRelative: false, sampledCss: null,
+				segmentedCss: segmented ? segmentedCss( `[${ SEGMENT_ATTRIBUTE }="${ id }"]`, 'font-size', segmented.segments.map( segment => ( {
+					...segment, model: { ...segment.model, css: pixels( segment.model.css ) },
+				} ) ) ) : null,
+			} );
+			continue;
+		}
 		if ( property === 'transform-y' ) continue; // Both axes have one transform owner.
 		const transformX = property === 'transform-x';
 		// Identity scale samples also parse as translations. A partial translation
@@ -829,4 +868,56 @@ export function viewportHeightLifts(
 export function minimaOnlyLiterals( facts: readonly FluidInlineFacts[] ): string[] | null {
 	if ( ! facts.every( fact => fact.pixelProperties.every( property => property === 'min-height' ) && ! fact.translated && ! fact.inset ) ) return null;
 	return facts.map( fact => fact.literal );
+}
+
+/**
+ * The bounds of one per-width rest wait (see `waitForRestGeometry`). The
+ * in-page rest loop applies them; Node owns the values.
+ */
+export interface FluidRestTiming {
+	/** Rest is this long of unchanged geometry. */
+	quietMs: number;
+	/** An element changing without a quiet window this long is perpetually animated. */
+	perpetualMs: number;
+	/** Rest polling interval. */
+	pollMs: number;
+	/** Wait after each scroll step of a lazy sweep. */
+	sweepStepMs: number;
+	/** A sweep stops stepping once the wait has run this long. */
+	sweepBoundMs: number;
+	/** Rest budget beyond the caller's settle time, shared by later sweeps. */
+	restBudgetMs: number;
+}
+
+/**
+ * Rest is 200 ms of unchanged geometry polled every 16 ms; the perpetual
+ * window preserves the old eight 250 ms observations' two seconds.
+ */
+export const FLUID_REST_TIMING: FluidRestTiming = { quietMs: 200, perpetualMs: 2000, pollMs: 16, sweepStepMs: 60, sweepBoundMs: 20_000, restBudgetMs: 3500 };
+
+/** What the page shows when a rest wait starts, against the previous width's sweep. */
+export interface FluidRestStartFacts {
+	/** The previous wait of this learning run recorded the content its sweep saw. */
+	priorContent: boolean;
+	/** The previous wait's visited extent, or null without one. */
+	priorHeight: number | null;
+	/** The captured document height now (appended feed runs excluded). */
+	capturedHeight: number;
+	/** An image that may load newly entered the render tree since the prior sweep. */
+	revealedPending: boolean;
+}
+
+/**
+ * Reuse the previous sampled width's sweep when it already visited this
+ * document's full extent and no image that may load newly entered the render
+ * tree: a new sweep could reach nothing the rest loop's own guards would not.
+ */
+export function reuseFluidSweep( { lazy, reuseSweep, start }: { lazy: boolean; reuseSweep: boolean; start: FluidRestStartFacts } ): boolean {
+	return lazy && reuseSweep && start.priorContent && start.priorHeight !== null &&
+		start.capturedHeight <= start.priorHeight && ! start.revealedPending;
+}
+
+/** How one rest wait went: whether it swept, reused the previous sweep, or neither, and why it ended. */
+export function fluidRestOutcome( result: { swept: boolean; ended: 'quiet' | 'deadline' }, reuse: boolean ): { sweep: 'sweep' | 'reused' | 'none'; ended: 'quiet' | 'deadline' } {
+	return { sweep: result.swept ? 'sweep' : reuse ? 'reused' : 'none', ended: result.ended };
 }

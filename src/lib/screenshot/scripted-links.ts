@@ -21,6 +21,10 @@
 // `lowerScriptedLinks` applies one profile's observations to that profile's
 // captured document; the export's ordinary route-link rewriting then maps the
 // destination to its portable path.
+//
+// Probing is bounded per route profile; per-profile counts go to the manifest
+// and the receipt's `scriptedLinks`. Lowering keeps the candidate's attributes
+// and drops `role`; unresolved candidates stay as authored.
 import * as cheerio from 'cheerio';
 import type { Page } from 'playwright';
 import { withEvaluateTimeout } from './page-helpers.js';

@@ -255,7 +255,7 @@ export function collectSectionCandidates(probe: SectionProbe): SectionCandidateF
   };
 }
 
-/** Page-wide facts: dividers, gradient layers, viewport, landmarks. */
+/** Page-wide facts: dividers, gradient layers, viewport. */
 export function collectPageFacts(probe: SectionProbe): PageFacts {
   const { isVisible, isTransparent } = probe;
   const all = Array.from(document.body.querySelectorAll('*'));
@@ -283,26 +283,6 @@ export function collectPageFacts(probe: SectionProbe): PageFacts {
     probe.gradientLayers.push(el);
     gradientLayers.push({ top: r.top + window.scrollY, height: r.height, width: r.width, image: image.slice(0, 400) });
   }
-  const LANDMARK_TAGS = ['main', 'nav', 'header', 'footer', 'section', 'article', 'aside'];
-  const LANDMARK_SELECTOR = [...LANDMARK_TAGS, '[role="complementary"]'].join(',');
-  const roleOfLandmark = (el: Element) =>
-    (el.getAttribute('role') || '').trim().toLowerCase() === 'complementary' ? 'complementary' : el.tagName.toLowerCase();
-  const isLandmarkElement = (el: Element) =>
-    LANDMARK_TAGS.includes(el.tagName.toLowerCase()) || roleOfLandmark(el) === 'complementary';
-  const landmarks = Array.from(document.querySelectorAll(LANDMARK_SELECTOR))
-    .filter((el) => {
-      for (let a = el.parentElement; a; a = a.parentElement) if (isLandmarkElement(a)) return false;
-      return true;
-    })
-    .filter(isVisible)
-    .map((el) => ({
-      role: roleOfLandmark(el),
-      tag: el.tagName.toLowerCase(),
-      selectorParts: probe.selectorPartsOf(el),
-      textLength: (el.textContent || '').replace(/\s+/g, ' ').trim().length,
-      mediaCount: el.querySelectorAll('img,video,picture').length,
-      linkCount: el.querySelectorAll('a[href]').length,
-    }));
   return {
     dividers,
     gradientLayers,
@@ -310,7 +290,6 @@ export function collectPageFacts(probe: SectionProbe): PageFacts {
     innerWidth: window.innerWidth,
     innerHeight: window.innerHeight,
     location: { href: location.href, origin: location.origin },
-    landmarks,
   };
 }
 
@@ -806,74 +785,10 @@ export function collectSectionStyle(probe: SectionProbe): SectionStyleFacts[] {
 }
 
 /**
- * Serialized section markup (capped) and a self-contained styled snapshot:
- * a detached clone with each element's allow-listed, non-initial computed
- * styles inlined. The clone never enters the document.
+ * Serialized section markup, capped. Node reads it for verbatim review and FAQ
+ * capture; it is not persisted.
  */
 export function collectSectionMarkup(probe: SectionProbe): SectionMarkupFacts[] {
-  const STYLE_PROPS = [
-    'display', 'flex-direction', 'flex-wrap', 'flex-grow', 'flex-shrink', 'flex-basis',
-    'justify-content', 'align-items', 'align-content', 'gap', 'row-gap', 'column-gap',
-    'grid-template-columns', 'grid-template-rows', 'grid-auto-flow', 'grid-column', 'grid-row',
-    'width', 'min-width', 'max-width', 'height', 'min-height', 'max-height',
-    'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
-    'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
-    'position', 'top', 'right', 'bottom', 'left', 'z-index', 'box-sizing',
-    'color', 'background-color', 'background-image', 'background-size', 'background-position', 'background-repeat',
-    'border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width',
-    'border-style', 'border-color', 'border-radius', 'box-shadow', 'opacity', 'transform', 'transform-origin',
-    'font-family', 'font-size', 'font-weight', 'font-style', 'line-height', 'letter-spacing',
-    'text-align', 'text-transform', 'text-decoration-line', 'white-space', 'list-style-type',
-    'object-fit', 'object-position', 'overflow',
-  ];
-  // A computed value equal to the property's initial value adds no fidelity.
-  const INITIAL: Record<string, string> = {
-    'flex-direction': 'row', 'flex-wrap': 'nowrap', 'flex-grow': '0', 'flex-shrink': '1', 'flex-basis': 'auto',
-    'justify-content': 'normal', 'align-items': 'normal', 'align-content': 'normal',
-    'gap': 'normal', 'row-gap': 'normal', 'column-gap': 'normal',
-    'grid-auto-flow': 'row', 'grid-template-columns': 'none', 'grid-template-rows': 'none', 'grid-column': 'auto', 'grid-row': 'auto',
-    'min-width': 'auto', 'max-width': 'none', 'min-height': 'auto', 'max-height': 'none',
-    'margin-top': '0px', 'margin-right': '0px', 'margin-bottom': '0px', 'margin-left': '0px',
-    'padding-top': '0px', 'padding-right': '0px', 'padding-bottom': '0px', 'padding-left': '0px',
-    'top': 'auto', 'right': 'auto', 'bottom': 'auto', 'left': 'auto', 'z-index': 'auto', 'box-sizing': 'content-box',
-    'background-color': 'rgba(0, 0, 0, 0)', 'background-image': 'none', 'background-size': 'auto', 'background-position': '0% 0%', 'background-repeat': 'repeat',
-    'border-top-width': '0px', 'border-right-width': '0px', 'border-bottom-width': '0px', 'border-left-width': '0px',
-    'border-style': 'none', 'border-radius': '0px', 'box-shadow': 'none', 'opacity': '1', 'transform': 'none',
-    'font-style': 'normal', 'line-height': 'normal', 'letter-spacing': 'normal',
-    'text-align': 'start', 'text-transform': 'none', 'text-decoration-line': 'none', 'white-space': 'normal', 'list-style-type': 'disc',
-    'object-fit': 'fill', 'object-position': '50% 50%', 'overflow': 'visible',
-  };
-  const styledSnapshot = (el: Element): string => {
-    const clone = (el as HTMLElement).cloneNode(true) as HTMLElement;
-    const origAll = [el, ...Array.from(el.querySelectorAll('*'))];
-    const cloneAll = [clone, ...Array.from(clone.querySelectorAll('*'))];
-    const count = Math.min(origAll.length, cloneAll.length);
-    for (let i = 0; i < count; i++) {
-      const cs = getComputedStyle(origAll[i] as Element);
-      const display = cs.getPropertyValue('display');
-      const isFlex = display === 'flex' || display === 'inline-flex';
-      const isGrid = display === 'grid' || display === 'inline-grid';
-      const position = cs.getPropertyValue('position');
-      const noBorder = cs.getPropertyValue('border-style') === 'none';
-      let decl = '';
-      for (let p = 0; p < STYLE_PROPS.length; p++) {
-        const prop = STYLE_PROPS[p];
-        const v = cs.getPropertyValue(prop);
-        if (!v) continue;
-        // Context-irrelevant property groups — skip wholesale.
-        if (prop.startsWith('flex-') && !isFlex) continue;
-        if ((prop === 'justify-content' || prop === 'align-items' || prop === 'align-content') && !isFlex && !isGrid) continue;
-        if (prop.startsWith('grid-') && !isGrid) continue;
-        if ((prop === 'top' || prop === 'right' || prop === 'bottom' || prop === 'left') && position === 'static') continue;
-        if (prop === 'transform-origin' && cs.getPropertyValue('transform') === 'none') continue;
-        if (prop === 'border-color' && noBorder) continue;
-        if (INITIAL[prop] === v) continue;
-        decl += prop + ':' + v + ';';
-      }
-      if (decl) (cloneAll[i] as HTMLElement).setAttribute('style', decl);
-    }
-    return clone.outerHTML || '';
-  };
   return probe.sections.map(({ el }) => {
     let sectionHtml = '';
     try {
@@ -882,14 +797,6 @@ export function collectSectionMarkup(probe: SectionProbe): SectionMarkupFacts[] 
       sectionHtml = '';
     }
     if (sectionHtml.length > 600_000) sectionHtml = sectionHtml.slice(0, 600_000);
-    let styledHtml = '';
-    try {
-      styledHtml = styledSnapshot(el);
-    } catch {
-      styledHtml = '';
-    }
-    // Over-cap → drop entirely (a sliced styled snapshot is invalid markup).
-    if (styledHtml.length > 600_000) styledHtml = '';
-    return { sectionHtml, styledHtml };
+    return { sectionHtml };
   });
 }

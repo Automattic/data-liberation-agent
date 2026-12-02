@@ -1,54 +1,23 @@
-import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 // src/lib/replicate/section-extract.ts
 //
-// Two extraction paths, two fidelity levels:
-//
-//   extractSignature(url, html)      — CHEAP. cheerio over saved HTML, no browser.
-//                                      Only structural hints (tag, class names).
-//                                      Under-classifies page-builder DOM (Wix/Squarespace
-//                                      wrap everything in style-less divs) → most sections
-//                                      come back 'static'. Used for clustering.
-//
-//   extractFull(page, mediaMap)      — FIDELITY. Playwright + getComputedStyle + geometry.
-//                                      Ports wp-clone's extract.js section-detect + the
-//                                      extract-section.js computed-style walk, then runs the
-//                                      interaction-model classifier (section-mapping.md) over
-//                                      real layout features. Returns one SectionSpec per
-//                                      detected section. This is what beats the cheap pass.
-//
-// The interaction-model classifier itself (classifySection) is a PURE function over a
-// SectionFeatures descriptor so it can be unit-tested without a browser. extractFull builds
-// those descriptors in Node from computed-style + geometry facts that in-page collectors
-// return (section-extract-facts.ts → section-extract-decisions.ts), then classifies.
-//
-// Classify decision tree (cheap path, extractSignature):
-//
-//   landmark element
-//       ├─ heading + button-like      → 'cover-with-headline'
-//       ├─ ≥3 children w/ class 'col' → 'columns'
-//       ├─ ≥4 <img>, low text         → 'gallery'
-//       └─ default                    → 'static'
+// extractFull(page) — Playwright + getComputedStyle + geometry over the settled
+// page. In-page collectors (section-extract-facts.ts) return plain facts; the
+// decisions over them (section-extract-decisions.ts) and the interaction-model
+// classifier (classifySection, a pure function over SectionFeatures) run in
+// Node. Returns one SectionSpec per detected section; export ships them as the
+// semantic evidence sidecar and capture downloads their images.
 
-import * as cheerio from 'cheerio';
-import type { CheerioAPI } from 'cheerio';
-// Aliased so the bare DOM `Element` global stays available inside the
-// page.evaluate closure (which runs in the browser). The cheerio path uses
-// DomElement; the Playwright path uses the lib.dom Element.
-import type { Element as DomElement } from 'domhandler';
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { JSHandle, Page } from 'playwright';
-import type { PageSignature, SectionSignature } from './page-signature.js';
 import { extractReviewsFromHtml, type ExtractedReview } from './review-extract.js';
 import { extractFaqsFromHtml, type ExtractedFaq } from './faq-extract.js';
-import { buildSelector, type SelectorParts } from './section-selector.js';
-import { launchChromium } from '../browser-kit/index.js';
-import { waitForStable, triggerLazyLoad } from '../screenshot/page-helpers.js';
+import { buildSectionSelector, type SelectorParts } from './section-selector.js';
 import {
   assembleRawSection,
   chooseSectionBands,
   evaluationBudget,
   pageBackgroundGradient,
   pickGridHost,
-  type PageFacts,
   type RawButton,
   type RawCell,
   type RawSection,
@@ -66,9 +35,6 @@ import {
   createSectionProbe,
   type SectionProbe,
 } from './section-extract-facts.js';
-import { enforceSameOrigin } from '../screenshot/same-origin.js';
-
-const LANDMARK_SELECTOR = 'section, header, footer, nav, main, article';
 
 // ---------------------------------------------------------------------------
 // Interaction models — the closed set enumerated by spec-files.md.
@@ -352,206 +318,14 @@ export function classifySection(f: SectionFeatures): InteractionModel {
 }
 
 // ---------------------------------------------------------------------------
-// extractSignature — CHEAP structural path (cheerio, no browser).
-// ---------------------------------------------------------------------------
-
-/** Element children of a node, skipping non-rendering tags (script/style/etc.). */
-function contentChildren($: CheerioAPI, el: DomElement): DomElement[] {
-  const skip = new Set(['script', 'style', 'template', 'noscript', 'link', 'meta', 'br']);
-  return $(el)
-    .children()
-    .toArray()
-    .filter((c) => c.type === 'tag' && !skip.has(c.tagName.toLowerCase())) as DomElement[];
-}
-
-/**
- * Expand a content landmark (typically `<main>`) into its real section rows
- * when the page has no semantic `<section>`/`<article>` children.
- *
- * Page builders (Shopify/Replo, Wix, Squarespace) emit no semantic section
- * tags — the whole page body lives under `<main>` inside one or more
- * style-less wrapper `<div>`s, with the actual page sections as sibling
- * children of a single deep "content root". The landmark-only signature then
- * collapses every such page to a single `static` section, so the homepage
- * clusters with products and blog posts (all signatures look identical).
- *
- * Strategy: descend through single-child wrapper divs (unwrapping the builder
- * chrome) until we reach a node with multiple content children, and treat
- * those children as the page's sections. Falls back to the landmark itself
- * when no multi-child root is found (preserving prior behavior for
- * genuinely-flat pages).
- */
-// A page is treated as having "good semantic structure" when its content
-// landmark wraps at least this many top-level semantic <section>/<article>
-// children. Wix/Squarespace export real <section> tags as their layout
-// primitive; page builders (Shopify/Replo, Shogun) emit ZERO. The presence of
-// genuine semantic sections is the discriminator between the two clustering
-// strategies — see expandContentSections.
-const SEMANTIC_STRUCTURE_MIN = 2;
-
-function expandContentSections($: CheerioAPI, landmark: DomElement): DomElement[] {
-  // Collect top-level semantic <section>/<article> descendants (not ones nested
-  // inside another semantic section), preserving document order.
-  const semantic = $(landmark).find('section, article').toArray() as DomElement[];
-  const topLevelSemantic = semantic.filter((el) => {
-    let a = el.parent;
-    while (a && a !== landmark && a.type === 'tag') {
-      const t = (a as DomElement).tagName?.toLowerCase() ?? '';
-      if (t === 'section' || t === 'article') return false;
-      a = a.parent;
-    }
-    return true;
-  });
-
-  // GOOD SEMANTIC STRUCTURE (Wix/Squarespace): the page already uses real
-  // <section> tags as its layout primitive. Expanding each one into its own
-  // signature row over-fragments clustering — section count and order vary per
-  // page, so every page gets a unique key (swiftlumber regressed 7 pages -> 6
-  // clusters this way). Treat the whole content landmark as ONE coarse section
-  // (the pre-page-builder-unwrap behavior), which clusters siblings together
-  // (~2 clusters for a small Wix site). Div-soup builders have ZERO semantic
-  // sections and fall through to the unwrap path below.
-  if (topLevelSemantic.length >= SEMANTIC_STRUCTURE_MIN) {
-    return [landmark];
-  }
-  // Exactly one semantic section under <main> is still "good enough" structure
-  // (a single-section content page) — keep it coarse rather than unwrapping the
-  // div soup inside it.
-  if (topLevelSemantic.length === 1) {
-    return [landmark];
-  }
-
-  // DIV-SOUP PAGE BUILDER (Shopify/Replo): no semantic <section> tags at all —
-  // the real sections are children of a deep style-less content root. Descend
-  // through single-child wrapper chains until we reach the multi-child root and
-  // treat those children as the page's sections, so the homepage (many real
-  // sections) differentiates from products/posts.
-  let node: DomElement = landmark;
-  // Descend through single-wrapper chains (max depth guards against runaway).
-  for (let depth = 0; depth < 12; depth++) {
-    const kids = contentChildren($, node);
-    if (kids.length === 0) break;
-    if (kids.length === 1) {
-      node = kids[0];
-      continue;
-    }
-    // Multiple children → this is the content root. Each child is a section
-    // candidate. Filter out trailing empties (no text and no media).
-    const sections = kids.filter((k) => {
-      const $k = $(k);
-      return $k.text().trim().length > 0 || $k.find('img,svg,picture,video').length > 0;
-    });
-    if (sections.length >= 2) return sections;
-    // A single meaningful child masquerading as multi (e.g. one section + a
-    // tracking pixel div) — keep descending into the meaningful one.
-    if (sections.length === 1) {
-      node = sections[0];
-      continue;
-    }
-    break;
-  }
-  return [landmark];
-}
-
-function classifyLandmark($: CheerioAPI, el: DomElement): SectionSignature {
-  const $el = $(el);
-
-  // 1. cover-with-headline: has a heading AND a button-like element
-  const hasHeading = $el.find('h1,h2,h3,h4,h5,h6').length > 0;
-  const hasButton =
-    $el.find('button').length > 0 ||
-    $el.find('a').filter((_i, a) => {
-      const cls = $(a).attr('class') ?? '';
-      return /\bbtn\b|\bbutton\b/i.test(cls);
-    }).length > 0 ||
-    $el.find('[class]').filter((_i, node) => {
-      const cls = $(node).attr('class') ?? '';
-      return /\bbtn\b|\bbutton\b/i.test(cls);
-    }).length > 0;
-
-  if (hasHeading && hasButton) {
-    return { type: 'cover-with-headline' };
-  }
-
-  // 2. columns: ≥3 direct children (or descendants) with class containing 'col'
-  const colChildren = $el.children().filter((_i, child) => {
-    const cls = $(child).attr('class') ?? '';
-    return /\bcol\b/i.test(cls) || /\bcol-/i.test(cls);
-  });
-  if (colChildren.length >= 3) {
-    return { type: 'columns', columns: colChildren.length };
-  }
-
-  // 3. gallery: ≥4 <img> with low surrounding text
-  const imgCount = $el.find('img').length;
-  if (imgCount >= 4) {
-    const text = ($el.text() ?? '').replace(/\s+/g, ' ').trim();
-    if (text.length < imgCount * 40) {
-      return { type: 'gallery', imageBucket: imgCount >= 8 ? 'many' : 'few' };
-    }
-  }
-
-  // 4. default
-  return { type: 'static' };
-}
-
-export function extractSignature(url: string, html: string, htmlBytes: number): PageSignature {
-  const $ = cheerio.load(html);
-
-  // Collect top-level landmark elements in document order.
-  // "Top-level" means we skip landmarks that are nested inside another landmark.
-  const landmarks: DomElement[] = [];
-  $(LANDMARK_SELECTOR).each((_i, el) => {
-    // Walk ancestors; if any ancestor is also a landmark, skip this element.
-    let ancestor = el.parent;
-    let nested = false;
-    while (ancestor && ancestor.type === 'tag') {
-      const tag = (ancestor as DomElement).tagName?.toLowerCase() ?? '';
-      if (['section', 'header', 'footer', 'nav', 'main', 'article'].includes(tag)) {
-        nested = true;
-        break;
-      }
-      ancestor = ancestor.parent;
-    }
-    if (!nested) {
-      landmarks.push(el);
-    }
-  });
-
-  // Fallback: no landmarks → single static section
-  if (landmarks.length === 0) {
-    return { url, htmlBytes, sections: [{ type: 'static' }] };
-  }
-
-  // Expand content landmarks (<main>, <article>) into their real section rows.
-  // Page builders (Shopify/Replo, Wix, Squarespace) emit no semantic <section>
-  // tags, so the whole body collapses under one <main> landmark. Without this,
-  // every builder page yields a near-identical thin signature and clusters
-  // incorrectly (homepage lumped with products/posts). header/footer/nav stay
-  // as single landmarks — only the content blob is expanded.
-  const sections: SectionSignature[] = [];
-  for (const el of landmarks) {
-    const tag = el.tagName?.toLowerCase() ?? '';
-    if (tag === 'main' || tag === 'article') {
-      const rows = expandContentSections($, el);
-      for (const row of rows) sections.push(classifyLandmark($, row));
-    } else {
-      sections.push(classifyLandmark($, el));
-    }
-  }
-  return { url, htmlBytes, sections };
-}
-
-// ---------------------------------------------------------------------------
 // SectionSpec — the rich, per-section output that satisfies spec-files.md.
-// One per detected section. Image URLs are rewritten through mediaMap when a
-// CDN URL matches; otherwise kept as-is.
+// One per detected section.
 // ---------------------------------------------------------------------------
 
 export interface SectionSpecImage {
-  /** Final URL: rewritten through mediaMap when matched, else the source URL. */
+  /** Source URL as captured (the same value as `sourceUrl`). */
   url: string;
-  /** Original CDN/source URL as captured (pre-rewrite). */
+  /** Source URL as captured. */
   sourceUrl: string;
   alt: string;
   kind: 'img' | 'background';
@@ -567,21 +341,6 @@ export interface SectionSpecImage {
 // inline <svg> (not <img>) or as icon-font glyphs (Font Awesome / Material /
 // Wix's `wix-icon` fonts). The image walk above only collects <img>/background,
 // so these were silently dropped. We capture them per-section here.
-//
-// How the BUILDER must consume these (no-wp:html-respecting approach):
-//   `wp:html` (Custom HTML block) is banned project-wide — see
-//   src/lib/wordpress/block-policy.ts. So we CANNOT emit an inline <svg> in
-//   block markup. The cleanest legal path:
-//     1. The orchestrator writes each captured inline SVG's bytes to a theme
-//        asset: assets/icon-NN.svg.  (That's why `svgMarkup` carries the raw
-//        bytes back out of the browser — extractFull surfaces them so the
-//        orchestrator can persist them; nothing here writes to disk.)
-//     2. The icon is referenced from block markup as an `wp:image` whose `src`
-//        resolves via `get_theme_file_uri( 'assets/icon-NN.svg' )` (a theme
-//        function call rendered server-side / by a small pattern), NOT inlined.
-//   Icon-font glyphs (`kind:'glyph'`) carry the glyph char + the font-family so
-//   the builder can re-create them with the same icon font enqueued in the
-//   theme, or fall back to a Unicode/dashicon equivalent — again, no raw HTML.
 // ---------------------------------------------------------------------------
 
 export interface SectionSpecIcon {
@@ -629,7 +388,7 @@ export interface SectionSpecButton {
  * One recognized field of a captured source form. The browser walk emits raw
  * field records (tag/type/label/geometry); classification into these shapes
  * happens in Node via the pure `buildSectionForms` — same split as
- * `buildSelector`/`filterIconCandidate`. Consumed by the blocks reconstruction
+ * `buildSectionSelector`/`filterIconCandidate`. Consumed by the blocks reconstruction
  * to emit `jetpack/field-*` blocks in place of the source form.
  */
 export interface SectionSpecFormField {
@@ -676,7 +435,7 @@ export interface SectionSpecCell {
   heading: string | null;
   /** Remaining cell text in document order (labels, descriptions, list items). */
   body: string[];
-  /** A content image in the cell (mediaMapped), if any. */
+  /** A content image in the cell, if any. */
   image: SectionSpecImage | null;
   /** A small inline icon (SVG) in the cell, if any. */
   icon: SectionSpecIcon | null;
@@ -861,40 +620,6 @@ export interface SectionSpec {
    * one recognized field was found. Optional for back-compat.
    */
   forms?: SectionSpecForm[];
-  /**
-   * Sanitizable source outerHTML of the section, for the coverage-gated
-   * `core/html` verbatim fallback (see engine coverage helpers).
-   * Present only when the section's HTML fit under SECTION_HTML_FALLBACK_CAP —
-   * truncated markup can't be safely emitted, so an over-cap section is simply
-   * not fallback-eligible.
-   */
-  sectionHtml?: string;
-  /**
-   * Self-contained styled snapshot of the section subtree: a clone with each
-   * element's relevant computed styles inlined onto a `style` attribute, so it
-   * renders faithfully with NO external CSS, NO cascade to reconstruct, and NO
-   * `:root` vars to scope. Powers the R4b deterministic styled-island floor (see
-   * the section-rebuild R4 design + engine coverage island): when present, the
-   * coverage-gated fallback prefers this over the unstyled `sectionHtml` so a
-   * CSS-layout section renders styled instead of bare. Captured once during the
-   * fidelity walk; subject to the same SECTION_HTML_FALLBACK_CAP as sectionHtml.
-   */
-  styledHtml?: string;
-}
-
-/** A top-level source landmark, for the region audit (#2). Collected in the same
- *  browser walk as the sections so its selector matches theirs by construction. */
-export interface SourceLandmark {
-  role: 'main' | 'nav' | 'header' | 'footer' | 'section' | 'article' | 'aside' | 'complementary';
-  tag: string;
-  /** buildSelector(parts), built Node-side. */
-  selector: string;
-  /** Visible text length — actionability signal (skip-links/empty fall below floor). */
-  textLength: number;
-  /** Foreground media count (img/video/picture) — actionability signal. */
-  mediaCount: number;
-  /** Anchor count inside the landmark — real-rail signal for conservation hard gates. */
-  linkCount?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -949,39 +674,12 @@ export interface RawForm {
 // what counts as a usable icon is exercised without a browser.
 // ---------------------------------------------------------------------------
 
-/** Max persisted section outerHTML for the verbatim fallback. Over this, the
- *  section is not fallback-eligible (truncated HTML can't be safely emitted). */
-const SECTION_HTML_FALLBACK_CAP = 256 * 1024; // 256KB
 /** Max serialized inline-SVG size we keep. Bigger = an illustration, not a glyph. */
 export const MAX_SVG_MARKUP_BYTES = 8 * 1024; // 8KB
 /** Smallest rendered side (px) we'll treat as a real icon (skip 1px tracking pixels). */
 export const MIN_ICON_PX = 8;
 /** Largest rendered side (px) we'll treat as an icon glyph (bigger = hero art). */
 export const MAX_ICON_PX = 256;
-
-/** Substrings that mark a computed font-family as an icon font (lowercased match). */
-const ICON_FONT_HINTS = [
-  'fontawesome',
-  'font awesome',
-  'material icons',
-  'material symbols',
-  'glyphicon',
-  'dashicons',
-  'ionicons',
-  'feather',
-  'wix-icon',
-  'wix madefor icons',
-  'icomoon',
-  'eicons',
-  'elementor icons',
-];
-
-/** True when a computed font-family string names a known icon font. */
-export function isIconFontFamily(fontFamily: string | null | undefined): boolean {
-  if (!fontFamily) return false;
-  const f = fontFamily.toLowerCase();
-  return ICON_FONT_HINTS.some((hint) => f.includes(hint));
-}
 
 /**
  * PURE icon filter. Given a raw candidate (already shaped by the DOM walk),
@@ -1263,84 +961,23 @@ function deriveMotionClass(signals: string[]): SectionSpecMotion['motionClass'] 
 }
 
 /**
- * Rewrite a CDN URL through the media map. The map's keys are source URLs as
- * the pipeline saw them; CDN query params (w_, h_, q_, fit_) are stripped for
- * matching since the same asset appears at many sizes. Falls back to the source
- * URL untouched when no match.
- */
-/** filename portion of a URL, query string + fragment stripped. */
-function urlBasename(u: string): string {
-  const noQuery = u.replace(/[?#].*$/, '');
-  const last = noQuery.split('/').filter(Boolean).pop() ?? '';
-  return last.toLowerCase();
-}
-
-/**
- * Cache of basename → localUrl indexes, keyed by mediaMap identity. Building the
- * index once per extraction (rather than per image) keeps rewrite O(1) per call.
- */
-const basenameIndexCache = new WeakMap<Record<string, string>, Map<string, string>>();
-function basenameIndexFor(mediaMap: Record<string, string>): Map<string, string> {
-  let idx = basenameIndexCache.get(mediaMap);
-  if (!idx) {
-    idx = new Map<string, string>();
-    for (const [key, val] of Object.entries(mediaMap)) {
-      const b = urlBasename(key);
-      // First write wins — captured order is stable and deterministic.
-      if (b && !idx.has(b)) idx.set(b, val);
-    }
-    basenameIndexCache.set(mediaMap, idx);
-  }
-  return idx;
-}
-
-/**
  * The bounded image reference a section spec records for one source. An inline
  * `data:` image is evidence the captured page HTML already carries in full;
  * copying it into every section (twice: `url` and `sourceUrl`) is what grew one
  * product page's semantic evidence past 11 MB (#2244).
  */
-export function sectionImageSource(
-  src: string,
-  mediaMap: Record<string, string>,
-): Pick<SectionSpecImage, 'url' | 'sourceUrl' | 'inlineMediaType'> {
+export function sectionImageSource(src: string): Pick<SectionSpecImage, 'url' | 'sourceUrl' | 'inlineMediaType'> {
   const inline = /^data:([^;,]*)/i.exec(src);
   if (inline) return { url: '', sourceUrl: '', inlineMediaType: inline[1].trim().toLowerCase() || 'text/plain' };
-  return { url: rewriteThroughMediaMap(src, mediaMap), sourceUrl: src };
+  return { url: src, sourceUrl: src };
 }
 
-export function rewriteThroughMediaMap(src: string, mediaMap: Record<string, string>): string {
-  if (mediaMap[src]) return mediaMap[src];
-  const stripped = src.replace(/([?&])(w|h|q|quality|fit|crop)_[^&]+/g, '$1');
-  if (mediaMap[stripped]) return mediaMap[stripped];
-  // also try matching map keys with their own params stripped
-  for (const [key, val] of Object.entries(mediaMap)) {
-    const k = key.replace(/([?&])(w|h|q|quality|fit|crop)_[^&]+/g, '$1');
-    if (k === stripped) return val;
-  }
-  // Basename fallback. Shopify CDN serves the same asset at many sizes via
-  // `?v=...&width=...` query strings (and `assets.replocdn.com` adds `?width=`),
-  // so the captured media-stub key and the in-page src rarely match exactly.
-  // Matching on filename can recover a mapped URL instead of leaving the
-  // original remote CDN reference in the section.
-  const b = urlBasename(src);
-  if (b) {
-    const hit = basenameIndexFor(mediaMap).get(b);
-    if (hit) return hit;
-  }
-  return src;
-}
-
-export async function extractFull(
-  page: Page,
-  mediaMap: Record<string, string>,
-  timeoutMs = 15_000,
-): Promise<{ specs: SectionSpec[]; landmarks: SourceLandmark[] }> {
+export async function extractFull(page: Page, timeoutMs = 15_000): Promise<SectionSpec[]> {
   await ensurePageHelpers(page);
   const budget = evaluationBudget(timeoutMs);
-  const raw = await collectRawSections(page, budget);
+  const rows = await collectRawSections(page, budget);
   // Classify back in Node (same code as the unit tests) and assemble specs.
-  const specs = raw.rows.map((rr, i) => {
+  return rows.map((rr, i): SectionSpec => {
     let interactionModel = classifySection(rr.features);
 
     // Deterministic review capture: pull source-verbatim reviews from the
@@ -1403,7 +1040,7 @@ export async function extractFull(
         const bodyLineHeight = bodyTexts[0]?.lh ?? 0;
         const image: SectionSpecImage | null = c.image && c.image.src
           ? {
-              ...sectionImageSource(c.image.src, mediaMap),
+              ...sectionImageSource(c.image.src),
               alt: c.image.alt ?? '',
               kind: 'img',
               width: c.image.w,
@@ -1443,7 +1080,7 @@ export async function extractFull(
 
     return {
       sectionIndex: i,
-      selector: buildSelector((rr as unknown as { selectorParts: SelectorParts }).selectorParts),
+      selector: buildSectionSelector((rr as unknown as { selectorParts: SelectorParts }).selectorParts),
       interactionModel,
       top: rr.features.top,
       height: rr.features.height,
@@ -1467,16 +1104,13 @@ export async function extractFull(
         }),
       ),
       images: rr.images.map((im) => ({
-        ...sectionImageSource(im.src, mediaMap),
+        ...sectionImageSource(im.src),
         alt: im.alt,
         kind: im.kind,
         width: im.w,
         height: im.h,
       })),
-      // Filter/normalize icon candidates in Node (pure, unit-tested). Inline SVGs
-      // keep their raw bytes in `markup` so the orchestrator can write them to
-      // assets/icon-NN.svg and reference via get_theme_file_uri in an wp:image
-      // (wp:html is banned — see SectionSpecIcon doc + block-policy.ts).
+      // Filter/normalize icon candidates in Node (pure, unit-tested).
       icons: (rr.iconCandidates ?? [])
         .map((c) => filterIconCandidate(c))
         .filter((i): i is SectionSpecIcon => i !== null),
@@ -1500,29 +1134,8 @@ export async function extractFull(
       ...(faqs ? { faqs } : {}),
       ...(cells ? { cells } : {}),
       ...(forms.length > 0 ? { forms } : {}),
-      // Persist the section's source HTML for the verbatim fallback ONLY when it
-      // fit under the cap — an over-cap section yields truncated (invalid) markup
-      // and is therefore not fallback-eligible.
-      ...(rr.sectionHtml && rr.sectionHtml.length <= SECTION_HTML_FALLBACK_CAP
-        ? { sectionHtml: rr.sectionHtml }
-        : {}),
-      // Persist the styled snapshot under the same cap — an over-cap snapshot is
-      // dropped so the R4b floor falls back to the verbatim sectionHtml path.
-      ...(rr.styledHtml && rr.styledHtml.length <= SECTION_HTML_FALLBACK_CAP
-        ? { styledHtml: rr.styledHtml }
-        : {}),
     };
   });
-
-  const landmarks: SourceLandmark[] = raw.landmarks.map((l) => ({
-    role: l.role as SourceLandmark['role'],
-    tag: l.tag,
-    selector: buildSelector(l.selectorParts as SelectorParts),
-    textLength: l.textLength,
-    mediaCount: l.mediaCount,
-    linkCount: l.linkCount,
-  }));
-  return { specs, landmarks };
 }
 
 /**
@@ -1533,7 +1146,7 @@ export async function extractFull(
 async function collectRawSections(
   page: Page,
   budget: ReturnType<typeof evaluationBudget>,
-): Promise<{ rows: RawSection[]; landmarks: PageFacts['landmarks'] }> {
+): Promise<RawSection[]> {
   const pending = page.evaluateHandle(createSectionProbe) as Promise<JSHandle<SectionProbe>>;
   const probe = await budget(pending).catch((error: unknown) => {
     void pending.then((handle) => handle.dispose(), () => {});
@@ -1544,7 +1157,7 @@ async function collectRawSections(
     const candidates = await budget(probe.evaluate(collectSectionCandidates));
     const ids = chooseSectionBands(candidates);
     const pageFacts = await budget(probe.evaluate(collectPageFacts));
-    if (ids.length === 0) return { rows: [], landmarks: pageFacts.landmarks };
+    if (ids.length === 0) return [];
     const text = await budget(probe.evaluate(collectSectionText, { ids }));
     const media = await budget(probe.evaluate(collectSectionMedia));
     const controls = await budget(probe.evaluate(collectSectionControls));
@@ -1554,129 +1167,14 @@ async function collectRawSections(
     const style = await budget(probe.evaluate(collectSectionStyle));
     const markup = await budget(probe.evaluate(collectSectionMarkup));
     const pageBackground = pageBackgroundGradient(pageFacts);
-    const rows = text.map((t, i) =>
+    return text.map((t, i) =>
       assembleRawSection(
         { text: t, media: media[i]!, controls: controls[i]!, grid: grid[i]!, style: style[i]!, markup: markup[i]! },
         pageFacts,
         pageBackground,
       ),
     );
-    return { rows, landmarks: pageFacts.landmarks };
   } finally {
     await probe.dispose().catch(() => {});
-  }
-}
-
-// ---------------------------------------------------------------------------
-// extractFullFromUrl — navigation entry point. Launches Chromium via the repo's
-// shared connectBrowser helper (same as screenshotter.ts), navigates, settles,
-// triggers lazy-load, runs extractFull, then tears down. Same-origin enforced.
-// ---------------------------------------------------------------------------
-
-/**
- * Walk a SAVED settled-HTML capture (`<outputDir>/html/<slug>.html`) instead of
- * re-navigating the live site. The saved file is the serialized post-settle DOM
- * from the screenshot phase — the same page state the source screenshots show —
- * so specs derived from it stay coherent with screenshots/manifest and are
- * immune to live-site drift, carousel/slide nondeterminism, and headless
- * hydration differences (the failure mode: a schema bump invalidates every
- * cached spec and the live re-capture days later disagrees with every other
- * artifact). Scripts are stripped before render (same policy as the
- * segmentation fixture harness): the DOM is already the rendered state, and
- * re-running the builder runtime would re-hydrate/mutate it. Subresources
- * (CSS/images) still load over the network so computed styles are real.
- *
- * The document is served via route-fulfill at the ORIGINAL url so
- * document.baseURI is the source origin and relative hrefs/srcs resolve
- * exactly as they did at capture time.
- */
-export async function extractFullFromSavedHtml(
-  html: string,
-  url: string,
-  mediaMap: Record<string, string>,
-  opts: { timeoutMs?: number; settleMs?: number } = {},
-): Promise<{ specs: SectionSpec[]; landmarks: SourceLandmark[] }> {
-  enforceSameOrigin(url, [url]);
-  const stripped = html.replace(/<script[\s\S]*?<\/script>/gi, '');
-
-  const browser = await launchChromium();
-  const context = await browser.newContext({
-    viewport: { width: 1440, height: 900 },
-    deviceScaleFactor: 1,
-    ignoreHTTPSErrors: true,
-  });
-  await context.addInitScript(`
-    if (typeof globalThis.__name === 'undefined') {
-      globalThis.__name = function (fn) { return fn; };
-    }
-  `);
-
-  try {
-    const page = await context.newPage();
-    const docUrl = new URL(url).href;
-    await page.route('**/*', (route) => {
-      if (route.request().url() === docUrl) {
-        return route.fulfill({ contentType: 'text/html; charset=utf-8', body: stripped });
-      }
-      return route.continue();
-    });
-    await page.goto(docUrl, { waitUntil: 'load', timeout: 30_000 });
-    await waitForStable(page);
-    await triggerLazyLoad(page);
-    return await extractFull(page, mediaMap, opts.timeoutMs ?? 15_000);
-  } finally {
-    try {
-      await context.close();
-    } catch {
-      /* best-effort */
-    }
-    try {
-      await browser.close();
-    } catch {
-      /* best-effort */
-    }
-  }
-}
-
-export async function extractFullFromUrl(
-  url: string,
-  mediaMap: Record<string, string>,
-  opts: { timeoutMs?: number; settleMs?: number } = {},
-): Promise<{ specs: SectionSpec[]; landmarks: SourceLandmark[] }> {
-  // Same-origin hygiene: a single URL trivially shares its own origin, but this
-  // also normalizes/validates the URL the same way the capture pipeline does.
-  enforceSameOrigin(url, [url]);
-
-  const browser = await launchChromium();
-
-  // Polyfill tsx/esbuild's __name helper inside the page (mirrors screenshotter).
-  const context = await browser.newContext({
-    viewport: { width: 1440, height: 900 },
-    deviceScaleFactor: 1,
-    ignoreHTTPSErrors: true,
-  });
-  await context.addInitScript(`
-    if (typeof globalThis.__name === 'undefined') {
-      globalThis.__name = function (fn) { return fn; };
-    }
-  `);
-
-  try {
-    const page = await context.newPage();
-    await page.goto(url, { waitUntil: 'load', timeout: 30_000 });
-    await waitForStable(page);
-    await triggerLazyLoad(page);
-    return await extractFull(page, mediaMap, opts.timeoutMs ?? 15_000);
-  } finally {
-    try {
-      await context.close();
-    } catch {
-      /* best-effort */
-    }
-    try {
-      await browser.close();
-    } catch {
-      /* best-effort */
-    }
   }
 }

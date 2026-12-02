@@ -29,6 +29,9 @@ export const VIEWPORT_CLASS_PREFIX = 'data-blocks-engine-capture-width-class-';
 /** Projected sheets already encode the sweep's width conditions. */
 export const VIEWPORT_CLASS_RULES_ATTRIBUTE = 'data-blocks-engine-capture-width-class-rules';
 
+/** On a projected copy of a linked sheet: the `href` of the `<link>` it replaced. */
+export const VIEWPORT_CLASS_SOURCE_ATTRIBUTE = 'data-blocks-engine-capture-width-class-source';
+
 const STATE_KEY = 'data-liberation.viewport-class-states';
 
 /**
@@ -381,7 +384,7 @@ export function projectViewportClassRules( html: string, linkedSheet: ( href: st
 		const link = $( element );
 		const sheet = linkedSheet( link.attr( 'href' ) ?? '' );
 		if ( ! sheet || ! aliases.some( alias => sheet.css.includes( alias.token ) ) ) return;
-		const style = $( '<style>' ).attr( VIEWPORT_CLASS_RULES_ATTRIBUTE, '' ).text( project( sheet.css ) );
+		const style = $( '<style>' ).attr( VIEWPORT_CLASS_RULES_ATTRIBUTE, '' ).attr( VIEWPORT_CLASS_SOURCE_ATTRIBUTE, link.attr( 'href' ) ?? '' ).text( project( sheet.css ) );
 		const media = link.attr( 'media' );
 		if ( media !== undefined ) style.attr( 'media', media );
 		const resolved = cheerio.load( resolveDocumentReferences( style.toString(), sheet.url, sheet.url ) );

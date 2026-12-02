@@ -4,14 +4,15 @@ import { join } from 'node:path';
 import { bloggerLabel, bloggerStructuredContent, feedBodyEquivalent, feedMemberDocument } from './template-content.js';
 import { structuredContentIndex } from '../../lib/content-index.js';
 import type { BloggerFeedEntry } from './feed.js';
-import { deriveTemplateClusterMembers, groupInventoryTemplates } from '../../lib/capture.js';
-import { TEMPLATE_GROUPING_LIMITS, TEMPLATE_GROUPS_SCHEMA, templateFingerprint } from '../../lib/template-groups.js';
+import { deriveTemplateClusterMembers, groupInventoryTemplates } from '../../lib/template-grouping/derivation.js';
+import { TEMPLATE_GROUPING_LIMITS, templateFingerprint } from '../../lib/template-grouping/index.js';
 import { SourceRequestGovernors } from '../../lib/source-request-governor.js';
 import * as fetching from '../../lib/media-fetch/safe-fetch.js';
 import { exportWebsiteCapture } from '../../lib/capture-export.js';
 import { readMediaQueue } from '../../lib/media-queue.js';
 import { bloggerImageOriginal } from './media.js';
 import { bloggerAcquisition } from './acquisition.js';
+import { TEMPLATE_GROUPS_SCHEMA } from '../../lib/diagnostics/schemas.js';
 
 const entries: BloggerFeedEntry[] = Array.from({ length: 8 }, (_, i) => ({
 	permalink: `https://fixture.blogspot.com/2025/01/post-${i}.html`, slug: `post-${i}`, kind: 'post',
@@ -194,8 +195,9 @@ describe('Blogger feed template content', () => {
 				},
 			});
 			expect(result.summary).toMatchObject({ derived, escalated: acquired, httpAcquired: acquired });
-			// Two derivation rounds fetch the representative; only an escalation fetches its own page.
-			expect(fetch).toHaveBeenCalledTimes(2 + acquired);
+			// Two derivation rounds fetch the representative; an escalation fetches its own page,
+			// and the HTTP fallback fetches the two browser-captured pages to learn hydration classes.
+			expect(fetch).toHaveBeenCalledTimes(2 + acquired * 3);
 			expect(fetch.mock.calls.filter(([url]) => String(url) === feed[3]!.permalink)).toHaveLength(acquired);
 			const escalation = result.receipt.clusters[0]!.escalated;
 			expect(escalation.map(row => [row.url, row.gate, row.fallback?.acquired])).toEqual(acquired ? [[feed[3]!.permalink, 'runtime_slot_content', true]] : []);

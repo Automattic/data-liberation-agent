@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ASSET_EVIDENCE_SCHEMA, MAX_ASSET_EVIDENCE_FILE_BYTES, serializeAssetEvidence } from './capture-export-evidence.js';
+import { MAX_ASSET_EVIDENCE_FILE_BYTES, serializeAssetEvidence } from './capture-export-evidence.js';
+import { ASSET_EVIDENCE_SCHEMA } from './diagnostics/schemas.js';
 
 type Report = Parameters< typeof serializeAssetEvidence >[ 0 ];
 

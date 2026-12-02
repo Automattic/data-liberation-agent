@@ -6,7 +6,8 @@ import { join, resolve } from 'node:path';
 import { load } from 'cheerio';
 import { expect, it } from 'vitest';
 import { captureWebsite } from '../capture.js';
-import { BOX_TREE_SCHEMA, BOX_TREE_STYLES, NODE_ID_ATTRIBUTE } from './box-tree.js';
+import { BOX_TREE_STYLES, NODE_ID_ATTRIBUTE } from './box-tree.js';
+import { BOX_TREE_SCHEMA } from '../diagnostics/schemas.js';
 
 // One public capture (~20 seconds). Optional consumer checkout enables the actual PHP intake assertion.
 it.skipIf(process.env.SKIP_BROWSER_TESTS)('publishes complete source-bound box trees for builder routes', async () => {

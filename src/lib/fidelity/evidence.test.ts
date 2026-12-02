@@ -43,6 +43,21 @@ describe( 'pixel regions', () => {
 		expect( PNG.sync.read( readFileSync( join( dir, 'diff.png' ) ) ).height ).toBe( 6200 );
 	} );
 
+	it( 'tolerates text shifted one pixel by glyph advance rounding, not missing strokes', () => {
+		// Dense 2px strokes, like a bold heading line, with the run after the
+		// first glyph drawn one pixel further right (#2341).
+		const strokes = ( shift: number, drawn = ( _x: number ) => true ) => {
+			const image = PNG.sync.read( png( 144, 48, [ 255, 255, 255, 255 ] ) );
+			for ( let x = 4; x < 140; x += 4 ) if ( drawn( x ) ) for ( let y = 8; y < 40; y++ ) for ( const dx of [ 0, 1 ] ) {
+				const i = ( y * 144 + x + dx + ( x > 8 ? shift : 0 ) ) * 4;
+				image.data.fill( 0, i, i + 3 );
+			}
+			return PNG.sync.write( image );
+		};
+		expect( pixelRegionFailures( strokes( 0 ), strokes( 1 ) ) ).toEqual( [] );
+		expect( pixelRegionFailures( strokes( 0 ), strokes( 1, x => x < 96 ) ) ).toEqual( [ 'pixel region 96,0 48x48 (1 tiles) in page' ] );
+	} );
+
 	it( 'ignores low contrast and sparse pixel noise', () => {
 		expect( pixelRegionFailures( png( 48, 48, [ 0, 0, 0, 255 ] ), png( 48, 48, [ 40, 40, 40, 255 ] ) ) ).toEqual( [] );
 	} );

@@ -95,6 +95,8 @@ function makePage() {
 			if ( [ 'data-blocks-engine-capture-gallery-capture-width', 'runtimeOwned', 'popupTypes', 'maxStyleTargets' ].some( marker => source.includes( marker ) ) ) return [];
 			if ( source.includes( 'scrollHeight' ) ) return 3000;
 			if ( source.includes( 'scrollTo' ) ) return undefined;
+			// site-analysis facts collector
+			if ( source.includes( 'tokenRules' ) ) return { backgrounds: Array( 10 ).fill( currentUrl ? 'rgb(17, 17, 17)' : 'rgb(34, 34, 34)' ), typography: {}, components: {}, document: { title: '', metaDescription: '', openGraph: {}, jsonLd: [], htmlBytes: 0 }, media: [], tokenRules: [] };
 			return {
 				palette: [ { hex: currentUrl ? '#111111' : '#222222', count: 10 } ],
 				typography: {},

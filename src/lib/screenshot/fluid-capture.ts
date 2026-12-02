@@ -7,7 +7,46 @@
 // replaces the runtime-written inline pixels, which is what lets the liberated
 // copy keep reflowing after that runtime is stripped.
 //
+// Page work and decisions are split. `fluid-capture-facts.ts` holds collectors
+// that run with the baseline state handle as the receiver
+// (`baseline.evaluate(collector, arg)`): tagging, per-width measurement facts
+// (literal style, parsed inset/translation/scale, parent box, origin, clip box,
+// and the in-task redundant-minimum probe), positions, sibling groups,
+// perpetual and script-moved ids, capture-width translations, inline pixel
+// declarations, final capture-width owner state, the apply/verify pass, the
+// viewport-height probe's marks, reads and lift writes, and the per-width rest
+// wait: `beginFluidRest` releases the viewport-work tracker and installs the
+// geometry snapshot and perpetual-mover test on the baseline state,
+// `installFluidRestContent` the image, appended-feed and captured-height
+// helpers, `readFluidRestStart` reports where the wait starts against the
+// previous width's sweep, and `awaitFluidRest` sweeps and polls.
+//
+// `fluid-capture-decisions.ts` turns them into values/containers, folds them
+// into observations, fits a model per element and property and chooses its
+// declaration (`learnFluidDeclarations`), validates final transforms/offsets,
+// folds verification into model kinds, fits viewport-height lifts between
+// probes, and owns the rest bounds (`FLUID_REST_TIMING`), whether a width
+// reuses the previous sweep (`reuseFluidSweep`) and the reported outcome,
+// covered by browser-free table tests; `fluid-capture-realm.test.ts` runs
+// learning, including a scrolling sweep, through the probe realm.
+//
+// Tagging stays one in-page task because it must bind before a resize handler
+// can replace the tagged nodes. The rest loop (`awaitFluidRest`, its sweep and
+// the 16 ms polls, with the perpetual-mover streaks they fold) and the
+// apply/verify pass stay in-page because each poll, sweep step or verdict reads
+// geometry the previous mutation or poll just changed, and a round trip per
+// poll would stretch the quiet window it measures.
+//
+// Some runtimes regenerate their own `<style>` element instead of writing
+// inline pixels. A top-level rule whose pixel offset changes across the sweep
+// is runtime-owned by that observation; its learned media rules ship in a
+// `data-blocks-engine-capture-fluid-sheet-rules` sibling of the owning sheet,
+// so device-document scoping and cascade order follow the source sheet. Each
+// rule must reproduce the capture-width geometry before it is kept. Elements
+// that fit badly fall back to frozen values rather than adopting a confident
+// wrong formula.
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
+import { decideResponsiveStrategy } from '../responsive-strategy/decisions.js';
 import {
 	applyFluidDeclarations,
 	collectFluidFinalGeometryFacts,
@@ -19,6 +58,10 @@ import {
 	collectFluidSiblingGroups,
 	collectFluidTranslations,
 	applyViewportHeightLifts,
+	awaitFluidRest,
+	beginFluidRest,
+	installFluidRestContent,
+	readFluidRestStart,
 	collectViewportHeightFacts,
 	markViewportHeightCandidates,
 	tagFluidElements,
@@ -27,6 +70,9 @@ import {
 } from './fluid-capture-facts.js';
 import {
 	activationEntries,
+	FLUID_REST_TIMING,
+	fluidRestOutcome,
+	reuseFluidSweep,
 	adoptVerifiedDeclarations,
 	constantAcross,
 	CONTAINER_VERIFY_TOLERANCE_PX,
@@ -511,7 +557,7 @@ async function learnFluidGeometry(
 	};
 	// An explicit ladder is sampled as given; the default samples its coarse
 	// widths and refines the ladder only on evidence (see refinementWidths).
-	const adaptive = options.widths === undefined;
+	const adaptive = decideResponsiveStrategy( 'fluidLadder', { explicitWidths: options.widths !== undefined } ).strategy === 'adaptive';
 	const settleMs = options.settleMs ?? 1200;
 	const original = page.viewportSize();
 	// The band bounds the default ladder, its probes and its refinement alike.
@@ -847,286 +893,15 @@ async function resizeViewport( page: Page, size: { width: number; height: number
 async function waitForRestGeometry( page: Page, baseline: Awaited<ReturnType<typeof captureFluidBaseline>>, settleMs = 0, lazy = false, properties: readonly string[] = LEARNABLE_PROPERTIES, reuseSweep = false ): Promise< FluidWidthTiming['rest'] > {
 	const { withEvaluateTimeout, installImageReachability } = await import( './page-helpers.js' );
 	const reachabilityKey = await installImageReachability( page );
-	return await withEvaluateTimeout( baseline.evaluate( async ( state, { attribute, properties, settleMs, lazy, reuseSweep, reachabilityKey, workKey } ) => {
-		const started = Date.now();
-		const work = ( window as unknown as Record< symbol, ViewportWork > )[ Symbol.for( workKey ) ]!;
-		const sleep = work.sleep;
-		// The resize that preceded this wait armed the tracker.
-		await work.release();
-		const unreachable = ( window as unknown as Record< symbol, ( image: HTMLImageElement ) => boolean > )[ Symbol.for( reachabilityKey ) ];
-		// One serialized geometry record per tagged element, keyed by its id, so
-		// rest can be judged per element (see `perpetual` below).
-		const transforms = new Map< string, string >();
-		const movingTransforms = ( state as unknown as { movingTransforms?: Set< string > } ).movingTransforms ??= new Set< string >();
-		const snapshot = () => {
-			state.reconcile();
-			return new Map( state.elements().map( element => {
-				const geometry = state.readGeometry( element );
-				const style = geometry.style;
-				const pixel = state.pixel;
-				const custom = [ ...style ].filter( property => property.startsWith( '--' ) )
-					.map( property => [ property, pixel( style.getPropertyValue( property ) ) ] )
-					.filter( ( [ , value ] ) => value !== null );
-				const id = element.getAttribute( attribute ) ?? '';
-				// Repeated authored transform reads at this unchanged viewport
-				// distinguish script motion from a stable width-driven translation.
-				const previous = transforms.get( id );
-				if ( previous !== undefined && previous !== style.transform ) movingTransforms.add( id );
-				transforms.set( id, style.transform );
-				return [ id, JSON.stringify( [ id,
-					properties.map( property => pixel( style.getPropertyValue( property ) ) ), custom,
-					// Keep the whole transform, not just X: scale/rotation must invalidate
-					// rest even when the translation component stays unchanged.
-					style.transform, style.transform ? getComputedStyle( element ).transform : null,
-					style.clipPath ? `${ style.inset };clip-path:${ style.clipPath }` : style.inset, geometry.position,
-					pixel( style.width ) === null ? null : geometry.parent?.clientWidth,
-					pixel( style.height ) === null ? null : geometry.parent?.clientHeight ] ) ] as const;
-			} ) );
-		};
-		// An element whose geometry keeps changing without a quiet window for
-		// PERPETUAL_MS is running a perpetual animation (a script
-		// writing transforms each frame), not settling. It can never be quiet, so
-		// it is excluded from rest for the rest of this wait; every other element
-		// must still be quiet. A finite transition shorter than the window settles
-		// before it is classified.
-		// Classified movers persist on this learning run's baseline state for its
-		// later widths: they are the same tagged elements, so each width only
-		// needs its own quiet window rather than re-proving the animation. A new
-		// run tags afresh and starts with no movers.
-		// Preserve the old eight 250 ms observations' two-second motion window.
-		const PERPETUAL_MS = 2000;
-		const QUIET_MS = 200;
-		const streaks = new Map< string, { started: number; changed: number } >();
-		const perpetual = ( state as unknown as { perpetual?: Set< string > } ).perpetual ??= new Set< string >();
-		const unchanged = ( before: Map< string, string >, after: Map< string, string > ) => {
-			let same = true;
-			const now = Date.now();
-			for ( const [ id, record ] of after ) {
-				if ( perpetual.has( id ) ) continue;
-				const prior = streaks.get( id );
-				if ( before.get( id ) === record ) {
-					if ( prior && now - prior.changed >= QUIET_MS ) streaks.delete( id );
-					continue;
-				}
-				const streak = prior ?? { started: now, changed: now };
-				streak.changed = now;
-				streaks.set( id, streak );
-				if ( now - streak.started >= PERPETUAL_MS ) perpetual.add( id );
-				else same = false;
-			}
-			for ( const id of before.keys() ) if ( ! after.has( id ) && ! perpetual.has( id ) ) same = false;
-			return same;
-		};
-		// While a new rendition is pending, naturalWidth still describes the
-		// loaded current request. Width descriptors take intrinsic width from
-		// sizes and share an aspect ratio; unlike density or art-directed sources,
-		// this swap cannot change layout and needs neither scrolling nor rest.
-		const renditionSwap = ( image: HTMLImageElement ) => image.naturalWidth > 0 &&
-			! image.closest( 'picture' )?.querySelector( 'source' ) &&
-			!! image.srcset.trim() && image.srcset.split( ',' ).every( candidate => /^\S+\s+[1-9]\d*w$/.test( candidate.trim() ) );
-		const content = () => ( {
-			rendered: new Map( [ ...document.images ].map( image => [ image, image.getClientRects().length > 0 ] ) ),
-			sources: new Map( [ ...document.images ].map( image =>
-				[ image, JSON.stringify( [ image.currentSrc, image.src, image.getAttribute( 'srcset' ) ] ) ] ) ),
-		} );
-		// Learning measures the captured document. A sweep that reaches an
-		// infinite feed's load trigger appends more of the list it visited: new
-		// elements repeating the tag of an element that was already there. Once
-		// the first sweep starts, those appended runs are recorded and are not
-		// learning's work: their height is not part of the extent a sweep visits
-		// or a later width compares against, and their images neither reveal new
-		// work nor gate rest. Content created in an empty slot or in place of
-		// replaced content is not an append and stays captured.
-		type Appended = { observer: MutationObserver; added: WeakSet< Node >; roots: Set< Element > };
-		const appendedState = state as unknown as { appended?: Appended };
-		const recordAppended = ( records: MutationRecord[] ) => {
-			const appended = appendedState.appended!;
-			for ( const record of records ) {
-				for ( const node of record.addedNodes ) {
-					appended.added.add( node );
-					if ( ! ( node instanceof Element ) ) continue;
-					let previous = node.previousElementSibling;
-					while ( previous && appended.added.has( previous ) ) previous = previous.previousElementSibling;
-					if ( previous && previous.tagName === node.tagName ) appended.roots.add( node );
-				}
-			}
-		};
-		const observeAppended = () => {
-			if ( appendedState.appended ) return;
-			const observer = new MutationObserver( recordAppended );
-			appendedState.appended = { observer, added: new WeakSet(), roots: new Set() };
-			observer.observe( document.documentElement, { childList: true, subtree: true } );
-		};
-		const isAppended = ( node: Element ) => {
-			const roots = appendedState.appended?.roots;
-			if ( ! roots?.size ) return false;
-			for ( let current: Element | null = node; current; current = current.parentElement ) if ( roots.has( current ) ) return true;
-			return false;
-		};
-		// The document's height without appended runs: each parent's appended
-		// run spans its first to last rendered root, and runs merge where they overlap.
-		const capturedHeight = () => {
-			const height = document.documentElement.scrollHeight;
-			const appended = appendedState.appended;
-			if ( ! appended ) return height;
-			recordAppended( appended.observer.takeRecords() );
-			const runs = new Map< Element | null, [ number, number ] >();
-			for ( const root of appended.roots ) {
-				if ( ! root.isConnected ) { appended.roots.delete( root ); continue; }
-				if ( root.getClientRects().length === 0 ) continue;
-				const box = root.getBoundingClientRect();
-				const run = runs.get( root.parentElement );
-				const top = box.top + window.scrollY, bottom = box.bottom + window.scrollY;
-				runs.set( root.parentElement, run ? [ Math.min( run[ 0 ], top ), Math.max( run[ 1 ], bottom ) ] : [ top, bottom ] );
-			}
-			let excluded = 0, end = -Infinity;
-			for ( const [ top, bottom ] of [ ...runs.values() ].sort( ( a, b ) => a[ 0 ] - b[ 0 ] ) ) {
-				const start = Math.max( top, end );
-				if ( bottom > start ) excluded += bottom - start;
-				end = Math.max( end, bottom );
-			}
-			return Math.max( 0, Math.round( height - excluded ) );
-		};
-		// Only a native-lazy image outside the viewport waits for a visit. A new
-		// rendition of any other image loads in place, and rest waits for it below.
-		const offscreenLazy = ( image: HTMLImageElement ) => {
-			if ( image.loading !== 'lazy' ) return false;
-			const box = image.getBoundingClientRect();
-			return box.top >= window.innerHeight || box.bottom <= 0;
-		};
-		// Another sweep can only reach new work when the document grew or an image
-		// it may load newly entered the render tree: rendered, still pending, and
-		// reachable. Nodes and images that merely toggle within the swept extent
-		// (a perpetual rotator, a ticker) give a sweep nothing new to load, and
-		// their geometry effect is already part of the sampled snapshot.
-		const revealedPending = ( current: ReturnType< typeof content >, swept: ReturnType< typeof content > ) =>
-			[ ...current.rendered ].some( ( [ image, rendered ] ) =>
-				rendered && swept.rendered.get( image ) !== true && ! image.complete && ! renditionSwap( image ) && ! unreachable( image ) && ! isAppended( image ) );
-		// Two height memories with different jobs. The threshold keeps this width's
-		// own first read: scroll-linked chrome (a header that shrinks once scrolled)
-		// makes the same content shorter mid-sweep and taller again at the top, so
-		// regrowth to the at-top height is not new work. The visited extent only
-		// accumulates heights a sweep's steps, its return, or a settled tick
-		// actually observed — never this width's first read, which can predate this
-		// width's resize handler and describe the previous viewport. It is what the
-		// reuse test below compares against and what the next width inherits.
-		const priorSweep = ( state as unknown as { swept?: { height: number; content: ReturnType< typeof content > | null } } ).swept;
-		let sweptHeight = Math.max( capturedHeight(), priorSweep?.height ?? 0 );
-		let visitedHeight = priorSweep?.height ?? 0;
-		let sweptContent = content();
-		let didSweep = false;
-		let ended: 'quiet' | 'deadline' = 'deadline';
-		// An image that stays pending on the same source through a whole rest
-		// deadline (a poster starved behind the host's video streams, a request
-		// the source never answers) will not finish during learning. Its box is
-		// already what every width measured. It stops gating the later widths of
-		// this learning run, as perpetual movers do. A new source gates again.
-		const stuck = ( state as unknown as { stuckImages?: Map< HTMLImageElement, string > } ).stuckImages ??= new Map();
-		const sweep = async () => {
-			didSweep = true;
-			// Timeouts the sweep's scroll events schedule are viewport work too.
-			work.arm();
-			// This body runs only when this width has new work: the first width,
-			// growth past the swept extent, or a newly rendered pending image. The
-			// page sits at the top when a sweep begins — the previous sweep returned
-			// there, and a reused width never scrolled.
-			// The sweep visits the captured extent only: it re-reads that extent
-			// as lazy content grows it, but never chases a feed it appends to, and
-			// it stops at the captured end rather than bringing the appended
-			// run's own load trigger into view again.
-			observeAppended();
-			for ( let y = window.innerHeight, extent = capturedHeight(); y < extent && Date.now() - started < 20_000; y += window.innerHeight ) {
-				const beyond = document.documentElement.scrollHeight > extent;
-				window.scrollTo( { top: beyond ? Math.min( y, Math.max( 0, extent - window.innerHeight ) ) : y, left: 0, behavior: 'instant' } );
-				await sleep( 60 );
-				extent = capturedHeight();
-				sweptHeight = Math.max( sweptHeight, extent );
-				visitedHeight = Math.max( visitedHeight, extent );
-			}
-			window.scrollTo( { top: 0, left: 0, behavior: 'instant' } );
-			sweptHeight = Math.max( sweptHeight, capturedHeight() );
-			visitedHeight = Math.max( visitedHeight, capturedHeight() );
-			// Source libraries (e.g. MooTools) replace window.Event; the document's
-			// native factory still builds a real event.
-			const scrolled = document.createEvent( 'Event' );
-			scrolled.initEvent( 'scroll', false, false );
-			window.dispatchEvent( scrolled );
-			await work.release();
-		};
-		// Reuse the previous sampled width's sweep when it already visited this
-		// document's full extent and no image that may load newly entered the
-		// render tree: the sweep could reach nothing the rest loop's own guards
-		// would not. The swept content is carried across widths so those guards
-		// compare against what the last sweep actually saw.
-		const priorContent = priorSweep?.content ?? null;
-		const reuse = lazy && reuseSweep && priorContent !== null &&
-			capturedHeight() <= priorSweep!.height && ! revealedPending( sweptContent, priorContent );
-		if ( reuse ) sweptContent = priorContent;
-		else if ( lazy ) await sweep();
-		// The rest budget bounds a page that never rests. Additional sweeps share it.
-		const deadline = Date.now() + settleMs + 3500;
-		let previous = snapshot();
-		let quietSince = Date.now();
-		while ( Date.now() < deadline ) {
-			// Short, untracked polling also progresses when the page stops rendering frames.
-			await sleep( 16 );
-			const currentContent = content();
-			const changedImages = [ ...currentContent.sources ].filter( ( [ image, source ] ) =>
-				source !== sweptContent.sources.get( image ) && ! renditionSwap( image ) && ! isAppended( image ) );
-			const currentHeight = capturedHeight();
-			visitedHeight = Math.max( visitedHeight, currentHeight );
-			if ( lazy && ( revealedPending( currentContent, sweptContent ) ||
-				changedImages.some( ( [ image ] ) => ! image.complete && offscreenLazy( image ) ) || currentHeight > sweptHeight ) ) {
-				// Finite delayed resize/image work can introduce another offscreen
-				// tail after the first sweep. Observe it before declaring readiness.
-				sweptContent = currentContent;
-				await sweep();
-				quietSince = Date.now();
-				previous = snapshot();
-				continue;
-			}
-			// An existing image's new rendition, other than a pending offscreen
-			// native-lazy one, is not a load waiting for another visit. Still
-			// restart at-top rest: its intrinsic size can change layout, and image
-			// readiness below waits for a pending one. Pending offscreen lazy
-			// replacements, revealed images and document growth retain the sweep above.
-			sweptContent = currentContent;
-			if ( lazy && changedImages.length ) {
-				quietSince = Date.now();
-				previous = snapshot();
-				continue;
-			}
-			const current = snapshot();
-			if ( ! unchanged( previous, current ) ) quietSince = Date.now();
-			previous = current;
-			// A display:none device variant cannot be reached by scrolling. Its
-			// pending native lazy images do not describe this width's geometry;
-			// visibility is re-read above, so a later reveal invalidates the sweep.
-			// Native-lazy images clipped out of view by an overflow ancestor are
-			// equally unreachable by this vertical sweep.
-			const imagesReady = ! lazy || [ ...document.images ].every( image => image.complete || renditionSwap( image ) || image.getClientRects().length === 0 || unreachable( image ) || isAppended( image ) ||
-				stuck.get( image ) === currentContent.sources.get( image ) );
-			// Pending timeouts cover debounces. A missing tagged role can also
-			// be between an unwrap and an rAF-driven refit: allow a second quiet
-			// window for its replacement, without charging intact documents that wait.
-			if ( Date.now() - quietSince >= QUIET_MS * ( state.missing() ? 2 : 1 ) && imagesReady && work.pending() === 0 ) {
-				ended = 'quiet';
-				break;
-			}
-		}
-		if ( lazy && ended === 'deadline' ) {
-			for ( const [ image, source ] of content().sources ) {
-				if ( ! image.complete && image.getClientRects().length > 0 && ! unreachable( image ) && ! isAppended( image ) ) stuck.set( image, source );
-			}
-		}
-		// Later widths reuse this wait's visited extent and content (see `reuse`),
-		// so what the last sweep actually observed is what they compare against.
-		if ( lazy ) {
-			( state as unknown as { swept?: { height: number; content: ReturnType< typeof content > | null } } ).swept =
-				{ height: visitedHeight, content: sweptContent };
-		}
-		return { sweep: didSweep ? 'sweep' as const : reuse ? 'reused' as const : 'none' as const, ended };
-	}, { attribute: ID_ATTRIBUTE, properties: [ ...properties ], settleMs, lazy, reuseSweep, reachabilityKey, workKey: VIEWPORT_WORK_KEY } ), 25_000 + settleMs );
+	// Helpers and the rest loop run in the page (`fluid-capture-facts.ts`);
+	// whether to reuse the previous sweep is decided here between evaluates.
+	return await withEvaluateTimeout( ( async () => {
+		await baseline.evaluate( beginFluidRest, { attribute: ID_ATTRIBUTE, properties: [ ...properties ], reachabilityKey, workKey: VIEWPORT_WORK_KEY, timing: FLUID_REST_TIMING } );
+		await baseline.evaluate( installFluidRestContent );
+		const start = await baseline.evaluate( readFluidRestStart );
+		const reuse = reuseFluidSweep( { lazy, reuseSweep, start } );
+		return fluidRestOutcome( await baseline.evaluate( awaitFluidRest, { reuse, lazy, settleMs } ), reuse );
+	} )(), 25_000 + settleMs );
 }
 
 

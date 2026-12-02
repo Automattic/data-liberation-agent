@@ -39,9 +39,9 @@ it.skipIf(skipBrowser)('extracts sections identically through the capture probe 
   const results = [];
   for (const page of [plain, realm]) {
     await page.setContent(fixture);
-    results.push(await extractFull(page, {}));
+    results.push(await extractFull(page));
   }
-  const specs = results[0]!.specs;
+  const specs = results[0]!;
   expect(specs.length).toBeGreaterThanOrEqual(2);
   expect(specs.some(spec => (spec.buttons ?? []).some(button => button.label === 'Get started'))).toBe(true);
   expect(specs.some(spec => (spec.forms ?? []).length > 0)).toBe(true);
