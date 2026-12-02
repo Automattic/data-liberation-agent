@@ -15,6 +15,15 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.43.13] - 2026-12-02
+
+### Changed
+- explicit per-route phases instead of god functions
+- typed DiagnosticCode union, one schema registry, and AGENTS.md as pointers
+
+### Fixed
+- clamp matching viewport-truncated text to captured line count
+
 ## [0.43.12] - 2026-12-02
 
 ### Changed
