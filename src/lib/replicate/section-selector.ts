@@ -4,6 +4,10 @@
 // Pure — no DOM, no cheerio. The browser walk (extractFull) emits the raw
 // SelectorParts; this builds the string Node-side so the logic is unit-testable
 // and shared. Format: tag(#id)?(.class){0,3}(:nth-of-type(n))?.
+//
+// Distinct from capture's positional address (`browser-kit/page-helpers.ts`
+// `selectorPath`): this is one self-describing step that names a section in
+// section specs and region audits, not a path any capture consumer resolves.
 
 export interface SelectorParts {
   /** Lowercased tag name. */
@@ -21,7 +25,7 @@ function isHashy(cls: string): boolean {
   return cls.length >= 16 || /[0-9a-f]{6,}/i.test(cls);
 }
 
-export function buildSelector(parts: SelectorParts): string {
+export function buildSectionSelector(parts: SelectorParts): string {
   let sel = parts.tag;
   if (parts.id) sel += `#${parts.id}`;
   const kept = parts.classes.filter((c) => c && !isHashy(c)).slice(0, 3);

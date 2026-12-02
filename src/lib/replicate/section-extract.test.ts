@@ -378,7 +378,7 @@ describe('filterIconCandidate', () => {
 // ---------------------------------------------------------------------------
 // buildSectionForms — pure form classifier (the policy extractFull applies in
 // Node over the raw form records collected by the DOM walk — same split as
-// filterIconCandidate / buildSelector: browser emits plain parts, Node builds).
+// filterIconCandidate / buildSectionSelector: browser emits plain parts, Node builds).
 // All fixture data is fictional (Bluebird Pottery Studio).
 // ---------------------------------------------------------------------------
 

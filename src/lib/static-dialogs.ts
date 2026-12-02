@@ -1,6 +1,7 @@
 import * as cheerio from 'cheerio';
 import { createHash } from 'node:crypto';
 import type { AnyNode, Element } from 'domhandler';
+import { nodePageHelpers } from './browser-kit/page-helpers.js';
 import { DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN, type CapturedDropdownAncestorState } from './screenshot/dropdown-ancestor-state.js';
 import { wireCapturedCollections } from './static-collections.js';
 import { hasPhrasingContent } from './html-content-model.js';
@@ -267,7 +268,7 @@ export function wireCapturedDialogs(
 				if (width && Number(width) !== state.gallery.inline.viewport?.width) return;
 				const existing = trigger.attr('aria-controls');
 				if (trigger.attr('data-blocks-engine-capture-dialog-trigger') && existing) {
-					const surface = gallerySurface($, trigger), panel = $('#' + cssEscape(existing));
+					const surface = gallerySurface($, trigger), panel = $('#' + nodePageHelpers.cssEscape(existing, 'punctuation'));
 					const key = trigger.attr('data-blocks-engine-capture-dialog-trigger');
 					surface.find('[data-blocks-engine-capture-dialog-close]').filter((_, close) => $(close).attr('data-blocks-engine-capture-dialog-close') === key && !$(close).closest('[data-blocks-engine-capture-dialog-panel]').length).remove();
 					panel.attr('data-blocks-engine-capture-dialog-panel', existing);
@@ -783,7 +784,7 @@ function findTriggers(
 	};
 	// Labels are recorded truncated to 40 characters.
 	const named = ( element: AnyNode ) => normalizedText( $( element ).attr( 'aria-label' ) || $( element ).text() ).slice( 0, 40 ).trim().toLowerCase() === label;
-	const byId = trigger.id ? $( `#${ cssEscape( trigger.id ) }` ) : $( [] );
+	const byId = trigger.id ? $( `#${ nodePageHelpers.cssEscape( trigger.id, 'punctuation' ) }` ) : $( [] );
 	// A per-load ID observed in one device document can belong to an
 	// unrelated control in the shipped document. Prefer a labelled match.
 	if ( byId.length && ( ! label || byId.toArray().some( named ) ) ) return labelled( byId );
@@ -846,10 +847,6 @@ function isNavigatingAnchor( $: cheerio.CheerioAPI, element: Element ): boolean 
 	if ( ! href || href === '#' || href.startsWith( '#' ) ) return false;
 	const scheme = href.split( ':', 1 )[ 0 ]!.toLowerCase();
 	return scheme !== 'javascript';
-}
-
-function cssEscape( value: string ): string {
-	return value.replace( /([^a-zA-Z0-9_-])/g, '\\$1' );
 }
 
 function normalizedText( value: string ): string {
