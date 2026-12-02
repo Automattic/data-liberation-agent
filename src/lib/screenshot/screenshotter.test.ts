@@ -70,12 +70,17 @@ import { connectBrowser } from '../browser-kit/index.js';
 interface MockContext { newPage: () => Promise<unknown>; addInitScript: (script: unknown) => Promise<void>; close: () => Promise<void> }
 interface MockBrowser { newContext: (opts?: unknown) => Promise<MockContext>; close: () => Promise<void>; isConnected: () => boolean }
 
+/** The serialization probe's handle: its collectors reach the fixture page's evaluate. */
+function serializationProbe(page: { evaluate: (fn: unknown, arg?: unknown) => Promise<unknown> }) {
+  return { evaluate: (fn: unknown, arg?: unknown): Promise<unknown> => page.evaluate(fn, arg), dispose: vi.fn().mockResolvedValue(undefined) };
+}
+
 function makeGoodPage(gotoStatus: number | ((url: string) => number) = 200) {
   let currentUrl = '';
   // Unknown nonce routes are absent in this transport fixture, rather than
   // reusing every real route's identical placeholder HTML as a soft-404.
   const statusOf = (url: string) => url.includes('liberation-absent-') ? 404 : typeof gotoStatus === 'function' ? gotoStatus(url) : gotoStatus;
-  return {
+  const page = {
     close: vi.fn().mockResolvedValue(undefined),
     route: vi.fn().mockResolvedValue(undefined),
     unroute: vi.fn().mockResolvedValue(undefined),
@@ -111,6 +116,8 @@ function makeGoodPage(gotoStatus: number | ((url: string) => number) = 200) {
         evaluate: vi.fn().mockResolvedValue({ wrapperCount: 0, runtimeSources: [], atomicMove: true }),
         dispose: vi.fn().mockResolvedValue(undefined),
       };
+      // The serialization probe answers through the page's current evaluate.
+      if (String(fn).includes('durableImageUrl')) return serializationProbe(page);
       if (!String(fn).includes('isExcludedBodyCandidate')) throw new TypeError('evaluateHandle unavailable in fixture');
       return {
         evaluate: vi.fn().mockResolvedValue({
@@ -148,6 +155,7 @@ function makeGoodPage(gotoStatus: number | ((url: string) => number) = 200) {
       };
     }),
   };
+  return page;
 }
 
 function makeMockBrowser(pageFactory = () => makeGoodPage()): MockBrowser {
@@ -409,6 +417,7 @@ describe('captureScreenshots', () => {
 			evaluate: vi.fn().mockImplementation(async (fn: unknown) =>
 				String(fn).includes('DOCTYPE') ? { html: '<html><video autoplay muted></video></html>', findings: [] } : false),
 			waitForTimeout: vi.fn(),
+			evaluateHandle: async (): Promise<unknown> => serializationProbe(page),
 		};
 
 		await expect(capturePageHtml(page as never)).resolves.toContain('<video autoplay muted>');
@@ -432,6 +441,7 @@ describe('captureScreenshots', () => {
 				return s.includes('source.setAttribute(property') ? true : undefined;
 			}),
 			waitForTimeout: vi.fn().mockResolvedValue(undefined),
+			evaluateHandle: async (): Promise<unknown> => serializationProbe(page),
 		};
 
 		await capturePageHtml(page as never);
@@ -453,6 +463,7 @@ describe('captureScreenshots', () => {
 				return false;
 			}),
 			waitForTimeout: vi.fn().mockResolvedValue(undefined),
+			evaluateHandle: async (): Promise<unknown> => serializationProbe(page),
 		};
 
 		await capturePageHtml(page as never);
