@@ -874,6 +874,7 @@ async function runCaptureWebsite(
 				...derivationContract,
 				routeScope,
 				timeBudgetMs: options.timeBudgetMs,
+				deadline: timeBudget?.abandonAt,
 				frontierUrls: screenshotResult.linkedPageCoverage?.requiredUrls ?? [],
 				aliasUrls: new Set( aliasProbe.aliases.map( alias => normalizedUrl( alias.url ) ) ),
 				governors: sourceGovernors,
@@ -1187,4 +1188,3 @@ function readUnresolvedAnchors( outputDir: string ): UnresolvedAnchor[] {
 		return [];
 	}
 }
-

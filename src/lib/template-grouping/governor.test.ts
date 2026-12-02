@@ -7,7 +7,7 @@ import { SourceRequestGovernors } from '../source-request-governor.js';
 import { templateFingerprint, TEMPLATE_GROUPING_LIMITS } from './index.js';
 import { TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
 
-// Template-cluster derivation shares the capture's source request governor (#1685). No browser (~2s).
+// Template-cluster derivation shares the capture's source request governor (#1685). No browser; learned-ceiling pacing makes throttled runs take ~20s.
 describe( 'template cluster derivation under source throttling', () => {
 	const page = ( path: string ) => `<html><head><title>Fixture</title></head><body><article id="post"><h1>${ path }</h1><p>Complete post content.</p></article></body></html>`;
 
@@ -59,7 +59,15 @@ describe( 'template cluster derivation under source throttling', () => {
 		// The run's own governor paced every throttle, attributed to derivation.
 		expect( governor.throttleEvents ).toBe( 4 );
 		expect( governor.attribution().totals ).toMatchObject( { 'unattributed/template-clusters not_routed': expect.any( Number ) } );
-	}, 30_000 );
+	}, 60_000 );
+
+	it( 'lets verification Retry-After outlast the per-attempt timeout without losing the cluster', async () => {
+		const { result, attempts } = await derive( ( path, attempt ) => path === '/verification/' && attempt === 1
+			? { status: 429, headers: { 'retry-after': '16' } }
+			: { status: 200 } );
+		expect( attempts.get( '/verification/' ) ).toBeGreaterThanOrEqual( 2 );
+		expect( result.summary ).toMatchObject( { derived: 2, escalated: 0, unavailable: 0 } );
+	}, 60_000 );
 
 	it( 'reports a representative the source keeps refusing as source-unavailable, not a template gate', async () => {
 		const { result, urls } = await derive( path => path === '/representative/' ? { status: 404 } : { status: 200 } );
