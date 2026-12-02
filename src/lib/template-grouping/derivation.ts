@@ -18,6 +18,8 @@ import type { TemplateGroupsReport, TemplateIdentity, TemplateStyleNormalization
 import type { EscalatedMember, EscalationFallback } from './fallback.js';
 import type { RenderProfile, TemplateClusterDeferral } from './deferral.js';
 import type { SlotAnchor, TemplateClusterRecord, TemplateClustersReceipt } from './transplant.js';
+import { TEMPLATE_CLUSTERS_SCHEMA } from '../diagnostics/schemas.js';
+import type { DiagnosticCode, TemplateGateCode } from '../diagnostics/codes.js';
 
 /*
  * Template grouping as capture runs it: inventory grouping for
@@ -33,7 +35,7 @@ import type { SlotAnchor, TemplateClusterRecord, TemplateClustersReceipt } from 
 export async function groupInventoryTemplates( input: { contentEntries?: StructuredContentEntry[]; sourceUrl: string; urls: string[]; routeScope?: SiteRouteScope; styleNormalization?: TemplateStyleNormalization; templateIdentity?: TemplateIdentity; runtimeStateClasses?: readonly RegExp[]; outputDir: string; timeBudgetMs?: number; wholeInventory: boolean; governors: SourceRequestGovernors } ): Promise< {
 	report?: TemplateGroupsReport;
 	representatives?: string[];
-	diagnostic?: { code: string; url: string; reason: string };
+	diagnostic?: { code: DiagnosticCode; url: string; reason: string };
 } > {
 	const startedAt = Date.now();
 	try {
@@ -101,9 +103,9 @@ export async function recordTemplateSelection( outputDir: string, report: Templa
 }
 
 /** Loss-ledger codes for template-clustered capture (docs/contracts/loss-ledger.md, #784 §3.4). */
-export const ROUTE_TEMPLATE_DERIVED = 'route_template_derived';
-export const ROUTE_TEMPLATE_ESCALATED = 'route_template_escalated';
-export const TEMPLATE_SLOT_RUNTIME_UNOBSERVED = 'template_slot_runtime_unobserved';
+export const ROUTE_TEMPLATE_DERIVED = 'route_template_derived' as const satisfies DiagnosticCode;
+export const ROUTE_TEMPLATE_ESCALATED = 'route_template_escalated' as const satisfies DiagnosticCode;
+export const TEMPLATE_SLOT_RUNTIME_UNOBSERVED = 'template_slot_runtime_unobserved' as const satisfies DiagnosticCode;
 
 export interface TemplateClusterDerivation {
 	summary: { derived: number; derivedUrls: string[]; escalated: number; unavailable: number; httpAcquired: number; httpAcquiredUrls: string[] };
@@ -201,7 +203,7 @@ export async function deriveTemplateClusterMembers( input: {
 	const derivedUrls: string[] = [];
 	let escalated = 0;
 	let unavailableCount = 0;
-	const escalations: Array< { url: string; gate: string; reason: string; runtimeAnchor?: SlotAnchor; slug?: string; clusterSize: number; record: TemplateClusterRecord } > = [];
+	const escalations: Array< { url: string; gate: DiagnosticCode; reason: string; runtimeAnchor?: SlotAnchor; slug?: string; clusterSize: number; record: TemplateClusterRecord } > = [];
 
 	// The capture released the manifest queue, so this stage is its single
 	// writer; a fresh queue loads the flushed file.
@@ -371,7 +373,7 @@ export async function deriveTemplateClusterMembers( input: {
 				const profileRenders = ( url: string ) => input.rewriteDerivedMedia && ! rendered ? [ ...profileServers.values() ].map( server => server.render ) : [];
 				const store = new CapturedResourceStore( input.outputDir, input.sourceUrl, undefined, input.maxTotalBytes );
 				let derivedInCluster = record.derived.length;
-				let clusterFailure = { code: 'cluster_verification_missing', reason: 'cluster has no captured verification member' };
+				let clusterFailure: { code: DiagnosticCode; reason: string } = { code: 'cluster_verification_missing', reason: 'cluster has no captured verification member' };
 
 				// Verification first (#784 §4.2): one member derived, then compared
 				// with its real capture, offline, on the six acceptance checks. A
@@ -385,7 +387,7 @@ export async function deriveTemplateClusterMembers( input: {
 					isCaptured( verificationUrl );
 				let verified = false;
 				// The server-document check and the light-render check the verdict reads.
-				let serverCheck: { gate: string } | { equal: boolean; failing: string[] } | undefined;
+				let serverCheck: { gate: TemplateGateCode } | { equal: boolean; failing: string[] } | undefined;
 				let renderedEqual = false;
 				// Whether the representative's interaction report, projected onto the
 				// verification member's derived document, reproduces its capture.
@@ -697,7 +699,7 @@ export async function deriveTemplateClusterMembers( input: {
 	}
 
 	const receipt: TemplateClustersReceipt = {
-		schema: 'data-liberation-agent/template-clusters/v1',
+		schema: TEMPLATE_CLUSTERS_SCHEMA,
 		fingerprint: { version: ( await import( './fingerprint.js' ) ).TEMPLATE_FINGERPRINT_VERSION },
 		sourceUrl: input.sourceUrl,
 		derivedCount: derivedUrls.length,

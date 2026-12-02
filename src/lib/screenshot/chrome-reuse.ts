@@ -1,3 +1,35 @@
+/**
+ * Shared chrome is probed once per capture. Before any route, the entrypoint's
+ * outermost landmarks (`header`, `nav`, `footer` and the banner, navigation and
+ * contentinfo roles) are probed for popup controls, on the device-mode probe's
+ * pages when it loaded them. Each state is anchored to its landmark. On a
+ * route, a landmark whose signature (relative element paths, identity
+ * attributes, text) matches the entrypoint's reuses those states: selectors are
+ * rebased from the entrypoint root's prefix to the route's, kept only when
+ * every one names the corresponding node, recorded with `reusedFrom`, and their
+ * triggers are not clicked. Unmatched chrome is probed in place.
+ *
+ * Reflow-only phone-only states join the desktop evidence, so every matching
+ * route keeps its phone menu. A reflow-only route whose chrome matches no
+ * entrypoint landmark (an interior template whose links differ) has no such
+ * evidence, so its desktop pass resizes the page to the phone profile, probes
+ * the unmatched roots' controls not visible at desktop, and restores the size;
+ * nothing is resized when those roots hold no concealed control. A dropdown's
+ * serialized opened markup (`dialog-panel-state`) is link-rewritten like the
+ * panel itself, so identical chrome stays byte-identical across route depths.
+ * Each manifest entry and profile records `sharedChrome: { chromeReused, reason
+ * }`; the receipt's `sharedChrome` summarizes the probe and the routes that
+ * probed in place.
+ *
+ * Page work and decisions are split. `chrome-reuse-facts.ts` builds one in-page
+ * landmark probe (`createChromeLandmarkProbe`) holding the chrome roots and
+ * their elements, and runs collectors on it as the receiver: structure and
+ * text, computed styles for the roots Node chose, root marks; plus selector
+ * anchoring and reuse marks. `chrome-reuse-decisions.ts` owns signatures and
+ * positional id labels, style hashes, matching, evidence choice, state
+ * rewriting, anchoring verdicts and route decisions, covered by a browser-free
+ * table test; `chrome-reuse-realm.test.ts` runs it through the probe realm.
+ */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { BrowserContext, BrowserContextOptions } from 'playwright';
 import { captureTriggeredDialogs } from './interaction-capture.js';

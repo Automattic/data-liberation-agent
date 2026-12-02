@@ -1,4 +1,5 @@
 import type { BehaviorTrace, SourceBehavior } from './screenshot/behavior-capture.js';
+import { BEHAVIOR_MODEL_SCHEMA } from './diagnostics/schemas.js';
 
 export interface LearnedTextReveal {
 	selector: string;
@@ -56,7 +57,7 @@ export function learnTextReveals( trace: BehaviorTrace ): LearnedTextReveal[] {
 /** Explicit evidence/model separation: a canvas trace is not a translated canvas algorithm. */
 export function modelSourceBehavior( observed: SourceBehavior ) {
 	return {
-		schema: 'blocks-engine-capture/behavior-model/v1',
+		schema: BEHAVIOR_MODEL_SCHEMA,
 		url: observed.url,
 		startup: learnTextReveals( observed.startup ),
 		replays: observed.replays.map( ( replay ) => ( { trigger: replay.selector, textReveals: learnTextReveals( replay.trace ) } ) ),

@@ -1,4 +1,5 @@
 import type { ProfileDiagnostic } from './manifest-queue.js';
+import type { DiagnosticCode } from '../diagnostics/codes.js';
 
 /** Runs synchronously in the browser. Mutations are confined to the snapshot;
  * trial unwrapping is restored before the source runtime can run another task. */
@@ -7,7 +8,7 @@ export function cleanPortableScaffolding(source: Document, snapshot: HTMLElement
   const originals = Array.from(source.documentElement.querySelectorAll('*'));
   const copies = Array.from(snapshot.querySelectorAll('*'));
   const copyOf = new Map(originals.map((node, index) => [node, copies[index]!]));
-  const report = (code: string, node: Element, reason: string) => findings.push({ code, reason: `${node.localName}${node.id ? `#${node.id}` : ''}: ${reason}` });
+  const report = (code: DiagnosticCode, node: Element, reason: string) => findings.push({ code, reason: `${node.localName}${node.id ? `#${node.id}` : ''}: ${reason}` });
   for (const node of originals) {
     const copy = copyOf.get(node)!;
     const dismissal = node.getAttribute('data-lib-dismissed-overlay');

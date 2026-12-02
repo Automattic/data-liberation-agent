@@ -52,6 +52,7 @@ import {
 	type LayoutObservation,
 	type ViewportScore,
 } from './score.js';
+import { CANDIDATE_MOTION_SCHEMA, COMPARE_OVERLAYS_SCHEMA, FIDELITY_REFERENCE_SCHEMA, SOURCE_INTERACTIVITY_SCHEMA } from '../diagnostics/schemas.js';
 
 const MAX_ROUTE_CHECKS = 32;
 
@@ -599,7 +600,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 	const log = options.log ?? ( () => {} );
 	const { websiteDir, receiptPath } = resolveCheckDirectory( options.directory );
 	const receipt = JSON.parse( readFileSync( receiptPath, 'utf8' ) ) as CaptureReceipt;
-	const motionPages = receipt.sourceInteractivity?.schema === 'blocks-engine-capture/source-interactivity/v1'
+	const motionPages = receipt.sourceInteractivity?.schema === SOURCE_INTERACTIVITY_SCHEMA
 		&& receipt.sourceInteractivity.path === 'source-interactivity.json'
 		? JSON.parse( readFileSync( join( dirname( receiptPath ), receipt.sourceInteractivity.path ), 'utf8' ) ) as { pages?: Array< { url: string; status: string; signals: string[] } > }
 		: undefined;
@@ -923,10 +924,10 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 		// to support, and a missing file cannot say that.
 		writeFileSync(
 			join(evidenceDir, 'overlay-evidence.json'),
-			JSON.stringify({ schema: 'blocks-engine-capture/compare-overlays/v1', completed: comparisonCompleted, kinds: COMPARED_OVERLAY_KINDS, observations: overlays }, null, 2)
+			JSON.stringify({ schema: COMPARE_OVERLAYS_SCHEMA, completed: comparisonCompleted, kinds: COMPARED_OVERLAY_KINDS, observations: overlays }, null, 2)
 		);
 		if ( motionContract ) writeFileSync( join( evidenceDir, 'candidate-motion-evidence.json' ),
-			JSON.stringify( { schema: 'blocks-engine-capture/candidate-motion/v1', completed: comparisonCompleted, observations: motionEvidence }, null, 2 ) );
+			JSON.stringify( { schema: CANDIDATE_MOTION_SCHEMA, completed: comparisonCompleted, observations: motionEvidence }, null, 2 ) );
 	}
 
 	const summary = scoreReport( scores );
@@ -994,7 +995,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	let invalid: string | undefined;
 	try {
 		manifest = JSON.parse( readFileSync( join( directory, 'fidelity-reference.json' ), 'utf8' ) ) as FidelityReference;
-		if ( manifest.schema !== 'blocks-engine-capture/fidelity-reference/v1' || manifest.sourceUrl !== receipt.source?.url || ! manifest.captureId ) throw new Error( 'Invalid reference schema or source identity' );
+		if ( manifest.schema !== FIDELITY_REFERENCE_SCHEMA || manifest.sourceUrl !== receipt.source?.url || ! manifest.captureId ) throw new Error( 'Invalid reference schema or source identity' );
 		if ( manifest.scope.cells ) {
 			const keys = new Set<string>();
 			for ( const cell of manifest.scope.cells ) {

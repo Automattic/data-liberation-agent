@@ -1,6 +1,17 @@
+/**
+ * The one template-grouping model. `TEMPLATE_DECISION_TABLE` holds ordered
+ * first-match rules for route fingerprinting, frontier passes, in-pass
+ * deferral, cluster verification, derived-member interactions and the governed
+ * HTTP fallback, plus the pure limits, units, ranking and verifier choice.
+ * `fingerprint.ts`, `deferral.ts`, `transplant.ts`, `derivation.ts` and
+ * `fallback.ts` gather facts and act on its verdicts. `decisions.test.ts` has
+ * one row per table rule, including the #2162/#2183/#2241/#2243/#2245/#2246
+ * invariants.
+ */
 import { SOURCE_DOCUMENT_MAX_BYTES } from '../source-document-policy.js';
 import { SOURCE_REQUEST_GOVERNOR_DEFAULTS } from '../source-request-governor.js';
 import { normalizedUrl } from '../url/route-key.js';
+import type { DiagnosticCode, TemplateGateCode } from '../diagnostics/codes.js';
 
 /**
  * The template-grouping model (#784): how routes become groups, when a
@@ -177,7 +188,7 @@ export interface LightRenderFacts {
 export interface ClusterVerificationFacts {
 	verificationCaptured: boolean;
 	/** Server-document derivation of the verification member: gate failure, or the comparison result. */
-	server?: { gate: string } | { equal: boolean; failing: string[] };
+	server?: { gate: TemplateGateCode } | { equal: boolean; failing: string[] };
 	/** Light-render pair derivation equal to the real capture. */
 	renderedEqual?: boolean;
 }
@@ -189,7 +200,7 @@ export interface MemberInteractionFacts { projectionVerified: boolean }
 export interface FallbackPriorityFacts { navigationTarget: boolean; budgetOmission: boolean; clusterMember: boolean }
 
 /** Fallback: does a member need a bounded runtime render before its HTTP document ships? */
-export interface RuntimeRenderFacts { gate: string; acquired: boolean }
+export interface RuntimeRenderFacts { gate: DiagnosticCode; acquired: boolean }
 
 /** Fallback: does the governed HTTP fallback stage run? */
 export interface FallbackStageFacts {

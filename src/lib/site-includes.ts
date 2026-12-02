@@ -1,3 +1,12 @@
+/**
+ * Shared HTML-comment include parser and bounded root-contained resolver, used
+ * by preview serving and offline fidelity. The grammar is exactly `<!--#include
+ * virtual="/parts/<safe-name>.html" -->`; include-looking raw text and scripts
+ * are not directives. Missing, malformed, cyclic, escaping, symlinked and
+ * over-limit includes fail visibly. Evidence and geometry hashes describe
+ * resolved bytes, not compact comments. A plain static server must compile
+ * includes or support them itself; browsers do not assemble parts.
+ */
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
 import * as cheerio from 'cheerio';

@@ -8,9 +8,9 @@ import {
 	templateFingerprint,
 	templateRepresentatives,
 	templateSelectionCoverage,
-	TEMPLATE_GROUPS_SCHEMA,
 } from './index.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
+import { TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
 
 /*
  * A synthetic multi-template CMS site, served from memory. Templates: home,

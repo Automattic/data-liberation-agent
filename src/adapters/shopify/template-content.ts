@@ -3,6 +3,7 @@ import { safeHandle, shopifyProductRow } from './product-row.js';
 import type { StructuredContentEntry, StructuredContentSource } from '../../platform/types.js';
 import { safeFetch } from '../../lib/media-fetch/safe-fetch.js';
 import { shopifyStoreFileUrl } from './media-identity.js';
+import type { DiagnosticCode } from '../../lib/diagnostics/codes.js';
 
 // Descendant .rte selectors also match collapsible rows in common themes.
 // Keep one narrow selector shared by equivalence, substitution and template keying.
@@ -18,7 +19,7 @@ interface ProductEntry extends StructuredContentEntry {
 export async function enumerateShopifyProducts(sourceUrl: string, options: Parameters<StructuredContentSource['enumerate']>[1]) {
 	const origin = new URL(sourceUrl).origin;
 	const entries: ProductEntry[] = [];
-	const diagnostics: Array<{ code: string; url: string; reason: string }> = [];
+	const diagnostics: Array<{ code: DiagnosticCode; url: string; reason: string }> = [];
 	let currency: string | undefined;
 	for (const path of ['/cart.js', '/meta.json']) {
 		try {

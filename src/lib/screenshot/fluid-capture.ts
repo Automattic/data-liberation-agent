@@ -7,6 +7,44 @@
 // replaces the runtime-written inline pixels, which is what lets the liberated
 // copy keep reflowing after that runtime is stripped.
 //
+// Page work and decisions are split. `fluid-capture-facts.ts` holds collectors
+// that run with the baseline state handle as the receiver
+// (`baseline.evaluate(collector, arg)`): tagging, per-width measurement facts
+// (literal style, parsed inset/translation/scale, parent box, origin, clip box,
+// and the in-task redundant-minimum probe), positions, sibling groups,
+// perpetual and script-moved ids, capture-width translations, inline pixel
+// declarations, final capture-width owner state, the apply/verify pass, the
+// viewport-height probe's marks, reads and lift writes, and the per-width rest
+// wait: `beginFluidRest` releases the viewport-work tracker and installs the
+// geometry snapshot and perpetual-mover test on the baseline state,
+// `installFluidRestContent` the image, appended-feed and captured-height
+// helpers, `readFluidRestStart` reports where the wait starts against the
+// previous width's sweep, and `awaitFluidRest` sweeps and polls.
+//
+// `fluid-capture-decisions.ts` turns them into values/containers, folds them
+// into observations, fits a model per element and property and chooses its
+// declaration (`learnFluidDeclarations`), validates final transforms/offsets,
+// folds verification into model kinds, fits viewport-height lifts between
+// probes, and owns the rest bounds (`FLUID_REST_TIMING`), whether a width
+// reuses the previous sweep (`reuseFluidSweep`) and the reported outcome,
+// covered by browser-free table tests; `fluid-capture-realm.test.ts` runs
+// learning, including a scrolling sweep, through the probe realm.
+//
+// Tagging stays one in-page task because it must bind before a resize handler
+// can replace the tagged nodes. The rest loop (`awaitFluidRest`, its sweep and
+// the 16 ms polls, with the perpetual-mover streaks they fold) and the
+// apply/verify pass stay in-page because each poll, sweep step or verdict reads
+// geometry the previous mutation or poll just changed, and a round trip per
+// poll would stretch the quiet window it measures.
+//
+// Some runtimes regenerate their own `<style>` element instead of writing
+// inline pixels. A top-level rule whose pixel offset changes across the sweep
+// is runtime-owned by that observation; its learned media rules ship in a
+// `data-blocks-engine-capture-fluid-sheet-rules` sibling of the owning sheet,
+// so device-document scoping and cascade order follow the source sheet. Each
+// rule must reproduce the capture-width geometry before it is kept. Elements
+// that fit badly fall back to frozen values rather than adopting a confident
+// wrong formula.
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import {
 	applyFluidDeclarations,

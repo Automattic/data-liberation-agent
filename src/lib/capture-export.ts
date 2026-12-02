@@ -1,3 +1,16 @@
+/**
+ * Export: turns captured routes into the portable `website/` tree — route
+ * paths, link rewriting, media localization, diagnostics. It consumes one
+ * responsive assembly result (`responsive-assembly.ts`) rather than classifying
+ * and assembling separately, and localizes one portable media plan
+ * (`portable-media-plan.ts`) rather than re-selecting families while copying.
+ *
+ * Publication of that tree and the export-owned root sidecars is one
+ * same-filesystem transaction (`export-publication.ts`). Pre-commit failures
+ * restore the previous public generation; post-commit cleanup failures keep the
+ * new generation. A stale recoverer is not stolen, and a malformed journal
+ * fails closed. See docs/export-publication.md.
+ */
 import { safeCapturedPageHtml } from './captured-page-html.js';
 import { captureCanonicalHost, capturedDocumentReferences, collectCapturedRoutes, collectMediaCandidates, collectRouteLinks, type CollectedRoute, type FailedRouteCollection, type RouteCollectionContext, type ScreenshotManifest } from './capture-export-collection.js';
 import { deferredMediaReferences, linkDeferredMedia, recordMediaLedger } from './media-queue.js';
@@ -45,6 +58,7 @@ import {
 } from './export-publication.js';
 import { extractSharedChrome } from './shared-chrome.js';
 import { writeExportBoxTrees } from './export-box-trees.js';
+import type { DiagnosticCode } from './diagnostics/codes.js';
 
 export interface ExportLimits {
 	/** Overrides the portable media byte budget. */
@@ -95,7 +109,7 @@ export interface ExportCaptureOptions {
 	title?: string;
 	summary: Record< string, unknown >;
 	failures: Array< { url: unknown; error: unknown } >;
-	discoveryDiagnostics?: Array< { code: string; url: string; reason: string } >;
+	discoveryDiagnostics?: Array< { code: DiagnosticCode; url: string; reason: string } >;
 	/** Routes skipped before capture because their rel=canonical is another inventory route; reported exactly as collapsed duplicates (#835). */
 	canonicalAliases?: ReadonlyArray< import( './route-aliases.js' ).CanonicalRouteAlias >;
 	limits?: ExportLimits;

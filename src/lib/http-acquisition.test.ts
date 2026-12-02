@@ -48,9 +48,9 @@ describe( 'HTTP document acquisition', () => {
 				outputDir, sourceUrl: source, queue, governors: new SourceRequestGovernors(),
 				profile: { ...profile, variants: [ { id: 'desktop' } ] },
 				// Cluster-first input would fill every worker and exhaust this window.
-				members: [ ...clusters.map( url => ( { url, gate: 'cluster_verification_missing', reason: 'no verifier' } ) ),
-					{ url: singleton, gate: 'route_omitted_by_budget', reason: 'browser window spent' },
-					{ url: nav, gate: 'route_omitted_by_budget', reason: 'browser window spent' } ],
+				members: [ ...clusters.map( url => ( { url, gate: 'cluster_verification_missing' as const, reason: 'no verifier' } ) ),
+					{ url: singleton, gate: 'route_omitted_by_budget' as const, reason: 'browser window spent' },
+					{ url: nav, gate: 'route_omitted_by_budget' as const, reason: 'browser window spent' } ],
 				navigationTargets: new Set( [ normalizedUrl( nav ) ] ), deadline: Date.now() + 100,
 			} );
 			expect( started.slice( 0, 2 ) ).toEqual( [ nav, singleton ] );

@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import type { DismissedOverlay } from './page-helpers.js';
 import type { InteractionStatesReport } from './interaction-capture.js';
 import type { ScrollStatesReport } from './scroll-state-capture.js';
+import type { DiagnosticCode, Registered } from '../diagnostics/codes.js';
 
 export interface ManifestEntry {
 	/** Decoded same-document fragments with no live DOM target, by capture profile. */
@@ -58,7 +59,7 @@ export interface ManifestEntry {
    * Evidence blocks a profile lost while its page was still saved (`unit: 'block'`
    * findings without the route URL); export reports them on the route.
    */
-  blockLosses?: Array<Omit<import('../capture-export-routes.js').RouteDiagnostic, 'url'> & { code: 'native_timeline_unproven' | 'disclosure_unrestored' | 'interaction_unreplayable' | 'root_class_probe_unproven'; unit: 'block'; profile: string }>;
+  blockLosses?: Array<Omit<import('../capture-export-routes.js').RouteDiagnostic, 'url'> & { code: Registered<'native_timeline_unproven' | 'disclosure_unrestored' | 'interaction_unreplayable'>; unit: 'block'; profile: string }>;
   /**
    * Outcome of learning the source's sizing across viewport widths: how much
    * runtime-frozen geometry became fluid CSS, and what stayed frozen.
@@ -111,7 +112,7 @@ export interface ManifestEntry {
 
 export interface ProfileDiagnostic {
   mobileRedirect?: import('../mobile-redirect.js').MobileRedirect;
-  code: string;
+  code: DiagnosticCode;
   reason: string;
 }
 

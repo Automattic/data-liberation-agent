@@ -4,7 +4,8 @@ import { createServer } from 'node:http';
 import { describe, expect, it } from 'vitest';
 import { deriveTemplateClusterMembers } from './derivation.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
-import { templateFingerprint, TEMPLATE_GROUPING_LIMITS, TEMPLATE_GROUPS_SCHEMA } from './index.js';
+import { templateFingerprint, TEMPLATE_GROUPING_LIMITS } from './index.js';
+import { TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
 
 // Template-cluster derivation shares the capture's source request governor (#1685). No browser (~2s).
 describe( 'template cluster derivation under source throttling', () => {

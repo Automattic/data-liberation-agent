@@ -8,13 +8,14 @@ import type { SourceRequestGovernors } from '../source-request-governor.js';
 import type { ManifestQueue, ManifestEntry } from '../screenshot/manifest-queue.js';
 import { normalizedUrl } from '../url/route-key.js';
 import { decide, fallbackDesktopVariant, HTTP_FALLBACK_BUDGET_MS, RUNTIME_RENDER_LIMITS, TEMPLATE_DECISION_TABLE } from './decisions.js';
+import type { DiagnosticCode } from '../diagnostics/codes.js';
 
 /** Where the fallback's acquisition receipt and source documents live, next to `website/`. */
 export const TEMPLATE_FALLBACK_DIR = 'template-fallback';
 
 export interface EscalatedMember {
 	url: string;
-	gate: string;
+	gate: DiagnosticCode;
 	reason: string;
 	runtimeAnchor?: import('./transplant.js').SlotAnchor;
 	/** Export slug, when the platform publishes one (structured content). */

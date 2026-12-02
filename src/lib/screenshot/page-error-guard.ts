@@ -1,5 +1,6 @@
 import type { Page } from 'playwright';
 import { orElse } from '../failure-class.js';
+import type { DiagnosticCode } from '../diagnostics/codes.js';
 
 /**
  * A one-second bucket permits thousands of incidental errors, but cuts off well
@@ -7,7 +8,7 @@ import { orElse } from '../failure-class.js';
  * claimed Chromium crash threshold. Bucket boundaries can admit two bursts.
  */
 export const MAX_PAGE_ERRORS_PER_SECOND = 2_000;
-export const PAGE_ERROR_STORM = 'page_error_storm';
+export const PAGE_ERROR_STORM = 'page_error_storm' as const satisfies DiagnosticCode;
 
 /** Count without retaining Error objects or stacks; close only this profile. */
 export function guardPageErrors( page: Page, onStorm: ( reason: string ) => void, limit = MAX_PAGE_ERRORS_PER_SECOND ) {

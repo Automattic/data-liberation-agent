@@ -1,3 +1,21 @@
+/**
+ * Shared page helpers, including `dismissOverlays`. Consent banners are read
+ * before dismissal, split into page facts and Node decisions.
+ * `consent-banner-facts.ts` builds one in-page probe
+ * (`createConsentBannerProbe`) that settles a parked panel's entrance (each
+ * frame re-reads the box the last one moved, so that wait stays in-page) and
+ * holds the root and its elements; collectors on it as the receiver read
+ * element facts (structure, visibility, own text, labels, paint), the clone
+ * text with the removals Node chose, and the chosen elements' boxes and
+ * computed styles. `consent-banner-decisions.ts` classifies links, controls,
+ * reject/accept/policy, chooses heading, prose, removals, painted surface and
+ * content container, and builds the `ConsentBanner` presentation, covered by a
+ * browser-free table test; `consent-banner-realm.test.ts` runs it through the
+ * probe realm.
+ *
+ * Compare runs the same `dismissOverlays` primitive on the live source, and
+ * `compare/overlay-evidence.json` records what came off each side.
+ */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { JSHandle, Page, Request } from 'playwright';
 import { collectConsentElementFacts, collectConsentGeometry, collectConsentText, createConsentBannerProbe, type ConsentBannerProbe } from './consent-banner-facts.js';

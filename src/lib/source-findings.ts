@@ -2,11 +2,13 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RouteDiagnostic } from './capture-export-routes.js';
 import { isUsableCapture, MISSING_ROUTE_CODES, missingRoutes } from './capture-usability.js';
+import { SOURCE_FINDINGS_SCHEMA } from './diagnostics/schemas.js';
+import type { DiagnosticCode } from './diagnostics/codes.js';
 
 /**
  * Capture findings that travel inside the exported website artifact, in
  * Static Site Importer's producer-neutral input contract (#787, part of #761):
- * `website/source-findings.json`, schema `static-site-importer/source-findings/v1`.
+ * `website/source-findings.json`, schema `SOURCE_FINDINGS_SCHEMA`.
  *
  * The capture receipt and `diagnostics.json` sit next to `website/`, so an
  * importer that only receives the website artifact would never see which
@@ -16,7 +18,6 @@ import { isUsableCapture, MISSING_ROUTE_CODES, missingRoutes } from './capture-u
  * registry of this producer's codes, so this producer owns its code -> loss
  * class mapping (`SOURCE_FINDING_LOSS_CLASSES`). See docs/contracts/loss-ledger.md.
  */
-export const SOURCE_FINDINGS_SCHEMA = 'static-site-importer/source-findings/v1';
 
 /** File name at the website root (`website/source-findings.json`). */
 export const SOURCE_FINDINGS_FILE = 'source-findings.json';
@@ -61,7 +62,7 @@ export const SOURCE_FINDING_LOSS_CLASSES = {
 	native_timeline_unproven: { loss_class: 'degraded_unit', unit: 'block' },
 	disclosure_unrestored: { loss_class: 'degraded_unit', unit: 'block' },
 	interaction_unreplayable: { loss_class: 'degraded_unit', unit: 'block' },
-} as const satisfies Record< string, { loss_class: SourceFindingLossClass; unit: SourceFindingUnit } >;
+} as const satisfies Partial< Record< DiagnosticCode, { loss_class: SourceFindingLossClass; unit: SourceFindingUnit } > >;
 
 /**
  * A capture code without a registry entry is still a loss of one unit: the row
@@ -70,7 +71,7 @@ export const SOURCE_FINDING_LOSS_CLASSES = {
 export const DEFAULT_SOURCE_FINDING_LOSS_CLASS: SourceFindingLossClass = 'degraded_unit';
 
 export interface SourceFinding {
-	code: string;
+	code: DiagnosticCode;
 	severity: 'warning' | 'error' | 'info';
 	unit: SourceFindingUnit;
 	loss_class: SourceFindingLossClass;

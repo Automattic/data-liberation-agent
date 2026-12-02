@@ -7,6 +7,7 @@
 
 import type { ConsentBanner } from '../consent-banner.js';
 import type { ConsentElementFacts, ConsentGeometryFacts, ConsentGeometryRequest } from './consent-banner-facts.js';
+import { CONSENT_BANNER_SCHEMA } from '../diagnostics/schemas.js';
 
 /** The computed properties `collectConsentGeometry` reads from each chosen element. */
 export const CONSENT_GEOMETRY_PROPERTIES: ConsentGeometryRequest['properties'] = {
@@ -233,7 +234,7 @@ export function consentBannerFromFacts( input: ConsentBannerInput ): ConsentBann
 	const direction = contentStyle.flexDirection === 'column' || proseStacked ? 'column' as const : 'row' as const;
 	const policy = controls.policy;
 	return {
-		schema: 'static-site-importer/consent-banner/v1',
+		schema: CONSENT_BANNER_SCHEMA,
 		text, ...( prose.title ? { title: prose.title } : {} ), accept_label: label( controls.accept ),
 		...( controls.reject !== undefined ? { reject_label: label( controls.reject ) } : {} ),
 		...( policy !== undefined ? { policy_link: { label: label( policy ), href: elements[ policy ]!.href! } } : {} ),

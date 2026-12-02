@@ -1,4 +1,22 @@
+/**
+ * Third-party runtime widgets. Script attribution is installed before source
+ * scripts. Fixed-position `<body>` children created and inserted by scripts
+ * from a third-party registrable domain are removed before interaction evidence
+ * and every HTML serialization, with a `third_party_runtime_widget_removed`
+ * profile diagnostic naming root and script origin. Authored nodes, first-party
+ * script output and in-flow third-party content stay.
+ *
+ * An in-flow interactive root (form or form controls) that a cross-origin
+ * script created inside an authored container holding that origin's `<script
+ * src>` keeps its rendered DOM as visual reference; export marks it
+ * `data-blocks-engine-capture-runtime-owner="runtime-<hash>"`, records the
+ * embed script's origin, path and declarative `data-*` attributes in the
+ * `runtime-owned-regions` source evidence, and reports
+ * `third_party_runtime_region_marked`. The script itself is never shipped;
+ * same-origin output and the HubSpot declarative restore are unaffected.
+ */
 import type { BrowserContext, Page } from 'playwright';
+import type { DiagnosticCode } from '../diagnostics/codes.js';
 
 /** Runs before source scripts. Ownership is private: the only attributes it writes
  * are the inert runtime-owner stamps `mark` puts on cross-origin in-flow embeds.
@@ -190,8 +208,8 @@ export async function installRuntimeWidgetAttribution(context: BrowserContext): 
  * then stamp in-flow interactive roots those scripts rendered inside authored containers.
  * Best-effort: a page that cannot answer keeps its DOM and capture continues.
  */
-export async function removeRuntimeWidgets(page: Page): Promise<{ code: string; reason: string }[]> {
-	let removed: { code: string; reason: string }[] = [];
+export async function removeRuntimeWidgets(page: Page): Promise<{ code: DiagnosticCode; reason: string }[]> {
+	let removed: { code: DiagnosticCode; reason: string }[] = [];
 	try {
 		const origins: unknown = await page.evaluate(() => (window as WidgetWindow).__captureRuntimeWidgets?.origins() ?? []);
 		if (!Array.isArray(origins)) return [];
@@ -215,6 +233,6 @@ async function markRuntimeOwnedRegions(page: Page, pageOrigin: string): Promise<
 	await page.evaluate(origin => (window as WidgetWindow).__captureRuntimeWidgets?.mark(origin), pageOrigin);
 }
 
-function diagnostics(removed: { root: string; origin: string }[]): { code: string; reason: string }[] {
+function diagnostics(removed: { root: string; origin: string }[]): { code: DiagnosticCode; reason: string }[] {
 	return removed.map(({ root, origin }) => ({ code: 'third_party_runtime_widget_removed', reason: `removed ${root}; runtime script origin ${origin}` }));
 }

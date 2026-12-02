@@ -1,3 +1,14 @@
+/**
+ * Selectable-set and choice-group capture (`captureSelectableSetStates`), split
+ * into page facts and Node decisions. `selectable-set-facts.ts` builds one
+ * in-page probe (`createSelectableProbe`, then `extendSelectableProbe` on the
+ * same object) and runs per-group collectors on it: group discovery, bounded
+ * member activations and observation windows, choice-group restores and
+ * replays, shared-region drives and restores. `selectable-set-decisions.ts`
+ * owns initial selection, discovery folding, shared-region choice, group
+ * verdicts, replay verdicts and record projection, covered by a browser-free
+ * table test; `selectable-set-realm.test.ts` runs it through the probe realm.
+ */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { JSHandle, Page } from 'playwright';
 import { dialogDismissalBinding, type CapturedDialogInteraction } from './interaction-capture.js';

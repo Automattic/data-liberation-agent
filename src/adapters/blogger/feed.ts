@@ -7,9 +7,10 @@ export const BLOGGER_FEED_REQUESTED_RESULTS = 500;
 export const BLOGGER_FEED_PAGE_CAP = 40;
 
 import { SOURCE_USER_AGENT } from '../../lib/browser-kit/source-identity.js';
+import type { DiagnosticCode } from '../../lib/diagnostics/codes.js';
 
 export interface FeedDiagnostic {
-	code: string;
+	code: DiagnosticCode;
 	url: string;
 	reason: string;
 }

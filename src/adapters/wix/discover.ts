@@ -186,12 +186,12 @@ export async function discover(url: string, opts: Record<string, unknown>): Prom
       urls: inventoryUrls,
       diagnostics: [
         ...sitemapFailures.map((failure) => ({
-          code: 'wix_sitemap_fetch_failed',
+          code: 'wix_sitemap_fetch_failed' as const,
           url: failure.url,
           reason: failure.reason,
         })),
         ...linkedDiscovery.failures.map((failure) => ({
-          code: 'wix_link_discovery_failed',
+          code: 'wix_link_discovery_failed' as const,
           url: failure.url,
           reason: failure.reason,
         })),

@@ -52,9 +52,9 @@ import {
 	type Viewport
 } from './types.js';
 
-
 import type { CaptureStep } from './capture-steps.js';
 import { orElse } from '../failure-class.js';
+import { LAYOUT_GEOMETRY_CAPTURE_SCHEMA } from '../diagnostics/schemas.js';
 
 export interface CapturePerViewportArgs {
 	page: Page;
@@ -152,7 +152,6 @@ export interface CapturePerViewportArgs {
 	publicUrlsOnly: boolean;
 	routeScope?: ScreenshotOpts['routeScope'];
 }
-
 
 const SCROLL_OFFSET_RATIO = 1.5;
 const CLIENT_ERROR_SHELL_FAILURE = 'client error shell';
@@ -331,7 +330,7 @@ export function baselineSteps(
 				} catch {
 					// Evidence-producing omission, not a step failure policy.
 					capture = {
-						schema: 'blocks-engine-capture/layout-geometry-capture/v1',
+						schema: LAYOUT_GEOMETRY_CAPTURE_SCHEMA,
 						observations: [],
 						omissions: { capture_failed: 1 },
 					};

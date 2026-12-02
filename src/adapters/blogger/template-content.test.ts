@@ -5,13 +5,14 @@ import { bloggerLabel, bloggerStructuredContent, feedBodyEquivalent, feedMemberD
 import { structuredContentIndex } from '../../lib/content-index.js';
 import type { BloggerFeedEntry } from './feed.js';
 import { deriveTemplateClusterMembers, groupInventoryTemplates } from '../../lib/capture.js';
-import { TEMPLATE_GROUPING_LIMITS, TEMPLATE_GROUPS_SCHEMA, templateFingerprint } from '../../lib/template-grouping/index.js';
+import { TEMPLATE_GROUPING_LIMITS, templateFingerprint } from '../../lib/template-grouping/index.js';
 import { SourceRequestGovernors } from '../../lib/source-request-governor.js';
 import * as fetching from '../../lib/media-fetch/safe-fetch.js';
 import { exportWebsiteCapture } from '../../lib/capture-export.js';
 import { readMediaQueue } from '../../lib/media-queue.js';
 import { bloggerImageOriginal } from './media.js';
 import { bloggerAcquisition } from './acquisition.js';
+import { TEMPLATE_GROUPS_SCHEMA } from '../../lib/diagnostics/schemas.js';
 
 const entries: BloggerFeedEntry[] = Array.from({ length: 8 }, (_, i) => ({
 	permalink: `https://fixture.blogspot.com/2025/01/post-${i}.html`, slug: `post-${i}`, kind: 'post',
