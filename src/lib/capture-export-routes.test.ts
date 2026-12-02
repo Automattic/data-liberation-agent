@@ -277,6 +277,32 @@ describe( 'capture export route stage', () => {
 		}
 	} );
 
+	it( 'collapses a second homepage path that the homepage names as its own address', () => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const dir = mkdtempSync( join( '.tmp-test', 'liberation-homepage-alias-' ) );
+		dirs.push( dir );
+		// A site builder serves one homepage at `/` and `/home.html`; both
+		// documents say their address is `/home.html` (og:url, no rel=canonical),
+		// and the navigation links Home to `/home.html`.
+		const page = ( first: number, main = 'Welcome' ) => `<html><head><meta property="og:url" content="https://example.com/home.html"></head><body><nav data-blocks-engine-node-id="n${ first }"><li class="active"><a href="home.html">Home</a></li><li><a href="about.html">About</a></li></nav><main>${ main }</main></body></html>`;
+		const root = { ...entry( dir, 'root.html', 'https://example.com/', page( 4 ) ), canonicalUrl: 'https://example.com/home.html' };
+		const home = { ...entry( dir, 'home.html', 'https://example.com/home.html', page( 3 ) ), canonicalUrl: 'https://example.com/home.html' };
+		const about = entry( dir, 'about.html', 'https://example.com/about.html', page( 3, 'About' ) );
+		for ( const entries of [ [ root, home, about ], [ about, home, root ] ] ) {
+			const routes = allocateCaptureRoutes( entries, root.url, [] );
+			expect( routes.retainedEntries ).toEqual( [ root, about ] );
+			expect( routes.routePathOf( home.url ) ).toBe( 'index.html' );
+			expect( routes.canonicalRouteAliases.get( home.url ) ).toBe( 'index.html' );
+			expect( routes.duplicateRoutes ).toEqual( [ { url: home.url, canonicalUrl: root.url, path: 'website/index.html' } ] );
+		}
+		// The named address is only a candidate: different content stays its own page.
+		const changed = { ...home, htmlPath: entry( dir, 'changed.html', home.url, page( 3, 'Other' ) ).htmlPath };
+		expect( allocateCaptureRoutes( [ root, changed, about ], root.url, [] ).retainedEntries ).toEqual( [ root, changed, about ] );
+		// Identical content alone, without the homepage naming that address, is not proof.
+		const unnamed = { ...root, canonicalUrl: undefined };
+		expect( allocateCaptureRoutes( [ unnamed, home, about ], root.url, [] ).retainedEntries ).toEqual( [ unnamed, home, about ] );
+	} );
+
 	it.each( [
 		[ '#home', 'index.html#home', true ],
 		[ '/section/#home', 'https://example.com/section/index.html#home', true ],
