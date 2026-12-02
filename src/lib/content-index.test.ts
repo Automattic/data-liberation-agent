@@ -37,4 +37,13 @@ it( 'prefers the canonical captured archive over a query variant for the same te
 		name: 'Blog', kind: 'term-archive', sourceUrl: archiveUrl, path: '/search/label/Blog/index.html',
 	} ] );
 	expect( index.redirects ).toEqual( [ { from: archiveUrl, to: '/search/label/Blog/index.html' } ] );
+
+	// A term no captured archive lists gets a generated archive, marked as such.
+	const entry = { permalink: `${ sourceUrl }post`, slug: 'post', title: 'Post', kind: 'post', contentHtml: '', published: '', updated: '', author: '', terms: [ 'Blog', 'Quiet' ] } as const;
+	const withPost = structuredContentIndex( [ { ...entry, terms: [ ...entry.terms ] } ], [ { url: archiveUrl, path: 'website/search/label/Blog/index.html' } ], {
+		termArchiveUrl: name => `${ sourceUrl }search/label/${ name }`,
+		termName: url => new URL( url ).pathname.split( '/search/label/' )[ 1 ],
+	}, sourceUrl );
+	expect( withPost.terms.find( term => term.name === 'Blog' ) ).not.toHaveProperty( 'generated' );
+	expect( withPost.terms.find( term => term.name === 'Quiet' ) ).toMatchObject( { path: expect.stringMatching( /^\/terms\/[0-9a-f]{64}\.html$/ ), generated: true } );
 } );

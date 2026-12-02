@@ -49,6 +49,8 @@ export const THIRD_PARTY_RUNTIME_REGION_MARKED = 'third_party_runtime_region_mar
 const MAX_RUNTIME_OWNED_REGIONS = 32;
 const MAX_RUNTIME_OWNER_DATA_ATTRIBUTES = 32;
 const RUNTIME_STAMP_ATTRIBUTES = [ 'siq_id' ];
+const INLINE_HIDDEN_STYLE = /(?:^|;)\s*visibility\s*:\s*hidden\s*(?:!important\s*)?(?:;|$)/i;
+const RENDERED_CONTENT = 'img,svg,picture,video,audio,iframe,canvas,object,embed,input,select,textarea,button';
 const MAX_RUNTIME_OWNER_DATA_VALUE = 1024;
 
 export interface RuntimeOwnedRegion {
@@ -323,6 +325,15 @@ export function safeCapturedPageHtml( html: string, embeddedSources: ReadonlySet
 	} );
 	$( '[style]' ).each( ( _index, element ) => {
 		if ( ( $( element ).attr( 'style' ) ?? '' ).trim() === '' ) $( element ).removeAttr( 'style' );
+	} );
+	// A runtime's empty, inline-hidden container (a challenge or tooltip host
+	// parked off screen until a script fills it) renders nothing, yet appears
+	// only on the routes that loaded that runtime. Without an id a script
+	// could mount into, it is residue and goes.
+	$( '[style]' ).each( ( _index, element ) => {
+		const node = $( element );
+		if ( ! INLINE_HIDDEN_STYLE.test( node.attr( 'style' ) ?? '' ) || node.is( '[id]' ) || node.find( `[id],${ RENDERED_CONTENT }` ).length > 0 || node.text().trim() !== '' ) return;
+		node.remove();
 	} );
 	$( '*' ).each( ( _index, element ) => {
 		const node = $( element );

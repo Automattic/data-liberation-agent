@@ -7,6 +7,7 @@ import { captureWebsite } from '../../index.js';
 import type { findAdapter as FindAdapter } from '../../adapters/index.js';
 import { checkFidelity } from './check.js';
 import { runReferenceStage } from './reference-stage.js';
+import { enqueueMedia, recordMediaLedger } from '../media-queue.js';
 import { createReferenceCollector, type FidelityReference, type ReferenceHandoff } from './reference.js';
 
 // Three reference cells, no capture pipeline (~5s).
@@ -38,6 +39,32 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 		const handoff = JSON.parse( readFileSync( join( directory, 'reference-stage.json' ), 'utf8' ) ) as ReferenceHandoff;
 		expect( handoff.jobs ).toHaveLength( 1 );
 		expect( handoff.jobs[ 0 ].errors ).toEqual( [] );
+	} finally {
+		rmSync( directory, { recursive: true, force: true } );
+	}
+}, 60_000 );
+
+// The media stage records its ledger in the receipt after the deferred reference pinned it (~5s).
+it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'resumes the deferred reference stage after the media stage records its ledger', async ({ serve, newPage }) => {
+	mkdirSync( '.tmp-test', { recursive: true } );
+	const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-media-' ) );
+	const { origin } = await serve( ( _request, response ) => {
+		response.setHeader( 'Content-Type', 'text/html' );
+		response.end( '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><main><h1>Route</h1></main>' );
+	} );
+	const url = `${ origin }/`;
+	try {
+		const collector = createReferenceCollector( directory, url, [ url ], { defer: true, trustedOrigins: [ origin ] } );
+		await collector.observe( await newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+		const receipt = join( directory, 'capture-receipt.json' );
+		writeFileSync( receipt, JSON.stringify( { source: { url }, routes: [] } ) );
+		collector.finalize( receipt );
+
+		enqueueMedia( directory, [ 'https://cdn.example/one.jpg' ] );
+		recordMediaLedger( directory );
+		expect( JSON.parse( readFileSync( receipt, 'utf8' ) ).media ).toMatchObject( { total: 1, pending: 1 } );
+
+		await expect( runReferenceStage( directory ) ).resolves.toMatchObject( { status: 'complete' } );
 	} finally {
 		rmSync( directory, { recursive: true, force: true } );
 	}

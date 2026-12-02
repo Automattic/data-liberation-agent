@@ -99,8 +99,28 @@ interface LiberationHooks {
    * region found is recorded as an `interaction_probe_region_excluded`
    * profile diagnostic. */
   probeExclusions?: Array<{ id: string; selector: string; reason: string }>;
+  /** A source runtime that swaps emoji text for images. Capture restores the
+   * text and the runtime writes `declaration` as
+   * `data-blocks-engine-capture-runtime-emoji` on `<html>`; compare restores
+   * the source the same way only for a website carrying that declaration. */
+  runtimeEmoji?: {
+    declaration: string;
+    restore(page: Page): Promise<Array<{ code: string; reason: string }>>;
+    replacementImageUrls(page: Page): Promise<string[]>;
+  };
+  /** Self-contained factory source building `(classTokens) => string | undefined`
+   * in the page. Compare names a failing pixel region after the nearest
+   * ancestor it labels; without it, the owning tag name. */
+  regionLabel?: { factorySrc: string };
 }
 ```
+
+WordPress has no detected platform: its origins resolve to the `default`
+fallback, which supplies the WordPress-origin hooks from
+`src/adapters/wordpress-origin/` (`runtimeEmoji` for core's wp-emoji/Twemoji
+runtime, declaring `wordpress`; `regionLabel` naming `wp-block-*` wrappers as
+`core/<block>`). Core capture and compare ask the adapter for these and do not
+match WordPress markup themselves.
 
 ## Detection signals
 
@@ -155,10 +175,13 @@ registerPlatform({
 islands for template-cluster derivation. Matching server islands must map to both
 the representative capture and member document through the existing slot anchors.
 Their contents are opaque to the slot walk; derived members retain captured
-markup even inside a replaced subtree. Declare only runtime-owned regions, never
-authored content. Undeclared changes, fingerprints and real-member verification
-remain strict. In particular, differing captured widget counts can still fail
-verification: this hook is not permission to ship another member's numbers.
+markup even inside a replaced subtree. Verification drops declared islands from
+both the derived and the real member document: the derived island is the
+representative's by construction, so the member's own hydration state there
+(a mounted widget, a per-post count) can never match it. A derived member
+therefore ships the representative's captured island state. Declare only
+runtime-owned regions, never authored content. Undeclared changes, fingerprints
+and real-member verification outside the islands remain strict.
 Derivation also applies the adapter's existing `canonicalizeHtml` to both server
 documents before comparing and mapping them, so capture-normalized control IDs
 have the same identity on both sides.
