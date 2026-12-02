@@ -113,6 +113,20 @@ describe( 'rendered glyph colour', () => {
 		await page.close();
 	} );
 
+	it( 'keeps the colours it knows when a clip overruns its deadline', async ({ browser, newPage }) => {
+		const shared = `<footer><a href="https://social.example/brand">${ SVG_GLYPH( BLUE ) }</a></footer>`;
+		const cache = new GlyphColorCache();
+		const first = await open({ newPage },  browser, shared );
+		await recordGlyphColors( first, {}, cache );
+		await first.close();
+		// A long product page: its new glyph's clip outlasts the time left.
+		const page = await open({ newPage },  browser, `<a href="/new"><img id="new" src="/icons/glyph.png" width="16" height="16" alt=""></a>${ shared }` );
+		expect( await recordGlyphColors( page, { screenshotTimeoutMs: 1 }, cache ) ).toEqual( { candidates: 2, sampled: 0, recorded: 1 } );
+		expect( await page.locator( `footer svg[${ GLYPH_COLOR_ATTRIBUTE }="${ BLUE }"]` ).count() ).toBe( 1 );
+		expect( await page.locator( `#new[${ GLYPH_PENDING_ATTRIBUTE }]` ).count() ).toBe( 1 );
+		await page.close();
+	} );
+
 	it( 'gives a shared glyph the same colour on every route, in either capture order (#924)', async ({ browser, newPage }) => {
 		// Document A reaches the shared glyph only after `maxGlyphs` distinct fillers.
 		const fillers = Array.from( { length: 3 }, ( _, index ) => `<a href="/${ index }"><img id="filler-${ index }" src="/icons/glyph.png" width="16" height="16" alt=""></a>` ).join( '' );
