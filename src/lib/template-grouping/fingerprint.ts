@@ -327,6 +327,8 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 	const governor = input.governors?.forOrigin( input.sourceUrl, { concurrency: limits.concurrency } ) ?? new SourceRequestGovernor( new URL( input.sourceUrl ).origin, { concurrency: limits.concurrency } );
 	let bytes = 0;
 	let throttleEvents = 0;
+	let completedFetches = 0;
+	let completedFingerprints = 0;
 	try {
 		await mapPool( order, limits.concurrency, async index => {
 			outcomes[ index ] = await fingerprintRoute( urls[ index ]! );
@@ -345,13 +347,23 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 		} );
 	}
 
+	function fetchAdmission() {
+		return decide( TEMPLATE_DECISION_TABLE.grouping.routeFetch, {
+			stopped: stop.signal.aborted, deadlinePassed: deadline.signal.aborted, bytesSpent: bytes, maxTotalBytes: limits.maxTotalBytes,
+			completedFetches, completedFingerprints, minFetchesBeforeYieldCheck: limits.minFetchesBeforeYieldCheck, minFingerprintShare: limits.minFingerprintShare,
+		} ).outcome;
+	}
+
 	async function fingerprintRoute( url: string ): Promise< RouteOutcome > {
-		const admission = decide( TEMPLATE_DECISION_TABLE.grouping.routeFetch, { stopped: stop.signal.aborted, deadlinePassed: deadline.signal.aborted, bytesSpent: bytes, maxTotalBytes: limits.maxTotalBytes } ).outcome;
+		const admission = fetchAdmission();
 		if ( admission !== 'fetch' ) return { reason: admission };
+		const lowYield = Symbol( 'low_yield' );
 		let response;
 		let started = false;
 		try {
 			( { response } = await governor.run( () => {
+				// The shared governor may have queued this route before the yield dropped.
+				if ( fetchAdmission() === 'low_yield' ) throw lowYield; // failure-class: operational
 				started = true;
 				return request( url );
 			}, {
@@ -362,8 +374,12 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 				},
 			} ) );
 		} catch ( error ) {
-			return { reason: decide( TEMPLATE_DECISION_TABLE.grouping.routeFetchError, { stoppedBeforeStart: ! started && stop.signal.aborted, deadlinePassed: deadline.signal.aborted, tooLarge: error instanceof BodyTooLargeError } ).outcome };
+			if ( error === lowYield ) return { reason: 'low_yield' };
+			const reason = decide( TEMPLATE_DECISION_TABLE.grouping.routeFetchError, { stoppedBeforeStart: ! started && stop.signal.aborted, deadlinePassed: deadline.signal.aborted, tooLarge: error instanceof BodyTooLargeError } ).outcome;
+			if ( started && reason !== 'time_budget' ) completedFetches++;
+			return { reason };
 		}
+		completedFetches++;
 		if ( input.canonicalAliasInventory ) responses.set( url, response );
 		bytes += response.body.length;
 		const contentType = response.headers.get( 'content-type' ) ?? '';
@@ -378,7 +394,9 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 				decoder = new TextDecoder( 'utf-8' );
 			}
 			const html = decoder.decode( response.body );
-			return { fingerprint: templateFingerprint( html, response.finalUrl, input.styleNormalization, input.templateIdentity, input.runtimeStateClasses ) };
+			const fingerprint = templateFingerprint( html, response.finalUrl, input.styleNormalization, input.templateIdentity, input.runtimeStateClasses );
+			completedFingerprints++;
+			return { fingerprint };
 		} catch {
 			return { reason: 'fetch_failed' };
 		}

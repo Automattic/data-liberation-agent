@@ -51,6 +51,10 @@ export const TEMPLATE_GROUPING_LIMITS = {
 	maxDocumentBytes: SOURCE_DOCUMENT_MAX_BYTES,
 	/** Response bytes for the whole pass; no new fetch starts past it. */
 	maxTotalBytes: 256 * 1024 * 1024,
+	/** After this many completed fetches in the progressively spread sample, check its fingerprint yield. */
+	minFetchesBeforeYieldCheck: 500,
+	/** Do not start another fetch while fewer than this share of completed fetches yielded fingerprints. */
+	minFingerprintShare: 0.05,
 } as const;
 
 export type TemplateGroupingLimits = { -readonly [ K in keyof typeof TEMPLATE_GROUPING_LIMITS ]: K extends 'maxRoutes' ? number | 'all' : number };
@@ -117,6 +121,7 @@ export type UnfingerprintedReason =
 	| 'throttled' // optional fetch never started because grouping encountered source throttling
 	| 'time_budget' // the pass ran out of time before or while fetching it, throttle waits included
 	| 'byte_budget' // the pass ran out of response bytes before fetching it
+	| 'low_yield' // too few completed fetches yielded fingerprints
 	| 'http_status' // non-2xx response
 	| 'not_html' // response is not text/html
 	| 'redirected' // the response is another route's document
@@ -124,7 +129,16 @@ export type UnfingerprintedReason =
 	| 'fetch_failed'; // network, SSRF or scope refusal, decode error
 
 /** Grouping: may a route's document fetch start? */
-export interface RouteFetchFacts { stopped: boolean; deadlinePassed: boolean; bytesSpent: number; maxTotalBytes: number }
+export interface RouteFetchFacts {
+	stopped: boolean;
+	deadlinePassed: boolean;
+	bytesSpent: number;
+	maxTotalBytes: number;
+	completedFetches: number;
+	completedFingerprints: number;
+	minFetchesBeforeYieldCheck: number;
+	minFingerprintShare: number;
+}
 /** Grouping: a fetch that threw. */
 export interface RouteFetchErrorFacts { stoppedBeforeStart: boolean; deadlinePassed: boolean; tooLarge: boolean }
 /** Grouping: a fetched response. */
@@ -229,6 +243,7 @@ export const TEMPLATE_DECISION_TABLE = {
 			{ id: 'fetch-throttled', when: f => f.stopped, outcome: 'throttled' },
 			{ id: 'fetch-deadline', when: f => f.deadlinePassed, outcome: 'time_budget' },
 			{ id: 'fetch-bytes', when: f => f.bytesSpent >= f.maxTotalBytes, outcome: 'byte_budget' },
+			{ id: 'fetch-low-yield', when: f => f.completedFetches >= f.minFetchesBeforeYieldCheck && f.completedFingerprints < f.completedFetches * f.minFingerprintShare, outcome: 'low_yield' },
 			{ id: 'fetch-start', when: always, outcome: 'fetch' },
 		] as DecisionRule< RouteFetchFacts, 'fetch' | UnfingerprintedReason >[],
 		routeFetchError: [

@@ -41,6 +41,42 @@ it( 'stops optional inventory fingerprinting at the first source throttle', asyn
 	}
 } );
 
+it( 'does not retry the full inventory after a low-yield feed sample', async () => {
+	let requested = 0;
+	const server = createServer( ( _req, res ) => {
+		requested++;
+		res.writeHead( 404 );
+		res.end();
+	} );
+	await new Promise< void >( done => server.listen( 0, '127.0.0.1', done ) );
+	const origin = `http://127.0.0.1:${ ( server.address() as import('node:net').AddressInfo ).port }`;
+	const { minFetchesBeforeYieldCheck, concurrency } = TEMPLATE_GROUPING_LIMITS;
+	const pages = Array.from( { length: minFetchesBeforeYieldCheck + 20 }, ( _, index ) => `${ origin }/page-${ index }/` );
+	const posts = Array.from( { length: 20 }, ( _, index ) => ( {
+		permalink: `${ origin }/post-${ index }/`, slug: `post-${ index }`, kind: 'post' as const,
+		title: '', contentHtml: '', published: '', updated: '', author: '', terms: [],
+	} ) );
+	const urls = [ ...pages, ...posts.map( post => post.permalink ) ];
+	const stderr = vi.spyOn( process.stderr, 'write' );
+	try {
+		const { report } = await runWithTrustedOrigins( [ origin ], () => groupInventoryTemplates( {
+			sourceUrl: urls[ 0 ]!, urls, contentEntries: posts, governors: new SourceRequestGovernors(), outputDir: '.', wholeInventory: true,
+		} ) );
+		expect( requested ).toBeGreaterThanOrEqual( minFetchesBeforeYieldCheck );
+		expect( requested ).toBeLessThanOrEqual( minFetchesBeforeYieldCheck + concurrency );
+		expect( report?.coverage.unfingerprinted ).toBe( urls.length );
+		const skipped = report?.unfingerprinted.filter( row => row.reason === 'low_yield' ).length;
+		expect( skipped ).toBe( urls.length - requested );
+		expect( stderr.mock.calls.filter( ( [ chunk ] ) => String( chunk ).startsWith( '[template-groups] stopped early' ) ) ).toEqual( [
+		[ `[template-groups] stopped early: too few fetched routes were fingerprinted; ${ skipped } routes not fetched\n` ],
+	] );
+	} finally {
+		stderr.mockRestore();
+		server.closeAllConnections();
+		await new Promise< void >( done => server.close( () => done() ) );
+	}
+} );
+
 // Template-cluster derivation shares the capture's source request governor (#1685). No browser; learned-ceiling pacing makes throttled runs take ~20s.
 describe( 'template cluster derivation under source throttling', () => {
 	const page = ( path: string ) => `<html><head><title>Fixture</title></head><body><article id="post"><h1>${ path }</h1><p>Complete post content.</p></article></body></html>`;

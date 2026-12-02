@@ -8,6 +8,7 @@ import {
 	templateFingerprint,
 	templateRepresentatives,
 	templateSelectionCoverage,
+	TEMPLATE_GROUPING_LIMITS,
 } from './index.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
 import { TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
@@ -250,6 +251,41 @@ describe( 'buildTemplateGroups whole-inventory coverage', () => {
 		expect( whole.requested ).toHaveLength( INVENTORY.length );
 		expect( all.coverage ).toMatchObject( { fingerprinted: INVENTORY.length, unfingerprinted: 0, groups: EXPECTED_GROUPS } );
 		expect( all.limits.maxRoutes ).toBe( 'all' );
+	} );
+} );
+
+describe( 'buildTemplateGroups low-yield stop', () => {
+	it( 'stops fetching a large inventory whose fetched routes are almost never fingerprinted', async () => {
+		// A shared host's origin sitemap: this site's routes, then 20,000 other
+		// tenants' paths that the source answers with errors.
+		const others = Array.from( { length: 20_000 }, ( _, index ) => `${ ORIGIN }/other-tenant-${ index }/` );
+		const urls = [ ...INVENTORY.slice( 0, 40 ), ...others ];
+		const counted = fixtureFetch();
+		const report = await buildTemplateGroups( { sourceUrl: urls[ 0 ]!, urls, limits: { maxRoutes: 'all' } }, counted );
+		expect( counted.requested.length ).toBeLessThanOrEqual( 500 + TEMPLATE_GROUPING_LIMITS.concurrency );
+		expect( report.unfingerprinted.filter( row => row.reason === 'low_yield' ).length ).toBeGreaterThan( 19_000 );
+		expect( report.coverage.fingerprinted ).toBeGreaterThan( 0 );
+	} );
+
+	it( 'does not start routes queued in a shared governor once yield drops below the threshold', async () => {
+		const urls = Array.from( { length: 20 }, ( _, index ) => `${ ORIGIN }/gone-${ index }/` );
+		const governors = new SourceRequestGovernors( { concurrency: 1 } );
+		governors.forOrigin( ORIGIN );
+		const counted = fixtureFetch();
+		const report = await buildTemplateGroups( { sourceUrl: urls[ 0 ]!, urls, governors, limits: { minFetchesBeforeYieldCheck: 1 } }, counted );
+		expect( counted.requested ).toHaveLength( 1 );
+		expect( report.unfingerprinted.filter( row => row.reason === 'low_yield' ) ).toHaveLength( urls.length - 1 );
+	} );
+
+	it( 'still fetches every route of a large inventory that is often fingerprinted', async () => {
+		// Half the routes 404, as in a stale sitemap: grouping can still use the rest.
+		const urls = INVENTORY.flatMap( ( url, index ) => [ url, `${ ORIGIN }/gone-${ index }/` ] );
+		expect( urls.length ).toBeGreaterThan( TEMPLATE_GROUPING_LIMITS.minFetchesBeforeYieldCheck );
+		const counted = fixtureFetch();
+		const report = await buildTemplateGroups( { sourceUrl: urls[ 0 ]!, urls, limits: { maxRoutes: 'all' } }, counted );
+		expect( counted.requested ).toHaveLength( urls.length );
+		expect( report.coverage.fingerprinted ).toBe( INVENTORY.length );
+		expect( report.unfingerprinted.some( row => row.reason === 'low_yield' ) ).toBe( false );
 	} );
 } );
 

@@ -19,7 +19,11 @@ type Row = { stage: string; name: string; rules: readonly DecisionRule< never, u
 const row = < F, O >( stage: string, name: string, rules: readonly DecisionRule< F, O >[], facts: F, rule: string, outcome: O ): Row =>
 	( { stage, name, rules: rules as unknown as Row['rules'], facts, rule, outcome } );
 
-const fetchFacts = { stopped: false, deadlinePassed: false, bytesSpent: 0, maxTotalBytes: 10 };
+const fetchFacts = {
+	stopped: false, deadlinePassed: false, bytesSpent: 0, maxTotalBytes: 10,
+	completedFetches: 0, completedFingerprints: 0, minFetchesBeforeYieldCheck: 500, minFingerprintShare: 0.05,
+};
+const lowYield = { ...fetchFacts, completedFetches: 500, completedFingerprints: 24 };
 const fetchErrorFacts = { stoppedBeforeStart: false, deadlinePassed: false, tooLarge: false };
 const response = { status: 200, contentType: 'text/html; charset=utf-8', drifted: false };
 const frontier = { candidates: 4, round: 0, now: 0, deadline: 10, requiresCluster: false, hasCluster: false };
@@ -37,10 +41,12 @@ const byteOnlyMismatch = interactionReportMismatch( panelReport( 128 ), panelRep
 
 const ROWS: Row[] = [
 	// Grouping: one route's fetch and response.
-	row( 'grouping', 'no fetch starts after a throttle', T.grouping.routeFetch, { ...fetchFacts, stopped: true }, 'fetch-throttled', 'throttled' ),
-	row( 'grouping', 'no fetch starts past the pass deadline', T.grouping.routeFetch, { ...fetchFacts, deadlinePassed: true }, 'fetch-deadline', 'time_budget' ),
-	row( 'grouping', 'no fetch starts past the byte budget', T.grouping.routeFetch, { ...fetchFacts, bytesSpent: 10 }, 'fetch-bytes', 'byte_budget' ),
-	row( 'grouping', 'a fetch starts inside both budgets', T.grouping.routeFetch, fetchFacts, 'fetch-start', 'fetch' ),
+	row( 'grouping', 'no fetch starts after a throttle', T.grouping.routeFetch, { ...lowYield, stopped: true }, 'fetch-throttled', 'throttled' ),
+	row( 'grouping', 'no fetch starts past the pass deadline', T.grouping.routeFetch, { ...lowYield, deadlinePassed: true }, 'fetch-deadline', 'time_budget' ),
+	row( 'grouping', 'no fetch starts past the byte budget', T.grouping.routeFetch, { ...lowYield, bytesSpent: 10 }, 'fetch-bytes', 'byte_budget' ),
+	row( 'grouping', 'low yield stops fetches at the sample minimum', T.grouping.routeFetch, lowYield, 'fetch-low-yield', 'low_yield' ),
+	row( 'grouping', 'low yield cannot stop fetches before the sample minimum', T.grouping.routeFetch, { ...lowYield, completedFetches: 499 }, 'fetch-start', 'fetch' ),
+	row( 'grouping', 'yield exactly at the threshold still admits fetches', T.grouping.routeFetch, { ...lowYield, completedFingerprints: 25 }, 'fetch-start', 'fetch' ),
 	row( 'grouping', 'a queued fetch cancelled on throttle stays unfingerprinted', T.grouping.routeFetchError, { ...fetchErrorFacts, stoppedBeforeStart: true }, 'error-throttled', 'throttled' ),
 	row( 'grouping', 'a fetch aborted by the deadline is a time-budget miss', T.grouping.routeFetchError, { ...fetchErrorFacts, deadlinePassed: true, tooLarge: true }, 'error-deadline', 'time_budget' ),
 	row( 'grouping', 'an oversized document is too large', T.grouping.routeFetchError, { ...fetchErrorFacts, tooLarge: true }, 'error-too-large', 'too_large' ),

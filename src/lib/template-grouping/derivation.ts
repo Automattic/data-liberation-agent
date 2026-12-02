@@ -52,14 +52,16 @@ export async function groupInventoryTemplates( input: { contentEntries?: Structu
 		const sampled = ( group: { members: string[] } ) => postSamples.filter( url => group.members.includes( url ) ).length;
 		const stopped = report.throttle.events > 0;
 		const cohort = stopped ? undefined : feedCohort( report.groups, postSamples );
-		if ( feedPosts.size ) process.stderr.write( `[template-groups] structured content: ${ feedUrls.length } of ${ feedPosts.size } entries in inventory, ${ postSamples.length } samples, cohort ${ cohort ? `${ cohort.id } (${ sampled( cohort ) } samples)` : stopped ? 'not inferred after throttle' : 'not found; grouping every route' }\n` );
-		if ( stopped && groupingUrls.length !== input.urls.length ) {
-			// A feed sample must not trigger a second pass after throttling.
+		const stopReason = stopped ? 'throttled' : report.unfingerprinted.some( row => row.reason === 'low_yield' ) ? 'low_yield' : undefined;
+		const cohortStatus = cohort ? `${ cohort.id } (${ sampled( cohort ) } samples)` : stopped ? 'not inferred after throttle' : stopReason ? 'not found before low-yield stop' : 'not found; grouping every route';
+		if ( feedPosts.size ) process.stderr.write( `[template-groups] structured content: ${ feedUrls.length } of ${ feedPosts.size } entries in inventory, ${ postSamples.length } samples, cohort ${ cohortStatus }\n` );
+		if ( stopReason && ! cohort && groupingUrls.length !== input.urls.length ) {
+			// A feed sample must not trigger a second pass after a source stop.
 			const sampledUrls = new Set( groupingUrls );
 			const unfingerprinted = new Map( report.unfingerprinted.map( row => [ row.url, row ] ) );
 			for ( const url of input.urls ) {
 				if ( sampledUrls.has( url ) ) continue;
-				unfingerprinted.set( url, { url, reason: 'throttled' } );
+				unfingerprinted.set( url, { url, reason: stopReason } );
 				report.coverage.routes++;
 				report.coverage.unfingerprinted++;
 			}
@@ -81,6 +83,8 @@ export async function groupInventoryTemplates( input: { contentEntries?: Structu
 		const { coverage } = report;
 		const stopMessage = report.throttle.events ? `; fingerprinting stopped after throttle: ${ coverage.unfingerprinted } routes unfingerprinted` : '';
 		process.stderr.write( `[template-groups] ${ coverage.routes } routes: ${ coverage.fingerprinted } fingerprinted into ${ coverage.groups } groups (${ coverage.singletons } singletons), ${ coverage.unfingerprinted } unfingerprinted, ${ report.throttle.events } throttle events, ${ Date.now() - startedAt }ms${ stopMessage }\n` );
+		const lowYield = report.unfingerprinted.filter( row => row.reason === 'low_yield' ).length;
+		if ( lowYield ) process.stderr.write( `[template-groups] stopped early: too few fetched routes were fingerprinted; ${ lowYield } routes not fetched\n` );
 		const source = input.governors.forOrigin( input.sourceUrl ).stats();
 		process.stderr.write( `[timing] template-groups source ${ source.origin }: ${ source.requests } requests (${ JSON.stringify(source.requestCounts) }), ${ source.throttleEvents } throttled, sustained ${ source.sustainedRate.toFixed( 2 ) } req/s, ${ source.concurrency } in flight\n` );
 		return { report, representatives: templateRepresentatives( report ) };
