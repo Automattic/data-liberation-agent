@@ -37,7 +37,7 @@ import { CapturedResourceStore } from './resource-capture.js';
 import { projectRootClassContracts, rootClassContracts, RootClassEvidence, sampleRootClassLadder, type RootClassContract } from './root-class-contracts.js';
 import { restoreLoadTimeSheets } from './runtime-style-writes.js';
 import { removeRuntimeWidgets } from './runtime-widgets.js';
-import { alignSourceMotion, motionChanges, type PaintReading, readPaintedTokens, recordSourceMotion, type RouteMotionEvidence } from './motion-hold.js';
+import { alignSourceMotion, PaintRotation, type PaintReading, readPaintedTokens, recordSourceMotion, type RouteMotionEvidence } from './motion-hold.js';
 import { analyzePage } from './site-analysis.js';
 import { preserveStreamedVideoPosters } from './streamed-video.js';
 import { captureViewportClassStates, viewportClassSweepBudgetMs, type ViewportClassMemo } from './viewport-class-states.js';
@@ -303,9 +303,9 @@ export function baselineSteps(
 	// Painted readings of this page before the baseline serialization: tokens
 	// that rotate between readings are what the reference must agree on (#2007).
 	let paintedLast: string[] | undefined;
-	const rotating = new Set<string>();
+	const rotation = new PaintRotation();
 	const samplePainted = ( painted: string[] ) => {
-		if ( paintedLast ) for ( const token of motionChanges( paintedLast, painted ) ) rotating.add( token );
+		rotation.observe( painted );
 		paintedLast = painted;
 	};
 	const sampleMotion = async () => { if ( args.observeSource ) samplePainted( await readPaintedTokens( page ) ); };
@@ -418,7 +418,7 @@ export function baselineSteps(
 						(isDesktop || isMobile) && (plan.captureHtml || plan.captureMobileHtml) ? observation => { boxNodes = observation; } : undefined,
 						args.observeSource ? ( { painted, latent, width } ) => {
 							samplePainted( painted );
-							const motion = { painted, latent, width, rotating: [ ...new Set( [ ...rotating, ...routeMoment?.rotating ?? [] ] ) ].sort() };
+							const motion = { painted, latent, width, rotating: [ ...new Set( [ ...rotation.rotating, ...routeMoment?.rotating ?? [] ] ) ].sort() };
 							recordSourceMotion( page, motion );
 							args.routeMotion?.claim( url, motion );
 						} : undefined );

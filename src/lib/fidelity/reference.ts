@@ -35,6 +35,13 @@ const SOURCE_STYLESHEETS_UNAPPLIED = 'source stylesheets pending or failed';
 /** Fresh attempts a cell gets after its frozen render lost a linked stylesheet. */
 const STYLESHEET_CELL_RETRIES = 2;
 const REFERENCE_BUDGET_EXCEEDED = 'reference observation exceeded its budget';
+const SOURCE_MOTION_DISAGREES = 'source motion disagrees with capture';
+
+function motionMismatch( entry: ReferenceEntry ): boolean {
+	// Older captures recorded this as a diagnostic and still admitted the cell.
+	return entry.readiness.reasons.includes( SOURCE_MOTION_DISAGREES ) ||
+		Boolean( entry.readiness.diagnostics?.some( diagnostic => diagnostic.startsWith( `${ SOURCE_MOTION_DISAGREES } after ` ) ) );
+}
 
 export interface ReferenceHandoff {
 	schema: typeof REFERENCE_STAGE_SCHEMA;
@@ -243,9 +250,12 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			if ( ! inSample( url ) ) return;
 			const recipe = profile ?? { id: device, width: page.viewportSize()?.width ?? 1440, height: 900 };
 			declare( url, recipe );
-			// A resumed stage keeps its ready cells and replaces only the rest.
+			// A recaptured document can freeze another slide. Replace every cell
+			// for this profile rather than mixing references from two moments.
+			const recapturedMotion = options.resume?.entries.some( entry => entry.sourceUrl === url && entry.profile === device && motionMismatch( entry ) );
+			// Otherwise a resumed stage keeps its ready cells and replaces only the rest.
 			const sameCell = ( entry: ReferenceEntry, cell: ReferenceCell ) => entry.sourceUrl === cell.sourceUrl && entry.profile === cell.profile && entry.viewport === cell.viewport;
-			const referenceCells = [ ...cells.values() ].filter( cell => cell.sourceUrl === url && cell.profile === device && ! ( ( options.handoff || options.resume ) && entries.some( entry => entry.readiness.ready && sameCell( entry, cell ) ) ) );
+			const referenceCells = [ ...cells.values() ].filter( cell => cell.sourceUrl === url && cell.profile === device && ! ( ( options.handoff || options.resume ) && ! recapturedMotion && entries.some( entry => entry.readiness.ready && ! motionMismatch( entry ) && sameCell( entry, cell ) ) ) );
 			for ( let index = entries.length - 1; index >= 0; index-- ) {
 				if ( referenceCells.some( cell => sameCell( entries[ index ], cell ) ) ) entries.splice( index, 1 );
 			}
@@ -497,7 +507,10 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// serialized: an autoplaying carousel shows the captured slide (#2007).
 						const motion = await alignSourceMotion( referencePage, capturedMotion, paintedEarlier );
 						releaseMotion = motion.release;
-						if ( motion.disagreement.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], `source motion disagrees with capture after ${ MOTION_ALIGN_TIMEOUT_MS / 1000 }s: ${ motion.disagreement.slice( 0, 5 ).join( ', ' ) }` ];
+						if ( motion.disagreement.length ) {
+							entry.readiness.reasons.push( SOURCE_MOTION_DISAGREES );
+							entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], `${ SOURCE_MOTION_DISAGREES } after ${ MOTION_ALIGN_TIMEOUT_MS / 1000 }s: ${ motion.disagreement.slice( 0, 5 ).join( ', ' ) }` ];
+						}
 						const unapplied = await unappliedStylesheets( referencePage, 0 );
 						if ( unapplied.length ) {
 							entry.readiness.reasons.push( SOURCE_STYLESHEETS_UNAPPLIED );
@@ -569,6 +582,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 		},
 		checkpoint,
 		incompleteSavedProfile( url: string, profile: CaptureProfile, htmlPath: string ): boolean {
+			if ( options.resume?.entries.some( entry => entry.sourceUrl === url && entry.profile === profile.id && motionMismatch( entry ) ) ) return true;
 			// Compare at the snapshot's own width, not a different responsive
 			// layout. Keep the frozen evidence; recapture the incomplete input.
 			const entry = options.resume?.entries.find( candidate => candidate.sourceUrl === url &&
