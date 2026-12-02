@@ -21,6 +21,7 @@ import {
 	matchClientErrorShell
 } from './document-integrity.js';
 import { withDocumentTitle } from './document-title.js';
+import { decideResponsiveStrategy } from '../responsive-strategy/decisions.js';
 import { fluidSweepLogLine, learnAndApplyFluidGeometry, type FluidSeriesMemo, type FluidSweepStats, type FluidWidthRange } from './fluid-capture.js';
 import { sanitizeFrozenHtml } from './freeze.js';
 import { markGalleryRoots } from './gallery-capture.js';
@@ -203,6 +204,12 @@ export function baselineSteps(
 		...( args.consentViewports ?? [] ), viewport,
 	].filter( item => item.id === 'desktop' || item.id === 'tablet' || item.id === 'mobile' ).map( item => [ item.id!, { width: item.width, height: item.height } ] ) );
 	const isDesktop = viewport.id === 'desktop';
+	const fluidStrategy = () => decideResponsiveStrategy( 'fluidLearning', {
+		capturingHtml: plan.captureHtml || plan.captureMobileHtml,
+		enabled: Boolean( args.learnFluid ),
+		profileEnabled: viewport.learnFluid !== false,
+		desktop: isDesktop,
+	} ).strategy;
 	const isMobile = viewport.id === 'mobile';
 	const canonicalize = ( html: string ) => args.canonicalizeHtml ? args.canonicalizeHtml( html ) : html;
 	const settleScriptEntrances = async () => {
@@ -478,12 +485,12 @@ export function baselineSteps(
 			}
 		},
 		{
-			id: 'fluid', when: () => ( plan.captureHtml || plan.captureMobileHtml ) && Boolean( args.learnFluid ) && viewport.learnFluid !== false, onFailure: 'throw', run: async () => {
+			id: 'fluid', when: () => fluidStrategy() !== 'skip', onFailure: 'throw', run: async () => {
 
 				// Sweep classes before learning: resize-driven ancestor state changes can
 				// suspend fluid authority and remove segment markers. Learn from the
 				// settled post-sweep state, with no class-probe resizes left to undo it.
-				const classes = isDesktop ? await captureViewportClassStates( page, {
+				const classes = fluidStrategy() === 'classes-and-geometry' ? await captureViewportClassStates( page, {
 					...( args.fluidWidths ? { widths: args.fluidWidths } : {} ),
 					settleMs: Math.max( args.settleMs, 800 ),
 					...( args.classBreakpoints ? { breakpoints: args.classBreakpoints } : {} ),

@@ -30,9 +30,10 @@ url → detect platform → discover routes → capture each route in a browser
 - `src/lib/portable-media-plan.ts`, `portable-media.ts`, `portable-resources.ts` — the media plan, admitted-media copying, and captured-resource copying/rewriting.
 - `src/lib/shared-stylesheets.ts` — shared inline stylesheets hoisted, localized and deduplicated across staged routes.
 - `src/lib/capture-export-evidence.ts` — the single owner of evidence, report and receipt projection.
-- `src/lib/responsive-assembly.ts` — one responsive assembly: which device documents ship and what the receipt records about them.
-- `src/lib/screenshot/device-mode.ts` — per-route `dual` / `reflow-only` decision, switch width and middle layouts (`docs/document-selection.md`).
-- `src/lib/screenshot/fluid-capture.ts`, `fluid-baseline.ts` — the fluid width sweep and the in-page baseline state it runs against.
+- `src/lib/responsive-strategy/decisions.ts` — `RESPONSIVE_DECISION_TABLE` for capture and export (`docs/document-selection.md`).
+- `src/lib/responsive-assembly.ts` — renders the selected document assembly and records its evidence (`docs/document-selection.md`).
+- `src/lib/screenshot/device-mode.ts` — gathers `dual` / `reflow-only` and width-switch evidence (`docs/document-selection.md`).
+- `src/lib/screenshot/fluid-capture.ts`, `fluid-baseline.ts` — execute the fluid width sweep against the in-page baseline (`docs/document-selection.md`).
 - `src/lib/screenshot/runtime-widgets.ts` — third-party runtime widget removal and runtime-owned region marking.
 - `src/lib/screenshot/motion-hold.ts` — holds source motion so `website/` and the frozen reference show one moment.
 - `src/lib/screenshot/scripted-links.ts` — scripted `[role=link]` destinations, lowered to `<a href>` at export.
@@ -107,7 +108,7 @@ Three things the gate has been wrong about before, all worth remembering:
 
 ## Fluid capture
 
-A copy is only faithful at the width it was captured at, because platform runtimes write inline pixel geometry that survives serialization while the runtime that computed it does not. Rather than freezing one width, capture sweeps widths with the source's runtime alive, fits a model per element (constant, proportional, floored, or a genuine breakpoint), and emits the result as ordinary CSS that needs no runtime. Elements that fit badly stay frozen. `source-profile.json` records what was measured. Rules live in the headers of `fluid-capture.ts` (sweep, runtime-owned sheet rules), `device-mode.ts` (which routes get a phone or middle document) and `chrome-reuse.ts` (shared-chrome probing).
+A copy is only faithful at the width it was captured at, because platform runtimes write inline pixel geometry that survives serialization while the runtime that computed it does not. Rather than freezing one width, capture sweeps widths with the source's runtime alive, fits a model per element (constant, proportional, floored, or a genuine breakpoint), and emits the result as ordinary CSS that needs no runtime. Elements that fit badly stay frozen. `source-profile.json` records what was measured. See `docs/document-selection.md` for responsive strategy and the headers of `fluid-capture.ts` and `chrome-reuse.ts` for the sweep and shared-chrome probing.
 
 ## Resume state
 

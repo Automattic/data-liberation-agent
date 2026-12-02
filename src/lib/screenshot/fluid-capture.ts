@@ -46,6 +46,7 @@
 // that fit badly fall back to frozen values rather than adopting a confident
 // wrong formula.
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
+import { decideResponsiveStrategy } from '../responsive-strategy/decisions.js';
 import {
 	applyFluidDeclarations,
 	collectFluidFinalGeometryFacts,
@@ -556,7 +557,7 @@ async function learnFluidGeometry(
 	};
 	// An explicit ladder is sampled as given; the default samples its coarse
 	// widths and refines the ladder only on evidence (see refinementWidths).
-	const adaptive = options.widths === undefined;
+	const adaptive = decideResponsiveStrategy( 'fluidLadder', { explicitWidths: options.widths !== undefined } ).strategy === 'adaptive';
 	const settleMs = options.settleMs ?? 1200;
 	const original = page.viewportSize();
 	// The band bounds the default ladder, its probes and its refinement alike.
