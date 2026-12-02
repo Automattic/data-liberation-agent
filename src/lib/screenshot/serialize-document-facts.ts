@@ -56,6 +56,8 @@ export interface SerializeDocumentOptions {
 	initialScrollClassAttribute: string;
 	currentSourceAttribute: string;
 	iframeEvidenceAttributes: { src: string; width: string; height: string };
+	/** The server-delivered document, or '' when unavailable. */
+	serverHtml: string;
 }
 
 /** A restore for one trial write, run before the serializing task ends. */
@@ -73,6 +75,7 @@ export interface SerializeDocumentProbe {
 	srcsetCandidates( value: string ): Array< { url: string } >;
 	firstUrl( srcset: string ): string;
 	detachRuntimeHooks?(): Restore;
+	omitRuntimeOverlays?( serverHtml: string ): { omitted: string[]; restore: Restore };
 	writeImageEvidence?( currentSourceAttribute: string ): { restoreSources: Restore; restoreRatios: Restore };
 	revealLazyBackgrounds?(): Restore;
 	insertTextBoundaries?(): Restore;
@@ -85,6 +88,7 @@ export interface SerializedDocumentFacts {
 	html: string;
 	boxNodes: BoxTreeObservation | undefined;
 	findings: ProfileDiagnostic[];
+	omittedOverlays: string[];
 	omittedStyles: Array< { bytes: number; rules: number } >;
 }
 
@@ -137,6 +141,30 @@ export function installSerializeTrials( probe: SerializeDocumentProbe ): void {
 			else parent.insertBefore( element, next );
 		}
 		return () => { for ( const { element, parent, next } of detached.reverse() ) parent.insertBefore( element, next ); };
+	};
+	// A script can append a closed overlay shell (a lightbox or modal
+	// container) to <body> at startup. One the server document never
+	// declared, and that CSS hides entirely now, is runtime chrome rather than
+	// page content: leave it out of the copy, then restore it so later
+	// probes still see the live page. Without the server document, keep it.
+	// Only a container is an overlay shell: a childless hidden node (a stats
+	// pixel, an inert placeholder) is left to source cleanup's own policy.
+	probe.omitRuntimeOverlays = ( serverHtml ) => {
+		const omitted: string[] = [];
+		const detached: Array< { element: Element; next: Node | null } > = [];
+		if ( serverHtml && document.body ) {
+			const key = ( element: Element ) => `${ element.localName }#${ element.id }`;
+			const declared = new Set( Array.from( new DOMParser().parseFromString( serverHtml, 'text/html' ).body.children, key ) );
+			const shown = ( element: Element ) => element.checkVisibility( { checkOpacity: true, checkVisibilityCSS: true } );
+			for ( const element of Array.from( document.body.children ) ) {
+				if ( element.namespaceURI !== 'http://www.w3.org/1999/xhtml' || /^(?:script|style|link|meta|template|noscript)$/.test( element.localName ) ) continue;
+				if ( !element.firstElementChild || declared.has( key( element ) ) || shown( element ) || Array.from( element.querySelectorAll( '*' ) ).some( shown ) ) continue;
+				detached.push( { element, next: element.nextSibling } );
+				omitted.push( key( element ) );
+				element.remove();
+			}
+		}
+		return { omitted, restore: () => { for ( const { element, next } of detached.reverse() ) document.body.insertBefore( element, next ); } };
 	};
 	// A lazy loader leaves the 1x1 GIF, or a density list, in the src attribute
 	// while the loaded file is currentSrc (or a data-* / source srcset). An
@@ -338,6 +366,7 @@ export async function serializeDocument( probe: SerializeDocumentProbe, options:
 		element, styles: sentinelProperties.map( property => getComputedStyle( element ).getPropertyValue( property ) ),
 	} ) ) : [];
 	const restoreHooks = probe.detachRuntimeHooks!();
+	const overlays = probe.omitRuntimeOverlays!( options.serverHtml );
 	const images = probe.writeImageEvidence!( options.currentSourceAttribute );
 	const restoreBackgrounds = probe.revealLazyBackgrounds!();
 	const restoreBoundaries = probe.insertTextBoundaries!();
@@ -368,13 +397,14 @@ export async function serializeDocument( probe: SerializeDocumentProbe, options:
 			await new Promise( resolve => setTimeout( resolve, 250 ) );
 			boxNodes = checkedObservation();
 		}
-		return { html: `<!DOCTYPE html>${ snapshot.outerHTML }`, boxNodes, findings, omittedStyles: ( window as typeof window & { __dlaOmittedRuntimeStyles?: Array<{ bytes: number; rules: number }> } ).__dlaOmittedRuntimeStyles ?? [] };
+		return { html: `<!DOCTYPE html>${ snapshot.outerHTML }`, boxNodes, findings, omittedOverlays: overlays.omitted, omittedStyles: ( window as typeof window & { __dlaOmittedRuntimeStyles?: Array<{ bytes: number; rules: number }> } ).__dlaOmittedRuntimeStyles ?? [] };
 	} finally {
 		restoreParagraphs();
 		restoreBoundaries();
 		images.restoreSources();
 		restoreBackgrounds();
 		images.restoreRatios();
+		overlays.restore();
 		restoreHooks();
 	}
 }

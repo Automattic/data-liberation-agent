@@ -357,6 +357,7 @@ export async function capturePageHtml( page: Page, diagnostics?: ProfileDiagnost
 				initialScrollClassAttribute: INITIAL_SCROLL_CLASS_ATTRIBUTE,
 				currentSourceAttribute: CURRENT_SOURCE_ATTRIBUTE,
 				iframeEvidenceAttributes,
+				serverHtml: serverHtml ?? '',
 			} );
 		} finally {
 			try { await probe.dispose(); } catch { /* the page may already be gone */ }
@@ -364,6 +365,7 @@ export async function capturePageHtml( page: Page, diagnostics?: ProfileDiagnost
 		if ( onPainted ) onPainted( await readPaintState( page ) );
 		onBoxTree?.(result.boxNodes);
 		diagnostics?.push( ...result.findings );
+		for ( const overlay of result.omittedOverlays ?? [] ) diagnostics?.push( { code: 'runtime_hidden_overlay_omitted', reason: `Omitted hidden runtime-appended body child ${ overlay } that the server document does not declare` } );
 		for ( const omitted of result.omittedStyles ?? [] ) diagnostics?.push( { code: 'runtime_stylesheet_omitted', reason: `Omitted unmatched runtime stylesheet (${ omitted.bytes } bytes, ${ omitted.rules } rules)` } );
 		return wireNativeControlState( result.html );
 	} finally {
