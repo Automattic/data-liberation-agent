@@ -367,3 +367,96 @@ export function disclosureInteraction(record: RawDisclosureRecord): CapturedDial
     ...(record.error ? { error: record.error } : {}),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Collapsed-content expansion (`expandCollapsedContent`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Labels of a control that injects more content ("load more", "view all")
+ * rather than toggling a reversible first view.
+ */
+export const LOAD_MORE_LABELS = ['load more', 'show all', 'view all', 'see all', 'expand all'];
+
+/** Length of the label prefixes a control fact carries: longer than any label. */
+export const EXPAND_LABEL_PREFIX = 64;
+
+/** One activation candidate for collapsed-content expansion, read just before it is considered. */
+export interface ExpandControlFact {
+  ref: number;
+  /** Text content, whitespace collapsed, trimmed, lower-cased; first `EXPAND_LABEL_PREFIX` characters. */
+  label: string;
+  /** Text content, trimmed and lower-cased; first `EXPAND_LABEL_PREFIX` characters. */
+  text: string;
+  /** An authored chooser role (listbox, combobox, menu, menuitem, option). */
+  chooserRole: boolean;
+  hasPopup: boolean;
+  /** Inside `nav` / `[role=navigation]`. */
+  inNavigation: boolean;
+  /** Inside page-level banner or contentinfo chrome. */
+  inSiteChrome: boolean;
+  /** The `aria-controls` target is in or holds navigation. */
+  controlsNavigation: boolean;
+  /** The `aria-controls` target is in page-level chrome. */
+  controlsSiteChrome: boolean;
+  /** The `aria-controls` target is, or holds, a dialog surface. */
+  controlsDialog: boolean;
+  /** A submit button or input that belongs to a form. */
+  submitsForm: boolean;
+  anchor: boolean;
+  /** The authored `href`, or null without one. */
+  href: string | null;
+}
+
+/** The panel an `aria-controls` points at, found as the nearest unique id match. */
+export interface ExpandPanelFact {
+  ref: number;
+  panel: { role: string | null; hasContent: boolean } | null;
+}
+
+/**
+ * Structural pre-filter: whether activating a control can stay inside this
+ * document and away from popups, site chrome and form submission.
+ */
+export function expandControlSafe(fact: ExpandControlFact): boolean {
+  if (fact.chooserRole || fact.hasPopup || fact.inNavigation || fact.inSiteChrome) return false;
+  if (fact.controlsNavigation || fact.controlsSiteChrome || fact.controlsDialog || fact.submitsForm) return false;
+  if (!fact.anchor || fact.href === null) return true;
+  const href = fact.href.trim();
+  return href === '#' || href.startsWith('#');
+}
+
+/** A "show more" / "read more" toggle: its opened form is a disclosure state. */
+export function isExpandToggleLabel(label: string, toggleLabels: readonly string[]): boolean {
+  return toggleLabels.some((toggle) => label === toggle || label.startsWith(toggle));
+}
+
+/** The controls whose panels are worth resolving: safe, and not first-view toggles. */
+export function expandPanelCandidates(facts: ExpandControlFact[], toggleLabels: readonly string[]): number[] {
+  return facts.filter((fact) => expandControlSafe(fact) && !isExpandToggleLabel(fact.label, toggleLabels)).map((fact) => fact.ref);
+}
+
+/**
+ * Controls whose panel is an editorial region already carrying content. The
+ * disclosure pass owns their open → observe → restore proof, so expansion
+ * leaves them resting.
+ */
+export function populatedRestingControls(panels: ExpandPanelFact[]): Set<number> {
+  return new Set(panels.filter(({ panel }) => panel?.role === 'region' && panel.hasContent).map(({ ref }) => ref));
+}
+
+/**
+ * The index of the first control expansion activates, or -1. An ARIA
+ * disclosure pass skips resting populated controls; a load-more pass needs a
+ * load-more label on the control's trimmed text.
+ */
+export function nextExpandActivation(
+  facts: ExpandControlFact[],
+  { toggleLabels, resting = new Set<number>(), loadMoreLabels }: { toggleLabels: readonly string[]; resting?: ReadonlySet<number>; loadMoreLabels?: readonly string[] },
+): number {
+  return facts.findIndex((fact) => {
+    if (!expandControlSafe(fact) || isExpandToggleLabel(fact.label, toggleLabels) || resting.has(fact.ref)) return false;
+    if (!loadMoreLabels) return true;
+    return Boolean(fact.text) && loadMoreLabels.some((label) => fact.text === label || fact.text.startsWith(label));
+  });
+}
