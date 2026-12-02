@@ -436,6 +436,42 @@ describe('capturePageHtml stylesheet serialization', () => {
     await page.close();
   });
 
+  it('omits a hidden overlay a script appended to body when the server document does not declare it', async ({ newPage }) => {
+    const page = await newPage();
+    try {
+      const server = `<!doctype html><html><head><style>
+        .overlay{display:none;position:fixed;inset:0}.overlay.open{display:block}
+        .faded{position:fixed;inset:0;opacity:0}
+      </style></head><body><main><p>Body</p></main>
+      <div class="overlay" id="declared"><p>Declared</p></div></body></html>`;
+      await page.setContent(server);
+      await page.evaluate(() => {
+        // A gallery library mounts its closed viewer once, at startup.
+        document.body.insertAdjacentHTML('beforeend',
+          '<div class="overlay" id="viewer-1" role="dialog"><div class="stage"></div><button aria-label="Close">x</button></div>' +
+          '<div class="faded" id="backdrop-1"><p>Faded</p></div>' +
+          '<div id="toast" style="position:fixed;top:0">Shown</div>' +
+          '<img id="pixel" style="display:none" alt="">');
+      });
+      const liveBefore = await page.evaluate(() => document.body.innerHTML);
+      const diagnostics: Array<{ code: string; reason: string }> = [];
+      const html = load(await capturePageHtml(page, diagnostics, server));
+      expect(html('#viewer-1, #backdrop-1')).toHaveLength(0);
+      // Declared by the server, or rendered now: content, kept.
+      expect(html('#declared')).toHaveLength(1);
+      expect(html('#toast').text()).toBe('Shown');
+      // A childless hidden node is no overlay shell; source cleanup owns it.
+      expect(html('#pixel')).toHaveLength(1);
+      expect(html('main p').text()).toBe('Body');
+      expect(diagnostics.filter(entry => entry.code === 'runtime_hidden_overlay_omitted').map(entry => entry.reason)).toEqual([
+        expect.stringContaining('div#viewer-1'),
+        expect.stringContaining('div#backdrop-1'),
+      ]);
+      expect(await page.evaluate(() => document.body.innerHTML)).toBe(liveBefore);
+      // Without the server document there is no evidence the node is runtime-only.
+      expect(load(await capturePageHtml(page))('#viewer-1')).toHaveLength(1);
+    } finally { await page.close(); }
+  });
   it('omits empty custom elements that neither paint nor shape layout, and keeps the live page intact', async ({ newPage }) => {
     const page = await newPage({ viewport: { width: 390, height: 900 } });
     await page.setContent(`
