@@ -1,3 +1,16 @@
+/**
+ * The fluid baseline state every fluid collector receives as its receiver.
+ * `fluid-baseline-facts.ts` creates it in one `evaluateHandle`
+ * (`createFluidBaselineProbe`: inline-geometry readers and the role snapshot)
+ * and extends the same object with `installFluidBaselineProjection` (bind,
+ * replacement proof, reconcile, restore, cleanup) and
+ * `installFluidBaselineAuthority` (activate, retain).
+ *
+ * It stays entirely in-page and has no decisions module: its readers and
+ * `reconcile` run synchronously inside other collectors' tasks, including each
+ * 16 ms rest poll, and `activate`/`retain` enforce learned authority from
+ * MutationObserver callbacks, where no Node turn exists.
+ */
 import type { JSHandle, Page } from 'playwright';
 import {
 	createFluidBaselineProbe,

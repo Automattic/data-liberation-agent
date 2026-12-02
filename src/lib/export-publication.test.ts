@@ -20,7 +20,6 @@ import {
 	EXPORT_PUBLICATION_BOUNDARIES,
 	EXPORT_PUBLICATION_HOLD,
 	EXPORT_PUBLICATION_KILL,
-	EXPORT_PUBLICATION_LOCK_SCHEMA,
 	EXPORT_PUBLICATION_OWNED,
 	ExportPublicationJournalError,
 	ExportPublicationRejected,
@@ -31,9 +30,9 @@ import {
 import { materializeHttpDocuments } from './http-materialization.js';
 import { SectionSpecsStore } from './replicate/section-specs-store.js';
 import { FaultInjected, armFault, clearFaults, disarmFault } from './resume-state/faultpoint.js';
-import { INTERACTION_STATES_SCHEMA } from './screenshot/interaction-capture.js';
-import { SCROLL_STATES_SCHEMA } from './screenshot/scroll-state-capture.js';
+
 import { cleanupPolicy } from './source-cleanup.js';
+import { EXPORT_PUBLICATION_LOCK_SCHEMA, INTERACTION_STATES_SCHEMA, SCROLL_STATES_SCHEMA } from './diagnostics/schemas.js';
 
 const dirs: string[] = [];
 const sourceUrl = 'https://example.com/';

@@ -1,10 +1,11 @@
 import type { Page } from 'playwright';
 import { setTimeout as delay } from 'node:timers/promises';
 import { withEvaluateTimeout } from './page-helpers.js';
+import { NATIVE_VIEW_TIMELINES_SCHEMA } from '../diagnostics/schemas.js';
 
 /** Facts from public Web Animations/Typed OM APIs, never framework configuration. */
 export interface NativeViewTimelineCapture {
-	schema: 'blocks-engine-capture/native-view-timelines/v1';
+	schema: typeof NATIVE_VIEW_TIMELINES_SCHEMA;
 	profile: string;
 	url: string;
 	viewport: { width: number; height: number } | null;
@@ -80,7 +81,7 @@ export function observedRange( ranges: Range[], extents: number[] ): { value: st
 
 export async function captureNativeViewTimelines( page: Page, profile: string, evaluateTimeoutMs = 5_000 ): Promise<NativeViewTimelineCapture> {
 	const viewport = page.viewportSize();
-	const report: NativeViewTimelineCapture = { schema: 'blocks-engine-capture/native-view-timelines/v1', profile, url: page.url(), viewport, probeViewports: [ viewport ], samples: [], preserved: 0, losses: [], status: 'observed', failures: [] };
+	const report: NativeViewTimelineCapture = { schema: NATIVE_VIEW_TIMELINES_SCHEMA, profile, url: page.url(), viewport, probeViewports: [ viewport ], samples: [], preserved: 0, losses: [], status: 'observed', failures: [] };
 	try { return await observeNativeViewTimelines( page, profile, evaluateTimeoutMs, report ); }
 	catch ( error ) {
 		report.status = 'unproven';

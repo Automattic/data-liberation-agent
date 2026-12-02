@@ -42,6 +42,16 @@ import {
  * when that different pair is what ships. A pair neither the structural
  * signature nor stable ids reconcile is reconciled by node correspondence on
  * the portable pair that ships (#1034 point 5).
+ *
+ * A raw collapse is rendered from that same raw analysis. A raw structural dual
+ * is assembled from the already-normalized portable pair, and that emitted
+ * analysis — not a second look at the source pair — is what the receipt
+ * records. Portable rendering stays ordered around the choice: dual inputs are
+ * already normalized; a raw collapse is normalized after assembly. A missing
+ * body ships the desktop document alone and records that, even when the source
+ * pair had a binding gate. Middle width-range documents (`portableMiddleHtml`)
+ * always take the structural dual path and ship as further wrappers between the
+ * mobile and desktop documents, never collapsed.
  */
 
 /**

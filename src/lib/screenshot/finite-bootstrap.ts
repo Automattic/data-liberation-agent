@@ -5,9 +5,8 @@ import { hydrateDisclosureContent } from './dynamic-content.js';
 import { dismissOverlays } from './page-helpers.js';
 import type { CapturedCollectionFilter } from './typed-search-capture.js';
 import { orElse } from '../failure-class.js';
+import { COLLECTION_STATUS_SCHEMA, FINITE_BOOTSTRAP_SCHEMA } from '../diagnostics/schemas.js';
 
-export const FINITE_BOOTSTRAP_SCHEMA = 'blocks-engine-capture/finite-bootstrap/v1' as const;
-export const COLLECTION_STATUS_SCHEMA = 'blocks-engine-capture/collection-status/v1' as const;
 export const BOOTSTRAP_PROBE = 'data-blocks-engine-capture-finite-probe-7f39b2';
 const NO_MATCH = 'data-blocks-engine-capture-no-match-7f39b2';
 const NO_MATCH_AGAIN = 'data-blocks-engine-capture-no-match-2c81e4';

@@ -449,7 +449,7 @@ function localizeStringsInPlace( value: unknown, localize: ( text: string ) => s
  * wins over the generic re-check of the same anchor:
  *
  *  1. `a[data-blocks-engine-capture-anchor-fragment]` — anchors a platform's `prepare()` hook
- *     already resolved against its own click runtime (see AGENTS.md — Wix
+ *     already resolved against its own click runtime (see `adapters/wix/capture.ts` —
  *     same-page anchors), carrying an optional `data-blocks-engine-capture-anchor-unresolved`
  *     reason straight from that runtime. A marked link naming ANOTHER captured
  *     route resolves against that route's document, so this document's target

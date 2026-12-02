@@ -5,7 +5,8 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { rankTemplateClusterRoutes } from './decisions.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
 import { TemplateClusterDeferral } from './index.js';
-import { INTERACTION_STATES_SCHEMA, type InteractionStatesReport } from '../screenshot/interaction-capture.js';
+import type { InteractionStatesReport } from '../screenshot/interaction-capture.js';
+import { INTERACTION_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
 /**
  * The browser pass admits each cluster's representative and the verifier

@@ -2,6 +2,7 @@ import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 
 import { capturePageHtml } from './screenshotter.js';
+import type { ProfileDiagnostic } from './manifest-queue.js';
 import { INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, markInitialDocument } from './initial-document.js';
 import { sanitizeFrozenHtml } from './freeze.js';
 import { load } from 'cheerio';
@@ -183,7 +184,7 @@ describe('capturePageHtml stylesheet serialization', () => {
         style.textContent = `span.${prefix}grid{width:100%}span.${prefix}grid .${prefix}hd{height:55px}`;
         document.head.append(style);
       });
-      const diagnostics: Array<{code:string;reason:string}> = [];
+      const diagnostics: ProfileDiagnostic[] = [];
       const html = await capturePageHtml(page, diagnostics, server);
       expect(html).not.toContain('W_');
       expect(diagnostics).toContainEqual(expect.objectContaining({code:'runtime_stylesheet_omitted', reason:expect.stringMatching(/bytes, 2 rules/)}));
@@ -454,7 +455,7 @@ describe('capturePageHtml stylesheet serialization', () => {
           '<img id="pixel" style="display:none" alt="">');
       });
       const liveBefore = await page.evaluate(() => document.body.innerHTML);
-      const diagnostics: Array<{ code: string; reason: string }> = [];
+      const diagnostics: ProfileDiagnostic[] = [];
       const html = load(await capturePageHtml(page, diagnostics, server));
       expect(html('#viewer-1, #backdrop-1')).toHaveLength(0);
       // Declared by the server, or rendered now: content, kept.

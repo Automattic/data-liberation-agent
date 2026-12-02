@@ -6,6 +6,7 @@
 import { resolve } from 'node:path';
 import { HELP, version, parseCliOptions } from './options.js';
 import { loadExternalPlatforms } from './platform/load-external.js';
+import type { DiagnosticCode } from './lib/diagnostics/codes.js';
 
 const args = process.argv.slice(2);
 const SUBCOMMANDS = ['inspect', 'compare', 'publish', 'media', 'reference', 'mcp'];
@@ -166,7 +167,7 @@ if (args.includes('--help')) {
   if (json) {
     if (!result.entrypointCaptured) {
       throw Object.assign(new Error(`Source entrypoint ${url} was not captured.`), {
-        code: 'entrypoint_not_captured',
+        code: 'entrypoint_not_captured' satisfies DiagnosticCode,
         evidence: { sourceUrl: url, outputDir: resolve(result.outputDir), missingRoutes: result.missingRoutes },
       });
     }

@@ -6,6 +6,8 @@ import type { AnyNode, Element } from 'domhandler';
 import { srcsetCandidates } from '../srcset.js';
 import { stylesheetSourceUrl } from '../screenshot/profile-stylesheet.js';
 import { elementDescriptor, styleBlocks, templateFingerprint, TEMPLATE_FINGERPRINT_VERSION, type TemplateStyleBlock, type TemplateStyleNormalization } from './fingerprint.js';
+import { TEMPLATE_CLUSTERS_SCHEMA } from '../diagnostics/schemas.js';
+import type { DiagnosticCode, TemplateGateCode } from '../diagnostics/codes.js';
 
 /**
  * Template-clustered capture, phase 1 (#784).
@@ -22,21 +24,8 @@ import { elementDescriptor, styleBlocks, templateFingerprint, TEMPLATE_FINGERPRI
  * escalates to the browser pipeline or is omitted by budget with a reason.
  */
 
-export const TEMPLATE_CLUSTERS_SCHEMA = 'data-liberation-agent/template-clusters/v1';
-
 /** Receipt file name, next to `website/` (never inside it). */
 export const TEMPLATE_CLUSTERS_FILE = 'template-clusters.json';
-
-/**
- * Why a member was not derived. `route_template_escalated` names these in
- * `metrics.gate`; the loss-ledger codes live in capture.ts.
- */
-export type GateCode =
-	| 'runtime_media_unmapped' /** Adapter could not resolve member runtime media. */
-	| 'cluster_key_mismatch' /** H_M's fingerprint is not the cluster's key. */
-	| 'slot_anchor_unmapped' /** a slot has no matching anchor in `D_R`. */
-	| 'runtime_slot_content' /** a slot carries scripts, handlers or embeds capture never observed. */
-	| 'runtime_mount_member_keyed' /** a runtime-filled mount has different member attributes. */;
 
 export interface SlotStats {
 	/** Total mapped slots (subtree + text + attribute + head). */
@@ -46,7 +35,8 @@ export interface SlotStats {
 }
 
 export interface MemberGate {
-	code: GateCode;
+	/** Why the member was not derived; `route_template_escalated` names it in `metrics.gate`. */
+	code: TemplateGateCode;
 	reason: string;
 	/** The runtime region that a bounded member render must observe. */
 	runtimeAnchor?: SlotAnchor;
@@ -1019,7 +1009,7 @@ export interface TemplateClusterRecord {
 	subClusters?: Array< { id: string; shape: string; representative: string; size: number } >;
 	/** Members offered for derivation, and their outcomes. */
 	derived: Array< { url: string; slots: number; subtreeSlots: number } >;
-	escalated: Array< { url: string; gate: string; reason: string; fallback?: { acquired: boolean; reason?: string } } >;
+	escalated: Array< { url: string; gate: DiagnosticCode; reason: string; fallback?: { acquired: boolean; reason?: string } } >;
 	unavailable: Array< { url: string; reason: string } >;
 	verification?: {
 		url: string;

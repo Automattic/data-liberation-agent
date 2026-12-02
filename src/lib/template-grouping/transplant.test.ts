@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { profileStylesheetKey } from '../screenshot/profile-stylesheet.js';
-import { compareDerivedWithCapture, deriveMemberDocument, runtimeMountSelector, TEMPLATE_CLUSTERS_SCHEMA, writeTemplateClusters } from './index.js';
+import { compareDerivedWithCapture, deriveMemberDocument, runtimeMountSelector, writeTemplateClusters } from './index.js';
 import { TEMPLATE_FINGERPRINT_VERSION, templateFingerprint } from './index.js';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { TEMPLATE_CLUSTERS_SCHEMA } from '../diagnostics/schemas.js';
 
 describe( 'adapter-declared runtime widget islands', () => {
 	const page = ( title: string, widget = 'Like', extra = '' ) => `<body><main id="content"><h1>${ title }</h1><aside id="widget" data-runtime-widget>${ widget }</aside>${ extra }</main></body>`;

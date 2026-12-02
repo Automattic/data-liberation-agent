@@ -1,3 +1,10 @@
+/**
+ * Admitted-media materialization. Consumes the portable media plan and retained
+ * family references, copies and deduplicates files in family order, allocates
+ * names, and projects exclusion and failed-media fallbacks. Its stage-owned
+ * indexes seed resource materialization (`portable-resources.ts`); the returned
+ * media summary and diagnostics feed evidence projection.
+ */
 import { mkdirSync } from 'node:fs';
 import { sameMediaAspectRatio } from './media-aspect-ratio.js';
 import { basename, dirname, extname, join, relative } from 'node:path';

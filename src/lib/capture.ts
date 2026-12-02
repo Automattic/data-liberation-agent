@@ -39,6 +39,7 @@ import { structuredTermArchiveUrls } from './content-index.js';
 import { captureProvenance, validateProducerPackage } from './capture-provenance.js';
 import { decide, frontierGroupingLimits as templateFrontierLimits, frontierRoundLimits, frontierRouteAllowance, rankTemplateClusterRoutes, runtimeRenderBudgetMs, templateClusterRankingGroups, TEMPLATE_DECISION_TABLE } from './template-grouping/decisions.js';
 import { deriveTemplateClusterMembers, groupInventoryTemplates, recordTemplateSelection, ROUTE_TEMPLATE_ESCALATED, structuredMemberShape } from './template-grouping/derivation.js';
+import type { DiagnosticCode } from './diagnostics/codes.js';
 
 export { isUsableCapture, USABLE_PARTIAL_CAPTURE_POLICY, type MissingRoute } from './capture-usability.js';
 export { DEFAULT_CAPTURE_TIME_BUDGET_MS, DEFAULT_ROUTE_SELECTION, ROUTE_SELECTIONS, type RouteLimit, type RouteSelection } from './route-budget.js';
@@ -324,7 +325,7 @@ const defaultDependencies: CaptureDependencies = { findAdapter };
 interface CaptureInventory {
 	siteMeta?: { title?: string };
 	urls?: Array< { url: string } >;
-	diagnostics?: Array< { code: string; url: string; reason: string } >;
+	diagnostics?: Array< { code: DiagnosticCode; url: string; reason: string } >;
 }
 
 /** `deadline` (epoch ms) stops new downloads; media not started stays unlocalized. */
@@ -548,7 +549,7 @@ async function runCaptureWebsite(
 	const sourceRoute = documentRequestUrl( sourceUrl );
 	// Action URLs and declared runtime paths leave before the budget sees them, so they never
 	// spend, and never appear as omitted, failed or missing routes.
-	const excludedActions = new Map< string, { code: string; url: string; reason: string } >();
+	const excludedActions = new Map< string, { code: DiagnosticCode; url: string; reason: string } >();
 	const inventoryUrls = await normalizeDiscoveredRoutes( [
 		sourceUrl,
 		...contentEntries.map( entry => entry.permalink ),

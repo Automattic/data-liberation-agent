@@ -12,6 +12,7 @@ import { spreadSample } from '../route-budget.js';
 import { probeCanonicalRouteAliases, type CanonicalRouteAlias } from '../route-aliases.js';
 import { routeInScope } from '../url/route-scope.js';
 import { decide, progressiveOrder, TEMPLATE_DECISION_TABLE, TEMPLATE_GROUPING_LIMITS, type TemplateGroupingLimits, type TemplateGroupsSelection, type UnfingerprintedReason } from './decisions.js';
+import { TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
 
 /**
  * Template grouping (#784, slice 0).
@@ -22,7 +23,6 @@ import { decide, progressiveOrder, TEMPLATE_DECISION_TABLE, TEMPLATE_GROUPING_LI
  * report is evidence for route selection (`routeSelection:
  * 'template-coverage'`); nothing in the website artifact depends on it.
  */
-export const TEMPLATE_GROUPS_SCHEMA = 'data-liberation-agent/template-groups/v1';
 
 /** Report file name, next to `website/` in the capture output (never inside it). */
 export const TEMPLATE_GROUPS_FILE = 'template-groups.json';

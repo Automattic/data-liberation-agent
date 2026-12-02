@@ -18,6 +18,7 @@ import { readResolvedPage } from '../site-includes.js';
 import * as cheerio from 'cheerio';
 import { ASSET_LINK_REL, isRemoteAssetUrl } from '../self-contain.js';
 import { resolveRequestPath } from '../static-server.js';
+import { SOURCE_PROFILE_SCHEMA } from '../diagnostics/schemas.js';
 
 export type FindingKind = 'anchor-missing' | 'anchor-ambiguous' | 'link-dangling' | 'remote-asset' | 'include-unresolved';
 
@@ -82,7 +83,7 @@ function readSourceDeadFragments( websiteDir: string ): Map< string, Set< string
 	const result = new Map< string, Set< string > >();
 	try {
 		const profile = JSON.parse( readFileSync( join( websiteDir, '..', 'source-profile.json' ), 'utf8' ) );
-		if ( profile.schema !== 'blocks-engine-capture/source-profile/v1' || ! Array.isArray( profile.sourceDeadFragments ) ) return result;
+		if ( profile.schema !== SOURCE_PROFILE_SCHEMA || ! Array.isArray( profile.sourceDeadFragments ) ) return result;
 		for ( const row of profile.sourceDeadFragments ) {
 			if ( typeof row?.path !== 'string' || ! Array.isArray( row.fragments ) || ! row.fragments.every( ( fragment: unknown ) => typeof fragment === 'string' ) ) continue;
 			result.set( join( websiteDir, row.path ), new Set( row.fragments ) );

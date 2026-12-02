@@ -17,6 +17,8 @@
  * source identical: every name the source spells is listed here, and every
  * name listed here is spelled by the source. See docs/contracts/capture-evidence.md.
  */
+import { SIDECAR_SCHEMAS } from './diagnostics/schemas.js';
+
 export const CAPTURE_EVIDENCE_PREFIX = 'data-blocks-engine-capture-';
 
 /** Id suffix for a non-default document variant's copy of a shared source id: `<id>--data-blocks-engine-capture-<variant>`. */
@@ -119,19 +121,13 @@ export const CAPTURE_EVIDENCE_FAMILIES = {
 	'probe-<uuid>': 'a',
 } as const;
 
-/** Producer-neutral schemas shared with Blocks Engine. */
-export const SHARED_CAPTURE_SCHEMAS = [ 'blocks-engine/box-tree/v2', 'blocks-engine/box-tree/v3', 'blocks-engine/layout-geometry-proof/v1' ] as const;
+/** Producer-neutral schemas shared with Blocks Engine (registered in `diagnostics/schemas.ts`). */
+export const SHARED_CAPTURE_SCHEMAS: readonly string[] = SIDECAR_SCHEMAS.filter( schema => schema.startsWith( 'blocks-engine/' ) );
 
-/** Sidecar schemas, under `CAPTURE_SCHEMA_NAMESPACE`. */
-export const CAPTURE_SCHEMAS = [
-	'asset-evidence/v1', 'behavior-model/v1', 'candidate-motion/v1', 'capture-diagnostics/v1', 'capture-receipt/v1',
-	'captured-interactions/v3', 'captured-scroll-states/v1', 'captured-semantic-evidence/v2',
-	'collection-status/v1', 'compare-overlays/v1', 'embedded-documents/v1', 'engagement-stats/v1', 'export-publication-lock/v1', 'fidelity-reference/v1',
-	'finite-bootstrap/v1', 'http-acquisition/v1', 'interaction-states/v1', 'interaction-states/v2', 'layout-geometry-capture/v1',
-	'learned-motion/v1', 'native-view-timelines/v1', 'portable-motion/v1', 'reference-stage/v1', 'runtime-observations/v1',
-	'runtime-owned-regions/v1', 'runtime-regions/v1', 'scroll-states/v1', 'shopify-http-proof/v4', 'source-behavior/v1', 'source-behavior-report/v1',
-	'source-capability-vocabulary/v2', 'source-cleanup/v10', 'source-interactivity/v1', 'source-outcome/v1', 'source-profile/v1',
-] as const;
+/** Sidecar schemas, under `CAPTURE_SCHEMA_NAMESPACE` (registered in `diagnostics/schemas.ts`). */
+export const CAPTURE_SCHEMAS: readonly string[] = SIDECAR_SCHEMAS
+	.filter( schema => schema.startsWith( CAPTURE_SCHEMA_NAMESPACE ) )
+	.map( schema => schema.slice( CAPTURE_SCHEMA_NAMESPACE.length ) );
 
 /**
  * sha256 of the trimmed bodies of capture runtimes a consumer recognizes by

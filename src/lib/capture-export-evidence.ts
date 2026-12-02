@@ -1,3 +1,10 @@
+/**
+ * Evidence ownership. Indexes bounded source asset references before
+ * localization, builds semantic shards, then, after rendering, projects
+ * geometry, source profiles, state summaries, cleanup coverage, diagnostics and
+ * the receipt into the private generation. Report and receipt decisions share
+ * this one owner.
+ */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mergeConsentLayouts } from './consent-banner-layout.js';
 import { normalizedUrl } from './url/route-key.js';
@@ -8,10 +15,10 @@ import type { MediaStubStore } from './resume-state/index.js';
 import type { CapturedResourceManifest } from './screenshot/resource-capture.js';
 import type { ManifestEntry } from './screenshot/manifest-queue.js';
 import { buildLayoutGeometryProof, type GeometryCapture } from './screenshot/layout-geometry-proof.js';
-import { SOURCE_INTERACTIVITY_SCHEMA, type SourceInteractivityPage } from './source-interactivity.js';
+import type { SourceInteractivityPage } from './source-interactivity.js';
 import type { InteractionStatesReport } from './screenshot/interaction-capture.js';
 import { routeComponents } from './screenshot/component-states.js';
-import { CAPTURED_INTERACTIONS_SCHEMA, shareInteractionComponents } from './captured-interactions.js';
+import { shareInteractionComponents } from './captured-interactions.js';
 import type { ScrollStatesReport } from './screenshot/scroll-state-capture.js';
 import { DESKTOP_DOCUMENT_CLASS, MOBILE_DOCUMENT_CLASS, type ResponsiveVariantEvidence } from './responsive-assembly.js';
 import { pathWithin } from './portable-assets.js';
@@ -24,6 +31,8 @@ import { sourceGenerator } from './source-generator.js';
 import { extractTitle } from './html-extract/html-extract.js';
 import { declaredSiteName, siteNameFromRouteTitles } from './site-name.js';
 import { captureProducer, type CaptureProvenance } from './capture-provenance.js';
+import { ASSET_EVIDENCE_SCHEMA, CAPTURED_INTERACTIONS_SCHEMA, CAPTURED_SCROLL_STATES_SCHEMA, CAPTURE_DIAGNOSTICS_SCHEMA, CAPTURE_RECEIPT_SCHEMA, INDEXED_SEMANTIC_EVIDENCE_SCHEMA, LAYOUT_GEOMETRY_CAPTURE_SCHEMA, NATIVE_VIEW_TIMELINES_SCHEMA, SOURCE_INTERACTIVITY_SCHEMA, SOURCE_PROFILE_SCHEMA } from './diagnostics/schemas.js';
+import type { DiagnosticCode } from './diagnostics/codes.js';
 
 export interface CaptureFluidEvidence {
 	applied: number;
@@ -61,7 +70,7 @@ export interface CaptureEvidenceInput {
 		entries: Readonly< Record< string, Pick< ManifestEntry, 'cleanup' | 'redirectedTo' | 'externalRedirect' | 'sourceOutcomes' | 'nativeViewTimelines' | 'dismissed' | 'scriptedLinks' | 'sourceDeadFragments' | 'profiles' > > >;
 		absentRoutes: ReadonlySet< string >;
 		interactivity: ReadonlyArray< SourceInteractivityPage >;
-		http?: { acquisition: unknown; diagnostics: ReadonlyArray< { code: string; url: string; reason: string } > };
+		http?: { acquisition: unknown; diagnostics: ReadonlyArray< { code: DiagnosticCode; url: string; reason: string } > };
 		embedded?: { evidence: unknown };
 	};
 	pages: ReadonlyArray< {
@@ -114,19 +123,12 @@ export interface CaptureEvidenceInput {
 		};
 	};
 }
-export const CAPTURE_RECEIPT_SCHEMA = 'blocks-engine-capture/capture-receipt/v1';
-export const SOURCE_PROFILE_SCHEMA = 'blocks-engine-capture/source-profile/v1';
-export const ASSET_EVIDENCE_SCHEMA = 'blocks-engine-capture/asset-evidence/v1';
 /** Below Static Site Importer's 10 MiB max_file_bytes, including JSON encoding and newline. */
 export const MAX_ASSET_EVIDENCE_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_ASSET_EVIDENCE_ASSETS = 10_000;
 const MAX_ASSET_EVIDENCE_REFERENCES = 100;
 const MAX_ASSET_EVIDENCE_CSS_RESOURCES_PER_ROUTE = 10_000;
 
-export { CAPTURED_INTERACTIONS_SCHEMA } from './captured-interactions.js';
-export const CAPTURED_SCROLL_STATES_SCHEMA = 'blocks-engine-capture/captured-scroll-states/v1';
-/** Indexed semantic evidence sidecar schema. */
-export const INDEXED_SEMANTIC_EVIDENCE_SCHEMA = 'blocks-engine-capture/captured-semantic-evidence/v2';
 const MAX_SEMANTIC_EVIDENCE_FILE_BYTES = 10 * 1024 * 1024;
 
 export type SemanticEvidencePage = {
@@ -136,7 +138,7 @@ export type SemanticEvidencePage = {
 };
 
 /** Receipt code for a route whose semantic evidence alone exceeds one sidecar file. */
-export const SEMANTIC_EVIDENCE_OMITTED = 'semantic_evidence_omitted';
+export const SEMANTIC_EVIDENCE_OMITTED = 'semantic_evidence_omitted' as const satisfies DiagnosticCode;
 
 /**
  * Write indexed semantic evidence as pages arrive. Shards are packed exactly as
@@ -479,7 +481,7 @@ export function writeCaptureEvidence( input: CaptureEvidenceInput ): string {
 				try {
 					const capture = JSON.parse( readFileSync( path, 'utf8' ) ) as GeometryCapture;
 					if (
-						capture.schema !== 'blocks-engine-capture/layout-geometry-capture/v1' ||
+						capture.schema !== LAYOUT_GEOMETRY_CAPTURE_SCHEMA ||
 						! Array.isArray( capture.observations )
 					) {
 						throw new Error( 'schema_invalid' );
@@ -743,7 +745,7 @@ export function writeCaptureEvidence( input: CaptureEvidenceInput ): string {
 		! unresolvedAnchors.some( ( anchor ) => anchor.reason === UNCAPTURED_ROUTE_REASON );
 	const nativePages = Object.entries( capture.entries ).filter( ([ , entry ]) => entry.nativeViewTimelines ).map( ([ url, entry ]) => ({ url, profiles: entry.nativeViewTimelines }) );
 	const nativeViewTimelines = nativePages.length ? {
-		schema: 'blocks-engine-capture/native-view-timelines/v1',
+		schema: NATIVE_VIEW_TIMELINES_SCHEMA,
 		pages: nativePages,
 		binding: { targetEffectsAttribute: 'data-blocks-engine-capture-native-effects', nodeIdentityAttribute: 'data-blocks-engine-capture-native-node', profileAttribute: 'data-blocks-engine-capture-native-profile', documentScopeAttribute: 'data-blocks-engine-capture-document-scope' },
 		verification: 'source-observed; portable motion parity requires browser verification',
@@ -817,7 +819,7 @@ export function writeCaptureEvidence( input: CaptureEvidenceInput ): string {
 		join( stageDir, 'diagnostics.json' ),
 		`${ JSON.stringify(
 			{
-				schema: 'blocks-engine-capture/capture-diagnostics/v1',
+				schema: CAPTURE_DIAGNOSTICS_SCHEMA,
 				complete,
 				...( linkedPageCoverage ? { linkedPageCoverage } : {} ),
 				failures: options.failures,

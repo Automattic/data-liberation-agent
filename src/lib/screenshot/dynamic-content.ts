@@ -1,3 +1,23 @@
+/**
+ * Disclosure hydration (`hydrateDisclosureContent`) as a sequence of in-page
+ * collectors and Node decisions. `dynamic-content-facts.ts` holds
+ * self-contained collectors that drive and read the live document (activations,
+ * mutation observation, restores, write-backs) and keep live element references
+ * on one in-page probe object passed back as a `JSHandle`. Each collector runs
+ * as `probe.evaluate(collector, args)`, never with the handle nested in an
+ * argument object: capture's probe realm (`browser-kit/probe-intrinsics.ts`)
+ * resolves handles only at the top level. `dynamic-content-decisions.ts` owns
+ * candidate selection, eligibility, verdicts, normalization and swap plans, and
+ * record folding, covered by a browser-free fixture test. A decision that feeds
+ * a later mutation runs in Node between two evaluates.
+ *
+ * Collapsed-content expansion (`expandCollapsedContent`) follows the same
+ * split: one expansion probe (`createExpandProbe`) holds the registered
+ * controls and the navigation guard, collectors read control and panel facts
+ * and activate one control, and `dynamic-content-decisions.ts` decides safety,
+ * toggle and load-more labels, which populated regions rest, and which control
+ * is next; each pass re-reads its remaining controls after every activation.
+ */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import { orElse } from '../failure-class.js';
 import { readFileSync } from 'node:fs';

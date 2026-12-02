@@ -1,3 +1,17 @@
+/**
+ * Triggered-dialog capture. `firstNewVisibleDialog` finds the panel a trigger
+ * activation revealed, split into page facts and Node decisions.
+ * `dialog-surface-facts.ts` builds one in-page probe
+ * (`createDialogSurfaceProbe`) holding visibility, the revealed-wrapper climb
+ * and an element registry; `collectDialogSurfaceFacts` reads the trigger, its
+ * controlled elements, popup candidates and the revealed and offscreen
+ * elements, and `captureDialogSurface` marks and serializes the element Node
+ * chose. `dialog-surface-decisions.ts` chooses the surface (controlled panel,
+ * new popup surface, revealed interactive element, slid-in drawer) and owns its
+ * area and motion thresholds, role and presentation, covered by a browser-free
+ * table test; `dialog-surface-realm.test.ts` runs every path through the probe
+ * realm.
+ */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page, Request } from 'playwright';
 import { randomUUID } from 'node:crypto';
@@ -11,9 +25,7 @@ import { rememberDropdownAncestors, observeDropdownAncestors, verifyDropdownRest
 import { orElse } from '../failure-class.js';
 import { captureDialogSurface, collectDialogSurfaceFacts, createDialogSurfaceProbe } from './dialog-surface-facts.js';
 import { chooseDialogSurface, dialogDescriptor } from './dialog-surface-decisions.js';
-
-export const INTERACTION_STATES_SCHEMA = 'blocks-engine-capture/interaction-states/v2';
-export const LEGACY_INTERACTION_STATES_SCHEMA = 'blocks-engine-capture/interaction-states/v1';
+import { INTERACTION_STATES_SCHEMA, LEGACY_INTERACTION_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
 const MAX_TRIGGERS = 8;
 /** Plain buttons with no popup semantics that may still open a dialog; probed last. */

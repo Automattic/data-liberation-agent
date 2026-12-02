@@ -11,6 +11,7 @@ import type { LiberationHooks } from '../adapters/page-actions.js';
 import type { CapabilityRule } from '../lib/inspect-rendered.js';
 import type { TemplateStyleNormalization } from '../lib/template-grouping/index.js';
 import type { HttpAcquisitionProfile } from './acquisition.js';
+import type { DiagnosticCode } from '../lib/diagnostics/codes.js';
 
 /** Regex matched against the entire hostname only (never path or query). */
 export type PlatformUrlSignal = RegExp;
@@ -176,7 +177,7 @@ export interface StructuredContentEnumeration {
 	categories?: CatalogCategory[];
 	/** Every catalog brand a product names with its listing route. */
 	brands?: CatalogBrand[];
-	diagnostics: Array< { code: string; url: string; reason: string } >;
+	diagnostics: Array< { code: DiagnosticCode; url: string; reason: string } >;
 }
 
 /**

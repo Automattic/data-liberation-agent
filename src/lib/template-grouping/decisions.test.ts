@@ -79,8 +79,8 @@ const ROWS: Row[] = [
 	// Post-capture derivation.
 	row( 'derivation', 'a cluster without a captured verifier escalates', T.derivation.clusterVerification, { verificationCaptured: false, server: { equal: true, failing: [] } }, 'verify-missing', { escalate: 'cluster_verification_missing' } ),
 	row( 'derivation', 'a server-document derivation equal to the capture verifies', T.derivation.clusterVerification, { verificationCaptured: true, server: { equal: true, failing: [] } }, 'verify-server', { verified: 'server' } ),
-	row( 'derivation', '#2243: light renders verify a runtime-rewritten cluster', T.derivation.clusterVerification, { verificationCaptured: true, server: { gate: 'slot_count_mismatch' }, renderedEqual: true }, 'verify-rendered', { verified: 'rendered' } ),
-	row( 'derivation', 'a gated verifier escalates with its gate', T.derivation.clusterVerification, { verificationCaptured: true, server: { gate: 'slot_count_mismatch' } }, 'verify-gate', { escalate: 'gate' } ),
+	row( 'derivation', '#2243: light renders verify a runtime-rewritten cluster', T.derivation.clusterVerification, { verificationCaptured: true, server: { gate: 'slot_anchor_unmapped' }, renderedEqual: true }, 'verify-rendered', { verified: 'rendered' } ),
+	row( 'derivation', 'a gated verifier escalates with its gate', T.derivation.clusterVerification, { verificationCaptured: true, server: { gate: 'slot_anchor_unmapped' } }, 'verify-gate', { escalate: 'gate' } ),
 	row( 'derivation', 'a derived-vs-real mismatch escalates the cluster', T.derivation.clusterVerification, { verificationCaptured: true, server: { equal: false, failing: [ 'text' ] } }, 'verify-mismatch', { escalate: 'cluster_verification_mismatch' } ),
 	row( 'derivation', '#2241: a verified projection carries every observed state to derived members', T.derivation.memberInteractions, { projectionVerified: true }, 'interactions-projected', 'projected' ),
 	row( 'derivation', '#2162: otherwise derived members keep the representative\'s site-chrome dropdowns', T.derivation.memberInteractions, { projectionVerified: false }, 'interactions-chrome', 'site-chrome' ),

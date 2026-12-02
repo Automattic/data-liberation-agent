@@ -1,6 +1,7 @@
 import * as cheerio from 'cheerio';
+import { SOURCE_COLLECTIONS_SCHEMA } from '../../lib/diagnostics/schemas.js';
+import type { DiagnosticCode } from '../../lib/diagnostics/codes.js';
 
-export const SOURCE_COLLECTIONS_SCHEMA = 'source/collections/v1';
 const MAX_SOURCE_BYTES = 2_000_000;
 const MAX_COLLECTIONS = 20;
 const MAX_FIELDS = 64;
@@ -8,7 +9,7 @@ const MAX_RECORDS = 200;
 const MAX_EVIDENCE_BYTES = 256_000;
 
 type ObjectValue = Record<string, unknown>;
-interface Diagnostic { code: string; collection_id?: string; record_id?: string; field_id?: string; }
+interface Diagnostic { code: DiagnosticCode; collection_id?: string; record_id?: string; field_id?: string; }
 export interface SourceCollectionField {
 	id: string;
 	label: string;

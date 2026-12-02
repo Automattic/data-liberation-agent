@@ -3,10 +3,11 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { dirname, join, relative, resolve } from 'node:path';
 import * as cheerio from 'cheerio';
 import type { Element } from 'domhandler';
-import { BOX_TREE_SCHEMA, NODE_ID_ATTRIBUTE, type BoxTree } from './screenshot/box-tree.js';
+import { NODE_ID_ATTRIBUTE, type BoxTree } from './screenshot/box-tree.js';
 import { resolvePage } from './site-includes.js';
 import { rewriteCssUrlReferences } from './srcset.js';
 import type { WebsiteInventory } from './website-inventory.js';
+import { BOX_TREE_SCHEMA, EXPORT_BOX_TREE_SCHEMA } from './diagnostics/schemas.js';
 
 const DEVICE_DOCUMENT_WRAPPERS = '.data-blocks-engine-capture-mobile-document, .data-blocks-engine-capture-middle-document';
 const MOBILE_ONLY_FRAGMENT = '.data-blocks-engine-capture-mobile-only';
@@ -53,16 +54,6 @@ export const MAX_BOX_TREE_FILE_BYTES = 10 * 1024 * 1024;
 
 /** Box-tree sidecar bound to a final page plus the shared parts it includes. */
 export type ExportBoxTree = BoxTree & { includes?: Record<string, string> };
-
-/**
- * Schema of every exported sidecar: the captured v2 tree with each distinct `used_styles`
- * object stored once in a top-level `styles` list, and every node and pseudo observation's
- * `used_styles` replaced by its index there. Long pages repeat few distinct style sets, so
- * this keeps their evidence well under the importer's per-file limit. Readers expand it
- * back to v2; one that predates it rejects the sidecar with a warning and converts without
- * evidence. Capture's own `box-tree/` sidecars stay v2.
- */
-export const EXPORT_BOX_TREE_SCHEMA = 'blocks-engine/box-tree/v3';
 
 type BoxObservation = BoxTree['nodes'][string]['viewports'][string];
 type CompactBox = Omit<BoxObservation, 'used_styles' | 'pseudo'> & { used_styles: number };

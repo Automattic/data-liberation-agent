@@ -5,6 +5,7 @@ import { safeFetch } from '../../lib/media-fetch/safe-fetch.js';
 import { SOURCE_USER_AGENT } from '../../lib/browser-kit/source-identity.js';
 import { amebaNextState, type AmebaBlock, type AmebaCategory, type AmebaPost } from './next-data.js';
 import { amebaCategoryId, amebaCategoryUrl, amebaPostListUrl, amebaPostUrl } from './routes.js';
+import type { DiagnosticCode } from '../../lib/diagnostics/codes.js';
 
 /** The post body slot of the article template. */
 const BODY = '.blog-article__body';
@@ -136,7 +137,7 @@ export async function enumerateAmebaContent( sourceUrl: string, { governors, inv
 	// publishes them once complete, so a concurrent capture keeps its own.
 	const learnedCategories = new Map< string, string >();
 	const result: StructuredContentEnumeration = { entries: [], diagnostics: [] };
-	const diagnostic = ( code: string, url: string, reason: string ) => result.diagnostics.push( { code, url, reason } );
+	const diagnostic = ( code: DiagnosticCode, url: string, reason: string ) => result.diagnostics.push( { code, url, reason } );
 	const seen = new Set< string >();
 	let total: number | null = null;
 	let pages: number | null = null;

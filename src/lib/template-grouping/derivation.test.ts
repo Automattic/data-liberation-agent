@@ -6,7 +6,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { deriveTemplateClusterMembers } from './derivation.js';
 import * as fetching from '../media-fetch/safe-fetch.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
-import { templateFingerprint, TEMPLATE_GROUPING_LIMITS, TEMPLATE_GROUPS_SCHEMA } from './index.js';
+import { templateFingerprint, TEMPLATE_GROUPING_LIMITS } from './index.js';
+import { TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
 
 describe( 'failed template cluster HTTP fallback', () => {
 	// One Chromium pass, no full route capture/fluid sweep (~3s).

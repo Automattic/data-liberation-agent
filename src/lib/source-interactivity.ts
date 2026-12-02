@@ -3,8 +3,8 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { readDocument } from './parsed-documents.js';
 import type { CapturedResourceManifest } from './screenshot/resource-capture.js';
+import { SOURCE_INTERACTIVITY_SCHEMA } from './diagnostics/schemas.js';
 
-export const SOURCE_INTERACTIVITY_SCHEMA = 'blocks-engine-capture/source-interactivity/v1';
 const MAX_SCRIPT_BYTES = 128 * 1024;
 const MAX_SCRIPTS = 32;
 

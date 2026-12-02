@@ -1735,7 +1735,7 @@ export async function captureScreenshots( opts: ScreenshotOpts ): Promise< Scree
 				const after = assess();
 				const record = entry.profiles?.[ before.device ];
 				if ( record ) {
-					const diagnostic = { code: 'device_document_incomplete', reason: JSON.stringify( { before, after: after ?? null, recovery: after ? 'single-document' : 'recaptured' } ) };
+					const diagnostic: ProfileDiagnostic = { code: 'device_document_incomplete', reason: JSON.stringify( { before, after: after ?? null, recovery: after ? 'single-document' : 'recaptured' } ) };
 					( record.diagnostics ??= [] ).push( diagnostic );
 					sendLog( server, `[${ diagnostic.code }] ${ url }: ${ diagnostic.reason }` );
 				}

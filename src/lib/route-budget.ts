@@ -1,4 +1,5 @@
 import { normalizedUrl } from './url/route-key.js';
+import type { DiagnosticCode } from './diagnostics/codes.js';
 
 /**
  * Default browser capture window: 17 minutes of a ~60-minute hosted deadline.
@@ -12,7 +13,7 @@ export const DEFAULT_CAPTURE_TIME_BUDGET_MS = 17 * 60_000;
 export type RouteLimit = number | 'all';
 
 /** Discovery diagnostic code for a route left out by the capture's route budget. */
-export const ROUTE_OMITTED_BY_BUDGET = 'route_omitted_by_budget';
+export const ROUTE_OMITTED_BY_BUDGET = 'route_omitted_by_budget' as const satisfies DiagnosticCode;
 
 /** Unresolved-anchor reason for a link whose target route the budget left out. */
 export const OMITTED_ROUTE_REASON = 'target route was omitted by the route budget';

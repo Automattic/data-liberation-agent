@@ -18,12 +18,13 @@ import { portableResourcePath } from './portable-assets.js';
 import { resolvedImageOriginal } from './image-assets.js';
 import { repinReferenceArtifact } from './fidelity/reference.js';
 import { SourceRequestGovernors, THROTTLE_STATUSES, parseRetryAfter } from './source-request-governor.js';
+import { MEDIA_QUEUE_SCHEMA } from './diagnostics/schemas.js';
+import type { DiagnosticCode } from './diagnostics/codes.js';
 
 export const MEDIA_QUEUE_FILE = 'media-queue.json';
-export const MEDIA_QUEUE_SCHEMA = 'data-liberation-agent/media-queue/v1';
 /** Stable store for downloaded files, outside the replaceable export generation. */
 export const DEFERRED_MEDIA_DIR = 'deferred-media';
-export const MEDIA_DOWNLOAD_FAILED = 'media_download_failed';
+export const MEDIA_DOWNLOAD_FAILED = 'media_download_failed' as const satisfies DiagnosticCode;
 
 export interface MediaQueueEntry {
 	/** The URL the document references. */

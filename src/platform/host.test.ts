@@ -40,7 +40,8 @@ describe( 'deployment hosts', () => {
 	} );
 
 	it( 'publishes the capability vocabulary as a contract a destination can key on', async () => {
-		const { SOURCE_CAPABILITIES, SOURCE_CAPABILITY_VOCABULARY } = await import( '../lib/inspect-rendered.js' );
+		const { SOURCE_CAPABILITIES } = await import( '../lib/inspect-rendered.js' );
+		const { SOURCE_CAPABILITY_VOCABULARY } = await import( '../lib/diagnostics/schemas.js' );
 		expect( SOURCE_CAPABILITY_VOCABULARY ).toBe( 'blocks-engine-capture/source-capability-vocabulary/v2' );
 		expect( [ ...SOURCE_CAPABILITIES ] ).toEqual( [ 'booking', 'commerce', 'dialogs', 'embeds', 'events', 'forms', 'media', 'membership', 'navigation' ] );
 		expect( [ ...SOURCE_CAPABILITIES ].sort() ).toEqual( [ ...SOURCE_CAPABILITIES ] );

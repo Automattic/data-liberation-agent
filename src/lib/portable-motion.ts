@@ -7,8 +7,7 @@ import { checkFidelity, type FidelityReport } from './fidelity/check.js';
 import { validateMotionContract, type MotionContract } from './fidelity/candidate-motion.js';
 import { startStaticServer } from './static-server.js';
 import { checkSelfConsistency } from './fidelity/self-consistency.js';
-
-export const PORTABLE_MOTION_SCHEMA = 'blocks-engine-capture/portable-motion/v1';
+import { PORTABLE_MOTION_SCHEMA, SOURCE_INTERACTIVITY_SCHEMA } from './diagnostics/schemas.js';
 
 export interface PortableMotionRecipe {
 	schema: typeof PORTABLE_MOTION_SCHEMA;
@@ -73,7 +72,7 @@ export async function authorPortableMotion( directory: string, recipe: PortableM
 	const capture = JSON.parse( readFileSync( join( root, 'capture-receipt.json' ), 'utf8' ) );
 	const websiteDir = resolve( root, capture.websiteRoot ?? 'website' );
 	if ( ! websiteDir.startsWith( root + sep ) || ! existsSync( websiteDir ) ) throw new Error( 'Capture website root is missing or escapes its run' );
-	const sourceReport = capture.sourceInteractivity?.schema === 'blocks-engine-capture/source-interactivity/v1' && capture.sourceInteractivity?.path === 'source-interactivity.json'
+	const sourceReport = capture.sourceInteractivity?.schema === SOURCE_INTERACTIVITY_SCHEMA && capture.sourceInteractivity?.path === 'source-interactivity.json'
 		? JSON.parse( readFileSync( join( root, capture.sourceInteractivity.path ), 'utf8' ) )
 		: null;
 	if ( ! Array.isArray( sourceReport?.pages ) ) throw new Error( 'Authored portable motion requires a diagnosed source-interactivity report' );

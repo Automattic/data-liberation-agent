@@ -20,6 +20,7 @@ import { publicCaptureProfile, replayBrowserIdentity, type CaptureProfile } from
 import { observeViewportEntrances, collectViewportEntranceStartup } from '../viewport-entrances.js';
 import { watchSourceRuntimeErrors } from '../source-readiness.js';
 import { alignSourceMotion, MOTION_ALIGN_TIMEOUT_MS, observeMotionHold, readPaintedTokens, recordedSourceMotion, type SourceMotion } from '../screenshot/motion-hold.js';
+import { FIDELITY_REFERENCE_SCHEMA, REFERENCE_STAGE_SCHEMA } from '../diagnostics/schemas.js';
 
 /** Upper bound for in-flight source images to settle before the reference is frozen. */
 const MEDIA_READY_TIMEOUT_MS = 10_000;
@@ -27,7 +28,7 @@ const MEDIA_READY_TIMEOUT_MS = 10_000;
 const MEDIA_STREAM_TIMEOUT_MS = 60_000;
 
 export interface ReferenceHandoff {
-	schema: 'blocks-engine-capture/reference-stage/v1';
+	schema: typeof REFERENCE_STAGE_SCHEMA;
 	status: 'pending' | 'complete';
 	captureId: string;
 	sourceUrl: string;
@@ -98,7 +99,7 @@ export interface ReferenceEntry {
 	document?: ReferenceArtifact;
 }
 export interface FidelityReference {
-	schema: 'blocks-engine-capture/fidelity-reference/v1';
+	schema: typeof FIDELITY_REFERENCE_SCHEMA;
 	captureId: string;
 	sourceUrl: string;
 	createdAt: string;
@@ -124,7 +125,7 @@ export function priorFidelityReference( directory: string, sourceUrl: string ): 
 	if ( ! existsSync( path ) ) return undefined;
 	try {
 		const manifest = JSON.parse( readFileSync( path, 'utf8' ) ) as FidelityReference;
-		return manifest.schema === 'blocks-engine-capture/fidelity-reference/v1' && manifest.sourceUrl === sourceUrl && Array.isArray( manifest.entries ) ? manifest : undefined;
+		return manifest.schema === FIDELITY_REFERENCE_SCHEMA && manifest.sourceUrl === sourceUrl && Array.isArray( manifest.entries ) ? manifest : undefined;
 	} catch { return undefined; }
 }
 export function readReferenceArtifact( directory: string, artifact: ReferenceArtifact ): Buffer {
@@ -178,7 +179,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 	const jobs: ReferenceHandoff['jobs'] = options.handoff?.jobs ?? [];
 	const checkpoint = ( receipt?: ReferenceArtifact ): void => {
 		const state: ReferenceHandoff = {
-			schema: 'blocks-engine-capture/reference-stage/v1', status: 'pending', captureId, sourceUrl, sourceUrls,
+			schema: REFERENCE_STAGE_SCHEMA, status: 'pending', captureId, sourceUrl, sourceUrls,
 			adapterId: options.adapterId, trustedOrigins: options.trustedOrigins, options: { routeScope: options.routeScope, publicUrlsOnly: options.publicUrlsOnly,
 				cleanupPolicy: options.cleanupPolicy, removeSelectors: options.removeSelectors, clientErrorShellSelectors: options.clientErrorShellSelectors, referenceSample: sampleLimit },
 			sampledUrls: [ ...sampledUrls ], cells: [ ...cells.values() ], jobs, entries, receipt: receipt ?? options.handoff?.receipt,
@@ -521,7 +522,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			const unfrozenRoutes = scopeSourceUrls.filter( url => ! sampledUrls.has( url ) ).length;
 			if ( sampleLimit !== undefined && unfrozenRoutes > 0 ) unknowns.push( `${ unfrozenRoutes } of ${ scopeSourceUrls.length } routes have no frozen reference because the caller bounded the reference sample.` );
 			const manifest: FidelityReference = {
-				schema: 'blocks-engine-capture/fidelity-reference/v1', captureId, sourceUrl, createdAt: new Date().toISOString(),
+				schema: FIDELITY_REFERENCE_SCHEMA, captureId, sourceUrl, createdAt: new Date().toISOString(),
 				receipt: { path: relative( directory, receiptPath ), sha256: digest( receiptBytes ) }, capture: files,
 				scope: { sourceUrls: scopeSourceUrls, widths: cells.size ? [ ...new Set( [ ...cells.values() ].map( cell => cell.viewport ) ) ].sort( ( a, b ) => a - b ) : [ ...REFERENCE_WIDTHS ], states: [ 'baseline' ], cells: [ ...cells.values() ],
 					...( sampleLimit !== undefined ? { referenceSample: sampleLimit } : {} ), unknowns },

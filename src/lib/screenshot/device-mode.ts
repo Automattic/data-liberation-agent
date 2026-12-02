@@ -1,3 +1,59 @@
+/**
+ * Device mode: capture decides per route whether the phone profile needs its
+ * own document. The entrypoint gates the site: per-device adapter documents,
+ * different server HTML or a failed probe keep every route `dual`.
+ *
+ * Under a `reflow-only` site, each route first gets paired document-only
+ * requests with replayable navigation headers. Matching server HTML can inherit
+ * a rendered pass from this capture only when one covering route contains every
+ * external script src and its normalized inline scripts/event handlers match.
+ * The manifest records the server comparison and covering URL; inherited
+ * decisions never seed another proof. Otherwise both identities load in
+ * separate comparison contexts with images, media, fonts and sub-frame
+ * documents blocked. Failed or dual checks retry once in fresh contexts before
+ * keeping the route dual.
+ *
+ * Never compare this blocked-resource DOM with capture's fully loaded desktop:
+ * resource load handlers can change structure. The `device-check` profile phase
+ * owns this work; per-route `checkTimings` and `[timing] device-check` logs
+ * expose navigate, settle, equivalence and recheck milliseconds.
+ *
+ * Server HTML, body element structure and body classes are compared (`<head>`
+ * path differences are recorded as `structure.headDifferingPaths`, never a
+ * reason for `dual`); export-equivalent path-only differences avoid the delayed
+ * recheck, while other differences settle and are read again.
+ *
+ * A dual route with identical server HTML probes the phone identity just above
+ * each stylesheet width boundary (`max-width:N`, or `min-width:N` as N − 1):
+ * the first boundary above which it stops rendering the phone document is the
+ * export's switch width. If that rendering is not the desktop document either,
+ * the source has a middle layout (`middleLayout`). The range ends at the first
+ * later boundary above which the phone identity stops rendering that middle
+ * rendering (compared by structure, body classes and the class tokens below
+ * `<body>`, since width-selected frames can share one tag tree; a token only
+ * one identity renders at its capture width never decides a match; an exact
+ * desktop-identity match is not required, since a runtime can render the
+ * desktop frame with its own injected styles). Probe classification ignores
+ * empty `<body>` children, which are runtime mount points.
+ *
+ * Capture then samples one viewport inside the range as the `middle` profile
+ * and export assembles the documents as ordered width ranges
+ * (`data-blocks-engine-capture-middle-document` between the mobile and desktop
+ * wrappers, each selected at the source's own boundaries; see
+ * `docs/document-selection.md`). An unbounded range keeps two documents and is
+ * reported as `responsive_layout_uncaptured`.
+ *
+ * A route that differs is captured in both profiles; every other route at
+ * desktop only, because the desktop fluid sweep already spans phone widths.
+ *
+ * On a dual route with an observed switch, the phone document's fluid sweep
+ * samples only widths up to `switchWidth` and a bounded middle document's only
+ * its range, edges included (`servedWidthRange` → `widthRange`); the desktop
+ * document keeps the full ladder because an export collapse ships it at every
+ * width. One phone-width probe of the entrypoint keeps controls that only
+ * appear on phones. The receipt's `deviceMode` records the site decision, the
+ * dual routes and their reasons.
+ */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { load } from 'cheerio';

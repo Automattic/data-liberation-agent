@@ -50,7 +50,7 @@ describe('Wix event form navigation', () => {
       expect(manifest.entries[urls[1]].html).toBeUndefined();
       expect(manifest.entries[`${origin}/event-details/expired`].html).toBeTruthy();
       expect(manifest.entries[urls[2]].html).toBeTruthy();
-      const sourceDiagnostic = { code: 'wix_sitemap_fetch_failed', url: `${origin}/blog-posts-sitemap.xml`, reason: 'HTTP 503' };
+      const sourceDiagnostic = { code: 'wix_sitemap_fetch_failed' as const, url: `${origin}/blog-posts-sitemap.xml`, reason: 'HTTP 503' };
       const receipt = JSON.parse(readFileSync(exportWebsiteCapture({ outputDir: dir, sourceUrl: urls[0],
         platform: 'wix', summary: { routesDiscovered: result.urls.length, routesCaptured: result.captured,
           routesSkipped: result.skipped, routesFailed: result.failed }, failures: [],
