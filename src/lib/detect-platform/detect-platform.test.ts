@@ -14,7 +14,7 @@ const hosts: [string, string][] = [
   ['site.substack.com', 'substack'], ['site.framer.website', 'framer'],
   ['site.framer.app', 'framer'], ['site.framer.ai', 'framer'],
   ['site.lovable.app', 'lovable'], ['site.lovable.dev', 'lovable'],
-  ['medium.com', 'medium'], ['soloist.ai', 'soloist'], ['atom.bio', 'atombio'],
+  ['medium.com', 'medium'], ['soloist.ai', 'soloist'], ['atom.bio', 'atombio'], ['brand.site', 'brandcrowd'],
   ['site.carrd.co', 'carrd'], ['sites.google.com', 'google-sites'],
   ['alice.blogspot.com', 'blogger'], ['alice.blogspot.co.uk', 'blogger'],
 ];
