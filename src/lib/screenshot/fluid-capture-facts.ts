@@ -9,14 +9,13 @@
 // the same task) and return plain facts. `fluid-capture-decisions.ts` turns
 // those facts into observations and verdicts in Node.
 //
-import type { JSHandle } from 'playwright';
-import type { captureFluidBaseline } from './fluid-baseline.js';
+import type { FluidBaselineState } from './fluid-baseline-facts.js';
 import type { FluidLearnedDeclaration, FluidRestStartFacts, FluidRestTiming } from './fluid-capture-decisions.js';
 import type { RuntimeStyleWrites } from './runtime-style-writes.js';
 import type { ViewportWork } from './viewport-work.js';
 
 /** The live baseline state `captureFluidBaseline` installs in the page. */
-export type FluidBaselineState = Awaited< ReturnType< typeof captureFluidBaseline > > extends JSHandle< infer State > ? State : never;
+export type { FluidBaselineState };
 
 /** What one tagged element shows at one sampled width. */
 export interface FluidMeasurementFacts {

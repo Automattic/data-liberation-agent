@@ -9,6 +9,8 @@ import { sweepSourceCleanup } from '../source-cleanup.js';
 import { rootClasses, rootClassDelta, rootClassesRestored, type CapturedRootClassState } from './root-class-state.js';
 import { rememberDropdownAncestors, observeDropdownAncestors, verifyDropdownRestoration, type CapturedDropdownAncestorState } from './dropdown-ancestor-state.js';
 import { orElse } from '../failure-class.js';
+import { captureDialogSurface, collectDialogSurfaceFacts, createDialogSurfaceProbe } from './dialog-surface-facts.js';
+import { chooseDialogSurface, dialogDescriptor } from './dialog-surface-decisions.js';
 
 export const INTERACTION_STATES_SCHEMA = 'blocks-engine-capture/interaction-states/v2';
 export const LEGACY_INTERACTION_STATES_SCHEMA = 'blocks-engine-capture/interaction-states/v1';
@@ -1181,188 +1183,19 @@ async function firstNewVisibleDialog(
 	triggerSelector: string,
 	controlledDisclosure = false
 ): Promise< DialogDescriptor | undefined > {
-	return page.evaluate( ( { existing, surfaceSelector, semanticSelector, triggerSelector, runtimeRoots, controlledDisclosure }: { existing: string[]; surfaceSelector: string; semanticSelector: string; triggerSelector: string; runtimeRoots: string; controlledDisclosure: boolean } ) => {
-		const runtimeOwned = new Function( 'return (' + runtimeRoots + ')' )() as (element: Element) => boolean;
-		const visible = (element: Element) => !runtimeOwned(element) && window.__dlaPage.visible(element, { opacity: 'ancestors' });
-		const selector = ( element: Element, index: number ): string => {
-			if ( element.id ) {
-				const id = window.__dlaPage.cssEscape(element.id, 'punctuation');
-				return `#${ id }`;
-			}
-			return `dialog-candidate:${ index }`;
-		};
-		const spontaneous = ( globalThis as typeof globalThis & { __dlaSpontaneousPanels?: WeakSet< Element > } ).__dlaSpontaneousPanels;
-		const changesWithoutActivation = ( element: Element ): boolean => {
-			for ( let node: Element | null = element; node; node = node.parentElement ) {
-				if ( spontaneous?.has( node ) ) return true;
-			}
-			return false;
-		};
-		// A slide is revealed by its carousel, whenever autoplay advances, not by
-		// an unrelated trigger. Evidence is ARIA carousel ancestry or a peer swap:
-		// the item became visible while a like sibling visible before is now hidden.
-		// Sibling inert/aria-hidden alone is not evidence: modals set it on open.
-		const inSlideSet = ( element: Element ): boolean => {
-			for ( let node: Element | null = element; node && node !== document.body; node = node.parentElement ) {
-				if ( node.matches( '[aria-roledescription="carousel" i],[aria-roledescription="slide" i]' ) ) return true;
-				if ( ! marked || node.hasAttribute( 'data-lib-visible-before' ) ) continue;
-				const swapped = Array.from( node.parentElement?.children ?? [] ).some( sibling => sibling !== node &&
-					sibling.tagName === node!.tagName && sibling.hasAttribute( 'data-lib-visible-before' ) && ! visible( sibling ) );
-				if ( swapped ) return true;
-			}
-			return false;
-		};
-		const independentReveal = ( element: Element ): boolean => changesWithoutActivation( element ) || inSlideSet( element );
-		const candidates = Array.from( document.querySelectorAll( surfaceSelector ) );
-		const trigger = document.querySelector( triggerSelector );
-		if ( trigger?.getAttribute( 'aria-expanded' ) === 'false' ) return undefined;
-		const controlled = ( trigger?.getAttribute( 'aria-controls' ) ?? '' ).split( /\s+/ ).map( id => document.getElementById( id ) );
-		const marked = document.querySelector( '[data-lib-visible-before]' ) !== null;
-		const wasVisible = ( element: Element, index: number ): boolean =>
-			marked ? element.hasAttribute( 'data-lib-visible-before' ) : existing.includes( selector( element, index ) );
-		// Ownership and semantic identity are separate from the outer box we
-		// serialize. Portals (notably Select poppers) wrap the ARIA surface.
-		const ownedSurface = controlled.filter( ( element ): element is HTMLElement => !!element )
-			.map( element => element.matches( semanticSelector ) ? element : element.querySelector( semanticSelector ) )
-			.find( element => element && visible( element ) );
-		let owned = controlled.find( ( element ) => element &&
-			( visible( element ) || Array.from( element.querySelectorAll( '*' ) ).some( visible ) ) &&
-			( controlledDisclosure || !element.hasAttribute( 'data-lib-visible-before' ) ) );
-		// For an authored aria-controls disclosure, the controlled element is the
-		// panel. Do not promote it to an enclosing landmark (for example a header).
-		// Climb only through wrappers the activation revealed: a box that stays
-		// zero-sized around fixed children (a Google Sites header) was never hidden.
-		while ( ! controlledDisclosure && owned?.parentElement && owned.parentElement !== document.body && !owned.parentElement.hasAttribute( 'data-lib-visible-before' ) && visible( owned.parentElement ) ) owned = owned.parentElement;
-		const surface = owned ?? candidates.find( ( element, index ) => {
-			if ( ! visible( element ) || wasVisible( element, index ) ) return false;
-			if ( element.matches( semanticSelector ) && ! element.closest( '[aria-roledescription="carousel" i]' ) ) return true;
-			if ( independentReveal( element ) ) return false;
-			const rect = element.getBoundingClientRect();
-			return rect.width * rect.height > 40_000;
-		} );
-		// Otherwise the outermost element the activation revealed that holds
-		// interactive content: an in-flow menu panel is often a plain <div>.
-		const revealed = surface ?? ( marked ? Array.from( document.body.querySelectorAll( '*' ) ).find( ( element ) =>
-			! element.hasAttribute( 'data-lib-visible-before' ) &&
-			! independentReveal( element ) &&
-			visible( element ) &&
-			( element.parentElement === null || element.parentElement.hasAttribute( 'data-lib-visible-before' ) ) &&
-			element.querySelector( 'a[href],button' ) !== null
-		) : undefined );
-		const intersectionArea = ( rect: DOMRect ): number => {
-			const width = Math.min( rect.right, window.innerWidth ) - Math.max( rect.left, 0 );
-			const height = Math.min( rect.bottom, window.innerHeight ) - Math.max( rect.top, 0 );
-			return Math.max( 0, width ) * Math.max( 0, height );
-		};
-		const slidIntoView = ( element: Element ): boolean => {
-			if ( ! controlled.includes( element as HTMLElement ) && ! element.matches( semanticSelector ) && independentReveal( element ) ) return false;
-			const pos = element.getAttribute( 'data-lib-offscreen-pos' );
-			if ( ! pos || element.hasAttribute( 'data-lib-interaction-trigger' ) || element.closest( '[data-lib-interaction-trigger]' ) ) return false;
-			if ( ! visible( element ) ) return false;
-			const rect = element.getBoundingClientRect();
-			if ( intersectionArea( rect ) < 10_000 ) return false;
-			// Flow displacement is not a drawer animation. A movement-only fallback
-			// needs an owned target, popup semantics, or its own positioned/transform box.
-			const style = getComputedStyle( element );
-			if ( !controlled.includes( element as HTMLElement ) && !element.matches( semanticSelector ) &&
-				style.position !== 'fixed' && style.position !== 'absolute' && style.transform === 'none' ) return false;
-			const [ left, top ] = pos.split( ',' ).map( ( value ) => Number.parseFloat( value ) );
-			const moved =
-				Math.abs( rect.left + window.scrollX - left ) > 48 ||
-				Math.abs( rect.top + window.scrollY - top ) > 48;
-			return moved && element.querySelector( 'a[href],button,[role="button"]' ) !== null;
-		};
-		const moved = revealed ?? ( marked
-			? Array.from( document.querySelectorAll( '[data-lib-offscreen-pos]' ) ).find( ( element ) => {
-				if ( ! slidIntoView( element ) ) return false;
-				const parent = element.parentElement;
-				return parent === null || ! slidIntoView( parent );
-			} )
-			: undefined );
-		if ( moved && moved !== revealed ) moved.setAttribute( 'data-lib-motion-reveal', '' );
-		let dialog = moved;
-		if ( ! dialog ) return undefined;
-		// Semantic dialog roles can sit inside the responsive surface that was
-		// actually revealed. Keep that outer surface: its closed-state CSS is
-		// also what makes the same content inline when the trigger is concealed.
-		while ( dialog.parentElement && dialog.parentElement !== document.body &&
-			!dialog.parentElement.hasAttribute( 'data-lib-visible-before' ) && visible( dialog.parentElement ) ) {
-			dialog = dialog.parentElement;
-		}
-		const semanticSurface = ownedSurface ?? ( surface?.matches( semanticSelector ) ? surface : surface?.querySelector( semanticSelector ) );
-		// A link panel opened from site chrome, or from a control labelled as the
-		// menu (builder navbars are often plain elements, not landmarks).
-		const namesMenuControl = ( trigger: Element | null ): boolean => Boolean( trigger ) && (
-			Boolean( trigger!.closest( 'header,nav,[role="banner"],[role="navigation"]' ) ) ||
-			/\bmenu\b/i.test( ( trigger!.getAttribute( 'aria-label' ) || trigger!.textContent || '' ).replace( /\s+/g, ' ' ).trim().slice( 0, 30 ) )
-		);
-		const surfaceRole = semanticSurface?.getAttribute( 'role' ) ?? dialog.getAttribute( 'role' ) ??
-			( dialog.tagName === 'DIALOG' || dialog.getAttribute( 'aria-modal' ) === 'true' ? 'dialog' :
-				dialog.matches( 'nav,[role="navigation"]' ) || dialog.querySelector( 'a[href]' ) && namesMenuControl( document.querySelector( triggerSelector ) ) ? 'menu' : undefined );
-		const dialogSelector = dialog.id
-			? selector( dialog, candidates.indexOf( dialog ) )
-			: '[data-lib-interaction-dialog="captured"]';
-		// The marker names this trigger's panel only: an earlier trigger's id-less
-		// panel would otherwise be the first match and be recorded again.
-		for ( const previous of Array.from( document.querySelectorAll( '[data-lib-interaction-dialog]' ) ) ) previous.removeAttribute( 'data-lib-interaction-dialog' );
-		if ( ! dialog.id ) dialog.setAttribute( 'data-lib-interaction-dialog', 'captured' );
-		const clone = dialog.cloneNode( true ) as HTMLElement;
-		clone.removeAttribute( 'data-lib-interaction-dialog' );
-		clone.removeAttribute( 'data-lib-motion-reveal' );
-		clone.removeAttribute( 'data-lib-offscreen-pos' );
-		clone.removeAttribute( 'data-lib-visible-before' );
-		if ( dialog.hasAttribute( 'data-lib-motion-reveal' ) ) {
-			const position = getComputedStyle( dialog ).position;
-			clone.style.removeProperty( 'transform' );
-			clone.style.setProperty( 'transform', 'translateX(0)', 'important' );
-			clone.style.setProperty( 'visibility', 'visible', 'important' );
-			clone.style.setProperty( 'opacity', '1', 'important' );
-			if ( position === 'fixed' || position === 'absolute' ) {
-				clone.style.setProperty( 'position', 'relative', 'important' );
-				clone.style.setProperty( 'inset', 'auto', 'important' );
-				clone.style.setProperty( 'left', 'auto', 'important' );
-				clone.style.setProperty( 'right', 'auto', 'important' );
-				clone.style.setProperty( 'top', 'auto', 'important' );
-				clone.style.setProperty( 'bottom', 'auto', 'important' );
-			}
-		}
-		for ( const marked of Array.from( clone.querySelectorAll( '[data-lib-visible-before],[data-lib-offscreen-pos],[data-lib-motion-reveal]' ) ) ) {
-			marked.removeAttribute( 'data-lib-visible-before' );
-			marked.removeAttribute( 'data-lib-offscreen-pos' );
-			marked.removeAttribute( 'data-lib-motion-reveal' );
-		}
-		for ( const unsafe of Array.from( clone.querySelectorAll( 'script,style,noscript,iframe' ) ) )
-			unsafe.remove();
-		for ( const element of [ clone, ...Array.from( clone.querySelectorAll( '*' ) ) ] ) {
-			for ( const attribute of Array.from( element.attributes ) ) {
-				if ( /^on/i.test( attribute.name ) ) element.removeAttribute( attribute.name );
-			}
-		}
-		return {
-			selector: dialogSelector,
-			tag: dialog.tagName.toLowerCase(),
-			...( dialog.id ? { id: dialog.id } : {} ),
-			...( surfaceRole ? { role: surfaceRole } : {} ),
-			ariaModal: dialog.getAttribute( 'aria-modal' ) === 'true',
-			...( dialog.getAttribute( 'aria-label' )
-				? { ariaLabel: dialog.getAttribute( 'aria-label' )! }
-				: {} ),
-			presentation: ( () => {
-				if ( dialog.getAttribute( 'aria-modal' ) === 'true' || dialog.matches( 'dialog[open]:modal' ) ) return 'modal' as const;
-				const rect = dialog.getBoundingClientRect();
-				const fixed = getComputedStyle( dialog ).position === 'fixed';
-				return fixed && rect.width * rect.height >= 0.6 * window.innerWidth * window.innerHeight ? 'modal' as const : 'dropdown' as const;
-			} )(),
-			html: clone.outerHTML,
-		};
-	}, {
-		existing: before,
-		controlledDisclosure,
+	const probe = await page.evaluateHandle( createDialogSurfaceProbe, {
 		runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE,
 		triggerSelector,
 		surfaceSelector: POPUP_SURFACE_SELECTOR,
 		semanticSelector: SEMANTIC_POPUP_SELECTOR,
-	} ) as Promise< DialogDescriptor | undefined >;
+	} );
+	try {
+		const choice = chooseDialogSurface( await probe.evaluate( collectDialogSurfaceFacts ), { existing: before, controlledDisclosure } );
+		if ( ! choice ) return undefined;
+		return dialogDescriptor( await probe.evaluate( captureDialogSurface, choice ) );
+	} finally {
+		await probe.dispose().catch( orElse( undefined ) );
+	}
 }
 
 // Selectable probes run inside evaluate; bridge back to the same real-keyboard

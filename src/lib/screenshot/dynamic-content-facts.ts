@@ -23,6 +23,8 @@ import type {
   RemainderEntryFact,
   RemainderVerdict,
   ClickActivationFact,
+  ExpandControlFact,
+  ExpandPanelFact,
 } from './dynamic-content-decisions.js';
 
 export interface DisclosureProbeOptions { settleMs: number; labels: string[]; rootSelector: string; escapeBinding: string }
@@ -1206,4 +1208,168 @@ export function markInertControls(probe: DisclosureProbe): void {
 
 export function releaseClickNavigation(probe: DisclosureProbe): void {
   probe.clickNavigation?.removeEventListener('navigate', probe.keepClickDocument);
+}
+
+// ---------------------------------------------------------------------------
+// Collapsed-content expansion (`expandCollapsedContent`)
+// ---------------------------------------------------------------------------
+
+/** The live state collapsed-content expansion works on. */
+export interface ExpandProbe {
+  /** Registered controls; facts name them by index. */
+  elements: Element[];
+  refs: Map<Element, number>;
+  navigation?: EventTarget;
+  /** A cross-document navigation an activation started was cancelled. */
+  blockedNavigation: boolean;
+  keepDocument: (event: Event) => void;
+}
+
+/**
+ * Create the expansion probe and start cancelling navigations that would
+ * replace this document. A route revert only works while this document
+ * survives: a plain <button> whose handler loads another document
+ * (location.assign, a scripted link click) would replace it outright. The
+ * Navigation API announces every navigation this document starts;
+ * same-document ones (pushState) still run and are reverted on activation.
+ */
+export function createExpandProbe(): ExpandProbe {
+  type NavigateEvent = Event & { destination?: { sameDocument?: boolean } };
+  const probe: ExpandProbe = {
+    elements: [], refs: new Map(), blockedNavigation: false,
+    navigation: (window as unknown as { navigation?: EventTarget }).navigation,
+    keepDocument: (event: Event) => {
+      if (!event.cancelable || (event as NavigateEvent).destination?.sameDocument) return;
+      event.preventDefault();
+      probe.blockedNavigation = true;
+    },
+  };
+  probe.navigation?.addEventListener('navigate', probe.keepDocument);
+  return probe;
+}
+
+/**
+ * Prime lazy image requests without opening native disclosures (including
+ * exclusive named groups). Retain the author's loading hint after decoding.
+ */
+export async function primeCollapsedImages(_probe: ExpandProbe): Promise<void> {
+  await Promise.all(Array.from(document.querySelectorAll<HTMLImageElement>('details:not([open]) img[loading="lazy"]')).map(async (image) => {
+    image.loading = 'eager';
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        // Serialized into the page, where Node's orElse does not exist; a failed decode just ends the wait.
+        image.decode().then(undefined, (_error: unknown) => undefined),
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, 2000); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      image.setAttribute('loading', 'lazy');
+    }
+  }));
+}
+
+/** Register the controls a selector matches now, in document order. */
+export function registerExpandControls(probe: ExpandProbe, selector: string): number[] {
+  return Array.from(document.querySelectorAll(selector)).map((element) => {
+    let ref = probe.refs.get(element);
+    if (ref === undefined) {
+      ref = probe.elements.push(element) - 1;
+      probe.refs.set(element, ref);
+    }
+    return ref;
+  });
+}
+
+/** Read registered controls as they are now. */
+export function readExpandControls(probe: ExpandProbe, { refs, prefix }: { refs: number[]; prefix: number }): ExpandControlFact[] {
+  const navigation = 'nav,[role="navigation"]';
+  const dialogSurface = 'dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
+  // Site chrome is the page-level banner and contentinfo landmarks. A header
+  // or footer inside a sectioning element is local content.
+  const inSiteChrome = (node: Element | null | undefined) => {
+    for (let current = node ?? null; current; current = current.parentElement) {
+      const role = current.getAttribute('role');
+      if (role === 'banner' || role === 'contentinfo') return true;
+      if (role || (current.tagName !== 'HEADER' && current.tagName !== 'FOOTER')) continue;
+      if (!current.parentElement?.closest('article,aside,main,nav,section,[role="article"],[role="complementary"],[role="main"],[role="region"]')) return true;
+    }
+    return false;
+  };
+  return refs.map((ref) => {
+    const element = probe.elements[ref]!;
+    const content = element.textContent || '';
+    const controlled = document.getElementById(element.getAttribute('aria-controls') || '');
+    return {
+      ref,
+      label: content.replace(/\s+/g, ' ').trim().toLowerCase().slice(0, prefix),
+      text: content.trim().toLowerCase().slice(0, prefix),
+      chooserRole: element.matches('[role="listbox"],[role="combobox"],[role="menu"],[role="menuitem"],[role="option"]'),
+      hasPopup: element.hasAttribute('aria-haspopup'),
+      inNavigation: element.closest(navigation) !== null,
+      inSiteChrome: inSiteChrome(element),
+      controlsNavigation: Boolean(controlled?.closest(navigation) || controlled?.querySelector(navigation)),
+      controlsSiteChrome: inSiteChrome(controlled),
+      controlsDialog: Boolean(controlled?.matches(dialogSurface) || controlled?.querySelector(dialogSurface)),
+      submitsForm: (element instanceof HTMLButtonElement || element instanceof HTMLInputElement) && element.type === 'submit' && element.form !== null,
+      anchor: element.tagName === 'A',
+      href: element.getAttribute('href'),
+    };
+  });
+}
+
+/**
+ * Resolve each control's panel: the nearest unique id match above the
+ * trigger, since a card heading's button and its region are often cousins.
+ */
+export function readExpandPanels(probe: ExpandProbe, refs: number[]): ExpandPanelFact[] {
+  return refs.map((ref) => {
+    const element = probe.elements[ref]!;
+    const controls = element.getAttribute('aria-controls') || '';
+    let panel: Element | undefined;
+    for (let scope = element.parentElement; scope && !panel; scope = scope === document.body ? null : scope.parentElement) {
+      const matches = Array.from(scope.querySelectorAll('[id]')).filter((node) => node.id === controls);
+      if (matches.length > 1) break;
+      panel = matches[0];
+    }
+    return {
+      ref,
+      panel: panel ? {
+        role: panel.getAttribute('role'),
+        hasContent: Boolean((panel.textContent || '').trim() || panel.querySelector('img,video,audio,picture,svg,canvas')),
+      } : null,
+    };
+  });
+}
+
+/**
+ * Click one control and check its outcome. A client-routed SPA's navigation
+ * controls are ordinary buttons, so a control that moved the route was never
+ * a disclosure: put the route back (routers observe history.pushState and
+ * popstate) and report it, so nothing else on the page is touched.
+ */
+export async function activateExpandControl(probe: ExpandProbe, ref: number): Promise<'ok' | 'navigated'> {
+  const element = probe.elements[ref]!;
+  const currentRoute = () => `${location.pathname}${location.search}`;
+  const before = currentRoute();
+  const beforeState = history.state;
+  try { (element as HTMLElement).click(); } catch { return 'ok'; }
+  // Let a synchronous router (the common case) act before checking.
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  if (probe.blockedNavigation) return 'navigated';
+  if (currentRoute() === before) return 'ok';
+  try {
+    history.pushState(beforeState, '', before);
+    window.dispatchEvent(new PopStateEvent('popstate', { state: beforeState }));
+  } catch { /* ignore */ }
+  for (let attempt = 0; attempt < 20 && currentRoute() !== before; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return 'navigated';
+}
+
+/** Let the last activation settle, then stop cancelling navigations. */
+export async function finishExpand(probe: ExpandProbe): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  probe.navigation?.removeEventListener('navigate', probe.keepDocument);
 }

@@ -20,6 +20,12 @@ import {
   remainderVerdicts,
   retryRemainderControl,
   selectDisclosureCandidates,
+  EXPAND_LABEL_PREFIX,
+  LOAD_MORE_LABELS,
+  expandControlSafe,
+  expandPanelCandidates,
+  nextExpandActivation,
+  populatedRestingControls,
   type RawDisclosureRecord,
 } from './dynamic-content-decisions.js';
 import {
@@ -48,7 +54,15 @@ import {
   settleClickMember,
   startClickGroup,
   writeBackMountedPanels,
+  activateExpandControl,
+  createExpandProbe,
+  finishExpand,
+  primeCollapsedImages,
+  readExpandControls,
+  readExpandPanels,
+  registerExpandControls,
   type DisclosureProbe,
+  type ExpandProbe,
 } from './dynamic-content-facts.js';
 
 // ---------------------------------------------------------------------------
@@ -105,165 +119,46 @@ const EXPAND_TOGGLE_LABELS = ['show more', 'read more'];
  * this same helper. Best-effort; never throws into the capture loop.
  */
 export async function expandCollapsedContent(page: Page): Promise<void> {
+  let probe: JSHandle<ExpandProbe> | undefined;
   try {
-    await page.evaluate(async (toggleLabels: string[]) => {
-      const isExpandToggle = (element: Element) => {
-        const text = (element.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
-        return toggleLabels.some((label) => text === label || text.startsWith(label));
-      };
-      // Site chrome (the page-level banner and contentinfo landmarks) holds
-      // menus, not collapsed editorial content. A toggle there — a phone menu
-      // button flipping `hidden` on a dropdown of links, for one — must keep its
-      // resting state: every route serializes the same chrome, the interaction
-      // probe records the opened form from a closed trigger, and shared chrome
-      // parts are factored from those exact bytes. A header or footer inside a
-      // sectioning element is local content and stays eligible.
-      const inSiteChrome = (node: Element | null | undefined) => {
-        for (let current = node ?? null; current; current = current.parentElement) {
-          const role = current.getAttribute('role');
-          if (role === 'banner' || role === 'contentinfo') return true;
-          if (role || (current.tagName !== 'HEADER' && current.tagName !== 'FOOTER')) continue;
-          if (!current.parentElement?.closest('article,aside,main,nav,section,[role="article"],[role="complementary"],[role="main"],[role="region"]')) return true;
-        }
-        return false;
-      };
-      const safeToActivate = (element: Element) => {
-        // An authored chooser role overrides the native button's semantics.
-        // Choices belong to post-baseline interaction capture, not hydration.
-        if (element.matches('[role="listbox"],[role="combobox"],[role="menu"],[role="menuitem"],[role="option"]')) return false;
-        if (element.hasAttribute('aria-haspopup')) return false;
-        if (element.closest('nav,[role="navigation"]')) return false;
-        if (inSiteChrome(element)) return false;
-        const controlled = document.getElementById(element.getAttribute('aria-controls') || '');
-        if (controlled?.closest('nav,[role="navigation"]') || controlled?.querySelector('nav,[role="navigation"]')) return false;
-        if (inSiteChrome(controlled)) return false;
-        // Dialogs are popup interaction state, not collapsed editorial content.
-        const dialogSurface = 'dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
-        if (controlled?.matches(dialogSurface) || controlled?.querySelector(dialogSurface)) return false;
-        // A submit control is never a disclosure: activating it submits its
-        // form and unloads the page (a store's "View all" search button, for
-        // one), which the route-revert below cannot undo.
-        if ((element instanceof HTMLButtonElement || element instanceof HTMLInputElement)
-          && element.type === 'submit' && element.form) return false;
-        if (element.tagName !== 'A') return true;
-        const rawHref = element.getAttribute('href');
-        if (rawHref === null) return true;
-        const href = rawHref.trim();
-        return href === '#' || href.startsWith('#');
-      };
-
-      // safeToActivate is a STRUCTURAL pre-filter: it can tell an anchor with a
-      // real destination from an in-page toggle, but a client-routed SPA's own
-      // navigation controls are ordinary <button>s wired to the router via
-      // onClick — nothing in the markup distinguishes that button from a
-      // genuine "show more" disclosure before it is clicked. So the intent
-      // ("only activate in-page disclosure affordances") is enforced by
-      // OUTCOME as well: click, then check whether the document's route moved.
-      // A control that navigates was never a disclosure — put the route back
-      // (the SPA's own router intercepts history.pushState, which is how these
-      // routers already observe programmatic navigation, so this is a generic
-      // browser-API revert, not framework-specific) and stop touching anything
-      // else on the page, since further probing on a page mid-navigation is
-      // unsafe. This is generic and vendor-neutral: it only ever asks "did the
-      // route change", never what framework produced it.
-      const currentRoute = () => `${location.pathname}${location.search}`;
-      // A route revert only works while this document survives. A plain
-      // <button> whose handler loads another document (location.assign, a
-      // scripted link click) would replace it outright, destroying this
-      // evaluate and leaving capture on a different page. The Navigation API
-      // announces every navigation this document starts, so cancel the ones
-      // that would leave it; same-document ones (pushState) still run and
-      // are reverted below.
-      type NavigateEvent = Event & { destination?: { sameDocument?: boolean } };
-      const navigation = (window as unknown as { navigation?: EventTarget }).navigation;
-      let blockedNavigation = false;
-      const keepDocument = (event: Event) => {
-        if (!event.cancelable || (event as NavigateEvent).destination?.sameDocument) return;
-        event.preventDefault();
-        blockedNavigation = true;
-      };
-      navigation?.addEventListener('navigate', keepDocument);
-      const activate = async (element: Element): Promise<'ok' | 'navigated'> => {
-        const before = currentRoute();
-        const beforeState = history.state;
-        try { (element as HTMLElement).click(); } catch { return 'ok'; }
-        // Let a synchronous router (the common case) act before checking.
-        await new Promise((r) => setTimeout(r, 60));
-        if (blockedNavigation) return 'navigated';
-        if (currentRoute() === before) return 'ok';
-        try {
-          history.pushState(beforeState, '', before);
-          window.dispatchEvent(new PopStateEvent('popstate', { state: beforeState }));
-        } catch { /* ignore */ }
-        for (let attempt = 0; attempt < 20 && currentRoute() !== before; attempt++) {
-          await new Promise((r) => setTimeout(r, 25));
-        }
-        return 'navigated';
-      };
-
-      // Prime lazy image requests without opening native disclosures (including
-      // exclusive named groups). Retain the author's loading hint after decoding.
-      await Promise.all(Array.from(document.querySelectorAll<HTMLImageElement>('details:not([open]) img[loading="lazy"]')).map(async (image) => {
-        image.loading = 'eager';
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          await Promise.race([
-            image.decode().catch(() => undefined),
-            new Promise<void>((resolve) => { timer = setTimeout(resolve, 2000); }),
-          ]);
-        } finally {
-          clearTimeout(timer);
-          image.setAttribute('loading', 'lazy');
-        }
-      }));
-
-      const populatedResting = new Set<HTMLElement>();
-      for (const el of Array.from(document.querySelectorAll<HTMLElement>('[aria-expanded][aria-controls]'))) {
-        if (!safeToActivate(el) || isExpandToggle(el)) continue;
-        // The panel is the nearest unique id match above the trigger: a card
-        // heading's button and its region are often cousins, not siblings.
-        const controls = el.getAttribute('aria-controls') || '';
-        let panel: Element | undefined;
-        for (let scope = el.parentElement; scope && !panel; scope = scope === document.body ? null : scope.parentElement) {
-          const matches = Array.from(scope.querySelectorAll('[id]')).filter((node) => node.id === controls);
-          if (matches.length > 1) break;
-          panel = matches[0];
-        }
-        if (!panel || panel.getAttribute('role') !== 'region') continue;
-        if (!((panel.textContent || '').trim() || panel.querySelector('img,video,audio,picture,svg,canvas'))) continue;
-        populatedResting.add(el);
-      }
-      // Populated editorial regions already carry their content. Opening them
-      // here used to restore only exclusive groups, leaving independent cards
-      // expanded before baseline observation. The disclosure pass owns their
-      // open → observe → restore proof and the local replay contract.
-      let navigated = false;
-      for (const el of Array.from(document.querySelectorAll('[aria-expanded="false"][aria-controls]'))) {
-        if (navigated) break;
-        if (!safeToActivate(el) || isExpandToggle(el) || populatedResting.has(el as HTMLElement)) continue;
-        if ((await activate(el)) === 'navigated') navigated = true;
+    probe = await page.evaluateHandle(createExpandProbe);
+    await probe.evaluate(primeCollapsedImages);
+    const read = (refs: number[]) => probe!.evaluate(readExpandControls, { refs, prefix: EXPAND_LABEL_PREFIX });
+    const activate = (ref: number) => probe!.evaluate(activateExpandControl, ref);
+    // Populated editorial regions already carry their content. Opening them
+    // here used to restore only exclusive groups, leaving independent cards
+    // expanded before baseline observation. The disclosure pass owns their
+    // open → observe → restore proof and the local replay contract.
+    const disclosures = await read(await probe.evaluate(registerExpandControls, '[aria-expanded][aria-controls]'));
+    const panels = await probe.evaluate(readExpandPanels, expandPanelCandidates(disclosures, EXPAND_TOGGLE_LABELS));
+    const resting = populatedRestingControls(panels);
+    // Each pass reads its remaining controls as they are after the previous
+    // activation, and activates the first one that qualifies.
+    const pass = async (selector: string, options: { resting?: ReadonlySet<number>; loadMoreLabels?: readonly string[]; recheck?: boolean }) => {
+      let remaining = await probe!.evaluate(registerExpandControls, selector);
+      while (remaining.length > 0) {
+        const facts = await read(remaining);
+        const next = nextExpandActivation(facts, { toggleLabels: EXPAND_TOGGLE_LABELS, ...options });
+        if (next < 0) return false;
+        const ref = facts[next]!.ref;
+        remaining = remaining.slice(next + 1);
+        if ((await activate(ref)) === 'navigated') return true;
         // A panel the runtime mounts only on activation could not be checked
-        // above. Once mounted, a navigation panel is a menu, not collapsed
+        // before. Once mounted, a navigation panel is a menu, not collapsed
         // content: close it so the resting chrome is what gets serialized.
-        else if (!safeToActivate(el)) await activate(el);
+        if (options.recheck && !expandControlSafe((await read([ref]))[0]!)) await activate(ref);
       }
-
-      if (!navigated) {
-        // Content injection, not a reversible first-view toggle. "show more" /
-        // "read more" stay collapsed; their opened form is a disclosure state.
-        const labels = ['load more', 'show all', 'view all', 'see all', 'expand all'];
-        for (const el of Array.from(document.querySelectorAll('button, [role="button"]'))) {
-          if (navigated) break;
-          const t = (el.textContent || '').trim().toLowerCase();
-          if (!safeToActivate(el) || isExpandToggle(el) || !t || !labels.some((l) => t === l || t.startsWith(l))) continue;
-          if ((await activate(el)) === 'navigated') navigated = true;
-        }
-      }
-
-      await new Promise((r) => setTimeout(r, 400));
-      navigation?.removeEventListener('navigate', keepDocument);
-    }, EXPAND_TOGGLE_LABELS);
-  } catch { /* page blocked our script — don't fail the capture */ }
+      return false;
+    };
+    // Content injection, not a reversible first-view toggle. "show more" /
+    // "read more" stay collapsed; their opened form is a disclosure state.
+    if (!await pass('[aria-expanded="false"][aria-controls]', { resting, recheck: true })) {
+      await pass('button, [role="button"]', { loadMoreLabels: LOAD_MORE_LABELS });
+    }
+    await probe.evaluate(finishExpand);
+  } catch { /* page blocked our script — don't fail the capture */ } finally {
+    await probe?.dispose().catch(orElse(undefined));
+  }
 }
 
 // Includes populated panels as well as lazy mounts; keep typical card lists
