@@ -1,4 +1,5 @@
 import type { PlatformAdapter } from '../../types.js';
+import { wordpressOriginHooks } from '../wordpress-origin/index.js';
 import { discoverDefault } from './discover.js';
 
 export type { DefaultInventory } from './types.js';
@@ -7,9 +8,12 @@ export type { DefaultInventory } from './types.js';
 // via the registry's fallback resolution when detection returns 'unknown' (or
 // names a platform with no registration). It therefore declares no detection
 // signals; see src/platform/builtins.ts for the fallback registration.
+// WordPress has no detected platform, so its origins arrive here; the fallback
+// carries the WordPress-origin hooks (emoji runtime, block attribution).
 export const defaultAdapter: PlatformAdapter = {
   id: 'default',
   discover: discoverDefault,
+  liberation: { ...wordpressOriginHooks },
   resolveImageOriginal(value) {
     const url = new URL(value);
     // Base44's public CDN encodes transformations after the original filename.

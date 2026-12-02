@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import * as cheerio from 'cheerio';
 import type { CapturedDialogInteraction } from './interaction-capture.js';
@@ -104,20 +105,7 @@ async function describe(
 		.first()
 		.evaluate((scope, key) => {
 			const direction = (globalThis as unknown as Record<string, Direction>)[key]!;
-			const path = (element: Element, ancestor: Element): string => {
-				const parts: string[] = [];
-				for (
-					let node: Element | null = element;
-					node && node !== ancestor;
-					node = node.parentElement
-				) {
-					const siblings = Array.from(node.parentElement!.children).filter(
-						(sibling) => sibling.tagName === node!.tagName,
-					);
-					parts.unshift(`${node.tagName.toLowerCase()}:nth-of-type(${siblings.indexOf(node) + 1})`);
-				}
-				return ':scope > ' + parts.join(' > ');
-			};
+			const path = (element: Element, ancestor: Element) => window.__dlaPage.selectorPath(element, { stop: ancestor, prefix: ':scope > ' });
 			const controls = Array.from(scope.querySelectorAll('*'));
 			const next = controls.find((el) => direction(el) === 'next');
 			const previous = controls.find((el) => direction(el) === 'previous');
@@ -157,11 +145,7 @@ async function snapshot(page: Page, gallery: Pick<CapturedGallery, 'selector' | 
 				if (!image) return false;
 				const rect = image.getBoundingClientRect();
 				if (!rect.width || !rect.height) return false;
-				for (let node: Element | null = image; node; node = node.parentElement) {
-					const style = getComputedStyle(node);
-					if (style.visibility === 'hidden' || Number(style.opacity) < 0.1) return false;
-				}
-				return true;
+				return window.__dlaPage.visible(image, { geometry: 'none', display: false, visibility: false, checkEachAncestor: true });
 			});
 			// A different-height successor can be outside a nested scrollport after
 			// its arrow was clicked. Normalize that activation movement before hit testing.
@@ -215,14 +199,7 @@ async function snapshot(page: Page, gallery: Pick<CapturedGallery, 'selector' | 
 					el.matches('script,style')
 				)
 					continue;
-				const parts: string[] = [];
-				for (let node: Element | null = el; node && node !== scope; node = node.parentElement) {
-					const siblings = Array.from(node.parentElement!.children).filter(
-						(sibling) => sibling.tagName === node!.tagName,
-					);
-					parts.unshift(`${node.tagName.toLowerCase()}:nth-of-type(${siblings.indexOf(node) + 1})`);
-				}
-				text.push({ selector: ':scope > ' + parts.join(' > '), value: el.textContent });
+				text.push({ selector: window.__dlaPage.selectorPath(el, { stop: scope, prefix: ':scope > ' }), value: el.textContent });
 			}
 			const fullImage = child.querySelector('[data-src]')?.getAttribute('data-src') || child.getAttribute('data-src');
 			const key = fullImage ? new URL(fullImage, document.baseURI).href : source;
@@ -457,10 +434,7 @@ async function visibleGallerySurfaces(page: Page): Promise<string[]> {
 	return page.evaluate(() => {
 		const rendered = (image: HTMLImageElement) => {
 			if (!image.complete || image.naturalWidth <= 1) return false;
-			for (let node: Element | null = image; node; node = node.parentElement) {
-				const style = getComputedStyle(node);
-				if (style.visibility === 'hidden' || Number(style.opacity) < 0.1) return false;
-			}
+			if (!window.__dlaPage.visible(image, { geometry: 'none', display: false, visibility: false, checkEachAncestor: true })) return false;
 			const rect = image.getBoundingClientRect();
 			const x = Math.max(0, rect.left) + Math.min(rect.width, innerWidth - Math.max(0, rect.left)) / 2;
 			const y = Math.max(0, rect.top) + Math.min(rect.height, innerHeight - Math.max(0, rect.top)) / 2;
@@ -469,12 +443,13 @@ async function visibleGallerySurfaces(page: Page): Promise<string[]> {
 		return Array.from(document.body.children).filter(el=>el.id &&
 			(el.matches('dialog,[role="dialog"],[aria-modal="true"]') ||
 				el.querySelector('[aria-label="Next slide"]') && el.querySelector('[aria-label*="Close" i]')) &&
-			Array.from(el.querySelectorAll('img')).some(rendered)).map(el=>'#'+CSS.escape(el.id));
+			Array.from(el.querySelectorAll('img')).some(rendered)).map(el=>'#'+window.__dlaPage.cssEscape(el.id));
 	});
 }
 
 /** Gallery evidence travels through interaction-states and its existing HTML/media export. */
 export async function markGalleryRoots(page: Page): Promise<string[]> {
+	await ensurePageHelpers(page);
 	await page.evaluate(() => {
 		(globalThis as typeof globalThis & { __name?: (fn: unknown) => unknown }).__name ??= (fn) => fn;
 	});
@@ -484,7 +459,7 @@ export async function markGalleryRoots(page: Page): Promise<string[]> {
 		const global = globalThis as unknown as Record<string, RootMarks>;
 		const marks = global[marksKey] ??= new WeakMap();
 		const controls = Array.from(document.querySelectorAll('body *'));
-		const visible = (element: Element) => { const rect = element.getBoundingClientRect(); return rect.width > 0 && rect.height > 0 && getComputedStyle(element).visibility !== 'hidden'; };
+		const visible = (element: Element) => window.__dlaPage.visible(element, { display: false });
 		const previous = controls.filter(element => direction(element) === 'previous');
 		const next = controls.filter(element => direction(element) === 'next');
 		const roots: string[] = [];
@@ -505,7 +480,7 @@ export async function markGalleryRoots(page: Page): Promise<string[]> {
 				}
 				// This marker must travel with the serialized device document, before probing.
 				scope.setAttribute('data-blocks-engine-capture-gallery-capture-width', String(width));
-				const selector = '#' + CSS.escape(scope.id);
+				const selector = '#' + window.__dlaPage.cssEscape(scope.id);
 				if (!roots.includes(selector)) roots.push(selector);
 				break;
 			}

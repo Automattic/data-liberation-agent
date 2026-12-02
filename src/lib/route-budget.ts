@@ -56,7 +56,7 @@ export function spreadSample( routes: string[], limit: number ): string[] {
  * - `discovery-order` (default): fill remaining slots with an even spread over
  *   the discovered inventory (`spreadSample`).
  * - `template-coverage`: next keep one representative per template group
- *   (`template-groups.ts`), then the even spread over what is left.
+ *   (`template-grouping/`), then the even spread over what is left.
  */
 export const ROUTE_SELECTIONS = [ 'discovery-order', 'template-coverage' ] as const;
 export type RouteSelection = typeof ROUTE_SELECTIONS[ number ];
@@ -76,44 +76,6 @@ export function dedupeRouteInventory( urls: readonly string[] ): string[] {
 		seen.add( key );
 		return true;
 	} );
-}
-
-/** Discovery order keeps the verifier seed stable when frontier members append. */
-export function templateVerificationMember( members: readonly string[], representative: string, eligible: ( url: string ) => boolean = () => true ): string | undefined {
-	return members.find( url => url !== representative && ! new URL( url ).search && eligible( url ) );
-}
-
-/** Cluster admission order, shared by initial selection and rendered-nav promotion. */
-export function rankTemplateClusterRoutes(
-	routes: readonly string[],
-	entrypoint: string,
-	groups: readonly Pick< import('./template-groups.js').TemplateGroup, 'size' | 'representative' | 'members' >[],
-	navigationTargets: ReadonlySet< string >,
-	termName?: ( url: string ) => string | undefined,
-): string[] {
-	const clustered = new Set< string >();
-	const seeds = new Map< string, number >();
-	const singletons = new Set( groups.filter( group => group.size <= 2 ).flatMap( group => group.members.map( normalizedUrl ) ) );
-	for ( const group of [ ...groups ].filter( group => group.size > 2 ).sort( ( a, b ) => b.size - a.size ) ) {
-		for ( const member of group.members ) clustered.add( normalizedUrl( member ) );
-		const verifier = templateVerificationMember( group.members, group.representative );
-		for ( const url of [ group.representative, ...( verifier ? [ verifier ] : [] ) ] ) seeds.set( normalizedUrl( url ), seeds.size );
-	}
-	const entryKey = normalizedUrl( entrypoint );
-	const ranked = routes.map( url => {
-		const key = normalizedUrl( url );
-		// Entry, canonical navigation targets (the set HTTP acquisition also
-		// prioritizes), cluster seeds, singletons nothing can derive, the rest,
-		// then cluster members their seeds derive.
-		const tier = key === entryKey ? 0
-			: navigationTargets.has( key ) ? 1
-			: seeds.has( key ) ? 2
-			: clustered.has( key ) ? 5
-			: singletons.has( key ) ? 3 : 4;
-		const archive = termName?.( url ) !== undefined || /\/(?:tag|category)(?:\/|$)/.test( new URL( url ).pathname );
-		return { url, tier, archive: Number( archive ), seed: seeds.get( key ) ?? 0 };
-	} );
-	return ranked.sort( ( a, b ) => a.tier - b.tier || a.archive - b.archive || a.seed - b.seed ).map( route => route.url );
 }
 
 /**

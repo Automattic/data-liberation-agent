@@ -81,7 +81,7 @@ function makeGoodPage(gotoStatus: number | ((url: string) => number) = 200) {
     unroute: vi.fn().mockResolvedValue(undefined),
     mainFrame: vi.fn().mockReturnValue({}),
     frames: vi.fn().mockReturnValue([]),
-    context: vi.fn().mockReturnValue({ newCDPSession: vi.fn().mockResolvedValue({
+    context: vi.fn().mockReturnValue({ addInitScript: vi.fn().mockResolvedValue(undefined), newCDPSession: vi.fn().mockResolvedValue({
       on: vi.fn(),
       send: vi.fn().mockResolvedValue({ frameTree: { frame: { id: 'main' } } }),
       detach: vi.fn().mockResolvedValue(undefined),
@@ -102,6 +102,24 @@ function makeGoodPage(gotoStatus: number | ((url: string) => number) = 200) {
     content: vi.fn().mockResolvedValue('<html><body>hello</body></html>'),
     screenshot: vi.fn().mockResolvedValue(Buffer.from('fakepng')),
     waitForLoadState: vi.fn().mockResolvedValue(undefined),
+    // extractFull's section probe: a DOM-free page has no section candidates,
+    // so the desktop pass writes an empty sections/<slug>.json.
+    // Other handle-based probes are unavailable in this fixture.
+    evaluateHandle: vi.fn().mockImplementation(async (fn: unknown) => {
+      // Layout-geometry probe: a DOM-free page has no wrapper candidates.
+      if (String(fn).includes('div,section,article,main')) return {
+        evaluate: vi.fn().mockResolvedValue({ wrapperCount: 0, runtimeSources: [], atomicMove: true }),
+        dispose: vi.fn().mockResolvedValue(undefined),
+      };
+      if (!String(fn).includes('isExcludedBodyCandidate')) throw new TypeError('evaluateHandle unavailable in fixture');
+      return {
+        evaluate: vi.fn().mockResolvedValue({
+          minimumSectionWidth: 600, elements: [], semantic: [], band: [], tiles: [], bodyScrollHeight: 3000, documentScrollHeight: 3000,
+          dividers: [], gradientLayers: [], innerWidth: 1440, innerHeight: 900, location: { href: currentUrl, origin: new URL(currentUrl).origin }, landmarks: [],
+        }),
+        dispose: vi.fn().mockResolvedValue(undefined),
+      };
+    }),
     evaluate: vi.fn().mockImplementation(async (fn: unknown) => {
       const s = String(fn);
       // DOM-free fixture: no runtime viewport writes.
@@ -115,17 +133,13 @@ function makeGoodPage(gotoStatus: number | ((url: string) => number) = 200) {
       // capturePageHtml serializes in-renderer rather than via page.content().
       if (s.includes('DOCTYPE')) return { html: '<html><body>hello</body></html>', findings: [] };
       if (s.includes('__dlaCleanup')) return { url: currentUrl, viewport: 1440, removed: 0, records: [], truncated: false, failures: [], residual: 0 };
-      // extractFull's section-spec closure — return an empty raw-section array so
-      // the desktop pass writes sections/<slug>.json (no real DOM in the mock).
-      // Checked FIRST: this closure also references `scrollHeight`, so it would be
-      // mis-caught by the scroll branch below. Match a code identifier (comments
-      // are stripped by the transpiler).
-      if (s.includes('motionAnimatedElements')) return { rows: [], landmarks: [] };
       // Post-baseline gallery discovery sees no roots in this DOM-free fixture.
       if (s.includes('data-blocks-engine-capture-gallery-capture-width') || s.includes('runtimeOwned') || s.includes('popupTypes') || s.includes('maxStyleTargets')) return [];
       if (s.includes('scrollHeight')) return 3000;
       if (s.includes('scrollTo')) return undefined;
       const isHomepage = new URL(currentUrl).pathname === '/';
+      // site-analysis facts collector
+      if (s.includes('tokenRules')) return { backgrounds: Array(10).fill(isHomepage ? 'rgb(17, 17, 17)' : 'rgb(34, 34, 34)'), typography: {}, components: {}, document: { title: '', metaDescription: '', openGraph: {}, jsonLd: [], htmlBytes: 0 }, media: [], tokenRules: [] };
       return {
         palette: [{ hex: isHomepage ? '#111111' : '#222222', count: 10 }],
         typography: {},
@@ -754,6 +768,7 @@ describe('captureScreenshots', () => {
           if (s.includes('document.documentElement.classList')) return { width: 1440, html: [], body: [] };
           if (s.includes('scrollHeight')) return 500;
           // site-analysis evaluate
+          if (s.includes('tokenRules')) return { backgrounds: [], typography: {}, components: {}, document: { title: '', metaDescription: '', openGraph: {}, jsonLd: [], htmlBytes: 0 }, media: [], tokenRules: [] };
           return { palette: [], typography: {}, metadata: { title: '', metaDescription: '', openGraph: {}, jsonLdTypes: [], htmlBytes: 0 }, breakpoints: { minWidth: [], maxWidth: [] } };
         });
         return p;

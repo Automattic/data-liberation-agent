@@ -122,6 +122,13 @@ describe( 'device-mode evidence', () => {
 		expect( compareServerHtml( page( 'a1', '2026-10-09T10:00:00Z' ), page( 'a1', '2026-10-09T10:00:00Z' ) ) ).toBe( 'identical' );
 		expect( compareServerHtml( page( 'a1', '2026-10-09T10:00:00Z' ), page( 'b2', '2026-10-09T10:00:01.250+02:00' ) ) ).toBe( 'identical-after-normalization' );
 		expect( compareServerHtml( page( 'a1', '2026-10-09T10:00:00Z' ), page( 'a1', '2026-10-09T10:00:00Z', 'Hello phone' ) ) ).toBe( 'different' );
+		const signedPage = ( token: string, text = 'Hello' ) => `<script data-context-token="${ token }"></script><p>${ text }</p>`;
+		for ( const [ candidate, expected ] of [
+			[ signedPage( 'v1.eyJleHAiOjE3OTQzNDg1NTZ9.signature2' ), 'identical-after-normalization' ],
+			[ signedPage( 'v1.eyJleHAiOjE3OTQzNDg1NTZ9.signature2', 'Hello phone' ), 'different' ],
+		] as const ) {
+			expect( compareServerHtml( signedPage( 'v1.eyJleHAiOjE3OTQzNDg1NTV9.signature1' ), candidate ) ).toBe( expected );
+		}
 		// An ordinary attribute or hidden input is content, not noise.
 		expect( normalizeServerHtml( '<input type="hidden" name="plan" value="pro">' ) ).toBe( '<input type="hidden" name="plan" value="pro">' );
 	} );
@@ -429,6 +436,14 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'device-mode captu
 				response.end( '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#36c"/></svg>' );
 				return;
 			}
+			// The slash form permanently redirects to the no-slash document, whose
+			// canonical and links still name the slash form.
+			if ( request.url === '/moved/' ) { response.writeHead( 308, { location: '/moved' } ); response.end(); return; }
+			if ( request.url === '/moved' ) {
+				response.setHeader( 'content-type', 'text/html; charset=utf-8' );
+				response.end( LAYOUTS_FIXTURE.replace( '</head>', '<link rel="canonical" href="/moved/"></head>' ).replace( '<main', '<nav><a href="/moved/">Home</a></nav><main' ) );
+				return;
+			}
 			documentLoads.set( request.url!, ( documentLoads.get( request.url! ) ?? 0 ) + 1 );
 			const [ , fixture = '', path = '' ] = ( request.url ?? '/' ).split( '/' );
 			response.setHeader( 'content-type', 'text/html; charset=utf-8' );
@@ -522,6 +537,29 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'device-mode captu
 			.toEqual( [ 390, 768, 1024, 1440 ].map( viewport => ( { viewport, pass: true } ) ) );
 		expect( report.pass ).toBe( true );
 	}, 180_000 );
+
+	// A dual route with a middle layout whose slash form the server redirects:
+	// every profile, the middle one included, aliases it to the served document,
+	// whether it is the entrypoint or a route the canonical link adds.
+	it( 'aliases a redirected middle-layout route to the document that serves', async () => {
+		for ( const routes of [ [ '/moved/' ], [ '/moved', '/moved/' ] ] ) {
+			mkdirSync( parent, { recursive: true } );
+			const outputDir = mkdtempSync( join( parent, 'device-mode-moved-' ) );
+			directories.push( outputDir );
+			const urls = routes.map( route => `${ origin }${ route }` );
+			// A route scope keeps exact addresses, so the slash form is its own route.
+			await captureScreenshots( { urls, primaryUrl: urls[ 0 ], outputDir, concurrency: 1, settleMs: 50, learnFluid: false, force: true, deviceMode: 'auto',
+				routeScope: { origin, pathPrefixes: [ '/moved' ] } } );
+			const failures = join( outputDir, 'screenshots', 'failures.json' );
+			expect( existsSync( failures ) ? JSON.parse( readFileSync( failures, 'utf8' ) ) : [] ).toEqual( [] );
+			const manifest = JSON.parse( readFileSync( join( outputDir, 'screenshots', 'manifest.json' ), 'utf8' ) ) as { entries: Record< string, ManifestEntry > };
+			expect( manifest.entries[ `${ origin }/moved/` ]?.redirectedTo ).toBe( `${ origin }/moved` );
+			const target = manifest.entries[ `${ origin }/moved` ]!;
+			expect( target.deviceMode ).toMatchObject( { mode: 'dual', middleLayout: { minWidth: 800, maxWidth: 1279 } } );
+			expect( target.html ).toBeTruthy();
+			expect( target.profiles?.middle?.html ).toBeTruthy();
+		}
+	}, 300_000 );
 
 	it( 'confirms a transient entrypoint HTML difference before committing the site to dual', async () => {
 		const run = await capture( 'transient' );

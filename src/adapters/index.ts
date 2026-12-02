@@ -3,20 +3,8 @@
 // Compatibility surface over the platform registry. The registry remains the
 // single source of truth for both adapter resolution and automatic detection.
 import '../platform/builtins.js';
-import { registeredPlatforms, resolvePlatform } from '../platform/registry.js';
+import { fallbackPlatform, registeredPlatforms, resolvePlatform } from '../platform/registry.js';
 import type { PlatformAdapter } from '../types.js';
-
-function registeredAdapters(): PlatformAdapter[] {
-	return registeredPlatforms() as PlatformAdapter[];
-}
-
-/**
- * Legacy snapshot of the registered adapters, in registration order.
- * Consumer platforms registered after this module loads are still resolved by
- * {@link findAdapter} (which queries the registry live); they just don't
- * appear in this static list.
- */
-export const adapters: PlatformAdapter[] = registeredAdapters();
 
 /**
  * Resolve a detected platform id to an adapter, with generic-fallback
@@ -28,4 +16,18 @@ export const adapters: PlatformAdapter[] = registeredAdapters();
  */
 export function findAdapter(platform: string): PlatformAdapter | null {
   return resolvePlatform(platform) as PlatformAdapter | null;
+}
+
+/**
+ * The adapter-supplied emoji runtime whose portable declaration a captured
+ * website carries (`data-blocks-engine-capture-runtime-emoji`), if any.
+ * Core reads the declaration; only the adapter knows which runtime it names.
+ */
+export function declaredRuntimeEmoji(declaration: string | null | undefined): import('./page-actions.js').RuntimeEmojiHooks | undefined {
+  if (!declaration) return undefined;
+  for (const platform of [...registeredPlatforms(), fallbackPlatform()]) {
+    const runtime = platform?.liberation?.runtimeEmoji;
+    if (runtime?.declaration === declaration) return runtime;
+  }
+  return undefined;
 }

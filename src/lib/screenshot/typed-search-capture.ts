@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import * as cheerio from 'cheerio';
 import { hydrateDisclosureContent } from './dynamic-content.js';
@@ -43,6 +44,7 @@ export async function captureTypedSearchStates(
 	states: CapturedDialogInteraction[],
 	options: { settleMs?: number; maxFields?: number; maxDriveMs?: number; maxHtmlBytes?: number; skip?: string } = {}
 ): Promise<CapturedDialogInteraction[]> {
+	await ensurePageHelpers(page);
 	const settleMs = options.settleMs ?? 600;
 	const groups = new Map<string, CapturedDialogInteraction[]>();
 	for ( const state of states ) {
@@ -57,12 +59,7 @@ export async function captureTypedSearchStates(
 		const orphan = await page.locator( 'input[type="search"], input[type="text"]' ).evaluateAll( ( elements, skip ) => {
 			const element = elements.find( candidate => candidate.getBoundingClientRect().height && ! candidate.closest( 'header,footer,nav' ) && ! ( skip && candidate.matches( skip ) ) );
 			if ( ! element ) return null;
-			const parts: string[] = [];
-			for ( let node: Element | null = element; node && node !== document.body; node = node.parentElement ) {
-				const siblings = Array.from( node.parentElement!.children ).filter( sibling => sibling.tagName === node!.tagName );
-				parts.unshift( `${ node.tagName.toLowerCase() }:nth-of-type(${ siblings.indexOf( node ) + 1 })` );
-			}
-			return { selector: `body > ${ parts.join( ' > ' ) }`, value: ( element as HTMLInputElement ).value };
+			return { selector: window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ' }), value: ( element as HTMLInputElement ).value };
 		}, options.skip ?? '' );
 		if ( orphan ) results.push( { status: 'no-dialog', kind: 'typed-search', trigger: { selector: orphan.selector, tag: 'input', ariaHaspopup: '', dataBindings: {} }, error: 'No complete, unambiguous selectable collection relationship was established' } );
 		return results;
@@ -248,11 +245,6 @@ async function associatedField( page: Page, targetSelector: string, triggerSelec
 		scored.sort( ( first, second ) => second.depth - first.depth );
 		const element = scored[ 0 ]?.element;
 		if ( ! element ) return null;
-		const parts: string[] = [];
-		for ( let node: Element | null = element; node && node !== document.body; node = node.parentElement ) {
-			const siblings = Array.from( node.parentElement!.children ).filter( sibling => sibling.tagName === node!.tagName );
-			parts.unshift( `${ node.tagName.toLowerCase() }:nth-of-type(${ siblings.indexOf( node ) + 1 })` );
-		}
-		return { selector: `body > ${ parts.join( ' > ' ) }`, value: element.value };
+		return { selector: window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ' }), value: element.value };
 	}, { targetSelector, triggerSelectors, skip } );
 }

@@ -432,8 +432,7 @@ export async function extractWixPage(
       content = gallery.content;
       qualityScore = 'low';
     }
-    // Backfill a title/description into meta if the live read came up empty,
-    // so the WXR item gets a real title instead of the URL slug.
+    // Use the gallery title when the live page has no title metadata.
     if (!browserData.meta.title && !browserData.meta.ogTitle && gallery.title) {
       browserData.meta.ogTitle = gallery.title;
     }

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
-import { resolveStudioRoot, resolveOutputBase, siteOutputDir } from './paths.js';
+import { resolveOutputBase, siteOutputDir } from './paths.js';
 
 const ENV_KEYS = ['STUDIO_SITES_DIR', 'DLA_OUTPUT_DIR'] as const;
 let saved: Record<string, string | undefined>;
@@ -15,16 +15,6 @@ afterEach(() => {
     if (saved[k] === undefined) delete process.env[k];
     else process.env[k] = saved[k];
   }
-});
-
-describe('resolveStudioRoot', () => {
-  it('defaults to ~/Studio', () => {
-    expect(resolveStudioRoot()).toBe(join(homedir(), 'Studio'));
-  });
-  it('honors STUDIO_SITES_DIR', () => {
-    process.env.STUDIO_SITES_DIR = '/tmp/custom-studio';
-    expect(resolveStudioRoot()).toBe('/tmp/custom-studio');
-  });
 });
 
 describe('resolveOutputBase', () => {

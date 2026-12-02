@@ -9,7 +9,7 @@
 // the contract without pulling in adapter internals.
 import type { LiberationHooks } from '../adapters/page-actions.js';
 import type { CapabilityRule } from '../lib/inspect-rendered.js';
-import type { TemplateStyleNormalization } from '../lib/template-groups.js';
+import type { TemplateStyleNormalization } from '../lib/template-grouping/index.js';
 import type { HttpAcquisitionProfile } from './acquisition.js';
 
 /** Regex matched against the entire hostname only (never path or query). */
@@ -105,7 +105,7 @@ export interface Platform {
 	templateStyleNormalization?: TemplateStyleNormalization;
 	/** Adapter-owned declared template identity, independent of variable item markup.
 	 * Unknown documents return undefined and retain the generic fingerprint. */
-	templateIdentity?: import('../lib/template-groups.js').TemplateIdentity;
+	templateIdentity?: import('../lib/template-grouping/index.js').TemplateIdentity;
 
 	/** Asset-loader or bookkeeping attribute names (case-insensitive) ignored only by
 	 * rendered-content route alias proofs. Never declare attributes carrying page content. */
@@ -135,7 +135,7 @@ export interface PlatformEntryResolver {
 
 /** One content item a platform publishes as structured data. */
 export interface StructuredContentEntry {
-	/** Optional provider-neutral generic/products/v1 data; image URLs are localized by capture/export. */
+	/** Optional portable generic/products/v1 row (WooCommerce-named fields, see product-row.ts); image URLs are localized by capture/export. */
 	product?: import('../lib/product-row.js').ProductRow;
 	permalink: string;
 	/** Source slug from the permalink; the export keeps it as the item's slug. */
@@ -152,8 +152,30 @@ export interface StructuredContentEntry {
 	image?: string;
 }
 
+/** A catalog category's trail of names, root first, and the source route that lists it. */
+export interface CatalogCategory {
+	path: string[];
+	source_route: string;
+}
+
+/** A storefront page the source serves at its own route and the destination store provides natively. */
+export interface StorePage {
+	role: 'cart' | 'account';
+	route: string;
+}
+
+/** A catalog brand's name and the source route that lists its products. */
+export interface CatalogBrand {
+	name: string;
+	source_route: string;
+}
+
 export interface StructuredContentEnumeration {
 	entries: StructuredContentEntry[];
+	/** Every catalog category the source lists, including those without captured pages. */
+	categories?: CatalogCategory[];
+	/** Every catalog brand a product names with its listing route. */
+	brands?: CatalogBrand[];
 	diagnostics: Array< { code: string; url: string; reason: string } >;
 }
 
@@ -184,10 +206,13 @@ export interface StructuredContentSource {
 	 * shape; members of a singleton shape use ordinary acquisition.
 	 */
 	memberShape?( entry: StructuredContentEntry ): string | undefined;
-	/** The source URL of a term's archive. */
-	termArchiveUrl( term: string, sourceUrl: string ): string;
+	/** The source URL of a term's archive. `url` is the permalink of an entry
+	 * carrying the term, so the archive follows that entry's collection. */
+	termArchiveUrl( term: string, url: string ): string;
 	/** The term named by a term-archive URL, or undefined for other routes. */
 	termName( url: string ): string | undefined;
+	/** Storefront pages (cart, account) at platform routes capture never visits. */
+	storePages?: StorePage[];
 }
 
 /** Serializable, segment-bounded route ownership; query strings retain document identity. */

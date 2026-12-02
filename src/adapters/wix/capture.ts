@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../../lib/browser-kit/page-helpers.js';
 // src/adapters/wix/capture.ts
 //
 // Wix-specific capture knowledge. None of this belongs in the shared capture
@@ -17,6 +18,7 @@ import { portWixRuntimeEmbeds, WIX_AI_ASSISTANT_LAYER, WIX_CHAT_LAUNCHER_LAYER }
 import { portWixVideoPlayers, portWixBackgroundVideos } from './video.js';
 import { normalizeWixImageGeometry, normalizeWixImageSources, restoreWixBlurredImageSources } from './image-geometry.js';
 import { normalizeWixGalleryStrips } from './gallery-strip-geometry.js';
+import { staticWixRepeaters } from './repeater-grid.js';
 
 /**
  * The Wix Blog per-post counters (views, comments). The server document holds
@@ -174,6 +176,19 @@ async function wixScrollSweep( settleTail: boolean ): Promise< void > {
 	}
 	window.scrollTo( { top: 0, left: 0, behavior: 'instant' } );
 	if ( settleTail ) await new Promise( ( resolve ) => setTimeout( resolve, 500 ) );
+}
+
+/**
+ * In-page: classic Wix's keyboard-focusable More control declares a popup but
+ * omits its button role and uses the legacy "true" menu alias. Expose that
+ * platform contract to the generic interaction observer without opening the
+ * panel or inventing an expanded/readiness state.
+ */
+function exposeWixMoreControl(): void {
+	for ( const trigger of document.querySelectorAll( 'li[id$="__more__"] [data-testid="linkElement"][aria-haspopup="true"][tabindex]' ) ) {
+		if ( ! trigger.hasAttribute( 'role' ) ) trigger.setAttribute( 'role', 'button' );
+		trigger.setAttribute( 'aria-haspopup', 'menu' );
+	}
 }
 
 /**
@@ -434,11 +449,7 @@ async function openCollapsedMenu( page: Page, linkIndex: number ): Promise< bool
 		const navigation = link?.closest( 'nav,[role="navigation"],[data-hook="menu-root"]' );
 		if ( ! navigation ) return -1;
 		const buttons = [ ...document.querySelectorAll< HTMLButtonElement >( 'button' ) ];
-		const visible = buttons.filter( ( button ) => {
-			const rect = button.getBoundingClientRect();
-			const style = getComputedStyle( button );
-			return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.opacity !== '0';
-		} );
+		const visible = buttons.filter( button => window.__dlaPage.visible( button, { display: false, opacity: 'not-zero-string' } ) );
 		const disclosure = visible.find( ( button ) => {
 			if ( ! [ 'false', 'true' ].includes( button.getAttribute( 'aria-expanded' ) ?? '' ) ) return false;
 			const controls = ( button.getAttribute( 'aria-controls' ) ?? '' ).split( /\s+/ )
@@ -467,11 +478,7 @@ async function openCollapsedMenu( page: Page, linkIndex: number ): Promise< bool
 			}
 			await page.waitForFunction(
 				() => [ ...document.querySelectorAll< HTMLElement >( '[data-blocks-engine-capture-anchor-menu] a' ) ].some(
-					( link ) => {
-						const rect = link.getBoundingClientRect();
-						const style = getComputedStyle( link );
-						return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.opacity !== '0';
-					}
+					link => window.__dlaPage.visible( link, { display: false, opacity: 'not-zero-string' } )
 				),
 				undefined,
 				{ timeout: WIX_ANCHOR_SCROLL_MAX_MILLISECONDS }
@@ -675,6 +682,24 @@ export const WIX_PROBE_EXCLUSIONS = [
 ] as const;
 
 /**
+ * The hydrated Blog comments widget, at the slot where the server document
+ * carries `[data-hook="comments-section-placeholder"]`: the runtime replaces
+ * the placeholder with this wrapper when it mounts the widget.
+ */
+const WIX_COMMENTS_MOUNT = 'div:has(> section > div > [data-hook="tpa-components-provider"] > [data-hook~="wc-root"])';
+
+/**
+ * The menu's screen-reader hint ("Use tab to navigate through the menu
+ * items.") is removed before capture, but the menu runtime renders it again
+ * whenever it rerenders, so only some serializations carry it.
+ */
+const WIX_MENU_A11Y_INDICATION = /<([a-z]+)\b[^>]*\sid="[^"]*-hiddenA11ySubMenuIndication"[^>]*>[^<]*<\/\1>/gi;
+
+function withoutWixMenuA11yIndication( html: string ): string {
+	return html.includes( '-hiddenA11ySubMenuIndication' ) ? html.replace( WIX_MENU_A11Y_INDICATION, '' ) : html;
+}
+
+/**
  * Install a ported gallery slideshow in its Wix component host (in-page).
  * The host may itself be the `<wix-iframe>` platform wrapper; it is then
  * replaced by a plain element keeping its id/class, so the component's sizing
@@ -717,13 +742,18 @@ export const capture: LiberationHooks = {
 	},
 	probeExclusions: WIX_PROBE_EXCLUSIONS,
 	// Hydrated blog engagement controls; authored tags and share links stay strict.
-	runtimeWidgetSelectors: [ '[data-hook="post-main-actions__stats"]', '[data-hook="post-stats"]', '[data-hook="post-footer"] > .wChIrD' ],
+	// The comments widget mounts in the server's placeholder slot, or not yet:
+	// either form is the same island at that position.
+	runtimeWidgetSelectors: [
+		'[data-hook="post-main-actions__stats"]', '[data-hook="post-stats"]', '[data-hook="post-footer"] > .wChIrD',
+		'[data-hook="comments-section-placeholder"]', WIX_COMMENTS_MOUNT,
+	],
 	documentSelection: wixDocumentSelection,
 	additionalProfiles: wixAdditionalProfiles,
 	referenceWidths: [ 390, 768, 1440 ],
   resolveClientRedirect: resolveEventFormRedirect,
   rewriteDerivedMedia: rewriteWixDerivedMedia,
-  canonicalizeHtml: ( html, document ) => canonicalizeWixCapturedHtml( restoreWixBlurredImageSources( preserveWixCollections( html ) ), document ),
+  canonicalizeHtml: ( html, document ) => canonicalizeWixCapturedHtml( restoreWixBlurredImageSources( preserveWixCollections( withoutWixMenuA11yIndication( html ) ) ), document ),
   cleanupRules: [
     // Wix publishes the measured height of its own banner into these, and its
     // layout reads them from the sticky header, the page root and the pinned
@@ -757,19 +787,11 @@ export const capture: LiberationHooks = {
 	 * fragment and leave a real target behind.
 	 */
 	prepare: async ( page, ctx ) => {
+		await ensurePageHelpers(page);
 		// Keep the runtime-owned overflow control and resting link visibility.
 		// Generic interaction capture observes its panel after baseline artifacts
 		// are complete and portable dialog wiring replays that observed state.
-		await page.evaluate( () => {
-			// Classic Wix's keyboard-focusable More control declares a popup but
-			// omits its button role and uses the legacy "true" menu alias. Expose
-			// that platform contract to the generic interaction observer without
-			// opening the panel or inventing an expanded/readiness state.
-			for ( const trigger of document.querySelectorAll( 'li[id$="__more__"] [data-testid="linkElement"][aria-haspopup="true"][tabindex]' ) ) {
-				if ( ! trigger.hasAttribute( 'role' ) ) trigger.setAttribute( 'role', 'button' );
-				trigger.setAttribute( 'aria-haspopup', 'menu' );
-			}
-		} );
+		await page.evaluate( exposeWixMoreControl );
 		let collected = await page.evaluate( collectWixAnchorFragments, WIX_CAPTURE_CHROME_SELECTOR );
 		if ( collected.needsRuntimeResolution ) {
 			// Wix only wires some section navigation after its scroll-reactive
@@ -815,7 +837,7 @@ export const capture: LiberationHooks = {
 					}
 				};
 				const links = [ ...document.querySelectorAll< HTMLAnchorElement >(
-					`a[data-blocks-engine-capture-anchor-fragment="${ CSS.escape( fragment ) }"]`
+					`a[data-blocks-engine-capture-anchor-fragment="${ window.__dlaPage.cssEscape( fragment ) }"]`
 				) ].filter( samePage );
 				const markUnresolved = ( reason: string ) => {
 					for ( const link of links ) link.dataset.blocksEngineCaptureAnchorUnresolved = reason;
@@ -885,12 +907,12 @@ export const capture: LiberationHooks = {
 			if ( trigger.menu && ( await openCollapsedMenu( page, trigger.index ) ) ) {
 				// Re-read intent from fresh nodes: Wix may use a page href plus data-anchor.
 				await page.evaluate( collectWixAnchorFragments, WIX_CAPTURE_CHROME_SELECTOR );
-				const escaped = await page.evaluate( ( fragment ) => CSS.escape( fragment ), fragment );
+				const escaped = await page.evaluate( ( fragment ) => window.__dlaPage.cssEscape( fragment ), fragment );
 				link = page.locator( `[data-blocks-engine-capture-anchor-menu] a[data-blocks-engine-capture-anchor-fragment="${ escaped }"]` ).filter( { visible: true } ).first();
 			} else if ( trigger.menu ) {
 				await page.evaluate( ( fragment ) => {
 					for ( const anchor of document.querySelectorAll< HTMLAnchorElement >(
-						`a[data-blocks-engine-capture-anchor-fragment="${ CSS.escape( fragment ) }"]`
+						`a[data-blocks-engine-capture-anchor-fragment="${ window.__dlaPage.cssEscape( fragment ) }"]`
 					) ) {
 						anchor.dataset.blocksEngineCaptureAnchorUnresolved = 'no rendered fragment trigger';
 					}
@@ -910,7 +932,7 @@ export const capture: LiberationHooks = {
 				if ( trigger.menu ) await closeOpenedMenu( page );
 				await page.evaluate( ( fragment ) => {
 					for ( const anchor of document.querySelectorAll< HTMLAnchorElement >(
-						`a[data-blocks-engine-capture-anchor-fragment="${ CSS.escape( fragment ) }"]`
+						`a[data-blocks-engine-capture-anchor-fragment="${ window.__dlaPage.cssEscape( fragment ) }"]`
 					) ) {
 						anchor.dataset.blocksEngineCaptureAnchorUnresolved = 'runtime trigger click failed';
 					}
@@ -931,7 +953,7 @@ export const capture: LiberationHooks = {
 				} );
 				return page.evaluate( ( { fragment, initialScroll, moved } ) => {
 				const links = [ ...document.querySelectorAll< HTMLAnchorElement >(
-					`a[data-blocks-engine-capture-anchor-fragment="${ CSS.escape( fragment ) }"]`
+					`a[data-blocks-engine-capture-anchor-fragment="${ window.__dlaPage.cssEscape( fragment ) }"]`
 				) ].filter( ( link ) => {
 					try {
 						return new URL( link.href, location.href ).pathname === location.pathname;
@@ -1021,9 +1043,8 @@ export const capture: LiberationHooks = {
 					try {
 						const isVisible = () => link.evaluate( ( element ) => {
 							const rect = element.getBoundingClientRect();
-							const style = getComputedStyle( element );
-							return rect.width > 0 && rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight &&
-								rect.left >= 0 && rect.right <= innerWidth && style.visibility !== 'hidden' && style.opacity !== '0';
+							return rect.top >= 0 && rect.bottom <= innerHeight && rect.left >= 0 && rect.right <= innerWidth &&
+								window.__dlaPage.visible( element, { display: false, opacity: 'not-zero-string' }, { rect } );
 						} );
 						let visible = await isVisible();
 						if ( ! visible ) {
@@ -1123,6 +1144,9 @@ export const capture: LiberationHooks = {
 	 * DOM that is about to be frozen so a late-hydrated widget is not lost.
 	 */
 	beforeSerialize: async ( page, ctx ) => {
+		// Card lists placed by a resize script become a static grid before the
+		// width sweep, so it has no offsets to learn (see repeater-grid.ts).
+		await staticWixRepeaters( page ).catch( () => 0 );
 		await revealAndCollectWixSlideshows( page, ctx.serverHtml );
 		// A slide is snapshotted as soon as it mounts, often still on its
 		// blurred placeholder, so its declared source is supplied again here.
@@ -1155,6 +1179,11 @@ export const capture: LiberationHooks = {
 			...WIX_MEMBER_LOGIN, memberPaths: wixMemberPaths( ctx.url ),
 			attribute: MEMBER_LOGIN_ATTRIBUTE, classPrefix: MEMBER_LOGIN_CLASS_PREFIX,
 		} ).catch( () => 0 );
+		// A scroll-driven rerender replaces the menu `prepare` marked: its More
+		// control role, cross-route anchor intent and removed screen-reader
+		// chrome revert in some captures only. Mark the menu about to be frozen.
+		await page.evaluate( exposeWixMoreControl ).catch( () => undefined );
+		await page.evaluate( collectWixAnchorFragments, WIX_CAPTURE_CHROME_SELECTOR ).catch( () => undefined );
 	},
 
 	/**

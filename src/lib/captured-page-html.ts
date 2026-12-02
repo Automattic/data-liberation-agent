@@ -48,6 +48,9 @@ export const RUNTIME_OWNED_REGIONS_EVIDENCE_KEY = 'runtime-owned-regions';
 export const THIRD_PARTY_RUNTIME_REGION_MARKED = 'third_party_runtime_region_marked';
 const MAX_RUNTIME_OWNED_REGIONS = 32;
 const MAX_RUNTIME_OWNER_DATA_ATTRIBUTES = 32;
+const RUNTIME_STAMP_ATTRIBUTES = [ 'siq_id' ];
+const INLINE_HIDDEN_STYLE = /(?:^|;)\s*visibility\s*:\s*hidden\s*(?:!important\s*)?(?:;|$)/i;
+const RENDERED_CONTENT = 'img,svg,picture,video,audio,iframe,canvas,object,embed,input,select,textarea,button';
 const MAX_RUNTIME_OWNER_DATA_VALUE = 1024;
 
 export interface RuntimeOwnedRegion {
@@ -129,8 +132,10 @@ export function renderedHtml( html: string ): string {
 		const node = $( element );
 		const rendered = node.clone();
 		rendered.find( 'script,style,noscript' ).remove();
+		// Inline SVG is drawn content: icon rows (payment marks, badges) carry
+		// no text yet render in the source.
 		if (
-			rendered.find( 'img,video,audio,iframe,form,input,button,a[href]' ).length > 0 ||
+			rendered.find( 'img,svg,video,audio,iframe,form,input,button,a[href]' ).length > 0 ||
 			rendered.text().trim() !== ''
 		)
 			return;
@@ -311,6 +316,25 @@ export function safeCapturedPageHtml( html: string, embeddedSources: ReadonlySet
 		}
 	} );
 	const formActionDiagnostics = new Map< string, { code: string; reason: string } >();
+	// Runtime residue that renders nothing: a third-party runtime's random
+	// per-load stamp (Zoho SalesIQ's `siq_id="autopick_…"` on every form) and a
+	// style attribute a script emptied. Left in place, either makes one page's
+	// copy of shared chrome differ from the next.
+	$( `[${ RUNTIME_STAMP_ATTRIBUTES.join( '],[' ) }]` ).each( ( _index, element ) => {
+		for ( const attribute of RUNTIME_STAMP_ATTRIBUTES ) $( element ).removeAttr( attribute );
+	} );
+	$( '[style]' ).each( ( _index, element ) => {
+		if ( ( $( element ).attr( 'style' ) ?? '' ).trim() === '' ) $( element ).removeAttr( 'style' );
+	} );
+	// A runtime's empty, inline-hidden container (a challenge or tooltip host
+	// parked off screen until a script fills it) renders nothing, yet appears
+	// only on the routes that loaded that runtime. Without an id a script
+	// could mount into, it is residue and goes.
+	$( '[style]' ).each( ( _index, element ) => {
+		const node = $( element );
+		if ( ! INLINE_HIDDEN_STYLE.test( node.attr( 'style' ) ?? '' ) || node.is( '[id]' ) || node.find( `[id],${ RENDERED_CONTENT }` ).length > 0 || node.text().trim() !== '' ) return;
+		node.remove();
+	} );
 	$( '*' ).each( ( _index, element ) => {
 		const node = $( element );
 		for ( const [ attribute, rawValue ] of Object.entries(

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { templateFingerprint } from '../../lib/template-groups.js';
+import { templateFingerprint } from '../../lib/template-grouping/index.js';
 import { squarespaceAdapter } from './index.js';
 
 it( 'ignores only complete scroll-animation state tokens in template fingerprints', () => {

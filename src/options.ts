@@ -1,10 +1,10 @@
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { parseDurationMs } from './lib/duration.js';
 import { resolveOutputBase } from './lib/paths.js';
+import { packageMetadata } from './package-metadata.js';
 
-export const version = (createRequire(import.meta.url)('../package.json') as { version: string }).version;
+export const version = packageMetadata()!.version;
 export type Verb = 'liberate' | 'inspect' | 'compare' | 'publish';
 type Kind = 'string' | 'boolean' | 'integer' | 'duration' | 'count' | 'json' | 'strings';
 export interface OptionDescriptor {
@@ -43,7 +43,10 @@ export const options: Record<Verb, OptionDescriptor[]> = {
     boolean('checkpoint', 'checkpoint', 'Defer export while time-budget-skipped routes remain; resume into the same directory.'),
     boolean('screenshots', 'screenshots', 'Also capture full-page and scrolled PNG screenshots.'),
     { ...boolean('serve', 'serve', 'Keep a local server running until interrupted. Otherwise liberation writes the site and exits.'), surfaces: ['cli'] },
+    { ...boolean('json', 'json', 'Write one JSON result object to stdout and human lines to stderr. Not with --serve or --checkpoint.'), surfaces: ['cli'] },
+    { key: 'progress', flag: 'progress', type: 'string', enum: ['json'], metavar: 'format', surfaces: ['cli'], help: 'json: write progress events as NDJSON lines ({"phase","current","total","url"}) to stderr.' },
     { key: 'learnFluid', flag: 'no-learn-fluid', type: 'boolean', invert: true, default: true, help: 'Skip the width sweep and freeze the layout at one width. Learning is on by default.' },
+    { key: 'producerPackage', flag: 'producer-package', type: 'string', metavar: 'url', help: 'Release package or asset URL this tool came from; recorded as producer.package in capture-receipt.json.' },
     { key: 'referenceSample', flag: 'reference-sample', type: 'count', min: 1, help: 'Freeze baseline reference evidence for n sampled routes (default 1: homepage), or all. Unsampled routes remain uncompared scope.' },
     duration('timeBudgetMs', 'time-budget', 'Stop starting routes and export when this much time passes, e.g. 13m, 780s (bare numbers are ms). Default: 17m unless --route-limit is set. Browser only; leave post-capture headroom.'),
     duration('routeDeadlineMs', 'route-deadline', 'Bound each route, e.g. 30s; optional probes get smaller budgets within this deadline.'),

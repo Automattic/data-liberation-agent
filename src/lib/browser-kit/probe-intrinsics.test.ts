@@ -47,6 +47,7 @@ it('protects page, locator and retained-handle probes across navigation', async 
   try {
     await page.goto(url);
     expect(await page.evaluate(() => typeof window.Number.parseFloat)).toBe('undefined');
+    expect(await page.locator('.box').evaluate(node => window.__dlaPage.visible(node, { opacity: 'own' }))).toBe(true);
     expect(await page.evaluate(() => Number.parseFloat('12.5'))).toBe(12.5);
     expect(await page.evaluate(() => JSON.stringify(Object.keys({ a: 1 })))).toBe('["a"]');
     expect(await page.evaluate(() => Array.from([1, 2]).filter(Number.isFinite))).toEqual([1, 2]);
@@ -66,6 +67,7 @@ it('protects page, locator and retained-handle probes across navigation', async 
     expect(timelines.failures).toEqual([]);
     expect(await page.locator('.box > div').evaluateAll(nodes => nodes.map(node => Number.isFinite(node.getBoundingClientRect().width)))).toEqual([true, true, true]);
     await page.goto(url + '/next');
+    expect(await page.evaluate(() => typeof window.__dlaPage.selectorPath)).toBe('function');
     expect(await page.evaluate(() => Number.isFinite(Number.parseFloat('1')))).toBe(true);
     expect(await page.evaluate(() => window.Number.name)).toBe('Number');
     expect(errors).toEqual([]);

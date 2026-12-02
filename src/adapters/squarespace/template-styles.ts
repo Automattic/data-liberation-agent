@@ -1,6 +1,6 @@
 import postcss, { type ChildNode } from 'postcss';
 import selectorParser from 'postcss-selector-parser';
-import type { TemplateStyleBlock, TemplateStyleNormalization } from '../../lib/template-groups.js';
+import type { TemplateStyleBlock, TemplateStyleNormalization } from '../../lib/template-grouping/index.js';
 
 /** Only discard anonymous CSS when every selector is confined to a content block. */
 function isBlockScoped( text: string ): boolean {

@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node
 import { incompleteDeviceDocument } from '../responsive-assembly.js';
 import { join } from 'node:path';
 import { resolveDocumentReferences } from '../document-resource-base.js';
-import { parseSrcset, isSrcsetShaped } from '../srcset.js';
+import { CURRENT_SOURCE_ATTRIBUTE, parseSrcset, isSrcsetShaped } from '../srcset.js';
 import { SOURCE_SUBFRAME_RUNTIME_ERROR, watchSourceRuntimeErrors } from '../source-readiness.js';
 import { forgetSourceDocument, getSourceResponse } from '../browser-kit/source-traffic.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
@@ -72,6 +72,16 @@ function linkedAliasMap( aliases?: readonly import('../route-aliases.js').Canoni
 		try { map.set( documentRequestUrl( url ), documentRequestUrl( canonicalUrl ) ); } catch { /* An unparseable record cannot satisfy any link. */ }
 	}
 	return map;
+}
+
+/** Build linked admission alongside route admission from the same capture window. */
+export function createLinkedFrontier( opts: Pick< ScreenshotOpts, 'linkedPages' | 'limit' | 'routeScope' | 'linkedCanonicalAliases' | 'primaryUrl' | 'runtimePaths' | 'timeBudget' >, startTime: number ): LinkedFrontier | undefined {
+	return opts.linkedPages ? new LinkedFrontier( {
+		...opts.linkedPages,
+		timeoutMs: opts.linkedPages.timeoutMs ?? ( opts.timeBudget ? Math.max( 0, opts.timeBudget.admitUntil - startTime ) : undefined ),
+		capturePageLimit: opts.limit !== undefined && opts.limit >= 0 ? opts.limit : undefined,
+	}, startTime, opts.routeScope, linkedAliasMap( opts.linkedCanonicalAliases ), opts.linkedCanonicalAliases ?? [],
+		opts.primaryUrl ? { sourceUrl: opts.primaryUrl, runtimePaths: opts.runtimePaths } : undefined ) : undefined;
 }
 
 const ANALYSIS_SAMPLE_LIMIT = 1;
@@ -326,7 +336,7 @@ export async function capturePageHtml( page: Page, diagnostics?: ProfileDiagnost
 		// The installed source cleanup sweeps first, in this same task: the
 		// settle and media waits above give the source time to mount a widget
 		// after the last sweep, and no source script runs between these two.
-		const result = await page.evaluate( async ( { normalizeDocumentSource, boxTreeSource, boxTreeProperties, captureBoxes, stampSource, nodeIdAttribute, observeControlSource, controlAttribute, portMapsSource, mapHostSource, iframeEvidenceAttributes, scaffoldingSource, shadowSource, parseSrcsetSource, srcsetShapedSource, initialScrollClassAttribute } ) => {
+		const result = await page.evaluate( async ( { normalizeDocumentSource, boxTreeSource, boxTreeProperties, captureBoxes, stampSource, nodeIdAttribute, observeControlSource, controlAttribute, portMapsSource, mapHostSource, iframeEvidenceAttributes, scaffoldingSource, shadowSource, parseSrcsetSource, srcsetShapedSource, initialScrollClassAttribute, currentSourceAttribute } ) => {
 			( window as unknown as { __dlaCleanup?: { sweep: () => void } } ).__dlaCleanup?.sweep();
 			// Entrance poses are read in the serializing task, under the motion hold:
 			// read any earlier, an autoplaying slide can rotate out of the pose it
@@ -355,6 +365,8 @@ export async function capturePageHtml( page: Page, diagnostics?: ProfileDiagnost
 				);
 			};
 			const restoredImages: Array< { image: HTMLImageElement; previous: string | null } > = [];
+			// Images whose rendered-source evidence is written for this serialization only.
+			const currentSourceImages: Array< { image: HTMLImageElement; previous: string | null } > = [];
 			const restoredAspectRatios: Array< { image: HTMLImageElement; previous: string; priority: string } > = [];
 			const restoredBackgrounds: Array< { element: HTMLElement; previous: string | null; classes: string | null; status: string | null } > = [];
 			const placeholderGif = /^data:image\/gif;base64,R0lGODlhAQAB/i;
@@ -396,6 +408,25 @@ export async function capturePageHtml( page: Page, diagnostics?: ProfileDiagnost
 			// srcset). outerHTML keeps the attribute, so write the loaded URL
 			// immediately before serializing, then put the live attribute back.
 			for ( const image of document.querySelectorAll( 'img' ) ) {
+				// An art-directed <picture> selects among its <source>s per viewport.
+				// Record which file this viewport rendered, in the authored spelling
+				// of the matching candidate, so export localizes it like that
+				// candidate and a consumer can tell which source this copy showed.
+				const picture = image.closest( 'picture' );
+				const renderedSource = picture?.querySelector( 'source' ) ? durableImageUrl( image.currentSrc ) : '';
+				if ( renderedSource || image.hasAttribute( currentSourceAttribute ) ) {
+					currentSourceImages.push( { image, previous: image.getAttribute( currentSourceAttribute ) } );
+					image.removeAttribute( currentSourceAttribute );
+				}
+				if ( renderedSource ) {
+					const authored = [
+						image.getAttribute( 'src' ) ?? '',
+						...srcsetCandidates( image.getAttribute( 'srcset' ) ?? '' ).map( ( candidate ) => candidate.url ),
+						...Array.from( picture!.querySelectorAll( 'source[srcset]' ) ).flatMap( ( source ) =>
+							srcsetCandidates( source.getAttribute( 'srcset' ) ?? '' ).map( ( candidate ) => candidate.url ) ),
+					].find( ( candidate ) => durableImageUrl( candidate ) === renderedSource );
+					image.setAttribute( currentSourceAttribute, authored?.trim() || renderedSource );
+				}
 				// Responsive image components often put the rendered ratio on the
 				// image's owning layer through a custom property. Keep that computed
 				// contract in the static artifact: the source stylesheet/runtime may
@@ -618,6 +649,10 @@ export async function capturePageHtml( page: Page, diagnostics?: ProfileDiagnost
 			} finally {
 				restoreParagraphDescendants();
 				for ( const boundary of textBoundaries ) boundary.remove();
+				for ( const { image, previous } of currentSourceImages ) {
+					if ( previous === null ) image.removeAttribute( currentSourceAttribute );
+					else image.setAttribute( currentSourceAttribute, previous );
+				}
 				for ( const { image, previous } of restoredImages.reverse() ) {
 					if ( previous === null ) image.removeAttribute( 'src' );
 					else image.setAttribute( 'src', previous );
@@ -636,7 +671,7 @@ export async function capturePageHtml( page: Page, diagnostics?: ProfileDiagnost
 				}
 				for ( const { element, parent, next } of detached.reverse() ) parent.insertBefore( element, next );
 			}
-		}, { normalizeDocumentSource: normalizeRetainedDocument.toString(), boxTreeSource: observeBoxTree.toString(), boxTreeProperties: BOX_TREE_STYLES, captureBoxes: Boolean(onBoxTree), stampSource: assignNodeIds.toString(), nodeIdAttribute: NODE_ID_ATTRIBUTE, initialScrollClassAttribute: INITIAL_SCROLL_CLASS_ATTRIBUTE, observeControlSource: observeNativeControlState.toString(), controlAttribute: NATIVE_CONTROL_STATE_ATTRIBUTE, portMapsSource: portRenderedGoogleMaps.toString(), mapHostSource: isGoogleMapHost.toString(), iframeEvidenceAttributes, scaffoldingSource: cleanPortableScaffolding.toString(), shadowSource: portStaticShadowContent.toString(), parseSrcsetSource: parseSrcset.toString(), srcsetShapedSource: isSrcsetShaped.toString() } );
+		}, { normalizeDocumentSource: normalizeRetainedDocument.toString(), boxTreeSource: observeBoxTree.toString(), boxTreeProperties: BOX_TREE_STYLES, captureBoxes: Boolean(onBoxTree), stampSource: assignNodeIds.toString(), nodeIdAttribute: NODE_ID_ATTRIBUTE, initialScrollClassAttribute: INITIAL_SCROLL_CLASS_ATTRIBUTE, observeControlSource: observeNativeControlState.toString(), controlAttribute: NATIVE_CONTROL_STATE_ATTRIBUTE, portMapsSource: portRenderedGoogleMaps.toString(), mapHostSource: isGoogleMapHost.toString(), iframeEvidenceAttributes, scaffoldingSource: cleanPortableScaffolding.toString(), shadowSource: portStaticShadowContent.toString(), parseSrcsetSource: parseSrcset.toString(), srcsetShapedSource: isSrcsetShaped.toString(), currentSourceAttribute: CURRENT_SOURCE_ATTRIBUTE } );
 		if ( onPainted ) onPainted( await readPaintState( page ) );
 		onBoxTree?.(result.boxNodes);
 		diagnostics?.push( ...result.findings );
@@ -654,53 +689,7 @@ export async function capturePageHtml( page: Page, diagnostics?: ProfileDiagnost
 	}
 }
 
-export function geometryCandidateIsSafe( candidate: {
-	tag: string;
-	attributes: Record< string, string >;
-	runtimeSources: string[];
-} ): boolean {
-	const tag = candidate.tag.toLowerCase();
-	if ( /^(?:article|aside|footer|form|header|main|nav|section)$/.test( tag ) ) return false;
-	const identity = `${ candidate.attributes.class ?? '' } ${ candidate.attributes.id ?? '' }`;
-	if (
-		/(?:^|[^a-z0-9])(?:band|carousel|loop|marquee|mask|rail|scroller|slider|ticker|track|viewport)(?:[^a-z0-9]|$)/i.test(
-			identity
-		)
-	)
-		return false;
-	for ( const [ name, value ] of Object.entries( candidate.attributes ) ) {
-		const attribute = name.toLowerCase();
-		if (
-			/^on/.test( attribute ) ||
-			/^aria-/.test( attribute ) ||
-			/^(?:id|role|tabindex|contenteditable|action|method|name|for|href|type|disabled)$/.test(
-				attribute
-			)
-		)
-			return false;
-		const references =
-			attribute === 'id'
-				? [
-						`#${ value }`,
-						`getElementById(${ value }`,
-						`getElementById('${ value }`,
-						`getElementById("${ value }`,
-				  ]
-				: attribute === 'class'
-				? value
-						.split( /\s+/ )
-						.filter( Boolean )
-						.map( ( className ) => `.${ className }` )
-				: [ `[${ attribute }`, `${ attribute }=` ];
-		if (
-			references.some( ( reference ) =>
-				candidate.runtimeSources.some( ( source ) => source.includes( reference ) )
-			)
-		)
-			return false;
-	}
-	return true;
-}
+export { geometryCandidateIsSafe } from './layout-geometry-decisions.js';
 
 async function capturePerViewport( args: CapturePerViewportArgs ): Promise< void > {
 	const {
@@ -734,7 +723,7 @@ async function capturePerViewport( args: CapturePerViewportArgs ): Promise< void
 		return canonicalizeHtml ? canonicalizeInteractionReport( report, html => canonicalizeHtml( html, baseline.rawDocument ) ) : report;
 	};
 
-	resourceStore.observe( page );
+	resourceStore.observe( page, { profile: viewport.id } );
 	const sourceCrashes: string[] = [];
 	const sourceRuntime = args.observeSource ? await watchSourceRuntimeErrors( page ) : undefined;
 	if ( args.observeSource ) page.on( 'crash', () => sourceCrashes.push( 'source renderer crashed' ) );
@@ -1151,11 +1140,7 @@ export async function captureScreenshots( opts: ScreenshotOpts ): Promise< Scree
 	if ( typeof opts.limit === 'number' && opts.limit >= 0 ) {
 		urls = sampleUrlsByType( urls, opts.limit );
 	}
-	const frontier = opts.linkedPages ? new LinkedFrontier( {
-		...opts.linkedPages,
-		capturePageLimit: opts.limit !== undefined && opts.limit >= 0 ? opts.limit : undefined,
-	}, startTime, opts.routeScope, linkedAliasMap( opts.linkedCanonicalAliases ), opts.linkedCanonicalAliases ?? [],
-		opts.primaryUrl ? { sourceUrl: opts.primaryUrl, runtimePaths: opts.runtimePaths } : undefined ) : undefined;
+	const frontier = createLinkedFrontier( opts, startTime );
 	if (frontier) urls = [...new Set(urls.map(documentRequestUrl))].filter(url => frontier.admit(url, 0, startTime, 'inventory'));
 	// Under a time budget the entrypoint starts first, so the budget never skips it.
 	const budgetEntrypoint = opts.timeBudget ? urls.find( url => isSourceCaptureUrl( url, opts.primaryUrl ) ) ?? urls[ 0 ] : undefined;
@@ -1630,6 +1615,13 @@ export async function captureScreenshots( opts: ScreenshotOpts ): Promise< Scree
 			}
 		};
 		if ( ! force && existing?.html && existsSync( join( opts.outputDir, existing.html ) ) ) declareAdditional( readFileSync( join( opts.outputDir, existing.html ), 'utf8' ) );
+		const repairProfile = ( profile: Viewport, plan: ArtifactPlan, htmlPath: string, recapture: () => ArtifactPlan ): ArtifactPlan =>
+			! plan.captureHtml && ! plan.captureMobileHtml && opts.incompleteSavedProfile?.( url, profile, htmlPath ) ? recapture() : plan;
+		const desktop = routeProfiles.find( profile => profile.id === 'desktop' );
+		const mobile = routeProfiles.find( profile => profile.id === 'mobile' );
+		const forcedPlan = () => planArtifacts( { outputDir: opts.outputDir, slug, force: true, captureImages: opts.captureImages } );
+		if ( desktop ) effectivePlan.desktop = repairProfile( desktop, effectivePlan.desktop, effectivePlan.desktop.paths.html, () => forcedPlan().desktop );
+		if ( mobile ) effectivePlan.mobile = repairProfile( mobile, effectivePlan.mobile, effectivePlan.mobile.paths.htmlMobile, () => forcedPlan().mobile );
 		// A resumed run that reuses the desktop document instead of loading it.
 		const reusedDesktop = ! force && ! effectivePlan.desktop.needsLoad && Boolean( existing?.html ) && ! existing?.redirectedTo;
 		// A prior run found the phone identity sent to a separate mobile site;
@@ -1768,7 +1760,8 @@ export async function captureScreenshots( opts: ScreenshotOpts ): Promise< Scree
 			let contextOptions: BrowserContextOptions | undefined;
 
 			// Retry a crashed renderer, or a source app that crashed into its client
-			// error shell, in a fresh context once. A disconnected browser also needs
+			// error shell, or an empty linked desktop render, in a fresh context once.
+			// A disconnected browser also needs
 			// the shared relaunch before the retry.
 			for ( let crashRetry = false; ; crashRetry = true ) {
 				if ( routeRetired( url ) ) return undefined;
@@ -1826,6 +1819,7 @@ export async function captureScreenshots( opts: ScreenshotOpts ): Promise< Scree
 							sourceTraffic: { governors: opts.governors, sourceUrl: entryUrl, sourceTelemetry: opts.sourceTelemetry },
 							rootClassEvidence,
 							routeMotion,
+							requireNonEmptyDocument: ! isSourceCaptureUrl( url, opts.primaryUrl ?? urls[ 0 ] ),
 							absentDocument: isSourceCaptureUrl( url, opts.primaryUrl ?? urls[ 0 ] ) ? undefined : html => absentDocumentProbes.matches( url, html, async sibling => {
 								// Same identity and source-governed context, but never navigate the
 								// candidate itself or add the nonce to the discovery frontier.
@@ -1847,6 +1841,8 @@ export async function captureScreenshots( opts: ScreenshotOpts ): Promise< Scree
 							} ),
 							routeDeadlineMs,
 							routeRemainingMs: () => routeDeadlineMs ? Math.max( 1, routeDeadlineMs - ( Date.now() - routeStartedAt ) ) : 600_000,
+							// This profile and the ones still to load share what the route has left.
+							routeProfilesLeft: () => Math.max( 1, routeProfiles.filter( profile => ! mergedProfiles.has( profile.id ) && profilePlan( profile ).needsLoad ).length ),
 							probeOverrun: ms => probeOverruns.set( url, ( probeOverruns.get( url ) ?? 0 ) + ms ),
 							serverLinks: serverLinks.get( url ) ?? ( serverLinks.set( url, new Set() ), serverLinks.get( url )! ),
 							phases,
@@ -1893,6 +1889,7 @@ export async function captureScreenshots( opts: ScreenshotOpts ): Promise< Scree
 							canonicalQueryAlias: ! primaryRef || documentRequestUrl( url ) !== documentRequestUrl( primaryRef ),
 							beforeFluid: opts.beforeFluid,
 							beforeSerialize: opts.beforeSerialize,
+							restoreRuntimeEmoji: opts.restoreRuntimeEmoji,
 							observeSource: opts.observeSource,
 							...( url === urls[ 0 ] && viewport.id === 'desktop' ? { publishRenderedLinks: publishEntryLinks } : {} ),
 							...( opts.canonicalizeHtml ? { canonicalizeHtml: opts.canonicalizeHtml } : {} ),
@@ -1922,7 +1919,9 @@ export async function captureScreenshots( opts: ScreenshotOpts ): Promise< Scree
 							} };
 							for ( const diagnostic of profileDiagnostics ) sendLog( server, `[${ diagnostic.code }] ${ url } (${ viewport.id }): ${ diagnostic.reason }` );
 						}
-						if ( additional && profileEntry.redirectedTo ) throw new Error( `Source profile ${ viewport.id } redirected to another document; identity was not captured` );
+						// Additional profiles run after the built-in ones merge. Following
+						// the route's agreed alias is that alias, not a lost identity.
+						if ( additional && profileEntry.redirectedTo && profileEntry.redirectedTo !== entry.redirectedTo ) throw new Error( `Source profile ${ viewport.id } redirected to another document; identity was not captured` );
 					}
 				} catch ( err ) {
 					profileFailures.push( {
@@ -1984,11 +1983,12 @@ export async function captureScreenshots( opts: ScreenshotOpts ): Promise< Scree
 				if ( attemptBrowser.isConnected() ) {
 					const shellCrashed = profileFailures.slice( failuresBefore ).some( failure => failure.error.startsWith( CLIENT_ERROR_SHELL_FAILURE ) );
 					const stylesheetFailed = profileFailures.slice( failuresBefore ).some( failure => failure.error.startsWith( STYLESHEET_LOAD_FAILURE ) );
-					if ( ! rendererCrashed && ! shellCrashed && ! stylesheetFailed ) break;
+					const emptyRender = profileFailures.slice( failuresBefore ).some( failure => failure.error === 'rendered document is empty' );
+					if ( ! rendererCrashed && ! shellCrashed && ! stylesheetFailed && ! emptyRender ) break;
 					// The source governor retains Retry-After admission deadlines. Add
 					// the normal first-attempt backoff for failures it does not pace.
-					if ( stylesheetFailed ) await new Promise( resolve => setTimeout( resolve, 1000 ) );
-					sendLog( server, `[retry] ${ stylesheetFailed ? STYLESHEET_LOAD_FAILURE : rendererCrashed ? 'renderer crashed' : CLIENT_ERROR_SHELL_FAILURE } for ${ url } (${ viewport.id }); using a fresh context` );
+					if ( stylesheetFailed || emptyRender ) await new Promise( resolve => setTimeout( resolve, 1000 ) );
+					sendLog( server, `[retry] ${ emptyRender ? 'rendered document is empty' : stylesheetFailed ? STYLESHEET_LOAD_FAILURE : rendererCrashed ? 'renderer crashed' : CLIENT_ERROR_SHELL_FAILURE } for ${ url } (${ viewport.id }); using a fresh context` );
 				} else if ( ! ( await replaceCrashedBrowser( attemptBrowser ) ) ) break;
 				profileFailures.length = failuresBefore;
 				profileEntry.blockLosses = undefined;
@@ -2439,9 +2439,9 @@ export async function captureScreenshots( opts: ScreenshotOpts ): Promise< Scree
 	for (const origin of new Set(urls.map(url => new URL(url).origin))) {
 		const blocked = opts.governors?.forOrigin(origin).blockedClient;
 		const stats = opts.governors?.forOrigin(origin).stats();
-		if (stats?.learnedRateCeiling !== undefined) routeDiagnostics.push({ code: 'source_rate_ceiling_learned', url: origin, reason: (stats.throttleEpisodes ?? 1) > 1 ? `Source requests paced at ${stats.learnedRateCeiling} req/s for the rest of this capture after ${stats.throttleEpisodes} throttle episodes` : `Source requests paced at ${stats.learnedRateCeiling} req/s during one throttle episode${stats.rateCeilingActive ? ' (still open when browser capture ended)' : ', then recovered'}`, ...stats });
+		if (stats?.learnedRateCeiling !== undefined) routeDiagnostics.push({ code: 'source_rate_ceiling_learned', url: origin, scope: 'origin', reason: (stats.throttleEpisodes ?? 1) > 1 ? `Source requests paced at ${stats.learnedRateCeiling} req/s for the rest of this capture after ${stats.throttleEpisodes} throttle episodes` : `Source requests paced at ${stats.learnedRateCeiling} req/s during one throttle episode${stats.rateCeilingActive ? ' (still open when browser capture ended)' : ', then recovered'}`, ...stats });
 		if (blocked) {
-			routeDiagnostics.push({ code: blocked.code, url: origin, reason: blocked.message, ...blocked.evidence, stopReason: blocked.code });
+			routeDiagnostics.push({ code: blocked.code, url: origin, scope: 'origin', reason: blocked.message, ...blocked.evidence, stopReason: blocked.code });
 			for (const url of urls.filter(url => new URL(url).origin === origin && !reusedRoutes.has(url) && !manifest.getEntry(url)?.html && !failedRoutes.has(url))) {
 				routeDiagnostics.push({ code: 'route_capture_pending', url, reason: 'Source blocked this client; pending capture with --resume' });
 			}

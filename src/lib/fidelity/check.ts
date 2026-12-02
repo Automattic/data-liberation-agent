@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 // src/lib/fidelity/check.ts
 //
 // Compare a liberated copy against its live source at viewports the capture
@@ -10,13 +11,13 @@ import type { Frame, Page, Request } from 'playwright';
 import { mapPool } from '../concurrency.js';
 import { resolveInteractionComponents, type ComponentPage } from '../captured-interactions.js';
 import * as cheerio from 'cheerio';
-import { restoreRuntimeEmoji, RUNTIME_EMOJI_PREDICATE_SOURCE } from '../screenshot/runtime-emoji.js';
+import { declaredRuntimeEmoji, findAdapter } from '../../adapters/index.js';
+import type { RuntimeEmojiHooks } from '../../adapters/page-actions.js';
 import { replayBrowserIdentity } from '../screenshot/capture-profiles.js';
 import { createSourcePage, launchChromium, sourceContextOptions } from '../browser-kit/browser-kit.js';
 import { load } from 'cheerio';
 import { documentRequestUrl } from '../url/route-key.js';
 import { spreadSample } from '../route-budget.js';
-import { srcsetReferences } from '../srcset.js';
 import { boundaryIdentity, validateExternalBoundary, type ExternalBoundary } from '../source-navigation.js';
 import type { CapturedRouteNavigation } from '../screenshot/interaction-capture.js';
 import { startStaticServer } from '../replicate/local-site/static-server.js';
@@ -36,6 +37,8 @@ import { readPortableMotion } from '../portable-motion.js';
 import { observeViewportEntrances } from '../viewport-entrances.js';
 import { validateMotionContract, verifyCandidateMotion, type MotionContract, type MotionEvidence } from './candidate-motion.js';
 import { probeDialogs } from './dialog-probe.js';
+import { collectDocumentFacts, collectPageFacts, followFragments, hashImageSources } from './page-facts.js';
+import { completeMeasurement, decidePageFacts, imageHashSources, MAX_FRAGMENT_CLICKS, observedImages, unresolvedFragments } from './measure-decisions.js';
 import { checkInternalRoute, type InternalRouteOutcome } from './internal-route.js';
 import { attributedPixelRegionFailures, writePixelEvidence } from './evidence.js';
 import { captureFullPageScreenshot, captureViewportScreenshot } from './viewport-screenshot.js';
@@ -45,9 +48,7 @@ import { REFERENCE_WIDTHS, readFrozenObservation, readReferenceArtifact, type Fi
 import {
 	scoreReport,
 	scoreViewport,
-	normalizeImageKey,
 	ambiguousRenderedImages,
-	type HashTarget,
 	type LayoutObservation,
 	type ViewportScore,
 } from './score.js';
@@ -205,7 +206,7 @@ interface CaptureReceipt {
 	sourceOutcomes?: ExternalBoundary[];
 	cleanup?: { policy: CleanupPolicy; complete: boolean; evidencePath?: string };
 	sourceInteractivity?: { schema: string; path: string; unreproduced_route_count: number };
-	source?: { url?: string };
+	source?: { url?: string; platform?: string };
 	websiteRoot?: string;
 	routes?: Array< { url?: string; path?: string; documentSelection?: { kind: string }; accessGate?: unknown } >;
 	duplicateRoutes?: Array< { url?: string; canonicalUrl?: string; path?: string } >;
@@ -334,7 +335,7 @@ export async function observePage(
 	captureSession = false,
 	/** Skip scroll probes for frozen baseline observations; drift observations keep them enabled. */
 	skipScrollProbe = false,
-	measurement: { runtimeEmoji?: boolean; navigate?: boolean } = {}
+	measurement: { runtimeEmoji?: RuntimeEmojiHooks; navigate?: boolean } = {}
 ): Promise< LayoutObservation > {
 	const requests: Array<{ url: string; image: boolean }> = [];
 	// A cross-origin <iframe> (a map or video embed) is the embedding page's
@@ -389,22 +390,15 @@ export async function observePage(
 		// Drift observations keep the controlled sweep for lazy content/motion.
 		const sweepInterruption = skipScrollProbe ? null : await triggerLazyLoad( page, false, { expandContent: !captureSession } );
 		dismissedOverlays.push( ...( await dismissOverlays( page, { kinds: COMPARED_OVERLAY_KINDS } ) ) );
-		// Capture serializes core emoji replacements as text. Measure the same
-		// canonical DOM here or a faithful WordPress runtime loses textChars and
+		// Capture serializes runtime emoji replacements as text. Measure the same
+		// canonical DOM here or a faithful emoji runtime loses textChars and
 		// gains an external host solely by restoring the source's emoji images.
 		// Only the source declaration authorizes canonicalization. A candidate
 		// cannot exempt its own network traffic by declaring runtime support.
 		const emojiUrls = new Set<string>();
 		if ( measurement.runtimeEmoji ) {
-			const urls = await page.evaluate( ( { factorySrc } ) => {
-				const matches = new Function( 'return (' + factorySrc + ')' )()();
-				return Array.from( document.querySelectorAll<HTMLImageElement>( 'img.emoji' ) ).filter( img => matches( {
-					className: img.className, draggable: img.getAttribute( 'draggable' ), role: img.getAttribute( 'role' ),
-					alt: img.getAttribute( 'alt' ), src: img.getAttribute( 'src' ),
-				} ) ).map( img => img.src );
-			}, RUNTIME_EMOJI_PREDICATE_SOURCE );
-			for ( const url of urls ) emojiUrls.add( url );
-			await restoreRuntimeEmoji( page );
+			for ( const url of await measurement.runtimeEmoji.replacementImageUrls( page ) ) emojiUrls.add( url );
+			await measurement.runtimeEmoji.restore( page );
 		}
 		// The sweep owes the top pose back. Image and text geometry are
 		// viewport-relative, so a page still parked where an interrupted sweep
@@ -428,657 +422,13 @@ export async function observePage(
 			}
 		}
 		const clickUnresolved = ! localOrigin && ! captureSession;
-		const measured = await page.evaluate( async ( { clickUnresolved, skipScrollProbe }: { clickUnresolved: boolean; skipScrollProbe: boolean } ) => {
-			const globalWithName = globalThis as typeof globalThis & { __name?: (fn: unknown) => unknown };
-			if (typeof globalWithName.__name === 'undefined') globalWithName.__name = fn => fn;
-			// Perceptual identity for one image: fetch the bytes (cache-warm —
-			// the page just rendered them), decode locally, downscale to 8x8
-			// grayscale, threshold at the mean. Fetching keeps this
-			// cross-origin safe where canvas reads of the element would taint;
-			// any failure leaves null and the key-only matcher covers it.
-			const hashCache = new Map< string, Promise< { contentHash: string; assetHash: string | null } | null > >();
-			const contentHashFor = ( src: string ): Promise< { contentHash: string; assetHash: string | null } | null > => {
-				const cached = hashCache.get( src );
-				if ( cached ) return cached;
-				const pending = ( async () => {
-					try {
-						if ( ! src || src.startsWith( 'data:' ) || src.startsWith( 'blob:' ) ) return null;
-						const response = await fetch( src, { mode: 'cors', credentials: 'omit', signal: AbortSignal.timeout( 5000 ) } );
-						if ( ! response.ok ) return null;
-						const blob = await response.blob();
-						const bytes = await blob.arrayBuffer();
-						const digest = await globalThis.crypto?.subtle?.digest( 'SHA-256', bytes );
-						const assetHash = digest ? Array.from( new Uint8Array( digest ), byte => byte.toString( 16 ).padStart( 2, '0' ) ).join( '' ) : null;
-						const bitmap = await createImageBitmap( blob );
-						const side = 8;
-						const canvas = new OffscreenCanvas( side, side );
-						const context = canvas.getContext( '2d', { willReadFrequently: true } )!;
-						context.drawImage( bitmap, 0, 0, side, side );
-						bitmap.close();
-						const { data } = context.getImageData( 0, 0, side, side );
-						const grays: number[] = [];
-						for ( let offset = 0; offset < data.length; offset += 4 ) {
-							grays.push( 0.299 * data[ offset ] + 0.587 * data[ offset + 1 ] + 0.114 * data[ offset + 2 ] );
-						}
-						const mean = grays.reduce( ( sum, value ) => sum + value, 0 ) / grays.length;
-						let value = '';
-						for ( let nibble = 0; nibble < grays.length; nibble += 4 ) {
-							let bits = 0;
-							for ( let bit = 0; bit < 4; bit++ ) {
-								bits = ( bits << 1 ) | ( grays[ nibble + bit ] >= mean ? 1 : 0 );
-							}
-							value += bits.toString( 16 );
-						}
-						return { contentHash: value, assetHash };
-					} catch {
-						return null;
-					}
-				} )();
-				hashCache.set( src, pending );
-				return pending;
-			};
-
-			// Images that occupy real layout space at this viewport: wider and
-			// taller than 50px (the same floor as widestImage) and not
-			// visibility:hidden, so tracking pixels and hidden decorations add
-			// no noise. opacity:0 is deliberately kept — a carousel's parked
-			// slides are transparent yet still hold the slideshow's layout
-			// box, and a copy that drops them all is exactly the regression
-			// the image-count gate exists to catch.
-			// Candidates the element itself declared, not the one file the viewport
-			// happened to load. A density list does not switch on width, so a
-			// wider observation can load a different rendition of the same asset.
-			// Read raw attribute values in the renderer; the shared browser-token
-			// parser runs below, outside evaluate, for both img and picture sources.
-			const renditionSrcsets = ( image: HTMLImageElement ): string[] => {
-				const values = [
-					image.getAttribute( 'srcset' ) ?? '',
-					image.getAttribute( 'data-srcset' ) ?? '',
-				];
-				const picture = image.closest( 'picture' );
-				if ( picture ) {
-					for ( const source of picture.querySelectorAll( 'source' ) ) {
-						values.push( source.getAttribute( 'srcset' ) ?? '' );
-						values.push( source.getAttribute( 'data-srcset' ) ?? '' );
-					}
-				}
-				return values;
-			};
-			const semanticRole = ( image: HTMLImageElement ): string => {
-				const parts: string[] = [];
-				for ( let element: Element | null = image; element; element = element.parentElement ) {
-					if ( element !== image && ! element.matches( 'dialog,[role],nav,main,header,footer,figure,section[aria-label]' ) ) continue;
-					parts.push( `${ element.getAttribute( 'role' ) || element.tagName.toLowerCase() }:${ element.getAttribute( 'aria-label' ) || element.getAttribute( 'alt' ) || '' }` );
-				}
-				return parts.join( '/' );
-			};
-			const horizontallyVisible = ( image: Element ): boolean => {
-				const rect = image.getBoundingClientRect();
-				let left = Math.max( 0, rect.left ), right = Math.min( window.innerWidth, rect.right );
-				for ( let parent = image.parentElement; parent && left < right; parent = parent.parentElement ) {
-					if ( ! /^(auto|scroll|hidden|clip)$/.test( getComputedStyle( parent ).overflowX ) ) continue;
-					const box = parent.getBoundingClientRect();
-					left = Math.max( left, box.left + parent.clientLeft );
-					right = Math.min( right, box.left + parent.clientLeft + parent.clientWidth );
-				}
-				return left < right;
-			};
-			// Geometry has a resting-layout precondition, not a wall-clock phase.
-			// Empty keyframes expose authored styles (including static transforms).
-			// A finite fade-in is different: its authored style may be the entrance
-			// start pose. Measure its terminal keyframe instead. Keep decorative
-			// infinite/view motion at authored rest, without changing play state,
-			// timeline bindings or the motion evidence collected below.
-			const { images, backgrounds, widestImage, typography, textNodes } = await ( async () => {
-			const effects = document.getAnimations().flatMap( animation =>
-				animation.effect instanceof KeyframeEffect ? [ { animation, effect: animation.effect, frames: animation.effect.getKeyframes() } ] : [] );
-			try {
-			for ( const { animation, effect, frames } of effects ) {
-				const first = frames[ 0 ], last = frames.at( -1 );
-				const entrance = effect.getTiming().iterations !== Infinity && effect.getComputedTiming().endTime !== Infinity &&
-					animation.timeline instanceof DocumentTimeline &&
-					first?.opacity !== undefined && last?.opacity !== undefined && Number( first.opacity ) < Number( last.opacity ) && Number( last.opacity ) === 1;
-				effect.setKeyframes( entrance ? [ { ...last, offset: 0 }, { ...last, offset: 1 } ] : [] );
-			}
-			// The painted image is the content box. Padding and borders are the
-			// element's frame, which a copy may legitimately move to a wrapper
-			// (a figure around the image) without changing what is painted.
-			const contentRect = ( image: HTMLImageElement ): DOMRect => {
-				const rect = image.getBoundingClientRect(), style = getComputedStyle( image );
-				const left = parseFloat( style.paddingLeft ) + parseFloat( style.borderLeftWidth );
-				const top = parseFloat( style.paddingTop ) + parseFloat( style.borderTopWidth );
-				const right = parseFloat( style.paddingRight ) + parseFloat( style.borderRightWidth );
-				const bottom = parseFloat( style.paddingBottom ) + parseFloat( style.borderBottomWidth );
-				return new DOMRect( rect.x + left, rect.y + top, Math.max( 0, rect.width - left - right ), Math.max( 0, rect.height - top - bottom ) );
-			};
-			const images = await Promise.all(
-				[ ...document.querySelectorAll< HTMLImageElement >( 'img' ) ]
-					.map( ( image ) => ( {
-						rect: contentRect( image ),
-						src: image.currentSrc || image.getAttribute( 'src' ) || '',
-						role: semanticRole( image ),
-						decoded: image.complete && image.naturalWidth > 0,
-						srcsets: renditionSrcsets( image ),
-						hidden: getComputedStyle( image ).visibility === 'hidden' || ! horizontallyVisible( image ),
-					} ) )
-					// Keep below-the-fold images for whole-page geometry checks, but
-					// not cards parked outside the horizontal viewport in lazy rails.
-					.filter( ( { rect, hidden } ) => ! hidden && rect.width > 50 && rect.height > 50 )
-					.map( async ( { rect, src, srcsets, role, decoded } ) => ( {
-						key: src,
-						role,
-						decoded,
-						inViewport: rect.bottom > 0 && rect.top < window.innerHeight,
-						srcsets,
-						x: Math.round( rect.x ),
-						y: Math.round( rect.y ),
-						width: Math.round( rect.width ),
-						height: Math.round( rect.height ),
-						...( await contentHashFor( src ) ?? { contentHash: null, assetHash: null } ),
-					} ) )
-			);
-
-			// Backgrounds and native images represent the same painted geometry
-			// for this check. Keep background boxes out of the img-only identity
-			// and decoding evidence: CSS layers do not have img load semantics.
-			// One DOM pass, no resource fetches or per-layer expansion. Gradients
-			// alone are decoration, not image candidates.
-			let widestImage: number | null = images.length ? Math.max( ...images.map( image => image.width ) ) : null;
-			const backgrounds: Array< { x: number; y: number; width: number; height: number } > = [];
-			for ( const element of document.querySelectorAll( '*' ) ) {
-				const rect = element.getBoundingClientRect();
-				if ( rect.width <= 50 || rect.height <= 50 ) continue;
-				const style = getComputedStyle( element );
-				if ( ! /url\(\s*["']?[^\s"')]/i.test( style.backgroundImage ) || style.visibility === 'hidden' || ! horizontallyVisible( element ) ) continue;
-				widestImage = Math.max( widestImage ?? 0, Math.round( rect.width ) );
-				backgrounds.push( { x: Math.round( rect.x ), y: Math.round( rect.y ), width: Math.round( rect.width ), height: Math.round( rect.height ) } );
-			}
-
-			const typography: Array< {
-				key: string;
-				fontFamily: string;
-				fontWeight: string;
-				fontSize: number;
-				lineHeight: number;
-				letterSpacing: number;
-				advance: number;
-				loaded: boolean;
-				primaryLoaded: boolean;
-				top: number;
-				left: number;
-			} > = [];
-			const canvas = document.createElement( 'canvas' );
-			const context = canvas.getContext( '2d' );
-			// One rendered-range proof serves both text accounting and typography.
-			// Rectangular clips can remove every glyph without changing innerText
-			// or its layout ranges. Unknown shapes stay conservative, and a partly
-			// intersecting run remains content rather than being trimmed by label.
-			const paintStyles = new WeakMap< Element, CSSStyleDeclaration >();
-			const paintStyle = ( element: Element ) => {
-				let style = paintStyles.get( element );
-				if ( ! style ) { style = getComputedStyle( element ); paintStyles.set( element, style ); }
-				return style;
-			};
-			const rectangularClip = ( element: Element, style: CSSStyleDeclaration, value: string, inset: boolean ) => {
-				const match = value.match( inset ? /^inset\(([^()]*)\)$/ : /^rect\(([^()]*)\)$/ );
-				if ( ! match ) return null;
-				const parts = match[ 1 ].split( /\s+round\s+/ )[ 0 ].trim().split( /[\s,]+/ );
-				if ( inset && ( parts.length < 1 || parts.length > 4 ) || ! inset && parts.length !== 4 ) return null;
-				const box = element.getBoundingClientRect();
-				const dimension = ( axis: 'width' | 'height' ) => {
-					const base = Number.parseFloat( style[ axis ] );
-					const edges = axis === 'width' ? [ 'Left', 'Right' ] : [ 'Top', 'Bottom' ];
-					return Number.isFinite( base ) ? base + ( style.boxSizing === 'border-box' ? 0 : edges.reduce( ( sum, edge ) => sum + Number.parseFloat( style.getPropertyValue( `padding-${ edge.toLowerCase() }` ) || '0' ) + Number.parseFloat( style.getPropertyValue( `border-${ edge.toLowerCase() }-width` ) || '0' ), 0 ) ) : box[ axis ];
-				};
-				const width = dimension( 'width' ), height = dimension( 'height' );
-				const length = ( token: string, size: number, auto: number ): number => {
-					if ( token === 'auto' && ! inset ) return auto;
-					if ( ! /^[-+]?(?:\d*\.)?\d+(?:px|%)?$/.test( token ) ) return NaN;
-					return Number.parseFloat( token ) * ( token.endsWith( '%' ) ? size / 100 : 1 );
-				};
-				const expanded = inset ? [ parts[ 0 ], parts[ 1 ] ?? parts[ 0 ], parts[ 2 ] ?? parts[ 0 ], parts[ 3 ] ?? parts[ 1 ] ?? parts[ 0 ] ] : parts;
-				const top = length( expanded[ 0 ], height, 0 ), right = length( expanded[ 1 ], width, width ), bottom = length( expanded[ 2 ], height, height ), left = length( expanded[ 3 ], width, 0 );
-				if ( [ width, height, top, right, bottom, left ].some( number => ! Number.isFinite( number ) ) ) return null;
-				const local = { left, right: inset ? width - right : right, top, bottom: inset ? height - bottom : bottom };
-				if ( local.right <= local.left || local.bottom <= local.top ) return { left: 0, right: 0, top: 0, bottom: 0 };
-				// A nonempty rotated/reflected clip needs polygon intersection. Keep
-				// it as an unknown instead of rejecting potentially painted glyphs.
-				for ( let ancestor: Element | null = element; ancestor; ancestor = ancestor.parentElement ) {
-					const ancestorStyle = paintStyle( ancestor );
-					const matrix = new DOMMatrixReadOnly( ancestorStyle.transform === 'none' ? undefined : ancestorStyle.transform );
-					if ( ! matrix.is2D || matrix.b || matrix.c || matrix.a <= 0 || matrix.d <= 0 || ! [ 'none', '0deg' ].includes( ancestorStyle.rotate ) || ancestorStyle.scale.includes( '-' ) ) return null;
-				}
-				return { left: box.left + local.left * box.width / ( width || 1 ), right: box.left + local.right * box.width / ( width || 1 ), top: box.top + local.top * box.height / ( height || 1 ), bottom: box.top + local.bottom * box.height / ( height || 1 ) };
-			};
-			const isDocumentRootBox = ( element: Element ) => element === document.body || element === document.documentElement
-				|| element.hasAttribute( 'data-blocks-engine-capture-document-scope' );
-			const paintedTextRects = ( range: Range, parent: Element, collapsedWhitespace = false ) => {
-				const style = paintStyle( parent );
-				if ( Number.parseFloat( style.fontSize ) === 0 || [ 'hidden', 'collapse' ].includes( style.visibility ) ) return [];
-				const ranges = [ ...range.getClientRects() ];
-				// Collapsed wrapping spaces can have no range box at all. Their
-				// enclosing flow still separates words, subject to the same clips.
-				if ( collapsedWhitespace && ranges.every( rect => rect.width === 0 && rect.height === 0 ) ) ranges.splice( 0, ranges.length, parent.getBoundingClientRect() );
-				return ranges.filter( rect => {
-					if ( rect.height <= 0 || rect.width < 0 || ! collapsedWhitespace && rect.width === 0 ) return false;
-					let left = rect.left, right = rect.right, top = rect.top, bottom = rect.bottom;
-					for ( let ancestor: Element | null = parent; ancestor; ancestor = ancestor.parentElement ) {
-						const ancestorStyle = paintStyle( ancestor );
-						if ( ancestorStyle.display === 'none' ) return false;
-						// A fully transparent ancestor (a closed fade-out drawer)
-						// paints none of its text. Reveal motion is settled before
-						// observation, so a resting opacity of 0 is the real state.
-						if ( Number.parseFloat( ancestorStyle.opacity ) === 0 ) return false;
-						if ( ancestorStyle.display === 'contents' ) continue;
-						const box = ancestor.getBoundingClientRect();
-						if ( ! isDocumentRootBox( ancestor ) ) {
-							if ( [ 'hidden', 'clip' ].includes( ancestorStyle.overflowX ) ) { left = Math.max( left, box.left ); right = Math.min( right, box.right ); }
-							if ( [ 'hidden', 'clip' ].includes( ancestorStyle.overflowY ) ) { top = Math.max( top, box.top ); bottom = Math.min( bottom, box.bottom ); }
-						}
-						const clips = [ rectangularClip( ancestor, ancestorStyle, ancestorStyle.clipPath, true ) ];
-						if ( [ 'absolute', 'fixed' ].includes( ancestorStyle.position ) ) clips.push( rectangularClip( ancestor, ancestorStyle, ancestorStyle.clip, false ) );
-						for ( const clip of clips ) {
-							if ( ! clip ) continue;
-							if ( clip.right <= clip.left || clip.bottom <= clip.top ) return false;
-							left = Math.max( left, clip.left ); right = Math.min( right, clip.right ); top = Math.max( top, clip.top ); bottom = Math.min( bottom, clip.bottom );
-						}
-						if ( bottom <= top || ( collapsedWhitespace ? right < left : right <= left ) ) return false;
-					}
-					// The viewport cannot scroll before the document's scroll origin,
-					// so text wholly above it, or wholly before its inline start
-					// (left in LTR, right in RTL), is never painted on screen: the
-					// classic `left:-999px` skip link.
-					const rtl = getComputedStyle( document.scrollingElement ?? document.documentElement ).direction === 'rtl';
-					if ( bottom + scrollY <= 0 ) return false;
-					if ( rtl ? left + scrollX >= document.documentElement.clientWidth : right + scrollX <= 0 ) return false;
-					return true;
-				} );
-			};
-			// Canonicalize painted inline flow, not DOM serialization boundaries.
-			// Keep raw whitespace until the complete run is assembled; comments and
-			// equivalent inline wrappers add no glyphs, while blocks/replaced boxes,
-			// positioning and style changes must remain separate observations.
-			const styleProperties = [ 'fontFamily', 'fontStyle', 'fontWeight', 'fontSize', 'lineHeight', 'letterSpacing',
-				'fontStretch', 'fontVariant', 'fontFeatureSettings', 'fontVariationSettings', 'fontKerning',
-				'whiteSpace', 'textTransform', 'wordSpacing', 'direction', 'writingMode', 'verticalAlign',
-				'color', 'textDecorationLine', 'textDecorationStyle', 'textDecorationColor' ] as const;
-			// A metric fallback face whose sources are all local() names a host
-			// font, not a source asset: Framer's `src: local("Arial")` placeholder
-			// errors on a host without Arial. Such a face cannot leave the source
-			// unready once the primary face is loaded; failed url() faces still do.
-			const unquote = ( family: string ) => family.trim().replace( /^(["'])(.*)\1$/s, '$2' ).replace( /\\(.)/g, '$1' );
-			const localOnlyFamilies = new Map<string, boolean>();
-			const collectFaces = ( rules: CSSRuleList ) => {
-				for ( const rule of rules ) {
-					if ( rule instanceof CSSFontFaceRule ) {
-						const family = unquote( rule.style.getPropertyValue( 'font-family' ) );
-						const src = rule.style.getPropertyValue( 'src' );
-						localOnlyFamilies.set( family, ( localOnlyFamilies.get( family ) ?? true ) && /\blocal\(/i.test( src ) && ! /\burl\(/i.test( src ) );
-					} else if ( 'cssRules' in rule ) collectFaces( ( rule as CSSGroupingRule ).cssRules );
-				}
-			};
-			for ( const sheet of document.styleSheets ) {
-				try { collectFaces( sheet.cssRules ); } catch { /* cross-origin sheet: its faces stay unproven */ }
-			}
-			const fallbackFacesSettled = ( fontFamily: string ) => {
-				const families = ( fontFamily.match( /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,])+/g ) ?? [] ).slice( 1 ).map( unquote );
-				return [ ...document.fonts ].every( face => ! families.includes( unquote( face.family ) ) || face.status === 'loaded' ||
-					face.status === 'error' && localOnlyFamilies.get( unquote( face.family ) ) === true );
-			};
-			let run: { text: string; style: CSSStyleDeclaration; signature: string; first: DOMRect; last: DOMRect; width: number } | undefined;
-			const flush = () => {
-				if ( ! run ) return;
-				const { style, width, first } = run;
-				const text = run.text.replace( /\s+/g, ' ' ).trim();
-				run = undefined;
-				if ( ! text || typography.length >= 120 ) return;
-				const fontSize = Number.parseFloat( style.fontSize ) || 0;
-				const font = `${ style.fontStyle } ${ style.fontWeight } ${ style.fontSize } ${ style.fontFamily }`;
-				// Keep quoted commas inside a family name; query this document, not
-				// the host's installed-font inventory or the entire fallback stack.
-				const primary = style.fontFamily.match( /^(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,])+/ )?.[ 0 ].trim() ?? style.fontFamily;
-				const primaryFont = `${ style.fontStyle } ${ style.fontWeight } ${ style.fontSize } ${ primary }`;
-				if ( context ) context.font = font;
-				const primaryLoaded = document.fonts.check( primaryFont, text );
-				typography.push( {
-					key: text.slice( 0, 120 ),
-					fontFamily: style.fontFamily,
-					fontWeight: style.fontWeight,
-					fontSize,
-					lineHeight: Number.parseFloat( style.lineHeight ) || fontSize * 1.2,
-					letterSpacing: Number.parseFloat( style.letterSpacing ) || 0,
-					advance: Math.round( ( context?.measureText( text ).width ?? width ) * 100 ) / 100,
-					loaded: document.fonts.check( font, text ) || primaryLoaded && fallbackFacesSettled( style.fontFamily ),
-					primaryLoaded,
-					// The run's first painted line box, in the same frame as image boxes.
-					top: Math.round( first.top ),
-					left: Math.round( first.left ),
-				} );
-			};
-			const visit = ( node: Node ) => {
-				if ( typography.length >= 120 ) return;
-				if ( node.nodeType === Node.COMMENT_NODE ) return;
-				if ( node instanceof Element ) {
-					const style = getComputedStyle( node );
-					if ( node.matches( 'script,style,noscript,template' ) || style.display === 'none' ) {
-						flush();
-						return;
-					}
-					const inline = ( style.display === 'inline' || style.display === 'contents' ) &&
-						style.position === 'static' && style.cssFloat === 'none' && style.transform === 'none' &&
-						style.translate === 'none' && style.rotate === 'none' && style.scale === 'none' &&
-						[ style.marginLeft, style.marginRight, style.paddingLeft, style.paddingRight, style.borderLeftWidth, style.borderRightWidth ]
-							.every( value => Number.parseFloat( value ) === 0 );
-					const boundary = ! inline || ! node.childNodes.length;
-					if ( boundary ) flush();
-					for ( const child of node.childNodes ) visit( child );
-					if ( boundary ) flush();
-					return;
-				}
-				const parent = node.parentElement;
-				if ( node.nodeType !== Node.TEXT_NODE || ! parent || ! node.textContent ) return;
-				const range = document.createRange();
-				range.selectNodeContents( node );
-				const rect = range.getBoundingClientRect();
-				const style = getComputedStyle( parent );
-				const signature = JSON.stringify( styleProperties.map( property => style[ property ] ) );
-				const painted = paintedTextRects( range, parent, /^\s+$/.test( node.textContent ) );
-				// A collapsed inter-word space at a soft wrap has no painted width,
-				// but still separates words in the canonical text of this flow.
-				if ( rect.width === 0 && /^\s+$/.test( node.textContent ) && painted.length ) {
-					if ( run?.signature === signature ) run.text += node.textContent;
-					else flush();
-					return;
-				}
-				if (
-					rect.width <= 0 ||
-					rect.height <= 0 ||
-					! painted.length ||
-					style.display === 'none' ||
-					style.visibility === 'hidden'
-				) {
-					flush();
-					return;
-				}
-				const rects = [ ...range.getClientRects() ].filter( part => part.width > 0 && part.height > 0 );
-				const first = rects[ 0 ] ?? rect;
-				const last = rects.at( -1 ) ?? rect;
-				const adjacent = ! run || ( style.writingMode === 'horizontal-tb' && style.direction === 'ltr' &&
-					( Math.abs( first.y - run.last.y ) < 1 ? Math.abs( first.left - run.last.right ) <= 2 :
-						first.y > run.last.y && first.y - run.last.y <= ( Number.parseFloat( style.lineHeight ) || rect.height * 1.2 ) + 2 ) );
-				if ( run && ( run.signature !== signature || ! adjacent ) ) flush();
-				if ( run ) { run.text += node.textContent; run.last = last; run.width += rect.width; }
-				else run = { text: node.textContent, style, signature, first, last, width: rect.width };
-			};
-			visit( document.body );
-			flush();
-			// Painted text is read in the same rest pose as typography: a running
-			// marquee would otherwise clip a different item on each side.
-			const textNodes: Array< { text: string; clipped: boolean; replacement?: string; caseless?: boolean } > = [];
-			const closedSelect = ( element: Element ): element is HTMLSelectElement =>
-				element instanceof HTMLSelectElement && ! element.multiple && element.size <= 1;
-			const textWalker = document.createTreeWalker( document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT );
-			let candidateText: Node | null;
-			while ( ( candidateText = textWalker.nextNode() ) ) {
-				// Chromium includes every option in innerText even though a closed
-				// select paints only its selected label. Treat it as one stream entry
-				// on both sides, without mutating the control or its live selection.
-				if ( candidateText instanceof Element ) {
-					if ( closedSelect( candidateText ) && candidateText.getClientRects().length && getComputedStyle( candidateText ).visibility !== 'hidden' ) {
-						textNodes.push( { text: candidateText.innerText, clipped: false, replacement: candidateText.selectedOptions[ 0 ]?.label ?? '' } );
-					}
-					continue;
-				}
-				const select = candidateText.parentElement?.closest( 'select' );
-				if ( select && closedSelect( select ) ) continue;
-				const value = candidateText.textContent ?? '';
-				if ( ! value.trim() || candidateText.parentElement?.closest( 'script,style,noscript,template' ) ) continue;
-				const range = document.createRange(); range.selectNodeContents( candidateText );
-				const rects = [ ...range.getClientRects() ];
-				if ( ! rects.length ) continue;
-				const parent = candidateText.parentElement;
-				if ( ! parent ) continue;
-				if ( getComputedStyle( parent ).visibility === 'hidden' ) continue;
-				const painted = paintedTextRects( range, parent ).length > 0;
-				// innerText reports the case text-transform renders, so a node
-				// must be found in that case, or an unpainted uppercase label
-				// would instead delete a later visible run of the same word.
-				const transform = getComputedStyle( parent ).textTransform;
-				const rendered = transform === 'uppercase' ? value.toLocaleUpperCase( parent.closest( '[lang]' )?.getAttribute( 'lang' ) || undefined )
-					: transform === 'lowercase' ? value.toLocaleLowerCase( parent.closest( '[lang]' )?.getAttribute( 'lang' ) || undefined ) : value;
-				// Capitalization follows the browser's own word boundaries, so a
-				// capitalized node is found in the stream without regard to case.
-				textNodes.push( { text: rendered.length === value.length ? rendered : value, clipped: ! painted, caseless: transform === 'capitalize' } );
-			}
-			return { images, backgrounds, widestImage, typography, paintedTextRects, textNodes };
-			} finally {
-				for ( const { effect, frames } of effects ) effect.setKeyframes( frames );
-			}
-			} )();
-
-			// Animation names are not identities. Removing an earlier same-name
-			// effect must not make a still-paused sibling look scroll-responsive.
-			const identities = new Map< Animation, number >();
-			const identity = ( animation: Animation ) => {
-				if ( ! identities.has( animation ) ) identities.set( animation, identities.size );
-				return identities.get( animation )!;
-			};
-			const animationsBefore = document
-				.getAnimations()
-				.filter( ( animation ) => animation.effect?.getComputedTiming().iterations !== Infinity )
-				.map( ( animation ) => {
-					const name = ( animation as Animation & { animationName?: string } ).animationName;
-					if ( ! name || name === 'none' ) return null;
-					return {
-						key: identity( animation ),
-						name,
-						time: animation.currentTime?.toString() ?? 'null',
-						state: animation.playState,
-						clock: animation.timeline === document.timeline,
-					};
-				} )
-				.filter( ( animation ): animation is NonNullable< typeof animation > => animation !== null );
-			const animationStateBefore = new Map(
-				animationsBefore.map( ( animation ) => [ animation.key, animation ] )
-			);
-			let responsiveAnimations: string[] = [];
-			if ( ! skipScrollProbe ) {
-				const originalScroll = { x: scrollX, y: scrollY };
-				const root = document.documentElement;
-				const scrollBehavior = root.style.scrollBehavior;
-				root.style.scrollBehavior = 'auto';
-				window.scrollTo( 0, Math.min( document.documentElement.scrollHeight - innerHeight, innerHeight * 1.5 ) );
-				await new Promise( ( resolve ) => requestAnimationFrame( () => requestAnimationFrame( resolve ) ) );
-				await new Promise( ( resolve ) => setTimeout( resolve, 250 ) );
-				const animationsAfter = document
-					.getAnimations()
-					.filter( ( animation ) => animation.effect?.getComputedTiming().iterations !== Infinity )
-					.map( ( animation ) => {
-						const name = ( animation as Animation & { animationName?: string } ).animationName;
-						if ( ! name || name === 'none' ) return null;
-						return {
-							key: identity( animation ),
-							name,
-							time: animation.currentTime?.toString() ?? 'null',
-							state: animation.playState,
-							clock: animation.timeline === document.timeline,
-						};
-					} )
-					.filter( ( animation ): animation is NonNullable< typeof animation > => animation !== null );
-				responsiveAnimations = animationsAfter
-					.filter( ( animation ) => {
-						const before = animationStateBefore.get( animation.key );
-						if ( ! before ) return true;
-						// A document-timeline effect already in flight advances with the
-						// clock, not the scroll: its progress or completion during the
-						// probe is not a response. Starts, pauses, seeks and
-						// scroll-timeline progress remain responses.
-						if ( animation.clock && before.state === 'running' && ( animation.state === 'running' || animation.state === 'finished' ) &&
-							Number( animation.time ) >= Number( before.time ) ) return false;
-						return before.time !== animation.time || before.state !== animation.state;
-					} )
-					.map( ( animation ) => animation.name )
-					.sort();
-				window.scrollTo( originalScroll.x, originalScroll.y );
-				root.style.scrollBehavior = scrollBehavior;
-			}
-			const animations = animationsBefore.map( ( animation ) => animation.name ).sort();
-			const hashTargets: { fragment: string; resolved: boolean; targets: number; rendered: boolean }[] = [];
-			// A link a reader can see: it has a box and is not hidden.
-			const linkRendered = ( link: Element ) => {
-				if ( link.getClientRects().length === 0 ) return false;
-				const style = getComputedStyle( link );
-				return style.display !== 'none' && style.visibility !== 'hidden';
-			};
-			const internalPaths: string[] = [];
-			const seen = new Set< string >();
-			// `/`, `/index.html` and a trailing slash all name the same document:
-			// a copy served at `/` writes its own anchors as `/index.html#id`.
-			const documentPath = ( pathname: string ) =>
-				pathname.replace( /\/index\.html?$/i, '/' ).replace( /\/+$/, '' ) || '/';
-			const samePage = ( target: URL ) =>
-				documentPath( target.pathname ) === documentPath( location.pathname ) && target.search === location.search;
-			for ( const link of document.querySelectorAll< HTMLAnchorElement >( 'a[href]' ) ) {
-				const href = link.getAttribute( 'href' ) ?? '';
-				if ( ! href || href === '#' ) continue;
-				let target: URL;
-				try {
-					target = new URL( href, location.href );
-				} catch {
-					continue;
-				}
-				if ( target.origin !== location.origin ) continue;
-				// Only a fragment on this document is an in-page anchor. A fragment on
-				// another page is a link to that page: following it on a client-routed
-				// source navigates away, and the measurements below would describe the
-				// wrong page.
-				if ( target.hash && samePage( target ) ) {
-					let fragment: string;
-					try {
-						fragment = decodeURIComponent( target.hash.slice( 1 ) );
-					} catch {
-						continue;
-					}
-					if ( ! fragment ) continue;
-					if ( seen.has( `#${ fragment }` ) ) {
-						// Several links to one fragment: rendered when any of them is.
-						const existing = hashTargets.find( ( entry ) => entry.fragment === fragment );
-						if ( existing && ! existing.rendered ) existing.rendered = linkRendered( link );
-						continue;
-					}
-					seen.add( `#${ fragment }` );
-					const targets = [ ...document.querySelectorAll( '[id],a[name]' ) ].filter(
-						( element ) =>
-							element.id === fragment || element.getAttribute( 'name' ) === fragment
-					).length;
-					hashTargets.push( { fragment, resolved: targets > 0, targets, rendered: linkRendered( link ) } );
-				}
-				if (
-					target.pathname &&
-					target.pathname !== location.pathname &&
-					! seen.has( target.pathname )
-				) {
-					seen.add( target.pathname );
-					internalPaths.push( target.pathname );
-				}
-			}
-
-			// Read what describes this page before any probe click can change it.
-			const title = document.title;
-			let bodyText = document.body?.innerText ?? '';
-			// innerText reports unpainted zero-font and clipped content. Remove
-			// a text node only when none of its actual range boxes intersects an
-			// ancestor clip; any partly painted run remains counted. Do not use
-			// carousel selectors, aria-hidden, or viewport position.
-			bodyText = bodyText.replace( /\s+/g, ' ' ).trim();
-			let textSearchFrom = 0;
-			for ( const { text, clipped, replacement, caseless } of textNodes ) {
-				// Map each DOM text node in document order to the normalized
-				// innerText stream. Advancing for visible nodes prevents identical
-				// later text from being mistaken for an earlier occurrence.
-				const normalizedText = text.replace( /\s+/g, ' ' ).trim();
-				if ( ! normalizedText ) continue;
-				const lowered = caseless ? bodyText.toLowerCase() : '';
-				const at = caseless && lowered.length === bodyText.length
-					? lowered.indexOf( normalizedText.toLowerCase(), textSearchFrom )
-					: bodyText.indexOf( normalizedText, textSearchFrom );
-				if ( at >= 0 ) {
-					if ( replacement !== undefined ) {
-						const label = replacement.replace( /\s+/g, ' ' ).trim();
-						bodyText = bodyText.slice( 0, at ) + label + bodyText.slice( at + normalizedText.length );
-						textSearchFrom = at + label.length;
-					} else if ( clipped ) {
-						bodyText = bodyText.slice( 0, at ) + bodyText.slice( at + normalizedText.length );
-						// The stream shrinks on deletion; preserve its own whitespace
-						// and the position of later identical visible occurrences.
-						textSearchFrom = at;
-					} else textSearchFrom = at + normalizedText.length;
-				}
-			}
-			const textChars = bodyText.replace( /\s+/g, ' ' ).trim().length;
-			if ( clickUnresolved ) {
-				const original = { x: scrollX, y: scrollY };
-				let clicks = 0;
-				for ( const target of hashTargets ) {
-					if ( target.resolved || clicks >= 8 ) continue;
-					const trigger = [ ...document.querySelectorAll< HTMLAnchorElement >( 'a[href]' ) ].find(
-						( link ) => {
-							try {
-								return (
-									decodeURIComponent( new URL( link.href, location.href ).hash.slice( 1 ) ) ===
-									target.fragment
-								);
-							} catch {
-								return false;
-							}
-						}
-					);
-					if ( ! trigger || trigger.getClientRects().length === 0 ) continue;
-					clicks++;
-					trigger.click();
-					let previous = scrollY;
-					let stable = 0;
-					for ( let attempt = 0; attempt < 40 && stable < 4; attempt++ ) {
-						await new Promise( ( resolve ) => setTimeout( resolve, 50 ) );
-						if ( Math.abs( scrollY - previous ) < 1 ) stable++;
-						else stable = 0;
-						previous = scrollY;
-					}
-					if ( Math.abs( scrollY - original.y ) > 4 ) target.resolved = true;
-					const root = document.documentElement;
-					const behavior = root.style.scrollBehavior;
-					root.style.scrollBehavior = 'auto';
-					window.scrollTo( original.x, original.y );
-					root.style.scrollBehavior = behavior;
-				}
-			}
-
-			return {
-				title,
-				textChars,
-				widestImage,
-				images,
-				backgrounds,
-				typography,
-				animations,
-				responsiveAnimations,
-				entranceTransitions: ( window as typeof window & { __dlaEntrances?: { transitions: string[] } } ).__dlaEntrances?.transitions ?? [],
-				entranceLosses: Array.from( document.querySelectorAll( '[data-blocks-engine-capture-viewport-entrance-loss]' ) ).filter( element => element.getClientRects().length )
-					.map( element => `${ element.id || 'anonymous target' }: ${ element.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) }` ),
-				// A lost binding whose authored entrance never started still paints its
-				// pending pose: what is measured is not what a visitor sees after entry.
-				entranceUnrevealed: Array.from( document.querySelectorAll( '[data-blocks-engine-capture-viewport-entrance-loss]' ) ).filter( element => element.getClientRects().length &&
-					element.getAnimations().some( animation => animation instanceof CSSAnimation && animation.timeline === document.timeline && animation.playState === 'paused' &&
-						animation.currentTime === 0 && animation.effect?.getComputedTiming().iterations !== Infinity ) )
-					.map( element => `${ element.id || 'anonymous target' }: ${ element.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) }` ),
-				docWidth: document.documentElement.scrollWidth,
-				docHeight: document.documentElement.scrollHeight,
-				quirks: document.compatMode === 'BackCompat',
-				overflow: document.documentElement.scrollWidth > window.innerWidth,
-				hashTargets,
-				internalPaths,
-			};
-		}, { clickUnresolved, skipScrollProbe } );
+		// The page reports facts; every decision over them is made here.
+		const decisions = decidePageFacts( await page.evaluate( collectPageFacts, { skipScrollProbe } ) );
+		const imageSources = imageHashSources( decisions.images );
+		const imageHashes = imageSources.length ? await page.evaluate( hashImageSources, imageSources ) : [];
+		const fragments = clickUnresolved ? unresolvedFragments( decisions.hashTargets ) : [];
+		const clicked = fragments.length ? await page.evaluate( followFragments, { fragments, maxClicks: MAX_FRAGMENT_CLICKS } ) : [];
+		const measured = completeMeasurement( decisions, { sources: imageSources, hashes: imageHashes }, clicked, await page.evaluate( collectDocumentFacts ) );
 		// The in-page scroll and fragment probes park the document back at its
 		// pose with a bare scrollTo: no settle, and a throttled or debounced
 		// scroll handler may still hold its scrolled state (a sticky header in
@@ -1101,25 +451,7 @@ export async function observePage(
 			title: measured.title,
 			textChars: measured.textChars,
 			widestImage: measured.widestImage,
-			images: measured.images.map( ( image ) => {
-				const { srcsets, ...observed } = image;
-				const key = normalizeImageKey( image.key );
-				const renditions: string[] = [];
-				for ( const url of srcsets.flatMap( srcsetReferences ) ) {
-					const rendition = normalizeImageKey( url );
-					if (
-						! rendition ||
-						rendition === key ||
-						renditions.includes( rendition ) ||
-						rendition.startsWith( 'data:' ) ||
-						rendition.startsWith( 'blob:' )
-					) {
-						continue;
-					}
-					renditions.push( rendition );
-				}
-				return { ...observed, key, renditions };
-			} ),
+			images: observedImages( measured.images ),
 			backgrounds: measured.backgrounds,
 			typography: measured.typography,
 			animations: measured.animations,
@@ -1134,7 +466,7 @@ export async function observePage(
 			externalHosts: [ ...new Set( requests.filter( request => ! ( request.image && emojiUrls.has( request.url ) ) )
 				.map( request => externalRequestHost( request.url, localOrigin ) ).filter( ( host ): host is string => host !== null ) ) ].sort(),
 			embeddedFrames: [ ...embeddedFrames ].sort(),
-			hashTargets: measured.hashTargets as HashTarget[],
+			hashTargets: measured.hashTargets,
 			internalRoutes,
 			dialogs,
 			dismissedOverlays,
@@ -1187,6 +519,7 @@ async function verifyCapturedRouteTabs(
 	observations: CapturedRouteNavigation[],
 	sources: Map< string, string >
 ): Promise< string[] > {
+	await ensurePageHelpers(page);
 	const sourceRoutes = new Map( [ ...sources ].map( ( [ route, url ] ) => [ normalizedUrl( url ), route ] ) );
 	const tabs = new Map< string, { route: string; siblings: string[] } >();
 	for ( const observation of observations ) {
@@ -1216,27 +549,12 @@ async function verifyCapturedRouteTabs(
 			// lowering wraps each bottom-tab label as a > mark this way).
 			// Children of a display:none or visibility:hidden link never
 			// paint, so hidden links stay rejected.
-			function visible(element) {
-				const style = getComputedStyle(element);
-				if (style.display === 'none' || style.visibility === 'hidden') return false;
-				const rect = element.getBoundingClientRect();
-				if (rect.width > 0 && rect.height > 0) return true;
-				if (style.display !== 'contents') return false;
-				for (const child of element.children) if (visible(child)) return true;
-				for (const node of element.childNodes) {
-					if (node.nodeType !== 3 || !node.textContent.trim()) continue;
-					const range = document.createRange();
-					range.selectNode(node);
-					const textRect = range.getBoundingClientRect();
-					if (textRect.width > 0 && textRect.height > 0) return true;
-				}
-				return false;
-			}
+
 			for ( const nav of Array.from(document.querySelectorAll('nav,[role="navigation"]')).slice(0, 4) ) {
 				const members = Array.from(nav.querySelectorAll('a,button')).slice(0, 64);
 				const names = members.map(name);
 				if (!siblings.every(sibling => names.includes(sibling))) continue;
-				const link = members.find(member => member.tagName === 'A' && member.hasAttribute('href') && name(member) === label && visible(member));
+				const link = members.find(member => member.tagName === 'A' && member.hasAttribute('href') && name(member) === label && window.__dlaPage.visible(member, { displayContents: true }));
 				if (!link) continue;
 				link.setAttribute('data-blocks-engine-capture-check-route-tab', '');
 				return link.href;
@@ -1385,7 +703,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 			let liberatedPng: Buffer | undefined;
 			const source = await observePage( page, sourceHref, viewport, Math.max( settleMs, sourceSettleMs ), null, receipt.cleanup?.policy,
 				options.screenshots ? async () => { await holdVideoFrames( page! ); sourcePng = await page!.screenshot(); } : undefined );
-			const runtimeEmoji = await page.evaluate( () => document.documentElement.getAttribute( 'data-blocks-engine-capture-runtime-emoji' ) === 'wordpress' );
+			const runtimeEmoji = declaredRuntimeEmoji( await page.evaluate( () => document.documentElement.getAttribute( 'data-blocks-engine-capture-runtime-emoji' ) ) );
 			if (receipt.cleanup) {
 				const report = await readSourceCleanup(page);
 				cleanupSink.push(report);
@@ -1664,6 +982,8 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	await finishDeferredReference( directory, options.log );
 	const receipt = JSON.parse( readFileSync( receiptPath, 'utf8' ) ) as CaptureReceipt;
 	const sources = routeSourceMap( receipt );
+	// The source adapter names the components pixel regions are attributed to.
+	const regionLabel = findAdapter( receipt.source?.platform ?? '' )?.liberation?.regionLabel;
 	let widths = options.widths ?? [ ...REFERENCE_WIDTHS ];
 	const states = options.states ?? [ 'baseline' ];
 	const selfConsistency = checkSelfConsistency( websiteDir, routeFiles( receipt ) );
@@ -1825,7 +1145,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					if ( ! capturedPath ) throw new Error( 'Captured route document missing' );
 					// Read the route itself, not its includes: authorization lives on <html>.
 					const capturedDocument = cheerio.load( readFileSync( resolve( websiteDir, capturedPath ), 'utf8' ) );
-					const runtimeEmoji = capturedDocument( 'html' ).attr( 'data-blocks-engine-capture-runtime-emoji' ) === 'wordpress';
+					const runtimeEmoji = declaredRuntimeEmoji( capturedDocument( 'html' ).attr( 'data-blocks-engine-capture-runtime-emoji' ) );
 					let sourceViewport = entry.viewportMeta ?? sourceDocument?.( 'meta[name="viewport"]' ).attr( 'content' );
 					const readViewport = () => page.evaluate( () => document.querySelector( 'meta[name="viewport"]' )?.getAttribute( 'content' ) ?? undefined );
 					const excludedMotion = ( entry.readiness.diagnostics ?? [] ).filter( diagnostic => diagnostic.startsWith( 'source perpetual motion excluded: ' ) ).map( diagnostic => diagnostic.slice( 'source perpetual motion excluded: '.length ) );
@@ -1844,7 +1164,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					const evidenceDir = join( directory, 'compare', stage, evidenceSlug( route ), ...( profile ? [ evidenceSlug( profile ) ] : [] ), String( viewport ), state );
 					const regionEvidence = !! frozen.fullPagePng;
 					const candidatePng = regionEvidence ? await captureFullPageScreenshot( page, excludedMotion ) : options.screenshots ? await captureViewportScreenshot( page ) : undefined;
-					const pixelFailures = candidatePng && regionEvidence ? await attributedPixelRegionFailures( page, sourcePng, candidatePng ) : [];
+					const pixelFailures = candidatePng && regionEvidence ? await attributedPixelRegionFailures( page, sourcePng, candidatePng, regionLabel ) : [];
 					const checked = await runFidelityChecks( { ...attribution, sourceUrl: stage === 'capture' ? `frozen:${ entries[0]!.observation!.path }` : local, candidateUrl: candidate, source, candidate: liberated, evidenceDir } );
 					// The foreign document is outside scope, but authored links to the
 					// requested source route must retain their query/hash meaning in both stages.

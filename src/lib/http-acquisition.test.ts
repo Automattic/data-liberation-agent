@@ -8,7 +8,7 @@ import type { HttpAcquisitionProfile } from '../platform/acquisition.js';
 import { materializeHttpDocuments } from './http-materialization.js';
 import { SourceRequestGovernors } from './source-request-governor.js';
 import * as fetching from './media-fetch/safe-fetch.js';
-import { acquireEscalatedMembers } from './template-cluster-fallback.js';
+import { acquireEscalatedMembers } from './template-grouping/index.js';
 import { ManifestQueue } from './screenshot/manifest-queue.js';
 import { normalizedUrl } from './url/route-key.js';
 

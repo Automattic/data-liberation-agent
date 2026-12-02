@@ -1,16 +1,26 @@
-import type { Page, Request } from 'playwright';
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
+import type { JSHandle, Page, Request } from 'playwright';
+import { collectConsentElementFacts, collectConsentGeometry, collectConsentText, createConsentBannerProbe, type ConsentBannerProbe } from './consent-banner-facts.js';
+import { chooseConsentControls, chooseConsentProse, consentBannerFromFacts, consentGeometryRequest } from './consent-banner-decisions.js';
 import { fluidConsentShapes, mergeConsentLayouts, sameConsentLayout } from '../consent-banner-layout.js';
 import { expandCollapsedContent, waitForAppWidgets } from './dynamic-content.js';
 import { isSourcePromotion } from '../source-cleanup.js';
 import { isConsentNotice } from '../consent-overlay.js';
 import { VIEWPORT_WORK_KEY, type ViewportWork } from './viewport-work.js';
 import { orElse } from '../failure-class.js';
+import { sourceRequestHeld, sourceRequestReleasedAt } from '../browser-kit/source-traffic.js';
 
 /** Slack given to an in-page step beyond its own budget before Node gives up on it. */
 const EVALUATE_GRACE_MS = 5_000;
 
 /** Default bound of one quiet wait, and the longest a pending data request may hold quiet. */
 const READINESS_BOUND_MS = 5_000;
+
+/**
+ * Longest one readiness wait may stretch beyond its own bound while this
+ * capture's origin limiter holds requests the page has already issued.
+ */
+const LIMITER_HOLD_BOUND_MS = 30_000;
 
 export interface SettleOutcome {
   /** `quiet`: the document met every requested condition; `deadline`: the bound fired first. */
@@ -79,6 +89,7 @@ export async function settleDocument(
   const started = Date.now();
   let result: Pick<SettleOutcome, 'reason' | 'excludedMotion' | 'pendingMedia'> = { reason: 'deadline' };
   try {
+    await withEvaluateTimeout(ensurePageHelpers(page), timeoutMs);
     result = await withEvaluateTimeout(
       page.evaluate(
         ({ quietMs, timeoutMs, animations, selector, media, timerOnly }) =>
@@ -164,14 +175,7 @@ export async function settleDocument(
                   sibling !== image && sibling.matches('img, source') && (sibling.getAttribute('src')?.trim() || sibling.getAttribute('srcset')?.trim()));
                 if (variants) pending.push(image);
               }
-              return pending.map(element => {
-                if (element.id) return `#${CSS.escape(element.id)}`;
-                const path: string[] = [];
-                for (let node: Element | null = element; node; node = node.parentElement) {
-                  path.unshift(`${node.localName}:nth-child(${node.parentElement ? [...node.parentElement.children].indexOf(node) + 1 : 1})`);
-                }
-                return path.join(' > ');
-              });
+              return pending.map(element => window.__dlaPage.selectorPath(element, { id: 'target', tag: 'localName', index: 'child', detachedIndex: 1 }));
             };
             const settled = () => performance.now() - lastMutation >= quietMs && !animating() && pendingMedia().length === 0;
             let finished = false;
@@ -181,13 +185,8 @@ export async function settleDocument(
               finished = true;
               clearTimeout(deadlineTimer);
               observer.disconnect();
-              const excludedMotion = [...candidates].filter(([, candidate]) => candidate.excluded).map(([element]) => {
-                const path: string[] = [];
-                for (let node: Element | null = element; node; node = node.parentElement) {
-                  path.unshift(`${node.localName}:nth-child(${node.parentElement ? [...node.parentElement.children].indexOf(node) + 1 : 1})`);
-                }
-                return path.join(' > ');
-              });
+              const excludedMotion = [...candidates].filter(([, candidate]) => candidate.excluded).map(([element]) =>
+                window.__dlaPage.selectorPath(element, { tag: 'localName', index: 'child', detachedIndex: 1 }));
               const pending = reason === 'deadline' ? pendingMedia() : [];
               resolve({ reason, ...(excludedMotion.length ? { excludedMotion } : {}), ...(pending.length ? { pendingMedia: pending } : {}) });
             };
@@ -533,6 +532,8 @@ interface PageTrafficLedger {
   lastRenderActivity: number;
   /** Data (fetch/xhr) responses seen but not yet landed, any origin, with when each started. */
   pendingData: Map< Request, number >;
+  /** Whether the last render-readiness wait ran out of time. */
+  renderDeadline?: boolean;
 }
 
 const trafficLedgers = new WeakMap< Page, PageTrafficLedger >();
@@ -575,14 +576,54 @@ function trafficLedger( page: Page, telemetry?: TelemetryRequest ): PageTrafficL
   return ledger;
 }
 
-/** Poll `quiet()` every ≤50ms until it holds or the bound is spent. */
-function awaitQuiet( quiet: () => boolean, timeoutMs: number ): Promise< 'quiet' | 'deadline' > {
+/**
+ * A readiness bound whose clock stops while `held()` is true: the page is
+ * waiting on this capture's own origin limiter, not on the source, so that
+ * time is not the source's to spend. Bounded by [[LIMITER_HOLD_BOUND_MS]].
+ */
+function readinessClock( timeoutMs: number, held: () => boolean = () => false ): { expired(): boolean; remaining(): number } {
   const started = Date.now();
+  let spent = 0;
+  let last = started;
+  const tick = () => {
+    const now = Date.now();
+    if ( ! held() ) spent += now - last;
+    last = now;
+    return now;
+  };
+  return {
+    expired: () => {
+      const now = tick();
+      return spent >= timeoutMs || now - started >= timeoutMs + LIMITER_HOLD_BOUND_MS;
+    },
+    remaining: () => {
+      const now = tick();
+      return Math.max( 0, Math.min( timeoutMs - spent, started + timeoutMs + LIMITER_HOLD_BOUND_MS - now ) );
+    },
+  };
+}
+
+/** Requests the page issued that can mount content and that the capture's limiter still holds. */
+function ledgerHeldByLimiter( ledger: PageTrafficLedger ): boolean {
+  for ( const request of ledger.pendingData.keys() ) if ( sourceRequestHeld( request ) ) return true;
+  for ( const request of ledger.renderActive ) {
+    if ( request.resourceType() === 'script' && sourceRequestHeld( request ) ) return true;
+  }
+  return false;
+}
+
+/**
+ * Poll `quiet()` every ≤50ms until it holds or the bound is spent. Time the
+ * capture's own limiter holds the page's data or script requests does not
+ * spend the bound (see [[readinessClock]]).
+ */
+function awaitQuiet( quiet: () => boolean, timeoutMs: number, held?: () => boolean ): Promise< 'quiet' | 'deadline' > {
+  const clock = readinessClock( timeoutMs, held );
   return new Promise( ( resolve ) => {
     const check = () => {
-      if ( Date.now() - started >= timeoutMs ) { resolve( 'deadline' ); return; }
+      if ( clock.expired() ) { resolve( 'deadline' ); return; }
       if ( quiet() ) { resolve( 'quiet' ); return; }
-      setTimeout( check, Math.min( 50, Math.max( 1, timeoutMs - ( Date.now() - started ) ) ) );
+      setTimeout( check, Math.min( 50, Math.max( 1, clock.remaining() ) ) );
     };
     check();
   } );
@@ -608,10 +649,51 @@ function awaitQuiet( quiet: () => boolean, timeoutMs: number ): Promise< 'quiet'
 function networkQuiet( ledger: PageTrafficLedger, quietMs: number ): boolean {
   if ( ledger.renderActive.size !== 0 ) return false;
   const now = Date.now();
-  for ( const started of ledger.pendingData.values() ) {
-    if ( now - started < READINESS_BOUND_MS ) return false;
+  for ( const [ request, issued ] of ledger.pendingData ) {
+    // A request still queued in the capture's own limiter has not reached
+    // the source; its bound starts when the limiter releases it.
+    if ( sourceRequestHeld( request ) ) return false;
+    if ( now - ( sourceRequestReleasedAt( request ) ?? issued ) < READINESS_BOUND_MS ) return false;
   }
   return now - ledger.lastRenderActivity >= quietMs;
+}
+
+/** Give in-flight data reads one last bounded chance to populate form choices. */
+export async function waitForFormChoices( page: Page ): Promise<void> {
+  const ledger = trafficLedgers.get( page );
+  if ( ! ledger?.renderDeadline ) return;
+  // A quiet render needs no extra wait. After a deadline, only same-origin
+  // reads already in flight at baseline admission count; new polling, writes
+  // and late media must not extend this wait.
+  const origin = new URL( page.url() ).origin;
+  const reads = [ ...ledger.pendingData.keys() ].filter( request =>
+    request.method() === 'GET' && new URL( request.url() ).origin === origin );
+  if ( ! reads.length ) return;
+  const started = Date.now();
+  const clock = readinessClock( READINESS_BOUND_MS, () => reads.some( sourceRequestHeld ) );
+  // Only recover a missing choice control. Do not move the snapshot of a
+  // page that already rendered its choices just because another read is open.
+  // Browser form ownership includes controls with a form attribute.
+  const formChoiceState = () => !document.forms.length ? 'no-form' :
+    [ ...document.querySelectorAll( 'select' ) ].some( select => select.form && select.options.length ) ? 'ready' : 'missing';
+  const initial = await withEvaluateTimeout( page.evaluate( formChoiceState ), READINESS_BOUND_MS ).catch( orElse( null ) );
+  if ( initial !== 'missing' ) return;
+  let lastReadSettled: number | undefined;
+  let reason: SettleOutcome['reason'] = 'deadline';
+  while ( ! clock.expired() ) {
+    const current = await withEvaluateTimeout( page.evaluate( formChoiceState ), Math.max( 1, clock.remaining() ) ).catch( orElse( null ) );
+    if ( current === null || current === 'no-form' ) break;
+    // Stop when choices change, not at the end of unrelated reads or
+    // a second page-wide quiet period. Keep a short grace window when the
+    // response handlers schedule a render after requestfinished.
+    if ( reads.every( request => !ledger.pendingData.has( request ) ) ) lastReadSettled ??= Date.now();
+    if ( current === 'ready' || ( lastReadSettled !== undefined && Date.now() - lastReadSettled >= 500 ) ) {
+      reason = 'quiet';
+      break;
+    }
+    await new Promise( resolve => setTimeout( resolve, 50 ) );
+  }
+  readinessSinks.get( page )?.( 'form-hydration', { reason, ms: Date.now() - started } );
 }
 
 /** Run lazy-load work and wait until render-affecting requests become quiet. */
@@ -632,7 +714,7 @@ export async function waitForRenderIdle(
     return;
   }
   await action();
-  await awaitQuiet( () => networkQuiet( ledger, quietMs ), timeoutMs );
+  ledger.renderDeadline = await awaitQuiet( () => networkQuiet( ledger, quietMs ), timeoutMs, () => ledgerHeldByLimiter( ledger ) ) === 'deadline';
 }
 
 /**
@@ -666,8 +748,9 @@ export async function waitForNetworkQuiet(
          spend the bound rather than race a hydration fetch */
     }
   } else {
-    reason = await awaitQuiet( () => networkQuiet( ledger, quietMs ), timeoutMs );
+    reason = await awaitQuiet( () => networkQuiet( ledger, quietMs ), timeoutMs, () => ledgerHeldByLimiter( ledger ) );
   }
+  if ( ledger && wait === 'render-quiet' ) ledger.renderDeadline = reason === 'deadline';
   readinessSinks.get( page )?.( wait, { reason, ms: Date.now() - started } );
 }
 
@@ -1187,7 +1270,8 @@ export function selectOverlayTargets(d: OverlayDetection): OverlayTarget[] {
  * data-lib-overlay="<idx>" (and its close control with data-lib-overlay-close)
  * so Node can target them, and return descriptors + the page scroll-lock state.
  */
-function detectOverlays(page: Page): Promise<OverlayDetection> {
+async function detectOverlays(page: Page): Promise<OverlayDetection> {
+  await ensurePageHelpers(page);
   return page.evaluate(() => {
     const globalWithName = globalThis as typeof globalThis & { __name?: (fn: unknown) => unknown };
     if (typeof globalWithName.__name === 'undefined') globalWithName.__name = (fn) => fn;
@@ -1197,8 +1281,8 @@ function detectOverlays(page: Page): Promise<OverlayDetection> {
     const vh = window.innerHeight || 1;
     const vpArea = vw * vh || 1;
     const cls = (el: Element) => (typeof el.className === 'string' ? el.className : '');
-    const visible = (cs: CSSStyleDeclaration) =>
-      cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0.1;
+    const visible = (el: Element, style: CSSStyleDeclaration) =>
+      window.__dlaPage.visible(el, { geometry: 'none', opacity: 'own' }, { style });
 
     const lockActive = [document.body, document.documentElement].some((el) => {
       if (!el) return false;
@@ -1264,7 +1348,7 @@ function detectOverlays(page: Page): Promise<OverlayDetection> {
     let idx = 0;
     for (const el of Array.from(document.querySelectorAll('*'))) {
       const cs = getComputedStyle(el);
-      if ((cs.position !== 'fixed' && cs.position !== 'sticky') || !visible(cs) || pointerInert(el)) continue;
+      if ((cs.position !== 'fixed' && cs.position !== 'sticky') || !visible(el, cs) || pointerInert(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.width < vw * 0.1 && r.height < vh * 0.1) continue; // drop trackers/badges
       el.setAttribute('data-lib-overlay', String(idx));
@@ -1309,7 +1393,7 @@ function detectOverlays(page: Page): Promise<OverlayDetection> {
       if (!positionedHost) continue;
       const cs = getComputedStyle(el);
       const r = el.getBoundingClientRect();
-      if (!visible(cs) || r.width < vw * 0.1 || r.height < 24 || r.height > vh * 0.5) continue;
+      if (!visible(el, cs) || r.width < vw * 0.1 || r.height < 24 || r.height > vh * 0.5) continue;
       el.setAttribute('data-lib-overlay', String(idx));
       const close = findClose(el);
       if (close) close.setAttribute('data-lib-overlay-close', String(idx));
@@ -1369,11 +1453,7 @@ function overlayPresent(page: Page, idx: number): Promise<boolean> {
   return page.evaluate((i: number) => {
     const el = document.querySelector(`[data-lib-overlay="${i}"]`);
     if (!el) return false;
-    const shown = (node: Element) => {
-      const rect = node.getBoundingClientRect();
-      const style = getComputedStyle(node);
-      return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden' && parseFloat(style.opacity || '1') > 0.1;
-    };
+    const shown = (node: Element) => window.__dlaPage.visible(node, { opacity: 'own' });
     if (el.shadowRoot) {
       const viewport = (window.innerWidth || 1) * (window.innerHeight || 1) || 1;
       return Array.from(el.shadowRoot.querySelectorAll('*')).some((node) => {
@@ -1382,8 +1462,7 @@ function overlayPresent(page: Page, idx: number): Promise<boolean> {
         return (rect.width * rect.height) / viewport >= 0.12;
       });
     }
-    const cs = getComputedStyle(el);
-    return cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0.1;
+    return window.__dlaPage.visible(el, { geometry: 'none', opacity: 'own' });
   }, idx);
 }
 
@@ -1561,204 +1640,29 @@ async function dismissOne(
   return null;
 }
 
-/** Read intent while the banner and its rendered controls are still visible. */
+/**
+ * Read intent while the banner and its rendered controls are still visible.
+ *
+ * The banner's elements stay on one in-page probe (`consent-banner-facts.ts`);
+ * Node chooses its controls, prose, surface and presentation between evaluates
+ * (`consent-banner-decisions.ts`).
+ */
 async function readConsentBanner(page: Page, target: OverlayTarget): Promise<import('../consent-banner.js').ConsentBanner | undefined> {
-  return page.evaluate(async ({ idx, selector, viewportWidth }) => {
-    const root = document.querySelector<HTMLElement>(`[data-lib-overlay="${idx}"]`);
-    if (!root) return;
-    // Read the resting panel, not a frame of its slide-in. A panel parked
-    // off-screen may still be waiting for its entrance to start. A root with
-    // no area (a shadow host whose banner renders in its shadow tree) is not
-    // a parked panel.
-    const settleBy = performance.now() + 1500;
-    const offscreen = () => {
-      const box = root.getBoundingClientRect();
-      if (!box.width || !box.height) return false;
-      return box.bottom <= 0 || box.top >= innerHeight || box.right <= 0 || box.left >= innerWidth;
-    };
-    while (offscreen() && !root.getAnimations({ subtree: true }).length && performance.now() < settleBy) {
-      await new Promise(resolve => requestAnimationFrame(resolve));
-    }
-    // The banner is dismissed after this read, so jumping its finite entrance
-    // and resize transitions to their end state is safe and keeps probes fast.
-    for (const animation of root.getAnimations({ subtree: true })) {
-      try { animation.finish(); } catch { /* Infinite animations have no end state. */ }
-    }
-    const visible = (node: HTMLElement) => !!node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden';
-    if (!visible(root)) return;
-    const label = (node: HTMLElement) => (node.innerText || node.getAttribute('aria-label') || (node as HTMLInputElement).value || '').trim();
-    // Screen-reader-only text (a 1px clipped box) is not rendered prose.
-    const visuallyHidden = (node: HTMLElement) => {
-      const box = node.getBoundingClientRect();
-      return box.width <= 1 && box.height <= 1 && getComputedStyle(node).overflow !== 'visible';
-    };
-    // Navigating anchors are links even when styled or labelled as buttons.
-    // Classify by structure first; language-specific keywords only rank candidates.
-    const documentUrl = new URL(location.href);
-    documentUrl.hash = '';
-    const links = Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]')).filter(node => {
-      if (!visible(node)) return false;
-      try {
-        const url = new URL(node.href);
-        url.hash = '';
-        return /^https?:$/.test(url.protocol) && url.href !== documentUrl.href;
-      } catch {
-        return false;
-      }
-    });
-    const controls = Array.from(root.querySelectorAll<HTMLElement>('button, [role="button"], input[type="button"], input[type="submit"], a'))
-      .filter(node => visible(node) && !links.includes(node as HTMLAnchorElement));
-    const reject = controls.find(node => /reject|decline|deny|refuse|disagree|weigeren|ablehnen/i.test(label(node)));
-    // A policy link reads as text; an icon-only link (a vendor logo) is branding.
-    const textLinks = links.filter(node => node.innerText.trim());
-    const policy = textLinks.find(node => /privacy|policy|cookie|datenschutz/i.test(`${label(node)} ${node.href}`)) ?? textLinks[0];
-    // Several consent controls can match (`Allow selection`, `Accept all`): an
-    // explicit accept outranks a softer allow/ok, and accepting all outranks a subset.
-    const acceptRank = (node: HTMLElement) => (/accept|agree|akkoord|zustimm/i.test(label(node)) ? 2 : 0) + (/\ball\b/i.test(label(node)) ? 1 : 0);
-    const accept = controls.filter(node => node !== reject && node !== policy && /accept|agree|allow|\bok\b|akkoord|zustimm|verstanden/i.test(label(node)))
-      .sort((a, b) => acceptRank(b) - acceptRank(a))[0]
-      ?? controls.find(node => node !== reject && node !== policy && !/close|dismiss|settings|preferences|manage/i.test(label(node)))
-      ?? (controls.length === 0 ? links.find(node => node !== policy) : undefined);
-    if (!accept || !label(accept)) return;
-    // Read rendered prose without mutating live DOM. Keep inline link and
-    // in-prose control labels so sentences remain whole.
-    const clone = root.cloneNode(true) as HTMLElement;
-    const originals = Array.from(root.querySelectorAll<HTMLElement>('*'));
-    const copies = Array.from(clone.querySelectorAll<HTMLElement>('*'));
-    // The message body is the element with the most prose of its own; a short
-    // heading above it does not set the banner's typography. Control labels and
-    // screen-reader-only text are not prose.
-    const ownText = (node: HTMLElement) => Array.from(node.childNodes)
-      .filter(child => child.nodeType === Node.TEXT_NODE).map(child => child.textContent ?? '').join('').trim().length;
-    // A heading that leads the prose is the banner's title, with its own type.
-    const heading = originals.find(node => node.matches('h1, h2, h3, h4, h5, h6, [role="heading"]') && visible(node)
-      && !visuallyHidden(node) && !node.closest('button, [role="button"], a') && !!node.innerText.trim());
-    const proseCandidates = originals.filter(node => visible(node) && !visuallyHidden(node) && ownText(node) > 0
-      && !heading?.contains(node) && !node.closest('button, [role="button"], input, label, a, script, style'))
-      .sort((a, b) => ownText(b) - ownText(a));
-    const prose = proseCandidates[0];
-    const title = heading && prose && heading.compareDocumentPosition(prose) & Node.DOCUMENT_POSITION_FOLLOWING
-      ? heading.innerText.replace(/\s+/g, ' ').trim() : undefined;
-    for (let i = originals.length - 1; i >= 0; i--) {
-      const node = originals[i];
-      if (!visible(node) || visuallyHidden(node) || node === accept || node === reject || (title && node === heading)
-        || node.matches('input, label, script, style')) copies[i].remove();
-      else if (node.matches('button, [role="button"]')
-        && (!getComputedStyle(node).display.startsWith('inline') || !proseCandidates.some(parent => parent.contains(node)))) copies[i].remove();
-      else if (node.matches('a') && !getComputedStyle(node).display.startsWith('inline')) copies[i].remove();
-    }
-    // textContent drops boundaries between block elements. Insert whitespace at
-    // rendered block boundaries while retaining inline text (including link labels).
-    for (let i = originals.length - 1; i >= 0; i--) {
-      const display = getComputedStyle(originals[i]).display;
-      if (display === 'block' || display === 'flex' || display === 'grid' || display === 'list-item' || display === 'table') {
-        copies[i].prepend(document.createTextNode(' '));
-        copies[i].append(document.createTextNode(' '));
-      }
-    }
-    const text = (clone.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const viewportWidth = page.viewportSize()?.width;
+  const probe = await page.evaluateHandle(createConsentBannerProbe, target.idx) as JSHandle<ConsentBannerProbe>;
+  try {
+    const facts = await probe.evaluate(collectConsentElementFacts);
+    if (!facts) return;
+    const controls = chooseConsentControls(facts.elements, facts.documentHref);
+    if (!controls) return;
+    const prose = chooseConsentProse(facts.elements, controls);
+    const text = (await probe.evaluate(collectConsentText, { remove: prose.remove, pad: prose.pad })).replace(/\s+/g, ' ').trim();
     if (!text) return;
-    // Measure the nearest painted element containing both prose and accept
-    // control; transparent viewport wrappers are positioning, not the surface.
-    const paintsBox = (node: HTMLElement) => {
-      const s = getComputedStyle(node);
-      const channels = s.backgroundColor.match(/[\d.]+/g) ?? [];
-      const alpha = s.backgroundColor.startsWith('rgb(') && channels.length === 3
-        ? 1 : parseFloat(channels[channels.length - 1] ?? '1');
-      return alpha > 0
-        || (s.borderStyle !== 'none' && s.borderWidth.split(/\s+/).some(width => parseFloat(width) > 0))
-        || s.boxShadow !== 'none';
-    };
-    let surface = root;
-    if (prose) {
-      const queue: HTMLElement[] = [root];
-      while (queue.length) {
-        const node = queue.shift()!;
-        if (node !== root && (!node.contains(prose) || !node.contains(accept))) continue;
-        if (paintsBox(node)) { surface = node; break; }
-        queue.push(...Array.from(node.children) as HTMLElement[]);
-      }
-    }
-    const bounds = surface.getBoundingClientRect();
-    const style = getComputedStyle(surface);
-    const button = getComputedStyle(accept);
-    // Pixel-snapped viewport geometry of the resting panel.
-    const viewport = document.documentElement.clientWidth || innerWidth;
-    // A panel resting wholly in view is measured; a partly hidden one keeps
-    // its computed inset, since a pending transform still displaces it.
-    const settled = bounds.top >= -1 && bounds.bottom <= innerHeight + 1;
-    const position = bounds.top <= innerHeight * .1 ? 'top' as const : bounds.bottom >= innerHeight * .9 ? 'bottom' as const : 'center' as const;
-    const typography = getComputedStyle(prose ?? root);
-    const cssValues = (values: Record<string, string>) => Object.fromEntries(
-      Object.entries(values).filter(([, value]) => value.trim() && value !== 'normal'),
-    );
-    // Computed insets ignore slide-in transforms; geometry is only a fallback for auto.
-    // Snap measured geometry to whole CSS pixels; stringifying -0 yields "0px".
-    const pixels = (value: number) => `${Math.round(value)}px`;
-    const roundedPadding = (value: string) => value.replace(/\d*\.?\d+px/g, length => pixels(parseFloat(length)));
-    const buttonPresentation = cssValues({
-      border_radius: button.borderRadius, padding: roundedPadding(button.padding),
-      ...(button.borderStyle !== 'none' && button.borderWidth.split(/\s+/).some(width => parseFloat(width) > 0)
-        ? { border_width: button.borderWidth, border_style: button.borderStyle, border_color: button.borderColor } : {}),
-      font_size: button.fontSize, font_family: button.fontFamily, line_height: button.lineHeight,
-      font_weight: button.fontWeight, letter_spacing: button.letterSpacing,
-      ...(parseFloat(button.minHeight) > 0 ? { min_height: pixels(parseFloat(button.minHeight)) } : {}),
-      ...(/[1-9]/.test(button.margin) ? { margin: roundedPadding(button.margin) } : {}),
-    });
-    // Use the common content container when controls are nested in a wrapper.
-    let content = accept.parentElement ?? root;
-    while (content !== root && prose && !content.contains(prose)) content = content.parentElement ?? root;
-    const contentStyle = getComputedStyle(content);
-    const rowGap = contentStyle.rowGap === 'normal' ? '0px' : contentStyle.rowGap;
-    const columnGap = contentStyle.columnGap === 'normal' ? '0px' : contentStyle.columnGap;
-    const contentBounds = content.getBoundingClientRect();
-    const controlBounds = accept.getBoundingClientRect();
-    const start = contentBounds.left + parseFloat(contentStyle.borderLeftWidth) + parseFloat(contentStyle.paddingLeft);
-    const end = contentBounds.right - parseFloat(contentStyle.borderRightWidth) - parseFloat(contentStyle.paddingRight);
-    const fromStart = Math.abs(controlBounds.left - start) <= 2;
-    const toEnd = Math.abs(controlBounds.right - end) <= 2;
-    const buttonAlign = fromStart && toEnd ? 'stretch' as const : fromStart ? 'start' as const : toEnd ? 'end' as const : undefined;
-    const full = Math.abs(bounds.width - viewport) <= 1;
-    const startGap = bounds.left;
-    const endGap = viewport - bounds.right;
-    const inline = Math.abs(startGap - endGap) <= 2 ? 'center' as const : startGap < endGap ? 'start' as const : 'end' as const;
-    const titleStyle = title && heading ? getComputedStyle(heading) : undefined;
-    // Only a fixed surface's computed inset is a viewport offset; measure others.
-    const edgeOffset = position === 'center' ? {} : { edge_offset: pixels(position === 'bottom'
-      ? (settled || style.position !== 'fixed' || style.bottom === 'auto' ? innerHeight - bounds.bottom : parseFloat(style.bottom))
-      : (settled || style.position !== 'fixed' || style.top === 'auto' ? bounds.top : parseFloat(style.top))) };
-    const proseBounds = prose?.getBoundingClientRect();
-    const proseStacked = !!proseBounds && controlBounds.top >= proseBounds.bottom - 2;
-    const direction = contentStyle.flexDirection === 'column' || proseStacked ? 'column' as const : 'row' as const;
-    return {
-      schema: 'static-site-importer/consent-banner/v1' as const,
-      text, ...(title ? { title } : {}), accept_label: label(accept),
-      ...(reject ? { reject_label: label(reject) } : {}),
-      ...(policy ? { policy_link: { label: label(policy), href: policy.href } } : {}),
-      position,
-      presentation: {
-        span: full ? 'full' as const : 'inset' as const,
-        gap: rowGap === columnGap ? rowGap : `${rowGap} ${columnGap}`,
-        ...edgeOffset,
-        ...cssValues({ padding: roundedPadding(style.padding), font_family: typography.fontFamily, font_size: typography.fontSize, line_height: typography.lineHeight, text_margin: typography.margin }),
-        ...(style.boxShadow !== 'none' ? { box_shadow: style.boxShadow } : {}),
-        ...(titleStyle ? { title: cssValues({ font_size: titleStyle.fontSize, line_height: titleStyle.lineHeight, font_weight: titleStyle.fontWeight, margin: roundedPadding(titleStyle.margin), padding: roundedPadding(titleStyle.padding) }) } : {}),
-        layout: [{ min_width: viewportWidth, max_width: viewportWidth, direction,
-          ...cssValues({ align_items: contentStyle.alignItems, text_margin: typography.margin }),
-          ...(buttonAlign ? { button_align: buttonAlign } : {}),
-          ...edgeOffset,
-          ...(/[1-9]/.test(style.borderRadius) ? { border_radius: roundedPadding(style.borderRadius) } : {}),
-          ...(full ? { span: 'full' as const } : { span: 'inset' as const, inline, width: Math.round(bounds.width),
-            ...(inline === 'center' ? {} : { inline_offset: Math.max(0, Math.round(inline === 'start' ? startGap : endGap)) }) }),
-        }],
-        ...(Object.keys(buttonPresentation).length ? { button: buttonPresentation } : {}),
-      },
-      colors: { background: style.backgroundColor, text: typography.color, button_background: button.backgroundColor, button_text: button.color,
-        ...(policy ? { link: getComputedStyle(policy).color } : {}),
-      },
-      source_selector: selector,
-    };
-  }, { idx: target.idx, selector: target.selector, viewportWidth: page.viewportSize()?.width });
+    const geometry = await probe.evaluate(collectConsentGeometry, consentGeometryRequest(facts.elements, controls, prose));
+    return consentBannerFromFacts({ elements: facts.elements, controls, prose, text, geometry, viewportWidth, selector: target.selector });
+  } finally {
+    await probe.dispose().catch(orElse(undefined));
+  }
 }
 
 /**

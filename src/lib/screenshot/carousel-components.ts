@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import type { CapturedComponent } from './component-states.js';
 
@@ -15,16 +16,9 @@ export interface Slideshow {
 
 /** Read before exploration. Identity is a source slot, never an image URL. */
 export async function snapshotCarousels(page: Page): Promise<CapturedComponent[]> {
+	await ensurePageHelpers(page);
 	return page.evaluate(() => {
-		const path = (element: Element): string => {
-			if (element.id) return '#' + CSS.escape(element.id);
-			const parts: string[] = [];
-			for (let node: Element | null = element; node && node !== document.body; node = node.parentElement) {
-				const siblings = Array.from(node.parentElement!.children).filter(sibling => sibling.tagName === node!.tagName);
-				parts.unshift(`${node.tagName.toLowerCase()}:nth-of-type(${siblings.indexOf(node) + 1})`);
-			}
-			return 'body > ' + parts.join(' > ');
-		};
+		const path = (element: Element) => window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ', id: 'target' });
 		const direction = (element: Element, name: string) => new RegExp(`(^|[^a-z])${name}([^a-z]|$)`, 'i').test([element.id, element.className, element.getAttribute('aria-label'), ...Array.from(element.querySelectorAll('svg,[data-direction]')).map(icon => `${icon.getAttribute('class')} ${icon.getAttribute('data-direction')}`)].join(' '));
 		const roots = new Set<Element>(document.querySelectorAll('[aria-roledescription="carousel"]'));
 		for (const next of document.querySelectorAll('button,[role="button"]')) {
@@ -44,7 +38,7 @@ export async function snapshotCarousels(page: Page): Promise<CapturedComponent[]
 			const box = root.getBoundingClientRect();
 			const visible = slots.map((slot, index) => {
 				const rect = slot.getBoundingClientRect(); const style = getComputedStyle(slot);
-				return { index, area: style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0 ? 0 : Math.max(0, Math.min(rect.right, box.right) - Math.max(rect.left, box.left)) * Math.max(0, Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top)), width: rect.width };
+				return { index, area: !window.__dlaPage.visible(slot, { geometry: 'none', opacity: 'not-zero-number' }, { style }) ? 0 : Math.max(0, Math.min(rect.right, box.right) - Math.max(rect.left, box.left)) * Math.max(0, Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top)), width: rect.width };
 			});
 			const selected = slots.findIndex(slot => slot.getAttribute('aria-current') === 'true' || slot.getAttribute('aria-selected') === 'true');
 			const active = selected >= 0 ? selected : visible.reduce((best, item) => item.area > best.area ? item : best).index;
@@ -70,7 +64,7 @@ async function observe(page: Page, component: CapturedComponent): Promise<number
 		return slots.map(selector => {
 			const slot = document.querySelector(selector); if (!slot) return null;
 			const rect = slot.getBoundingClientRect(); const style = getComputedStyle(slot);
-			const area = style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0 ? 0 : Math.max(0, Math.min(rect.right, box.right) - Math.max(rect.left, box.left)) * Math.max(0, Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top));
+			const area = !window.__dlaPage.visible(slot, { geometry: 'none', opacity: 'not-zero-number' }, { style }) ? 0 : Math.max(0, Math.min(rect.right, box.right) - Math.max(rect.left, box.left)) * Math.max(0, Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top));
 			const images = Array.from(slot.matches('img') ? [slot as HTMLImageElement] : slot.querySelectorAll('img'));
 			const media = images.filter(image => image.complete && image.naturalWidth > 1 && (!image.hasAttribute('data-src') || image.currentSrc === new URL(image.getAttribute('data-src')!, document.baseURI).href)).map(image => ({ asset: image.currentSrc || image.src }));
 			return { area, html: slot.outerHTML, media, ready: images.length > 0 && media.length === images.length };
@@ -88,6 +82,7 @@ async function observe(page: Page, component: CapturedComponent): Promise<number
 
 /** Explore through source controls; never return replacement route markup. */
 export async function exploreCarousel(page: Page, component: CapturedComponent): Promise<void> {
+	await ensurePageHelpers(page);
 	const show = component.slideshow!;
 	const initial = show.initial;
 	const record = async (mode: Slideshow['navigation'][number]['mode'], action: () => Promise<unknown>, selector: string, trigger: 'click' | 'keyboard' | 'swipe') => {
@@ -123,7 +118,7 @@ export async function exploreCarousel(page: Page, component: CapturedComponent):
 		}
 	}
 	for (const dot of await page.locator(component.selector).locator('[role="tab"],button[aria-label*="slide" i],button[aria-label*="frame" i]').all()) {
-		const selector = await dot.evaluate(element => { if (!element.id) return ''; return '#' + CSS.escape(element.id); });
+		const selector = await dot.evaluate(element => { if (!element.id) return ''; return '#' + window.__dlaPage.cssEscape(element.id); });
 		if (selector) await record('dots', () => dot.click({ timeout: 1000 }), selector, 'click');
 	}
 	// Keyboard and touch are attested only when the source actually changes selection.

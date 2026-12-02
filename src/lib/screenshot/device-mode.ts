@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { load } from 'cheerio';
 import { createHash } from 'node:crypto';
@@ -24,7 +25,7 @@ export const DEVICE_MODE_REQUESTS: readonly DeviceModeRequest[] = [ 'auto', 'dua
 /** Per-request noise removed before comparing the two server documents. Everything else must match byte for byte. */
 export const SERVER_HTML_IGNORED = [
 	'nonce attribute values',
-	'values of attributes, meta tags, hidden inputs and JSON keys named like csrf, xsrf, nonce or authenticity token',
+	'values of attributes, meta tags, hidden inputs and JSON keys named like csrf, xsrf, nonce or authenticity token, or ending in token',
 	'ISO-8601 date-time stamps',
 	'Cloudflare window.__CF$cv$params r/t values and challenge-platform scripts/jsd/main.js ray query values',
 ] as const;
@@ -65,7 +66,7 @@ export interface StructureComparison {
 	firstHeadDifference?: string;
 }
 
-const TOKEN_NAME = String.raw`[\w:.-]*(?:csrf|xsrf|nonce|authenticity[_-]?token)[\w:.-]*`;
+const TOKEN_NAME = String.raw`[\w:.-]*(?:(?:csrf|xsrf|nonce|authenticity[_-]?token)[\w:.-]*|token)`;
 
 /** Remove per-request noise from a server document; see `SERVER_HTML_IGNORED`. */
 export function normalizeServerHtml( html: string ): string {
@@ -210,13 +211,13 @@ export async function renderedElementPaths( page: Page, mark?: { attribute: stri
  * so the switch probe compares both.
  */
 export async function renderedElementStructure( page: Page, mark?: { attribute: string; paths: readonly string[] } ): Promise< { paths: string[]; classTokens: string[] } > {
+	await ensurePageHelpers( page );
 	const { paths, classes, overlays } = await page.evaluate( ( { mark, dialogSelector, vendorSource } ) => {
 		const skipped = new Set( [ 'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE' ] );
 		// Invisible frames and pixels appended to <body> are tracking and messaging
 		// channels that third-party scripts inject on their own schedule, not page
 		// structure. Responsive content hidden by CSS sits inside layout containers.
-		const hiddenFrame = ( element: Element ) => ( element.tagName === 'IFRAME' || element.tagName === 'IMG' ) && element.parentElement === document.body &&
-			( ( rect => rect.width <= 1 || rect.height <= 1 )( element.getBoundingClientRect() ) || getComputedStyle( element ).visibility === 'hidden' );
+		const hiddenFrame = window.__dlaPage.hiddenBodyFrame;
 		const owned = ( element: Element ) => Array.from( element.attributes ).some( attribute => /^data-(?:lib|blocks-engine-capture)-/.test( attribute.name ) && attribute.name !== mark?.attribute );
 		const marked = mark ? new Set( mark.paths ) : undefined;
 		// Possible consent overlay roots, classified in Node by the shared consent classifier.
@@ -272,20 +273,16 @@ export async function renderedBodyClasses( page: Page ): Promise< string[] > {
 
 /** Paths of interactive controls that are laid out and visible at this page's current width. */
 export async function visibleControlPaths( page: Page ): Promise< string[] > {
+	await ensurePageHelpers(page);
 	return page.evaluate( () => {
 		const skipped = new Set( [ 'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE' ] );
 		// Invisible frames and pixels appended to <body> are tracking and messaging
 		// channels that third-party scripts inject on their own schedule, not page
 		// structure. Responsive content hidden by CSS sits inside layout containers.
-		const hiddenFrame = ( element: Element ) => ( element.tagName === 'IFRAME' || element.tagName === 'IMG' ) && element.parentElement === document.body &&
-			( ( rect => rect.width <= 1 || rect.height <= 1 )( element.getBoundingClientRect() ) || getComputedStyle( element ).visibility === 'hidden' );
+		const hiddenFrame = window.__dlaPage.hiddenBodyFrame;
 		const owned = ( element: Element ) => Array.from( element.attributes ).some( attribute => /^data-(?:lib|blocks-engine-capture)-/.test( attribute.name ) );
 		const control = 'button,[role="button"],[role="combobox"],[aria-haspopup],summary';
-		const visible = ( element: Element ) => {
-			const rect = element.getBoundingClientRect();
-			const style = getComputedStyle( element );
-			return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
-		};
+		const visible = (element: Element) => window.__dlaPage.visible(element);
 		// Same walk as `renderedElementPaths`, so desktop-control paths name the
 		// same nodes on the phone page: an empty container is compared by presence,
 		// not by its place among its siblings.
@@ -327,25 +324,22 @@ export interface CarriedSelector { selector: string; id?: string }
 export async function carrySelectors( from: Page, to: Page, selectors: readonly string[] ): Promise< Map< string, CarriedSelector > > {
 	const unique = [ ...new Set( selectors ) ];
 	if ( ! unique.length ) return new Map();
+	await ensurePageHelpers( from );
 	const observed = await from.evaluate( ( selectors ) => selectors.map( selector => {
 		let element: Element | null = null;
 		try { element = document.querySelector( selector ); } catch { return null; }
 		if ( ! element || ! document.body.contains( element ) || element === document.body ) return null;
-		const parts: string[] = [];
-		for ( let node: Element = element; node !== document.body; node = node.parentElement! ) {
-			const index = Array.from( node.parentElement!.children ).filter( sibling => sibling.tagName === node.tagName ).indexOf( node ) + 1;
-			parts.unshift( `${ node.tagName.toLowerCase() }:nth-of-type(${ index })` );
-		}
-		return { position: `body > ${ parts.join( ' > ' ) }`, id: element.id };
+		return { position: window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ' }), id: element.id };
 	} ), unique );
+	await ensurePageHelpers(to);
 	const carried = await to.evaluate( ( pairs ) => pairs.map( ( [ selector, seen ] ) => {
 		if ( ! seen ) return null;
 		const target = document.querySelector( seen.position );
 		if ( ! target ) return null;
 		let named: Element | null = null;
 		try { named = document.querySelector( selector ); } catch { /* An unparseable selector names nothing. */ }
-		const id = target.id && target.id === seen.id && document.querySelectorAll( `#${ CSS.escape( target.id ) }` ).length === 1 ? target.id : undefined;
-		const next = named === target ? selector : id ? `#${ CSS.escape( id ) }` : seen.position;
+		const id = target.id && target.id === seen.id && document.querySelectorAll( `#${ window.__dlaPage.cssEscape( target.id ) }` ).length === 1 ? target.id : undefined;
+		const next = named === target ? selector : id ? `#${ window.__dlaPage.cssEscape( id ) }` : seen.position;
 		if ( next === selector && ( id ?? '' ) === seen.id ) return null;
 		return { selector: next, ...( id ? { id } : {} ) };
 	} ), unique.map( ( selector, index ) => [ selector, observed[ index ] ] as [ string, { position: string; id: string } | null ] ) );

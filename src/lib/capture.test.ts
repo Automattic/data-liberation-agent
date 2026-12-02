@@ -21,8 +21,8 @@ vi.mock( './media-fetch/safe-fetch.js', async ( importOriginal ) => ( {
 } ) );
 
 const { buildTemplateGroupsMock } = vi.hoisted( () => ( { buildTemplateGroupsMock: vi.fn() } ) );
-vi.mock( './template-groups.js', async ( importOriginal ) => {
-	const actual = await importOriginal< typeof import('./template-groups.js') >();
+vi.mock( './template-grouping/fingerprint.js', async ( importOriginal ) => {
+	const actual = await importOriginal< typeof import('./template-grouping/fingerprint.js') >();
 	buildTemplateGroupsMock.mockImplementation( actual.buildTemplateGroups );
 	return { ...actual, buildTemplateGroups: buildTemplateGroupsMock };
 } );
@@ -70,7 +70,7 @@ import { safeFetch } from './media-fetch/safe-fetch.js';
 import { renderedEntryNavigation } from './entry-navigation.js';
 import { spreadSample } from './route-budget.js';
 import { RouteTimeBudget } from './capture-time-budget.js';
-import { captureWebsite, DEFAULT_REFERENCE_SAMPLE, DEFAULT_CAPTURE_TIME_BUDGET_MS, downloadCaptureSectionMedia, IncompleteCaptureError, isUsableCapture, templateGroupingLimits } from './capture.js';
+import { captureWebsite, DEFAULT_REFERENCE_SAMPLE, DEFAULT_CAPTURE_TIME_BUDGET_MS, downloadCaptureSectionMedia, IncompleteCaptureError, isUsableCapture } from './capture.js';
 import type { CaptureProgress } from './capture.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { captureSitePreview } from './site-preview.js';
@@ -969,15 +969,6 @@ describe( 'captureWebsite route selection', () => {
 		expect( report ).toMatchObject( { limits: { maxRoutes: 'all' }, throttle: { events: 0 }, coverage: { routes: inventory.length + 1, fingerprinted: inventory.length + 1 } } );
 	} );
 
-	it( 'derives the grouping time budget from the capture time budget', async () => {
-		expect( await templateGroupingLimits( { wholeInventory: false } ) ).toEqual( { timeBudgetMs: 120_000 } );
-		expect( await templateGroupingLimits( { wholeInventory: false, timeBudgetMs: 600_000 } ) ).toEqual( { timeBudgetMs: 60_000 } );
-		expect( await templateGroupingLimits( { wholeInventory: false, timeBudgetMs: 7_200_000 } ) ).toEqual( { timeBudgetMs: 120_000 } );
-		expect( await templateGroupingLimits( { wholeInventory: true } ) ).toEqual( { maxRoutes: 'all', timeBudgetMs: 120_000 } );
-		// Whole-inventory grouping is not held to the default 120 s.
-		expect( await templateGroupingLimits( { wholeInventory: true, timeBudgetMs: 7_200_000 } ) ).toEqual( { maxRoutes: 'all', timeBudgetMs: 1_800_000 } );
-	} );
-
 	it( 'never fails the capture when grouping fails: one finding, discovery-order selection', async () => {
 		serveHtml();
 		buildTemplateGroupsMock.mockRejectedValueOnce( new Error( 'grouping exploded' ) );
@@ -1083,6 +1074,39 @@ describe( 'captureWebsite route selection', () => {
 		expect( selected ).toHaveLength( 4 );
 		expect( selected.slice( 0, 3 ) ).toEqual( [ sourceUrl, ...navigation ] );
 		expect( clusters ).toContain( selected[ 3 ] );
+	} );
+
+	it( 'ranks the redirect target of a navigation link with the navigation it replaces', async () => {
+		// The menu links /why-us/, which the source redirects to /our-core-values/.
+		// The target is the page the menu shows, so it outranks template seeds.
+		const templates = [ 'article', 'section' ];
+		const clusters = templates.flatMap( tag => [ 1, 2, 3 ].map( index => `${ sourceUrl }${ tag }-${ index }/` ) );
+		const menu = `${ sourceUrl }why-us/`;
+		const target = `${ sourceUrl }our-core-values/`;
+		const page = ( url: string ): string => {
+			const path = new URL( url ).pathname;
+			const tag = templates.find( name => path.startsWith( `/${ name }-` ) );
+			const main = tag ? `<${ tag } class="${ tag }-template"><h1>${ path }</h1></${ tag }>` : '<section class="hero"><h1>Home</h1></section>';
+			return `<html><head></head><body><header><nav><a href="/why-us/">Why us</a></nav></header><main>${ main }</main></body></html>`;
+		};
+		vi.mocked( safeFetch ).mockImplementation( async ( url: string ) => ( {
+			finalUrl: url, status: 200, headers: new Headers( { 'content-type': 'text/html' } ), body: Buffer.from( page( url ) ),
+		} ) );
+		let ranked: string[] = [];
+		captureScreenshotsMock.mockImplementationOnce( async ( opts ) => {
+			const { urls, onRouteAlias, prioritizePendingRoutes } = opts as unknown as ScreenshotOpts & { urls: string[] };
+			onRouteAlias?.( menu, target );
+			ranked = prioritizePendingRoutes!( [ ...clusters, target ] );
+			return { urls, captured: 1, skipped: 0, failed: 0, durationMs: 1 };
+		} );
+		await captureWebsite( { url: sourceUrl, outputDir: root, templateClusters: true }, {
+			findAdapter: () => ( {
+				id: 'generic', platform: 'generic',
+				discover: async () => ( { urls: [ ...clusters, menu ].map( url => ( { url, type: 'page' } ) ) } ),
+				extract: async () => ( { title: '', content: '' } ),
+			} ),
+		} );
+		expect( ranked[ 0 ] ).toBe( target );
 	} );
 
 	it( 'rejects an unknown route selection before any fetch', async () => {

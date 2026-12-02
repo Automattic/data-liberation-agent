@@ -1217,3 +1217,26 @@ describe( 'one route, two builds of a component', () => {
 		expect( $( '.icon' ).attr( 'class' ) ).toBe( 'icon' );
 	} );
 } );
+
+it( 'keeps a document body inline box on the real body at that document widths', async () => {
+	// A Stencil theme writes the phone body's padding under its fixed banner and
+	// header at load; author CSS says 55px. The wrapper carrying the style is
+	// display:contents, so the real body must take the padding.
+	const css = '<style>body{padding-top:55px;color:rgb(1,2,3)}</style>';
+	const desktop = `<html><head>${ css }</head><body class="site"><main>Desktop</main><nav>Wide</nav></body></html>`;
+	const mobile = `<html><head>${ css }</head><body class="site" style="padding-top: 103.98px; color: rgb(9, 9, 9)"><main>Phone</main><button>Menu</button></body></html>`;
+	const { html } = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+	const browser = await chromium.launch();
+	try {
+		const tab = await browser.newPage();
+		const read = async ( width: number ) => {
+			await tab.setViewportSize( { width, height: 800 } );
+			await tab.setContent( html );
+			return tab.evaluate( () => [ getComputedStyle( document.body ).paddingTop, getComputedStyle( [ ...document.querySelectorAll( 'main' ) ].find( main => main.getClientRects().length )! ).color ] );
+		};
+		expect( { phone: await read( 390 ), desktop: await read( 1440 ) } ).toEqual( {
+			phone: [ '103.98px', 'rgb(9, 9, 9)' ],
+			desktop: [ '55px', 'rgb(1, 2, 3)' ],
+		} );
+	} finally { await browser.close(); }
+} );

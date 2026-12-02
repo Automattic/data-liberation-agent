@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 /**
  * Holds source motion so a serialized document and a reference screenshot
  * describe one moment (#2007).
@@ -220,6 +221,7 @@ export async function readPaintedTokens( page: Page ): Promise<string[]> {
 
 /** Painted tokens plus the tokens present in the document that do not paint. */
 export async function readPaintState( page: Page ): Promise<PaintReading> {
+	await ensurePageHelpers( page );
 	await settleTransitions( page );
 	const reading: unknown = await page.evaluate( () => {
 		type Box = { left: number; top: number; right: number; bottom: number };
@@ -251,7 +253,7 @@ export async function readPaintState( page: Page ): Promise<PaintReading> {
 			if ( known !== undefined ) return known;
 			const result = typeof element.checkVisibility === 'function'
 				? element.checkVisibility( { checkOpacity: true, checkVisibilityCSS: true } )
-				: getComputedStyle( element ).visibility !== 'hidden' && element.getClientRects().length > 0 && ! transparent( element );
+				: window.__dlaPage.visible( element, { geometry: 'client-rects', display: false } ) && ! transparent( element );
 			visible.set( element, result );
 			return result;
 		};

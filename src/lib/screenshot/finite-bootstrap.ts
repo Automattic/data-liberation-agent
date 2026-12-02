@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page, Route } from 'playwright';
 import * as cheerio from 'cheerio';
 import { hydrateDisclosureContent } from './dynamic-content.js';
@@ -317,10 +318,9 @@ function answerCoverage( items: Array<{ text: string; html: string }> ): 'observ
 }
 
 async function visible( page: Page, selector: string ): Promise<boolean> {
+	await ensurePageHelpers(page);
 	return page.locator( selector ).evaluate( element => {
-		const style = getComputedStyle( element );
-		const rect = element.getBoundingClientRect();
-		return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0 && ! element.closest( '[hidden]' );
+		return window.__dlaPage.visible(element) && ! element.closest( '[hidden]' );
 	} ).catch( orElse( false ) );
 }
 

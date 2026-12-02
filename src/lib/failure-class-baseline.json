@@ -32,11 +32,7 @@
 		},
 		"src/lib/capture-export-evidence.ts": {
 			"throw new Error( 'schema_invalid' )": 1,
-			"throw new Error( `Semantic evidence index exceeds sidecar file limit: ${ Buffer.byteLength( index ) } bytes.` )": 1,
-			"throw new Error( `Semantic evidence page \"${ page.path }\" exceeds sidecar file limit: ${ envelopeBytes + bytes } bytes.` )": 1
-		},
-		"src/lib/capture-export-routes.ts": {
-			"throw new Error( absence ?? `Capture does not identify one rendered homepage for the source URL: ${ sourceUrl }` )": 1
+			"throw new Error( `Semantic evidence index exceeds sidecar file limit: ${ Buffer.byteLength( index ) } bytes.` )": 1
 		},
 		"src/lib/capture-export.ts": {
 			"throw new Error( 'Runtime attachment has no corresponding acquired variant' )": 1,
@@ -297,15 +293,6 @@
 			"throw new Error( `Source profile ${ viewport.id } redirected to another document; identity was not captured` )": 1,
 			"throw new Error( `Unknown source device profile: ${ viewport.device }` )": 1,
 			"throw new Error('Source URL is outside its adapter route scope')": 1
-		},
-		"src/lib/screenshot/site-analysis.ts": {
-			"throw new Error('analyzePage: bad shape')": 1,
-			"throw new Error('analyzePage: breakpoints shape')": 1,
-			"throw new Error('analyzePage: breakpoints.minWidth / maxWidth must be arrays')": 1,
-			"throw new Error('analyzePage: cssVariables must be an array when present')": 1,
-			"throw new Error('analyzePage: metadata shape')": 1,
-			"throw new Error('analyzePage: palette must be array')": 1,
-			"throw new Error('analyzePage: typography shape')": 1
 		},
 		"src/lib/screenshot/typed-search-capture.ts": {
 			"throw new Error( 'Empty-state content depends on query or category' )": 1,

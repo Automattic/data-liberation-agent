@@ -4,6 +4,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { BrowserContext, Page, Request, Response } from 'playwright';
 import { installProbeIntrinsics } from '../browser-kit/probe-intrinsics.js';
 import { PNG } from 'pngjs';
+import { load } from 'cheerio';
 import { observePage, routeSourceMap } from './check.js';
 import { spreadSample } from '../route-budget.js';
 import { cleanupPolicy, cleanupPolicyForResponse, readSourceCleanup, type CleanupReport } from '../source-cleanup.js';
@@ -47,6 +48,12 @@ export interface ReferenceCollectorOptions {
 	adapterId?: string;
 	trustedOrigins?: string[];
 	handoff?: ReferenceHandoff;
+	/**
+	 * The fidelity reference a resumed capture already froze. Its ready cells
+	 * stand for the reused routes, which are never navigated again, and only the
+	 * cells a resumed route re-observes are replaced.
+	 */
+	resume?: FidelityReference;
 	initializePage?: (page: Page) => Promise<void>;
 	routeScope?: import('../../platform/types.js').SiteRouteScope;
 	publicUrlsOnly?: boolean;
@@ -111,6 +118,15 @@ export function digest( bytes: string | Buffer ): string {
 }
 
 /** Paths in evidence are relative, confined to the run, and verified before use. */
+/** The fidelity reference a previous run froze in `directory` for `sourceUrl`, if any. */
+export function priorFidelityReference( directory: string, sourceUrl: string ): FidelityReference | undefined {
+	const path = join( directory, 'fidelity-reference.json' );
+	if ( ! existsSync( path ) ) return undefined;
+	try {
+		const manifest = JSON.parse( readFileSync( path, 'utf8' ) ) as FidelityReference;
+		return manifest.schema === 'blocks-engine-capture/fidelity-reference/v1' && manifest.sourceUrl === sourceUrl && Array.isArray( manifest.entries ) ? manifest : undefined;
+	} catch { return undefined; }
+}
 export function readReferenceArtifact( directory: string, artifact: ReferenceArtifact ): Buffer {
 	const root = resolve( directory );
 	const path = resolve( root, artifact.path );
@@ -120,11 +136,45 @@ export function readReferenceArtifact( directory: string, artifact: ReferenceArt
 	return bytes;
 }
 
+/**
+ * A later stage (media) rewrote a pinned run file from `before` to `after`.
+ * Carry each pin forward only where it held exactly the bytes replaced, so a
+ * file changed by anything else still fails its digest check.
+ */
+export function repinReferenceArtifact( directory: string, path: string, before: string | Buffer, after: string | Buffer ): void {
+	const previous = digest( before );
+	const next = digest( after );
+	if ( previous === next ) return;
+	const repin = ( artifact: ReferenceArtifact | undefined ): boolean => {
+		if ( artifact?.path !== path || artifact.sha256 !== previous ) return false;
+		artifact.sha256 = next;
+		return true;
+	};
+	for ( const name of [ 'reference-stage.json', 'fidelity-reference.json' ] ) {
+		const manifestPath = join( directory, name );
+		if ( ! existsSync( manifestPath ) ) continue;
+		const manifest = JSON.parse( readFileSync( manifestPath, 'utf8' ) ) as { receipt?: ReferenceArtifact; capture?: ReferenceArtifact[] };
+		const changed = [ manifest.receipt, ...( manifest.capture ?? [] ) ].map( repin ).some( Boolean );
+		if ( ! changed ) continue;
+		writeFileSync( `${ manifestPath }.tmp`, `${ JSON.stringify( manifest, null, 2 ) }\n` );
+		renameSync( `${ manifestPath }.tmp`, manifestPath );
+	}
+}
+
+function formSelectCount( html: string ): number {
+	const $ = load( html );
+	const formIds = new Set( $( 'form[id]' ).map( ( _, form ) => $( form ).attr( 'id' ) ).get() );
+	return $( 'select' ).filter( ( _, select ) => {
+		const owner = $( select ).attr( 'form' );
+		return owner === undefined ? $( select ).closest( 'form' ).length > 0 : formIds.has( owner );
+	} ).length;
+}
+
 /** A single capture invocation owns this collector. Resume never invents evidence for skipped sessions. */
 export function createReferenceCollector( directory: string, sourceUrl: string, sourceUrls: string[], options: ReferenceCollectorOptions = {} ) {
-	const captureId = options.handoff?.captureId ?? randomUUID();
-	const entries: ReferenceEntry[] = options.handoff?.entries ?? [];
-	const cells = new Map<string, ReferenceCell>( ( options.handoff?.cells ?? [] ).map( cell => [ JSON.stringify( cell ), cell ] ) );
+	const captureId = options.handoff?.captureId ?? options.resume?.captureId ?? randomUUID();
+	const entries: ReferenceEntry[] = options.handoff?.entries ?? options.resume?.entries ?? [];
+	const cells = new Map<string, ReferenceCell>( ( options.handoff?.cells ?? options.resume?.scope.cells ?? [] ).map( cell => [ JSON.stringify( cell ), cell ] ) );
 	const jobs: ReferenceHandoff['jobs'] = options.handoff?.jobs ?? [];
 	const checkpoint = ( receipt?: ReferenceArtifact ): void => {
 		const state: ReferenceHandoff = {
@@ -185,11 +235,14 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			declare( url, recipe );
 			// A resumed stage keeps its ready cells and replaces only the rest.
 			const sameCell = ( entry: ReferenceEntry, cell: ReferenceCell ) => entry.sourceUrl === cell.sourceUrl && entry.profile === cell.profile && entry.viewport === cell.viewport;
-			const referenceCells = [ ...cells.values() ].filter( cell => cell.sourceUrl === url && cell.profile === device && ! ( options.handoff && entries.some( entry => entry.readiness.ready && sameCell( entry, cell ) ) ) );
-			if ( options.handoff ) for ( let index = entries.length - 1; index >= 0; index-- ) {
+			const referenceCells = [ ...cells.values() ].filter( cell => cell.sourceUrl === url && cell.profile === device && ! ( ( options.handoff || options.resume ) && entries.some( entry => entry.readiness.ready && sameCell( entry, cell ) ) ) );
+			for ( let index = entries.length - 1; index >= 0; index-- ) {
 				if ( referenceCells.some( cell => sameCell( entries[ index ], cell ) ) ) entries.splice( index, 1 );
 			}
 			if ( options.defer ) {
+				for ( let index = jobs.length - 1; index >= 0; index-- ) {
+					if ( jobs[ index ].url === url && jobs[ index ].device === device ) jobs.splice( index, 1 );
+				}
 				jobs.push( { url, device, errors: [ ...errors ], browserProfile, profile: publicCaptureProfile( recipe ), boundary: expectedBoundary, motion: recordedSourceMotion( page ) } );
 				checkpoint();
 				return;
@@ -418,6 +471,25 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			else for ( const cell of referenceCells ) await observeCell( cell );
 		},
 		checkpoint,
+		incompleteSavedProfile( url: string, profile: CaptureProfile, htmlPath: string ): boolean {
+			// Compare at the snapshot's own width, not a different responsive
+			// layout. Keep the frozen evidence; recapture the incomplete input.
+			const entry = options.resume?.entries.find( candidate => candidate.sourceUrl === url &&
+				candidate.profile === profile.id && candidate.viewport === profile.width &&
+				candidate.state === 'baseline' && candidate.readiness.ready && candidate.document );
+			if ( ! entry?.document ) return false;
+			try {
+				const expected = formSelectCount( readReferenceArtifact( directory, entry.document ).toString() );
+				return expected > 0 && formSelectCount( readFileSync( htmlPath, 'utf8' ) ) < expected;
+			} catch {
+				// Unavailable evidence cannot establish that the saved DOM is incomplete.
+				return false;
+			}
+		},
+		readyDocuments() {
+			return entries.flatMap( entry => entry.readiness.ready && entry.document && ( entry.profile === 'desktop' || entry.profile === 'mobile' )
+				? [ { sourceUrl: entry.sourceUrl, viewport: entry.viewport, document: entry.document } ] : [] );
+		},
 		finalize( receiptPath: string ): string {
 			if ( options.defer ) {
 				checkpoint( { path: relative( directory, receiptPath ), sha256: digest( readFileSync( receiptPath ) ) } );

@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 // src/lib/replicate/section-extract.ts
 //
 // Two extraction paths, two fidelity levels:
@@ -17,7 +18,8 @@
 //
 // The interaction-model classifier itself (classifySection) is a PURE function over a
 // SectionFeatures descriptor so it can be unit-tested without a browser. extractFull builds
-// those descriptors inside page.evaluate from computed styles + geometry, then classifies.
+// those descriptors in Node from computed-style + geometry facts that in-page collectors
+// return (section-extract-facts.ts → section-extract-decisions.ts), then classifies.
 //
 // Classify decision tree (cheap path, extractSignature):
 //
@@ -33,13 +35,37 @@ import type { CheerioAPI } from 'cheerio';
 // page.evaluate closure (which runs in the browser). The cheerio path uses
 // DomElement; the Playwright path uses the lib.dom Element.
 import type { Element as DomElement } from 'domhandler';
-import type { Page } from 'playwright';
+import type { JSHandle, Page } from 'playwright';
 import type { PageSignature, SectionSignature } from './page-signature.js';
 import { extractReviewsFromHtml, type ExtractedReview } from './review-extract.js';
 import { extractFaqsFromHtml, type ExtractedFaq } from './faq-extract.js';
 import { buildSelector, type SelectorParts } from './section-selector.js';
 import { launchChromium } from '../browser-kit/index.js';
-import { waitForStable, triggerLazyLoad, withEvaluateTimeout } from '../screenshot/page-helpers.js';
+import { waitForStable, triggerLazyLoad } from '../screenshot/page-helpers.js';
+import {
+  assembleRawSection,
+  chooseSectionBands,
+  evaluationBudget,
+  pageBackgroundGradient,
+  pickGridHost,
+  type PageFacts,
+  type RawButton,
+  type RawCell,
+  type RawSection,
+} from './section-extract-decisions.js';
+import {
+  collectGridHostCandidates,
+  collectPageFacts,
+  collectSectionCandidates,
+  collectSectionControls,
+  collectSectionGrid,
+  collectSectionMarkup,
+  collectSectionMedia,
+  collectSectionStyle,
+  collectSectionText,
+  createSectionProbe,
+  type SectionProbe,
+} from './section-extract-facts.js';
 import { enforceSameOrigin } from '../screenshot/same-origin.js';
 
 const LANDMARK_SELECTOR = 'section, header, footer, nav, main, article';
@@ -80,9 +106,8 @@ export type InteractionModel =
 
 // ---------------------------------------------------------------------------
 // SectionFeatures — the geometry + computed-style descriptor the classifier
-// reasons over. Built inside page.evaluate (extractFull) OR by hand (tests).
-// Keep this PLAIN so it serializes across the page.evaluate boundary and so
-// unit tests can construct synthetic inputs without a browser.
+// reasons over. Built by assembleRawSection (extractFull) OR by hand (tests).
+// Keep this PLAIN so unit tests can construct synthetic inputs without a browser.
 // ---------------------------------------------------------------------------
 
 export interface SectionChildFeature {
@@ -532,6 +557,9 @@ export interface SectionSpecImage {
   kind: 'img' | 'background';
   width: number;
   height: number;
+  /** Media type of an inline `data:` source. Its payload already ships in the
+   *  captured page HTML, so `url` and `sourceUrl` are empty rather than a copy. */
+  inlineMediaType?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -870,55 +898,14 @@ export interface SourceLandmark {
 }
 
 // ---------------------------------------------------------------------------
-// extractFull — FIDELITY path. Runs inside the browser via page.evaluate.
-//
-// The whole pipeline runs in ONE round-trip: section-detect (extract.js port) +
-// per-section computed-style walk (extract-section.js port) + feature build.
-// classifySection runs back in Node so it's the same code the unit tests cover.
+// extractFull — FIDELITY path. In-page collectors (section-extract-facts.ts)
+// read the live document and return plain facts; the decisions over them
+// (section-extract-decisions.ts) run in Node: which bands are sections, which
+// descendant hosts a card grid, every threshold, vote and merge. Section
+// detection (extract.js port) and the per-section computed-style walk
+// (extract-section.js port) share one probe handle and one evaluate budget.
+// classifySection runs in Node so it's the same code the unit tests cover.
 // ---------------------------------------------------------------------------
-
-/** A raw icon candidate as the browser walk collects it (pre-filter). */
-interface RawIconCandidate {
-  kind: 'svg' | 'glyph';
-  markup?: string;
-  glyph?: string;
-  fontFamily?: string;
-  width: number;
-  height: number;
-}
-
-/** Raw per-section payload returned from the browser, before classification. */
-interface RawSection {
-  features: SectionFeatures;
-  headings: string[];
-  headingSizes: number[];
-  headingFamilies: string[];
-  headingLineHeights: number[];
-  bodyText: string[];
-  bodyTextSizes: number[];
-  bodyFamilies: string[];
-  bodyLineHeights: number[];
-  buttonLabels: string[];
-  images: Array<{ src: string; alt: string; kind: 'img' | 'background'; w: number; h: number }>;
-  iconCandidates: RawIconCandidate[];
-  backgroundColor: string;
-  gradient: string | null;
-  gradientSource: SectionSpec['gradientSource'];
-  dividerAbove: { color: string; thickness: number } | null;
-  dividerBelow: { color: string; thickness: number } | null;
-  layout: SectionSpecLayout;
-  /** Serialized outerHTML of the section (capped) — input to review-extract. */
-  sectionHtml?: string;
-  /** Computed-style-inlined snapshot of the section subtree (capped) — the R4b
-   *  deterministic styled-island floor. Self-contained: renders with no CSS. */
-  styledHtml?: string;
-  /** Per-cell raw capture for grid sections (built into SectionSpec.cells in Node). */
-  cells?: RawCell[];
-  /** Structured button capture (built into SectionSpec.buttons in Node). */
-  buttons?: RawButton[];
-  /** Raw per-form capture (classified into SectionSpec.forms in Node). */
-  forms?: RawForm[];
-}
 
 /** Raw per-field capture from the browser walk (classified into
  *  SectionSpecFormField by the pure `buildSectionForms` in Node). The walk only
@@ -954,31 +941,6 @@ export interface RawForm {
   /** Buttons inside the form, in document order. `isSubmit` = input[type=submit]
    *  or a <button> whose type is submit/absent. */
   submitCandidates: Array<{ isSubmit: boolean; text: string }>;
-}
-
-/** Raw per-button capture from the browser walk (shaped into SectionSpecButton in Node). */
-interface RawButton {
-  label: string;
-  href: string;
-  bg: string | null;
-  color: string | null;
-  icon: { markup: string; w: number; h: number } | null;
-  iconAfter: boolean;
-}
-
-/** Raw per-cell capture from the browser walk (shaped into SectionSpecCell in Node). */
-interface RawCell {
-  texts: Array<{ t: string; size: number; family: string; lh: number }>;
-  image: { src: string; alt: string; w: number; h: number } | null;
-  icon: { markup: string; w: number; h: number } | null;
-  button: string;
-  /** Card container opaque background (rgb string) + corner radius (px), if any. */
-  bg: string | null;
-  radius: number;
-  /** Geometric inner padding (px), content alignment, and icon placement. */
-  pad: { t: number; r: number; b: number; l: number } | null;
-  align: 'left' | 'center' | 'right';
-  iconAlign: 'left' | 'center' | 'right';
 }
 
 // ---------------------------------------------------------------------------
@@ -1332,6 +1294,21 @@ function basenameIndexFor(mediaMap: Record<string, string>): Map<string, string>
   return idx;
 }
 
+/**
+ * The bounded image reference a section spec records for one source. An inline
+ * `data:` image is evidence the captured page HTML already carries in full;
+ * copying it into every section (twice: `url` and `sourceUrl`) is what grew one
+ * product page's semantic evidence past 11 MB (#2244).
+ */
+export function sectionImageSource(
+  src: string,
+  mediaMap: Record<string, string>,
+): Pick<SectionSpecImage, 'url' | 'sourceUrl' | 'inlineMediaType'> {
+  const inline = /^data:([^;,]*)/i.exec(src);
+  if (inline) return { url: '', sourceUrl: '', inlineMediaType: inline[1].trim().toLowerCase() || 'text/plain' };
+  return { url: rewriteThroughMediaMap(src, mediaMap), sourceUrl: src };
+}
+
 export function rewriteThroughMediaMap(src: string, mediaMap: Record<string, string>): string {
   if (mediaMap[src]) return mediaMap[src];
   const stripped = src.replace(/([?&])(w|h|q|quality|fit|crop)_[^&]+/g, '$1');
@@ -1344,10 +1321,8 @@ export function rewriteThroughMediaMap(src: string, mediaMap: Record<string, str
   // Basename fallback. Shopify CDN serves the same asset at many sizes via
   // `?v=...&width=...` query strings (and `assets.replocdn.com` adds `?width=`),
   // so the captured media-stub key and the in-page src rarely match exactly.
-  // The image bytes are identical regardless of the size param, so matching on
-  // filename recovers the WP-library URL — consistent with media-install.php's
-  // basename matching and the WXR attachment-URL rewrite. Without this, Shopify
-  // images leak through as remote CDN URLs and validate-artifacts rejects them.
+  // Matching on filename can recover a mapped URL instead of leaving the
+  // original remote CDN reference in the section.
   const b = urlBasename(src);
   if (b) {
     const hit = basenameIndexFor(mediaMap).get(b);
@@ -1361,1709 +1336,11 @@ export async function extractFull(
   mediaMap: Record<string, string>,
   timeoutMs = 15_000,
 ): Promise<{ specs: SectionSpec[]; landmarks: SourceLandmark[] }> {
-  const raw = await withEvaluateTimeout(
-    page.evaluate(() => {
-      // ====== ported helpers (extract.js / extract-section.js) ==============
-      const isVisible = (el: Element): boolean => {
-        if (!el || el.nodeType !== 1) return false;
-        const he = el as unknown as HTMLElement;
-        if (he.offsetParent === null && getComputedStyle(el).position !== 'fixed') return false;
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      };
-      // Chrome-bound exclusion for BODY-section candidates. A header's mega-menu
-      // dropdown (e.g. Shopify Dawn's #MegaMenu-Content-N) hides via
-      // visibility/opacity — NOT display:none — so offsetParent stays non-null and
-      // isVisible() passes; on a page whose real body is thin it then wins a band
-      // and renders a junk product strip atop every reconstructed page. Body
-      // sections must never come from inside header/footer/nav (chrome is
-      // supplied by the theme scaffold parts), and never from a subtree an
-      // author marked aria-hidden (closed drawers/modals). The landmark elements
-      // THEMSELVES stay eligible — stripChrome removes those downstream, and the
-      // landmark census records them — only their DESCENDANTS are excluded.
-      const CHROME_SELECTOR =
-        'header, footer, nav, [role="banner"], [role="contentinfo"], [role="navigation"]';
-      const isChromeDescendant = (el: Element): boolean => {
-        const hit = el.closest(CHROME_SELECTOR);
-        return hit !== null && hit !== el;
-      };
-      const isHiddenOverlay = (el: Element): boolean => el.closest('[aria-hidden="true"]') !== null;
-      const isExcludedBodyCandidate = (el: Element): boolean =>
-        isChromeDescendant(el) || isHiddenOverlay(el);
-      const selectorPartsOf = (el: Element) => {
-        const tag = el.tagName.toLowerCase();
-        let nth = 1;
-        for (let s = el.previousElementSibling; s; s = s.previousElementSibling) {
-          if (s.tagName.toLowerCase() === tag) nth++;
-        }
-        return { tag, id: (el as HTMLElement).id || null, classes: Array.from(el.classList), nthOfType: nth };
-      };
-      const absTop = (el: Element): number => {
-        const r = el.getBoundingClientRect();
-        return Math.round(r.top + window.scrollY);
-      };
-      const isGradient = (v: string | null | undefined): boolean =>
-        typeof v === 'string' && /gradient\(/.test(v);
-      const isTransparent = (v: string | null | undefined): boolean =>
-        !v || v === 'rgba(0, 0, 0, 0)' || v === 'transparent';
-      const extractCssUrls = (value: string | null | undefined): string[] => {
-        if (!value || value === 'none') return [];
-        return Array.from(String(value).matchAll(/url\((['"]?)(.*?)\1\)/g))
-          .map((m) => m[2])
-          .filter(Boolean)
-          .map((u) => {
-            try {
-              return new URL(u, document.baseURI).href;
-            } catch {
-              return u;
-            }
-          });
-      };
-      const pageUrlKey = (() => {
-        try {
-          const page = new URL(document.URL);
-          page.hash = '';
-          page.search = '';
-          page.pathname = page.pathname.replace(/\/$/, '') || '/';
-          return page.href;
-        } catch {
-          return '';
-        }
-      })();
-      const resolvedImageSrc = (img: HTMLImageElement): string => {
-        const raw = (img.getAttribute('src') || '').trim();
-        const srcset = (img.getAttribute('srcset') || '').trim();
-        const src = (img.currentSrc || img.src || '').trim();
-        if (!raw && !srcset) return '';
-        if (!src) return '';
-        try {
-          const resolved = new URL(src, document.baseURI);
-          resolved.hash = '';
-          resolved.search = '';
-          resolved.pathname = resolved.pathname.replace(/\/$/, '') || '/';
-          if (pageUrlKey && resolved.href === pageUrlKey) return '';
-        } catch {
-          return '';
-        }
-        return src;
-      };
-      const parseTimeMs = (value: string | null | undefined): number =>
-        String(value || '')
-          .split(',')
-          .map((p) => p.trim())
-          .filter(Boolean)
-          .map((p) => {
-            const n = parseFloat(p);
-            if (!Number.isFinite(n)) return 0;
-            return p.endsWith('ms') ? n : n * 1000;
-          })
-          .reduce((max, n) => Math.max(max, n), 0);
-
-      const luma = (rgb: string | null): number => {
-        if (!rgb) return 255;
-        const m = rgb.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-        if (!m) return 255;
-        const r = parseInt(m[1], 10);
-        const g = parseInt(m[2], 10);
-        const b = parseInt(m[3], 10);
-        return Math.round(0.299 * r + 0.587 * g + 0.114 * b);
-      };
-
-      // ====== section detection (extract.js port) ==========================
-      const minimumSectionWidth = Math.min(600, window.innerWidth * 0.75);
-      const SEMANTIC_SELECTOR =
-        'main > section, main > article, section, header, footer, nav, article, aside, [role="region"], [role="banner"], [role="contentinfo"], [role="navigation"]';
-      const semanticCandidates = Array.from(document.querySelectorAll(SEMANTIC_SELECTOR)).filter((el) => {
-        if (!isVisible(el)) return false;
-        if (isExcludedBodyCandidate(el)) return false;
-        const r = el.getBoundingClientRect();
-        if (r.height < 200 || r.width < minimumSectionWidth) return false;
-        if (el === document.body || el === document.documentElement) return false;
-        return true;
-      });
-      const semanticWinners = semanticCandidates.filter(
-        (el) =>
-          !semanticCandidates.some(
-            (other) => other !== el && el.contains(other) && other.getBoundingClientRect().height >= 200,
-          ),
-      );
-
-      // Promote an inner content section back to its heading-bearing parent.
-      // Page builders (Wix) nest the cards/content in their OWN <section> inside
-      // the authored section, so the innermost de-nest above keeps the inner
-      // content section and drops the parent that carries the section heading
-      // (e.g. "What People Say"). That shifts the section top DOWN past the
-      // heading — orphaning it (content loss) and missing the real band boundary.
-      // If a kept winner's nearest ancestor <section> begins a heading-height
-      // above it (>=HEAD_GAP) with an actual heading in that lead region, and that
-      // ancestor wraps ONLY this winner, use the ancestor. The wraps-only-this
-      // guard is what stops a multi-section wrapper from re-merging two sections
-      // into one (the failure mode an earlier splitter attempt hit).
-      const HEAD_GAP = 80;
-      const promoteToHeadingParent = (el: Element): Element => {
-        const er = el.getBoundingClientRect();
-        let p = el.parentElement;
-        while (p && p !== document.body && p !== document.documentElement) {
-          if (p.tagName === 'SECTION' && isVisible(p)) {
-            const pr = p.getBoundingClientRect();
-            if (pr.width >= minimumSectionWidth && er.top - pr.top >= HEAD_GAP) {
-              const headInLead = Array.from(p.querySelectorAll('h1,h2,h3,h4,h5,h6')).some((h) => {
-                const hr = h.getBoundingClientRect();
-                return hr.height > 0 && hr.top >= pr.top - 4 && hr.top < er.top;
-              });
-              const wrapsOnlyThis = !semanticWinners.some((o) => o !== el && p!.contains(o));
-              if (headInLead && wrapsOnlyThis) return p;
-            }
-          }
-          p = p.parentElement;
-        }
-        return el;
-      };
-      // Spread, not Array.from: a legacy page library (Prototype.js) replaces
-      // Array.from with one that returns [] for a Set.
-      const promotedWinners = [...new Set(semanticWinners.map(promoteToHeadingParent))];
-
-      // Y-band candidate collection: every element big enough to be a content
-      // band that carries an image or real text. Shared by the page-builder
-      // fallback AND the hybrid gap-fill below.
-      const collectBandCandidates = (): Element[] =>
-        Array.from(document.body.querySelectorAll('*')).filter((el) => {
-          if (!isVisible(el)) return false;
-          if (isExcludedBodyCandidate(el)) return false;
-          const r = el.getBoundingClientRect();
-          if (r.height < 200 || r.width < minimumSectionWidth) return false;
-          if (el.querySelectorAll('img').length === 0 && (el.textContent || '').trim().length < 20) return false;
-          if (el === document.body || el === document.documentElement) return false;
-          return true;
-        });
-      // Y-band clustering: bucket candidates into 300px bands and keep the
-      // SMALLEST qualifying element per band (avoids picking giant wrapper divs).
-      const pickBandWinners = (candidates: Element[]): Array<{ band: number; el: Element }> => {
-        const bands = new Map<number, Element[]>();
-        for (const el of candidates) {
-          const band = Math.round(absTop(el) / 300) * 300;
-          if (!bands.has(band)) bands.set(band, []);
-          bands.get(band)!.push(el);
-        }
-        const winners: Array<{ band: number; el: Element }> = [];
-        for (const [band, els] of bands) {
-          els.sort((a, b) => {
-            const ra = a.getBoundingClientRect();
-            const rb = b.getBoundingClientRect();
-            return ra.width * ra.height - rb.width * rb.height;
-          });
-          winners.push({ band, el: els[0] });
-        }
-        winners.sort((a, b) => a.band - b.band);
-        return winners;
-      };
-
-      let bandWinners: Array<{ band: number; el: Element }>;
-      if (promotedWinners.length >= 3) {
-        // Base: the semantic landmarks in document order.
-        const base = promotedWinners
-          .map((el) => ({ band: absTop(el), el }))
-          .sort((a, b) => a.band - b.band);
-        // HYBRID pages (e.g. a Shopify/Replo theme: a handful of real
-        // <section>/<footer>/<header> tags wrapping a <main> full of <div>-based
-        // page-builder bands) leave large VERTICAL GAPS between semantic
-        // landmarks where the div content actually lives — hero, comparison,
-        // feature bands. The pure-semantic path would drop all of it. Fill each
-        // gap taller than GAP_MIN with band-fallback winners whose top falls
-        // inside it. Fully-semantic exports (Wix real <section>s that tile the
-        // page with no >GAP_MIN gaps) get no fillers, so this is a no-op there.
-        const GAP_MIN = 400;
-        const bandCands = collectBandCandidates();
-        const sortedCovers = base
-          .map((w) => {
-            const r = w.el.getBoundingClientRect();
-            const top = absTop(w.el);
-            return { top, bottom: top + Math.round(r.height) };
-          })
-          .sort((a, b) => a.top - b.top);
-        const gapRanges: Array<[number, number]> = [];
-        let cursor = 0;
-        for (const c of sortedCovers) {
-          if (c.top - cursor > GAP_MIN) gapRanges.push([cursor, c.top]);
-          cursor = Math.max(cursor, c.bottom);
-        }
-        const fillers: Array<{ band: number; el: Element }> = [];
-        for (const [lo, hi] of gapRanges) {
-          // Div bands STRICTLY inside the gap: a top in [lo,hi) and not a wrapper
-          // that contains a semantic landmark (those are page/section wrappers,
-          // not content bands).
-          const within = bandCands.filter((el) => {
-            const t = absTop(el);
-            return t >= lo && t < hi && !base.some((b) => el.contains(b.el));
-          });
-          for (const w of pickBandWinners(within)) fillers.push(w);
-        }
-        bandWinners = base.concat(fillers).sort((a, b) => a.band - b.band);
-      } else {
-        // Few/no qualifying semantic landmarks. This is the case that breaks on
-        // a flat Wix page: the real content lives in ONE tall <section> tile, but
-        // the innermost de-nest above discards it (it contains a [role="region"]
-        // child), and the pure 300px-band scan then fragments that content —
-        // lumping a headline+photo split across sibling subtrees into one bucket
-        // and dropping a sub-200px image row entirely.
-        //
-        // Prefer the top-level <section> tiles when they vertically TILE the page.
-        // Each tile becomes one section, so a tall content tile is captured whole
-        // (heading + photo + grid) and the chrome tiles (header/footer) get
-        // stripped downstream. Fall back to the Y-band scan when there's no clean
-        // section tiling (a div-only page-builder export).
-        const tileEls = Array.from(document.querySelectorAll('section'))
-          .filter((el) => isVisible(el))
-          .filter((el) => !isExcludedBodyCandidate(el))
-          .filter((el) => {
-            const r = el.getBoundingClientRect();
-            return r.width >= minimumSectionWidth && r.height >= 80;
-          });
-        const outerTiles = tileEls.filter((el) => !tileEls.some((o) => o !== el && o.contains(el)));
-        const sortedTiles = outerTiles
-          .map((el) => {
-            const top = absTop(el);
-            return { top, bottom: top + Math.round(el.getBoundingClientRect().height), el };
-          })
-          .sort((a, b) => a.top - b.top);
-        // Fraction of page height the tiles cover (union, ignoring overlaps).
-        const pageH = Math.max(
-          document.body.scrollHeight,
-          document.documentElement.scrollHeight,
-          sortedTiles.length ? sortedTiles[sortedTiles.length - 1].bottom : 0,
-        );
-        let covered = 0;
-        let cursor = 0;
-        for (const t of sortedTiles) {
-          const lo = Math.max(cursor, t.top);
-          if (t.bottom > lo) covered += t.bottom - lo;
-          cursor = Math.max(cursor, t.bottom);
-        }
-        if (sortedTiles.length >= 2 && pageH > 0 && covered / pageH >= 0.6) {
-          bandWinners = sortedTiles.map((t) => ({ band: t.top, el: t.el }));
-        } else {
-          bandWinners = pickBandWinners(collectBandCandidates());
-        }
-      }
-
-      // De-nest: drop any winner CONTAINED by another kept winner. The hybrid
-      // gap-fill can pick both a content band and a grid nested inside it when
-      // they fall in different 300px bands (e.g. a comparison band at y2758 and
-      // its inner spec table at y2970) — the ±40px collapse below would miss
-      // that, and buildSection would emit the inner content twice. Keep the
-      // outer band, which carries the section heading plus the nested content.
-      bandWinners = bandWinners.filter(
-        (w) => !bandWinners.some((o) => o.el !== w.el && o.el.contains(w.el)),
-      );
-
-      // near-duplicate collapse (desktop/mobile DOM variants).
-      // When two winners share a Y band (±40px) keep the TALLER one. Wix stacks
-      // a thin style-less overlay header at top:0 over the real hero (also
-      // top:0); blindly keeping the first dropped the hero and the section
-      // classified as 'static'. Preferring the taller element keeps the
-      // substantive section.
-      const deduped: Array<{ band: number; el: Element }> = [];
-      for (const w of bandWinners) {
-        const collidedIdx = deduped.findIndex((d) => Math.abs(d.band - w.band) < 40);
-        if (collidedIdx === -1) {
-          deduped.push(w);
-          continue;
-        }
-        const kept = deduped[collidedIdx];
-        if (w.el.getBoundingClientRect().height > kept.el.getBoundingClientRect().height) {
-          deduped[collidedIdx] = w;
-        }
-      }
-
-      // ====== divider detection (shared heuristic) =========================
-      const collectDividers = () =>
-        Array.from(document.body.querySelectorAll('*')).reduce<
-          Array<{ top: number; width: number; height: number; color: string }>
-        >((acc, el) => {
-          if (!isVisible(el)) return acc;
-          const r = el.getBoundingClientRect();
-          if (r.height < 1 || r.height > 4) return acc;
-          if (r.width < window.innerWidth * 0.6) return acc;
-          const parent = el.parentElement;
-          if (parent && (parent.textContent || '').trim().length > 50) return acc;
-          const cs = getComputedStyle(el);
-          let color: string | null = null;
-          if (!isTransparent(cs.backgroundColor)) color = cs.backgroundColor;
-          else if (!isTransparent(cs.borderTopColor) && parseFloat(cs.borderTopWidth) >= 1) color = cs.borderTopColor;
-          if (!color) return acc;
-          acc.push({
-            top: Math.round(r.top + window.scrollY),
-            width: Math.round(r.width),
-            height: Math.round(r.height),
-            color,
-          });
-          return acc;
-        }, []);
-      const dividers = collectDividers();
-
-      // ====== page-background gradient (for gradientSource attribution) ====
-      const pageBackground = (() => {
-        const pageH = document.body.scrollHeight;
-        const cands = Array.from(document.body.querySelectorAll('*')).filter((el) => {
-          if (!isVisible(el)) return false;
-          const cs = getComputedStyle(el);
-          if (!cs.backgroundImage || cs.backgroundImage === 'none') return false;
-          if (!/gradient\(/.test(cs.backgroundImage)) return false;
-          const r = el.getBoundingClientRect();
-          return r.height >= pageH * 0.8 && r.width >= window.innerWidth * 0.6;
-        });
-        if (cands.length === 0) return null;
-        cands.sort((a, b) => {
-          const ra = a.getBoundingClientRect();
-          const rb = b.getBoundingClientRect();
-          return rb.width * rb.height - ra.width * ra.height;
-        });
-        return getComputedStyle(cands[0]).backgroundImage.slice(0, 400);
-      })();
-
-      // ====== effective-background walker (extract-section.js port) ========
-      const pickEffectiveBg = (
-        el: Element,
-        top: number,
-        bottom: number,
-      ): { color: string | null; image: string | null; source: string | null } => {
-        const out: { color: string | null; image: string | null; source: string | null } = {
-          color: null,
-          image: null,
-          source: null,
-        };
-        const ownCs = getComputedStyle(el);
-        if (!isTransparent(ownCs.backgroundColor)) {
-          out.color = ownCs.backgroundColor;
-          out.source = 'wrapper';
-        }
-        if (ownCs.backgroundImage && ownCs.backgroundImage !== 'none') {
-          out.image = ownCs.backgroundImage.slice(0, 400);
-          out.source = 'wrapper';
-        }
-        let p = el.parentElement;
-        let depth = 0;
-        while (p && p !== document.body && depth < 4) {
-          const pcs = getComputedStyle(p);
-          if (!out.image && pcs.backgroundImage && pcs.backgroundImage !== 'none') {
-            out.image = pcs.backgroundImage.slice(0, 400);
-            out.source = 'ancestor';
-          }
-          if (!out.color && !isTransparent(pcs.backgroundColor)) {
-            out.color = pcs.backgroundColor;
-            if (!out.source) out.source = 'ancestor';
-          }
-          if (out.image && isGradient(out.image)) break;
-          p = p.parentElement;
-          depth++;
-        }
-        // ── full-span DESCENDANT background layer ───────────────────────────
-        // Page builders (Wix, etc.) paint a band's color on a full-span child
-        // layer (a "colorUnderlay" / bgLayers div) rather than on the <section>
-        // element or its ancestors — so the walk above reports the page white
-        // and the real band color is missed. When own+ancestors gave no color
-        // or a plain near-white, adopt the color of a descendant whose opaque
-        // background covers ~the whole section box (that's the layer the viewer
-        // actually sees). Geometry-based so it's platform-agnostic.
-        const rgbLuma = (v: string): number | null => {
-          const mm = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(v);
-          return mm ? (Number(mm[1]) + Number(mm[2]) + Number(mm[3])) / 3 : null;
-        };
-        const nearWhite = (v: string | null): boolean => {
-          if (!v) return false;
-          const lum = rgbLuma(v);
-          return lum !== null && lum >= 248;
-        };
-        // A SEMI-TRANSPARENT layer tints what's behind it — it's an overlay/scrim
-        // (e.g. a UIkit `uk-overlay-pan` darkening a card image), not the section's
-        // solid background. Adopting its color paints the whole section that dark
-        // tint; require a near-solid fill instead.
-        const semiTransparent = (v: string | null): boolean => {
-          const mm = /rgba?\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)/.exec(v || '');
-          return mm ? Number(mm[1]) < 0.85 : false;
-        };
-        if (!out.color || nearWhite(out.color)) {
-          const r0 = el.getBoundingClientRect();
-          const secH = bottom - top;
-          let bestColor: string | null = null;
-          let bestArea = 0;
-          el.querySelectorAll('*').forEach((d) => {
-            const dcs = getComputedStyle(d);
-            if (isTransparent(dcs.backgroundColor) || semiTransparent(dcs.backgroundColor) || nearWhite(dcs.backgroundColor)) return;
-            const dr = d.getBoundingClientRect();
-            const dTop = dr.top + window.scrollY;
-            const dBot = dTop + dr.height;
-            const vOverlap = Math.max(0, Math.min(dBot, bottom) - Math.max(dTop, top));
-            // A section band layer. Two shapes qualify:
-            //  - full-bleed: spans ≥90% of the section width (a true bg layer).
-            //  - content-width band: a page builder constrains the colored layer
-            //    to the content column (e.g. Wix paints a band tint on an ~810px
-            //    of 1440px = 56%-wide inner block beside a photo), so it never
-            //    reaches 90% width but it IS the section's dominant colored
-            //    surface. Accept ≥50% width when it also spans ≥90% of the
-            //    section HEIGHT (full-height ⇒ it's the band, not a small card).
-            // Both require near-full height to exclude small colored cards/buttons;
-            // largest-area wins so the band beats any nested chip.
-            const fullBleed = vOverlap >= secH * 0.9 && dr.width >= r0.width * 0.9;
-            const contentBand = vOverlap >= secH * 0.9 && dr.width >= r0.width * 0.5;
-            if (fullBleed || contentBand) {
-              const area = vOverlap * dr.width;
-              if (area > bestArea) {
-                bestColor = dcs.backgroundColor;
-                bestArea = area;
-              }
-            }
-          });
-          if (bestColor) {
-            out.color = bestColor;
-            out.source = 'bg-layer';
-          }
-        }
-        if (!out.image || !isGradient(out.image)) {
-          const sectionH = bottom - top;
-          const siblings = Array.from(document.body.querySelectorAll('*')).filter((c) => {
-            if (c === el || el.contains(c) || c.contains(el)) return false;
-            if (!isVisible(c)) return false;
-            const cr = c.getBoundingClientRect();
-            const cTop = cr.top + window.scrollY;
-            const cBot = cTop + cr.height;
-            const overlap = Math.max(0, Math.min(cBot, bottom) - Math.max(cTop, top));
-            return overlap >= sectionH * 0.8 && cr.width >= 600;
-          });
-          for (const c of siblings) {
-            const ccs = getComputedStyle(c);
-            if (ccs.backgroundImage && ccs.backgroundImage !== 'none' && isGradient(ccs.backgroundImage)) {
-              out.image = ccs.backgroundImage.slice(0, 400);
-              out.source = 'sibling';
-              break;
-            }
-          }
-        }
-        return out.color || out.image ? out : { color: null, image: null, source: null };
-      };
-
-      // ====== motion signals for a subtree ================================
-      const motionForElement = (el: Element): string[] => {
-        const cs = getComputedStyle(el);
-        const tag = el.tagName.toLowerCase();
-        const className = typeof el.className === 'string' ? el.className.toLowerCase() : '';
-        const data = Array.from(el.attributes || [])
-          .map((a) => `${a.name}=${a.value}`)
-          .join(' ')
-          .toLowerCase();
-        const combined = `${className} ${data}`;
-        const signals: string[] = [];
-        if (cs.animationName && cs.animationName !== 'none' && parseTimeMs(cs.animationDuration) > 0)
-          signals.push('css-animation');
-        if (cs.transitionProperty && cs.transitionProperty !== 'none' && parseTimeMs(cs.transitionDuration) > 0)
-          signals.push('transition');
-        if (cs.transform && cs.transform !== 'none' && cs.transform !== 'matrix(1, 0, 0, 1, 0, 0)')
-          signals.push('transform');
-        if (cs.position === 'sticky' || cs.position === 'fixed') signals.push(`position-${cs.position}`);
-        if (cs.willChange && cs.willChange !== 'auto') signals.push('will-change');
-        if (tag === 'video') signals.push('video');
-        if (tag === 'canvas') signals.push('canvas');
-        if (tag === 'svg') signals.push('svg');
-        if (/marquee|ticker|crawl|scrolling-text/.test(combined)) signals.push('marquee-like');
-        if (/slider|carousel|swiper|splide|slideshow/.test(combined)) signals.push('carousel-like');
-        if (/parallax|pin-spacer|scrolltrigger/.test(combined)) signals.push('scroll-effect');
-        if (/lottie|bodymovin/.test(combined)) signals.push('lottie-like');
-        return signals;
-      };
-
-      // ====== per-section feature build ===================================
-      const HEADING_TAGS = /^h[1-6]$/;
-      const CURRENCY = /[$€£¥]/;
-      // Star-rating markers: glyphs, an "out of 5" / "N reviews" text pattern,
-      // and rating-class markup (Okendo/Junip/Yotpo/Stamped widgets render these
-      // client-side, so the live extractFull walk sees them even when the saved
-      // HTML doesn't). Used to tell a review-grid from a generic columns block.
-      const STAR_GLYPH = /[★⭐✰✪]/;
-      const RATING_TEXT = /\b(out of 5|[0-5](?:\.\d)?\s*\/\s*5|\d+\s*reviews?)\b/i;
-      const RATING_CLASS = /(star-?rating|rating-?stars|review-?stars|okendo|yotpo|junip|stamped|loox|judgeme|judge\.me|\bstars?\b)/i;
-      const elHasStarRating = (root: Element): boolean => {
-        const text = (root.textContent || '');
-        if (STAR_GLYPH.test(text)) return true;
-        if (RATING_TEXT.test(text)) return true;
-        const nodes = [root, ...Array.from(root.querySelectorAll('*'))];
-        for (const n of nodes) {
-          const cls = typeof (n as HTMLElement).className === 'string' ? (n as HTMLElement).className : '';
-          const al = n.getAttribute('aria-label') || '';
-          const lbl = n.getAttribute('data-rating') || n.getAttribute('data-score') || '';
-          if (RATING_CLASS.test(cls) || RATING_CLASS.test(al) || /star|rating/i.test(al) || lbl) return true;
-        }
-        // Star-row shape: a parent with 4-6 same-size small (<=28px) SVG/img
-        // children laid out in a horizontal run is almost always a star rating
-        // even when the widget gives the elements no semantic markers (Replo's
-        // anonymous SVG-path stars). Look for such a tight uniform run.
-        const containers = nodes.filter((n) => {
-          const kids = Array.from(n.children).filter(isVisible);
-          return kids.length >= 4 && kids.length <= 6;
-        });
-        for (const c of containers) {
-          const kids = Array.from(c.children).filter(isVisible);
-          const allSmall = kids.every((k) => {
-            const tag = k.tagName.toLowerCase();
-            if (tag !== 'svg' && tag !== 'img' && tag !== 'i' && tag !== 'span') return false;
-            const kr = k.getBoundingClientRect();
-            const side = Math.max(kr.width, kr.height);
-            return side > 0 && side <= 28 && Math.abs(kr.width - kr.height) <= 8;
-          });
-          const tags = new Set(kids.map((k) => k.tagName));
-          if (allSmall && tags.size === 1) return true;
-        }
-        return false;
-      };
-      // Quote-shaped text: a sentence wrapped in typographic or straight quotes,
-      // long enough to be a real testimonial (Replo review carousels use no
-      // <blockquote>). Distinguishes a testimonial band from generic prose.
-      const QUOTE_TEXT = /[“"][^“”"]{40,}[”"]/;
-      // App-store / google-play badge image markers (download blocks).
-      const STORE_BADGE = /(app[-_ ]?store|appstore|google[-_ ]?play|googleplay|download[-_ ]on[-_ ]the|get[-_ ]it[-_ ]on|play[-_ ]?store|badge[-_]?(?:ios|android|apple|google))/i;
-      const isStoreBadge = (img: { src?: string; alt?: string }): boolean =>
-        STORE_BADGE.test(img.alt || '') || STORE_BADGE.test(img.src || '');
-      const viewportH = window.innerHeight;
-
-      const buildSection = (entry: { band: number; el: Element }, index: number) => {
-        const el = entry.el;
-        const r = el.getBoundingClientRect();
-        const top = Math.round(r.top + window.scrollY);
-        const height = Math.round(r.height);
-        const bottom = top + height;
-        const width = Math.round(r.width);
-        const cs = getComputedStyle(el);
-
-        const descendants = Array.from(el.querySelectorAll('*')).filter(isVisible);
-
-        // headings: semantic h1-h6 OR styled text >= 28px.
-        // Semantic h-tags qualify by their full textContent, NOT a direct
-        // text-node child: page-builder rich text (Wix) wraps every heading's
-        // text in a <span> (`<h1><span>GALLERY</span></h1>`), so a direct-text
-        // requirement silently drops every semantic heading below the 28px
-        // styled-text floor (a 16px eyebrow h1 vanished from every capture).
-        // The containment guard keeps a big styled span INSIDE an already-
-        // captured heading from double-capturing the same text (ancestors come
-        // first in document order, so checking the candidate's ancestors works).
-        const headingEls: Element[] = [];
-        let maxHeadingPx = 0;
-        for (const d of descendants) {
-          const tag = d.tagName.toLowerCase();
-          const size = parseFloat(getComputedStyle(d).fontSize) || 0;
-          const insideCaptured = headingEls.some((h) => h !== d && h.contains(d));
-          if (insideCaptured) continue;
-          if (HEADING_TAGS.test(tag)) {
-            if ((d.textContent || '').trim().length > 2) {
-              headingEls.push(d);
-              if (size > maxHeadingPx) maxHeadingPx = size;
-            }
-            continue;
-          }
-          const ownText = Array.from(d.childNodes).some(
-            (n) => n.nodeType === 3 && (n.nodeValue || '').trim().length > 2,
-          );
-          if (!ownText) continue;
-          if (size >= 28 && (d.textContent || '').trim().length < 120) {
-            headingEls.push(d);
-            if (size > maxHeadingPx) maxHeadingPx = size;
-          }
-        }
-        // Capture each heading's text WITH its computed font-size (px) so the
-        // renderer can reproduce the source type scale faithfully — a 16px
-        // eyebrow label and a 55px headline must not both collapse to generic
-        // heading levels (which inverts their sizes).
-        // Computed typography of a text element: primary font-family name (first
-        // token, normalized) + line-height as a unitless ratio (resolution- and
-        // size-independent so it scales with the responsive font-size; 'normal'
-        // and unresolved values → 0 = use the theme default).
-        const typo = (el: Element): { family: string; lh: number } => {
-          const cs = getComputedStyle(el);
-          const family = (cs.fontFamily || '').split(',')[0].replace(/["']/g, '').trim().toLowerCase();
-          const fs = parseFloat(cs.fontSize) || 0;
-          let lh = 0;
-          if (cs.lineHeight && cs.lineHeight !== 'normal') {
-            const v = parseFloat(cs.lineHeight);
-            if (v && fs) lh = Math.round((v / fs) * 100) / 100;
-          }
-          return { family, lh };
-        };
-        // Capture the FULL heading text — NEVER truncate. A clipped heading is
-        // exactly the "chopped off" content loss the user saw; the source styles
-        // some long headings as real headings (e.g. a 188-char story headline at
-        // 34px), so we keep them verbatim at their captured size. We do NOT dedup
-        // a paragraph that repeats a heading: the source genuinely shows BOTH (a
-        // 34px subheading AND an 18px paragraph of the same copy, stacked) — only
-        // VISIBLE elements are captured here, so reproducing both is source-faithful.
-        const headingData = headingEls
-          .map((h) => {
-            const t = typo(h);
-            return {
-              text: (h.textContent || '').replace(/\s+/g, ' ').trim(),
-              size: Math.round(parseFloat(getComputedStyle(h).fontSize) || 0),
-              family: t.family,
-              lh: t.lh,
-            };
-          })
-          .filter((h) => h.text)
-          .slice(0, 12);
-        const headings = headingData.map((h) => h.text);
-        const headingSizes = headingData.map((h) => h.size);
-        const headingFamilies = headingData.map((h) => h.family);
-        const headingLineHeights = headingData.map((h) => h.lh);
-
-        const paragraphEls = descendants.filter((d) => {
-          const tag = d.tagName.toLowerCase();
-          if (tag !== 'p' && tag !== 'li') return false;
-          return (d.textContent || '').trim().length > 4;
-        });
-
-        // Source-VERBATIM body copy: every visible <p>/<li> text node, in
-        // document order, deduped. This is the provenance source for non-heading
-        // prose so the builder never has to invent it. Captured here (not later)
-        // because only the live DOM knows what's actually visible. Reviews are
-        // captured separately (spec.reviews) and buttons via buttonLabels, so we
-        // skip <p>/<li> that sit inside a button/anchor-button to avoid dupes.
-        // NOTE: the cap MUST be large enough to hold a whole paragraph verbatim.
-        // The validate-artifacts BODY-COPY provenance gate compares emitted
-        // paragraphs against this captured text; truncating to 600 chars made a
-        // genuinely-verbatim >600-char paragraph fall below the containment
-        // threshold and falsely HARD-FAIL the install. Capture the full
-        // paragraph (bounded to a generous 8000 chars so a runaway node can't
-        // bloat the payload — real prose paragraphs are well under that).
-        const BODY_TEXT_MAX = 8000;
-        const bodyTextSeen = new Set<string>();
-        const bodyText: string[] = [];
-        const bodyTextSizes: number[] = [];
-        const bodyFamilies: string[] = [];
-        const bodyLineHeights: number[] = [];
-        for (const p of paragraphEls) {
-          const inButton = !!(p as HTMLElement).closest('button,[role="button"]');
-          if (inButton) continue;
-          const t = (p.textContent || '').replace(/\s+/g, ' ').trim();
-          if (t.length < 5 || t.length > BODY_TEXT_MAX) continue;
-          if (bodyTextSeen.has(t)) continue;
-          bodyTextSeen.add(t);
-          bodyText.push(t);
-          // Computed body typography (size px, family, line-height ratio), parallel
-          // to bodyText — lets the renderer reproduce the source prose size, family,
-          // and leading instead of the generic theme scale.
-          bodyTextSizes.push(Math.round(parseFloat(getComputedStyle(p).fontSize) || 0));
-          const bt = typo(p);
-          bodyFamilies.push(bt.family);
-          bodyLineHeights.push(bt.lh);
-        }
-
-        const imgEls = descendants.filter((d) => d.tagName === 'IMG') as HTMLImageElement[];
-        const buttonEls = descendants.filter((d) => {
-          const tag = d.tagName.toLowerCase();
-          if (tag === 'button') return true;
-          if (tag === 'a') {
-            const role = d.getAttribute('role');
-            const cls = typeof d.className === 'string' ? d.className.toLowerCase() : '';
-            return role === 'button' || /\bbtn\b|\bbutton\b/.test(cls);
-          }
-          return false;
-        });
-        const svgEls = descendants.filter((d) => d.tagName === 'svg' || d.tagName === 'SVG');
-        const videoEls = descendants.filter((d) => d.tagName === 'VIDEO');
-        const hasQuote =
-          descendants.some(
-            (d) =>
-              d.tagName === 'BLOCKQUOTE' ||
-              d.tagName === 'CITE' ||
-              d.getAttribute('role') === 'quote',
-          ) ||
-          // Page-builder review carousels render quotes as plain text wrapped in
-          // typographic quotes (no <blockquote>) — recognize that shape too.
-          QUOTE_TEXT.test(el.textContent || '');
-
-        // foreground images
-        const fgImages = imgEls
-          .map((img) => {
-            const ir = img.getBoundingClientRect();
-            return {
-              src: resolvedImageSrc(img).slice(0, 400),
-              alt: img.alt || '',
-              kind: 'img' as const,
-              w: img.naturalWidth || Math.round(ir.width),
-              h: img.naturalHeight || Math.round(ir.height),
-            };
-          })
-          .filter((i) => i.src && i.w > 40);
-
-        // background images (wrapper + descendants)
-        const bgImages: Array<{ src: string; alt: string; kind: 'background'; w: number; h: number }> = [];
-        for (const d of [el, ...descendants]) {
-          const dcs = getComputedStyle(d);
-          for (const u of extractCssUrls(dcs.backgroundImage)) {
-            const dr = d.getBoundingClientRect();
-            if (dr.width < 80 || dr.height < 60) continue;
-            bgImages.push({
-              src: u.slice(0, 400),
-              alt: d.getAttribute('aria-label') || d.getAttribute('title') || '',
-              kind: 'background',
-              w: Math.round(dr.width),
-              h: Math.round(dr.height),
-            });
-          }
-        }
-        // Content background-images that live OUTSIDE this section's DOM subtree
-        // but VISUALLY within its Y-band. A 2-column hero often renders its
-        // product photo as a CSS background-image on the IMAGE column, which is a
-        // SIBLING of the detected (text-column) section element — so the
-        // descendant scan above misses it and the hero loses its photo. Assign a
-        // large RASTER bg-image to the section whose band contains its vertical
-        // center (near-unique: section bands don't overlap). Excludes the
-        // section's own ancestors (their bg is the section background, not
-        // content) and gradients/data-URIs (decorative, not photos).
-        const RASTER_BG = /\.(?:jpe?g|png|webp|avif|gif)(?:[?#]|$)/i;
-        for (const d of Array.from(document.body.querySelectorAll('*'))) {
-          if (!isVisible(d) || el.contains(d) || d.contains(el)) continue;
-          const dr = d.getBoundingClientRect();
-          if (dr.width < 200 || dr.height < 200) continue;
-          const cy = dr.top + window.scrollY + dr.height / 2;
-          if (cy < top || cy >= bottom) continue;
-          const dcs = getComputedStyle(d);
-          for (const u of extractCssUrls(dcs.backgroundImage)) {
-            if (!RASTER_BG.test(u)) continue;
-            bgImages.push({
-              src: u.slice(0, 400),
-              alt: d.getAttribute('aria-label') || d.getAttribute('title') || '',
-              kind: 'background',
-              w: Math.round(dr.width),
-              h: Math.round(dr.height),
-            });
-          }
-        }
-        // Large <img> LAYERS outside this section's DOM subtree but visually
-        // within its Y-band. Page builders (Wix) render a full-bleed hero photo
-        // as an <img> in a SIBLING stacking layer of the detected (text-column)
-        // section element — not a CSS background and not a subtree descendant —
-        // so both the fg-image walk and the bg-image sibling scan above miss it
-        // and the hero loses its photo (the cover then falls back to a flat
-        // text band). Mirror the sibling background scan for raster <img>s so the
-        // hero's photo is captured and the reconstructor can emit a wp:cover.
-        // Generic + geometry-based: same large-and-in-band guards as the bg scan.
-        for (const d of Array.from(document.body.querySelectorAll('img'))) {
-          if (!isVisible(d) || el.contains(d)) continue;
-          const dr = d.getBoundingClientRect();
-          if (dr.width < 200 || dr.height < 200) continue;
-          const cy = dr.top + window.scrollY + dr.height / 2;
-          if (cy < top || cy >= bottom) continue;
-          const isrc = resolvedImageSrc(d as HTMLImageElement).slice(0, 400);
-          if (!isrc || !RASTER_BG.test(isrc)) continue;
-          bgImages.push({
-            src: isrc,
-            alt: (d as HTMLImageElement).alt || '',
-            kind: 'background',
-            w: Math.round(dr.width),
-            h: Math.round(dr.height),
-          });
-        }
-        // dedupe images by params-stripped src
-        const seen = new Set<string>();
-        const allImages: Array<{ src: string; alt: string; kind: 'img' | 'background'; w: number; h: number }> = [];
-        for (const im of [...fgImages, ...bgImages]) {
-          const key = im.src.replace(/([?&])(w|h|q|quality|fit|crop)_[^&]+/g, '$1');
-          if (seen.has(key)) continue;
-          seen.add(key);
-          allImages.push(im);
-        }
-
-        // ---- inline icon graphics (svg + icon-font glyphs) ------------------
-        // The image walk above only collects <img>/background. Icons that arrive
-        // as inline <svg> or as an icon-font glyph (small element whose computed
-        // font-family is a known icon font) are captured here. Policy/filtering
-        // happens in Node (filterIconCandidate); the walk just gathers candidates.
-        const ICON_FONT_RE =
-          /fontawesome|font awesome|material icons|material symbols|glyphicon|dashicons|ionicons|feather|wix-icon|wix madefor icons|icomoon|eicons|elementor icons/;
-        const iconCandidates: Array<{
-          kind: 'svg' | 'glyph';
-          markup?: string;
-          glyph?: string;
-          fontFamily?: string;
-          width: number;
-          height: number;
-        }> = [];
-        const iconSeen = new Set<string>();
-        for (const d of descendants) {
-          const tag = d.tagName.toLowerCase();
-          // Skip svgs that live inside an <a>/<button> that's already a CTA? No —
-          // an icon next to a card heading is exactly what we want; keep them all.
-          if (tag === 'svg') {
-            // Skip svgs nested inside another svg (we serialize the outermost only).
-            if (d.parentElement && d.parentElement.closest('svg')) continue;
-            const ir = d.getBoundingClientRect();
-            let markup = '';
-            try {
-              markup = d.outerHTML || '';
-            } catch {
-              markup = '';
-            }
-            // de-dupe identical glyphs (same markup repeated across cards is fine
-            // to keep — they're distinct slots — so key on markup+rounded-top).
-            const key = `svg:${Math.round(ir.top + window.scrollY)}:${markup.length}`;
-            if (iconSeen.has(key)) continue;
-            iconSeen.add(key);
-            iconCandidates.push({
-              kind: 'svg',
-              markup,
-              width: Math.round(ir.width),
-              height: Math.round(ir.height),
-            });
-            continue;
-          }
-          // icon-font glyph: an element whose computed font-family is an icon font
-          // AND which renders a single short glyph (no real prose). Catches
-          // <i class="fa fa-check"></i> (glyph via ::before) and <span> glyphs.
-          const dcs = getComputedStyle(d);
-          const fam = (dcs.fontFamily || '').toLowerCase();
-          if (!ICON_FONT_RE.test(fam)) continue;
-          // Pull the glyph: own text first, else the ::before content (icon fonts
-          // typically inject the codepoint via ::before).
-          const ownText = (d.textContent || '').trim();
-          let glyph = ownText;
-          if (!glyph) {
-            const before = getComputedStyle(d, '::before').content;
-            if (before && before !== 'none' && before !== 'normal') {
-              glyph = before.replace(/^["']|["']$/g, '');
-            }
-          }
-          if (!glyph) continue;
-          const ir = d.getBoundingClientRect();
-          const key = `glyph:${Math.round(ir.top + window.scrollY)}:${glyph}`;
-          if (iconSeen.has(key)) continue;
-          iconSeen.add(key);
-          iconCandidates.push({
-            kind: 'glyph',
-            glyph,
-            fontFamily: dcs.fontFamily || '',
-            width: Math.round(ir.width),
-            height: Math.round(ir.height),
-          });
-        }
-
-        const buttonLabels = buttonEls
-          .map((b) => (b.textContent || '').trim().slice(0, 100))
-          .filter(Boolean)
-          .slice(0, 12);
-
-        // Structured button capture: the source button's label, destination href
-        // (same-origin → pathname so it resolves to the local reconstructed page),
-        // computed background + text colors (mapped to theme tokens by the
-        // renderer — a white CTA must not render as the brand green), and an inline
-        // icon. Lets the replica reproduce a faithful CTA instead of a generic
-        // green hrefless button.
-        const buttons = buttonEls
-          .map((b) => {
-            const cs = getComputedStyle(b);
-            const label = (b.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 100);
-            const a = b.tagName === 'A' ? (b as HTMLAnchorElement) : (b.closest('a') as HTMLAnchorElement | null);
-            let href = a ? a.getAttribute('href') || '' : '';
-            if (href && !href.startsWith('#') && !href.startsWith('mailto:') && !href.startsWith('tel:')) {
-              try {
-                const u = new URL(href, location.href);
-                href = u.origin === location.origin ? `${u.pathname}${u.search}` : u.href;
-              } catch {
-                /* keep raw */
-              }
-            }
-            if (href.startsWith('#')) href = '';
-            const bgM = cs.backgroundColor.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?/);
-            const bgA = bgM ? (bgM[4] === undefined ? 1 : parseFloat(bgM[4])) : 0;
-            const bg = bgM && bgA > 0.5 ? `rgb(${bgM[1]}, ${bgM[2]}, ${bgM[3]})` : null;
-            // The TEXT color must come from the element that actually holds the
-            // label — page builders wrap the label in a span colored white over a
-            // green <a> whose own `color` is the inherited black, so reading the
-            // button's own computed color is wrong. Read the deepest text-bearing
-            // descendant's color (fall back to the button's own).
-            const svg = b.querySelector('svg');
-            const txtEl = Array.from(b.querySelectorAll('*')).find(
-              (e) => (!svg || (e !== svg && !svg.contains(e))) && Array.from(e.childNodes).some((n) => n.nodeType === 3 && (n.nodeValue || '').trim()),
-            );
-            const color = (txtEl ? getComputedStyle(txtEl).color : cs.color) || null;
-            let icon: { markup: string; w: number; h: number } | null = null;
-            let iconAfter = false;
-            if (svg) {
-              const sr = svg.getBoundingClientRect();
-              if (sr.width > 0 && sr.width <= 80 && sr.height > 0 && sr.height <= 80) {
-                try {
-                  icon = { markup: (svg as unknown as HTMLElement).outerHTML || '', w: Math.round(sr.width), h: Math.round(sr.height) };
-                  // Which side is the icon on? Compare to the label element so the
-                  // renderer keeps the source order (e.g. "LABEL ›" vs "› LABEL").
-                  const tr = txtEl ? txtEl.getBoundingClientRect() : null;
-                  if (tr && tr.width > 0) iconAfter = sr.left >= tr.left;
-                } catch {
-                  icon = null;
-                }
-              }
-            }
-            return { label, href, bg, color, icon, iconAfter };
-          })
-          .filter((b) => b.label || b.icon)
-          .slice(0, 12);
-
-        // ---- form capture (raw; classified in Node via buildSectionForms) ----
-        // A form belongs to this section when its box's vertical CENTER falls in
-        // the section's Y-band [top, bottom) — the same geometry rule the
-        // sibling background/<img> scans above use — so forms rendered in
-        // sibling stacking layers (page builders) still attach to the right
-        // band. The walk emits PLAIN records only; the one thing resolved here
-        // is the <label for>/wrapping-label text, which needs the live document.
-        const rawForms: Array<{
-          fields: Array<{
-            tag: string;
-            typeAttr: string;
-            nameAttr: string;
-            ariaLabel: string;
-            labelText: string;
-            placeholder: string;
-            value: string;
-            required: boolean;
-            optionTexts: string[];
-            rectTop: number;
-            rectWidth: number;
-          }>;
-          submitCandidates: Array<{ isSubmit: boolean; text: string }>;
-        }> = [];
-        for (const fo of Array.from(document.querySelectorAll('form'))) {
-          if (!isVisible(fo)) continue;
-          const fr = fo.getBoundingClientRect();
-          const fcy = fr.top + window.scrollY + fr.height / 2;
-          if (fcy < top || fcy >= bottom) continue;
-          const fields = Array.from(fo.querySelectorAll('input, select, textarea'))
-            .slice(0, 60)
-            .map((fe) => {
-              const ftag = fe.tagName.toLowerCase();
-              const typeAttr = (fe.getAttribute('type') || '').toLowerCase();
-              // <label for=…> lookup, falling back to a wrapping <label> — must
-              // happen IN the browser (needs document access).
-              let labelText = '';
-              const fid = fe.getAttribute('id');
-              if (fid) {
-                const lab = document.querySelector(`label[for="${CSS.escape(fid)}"]`);
-                if (lab) labelText = (lab.textContent || '').replace(/\s+/g, ' ').trim();
-              }
-              if (!labelText) {
-                const wrap = fe.closest('label');
-                if (wrap) labelText = (wrap.textContent || '').replace(/\s+/g, ' ').trim();
-              }
-              const fr2 = fe.getBoundingClientRect();
-              const value =
-                ftag === 'textarea' ? (fe.textContent || '').trim() : fe.getAttribute('value') || '';
-              return {
-                tag: ftag,
-                typeAttr,
-                nameAttr: fe.getAttribute('name') || '',
-                ariaLabel: fe.getAttribute('aria-label') || '',
-                labelText: labelText.slice(0, 200),
-                placeholder: fe.getAttribute('placeholder') || '',
-                value: value.slice(0, 200),
-                required: fe.hasAttribute('required') || fe.getAttribute('aria-required') === 'true',
-                optionTexts:
-                  ftag === 'select'
-                    ? Array.from((fe as HTMLSelectElement).options)
-                        .map((o) => (o.textContent || '').trim())
-                        .filter(Boolean)
-                        .slice(0, 50)
-                    : [],
-                rectTop: typeAttr === 'hidden' ? 0 : Math.round(fr2.top + window.scrollY),
-                rectWidth: Math.round(fr2.width),
-              };
-            });
-          const submitCandidates = Array.from(
-            fo.querySelectorAll('button, input[type="submit"]'),
-          )
-            .slice(0, 8)
-            .map((sb) => {
-              const stag = sb.tagName.toLowerCase();
-              const stype = (sb.getAttribute('type') || '').toLowerCase();
-              return {
-                // <button> defaults to type=submit when the attr is absent.
-                isSubmit: stag === 'input' ? true : stype === 'submit' || stype === '',
-                text: (stag === 'input'
-                  ? sb.getAttribute('value') || ''
-                  : (sb.textContent || '').replace(/\s+/g, ' ').trim()
-                ).slice(0, 80),
-              };
-            });
-          rawForms.push({ fields, submitCandidates });
-          if (rawForms.length >= 6) break;
-        }
-
-        // repeated direct-child units (cards / columns / rows)
-        // Use the tightest content wrapper whose direct children form a UNIFORM
-        // repeated set (a card row / column grid) as the unit grid. Page
-        // builders (Replo/Shopify) nest a single product's parts under their own
-        // wrapper, so "most children" alone picks the wrong level (one product's
-        // image+title+price+CTA looks like a 4-card grid). Prefer hosts whose
-        // children share a tag and each carry their own image — the hallmark of
-        // a real product/card row — and lay out horizontally (flex-row/grid).
-        const gridHost = (() => {
-          const candidates = [el, ...descendants].filter((d) => {
-            const kids = Array.from(d.children).filter(isVisible);
-            return kids.length >= 2 && kids.length <= 12;
-          });
-          const vw = window.innerWidth;
-          let best: Element | null = null;
-          let bestScore = -1;
-          for (const c of candidates) {
-            const kids = Array.from(c.children).filter(isVisible);
-            const tags = new Set(kids.map((k) => k.tagName));
-            const uniformTag = tags.size === 1;
-            // Fraction of children that contain at least one image (card-like).
-            const withImg = kids.filter((k) => k.querySelector('img')).length / kids.length;
-            const hcs = getComputedStyle(c);
-            const horiz =
-              (hcs.display === 'flex' && hcs.flexDirection !== 'column') ||
-              hcs.display === 'grid' ||
-              hcs.display === 'inline-grid';
-            // A real card ROW tiles narrow children side-by-side. Measure how many
-            // children actually share the top row, AND whether they're narrow
-            // enough to genuinely sit beside each other (full-viewport-wide kids
-            // that "share a row" are stacked/overlapping media bands — a 2-up of
-            // full-width media-text rows, not a column grid). Without this, the
-            // image-fraction term lets a 2-child full-width stack outscore the real
-            // 4-card row beside it (it has a higher per-child image fraction).
-            const krects = kids.map((k) => k.getBoundingClientRect());
-            const rowMates = krects.reduce(
-              (max, a) => Math.max(max, krects.filter((b) => Math.abs(b.top - a.top) <= 24).length),
-              1,
-            );
-            const narrowChildren = krects.every((r) => r.width <= vw * 0.85);
-            const tiledTracks = narrowChildren ? rowMates : 1;
-            // Score: reward uniformity, per-child imagery, horizontal layout, a
-            // moderate count (real card rows are 2-6 wide), and ACTUAL horizontal
-            // tiling (so a genuine k-up row beats a full-width vertical stack).
-            const countFit = kids.length >= 2 && kids.length <= 6 ? 1 : 0.3;
-            const score =
-              (uniformTag ? 2 : 0) +
-              withImg * 3 +
-              (horiz ? 1.5 : 0) +
-              countFit +
-              kids.length * 0.05 +
-              (tiledTracks >= 2 ? tiledTracks * 0.4 : 0);
-            if (score > bestScore) {
-              best = c;
-              bestScore = score;
-            }
-          }
-          return best;
-        })();
-        const childUnits = gridHost ? Array.from(gridHost.children).filter(isVisible) : [];
-        const repeatedChildren = childUnits.map((child) => {
-          const kidDesc = [child, ...Array.from(child.querySelectorAll('*'))].filter(isVisible);
-          let headingCount = 0;
-          let paragraphCount = 0;
-          let imageCount = 0;
-          let buttonCount = 0;
-          let minFontSizePx = Infinity;
-          let hasCurrency = false;
-          let hasQuote = false;
-          for (const k of kidDesc) {
-            const tag = k.tagName.toLowerCase();
-            const kcs = getComputedStyle(k);
-            const size = parseFloat(kcs.fontSize) || 0;
-            const ownText = Array.from(k.childNodes)
-              .filter((n) => n.nodeType === 3)
-              .map((n) => (n.nodeValue || '').trim())
-              .join(' ');
-            if (HEADING_TAGS.test(tag) || (size >= 24 && ownText.length > 2 && ownText.length < 120)) headingCount++;
-            else if ((tag === 'p' || tag === 'li') && ownText.length > 4) paragraphCount++;
-            if (tag === 'img') imageCount++;
-            if (tag === 'button' || (tag === 'a' && (k.getAttribute('role') === 'button' || /\bbtn\b|\bbutton\b/.test(typeof k.className === 'string' ? k.className.toLowerCase() : '')))) buttonCount++;
-            if (ownText.length > 0 && size > 0 && size < minFontSizePx) minFontSizePx = size;
-            if (CURRENCY.test(ownText)) hasCurrency = true;
-            if (tag === 'blockquote' || tag === 'cite' || k.getAttribute('role') === 'quote') hasQuote = true;
-          }
-          // Fallback: prices/quotes are often deeper than a single element's own
-          // text node (Replo wraps `$99.99` in nested spans). Check the card's
-          // full subtree text once — but as a price-shaped token, not a stray $
-          // in legal copy.
-          if (!hasCurrency) {
-            const cardText = (child.textContent || '');
-            if (/[$€£¥]\s?\d/.test(cardText)) hasCurrency = true;
-          }
-          return {
-            headingCount,
-            paragraphCount,
-            imageCount,
-            buttonCount,
-            minFontSizePx: Number.isFinite(minFontSizePx) ? minFontSizePx : 0,
-            hasCurrency,
-            hasStarRating: elHasStarRating(child),
-            hasQuote,
-          };
-        });
-
-        // Per-cell STRUCTURED content for grid/columns sections (icon-feature
-        // rows, sound-library columns, comparison columns). repeatedChildren
-        // above captures only COUNTS; this captures the actual ordered text +
-        // image + icon PER cell so the renderer can emit a faithful N-column
-        // grid instead of flattening every cell into one stacked text band
-        // (which also drops mid-size labels that are neither heading-sized nor
-        // <p>/<li>). Only captured when a uniform multi-cell grid host exists;
-        // the renderer decides whether to use it (card-grids keep their own path).
-        const cells = childUnits.map((cell) => {
-          const cdesc = [cell, ...Array.from(cell.querySelectorAll('*'))].filter(isVisible);
-          const texts: Array<{ t: string; size: number; family: string; lh: number }> = [];
-          const seenText = new Set<string>();
-          for (const d of cdesc) {
-            const own = Array.from(d.childNodes)
-              .filter((n) => n.nodeType === 3)
-              .map((n) => (n.nodeValue || '').trim())
-              .filter(Boolean)
-              .join(' ');
-            if (own.length < 1 || own.length > 400) continue;
-            if (seenText.has(own)) continue;
-            seenText.add(own);
-            const ct = typo(d);
-            texts.push({ t: own, size: parseFloat(getComputedStyle(d).fontSize) || 0, family: ct.family, lh: ct.lh });
-          }
-          let image: { src: string; alt: string; w: number; h: number } | null = null;
-          const imgEl = cell.querySelector('img');
-          if (imgEl) {
-            const ir = imgEl.getBoundingClientRect();
-            const src = resolvedImageSrc(imgEl as HTMLImageElement);
-            if (src) image = { src, alt: imgEl.getAttribute('alt') || '', w: Math.round(ir.width), h: Math.round(ir.height) };
-          }
-          let icon: { markup: string; w: number; h: number } | null = null;
-          const svgEl = cell.querySelector('svg');
-          if (svgEl) {
-            const sr = svgEl.getBoundingClientRect();
-            if (sr.width > 0 && sr.width <= 128 && sr.height > 0 && sr.height <= 128) {
-              try {
-                icon = { markup: (svgEl as unknown as HTMLElement).outerHTML || '', w: Math.round(sr.width), h: Math.round(sr.height) };
-              } catch {
-                icon = null;
-              }
-            }
-          }
-          let button = '';
-          const btn = cell.querySelector('button, a[role="button"]');
-          if (btn) button = (btn.textContent || '').replace(/\s+/g, ' ').trim();
-          // Card container styling: a feature CELL is often a styled card (its own
-          // opaque background + rounded corners on a plain section), not just a
-          // text column. Capture the cell's own opaque bg + radius, else the
-          // largest opaque-bg descendant (page builders wrap the card surface a
-          // level down). Lets the renderer emit distinct cards instead of a flat band.
-          const opaqueBg = (c: string | null): string | null => {
-            const m = c && c.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?/);
-            if (!m) return null;
-            const a = m[4] === undefined ? 1 : parseFloat(m[4]);
-            return a > 0.5 ? `rgb(${m[1]}, ${m[2]}, ${m[3]})` : null;
-          };
-          let bg: string | null = null;
-          let radius = 0;
-          let bgBox: Element = cell;
-          const cellCs = getComputedStyle(cell);
-          bg = opaqueBg(cellCs.backgroundColor);
-          radius = parseFloat(cellCs.borderRadius) || 0;
-          if (!bg) {
-            const cr = cell.getBoundingClientRect();
-            for (const d of Array.from(cell.querySelectorAll('*'))) {
-              const o = opaqueBg(getComputedStyle(d).backgroundColor);
-              if (!o) continue;
-              const dr = d.getBoundingClientRect();
-              if (dr.width >= cr.width * 0.6 && dr.height >= cr.height * 0.5) {
-                bg = o;
-                bgBox = d;
-                radius = parseFloat(getComputedStyle(d).borderRadius) || radius;
-                break;
-              }
-            }
-          }
-          // Systematic computed-style transfer for the card: capture the inner
-          // padding GEOMETRICALLY (page-builders put it on inner wrappers, so the
-          // card box's own `padding` reads 0 — measure the gap from the card box
-          // to its content's bounding box), the content text-alignment, and the
-          // icon's horizontal placement. The renderer applies these so a card
-          // reproduces the source's whitespace + alignment instead of a fixed
-          // preset + hard-centered icon.
-          // The card box is the background-carrying element (bgBox). Page builders
-          // often render that as an EMPTY layer div with the real content in a
-          // sibling subtree, so query content from the whole CELL and keep only
-          // what visually sits inside the card box — measuring content within
-          // bgBox alone would find nothing and yield no padding.
-          const bbr = bgBox.getBoundingClientRect();
-          const contentEls = Array.from(cell.querySelectorAll('img,svg,h1,h2,h3,h4,h5,h6,p,span,a,button,li')).filter(
-            (e) => {
-              const r = e.getBoundingClientRect();
-              if (r.width < 2 || r.height < 4) return false;
-              const t = e.tagName.toLowerCase();
-              if (!(t === 'img' || t === 'svg' || (e.textContent || '').trim().length > 0)) return false;
-              const cx = (r.left + r.right) / 2;
-              const cy = (r.top + r.bottom) / 2;
-              return cx >= bbr.left - 2 && cx <= bbr.right + 2 && cy >= bbr.top - 2 && cy <= bbr.bottom + 2;
-            },
-          );
-          let pad: { t: number; r: number; b: number; l: number } | null = null;
-          let cl = Infinity;
-          let cr2 = -Infinity;
-          let ct = Infinity;
-          let cb = -Infinity;
-          for (const e of contentEls) {
-            const er = e.getBoundingClientRect();
-            if (er.width < 2 || er.height < 2) continue;
-            cl = Math.min(cl, er.left);
-            cr2 = Math.max(cr2, er.right);
-            ct = Math.min(ct, er.top);
-            cb = Math.max(cb, er.bottom);
-          }
-          if (cl !== Infinity) {
-            const cap = Math.max(8, Math.round(Math.min(bbr.width, bbr.height) * 0.5));
-            pad = {
-              t: Math.min(cap, Math.max(0, Math.round(ct - bbr.top))),
-              r: Math.min(cap, Math.max(0, Math.round(bbr.right - cr2))),
-              b: Math.min(cap, Math.max(0, Math.round(bbr.bottom - cb))),
-              l: Math.min(cap, Math.max(0, Math.round(cl - bbr.left))),
-            };
-          }
-          // content alignment vote (text elements only)
-          let align: 'left' | 'center' | 'right' = 'left';
-          {
-            const votes: Record<string, number> = {};
-            for (const e of contentEls) {
-              const t = e.tagName.toLowerCase();
-              if (t === 'img' || t === 'svg') continue;
-              let a = getComputedStyle(e).textAlign || 'left';
-              if (a === 'start') a = 'left';
-              else if (a === 'end') a = 'right';
-              else if (a === 'justify') a = 'left';
-              if (a !== 'left' && a !== 'center' && a !== 'right') a = 'left';
-              votes[a] = (votes[a] || 0) + 1;
-            }
-            let best = -1;
-            for (const k of Object.keys(votes)) {
-              if (votes[k] > best) {
-                best = votes[k];
-                align = k as 'left' | 'center' | 'right';
-              }
-            }
-          }
-          // icon horizontal placement within the card content box
-          let iconAlign: 'left' | 'center' | 'right' = align;
-          if (svgEl && cl !== Infinity) {
-            const sr = svgEl.getBoundingClientRect();
-            const leftGap = sr.left - cl;
-            const rightGap = cr2 - sr.right;
-            iconAlign = Math.abs(leftGap - rightGap) < 24 ? 'center' : leftGap < rightGap ? 'left' : 'right';
-          }
-          return {
-            texts: texts.slice(0, 14),
-            image,
-            icon,
-            button: button.slice(0, 80),
-            bg,
-            radius: Math.round(radius),
-            pad,
-            align,
-            iconAlign,
-          };
-        });
-
-        // motion signals across the section
-        const motionSet = new Set<string>();
-        let animatedElements = 0;
-        for (const d of [el, ...descendants]) {
-          const sig = motionForElement(d);
-          if (sig.length) {
-            animatedElements++;
-            for (const s of sig) motionSet.add(s);
-          }
-        }
-        const motionSignals = Array.from(motionSet);
-
-        // effective bg + brightness
-        const eff = pickEffectiveBg(el, top, bottom);
-        let gradient: string | null = eff.image && isGradient(eff.image) ? eff.image : null;
-        let gradientSource: string | null = gradient ? eff.source : null;
-        // page-level gradient attribution (so downstream skips re-painting)
-        if (gradient && pageBackground && gradient === pageBackground) {
-          gradientSource = 'pageBackground';
-        }
-        const baseColor = eff.color || cs.backgroundColor;
-        const backgroundBrightness = luma(baseColor && !isTransparent(baseColor) ? baseColor : 'rgb(255,255,255)');
-
-        // dividers bracketing this band
-        const dAbove =
-          dividers.find((d) => Math.abs(d.top - top) <= 40 && d.top <= top + 10) || null;
-        const dBelow =
-          dividers.find((d) => Math.abs(d.top - bottom) <= 40 && d.top >= bottom - 40) || null;
-
-        // layout snapshot
-        const childLayout: SectionSpecLayout['childLayout'] = (() => {
-          const host = gridHost || el;
-          const hcs = getComputedStyle(host);
-          if (hcs.display === 'grid' || hcs.display === 'inline-grid') return 'grid';
-          if (hcs.display === 'flex' || hcs.display === 'inline-flex') {
-            return hcs.flexDirection === 'column' ? 'flex-column' : 'flex-row';
-          }
-          return 'stack';
-        })();
-        const gapVal = (() => {
-          const host = gridHost || el;
-          const hcs = getComputedStyle(host);
-          return hcs.gap && hcs.gap !== 'normal' ? hcs.gap : '0px';
-        })();
-
-        const textLength = (el.textContent || '').replace(/\s+/g, ' ').trim().length;
-        const avgImageAspect = fgImages.length
-          ? fgImages.reduce((s, im) => s + (im.h ? im.w / im.h : 1), 0) / fgImages.length
-          : 0;
-
-        const roleAttr = el.getAttribute('role');
-        const roleHint: SectionFeatures['roleHint'] =
-          roleAttr === 'banner'
-            ? 'banner'
-            : roleAttr === 'contentinfo'
-              ? 'contentinfo'
-              : roleAttr === 'navigation'
-                ? 'navigation'
-                : null;
-
-        const features: SectionFeatures = {
-          tag: el.tagName.toLowerCase(),
-          roleHint,
-          top,
-          height,
-          width,
-          isAboveFold: top < viewportH * 0.5 && height >= viewportH * 0.5,
-          viewportRatio: viewportH ? height / viewportH : 0,
-          headingCount: headingEls.length,
-          maxHeadingPx,
-          paragraphCount: paragraphEls.length,
-          imageCount: fgImages.length,
-          bgImageCount: bgImages.length,
-          videoCount: videoEls.length,
-          svgCount: svgEls.length,
-          buttonCount: buttonEls.length,
-          hasQuote,
-          textLength,
-          backgroundBrightness,
-          hasGradient: !!gradient,
-          repeatedChildren,
-          motionSignals,
-          avgImageAspect,
-          hasStarRating: elHasStarRating(el),
-          hasStoreBadge: allImages.some((im) => isStoreBadge(im)),
-        };
-
-        // Vertical whitespace, measured geometrically. Page-builder sections
-        // report padding:0 (the real padding lives on inner wrappers), so the
-        // computed `padding` string is unreliable. Instead measure the gap
-        // between the section box and the bounding box of its actual CONTENT
-        // (headings, body, images, buttons — wrapper divs are excluded by
-        // construction). The space above the first content and below the last
-        // IS the section's top/bottom padding, whichever descendant carries it.
-        let padTopPx = 0;
-        let padBottomPx = 0;
-        {
-          const contentEls = [...headingEls, ...paragraphEls, ...imgEls, ...buttonEls];
-          let cTop = Infinity;
-          let cBot = -Infinity;
-          for (const ce of contentEls) {
-            const cr = ce.getBoundingClientRect();
-            if (cr.width < 1 || cr.height < 1) continue;
-            const ct = cr.top + window.scrollY;
-            const cb = cr.bottom + window.scrollY;
-            if (ct < cTop) cTop = ct;
-            if (cb > cBot) cBot = cb;
-          }
-          if (cTop !== Infinity) {
-            // Clamp: never negative; never more than 40% of the section height
-            // (guards against a stray off-screen/absolute element skewing it).
-            const cap = Math.max(0, Math.round(height * 0.4));
-            padTopPx = Math.min(cap, Math.max(0, Math.round(cTop - top)));
-            padBottomPx = Math.min(cap, Math.max(0, Math.round(bottom - cBot)));
-          }
-        }
-
-        const layout: SectionSpecLayout = {
-          containerWidth: width,
-          padding: cs.padding || '0px',
-          childLayout,
-          columnCount: repeatedChildren.length,
-          gap: gapVal,
-          padTopPx,
-          padBottomPx,
-        };
-
-        // Dominant text alignment of the section's real content. The renderer
-        // honors this instead of hard-centering — a left-aligned source band
-        // (the common page-builder case) must not render centered.
-        let textAlign: 'left' | 'center' | 'right' = 'left';
-        {
-          const votes: Record<string, number> = {};
-          for (const e of [...headingEls, ...paragraphEls]) {
-            let ta = getComputedStyle(e).textAlign || 'left';
-            if (ta === 'start') ta = 'left';
-            else if (ta === 'end') ta = 'right';
-            else if (ta === 'justify') ta = 'left';
-            if (ta !== 'left' && ta !== 'center' && ta !== 'right') ta = 'left';
-            votes[ta] = (votes[ta] || 0) + 1;
-          }
-          let best = -1;
-          for (const k of Object.keys(votes)) {
-            if (votes[k] > best) {
-              best = votes[k];
-              textAlign = k as 'left' | 'center' | 'right';
-            }
-          }
-        }
-
-        // Media layout: does the source place a large image BESIDE the text (a
-        // two-column media-text row) rather than stacked or text-over-image? We
-        // detect it geometrically — the dominant image and the text bounding box
-        // are horizontally disjoint and vertically overlapping — and which side
-        // the image is on, so the renderer reproduces the real 2-up arrangement
-        // instead of stacking everything. A gallery (images gridded, no text
-        // beside them) or a hero (text OVER the image) does not match.
-        let mediaLayout: 'image-left' | 'image-right' | null = null;
-        {
-          const bigImg = imgEls
-            .filter((im) => {
-              const r = im.getBoundingClientRect();
-              return Math.min(r.width, r.height) >= 200;
-            })
-            .sort((a, b) => {
-              const ra = a.getBoundingClientRect();
-              const rb = b.getBoundingClientRect();
-              return rb.width * rb.height - ra.width * ra.height;
-            })[0];
-          if (bigImg) {
-            const ir = bigImg.getBoundingClientRect();
-            // Only text that sits BESIDE the image counts — i.e. vertically
-            // overlaps the image band. A full-width headline ABOVE the 2-up row
-            // must not be folded in (it would span the image's columns and mask
-            // the side-by-side arrangement).
-            let tl = Infinity;
-            let tr = -Infinity;
-            let beside = 0;
-            for (const e of [...headingEls, ...paragraphEls]) {
-              const r = e.getBoundingClientRect();
-              if (r.width < 1 || r.height < 1) continue;
-              const vOverlap = Math.min(r.bottom, ir.bottom) - Math.max(r.top, ir.top);
-              if (vOverlap <= 0) continue; // above/below the image, not beside it
-              tl = Math.min(tl, r.left);
-              tr = Math.max(tr, r.right);
-              beside++;
-            }
-            if (beside > 0) {
-              const horizDisjoint = ir.right <= tl + 8 || ir.left >= tr - 8;
-              if (horizDisjoint) {
-                mediaLayout = ir.right <= tl + 8 ? 'image-left' : 'image-right';
-              }
-            }
-          }
-        }
-
-        // Full-bleed signal: does this section carry an IMAGE that spans ~the full
-        // viewport width (a foreground photo, or a near-viewport section/child with
-        // a background IMAGE — a hero cover)? Requires an image, not just a colored
-        // band, so a footer's color fill doesn't count. The page is rendered
-        // full-width when it has a full-bleed section; otherwise constrained — so
-        // the layout DEFERS to the source rather than assuming homepage=full-width.
-        let fullBleed = false;
-        {
-          const vw = window.innerWidth || 1280;
-          const FULL = vw * 0.92;
-          // Require real height too — a thin full-width image (a divider/rule/
-          // separator banner) spans the viewport but is NOT a full-bleed hero and
-          // must not force the page full-width. 100px matches the bg-image branch's
-          // intent (substantial media, not a decorative strip).
-          for (const im of imgEls) {
-            const ir = im.getBoundingClientRect();
-            if (ir.width >= FULL && ir.height >= 100) {
-              fullBleed = true;
-              break;
-            }
-          }
-          const hasBgImage = (e: Element): boolean => {
-            const bi = getComputedStyle(e).backgroundImage;
-            return !!bi && bi !== 'none' && /url\(/i.test(bi) && !/^\s*(linear|radial|conic)-gradient/i.test(bi);
-          };
-          if (!fullBleed && width >= FULL) {
-            if (hasBgImage(el)) fullBleed = true;
-            else {
-              for (const d of descendants) {
-                const dr = d.getBoundingClientRect();
-                if (dr.width >= FULL && dr.height >= 200 && hasBgImage(d)) {
-                  fullBleed = true;
-                  break;
-                }
-              }
-            }
-          }
-        }
-
-        // Serialized section markup — handed back to Node so the deterministic
-        // review extractor (review-extract.ts) can pull source-verbatim review
-        // text without a second browser pass. Capped so a huge section doesn't
-        // bloat the evaluate payload; reviews live near the top of their band.
-        let sectionHtml = '';
-        try {
-          sectionHtml = (el as HTMLElement).outerHTML || '';
-        } catch {
-          sectionHtml = '';
-        }
-        if (sectionHtml.length > 600_000) sectionHtml = sectionHtml.slice(0, 600_000);
-
-        // Self-contained styled snapshot (R4b floor): clone the subtree and
-        // inline each element's allow-listed computed styles, so the section
-        // lays out and is colored with NO external CSS, NO cascade, and NO
-        // `:root` vars to scope (every element carries its own RESOLVED values).
-        // The allow-list (layout/box/visual/typography) is the one tuning knob —
-        // kept off the full ~350-prop set to bound size. `getComputedStyle`
-        // returns resolved px/rgb values, so the clone is fully self-describing.
-        let styledHtml = '';
-        try {
-          const STYLE_PROPS = [
-            'display', 'flex-direction', 'flex-wrap', 'flex-grow', 'flex-shrink', 'flex-basis',
-            'justify-content', 'align-items', 'align-content', 'gap', 'row-gap', 'column-gap',
-            'grid-template-columns', 'grid-template-rows', 'grid-auto-flow', 'grid-column', 'grid-row',
-            'width', 'min-width', 'max-width', 'height', 'min-height', 'max-height',
-            'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
-            'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
-            'position', 'top', 'right', 'bottom', 'left', 'z-index', 'box-sizing',
-            'color', 'background-color', 'background-image', 'background-size', 'background-position', 'background-repeat',
-            'border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width',
-            'border-style', 'border-color', 'border-radius', 'box-shadow', 'opacity', 'transform', 'transform-origin',
-            'font-family', 'font-size', 'font-weight', 'font-style', 'line-height', 'letter-spacing',
-            'text-align', 'text-transform', 'text-decoration-line', 'white-space', 'list-style-type',
-            'object-fit', 'object-position', 'overflow',
-          ];
-          // Per-property initial values — when the computed value equals the
-          // property's initial value it adds no fidelity, so it is skipped. This
-          // (plus the context skips below) is what keeps the snapshot from
-          // carrying ~60 default props on every element.
-          const INITIAL: Record<string, string> = {
-            'flex-direction': 'row', 'flex-wrap': 'nowrap', 'flex-grow': '0', 'flex-shrink': '1', 'flex-basis': 'auto',
-            'justify-content': 'normal', 'align-items': 'normal', 'align-content': 'normal',
-            'gap': 'normal', 'row-gap': 'normal', 'column-gap': 'normal',
-            'grid-auto-flow': 'row', 'grid-template-columns': 'none', 'grid-template-rows': 'none', 'grid-column': 'auto', 'grid-row': 'auto',
-            'min-width': 'auto', 'max-width': 'none', 'min-height': 'auto', 'max-height': 'none',
-            'margin-top': '0px', 'margin-right': '0px', 'margin-bottom': '0px', 'margin-left': '0px',
-            'padding-top': '0px', 'padding-right': '0px', 'padding-bottom': '0px', 'padding-left': '0px',
-            'top': 'auto', 'right': 'auto', 'bottom': 'auto', 'left': 'auto', 'z-index': 'auto', 'box-sizing': 'content-box',
-            'background-color': 'rgba(0, 0, 0, 0)', 'background-image': 'none', 'background-size': 'auto', 'background-position': '0% 0%', 'background-repeat': 'repeat',
-            'border-top-width': '0px', 'border-right-width': '0px', 'border-bottom-width': '0px', 'border-left-width': '0px',
-            'border-style': 'none', 'border-radius': '0px', 'box-shadow': 'none', 'opacity': '1', 'transform': 'none',
-            'font-style': 'normal', 'line-height': 'normal', 'letter-spacing': 'normal',
-            'text-align': 'start', 'text-transform': 'none', 'text-decoration-line': 'none', 'white-space': 'normal', 'list-style-type': 'disc',
-            'object-fit': 'fill', 'object-position': '50% 50%', 'overflow': 'visible',
-          };
-          const clone = (el as HTMLElement).cloneNode(true) as HTMLElement;
-          const origAll = [el, ...Array.from(el.querySelectorAll('*'))];
-          const cloneAll = [clone, ...Array.from(clone.querySelectorAll('*'))];
-          const count = Math.min(origAll.length, cloneAll.length);
-          for (let i = 0; i < count; i++) {
-            const cs = getComputedStyle(origAll[i] as Element);
-            const display = cs.getPropertyValue('display');
-            const isFlex = display === 'flex' || display === 'inline-flex';
-            const isGrid = display === 'grid' || display === 'inline-grid';
-            const position = cs.getPropertyValue('position');
-            const noBorder = cs.getPropertyValue('border-style') === 'none';
-            let decl = '';
-            for (let p = 0; p < STYLE_PROPS.length; p++) {
-              const prop = STYLE_PROPS[p];
-              const v = cs.getPropertyValue(prop);
-              if (!v) continue;
-              // Context-irrelevant property groups — skip wholesale.
-              if (prop.startsWith('flex-') && !isFlex) continue;
-              if ((prop === 'justify-content' || prop === 'align-items' || prop === 'align-content') && !isFlex && !isGrid) continue;
-              if (prop.startsWith('grid-') && !isGrid) continue;
-              if ((prop === 'top' || prop === 'right' || prop === 'bottom' || prop === 'left') && position === 'static') continue;
-              if (prop === 'transform-origin' && cs.getPropertyValue('transform') === 'none') continue;
-              if (prop === 'border-color' && noBorder) continue;
-              // Initial/default value — no fidelity, skip.
-              if (INITIAL[prop] === v) continue;
-              decl += prop + ':' + v + ';';
-            }
-            if (decl) (cloneAll[i] as HTMLElement).setAttribute('style', decl);
-          }
-          styledHtml = clone.outerHTML || '';
-        } catch {
-          styledHtml = '';
-        }
-        // Over-cap → drop entirely (a sliced styled snapshot is invalid markup);
-        // the renderer then falls back to the verbatim sectionHtml path.
-        if (styledHtml.length > 600_000) styledHtml = '';
-
-        return {
-          features,
-          headings,
-          headingSizes,
-          headingFamilies,
-          headingLineHeights,
-          bodyText: bodyText.slice(0, 40),
-          bodyTextSizes: bodyTextSizes.slice(0, 40),
-          bodyFamilies: bodyFamilies.slice(0, 40),
-          bodyLineHeights: bodyLineHeights.slice(0, 40),
-          buttonLabels,
-          buttons,
-          images: allImages.slice(0, 36),
-          iconCandidates: iconCandidates.slice(0, 48),
-          backgroundColor: baseColor && !isTransparent(baseColor) ? baseColor : 'rgb(255, 255, 255)',
-          gradient,
-          gradientSource: gradientSource as RawSectionGradientSource,
-          dividerAbove: dAbove ? { color: dAbove.color, thickness: dAbove.height } : null,
-          dividerBelow: dBelow ? { color: dBelow.color, thickness: dBelow.height } : null,
-          layout,
-          textAlign,
-          mediaLayout,
-          fullBleed,
-          motionAnimatedElements: animatedElements,
-          sectionHtml,
-          styledHtml,
-          cells,
-          forms: rawForms,
-          selectorParts: selectorPartsOf(el),
-        };
-      };
-
-      type RawSectionGradientSource =
-        | 'wrapper'
-        | 'ancestor'
-        | 'sibling'
-        | 'pageBackground'
-        | 'inherited'
-        | null;
-
-      const LANDMARK_TAGS = ['main', 'nav', 'header', 'footer', 'section', 'article', 'aside'];
-      const LANDMARK_ROLE_SELECTORS = ['[role="complementary"]'];
-      const LANDMARK_SELECTOR = [...LANDMARK_TAGS, ...LANDMARK_ROLE_SELECTORS].join(',');
-      const roleOfLandmark = (el: Element) => {
-        const ariaRole = (el.getAttribute('role') || '').trim().toLowerCase();
-        if (ariaRole === 'complementary') return 'complementary';
-        return el.tagName.toLowerCase();
-      };
-      const isLandmarkElement = (el: Element) =>
-        LANDMARK_TAGS.includes(el.tagName.toLowerCase()) || roleOfLandmark(el) === 'complementary';
-      const landmarkEls = Array.from(document.querySelectorAll(LANDMARK_SELECTOR))
-        .filter((el) => {
-          for (let a = el.parentElement; a; a = a.parentElement) {
-            if (isLandmarkElement(a)) return false; // nested → skip
-          }
-          return true;
-        })
-        .filter(isVisible);
-      const landmarks = landmarkEls.map((el) => ({
-        role: roleOfLandmark(el),
-        tag: el.tagName.toLowerCase(),
-        selectorParts: selectorPartsOf(el),
-        textLength: (el.textContent || '').replace(/\s+/g, ' ').trim().length,
-        mediaCount: el.querySelectorAll('img,video,picture').length,
-        linkCount: el.querySelectorAll('a[href]').length,
-      }));
-      const rows = deduped.slice(0, 25).map((entry, i) => buildSection(entry, i));
-      return { rows, landmarks };
-    }),
-    timeoutMs,
-  );
-
+  await ensurePageHelpers(page);
+  const budget = evaluationBudget(timeoutMs);
+  const raw = await collectRawSections(page, budget);
   // Classify back in Node (same code as the unit tests) and assemble specs.
-  const specs = raw.rows.map((r, i) => {
-    const rr = r as unknown as RawSection & { motionAnimatedElements: number };
+  const specs = raw.rows.map((rr, i) => {
     let interactionModel = classifySection(rr.features);
 
     // Deterministic review capture: pull source-verbatim reviews from the
@@ -3126,8 +1403,7 @@ export async function extractFull(
         const bodyLineHeight = bodyTexts[0]?.lh ?? 0;
         const image: SectionSpecImage | null = c.image && c.image.src
           ? {
-              url: rewriteThroughMediaMap(c.image.src, mediaMap),
-              sourceUrl: c.image.src,
+              ...sectionImageSource(c.image.src, mediaMap),
               alt: c.image.alt ?? '',
               kind: 'img',
               width: c.image.w,
@@ -3191,8 +1467,7 @@ export async function extractFull(
         }),
       ),
       images: rr.images.map((im) => ({
-        url: rewriteThroughMediaMap(im.src, mediaMap),
-        sourceUrl: im.src,
+        ...sectionImageSource(im.src, mediaMap),
         alt: im.alt,
         kind: im.kind,
         width: im.w,
@@ -3248,6 +1523,48 @@ export async function extractFull(
     linkCount: l.linkCount,
   }));
   return { specs, landmarks };
+}
+
+/**
+ * Run the section collectors over one probe handle, deciding in Node between
+ * evaluates. Every evaluate shares `budget`, so the walk as a whole stays
+ * bounded by the caller's timeout and fails with the same reason when spent.
+ */
+async function collectRawSections(
+  page: Page,
+  budget: ReturnType<typeof evaluationBudget>,
+): Promise<{ rows: RawSection[]; landmarks: PageFacts['landmarks'] }> {
+  const pending = page.evaluateHandle(createSectionProbe) as Promise<JSHandle<SectionProbe>>;
+  const probe = await budget(pending).catch((error: unknown) => {
+    void pending.then((handle) => handle.dispose(), () => {});
+    // failure-class: operational
+    return Promise.reject(error);
+  });
+  try {
+    const candidates = await budget(probe.evaluate(collectSectionCandidates));
+    const ids = chooseSectionBands(candidates);
+    const pageFacts = await budget(probe.evaluate(collectPageFacts));
+    if (ids.length === 0) return { rows: [], landmarks: pageFacts.landmarks };
+    const text = await budget(probe.evaluate(collectSectionText, { ids }));
+    const media = await budget(probe.evaluate(collectSectionMedia));
+    const controls = await budget(probe.evaluate(collectSectionControls));
+    const hostCandidates = await budget(probe.evaluate(collectGridHostCandidates));
+    const hosts = hostCandidates.map((candidates) => pickGridHost(candidates, pageFacts.innerWidth));
+    const grid = await budget(probe.evaluate(collectSectionGrid, { hosts }));
+    const style = await budget(probe.evaluate(collectSectionStyle));
+    const markup = await budget(probe.evaluate(collectSectionMarkup));
+    const pageBackground = pageBackgroundGradient(pageFacts);
+    const rows = text.map((t, i) =>
+      assembleRawSection(
+        { text: t, media: media[i]!, controls: controls[i]!, grid: grid[i]!, style: style[i]!, markup: markup[i]! },
+        pageFacts,
+        pageBackground,
+      ),
+    );
+    return { rows, landmarks: pageFacts.landmarks };
+  } finally {
+    await probe.dispose().catch(() => {});
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -3,12 +3,12 @@
 // Registers every built-in platform through the same public registerPlatform
 // API third-party consumers use — built-ins get no private path into the
 // registry. This module is imported for its side effect wherever the registry
-// must be populated (the public package entry, the detection engine's
-// back-compat barrel, and the legacy adapters shim).
+// must be populated (the public package entry, the detection engine, and
+// internal adapter resolution).
 //
 // Adding a built-in platform = create src/adapters/<platform>/ (declaring its
-// own detection signals) and add ONE registerPlatform line here. No enum, no
-// switch, no separate detection table.
+// own detection signals) and add its adapter to the builtins list below.
+// No enum, no switch, no separate detection table.
 import type { Platform } from './types.js';
 import { registerPlatform } from './registry.js';
 import { registerHost } from './host.js';
@@ -16,6 +16,7 @@ import { netlifyHost } from '../hosts/netlify.js';
 import { boltHost } from '../hosts/bolt.js';
 import { nextjsAdapter } from '../adapters/nextjs/index.js';
 import { atombioAdapter } from '../adapters/atombio/index.js';
+import { amebaOwndAdapter } from '../adapters/ameba-ownd/index.js';
 import { carrdAdapter } from '../adapters/carrd/index.js';
 import { bloggerAdapter } from '../adapters/blogger/index.js';
 import { defaultAdapter } from '../adapters/default/index.js';
@@ -51,6 +52,7 @@ registerPlatform( defaultAdapter, { fallback: true } );
 // (the first matching platform wins). Specific platforms register before
 // frameworks whose infrastructure they may share.
 const builtins: Platform[] = [
+	amebaOwndAdapter,
 	atombioAdapter,
 	bloggerAdapter,
 	carrdAdapter,

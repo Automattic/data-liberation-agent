@@ -137,6 +137,23 @@ function recordPacedLoad(request: Request, ms: number): void {
   } catch { /* Service workers have no owning page. */ }
 }
 
+const heldRequests = new WeakSet<Request>();
+const releasedRequests = new WeakMap<Request, number>();
+
+/**
+ * Whether this capture's own origin limiter is still holding a request the
+ * page has issued. The page has asked for it, but the source has not: page
+ * readiness must count it as in flight, and its clock has not started.
+ */
+export function sourceRequestHeld(request: Request): boolean {
+  return heldRequests.has(request);
+}
+
+/** When the origin limiter released a request it held to the source, if it held it. */
+export function sourceRequestReleasedAt(request: Request): number | undefined {
+  return releasedRequests.get(request);
+}
+
 const nativeRequests = new WeakMap<Request, {
   governor: ReturnType<SourceRequestGovernors['forOrigin']>;
   category: SourceRequestCategory;
@@ -159,15 +176,20 @@ export async function continueSourceRoute(route: Route, context: BrowserContext,
   const governor = sourceGovernorFor(context, request.url());
   if (!governor) return route.continue(options);
   const requestAttribution = attribution(context, request);
-  await governor.admitSourceRequest();
+  heldRequests.add(request);
   const abort = new AbortController();
   const close = () => abort.abort();
   context.once('close', close);
-  const pacingStartedAt = Date.now();
-  try { await governor.pace(abort.signal); }
-  finally {
+  let pacingStartedAt: number | undefined;
+  try {
+    await governor.admitSourceRequest();
+    pacingStartedAt = Date.now();
+    await governor.pace(abort.signal);
+  } finally {
     context.off('close', close);
-    recordPacedLoad(request, Date.now() - pacingStartedAt);
+    heldRequests.delete(request);
+    releasedRequests.set(request, Date.now());
+    if (pacingStartedAt !== undefined) recordPacedLoad(request, Date.now() - pacingStartedAt);
   }
   nativeRequests.set(request, { governor, attribution: requestAttribution, category: request.resourceType() === 'document' ? traffic.get(context)?.category ?? 'document' : 'subresource', routeUrl: owningDocumentUrl(request), refusalAdmission: governor.refusalAdmission() });
   try { await route.continue(options); }
