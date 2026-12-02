@@ -282,6 +282,8 @@ export type HttpCode =
 	| 'http_failed'
 	/** A declared browser region was not observed by HTTP acquisition. */
 	| 'http_browser_region_unobserved'
+	/** An HTTP-acquired route's main content is still hidden by a source class-bearing hiding rule. */
+	| 'http_route_content_hidden'
 	/** A runtime region could not be projected into the HTTP document. */
 	| 'http_runtime_projection_unresolved'
 	/** A runtime region was projected into the HTTP document, unverified. */
