@@ -15,6 +15,13 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.43.16] - 2026-12-02
+
+### Fixed
+- strip pre-hydration classes from HTTP-acquired routes using site-wide learned rules
+- retry template-cluster documents within the capture deadline
+- visual parity: pixel_region:page
+
 ## [0.43.15] - 2026-12-02
 
 ### Changed
