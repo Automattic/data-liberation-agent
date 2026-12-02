@@ -50,9 +50,21 @@ export async function groupInventoryTemplates( input: { contentEntries?: Structu
 		const groupingUrls = input.urls.filter( url => ! feedPosts.has( url ) || postSamples.includes( url ) );
 		let report = await buildTemplateGroups( { sourceUrl: input.sourceUrl, urls: groupingUrls, routeScope: input.routeScope, limits: templateGroupingLimits( input ), governors: input.governors, templateIdentity: input.templateIdentity, runtimeStateClasses: input.runtimeStateClasses, ...( input.styleNormalization ? { styleNormalization: input.styleNormalization } : {} ) } );
 		const sampled = ( group: { members: string[] } ) => postSamples.filter( url => group.members.includes( url ) ).length;
-		const cohort = feedCohort( report.groups, postSamples );
-		if ( feedPosts.size ) process.stderr.write( `[template-groups] structured content: ${ feedUrls.length } of ${ feedPosts.size } entries in inventory, ${ postSamples.length } samples, cohort ${ cohort ? `${ cohort.id } (${ sampled( cohort ) } samples)` : 'not found; grouping every route' }\n` );
-		if ( ! cohort && groupingUrls.length !== input.urls.length ) {
+		const stopped = report.throttle.events > 0;
+		const cohort = stopped ? undefined : feedCohort( report.groups, postSamples );
+		if ( feedPosts.size ) process.stderr.write( `[template-groups] structured content: ${ feedUrls.length } of ${ feedPosts.size } entries in inventory, ${ postSamples.length } samples, cohort ${ cohort ? `${ cohort.id } (${ sampled( cohort ) } samples)` : stopped ? 'not inferred after throttle' : 'not found; grouping every route' }\n` );
+		if ( stopped && groupingUrls.length !== input.urls.length ) {
+			// A feed sample must not trigger a second pass after throttling.
+			const sampledUrls = new Set( groupingUrls );
+			const unfingerprinted = new Map( report.unfingerprinted.map( row => [ row.url, row ] ) );
+			for ( const url of input.urls ) {
+				if ( sampledUrls.has( url ) ) continue;
+				unfingerprinted.set( url, { url, reason: 'throttled' } );
+				report.coverage.routes++;
+				report.coverage.unfingerprinted++;
+			}
+			report.unfingerprinted = input.urls.flatMap( url => unfingerprinted.get( url ) ?? [] );
+		} else if ( ! cohort && groupingUrls.length !== input.urls.length ) {
 			report = await buildTemplateGroups( { sourceUrl: input.sourceUrl, urls: input.urls, routeScope: input.routeScope, limits: templateGroupingLimits( input ), governors: input.governors, templateIdentity: input.templateIdentity, runtimeStateClasses: input.runtimeStateClasses, styleNormalization: input.styleNormalization } );
 		}
 		if ( cohort ) {
@@ -67,7 +79,8 @@ export async function groupInventoryTemplates( input: { contentEntries?: Structu
 			}
 		}
 		const { coverage } = report;
-		process.stderr.write( `[template-groups] ${ coverage.routes } routes: ${ coverage.fingerprinted } fingerprinted into ${ coverage.groups } groups (${ coverage.singletons } singletons), ${ coverage.unfingerprinted } unfingerprinted, ${ report.throttle.events } throttle events, ${ Date.now() - startedAt }ms\n` );
+		const stopMessage = report.throttle.events ? `; fingerprinting stopped after throttle: ${ coverage.unfingerprinted } routes unfingerprinted` : '';
+		process.stderr.write( `[template-groups] ${ coverage.routes } routes: ${ coverage.fingerprinted } fingerprinted into ${ coverage.groups } groups (${ coverage.singletons } singletons), ${ coverage.unfingerprinted } unfingerprinted, ${ report.throttle.events } throttle events, ${ Date.now() - startedAt }ms${ stopMessage }\n` );
 		const source = input.governors.forOrigin( input.sourceUrl ).stats();
 		process.stderr.write( `[timing] template-groups source ${ source.origin }: ${ source.requests } requests (${ JSON.stringify(source.requestCounts) }), ${ source.throttleEvents } throttled, sustained ${ source.sustainedRate.toFixed( 2 ) } req/s, ${ source.concurrency } in flight\n` );
 		return { report, representatives: templateRepresentatives( report ) };

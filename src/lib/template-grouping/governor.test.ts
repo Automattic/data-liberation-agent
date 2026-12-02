@@ -1,11 +1,45 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
-import { describe, expect, it } from 'vitest';
-import { deriveTemplateClusterMembers } from './derivation.js';
+import { describe, expect, it, vi } from 'vitest';
+import { deriveTemplateClusterMembers, groupInventoryTemplates } from './derivation.js';
+import { runWithTrustedOrigins } from '../media-fetch/safe-fetch.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
 import { templateFingerprint, TEMPLATE_GROUPING_LIMITS } from './index.js';
 import { TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
+
+it( 'stops optional inventory fingerprinting at the first source throttle', async () => {
+	const allowed = 2;
+	const requested: string[] = [];
+	const server = createServer( ( req, res ) => {
+		requested.push( req.url! );
+		const throttled = requested.length > allowed;
+		res.writeHead( throttled ? 429 : 200, { 'content-type': 'text/html', ...( throttled ? { 'retry-after': '0' } : {} ) } );
+		res.end( throttled ? 'Too Many Requests' : '<html><body><main>Fixture</main></body></html>' );
+	} );
+	await new Promise< void >( done => server.listen( 0, '127.0.0.1', done ) );
+	const origin = `http://127.0.0.1:${ ( server.address() as import('node:net').AddressInfo ).port }`;
+	const urls = [ '/', '/about/', '/contact/', '/news/', '/archive/', '/services/' ].map( path => origin + path );
+	const governors = new SourceRequestGovernors( { concurrency: 1 } );
+	const governor = governors.forOrigin( origin ); // Keep a single slot so the remaining workers queue.
+	const stderr = vi.spyOn( process.stderr, 'write' );
+	try {
+		const { report } = await runWithTrustedOrigins( [ origin ], () => groupInventoryTemplates( {
+			sourceUrl: urls[ 0 ]!, urls, governors, outputDir: '.', wholeInventory: true,
+		} ) );
+		expect( requested ).toHaveLength( allowed + 1 );
+		expect( governor.stats().requestCounts ).toMatchObject( { document: allowed + 1, retry: 0 } );
+		expect( report?.throttle.events ).toBe( 1 );
+		expect( report?.unfingerprinted ).toEqual( urls.filter( url => ! requested.slice( 0, allowed ).includes( new URL( url ).pathname ) ).map( url =>
+			new URL( url ).pathname === requested[ allowed ] ? { url, reason: 'http_status', httpStatus: 429 } : { url, reason: 'throttled' }
+		) );
+		expect( stderr ).toHaveBeenCalledWith( expect.stringMatching( /\[template-groups\].*fingerprinting stopped after throttle: 4 routes unfingerprinted/ ) );
+	} finally {
+		stderr.mockRestore();
+		server.closeAllConnections();
+		await new Promise< void >( done => server.close( () => done() ) );
+	}
+} );
 
 // Template-cluster derivation shares the capture's source request governor (#1685). No browser; learned-ceiling pacing makes throttled runs take ~20s.
 describe( 'template cluster derivation under source throttling', () => {
