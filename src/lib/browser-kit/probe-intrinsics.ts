@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { BrowserContext, CDPSession, Page } from 'playwright';
+import { installPageHelpers } from './page-helpers.js';
 
 // Keep source scripts and page-owned state in the main world. Only probe code
 // gets lexical bindings to the browser intrinsics saved before source scripts.
@@ -120,6 +121,7 @@ class ProbeHandle {
 /** Install before navigation. Does not replace or freeze any source global. */
 export async function installProbeIntrinsics(context: BrowserContext): Promise<void> {
   if (installed.has(context)) return;
+  await installPageHelpers(context);
   installed.add(context);
   await context.addInitScript(({ key, names }) => {
     const snapshot: Record<string, unknown> = {};

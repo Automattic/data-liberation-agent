@@ -13,10 +13,6 @@
 // Rewrite rule: only URLs present in `mapping` get rewritten. URLs not in
 // the map are left untouched and reported via the optional `onMissing`
 // callback so the caller can log a warning.
-//
-// Patterns mirrored from src/lib/preview/media-url-map.ts:rewriteWxrAttachmentUrls.
-// That function targets <wp:attachment_url> CDATA — this one targets the
-// content surfaces a block-rendered post would expose.
 
 import { rewriteMediaReferences, srcsetReferences } from '../srcset.js';
 

@@ -34,6 +34,27 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 		image.decoding = 'sync';
 		return { image, attribute };
 	} ) );
+	// captureBeyondViewport lays the document out beyond the visitor's viewport,
+	// so width media conditions in sizes/<source media> can briefly change and
+	// reselect a different responsive candidate. Whether that candidate loads
+	// before the raster is a race. Pin every image to the candidate and density
+	// the visitor sees (an unchanged selection is a no-op); authored srcset/sizes
+	// are restored below.
+	const responsive = await page.evaluateHandle( () => Promise.all( [ ...document.images ]
+		.filter( image => image.currentSrc && ( image.hasAttribute( 'srcset' ) || image.parentElement instanceof HTMLPictureElement ) )
+		.map( async image => {
+			const raw = new Image();
+			raw.src = image.currentSrc;
+			await raw.decode().catch( () => undefined );
+			const density = raw.naturalWidth && image.naturalWidth ? raw.naturalWidth / image.naturalWidth : 1;
+			const sources = image.parentElement instanceof HTMLPictureElement ? [ ...image.parentElement.querySelectorAll( 'source' ) ] : [];
+			const entries = [ image, ...sources ].map( node => ( { node, srcset: node.getAttribute( 'srcset' ), sizes: node.getAttribute( 'sizes' ) } ) );
+			for ( const { node } of entries ) {
+				node.setAttribute( 'srcset', `${ image.currentSrc } ${ density }x` );
+				node.removeAttribute( 'sizes' );
+			}
+			return entries;
+		} ) ).then( groups => groups.flat() ) );
 	try {
 		const session = await page.context().newCDPSession( page );
 		try {
@@ -61,6 +82,15 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 			}
 		} );
 		await decoding.dispose();
+		await responsive.evaluate( entries => {
+			for ( const { node, srcset, sizes } of entries ) {
+				if ( srcset === null ) node.removeAttribute( 'srcset' );
+				else node.setAttribute( 'srcset', srcset );
+				if ( sizes === null ) node.removeAttribute( 'sizes' );
+				else node.setAttribute( 'sizes', sizes );
+			}
+		} );
+		await responsive.dispose();
 		await effects.evaluate( effects => { for ( const { effect, frames } of effects ) effect.setKeyframes( frames ); } );
 		await effects.dispose();
 		await hidden.evaluate( entries => { for ( const { element, visibility } of entries ) element.style.visibility = visibility; } );

@@ -1,11 +1,6 @@
 import { homedir } from 'node:os';
 import { join, resolve, isAbsolute } from 'node:path';
 
-/** Studio's sites root: STUDIO_SITES_DIR override, else ~/Studio. Single SoT. */
-export function resolveStudioRoot(): string {
-  return process.env.STUDIO_SITES_DIR || join(homedir(), 'Studio');
-}
-
 /**
  * Default base directory for liberated sites. User-owned so artifacts never
  * live inside the (read-only) plugin/package dir, and destination-neutral: a

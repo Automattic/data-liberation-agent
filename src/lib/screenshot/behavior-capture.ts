@@ -1,7 +1,7 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { orElse } from '../failure-class.js';
-
-export const SOURCE_BEHAVIOR_SCHEMA = 'blocks-engine-capture/source-behavior/v1';
+import { SOURCE_BEHAVIOR_SCHEMA } from '../diagnostics/schemas.js';
 
 export interface BehaviorTrace {
 	text: Record< string, Array< { at: number; text: string } > >;
@@ -28,6 +28,7 @@ export interface SourceBehavior {
 
 /** Installs bounded instrumentation before source scripts execute. No source names, scripts or effects are assumed. */
 async function instrument( page: Page ): Promise< void > {
+	await ensurePageHelpers(page);
 	await page.addInitScript( () => {
 		type Trace = {
 			text: Record< string, Array< { at: number; text: string } > >;
@@ -46,16 +47,7 @@ async function instrument( page: Page ): Promise< void > {
 			if ( target === window ) return 'window';
 			if ( target === document ) return 'document';
 			if ( ! ( target instanceof Element ) ) return '';
-			if ( target.id && document.querySelectorAll( '#' + CSS.escape( target.id ) ).length === 1 ) return '#' + CSS.escape( target.id );
-			const parts: string[] = [];
-			let element: Element | null = target;
-			while ( element && element !== document.documentElement && parts.length < 12 ) {
-				const tag = element.localName;
-				const siblings: Element[] = element.parentElement ? Array.from( element.parentElement.children ).filter( ( node ) => node.localName === tag ) : [];
-				parts.unshift( `${ tag }:nth-of-type(${ siblings.indexOf( element ) + 1 })` );
-				element = element.parentElement;
-			}
-			return element === document.documentElement ? 'html>' + parts.join( '>' ) : '';
+			return window.__dlaPage.selectorPath(target, { stop: document.documentElement, prefix: 'html>', separator: '>', id: 'unique-target', tag: 'localName', maxDepth: 12, requireStop: true });
 		}
 		const add = EventTarget.prototype.addEventListener;
 		EventTarget.prototype.addEventListener = function( event, listener, options ) {
@@ -99,7 +91,7 @@ async function instrument( page: Page ): Promise< void > {
 		const keys = new WeakMap< Element, string >();
 		const key = ( element: Element ) => {
 			let value = keys.get( element );
-			if ( value === undefined || ( element.id && value !== '#' + CSS.escape( element.id ) ) ) keys.set( element, value = selector( element ) );
+			if ( value === undefined || ( element.id && value !== '#' + window.__dlaPage.cssEscape( element.id ) ) ) keys.set( element, value = selector( element ) );
 			return value;
 		};
 		function record( element: Element, at: number ): void {
@@ -123,7 +115,7 @@ async function instrument( page: Page ): Promise< void > {
 				}
 			}
 			const style = getComputedStyle( element );
-			const visible = style.display !== 'none' && style.visibility !== 'hidden' && element.getClientRects().length > 0;
+			const visible = window.__dlaPage.visible(element, { geometry: 'client-rects' }, { style });
 			// The hiding mechanism matters: `visibility` keeps layout, `display` removes it.
 			const via = style.display === 'none' ? 'display' as const : style.visibility === 'hidden' ? 'visibility' as const : 'layout' as const;
 			const states = trace.visibility[ name ] ??= [];
@@ -212,7 +204,7 @@ export async function captureSourceBehavior( page: Page, url: string, options: {
 	const bitmap = () => page.evaluate( () => Object.fromEntries( Array.from( document.querySelectorAll( 'canvas' ) ).slice( 0, 8 ).map( ( canvas, index ) => {
 		let image = '';
 		try { image = canvas.toDataURL(); } catch { image = 'unreadable'; }
-		return [ canvas.id ? '#' + CSS.escape( canvas.id ) : `canvas:${ index }`, image ];
+		return [ canvas.id ? '#' + window.__dlaPage.cssEscape( canvas.id ) : `canvas:${ index }`, image ];
 	} ) ) );
 	const before = await bitmap();
 	await page.evaluate( () => ( window as unknown as { __dlaBehavior: { reset: () => void } } ).__dlaBehavior.reset() );

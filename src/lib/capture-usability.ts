@@ -1,12 +1,13 @@
 import { ROUTE_OMITTED_BY_BUDGET } from './route-budget.js';
 import { ROUTE_EXCEEDS_TOTAL_BUDGET } from './export-total-budget.js';
+import type { DiagnosticCode } from './diagnostics/codes.js';
 
 /**
  * Routes export dropped after capture saved their page: they count as failed,
  * not captured. `route_exceeds_total_budget` is a route the total export budget
  * (`maxTotalBytes`, `maxFiles`) left out.
  */
-const EXPORT_DROPPED_ROUTE_CODES = [ 'route_export_failed', 'route_path_collision', 'route_path_unsafe', ROUTE_EXCEEDS_TOTAL_BUDGET ] as const;
+const EXPORT_DROPPED_ROUTE_CODES = [ 'route_export_failed', 'route_path_collision', 'route_path_unsafe', ROUTE_EXCEEDS_TOTAL_BUDGET ] as const satisfies readonly DiagnosticCode[];
 
 /**
  * A route the capture time budget (`timeBudgetMs`) left uncaptured: not started
@@ -14,13 +15,13 @@ const EXPORT_DROPPED_ROUTE_CODES = [ 'route_export_failed', 'route_path_collisio
  * route budget (`route_omitted_by_budget`), the route was in the requested
  * scope, so it counts as failed and missing.
  */
-export const ROUTE_CAPTURE_SKIPPED_BUDGET = 'route_capture_skipped_budget';
+export const ROUTE_CAPTURE_SKIPPED_BUDGET = 'route_capture_skipped_budget' as const satisfies DiagnosticCode;
 
 /**
  * A route the per-route capture deadline left unfinished: it was started but
  * exceeded its bounded duration, so it counts as failed and missing.
  */
-export const ROUTE_CAPTURE_TIMEOUT = 'route_capture_timeout';
+export const ROUTE_CAPTURE_TIMEOUT = 'route_capture_timeout' as const satisfies DiagnosticCode;
 
 /**
  * One profile of a route the per-route deadline abandoned after at least one
@@ -28,10 +29,10 @@ export const ROUTE_CAPTURE_TIMEOUT = 'route_capture_timeout';
  * captured; the abandoned profile is a profile-level loss (export also reports
  * it as `route_profile_uncaptured`), not a missing route.
  */
-export const ROUTE_PROFILE_CAPTURE_TIMEOUT = 'route_profile_capture_timeout';
+export const ROUTE_PROFILE_CAPTURE_TIMEOUT = 'route_profile_capture_timeout' as const satisfies DiagnosticCode;
 
 /** Codes of routes that were in scope and produced no page. */
-export const MISSING_ROUTE_CODES = [ 'route_capture_failed', 'route_capture_pending', ROUTE_CAPTURE_SKIPPED_BUDGET, ROUTE_CAPTURE_TIMEOUT, ...EXPORT_DROPPED_ROUTE_CODES ] as const;
+export const MISSING_ROUTE_CODES = [ 'route_capture_failed', 'route_capture_pending', ROUTE_CAPTURE_SKIPPED_BUDGET, ROUTE_CAPTURE_TIMEOUT, ...EXPORT_DROPPED_ROUTE_CODES ] as const satisfies readonly DiagnosticCode[];
 
 /**
  * A route that was attempted (or advertised as a redirect target) and did not

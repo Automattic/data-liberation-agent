@@ -1,3 +1,60 @@
+/**
+ * Device mode: capture decides per route whether the phone profile needs its
+ * own document. The entrypoint gates the site: per-device adapter documents,
+ * different server HTML or a failed probe keep every route `dual`.
+ *
+ * Under a `reflow-only` site, each route first gets paired document-only
+ * requests with replayable navigation headers. Matching server HTML can inherit
+ * a rendered pass from this capture only when one covering route contains every
+ * external script src and its normalized inline scripts/event handlers match.
+ * The manifest records the server comparison and covering URL; inherited
+ * decisions never seed another proof. Otherwise both identities load in
+ * separate comparison contexts with images, media, fonts and sub-frame
+ * documents blocked. Failed or dual checks retry once in fresh contexts before
+ * keeping the route dual.
+ *
+ * Never compare this blocked-resource DOM with capture's fully loaded desktop:
+ * resource load handlers can change structure. The `device-check` profile phase
+ * owns this work; per-route `checkTimings` and `[timing] device-check` logs
+ * expose navigate, settle, equivalence and recheck milliseconds.
+ *
+ * Server HTML, body element structure and body classes are compared (`<head>`
+ * path differences are recorded as `structure.headDifferingPaths`, never a
+ * reason for `dual`); export-equivalent path-only differences avoid the delayed
+ * recheck, while other differences settle and are read again.
+ *
+ * A dual route with identical server HTML probes the phone identity just above
+ * each stylesheet width boundary (`max-width:N`, or `min-width:N` as N − 1):
+ * the first boundary above which it stops rendering the phone document is the
+ * export's switch width. If that rendering is not the desktop document either,
+ * the source has a middle layout (`middleLayout`). The range ends at the first
+ * later boundary above which the phone identity stops rendering that middle
+ * rendering (compared by structure, body classes and the class tokens below
+ * `<body>`, since width-selected frames can share one tag tree; a token only
+ * one identity renders at its capture width never decides a match; an exact
+ * desktop-identity match is not required, since a runtime can render the
+ * desktop frame with its own injected styles). Probe classification ignores
+ * empty `<body>` children, which are runtime mount points.
+ *
+ * Capture then samples one viewport inside the range as the `middle` profile
+ * and export assembles the documents as ordered width ranges
+ * (`data-blocks-engine-capture-middle-document` between the mobile and desktop
+ * wrappers, each selected at the source's own boundaries; see
+ * `docs/document-selection.md`). An unbounded range keeps two documents and is
+ * reported as `responsive_layout_uncaptured`.
+ *
+ * A route that differs is captured in both profiles; every other route at
+ * desktop only, because the desktop fluid sweep already spans phone widths.
+ *
+ * On a dual route with an observed switch, the phone document's fluid sweep
+ * samples only widths up to `switchWidth` and a bounded middle document's only
+ * its range, edges included (`servedWidthRange` → `widthRange`); the desktop
+ * document keeps the full ladder because an export collapse ships it at every
+ * width. One phone-width probe of the entrypoint keeps controls that only
+ * appear on phones. The receipt's `deviceMode` records the site decision, the
+ * dual routes and their reasons.
+ */
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { load } from 'cheerio';
 import { createHash } from 'node:crypto';
@@ -24,7 +81,7 @@ export const DEVICE_MODE_REQUESTS: readonly DeviceModeRequest[] = [ 'auto', 'dua
 /** Per-request noise removed before comparing the two server documents. Everything else must match byte for byte. */
 export const SERVER_HTML_IGNORED = [
 	'nonce attribute values',
-	'values of attributes, meta tags, hidden inputs and JSON keys named like csrf, xsrf, nonce or authenticity token',
+	'values of attributes, meta tags, hidden inputs and JSON keys named like csrf, xsrf, nonce or authenticity token, or ending in token',
 	'ISO-8601 date-time stamps',
 	'Cloudflare window.__CF$cv$params r/t values and challenge-platform scripts/jsd/main.js ray query values',
 ] as const;
@@ -65,7 +122,7 @@ export interface StructureComparison {
 	firstHeadDifference?: string;
 }
 
-const TOKEN_NAME = String.raw`[\w:.-]*(?:csrf|xsrf|nonce|authenticity[_-]?token)[\w:.-]*`;
+const TOKEN_NAME = String.raw`[\w:.-]*(?:(?:csrf|xsrf|nonce|authenticity[_-]?token)[\w:.-]*|token)`;
 
 /** Remove per-request noise from a server document; see `SERVER_HTML_IGNORED`. */
 export function normalizeServerHtml( html: string ): string {
@@ -210,13 +267,13 @@ export async function renderedElementPaths( page: Page, mark?: { attribute: stri
  * so the switch probe compares both.
  */
 export async function renderedElementStructure( page: Page, mark?: { attribute: string; paths: readonly string[] } ): Promise< { paths: string[]; classTokens: string[] } > {
+	await ensurePageHelpers( page );
 	const { paths, classes, overlays } = await page.evaluate( ( { mark, dialogSelector, vendorSource } ) => {
 		const skipped = new Set( [ 'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE' ] );
 		// Invisible frames and pixels appended to <body> are tracking and messaging
 		// channels that third-party scripts inject on their own schedule, not page
 		// structure. Responsive content hidden by CSS sits inside layout containers.
-		const hiddenFrame = ( element: Element ) => ( element.tagName === 'IFRAME' || element.tagName === 'IMG' ) && element.parentElement === document.body &&
-			( ( rect => rect.width <= 1 || rect.height <= 1 )( element.getBoundingClientRect() ) || getComputedStyle( element ).visibility === 'hidden' );
+		const hiddenFrame = window.__dlaPage.hiddenBodyFrame;
 		const owned = ( element: Element ) => Array.from( element.attributes ).some( attribute => /^data-(?:lib|blocks-engine-capture)-/.test( attribute.name ) && attribute.name !== mark?.attribute );
 		const marked = mark ? new Set( mark.paths ) : undefined;
 		// Possible consent overlay roots, classified in Node by the shared consent classifier.
@@ -272,20 +329,16 @@ export async function renderedBodyClasses( page: Page ): Promise< string[] > {
 
 /** Paths of interactive controls that are laid out and visible at this page's current width. */
 export async function visibleControlPaths( page: Page ): Promise< string[] > {
+	await ensurePageHelpers(page);
 	return page.evaluate( () => {
 		const skipped = new Set( [ 'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE' ] );
 		// Invisible frames and pixels appended to <body> are tracking and messaging
 		// channels that third-party scripts inject on their own schedule, not page
 		// structure. Responsive content hidden by CSS sits inside layout containers.
-		const hiddenFrame = ( element: Element ) => ( element.tagName === 'IFRAME' || element.tagName === 'IMG' ) && element.parentElement === document.body &&
-			( ( rect => rect.width <= 1 || rect.height <= 1 )( element.getBoundingClientRect() ) || getComputedStyle( element ).visibility === 'hidden' );
+		const hiddenFrame = window.__dlaPage.hiddenBodyFrame;
 		const owned = ( element: Element ) => Array.from( element.attributes ).some( attribute => /^data-(?:lib|blocks-engine-capture)-/.test( attribute.name ) );
 		const control = 'button,[role="button"],[role="combobox"],[aria-haspopup],summary';
-		const visible = ( element: Element ) => {
-			const rect = element.getBoundingClientRect();
-			const style = getComputedStyle( element );
-			return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
-		};
+		const visible = (element: Element) => window.__dlaPage.visible(element);
 		// Same walk as `renderedElementPaths`, so desktop-control paths name the
 		// same nodes on the phone page: an empty container is compared by presence,
 		// not by its place among its siblings.
@@ -327,25 +380,22 @@ export interface CarriedSelector { selector: string; id?: string }
 export async function carrySelectors( from: Page, to: Page, selectors: readonly string[] ): Promise< Map< string, CarriedSelector > > {
 	const unique = [ ...new Set( selectors ) ];
 	if ( ! unique.length ) return new Map();
+	await ensurePageHelpers( from );
 	const observed = await from.evaluate( ( selectors ) => selectors.map( selector => {
 		let element: Element | null = null;
 		try { element = document.querySelector( selector ); } catch { return null; }
 		if ( ! element || ! document.body.contains( element ) || element === document.body ) return null;
-		const parts: string[] = [];
-		for ( let node: Element = element; node !== document.body; node = node.parentElement! ) {
-			const index = Array.from( node.parentElement!.children ).filter( sibling => sibling.tagName === node.tagName ).indexOf( node ) + 1;
-			parts.unshift( `${ node.tagName.toLowerCase() }:nth-of-type(${ index })` );
-		}
-		return { position: `body > ${ parts.join( ' > ' ) }`, id: element.id };
+		return { position: window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ' }), id: element.id };
 	} ), unique );
+	await ensurePageHelpers(to);
 	const carried = await to.evaluate( ( pairs ) => pairs.map( ( [ selector, seen ] ) => {
 		if ( ! seen ) return null;
 		const target = document.querySelector( seen.position );
 		if ( ! target ) return null;
 		let named: Element | null = null;
 		try { named = document.querySelector( selector ); } catch { /* An unparseable selector names nothing. */ }
-		const id = target.id && target.id === seen.id && document.querySelectorAll( `#${ CSS.escape( target.id ) }` ).length === 1 ? target.id : undefined;
-		const next = named === target ? selector : id ? `#${ CSS.escape( id ) }` : seen.position;
+		const id = target.id && target.id === seen.id && document.querySelectorAll( `#${ window.__dlaPage.cssEscape( target.id ) }` ).length === 1 ? target.id : undefined;
+		const next = named === target ? selector : id ? `#${ window.__dlaPage.cssEscape( id ) }` : seen.position;
 		if ( next === selector && ( id ?? '' ) === seen.id ) return null;
 		return { selector: next, ...( id ? { id } : {} ) };
 	} ), unique.map( ( selector, index ) => [ selector, observed[ index ] ] as [ string, { position: string; id: string } | null ] ) );

@@ -104,6 +104,39 @@ export interface LiberationHooks {
    * to be crash shells; absent or empty checks nothing.
    */
   clientErrorShellSelectors?: string[];
+  /**
+   * A source runtime that replaces emoji text with images in the live DOM.
+   * Capture restores them to text before serialization and the runtime writes
+   * its `declaration` on `<html>` as `data-blocks-engine-capture-runtime-emoji`;
+   * compare canonicalizes the source the same way only when the captured
+   * website carries that declaration. The default adapter supplies WordPress's.
+   */
+  runtimeEmoji?: RuntimeEmojiHooks;
+  /**
+   * Names the source component an element belongs to, for pixel-region failure
+   * attribution in compare (`core/cover` on a WordPress origin). Absent, a
+   * region is attributed to its owning tag name.
+   */
+  regionLabel?: RegionLabelSource;
+}
+
+/** See `LiberationHooks.runtimeEmoji`. Restoration is best-effort and reports losses as diagnostics. */
+export interface RuntimeEmojiHooks {
+  /** Portable `data-blocks-engine-capture-runtime-emoji` value this runtime writes. */
+  declaration: string;
+  /** Restore runtime replacement images in the live page to their authored text. */
+  restore(page: Page): Promise<import('../lib/screenshot/manifest-queue.js').ProfileDiagnostic[]>;
+  /** URLs of the replacement images still in the live page, read before `restore`. */
+  replacementImageUrls(page: Page): Promise<string[]>;
+}
+
+/**
+ * A self-contained factory source. `new Function('return (' + factorySrc + ')')()()`
+ * builds `(classTokens: string[]) => string | undefined` in the page; it may not
+ * reach module-level names.
+ */
+export interface RegionLabelSource {
+  factorySrc: string;
 }
 
 export interface LiberationContext {

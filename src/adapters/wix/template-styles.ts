@@ -21,7 +21,7 @@
 // drops the per-item viewer-widget chunk blocks, and hashes the page's CSS
 // mapper bundles as a marker-stripped sorted multiset: the runtime emits the
 // same bundles in a different order between requests.
-import type { TemplateStyleBlock, TemplateStyleNormalization } from '../../lib/template-groups.js';
+import type { TemplateStyleBlock, TemplateStyleNormalization } from '../../lib/template-grouping/index.js';
 
 /** The generation-marker comment Wix's page CSS mapper embeds (or not) per request. */
 const VSM_MARKER = /\/\*\*\*\s*VSM_CSS\s*\*\*\*\//g;

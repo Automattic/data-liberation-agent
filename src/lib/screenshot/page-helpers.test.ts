@@ -18,12 +18,14 @@ import {
 } from './page-helpers.js';
 
 type MockPage = {
+  context: () => { addInitScript: () => Promise<void> };
   waitForLoadState: ReturnType<typeof vi.fn>;
   evaluate: ReturnType<typeof vi.fn>;
 };
 
 function makePage(): MockPage {
   return {
+    context: () => ({ addInitScript: async () => {} }),
     waitForLoadState: vi.fn().mockResolvedValue(undefined),
     evaluate: vi.fn().mockResolvedValue(undefined),
   };

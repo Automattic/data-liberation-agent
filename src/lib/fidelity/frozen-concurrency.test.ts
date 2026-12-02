@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { chromium, type BrowserContext } from 'playwright';
 import { describe, expect, vi } from 'vitest';
 import { it } from '../../../test/browser.js';
-import * as staticServer from '../replicate/local-site/static-server.js';
+import * as staticServer from '../static-server.js';
 import { checkFidelity, type FidelityReport } from './check.js';
 import { createReferenceCollector, digest, type FidelityReference } from './reference.js';
 

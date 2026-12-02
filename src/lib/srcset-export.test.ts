@@ -10,7 +10,7 @@ import { describe, expect, vi } from 'vitest';
 import { it, type BrowserFixtures } from '../../test/browser.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { MediaStubStore } from './resume-state/index.js';
-import { startStaticServer } from './replicate/local-site/static-server.js';
+import { startStaticServer } from './static-server.js';
 import { observePage } from './fidelity/check.js';
 import { normalizeImageKey } from './fidelity/score.js';
 import { CapturedResourceStore } from './screenshot/resource-capture.js';

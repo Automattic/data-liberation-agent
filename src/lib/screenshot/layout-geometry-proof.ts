@@ -2,9 +2,7 @@ import { createHash } from 'node:crypto';
 import type { CheerioAPI } from 'cheerio';
 import type { AnyNode, Element } from 'domhandler';
 import { parseLocatedStructure } from '../site-includes.js';
-
-export const LAYOUT_GEOMETRY_PROOF_SCHEMA =
-	'blocks-engine/layout-geometry-proof/v1';
+import { LAYOUT_GEOMETRY_CAPTURE_SCHEMA, LAYOUT_GEOMETRY_PROOF_SCHEMA } from '../diagnostics/schemas.js';
 
 const MAX_CANDIDATES = 64;
 const MAX_VIEWPORTS = 8;
@@ -34,7 +32,7 @@ export interface GeometryObservation {
 }
 
 export interface GeometryCapture {
-	schema: 'blocks-engine-capture/layout-geometry-capture/v1';
+	schema: typeof LAYOUT_GEOMETRY_CAPTURE_SCHEMA;
 	observations: GeometryObservation[];
 	omissions: Record< string, number >;
 }

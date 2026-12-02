@@ -7,7 +7,7 @@ import { expandCollapsedContent, hydrateDisclosureContent } from './dynamic-cont
 import { captureTriggeredDialogs } from './interaction-capture.js';
 import { wireCapturedDialogs } from '../static-dialogs.js';
 import { exportWebsiteCapture } from '../capture-export.js';
-import { startStaticServer, type StaticServer } from '../replicate/local-site/static-server.js';
+import { startStaticServer, type StaticServer } from '../static-server.js';
 
 const skipBrowser = Boolean(process.env.SKIP_BROWSER_TESTS) || !existsSync(chromium.executablePath());
 const fixture = `<!doctype html><html><head><style>

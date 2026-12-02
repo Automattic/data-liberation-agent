@@ -1,3 +1,4 @@
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import type { ScriptMotion } from '../viewport-entrances.js';
 import { settleDocument } from './page-helpers.js';
@@ -117,6 +118,7 @@ export async function settleScriptMotion(page: Page, budgetMs = SCRIPT_MOTION_BU
  * never as substrings (including escaped CSS ID selectors).
  */
 export async function normalizeGeneratedIds(page: Page): Promise<void> {
+	await ensurePageHelpers(page);
 	await page.evaluate(() => {
 		const generated = /^(?::[rR][\w-]*:|radix-:[rR][\w-]*:.*|headlessui-[\w-]+-\d+)$/;
 		const landmarks = 'header,nav,footer,[role="banner"],[role="navigation"],[role="contentinfo"]';
@@ -151,7 +153,7 @@ export async function normalizeGeneratedIds(page: Page): Promise<void> {
 		}
 		const rewrite = (value: string) => {
 			for (const [from, to] of mapping) {
-				const escaped = CSS.escape(from);
+				const escaped = window.__dlaPage.cssEscape(from);
 				const pattern = escaped.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 				value = value.replace(new RegExp(`#${pattern}(?![\\w-])`, 'g'), `#${to}`);
 				value = value.split(`url(#${from})`).join(`url(#${to})`);

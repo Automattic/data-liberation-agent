@@ -3,6 +3,11 @@ import { it } from '../../../test/browser.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 
 import { markInitialDocument, projectInitialDocument } from './initial-document.js';
+import type { FluidMeasurementFacts } from './fluid-capture-facts.js';
+import { fluidMeasurement } from './fluid-capture-decisions.js';
+
+// The learner's properties with relative-offset learning.
+const MEASURED_PROPERTIES = [ 'width', 'height', 'font-size', 'padding-top', 'transform-x', 'transform-y', 'transform-scale', 'inset-top', 'inset-left', 'min-height', 'left' ];
 import { bandedWidths, DEFAULT_SWEEP_WIDTHS, sweepBand, type FluidSeriesMemo, type FluidSweepStats, fluidSweepLogLine, learnAndApplyFluidGeometry, refinementSeries, refinementWidths } from './fluid-capture.js';
 
 describe( 'learnAndApplyFluidGeometry', () => {
@@ -253,7 +258,10 @@ describe( 'learnAndApplyFluidGeometry', () => {
 			let rendererEvaluations = 0;
 			const handles = { created: 0, disposed: 0 };
 			const record = ( result: unknown ) => {
-				if ( Array.isArray( result ) && result.length && result.every( entry => entry && typeof entry === 'object' && 'values' in entry && 'containers' in entry && 'relative' in entry ) ) measurements.push( result );
+				// The measurement collector returns facts; Node interprets them as the learner does.
+				if ( Array.isArray( result ) && result.length && result.every( entry => entry && typeof entry === 'object' && 'literal' in entry && 'parent' in entry && 'relative' in entry ) ) {
+					measurements.push( ( result as FluidMeasurementFacts[] ).map( facts => fluidMeasurement( facts, MEASURED_PROPERTIES ) ) );
+				}
 			};
 			const evaluate = page.evaluate.bind( page );
 			const evaluateHandle = page.evaluateHandle.bind( page );

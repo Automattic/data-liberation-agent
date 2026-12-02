@@ -5,8 +5,8 @@ import * as cheerio from 'cheerio';
 import type { AnyNode, Element as TagElement } from 'domhandler';
 import type { Page } from 'playwright';
 import { normalizeRetainedDocument } from './retained-document.js';
+import { BOX_TREE_SCHEMA } from '../diagnostics/schemas.js';
 
-export const BOX_TREE_SCHEMA = 'blocks-engine/box-tree/v2';
 export const NODE_ID_ATTRIBUTE = 'data-blocks-engine-node-id';
 
 /** The v2 used-style vocabulary, including paint, typography and placement. */

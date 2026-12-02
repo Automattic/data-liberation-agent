@@ -22,7 +22,7 @@ The export rewrites queued references to `/<path>` whether the file has landed o
 
 ## Job
 
-`data-liberation media <output-dir>` runs the job; `data-liberation <url>` runs it after the export unless `--defer-media` is passed. A re-run skips stored files and retries pending and failed entries. `SIGINT` stops the job and keeps the queue.
+`data-liberation media <output-dir>` runs the job; `data-liberation <url>` runs it after the export unless `--defer-media` is passed. A library caller of `captureWebsite` runs it with `runMediaQueue( outputDir )` from the package entry; until it does, queued references in `website/` point at files that have not landed. A re-run skips stored files and retries pending and failed entries. `SIGINT` stops the job and keeps the queue.
 
 - Every request goes through the source request governor (`asset-original` category), which already waits for `Retry-After` on 429/503.
 - The job adds bounded retries per file (default 4 requests): 429/503 wait for `Retry-After`, other 5xx, 408 and transport failures back off exponentially (1 s, doubling, capped at 60 s). A refused original (4xx) falls back to the referenced rendition.

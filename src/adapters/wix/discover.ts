@@ -35,9 +35,8 @@ export async function discover(url: string, opts: Record<string, unknown>): Prom
 
     // Dedupe across child sitemaps — Wix sites commonly list the same URL in
     // multiple children (e.g. `/blog` appears in both pages-sitemap.xml and
-    // blog-categories-sitemap.xml), and a naive crawl writes duplicates into
-    // the WXR. `seenSitemaps` also prevents re-fetching a sitemap index file
-    // if it appears more than once.
+    // blog-categories-sitemap.xml). `seenSitemaps` also prevents re-fetching
+    // a sitemap index file if it appears more than once.
     const seenUrls = new Set<string>();
     const seenSitemaps = new Set<string>();
     const sitemapFailures: Array<{ url: string; reason: string }> = [];
@@ -63,9 +62,8 @@ export async function discover(url: string, opts: Record<string, unknown>): Prom
       };
 
       // Retry with exponential backoff — Wix CDN occasionally returns
-      // transient errors or times out under parallel load. A silent failure
-      // here turns into a zero-content WXR because children like
-      // pages-sitemap.xml / blog-posts-sitemap.xml are never reached.
+      // transient errors or times out under parallel load. Failure here can
+      // leave the inventory empty if the page and blog sitemaps are never reached.
       const RETRIES = 3;
       let lastErr: string | null = null;
       for (let attempt = 1; attempt <= RETRIES; attempt++) {
@@ -188,12 +186,12 @@ export async function discover(url: string, opts: Record<string, unknown>): Prom
       urls: inventoryUrls,
       diagnostics: [
         ...sitemapFailures.map((failure) => ({
-          code: 'wix_sitemap_fetch_failed',
+          code: 'wix_sitemap_fetch_failed' as const,
           url: failure.url,
           reason: failure.reason,
         })),
         ...linkedDiscovery.failures.map((failure) => ({
-          code: 'wix_link_discovery_failed',
+          code: 'wix_link_discovery_failed' as const,
           url: failure.url,
           reason: failure.reason,
         })),

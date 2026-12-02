@@ -5,7 +5,7 @@ import * as fetching from './media-fetch/safe-fetch.js';
 import { applyHydrationClassRules, hiddenMainContent, learnHydrationClassRules } from './hydration-classes.js';
 import { SourceRequestGovernors } from './source-request-governor.js';
 import { ManifestQueue } from './screenshot/manifest-queue.js';
-import { acquireEscalatedMembers, HTTP_ROUTE_CONTENT_HIDDEN } from './template-cluster-fallback.js';
+import { acquireEscalatedMembers, HTTP_ROUTE_CONTENT_HIDDEN } from './template-grouping/fallback.js';
 
 const source = 'https://hydration.example/';
 const post = `${ source }posts/first-post`;

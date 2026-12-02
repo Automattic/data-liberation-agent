@@ -48,10 +48,28 @@ function makeHarvestPage() {
 
 function makePage() {
 	let currentUrl = '';
-	return {
+	// In-page probes (selectable sets) reach their shared object through a handle;
+	// it answers with this fixture's evaluate fallback like the page does.
+	const handle = (): Record< string, unknown > => ( {
+		evaluate: ( fn: unknown, arg?: unknown ) => page.evaluate( fn, arg ),
+		evaluateHandle: async () => handle(),
+		dispose: vi.fn().mockResolvedValue( undefined ),
+	} );
+	// extractFull's section probe: a DOM-free page has no section candidates and
+	// no landmarks, so the desktop pass writes an empty sections/<slug>.json.
+	const sectionProbe = (): Record< string, unknown > => ( {
+		evaluate: vi.fn().mockResolvedValue( {
+			minimumSectionWidth: 600, elements: [], semantic: [], band: [], tiles: [], bodyScrollHeight: 3000, documentScrollHeight: 3000,
+			dividers: [], gradientLayers: [], innerWidth: 1440, innerHeight: 900, location: { href: currentUrl, origin: new URL( currentUrl ).origin }, landmarks: [],
+		} ),
+		dispose: vi.fn().mockResolvedValue( undefined ),
+	} );
+	const page = {
+		evaluateHandle: vi.fn().mockImplementation( async ( fn: unknown ) => ( String( fn ).includes( 'isExcludedBodyCandidate' ) ? sectionProbe() : handle() ) ),
 		route: vi.fn().mockResolvedValue(undefined),
 		unroute: vi.fn().mockResolvedValue(undefined),
 		exposeBinding: vi.fn().mockResolvedValue(undefined),
+		context: () => ( { addInitScript: vi.fn().mockResolvedValue( undefined ) } ),
 		addStyleTag: vi.fn().mockResolvedValue(null),
 		once: vi.fn(),
 		on: vi.fn(),
@@ -73,11 +91,12 @@ function makePage() {
 			// The serializer sweeps source cleanup in its own task, so match it first.
 			if ( source.includes( 'DOCTYPE' ) ) return { html: '<html><body>Tianna Wolfson</body></html>', findings: [] };
 			if ( source.includes( '__dlaCleanup' ) ) return { url: currentUrl, viewport: 1440, removed: 0, records: [], truncated: false, failures: [], residual: 0 };
-			if ( source.includes( 'motionAnimatedElements' ) ) return { rows: [], landmarks: [] };
 			// Post-baseline gallery discovery sees no roots in this DOM-free fixture.
 			if ( [ 'data-blocks-engine-capture-gallery-capture-width', 'runtimeOwned', 'popupTypes', 'maxStyleTargets' ].some( marker => source.includes( marker ) ) ) return [];
 			if ( source.includes( 'scrollHeight' ) ) return 3000;
 			if ( source.includes( 'scrollTo' ) ) return undefined;
+			// site-analysis facts collector
+			if ( source.includes( 'tokenRules' ) ) return { backgrounds: Array( 10 ).fill( currentUrl ? 'rgb(17, 17, 17)' : 'rgb(34, 34, 34)' ), typography: {}, components: {}, document: { title: '', metaDescription: '', openGraph: {}, jsonLd: [], htmlBytes: 0 }, media: [], tokenRules: [] };
 			return {
 				palette: [ { hex: currentUrl ? '#111111' : '#222222', count: 10 } ],
 				typography: {},
@@ -86,6 +105,7 @@ function makePage() {
 			};
 		} ),
 	};
+	return page;
 }
 
 describe( 'captureScreenshots interactions', () => {

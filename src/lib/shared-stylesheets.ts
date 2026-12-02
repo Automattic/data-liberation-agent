@@ -1,3 +1,10 @@
+/**
+ * Shared inline stylesheet materialization. Records source hoisting
+ * restrictions before sanitization, groups eligible styles across distinct
+ * staged route documents, localizes and deduplicates emitted CSS, and rewrites
+ * the private staged pages in place. Returns emitted assets, served paths and
+ * bounded diagnostics.
+ */
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';

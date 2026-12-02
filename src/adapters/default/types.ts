@@ -1,5 +1,6 @@
 import type { InventoryUrl } from '../shared.js';
 import type { NavLink } from '../../lib/html-extract/index.js';
+import type { DiagnosticCode } from '../../lib/diagnostics/codes.js';
 
 /** Legacy rich inventory retained by specialized discovery (Blogger and tenant sites). */
 export interface DefaultInventory {
@@ -13,5 +14,5 @@ export interface DefaultInventory {
   navigation: NavLink[];
   counts: Record<string, number>;
   urls: InventoryUrl[];
-  diagnostics?: Array<{ code: string; url: string; reason: string }>;
+  diagnostics?: Array<{ code: DiagnosticCode; url: string; reason: string }>;
 }

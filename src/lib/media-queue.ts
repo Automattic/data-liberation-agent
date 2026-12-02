@@ -12,17 +12,19 @@
  */
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { safeFetch } from './media-fetch/safe-fetch.js';
 import { portableResourcePath } from './portable-assets.js';
 import { resolvedImageOriginal } from './image-assets.js';
+import { repinReferenceArtifact } from './fidelity/reference.js';
 import { SourceRequestGovernors, THROTTLE_STATUSES, parseRetryAfter } from './source-request-governor.js';
+import { MEDIA_QUEUE_SCHEMA } from './diagnostics/schemas.js';
+import type { DiagnosticCode } from './diagnostics/codes.js';
 
 export const MEDIA_QUEUE_FILE = 'media-queue.json';
-export const MEDIA_QUEUE_SCHEMA = 'data-liberation-agent/media-queue/v1';
 /** Stable store for downloaded files, outside the replaceable export generation. */
 export const DEFERRED_MEDIA_DIR = 'deferred-media';
-export const MEDIA_DOWNLOAD_FAILED = 'media_download_failed';
+export const MEDIA_DOWNLOAD_FAILED = 'media_download_failed' as const satisfies DiagnosticCode;
 
 export interface MediaQueueEntry {
 	/** The URL the document references. */
@@ -153,7 +155,9 @@ function renameWebsiteReferences( outputDir: string, renames: ReadonlyMap< strin
 			if ( ! entry.name.endsWith( '.html' ) ) continue;
 			const html = readFileSync( path, 'utf8' );
 			const next = html.replace( new RegExp( `/${ DEFERRED_MEDIA_DIR }/[0-9a-f]{16}/[A-Za-z0-9_-]+(?![A-Za-z0-9._-])`, 'g' ), reference => renames.get( reference ) ?? reference );
-			if ( next !== html ) writeFileSync( path, next );
+			if ( next === html ) continue;
+			writeFileSync( path, next );
+			repinReferenceArtifact( outputDir, relative( outputDir, path ), html, next );
 		}
 	};
 	visit( join( outputDir, 'website' ) );
@@ -163,7 +167,8 @@ function renameWebsiteReferences( outputDir: string, renames: ReadonlyMap< strin
 export function recordMediaLedger( outputDir: string, report: MediaJobReport = summarize( readMediaQueue( outputDir ), 0 ) ): void {
 	const receiptPath = join( outputDir, 'capture-receipt.json' );
 	if ( ! existsSync( receiptPath ) || ! report.total ) return;
-	const receipt = JSON.parse( readFileSync( receiptPath, 'utf8' ) ) as { media?: unknown; discoveryDiagnostics?: Array< { code: string } > };
+	const before = readFileSync( receiptPath, 'utf8' );
+	const receipt = JSON.parse( before ) as { media?: unknown; discoveryDiagnostics?: Array< { code: string } > };
 	const { downloaded: _downloaded, ...media } = report;
 	receipt.media = media;
 	receipt.discoveryDiagnostics = [
@@ -173,7 +178,10 @@ export function recordMediaLedger( outputDir: string, report: MediaJobReport = s
 			...( failure.status ? { metrics: { status: failure.status } } : {} ),
 		} ) ),
 	];
-	writeAtomic( receiptPath, `${ JSON.stringify( receipt, null, 2 ) }\n` );
+	const after = `${ JSON.stringify( receipt, null, 2 ) }\n`;
+	writeAtomic( receiptPath, after );
+	// The reference stage pinned the receipt before this stage ran.
+	repinReferenceArtifact( outputDir, 'capture-receipt.json', before, after );
 }
 
 function summarize( queue: MediaQueue, downloaded: number ): MediaJobReport {
@@ -186,7 +194,8 @@ function summarize( queue: MediaQueue, downloaded: number ): MediaJobReport {
 	};
 }
 
-const MEDIA_CONTENT_TYPE = /^(?:image|video|audio)\/|^application\/octet-stream|^$/i;
+// Capture defers linked document downloads (`isDocumentDownloadLink`) with media.
+const MEDIA_CONTENT_TYPE = /^(?:image|video|audio)\/|^application\/(?:octet-stream|pdf|msword|vnd\.openxmlformats-officedocument\.wordprocessingml\.document)$|^$/i;
 
 /**
  * Download every pending or failed queue entry. Requests go through the

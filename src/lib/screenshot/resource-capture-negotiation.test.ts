@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { exportWebsiteCapture } from '../capture-export.js';
 import { BROWSER_IMAGE_ACCEPT } from '../browser-kit/source-identity.js';
 import type { SafeFetchOpts } from '../media-fetch/safe-fetch.js';
-import { CapturedResourceStore, resourceRequestHeaders } from './resource-capture.js';
+import { CapturedResourceStore } from './resource-capture.js';
 
 // The negotiation server listens on loopback, which safeFetch's SSRF guard
 // rightly refuses to fetch directly. The proxy fetch below is substituted
@@ -42,7 +42,9 @@ const webpBytes = Buffer.concat( [
 	Buffer.from( [ 0x24, 0, 0, 0 ] ),
 	Buffer.from( 'WEBPVP8L negotiated webp fixture bytes' ),
 ] );
-const cssBody = 'body{color:#333}';
+// A font service: the face formats a stylesheet declares follow the user agent.
+const browserCss = "@font-face{font-family:'Montserrat';src:url(https://fonts.example/m.woff2) format('woff2')}";
+const legacyCss = "@font-face{font-family:'Montserrat';src:url(https://fonts.example/m.ttf) format('truetype')}";
 
 interface ServedRequest {
 	url: string;
@@ -57,9 +59,9 @@ beforeAll( async () => {
 	server = createServer( ( request, response ) => {
 		const accept = String( request.headers.accept ?? '' );
 		served.push( { url: request.url ?? '', accept } );
-		if ( ( request.url ?? '' ).startsWith( '/css/' ) ) {
+		if ( ( request.url ?? '' ).startsWith( '/css2' ) ) {
 			response.writeHead( 200, { 'content-type': 'text/css' } );
-			response.end( cssBody );
+			response.end( /Chrome\/\d/.test( String( request.headers[ 'user-agent' ] ) ) ? browserCss : legacyCss );
 			return;
 		}
 		// A format=auto image CDN: the legacy PNG for a client that does not
@@ -142,9 +144,9 @@ describe( 'CapturedResourceStore direct fetch negotiation', () => {
 		);
 	} );
 
-	it( 'keeps the image Accept header off a stylesheet candidate fetch', async () => {
+	it( 'fetches a stylesheet candidate as the browser, without the image Accept header', async () => {
 		const sourceUrl = 'https://example.com/';
-		const sheet = 'https://cdn.example/css/theme.css';
+		const sheet = 'https://cdn.example/css2?family=Montserrat';
 		const outputDir = stageRoute(
 			sourceUrl,
 			`<html><head><link rel="stylesheet" href="${ sheet }"></head><body><h1>Home</h1></body></html>`
@@ -159,23 +161,10 @@ describe( 'CapturedResourceStore direct fetch negotiation', () => {
 
 		// No Accept override (undici's own default only): a negotiation-happy
 		// server must not be able to turn a stylesheet into an image.
-		expect( served ).toEqual( [ { url: '/css/theme.css', accept: expect.not.stringMatching( /image\// ) } ] );
+		expect( served ).toEqual( [ { url: '/css2?family=Montserrat', accept: expect.not.stringMatching( /image\// ) } ] );
+		// The stored sheet declares the faces a browser receives, not a bot's TTF set.
 		const entry = readManifest( outputDir ).resources[ sheet ];
-		expect( entry ).toEqual( {
-			path: expect.stringMatching( /external\/[0-9a-f]{16}\/css\/theme\.css$/ ),
-			contentType: 'text/css',
-		} );
-		expect( readFileSync( join( outputDir, entry.path ), 'utf8' ) ).toBe( cssBody );
-	} );
-
-	it( 'classifies Accept negotiation from the url alone', () => {
-		// Media extensions negotiate; stylesheet/font extensions do not; an
-		// extension-less url may be a stylesheet (`/css2?family=…`), so it
-		// does not either.
-		expect( resourceRequestHeaders( 'https://cdn.example/img/photo.png' ) ).toEqual( {
-			accept: BROWSER_IMAGE_ACCEPT,
-		} );
-		expect( resourceRequestHeaders( 'https://cdn.example/fonts/main.woff2' ) ).toBeUndefined();
-		expect( resourceRequestHeaders( 'https://cdn.example/render?style=main' ) ).toBeUndefined();
+		expect( entry.contentType ).toBe( 'text/css' );
+		expect( readFileSync( join( outputDir, entry.path ), 'utf8' ) ).toBe( browserCss );
 	} );
 } );

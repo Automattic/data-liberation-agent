@@ -305,13 +305,21 @@ export async function recordGlyphColors(
 				const timeout = Math.min( screenshotTimeoutMs, deadline - Date.now() );
 				if ( timeout <= 0 ) break;
 				const left = Math.floor( box.x ), top = Math.floor( box.y );
-				const png = PNG.sync.read( await page.screenshot( {
-					type: 'png',
-					fullPage: true,
-					omitBackground: true,
-					timeout,
-					clip: { x: left, y: top, width: Math.ceil( box.x + box.width ) - left, height: Math.ceil( box.y + box.height ) - top },
-				} ) );
+				let shot: Buffer;
+				try {
+					shot = await page.screenshot( {
+						type: 'png',
+						fullPage: true,
+						omitBackground: true,
+						timeout,
+						clip: { x: left, y: top, width: Math.ceil( box.x + box.width ) - left, height: Math.ceil( box.y + box.height ) - top },
+					} );
+				} catch {
+					// A clip that outlasts the time left ends sampling; the glyphs
+					// already known keep their colours and the rest are deferred.
+					break;
+				}
+				const png = PNG.sync.read( shot );
 				sampled++;
 				const color = monochromeGlyphColor( png.data, png.width, png.height );
 				learned.set( key, color );

@@ -15,6 +15,356 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.43.13] - 2026-12-02
+
+### Changed
+- explicit per-route phases instead of god functions
+- typed DiagnosticCode union, one schema registry, and AGENTS.md as pointers
+
+### Fixed
+- clamp matching viewport-truncated text to captured line count
+
+## [0.43.12] - 2026-12-02
+
+### Changed
+- move capture infrastructure out of replicate/ and trim SectionSpec to what export reads
+
+### Fixed
+- visual parity: pixel_region:core/image
+
+## [0.43.11] - 2026-12-02
+
+### Changed
+- Leave hidden runtime overlays out of the captured page
+
+## [0.43.10] - 2026-12-02
+
+### Changed
+- drop Blog like counts from captured posts
+
+## [0.43.9] - 2026-12-02
+
+### Changed
+- split the document serialization callback
+
+## [0.43.8] - 2026-12-02
+
+### Changed
+- one template-grouping model with an explicit decision table
+
+## [0.43.7] - 2026-12-02
+
+### Changed
+- move WordPress-origin checks behind the platform adapter
+
+## [0.43.6] - 2026-12-02
+
+### Changed
+- split the fluid-baseline, interaction and dynamic-content callbacks
+
+## [0.43.5] - 2026-12-01
+
+### Fixed
+- Shopify catalog images lose the export budget to extra page renditions (499 → 306 kept on kafesia.com)
+- re-pin reference digests over files the media stage rewrites
+- alias a redirected route in its middle profile too
+
+## [0.43.4] - 2026-12-01
+
+### Changed
+- Verify Wix blog-post clusters across runtime hydration state
+
+## [0.43.3] - 2026-12-01
+
+### Changed
+- collect site-analysis facts in-browser and decide in Node
+
+## [0.43.2] - 2026-12-01
+
+### Changed
+- split the last oversized page-helpers and fluid-capture callbacks
+
+## [0.43.1] - 2026-12-01
+
+### Changed
+- collect chrome-reuse facts in-browser and decide in Node
+
+## [0.43.0] - 2026-12-01
+
+### Added
+- add --json result and --progress=json NDJSON events for host integrations
+
+### Changed
+- collect fluid-capture facts in-browser and decide in Node
+
+## [0.42.4] - 2026-12-01
+
+### Changed
+- Find the built route worker from the capture-engine bundle
+
+## [0.42.3] - 2026-12-01
+
+### Changed
+- collect baseline-step facts in-browser and decide in Node
+
+## [0.42.2] - 2026-12-01
+
+### Changed
+- collect section facts in-browser and decide in Node
+
+## [0.42.1] - 2026-12-01
+
+### Changed
+- collect selectable-set facts in-browser and decide in Node
+
+## [0.42.0] - 2026-12-01
+
+### Added
+- record the producer release and capture options in capture-receipt.json
+
+### Changed
+- collect dynamic-content facts in-browser and decide in Node
+
+### Fixed
+- read package metadata at runtime so releases stay reproducible
+
+## [0.41.37] - 2026-12-01
+
+### Changed
+- Mark generated term archives in the content index
+
+## [0.41.36] - 2026-12-01
+
+### Changed
+- collect page facts in-browser and decide in Node
+
+## [0.41.35] - 2026-12-01
+
+### Changed
+- Drop empty inline-hidden runtime containers from exported pages so shared chrome matches across routes
+
+## [0.41.34] - 2026-11-30
+
+### Fixed
+- fetch crawler render dependencies with a browser identity
+
+## [0.41.33] - 2026-11-30
+
+### Fixed
+- add 404/410 and 5xx guidance to homepage capture failures
+
+## [0.41.32] - 2026-11-30
+
+### Changed
+- regenerate plugin bundles
+- Drop render-inert runtime residue from exported pages so shared chrome matches across routes
+
+### Fixed
+- keep observed image renditions on collapsed phone/desktop routes
+
+## [0.41.31] - 2026-11-30
+
+### Changed
+- regenerate plugin bundles
+- Treat Pace.js page-load progress classes as runtime state in template fingerprints
+
+## [0.41.30] - 2026-11-30
+
+### Changed
+- regenerate plugin bundles
+
+### Fixed
+- capture reference drift: form_controls
+
+## [0.41.29] - 2026-11-30
+
+### Changed
+- regenerate plugin bundles
+- Compare profile-qualified stylesheet captures as the source stylesheet in cluster verification
+
+## [0.41.28] - 2026-11-30
+
+### Changed
+- regenerate plugin bundles
+- export each catalog brand's listing route in the content index
+
+## [0.41.27] - 2026-11-30
+
+### Changed
+- regenerate plugin bundles
+- name the store's cart and account routes in the content index
+
+## [0.41.26] - 2026-11-30
+
+### Changed
+- regenerate plugin bundles
+- rank a redirected menu link's target as a navigation destination
+
+## [0.41.25] - 2026-11-30
+
+### Changed
+- regenerate plugin bundles
+- read blog posts from the news sitemap as dated, tagged posts
+
+## [0.41.24] - 2026-11-30
+
+### Changed
+- regenerate plugin bundles
+
+### Fixed
+- capture the columns repeater as a static grid
+
+## [0.41.23] - 2026-11-29
+
+### Changed
+- regenerate plugin bundles
+- publish each catalog category's source route in the content index
+
+## [0.41.22] - 2026-11-29
+
+### Changed
+- regenerate plugin bundles
+- share one in-page helper module for visibility, CSS escaping and selector paths
+- remove dead code and unused compat shims (part of #2320)
+
+## [0.41.21] - 2026-11-29
+
+### Changed
+- regenerate plugin bundles
+- list option-driven products at their published price
+- pin responsive image selection during the full-page raster
+
+## [0.41.20] - 2026-11-29
+
+### Changed
+- regenerate plugin bundles
+- Carry BigCommerce category paths instead of a flat category union
+- Read BigCommerce category membership from the category listings
+
+## [0.41.19] - 2026-11-29
+
+### Changed
+- regenerate plugin bundles
+- Store deferred document downloads in the media stage
+- Export the media stage from the package entry
+- Carry every BigCommerce breadcrumb category on a product row
+
+## [0.41.18] - 2026-11-29
+
+### Changed
+- regenerate plugin bundles
+- Keep a device document's body inline box on the real body
+
+## [0.41.17] - 2026-11-29
+
+### Changed
+- regenerate plugin bundles
+- List each catalog image file once per product row
+
+## [0.41.16] - 2026-11-29
+
+### Changed
+- regenerate plugin bundles
+- Revert "Carry BigCommerce choice options as priced product options (#2308)"
+
+## [0.41.15] - 2026-11-29
+
+### Changed
+- regenerate plugin bundles
+- Carry BigCommerce choice options as priced product options
+
+## [0.41.14] - 2026-11-28
+
+### Changed
+- regenerate plugin bundles
+- Download catalog images during route capture
+
+## [0.41.13] - 2026-11-28
+
+### Changed
+- regenerate plugin bundles
+- BigCommerce catalog rows carry the brands their JSON-LD names
+- Content index: give every product row its canonical source route
+
+## [0.41.12] - 2026-11-28
+
+### Changed
+- regenerate plugin bundles
+
+### Fixed
+- wait for deferred form controls after network readiness
+- recover resolved content from frozen references
+
+## [0.41.11] - 2026-11-28
+
+### Changed
+- regenerate plugin bundles
+- export catalog product rows from the products sitemap
+
+## [0.41.10] - 2026-11-28
+
+### Changed
+- regenerate plugin bundles
+- Keep the frozen fidelity reference when resuming a capture
+
+### Fixed
+- preserve image renditions across sampled widths
+
+## [0.41.9] - 2026-11-28
+
+### Changed
+- regenerate plugin bundles
+
+### Fixed
+- replace retried route reference observations
+
+## [0.41.8] - 2026-11-27
+
+### Changed
+- regenerate plugin bundles
+- Retry empty linked-route renders at capture and count persistent ones as failures
+
+## [0.41.7] - 2026-11-25
+
+### Changed
+- regenerate plugin bundles
+
+### Fixed
+- normalize per-request attributes ending in token
+- align linked-page admission with the capture time budget
+
+## [0.41.6] - 2026-11-25
+
+### Changed
+- regenerate plugin bundles
+- Collect export routes in parallel worker threads
+
+### Fixed
+- preserve localized picture currentSrc per device copy
+- export store currency on catalog product rows
+
+## [0.41.5] - 2026-11-25
+
+### Changed
+- regenerate plugin bundles
+- Keep inline SVG icon rows during portable scaffolding removal
+- Cap the media plan to what the export budget kept
+
+### Fixed
+- derive term archive URLs from the entry's collection, not the site URL
+- share Unicode-safe product handle validation
+- keep image byte digest when perceptual decode fails
+
+## [0.41.4] - 2026-11-24
+
+### Changed
+- regenerate plugin bundles
+
+### Fixed
+- don't report origin-wide diagnostics as the cause of a missing homepage
+- bound the viewport class sweep and reject repeated-sibling toggles as one contract
+- paint async-decoded images in full-page evidence
+
 ## [0.41.3] - 2026-11-23
 
 ### Changed

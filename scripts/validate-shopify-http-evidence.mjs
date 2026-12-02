@@ -5,7 +5,9 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { PNG } from 'pngjs';
 
 const root = realpathSync(resolve(process.argv[3] ?? '.'));
-const report = JSON.parse(readFileSync(process.argv[2] ?? 'artifacts/shopify-http/report.json', 'utf8'));
+// Usage: validate-shopify-http-evidence.mjs <projection-report.json> [evidence-root]
+if (!process.argv[2]) throw new Error('Usage: validate-shopify-http-evidence.mjs <projection-report.json> [evidence-root]');
+const report = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const hash = value => createHash('sha256').update(value).digest('hex');
 function bytes(artifact) {
 	assert(artifact && typeof artifact.path === 'string' && /^[a-f0-9]{64}$/.test(artifact.sha256), 'Missing pinned artifact');

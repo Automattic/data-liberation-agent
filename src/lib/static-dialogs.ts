@@ -11,6 +11,7 @@ import type {
 	CapturedRouteNavigation,
 	InteractionStatesReport,
 } from './screenshot/interaction-capture.js';
+import type { DiagnosticCode } from './diagnostics/codes.js';
 
 // Base summary styling must lose to every author rule on the summary or
 // details — e.g. a responsive `md:hidden` hamburger, or the `display:flex` a
@@ -134,7 +135,7 @@ export function isReplayableChoiceGroup( state: CapturedDialogInteraction ): boo
 }
 
 /** Finding code for an observed interaction the export cannot reproduce. */
-export const INTERACTION_UNREPLAYABLE_CODE = 'interaction_unreplayable';
+export const INTERACTION_UNREPLAYABLE_CODE = 'interaction_unreplayable' as const satisfies DiagnosticCode;
 
 /**
  * One visible loss per observed choice group that `wireCapturedDialogs` will

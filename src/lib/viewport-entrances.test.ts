@@ -8,7 +8,7 @@ import { mergeViewportEntranceStates, observeViewportEntrances, stampViewportEnt
 import { stampNodeIds } from './screenshot/box-tree.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { triggerLazyLoad } from './screenshot/page-helpers.js';
-import { startStaticServer } from './replicate/local-site/static-server.js';
+import { startStaticServer } from './static-server.js';
 import { checkMotion } from './fidelity/rendered-contract-checks.js';
 import { observePage, checkFidelity } from './fidelity/check.js';
 import { createReferenceCollector } from './fidelity/reference.js';

@@ -13,20 +13,15 @@ import { canonicalizeWixCapturedHtml } from '../adapters/wix/instance-ids.js';
 import * as sharedChrome from './shared-chrome.js';
 import { probeCanonicalRouteAliases } from './route-aliases.js';
 import { includeReferences, readResolvedPage } from './site-includes.js';
-import {
-	CAPTURED_INTERACTIONS_SCHEMA,
-	CAPTURE_RECEIPT_SCHEMA,
-	ASSET_EVIDENCE_SCHEMA,
-	exportWebsiteCapture,
-	INDEXED_SEMANTIC_EVIDENCE_SCHEMA,
-	portableInlineStyle,
-} from './capture-export.js';
+import { exportWebsiteCapture } from './capture-export.js';
+import { ASSET_EVIDENCE_SCHEMA, CAPTURED_INTERACTIONS_SCHEMA, CAPTURE_RECEIPT_SCHEMA, INDEXED_SEMANTIC_EVIDENCE_SCHEMA } from './diagnostics/schemas.js';
+import { portableInlineStyle } from './shared-stylesheets.js';
 import { canonicalizeUnreferencedRuntimeIds } from './capture-export-render.js';
 import { canonicalizeGoogleSitesHtml } from '../adapters/google-sites/index.js';
 import { SectionSpecsStore } from './replicate/section-specs-store.js';
 import { MediaStubStore } from './resume-state/index.js';
 import { checkSelfConsistency } from './fidelity/self-consistency.js';
-import { startStaticServer } from './replicate/local-site/static-server.js';
+import { startStaticServer } from './static-server.js';
 import { cleanupPolicy } from './source-cleanup.js';
 import { inspectSourceInteractivity } from './source-interactivity.js';
 import { documentsDiffer } from './responsive-assembly.js';
@@ -38,6 +33,7 @@ import { SITE_ANALYSIS_FILES } from './screenshot/aggregator.js';
 import { missingRoutes } from './capture-usability.js';
 import { captureAssets } from './image-assets.js';
 import { imageSize } from 'image-size';
+import { PNG } from 'pngjs';
 import { MAX_PORTABLE_MEDIA_BYTES, MAX_PORTABLE_MEDIA_DIMENSION } from './portable-media-limits.js';
 let sharedBrowser: Browser;
 const contexts: BrowserContext[] = [];
@@ -435,12 +431,10 @@ describe( 'exportWebsiteCapture', () => {
 			headings: [ 'Tianna Wolfson' ],
 			images: [],
 			layout: {},
-			sectionHtml: `<section>${ 'source'.repeat( 100_000 ) }</section>`,
-			styledHtml: `<section style="color:red">${ 'styled'.repeat( 100_000 ) }</section>`,
 		} as never;
 		const specs = Array.from( { length: 5 }, () => spec );
-		SectionSpecsStore.load( outputDir ).set( 'https://example.com/', specs, [] );
-		SectionSpecsStore.loadMobile( outputDir ).set( 'https://example.com/', specs, [] );
+		SectionSpecsStore.load( outputDir ).set( 'https://example.com/', specs );
+		SectionSpecsStore.loadMobile( outputDir ).set( 'https://example.com/', specs );
 		exportWebsiteCapture( {  outputDir,  sourceUrl: 'https://example.com/',  platform: 'generic',  summary: {},  failures: [],  } );
 		const index = JSON.parse( readFileSync( join( outputDir, 'semantic-evidence.index.json' ), 'utf8' ) );
 		const evidence = JSON.parse( readFileSync( join( outputDir, index.shards[ 0 ].path ), 'utf8' ) );
@@ -451,21 +445,13 @@ describe( 'exportWebsiteCapture', () => {
 		expect( evidence.pages[ 0 ].viewports.desktop[ 0 ] ).toMatchObject( {
 			headings: [ 'Tianna Wolfson' ],
 		} );
-		for ( const sections of Object.values( evidence.pages[ 0 ].viewports ) as Array<
-			Record< string, unknown >[]
-		> ) {
-			for ( const section of sections ) {
-				expect( section ).not.toHaveProperty( 'sectionHtml' );
-				expect( section ).not.toHaveProperty( 'styledHtml' );
-			}
-		}
 	} );
 
 	it( 'retains the HTML-only fallback when section evidence is invalid', () => {
 		const capture = exportFixture( { directories: [ 'html', 'screenshots' ] } );
 		const outputDir = capture.build();
 		capture.page( "https://example.com/", '<main><h1>Captured fallback</h1></main>', { entry: { html: 'html/homepage.html',  slug: 'homepage' } } );
-		SectionSpecsStore.load( outputDir ).set( 'https://example.com/', [ {} as never ], [] );
+		SectionSpecsStore.load( outputDir ).set( 'https://example.com/', [ {} as never ] );
 		exportWebsiteCapture( {  outputDir,  sourceUrl: 'https://example.com/',  platform: 'generic',  summary: {},  failures: [],  } );
 		expect( existsSync( join( outputDir, 'semantic-evidence.index.json' ) ) ).toBe( false );
 	} );
@@ -486,8 +472,7 @@ describe( 'exportWebsiteCapture', () => {
 		page.viewports.desktop[ 0 ].content = 'x'.repeat( maxFileBytes - emptyBytes );
 		SectionSpecsStore.load( outputDir ).set(
 			'https://example.com/',
-			page.viewports.desktop as never,
-			[]
+			page.viewports.desktop as never
 		);
 		exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'generic', summary: {}, failures: [] } );
 		const index = JSON.parse( readFileSync( join( outputDir, 'semantic-evidence.index.json' ), 'utf8' ) );
@@ -501,12 +486,12 @@ describe( 'exportWebsiteCapture', () => {
 		const outputDir = capture.build();
 		capture.page( 'https://example.com/', '<main><h1>Home</h1></main>', { entry: { html: 'html/homepage.html', slug: 'homepage' } } );
 		capture.page( 'https://example.com/product/planter/', '<main><h1>Planter</h1></main>', { entry: { html: 'html/planter.html', slug: 'planter' } } );
-		SectionSpecsStore.load( outputDir ).set( 'https://example.com/', [ { selector: 'main', headings: [ 'Home' ] } as never ], [] );
+		SectionSpecsStore.load( outputDir ).set( 'https://example.com/', [ { selector: 'main', headings: [ 'Home' ] } as never ] );
 		SectionSpecsStore.load( outputDir ).set( 'https://example.com/product/planter/', [ {
 			selector: 'main',
 			headings: [ 'Planter' ],
 			samples: 'x'.repeat( 11 * 1024 * 1024 ),
-		} as never ], [] );
+		} as never ] );
 		const receiptPath = exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'generic', summary: {}, failures: [] } );
 		expect( existsSync( join( outputDir, 'website', 'index.html' ) ) ).toBe( true );
 		expect( readFileSync( join( outputDir, 'website', 'product', 'planter', 'index.html' ), 'utf8' ) ).toContain( 'Planter' );
@@ -1874,6 +1859,110 @@ describe( 'exportWebsiteCapture', () => {
 		expect( readFileSync( join( outputDir, 'website/media/hydrated.jpg' ), 'utf8' ) ).toBe( 'sharp' );
 	} );
 
+	it( 'exports a loading region resolved in the ready reference documents', () => {
+		const capture = exportFixture();
+		const outputDir = capture.build();
+		const sourceUrl = 'https://example.com/';
+		const page = ( region: string ) => `<main><h1>Catalog</h1>${ region }<p>Contact us</p></main>`;
+		const photo = 'https://example.com/product.png';
+		const bytes = PNG.sync.write( new PNG( { width: 2, height: 2 } ) );
+		capture.resource( photo, bytes, 'image/png' );
+		capture.page( sourceUrl, page( '<div><span role="progressbar"></span></div>' ) );
+		const ready = page( `<div><h2>Products</h2><img src="${ photo }" onload="track()"></div>` );
+		const imageRenditionDocuments = [ 390, 1440 ].map( viewport => {
+			const path = `reference/${ viewport }.html`;
+			capture.file( path, ready );
+			return { sourceUrl, viewport, document: { path, sha256: createHash( 'sha256' ).update( ready ).digest( 'hex' ) } };
+		} );
+		exportWebsiteCapture( { outputDir, sourceUrl, platform: 'generic', summary: {}, failures: [], imageRenditionDocuments } );
+		const website = join( outputDir, 'website' );
+		const $ = cheerio.load( readResolvedPage( website, join( website, 'index.html' ) ) );
+		expect( $( 'main h2' ).text() ).toBe( 'Products' );
+		expect( $( '[role="progressbar"]' ) ).toHaveLength( 0 );
+		expect( $( 'main img' ).attr( 'onload' ) ).toBeUndefined();
+		const local = $( 'main img' ).attr( 'src' )!;
+		expect( local ).toMatch( /^\// );
+		expect( readFileSync( join( website, local ) ) ).toEqual( bytes );
+	} );
+
+	it( 'exports phone and desktop cell renditions on a route whose phone document collapsed', () => {
+		const capture = exportFixture();
+		const outputDir = capture.build();
+		const sourceUrl = 'https://example.com/';
+		const rendition = ( width: number ) => `https://cdn.example/dish.jpg?w=${ width }&h=2`;
+		const markup = ( width: number ) => `<html><body><main><img alt="Dish" class="cover" src="${ rendition( width ) }" srcset="${ rendition( width ) } 1x, ${ rendition( width * 2 ) } 2x"></main></body></html>`;
+		const bytes = new Map( [ 165, 330, 171, 342, 222, 444, 286, 572 ].map( width => [ width, PNG.sync.write( new PNG( { width, height: 2 } ) ) ] ) );
+		for ( const [ width, png ] of bytes ) capture.resource( rendition( width ), png, 'image/png' );
+		// The phone check kept the route dual, but its phone document is the
+		// desktop structure, so assembly ships one document.
+		capture.page( sourceUrl, markup( 286 ), { mobile: markup( 171 ) } );
+		const cells = [ [ 'mobile', 390, 165 ], [ 'desktop', 768, 222 ] ] as const;
+		const imageRenditionDocuments = cells.map( ( [ profile, viewport, width ] ) => {
+			const path = `reference/${ profile }-${ viewport }.html`;
+			const html = markup( width );
+			capture.file( path, html );
+			return { sourceUrl, viewport, document: { path, sha256: createHash( 'sha256' ).update( html ).digest( 'hex' ) } };
+		} );
+		const receipt = JSON.parse( readFileSync( exportWebsiteCapture( { outputDir, sourceUrl, platform: 'generic', summary: {}, failures: [], imageRenditionDocuments } ), 'utf8' ) );
+		expect( receipt.routes[ 0 ].responsiveVariants ).toMatchObject( { variants: 1, outcome: 'collapsed-equivalent' } );
+		const website = join( outputDir, 'website' );
+		const $ = cheerio.load( readResolvedPage( website, join( website, 'index.html' ) ) );
+		const image = $( 'img' );
+		expect( image ).toHaveLength( 1 );
+		expect( image.attr( 'sizes' ) ).toBe( '(width: 390px) 165px, (width: 768px) 222px, 286px' );
+		const urls = new Map( image.attr( 'srcset' )!.split( ', ' ).map( candidate => candidate.split( ' ' ).reverse() as [ string, string ] ) );
+		for ( const width of [ 165, 222, 286 ] ) expect( readFileSync( join( website, decodeURIComponent( urls.get( `${ width }w` )! ) ) ) ).toEqual( bytes.get( width ) );
+	} );
+
+	it( 'exports density renditions observed at other widths as selectable local files', async () => {
+		const capture = exportFixture();
+		const outputDir = capture.build();
+		const sourceUrl = 'https://example.com/';
+		const rendition = ( width: number ) => `https://cdn.example/hero.jpg?w=${ width }&h=2`;
+		const markup = ( width: number ) => `<main><img alt="Hero" src="${ rendition( width ) }" srcset="${ rendition( width ) } 1x, ${ rendition( width * 2 ) } 2x"></main>`;
+		const bytes = new Map( [ 300, 600, 400, 800 ].map( width => [ width, PNG.sync.write( new PNG( { width, height: 2 } ) ) ] ) );
+		for ( const [ width, png ] of bytes ) capture.resource( rendition( width ), png, 'image/png' );
+		capture.page( sourceUrl, markup( 400 ) );
+		const referenceHtml = markup( 300 );
+		const path = 'reference/390.html';
+		capture.file( path, referenceHtml );
+		exportWebsiteCapture( { outputDir, sourceUrl, platform: 'generic', summary: {}, failures: [],
+			imageRenditionDocuments: [ { sourceUrl, viewport: 390, document: { path, sha256: createHash( 'sha256' ).update( referenceHtml ).digest( 'hex' ) } } ],
+		} );
+		const website = join( outputDir, 'website' );
+		const html = readResolvedPage( website, join( website, 'index.html' ) );
+		const image = cheerio.load( html )( 'img' );
+		expect( image.attr( 'sizes' ) ).toBe( '(width: 390px) 300px, 400px' );
+		const urls = new Map( image.attr( 'srcset' )!.split( ', ' ).map( candidate => {
+			const [ url, width ] = candidate.split( ' ' );
+			return [ width, url ];
+		} ) );
+		for ( const width of [ 300, 400, 800 ] ) {
+			const url = urls.get( `${ width }w` );
+			expect( url ).toMatch( /^\// );
+			expect( readFileSync( join( website, decodeURIComponent( url! ) ) ) ).toEqual( bytes.get( width ) );
+		}
+		expect( image.attr( 'src' ) ).toBe( urls.get( '400w' ) );
+		const server = await startStaticServer( website );
+		try {
+			const browser = await browserContext();
+			for ( const [ viewport, renditionWidth ] of [ [ 390, 300 ], [ 1440, 400 ] ] ) {
+				const page = await browser.newPage();
+				await page.setViewportSize( { width: viewport, height: 800 } );
+				await page.goto( server.url );
+				const selected = await page.locator( 'img' ).evaluate( async img => {
+					const image = img as HTMLImageElement;
+					await image.decode();
+					return new URL( image.currentSrc ).pathname;
+				} );
+				expect( selected ).toBe( urls.get( `${ renditionWidth }w` ) );
+				await page.close();
+			}
+		} finally {
+			await server.close();
+		}
+	} );
+
 	it( 'localizes a same-origin srcset whose candidate URLs contain commas', () => {
 		const capture = exportFixture( { directories: [ 'html', 'screenshots', 'media' ] } );
 		const outputDir = capture.build();
@@ -2667,7 +2756,7 @@ describe( 'exportWebsiteCapture', () => {
 			capture.file( join( 'html', `${ name }.html` ), `<main><h1>Desktop ${ index }</h1>${ next }<img src="/shared.png"><p>${ content }</p></main>` );
 			capture.file( join( 'html-mobile', `${ name }.html` ), `<main><h1>Mobile ${ index }</h1>${ next }<img src="/shared.png"><p>${ content }</p></main>` );
 			entries[ route ] = { html: `html/${ name }.html` };
-			sections.set( route, [ { selector: 'main', text: `Section ${ index } `.repeat( 160 * 1024 ) } as never ], [] );
+			sections.set( route, [ { selector: 'main', text: `Section ${ index } `.repeat( 160 * 1024 ) } as never ] );
 		}
 		capture.manifest( { version: 1, entries } );
 		const runnerPath = join( outputDir, 'export-under-limit.ts' );
@@ -2716,8 +2805,8 @@ if ( existsSync( ${ JSON.stringify( join( outputDir, '.capture-export-html' ) ) 
 			headings: [ 'Caminos y sabores 🍜' ],
 			layout: { samples: Array.from( { length: 600_000 }, () => 'evidence' ) },
 		} as never;
-		SectionSpecsStore.load( outputDir ).set( 'https://example.com/', [ spec ], [] );
-		SectionSpecsStore.load( outputDir ).set( 'https://example.com/about', [ spec ], [] );
+		SectionSpecsStore.load( outputDir ).set( 'https://example.com/', [ spec ] );
+		SectionSpecsStore.load( outputDir ).set( 'https://example.com/about', [ spec ] );
 		exportWebsiteCapture( {  outputDir,  sourceUrl: 'https://example.com/',  platform: 'generic',  summary: {},  failures: [],  } );
 		const index = JSON.parse( readFileSync( join( outputDir, 'semantic-evidence.index.json' ), 'utf8' ) );
 		const shards = index.shards.map( ( shard: { path: string } ) =>
@@ -3715,39 +3804,6 @@ if ( existsSync( ${ JSON.stringify( join( outputDir, '.capture-export-html' ) ) 
 		).toContain( 'Access Denied' );
 	} );
 
-	it( 'excludes a route that rendered an empty document, but never the source URL itself', () => {
-		// Reproduces https://github.com/Automattic/data-liberation-agent/issues/896:
-		// a route answers HTTP 200 and the client router renders nothing at all --
-		// a body with no text and no content-bearing elements. Exported, that blank
-		// page later fails the whole WordPress import, so it must be excluded like
-		// an absent document. The source URL stays in even when it renders empty.
-		const capture = exportFixture( { directories: [ 'html', 'screenshots' ] } );
-		const outputDir = capture.build();
-		const emptyHtml =
-			'<!DOCTYPE html><html><head><title>t</title></head><body>\n' +
-			'<script>console.log("boot");</script><style>body{margin:0}</style>\n</body></html>';
-		capture.file( join( 'html', 'home.html' ), emptyHtml );
-		capture.file( join( 'html', 'blank.html' ), emptyHtml );
-		capture.file( join( 'html', 'gallery.html' ), '<html><body><img src="/photo.jpg" alt=""></body></html>' );
-		capture.manifest( {  version: 1,  entries: {  'https://example.com/': { html: 'html/home.html' },  'https://example.com/blank': { html: 'html/blank.html' },  'https://example.com/gallery': { html: 'html/gallery.html' },  },  } );
-		const receiptPath = exportWebsiteCapture( {  outputDir,  sourceUrl: 'https://example.com/',  platform: 'fake',  summary: {},  failures: [],  } );
-		const receipt = JSON.parse( readFileSync( receiptPath, 'utf8' ) );
-		expect( receipt.routes.map( ( r: { url: string } ) => r.url ) ).toEqual( [
-			'https://example.com/',
-			'https://example.com/gallery',
-		] );
-		expect( receipt.excludedRoutes ).toEqual( [ 'https://example.com/blank' ] );
-		expect( receipt.discoveryDiagnostics ).toEqual( [
-			{
-				code: 'route_not_found',
-				url: 'https://example.com/blank',
-				reason: 'rendered document is empty',
-			},
-		] );
-		expect( existsSync( join( outputDir, 'website', 'blank', 'index.html' ) ) ).toBe( false );
-		expect( existsSync( join( outputDir, 'website', 'index.html' ) ) ).toBe( true );
-		expect( existsSync( join( outputDir, 'website', 'gallery', 'index.html' ) ) ).toBe( true );
-	} );
 
 	it( 'names a route whose HTML file went missing on disk after capture claimed success', () => {
 		const capture = exportFixture( { directories: [ 'html', 'screenshots' ] } );

@@ -3,7 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as fetching from './media-fetch/safe-fetch.js';
-import { enqueueMedia, readMediaQueue, runMediaQueue } from './media-queue.js';
+import { enqueueMedia } from './media-queue.js';
+import { digest, readReferenceArtifact } from './fidelity/reference.js';
+// The job runs through the package entry, as library callers of `captureWebsite` run it.
+import { readMediaQueue, runMediaQueue } from '../index.js';
 
 const PNG = Buffer.from( [ 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3 ] );
 const response = ( url: string, status: number, headers: Record< string, string > = {}, body = PNG ) =>
@@ -22,7 +25,8 @@ describe( 'media queue job', () => {
 		{ name: '429 with Retry-After, then 200', url: 'https://cdn.example/a/photo.png', responses: [ [ 429, { 'retry-after': '7' } ], [ 200, { 'content-type': 'image/png' } ] ], status: 'done', waits: [ 7000 ], requests: 2 },
 		{ name: 'persistent 500', url: 'https://cdn.example/a/broken.png', responses: [ [ 500, {} ] ], status: 'failed', waits: [ 1000, 2000 ], requests: 3 },
 		{ name: 'extensionless URL takes its extension from the content type', url: 'https://cdn.example/img/AVvXsE=s0', responses: [ [ 200, { 'content-type': 'image/png' } ] ], status: 'done', waits: [], requests: 1 },
-	] as const )( '$name', async ( { url, responses, status, waits, requests } ) => {
+		{ name: 'linked PDF download', url: 'https://cdn.example/content/PDFs/Line%20UP.pdf', responses: [ [ 200, { 'content-type': 'application/pdf' } ] ], status: 'done', waits: [], requests: 1, extension: 'pdf' },
+	] as const )( '$name', async ( { url, responses, status, waits, requests, ...expected } ) => {
 		enqueueMedia( outputDir, [ url ] );
 		const provisional = readMediaQueue( outputDir ).entries[ 0 ]!.path;
 		writeFileSync( join( outputDir, 'website', 'index.html' ), `<img src="/${ provisional }">` );
@@ -43,7 +47,7 @@ describe( 'media queue job', () => {
 		const receipt = JSON.parse( readFileSync( join( outputDir, 'capture-receipt.json' ), 'utf8' ) );
 		expect( receipt.discoveryDiagnostics[ 0 ].code ).toBe( 'route_template_derived' );
 		if ( status === 'done' ) {
-			expect( entry!.path ).toMatch( /\.png$/ );
+			expect( entry!.path.endsWith( `.${ 'extension' in expected ? expected.extension : 'png' }` ) ).toBe( true );
 			expect( readFileSync( join( outputDir, entry!.path ) ) ).toEqual( PNG );
 			expect( readFileSync( join( outputDir, 'website', entry!.path ) ) ).toEqual( PNG );
 			expect( readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' ) ).toBe( `<img src="/${ entry!.path }">` );
@@ -74,5 +78,34 @@ describe( 'media queue job', () => {
 		const report = await runMediaQueue( outputDir );
 		expect( second.mock.calls.map( ( [ url ] ) => String( url ) ).sort() ).toEqual( [ urls[ 1 ], urls[ 2 ] ] );
 		expect( report ).toMatchObject( { total: 4, done: 4, pending: 0, failed: 0, downloaded: 2 } );
+	} );
+
+	it( 'carries reference pins forward over the receipt and HTML it rewrites, and only those bytes', async () => {
+		const url = 'https://cdn.example/img/AVvXsE=s0';
+		enqueueMedia( outputDir, [ url, 'https://cdn.example/a/broken.png' ] );
+		const provisional = readMediaQueue( outputDir ).entries[ 0 ]!.path;
+		writeFileSync( join( outputDir, 'website', 'index.html' ), `<img src="/${ provisional }">` );
+		writeFileSync( join( outputDir, 'website', 'other.html' ), '<p>untouched</p>' );
+		const pin = ( path: string ) => ( { path, sha256: digest( readFileSync( join( outputDir, path ) ) ) } );
+		const receipt = pin( 'capture-receipt.json' );
+		const [ index, other ] = [ pin( 'website/index.html' ), pin( 'website/other.html' ) ];
+		writeFileSync( join( outputDir, 'reference-stage.json' ), JSON.stringify( { schema: 'blocks-engine-capture/reference-stage/v1', status: 'pending', receipt } ) );
+		writeFileSync( join( outputDir, 'fidelity-reference.json' ), JSON.stringify( { receipt, capture: [ index, other ] } ) );
+		vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async requested => String( requested ).endsWith( '.png' )
+			? response( String( requested ), 404 ) : response( String( requested ), 200, { 'content-type': 'image/png' } ) );
+		await runMediaQueue( outputDir, { maxAttempts: 1 } );
+
+		const stage = JSON.parse( readFileSync( join( outputDir, 'reference-stage.json' ), 'utf8' ) );
+		const manifest = JSON.parse( readFileSync( join( outputDir, 'fidelity-reference.json' ), 'utf8' ) );
+		for ( const artifact of [ stage.receipt, manifest.receipt, ...manifest.capture ] ) expect( () => readReferenceArtifact( outputDir, artifact ) ).not.toThrow();
+		expect( manifest.capture[ 1 ] ).toEqual( other );
+
+		// A pin that no longer held the replaced bytes stays as it was.
+		writeFileSync( join( outputDir, 'capture-receipt.json' ), '{"tampered":true}' );
+		const tampered = readFileSync( join( outputDir, 'reference-stage.json' ), 'utf8' );
+		vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async requested => response( String( requested ), 404 ) );
+		await runMediaQueue( outputDir, { maxAttempts: 1 } );
+		expect( readFileSync( join( outputDir, 'reference-stage.json' ), 'utf8' ) ).toBe( tampered );
+		expect( () => readReferenceArtifact( outputDir, JSON.parse( tampered ).receipt ) ).toThrow( 'Reference digest mismatch: capture-receipt.json' );
 	} );
 } );
