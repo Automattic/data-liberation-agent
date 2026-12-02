@@ -2,10 +2,10 @@ import { createServer, type Server } from 'node:http';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { rankTemplateClusterRoutes } from './route-budget.js';
-import { SourceRequestGovernors } from './source-request-governor.js';
-import { TemplateClusterDeferral } from './template-cluster-deferral.js';
-import { INTERACTION_STATES_SCHEMA, type InteractionStatesReport } from './screenshot/interaction-capture.js';
+import { rankTemplateClusterRoutes } from './decisions.js';
+import { SourceRequestGovernors } from '../source-request-governor.js';
+import { TemplateClusterDeferral } from './index.js';
+import { INTERACTION_STATES_SCHEMA, type InteractionStatesReport } from '../screenshot/interaction-capture.js';
 
 /**
  * The browser pass admits each cluster's representative and the verifier

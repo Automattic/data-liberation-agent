@@ -1,16 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { rankTemplateClusterRoutes, templateVerificationMember, selectRouteBudget, spreadSample } from './route-budget.js';
-import type { SafeFetchResult } from './media-fetch/safe-fetch.js';
+import { selectRouteBudget, spreadSample } from '../route-budget.js';
+import { rankTemplateClusterRoutes, templateVerificationMember } from './decisions.js';
+import type { SafeFetchResult } from '../media-fetch/safe-fetch.js';
 import {
 	buildTemplateGroups,
 	extendTemplateGroups,
-	progressiveOrder,
 	templateFingerprint,
 	templateRepresentatives,
 	templateSelectionCoverage,
 	TEMPLATE_GROUPS_SCHEMA,
-} from './template-groups.js';
-import { SourceRequestGovernors } from './source-request-governor.js';
+} from './index.js';
+import { SourceRequestGovernors } from '../source-request-governor.js';
 
 /*
  * A synthetic multi-template CMS site, served from memory. Templates: home,
@@ -95,7 +95,7 @@ function fixtureFetch( options: { delay?: ( url: string ) => number } = {} ) {
 		const render = PAGES.get( url );
 		return render ? response( url, 200, render() ) : response( url, 404, 'Not found' );
 	};
-	return { fetch: fetch as unknown as typeof import('./media-fetch/safe-fetch.js').safeFetch, requested };
+	return { fetch: fetch as unknown as typeof import('../media-fetch/safe-fetch.js').safeFetch, requested };
 }
 
 const fingerprint = ( path: string ) => templateFingerprint( PAGES.get( `${ ORIGIN }${ path }` )!(), `${ ORIGIN }${ path }` );
@@ -320,16 +320,6 @@ describe( 'buildTemplateGroups throttling', () => {
 		await buildTemplateGroups( { sourceUrl: urls[ 0 ]!, urls, governors }, { fetch: fetch as never } );
 		expect( governors.forOrigin( ORIGIN ).throttleEvents ).toBe( 1 );
 		expect( governors.forOrigin( `${ ORIGIN }/other/` ) ).toBe( governors.forOrigin( ORIGIN ) );
-	} );
-} );
-
-describe( 'progressiveOrder', () => {
-	it( 'visits every index once, entrypoint first, so every prefix is spread', () => {
-		const order = progressiveOrder( 9 );
-		expect( order ).toEqual( [ 0, 4, 2, 6, 1, 3, 5, 7, 8 ] );
-		expect( progressiveOrder( 1 ) ).toEqual( [ 0 ] );
-		expect( progressiveOrder( 0 ) ).toEqual( [] );
-		expect( [ ...progressiveOrder( 1000 ) ].sort( ( a, b ) => a - b ) ).toEqual( Array.from( { length: 1000 }, ( _, index ) => index ) );
 	} );
 } );
 

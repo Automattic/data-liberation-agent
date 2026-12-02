@@ -7,33 +7,17 @@ import { createServer, type Server } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { shopifyStructuredContent, productMemberShape } from '../adapters/shopify/template-content.js';
-import { shopifyTemplateIdentity } from '../adapters/shopify/template-identity.js';
-import { captureWebsite } from './capture.js';
-import { rankTemplateClusterRoutes } from './route-budget.js';
-import { templateClusterRankingGroups, templateClusterUnits } from './template-groups.js';
+import { shopifyStructuredContent, productMemberShape } from '../../adapters/shopify/template-content.js';
+import { shopifyTemplateIdentity } from '../../adapters/shopify/template-identity.js';
+import { captureWebsite } from '../capture.js';
+import { rankTemplateClusterRoutes } from './decisions.js';
+import { templateClusterRankingGroups } from './index.js';
 
 describe( 'template cluster member-shape partition', () => {
 	const urls = [ 'outlier', 'a1', 'b1', 'a2', 'b2', 'a3', 'b3', 'odd', 'frontier' ].map( slug => `https://shop.example/products/${ slug }` );
 	const shapes: Record< string, string > = { outlier: 'many', odd: 'odd', a1: 'a', a2: 'a', a3: 'a', b1: 'b', b2: 'b', b3: 'b' };
 	const shapeOf = ( url: string ) => shapes[ url.split( '/' ).pop()! ];
 	const group = { id: 't2', key: 'k', representative: urls[ 0 ]!, size: urls.length, members: urls };
-
-	it( 'is unchanged without a declared shape or with one shape', () => {
-		expect( templateClusterUnits( group ) ).toEqual( { units: [ group ], unclustered: [] } );
-		expect( templateClusterUnits( group, url => url.includes( 'frontier' ) ? undefined : 'same' ) ).toEqual( { units: [ group ], unclustered: [] } );
-	} );
-
-	it( 'splits by shape, largest first, with a representative of each shape', () => {
-		const { units, unclustered } = templateClusterUnits( group, shapeOf );
-		expect( units ).toEqual( [
-			{ id: 't2.1', key: 'k', parent: 't2', shape: 'a', representative: urls[ 1 ], size: 3, members: [ urls[ 1 ], urls[ 3 ], urls[ 5 ] ] },
-			{ id: 't2.2', key: 'k', parent: 't2', shape: 'b', representative: urls[ 2 ], size: 3, members: [ urls[ 2 ], urls[ 4 ], urls[ 6 ] ] },
-		] );
-		expect( unclustered ).toEqual( [ urls[ 0 ], urls[ 7 ], urls[ 8 ] ] );
-		// The group's representative keeps its role inside its own shape.
-		expect( templateClusterUnits( { ...group, representative: urls[ 5 ]! }, shapeOf ).units[ 0 ]!.representative ).toBe( urls[ 5 ] );
-	} );
 
 	it( 'seeds every sub-cluster representative and verifier ahead of derivable members', () => {
 		const ranked = rankTemplateClusterRoutes( [ 'https://shop.example/', ...urls ], 'https://shop.example/', templateClusterRankingGroups( [ { ...group, skeleton: '', divergence: {} as never } ], shapeOf ), new Set() );

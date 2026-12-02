@@ -1,23 +1,22 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { mapPool, withTimeout } from './concurrency.js';
-import type { HttpAcquisitionProfile } from '../platform/acquisition.js';
-import type { SiteRouteScope } from '../platform/types.js';
-import type { RouteDiagnostic } from './capture-export-routes.js';
-import type { SourceRequestGovernors } from './source-request-governor.js';
-import type { ManifestQueue, ManifestEntry } from './screenshot/manifest-queue.js';
-import { normalizedUrl } from './url/route-key.js';
+import { mapPool, withTimeout } from '../concurrency.js';
+import type { HttpAcquisitionProfile } from '../../platform/acquisition.js';
+import type { SiteRouteScope } from '../../platform/types.js';
+import type { RouteDiagnostic } from '../capture-export-routes.js';
+import type { SourceRequestGovernors } from '../source-request-governor.js';
+import type { ManifestQueue, ManifestEntry } from '../screenshot/manifest-queue.js';
+import { normalizedUrl } from '../url/route-key.js';
+import { decide, fallbackDesktopVariant, HTTP_FALLBACK_BUDGET_MS, RUNTIME_RENDER_LIMITS, TEMPLATE_DECISION_TABLE } from './decisions.js';
 
 /** Where the fallback's acquisition receipt and source documents live, next to `website/`. */
 export const TEMPLATE_FALLBACK_DIR = 'template-fallback';
-/** HTTP work owns a separate window; browser admission never gates it. */
-export const HTTP_FALLBACK_BUDGET_MS = 600_000;
 
 export interface EscalatedMember {
 	url: string;
 	gate: string;
 	reason: string;
-	runtimeAnchor?: import('./template-clusters.js').SlotAnchor;
+	runtimeAnchor?: import('./transplant.js').SlotAnchor;
 	/** Export slug, when the platform publishes one (structured content). */
 	slug?: string;
 }
@@ -56,19 +55,22 @@ export async function acquireEscalatedMembers( input: {
 	/** Budget for runtime renders, measured from the start of that stage. */
 	runtimeRenderBudgetMs?: number;
 } ): Promise< EscalationFallback > {
-	const priority = ( member: EscalatedMember ) => input.navigationTargets?.has( normalizedUrl( member.url ) ) ? 0
-		: member.gate === 'route_omitted_by_budget' && ! input.clusterMemberUrls?.has( normalizedUrl( member.url ) ) ? 1 : 2;
+	const priority = ( member: EscalatedMember ) => decide( TEMPLATE_DECISION_TABLE.fallback.priority, {
+		navigationTarget: Boolean( input.navigationTargets?.has( normalizedUrl( member.url ) ) ),
+		budgetOmission: member.gate === 'route_omitted_by_budget',
+		clusterMember: Boolean( input.clusterMemberUrls?.has( normalizedUrl( member.url ) ) ),
+	} ).outcome;
 	input = { ...input, members: [ ...input.members ].sort( ( a, b ) => priority( a ) - priority( b ) ), deadline: input.deadline ?? Date.now() + HTTP_FALLBACK_BUDGET_MS };
-	const { acquireHttpDocuments } = await import( './http-acquisition.js' );
-	const { CapturedResourceStore, resourceRequestHeaders } = await import( './screenshot/resource-capture.js' );
-	const { slugify } = await import( './url/index.js' );
+	const { acquireHttpDocuments } = await import( '../http-acquisition.js' );
+	const { CapturedResourceStore, resourceRequestHeaders } = await import( '../screenshot/resource-capture.js' );
+	const { slugify } = await import( '../url/index.js' );
 	const result: EscalationFallback = { acquired: [], failed: new Map(), diagnostics: [], runtime: new Map() };
 	const failAll = ( reason: string ) => {
 		for ( const member of input.members ) result.failed.set( member.url, reason );
 		return result;
 	};
 	if ( ! input.members.length ) return result;
-	const desktop = input.profile.exportVariants?.desktop ?? ( input.profile.variants.length === 1 ? input.profile.variants[ 0 ]!.id : undefined );
+	const desktop = fallbackDesktopVariant( input.profile );
 	const variants = input.profile.variants.filter( variant => variant.id === desktop );
 	if ( ! variants.length ) return failAll( `acquisition profile ${ input.profile.id } declares no desktop variant` );
 	let documents: Awaited< ReturnType< typeof acquireHttpDocuments > >[ 'documents' ];
@@ -85,7 +87,7 @@ export async function acquireEscalatedMembers( input: {
 	const byUrl = new Map( documents.map( document => [ document.url, document ] ) );
 	const signal = input.deadline === undefined ? undefined : AbortSignal.timeout( Math.max( 1, input.deadline - Date.now() ) );
 	const store = new CapturedResourceStore( input.outputDir, input.sourceUrl, signal ? async ( url, maxBytes, timeoutMs ) => {
-		const { safeFetch } = await import( './media-fetch/safe-fetch.js' );
+		const { safeFetch } = await import( '../media-fetch/safe-fetch.js' );
 		return safeFetch( url, { maxBytes, timeoutMs, signal, governors: input.governors, category: 'subresource', headers: resourceRequestHeaders( url ) } );
 	} : undefined, input.maxTotalBytes );
 	const sourcePath = ( url: string ): string | undefined => {
@@ -129,14 +131,6 @@ export async function acquireEscalatedMembers( input: {
 	return result;
 }
 
-/** Runtime renders: their own budget, bounded concurrency, one browser. */
-export const RUNTIME_RENDER_LIMITS = { budgetMs: 300_000, perMemberMs: 15_000, concurrency: 3 };
-
-/** The render budget scales with an explicit capture budget, like the other stage limits. */
-export function runtimeRenderBudgetMs( timeBudgetMs: number | undefined ): number {
-	return timeBudgetMs === undefined ? RUNTIME_RENDER_LIMITS.budgetMs : Math.min( RUNTIME_RENDER_LIMITS.budgetMs, Math.max( 1, Math.floor( timeBudgetMs / 5 ) ) );
-}
-
 /**
  * Render each member whose empty server mount the runtime fills in Chromium and transplant only its filled
  * mount into the prepared HTTP document. The budget starts with this stage, so
@@ -147,11 +141,11 @@ async function renderRuntimeMembers(
 	sourcePath: ( url: string ) => string | undefined,
 	runtime: EscalationFallback[ 'runtime' ]
 ): Promise< Map< string, string > > {
-	const members = input.members.filter( member => member.gate === 'runtime_mount_member_keyed' && sourcePath( member.url ) );
+	const members = input.members.filter( member => decide( TEMPLATE_DECISION_TABLE.fallback.runtimeRender, { gate: member.gate, acquired: Boolean( sourcePath( member.url ) ) } ).outcome );
 	const rendered = new Map< string, string >();
 	if ( ! members.length ) return rendered;
-	const { connectBrowser, createSourceContext, sourceContextOptions } = await import( './browser-kit/index.js' );
-	const { runtimeMountObserved, runtimeMountSelector, transplantRuntimeMount } = await import( './template-clusters.js' );
+	const { connectBrowser, createSourceContext, sourceContextOptions } = await import( '../browser-kit/index.js' );
+	const { runtimeMountObserved, runtimeMountSelector, transplantRuntimeMount } = await import( './transplant.js' );
 	const stageDeadline = Date.now() + ( input.runtimeRenderBudgetMs ?? RUNTIME_RENDER_LIMITS.budgetMs );
 	let browser: Promise< import('playwright').Browser > | undefined;
 	try {
@@ -198,3 +192,4 @@ async function renderRuntimeMembers(
 	}
 	return rendered;
 }
+

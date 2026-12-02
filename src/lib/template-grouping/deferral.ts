@@ -1,16 +1,16 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Browser, BrowserContext, BrowserContextOptions } from 'playwright';
-import { mapPool, withTimeout } from './concurrency.js';
-import { interactionReportMismatch, projectInteractionReport } from './interaction-projection.js';
-import { safeFetch } from './media-fetch/safe-fetch.js';
-import { pathWithin } from './portable-assets.js';
-import { templateVerificationMember } from './route-budget.js';
-import { normalizedUrl } from './url/route-key.js';
-import type { SiteRouteScope } from '../platform/types.js';
-import type { InteractionStatesReport } from './screenshot/interaction-capture.js';
-import type { SourceRequestGovernors } from './source-request-governor.js';
-import type { TemplateGroup, TemplateIdentity, TemplateStyleNormalization } from './template-groups.js';
+import { mapPool, withTimeout } from '../concurrency.js';
+import { interactionReportMismatch, projectInteractionReport } from '../interaction-projection.js';
+import { safeFetch } from '../media-fetch/safe-fetch.js';
+import { pathWithin } from '../portable-assets.js';
+import { normalizedUrl } from '../url/route-key.js';
+import type { SiteRouteScope } from '../../platform/types.js';
+import type { InteractionStatesReport } from '../screenshot/interaction-capture.js';
+import type { SourceRequestGovernors } from '../source-request-governor.js';
+import { decide, deferralConcurrency, TEMPLATE_DECISION_TABLE, TEMPLATE_DEFERRAL_LIMITS, templateVerificationMember, type MemberDeferralFacts } from './decisions.js';
+import type { TemplateGroup, TemplateIdentity, TemplateStyleNormalization } from './fingerprint.js';
 
 /**
  * Template-scaled browser capture (#784). The browser pass captures each
@@ -23,16 +23,6 @@ import type { TemplateGroup, TemplateIdentity, TemplateStyleNormalization } from
  * cluster or a gated member takes the ordinary full capture. Tail members
  * wait outside the browser pool until the cluster check has settled.
  */
-export const TEMPLATE_DEFERRAL_LIMITS = {
-	/** One member document fetch, as in template derivation. */
-	requestTimeoutMs: 15_000,
-	/** One light render: navigation, short settle, bounded hydration, one DOM read. */
-	renderMs: 45_000,
-	settleMs: 2_000,
-	/** Light renders run alongside the browser pass. */
-	renderConcurrency: 3,
-} as const;
-
 /** Where a cluster's slot documents come from. */
 export type MemberDocumentSource = 'server' | 'rendered';
 
@@ -45,14 +35,14 @@ export type MemberDocument = { html: string } | { unavailable: string };
  */
 export interface RenderProfile {
 	id: string;
-	identity?: import('./screenshot/capture-profiles.js').ReplayBrowserIdentity;
+	identity?: import('../screenshot/capture-profiles.js').ReplayBrowserIdentity;
 	viewport: { width: number; height: number };
 }
 
 type Group = Pick< TemplateGroup, 'size' | 'representative' | 'members' >;
 
 /** A captured route's document profiles, as the browser pass stored them. */
-export type CapturedProfiles = NonNullable< import('./screenshot/manifest-queue.js').ManifestEntry['profiles'] >;
+export type CapturedProfiles = NonNullable< import('../screenshot/manifest-queue.js').ManifestEntry['profiles'] >;
 
 /**
  * A representative profile document post-capture derivation also derives for
@@ -74,7 +64,7 @@ export interface TemplateClusterDeferralInput {
 	governors: SourceRequestGovernors;
 	templateIdentity?: TemplateIdentity;
 	styleNormalization?: TemplateStyleNormalization;
-	rewriteDerivedMedia?: import('../adapters/page-actions.js').LiberationHooks['rewriteDerivedMedia'];
+	rewriteDerivedMedia?: import('../../adapters/page-actions.js').LiberationHooks['rewriteDerivedMedia'];
 	/**
 	 * The adapter's derivation contract, the same post-capture derivation
 	 * applies: a member deferred here has no browser capture to fall back on.
@@ -116,13 +106,17 @@ export class TemplateClusterDeferral {
 		if ( interactions ) this.interactions.set( normalizedUrl( url ), interactions );
 		if ( profiles ) this.capturedProfiles.set( normalizedUrl( url ), profiles );
 		for ( const group of this.groups() ) {
-			if ( group.size < 2 || this.started.has( group.representative ) ) continue;
 			// The member route ranking admits beside the representative, and the one
 			// post-capture derivation verifies against: any other member is not on
 			// disk until the browser reaches the cluster's tail, so its check (and
 			// the light renders a runtime-rewritten cluster needs) would never run.
 			const verifier = templateVerificationMember( group.members, group.representative );
-			if ( ! verifier || ! this.captured.has( normalizedUrl( group.representative ) ) || ! this.captured.has( normalizedUrl( verifier ) ) ) continue;
+			const step = decide( TEMPLATE_DECISION_TABLE.deferral.clusterCheck, {
+				size: group.size, started: this.started.has( group.representative ), verifier,
+				representativeCaptured: this.captured.has( normalizedUrl( group.representative ) ),
+				verifierCaptured: verifier !== undefined && this.captured.has( normalizedUrl( verifier ) ),
+			} ).outcome;
+			if ( step !== 'start' || ! verifier ) continue;
 			this.started.add( group.representative );
 			const check = this.check( group, verifier ).catch( error => {
 				process.stderr.write( `[template-clusters] deferral check for ${ group.representative } failed: ${ error instanceof Error ? error.message : String( error ) }\n` );
@@ -143,11 +137,14 @@ export class TemplateClusterDeferral {
 	/** Tail members wait for their seeds and the resulting verification check. */
 	pending( url: string ): boolean {
 		const key = normalizedUrl( url );
-		if ( this.captured.has( key ) ) return false;
-		return this.groups().some( group => group.size >= 2 && ! this.settled.has( group.representative )
-			&& normalizedUrl( group.representative ) !== key
-			&& normalizedUrl( templateVerificationMember( group.members, group.representative ) ?? group.representative ) !== key
-			&& group.members.some( member => normalizedUrl( member ) === key ) );
+		const captured = this.captured.has( key );
+		return decide( TEMPLATE_DECISION_TABLE.deferral.memberPending, {
+			captured,
+			unsettledTailMember: ! captured && this.groups().some( group => group.size >= 2 && ! this.settled.has( group.representative )
+				&& normalizedUrl( group.representative ) !== key
+				&& normalizedUrl( templateVerificationMember( group.members, group.representative ) ?? group.representative ) !== key
+				&& group.members.some( member => normalizedUrl( member ) === key ) ),
+		} ).outcome;
 	}
 
 	/** No promise when seeds failed to capture: callers may fall back to browser capture once idle. */
@@ -176,7 +173,7 @@ export class TemplateClusterDeferral {
 	}
 
 	private async check( group: Group, verifier: string ): Promise< void > {
-		const { deriveMemberDocument, compareDerivedWithCapture } = await import( './template-clusters.js' );
+		const { deriveMemberDocument, compareDerivedWithCapture } = await import( './transplant.js' );
 		const repProcessedHtml = this.capturedHtml( group.representative );
 		const realHtml = this.capturedHtml( verifier );
 		if ( repProcessedHtml === undefined || realHtml === undefined ) return;
@@ -196,20 +193,21 @@ export class TemplateClusterDeferral {
 				break;
 			}
 		}
+		// Export wires menus, dialogs and galleries from the interaction report,
+		// which derivation projects from the representative's. A deferred member
+		// has no capture of its own, so the projection must reproduce the
+		// verifier's. The verdict still stands: post-capture derivation derives
+		// the members the browser budget omits.
+		const interactionMismatch = source ? interactionReportMismatch( projectInteractionReport( repProcessedHtml, verifiedHtml, this.interactions.get( normalizedUrl( group.representative ) ) ), this.interactions.get( normalizedUrl( verifier ) ) ) : undefined;
+		const verdict = decide( TEMPLATE_DECISION_TABLE.deferral.verdict, { verifiedFrom: source, interactionMismatch, rewritesMedia: Boolean( this.input.rewriteDerivedMedia ) } ).outcome;
 		if ( ! source ) {
 			process.stderr.write( `[template-clusters] deferral: ${ group.representative } did not verify; its members keep browser capture\n` );
 			return;
 		}
-		// Export wires menus, dialogs and galleries from the interaction report,
-		// which derivation projects from the representative's. A deferred member
-		// has no capture of its own, so the projection must reproduce the
-		// verifier's. The verdict above still stands: post-capture derivation
-		// derives the members the browser budget omits.
-		const interactionMismatch = interactionReportMismatch( projectInteractionReport( repProcessedHtml, verifiedHtml, this.interactions.get( normalizedUrl( group.representative ) ) ), this.interactions.get( normalizedUrl( verifier ) ) );
-		if ( interactionMismatch ) {
+		if ( verdict !== 'defer-members' ) {
 			process.stderr.write( `[template-clusters] deferral: ${ group.representative } verified from ${ source } documents; interaction states did not verify (${ interactionMismatch }), so members keep browser capture
 ` );
-			if ( source === 'rendered' || this.input.rewriteDerivedMedia ) this.prefetchRenders( group );
+			if ( verdict === 'browser-prefetch-renders' ) this.prefetchRenders( group );
 			return;
 		}
 		const startedAt = Date.now();
@@ -217,25 +215,31 @@ export class TemplateClusterDeferral {
 		// post-capture derivation derives for it must pass here first.
 		const profiles = await this.profileDocuments( group.representative, source === 'server' ? repServerHtml : undefined );
 		const pending = group.members.filter( url => ! this.captured.has( normalizedUrl( url ) ) );
-		await mapPool( pending, source === 'rendered' || this.input.rewriteDerivedMedia ? TEMPLATE_DEFERRAL_LIMITS.renderConcurrency : this.input.governors.forOrigin( this.input.sourceUrl ).concurrency, async url => {
+		const step = ( facts: MemberDeferralFacts ) => decide( TEMPLATE_DECISION_TABLE.deferral.member, facts ).outcome;
+		await mapPool( pending, deferralConcurrency( { rendered: source === 'rendered', rewritesMedia: Boolean( this.input.rewriteDerivedMedia ), governorConcurrency: this.input.governors.forOrigin( this.input.sourceUrl ).concurrency } ), async url => {
 			if ( this.captured.has( normalizedUrl( url ) ) ) return;
 			const member = await this.document( url, source );
 			const media = this.input.rewriteDerivedMedia ? await this.document( url, 'rendered' ) : undefined;
 			const mediaHtml = media && 'html' in media ? media.html : undefined;
-			if ( ! ( 'html' in member ) || ! derive( repServerHtml, member.html, mediaHtml ).ok ) return;
-			for ( const profile of profiles ) {
-				if ( ! profile.server ) {
-					if ( ! derive( repServerHtml, member.html, mediaHtml, { repProcessedHtml: profile.repProcessedHtml } ).ok ) return;
-					continue;
+			if ( ! ( 'html' in member ) ) return void step( { document: 'unavailable' } );
+			if ( step( { document: 'available', desktopDerives: derive( repServerHtml, member.html, mediaHtml ).ok } ) === 'browser' ) return;
+			const profilesDerive = async () => {
+				for ( const profile of profiles ) {
+					if ( ! profile.server ) {
+						if ( ! derive( repServerHtml, member.html, mediaHtml, { repProcessedHtml: profile.repProcessedHtml } ).ok ) return false;
+						continue;
+					}
+					const [ memberServer, render ] = await Promise.all( [
+						this.fetch( url, profile.server.userAgent ),
+						this.input.rewriteDerivedMedia ? this.document( url, 'rendered', profile.render ) : undefined,
+					] );
+					if ( ! ( 'html' in memberServer ) ) return false;
+					const clusterKeyDocuments = { repServerHtml, memberServerHtml: member.html };
+					if ( ! derive( profile.server.repServerHtml, memberServer.html, render && 'html' in render ? render.html : undefined, { repProcessedHtml: profile.repProcessedHtml, clusterKeyDocuments } ).ok ) return false;
 				}
-				const [ memberServer, render ] = await Promise.all( [
-					this.fetch( url, profile.server.userAgent ),
-					this.input.rewriteDerivedMedia ? this.document( url, 'rendered', profile.render ) : undefined,
-				] );
-				if ( ! ( 'html' in memberServer ) ) return;
-				const clusterKeyDocuments = { repServerHtml, memberServerHtml: member.html };
-				if ( ! derive( profile.server.repServerHtml, memberServer.html, render && 'html' in render ? render.html : undefined, { repProcessedHtml: profile.repProcessedHtml, clusterKeyDocuments } ).ok ) return;
-			}
+				return true;
+			};
+			if ( step( { document: 'available', desktopDerives: true, profilesDerive: await profilesDerive() } ) !== 'defer' ) return;
 			this.deferred.add( normalizedUrl( url ) );
 			// Keep the memoized results (including unavailable/declined renders):
 			// post-capture derivation must not navigate this member a second time.
@@ -278,7 +282,7 @@ export class TemplateClusterDeferral {
 	 * profiles derive from the desktop pair.
 	 */
 	private async profileDocuments( representative: string, repServerHtml: string | undefined ): Promise< ProfileDocument[] > {
-		const { compareServerHtml } = await import( './screenshot/device-mode.js' );
+		const { compareServerHtml } = await import( '../screenshot/device-mode.js' );
 		const servers = new Map< string, Promise< string | undefined > >();
 		const documents: ProfileDocument[] = [];
 		for ( const [ key, profile ] of Object.entries( this.capturedProfiles.get( normalizedUrl( representative ) ) ?? {} ) ) {
@@ -333,15 +337,16 @@ export class TemplateClusterDeferral {
 		// throttled again after recovering) or outlasts the render budget
 		// leaves the members to browser capture.
 		const governor = this.input.governors.forOrigin( this.input.sourceUrl );
-		if ( governor.isPaced && ! this.closing && ! await governor.awaitUnpaced( Math.min( this.input.deadline ?? Infinity, Date.now() + TEMPLATE_DEFERRAL_LIMITS.renderMs ) ) ) return { unavailable: 'source throttled; light renders yield to the browser pass' };
+		const throttled = governor.isPaced && ! this.closing && ! await governor.awaitUnpaced( Math.min( this.input.deadline ?? Infinity, Date.now() + TEMPLATE_DEFERRAL_LIMITS.renderMs ) );
 		const deadline = Math.min( this.input.deadline ?? Infinity, Date.now() + TEMPLATE_DEFERRAL_LIMITS.renderMs );
-		if ( this.closing || deadline <= Date.now() ) return { unavailable: 'light render budget exhausted' };
+		const admission = decide( TEMPLATE_DECISION_TABLE.deferral.lightRender, { throttled, closing: this.closing, deadlinePassed: deadline <= Date.now() } ).outcome;
+		if ( admission !== 'render' ) return { unavailable: admission };
 		const startedAt = Date.now();
 		const left = () => Math.max( 1, deadline - Date.now() );
 		let context: BrowserContext | undefined;
 		try {
-			const { connectBrowser, createSourceContext, sourceContextOptions } = await import( './browser-kit/index.js' );
-			const { navigateSourceDocument } = await import( './source-navigation.js' );
+			const { connectBrowser, createSourceContext, sourceContextOptions } = await import( '../browser-kit/index.js' );
+			const { navigateSourceDocument } = await import( '../source-navigation.js' );
 			this.browser ??= connectBrowser( {} );
 			const browser = await withTimeout( this.browser, left(), 'light render browser startup' );
 			this.identity ??= sourceContextOptions( browser, this.input.sourceUrl, { publicUrlsOnly: true, governors: this.input.governors } );

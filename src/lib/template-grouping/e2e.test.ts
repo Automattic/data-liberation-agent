@@ -3,13 +3,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync }
 import { join } from 'node:path';
 import * as cheerio from 'cheerio';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { LinkedFrontier } from './screenshot/linked-frontier.js';
-import { RouteTimeBudget } from './capture-time-budget.js';
-import { OMITTED_ROUTE_REASON, ROUTE_OMITTED_BY_BUDGET } from './route-budget.js';
-import { captureWebsite } from './capture.js';
-import { TemplateClusterDeferral } from './template-cluster-deferral.js';
-import { buildTemplateGroups } from './template-groups.js';
-import { compareDerivedWithCapture } from './template-clusters.js';
+import { LinkedFrontier } from '../screenshot/linked-frontier.js';
+import { RouteTimeBudget } from '../capture-time-budget.js';
+import { OMITTED_ROUTE_REASON, ROUTE_OMITTED_BY_BUDGET } from '../route-budget.js';
+import { captureWebsite } from '../capture.js';
+import { TemplateClusterDeferral } from './deferral.js';
+import { buildTemplateGroups } from './fingerprint.js';
+import { compareDerivedWithCapture } from './transplant.js';
 
 /**
  * The #784 phase-1 fixture: a local source whose six posts share one article

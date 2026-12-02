@@ -3,15 +3,15 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as cheerio from 'cheerio';
 import type { AnyNode, Element } from 'domhandler';
-import type { SiteRouteScope } from '../platform/types.js';
-import { mapPool } from './concurrency.js';
-import { BodyTooLargeError, safeFetch, type SafeFetchResult } from './media-fetch/safe-fetch.js';
-import { isRouteDrift } from './screenshot/document-integrity.js';
-import { SOURCE_DOCUMENT_MAX_BYTES } from './source-document-policy.js';
-import { SOURCE_REQUEST_GOVERNOR_DEFAULTS, SourceRequestGovernor, type SourceRequestGovernors } from './source-request-governor.js';
-import { spreadSample } from './route-budget.js';
-import { probeCanonicalRouteAliases, type CanonicalRouteAlias } from './route-aliases.js';
-import { routeInScope } from './url/route-scope.js';
+import type { SiteRouteScope } from '../../platform/types.js';
+import { mapPool } from '../concurrency.js';
+import { BodyTooLargeError, safeFetch, type SafeFetchResult } from '../media-fetch/safe-fetch.js';
+import { isRouteDrift } from '../screenshot/document-integrity.js';
+import { SourceRequestGovernor, type SourceRequestGovernors } from '../source-request-governor.js';
+import { spreadSample } from '../route-budget.js';
+import { probeCanonicalRouteAliases, type CanonicalRouteAlias } from '../route-aliases.js';
+import { routeInScope } from '../url/route-scope.js';
+import { decide, progressiveOrder, TEMPLATE_DECISION_TABLE, TEMPLATE_GROUPING_LIMITS, type TemplateGroupingLimits, type TemplateGroupsSelection, type UnfingerprintedReason } from './decisions.js';
 
 /**
  * Template grouping (#784, slice 0).
@@ -29,28 +29,6 @@ export const TEMPLATE_GROUPS_FILE = 'template-groups.json';
 
 /** Version of the fingerprint rules below; bump when they change. */
 export const TEMPLATE_FINGERPRINT_VERSION = 4;
-
-export const TEMPLATE_GROUPING_LIMITS = {
-	/**
-	 * Routes fetched at most; a larger inventory is fetched as an even spread.
-	 * `'all'` makes every inventory route a candidate (whole-site capture).
-	 */
-	maxRoutes: 1000 as number | 'all',
-	/**
-	 * Requests in flight at once. All routes share the entry origin, so this is
-	 * a per-origin limit, as in rendered inspection (#746); the source request
-	 * governor lowers it after a throttle.
-	 */
-	concurrency: SOURCE_REQUEST_GOVERNOR_DEFAULTS.concurrency as number,
-	requestTimeoutMs: 15_000,
-	/** Wall time for the whole pass; routes not fetched by then are left unfingerprinted. */
-	timeBudgetMs: 120_000,
-	maxDocumentBytes: SOURCE_DOCUMENT_MAX_BYTES,
-	/** Response bytes for the whole pass; no new fetch starts past it. */
-	maxTotalBytes: 256 * 1024 * 1024,
-} as const;
-
-export type TemplateGroupingLimits = { -readonly [ K in keyof typeof TEMPLATE_GROUPING_LIMITS ]: K extends 'maxRoutes' ? number | 'all' : number };
 
 /** Elements that carry no template structure. */
 const SKIPPED_ELEMENTS = new Set( [ 'script', 'style', 'noscript', 'template', 'svg', 'link', 'meta', 'br', 'wbr' ] );
@@ -265,18 +243,6 @@ export function templateFingerprint( html: string, documentUrl: string, normaliz
 	return { key: declaredIdentity ? digest( `adapter:${ declaredIdentity }` ) : digest( JSON.stringify( { version: TEMPLATE_FINGERPRINT_VERSION, skeleton, divergence } ) ), skeleton, divergence };
 }
 
-/** Why a route has no fingerprint. */
-export type UnfingerprintedReason =
-	| 'canonical_alias' // server canonical names a surviving inventory route
-	| 'not_sampled' // over `maxRoutes`
-	| 'time_budget' // the pass ran out of time before or while fetching it, throttle waits included
-	| 'byte_budget' // the pass ran out of response bytes before fetching it
-	| 'http_status' // non-2xx response
-	| 'not_html' // response is not text/html
-	| 'redirected' // the response is another route's document
-	| 'too_large' // over `maxDocumentBytes`
-	| 'fetch_failed'; // network, SSRF or scope refusal, decode error
-
 export interface TemplateGroup {
 	/** `t1`, `t2`, … in order of each group's first member in the inventory. */
 	id: string;
@@ -290,16 +256,6 @@ export interface TemplateGroup {
 	members: string[];
 	/** Members discovered by the capture frontier. */
 	frontierMembers?: string[];
-}
-
-export interface TemplateGroupsSelection {
-	mode: 'template-coverage' | 'discovery-order';
-	/** Route budget, entrypoint included; null when the whole inventory is captured. */
-	limit: number | null;
-	selected: number;
-	groupsRepresented: number;
-	/** Ids of groups with no selected member. */
-	groupsOmitted: string[];
 }
 
 export interface TemplateGroupsReport {
@@ -351,25 +307,6 @@ export interface TemplateGroupingInput {
 	canonicalAliasInventory?: readonly string[];
 }
 
-/**
- * Fetch order in which every prefix is an even spread: the entrypoint, then
- * the midpoints of ever smaller intervals of the rest, breadth first. A pass cut short by
- * its time budget still fingerprints routes from across the inventory.
- */
-export function progressiveOrder( length: number ): number[] {
-	if ( length <= 0 ) return [];
-	const order = [ 0 ];
-	const intervals: Array< [ number, number ] > = [ [ 1, length - 1 ] ];
-	for ( let index = 0; index < intervals.length; index++ ) {
-		const [ low, high ] = intervals[ index ]!;
-		if ( low > high ) continue;
-		const middle = ( low + high ) >> 1;
-		order.push( middle );
-		intervals.push( [ low, middle - 1 ], [ middle + 1, high ] );
-	}
-	return order;
-}
-
 type RouteOutcome = { fingerprint: TemplateFingerprint } | { reason: UnfingerprintedReason; httpStatus?: number };
 
 /** Fetch and fingerprint the inventory within `limits`, then group it. Never throws for a route; per-route problems are recorded. */
@@ -408,21 +345,19 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 	}
 
 	async function fingerprintRoute( url: string ): Promise< RouteOutcome > {
-		if ( deadline.signal.aborted ) return { reason: 'time_budget' };
-		if ( bytes >= limits.maxTotalBytes ) return { reason: 'byte_budget' };
+		const admission = decide( TEMPLATE_DECISION_TABLE.grouping.routeFetch, { deadlinePassed: deadline.signal.aborted, bytesSpent: bytes, maxTotalBytes: limits.maxTotalBytes } ).outcome;
+		if ( admission !== 'fetch' ) return { reason: admission };
 		let response;
 		try {
 			( { response } = await governor.run( () => request( url ), { signal: deadline.signal, onThrottle: () => throttleEvents++, attribution: { phase: 'template-groups', url } } ) );
 		} catch ( error ) {
-			if ( deadline.signal.aborted ) return { reason: 'time_budget' };
-			return { reason: error instanceof BodyTooLargeError ? 'too_large' : 'fetch_failed' };
+			return { reason: decide( TEMPLATE_DECISION_TABLE.grouping.routeFetchError, { deadlinePassed: deadline.signal.aborted, tooLarge: error instanceof BodyTooLargeError } ).outcome };
 		}
 		if ( input.canonicalAliasInventory ) responses.set( url, response );
 		bytes += response.body.length;
-		if ( response.status < 200 || response.status >= 300 ) return { reason: 'http_status', httpStatus: response.status };
 		const contentType = response.headers.get( 'content-type' ) ?? '';
-		if ( ! /^text\/html(?:;|$)/i.test( contentType ) ) return { reason: 'not_html' };
-		if ( isRouteDrift( response.finalUrl, url ) ) return { reason: 'redirected' };
+		const verdict = decide( TEMPLATE_DECISION_TABLE.grouping.routeResponse, { status: response.status, contentType, drifted: isRouteDrift( response.finalUrl, url ) } ).outcome;
+		if ( verdict !== 'fingerprint' ) return { reason: verdict, ...( verdict === 'http_status' ? { httpStatus: response.status } : {} ) };
 		try {
 			const charset = /charset\s*=\s*["']?([^;\s"']+)/i.exec( contentType )?.[ 1 ] ?? 'utf-8';
 			let decoder: TextDecoder;
@@ -527,79 +462,6 @@ export async function extendTemplateGroups( report: TemplateGroupsReport, input:
 	report.coverage.unfingerprinted -= resolved.length;
 	report.coverage.groups = report.groups.length;
 	report.coverage.singletons = report.groups.filter( group => group.size === 1 ).length;
-}
-
-/** One derivation unit: a whole template group, or one member-shape sub-cluster of it. */
-export interface TemplateClusterUnit {
-	id: string;
-	key: string;
-	representative: string;
-	size: number;
-	members: string[];
-	/** Template group id, when this unit is a member-shape sub-cluster of it. */
-	parent?: string;
-	/** Adapter-declared member shape shared by every member of the sub-cluster. */
-	shape?: string;
-}
-
-/**
- * Partition a template group by adapter-declared member shape (#1805). A
- * group whose shaped members span two or more shapes becomes one unit per
- * shape with at least two members, largest first (then first inventory
- * position); each keeps the group's representative when it has that shape,
- * else its first member in inventory order. Members of a singleton shape, and
- * members without a shape, are `unclustered`: no unit can derive them. A
- * group with at most one shape, or no `shapeOf`, is returned unchanged.
- */
-export function templateClusterUnits( group: Pick< TemplateGroup, 'id' | 'key' | 'representative' | 'size' | 'members' >, shapeOf?: ( url: string ) => string | undefined ): { units: TemplateClusterUnit[]; unclustered: string[] } {
-	const whole = { units: [ { id: group.id, key: group.key, representative: group.representative, size: group.size, members: group.members } ], unclustered: [] };
-	if ( ! shapeOf || group.size < 2 ) return whole;
-	const buckets = new Map< string, string[] >();
-	const unshaped: string[] = [];
-	for ( const url of group.members ) {
-		const shape = shapeOf( url );
-		if ( shape === undefined ) unshaped.push( url );
-		else buckets.set( shape, [ ...buckets.get( shape ) ?? [], url ] );
-	}
-	if ( buckets.size < 2 ) return whole;
-	const position = new Map( group.members.map( ( url, index ) => [ url, index ] ) );
-	const ordered = [ ...buckets ].sort( ( [ , a ], [ , b ] ) => b.length - a.length || position.get( a[ 0 ]! )! - position.get( b[ 0 ]! )! );
-	const units = ordered.filter( ( [ , members ] ) => members.length >= 2 ).map( ( [ shape, members ], index ) => ( {
-		id: `${ group.id }.${ index + 1 }`, key: group.key, parent: group.id, shape,
-		representative: members.includes( group.representative ) ? group.representative : members[ 0 ]!,
-		size: members.length, members,
-	} ) );
-	const clustered = new Set( units.flatMap( unit => unit.members ) );
-	return { units, unclustered: group.members.filter( url => ! clustered.has( url ) ) };
-}
-
-/**
- * Every group as the clusters route ranking should seed: shape sub-clusters
- * replace a partitioned group, and its unclustered members stand alone.
- */
-export function templateClusterRankingGroups( groups: readonly TemplateGroup[], shapeOf?: ( url: string ) => string | undefined ): Array< Pick< TemplateGroup, 'size' | 'representative' | 'members' > > {
-	return groups.flatMap( group => {
-		const { units, unclustered } = templateClusterUnits( group, shapeOf );
-		return [ ...units, ...unclustered.map( url => ( { size: 1, representative: url, members: [ url ] } ) ) ];
-	} );
-}
-
-/**
- * Representatives in the order the route budget should prefer them: larger
- * groups first (they stand for more routes), then inventory order.
- */
-export function templateRepresentatives( report: TemplateGroupsReport ): string[] {
-	return report.groups
-		.map( ( group, index ) => ( { group, index } ) )
-		.sort( ( a, b ) => b.group.size - a.group.size || a.index - b.index )
-		.map( ( { group } ) => group.representative );
-}
-
-/** Which groups a route selection covers. */
-export function templateSelectionCoverage( report: TemplateGroupsReport, selected: readonly string[], mode: TemplateGroupsSelection['mode'], limit: number | undefined ): TemplateGroupsSelection {
-	const kept = new Set( selected );
-	const omitted = report.groups.filter( group => ! group.members.some( url => kept.has( url ) ) ).map( group => group.id );
-	return { mode, limit: limit ?? null, selected: selected.length, groupsRepresented: report.groups.length - omitted.length, groupsOmitted: omitted };
 }
 
 /** Write the report next to `website/`; returns its path. */

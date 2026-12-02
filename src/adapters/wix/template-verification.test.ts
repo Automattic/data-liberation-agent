@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareDerivedWithCapture, deriveMemberDocument } from '../../lib/template-clusters.js';
+import { compareDerivedWithCapture, deriveMemberDocument } from '../../lib/template-grouping/transplant.js';
 import { capture } from './capture.js';
 import { wixAdapter } from './index.js';
 

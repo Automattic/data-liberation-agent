@@ -2,8 +2,8 @@ import { createServer, type Server } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { RouteTimeBudget } from './capture-time-budget.js';
-import { captureWebsite } from './capture.js';
+import { RouteTimeBudget } from '../capture-time-budget.js';
+import { captureWebsite } from '../capture.js';
 
 /**
  * #784: browser capture cost scales with templates, not pages. A neutral
