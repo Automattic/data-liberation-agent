@@ -115,7 +115,8 @@ const report = {
 		'No frozen fidelity reference or full-site/WordPress acceptance was synthesized.',
 	],
 };
-const path = process.argv.includes('--publish-report') ? 'artifacts/shopify-http/report.json' : join(root, 'projection-report.json');
+// The report stays with its uncommitted evidence root.
+const path = join(root, 'projection-report.json');
 writeFileSync(path, JSON.stringify(report, null, 2) + '\n');
 console.log(JSON.stringify({ report: path, captureMs: report.captureMs, projectedRegions: report.projectedRegions, partialParents: report.partialParents,
 	comparisons: comparisons.map(row => ({ path: row.path, width: row.width, text: row.mainTextEqual, delta: row.heightDelta, pixels: row.pixels.ratio, before: row.before })),

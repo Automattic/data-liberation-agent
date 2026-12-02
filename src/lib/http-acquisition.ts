@@ -146,9 +146,9 @@ export async function acquireHttpDocuments( options: HttpAcquisitionOptions, dep
 	} );
 	let resources: { manifestPath: string; captured: number; failures: number } | undefined;
 	if ( options.collectAssets ) {
-		const { CapturedResourceStore } = await import( './screenshot/resource-capture.js' );
+		const { CapturedResourceStore, resourceRequestHeaders } = await import( './screenshot/resource-capture.js' );
 		const store = new CapturedResourceStore( options.outputDir, options.url, async ( url, maxBytes, timeoutMs ) => {
-			const response = await dependencies.fetch( url, { maxBytes, timeoutMs, headersForOrigin: requestOrigin => requestOrigin === origin ? variants[ 0 ]!.headers : undefined } );
+			const response = await dependencies.fetch( url, { maxBytes, timeoutMs, headers: resourceRequestHeaders( url ), headersForOrigin: requestOrigin => requestOrigin === origin ? variants[ 0 ]!.headers : undefined } );
 			const contentType = response.headers.get( 'content-type' ) ?? '';
 			if ( ! /^text\/css(?:;|$)/i.test( contentType ) ) return response;
 			const charset = /charset\s*=\s*["']?([^;\s"']+)/i.exec( contentType )?.[ 1 ] ?? 'utf-8';

@@ -5,7 +5,7 @@ import { bloggerLabel, bloggerStructuredContent, feedBodyEquivalent, feedMemberD
 import { structuredContentIndex } from '../../lib/content-index.js';
 import type { BloggerFeedEntry } from './feed.js';
 import { deriveTemplateClusterMembers, groupInventoryTemplates } from '../../lib/capture.js';
-import { TEMPLATE_GROUPING_LIMITS, TEMPLATE_GROUPS_SCHEMA, templateFingerprint } from '../../lib/template-groups.js';
+import { TEMPLATE_GROUPING_LIMITS, TEMPLATE_GROUPS_SCHEMA, templateFingerprint } from '../../lib/template-grouping/index.js';
 import { SourceRequestGovernors } from '../../lib/source-request-governor.js';
 import * as fetching from '../../lib/media-fetch/safe-fetch.js';
 import { exportWebsiteCapture } from '../../lib/capture-export.js';

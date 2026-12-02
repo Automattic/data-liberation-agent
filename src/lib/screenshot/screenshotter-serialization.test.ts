@@ -450,7 +450,8 @@ describe('capturePageHtml stylesheet serialization', () => {
         document.body.insertAdjacentHTML('beforeend',
           '<div class="overlay" id="viewer-1" role="dialog"><div class="stage"></div><button aria-label="Close">x</button></div>' +
           '<div class="faded" id="backdrop-1"><p>Faded</p></div>' +
-          '<div id="toast" style="position:fixed;top:0">Shown</div>');
+          '<div id="toast" style="position:fixed;top:0">Shown</div>' +
+          '<img id="pixel" style="display:none" alt="">');
       });
       const liveBefore = await page.evaluate(() => document.body.innerHTML);
       const diagnostics: Array<{ code: string; reason: string }> = [];
@@ -459,6 +460,8 @@ describe('capturePageHtml stylesheet serialization', () => {
       // Declared by the server, or rendered now: content, kept.
       expect(html('#declared')).toHaveLength(1);
       expect(html('#toast').text()).toBe('Shown');
+      // A childless hidden node is no overlay shell; source cleanup owns it.
+      expect(html('#pixel')).toHaveLength(1);
       expect(html('main p').text()).toBe('Body');
       expect(diagnostics.filter(entry => entry.code === 'runtime_hidden_overlay_omitted').map(entry => entry.reason)).toEqual([
         expect.stringContaining('div#viewer-1'),

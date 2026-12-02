@@ -15,6 +15,112 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.43.8] - 2026-12-02
+
+### Changed
+- one template-grouping model with an explicit decision table
+
+## [0.43.7] - 2026-12-02
+
+### Changed
+- move WordPress-origin checks behind the platform adapter
+
+## [0.43.6] - 2026-12-02
+
+### Changed
+- split the fluid-baseline, interaction and dynamic-content callbacks
+
+## [0.43.5] - 2026-12-01
+
+### Fixed
+- Shopify catalog images lose the export budget to extra page renditions (499 → 306 kept on kafesia.com)
+- re-pin reference digests over files the media stage rewrites
+- alias a redirected route in its middle profile too
+
+## [0.43.4] - 2026-12-01
+
+### Changed
+- Verify Wix blog-post clusters across runtime hydration state
+
+## [0.43.3] - 2026-12-01
+
+### Changed
+- collect site-analysis facts in-browser and decide in Node
+
+## [0.43.2] - 2026-12-01
+
+### Changed
+- split the last oversized page-helpers and fluid-capture callbacks
+
+## [0.43.1] - 2026-12-01
+
+### Changed
+- collect chrome-reuse facts in-browser and decide in Node
+
+## [0.43.0] - 2026-12-01
+
+### Added
+- add --json result and --progress=json NDJSON events for host integrations
+
+### Changed
+- collect fluid-capture facts in-browser and decide in Node
+
+## [0.42.4] - 2026-12-01
+
+### Changed
+- Find the built route worker from the capture-engine bundle
+
+## [0.42.3] - 2026-12-01
+
+### Changed
+- collect baseline-step facts in-browser and decide in Node
+
+## [0.42.2] - 2026-12-01
+
+### Changed
+- collect section facts in-browser and decide in Node
+
+## [0.42.1] - 2026-12-01
+
+### Changed
+- collect selectable-set facts in-browser and decide in Node
+
+## [0.42.0] - 2026-12-01
+
+### Added
+- record the producer release and capture options in capture-receipt.json
+
+### Changed
+- collect dynamic-content facts in-browser and decide in Node
+
+### Fixed
+- read package metadata at runtime so releases stay reproducible
+
+## [0.41.37] - 2026-12-01
+
+### Changed
+- Mark generated term archives in the content index
+
+## [0.41.36] - 2026-12-01
+
+### Changed
+- collect page facts in-browser and decide in Node
+
+## [0.41.35] - 2026-12-01
+
+### Changed
+- Drop empty inline-hidden runtime containers from exported pages so shared chrome matches across routes
+
+## [0.41.34] - 2026-11-30
+
+### Fixed
+- fetch crawler render dependencies with a browser identity
+
+## [0.41.33] - 2026-11-30
+
+### Fixed
+- add 404/410 and 5xx guidance to homepage capture failures
+
 ## [0.41.32] - 2026-11-30
 
 ### Changed

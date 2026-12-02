@@ -20,7 +20,7 @@ import {
 } from './check.js';
 import type { LayoutObservation } from './score.js';
 import { createReferenceCollector } from './reference.js';
-import { restoreRuntimeEmoji } from '../screenshot/runtime-emoji.js';
+import { restoreRuntimeEmoji } from '../../adapters/wordpress-origin/runtime-emoji.js';
 // This suite exercises the retained live drift diagnostic; frozen stages have real-browser coverage in reference.test.ts.
 const checkFidelity = ( options: Parameters<typeof checkLiveFidelity>[0] ) => checkLiveFidelity( { ...options, stage: 'drift' } );
 

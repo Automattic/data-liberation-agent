@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as fetching from './media-fetch/safe-fetch.js';
 import { enqueueMedia } from './media-queue.js';
+import { digest, readReferenceArtifact } from './fidelity/reference.js';
 // The job runs through the package entry, as library callers of `captureWebsite` run it.
 import { readMediaQueue, runMediaQueue } from '../index.js';
 
@@ -77,5 +78,34 @@ describe( 'media queue job', () => {
 		const report = await runMediaQueue( outputDir );
 		expect( second.mock.calls.map( ( [ url ] ) => String( url ) ).sort() ).toEqual( [ urls[ 1 ], urls[ 2 ] ] );
 		expect( report ).toMatchObject( { total: 4, done: 4, pending: 0, failed: 0, downloaded: 2 } );
+	} );
+
+	it( 'carries reference pins forward over the receipt and HTML it rewrites, and only those bytes', async () => {
+		const url = 'https://cdn.example/img/AVvXsE=s0';
+		enqueueMedia( outputDir, [ url, 'https://cdn.example/a/broken.png' ] );
+		const provisional = readMediaQueue( outputDir ).entries[ 0 ]!.path;
+		writeFileSync( join( outputDir, 'website', 'index.html' ), `<img src="/${ provisional }">` );
+		writeFileSync( join( outputDir, 'website', 'other.html' ), '<p>untouched</p>' );
+		const pin = ( path: string ) => ( { path, sha256: digest( readFileSync( join( outputDir, path ) ) ) } );
+		const receipt = pin( 'capture-receipt.json' );
+		const [ index, other ] = [ pin( 'website/index.html' ), pin( 'website/other.html' ) ];
+		writeFileSync( join( outputDir, 'reference-stage.json' ), JSON.stringify( { schema: 'blocks-engine-capture/reference-stage/v1', status: 'pending', receipt } ) );
+		writeFileSync( join( outputDir, 'fidelity-reference.json' ), JSON.stringify( { receipt, capture: [ index, other ] } ) );
+		vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async requested => String( requested ).endsWith( '.png' )
+			? response( String( requested ), 404 ) : response( String( requested ), 200, { 'content-type': 'image/png' } ) );
+		await runMediaQueue( outputDir, { maxAttempts: 1 } );
+
+		const stage = JSON.parse( readFileSync( join( outputDir, 'reference-stage.json' ), 'utf8' ) );
+		const manifest = JSON.parse( readFileSync( join( outputDir, 'fidelity-reference.json' ), 'utf8' ) );
+		for ( const artifact of [ stage.receipt, manifest.receipt, ...manifest.capture ] ) expect( () => readReferenceArtifact( outputDir, artifact ) ).not.toThrow();
+		expect( manifest.capture[ 1 ] ).toEqual( other );
+
+		// A pin that no longer held the replaced bytes stays as it was.
+		writeFileSync( join( outputDir, 'capture-receipt.json' ), '{"tampered":true}' );
+		const tampered = readFileSync( join( outputDir, 'reference-stage.json' ), 'utf8' );
+		vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async requested => response( String( requested ), 404 ) );
+		await runMediaQueue( outputDir, { maxAttempts: 1 } );
+		expect( readFileSync( join( outputDir, 'reference-stage.json' ), 'utf8' ) ).toBe( tampered );
+		expect( () => readReferenceArtifact( outputDir, JSON.parse( tampered ).receipt ) ).toThrow( 'Reference digest mismatch: capture-receipt.json' );
 	} );
 } );

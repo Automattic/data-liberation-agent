@@ -138,6 +138,22 @@ function entrypointAbsenceReason(
 	return cause && originContext.length ? `${ cause } (source origin: ${ originContext.join( '; ' ) })` : cause;
 }
 
+/**
+ * The capture holds no single rendered page for the source URL, so there is
+ * nothing to import. The message carries the recorded cause; `code` and
+ * `evidence` let the CLI report it as a machine-readable error.
+ */
+export class EntrypointNotCapturedError extends Error {
+	readonly code = 'entrypoint_not_captured';
+	readonly evidence: { sourceUrl: string };
+
+	constructor( message: string, sourceUrl: string ) {
+		super( message );
+		this.name = 'EntrypointNotCapturedError';
+		this.evidence = { sourceUrl };
+	}
+}
+
 function entrypointAbsenceCause(
 	sourceUrl: string,
 	sourceIdentity: string,
@@ -154,6 +170,10 @@ function entrypointAbsenceCause(
 			return `${ failure }. The page needs a login; send the published public URL or an export of the site.`;
 		if ( /\bHTTP 403\b/.test( recorded.reason ) )
 			return `${ failure }. The site refused the request; send a publicly accessible URL or an export.`;
+		if ( /\bHTTP (?:404|410)\b/.test( recorded.reason ) )
+			return `${ failure }. The page does not exist; check the URL or send the site's current homepage address.`;
+		if ( /\bHTTP 5\d\d\b/.test( recorded.reason ) )
+			return `${ failure }. The site's server failed; retry later or send an export.`;
 		const nonHtml = /Not an HTML document \(([^)]+)\)/.exec( recorded.reason );
 		if ( nonHtml )
 			return `${ failure }. The URL returns ${ nonHtml[ 1 ] }, not a web page; send the address of the site's HTML homepage.`;
@@ -217,7 +237,7 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 				routeDiagnostics
 			)
 			: undefined;
-		throw new Error( absence ?? `Capture does not identify one rendered homepage for the source URL: ${ sourceUrl }` );
+		throw new EntrypointNotCapturedError( absence ?? `Capture does not identify one rendered homepage for the source URL: ${ sourceUrl }`, sourceUrl ); // failure-class: operational
 	}
 	const entrypointUrl = entrypointCandidates[ 0 ].url;
 	const originRootCaptured = capturedOriginRoot( capturedEntries.map( ( entry ) => entry.url ), new URL( sourceUrl ).origin );

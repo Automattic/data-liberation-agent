@@ -1,0 +1,458 @@
+// src/lib/fidelity/page-facts.ts
+//
+// In-page collectors for one observation. Each function is serialized into
+// the observed page by page.evaluate, so it must stay self-contained: no
+// imported values or outer bindings. They read only what has to be read
+// from the live document — geometry, computed style, painted ranges, font
+// checks, fetched bytes, scroll and click responses — and return plain
+// facts. Every decision over those facts is in measure-decisions.ts.
+//
+import type {
+	AnimationFact,
+	BackgroundFact,
+	DocumentFacts,
+	ImageFact,
+	ImageHashFact,
+	PageFacts,
+	TextNodeFact,
+	TypographyFact,
+} from './measure-decisions.js';
+
+type NameShim = typeof globalThis & { __name?: ( fn: unknown ) => unknown };
+
+/**
+ * Read the page's measurable facts at rest. Geometry has a resting-layout
+ * precondition, not a wall-clock phase: empty keyframes expose authored styles
+ * (including static transforms), while a finite fade-in is read at its terminal
+ * keyframe because its authored style may be the entrance start pose.
+ * Decorative infinite/view motion stays at authored rest, without changing
+ * play state, timeline bindings or the motion evidence collected after.
+ */
+export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: boolean } ): Promise< PageFacts > {
+	if ( typeof ( globalThis as NameShim ).__name === 'undefined' ) ( globalThis as NameShim ).__name = fn => fn;
+	// Candidates the element itself declared, not the one file the viewport
+	// happened to load; parsed outside the page for img and picture sources.
+	const renditionSrcsets = ( image: HTMLImageElement ): string[] => {
+		const values = [ image.getAttribute( 'srcset' ) ?? '', image.getAttribute( 'data-srcset' ) ?? '' ];
+		for ( const source of image.closest( 'picture' )?.querySelectorAll( 'source' ) ?? [] ) {
+			values.push( source.getAttribute( 'srcset' ) ?? '', source.getAttribute( 'data-srcset' ) ?? '' );
+		}
+		return values;
+	};
+	const semanticRole = ( image: HTMLImageElement ): string => {
+		const parts: string[] = [];
+		for ( let element: Element | null = image; element; element = element.parentElement ) {
+			if ( element !== image && ! element.matches( 'dialog,[role],nav,main,header,footer,figure,section[aria-label]' ) ) continue;
+			parts.push( `${ element.getAttribute( 'role' ) || element.tagName.toLowerCase() }:${ element.getAttribute( 'aria-label' ) || element.getAttribute( 'alt' ) || '' }` );
+		}
+		return parts.join( '/' );
+	};
+	const horizontallyVisible = ( element: Element ): boolean => {
+		const rect = element.getBoundingClientRect();
+		let left = Math.max( 0, rect.left ), right = Math.min( window.innerWidth, rect.right );
+		for ( let parent = element.parentElement; parent && left < right; parent = parent.parentElement ) {
+			if ( ! /^(auto|scroll|hidden|clip)$/.test( getComputedStyle( parent ).overflowX ) ) continue;
+			const box = parent.getBoundingClientRect();
+			left = Math.max( left, box.left + parent.clientLeft );
+			right = Math.min( right, box.left + parent.clientLeft + parent.clientWidth );
+		}
+		return left < right;
+	};
+	const box = ( rect: DOMRect ) => ( { x: rect.x, y: rect.y, width: rect.width, height: rect.height } );
+	// One rendered-range proof serves both text accounting and typography.
+	// Rectangular clips can remove every glyph without changing innerText or
+	// its layout ranges. Unknown shapes stay conservative, and a partly
+	// intersecting run remains content rather than being trimmed by label.
+	const paintedText = () => {
+		const typography: TypographyFact[] = [];
+		const context = document.createElement( 'canvas' ).getContext( '2d' );
+		const paintStyles = new WeakMap< Element, CSSStyleDeclaration >();
+		const paintStyle = ( element: Element ) => {
+			let style = paintStyles.get( element );
+			if ( ! style ) { style = getComputedStyle( element ); paintStyles.set( element, style ); }
+			return style;
+		};
+		const rectangularClip = ( element: Element, style: CSSStyleDeclaration, value: string, inset: boolean ) => {
+			const match = value.match( inset ? /^inset\(([^()]*)\)$/ : /^rect\(([^()]*)\)$/ );
+			if ( ! match ) return null;
+			const parts = match[ 1 ].split( /\s+round\s+/ )[ 0 ].trim().split( /[\s,]+/ );
+			if ( inset && ( parts.length < 1 || parts.length > 4 ) || ! inset && parts.length !== 4 ) return null;
+			const rect = element.getBoundingClientRect();
+			const dimension = ( axis: 'width' | 'height' ) => {
+				const base = Number.parseFloat( style[ axis ] );
+				const edges = axis === 'width' ? [ 'Left', 'Right' ] : [ 'Top', 'Bottom' ];
+				return Number.isFinite( base ) ? base + ( style.boxSizing === 'border-box' ? 0 : edges.reduce( ( sum, edge ) => sum + Number.parseFloat( style.getPropertyValue( `padding-${ edge.toLowerCase() }` ) || '0' ) + Number.parseFloat( style.getPropertyValue( `border-${ edge.toLowerCase() }-width` ) || '0' ), 0 ) ) : rect[ axis ];
+			};
+			const width = dimension( 'width' ), height = dimension( 'height' );
+			const length = ( token: string, size: number, auto: number ): number => {
+				if ( token === 'auto' && ! inset ) return auto;
+				if ( ! /^[-+]?(?:\d*\.)?\d+(?:px|%)?$/.test( token ) ) return NaN;
+				return Number.parseFloat( token ) * ( token.endsWith( '%' ) ? size / 100 : 1 );
+			};
+			const expanded = inset ? [ parts[ 0 ], parts[ 1 ] ?? parts[ 0 ], parts[ 2 ] ?? parts[ 0 ], parts[ 3 ] ?? parts[ 1 ] ?? parts[ 0 ] ] : parts;
+			const top = length( expanded[ 0 ], height, 0 ), right = length( expanded[ 1 ], width, width ), bottom = length( expanded[ 2 ], height, height ), left = length( expanded[ 3 ], width, 0 );
+			if ( [ width, height, top, right, bottom, left ].some( number => ! Number.isFinite( number ) ) ) return null;
+			const local = { left, right: inset ? width - right : right, top, bottom: inset ? height - bottom : bottom };
+			if ( local.right <= local.left || local.bottom <= local.top ) return { left: 0, right: 0, top: 0, bottom: 0 };
+			// A nonempty rotated/reflected clip needs polygon intersection. Keep
+			// it as an unknown instead of rejecting potentially painted glyphs.
+			for ( let ancestor: Element | null = element; ancestor; ancestor = ancestor.parentElement ) {
+				const ancestorStyle = paintStyle( ancestor );
+				const matrix = new DOMMatrixReadOnly( ancestorStyle.transform === 'none' ? undefined : ancestorStyle.transform );
+				if ( ! matrix.is2D || matrix.b || matrix.c || matrix.a <= 0 || matrix.d <= 0 || ! [ 'none', '0deg' ].includes( ancestorStyle.rotate ) || ancestorStyle.scale.includes( '-' ) ) return null;
+			}
+			return { left: rect.left + local.left * rect.width / ( width || 1 ), right: rect.left + local.right * rect.width / ( width || 1 ), top: rect.top + local.top * rect.height / ( height || 1 ), bottom: rect.top + local.bottom * rect.height / ( height || 1 ) };
+		};
+		const isDocumentRootBox = ( element: Element ) => element === document.body || element === document.documentElement
+			|| element.hasAttribute( 'data-blocks-engine-capture-document-scope' );
+		const paintedTextRects = ( range: Range, parent: Element, collapsedWhitespace = false ) => {
+			const style = paintStyle( parent );
+			if ( Number.parseFloat( style.fontSize ) === 0 || [ 'hidden', 'collapse' ].includes( style.visibility ) ) return [];
+			const ranges = [ ...range.getClientRects() ];
+			// Collapsed wrapping spaces can have no range box at all. Their
+			// enclosing flow still separates words, subject to the same clips.
+			if ( collapsedWhitespace && ranges.every( rect => rect.width === 0 && rect.height === 0 ) ) ranges.splice( 0, ranges.length, parent.getBoundingClientRect() );
+			return ranges.filter( rect => {
+				if ( rect.height <= 0 || rect.width < 0 || ! collapsedWhitespace && rect.width === 0 ) return false;
+				let left = rect.left, right = rect.right, top = rect.top, bottom = rect.bottom;
+				for ( let ancestor: Element | null = parent; ancestor; ancestor = ancestor.parentElement ) {
+					const ancestorStyle = paintStyle( ancestor );
+					if ( ancestorStyle.display === 'none' ) return false;
+					// A fully transparent ancestor (a closed fade-out drawer) paints
+					// none of its text; reveal motion is settled before observation.
+					if ( Number.parseFloat( ancestorStyle.opacity ) === 0 ) return false;
+					if ( ancestorStyle.display === 'contents' ) continue;
+					const ancestorBox = ancestor.getBoundingClientRect();
+					if ( ! isDocumentRootBox( ancestor ) ) {
+						if ( [ 'hidden', 'clip' ].includes( ancestorStyle.overflowX ) ) { left = Math.max( left, ancestorBox.left ); right = Math.min( right, ancestorBox.right ); }
+						if ( [ 'hidden', 'clip' ].includes( ancestorStyle.overflowY ) ) { top = Math.max( top, ancestorBox.top ); bottom = Math.min( bottom, ancestorBox.bottom ); }
+					}
+					const clips = [ rectangularClip( ancestor, ancestorStyle, ancestorStyle.clipPath, true ) ];
+					if ( [ 'absolute', 'fixed' ].includes( ancestorStyle.position ) ) clips.push( rectangularClip( ancestor, ancestorStyle, ancestorStyle.clip, false ) );
+					for ( const clip of clips ) {
+						if ( ! clip ) continue;
+						if ( clip.right <= clip.left || clip.bottom <= clip.top ) return false;
+						left = Math.max( left, clip.left ); right = Math.min( right, clip.right ); top = Math.max( top, clip.top ); bottom = Math.min( bottom, clip.bottom );
+					}
+					if ( bottom <= top || ( collapsedWhitespace ? right < left : right <= left ) ) return false;
+				}
+				// The viewport cannot scroll before the document's scroll origin,
+				// so text wholly above it, or wholly before its inline start, is
+				// never painted on screen: the classic `left:-999px` skip link.
+				const rtl = getComputedStyle( document.scrollingElement ?? document.documentElement ).direction === 'rtl';
+				if ( bottom + scrollY <= 0 ) return false;
+				if ( rtl ? left + scrollX >= document.documentElement.clientWidth : right + scrollX <= 0 ) return false;
+				return true;
+			} );
+		};
+		// Canonicalize painted inline flow, not DOM serialization boundaries.
+		// Keep raw whitespace until the complete run is assembled; comments and
+		// equivalent inline wrappers add no glyphs, while blocks/replaced boxes,
+		// positioning and style changes must remain separate observations.
+		const styleProperties = [ 'fontFamily', 'fontStyle', 'fontWeight', 'fontSize', 'lineHeight', 'letterSpacing',
+			'fontStretch', 'fontVariant', 'fontFeatureSettings', 'fontVariationSettings', 'fontKerning',
+			'whiteSpace', 'textTransform', 'wordSpacing', 'direction', 'writingMode', 'verticalAlign',
+			'color', 'textDecorationLine', 'textDecorationStyle', 'textDecorationColor' ] as const;
+		let run: { text: string; style: CSSStyleDeclaration; signature: string; first: DOMRect; last: DOMRect; width: number } | undefined;
+		const flush = () => {
+			if ( ! run ) return;
+			const { style, width, first } = run;
+			const text = run.text.replace( /\s+/g, ' ' ).trim();
+			run = undefined;
+			if ( ! text || typography.length >= 120 ) return;
+			const font = `${ style.fontStyle } ${ style.fontWeight } ${ style.fontSize } ${ style.fontFamily }`;
+			// Keep quoted commas inside a family name; query this document, not
+			// the host's installed-font inventory or the entire fallback stack.
+			const primary = style.fontFamily.match( /^(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,])+/ )?.[ 0 ].trim() ?? style.fontFamily;
+			if ( context ) context.font = font;
+			typography.push( {
+				key: text.slice( 0, 120 ), fontFamily: style.fontFamily, fontWeight: style.fontWeight, fontSize: style.fontSize,
+				lineHeight: style.lineHeight, letterSpacing: style.letterSpacing, advance: context?.measureText( text ).width ?? width,
+				primaryLoaded: document.fonts.check( `${ style.fontStyle } ${ style.fontWeight } ${ style.fontSize } ${ primary }`, text ),
+				fontLoaded: document.fonts.check( font, text ), top: first.top, left: first.left,
+			} );
+		};
+		const visit = ( node: Node ) => {
+			if ( typography.length >= 120 || node.nodeType === Node.COMMENT_NODE ) return;
+			if ( node instanceof Element ) {
+				const style = getComputedStyle( node );
+				if ( node.matches( 'script,style,noscript,template' ) || style.display === 'none' ) {
+					flush();
+					return;
+				}
+				const inline = ( style.display === 'inline' || style.display === 'contents' ) &&
+					style.position === 'static' && style.cssFloat === 'none' && style.transform === 'none' &&
+					style.translate === 'none' && style.rotate === 'none' && style.scale === 'none' &&
+					[ style.marginLeft, style.marginRight, style.paddingLeft, style.paddingRight, style.borderLeftWidth, style.borderRightWidth ]
+						.every( value => Number.parseFloat( value ) === 0 );
+				const boundary = ! inline || ! node.childNodes.length;
+				if ( boundary ) flush();
+				for ( const child of node.childNodes ) visit( child );
+				if ( boundary ) flush();
+				return;
+			}
+			const parent = node.parentElement;
+			if ( node.nodeType !== Node.TEXT_NODE || ! parent || ! node.textContent ) return;
+			const range = document.createRange();
+			range.selectNodeContents( node );
+			const rect = range.getBoundingClientRect();
+			const style = getComputedStyle( parent );
+			const signature = JSON.stringify( styleProperties.map( property => style[ property ] ) );
+			const painted = paintedTextRects( range, parent, /^\s+$/.test( node.textContent ) );
+			// A collapsed inter-word space at a soft wrap has no painted width,
+			// but still separates words in the canonical text of this flow.
+			if ( rect.width === 0 && /^\s+$/.test( node.textContent ) && painted.length ) {
+				if ( run?.signature === signature ) run.text += node.textContent;
+				else flush();
+				return;
+			}
+			if ( rect.width <= 0 || rect.height <= 0 || ! painted.length || style.display === 'none' || style.visibility === 'hidden' ) {
+				flush();
+				return;
+			}
+			const rects = [ ...range.getClientRects() ].filter( part => part.width > 0 && part.height > 0 );
+			const first = rects[ 0 ] ?? rect;
+			const last = rects.at( -1 ) ?? rect;
+			const adjacent = ! run || ( style.writingMode === 'horizontal-tb' && style.direction === 'ltr' &&
+				( Math.abs( first.y - run.last.y ) < 1 ? Math.abs( first.left - run.last.right ) <= 2 :
+					first.y > run.last.y && first.y - run.last.y <= ( Number.parseFloat( style.lineHeight ) || rect.height * 1.2 ) + 2 ) );
+			if ( run && ( run.signature !== signature || ! adjacent ) ) flush();
+			if ( run ) { run.text += node.textContent; run.last = last; run.width += rect.width; }
+			else run = { text: node.textContent, style, signature, first, last, width: rect.width };
+		};
+		visit( document.body );
+		flush();
+		// @font-face sources, so local()-only fallback faces can be told apart.
+		const fontFaceRules: PageFacts[ 'fontFaceRules' ] = [];
+		const collectFaces = ( rules: CSSRuleList ) => {
+			for ( const rule of rules ) {
+				if ( rule instanceof CSSFontFaceRule ) fontFaceRules.push( { family: rule.style.getPropertyValue( 'font-family' ), src: rule.style.getPropertyValue( 'src' ) } );
+				else if ( 'cssRules' in rule ) collectFaces( ( rule as CSSGroupingRule ).cssRules );
+			}
+		};
+		for ( const sheet of document.styleSheets ) {
+			try { collectFaces( sheet.cssRules ); } catch { /* cross-origin sheet: its faces stay unproven */ }
+		}
+		const fontFaces = [ ...document.fonts ].map( face => ( { family: face.family, status: face.status } ) );
+		// Painted text is read in the same rest pose as typography: a running
+		// marquee would otherwise clip a different item on each side.
+		const textNodes: TextNodeFact[] = [];
+		const closedSelect = ( element: Element ): element is HTMLSelectElement =>
+			element instanceof HTMLSelectElement && ! element.multiple && element.size <= 1;
+		const textWalker = document.createTreeWalker( document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT );
+		let candidateText: Node | null;
+		while ( ( candidateText = textWalker.nextNode() ) ) {
+			// Chromium includes every option in innerText even though a closed
+			// select paints only its selected label: one stream entry, without
+			// mutating the control or its live selection.
+			if ( candidateText instanceof Element ) {
+				if ( closedSelect( candidateText ) && candidateText.getClientRects().length && getComputedStyle( candidateText ).visibility !== 'hidden' ) {
+					textNodes.push( { text: candidateText.innerText, clipped: false, replacement: candidateText.selectedOptions[ 0 ]?.label ?? '' } );
+				}
+				continue;
+			}
+			const select = candidateText.parentElement?.closest( 'select' );
+			if ( select && closedSelect( select ) ) continue;
+			const value = candidateText.textContent ?? '';
+			if ( ! value.trim() || candidateText.parentElement?.closest( 'script,style,noscript,template' ) ) continue;
+			const range = document.createRange(); range.selectNodeContents( candidateText );
+			if ( ! range.getClientRects().length ) continue;
+			const parent = candidateText.parentElement;
+			if ( ! parent || getComputedStyle( parent ).visibility === 'hidden' ) continue;
+			const painted = paintedTextRects( range, parent ).length > 0;
+			// innerText reports the case text-transform renders, so a node must
+			// be found in that case; capitalization follows the browser's own
+			// word boundaries, so a capitalized node is found without regard to case.
+			const transform = getComputedStyle( parent ).textTransform;
+			const lang = parent.closest( '[lang]' )?.getAttribute( 'lang' ) || undefined;
+			const rendered = transform === 'uppercase' ? value.toLocaleUpperCase( lang ) : transform === 'lowercase' ? value.toLocaleLowerCase( lang ) : value;
+			textNodes.push( { text: rendered.length === value.length ? rendered : value, clipped: ! painted, caseless: transform === 'capitalize' } );
+		}
+		return { typography, fontFaceRules, fontFaces, textNodes };
+	};
+	const effects = document.getAnimations().flatMap( animation =>
+		animation.effect instanceof KeyframeEffect ? [ { animation, effect: animation.effect, frames: animation.effect.getKeyframes() } ] : [] );
+	const atRest = ( () => {
+		try {
+			for ( const { animation, effect, frames } of effects ) {
+				const first = frames[ 0 ], last = frames.at( -1 );
+				const entrance = effect.getTiming().iterations !== Infinity && effect.getComputedTiming().endTime !== Infinity &&
+					animation.timeline instanceof DocumentTimeline &&
+					first?.opacity !== undefined && last?.opacity !== undefined && Number( first.opacity ) < Number( last.opacity ) && Number( last.opacity ) === 1;
+				effect.setKeyframes( entrance ? [ { ...last, offset: 0 }, { ...last, offset: 1 } ] : [] );
+			}
+			// The painted image is the content box. Padding and borders are the
+			// element's frame, which a copy may legitimately move to a wrapper.
+			const images: ImageFact[] = [ ...document.querySelectorAll< HTMLImageElement >( 'img' ) ].map( image => {
+				const rect = image.getBoundingClientRect(), style = getComputedStyle( image );
+				const left = parseFloat( style.paddingLeft ) + parseFloat( style.borderLeftWidth );
+				const top = parseFloat( style.paddingTop ) + parseFloat( style.borderTopWidth );
+				const right = parseFloat( style.paddingRight ) + parseFloat( style.borderRightWidth );
+				const bottom = parseFloat( style.paddingBottom ) + parseFloat( style.borderBottomWidth );
+				return {
+					...box( new DOMRect( rect.x + left, rect.y + top, Math.max( 0, rect.width - left - right ), Math.max( 0, rect.height - top - bottom ) ) ),
+					src: image.currentSrc || image.getAttribute( 'src' ) || '',
+					role: semanticRole( image ),
+					decoded: image.complete && image.naturalWidth > 0,
+					srcsets: renditionSrcsets( image ),
+					hidden: style.visibility === 'hidden' || ! horizontallyVisible( image ),
+				};
+			} );
+			const backgrounds: BackgroundFact[] = [];
+			for ( const element of document.querySelectorAll( '*' ) ) {
+				const style = getComputedStyle( element );
+				if ( style.backgroundImage === 'none' ) continue;
+				backgrounds.push( { ...box( element.getBoundingClientRect() ), backgroundImage: style.backgroundImage,
+					hidden: style.visibility === 'hidden' || ! horizontallyVisible( element ) } );
+			}
+			return { images, backgrounds, ...paintedText() };
+		} finally {
+			for ( const { effect, frames } of effects ) effect.setKeyframes( frames );
+		}
+	} )();
+
+
+	// Animation names are not identities. Removing an earlier same-name effect
+	// must not make a still-paused sibling look scroll-responsive.
+	const identities = new Map< Animation, number >();
+	const animationFacts = (): AnimationFact[] => document.getAnimations()
+		.filter( animation => animation.effect?.getComputedTiming().iterations !== Infinity )
+		.flatMap( animation => {
+			const name = ( animation as Animation & { animationName?: string } ).animationName;
+			if ( ! name || name === 'none' ) return [];
+			if ( ! identities.has( animation ) ) identities.set( animation, identities.size );
+			return [ { key: identities.get( animation )!, name, time: animation.currentTime?.toString() ?? 'null', state: animation.playState, clock: animation.timeline === document.timeline } ];
+		} );
+	const animationsBefore = animationFacts();
+	let animationsAfter: AnimationFact[] | null = null;
+	if ( ! skipScrollProbe ) {
+		const originalScroll = { x: scrollX, y: scrollY };
+		const root = document.documentElement;
+		const scrollBehavior = root.style.scrollBehavior;
+		root.style.scrollBehavior = 'auto';
+		window.scrollTo( 0, Math.min( document.documentElement.scrollHeight - innerHeight, innerHeight * 1.5 ) );
+		await new Promise( resolve => requestAnimationFrame( () => requestAnimationFrame( resolve ) ) );
+		await new Promise( resolve => setTimeout( resolve, 250 ) );
+		animationsAfter = animationFacts();
+		window.scrollTo( originalScroll.x, originalScroll.y );
+		root.style.scrollBehavior = scrollBehavior;
+	}
+	// A link a reader can see: it has a box and is not hidden.
+	const links = [ ...document.querySelectorAll< HTMLAnchorElement >( 'a[href]' ) ].map( link => {
+		const style = getComputedStyle( link );
+		return { href: link.getAttribute( 'href' ) ?? '', rendered: link.getClientRects().length > 0 && style.display !== 'none' && style.visibility !== 'hidden' };
+	} );
+	const anchors = [ ...document.querySelectorAll( '[id],a[name]' ) ].map( element => ( { id: element.id, name: element.getAttribute( 'name' ) } ) );
+	return {
+		innerHeight: window.innerHeight,
+		...atRest,
+		// Read what describes this page before any probe click can change it.
+		title: document.title,
+		bodyText: document.body?.innerText ?? '',
+		animationsBefore,
+		animationsAfter,
+		location: location.href,
+		links,
+		anchors,
+	};
+}
+
+/**
+ * Fetch each image's bytes (cache-warm — the page just rendered them), digest
+ * them, then decode locally and downscale to 8x8 grayscale. Fetching keeps
+ * this cross-origin safe where canvas reads of the element would taint. The
+ * digest does not depend on decoding: createImageBitmap rejects formats such
+ * as SVG, and that must not discard byte identity.
+ */
+export function hashImageSources( sources: string[] ): Promise< ImageHashFact[] > {
+	return Promise.all( sources.map( async ( src ): Promise< ImageHashFact > => {
+		let blob: Blob, assetHash: string | null;
+		try {
+			const response = await fetch( src, { mode: 'cors', credentials: 'omit', signal: AbortSignal.timeout( 5000 ) } );
+			if ( ! response.ok ) return null;
+			blob = await response.blob();
+			const digest = await globalThis.crypto?.subtle?.digest( 'SHA-256', await blob.arrayBuffer() );
+			assetHash = digest ? Array.from( new Uint8Array( digest ), byte => byte.toString( 16 ).padStart( 2, '0' ) ).join( '' ) : null;
+		} catch {
+			return null;
+		}
+		try {
+			const bitmap = await createImageBitmap( blob );
+			const canvas = new OffscreenCanvas( 8, 8 );
+			const context = canvas.getContext( '2d', { willReadFrequently: true } )!;
+			context.drawImage( bitmap, 0, 0, 8, 8 );
+			bitmap.close();
+			const { data } = context.getImageData( 0, 0, 8, 8 );
+			const grays: number[] = [];
+			for ( let offset = 0; offset < data.length; offset += 4 ) grays.push( 0.299 * data[ offset ] + 0.587 * data[ offset + 1 ] + 0.114 * data[ offset + 2 ] );
+			return { assetHash, grays };
+		} catch {
+			return { assetHash, grays: null };
+		}
+	} ) );
+}
+
+/**
+ * Click the visible link to each fragment no element resolves, at most
+ * `maxClicks` of them, and report those that scrolled the document: a
+ * runtime can own same-page navigation that has no authored target.
+ */
+export async function followFragments( { fragments, maxClicks }: { fragments: string[]; maxClicks: number } ): Promise< string[] > {
+	if ( typeof ( globalThis as NameShim ).__name === 'undefined' ) ( globalThis as NameShim ).__name = fn => fn;
+	const original = { x: scrollX, y: scrollY };
+	const resolved: string[] = [];
+	let clicks = 0;
+	for ( const fragment of fragments ) {
+		if ( clicks >= maxClicks ) continue;
+		const trigger = [ ...document.querySelectorAll< HTMLAnchorElement >( 'a[href]' ) ].find( link => {
+			try {
+				return decodeURIComponent( new URL( link.href, location.href ).hash.slice( 1 ) ) === fragment;
+			} catch {
+				return false;
+			}
+		} );
+		if ( ! trigger || trigger.getClientRects().length === 0 ) continue;
+		clicks++;
+		trigger.click();
+		let previous = scrollY;
+		let stable = 0;
+		for ( let attempt = 0; attempt < 40 && stable < 4; attempt++ ) {
+			await new Promise( resolve => setTimeout( resolve, 50 ) );
+			if ( Math.abs( scrollY - previous ) < 1 ) stable++;
+			else stable = 0;
+			previous = scrollY;
+		}
+		if ( Math.abs( scrollY - original.y ) > 4 ) resolved.push( fragment );
+		const root = document.documentElement;
+		const behavior = root.style.scrollBehavior;
+		root.style.scrollBehavior = 'auto';
+		window.scrollTo( original.x, original.y );
+		root.style.scrollBehavior = behavior;
+	}
+	return resolved;
+}
+
+/** Document extent and viewport-entrance evidence, read as the page finally rests. */
+export function collectDocumentFacts(): DocumentFacts {
+	if ( typeof ( globalThis as NameShim ).__name === 'undefined' ) ( globalThis as NameShim ).__name = fn => fn;
+	return {
+		entranceTransitions: ( window as typeof window & { __dlaEntrances?: { transitions: string[] } } ).__dlaEntrances?.transitions ?? [],
+		entranceTargets: Array.from( document.querySelectorAll( '[data-blocks-engine-capture-viewport-entrance-loss]' ) )
+			.filter( element => element.getClientRects().length )
+			.map( element => ( {
+				id: element.id,
+				loss: element.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) ?? '',
+				animations: element.getAnimations().map( animation => ( {
+					css: animation instanceof CSSAnimation,
+					documentTimeline: animation.timeline === document.timeline,
+					state: animation.playState,
+					currentTime: typeof animation.currentTime === 'number' ? animation.currentTime : null,
+					infinite: animation.effect?.getComputedTiming().iterations === Infinity,
+				} ) ),
+			} ) ),
+		docWidth: document.documentElement.scrollWidth,
+		docHeight: document.documentElement.scrollHeight,
+		quirks: document.compatMode === 'BackCompat',
+		innerWidth: window.innerWidth,
+	};
+}

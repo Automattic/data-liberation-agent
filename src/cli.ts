@@ -3,6 +3,7 @@
 //
 // Four verbs: inspect a source, liberate a site, verify the copy, publish it.
 //
+import { resolve } from 'node:path';
 import { HELP, version, parseCliOptions } from './options.js';
 import { loadExternalPlatforms } from './platform/load-external.js';
 
@@ -12,12 +13,18 @@ function isParseableUrl(candidate: string): boolean {
   try { new URL(candidate); return true; } catch { return false; }
 }
 
+// `data-liberation <url> --json` reserves stdout for one result object, so every
+// failure, coded or not, is reported in the JSON error shape on stderr.
+const jsonOutput = !SUBCOMMANDS.includes(args[0] ?? '') && args.includes('--json');
+
 try {
 await main();
 } catch (error) {
   const failure = error as { message?: string; code?: string; evidence?: unknown };
-  process.stderr.write(failure.code || failure.evidence
-    ? `${JSON.stringify({ error: failure.message ?? String(error), ...(failure.code ? { code: failure.code } : {}), ...(failure.evidence ? { evidence: failure.evidence } : {}) })}\n`
+  // A DOMException's numeric legacy `code` is not a stable error code.
+  const code = typeof failure.code === 'string' && failure.code ? failure.code : undefined;
+  process.stderr.write(jsonOutput || code || failure.evidence
+    ? `${JSON.stringify({ error: failure.message ?? String(error), ...(code ? { code } : {}), ...(failure.evidence ? { evidence: failure.evidence } : {}) })}\n`
     : `${failure.message ?? String(error)}\n`);
   process.exitCode = 1;
 }
@@ -132,13 +139,53 @@ if (args.includes('--help')) {
     process.exit(1);
   }
 
+  const { json, progress, ...liberateOptions } = options;
+  if (json && liberateOptions.serve) throw new Error('--json cannot be combined with --serve: --json exits after writing its result.');
+  if (json && liberateOptions.checkpoint) throw new Error('--json cannot be combined with --checkpoint: a checkpoint exports no site.');
+  if (json) {
+    // Nothing but the result may reach stdout: route stray console output to stderr.
+    const toStderr = (...values: unknown[]) => console.error(...values);
+    console.log = toStderr;
+    console.info = toStderr;
+    console.debug = toStderr;
+  }
+
   const { liberateSite } = await import('./ui/liberate.js');
-  const { acquisition } = options;
+  const { acquisition } = liberateOptions;
   const result = await liberateSite({
-    ...options as Omit<Parameters<typeof liberateSite>[0], 'url'>,
+    ...liberateOptions as Omit<Parameters<typeof liberateSite>[0], 'url'>,
     url,
     log: (message) => process.stderr.write(`${message}\n`),
+    ...(progress === 'json' ? {
+      onProgress: ({ phase, current, total, url: routeUrl, unit }) => {
+        process.stderr.write(`${JSON.stringify({ phase, current, total, url: routeUrl, unit })}\n`);
+      },
+    } : {}),
   });
+
+  if (json) {
+    if (!result.entrypointCaptured) {
+      throw Object.assign(new Error(`Source entrypoint ${url} was not captured.`), {
+        code: 'entrypoint_not_captured',
+        evidence: { sourceUrl: url, outputDir: resolve(result.outputDir), missingRoutes: result.missingRoutes },
+      });
+    }
+    process.stdout.write(`${JSON.stringify({
+      outputDir: resolve(result.outputDir),
+      websiteDir: resolve(result.websiteDir),
+      receipt: resolve(result.receipt),
+      complete: result.complete,
+      entrypointCaptured: result.entrypointCaptured,
+      missingRoutes: result.missingRoutes,
+      routesDiscovered: result.routesDiscovered,
+      routesCaptured: result.routesCaptured,
+      routesSkipped: result.routesSkipped,
+      routesFailed: result.routesFailed,
+      routesOmitted: result.routesOmitted,
+      ...(result.media ? { media: result.media } : {}),
+    })}\n`);
+    return;
+  }
 
   const notes = [
     result.routesSkipped ? `${result.routesSkipped} reused` : '',

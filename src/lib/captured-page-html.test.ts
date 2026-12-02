@@ -13,8 +13,12 @@ describe( 'renderedHtml scaffolding removal', () => {
 } );
 
 it( 'drops runtime residue that renders nothing so shared chrome stays identical across pages', () => {
-	const footer = ( stamp: string, style = '' ) => safeCapturedPageHtml( `<html><body><footer><form class="form" action="https://store.example/subscribe.php" method="post" siq_id="autopick_${ stamp }"><input type="hidden" name="check" value="1"${ style }><input name="nl_email"></form></footer></body></html>`, new Set(), 'https://store.example/' ).html;
-	// One page's runtime also left the hidden input an emptied style attribute.
-	expect( footer( 'bmly4jprr3' ) ).toBe( footer( 'jtu5dk8v5n', ' style=""' ) );
+	const footer = ( stamp: string, style = '', residue = '' ) => safeCapturedPageHtml( `<html><body><footer><form class="form" action="https://store.example/subscribe.php" method="post" siq_id="autopick_${ stamp }"><input type="hidden" name="check" value="1"${ style }><input name="nl_email"></form></footer>${ residue }<div class="tip" style="visibility: hidden">Help</div><div id="mount" style="visibility:hidden"></div></body></html>`, new Set(), 'https://store.example/' ).html;
+	// One page's runtime also left the hidden input an emptied style attribute
+	// and parked an empty challenge host off screen.
+	expect( footer( 'bmly4jprr3' ) ).toBe( footer( 'jtu5dk8v5n', ' style=""', '<div style="border: 1px solid #ccc; position: absolute; visibility: hidden; top: -10000px"><div style="position: relative"></div></div>' ) );
 	expect( footer( 'bmly4jprr3' ) ).toContain( '<form class="form"' );
+	// Hidden content and a script mount point stay.
+	expect( footer( 'bmly4jprr3' ) ).toContain( '>Help</div>' );
+	expect( footer( 'bmly4jprr3' ) ).toContain( 'id="mount"' );
 } );
