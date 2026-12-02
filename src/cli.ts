@@ -158,8 +158,8 @@ if (args.includes('--help')) {
     url,
     log: (message) => process.stderr.write(`${message}\n`),
     ...(progress === 'json' ? {
-      onProgress: ({ phase, current, total, url: routeUrl, unit }) => {
-        process.stderr.write(`${JSON.stringify({ phase, current, total, url: routeUrl, unit })}\n`);
+      onProgress: ({ phase, current, total, url: routeUrl, unit, urls }) => {
+        process.stderr.write(`${JSON.stringify({ phase, current, total, url: routeUrl, unit, urls })}\n`);
       },
     } : {}),
   });

@@ -44,7 +44,7 @@ export const options: Record<Verb, OptionDescriptor[]> = {
     boolean('screenshots', 'screenshots', 'Also capture full-page and scrolled PNG screenshots.'),
     { ...boolean('serve', 'serve', 'Keep a local server running until interrupted. Otherwise liberation writes the site and exits.'), surfaces: ['cli'] },
     { ...boolean('json', 'json', 'Write one JSON result object to stdout and human lines to stderr. Not with --serve or --checkpoint.'), surfaces: ['cli'] },
-    { key: 'progress', flag: 'progress', type: 'string', enum: ['json'], metavar: 'format', surfaces: ['cli'], help: 'json: write progress events as NDJSON lines ({"phase","current","total","url"}) to stderr.' },
+    { key: 'progress', flag: 'progress', type: 'string', enum: ['json'], metavar: 'format', surfaces: ['cli'], help: 'json: write progress events as NDJSON lines ({"phase","current","total","url","unit","urls"}) to stderr.' },
     { key: 'learnFluid', flag: 'no-learn-fluid', type: 'boolean', invert: true, default: true, help: 'Skip the width sweep and freeze the layout at one width. Learning is on by default.' },
     { key: 'producerPackage', flag: 'producer-package', type: 'string', metavar: 'url', help: 'Release package or asset URL this tool came from; recorded as producer.package in capture-receipt.json.' },
     { key: 'referenceSample', flag: 'reference-sample', type: 'count', min: 1, help: 'Freeze baseline reference evidence for n sampled routes (default 1: homepage), or all. Unsampled routes remain uncompared scope.' },
