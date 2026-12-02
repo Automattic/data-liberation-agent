@@ -117,6 +117,47 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 30_000 );
 
+	it( 'returns within the inline reference budget and closes a stalled reference context', async ({ serve, newContext }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-budget-' ) );
+		let scriptRequested = false;
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url === '/stall.js' ) {
+				scriptRequested = true;
+				response.writeHead( 200, { 'content-type': 'text/javascript' } );
+				response.flushHeaders();
+				return; // Never release the parser to finish navigation.
+			}
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			response.end( '<!doctype html><script src="/stall.js"></script><h1>Stalled navigation</h1>' );
+		} );
+		const url = `${ origin }/`;
+		const context = await newContext();
+		try {
+			const page = await context.newPage();
+			const browser = context.browser()!;
+			const contextsBefore = browser.contexts();
+			const collector = createReferenceCollector( directory, url, [ url ] );
+			const budgetMs = 3_000;
+			const start = performance.now();
+			await collector.observe( page, url, 'desktop', [], { isMobile: false, hasTouch: false },
+				{ id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] }, undefined, budgetMs );
+			expect( performance.now() - start ).toBeLessThan( budgetMs );
+			expect( scriptRequested ).toBe( true );
+			expect( browser.contexts() ).toEqual( contextsBefore );
+			expect( context.pages() ).toEqual( [ page ] );
+			const receipt = join( directory, 'receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const manifest = JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference;
+			expect( manifest.entries ).toMatchObject( [ {
+				sourceUrl: url, viewport: 1440, readiness: { ready: false, reasons: [ 'reference observation exceeded its budget' ] },
+			} ] );
+		} finally {
+			await context.close();
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 10_000 );
+
 	// About 5 seconds: one cell whose first render loses its stylesheet (#2258).
 	it( 'observes a cell again rather than freezing a render whose linked stylesheet failed', async ({ serve, newContext }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );

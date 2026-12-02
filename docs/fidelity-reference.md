@@ -1,10 +1,15 @@
 # Reproducible fidelity stages
 
 `captureWebsite` writes `fidelity-reference.json` alongside the receipt. It observes
-independent source navigations in the capture's browser context, before
-fluid geometry rewriting/HTML serialization. Each captured route is observed at
-390 (mobile context), 768 and 1440 CSS pixels, height 900, in `baseline` state.
-Reference PNGs are always recorded, even without optional full-page screenshots.
+independent source navigations before fluid geometry rewriting and HTML
+serialization. Each captured route has reference cells at 390 (mobile context),
+768 and 1440 CSS pixels, height 900, in `baseline` state. Ready cells include
+reference PNGs even when optional capture screenshots are disabled.
+
+Inline observation gets at most a quarter of the current profile's share of the
+remaining route time, capped at 60 seconds. When that budget runs out, capture
+closes the reference sessions, keeps finished cells, and records unfinished cells
+as not ready (`reference observation exceeded its budget`) before continuing.
 
 ## Deferred reference stage
 

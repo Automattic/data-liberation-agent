@@ -9,6 +9,11 @@ import type { DiagnosticCode } from './diagnostics/codes.js';
  */
 export const DEFAULT_CAPTURE_TIME_BUDGET_MS = 17 * 60_000;
 
+/** Optional evidence gets at most a quarter of this profile's remaining share. */
+export function referenceObservationBudgetMs( routeRemainingMs: number, profilesLeft: number ): number {
+	return Math.min( 60_000, Math.max( 0, routeRemainingMs ) / Math.max( 1, Math.floor( profilesLeft ) ) / 4 );
+}
+
 /** A positive route count, or `'all'` to capture the whole inventory. */
 export type RouteLimit = number | 'all';
 

@@ -41,6 +41,7 @@ import { alignSourceMotion, motionChanges, type PaintReading, readPaintedTokens,
 import { analyzePage } from './site-analysis.js';
 import { preserveStreamedVideoPosters } from './streamed-video.js';
 import { captureViewportClassStates, viewportClassSweepBudgetMs, type ViewportClassMemo } from './viewport-class-states.js';
+import { referenceObservationBudgetMs } from '../route-budget.js';
 
 import type { Page } from 'playwright';
 import { type SharedChromeProbe } from './chrome-reuse.js';
@@ -442,7 +443,8 @@ export function baselineSteps(
 		},
 		{
 			id: 'observe-source', onFailure: 'throw', run: async () => {
-				await args.observeSource?.( page, url, viewport.id, sourceErrors(), args.browserProfile, viewport );
+				await args.observeSource?.( page, url, viewport.id, sourceErrors(), args.browserProfile, viewport, undefined,
+					referenceObservationBudgetMs( Math.min( args.routeDeadlineMs || 600_000, args.routeRemainingMs() ), args.routeProfilesLeft?.() ?? 1 ) );
 				if ( args.publishRenderedLinks && state.initialDocument ) {
 					// Evidence only: an unreadable location leaves admission to route completion.
 					const location = await withEvaluateTimeout( page.evaluate( () => ( { url: document.URL, baseUrl: document.baseURI } ) ), evaluateTimeoutMs ).catch( orElse( undefined ) );
