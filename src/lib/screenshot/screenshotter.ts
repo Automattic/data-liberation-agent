@@ -154,6 +154,8 @@ function sendLog( server: CaptureLogSink | undefined, message: string ): void {
 
 import { assignNodeIds, observeBoxTree, BOX_TREE_STYLES, NODE_ID_ATTRIBUTE } from './box-tree.js';
 import { normalizeRetainedDocument } from './retained-document.js';
+import { createSerializeDocumentProbe, installSerializeSnapshot, installSerializeTrials, serializeDocument, type SerializedDocumentFacts } from './serialize-document-facts.js';
+import { SERIALIZE_DOCUMENT_DECISION_SOURCES } from './serialize-document-decisions.js';
 
 /** Failure reason for a route whose source app crashed into its client error shell. */
 const CLIENT_ERROR_SHELL_FAILURE = 'client error shell';
@@ -327,336 +329,38 @@ export async function capturePageHtml( page: Page, diagnostics?: ProfileDiagnost
 		// DevTools and can race framework hydration, pairing a newer class namespace
 		// with older CSS.
 		//
-		// An empty custom element whose defining script the portable copy never
-		// runs is kept only if it shows or shapes something here: it paints, or
-		// taking it out moves its parent or next sibling. Otherwise it is an empty
-		// runtime hook; leave it out of the document, then restore it so later
-		// probes still see the live page.
-		//
-		// The installed source cleanup sweeps first, in this same task: the
-		// settle and media waits above give the source time to mount a widget
-		// after the last sweep, and no source script runs between these two.
-		const result = await page.evaluate( async ( { normalizeDocumentSource, boxTreeSource, boxTreeProperties, captureBoxes, stampSource, nodeIdAttribute, observeControlSource, controlAttribute, portMapsSource, mapHostSource, iframeEvidenceAttributes, scaffoldingSource, shadowSource, parseSrcsetSource, srcsetShapedSource, initialScrollClassAttribute, currentSourceAttribute } ) => {
-			( window as unknown as { __dlaCleanup?: { sweep: () => void } } ).__dlaCleanup?.sweep();
-			// Entrance poses are read in the serializing task, under the motion hold:
-			// read any earlier, an autoplaying slide can rotate out of the pose it
-			// is stamped with before the document is serialized.
-			( window as typeof window & { __dlaEntrances?: { stamp(): void } } ).__dlaEntrances?.stamp();
-			// Independent computed-style sentinels from the styled baseline, before
-			// any serialization-only DOM trials. Never validate evidence against itself.
-			const sentinelProperties = [ 'position', 'display', 'font-family', 'margin-top' ];
-			const sentinels = captureBoxes ? [ document.body, document.querySelector( 'header,[role="banner"]' ) ].filter( ( node ): node is HTMLElement => node instanceof HTMLElement ).map( element => ( {
-				element, styles: sentinelProperties.map( property => getComputedStyle( element ).getPropertyValue( property ) ),
-			} ) ) : [];
-			const box = ( node: Element | null ) => {
-				const bounds = node?.getBoundingClientRect();
-				return bounds ? `${ bounds.x },${ bounds.y },${ bounds.width },${ bounds.height }` : '';
-			};
-			const paints = ( element: Element ) => {
-				const style = getComputedStyle( element );
-				return (
-					style.backgroundImage !== 'none' ||
-					! /^(?:transparent|rgba\([^)]*,\s*0\))$/.test( style.backgroundColor ) ||
-					[ style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth ].some(
-						( width ) => parseFloat( width ) > 0
-					) ||
-					( style.outlineStyle !== 'none' && parseFloat( style.outlineWidth ) > 0 ) ||
-					style.boxShadow !== 'none'
-				);
-			};
-			const restoredImages: Array< { image: HTMLImageElement; previous: string | null } > = [];
-			// Images whose rendered-source evidence is written for this serialization only.
-			const currentSourceImages: Array< { image: HTMLImageElement; previous: string | null } > = [];
-			const restoredAspectRatios: Array< { image: HTMLImageElement; previous: string; priority: string } > = [];
-			const restoredBackgrounds: Array< { element: HTMLElement; previous: string | null; classes: string | null; status: string | null } > = [];
-			const placeholderGif = /^data:image\/gif;base64,R0lGODlhAQAB/i;
-			const srcsetShaped = new Function( 'return (' + srcsetShapedSource + ')' )() as typeof isSrcsetShaped;
-			const srcsetCandidates = new Function( 'return (' + parseSrcsetSource + ')' )() as typeof parseSrcset;
-			const durableImageUrl = ( value: string | null | undefined ): string => {
-				const url = ( value ?? '' ).trim();
-				if ( ! url || /^blob:/i.test( url ) || placeholderGif.test( url ) || srcsetShaped( url ) ) return '';
-				try {
-					const parsed = new URL( url, document.baseURI );
-					return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : '';
-				} catch {
-					return '';
-				}
-			};
-			const firstHttpUrl = ( value: string ): string => {
-				for ( const candidate of srcsetCandidates( value ) ) {
-					const url = durableImageUrl( candidate.url );
-					if ( url ) return url;
-				}
-				return '';
-			};
-			const detached: Array< { element: Element; parent: Node; next: Node | null } > = [];
-			for ( const element of Array.from( document.body?.querySelectorAll( '*' ) ?? [] ) ) {
-				if ( element.namespaceURI !== 'http://www.w3.org/1999/xhtml' || ! element.localName.includes( '-' ) ) continue;
-				if ( element.shadowRoot || element.childElementCount > 0 || ( element.textContent ?? '' ).trim() !== '' ) continue;
-				if ( paints( element ) ) continue;
-				const parent = element.parentElement;
-				if ( ! parent ) continue;
-				const next = element.nextSibling;
-				const sibling = element.nextElementSibling;
-				const before = box( parent ) + box( sibling );
-				element.remove();
-				if ( box( parent ) + box( sibling ) === before ) detached.push( { element, parent, next } );
-				else parent.insertBefore( element, next );
-			}
-			// A lazy loader leaves the 1x1 GIF, or a density list, in the src
-			// attribute while the loaded file is currentSrc (or a data-* / source
-			// srcset). outerHTML keeps the attribute, so write the loaded URL
-			// immediately before serializing, then put the live attribute back.
-			for ( const image of document.querySelectorAll( 'img' ) ) {
-				// An art-directed <picture> selects among its <source>s per viewport.
-				// Record which file this viewport rendered, in the authored spelling
-				// of the matching candidate, so export localizes it like that
-				// candidate and a consumer can tell which source this copy showed.
-				const picture = image.closest( 'picture' );
-				const renderedSource = picture?.querySelector( 'source' ) ? durableImageUrl( image.currentSrc ) : '';
-				if ( renderedSource || image.hasAttribute( currentSourceAttribute ) ) {
-					currentSourceImages.push( { image, previous: image.getAttribute( currentSourceAttribute ) } );
-					image.removeAttribute( currentSourceAttribute );
-				}
-				if ( renderedSource ) {
-					const authored = [
-						image.getAttribute( 'src' ) ?? '',
-						...srcsetCandidates( image.getAttribute( 'srcset' ) ?? '' ).map( ( candidate ) => candidate.url ),
-						...Array.from( picture!.querySelectorAll( 'source[srcset]' ) ).flatMap( ( source ) =>
-							srcsetCandidates( source.getAttribute( 'srcset' ) ?? '' ).map( ( candidate ) => candidate.url ) ),
-					].find( ( candidate ) => durableImageUrl( candidate ) === renderedSource );
-					image.setAttribute( currentSourceAttribute, authored?.trim() || renderedSource );
-				}
-				// Responsive image components often put the rendered ratio on the
-				// image's owning layer through a custom property. Keep that computed
-				// contract in the static artifact: the source stylesheet/runtime may
-				// not be present when the localized image is laid out again.
-				const imageStyle = getComputedStyle( image );
-				const rendered = image.getBoundingClientRect();
-				// width/height attributes supply a browser hint of `auto W / H`.
-				// They already survive serialization; freezing their rendered box would
-				// turn a viewport-specific layout into a fixed authored ratio.
-				const autoRatio = /^auto\s+([\d.e+-]+)(?:\s*\/\s*([\d.e+-]+))?$/i.exec( imageStyle.aspectRatio );
-				const attributeWidth = Number( image.getAttribute( 'width' ) );
-				const attributeHeight = Number( image.getAttribute( 'height' ) );
-				const computedRatio = autoRatio ? Number( autoRatio[ 1 ] ) / Number( autoRatio[ 2 ] ?? 1 ) : NaN;
-				const attributeRatio = attributeWidth / attributeHeight;
-				const attributeMappedRatio = attributeWidth > 0 && attributeHeight > 0 &&
-					Number.isFinite( attributeRatio ) && Number.isFinite( computedRatio ) &&
-					// Computed CSS numbers may be rounded during serialization.
-					Math.abs( computedRatio - attributeRatio ) <= attributeRatio * 1e-5;
-				if ( imageStyle.aspectRatio !== 'auto' && ! attributeMappedRatio && rendered.width > 0 && rendered.height > 0 ) {
-					restoredAspectRatios.push( {
-						image,
-						previous: image.style.getPropertyValue( 'aspect-ratio' ),
-						priority: image.style.getPropertyPriority( 'aspect-ratio' ),
-					} );
-					// `auto <ratio>` lets a localized image use its different intrinsic
-					// ratio, so retain the source's rendered ratio in that case. A fixed
-					// authored ratio must stay fixed: a max-width-constrained image can
-					// have a different rendered box ratio at every viewport width.
-					image.style.setProperty(
-						'aspect-ratio',
-						/^auto\s/i.test( imageStyle.aspectRatio )
-							? `${ rendered.width } / ${ rendered.height }`
-							: imageStyle.aspectRatio
-					);
-				}
-				const attribute = image.getAttribute( 'src' ) ?? '';
-				const shaped = srcsetShaped( attribute );
-				if ( attribute.trim() && ! placeholderGif.test( attribute ) && ! shaped && ! /^blob:/i.test( attribute ) ) continue;
-				let next = durableImageUrl( image.currentSrc );
-				if ( ! next ) {
-					for ( const name of [ 'data-src', 'data-lazy-src', 'data-original', 'data-image' ] ) {
-						next = durableImageUrl( image.getAttribute( name ) );
-						if ( next ) break;
-					}
-				}
-				if ( ! next ) {
-					const srcset =
-						image.getAttribute( 'srcset' ) ||
-						image.getAttribute( 'data-srcset' ) ||
-						( shaped ? attribute : '' ) ||
-						image.closest( 'picture' )?.querySelector( 'source[srcset]' )?.getAttribute( 'srcset' ) ||
-						'';
-					next = firstHttpUrl( srcset );
-				}
-				if ( ! next || next === attribute ) continue;
-				restoredImages.push( { image, previous: image.getAttribute( 'src' ) } );
-				image.setAttribute( 'src', next );
-			}
-			// Lazy background loaders (vanilla-lazyload, lazysizes) keep the real image
-			// in data-bg and paint it only once the element enters the viewport. An
-			// element the capture never scrolled in, or that still paints the 1x1
-			// placeholder, would otherwise serialize as an empty box.
-			const backgrounds = Array.from( document.body?.querySelectorAll< HTMLElement >( '[data-bg]' ) ?? [] );
-			// Snapshot loaded peers before restoring anything: a synthesized state must
-			// never become evidence for another element's loader contract.
-			const loadedBackgrounds = backgrounds.filter( ( element ) => {
-				const painted = getComputedStyle( element ).backgroundImage;
-				return element.getAttribute( 'data-ll-status' ) === 'loaded' && painted !== 'none' && ! painted.includes( 'data:image/gif' );
-			} ).map( ( element ) => ( { classes: Array.from( element.classList ), status: element.getAttribute( 'data-ll-status' )! } ) );
-			for ( const element of backgrounds ) {
-				const declared = ( element.getAttribute( 'data-bg' ) ?? '' ).trim().replace( /^url\(\s*(["']?)(.*?)\1\s*\)$/i, '$2' );
-				const next = durableImageUrl( declared );
-				if ( ! next ) continue;
-				const painted = getComputedStyle( element ).backgroundImage;
-				if ( painted !== 'none' && ! /^url\(\s*["']?data:image\/gif;(?:[^,]*;)?base64,R0lGODlhAQAB/i.test( painted ) ) continue;
-				restoredBackgrounds.push( { element, previous: element.getAttribute( 'style' ), classes: element.getAttribute( 'class' ), status: element.getAttribute( 'data-ll-status' ) } );
-				element.style.setProperty( 'background-image', `url("${ next.replace( /"/g, '%22' ) }")` );
-				// A loader's hidden pre-load state (e.g. `.lazy{opacity:0}`) would hide
-				// the restored image. Adopt only those loaded-peer tokens that measurably
-				// reveal this element without changing its box, so peer component classes
-				// never leak in, whichever stylesheet (or origin) holds the reveal rule.
-				const hidden = ( style: CSSStyleDeclaration ) => style.visibility === 'hidden' || Number.parseFloat( style.opacity ) === 0;
-				if ( ! hidden( getComputedStyle( element ) ) ) continue;
-				const peer = loadedBackgrounds.find( ( candidate ) => candidate.classes.some( ( token ) => element.classList.contains( token ) ) );
-				if ( ! peer ) continue;
-				const box = ( style: CSSStyleDeclaration ) => [ style.display, style.position, style.width, style.height, style.top, style.left, style.transform ].join( '|' );
-				const before = box( getComputedStyle( element ) );
-				// Measure end states: a reveal transition would still read its start value.
-				const transition = [ element.style.getPropertyValue( 'transition' ), element.style.getPropertyPriority( 'transition' ) ] as const;
-				element.style.setProperty( 'transition', 'none', 'important' );
-				for ( const token of peer.classes.filter( ( candidate ) => ! element.classList.contains( candidate ) ) ) {
-					element.classList.add( token );
-					const style = getComputedStyle( element );
-					if ( hidden( style ) || box( style ) !== before ) element.classList.remove( token );
-				}
-				if ( transition[ 0 ] ) element.style.setProperty( 'transition', transition[ 0 ], transition[ 1 ] );
-				else element.style.removeProperty( 'transition' );
-				if ( element.getAttribute( 'class' ) !== restoredBackgrounds[ restoredBackgrounds.length - 1 ].classes ) {
-					element.setAttribute( 'data-ll-status', peer.status );
-				}
-			}
-			// outerHTML concatenates adjacent Text nodes. Re-parsing that string
-			// coalesces source shaping runs, which can change subpixel advances and
-			// painted glyphs even when the text and element boxes are identical.
-			// Empty comments preserve those parser boundaries without adding an
-			// element, a character, or CSS. Raw-text/RCDATA elements cannot use them.
-			const textBoundaries: Comment[] = [];
-			for ( const element of document.querySelectorAll( '*' ) ) {
-				if ( /^(?:script|style|textarea|title|xmp|iframe|noembed|noframes|noscript|plaintext)$/i.test( element.localName ) ) continue;
-				for ( const node of Array.from( element.childNodes ) ) {
-					if ( node.nodeType !== Node.TEXT_NODE || node.nextSibling?.nodeType !== Node.TEXT_NODE ) continue;
-					const boundary = document.createComment( '' );
-					element.insertBefore( boundary, node.nextSibling );
-					textBoundaries.push( boundary );
-				}
-			}
-			// Scripts can build flow content inside <p>, but the HTML parser closes
-			// the paragraph at these tags. Use parser-stable spans for serialization
-			// only, preserving attributes, child identities and the observed display.
-			const repairParagraphDescendants = () => {
-				const closingTags = new Set( 'address article aside blockquote details dialog div dl fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr main menu nav ol p pre section table ul'.split( ' ' ) );
-				const candidates = Array.from( document.querySelectorAll( 'p *' ) )
-					.filter( ( element ) => element.namespaceURI === 'http://www.w3.org/1999/xhtml' && closingTags.has( element.localName ) )
-					.map( ( element ) => ( { element, display: getComputedStyle( element ).display } ) );
-				const replacements: Array< { element: Element; span: HTMLSpanElement } > = [];
-				for ( const { element, display } of candidates ) {
-					const span = document.createElement( 'span' );
-					for ( const attribute of Array.from( element.attributes ) ) span.setAttribute( attribute.name, attribute.value );
-					span.append( ...Array.from( element.childNodes ) );
-					element.replaceWith( span );
-					if ( getComputedStyle( span ).display !== display ) span.style.setProperty( 'display', display, 'important' );
-					replacements.push( { element, span } );
-				}
-				return () => {
-					for ( const { element, span } of replacements.reverse() ) {
-						element.append( ...Array.from( span.childNodes ) );
-						span.replaceWith( element );
-					}
-				};
-			};
-			// The settle and media waits before this task let the source runtime
-			// insert or clone nodes after the caller's stamp. Identity is completed
-			// here, in the same task as the snapshot, so the saved bytes and the
-			// box-tree observation describe one fully stamped tree (#1924).
-			if ( captureBoxes ) ( new Function( 'return (' + stampSource + ')' )() as typeof assignNodeIds )( document, nodeIdAttribute );
-			const restoreParagraphDescendants = repairParagraphDescendants();
-			try {
-				// Keep authored reset defaults in markup and observed properties in a
-				// typed inert contract. Neither fact may be substituted for the other.
-				const observeControl = new Function( 'return (' + observeControlSource + ')' )() as typeof observeNativeControlState;
-				const snapshot = document.documentElement.cloneNode( true ) as HTMLElement;
-				const controls = document.documentElement.querySelectorAll( 'input, textarea, select' );
-				const copies = snapshot.querySelectorAll( 'input, textarea, select' );
-				controls.forEach( ( control, index ) => {
-					const state = observeControl( control );
-					if ( state ) copies[ index ]!.setAttribute( controlAttribute, JSON.stringify( state ) );
-					else copies[ index ]!.removeAttribute( controlAttribute );
-				} );
-				const portMaps = new Function( 'return (' + portMapsSource + ')' )() as typeof portRenderedGoogleMaps;
-				const clean = new Function( 'return (' + scaffoldingSource + ')' )() as typeof cleanPortableScaffolding;
-				const portShadow = new Function( 'return (' + shadowSource + ')' )() as typeof portStaticShadowContent;
-				const flattenShadow = portShadow( document, snapshot );
-				const findings = clean( document, snapshot );
-				portMaps( document, snapshot, iframeEvidenceAttributes, new Function( 'return (' + mapHostSource + ')' )() as typeof isGoogleMapHost );
-				flattenShadow();
-				for ( const node of snapshot.querySelectorAll( `[${ initialScrollClassAttribute }]` ) ) {
-					const classes = JSON.parse( node.getAttribute( initialScrollClassAttribute )! ) as string | null;
-					if ( classes === null ) node.removeAttribute( 'class' );
-					else node.setAttribute( 'class', classes );
-					node.removeAttribute( initialScrollClassAttribute );
-				}
-				// The copy is always serialized as a standards-mode document. A quirks-mode
-				// source laid out lines and tables under different rules, so record the
-				// mode the source rendered in for the transform to honor.
-				if ( document.compatMode === 'BackCompat' ) snapshot.setAttribute( 'data-blocks-engine-capture-compat-mode', 'BackCompat' );
-				// Source cleanup hides a match the source runtime re-rendered after
-				// its removal, rather than fighting the runtime. Leave it out of the
-				// copy. This runs last: the walks above pair document and snapshot
-				// nodes by position.
-				for ( const hidden of snapshot.querySelectorAll( '[data-blocks-engine-capture-cleanup-hidden]' ) ) hidden.remove();
-				// DOM insertion permits flow elements in <head>; the HTML parser
-				// does not. Move them in the snapshot only, after positional walks,
-				// so re-parsing cannot push later base/meta/title into the body.
-				( new Function( 'return (' + normalizeDocumentSource + ')' )() as typeof normalizeRetainedDocument )( snapshot );
-				const observe = new Function('return (' + boxTreeSource + ')')() as typeof observeBoxTree;
-				const checkedObservation = (): import('./box-tree.js').BoxTreeObservation => {
-					const observed = observe(snapshot, boxTreeProperties, nodeIdAttribute);
-					if ('mismatch' in observed) return observed;
-					for (const { element, styles } of sentinels) {
-						const id = element.getAttribute(nodeIdAttribute)!;
-						const evidence = observed.nodes[id]?.viewports.capture.used_styles;
-						const changed = sentinelProperties.find((property, index) => evidence && evidence[property] !== styles[index]);
-						if (changed) return { mismatch: { kind: 'stylesheet', id, path: element.localName, detail: `computed-style sentinel mismatch: ${changed}` } };
-					}
-					return observed;
-				};
-				let boxNodes = captureBoxes ? checkedObservation() : undefined;
-				if (boxNodes && 'mismatch' in boxNodes && boxNodes.mismatch.kind === 'stylesheet') {
-					// One bounded re-observation lets a reinserted link finish applying,
-					// without enabling alternate sets or changing authored sheet state.
-					await new Promise(resolve => setTimeout(resolve, 250));
-					boxNodes = checkedObservation();
-				}
-				return { html: `<!DOCTYPE html>${ snapshot.outerHTML }`, boxNodes, findings, omittedStyles: ( window as typeof window & { __dlaOmittedRuntimeStyles?: Array<{ bytes: number; rules: number }> } ).__dlaOmittedRuntimeStyles ?? [] };
-			} finally {
-				restoreParagraphDescendants();
-				for ( const boundary of textBoundaries ) boundary.remove();
-				for ( const { image, previous } of currentSourceImages ) {
-					if ( previous === null ) image.removeAttribute( currentSourceAttribute );
-					else image.setAttribute( currentSourceAttribute, previous );
-				}
-				for ( const { image, previous } of restoredImages.reverse() ) {
-					if ( previous === null ) image.removeAttribute( 'src' );
-					else image.setAttribute( 'src', previous );
-				}
-				for ( const { element, previous, classes, status } of restoredBackgrounds.reverse() ) {
-					if ( previous === null ) element.removeAttribute( 'style' );
-					else element.setAttribute( 'style', previous );
-					if ( classes === null ) element.removeAttribute( 'class' );
-					else element.setAttribute( 'class', classes );
-					if ( status === null ) element.removeAttribute( 'data-ll-status' );
-					else element.setAttribute( 'data-ll-status', status );
-				}
-				for ( const { image, previous, priority } of restoredAspectRatios.reverse() ) {
-					if ( previous === '' ) image.style.removeProperty( 'aspect-ratio' );
-					else image.style.setProperty( 'aspect-ratio', previous, priority );
-				}
-				for ( const { element, parent, next } of detached.reverse() ) parent.insertBefore( element, next );
-			}
-		}, { normalizeDocumentSource: normalizeRetainedDocument.toString(), boxTreeSource: observeBoxTree.toString(), boxTreeProperties: BOX_TREE_STYLES, captureBoxes: Boolean(onBoxTree), stampSource: assignNodeIds.toString(), nodeIdAttribute: NODE_ID_ATTRIBUTE, initialScrollClassAttribute: INITIAL_SCROLL_CLASS_ATTRIBUTE, observeControlSource: observeNativeControlState.toString(), controlAttribute: NATIVE_CONTROL_STATE_ATTRIBUTE, portMapsSource: portRenderedGoogleMaps.toString(), mapHostSource: isGoogleMapHost.toString(), iframeEvidenceAttributes, scaffoldingSource: cleanPortableScaffolding.toString(), shadowSource: portStaticShadowContent.toString(), parseSrcsetSource: parseSrcset.toString(), srcsetShapedSource: isSrcsetShaped.toString(), currentSourceAttribute: CURRENT_SOURCE_ATTRIBUTE } );
+		// The probe is created and extended without touching the document; the
+		// cleanup sweep, entrance stamp, trial writes, snapshot and their restores
+		// are one in-page task (`serializeDocument`, see serialize-document-facts.ts).
+		const probe = await page.evaluateHandle( createSerializeDocumentProbe, {
+			decisions: SERIALIZE_DOCUMENT_DECISION_SOURCES,
+			parseSrcset: parseSrcset.toString(),
+			isSrcsetShaped: isSrcsetShaped.toString(),
+			assignNodeIds: assignNodeIds.toString(),
+			observeNativeControlState: observeNativeControlState.toString(),
+			portRenderedGoogleMaps: portRenderedGoogleMaps.toString(),
+			isGoogleMapHost: isGoogleMapHost.toString(),
+			cleanPortableScaffolding: cleanPortableScaffolding.toString(),
+			portStaticShadowContent: portStaticShadowContent.toString(),
+			normalizeRetainedDocument: normalizeRetainedDocument.toString(),
+			observeBoxTree: observeBoxTree.toString(),
+		} );
+		let result: SerializedDocumentFacts;
+		try {
+			await probe.evaluate( installSerializeTrials );
+			await probe.evaluate( installSerializeSnapshot );
+			result = await probe.evaluate( serializeDocument, {
+				captureBoxes: Boolean( onBoxTree ),
+				boxTreeProperties: BOX_TREE_STYLES,
+				nodeIdAttribute: NODE_ID_ATTRIBUTE,
+				controlAttribute: NATIVE_CONTROL_STATE_ATTRIBUTE,
+				initialScrollClassAttribute: INITIAL_SCROLL_CLASS_ATTRIBUTE,
+				currentSourceAttribute: CURRENT_SOURCE_ATTRIBUTE,
+				iframeEvidenceAttributes,
+			} );
+		} finally {
+			try { await probe.dispose(); } catch { /* the page may already be gone */ }
+		}
 		if ( onPainted ) onPainted( await readPaintState( page ) );
 		onBoxTree?.(result.boxNodes);
 		diagnostics?.push( ...result.findings );
