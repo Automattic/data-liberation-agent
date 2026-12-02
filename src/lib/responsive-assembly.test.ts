@@ -171,6 +171,20 @@ it( 'keeps swept pagination sheets active with inline or linked phone sheets (#1
 	} finally { await browser.close(); }
 } );
 
+it( 'treats a width-projected copy of a linked sheet as that sheet for the phone document', () => {
+	const alias = 'data-blocks-engine-capture-width-class-0123456789ab';
+	const css = '.cell{display:inline-block}.cell.is-hidden{display:none}';
+	const link = '<link rel="stylesheet" href="https://example.test/theme.css">';
+	const cells = ( classes: string[] ) => `<div class="grid">${ classes.map( token => `<div class="cell ${ token }"><img src="c.png" alt="Cover"></div>` ).join( '' ) }</div>`;
+	const $ = cheerio.load( `<html><head>${ link }</head><body>${ cells( [ '', alias, 'is-hidden' ] ) }</body></html>` );
+	$( 'body' ).attr( 'data-blocks-engine-capture-width-class-contracts', JSON.stringify( [ { token: 'is-hidden', alias, media: '(max-width:767px)' } ] ) );
+	const desktop = projectViewportClassRules( $.html(), () => ( { css, url: 'https://example.test/theme.css' } ) );
+	const mobile = `<html><head>${ link }</head><body><nav>Phone menu</nav>${ cells( [ '', 'is-hidden', 'is-hidden' ] ) }</body></html>`;
+	const assembly = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+	expect( assembly.hasMobileDocument ).toBe( true );
+	expect( assembly.html ).not.toContain( '@import' );
+} );
+
 it( 'retains native roots for profile-specific root classes with disclosure state', () => {
 	const desktop = '<html><head></head><body class="wide"><h1>Gallery</h1><button aria-expanded="false">Menu</button></body></html>';
 	const mobile = desktop.replace( 'class="wide"', 'class="phone"' ).replace( '</h1>', '</h1><aside>Phone navigation</aside>' );
