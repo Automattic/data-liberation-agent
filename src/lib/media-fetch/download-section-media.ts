@@ -1,4 +1,4 @@
-// src/lib/replicate/download-section-media.ts
+// src/lib/media-fetch/download-section-media.ts
 // Bounded-concurrency fetch of the section-spec media that the content-extraction phase
 // never saw (CSS background images, full-bleed/sibling heroes). The reconstruct handler
 // used to fetch these one at a time — a serial network loop that dominated wall-clock on

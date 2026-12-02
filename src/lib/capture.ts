@@ -10,7 +10,7 @@ import { normalizeTrustedOrigins, runWithTrustedOrigins, safeFetch } from './med
 import { downloadMedia, existingMediaNames } from './media-fetch/media.js';
 import { establishSourceSession, sourceSessionCookieHeader } from './browser-kit/browser-kit.js';
 import { captureAssets } from './image-assets.js';
-import { downloadSectionMedia } from './replicate/download-section-media.js';
+import { downloadSectionMedia } from './media-fetch/download-section-media.js';
 import { SectionSpecsStore } from './replicate/section-specs-store.js';
 import { MediaStubStore } from './resume-state/index.js';
 import { documentRequestUrl, normalizedUrl } from './url/route-key.js';

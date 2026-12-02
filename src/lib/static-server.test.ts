@@ -5,10 +5,10 @@ import { connect } from 'node:net';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { startStaticServer, resolveRequestPath, type StaticServer } from './static-server.js';
-import { extractSharedChrome } from '../../shared-chrome.js';
-import { createResolvedPageCache, includeReferences, readResolvedPage, SITE_INCLUDE_LIMITS } from '../../site-includes.js';
-import { checkSelfConsistency } from '../../fidelity/self-consistency.js';
-import { createZipArchive } from '../../publish/zip.js';
+import { extractSharedChrome } from './shared-chrome.js';
+import { createResolvedPageCache, includeReferences, readResolvedPage, SITE_INCLUDE_LIMITS } from './site-includes.js';
+import { checkSelfConsistency } from './fidelity/self-consistency.js';
+import { createZipArchive } from './publish/zip.js';
 
 const FIXTURE_TMP = join(process.cwd(), '.tmp-test');
 

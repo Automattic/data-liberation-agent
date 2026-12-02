@@ -6,7 +6,7 @@ import { it, test } from '../browser.js';
 import { captureNativeViewTimelines } from '../../src/lib/screenshot/native-view-timelines.js';
 import { capturePageHtml, captureScreenshots } from '../../src/lib/screenshot/screenshotter.js';
 import { exportWebsiteCapture } from '../../src/lib/capture-export.js';
-import { startStaticServer } from '../../src/lib/replicate/local-site/static-server.js';
+import { startStaticServer } from '../../src/lib/static-server.js';
 import { CapturedResourceStore } from '../../src/lib/screenshot/resource-capture.js';
 
 /** Bounded live evidence probe, not part of the offline suite or a parity claim

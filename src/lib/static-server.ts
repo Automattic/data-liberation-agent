@@ -1,4 +1,4 @@
-// src/lib/replicate/local-site/static-server.ts
+// src/lib/static-server.ts
 //
 // Sandboxed clean-URL static server for the owned-source pipeline. Serves the
 // local site so (a) Playwright captures real http pages (file:// breaks some
@@ -10,7 +10,7 @@
 import { createServer, type Server } from 'node:http';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, normalize, resolve, extname, sep } from 'node:path';
-import { createResolvedPageCache } from '../../site-includes.js';
+import { createResolvedPageCache } from './site-includes.js';
 
 export interface StaticServer {
   url: string;

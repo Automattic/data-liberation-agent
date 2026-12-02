@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import * as cheerio from 'cheerio';
 import { checkFidelity, type FidelityReport } from './fidelity/check.js';
 import { validateMotionContract, type MotionContract } from './fidelity/candidate-motion.js';
-import { startStaticServer } from './replicate/local-site/static-server.js';
+import { startStaticServer } from './static-server.js';
 import { checkSelfConsistency } from './fidelity/self-consistency.js';
 
 export const PORTABLE_MOTION_SCHEMA = 'blocks-engine-capture/portable-motion/v1';

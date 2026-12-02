@@ -6,7 +6,7 @@ import { WebsiteInventory } from './website-inventory.js';
 import { createHash } from 'node:crypto';
 import { structuredContentIndex } from './content-index.js';
 import { imageSize } from 'image-size';
-import { projectStylesheet } from './replicate/css-scope.js';
+import { projectStylesheet } from './css-scope.js';
 import { onSiteOrigin } from './screenshot/same-origin.js';
 import { ACTION_URL_REASON, stateChangingAction } from './url/action-url.js';
 import { portableFormAction } from './url/form-action.js';

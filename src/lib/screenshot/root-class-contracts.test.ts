@@ -4,7 +4,7 @@ import { it } from '../../../test/browser.js';
 import * as cheerio from 'cheerio';
 import postcss from 'postcss';
 import { assembleResponsiveCapture } from '../responsive-assembly.js';
-import { scopeCss } from '../replicate/css-scope.js';
+import { scopeCss } from '../css-scope.js';
 import { RootClassEvidence, projectRootClassContracts, rootClassContracts, sampleRootClassLadder, sampleRootClasses } from './root-class-contracts.js';
 
 describe( 'root class width contracts', () => {

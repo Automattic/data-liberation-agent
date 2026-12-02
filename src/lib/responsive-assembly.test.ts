@@ -18,7 +18,7 @@ import {
 	type ResponsiveAssembly,
 	routePhoneDocumentFragments,
 } from './responsive-assembly.js';
-import { scopeCss } from './replicate/css-scope.js';
+import { scopeCss } from './css-scope.js';
 import { middleLayoutSampleWidth } from './screenshot/device-mode.js';
 import { projectViewportClassRules, VIEWPORT_CLASS_RULES_ATTRIBUTE } from './screenshot/viewport-class-states.js';
 

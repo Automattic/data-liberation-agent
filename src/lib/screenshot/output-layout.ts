@@ -13,10 +13,10 @@ export interface ArtifactPlan {
 	 *  alt path's iframe mobile-DOM carry (classic/adaptive Wix). Mobile-only — the
 	 *  counterpart to `captureHtml`'s desktop-only gate. */
 	captureMobileHtml: boolean;
-	/** Capture per-page section specs (extractFull) on the desktop pass, so the
-	 *  reconstruction phase can read them instead of re-running Playwright. */
+	/** Capture per-page section specs (extractFull) on the desktop pass, for the
+	 *  semantic evidence sidecar and section media download. */
 	captureSections: boolean;
-	/** Capture mobile computed section evidence for responsive reconstruction. */
+	/** Capture mobile section specs for the semantic evidence sidecar. */
 	captureMobileSections: boolean;
 	/** Capture bounded geometry proof observations for generic downstream consumers. */
 	captureGeometry: boolean;

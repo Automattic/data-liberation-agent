@@ -17,7 +17,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { readResolvedPage } from '../site-includes.js';
 import * as cheerio from 'cheerio';
 import { ASSET_LINK_REL, isRemoteAssetUrl } from '../self-contain.js';
-import { resolveRequestPath } from '../replicate/local-site/static-server.js';
+import { resolveRequestPath } from '../static-server.js';
 
 export type FindingKind = 'anchor-missing' | 'anchor-ambiguous' | 'link-dangling' | 'remote-asset' | 'include-unresolved';
 

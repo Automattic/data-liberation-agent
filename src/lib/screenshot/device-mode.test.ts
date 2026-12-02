@@ -8,7 +8,7 @@ import { captureScreenshots } from './screenshotter.js';
 import { comparisonFailedAlike } from './device-mode-probe.js';
 import { SOURCE_NAVIGATION_LIMITS, SourceNavigationError } from '../source-navigation.js';
 import { exportWebsiteCapture } from '../capture-export.js';
-import { startStaticServer } from '../replicate/local-site/static-server.js';
+import { startStaticServer } from '../static-server.js';
 import { createReferenceCollector } from '../fidelity/reference.js';
 import { checkFidelity } from '../fidelity/check.js';
 import { compareBodyClasses, compareServerHtml, compareStructure, decideRouteMode, decideSiteMode, normalizeServerHtml, observeSwitchWidth, switchProbeIdentity, type SwitchRendering, withoutEmptyBodyMounts, replayableRequestHeaders, resampleSiteServerHtml, servedWidthRange, summarizeRouteDecisions } from './device-mode.js';

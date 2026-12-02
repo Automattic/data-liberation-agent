@@ -3,7 +3,7 @@ import { ownDocument, readDocument } from './parsed-documents.js';
 import type { Element } from 'domhandler';
 import postcss from 'postcss';
 import selectorParser from 'postcss-selector-parser';
-import { CssProjectionMemo, cssIdentifier, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './replicate/css-scope.js';
+import { CssProjectionMemo, cssIdentifier, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './css-scope.js';
 import { reconcileDeviceDocuments, deviceIslandCss, RESPONSIVE_FRAGMENT, type DeviceReconciliationEvidence, type LinkedStylesheetReader } from './device-reconciliation.js';
 import { IntegrityError } from './failure-class.js';
 import { RESPONSIVE_FRAGMENT_RUNTIME } from './responsive-assembly.js';

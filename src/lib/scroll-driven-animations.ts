@@ -12,7 +12,7 @@
 import postcss from 'postcss';
 import selectorParser from 'postcss-selector-parser';
 import { VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
-import { parseSelectorList } from './replicate/css-scope.js';
+import { parseSelectorList } from './css-scope.js';
 
 /** A paused, script-started animation rule recovered from the source CSS. */
 export interface PausedAnimationRule {

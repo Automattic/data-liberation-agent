@@ -70,14 +70,6 @@ export interface PageFacts {
   innerWidth: number;
   innerHeight: number;
   location: { href: string; origin: string };
-  landmarks: Array<{
-    role: string;
-    tag: string;
-    selectorParts: SelectorParts;
-    textLength: number;
-    mediaCount: number;
-    linkCount: number;
-  }>;
 }
 
 export interface BoxFact {
@@ -225,7 +217,6 @@ export interface SectionStyleFacts {
 
 export interface SectionMarkupFacts {
   sectionHtml: string;
-  styledHtml: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -848,7 +839,6 @@ export interface RawSection {
   fullBleed: boolean;
   motionAnimatedElements: number;
   sectionHtml: string;
-  styledHtml: string;
   cells: RawCell[];
   forms: RawForm[];
   selectorParts: SelectorParts;
@@ -964,7 +954,6 @@ export function assembleRawSection(s: SectionFacts, page: PageFacts, pageBackgro
     fullBleed: isFullBleed(t),
     motionAnimatedElements: s.style.motion.length,
     sectionHtml: s.markup.sectionHtml,
-    styledHtml: s.markup.styledHtml,
     cells: s.grid.cells.map(shapeCell),
     forms: s.controls.forms,
     selectorParts: t.selectorParts,
