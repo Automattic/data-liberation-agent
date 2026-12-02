@@ -6,3 +6,4 @@
 
 # Release automation owns generated bundles on main. Feature branches keep
 # their merge-base bundles; CI builds fresh output for verification only.
+dist/*.bundle.mjs linguist-generated
