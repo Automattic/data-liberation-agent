@@ -1,0 +1,101 @@
+/**
+ * The browser pass's linked-route hooks: what happens when the rendered
+ * frontier admits routes the plan never listed.
+ *
+ *   probeLinkedRouteAliases  server-HTML canonical probes for linked candidates
+ *   groupLinkedRoutes        bounded frontier template grouping (template clusters)
+ *   prioritizePendingRoutes  pending-route order under time admission or clusters
+ *
+ * Each hook records into the shared route plan: canonical aliases and their
+ * diagnostics, and the cluster ranking groups a frontier round admitted.
+ */
+import { actionUrlExclusion, platformRuntimeExclusion } from '../url/action-url.js';
+import { normalizedUrl } from '../url/route-key.js';
+import { safeFetch } from '../media-fetch/safe-fetch.js';
+import { probeCanonicalRouteAliases } from '../route-aliases.js';
+import type { ScreenshotOpts } from '../screenshot/types.js';
+import type { SourceRequestGovernors } from '../source-request-governor.js';
+import { decide, frontierGroupingLimits as templateFrontierLimits, frontierRoundLimits, frontierRouteAllowance, rankTemplateClusterRoutes, templateClusterRankingGroups, TEMPLATE_DECISION_TABLE } from '../template-grouping/decisions.js';
+import { structuredMemberShape } from '../template-grouping/derivation.js';
+import type { BrowserPassConfig } from './config.js';
+import type { EntrySource } from './entry-source.js';
+import { canonicalAliasDiagnostic, type RoutePlan } from './route-plan.js';
+
+type LinkedRouteHooks = Pick< ScreenshotOpts, 'probeLinkedRouteAliases' | 'linkedCanonicalAliases' | 'limit' | 'groupLinkedRoutes' | 'prioritizePendingRoutes' >;
+
+export function linkedRouteHooks( config: BrowserPassConfig, source: EntrySource, plan: RoutePlan, governors: SourceRequestGovernors ): LinkedRouteHooks {
+	const { sourceUrl, adapter, routeScope } = source;
+	const aliasInventory = new Set( plan.inventoryUrls );
+	const aliasOffered = new Set< string >();
+	return {
+		probeLinkedRouteAliases: async ( candidates: string[] ) => {
+			for ( const url of candidates ) aliasInventory.add( url );
+			const candidateUrls = candidates.filter( url => ! aliasOffered.has( url ) && ! actionUrlExclusion( url ) && ! platformRuntimeExclusion( url, sourceUrl, adapter.runtimePaths ) );
+			for ( const url of candidateUrls ) aliasOffered.add( url );
+			const { aliases } = await probeCanonicalRouteAliases( {
+				sourceUrl, urls: [ ...aliasInventory ], candidateUrls, routeScope,
+			}, { fetch: ( url, opts ) => safeFetch( url, { ...opts, governors } ) } );
+			plan.aliases.push( ...aliases );
+			for ( const alias of aliases ) plan.discoveryDiagnostics.push( canonicalAliasDiagnostic( alias ) );
+			return aliases;
+		},
+		...( plan.aliases.length ? { linkedCanonicalAliases: plan.aliases } : {} ),
+		// The same budget bounds linked-page admissions, so the frontier cannot
+		// push the total past it.
+		...( config.routeLimit !== undefined ? { limit: config.routeLimit } : {} ),
+		...frontierGrouping( config, source, plan, governors ),
+		...( config.timeBudget?.projectAdmission || config.templateClusters ? {
+			prioritizePendingRoutes: ( pending: string[] ) => {
+				if ( config.templateClusters ) return rankTemplateClusterRoutes( pending, sourceUrl, plan.clusterRankingGroups, plan.navigationTargets, plan.contentSource?.termName.bind( plan.contentSource ) );
+				const pendingRoutes = new Set( pending );
+				const promoted = [ ...plan.prunedInventoryUrls.filter( url => plan.navigationTargets.has( normalizedUrl( url ) ) ), ...( plan.templateGrouping?.representatives ?? [] ) ].filter( url => pendingRoutes.has( url ) );
+				const promotedRoutes = new Set( promoted );
+				return [ ...promotedRoutes, ...pending.filter( url => ! promotedRoutes.has( url ) ) ];
+			},
+		} : {} ),
+	};
+}
+
+/**
+ * Source evidence already renders the entrypoint. Promote its client-only menu
+ * before subsequent admissions, without opening another browser page. Frontier
+ * grouping shares the bounded HTTP fingerprint implementation and source
+ * governors with inventory grouping. Never use whole-inventory limits.
+ */
+function frontierGrouping( config: BrowserPassConfig, source: EntrySource, plan: RoutePlan, governors: SourceRequestGovernors ): Pick< ScreenshotOpts, 'groupLinkedRoutes' > {
+	const limits = config.templateClusters ? templateFrontierLimits( config.timeBudgetMs ) : undefined;
+	const report = plan.templateGrouping?.report;
+	if ( ! config.templateClusters || ! report || ! limits ) return {};
+	const { sourceUrl, adapter, routeScope } = source;
+	const offered = new Set< string >();
+	let rounds = 0;
+	let remaining = frontierRouteAllowance( limits );
+	let deadline: number | undefined;
+	return {
+		groupLinkedRoutes: async ( candidates: string[] ) => {
+			const grouped = new Set( report.groups.flatMap( group => group.members ) );
+			const urls = candidates.filter( url => ! plan.aliases.some( alias => alias.url === url ) && ! grouped.has( url ) && ! offered.has( url ) && ! actionUrlExclusion( url ) && ! platformRuntimeExclusion( url, sourceUrl, adapter.runtimePaths ) ).slice( 0, remaining );
+			deadline ??= Date.now() + limits.timeBudgetMs;
+			if ( decide( TEMPLATE_DECISION_TABLE.grouping.frontierRound, { candidates: urls.length, round: rounds, now: Date.now(), deadline, requiresCluster: false, hasCluster: true } ).outcome !== 'extend' ) return;
+			rounds++;
+			remaining -= urls.length;
+			for ( const url of urls ) offered.add( url );
+			try {
+				const { extendTemplateGroups } = await import( '../template-grouping/fingerprint.js' );
+				await extendTemplateGroups( report, {
+					sourceUrl, urls, routeScope, governors,
+					styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses,
+					limits: frontierRoundLimits( limits, urls.length, deadline, Date.now() ),
+				}, true );
+				const aliases = report.frontier?.canonicalAliases ?? [];
+				plan.aliases.push( ...aliases );
+				for ( const alias of aliases ) plan.discoveryDiagnostics.push( canonicalAliasDiagnostic( alias ) );
+				// Rank pending work against the groups this frontier pass admitted.
+				plan.clusterRankingGroups = templateClusterRankingGroups( report.groups, structuredMemberShape( plan.contentSource, plan.contentEntries ) );
+				return aliases;
+			} catch ( error ) {
+				process.stderr.write( `[template-groups] frontier grouping unavailable: ${ error instanceof Error ? error.message : String( error ) }\n` );
+			}
+		},
+	};
+}

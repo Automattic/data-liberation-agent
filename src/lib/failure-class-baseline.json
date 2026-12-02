@@ -48,15 +48,6 @@
 			"throw new Error( 'Runtime route limit must be an integer from 0 to 50' )": 1,
 			"throw new Error( `Platform ${ platform.id } has no HTTP acquisition profile` )": 1
 		},
-		"src/lib/capture.ts": {
-			"throw new Error( \"referenceSample must be a positive integer or 'all'\" )": 1,
-			"throw new Error( 'HTTP capture options require HTTP acquisition' )": 1,
-			"throw new Error( 'Source URL is outside its adapter route scope' )": 1,
-			"throw new Error( 'Unknown capture acquisition mode' )": 1,
-			"throw new IncompleteCaptureError( result )": 2,
-			"throw new UnsupportedCapturePlatformError( `No adapter available for platform: ${ detection.platform }` )": 1,
-			"throw new UnsupportedCapturePlatformError( `Platform ${ adapter.id } has no HTTP acquisition profile` )": 1
-		},
 		"src/lib/document-selection.ts": {
 			"throw new Error( 'Default device document was not captured' )": 1,
 			"throw new Error( `Device document ${ key } has no unique viewport metadata` )": 1

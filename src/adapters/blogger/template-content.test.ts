@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { bloggerLabel, bloggerStructuredContent, feedBodyEquivalent, feedMemberDocument } from './template-content.js';
 import { structuredContentIndex } from '../../lib/content-index.js';
 import type { BloggerFeedEntry } from './feed.js';
-import { deriveTemplateClusterMembers, groupInventoryTemplates } from '../../lib/capture.js';
+import { deriveTemplateClusterMembers, groupInventoryTemplates } from '../../lib/template-grouping/derivation.js';
 import { TEMPLATE_GROUPING_LIMITS, templateFingerprint } from '../../lib/template-grouping/index.js';
 import { SourceRequestGovernors } from '../../lib/source-request-governor.js';
 import * as fetching from '../../lib/media-fetch/safe-fetch.js';

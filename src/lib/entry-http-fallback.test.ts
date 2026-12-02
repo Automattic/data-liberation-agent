@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createServer as httpServer, type RequestListener } from 'node:http';
 import { createServer as httpsServer } from 'node:https';
 import { createServer as netServer, type Server } from 'node:net';
-import { fetchEntryDocument } from './capture.js';
+import { fetchEntryDocument } from './capture/entry-source.js';
 import { runWithTrustedOrigins } from './media-fetch/safe-fetch.js';
 import { SourceRequestGovernors } from './source-request-governor.js';
 

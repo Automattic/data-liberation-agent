@@ -199,7 +199,7 @@ SSI Receipt_Projection::compose()
   → compact_summary (static-site-importer/import-metrics/v1)
 ```
 
-- **DLA.** Diagnostics are collected at `src/lib/capture.ts:342` and `:362`. `complete` is computed at `:386-395` and the result built at `:396-405`. The receipt is written at `src/lib/capture-export-evidence.ts:625` and `:640`. `complete` is false when `routesFailed > 0`, when a profile is uncaptured, when a document selection is missing, when there is a non-budget linked-page diagnostic, or when an anchor targets an uncaptured route. Budget omission never makes a capture incomplete.
+- **DLA.** `src/lib/capture/outcome.ts` collects the diagnostics, and `src/lib/capture/finalize.ts` computes `complete` and builds the browser capture result. The receipt is written at `src/lib/capture-export-evidence.ts:625` and `:640`. `complete` is false when `routesFailed > 0`, when a profile is uncaptured, when a document selection is missing, when there is a non-budget linked-page diagnostic, or when an anchor targets an uncaptured route. Budget omission never makes a capture incomplete.
 - **BE.** Merging and the omitted-page path are described in `php-transformer/docs/contracts/omitted-page-receipt.md`. BE never sees `source-findings.json`: SSI removes it at intake.
 
 ### 5.1 Source findings in the artifact
@@ -253,7 +253,7 @@ SSI reads the file at intake when it is present, removes it from the artifact, a
 
 **Hooks that exist:**
 
-- **Capture.** `USABLE_PARTIAL_CAPTURE_POLICY` v2 and `isUsableCapture(result)` (`src/lib/capture-usability.ts:28-32`, `:94-104`). A capture is usable when `entrypointCaptured` is true and either `complete` is true or the failed routes (`missingRoutes` other than `route_capture_skipped_budget`) are at most `max(1, 0.1 × (routesDiscovered − time-budget skips))`. Route-budget omissions and time-budget skips are in neither count. `liberate` and the MCP tool expose it as `usable` (`src/ui/liberate.ts:103`, `src/mcp-server.ts:153`). `strict: true` rejects on `complete: false` instead (`src/lib/capture.ts:408`).
+- **Capture.** `USABLE_PARTIAL_CAPTURE_POLICY` v2 and `isUsableCapture(result)` (`src/lib/capture-usability.ts:28-32`, `:94-104`). A capture is usable when `entrypointCaptured` is true and either `complete` is true or the failed routes (`missingRoutes` other than `route_capture_skipped_budget`) are at most `max(1, 0.1 × (routesDiscovered − time-budget skips))`. Route-budget omissions and time-budget skips are in neither count. `liberate` and the MCP tool expose it as `usable` (`src/ui/liberate.ts:103`, `src/mcp-server.ts:153`). `strict: true` rejects on `complete: false` instead (`src/lib/capture.ts`).
 - **Compile.** `status !== 'failed'`. A failed status means some `error`-severity row; in this ledger the only one is the entrypoint editability breach.
 - **Import.** The SSI direct-artifact path accepts BE-omitted non-entry pages and imports the rest. It refuses an omitted entrypoint and any omitted artifact file (`direct-artifact-import.php:745-775`). The quality gate also sets `fail_import` on `dropped_artifact_files` (`includes/class-static-site-importer-quality-gates.php:108-127`).
 
