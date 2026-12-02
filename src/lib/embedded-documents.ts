@@ -10,6 +10,7 @@ import { IntegrityError } from './failure-class.js';
 import { resolveDocumentReferences } from './document-resource-base.js';
 import { escapeHtmlAttr } from './html-escape.js';
 import { isElementNode } from './html-nodes.js';
+import { EMBEDDED_DOCUMENTS_SCHEMA, HTTP_ACQUISITION_SCHEMA, RUNTIME_REGIONS_SCHEMA } from './diagnostics/schemas.js';
 
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 export interface RuntimeRegionAttachment {
@@ -32,7 +33,7 @@ interface EmbeddedRegion {
 	childCoverage?: { expected: number; staged: number; unresolved: number };
 }
 interface EmbeddedReceipt {
-	schema: 'blocks-engine-capture/embedded-documents/v1';
+	schema: typeof EMBEDDED_DOCUMENTS_SCHEMA;
 	regions: EmbeddedRegion[];
 	documents: Record<string, { path: string; sha256: string; sourcePath: string; sourceSha256: string }>;
 	verification: { rendering: 'unverified'; interactions: 'unverified' };
@@ -70,13 +71,13 @@ export async function stageRuntimeRegions(
 		documents: AcquiredHttpDocument[];
 	};
 	if (
-		acquisition.schema !== 'blocks-engine-capture/http-acquisition/v1' ||
+		acquisition.schema !== HTTP_ACQUISITION_SCHEMA ||
 		!Array.isArray(acquisition.documents) ||
 		options.attachments.length > 100
 	)
 		throw new Error('Invalid acquisition or runtime attachment budget');
 	const receipt: EmbeddedReceipt = {
-		schema: 'blocks-engine-capture/embedded-documents/v1',
+		schema: EMBEDDED_DOCUMENTS_SCHEMA,
 		regions: [],
 		documents: {},
 		presentation: [],
@@ -97,7 +98,7 @@ export async function stageRuntimeRegions(
 		);
 		if (
 			!document?.documentSha256 ||
-			observation.schema !== 'blocks-engine-capture/runtime-regions/v1' ||
+			observation.schema !== RUNTIME_REGIONS_SCHEMA ||
 			observation.finalUrl !== observation.sourceUrl ||
 			!observation.viewport
 		)
@@ -412,7 +413,7 @@ export function loadEmbeddedDocuments(outputDir: string) {
 	if (bytes.length > 32 * 1024 * 1024) throw new Error('Embedded receipt exceeds byte budget');
 	const receipt = JSON.parse(bytes.toString('utf8')) as EmbeddedReceipt;
 	if (
-		receipt.schema !== 'blocks-engine-capture/embedded-documents/v1' ||
+		receipt.schema !== EMBEDDED_DOCUMENTS_SCHEMA ||
 		!Array.isArray(receipt.regions) ||
 		!receipt.documents
 	)

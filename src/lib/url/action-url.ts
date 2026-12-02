@@ -1,4 +1,5 @@
 import { documentRequestUrl } from './route-key.js';
+import type { DiagnosticCode } from '../diagnostics/codes.js';
 
 /**
  * Query keys that name a state-changing action rather than a document.
@@ -22,10 +23,10 @@ export const STATE_CHANGING_QUERY_KEYS: readonly string[] = [
 const STATE_CHANGING_ACTIONS: readonly string[] = [ 'logout' ];
 
 /** Discovery diagnostic code for a route refused because it is an action URL. */
-export const ROUTE_EXCLUDED_ACTION_URL = 'route_excluded_action_url';
+export const ROUTE_EXCLUDED_ACTION_URL = 'route_excluded_action_url' as const satisfies DiagnosticCode;
 
 /** A platform runtime namespace is not a document, even when it serves HTML. */
-export function platformRuntimeExclusion( url: string, sourceUrl: string, runtimePaths: readonly string[] = [] ): { code: string; url: string; reason: string } | undefined {
+export function platformRuntimeExclusion( url: string, sourceUrl: string, runtimePaths: readonly string[] = [] ): { code: DiagnosticCode; url: string; reason: string } | undefined {
 	if ( ! runtimePaths.length ) return undefined;
 	const parsed = new URL( url );
 	if ( parsed.origin !== new URL( sourceUrl ).origin ) return undefined;
@@ -63,7 +64,7 @@ export function stateChangingAction( url: string ): string | undefined {
  * must never be visited as a page, or undefined for an ordinary route. An
  * excluded URL spends no route budget and is never failed, omitted or missing.
  */
-export function actionUrlExclusion( url: string ): { code: string; url: string; reason: string } | undefined {
+export function actionUrlExclusion( url: string ): { code: DiagnosticCode; url: string; reason: string } | undefined {
 	const action = stateChangingAction( url );
 	if ( ! action ) return undefined;
 	return { code: ROUTE_EXCLUDED_ACTION_URL, url: documentRequestUrl( url ), reason: `State-changing action URL (query ${ action })` };

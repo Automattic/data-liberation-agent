@@ -31,7 +31,7 @@ export type { Host, HostDetection, HostResidueRule, DetectedHost } from './platf
 export { detect as detectPlatform, detectFromUrl, detectFromHttp } from './lib/detect-platform/index.js';
 export { inspectSource, InspectError, INSPECTION_SCHEMA_VERSION } from './lib/inspect.js';
 export type { AssetRecord, AssetReference, ImageAssetRecord, ImageAssetReference } from './lib/image-assets.js';
-export { captureWebsite, UnsupportedCapturePlatformError, IncompleteCaptureError, SourceHasNoContentError, isUsableCapture, USABLE_PARTIAL_CAPTURE_POLICY, DEFAULT_CAPTURE_TIME_BUDGET_MS, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_TOTAL_BYTES, DEFAULT_MAX_FILES } from './lib/capture.js';
+export { captureWebsite, UnsupportedCapturePlatformError, IncompleteCaptureError, SourceHasNoContentError, EntrypointNotCapturedError, isUsableCapture, USABLE_PARTIAL_CAPTURE_POLICY, DEFAULT_CAPTURE_TIME_BUDGET_MS, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_TOTAL_BYTES, DEFAULT_MAX_FILES } from './lib/capture.js';
 export type { CaptureOptions, CaptureResult, CaptureProgress, CaptureDependencies, UnresolvedAnchor, MissingRoute, RouteLimit } from './lib/capture.js';
 // Media is its own stage after the export (docs/media-stage.md); a library
 // caller of `captureWebsite` runs it the way `data-liberation <url>` does.
@@ -43,7 +43,7 @@ export type { HttpAcquisitionOptions, AcquiredHttpDocument } from './lib/http-ac
 export type { HttpAcquisitionProfile, HttpDocumentContext, PreparedHttpDocument, RuntimeRegionRequirement } from './platform/acquisition.js';
 export { checkFidelity } from './lib/fidelity/check.js';
 export { serveCapture } from './lib/serve-capture.js';
-export type { StaticServer as CapturePreviewServer } from './lib/replicate/local-site/static-server.js';
+export type { StaticServer as CapturePreviewServer } from './lib/static-server.js';
 export type { FidelityCheckOptions, FidelityReport, RouteScore, ObservePair } from './lib/fidelity/check.js';
 export type { InternalRouteOutcome } from './lib/fidelity/internal-route.js';
 export type { FidelityStage, FidelityReference, ReferenceEntry, ReferenceArtifact, ReferenceHandoff } from './lib/fidelity/reference.js';
@@ -75,17 +75,18 @@ export type { LiberationHooks, LiberationContext } from './adapters/page-actions
 export type { DeviceDocumentSelection, DocumentSelection } from './lib/document-selection.js';
 export type { CaptureProfile } from './lib/screenshot/capture-profiles.js';
 export type { ReplayBrowserIdentity } from './lib/screenshot/capture-profiles.js';
-export { cleanupPolicy, providerCreditRules, CLEANUP_SCHEMA } from './lib/source-cleanup.js';
+export { cleanupPolicy, providerCreditRules } from './lib/source-cleanup.js';
 export type { CleanupRule, CleanupPolicy, CleanupReport, CleanupRecord } from './lib/source-cleanup.js';
 export { registerPublishTarget, unregisterPublishTarget, findPublishTarget, publishTargetNames, PublishError } from './lib/publish/index.js';
 export type { PublishTarget, PublishOptions, PublishResult } from './lib/publish/types.js';
 export { publishSite } from './ui/publish.js';
 export type { PublishCliOptions as PublishSiteOptions } from './ui/publish.js';
 export type { InspectOptions, InspectionIssue, SourceInspection } from './lib/inspect.js';
-export { SOURCE_CAPABILITIES, SOURCE_CAPABILITY_VOCABULARY } from './lib/inspect-rendered.js';
+export { SOURCE_CAPABILITIES } from './lib/inspect-rendered.js';
 export type { CapabilityRule, SourceCapability, RenderedInspection, SourceComplexity, ExcludedSurface } from './lib/inspect-rendered.js';
 export { materializeHttpDocuments, type HttpMaterializationOptions } from './lib/http-materialization.js';
 export { observeRuntimeRegions } from './lib/runtime-regions.js';
 export type { RuntimeRegionNode, RuntimeRegionObservation } from './lib/runtime-regions.js';
 export { stageRuntimeRegions } from './lib/embedded-documents.js';
 export type { RuntimeRegionAttachment } from './lib/embedded-documents.js';
+export { CLEANUP_SCHEMA, SOURCE_CAPABILITY_VOCABULARY } from './lib/diagnostics/schemas.js';

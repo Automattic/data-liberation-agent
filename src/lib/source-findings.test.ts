@@ -4,9 +4,10 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MISSING_ROUTE_CODES } from './capture-usability.js';
 import {
-	buildSourceFindings, DEFAULT_SOURCE_FINDING_LOSS_CLASS, MAX_SOURCE_FINDINGS, SOURCE_FINDING_LOSS_CLASSES, SOURCE_FINDINGS_SCHEMA,
+	buildSourceFindings, DEFAULT_SOURCE_FINDING_LOSS_CLASS, MAX_SOURCE_FINDINGS, SOURCE_FINDING_LOSS_CLASSES,
 	sourceFindingLossClass, writeSourceFindings, type SourceFindingsInput,
 } from './source-findings.js';
+import { SOURCE_FINDINGS_SCHEMA } from './diagnostics/schemas.js';
 
 const summary = { routesDiscovered: 4, routesCaptured: 2, routesFailed: 2, routesOmitted: 1 };
 
@@ -19,7 +20,7 @@ const owning_layer = 'data-liberation-agent';
 const rows: SourceFindingsInput['discoveryDiagnostics'] = [
 	{ code: 'stylesheet_unparseable', url: 'https://example.test/', reason: 'bad css', unit: 'stylesheet', severity: 'warning', path: 'website/assets/site.css' },
 	{ code: 'route_omitted_by_budget', url: 'https://example.test/later/', reason: 'outside the route budget' },
-	{ code: 'sitemap_unreadable', url: 'https://example.test/sitemap.xml', reason: 'HTTP 500' },
+	{ code: 'sitemap_fetch_failed', url: 'https://example.test/sitemap.xml', reason: 'HTTP 500' },
 	{ code: 'route_capture_failed', url: 'https://example.test/slow/', reason: 'deadline' },
 	{ code: 'route_profile_uncaptured', url: 'https://example.test/', reason: 'no tablet document', unit: 'profile', severity: 'error', profile: 'tablet' },
 	{ code: 'route_path_collision', url: 'https://example.test/a.html', reason: 'path claimed', unit: 'route', severity: 'error', path: 'website/a/index.html' },
@@ -88,10 +89,10 @@ describe( 'source findings (static-site-importer/source-findings/v1)', () => {
 
 	it( 'bounds the loss rows and still reports every missing route', () => {
 		const offOrigin = Array.from( { length: MAX_SOURCE_FINDINGS + 2 }, ( _, index ) => ( {
-			code: 'route_off_origin', url: `https://a.test/${ String( index ).padStart( 4, '0' ) }`, reason: 'off origin', unit: 'route' as const, severity: 'warning' as const,
+			code: 'route_off_origin' as const, url: `https://a.test/${ String( index ).padStart( 4, '0' ) }`, reason: 'off origin', unit: 'route' as const, severity: 'warning' as const,
 		} ) );
 		// Sorted after every off-origin row, so the cap leaves it out of the bounded rows.
-		const missing = { code: 'route_capture_skipped_budget', url: 'https://z.test/late/', reason: 'time budget spent', unit: 'route' as const, severity: 'error' as const, metrics: { timeBudgetMs: 1000 } };
+		const missing = { code: 'route_capture_skipped_budget' as const, url: 'https://z.test/late/', reason: 'time budget spent', unit: 'route' as const, severity: 'error' as const, metrics: { timeBudgetMs: 1000 } };
 		const findings = buildSourceFindings( input( [ ...offOrigin, missing ], { complete: true } ) );
 		expect( findings.summary.omitted_findings ).toBe( 3 );
 		expect( findings.findings ).toHaveLength( MAX_SOURCE_FINDINGS + 1 );

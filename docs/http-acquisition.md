@@ -137,9 +137,11 @@ content. Declared subtrees and HTML/body attributes enter the existing staging
 and export path. Header and selected sort presentation survive; commerce and
 form backends remain separate. Rendering and interactions are still unverified.
 
-The four-route proof and its precise feasibility blockers are documented in
-`artifacts/shopify-http/README.md`. `scripts/validate-shopify-http-evidence.mjs`
-checks the retained observations and honest incomplete coverage.
+The four-route proof and its feasibility blockers are recorded on
+[#467](https://github.com/Automattic/data-liberation-agent/issues/467).
+`scripts/report-shopify-runtime-proof.mjs` writes `projection-report.json` into a
+local evidence root, and `scripts/validate-shopify-http-evidence.mjs <report>`
+checks its retained observations and honest incomplete coverage.
 
 ## Observed subtree and attribute projection
 

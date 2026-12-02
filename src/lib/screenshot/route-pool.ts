@@ -1,0 +1,183 @@
+/**
+ * Pool phase: one continuous pool of route workers on the shared browser.
+ *
+ * Each turn expands links from completed routes (link-expansion.ts), reorders
+ * pending routes once the entrypoint released them, restarts an idle browser
+ * at a segment boundary, then admits routes while concurrency, memory, the
+ * time budget and the deadlines allow.
+ */
+import { orElse } from '../failure-class.js';
+import type { CaptureRun } from './capture-run.js';
+import { expandLinks } from './link-expansion.js';
+import { captureRoute } from './route-capture.js';
+import type { RouteKind } from './route-admission.js';
+
+/** The pool's position in the route queue and its running routes. */
+export interface RoutePool {
+	/** Index of the next route to admit; routes before it started, were reused or were deferred. */
+	cursor: number;
+	finished: string[];
+	running: Set< Promise< void > >;
+	runningKinds: Map< Promise< void >, RouteKind >;
+	waitingForDeferral?: Promise< void >;
+	entrypointSettled: boolean;
+	// Successors are admitted once the entrypoint's rendered links are expanded,
+	// or when it settles if it never published them.
+	entryLinksExpanded: boolean;
+	/** Routes after the entrypoint wait for its links before admission. */
+	entryFirst: boolean;
+	pendingPrioritized: boolean;
+	startedAt: number;
+}
+
+export async function runRoutePool( run: CaptureRun ): Promise< void > {
+	const { config, inventory, tally } = run;
+	// Reuse before admission: checkpoints must not lose existing pages just
+	// because the clock/reserve prevents starting another browser route.
+	if ( config.inventory.timeBudget?.checkpoint && ! config.run.force ) {
+		for ( const url of inventory.urls ) await captureRoute( run, url, true );
+	}
+	const pool: RoutePool = {
+		cursor: 0,
+		finished: [ ...tally.reusedRoutes ],
+		running: new Set(),
+		runningKinds: new Map(),
+		entrypointSettled: tally.reusedRoutes.has( inventory.urls[ 0 ]! ),
+		entryLinksExpanded: false,
+		entryFirst: Boolean( config.pool.groupLinkedRoutes || ( config.pool.prioritizePendingRoutes
+			&& ! inventory.routeBudget?.fits( inventory.urls.filter( url => ! tally.reusedRoutes.has( url ) ).length, config.run.concurrency ) ) ),
+		pendingPrioritized: ! config.pool.prioritizePendingRoutes,
+		startedAt: Date.now(),
+	};
+	const timer = run.admission.enabled ? setInterval( run.admission.sample, 100 ) : undefined;
+	try {
+		while ( await poolTurn( run, pool ) );
+	} finally {
+		if ( timer ) clearInterval( timer );
+		await ( inventory.routeBudget ? inventory.routeBudget.drain( pool.running ) : Promise.allSettled( pool.running ) );
+	}
+	// Budget closure still offers completed links to the frontier so rejected
+	// targets retain diagnostics, including routes completed during drain.
+	if ( pool.finished.length ) await expandLinks( run, pool, pool.finished.splice( 0 ) );
+}
+
+const entryReleased = ( pool: RoutePool ): boolean => pool.entrypointSettled || pool.entryLinksExpanded;
+
+/** One turn of the pool; false once nothing can make progress. */
+async function poolTurn( run: CaptureRun, pool: RoutePool ): Promise< boolean > {
+	const { urls, frontier, routeBudget } = run.inventory;
+	const { deadlines } = run.lifecycle;
+	while ( pool.finished.length ) await expandLinks( run, pool, pool.finished.splice( 0 ) );
+	const entryDocument = run.entryLinks.document;
+	if ( pool.entryFirst && ! entryReleased( pool ) && entryDocument ) {
+		// The same expansion and grouping its serialized documents get at
+		// completion; links only those documents hold are expanded then.
+		if ( frontier ) await expandLinks( run, pool, [], { url: urls[ 0 ]!, document: entryDocument } );
+		pool.entryLinksExpanded = true;
+		process.stderr.write( `[timing] entry-admission ${ Date.now() - pool.startedAt }ms ${ urls[ 0 ] } (rendered link evidence)\n` );
+		if ( pool.finished.length ) return true;
+	}
+	if ( entryReleased( pool ) && ! pool.pendingPrioritized ) {
+		pool.pendingPrioritized = true;
+		const from = Math.max( 1, pool.cursor );
+		urls.splice( from, urls.length - from, ...run.config.pool.prioritizePendingRoutes!( urls.slice( from ) ) );
+	}
+	// Completions during asynchronous expansion/probing must be expanded
+	// before their newly freed slots admit another route.
+	if ( pool.finished.length ) return true;
+	await restartIdleBrowser( run, pool );
+	await admitRoutes( run, pool );
+	const progress = new Set( pool.running );
+	if ( pool.entryFirst && ! entryReleased( pool ) && pool.running.size ) progress.add( run.entryLinks.ready );
+	if ( pool.waitingForDeferral && pool.cursor < urls.length && ! routeBudget?.closed() && ! deadlines.stalled ) progress.add( pool.waitingForDeferral );
+	if ( ! progress.size ) return false;
+	if ( ! routeBudget ) await Promise.race( progress );
+	else {
+		await routeBudget.wait( progress );
+		if ( await routeBudget.abandonIfDue( pool.running, () => run.browser.current.close().catch( orElse( undefined ) ) ) ) return false;
+	}
+	return true;
+}
+
+/**
+ * Only restart an idle browser, and never start a route beyond its segment's
+ * limit. Link expansion may have appended more work.
+ */
+async function restartIdleBrowser( run: CaptureRun, pool: RoutePool ): Promise< void > {
+	const { browserRestartEvery } = run.config.run;
+	if ( ! pool.running.size && pool.cursor < run.inventory.urls.length && browserRestartEvery > 0 && run.browser.urlsSinceRestart >= browserRestartEvery &&
+		! run.inventory.routeBudget?.closed() && ! run.lifecycle.deadlines.stalled ) {
+		await run.browser.restart();
+	}
+}
+
+/** Asked once, at admission: a deferred route never starts in this pass. */
+function deferred( run: CaptureRun, url: string ): boolean {
+	const { deferredRoutes } = run.tally;
+	if ( ! deferredRoutes.has( url ) && run.config.pool.deferRoute?.( url ) ) deferredRoutes.add( url );
+	return deferredRoutes.has( url );
+}
+
+/**
+ * Whether the route at the cursor may start. Preserves pending order, but
+ * lets unrelated work fill slots while a cluster waits for its verifier.
+ * Failed/missing seeds fall back once idle.
+ */
+function budgetAdmits( run: CaptureRun, pool: RoutePool ): boolean {
+	const { urls, routeBudget } = run.inventory;
+	const { pool: poolConfig, source, run: runConfig } = run.config;
+	pool.waitingForDeferral = poolConfig.waitForPendingRoute?.();
+	let candidate = -1;
+	for ( let index = pool.cursor; index < urls.length; index++ ) {
+		const url = urls[ index ]!;
+		if ( run.tally.reusedRoutes.has( url ) || deferred( run, url ) || source.governors?.forOrigin( url ).blockedClient ) {
+			urls.splice( pool.cursor++, 0, urls.splice( index, 1 )[ 0 ]! );
+			continue;
+		}
+		if ( ( pool.running.size || pool.waitingForDeferral ) && poolConfig.pendingRoute?.( url ) ) continue;
+		candidate = index;
+		break;
+	}
+	if ( candidate < 0 ) return false;
+	if ( candidate > pool.cursor ) urls.splice( pool.cursor, 0, urls.splice( candidate, 1 )[ 0 ]! );
+	return pool.cursor < urls.length && ! run.lifecycle.deadlines.stalled
+		&& ( ! pool.entryFirst || pool.cursor === 0 || entryReleased( pool ) )
+		&& ( runConfig.browserRestartEvery <= 0 || run.browser.urlsSinceRestart < runConfig.browserRestartEvery )
+		&& ( ! routeBudget || routeBudget.admits( urls[ pool.cursor ]!, pool.running.size + 1 ) );
+}
+
+async function admitRoutes( run: CaptureRun, pool: RoutePool ): Promise< void > {
+	const { urls } = run.inventory;
+	const { admission } = run;
+	while ( budgetAdmits( run, pool ) && pool.running.size < run.config.run.concurrency && admission.admit( admission.kind( urls[ pool.cursor ]! ), pool.runningKinds.values() ) ) {
+		// The segment loop established chrome evidence before successor
+		// admission. Keep that guarantee even when this pool never idles.
+		if ( pool.cursor > 0 ) await run.site.sharedChrome.ensure();
+		startRoute( run, pool, urls[ pool.cursor++ ] );
+	}
+}
+
+function startRoute( run: CaptureRun, pool: RoutePool, url: string ): void {
+	const { urls, routeBudget } = run.inventory;
+	const { admission, lifecycle } = run;
+	const kind = admission.kind( url );
+	run.browser.urlsSinceRestart++;
+	routeBudget?.start( url );
+	if ( admission.enabled ) process.stderr.write( `[memory-admission] ${ JSON.stringify( admission.diagnostic( kind, pool.running.size + 1, url ) ) }\n` );
+	admission.start( kind );
+	const pending = captureRoute( run, url ).finally( () => {
+		if ( url === urls[ 0 ] ) pool.entrypointSettled = true;
+		lifecycle.partialCommits.delete( url );
+		admission.release( kind );
+		routeBudget?.finish( url, run.evidence.probeOverruns.get( url ) );
+		lifecycle.deadlines.finish( url );
+	} ).then( () => {
+		if ( admission.enabled ) admission.sample();
+	} );
+	// A deadline frees the slot even while abandoned work unwinds.
+	const slot = Promise.race( [ pending, lifecycle.deadlines.start( url ) ] );
+	pool.running.add( slot );
+	pool.runningKinds.set( slot, kind );
+	// Observe fatal rejection before browser cleanup.
+	void slot.then( () => { if ( url === urls[ 0 ] ) pool.entrypointSettled = true; pool.running.delete( slot ); pool.runningKinds.delete( slot ); pool.finished.push( url ); }, () => {} );
+}

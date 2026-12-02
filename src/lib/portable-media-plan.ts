@@ -9,6 +9,9 @@ import { MAX_PORTABLE_MEDIA_BYTES, MAX_PORTABLE_MEDIA_DIMENSION } from './portab
  * occur in retained pages, then each family resolves eligibility, homepage
  * priority, byte budget, and content-hash dedupe once. The media stage localizes
  * those decisions in original family order and does not reread staged HTML.
+ *
+ * The plan releases each page after its one reference pass, and owns the
+ * existing rendition limits.
  */
 
 const MAX_PORTABLE_RESPONSIVE_MEDIA_BYTES = 8 * 1024 * 1024;

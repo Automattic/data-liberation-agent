@@ -5,7 +5,7 @@ import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { captureScreenshots } from './screenshotter.js';
 import { exportWebsiteCapture } from '../capture-export.js';
-import { startStaticServer, type StaticServer } from '../replicate/local-site/static-server.js';
+import { startStaticServer, type StaticServer } from '../static-server.js';
 
 const fixture = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>

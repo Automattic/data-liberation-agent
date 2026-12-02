@@ -179,6 +179,19 @@ async function wixScrollSweep( settleTail: boolean ): Promise< void > {
 }
 
 /**
+ * In-page: classic Wix's keyboard-focusable More control declares a popup but
+ * omits its button role and uses the legacy "true" menu alias. Expose that
+ * platform contract to the generic interaction observer without opening the
+ * panel or inventing an expanded/readiness state.
+ */
+function exposeWixMoreControl(): void {
+	for ( const trigger of document.querySelectorAll( 'li[id$="__more__"] [data-testid="linkElement"][aria-haspopup="true"][tabindex]' ) ) {
+		if ( ! trigger.hasAttribute( 'role' ) ) trigger.setAttribute( 'role', 'button' );
+		trigger.setAttribute( 'aria-haspopup', 'menu' );
+	}
+}
+
+/**
  * In-page: remove platform chrome, mark every same-page anchor link with its
  * fragment, rewrite cross-route anchors to their target path, and report the
  * same-page fragments plus whether any of them lacks an authored target —
@@ -669,6 +682,41 @@ export const WIX_PROBE_EXCLUSIONS = [
 ] as const;
 
 /**
+ * The hydrated Blog comments widget, at the slot where the server document
+ * carries `[data-hook="comments-section-placeholder"]`: the runtime replaces
+ * the placeholder with this wrapper when it mounts the widget.
+ */
+const WIX_COMMENTS_MOUNT = 'div:has(> section > div > [data-hook="tpa-components-provider"] > [data-hook~="wc-root"])';
+
+/**
+ * The menu's screen-reader hint ("Use tab to navigate through the menu
+ * items.") is removed before capture, but the menu runtime renders it again
+ * whenever it rerenders, so only some serializations carry it.
+ */
+const WIX_MENU_A11Y_INDICATION = /<([a-z]+)\b[^>]*\sid="[^"]*-hiddenA11ySubMenuIndication"[^>]*>[^<]*<\/\1>/gi;
+
+function withoutWixMenuA11yIndication( html: string ): string {
+	return html.includes( '-hiddenA11ySubMenuIndication' ) ? html.replace( WIX_MENU_A11Y_INDICATION, '' ) : html;
+}
+
+/**
+ * Wix Blog like counts: the count beside a like button's heart and the count
+ * sentence its live label leads with ("1 j'aime. Vous n'aimez plus ce post").
+ * The number is the platform's per-post state, and no destination can carry
+ * it (Jetpack Likes are per-user records and have no settable count). A
+ * template-derived post would also show its representative's count. Every
+ * like button therefore rests as a zero-like post renders it: no count span
+ * and a label without the count sentence.
+ */
+const WIX_LIKE_COUNT = /<span\b[^>]*\sclass="[^"]*\blike-button-with-count__like-count\b[^"]*"[^>]*>[^<]*<\/span>/gi;
+const WIX_LIKE_LABEL = /(<span\b(?=[^>]*\sid="[^"]*-like-button-)(?=[^>]*\saria-live=)[^>]*>)\s*\d[\d.,\s\u00a0\u202f]*[^<.]*\.\s*([^<]*<\/span>)/gi;
+
+export function withoutWixLikeCounts( html: string ): string {
+	if ( ! html.includes( 'like-button' ) ) return html;
+	return html.replace( WIX_LIKE_COUNT, '' ).replace( WIX_LIKE_LABEL, '$1$2' );
+}
+
+/**
  * Install a ported gallery slideshow in its Wix component host (in-page).
  * The host may itself be the `<wix-iframe>` platform wrapper; it is then
  * replaced by a plain element keeping its id/class, so the component's sizing
@@ -711,13 +759,18 @@ export const capture: LiberationHooks = {
 	},
 	probeExclusions: WIX_PROBE_EXCLUSIONS,
 	// Hydrated blog engagement controls; authored tags and share links stay strict.
-	runtimeWidgetSelectors: [ '[data-hook="post-main-actions__stats"]', '[data-hook="post-stats"]', '[data-hook="post-footer"] > .wChIrD' ],
+	// The comments widget mounts in the server's placeholder slot, or not yet:
+	// either form is the same island at that position.
+	runtimeWidgetSelectors: [
+		'[data-hook="post-main-actions__stats"]', '[data-hook="post-stats"]', '[data-hook="post-footer"] > .wChIrD',
+		'[data-hook="comments-section-placeholder"]', WIX_COMMENTS_MOUNT,
+	],
 	documentSelection: wixDocumentSelection,
 	additionalProfiles: wixAdditionalProfiles,
 	referenceWidths: [ 390, 768, 1440 ],
   resolveClientRedirect: resolveEventFormRedirect,
   rewriteDerivedMedia: rewriteWixDerivedMedia,
-  canonicalizeHtml: ( html, document ) => canonicalizeWixCapturedHtml( restoreWixBlurredImageSources( preserveWixCollections( html ) ), document ),
+  canonicalizeHtml: ( html, document ) => canonicalizeWixCapturedHtml( restoreWixBlurredImageSources( preserveWixCollections( withoutWixLikeCounts( withoutWixMenuA11yIndication( html ) ) ) ), document ),
   cleanupRules: [
     // Wix publishes the measured height of its own banner into these, and its
     // layout reads them from the sticky header, the page root and the pinned
@@ -755,16 +808,7 @@ export const capture: LiberationHooks = {
 		// Keep the runtime-owned overflow control and resting link visibility.
 		// Generic interaction capture observes its panel after baseline artifacts
 		// are complete and portable dialog wiring replays that observed state.
-		await page.evaluate( () => {
-			// Classic Wix's keyboard-focusable More control declares a popup but
-			// omits its button role and uses the legacy "true" menu alias. Expose
-			// that platform contract to the generic interaction observer without
-			// opening the panel or inventing an expanded/readiness state.
-			for ( const trigger of document.querySelectorAll( 'li[id$="__more__"] [data-testid="linkElement"][aria-haspopup="true"][tabindex]' ) ) {
-				if ( ! trigger.hasAttribute( 'role' ) ) trigger.setAttribute( 'role', 'button' );
-				trigger.setAttribute( 'aria-haspopup', 'menu' );
-			}
-		} );
+		await page.evaluate( exposeWixMoreControl );
 		let collected = await page.evaluate( collectWixAnchorFragments, WIX_CAPTURE_CHROME_SELECTOR );
 		if ( collected.needsRuntimeResolution ) {
 			// Wix only wires some section navigation after its scroll-reactive
@@ -1152,6 +1196,11 @@ export const capture: LiberationHooks = {
 			...WIX_MEMBER_LOGIN, memberPaths: wixMemberPaths( ctx.url ),
 			attribute: MEMBER_LOGIN_ATTRIBUTE, classPrefix: MEMBER_LOGIN_CLASS_PREFIX,
 		} ).catch( () => 0 );
+		// A scroll-driven rerender replaces the menu `prepare` marked: its More
+		// control role, cross-route anchor intent and removed screen-reader
+		// chrome revert in some captures only. Mark the menu about to be frozen.
+		await page.evaluate( exposeWixMoreControl ).catch( () => undefined );
+		await page.evaluate( collectWixAnchorFragments, WIX_CAPTURE_CHROME_SELECTOR ).catch( () => undefined );
 	},
 
 	/**

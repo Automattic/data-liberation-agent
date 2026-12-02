@@ -20,7 +20,6 @@ import {
 	EXPORT_PUBLICATION_BOUNDARIES,
 	EXPORT_PUBLICATION_HOLD,
 	EXPORT_PUBLICATION_KILL,
-	EXPORT_PUBLICATION_LOCK_SCHEMA,
 	EXPORT_PUBLICATION_OWNED,
 	ExportPublicationJournalError,
 	ExportPublicationRejected,
@@ -31,9 +30,9 @@ import {
 import { materializeHttpDocuments } from './http-materialization.js';
 import { SectionSpecsStore } from './replicate/section-specs-store.js';
 import { FaultInjected, armFault, clearFaults, disarmFault } from './resume-state/faultpoint.js';
-import { INTERACTION_STATES_SCHEMA } from './screenshot/interaction-capture.js';
-import { SCROLL_STATES_SCHEMA } from './screenshot/scroll-state-capture.js';
+
 import { cleanupPolicy } from './source-cleanup.js';
+import { EXPORT_PUBLICATION_LOCK_SCHEMA, INTERACTION_STATES_SCHEMA, SCROLL_STATES_SCHEMA } from './diagnostics/schemas.js';
 
 const dirs: string[] = [];
 const sourceUrl = 'https://example.com/';
@@ -154,7 +153,7 @@ describe( 'export publication', () => {
 			headings: [ 'Copy' ],
 			images: [],
 			layout: {},
-		} as never ], [] );
+		} as never ] );
 		const manifest = JSON.parse( readFileSync( join( outputDir, 'screenshots', 'manifest.json' ), 'utf8' ) );
 		manifest.entries[ sourceUrl ].interactions = {
 			schema: INTERACTION_STATES_SCHEMA,
@@ -171,7 +170,7 @@ describe( 'export publication', () => {
 		const resourceBytes = readFileSync( join( outputDir, 'resources', 'kept.txt' ) );
 		writeFileSync( join( outputDir, 'layout-geometry', 'homepage.desktop.json' ), '{"schema":"invalid"}' );
 		writeFileSync( join( outputDir, 'layout-geometry', 'homepage.mobile.json' ), '{"schema":"invalid"}' );
-		SectionSpecsStore.load( outputDir ).set( sourceUrl, [ {} as never ], [] );
+		SectionSpecsStore.load( outputDir ).set( sourceUrl, [ {} as never ] );
 		delete manifest.entries[ sourceUrl ].interactions;
 		writeFileSync( join( outputDir, 'screenshots', 'manifest.json' ), JSON.stringify( manifest ) );
 		const manifestBytes = readFileSync( join( outputDir, 'screenshots', 'manifest.json' ) );
@@ -415,7 +414,7 @@ describe( 'export publication', () => {
 			headings: [ 'Copy' ],
 			images: [],
 			layout: {},
-		} as never ], [] );
+		} as never ] );
 		const manifest = JSON.parse( readFileSync( join( outputDir, 'screenshots', 'manifest.json' ), 'utf8' ) );
 		manifest.entries[ sourceUrl ].interactions = { schema: INTERACTION_STATES_SCHEMA, states: [], initialDialogs: [] };
 		manifest.entries[ sourceUrl ].scrollStates = {

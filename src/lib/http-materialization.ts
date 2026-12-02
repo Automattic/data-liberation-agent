@@ -14,6 +14,8 @@ export interface HttpMaterializationOptions {
 	limits?: import('./capture-export.js').ExportLimits;
 	/** Discovered site title; the receipt trims it to the name every route repeats. */
 	title?: string;
+	/** The receipt's `producer` and resolved `captureOptions`. */
+	provenance?: import('./capture-provenance.js').CaptureProvenance;
 }
 
 /** Produce a localized review candidate; HTTP coverage is not rendered acceptance. */

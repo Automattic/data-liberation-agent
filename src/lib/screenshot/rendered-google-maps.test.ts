@@ -4,7 +4,7 @@ import { load } from 'cheerio';
 
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
-import { capturePageHtml } from './screenshotter.js';
+import { capturePageHtml } from './page-serialization.js';
 import { exportWebsiteCapture } from '../capture-export.js';
 import { sanitizeFrozenHtml } from './freeze.js';
 import { captureTriggeredDialogs } from './interaction-capture.js';

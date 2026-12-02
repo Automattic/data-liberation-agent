@@ -3,7 +3,7 @@ import { isEmptyDocumentRender } from './absent-document.js';
 import { bindBoxTreeEvidence, captureBoxTree, describeBoxTreeMismatch, stampNodeIds, writeBoxTree, type BoxTree, type BoxTreeMismatch, type BoxTreeObservation } from './box-tree.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
-import { CHROME_AUDIT_PROPERTIES } from '../replicate/chrome-audit-types.js';
+import { CHROME_AUDIT_PROPERTIES } from './chrome-audit-types.js';
 import { extractFull } from '../replicate/section-extract.js';
 import { SectionSpecsStore } from '../replicate/section-specs-store.js';
 import { reassertAccessGatePlaceholder } from '../access-gate.js';
@@ -34,7 +34,6 @@ import { dismissOverlays, pageResponds, settleDocument, withEvaluateTimeout } fr
 import { type PhaseLedger } from './phase-ledger.js';
 import { CapturedResourceStore } from './resource-capture.js';
 import { projectRootClassContracts, rootClassContracts, RootClassEvidence, sampleRootClassLadder, type RootClassContract } from './root-class-contracts.js';
-import { restoreRuntimeEmoji } from './runtime-emoji.js';
 import { restoreLoadTimeSheets } from './runtime-style-writes.js';
 import { removeRuntimeWidgets } from './runtime-widgets.js';
 import { alignSourceMotion, motionChanges, type PaintReading, readPaintedTokens, recordSourceMotion, type RouteMotionEvidence } from './motion-hold.js';
@@ -46,15 +45,16 @@ import type { Page } from 'playwright';
 import { type SharedChromeProbe } from './chrome-reuse.js';
 import { MIDDLE_PROFILE_ID } from './device-mode.js';
 import type { GeometryCapture } from './layout-geometry-proof.js';
+import { captureLayoutGeometry } from './layout-geometry-capture.js';
 import { stampScriptedLinkCandidates } from './scripted-links.js';
 import {
 	type ScreenshotOpts,
 	type Viewport
 } from './types.js';
 
-
 import type { CaptureStep } from './capture-steps.js';
 import { orElse } from '../failure-class.js';
+import { LAYOUT_GEOMETRY_CAPTURE_SCHEMA } from '../diagnostics/schemas.js';
 
 export interface CapturePerViewportArgs {
 	page: Page;
@@ -105,6 +105,7 @@ export interface CapturePerViewportArgs {
 		page: import( 'playwright' ).Page,
 		ctx: import( '../../adapters/page-actions.js' ).LiberationContext
 	) => Promise<void>;
+	restoreRuntimeEmoji?: ScreenshotOpts['restoreRuntimeEmoji'];
 	observeSource?: ScreenshotOpts['observeSource'];
 	/**
 	 * Receives the rendered initial document once source observation is done,
@@ -152,9 +153,9 @@ export interface CapturePerViewportArgs {
 	routeScope?: ScreenshotOpts['routeScope'];
 }
 
-
 const SCROLL_OFFSET_RATIO = 1.5;
-const CLIENT_ERROR_SHELL_FAILURE = 'client error shell';
+/** Failure reason for a route whose source app crashed into its client error shell. */
+export const CLIENT_ERROR_SHELL_FAILURE = 'client error shell';
 async function withScreenshotTimeout<T>( p: Promise<T>, ms: number ): Promise<T> {
 	let timer: NodeJS.Timeout | undefined;
 	const timeout = new Promise<never>( ( _, reject ) => {
@@ -166,217 +167,6 @@ async function withScreenshotTimeout<T>( p: Promise<T>, ms: number ): Promise<T>
 		if ( timer ) clearTimeout( timer );
 	}
 }
-
-async function captureLayoutGeometry( page: Page, viewport: Viewport ): Promise<GeometryCapture> {
-	return page.evaluate(
-		async ( { width, viewportId } ) => {
-			const candidateIsSafe = ( candidate: {
-				tag: string;
-				attributes: Record<string, string>;
-				runtimeSources: string[];
-			} ) => {
-				const tag = candidate.tag.toLowerCase();
-				if ( /^(?:article|aside|footer|form|header|main|nav|section)$/.test( tag ) ) return false;
-				const identity = `${ candidate.attributes.class ?? '' } ${ candidate.attributes.id ?? '' }`;
-				if (
-					/(?:^|[^a-z0-9])(?:band|carousel|loop|marquee|mask|rail|scroller|slider|ticker|track|viewport)(?:[^a-z0-9]|$)/i.test(
-						identity
-					)
-				)
-					return false;
-				for ( const [name, value] of Object.entries( candidate.attributes ) ) {
-					const attribute = name.toLowerCase();
-					if (
-						/^on/.test( attribute ) ||
-						/^aria-/.test( attribute ) ||
-						/^(?:id|role|tabindex|contenteditable|action|method|name|for|href|type|disabled)$/.test(
-							attribute
-						)
-					)
-						return false;
-					const references =
-						attribute === 'id'
-							? [
-								`#${ value }`,
-								`getElementById(${ value }`,
-								`getElementById('${ value }`,
-								`getElementById("${ value }`,
-							]
-							: attribute === 'class'
-								? value
-									.split( /\s+/ )
-									.filter( Boolean )
-									.map( ( className ) => `.${ className }` )
-								: [`[${ attribute }`, `${ attribute }=`];
-					if (
-						references.some( ( reference ) =>
-							candidate.runtimeSources.some( ( source ) => source.includes( reference ) )
-						)
-					)
-						return false;
-				}
-				return true;
-			};
-			const markIdentity = ( node: Element, identity: string ) => {
-				const identities = node.getAttribute( 'data-blocks-engine-capture-geometry-id' )?.split( /\s+/ ) ?? [];
-				if ( !identities.includes( identity ) ) {
-					identities.push( identity );
-					node.setAttribute( 'data-blocks-engine-capture-geometry-id', identities.join( ' ' ) );
-				}
-			};
-			const omissions: Record<string, number> = {};
-			const omit = ( code: string ) => ( omissions[code] = ( omissions[code] ?? 0 ) + 1 );
-			const box = ( node: Element ) => {
-				const rect = node.getBoundingClientRect();
-				return {
-					x: Math.round( rect.x * 1000 ) / 1000,
-					y: Math.round( rect.y * 1000 ) / 1000,
-					width: Math.round( rect.width * 1000 ) / 1000,
-					height: Math.round( rect.height * 1000 ) / 1000,
-				};
-			};
-			const equal = ( left: ReturnType<typeof box>, right: ReturnType<typeof box> ) =>
-				['x', 'y', 'width', 'height'].every(
-					( key ) =>
-						Math.abs( left[key as keyof typeof left] - right[key as keyof typeof right] ) <= 1
-				);
-			const DESCENDANT_LIMIT = 200;
-			type AtomicMove = ( node: Node, child: Node | null ) => void;
-			const atomicMove = typeof ( Element.prototype as unknown as { moveBefore?: AtomicMove } ).moveBefore === 'function';
-			const move = ( into: Node, node: Node, before: Node | null ) => {
-				const moveBefore = ( into as unknown as { moveBefore?: AtomicMove } ).moveBefore;
-				if ( typeof moveBefore === 'function' ) {
-					try {
-						moveBefore.call( into, node, before );
-						return;
-					} catch {
-						// Fall back to a plain insertion when an atomic move is refused.
-					}
-				}
-				into.insertBefore( node, before );
-			};
-			const runtimeSources = Array.from( document.scripts, ( script ) => script.textContent ?? '' );
-			const observations: GeometryCapture['observations'] = [];
-			for ( const wrapper of Array.from(
-				document.body.querySelectorAll( 'div,section,article,main' )
-			) ) {
-				if ( observations.length >= 64 ) {
-					omit( 'candidate_limit' );
-					break;
-				}
-				const target = wrapper.firstElementChild;
-				// Moving a stylesheet owner disconnects/reloads its sheet and can
-				// reset a titled preferred set. Restoring DOM order is not enough.
-				if ( wrapper.querySelector( 'style,link[rel~="stylesheet" i]' ) ) {
-					omit( 'stylesheet_owner' );
-					continue;
-				}
-				if (
-					!target ||
-					wrapper.children.length !== 1 ||
-					Array.from( wrapper.childNodes ).some(
-						( node ) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim()
-					) ||
-					[...wrapper.querySelectorAll( '*' ), wrapper].some( ( node ) =>
-						[...node.attributes].some( ( attribute ) => /^on/i.test( attribute.name ) )
-					)
-				) {
-					omit( 'runtime_or_semantics_unproven' );
-					continue;
-				}
-				if (
-					!candidateIsSafe( {
-						tag: wrapper.tagName,
-						attributes: Object.fromEntries(
-							Array.from( wrapper.attributes, ( attribute ) => [attribute.name, attribute.value] )
-						),
-						runtimeSources,
-					} )
-				) {
-					omit( 'runtime_or_semantics_unproven' );
-					continue;
-				}
-				const wrapperStyle = getComputedStyle( wrapper );
-				const targetStyle = getComputedStyle( target );
-				if (
-					! /^(block|flex|grid)$/.test( targetStyle.display ) ||
-					wrapperStyle.display !== targetStyle.display
-				) {
-					omit( 'display_unproven' );
-					continue;
-				}
-				const parent = wrapper.parentNode;
-				const descendants = Array.from( target.querySelectorAll( '*' ) );
-				if ( !parent ) {
-					omit( 'runtime_or_semantics_unproven' );
-					continue;
-				}
-				if ( descendants.length > DESCENDANT_LIMIT ) {
-					omit( 'descendant_limit' );
-					continue;
-				}
-				// Without an atomic move, moving these would reload or pause them.
-				if ( !atomicMove && [target, ...descendants].some( ( node ) => /^(?:iframe|frame|object|embed|video|audio)$/i.test( node.tagName ) ) ) {
-					omit( 'runtime_or_semantics_unproven' );
-					continue;
-				}
-				const sourceWrapper = box( wrapper );
-				const sourceTarget = box( target );
-				const sourceDescendants = descendants.map( box );
-				// Perform the real removal, so author selectors through the wrapper
-				// stop matching exactly as they would in the reduced document.
-				const targetNext = target.nextSibling;
-				let simulated: ReturnType<typeof box>;
-				let descendantsHeld: boolean;
-				move( parent, target, wrapper );
-				parent.removeChild( wrapper );
-				try {
-					simulated = box( target );
-					descendantsHeld = descendants.every( ( node, index ) => equal( sourceDescendants[index], box( node ) ) );
-				} finally {
-					parent.insertBefore( wrapper, target );
-					move( wrapper, target, targetNext );
-				}
-				if ( !equal( sourceWrapper, sourceTarget ) || !equal( sourceTarget, simulated ) ) {
-					omit( 'geometry_unproven' );
-					continue;
-				}
-				if ( !descendantsHeld ) {
-					omit( 'descendant_geometry_unproven' );
-					continue;
-				}
-				// Desktop and mobile DOMs can be composed into one portable document.
-				// Scope IDs to their captured viewport so both bindings remain unique.
-				const wrapperIdentity = `${ viewportId }-wrapper-${ observations.length }`;
-				const targetIdentity = `${ viewportId }-target-${ observations.length }`;
-				markIdentity( wrapper, wrapperIdentity );
-				markIdentity( target, targetIdentity );
-				observations.push( {
-					wrapperIdentity,
-					targetIdentity,
-					viewport: width,
-					state: 'default',
-					wrapper: sourceWrapper,
-					target: sourceTarget,
-					simulated,
-					facts: {
-						display: targetStyle.display,
-						position: targetStyle.position,
-						visibility: targetStyle.visibility,
-						childCount: wrapper.children.length,
-					},
-					invariants: { selectors: true, runtime: true, semantics: true },
-				} );
-			}
-			await new Promise<void>( ( resolve ) =>
-				requestAnimationFrame( () => requestAnimationFrame( () => resolve() ) )
-			);
-			return { schema: 'blocks-engine-capture/layout-geometry-capture/v1', observations, omissions };
-		},
-		{ width: viewport.width, viewportId: viewport.id }
-	);
-}
-
 
 export interface BaselineState {
 	componentBaseline: ComponentBaseline;
@@ -420,6 +210,9 @@ export function baselineSteps(
 		if ( outcome?.swept ) process.stderr.write( `[timing] script-motion ${JSON.stringify( { url, viewport: viewport.id, ...outcome } )}\n` );
 	};
 
+	// The source adapter owns which runtime replaces emoji text with images.
+	const restoreRuntimeEmoji = async (): Promise<ProfileDiagnostic[]> => args.restoreRuntimeEmoji ? args.restoreRuntimeEmoji( page ) : [];
+
 	const recordLateConsent = async () => {
 		const consent = await dismissOverlays( page, { kinds: [ 'consent' ] } );
 		if ( consent.length ) args.entry.dismissed = [ ...( args.entry.dismissed ?? [] ), ...consent ];
@@ -444,7 +237,7 @@ export function baselineSteps(
 		}
 		await preserveStreamedVideoPosters( page, resourceStore, url ).catch ( orElse( undefined ) );
 		// Source width changes can rerender emoji replacement images (#954).
-		args.diagnostics?.push( ...await restoreRuntimeEmoji( page ) );
+		args.diagnostics?.push( ...await restoreRuntimeEmoji() );
 		// Consent managers can mount (or remount) after the load-time checks.
 		// Keep route-local facts even when their copy differs from the entrypoint.
 		await recordLateConsent();
@@ -538,7 +331,7 @@ export function baselineSteps(
 				} catch {
 					// Evidence-producing omission, not a step failure policy.
 					capture = {
-						schema: 'blocks-engine-capture/layout-geometry-capture/v1',
+						schema: LAYOUT_GEOMETRY_CAPTURE_SCHEMA,
 						observations: [],
 						omissions: { capture_failed: 1 },
 					};
@@ -593,7 +386,7 @@ export function baselineSteps(
 				// Initial component states are immutable evidence, read before exploration.
 				await sampleMotion();
 				args.diagnostics?.push( ...await removeRuntimeWidgets( page ) );
-				args.diagnostics?.push( ...await restoreRuntimeEmoji( page ) );
+				args.diagnostics?.push( ...await restoreRuntimeEmoji() );
 				if ( args.beforeSerialize ) await args.beforeSerialize( page, { url, viewport: viewport.id, serverHtml } ).catch ( orElse( undefined ) );
 				await recordLateConsent();
 				const snapshot = await snapshotComponents( page ).catch ( orElse( undefined ) );
@@ -748,7 +541,7 @@ export function baselineSteps(
 				// Restore runtime emoji replacement images to their authored text (#954),
 				// so screenshots, interaction evidence and HTML all record text where the
 				// source's emoji script had swapped in Twemoji images.
-				args.diagnostics?.push( ...await restoreRuntimeEmoji( page ) );
+				args.diagnostics?.push( ...await restoreRuntimeEmoji() );
 
 			}
 		},
@@ -840,11 +633,7 @@ export function baselineSteps(
 		{
 			id: 'sections', when: () => isDesktop && plan.captureSections, onFailure: 'best-effort', run: async () => {
 
-				const { specs, landmarks } = await extractFull( page, {}, evaluateTimeoutMs );
-				SectionSpecsStore.load( outputDir ).set( url, specs, landmarks, {
-					width: viewport.width,
-					height: viewport.height,
-				} );
+				SectionSpecsStore.load( outputDir ).set( url, await extractFull( page, evaluateTimeoutMs ) );
 				// Point at the store's ACTUAL path (keyed by slugify(url)); the screenshot
 				// `slug` may be a collision-deduped variant (`-2`), which the store doesn't use.
 				entry.sections = `sections/${ slugify( url ) }.json`;
@@ -853,11 +642,7 @@ export function baselineSteps(
 		{
 			id: 'sections', when: () => isMobile && plan.captureMobileSections, onFailure: 'best-effort', run: async () => {
 
-				const { specs, landmarks } = await extractFull( page, {}, evaluateTimeoutMs );
-				SectionSpecsStore.loadMobile( outputDir ).set( url, specs, landmarks, {
-					width: viewport.width,
-					height: viewport.height,
-				} );
+				SectionSpecsStore.loadMobile( outputDir ).set( url, await extractFull( page, evaluateTimeoutMs ) );
 			}
 		},
 		{
@@ -916,7 +701,7 @@ export function baselineSteps(
 					join( outputDir, 'screenshots' ),
 					CHROME_AUDIT_PROPERTIES
 				);
-				console.info( `[chrome-fidelity] ${ url } -> ${ n } elements` );
+				console.error( `[chrome-fidelity] ${ url } -> ${ n } elements` );
 			}
 		},
 		{

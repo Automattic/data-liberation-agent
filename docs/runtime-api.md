@@ -16,6 +16,57 @@ import {
 
 `data-liberation` and `data-liberation/runtime` resolve to the **same module**, including the same platform and publish registries. The runtime uses the implementations used by the CLI and MCP, with no separate pipeline, destination policy or sandbox configuration.
 
+Hosts that run captures as a separate step (Studio, WordPress.com's capture runner) should prefer the [CLI host contract](#cli-host-contract) to importing `captureWebsite`.
+
+## CLI host contract
+
+A host runs the `data-liberation` binary (`dist/cli.js`) from the verified [release asset](#release-asset), the same way it runs `wp static-site-importer import <path>`:
+
+```sh
+data-liberation <url> --json [--progress=json] --output <dir> \
+  [--defer-reference] [--time-budget 13m] [--route-reserve 8s]
+```
+
+The CLI runs capture, export and the media stage (unless `--defer-media`), then exits. Every liberate option is accepted; `--json` cannot be combined with `--serve` (which never exits) or `--checkpoint` (which exports no site), and those combinations fail before any request.
+
+**Result.** With `--json`, stdout carries exactly one JSON object followed by a newline, and nothing else. Human guidance, `[timing]` lines and logs go to stderr. Paths are absolute.
+
+```json
+{
+  "outputDir": "/abs/out/example.com",
+  "websiteDir": "/abs/out/example.com/website",
+  "receipt": "/abs/out/example.com/capture-receipt.json",
+  "complete": false,
+  "entrypointCaptured": true,
+  "missingRoutes": [{ "url": "https://example.com/shop", "code": "route_capture_failed", "reason": "…" }],
+  "routesDiscovered": 12,
+  "routesCaptured": 10,
+  "routesSkipped": 0,
+  "routesFailed": 1,
+  "routesOmitted": 1,
+  "media": { "total": 40, "done": 39, "failed": 1, "pending": 0 }
+}
+```
+
+`complete`, `entrypointCaptured` and `missingRoutes` are the [usable partial capture](../README.md#usable-partial-captures) verdict; route counts match `captureWebsite`'s `summary` (`routesSkipped` counts pages reused with `--resume`, `routesOmitted` routes the route budget left out). `media` holds the media queue totals and is present only when the media stage ran (queued media existed and `--defer-media` was not set). A host imports any result with `entrypointCaptured: true` and reports `missingRoutes`; it need not re-derive the verdict from the receipt.
+
+**Exit codes.**
+
+| Exit | stdout | Meaning |
+| --- | --- | --- |
+| `0` | the result object | An importable capture: the entrypoint was captured. `complete` may be `false`. |
+| `1` | empty | No importable capture, or invalid usage. The last stderr line is `{"error": "…", "code": "…", "evidence": {…}}`; `code` and `evidence` are present when the failure has them. A missing entrypoint is `code: "entrypoint_not_captured"` with `evidence.sourceUrl`; a refused source is `source_blocked_client`; a blank source is `source_has_no_content`. |
+
+**Progress.** `--progress=json` writes each capture progress event (the events `captureWebsite`'s `onProgress` receives) to stderr as one JSON line: `{"phase", "current", "total", "url", "unit"}`. `phase` is `discovering`, `capturing`, `media`, `finalizing` or `complete`; the other keys are omitted when the event lacks them (`unit` is `routes` or `documents`, the unit of `current`/`total`). It replaces the human `[liberate] n/m` progress lines; other stderr lines remain, so a host keeps the lines that parse as objects with a `phase` key and ignores the rest.
+
+**Capture root.** `--output <dir>` is the base: the capture root is `<dir>/<hostname>`, the source's lowercased hostname plus any path, with characters outside `a-z0-9.-` replaced by `-` (`https://Example.com/blog/` → `example.com-blog`). The result's `outputDir` names it, so hosts should read it rather than rebuilding it. An importer reads:
+
+- `capture-receipt.json` (`receipt`): the route table, assets, `producer` and `captureOptions`.
+- The receipt's `websiteRoot` (`website`), relative to the capture root: the portable site (`websiteDir`).
+- The receipt's `reports`: the capture-root-relative JSON sidecars to forward beside the site, including the receipt itself. Forward that list rather than hardcoding names; see [export publication](export-publication.md).
+
+**Compare.** A host verifies its materialized copy with `data-liberation compare <outputDir> --candidate <url>`, run from the same package that made the capture, so the comparison reads the evidence format that package wrote. With `--defer-reference`, run `data-liberation reference <outputDir>` first.
+
 Browser captures also persist [capture-owned image asset records](image-assets.md).
 The receipt's exported assets carry `source_url`; verified image entries retain
 all variant URLs and byte-verified original metadata.
@@ -88,7 +139,7 @@ Each GitHub Release attaches the package's `npm pack` tarball, **`data-blocks-en
 | Operation | Inputs | Result and failure contract |
 | --- | --- | --- |
 | `inspectSource(url, options?)` | Bounded discovery/rendering options; `rendered: false` selects HTTP-only | `SourceInspection`, including complexity factors, coverage, unknowns and issues. Missing browser support becomes `browser-unavailable` and unknown complexity. Invalid input or an unrecoverable entry request rejects. |
-| `captureWebsite(options)` | `url`, `outputDir`, optional `routeLimit`, `routeSelection`, `resume`, `captureImages`, `learnFluid`, `strict`, `trustedOrigins`, `onProgress` | `CaptureResult` with receipt path, route counts (including `summary.routesOmitted`), `complete`, `entrypointCaptured`, `missingRoutes` and `unresolvedAnchors`. A partial site still resolves with `complete: false` unless `strict: true`, which rejects with `IncompleteCaptureError`. Callers must inspect `complete` rather than inferring coverage from counters; `isUsableCapture(result)` applies the recommended [usable partial capture](../README.md#usable-partial-captures) policy. `routeLimit` (positive integer or `'all'`) is the [route budget](../README.md#route-budget) shared by browser and HTTP acquisition: default observed-time admission within `DEFAULT_CAPTURE_TIME_BUDGET_MS` (17 minutes) for browser capture and `'all'` for HTTP. An explicit limit overrides default time admission. It keeps the entrypoint plus an even, deterministic spread of the inventory and bounds linked-page admissions too. Each omitted route is a `route_omitted_by_budget` entry in `discoveryDiagnostics` and counts in `summary.routesOmitted`, not in `routesFailed` or `missingRoutes`; omission does not make the capture incomplete, so a caller that needs the whole source checks `routesOmitted === 0` or passes `'all'`. `routeSelection` is `'discovery-order'` (default) or `'template-coverage'`, which keeps one route per [template group](../README.md#template-coverage-selection) first and writes `template-groups.json`. `trustedOrigins` names the origins the caller vouches for — absolute http(s) URLs such as `http://localhost:8884/` for a development site on its own machine; exactly those origins (scheme, host, port) bypass the SSRF guard's loopback/private-host rejection across the whole run, every other internal target and redirect hop keeps today's checks, and an empty list is the default behavior. Invalid values reject before any request. Setup errors reject. Export publication rejects while another export holds the run lock; it does not rematerialize over that writer. Pre-commit failures restore the previous public generation; a post-commit cleanup failure retains the new generation and recovery state. Preview and fidelity-reference updates run after that publication. Output follows the existing cwd-local path contract. See [export publication](export-publication.md). |
+| `captureWebsite(options)` | `url`, `outputDir`, optional `routeLimit`, `routeSelection`, `resume`, `captureImages`, `learnFluid`, `strict`, `trustedOrigins`, `referenceSample`, `deferReference`, `producerPackage`, `onProgress` | `CaptureResult` with receipt path, route counts (including `summary.routesOmitted`), `complete`, `entrypointCaptured`, `missingRoutes` and `unresolvedAnchors`. A partial site still resolves with `complete: false` unless `strict: true`, which rejects with `IncompleteCaptureError`. Callers must inspect `complete` rather than inferring coverage from counters; `isUsableCapture(result)` applies the recommended [usable partial capture](../README.md#usable-partial-captures) policy. `routeLimit` (positive integer or `'all'`) is the [route budget](../README.md#route-budget) shared by browser and HTTP acquisition: default observed-time admission within `DEFAULT_CAPTURE_TIME_BUDGET_MS` (17 minutes) for browser capture and `'all'` for HTTP. An explicit limit overrides default time admission. It keeps the entrypoint plus an even, deterministic spread of the inventory and bounds linked-page admissions too. Each omitted route is a `route_omitted_by_budget` entry in `discoveryDiagnostics` and counts in `summary.routesOmitted`, not in `routesFailed` or `missingRoutes`; omission does not make the capture incomplete, so a caller that needs the whole source checks `routesOmitted === 0` or passes `'all'`. `routeSelection` is `'discovery-order'` (default) or `'template-coverage'`, which keeps one route per [template group](../README.md#template-coverage-selection) first and writes `template-groups.json`. The receipt records `producer` (`name` and `version` from this package's metadata, plus `package` verbatim when the caller passes `producerPackage`, e.g. the release asset URL it installed) and `captureOptions`, the resolved options that decide route coverage and reference evidence, including `referenceSample` and `deferReference`. `trustedOrigins` names the origins the caller vouches for — absolute http(s) URLs such as `http://localhost:8884/` for a development site on its own machine; exactly those origins (scheme, host, port) bypass the SSRF guard's loopback/private-host rejection across the whole run, every other internal target and redirect hop keeps today's checks, and an empty list is the default behavior. Invalid values reject before any request. Setup errors reject. Export publication rejects while another export holds the run lock; it does not rematerialize over that writer. Pre-commit failures restore the previous public generation; a post-commit cleanup failure retains the new generation and recovery state. Preview and fidelity-reference updates run after that publication. Output follows the existing cwd-local path contract. See [export publication](export-publication.md). |
 | `checkFidelity(options)` | `directory`, optional `stage`, `routes`, `widths`, `states`, screenshots/settling/log callback, optional `candidateUrl` | `FidelityReport`. Defaults to frozen source → capture at 390/768/1440; with `candidateUrl`, portable capture → candidate. Missing/stale evidence stays pending/unproven and cannot pass. Explicit `stage: 'drift'` preserves live-source sampling, observation injection and motion contracts. See [reference contract and evidence](fidelity-reference.md). |
 | `publishSite(options)` | `directory`, `target`, optional credentials/log callback | `PublishResult` from the selected target. Publishing is an explicit operation. Target and setup failures reject; optional attribution runs in disposable staging. |
 

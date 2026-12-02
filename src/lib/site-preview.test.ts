@@ -5,7 +5,7 @@ import { afterEach, expect, it } from 'vitest';
 import { captureSitePreview } from './site-preview.js';
 import { extractSharedChrome } from './shared-chrome.js';
 import { readResolvedPage } from './site-includes.js';
-import { startStaticServer } from './replicate/local-site/static-server.js';
+import { startStaticServer } from './static-server.js';
 
 const root = join( process.cwd(), '.tmp-test', 'site-preview' );
 afterEach( () => rmSync( root, { recursive: true, force: true } ) );

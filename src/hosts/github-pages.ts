@@ -2,11 +2,12 @@ import { tenantHandleRouteScope } from '../adapters/tenant-handle.js';
 import type { SiteRouteScope } from '../platform/types.js';
 import { safeFetch } from '../lib/media-fetch/safe-fetch.js';
 import { IntegrityError } from '../lib/failure-class.js';
+import type { DiagnosticCode } from '../lib/diagnostics/codes.js';
 
 /** Project sites own their first segment; user sites exclude Pages-enabled projects. */
 export async function githubPagesRouteScope(
 	sourceUrl: string,
-	diagnostics: Array<{ code: string; url: string; reason: string }> = [],
+	diagnostics: Array<{ code: DiagnosticCode; url: string; reason: string }> = [],
 ): Promise<SiteRouteScope | undefined> {
 	const entry = new URL(sourceUrl);
 	if (!/^[^.]+\.github\.io$/.test(entry.hostname)) return undefined;

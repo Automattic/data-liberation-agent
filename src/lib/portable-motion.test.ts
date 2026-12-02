@@ -9,8 +9,9 @@ import { it } from '../../test/browser.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { checkFidelity as checkLiveFidelity } from './fidelity/check.js';
 const checkFidelity = ( options: Parameters<typeof checkLiveFidelity>[0] ) => checkLiveFidelity( { ...options, stage: 'drift' } );
-import { authorPortableMotion, PORTABLE_MOTION_SCHEMA, type PortableMotionRecipe } from './portable-motion.js';
-import { startStaticServer } from './replicate/local-site/static-server.js';
+import { authorPortableMotion, type PortableMotionRecipe } from './portable-motion.js';
+import { startStaticServer } from './static-server.js';
+import { PORTABLE_MOTION_SCHEMA } from './diagnostics/schemas.js';
 
 const sourceScript = `const canvas=document.getElementById('draw'); const lamp=document.getElementById('lamp'); lamp.style.display='none'; document.getElementById('status').textContent='Waiting'; canvas.getContext('2d'); requestAnimationFrame(function frame(){requestAnimationFrame(frame)}); addEventListener('mousemove',()=>canvas.getContext('2d').fillRect(5,5,15,15)); document.getElementById('replay').addEventListener('click',()=>{lamp.style.display='none';document.getElementById('status').textContent='Pending';setTimeout(()=>{document.getElementById('status').textContent='Ready';lamp.style.display='block'},150)});setTimeout(()=>{document.getElementById('status').textContent='Ready';lamp.style.display='block';document.body.classList.remove('loading')},700);`;
 const authoredScript = `(function(){var status=document.querySelector('[data-motion-target]');var settled=status.textContent;var surface=document.querySelector('canvas[data-motion-surface]');document.body.setAttribute('aria-busy','true');status.textContent='Waiting';function complete(){status.textContent=settled;document.body.classList.remove('loading');document.body.removeAttribute('aria-busy')}window.setTimeout(complete,700);window.addEventListener('pointermove',function(){surface.getContext('2d').fillRect(5,5,15,15)});document.querySelector('[data-motion-replay]').addEventListener('click',function(){document.body.setAttribute('aria-busy','true');status.textContent='Pending';window.setTimeout(complete,150)});})();`;

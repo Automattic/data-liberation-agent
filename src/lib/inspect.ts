@@ -5,8 +5,9 @@ import { extractNavLinks } from './html-extract/index.js';
 import { BodyTooLargeError, safeFetch } from './media-fetch/safe-fetch.js';
 import { detectFromDocument } from './detect-platform/index.js';
 import { resolvePlatform } from '../platform/registry.js';
-import { createRenderedInspector, sourceComplexity, SOURCE_CAPABILITIES, SOURCE_CAPABILITY_VOCABULARY, INSPECT_DOCUMENT_MAX_BYTES, type RenderedInspection, type SourceComplexity } from './inspect-rendered.js';
+import { createRenderedInspector, sourceComplexity, SOURCE_CAPABILITIES, INSPECT_DOCUMENT_MAX_BYTES, type RenderedInspection, type SourceComplexity } from './inspect-rendered.js';
 import { detectHosts, hostResidue, type DetectedHost } from '../platform/host.js';
+import { SOURCE_CAPABILITY_VOCABULARY } from './diagnostics/schemas.js';
 
 export const INSPECTION_SCHEMA_VERSION = '2.0';
 

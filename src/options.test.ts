@@ -19,7 +19,8 @@ describe('shared option contract', () => {
           if (d.surfaces && !d.surfaces.includes('mcp')) {
             expect(schema.properties).not.toHaveProperty(d.mcpKey ?? d.key);
             expect(() => convertMcpOptions(verb, { [positionalKey]: positional, [d.key]: true })).toThrow('Unknown');
-            expect(parseCliOptions(verb, [positional, `--${d.flag}`]).options[d.key]).toBe(true);
+            const cliOnly = d.type === 'boolean' ? true : d.enum![0];
+            expect(parseCliOptions(verb, [positional, `--${d.flag}`, ...(d.type === 'boolean' ? [] : [String(cliOnly)])]).options[d.key]).toBe(cliOnly);
             continue;
           }
           expect(schema.properties).toHaveProperty(d.mcpKey ?? d.key);

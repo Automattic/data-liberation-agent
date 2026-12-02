@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import type { CapturedComponent } from './component-states.js';
 import type { CapturedDialogInteraction, InteractionStatesReport } from './interaction-capture.js';
-import { mergeInteractionReports } from './screenshotter.js';
+import { mergeInteractionReports } from './interaction-report-merge.js';
 
 vi.mock( '../browser-kit/index.js', async ( importOriginal ) => ( { ...( await importOriginal< typeof import( '../browser-kit/index.js' ) >() ), connectBrowser: vi.fn() } ) );
 

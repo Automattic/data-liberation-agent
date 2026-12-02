@@ -31,10 +31,18 @@
  * and bounded evidence (first refusal time and request count) for the
  * receipt. An explicit throttle status is the source's own answer; ambiguous
  * transport resets are first confirmed by escalating probes.
+ *
+ * The governor is owned by the capture. Light renders and navigations wait a
+ * transient episode out instead of reporting members unavailable or routes
+ * failed. A page request the governor still holds counts as in flight for
+ * readiness: time it spends held does not spend a quiet or form-hydration bound
+ * (capped at 30 s per wait), and a data read's own bound starts at release.
+ * Reports record throttle counts only; rates go to `[timing]` logs.
  */
 
 import './source-network.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { DiagnosticCode, Registered } from './diagnostics/codes.js';
 
 /** Discovery adapters include URL-only helpers without capture options. Keep their
  * capture ownership here; parameterized browser/acquisition paths pass it explicitly. */
@@ -82,7 +90,7 @@ export type SourceRequestCounts = Record<SourceRequestCategory, number>;
 const DOCUMENT_CATEGORIES: ReadonlySet<SourceRequestCategory> = new Set(['document', 'device-check']);
 
 export class SourceBlockedClientError extends Error {
-	readonly code = 'source_blocked_client';
+	readonly code = 'source_blocked_client' satisfies DiagnosticCode;
 	constructor(readonly evidence: { origin: string; requestsBeforeFirstRefusal: number; firstRefusalAt: string; refusal?: 'throttle' | 'transport'; requestCounts?: SourceRequestCounts }) {
 		super(`source_blocked_client: The source ${evidence.origin} blocked this network; retry later or from another network.`);
 	}
@@ -146,7 +154,7 @@ export interface SourceRequestGovernorStats {
 	throttleEpisodes?: number;
 	/** Whether the ceiling still paces requests when the stats were read. */
 	rateCeilingActive?: boolean;
-	stopReason?: 'source_blocked_client';
+	stopReason?: Registered<'source_blocked_client'>;
 	/** Requests per second since the first request; logs only. */
 	sustainedRate: number;
 }

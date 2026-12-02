@@ -1,3 +1,16 @@
+/**
+ * Export: turns captured routes into the portable `website/` tree — route
+ * paths, link rewriting, media localization, diagnostics. It consumes one
+ * responsive assembly result (`responsive-assembly.ts`) rather than classifying
+ * and assembling separately, and localizes one portable media plan
+ * (`portable-media-plan.ts`) rather than re-selecting families while copying.
+ *
+ * Publication of that tree and the export-owned root sidecars is one
+ * same-filesystem transaction (`export-publication.ts`). Pre-commit failures
+ * restore the previous public generation; post-commit cleanup failures keep the
+ * new generation. A stale recoverer is not stolen, and a malformed journal
+ * fails closed. See docs/export-publication.md.
+ */
 import { safeCapturedPageHtml } from './captured-page-html.js';
 import { captureCanonicalHost, capturedDocumentReferences, collectCapturedRoutes, collectMediaCandidates, collectRouteLinks, type CollectedRoute, type FailedRouteCollection, type RouteCollectionContext, type ScreenshotManifest } from './capture-export-collection.js';
 import { deferredMediaReferences, linkDeferredMedia, recordMediaLedger } from './media-queue.js';
@@ -45,6 +58,7 @@ import {
 } from './export-publication.js';
 import { extractSharedChrome } from './shared-chrome.js';
 import { writeExportBoxTrees } from './export-box-trees.js';
+import type { DiagnosticCode } from './diagnostics/codes.js';
 
 export interface ExportLimits {
 	/** Overrides the portable media byte budget. */
@@ -95,10 +109,12 @@ export interface ExportCaptureOptions {
 	title?: string;
 	summary: Record< string, unknown >;
 	failures: Array< { url: unknown; error: unknown } >;
-	discoveryDiagnostics?: Array< { code: string; url: string; reason: string } >;
+	discoveryDiagnostics?: Array< { code: DiagnosticCode; url: string; reason: string } >;
 	/** Routes skipped before capture because their rel=canonical is another inventory route; reported exactly as collapsed duplicates (#835). */
 	canonicalAliases?: ReadonlyArray< import( './route-aliases.js' ).CanonicalRouteAlias >;
 	limits?: ExportLimits;
+	/** The receipt's `producer` and resolved `captureOptions`; without it, `producer` alone from package metadata. */
+	provenance?: import( './capture-provenance.js' ).CaptureProvenance;
 	/** Routes collected ahead of export from these same options (see capture-export-parallel.ts). */
 	precollectedRoutes?: ReadonlyMap< string, CollectedRoute | FailedRouteCollection >;
 	/** Ready desktop and phone baseline documents captured at other widths in this run. */
@@ -138,19 +154,6 @@ function isUsableSectionEvidence( sections: unknown ): sections is Record< strin
 	);
 }
 
-function semanticSectionEvidence(
-	sections: Record< string, unknown >[]
-): Record< string, unknown >[] {
-	return sections.map( ( section ) => {
-		// These snapshots are reconstruction inputs already represented by the
-		// captured page HTML, not semantic evidence. Each may be up to 600 KB.
-		const evidence = { ...section };
-		delete evidence.sectionHtml;
-		delete evidence.styledHtml;
-		return evidence;
-	} );
-}
-
 /** One route's section evidence at a time, read from its section specs as it is written. */
 function* semanticEvidencePages( outputDir: string, entries: ReadonlyArray< { url: string } >, routePathOf: ( url: string ) => string ): Generator< SemanticEvidencePage > {
 	const desktopSections = SectionSpecsStore.load( outputDir );
@@ -163,9 +166,9 @@ function* semanticEvidencePages( outputDir: string, entries: ReadonlyArray< { ur
 			path: `website/${ routePathOf( entry.url ) }`,
 			url: entry.url,
 			viewports: {
-				desktop: semanticSectionEvidence( desktop ),
+				desktop,
 				...( isUsableSectionEvidence( mobile )
-					? { mobile: semanticSectionEvidence( mobile ) }
+					? { mobile }
 					: {} ),
 			},
 		};

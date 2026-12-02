@@ -15,11 +15,12 @@ import { checkImageGeometry } from './rendered-contract-checks.js';
 import { waitForFonts } from '../screenshot/page-helpers.js';
 import { squareFont } from './font-fixture.js';
 import { attributedPixelRegionFailures } from './evidence.js';
+import { WORDPRESS_BLOCK_LABEL } from '../../adapters/wordpress-origin/index.js';
 
 describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'capture-session reference replay', () => {
 
 	// One page, no capture pipeline (~1s): tile ownership and stable descriptors.
-	it( 'attributes tiles to block ancestors, shared blocks, tags and the page', async ({ newContext }) => {
+	it( 'attributes tiles to adapter-named block ancestors, shared blocks, tags and the page', async ({ newContext }) => {
 		const context = await newContext( { viewport: { width: 384, height: 384 } } );
 		try {
 			const page = await context.newPage();
@@ -36,10 +37,10 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 				'pixel region 48,240 96x48 (2 tiles) in svg',
 				'pixel region 240,336 48x48 (1 tiles) in page',
 			];
-			expect( await attributedPixelRegionFailures( page, source, candidate ) ).toEqual( expected );
+			expect( await attributedPixelRegionFailures( page, source, candidate, WORDPRESS_BLOCK_LABEL ) ).toEqual( expected );
 			await page.evaluate( () => { document.querySelectorAll( 'section' ).forEach( element => { element.id = 'unstable'; element.classList.add( 'unrelated' ); } ); scrollTo( 0, 100 ); } );
 			expect( await page.evaluate( () => scrollY ) ).toBe( 100 );
-			expect( await attributedPixelRegionFailures( page, source, candidate ) ).toEqual( expected );
+			expect( await attributedPixelRegionFailures( page, source, candidate, WORDPRESS_BLOCK_LABEL ) ).toEqual( expected );
 		} finally { await context.close(); }
 	} );
 

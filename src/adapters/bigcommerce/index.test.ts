@@ -5,7 +5,7 @@ import { expect, it } from 'vitest';
 import { findAdapter } from '../index.js';
 import { detectFromResponse } from '../../lib/detect-platform/index.js';
 import { routeInScope, scopedRouteKey } from '../../lib/url/route-scope.js';
-import { buildTemplateGroups, templateRepresentatives } from '../../lib/template-groups.js';
+import { buildTemplateGroups, templateRepresentatives } from '../../lib/template-grouping/index.js';
 import { runWithTrustedOrigins } from '../../lib/media-fetch/safe-fetch.js';
 import { selectRouteBudget } from '../../lib/route-budget.js';
 import { bigcommerceAdapter as adapter } from './index.js';

@@ -2,6 +2,7 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { documentCanScroll, settleDocument } from './page-helpers.js';
 import { orElse } from '../failure-class.js';
+import { SCROLL_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
 /**
  * Captures scroll-position-driven DOM mutations: a header/logo/etc. that changes
@@ -15,8 +16,6 @@ import { orElse } from '../failure-class.js';
  * after settling) so it works across builder platforms without any
  * platform-specific selectors or attribute names.
  */
-
-export const SCROLL_STATES_SCHEMA = 'blocks-engine-capture/scroll-states/v1';
 
 const MAX_CONTAINERS = 6;
 const MAX_STYLE_TARGETS_PER_CONTAINER = 4;

@@ -21,8 +21,8 @@ import { indexPortableMediaReferences, mediaReferenceMatched, type PortableMedia
 import { assembleResponsiveCapture, DEFAULT_SWITCH_WIDTH, DESKTOP_DOCUMENT_CLASS, MOBILE_DOCUMENT_CLASS, responsiveMovedBodyClasses, type ResponsiveVariantEvidence } from './responsive-assembly.js';
 import { MediaStubStore } from './resume-state/index.js';
 import { failuresAreAbsentDocument, isAbsentDocumentRender, isSourceCaptureUrl } from './screenshot/absent-document.js';
-import { INTERACTION_STATES_SCHEMA, LEGACY_INTERACTION_STATES_SCHEMA, type InteractionStatesReport } from './screenshot/interaction-capture.js';
-import { SCROLL_STATES_SCHEMA, type ScrollStatesReport } from './screenshot/scroll-state-capture.js';
+import type { InteractionStatesReport } from './screenshot/interaction-capture.js';
+import type { ScrollStatesReport } from './screenshot/scroll-state-capture.js';
 import type { CapturedResourceManifest } from './screenshot/resource-capture.js';
 import { galleryFrameMediaUrls } from './screenshot/gallery-capture.js';
 import { NON_DOCUMENT_URL } from './screenshot/linked-frontier.js';
@@ -42,6 +42,8 @@ import { MIDDLE_PROFILE_ID, type MiddleLayout, type DeviceMode } from './screens
 import { withoutPlatformDefaultIcons } from './platform-default-icons.js';
 import { structuredContentIndex } from './content-index.js';
 import { normalizedDeclarativeFormEmbeds, renderedHtml, safeCapturedPageHtml } from './captured-page-html.js';
+import { INTERACTION_STATES_SCHEMA, LEGACY_INTERACTION_STATES_SCHEMA, SCROLL_STATES_SCHEMA } from './diagnostics/schemas.js';
+import type { DiagnosticCode } from './diagnostics/codes.js';
 
 export interface CaptureManifestEntry {
 	documents?: import('./screenshot/manifest-queue.js').ManifestEntry['documents'];
@@ -259,7 +261,6 @@ function canonicalMetadataUrl( value: unknown, documentUrl: string, routeScope?:
 		return undefined;
 	}
 }
-
 
 export interface CapturedRoutes {
  capturedEntries: CaptureEntry[]; interactionPages: InteractionStatesReport[]; scrollStatesPages: ScrollStatesReport[]; excludedRoutes: string[]; diagnostics: RouteDiagnostic[];
@@ -773,7 +774,7 @@ export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl:
 			referenceIndex.indexed.has( reference ) && mediaReferenceMatched( referenceIndex, reference )
 		);
 		// A stylesheet reference counts like a page reference: theme CSS paints the image.
-		const isReferenced = ( imageAsset?.kind === 'font' && imageAsset.references.length > 0 ) || imageAsset?.references.some( reference => reference.kind === 'CSS' ) || retainedMediaFamilies.has( family ) || interactionMediaFamilies.has( family ) || exactReferences.length > 0;
+		const isReferenced = ( imageAsset?.kind === 'font' && imageAsset.references.length > 0 ) || imageAsset?.references.some( reference => reference.kind === 'CSS' ) || retainedMediaFamilies.has( family ) || imageAsset?.source_urls.some( url => catalogImages.includes( url ) ) || interactionMediaFamilies.has( family ) || exactReferences.length > 0;
 		if ( imageAsset && seenImageAssets.has( imageAsset ) ) continue;
 		if ( imageAsset && isReferenced ) {
 			seenImageAssets.add( imageAsset );
@@ -889,7 +890,7 @@ export function collectRouteLinks( { retainedEntries, routePathOf, structuredCon
  mediaReplacements: ReadonlyMap<string, string>; resourceReplacements: ReadonlyMap<string, string>;
  /** Source URLs the capture downloaded as media, whether or not export shipped them. */
  downloadedMedia?: readonly string[]; stylesheetServedPaths: readonly string[]; entries: ScreenshotManifest['entries']; routeCaptureDiagnostics: readonly RouteDiagnostic[];
- outputDir: string; discoveryDiagnostics?: Array<{ code: string; url: string; reason: string }>; unresolvedDependencies: ReadonlyArray<{ url: string }>;
+ outputDir: string; discoveryDiagnostics?: Array<{ code: DiagnosticCode; url: string; reason: string }>; unresolvedDependencies: ReadonlyArray<{ url: string }>;
 	preCaptureAliases?: ReadonlyArray<{ url: string; canonicalUrl: string }>;
 } ): RouteLinks {
 	const routes: Array< { url: string; path: string; accessGate?: AccessGateEvidence } > = [];

@@ -1,8 +1,7 @@
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { orElse } from '../failure-class.js';
-
-export const SOURCE_BEHAVIOR_SCHEMA = 'blocks-engine-capture/source-behavior/v1';
+import { SOURCE_BEHAVIOR_SCHEMA } from '../diagnostics/schemas.js';
 
 export interface BehaviorTrace {
 	text: Record< string, Array< { at: number; text: string } > >;
