@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { profileStylesheetKey } from './screenshot/profile-stylesheet.js';
-import { compareDerivedWithCapture, deriveMemberDocument, runtimeMountSelector, TEMPLATE_CLUSTERS_SCHEMA, writeTemplateClusters } from './template-clusters.js';
-import { TEMPLATE_FINGERPRINT_VERSION, templateFingerprint } from './template-groups.js';
+import { profileStylesheetKey } from '../screenshot/profile-stylesheet.js';
+import { compareDerivedWithCapture, deriveMemberDocument, runtimeMountSelector, TEMPLATE_CLUSTERS_SCHEMA, writeTemplateClusters } from './index.js';
+import { TEMPLATE_FINGERPRINT_VERSION, templateFingerprint } from './index.js';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';

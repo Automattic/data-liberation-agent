@@ -4,7 +4,7 @@ import { squarespaceStructuredContent as source, squarespaceArchiveBase, squares
 import { SourceRequestGovernors } from '../../lib/source-request-governor.js';
 import * as fetching from '../../lib/media-fetch/safe-fetch.js';
 import * as cheerio from 'cheerio';
-import { deriveMemberDocument, compareDerivedWithCapture } from '../../lib/template-clusters.js';
+import { deriveMemberDocument, compareDerivedWithCapture } from '../../lib/template-grouping/index.js';
 import type { StructuredContentEntry } from '../../platform/types.js';
 import { structuredContentIndex, structuredTermArchiveUrls } from '../../lib/content-index.js';
 

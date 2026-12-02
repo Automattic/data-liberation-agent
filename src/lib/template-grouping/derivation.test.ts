@@ -1,12 +1,12 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
-import { connectBrowser, createSourceContext } from './browser-kit/index.js';
+import { connectBrowser, createSourceContext } from '../browser-kit/index.js';
 import { describe, expect, it, vi } from 'vitest';
-import { deriveTemplateClusterMembers } from './capture.js';
-import * as fetching from './media-fetch/safe-fetch.js';
-import { SourceRequestGovernors } from './source-request-governor.js';
-import { templateFingerprint, TEMPLATE_GROUPING_LIMITS, TEMPLATE_GROUPS_SCHEMA } from './template-groups.js';
+import { deriveTemplateClusterMembers } from './derivation.js';
+import * as fetching from '../media-fetch/safe-fetch.js';
+import { SourceRequestGovernors } from '../source-request-governor.js';
+import { templateFingerprint, TEMPLATE_GROUPING_LIMITS, TEMPLATE_GROUPS_SCHEMA } from './index.js';
 
 describe( 'failed template cluster HTTP fallback', () => {
 	// One Chromium pass, no full route capture/fluid sweep (~3s).

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as cheerio from 'cheerio';
 import { SourceRequestGovernors } from '../../lib/source-request-governor.js';
-import { templateFingerprint } from '../../lib/template-groups.js';
+import { templateFingerprint } from '../../lib/template-grouping/index.js';
 import { shopifyAdapter } from './index.js';
 import { enumerateShopifyProducts, productBodyEquivalent, productMemberDocument, productMemberShape, shopifyStructuredContent } from './template-content.js';
 

@@ -9,7 +9,7 @@
 // the contract without pulling in adapter internals.
 import type { LiberationHooks } from '../adapters/page-actions.js';
 import type { CapabilityRule } from '../lib/inspect-rendered.js';
-import type { TemplateStyleNormalization } from '../lib/template-groups.js';
+import type { TemplateStyleNormalization } from '../lib/template-grouping/index.js';
 import type { HttpAcquisitionProfile } from './acquisition.js';
 
 /** Regex matched against the entire hostname only (never path or query). */
@@ -105,7 +105,7 @@ export interface Platform {
 	templateStyleNormalization?: TemplateStyleNormalization;
 	/** Adapter-owned declared template identity, independent of variable item markup.
 	 * Unknown documents return undefined and retain the generic fingerprint. */
-	templateIdentity?: import('../lib/template-groups.js').TemplateIdentity;
+	templateIdentity?: import('../lib/template-grouping/index.js').TemplateIdentity;
 
 	/** Asset-loader or bookkeeping attribute names (case-insensitive) ignored only by
 	 * rendered-content route alias proofs. Never declare attributes carrying page content. */

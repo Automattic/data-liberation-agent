@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SafeFetchResult } from '../../lib/media-fetch/safe-fetch.js';
-import { buildTemplateGroups, templateFingerprint, TEMPLATE_GROUPS_SCHEMA } from '../../lib/template-groups.js';
-import { compareDerivedWithCapture } from '../../lib/template-clusters.js';
+import { buildTemplateGroups, templateFingerprint, TEMPLATE_GROUPS_SCHEMA } from '../../lib/template-grouping/index.js';
+import { compareDerivedWithCapture } from '../../lib/template-grouping/index.js';
 import { templateStyleNormalization } from './template-styles.js';
 
 const ORIGIN = 'https://site.example';

@@ -1,5 +1,5 @@
 import * as cheerio from 'cheerio';
-import type { TemplateIdentity } from '../../lib/template-groups.js';
+import type { TemplateIdentity } from '../../lib/template-grouping/index.js';
 
 /** Shopify declares product templates independently of gallery and variant cardinality. */
 export const shopifyTemplateIdentity: TemplateIdentity = (html, url) => {

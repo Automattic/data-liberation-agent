@@ -1,9 +1,9 @@
 import { createServer } from 'node:http';
 import { expect, it } from 'vitest';
-import { TemplateClusterDeferral } from './template-cluster-deferral.js';
-import { SourceRequestGovernors } from './source-request-governor.js';
-import { deriveMemberDocument } from './template-clusters.js';
-import { runWithTrustedOrigins } from './media-fetch/safe-fetch.js';
+import { TemplateClusterDeferral } from './index.js';
+import { SourceRequestGovernors } from '../source-request-governor.js';
+import { deriveMemberDocument } from './index.js';
+import { runWithTrustedOrigins } from '../media-fetch/safe-fetch.js';
 
 // One browser pass (~3s): intersection hydration and document reuse are browser behavior.
 it( 'hydrates below-fold media in the existing memoized light render', async () => {

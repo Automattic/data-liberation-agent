@@ -2,8 +2,8 @@ import { createServer, type Server } from 'node:http';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { SourceRequestGovernors } from './source-request-governor.js';
-import { TemplateClusterDeferral, type CapturedProfiles } from './template-cluster-deferral.js';
+import { SourceRequestGovernors } from '../source-request-governor.js';
+import { TemplateClusterDeferral, type CapturedProfiles } from './index.js';
 
 /**
  * A deferred member leaves the browser pass, so the deferral must prove every

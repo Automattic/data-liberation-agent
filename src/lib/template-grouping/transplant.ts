@@ -3,14 +3,14 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as cheerio from 'cheerio';
 import type { AnyNode, Element } from 'domhandler';
-import { srcsetCandidates } from './srcset.js';
-import { stylesheetSourceUrl } from './screenshot/profile-stylesheet.js';
-import { elementDescriptor, styleBlocks, templateFingerprint, TEMPLATE_FINGERPRINT_VERSION, type TemplateStyleBlock, type TemplateStyleNormalization } from './template-groups.js';
+import { srcsetCandidates } from '../srcset.js';
+import { stylesheetSourceUrl } from '../screenshot/profile-stylesheet.js';
+import { elementDescriptor, styleBlocks, templateFingerprint, TEMPLATE_FINGERPRINT_VERSION, type TemplateStyleBlock, type TemplateStyleNormalization } from './fingerprint.js';
 
 /**
  * Template-clustered capture, phase 1 (#784).
  *
- * Phase 0 (#786, `template-groups.ts`) groups the inventory by a structural
+ * Phase 0 (#786, `fingerprint.ts`) groups the inventory by a structural
  * fingerprint of the server HTML. Phase 1 produces every non-sampled member
  * of a verified multi-member cluster by transplanting its HTTP-acquired
  * content (`H_M`) into the representative's captured, processed DOM (`D_R`):
@@ -26,13 +26,6 @@ export const TEMPLATE_CLUSTERS_SCHEMA = 'data-liberation-agent/template-clusters
 
 /** Receipt file name, next to `website/` (never inside it). */
 export const TEMPLATE_CLUSTERS_FILE = 'template-clusters.json';
-
-export const TEMPLATE_CLUSTER_LIMITS = {
-	/** Members derived at most per capture; HTTP throughput bounds the rest. */
-	maxDerivedRoutes: 2000,
-	/** Per-member document fetch timeout, as in template grouping. */
-	requestTimeoutMs: 15_000,
-} as const;
 
 /**
  * Why a member was not derived. `route_template_escalated` names these in
@@ -628,7 +621,7 @@ export function deriveMemberDocument( input: {
 	memberHeadSlotSelector?: string;
 	/** The adapter's template normalization, the same one that grouped the cluster. */
 	styleNormalization?: TemplateStyleNormalization;
-	templateIdentity?: import('./template-groups.js').TemplateIdentity;
+	templateIdentity?: import('./fingerprint.js').TemplateIdentity;
 	/**
 	 * The two documents' featured images from structured content. A runtime
 	 * paints the representative's (a hero background, say) from per-item data
@@ -636,7 +629,7 @@ export function deriveMemberDocument( input: {
 	 */
 	featuredImages?: { representative?: string; member?: string };
 	memberRenderedHtml?: string;
-	rewriteDerivedMedia?: import('../adapters/page-actions.js').LiberationHooks['rewriteDerivedMedia'];
+	rewriteDerivedMedia?: import('../../adapters/page-actions.js').LiberationHooks['rewriteDerivedMedia'];
 } ): MemberDerivation {
 	if ( input.canonicalizeHtml ) {
 		const canonicalize = input.canonicalizeHtml;
