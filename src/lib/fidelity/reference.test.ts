@@ -158,6 +158,41 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 10_000 );
 
+	it( 'freezes every inline width without overlapping reference pages in a 4 GB sandbox', async ({ serve, newContext }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-serial-' ) );
+		const { origin } = await serve( ( _request, response ) => {
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			response.end( '<!doctype html><h1>Reference content</h1>' );
+		} );
+		const context = await newContext();
+		const limit = vi.spyOn( process, 'constrainedMemory' ).mockReturnValue( 3_996_811_264 );
+		try {
+			const page = await context.newPage();
+			const browser = context.browser()!;
+			const url = `${ origin }/`;
+			const openPages: number[] = [];
+			const collector = createReferenceCollector( directory, url, [ url ], {
+				initializePage: async () => { openPages.push( browser.contexts().flatMap( context => context.pages() ).length ); },
+			} );
+			await collector.observe( page, url, 'desktop', [], { isMobile: false, hasTouch: false },
+				{ id: 'desktop', width: 1440, height: 900, referenceWidths: [ 768, 1440 ] }, undefined, 30_000 );
+			const receipt = join( directory, 'receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const manifest = JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference;
+			expect( manifest.entries ).toMatchObject( [
+				{ viewport: 768, readiness: { ready: true } },
+				{ viewport: 1440, readiness: { ready: true } },
+			] );
+			expect( openPages ).toEqual( [ 2, 2 ] );
+			expect( browser.contexts() ).toEqual( [ context ] );
+		} finally {
+			limit.mockRestore();
+			await context.close();
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 40_000 );
+
 	// About 5 seconds: one cell whose first render loses its stylesheet (#2258).
 	it( 'observes a cell again rather than freezing a render whose linked stylesheet failed', async ({ serve, newContext }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );

@@ -36,6 +36,8 @@ const SOURCE_STYLESHEETS_UNAPPLIED = 'source stylesheets pending or failed';
 const STYLESHEET_CELL_RETRIES = 2;
 const REFERENCE_BUDGET_EXCEEDED = 'reference observation exceeded its budget';
 const SOURCE_MOTION_DISAGREES = 'source motion disagrees with capture';
+// Inline observation shares the sandbox with the capture page and other routes.
+const SERIAL_INLINE_REFERENCE_LIMIT = 4 * 1024 ** 3;
 
 function motionMismatch( entry: ReferenceEntry ): boolean {
 	// Older captures recorded this as a diagnostic and still admitted the cell.
@@ -572,7 +574,12 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						}
 					}
 				};
-				if ( supportsSiblingPages ) await Promise.all( referenceCells.map( observeWithRetries ) );
+				// Each width needs a fresh renderer, including for retries. In a
+				// small sandbox close it before opening the next width so this
+				// profile's reference renderers don't peak together.
+				const limit = process.constrainedMemory();
+				const serial = budgetMs !== undefined && limit > 0 && limit <= SERIAL_INLINE_REFERENCE_LIMIT;
+				if ( supportsSiblingPages && ! serial ) await Promise.all( referenceCells.map( observeWithRetries ) );
 				else for ( const cell of referenceCells ) await observeWithRetries( cell );
 			};
 			if ( budgetMs === undefined ) {
