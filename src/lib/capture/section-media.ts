@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Platform } from '../../platform/types.js';
 import { catalogImageHtml } from '../asset-acquisition-queue.js';
+import { logCaptureMemory } from '../capture-memory.js';
 import { captureAssets } from '../image-assets.js';
 import { downloadSectionMedia } from '../media-fetch/download-section-media.js';
 import { downloadMedia, existingMediaNames } from '../media-fetch/media.js';
@@ -27,10 +28,12 @@ export async function collectSectionMedia( config: SectionMediaConfig, source: E
 	const { screenshotResult } = pass;
 	progress.emit( { phase: 'media', current: screenshotResult.captured, total: screenshotResult.urls.length } );
 	const mediaStartedAt = Date.now();
+	logCaptureMemory( 'media-start' );
 	const downloadedSectionMedia = governors.forOrigin( source.sourceUrl ).blockedClient ? 0 : await downloadCaptureSectionMedia( config.outputDir, screenshotResult.urls, config.deadline, source.adapter.resolveImageOriginal?.bind( source.adapter ), pass.catalogImages );
 	process.stderr.write(
 		`[timing] section-media ${ Date.now() - mediaStartedAt }ms (${ downloadedSectionMedia } downloaded)\n`
 	);
+	logCaptureMemory( 'media-complete' );
 	return mediaStartedAt;
 }
 
@@ -111,7 +114,9 @@ export async function downloadCaptureSectionMedia(
 	}
 	// Most of this phase is verifying every captured asset, not section downloads.
 	const verificationStartedAt = Date.now();
+	logCaptureMemory( 'asset-verification-start' );
 	const imageAssets = await captureAssets( outputDir, imageDocuments(), deadline, resolveImageOriginal );
+	logCaptureMemory( 'asset-verification-complete' );
 	process.stderr.write(
 		`[timing] asset-verification ${ Date.now() - verificationStartedAt }ms (${ imageAssets.filter( record => record.original ).length } of ${ imageAssets.length } verified)\n`
 	);

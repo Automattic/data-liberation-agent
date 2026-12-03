@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { copyExclusive, createExclusive, moveExclusive } from './media-fetch/exclusive-file.js';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyExclusive, moveExclusive } from './media-fetch/exclusive-file.js';
 import { basename, extname, join, resolve as resolvePath } from 'node:path';
 import postcss from 'postcss';
 import { imageSize } from 'image-size';
@@ -11,6 +11,7 @@ import { MAX_PORTABLE_MEDIA_BYTES, MAX_PORTABLE_MEDIA_DIMENSION, boundedResponsi
 import { deriveFilenameFromUrl, downloadMedia, existingMediaNames, extensionFromContentType, resolveMediaPath, safeFilename, type DownloadResult } from './media-fetch/media.js';
 import { isIntegrityError } from './failure-class.js';
 import { launchChromium } from './browser-kit/index.js';
+import { logCaptureMemory } from './capture-memory.js';
 import { MediaStubStore } from './resume-state/index.js';
 import { pathWithin } from './portable-assets.js';
 import { isPlatformDefaultIconLink } from './platform-default-icons.js';
@@ -354,9 +355,14 @@ async function decodeImage( page: import('playwright').Page, bytes: Buffer, cont
 	return page.evaluate( async ( { data, downscale, maxBytes, maxDimension } ) => {
 		const image = new Image();
 		image.src = data;
-		await Promise.race( [ image.decode(), new Promise<never>( ( _resolve, reject ) => {
-			setTimeout( () => reject( new Error( 'image decode timeout' ) ), 10000 ); // failure-class: operational
-		} ) ] );
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			await Promise.race( [ image.decode(), new Promise<never>( ( _resolve, reject ) => {
+				timer = setTimeout( () => reject( new Error( 'image decode timeout' ) ), 10000 ); // failure-class: operational
+			} ) ] );
+		} finally {
+			clearTimeout( timer );
+		}
 		if ( ! image.width || ! image.height ) throw new Error( 'image dimensions outside decode bound' ); // failure-class: operational
 		const scale = maxDimension / Math.max( image.width, image.height );
 		const renditionWidth = Math.max( 1, Math.floor( image.width * scale ) );
@@ -375,32 +381,38 @@ async function decodeImage( page: import('playwright').Page, bytes: Buffer, cont
 				{ resizeWidth: renditionWidth, resizeHeight: renditionHeight, resizeQuality: 'high' } );
 		}
 		const canvas = document.createElement( 'canvas' );
-		canvas.width = overBound ? renditionWidth : image.width;
-		canvas.height = overBound ? renditionHeight : image.height;
-		const ctx = canvas.getContext( '2d' )!;
-		ctx.drawImage( source, 0, 0 );
-		const pixels = ctx.getImageData( 0, 0, canvas.width, canvas.height ).data;
-		let alpha = false;
-		for ( let i = 3; i < pixels.length; i += 4 ) if ( pixels[ i ] < 255 ) { alpha = true; break; }
-		let rendition: { data: string; width: number; height: number } | undefined;
-		if ( downscale && scale < 1 ) {
-			canvas.width = renditionWidth;
-			canvas.height = renditionHeight;
-			// Reduce geometry as well as quality if necessary: even noisy alpha
-			// images must fit the per-file cap without losing transparency.
-			for ( ;; ) {
-				ctx.drawImage( source, 0, 0, canvas.width, canvas.height );
-				const encoded = canvas.toDataURL( alpha ? 'image/webp' : 'image/jpeg', 0.85 );
-				if ( atob( encoded.split( ',' )[ 1 ] ).length <= maxBytes ) {
-					rendition = { data: encoded, width: canvas.width, height: canvas.height };
-					break;
+		try {
+			canvas.width = overBound ? renditionWidth : image.width;
+			canvas.height = overBound ? renditionHeight : image.height;
+			const ctx = canvas.getContext( '2d' )!;
+			ctx.drawImage( source, 0, 0 );
+			const pixels = ctx.getImageData( 0, 0, canvas.width, canvas.height ).data;
+			let alpha = false;
+			for ( let i = 3; i < pixels.length; i += 4 ) if ( pixels[ i ] < 255 ) { alpha = true; break; }
+			let rendition: { data: string; width: number; height: number } | undefined;
+			if ( downscale && scale < 1 ) {
+				canvas.width = renditionWidth;
+				canvas.height = renditionHeight;
+				// Reduce geometry as well as quality if necessary: even noisy alpha
+				// images must fit the per-file cap without losing transparency.
+				for ( ;; ) {
+					ctx.drawImage( source, 0, 0, canvas.width, canvas.height );
+					const encoded = canvas.toDataURL( alpha ? 'image/webp' : 'image/jpeg', 0.85 );
+					if ( atob( encoded.split( ',' )[ 1 ] ).length <= maxBytes ) {
+						rendition = { data: encoded, width: canvas.width, height: canvas.height };
+						break;
+					}
+					canvas.width = Math.max( 1, Math.floor( canvas.width * 0.75 ) );
+					canvas.height = Math.max( 1, Math.floor( canvas.height * 0.75 ) );
 				}
-				canvas.width = Math.max( 1, Math.floor( canvas.width * 0.75 ) );
-				canvas.height = Math.max( 1, Math.floor( canvas.height * 0.75 ) );
 			}
+			return { width: image.width, height: image.height, alpha, rendition };
+		} finally {
+			// Release the backing store on the reused page instead of waiting for GC.
+			canvas.width = canvas.height = 0;
+			if ( source !== image ) ( source as ImageBitmap ).close();
+			image.removeAttribute( 'src' );
 		}
-		if ( source !== image ) ( source as ImageBitmap ).close();
-		return { width: image.width, height: image.height, alpha, rendition };
 	}, { data: `data:${ contentType };base64,${ bytes.toString( 'base64' ) }`,
 		downscale: contentType !== 'image/svg+xml' && bytes.length > MAX_PORTABLE_MEDIA_BYTES,
 		maxBytes: MAX_PORTABLE_MEDIA_BYTES, maxDimension: MAX_PORTABLE_MEDIA_DIMENSION } );
@@ -410,12 +422,21 @@ async function decodeImage( page: import('playwright').Page, bytes: Buffer, cont
 const ACQUISITION_WINDOW = 8;
 /** Concurrent decoding pages: each canvas decode holds up to ~160 MB of pixels. */
 const DECODE_PAGES = 4;
+const SMALL_SANDBOX_BYTES = 4 * 1024 ** 3;
+
+interface EncodedRendition {
+	path: string;
+	contentType: string;
+	width: number;
+	height: number;
+	alpha: boolean;
+	sha256: string;
+}
 
 interface Verified {
 	contentType: string;
 	metadata: { width?: number; height?: number; alpha?: boolean; orientation?: number };
-	encoded?: { data: string; width: number; height: number };
-	alpha?: boolean;
+	encoded?: EncodedRendition;
 	sha256: string;
 }
 
@@ -464,6 +485,7 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 		? JSON.parse( readFileSync( manifestPath, 'utf8' ) ).resources ?? {} : {};
 	// The hint pass, identity collection and metadata references share one parse per document.
 	const images = withParsedDocuments( () => collectAssets( inventory(), resolve, source => Boolean( resources[ source ] ) ) );
+	logCaptureMemory( 'asset-inventory-complete' );
 	for ( const record of images ) for ( const source of record.source_urls ) {
 		const parsed = new URL( source );
 		const cdnWidth = Number( parsed.searchParams.get( 'w' ) ?? parsed.searchParams.get( 'width' ) ) ||
@@ -479,18 +501,26 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 	const names = existingMediaNames( mediaDir );
 	let browser: import('playwright').Browser | undefined;
 	let stagingRoot: string | undefined;
+	const stageJob = () => {
+		stagingRoot ??= mkdtempSync( join( root, '.asset-staging-' ) );
+		return mkdtempSync( join( stagingRoot, 'job-' ) );
+	};
 	const inflight = new Map<number, Promise<Acquired>>();
 	// Decoding pages: one renderer each, created on first use, reused after.
 	const idlePages: import('playwright').Page[] = [];
 	const pageWaiters: Array<( page: import('playwright').Page | undefined ) => void> = [];
 	let launching: Promise<import('playwright').Browser> | undefined;
 	let pageCount = 0;
+	const limit = process.constrainedMemory();
+	// Route capture can leave a high RSS floor. Don't multiply Chromium's
+	// decoded pixels and shared-memory surfaces in a production-size sandbox.
+	const decodePages = limit > 0 && limit <= SMALL_SANDBOX_BYTES ? 1 : DECODE_PAGES;
 	const withPage = async <T>( run: ( page: import('playwright').Page ) => Promise<T> ): Promise<T> => {
 		let page: import('playwright').Page | undefined;
 		while ( ! page ) {
 			page = idlePages.pop();
 			if ( page ) break;
-			if ( pageCount < DECODE_PAGES ) {
+			if ( pageCount < decodePages ) {
 				pageCount++;
 				try {
 					launching ??= launchChromium( { timeout: 30000 } ).then( launched => ( browser = launched ) );
@@ -516,11 +546,12 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 			else idlePages.push( page );
 		}
 	};
-	const verify = async ( record: AssetRecord, source: string, bytes: Buffer ): Promise<Verified> => {
+	const verify = async ( record: AssetRecord, source: string, path: string, rendition: boolean, page?: import('playwright').Page ): Promise<Verified> => {
+		const bytes = readFileSync( path );
 		const contentType = record.kind === 'image' ? imageContentType( bytes ) : resourceContentType( bytes, record.kind!, source );
 		if ( ! contentType ) throw new Error( 'unverified resource bytes or placeholder' ); // failure-class: operational
-		const decoded = record.kind === 'image' ? await withPage( page => decodeImage( page, bytes, contentType ) ) : undefined;
-		const { rendition: encoded, ...metadata } = decoded ?? {};
+		const decoded = page ? await decodeImage( page, bytes, contentType ) : undefined;
+		const { rendition: fallback, ...metadata } = decoded ?? {};
 		if ( contentType === 'image/svg+xml' ) Object.assign( metadata, svgDeclaredSize( bytes ) );
 		// Browser decoding verifies pixels but applies EXIF rotation. The
 		// original describes the stored JPEG frame, not its display geometry.
@@ -528,7 +559,17 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 			const { width, height, orientation } = imageSize( bytes );
 			Object.assign( metadata, { width, height }, orientation === undefined ? {} : { orientation } );
 		}
-		return { contentType, metadata, encoded, alpha: decoded?.alpha, sha256: createHash( 'sha256' ).update( bytes ).digest( 'hex' ) };
+		let encoded: EncodedRendition | undefined;
+		if ( fallback && ! rendition ) {
+			// Keep only metadata while waiting to see whether a source rendition wins.
+			const contentType = fallback.data.slice( 5, fallback.data.indexOf( ';' ) );
+			const bytes = Buffer.from( fallback.data.split( ',' )[ 1 ], 'base64' );
+			const path = join( stageJob(), 'fallback' );
+			writeFileSync( path, bytes, { flag: 'wx' } );
+			encoded = { path, contentType, width: fallback.width, height: fallback.height,
+				alpha: decoded!.alpha, sha256: createHash( 'sha256' ).update( bytes ).digest( 'hex' ) };
+		}
+		return { contentType, metadata, encoded, sha256: createHash( 'sha256' ).update( bytes ).digest( 'hex' ) };
 	};
 	try {
 		if ( images.length ) {
@@ -547,7 +588,7 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 					}, rendition: true, parent } );
 				}
 			}
-			const encodedRenditions: Array<{ record: AssetRecord; encoded: { data: string; width: number; height: number }; alpha: boolean }> = [];
+			const encodedRenditions: Array<{ record: AssetRecord; encoded: EncodedRendition }> = [];
 			// Acquisition (download, read, decode) is independent per job and runs
 			// in a bounded window; publication into media/ (names, moves, records,
 			// stubs, follow-up jobs) stays strictly in job order, so every name and
@@ -572,8 +613,7 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 						throw new Error( 'resource acquisition deadline reached' ); // failure-class: operational
 					if ( ! cachedPath ) {
 						// Download into a private directory; publication names it in media/.
-						stagingRoot ??= mkdtempSync( join( root, '.asset-staging-' ) );
-						const result = await downloadMedia( source, mkdtempSync( join( stagingRoot, 'job-' ) ), reserved, undefined, { preserveOriginal: true, deadline } );
+						const result = await downloadMedia( source, stageJob(), reserved, undefined, { preserveOriginal: true, deadline } );
 						if ( ! result.localPath ) throw new Error( result.error ?? 'resource download failed' ); // failure-class: operational
 						staged = { path: result.localPath, filename: result.filename! };
 					}
@@ -581,7 +621,12 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 					return { cachedPath, failure: { error }, reservedNames: [ ...reserved.keys() ] };
 				}
 				try {
-					return { cachedPath, staged, verified: await verify( record, source, readFileSync( cachedPath ?? staged!.path ) ) };
+					const path = cachedPath ?? staged!.path;
+					// Waiting on the decoder holds a path, not the file's Buffer.
+					const verified = record.kind === 'image'
+						? await withPage( page => verify( record, source, path, job.rendition, page ) )
+						: await verify( record, source, path, job.rendition );
+					return { cachedPath, staged, verified };
 				} catch ( error ) {
 					return { cachedPath, staged, verifyFailure: { error } };
 				}
@@ -605,7 +650,7 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 					result = { localPath: destination, filename: basename( destination ) };
 				}
 				if ( acquired.verifyFailure ) return acquired.verifyFailure;
-				const { contentType, metadata, encoded, alpha, sha256 } = acquired.verified!;
+				const { contentType, metadata, encoded, sha256 } = acquired.verified!;
 				// Even a lying response header's extension follows the verified bytes.
 				const extension = contentType === 'text/plain' && extname( new URL( source ).pathname ).toLowerCase() === '.csv'
 			? '.csv' : extensionFromContentType( contentType );
@@ -618,7 +663,7 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 				record.original = { source_url: source, content_type: contentType, ...metadata, sha256 };
 				record.local_path = localPath;
 				delete record.error;
-				if ( encoded && ! rendition ) encodedRenditions.push( { record, encoded, alpha: alpha! } );
+				if ( encoded ) encodedRenditions.push( { record, encoded } );
 				if ( ! rendition ) for ( const url of record.source_urls ) stubs.markSuccess( url, localPath );
 				else ( parent!.renditions ??= [] ).push( record );
 				if ( ! rendition && record.kind === 'image' ) {
@@ -655,26 +700,24 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 				let outcome: { error: unknown } | undefined;
 				try { outcome = publish( jobs[ index ], acquired ); } catch ( error ) { outcome = { error }; }
 				if ( outcome ) fail( jobs[ index ], outcome.error );
+				logCaptureMemory( 'asset-published' );
 			}
 			// Source renditions win. Only publish a locally encoded fallback after
 			// all independent acquisition attempts have finished.
-			for ( const { record, encoded, alpha } of encodedRenditions ) {
+			for ( const { record, encoded } of encodedRenditions ) {
 				if ( record.renditions?.some( child => child.original && child.local_path &&
 					Math.max( child.original.width ?? Infinity, child.original.height ?? Infinity ) <= MAX_PORTABLE_MEDIA_DIMENSION &&
-					readFileSync( child.local_path ).length <= MAX_PORTABLE_MEDIA_BYTES ) ) continue;
-				const contentType = encoded.data.slice( 5, encoded.data.indexOf( ';' ) );
-				const bytes = Buffer.from( encoded.data.split( ',' )[ 1 ], 'base64' );
+					statSync( child.local_path ).size <= MAX_PORTABLE_MEDIA_BYTES ) ) continue;
+				const { contentType, width, height, alpha, sha256 } = encoded;
 				const localPath = record.local_path!;
 				const source = record.resolved_original;
-				const { path } = createExclusive(
+				const path = moveExclusive( encoded.path,
 					() => join( mediaDir, safeFilename( `${ basename( localPath, extname( localPath ) ) }-portable${ extensionFromContentType( contentType ) }`, names ) ),
-					path => writeFileSync( path, bytes, { flag: 'wx' } ),
 				);
 				( record.renditions ??= [] ).push( {
 					kind: 'image', destination_owner: record.destination_owner,
 					source_urls: record.source_urls, references: record.references, resolved_original: source, local_path: path,
-					original: { source_url: source, content_type: contentType, width: encoded.width, height: encoded.height,
-						alpha, sha256: createHash( 'sha256' ).update( bytes ).digest( 'hex' ) },
+					original: { source_url: source, content_type: contentType, width, height, alpha, sha256 },
 				} );
 			}
 		}
@@ -687,6 +730,7 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 	} finally {
 		await Promise.allSettled( inflight.values() );
 		await browser?.close().catch( () => {} );
+		logCaptureMemory( 'asset-decoder-closed' );
 		if ( stagingRoot ) rmSync( stagingRoot, { recursive: true, force: true } );
 	}
 	// Query aliases collapse only after verification: query parameters can select different bytes.

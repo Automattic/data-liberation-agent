@@ -1,6 +1,7 @@
 import { createSourceContext } from './source-identity.js';
 export { createSourceContext, createSourcePage } from './source-identity.js';
 import { withTimeout } from '../concurrency.js';
+import { trackCaptureBrowser } from '../capture-memory.js';
 import { assertPublicHttpUrl } from '../media-fetch/safe-fetch.js';
 
 type PwPage = { close(): Promise<void> };
@@ -42,7 +43,9 @@ const CHROMIUM_ARGS = ['--force-webrtc-ip-handling-policy=disable_non_proxied_ud
 /** Launch Chromium with the capture browser policy. Every launch goes through here. */
 export async function launchChromium(options: ChromiumLaunchOptions = {}): Promise<PwBrowserRaw> {
   const pw = await getPlaywright();
-  return await pw.chromium.launch({ ...options, args: [...(options.args ?? []), ...CHROMIUM_ARGS] });
+  const browser = await pw.chromium.launch({ ...options, args: [...(options.args ?? []), ...CHROMIUM_ARGS] });
+  trackCaptureBrowser(browser);
+  return browser;
 }
 
 export interface ConnectBrowserOpts {
