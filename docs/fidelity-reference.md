@@ -10,6 +10,9 @@ Inline observation gets at most a quarter of the current profile's share of the
 remaining route time, capped at 60 seconds. When that budget runs out, capture
 closes the reference sessions, keeps finished cells, and records unfinished cells
 as not ready (`reference observation exceeded its budget`) before continuing.
+In sandboxes with a memory limit of 4 GiB or less, inline observation closes
+one reference width's browser context before starting the next width of that
+profile. All declared widths still share the same observation budget.
 
 ## Deferred reference stage
 
