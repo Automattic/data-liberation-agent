@@ -173,8 +173,8 @@ export function installSerializeTrials( probe: SerializeDocumentProbe ): void {
 	// A lazy loader leaves the 1x1 GIF, or a density list, in the src attribute
 	// while the loaded file is currentSrc (or a data-* / source srcset). An
 	// art-directed <picture> records which candidate this viewport rendered, in
-	// its authored spelling. A rendered ratio on the image's owning layer is
-	// kept, since the source stylesheet/runtime may not lay it out again.
+	// its authored spelling. An authored auto ratio is frozen to the rendered
+	// box so a localized image with different intrinsic dimensions won't resize it.
 	probe.writeImageEvidence = ( currentSourceAttribute ) => {
 		const restoredImages: Array< { image: HTMLImageElement; previous: string | null } > = [];
 		const currentSourceImages: Array< { image: HTMLImageElement; previous: string | null } > = [];

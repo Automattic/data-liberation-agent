@@ -105,21 +105,23 @@ export interface ImageRatioFacts {
 /**
  * The `aspect-ratio` to write on an image for serialization, or null to leave
  * it. An `auto W / H` hint mapped from width/height attributes already
- * survives; an `auto <ratio>` keeps the rendered box ratio; a fixed authored
- * ratio stays fixed.
+ * survives. An authored `auto <ratio>` keeps the rendered box ratio even if
+ * localization changes the image's intrinsic size. Fixed ratios are left to
+ * the captured CSS so its media queries can still apply.
  */
 export function imageAspectRatio( facts: ImageRatioFacts ): string | null {
 	const autoRatio = /^auto\s+([\d.e+-]+)(?:\s*\/\s*([\d.e+-]+))?$/i.exec( facts.aspectRatio );
+	if ( ! autoRatio ) return null;
 	const attributeWidth = Number( facts.widthAttribute );
 	const attributeHeight = Number( facts.heightAttribute );
-	const computedRatio = autoRatio ? Number( autoRatio[ 1 ] ) / Number( autoRatio[ 2 ] ?? 1 ) : NaN;
+	const computedRatio = Number( autoRatio[ 1 ] ) / Number( autoRatio[ 2 ] ?? 1 );
 	const attributeRatio = attributeWidth / attributeHeight;
 	const attributeMappedRatio = attributeWidth > 0 && attributeHeight > 0 &&
 		Number.isFinite( attributeRatio ) && Number.isFinite( computedRatio ) &&
 		// Computed CSS numbers may be rounded during serialization.
 		Math.abs( computedRatio - attributeRatio ) <= attributeRatio * 1e-5;
-	if ( facts.aspectRatio === 'auto' || attributeMappedRatio || ! ( facts.renderedWidth > 0 && facts.renderedHeight > 0 ) ) return null;
-	return /^auto\s/i.test( facts.aspectRatio ) ? `${ facts.renderedWidth } / ${ facts.renderedHeight }` : facts.aspectRatio;
+	if ( attributeMappedRatio || ! ( facts.renderedWidth > 0 && facts.renderedHeight > 0 ) ) return null;
+	return `${ facts.renderedWidth } / ${ facts.renderedHeight }`;
 }
 
 /** A `src` attribute a lazy loader still holds: empty, the 1x1 GIF, a density list or a blob. */
