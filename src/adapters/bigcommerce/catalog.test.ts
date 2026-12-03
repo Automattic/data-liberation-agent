@@ -16,7 +16,7 @@ ${bc ? `<script type="text/javascript"> var BCData = ${JSON.stringify({ product_
 </head><body><ol class="breadcrumbs"><li class="breadcrumb"><a href="/">Home</a></li><li class="breadcrumb"><a href="/shop/">Shop</a></li>
 <li class="breadcrumb"><a href="/shop/power/">Power Supplies</a></li><li class="breadcrumb is-active">${name}</li></ol>
 <a data-image-gallery-item href="https://cdn.store.example/1280/${slug}.jpg"></a><a data-image-gallery-item href="https://cdn.store.example/1280/${slug}-back.jpg"></a>
-<form data-product-option-change>${options}</form>
+<form data-cart-item-add><input type="hidden" name="product_id" value="${slug.length}"><div data-product-option-change>${options}</div></form>
 <div class="tab-content is-active" id="tab-description"><ul><li>Wattage=750W</li></ul><p>Refurbished.</p></div></body></html>`;
 
 // Stencil blog post document: dated header, author byline, body and tag list.
@@ -76,7 +76,7 @@ it('reads every sitemap product into catalog rows with description, price, stock
 		expect(bigcommerceStructuredContent.termArchiveUrl('tech tip', `${source}blog/reset/`)).toBe(`${source}blog/tag/tech+tip`);
 		expect(bigcommerceStructuredContent.termName(`${source}blog/tag/%23Dell`)).toBe('#Dell');
 		expect(products[0]).toMatchObject({ name: 'PSU 750W', slug: 'psu-750', description: '<ul><li>Wattage=750W</li></ul><p>Refurbished.</p>', currency: 'USD',
-			category: 'Power Supplies', category_paths: [['Shop', 'Power Supplies']], brands: ['APC'], regular_price: '99.00', sale_price: '81.00', sku: 'PSU-750', stock_status: 'instock' });
+			category: 'Power Supplies', category_paths: [['Shop', 'Power Supplies']], brands: ['APC'], regular_price: '99.00', sale_price: '81.00', sku: 'PSU-750', source_id: '7', stock_status: 'instock' });
 		// Uncaptured products still carry their storefront route for link resolution.
 		expect(products[1]).toMatchObject({ slug: 'psu-495', regular_price: '40.50', stock_status: 'outofstock', source_route: '/shop/psu-495/',
 			category: 'Power Supplies', category_paths: [['Shop', 'Power Supplies'], ['Shop', 'Servers']] });
