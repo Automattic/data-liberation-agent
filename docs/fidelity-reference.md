@@ -179,9 +179,11 @@ the tokens whose visibility reversed while its page was alive. A one-way
 entrance is not rotation, even if it finishes during a slide change. Later
 profiles of the route wait for that same moment before serializing. A reference
 cell releases and re-holds until rotating tokens agree with capture, bounded to
-30 seconds. A cell with unresolved rotation is unready; resuming recaptures that
-profile and its reference cells together. This also repairs older captures that
-admitted a cell with a `source motion disagrees with capture` diagnostic.
+30 seconds. If motion disagreement is the only readiness failure, the collector
+tries one fresh page load against the same captured moment, within its existing
+observation budget. A cell with unresolved rotation remains unready; resuming
+recaptures that profile and its reference cells together. This also repairs older
+captures that admitted a cell with a `source motion disagrees with capture` diagnostic.
 A painted/hidden swap against capture is a rotation candidate. At another width,
 a held resize checks for responsive swaps first. The cell watches remaining
 candidates within the same 30-second alignment bound, which can span a full

@@ -549,20 +549,31 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 					}
 					return entry;
 				};
-				// A transient stylesheet failure is the session's, not the source's:
-				// observe the cell again rather than freeze (or withhold) an unstyled render.
-				const observeStyledCell = async ( cell: ReferenceCell ): Promise<void> => {
-					for ( let attempt = 0; ! stopped; attempt++ ) {
+				// A transient stylesheet failure or stalled autoplay can be specific to
+				// one page load. Retry in a fresh document against the same capture
+				// moment, within the existing observation budget.
+				const observeWithRetries = async ( cell: ReferenceCell ): Promise<void> => {
+					let stylesheetRetries = STYLESHEET_CELL_RETRIES;
+					let motionRetry = true;
+					while ( ! stopped ) {
 						const entry = await observeCell( cell );
 						if ( stopped ) return;
-						if ( attempt >= STYLESHEET_CELL_RETRIES || ! entry.readiness.reasons.includes( SOURCE_STYLESHEETS_UNAPPLIED ) ) {
+						const { reasons } = entry.readiness;
+						if ( reasons.includes( SOURCE_STYLESHEETS_UNAPPLIED ) && stylesheetRetries > 0 ) {
+							stylesheetRetries--;
+						} else if ( motionRetry && reasons.length === 1 && reasons[ 0 ] === SOURCE_MOTION_DISAGREES ) {
+							motionRetry = false;
+							// If the retry exhausts the budget, preserve the reason for
+							// resume without linking artifacts the retry can overwrite.
+							finished.set( cell, { ...cell, device, viewportHeight: entry.viewportHeight, readiness: entry.readiness } );
+						} else {
 							finished.set( cell, entry );
 							return;
 						}
 					}
 				};
-				if ( supportsSiblingPages ) await Promise.all( referenceCells.map( observeStyledCell ) );
-				else for ( const cell of referenceCells ) await observeStyledCell( cell );
+				if ( supportsSiblingPages ) await Promise.all( referenceCells.map( observeWithRetries ) );
+				else for ( const cell of referenceCells ) await observeWithRetries( cell );
 			};
 			if ( budgetMs === undefined ) {
 				await observeCells();
