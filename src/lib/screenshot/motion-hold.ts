@@ -23,21 +23,15 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
  * document is read or screenshotted, so a slide fading in paints its end state.
  *
  * Capture holds around its baseline serialization and records which text and
- * images are painted in that document, plus what changed on its own while the
- * capture page was alive. The reference holds before it reads its document and
+ * images are painted in that document, plus which tokens reversed visibility
+ * while the capture page was alive. A late entrance occurring during a slide
+ * change is not itself rotation. The reference holds before it reads its document and
  * screenshots; when a rotating token disagrees with capture, it releases and
  * re-holds until the source reaches the captured state or the bound ends. At
- * capture's own width, text or images that capture painted and the reference
- * only holds hidden (and the reverse) count as rotating too, so a carousel
- * slower than either page's own readings is still aligned. At any other width
- * such a swap is only a candidate, because responsive content legitimately
- * differs by width: a held width round trip first checks whether width alone
- * explains the swap and it stays stable back at the cell. What width leaves
- * unexplained must still be a swap on its own: a slide at the wrong moment
- * leaves the captured slide hidden and another painted, while content that
- * only finished painting since capture changes in one direction and never
- * rotates back. Unexplained swaps are watched unheld for a bounded window; only
- * ones changing on their own are rotation and aligned.
+ * any width a painted/hidden swap is only a candidate: an unrelated entrance
+ * can finish at the same time as a slide disappears. A held width round trip
+ * first excludes responsive swaps; unexplained swaps are watched unheld for
+ * reversals within a bounded window.
  */
 import type { Page } from 'playwright';
 import { orElse } from '../failure-class.js';
@@ -46,12 +40,6 @@ export const MOTION_HOLD_KEY = 'data-liberation.motion-hold';
 /** Upper bound for a reference cell to wait for the captured rotation state. */
 export const MOTION_ALIGN_TIMEOUT_MS = 30_000;
 const MOTION_ALIGN_POLL_MS = 100;
-/**
- * Upper bound for a reference cell at a width other than capture's to watch a
- * hidden/painted swap against capture change on its own before treating it as
- * responsive content. Only candidates not explained by a held width probe wait.
- */
-export const MOTION_CONFIRM_TIMEOUT_MS = 10_000;
 /** In-flight CSS transitions settle within this bound before tokens are read. */
 const TRANSITION_SETTLE_MS = 1_000;
 
@@ -288,17 +276,29 @@ export async function readPaintState( page: Page ): Promise<PaintReading> {
 	return { painted: strings( record.painted ), latent: strings( record.latent ), width: typeof record.width === 'number' ? record.width : 0 };
 }
 
-/**
- * Tokens that changed between two readings of one page, when the change is a
- * rotation: something appeared while something else disappeared. Lazy content
- * appearing or an entrance finishing changes in one direction only.
- */
-export function motionChanges( before: readonly string[], after: readonly string[] ): string[] {
-	const was = new Set( before );
-	const now = new Set( after );
-	const appeared = after.filter( token => ! was.has( token ) );
-	const disappeared = before.filter( token => ! now.has( token ) );
-	return appeared.length && disappeared.length ? [ ...appeared, ...disappeared ].sort() : [];
+/** Track reversals per token, not simultaneous changes in unrelated regions. */
+export class PaintRotation {
+	private previous?: Set<string>;
+	private readonly appeared = new Set<string>();
+	private readonly disappeared = new Set<string>();
+	readonly rotating: Set<string>;
+
+	constructor( known: Iterable<string> = [] ) { this.rotating = new Set( known ); }
+
+	observe( painted: readonly string[] ): void {
+		const current = new Set( painted );
+		if ( this.previous ) {
+			for ( const token of current ) if ( ! this.previous.has( token ) ) {
+				this.appeared.add( token );
+				if ( this.disappeared.has( token ) ) this.rotating.add( token );
+			}
+			for ( const token of this.previous ) if ( ! current.has( token ) ) {
+				this.disappeared.add( token );
+				if ( this.appeared.has( token ) ) this.rotating.add( token );
+			}
+		}
+		this.previous = current;
+	}
 }
 
 /**
@@ -396,25 +396,30 @@ export interface MotionAlignment {
  * them, and since the last of them, counts too. The page is left held: the caller reads its document and
  * screenshots, then releases.
  */
-export async function alignSourceMotion( page: Page, captured: SourceMotion | undefined, earlier: readonly ( readonly string[] )[] = [], timeoutMs = MOTION_ALIGN_TIMEOUT_MS, confirmMs = MOTION_CONFIRM_TIMEOUT_MS ): Promise<MotionAlignment> {
-	const rotating = new Set( captured?.rotating ?? [] );
-	for ( let index = 1; index < earlier.length; index++ ) for ( const token of motionChanges( earlier[ index - 1 ]!, earlier[ index ]! ) ) rotating.add( token );
+export async function alignSourceMotion( page: Page, captured: SourceMotion | undefined, earlier: readonly ( readonly string[] )[] = [], timeoutMs = MOTION_ALIGN_TIMEOUT_MS, confirmMs = timeoutMs ): Promise<MotionAlignment> {
+	const rotation = new PaintRotation( captured?.rotating );
+	const { rotating } = rotation;
+	for ( const painted of earlier ) rotation.observe( painted );
 	const start = Date.now();
 	const deadline = start + timeoutMs;
 	const confirmDeadline = start + Math.min( confirmMs, timeoutMs );
-	// Cross-width swaps against capture: rotation once one changes on its own.
+	// Swaps against capture: rotation once a token reverses on its own.
 	const candidates = new Set<string>();
 	// Candidates the width probe settled: responsive swaps and one-sided leftovers.
 	const explained = new Set<string>();
 	let widthProbed = false;
-	const unconfirmed = () => candidates.size > 0 && ! [ ...candidates ].some( token => rotating.has( token ) );
-	let previous = earlier.at( -1 );
+	const expected = new Set( captured?.painted );
+	// Seeing a different slide disappear proves nothing about whether the
+	// captured slide is back. Keep watching until a missing expected token
+	// reverses, or until the current reading no longer has a swap.
+	let currentSwap: string[] = [];
+	const unconfirmed = () => currentSwap.some( token => candidates.has( token ) && expected.has( token ) && ! rotating.has( token ) );
 	const observe = async ( held = false ): Promise<string[]> => {
 		const reading = await readPaintState( page );
-		if ( previous ) for ( const token of motionChanges( previous, reading.painted ) ) rotating.add( token );
-		if ( captured ) for ( const token of capturedSwaps( captured, reading ) ) rotating.add( token );
-		if ( captured ) for ( const token of swapCandidates( captured, reading ) ) if ( ! explained.has( token ) ) candidates.add( token );
-		if ( held && captured && unconfirmed() && ! widthProbed ) {
+		rotation.observe( reading.painted );
+		currentSwap = captured ? swaps( captured, reading ) : [];
+		for ( const token of currentSwap ) if ( ! explained.has( token ) ) candidates.add( token );
+		if ( held && captured && unconfirmed() && ! widthProbed && captured.width !== reading.width ) {
 			widthProbed = true;
 			for ( const token of await responsiveSwaps( page, captured, reading, candidates ).catch( orElse( [] ) ) ) {
 				explained.add( token );
@@ -427,7 +432,6 @@ export async function alignSourceMotion( page: Page, captured: SourceMotion | un
 				candidates.clear();
 			}
 		}
-		previous = reading.painted;
 		return reading.painted;
 	};
 	for ( ;; ) {

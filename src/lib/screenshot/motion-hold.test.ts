@@ -6,15 +6,16 @@ import { describe, expect, it as unit } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { exportWebsiteCapture } from '../capture-export.js';
 import { createReferenceCollector, type FidelityReference } from '../fidelity/reference.js';
-import { alignSourceMotion, capturedSwaps, holdSourceMotion, motionChanges, motionDisagreement, observeMotionHold, readPaintedTokens, readPaintState, releaseSourceMotion, swapCandidates } from './motion-hold.js';
+import { alignSourceMotion, capturedSwaps, holdSourceMotion, motionDisagreement, PaintRotation, observeMotionHold, readPaintedTokens, readPaintState, releaseSourceMotion, swapCandidates } from './motion-hold.js';
 import { captureScreenshots } from './screenshotter.js';
 
 describe( 'motion agreement', () => {
-	unit( 'counts a change as rotation only when something appears while something else disappears', () => {
-		expect( motionChanges( [ 'text:One', 'text:Title' ], [ 'text:Title', 'text:Two' ] ) ).toEqual( [ 'text:One', 'text:Two' ] );
-		// Lazy content and entrances only appear; they are not rotation.
-		expect( motionChanges( [ 'text:Title' ], [ 'text:Title', 'text:Late' ] ) ).toEqual( [] );
-		expect( motionChanges( [ 'text:Title', 'text:Loading' ], [ 'text:Title' ] ) ).toEqual( [] );
+	unit( 'counts reversals, not one-way changes that happen during rotation', () => {
+		const rotation = new PaintRotation();
+		rotation.observe( [ 'text:One', 'text:Loading' ] );
+		rotation.observe( [ 'text:Two', 'text:Late' ] );
+		rotation.observe( [ 'text:One', 'text:Late' ] );
+		expect( rotation.rotating ).toEqual( new Set( [ 'text:One', 'text:Two' ] ) );
 	} );
 
 	unit( 'compares only rotating tokens with the captured document', () => {
@@ -112,6 +113,26 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		await releaseSourceMotion( page );
 		await page.waitForFunction( ( ticks: number ) => { const state = window as unknown as { ticks: number; late: boolean; rearmed: boolean }; return state.ticks > ticks && state.late && state.rearmed; }, before.ticks );
 	}, 20_000 );
+
+	it( 'aligns the held slide even when an unrelated entrance finished during rotation', async ( { newPage, serve } ) => {
+		const html = carousel( 800, 1 ).replace( 'transition:opacity .7s', '' ).replace( '<main>', '<main><p>Late entrance</p>' );
+		const { origin } = await serve( ( _request, response ) => {
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( html );
+		} );
+		const page = await newPage();
+		await page.setViewportSize( { width: 1440, height: 900 } );
+		await page.addInitScript( observeMotionHold );
+		await page.goto( `${ origin }/` );
+		const beforeEntrance = [ 'text:What clients say', 'text:First client loved it' ];
+		const captured = { painted: beforeEntrance, latent: [ 'text:Late entrance', 'text:Second client recommends it', 'text:Third client came back' ], rotating: [], width: 1440 };
+		const aligned = await alignSourceMotion( page, captured, [ beforeEntrance ], 5_000 );
+		try {
+			expect( aligned.held ).toBe( true );
+			expect( aligned.disagreement ).toEqual( [] );
+			expect( activeSlides( await page.content() ) ).toEqual( [ 0 ] );
+		} finally { await aligned.release(); }
+	}, 15_000 );
 
 	// About 30 seconds: one capture with three reference cells.
 	it( 'freezes the reference on the carousel slide the captured document serialized', async ( { serve } ) => {

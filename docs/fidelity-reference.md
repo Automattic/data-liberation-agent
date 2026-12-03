@@ -175,18 +175,18 @@ init script installed before source scripts lets capture and reference pause the
 source's own timeouts, intervals and animation frames without rewriting its
 state; callbacks registered during a hold (probe code) still run. Capture holds
 across its baseline serialization and records which text and images paint, plus
-the tokens that rotated (one appeared while another disappeared) while its page
-was alive. Later profiles of the route wait, held, for that same moment before
-they serialize. A reference cell releases and re-holds until every rotating token
-agrees with capture, bounded to 30 seconds; a cell that never agrees records a
-`source motion disagrees with capture` diagnostic and keeps its last moment.
-Static width differences never block agreement because only rotating tokens are
-compared, so an autoplaying carousel's reference shows the slide `website/` shows.
-At capture's own width, a token capture painted that the cell only holds hidden
-(and the reverse) is rotation. At any other width that swap is a candidate: the
-cell releases its page for up to 10 seconds, and a candidate that changes on its
-own is rotation and aligned like any other; one that never changes is responsive
-content and stays as that width renders it.
+the tokens whose visibility reversed while its page was alive. A one-way
+entrance is not rotation, even if it finishes during a slide change. Later
+profiles of the route wait for that same moment before serializing. A reference
+cell releases and re-holds until rotating tokens agree with capture, bounded to
+30 seconds. A cell with unresolved rotation is unready; resuming recaptures that
+profile and its reference cells together. This also repairs older captures that
+admitted a cell with a `source motion disagrees with capture` diagnostic.
+A painted/hidden swap against capture is a rotation candidate. At another width,
+a held resize checks for responsive swaps first. The cell watches remaining
+candidates within the same 30-second alignment bound, which can span a full
+carousel cycle. Only reversals count as rotation, so static width differences
+do not block agreement.
 Image geometry and typography use resting authored styles: animation keyframes
 (including ancestor, infinite, and scroll-driven effects) are temporarily removed
 on both sides, with static transforms preserved. Original keyframes are restored
