@@ -525,14 +525,17 @@ export function rankTemplateClusterRoutes(
 	const entryKey = normalizedUrl( entrypoint );
 	const ranked = routes.map( url => {
 		const key = normalizedUrl( url );
-		// Entry, canonical navigation targets (the set HTTP acquisition also
-		// prioritizes), cluster seeds, singletons nothing can derive, the rest,
+		// Entry, then the seeds of every multi-page template, largest first: each
+		// stands for its whole cluster, so a spent budget never leaves a template
+		// without a document. Then canonical navigation targets (the set HTTP
+		// acquisition also prioritizes), those a seed already stands for (a
+		// mega-menu's category links), singletons nothing can derive, the rest,
 		// then cluster members their seeds derive.
 		const tier = key === entryKey ? 0
-			: navigationTargets.has( key ) ? 1
-			: seeds.has( key ) ? 2
-			: clustered.has( key ) ? 5
-			: singletons.has( key ) ? 3 : 4;
+			: seeds.has( key ) ? 1
+			: navigationTargets.has( key ) ? ( clustered.has( key ) ? 3 : 2 )
+			: clustered.has( key ) ? 6
+			: singletons.has( key ) ? 4 : 5;
 		const archive = termName?.( url ) !== undefined || /\/(?:tag|category)(?:\/|$)/.test( new URL( url ).pathname );
 		return { url, tier, archive: Number( archive ), seed: seeds.get( key ) ?? 0 };
 	} );

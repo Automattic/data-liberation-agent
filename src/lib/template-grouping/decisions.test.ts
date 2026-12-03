@@ -190,8 +190,10 @@ describe( 'template grouping functions', () => {
 		];
 		const expected = [
 			'/',
-			'/about', '/contact', '/post/002', '/post/003', '/blog/tag/nav', '/blog/category/nav', '/custom-archive',
+			// The cluster's seeds stand for all of it, its navigation members included.
 			'/post/000', '/post/001',
+			'/about', '/contact', '/blog/tag/nav', '/blog/category/nav', '/custom-archive',
+			'/post/002', '/post/003',
 			'/form', '/small/rep', '/small/verify', '/tag/seed', '/category/verify',
 			'/other', '/tag/other', '/post/004',
 		].map( url );
