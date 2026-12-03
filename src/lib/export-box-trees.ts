@@ -10,6 +10,7 @@ import type { WebsiteInventory } from './website-inventory.js';
 import { BOX_TREE_SCHEMA, EXPORT_BOX_TREE_SCHEMA } from './diagnostics/schemas.js';
 
 const DEVICE_DOCUMENT_WRAPPERS = '.data-blocks-engine-capture-mobile-document, .data-blocks-engine-capture-middle-document';
+const DESKTOP_DOCUMENT_WRAPPER = '.data-blocks-engine-capture-desktop-document';
 const MOBILE_ONLY_FRAGMENT = '.data-blocks-engine-capture-mobile-only';
 
 /**
@@ -307,14 +308,21 @@ export function writeExportBoxTrees(captureRoot: string, websiteDir: string, pag
 		}
 		const mobileSource = sources.get(page.mobileSourcePath ?? page.sourcePath.replace(/^html\//, 'html-mobile/'));
 		const mobile = mobileSource ? JSON.parse(readFileSync(mobileSource, 'utf8')) as BoxTree : undefined;
+		let projectedHtml = resolved.html;
 		if (hasDeviceDocuments(resolved.html)) {
-			// An assembled page namespaces its phone and middle documents' identities.
-			// At phone width its desktop wrapper is not what renders, so no node has a
-			// phone observation of this page: declaring the width leaves them unobserved
-			// rather than projecting desktop geometry onto phones.
-			const size = captured.viewports.mobile ?? mobile?.viewports.mobile;
-			if (size) captured = { ...captured, viewports: { ...captured.viewports, mobile: size },
-				nodes: Object.fromEntries(Object.entries(captured.nodes).map(([id, node]) => [id, { ...node, viewports: Object.fromEntries(Object.entries(node.viewports).filter(([name]) => name !== 'mobile')) }])) };
+			const desktopViewport = captured.viewports.desktop;
+			if (!desktopViewport) continue;
+			// An assembled page serves its desktop document only at desktop widths, and the
+			// desktop capture observed exactly that document there, so the sidecar declares
+			// the desktop capture's viewports and its desktop nodes keep their evidence. The
+			// phone and middle documents carry namespaced identities this capture never
+			// observed, and the width-selected wrappers are not the captured body, so they
+			// stay unobserved rather than projecting one width's geometry onto another.
+			captured = { ...captured, viewports: { desktop: desktopViewport },
+				nodes: Object.fromEntries(Object.entries(captured.nodes).map(([id, node]) => [id, { ...node, viewports: Object.fromEntries(Object.entries(node.viewports).filter(([name]) => name === 'desktop')) }])) };
+			const $ = cheerio.load(resolved.html);
+			$(`${DESKTOP_DOCUMENT_WRAPPER}, ${DEVICE_DOCUMENT_WRAPPERS}`).removeAttr(NODE_ID_ATTRIBUTE);
+			projectedHtml = $.html();
 		} else if (mobile) {
 			const desktopHtml = join(captureRoot, captured.source_path);
 			const mobileHtml = join(captureRoot, mobile.source_path);
@@ -325,7 +333,7 @@ export function writeExportBoxTrees(captureRoot: string, websiteDir: string, pag
 		const includes: Record<string, string> = {};
 		for (const part of resolved.files.filter(path => path !== resolve(file)).map(path => relative(resolve(websiteDir), path).split('\\').join('/')).sort())
 			includes[`website/${part}`] = sha256(readFileSync(join(websiteDir, part)));
-		const projected = projectExportBoxTree(resolved.html, captured, `website/${page.path}`, bytes, includes);
+		const projected = projectExportBoxTree(projectedHtml, captured, `website/${page.path}`, bytes, includes);
 		const tree = localizeUrl && page.url ? localizeBoxTreeUrls(projected, page.url, localizeUrl) : projected;
 		// A captured resource must never be overwritten by generated evidence.
 		if (existsSync(join(websiteDir, path))) continue;
