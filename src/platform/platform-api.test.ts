@@ -206,7 +206,7 @@ describe( 'consumer-defined platform (public Platform API)', () => {
 		// The current internal orchestration entry — no core edit, no adapter
 		// shim: detection selects the custom platform and uses its public
 		// discover/liberation members.
-		const result = await captureWebsite( { url: sourceUrl, outputDir: root } );
+		const result = await captureWebsite( { url: sourceUrl, outputDir: root, referenceSample: 1 } );
 
 		expect( acmePlatform.discover ).toHaveBeenCalledWith(
 			sourceUrl,

@@ -1,17 +1,45 @@
 import { load, type Cheerio, type CheerioAPI } from 'cheerio';
 import type { Element } from 'domhandler';
-import type { ImageRenditionDocument } from './observed-image-renditions.js';
 import { mediaFamily } from './capture-export-collection.js';
 
 const spinner = ':is([role="progressbar"], .animate-spin)';
 
+/** A baseline document captured at one viewport width, or the skeleton capture kept of it. */
+export interface LoadingRegionDocument {
+	viewport: number;
+	html: string;
+}
+
+// In-flow loader slots: the spinner's parent, an empty div or section with no other child.
+function loadingSlots( $: CheerioAPI ): Cheerio<Element>[] {
+	return $( `main ${ spinner }` ).toArray().map( node => $( node ).parent() )
+		.filter( slot => slot.is( 'div,section' ) && slot.children().length === 1 && ! slot.text().trim() );
+}
+
+// Child-index path of a node from <body>.
+function bodyPath( node: Cheerio<Element> ): number[] {
+	const path: number[] = [];
+	let current = node;
+	while ( current.length && ! current.is( 'body' ) ) {
+		path.unshift( current.parent().children().index( current ) );
+		current = current.parent();
+	}
+	return path;
+}
+
+/** Body paths of the loader slots `recoverLoadingRegions` would try to recover in `html`. */
+export function loadingSlotPaths( html: string ): number[][] {
+	if ( ! /animate-spin|progressbar/.test( html ) ) return [];
+	return loadingSlots( load( html ) ).map( bodyPath );
+}
+
 // A frozen baseline can retain an in-flow loader whose async content is
-// present in every ready reference. Recover only that slot, not the entire
-// reference document (which lacks the baseline's capture-time annotations).
+// present at every other observed width. Recover only that slot, not the
+// entire observed document (which lacks the baseline's capture-time annotations).
 export function recoverLoadingRegions(
 	html: string,
 	url: string,
-	documents: readonly ImageRenditionDocument[],
+	documents: readonly LoadingRegionDocument[],
 	capturedWidth: ( url: string ) => number | undefined,
 	sanitize: ( html: string ) => string,
 ): string {
@@ -20,12 +48,7 @@ export function recoverLoadingRegions(
 	const references = [ ...documents ].sort( ( a, b ) => b.viewport - a.viewport ).map( document => load( sanitize( document.html ) ) );
 	const identity = ( node: Cheerio<Element> ) => JSON.stringify( [ node[0]?.name, node.attr( 'id' ), node.attr( 'class' ) ] );
 	const resolve = ( root: CheerioAPI, slot: Cheerio<Element> ) => {
-		const path: number[] = [];
-		let current = slot;
-		while ( current.length && ! current.is( 'body' ) ) {
-			path.unshift( current.parent().children().index( current ) );
-			current = current.parent();
-		}
+		const path = bodyPath( slot );
 		let source = $( 'body' );
 		let target = root( 'body' );
 		for ( const index of path ) {
@@ -57,9 +80,7 @@ export function recoverLoadingRegions(
 		return root.html( copy );
 	};
 	let changed = false;
-	for ( const node of $( `main ${ spinner }` ) ) {
-		const slot = $( node ).parent();
-		if ( ! slot.is( 'div,section' ) || slot.children().length !== 1 || slot.text().trim() ) continue;
+	for ( const slot of loadingSlots( $ ) ) {
 		const regions = references.map( root => resolve( root, slot ) );
 		const first = regions[0];
 		if ( ! first ) continue;

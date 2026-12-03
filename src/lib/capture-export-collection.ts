@@ -71,6 +71,7 @@ export interface CaptureManifestEntry {
 	/** Responsive learning outcome recorded during capture. */
 	fluid?: CaptureFluidEvidence;
 	fluidMobile?: CaptureFluidEvidence;
+	imageRenditions?: import('./screenshot/manifest-queue.js').ManifestEntry['imageRenditions'];
 	deviceMode?: import('./screenshot/device-mode.js').RouteDeviceDecision;
 	metadata?: {
 		openGraph?: Record< string, string >;
@@ -94,6 +95,8 @@ export interface CaptureEntry {
 	/** Receipt evidence for how many responsive variants this route ships and why. */
 	responsiveVariants?: ResponsiveVariantEvidence;
 	documentSelection?: { kind: 'device'; id: string; documents: string[]; missing: string[]; evidence: string } | { kind: 'width'; switchWidth: number; evidence: string };
+	/** Desktop and phone image renditions observed at the capture's sweep widths. */
+	imageRenditions?: import('./observed-image-renditions.js').ObservedImageRendition[];
 	fluidGeometry?: CaptureDocumentFluidEvidence;
 	/** Captured as a placeholder for a provider-gated route (see access-gate.ts). */
 	accessGate?: AccessGateEvidence;
@@ -613,6 +616,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		hasMobileDocument: assembly.hasMobileDocument,
 		responsiveVariants: assembly.evidence,
 		documentSelection: deviceAssembly ? { kind: 'device', id: deviceAssembly.selection.id, documents: deviceAssembly.selection.documents, missing: deviceAssembly.missing, evidence: deviceAssembly.selection.evidence } : selection?.kind === 'width' ? selection : undefined,
+		...( entry.imageRenditions ? { imageRenditions: [ ...entry.imageRenditions.desktop ?? [], ...entry.imageRenditions.mobile ?? [] ] } : {} ),
 		...( entry.fluid || entry.fluidMobile ? { fluidGeometry: { desktop: entry.fluid, mobile: entry.fluidMobile } } : {} ),
 		...( entry.accessGate ? { accessGate: entry.accessGate } : {} ),
 		sections: entry.sections,

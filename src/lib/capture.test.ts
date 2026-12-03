@@ -333,7 +333,7 @@ describe( 'captureWebsite fluid learning', () => {
 	} );
 
 	it.each( [
-		{ option: undefined, expected: DEFAULT_REFERENCE_SAMPLE, label: 'bounds reference evidence to the default sample' },
+		{ option: 1, expected: 1, label: 'freezes an explicit reference sample inline' },
 		{ option: 3, expected: 3, label: 'honors an explicit reference sample' },
 		{ option: 'all' as const, expected: undefined, label: "freezes every route with referenceSample 'all'" },
 	] )( '$label', async ( { option, expected } ) => {
@@ -354,6 +354,21 @@ describe( 'captureWebsite fluid learning', () => {
 			expect( call.referenceSampleUrls ).toHaveLength( expected );
 			expect( call.referenceSampleUrls ).toContain( sourceUrl );
 		}
+	} );
+
+	it( 'defers the reference by default: no route admits as a reference route', async () => {
+		const result = await captureWebsite( { url: sourceUrl, outputDir: root }, {
+			findAdapter: () => ( {
+				id: 'generic',
+				platform: 'generic',
+				discover: async () => ( { urls: Array.from( { length: 3 }, ( _, i ) => ( { url: `${ sourceUrl }page-${ i }` } ) ) } ),
+				extract: async () => ( { title: '', content: '' } ),
+			} ),
+		} );
+		const call = captureScreenshotsMock.mock.calls.at( -1 )![ 0 ] as { referenceSampleUrls?: readonly string[] };
+		// An empty sample is what memory admission and the collector read as "no reference pages".
+		expect( call.referenceSampleUrls ).toEqual( [] );
+		expect( result.reference ).toEqual( { status: 'pending' } );
 	} );
 
 	it.each( [ 0, -1, 1.5 ] )( 'rejects referenceSample %s before any browser starts', async ( referenceSample ) => {
@@ -526,7 +541,7 @@ describe( 'captureWebsite completeness', () => {
 			if ( documents.desktop?.includes( 'Dropped' ) ) throw new Error( 'cannot export page' );
 			return undefined;
 		};
-		const result = await captureWebsite( { url: sourceUrl, outputDir: root, templateClusters: false }, {
+		const result = await captureWebsite( { url: sourceUrl, outputDir: root, templateClusters: false, referenceSample: 1 }, {
 			findAdapter: () => ( {
 				id: 'generic', platform: 'generic', liberation: { documentSelection },
 				discover: async () => ( { urls: [ degraded, dropped ].map( url => ( { url, type: 'page' } ) ) } ), extract: async () => ( { title: '', content: '' } ),

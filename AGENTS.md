@@ -96,7 +96,7 @@ To add a built-in platform: create `src/adapters/<platform>/` with an `index.ts`
 
 An observation splits page work from decisions: `src/lib/fidelity/page-facts.ts` holds self-contained in-page collectors that only read the live document (geometry, computed style, painted ranges, font checks, fetched image bytes, scroll and click responses) and return plain facts; `src/lib/fidelity/measure-decisions.ts` turns those facts into the measured observation in Node (thresholds, filters, text reconciliation, link targets, hashes). Put new thresholds and comparisons in the decision module, where a fixture test covers them without a browser.
 
-With `--defer-reference`, capture records each sampled route's alignment evidence in `reference-stage.json` instead of running reference cells, and `data-liberation reference <dir>` (`src/lib/fidelity/reference-stage.ts`) later writes the same `fidelity-reference.json`; see `docs/fidelity-reference.md`.
+By default capture records the homepage's alignment evidence in `reference-stage.json` rather than running reference cells. `compare` or `data-liberation reference <dir>` freezes the reference on demand; `--reference-sample <n|all>` opts into freezing it inline. See `docs/fidelity-reference.md`.
 
 Both must pass for exit 0 within the declared scope. Baseline excludes dialogs, zoom and motion; downstream acceptance must request required states or leave them pending. When adding a check, put it in the cheap tier if it can be answered from disk.
 

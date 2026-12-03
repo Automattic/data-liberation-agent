@@ -498,10 +498,10 @@ describe('capture receipt provenance (#2346)', () => {
 			captureOptions: { acquisition: 'http', referenceSample: 'all', deferReference: false, routeLimit: 1 },
 		},
 		{
-			path: 'captureWebsite deferReference',
-			run: async (outputDir: string) => (await captureWebsite({ url, outputDir, acquisition: 'http', deferReference: true }, { findAdapter: () => adapter() })).outputDir,
+			path: 'captureWebsite defaults',
+			run: async (outputDir: string) => (await captureWebsite({ url, outputDir, acquisition: 'http' }, { findAdapter: () => adapter() })).outputDir,
 			producerPackage: undefined,
-			captureOptions: { acquisition: 'http', referenceSample: 1, deferReference: true, routeLimit: 'all' },
+			captureOptions: { acquisition: 'http', referenceSample: 1, deferReference: false, routeLimit: 'all' },
 		},
 	])('records the producer release and resolved capture options from $path', async ({ run, producerPackage, captureOptions }) => {
 		const outputDir = await run(directory());

@@ -137,7 +137,7 @@ export async function selectRoutes( config: RoutePlanConfig, source: EntrySource
 	const { routeLimit, templateClusters, outputDir } = config;
 	const { contentSource, contentEntries, prunedInventoryUrls } = discovered;
 	const routeSelection = config.routeSelection ?? ( templateClusters || adapter.templateIdentity ? 'template-coverage' : undefined );
-	const provenance = captureProvenance( config.provenance, { referenceSample: config.referenceSample, routeSelection, templateClusters, timeBudgetMs: config.timeBudgetMs } );
+	const provenance = captureProvenance( config.provenance, { referenceSample: config.referenceSample, deferReference: config.deferReference, routeSelection, templateClusters, timeBudgetMs: config.timeBudgetMs } );
 	const templateGrouping = routeSelection === 'template-coverage'
 		? await groupInventoryTemplates( { contentEntries, sourceUrl, urls: prunedInventoryUrls, routeScope, styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses, outputDir, timeBudgetMs: config.timeBudgetMs, wholeInventory: config.wholeInventory, governors } )
 		: undefined;

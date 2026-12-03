@@ -142,6 +142,8 @@ export interface FluidSweepOptions {
 	/** Reports how the adaptive sweep shared work through `memo`, once per call. */
 	onSweep?: ( stats: FluidSweepStats ) => void;
 	onProgress?: ( ( width: number, elements: number ) => void ) | undefined;
+	/** Reads the page at each sampled width once it has rested; its failure never fails the sweep. */
+	onWidth?: ( width: number ) => Promise< void >;
 }
 
 /** Inclusive viewport-width band; an absent bound is open. */
@@ -618,6 +620,7 @@ async function learnFluidGeometry(
 		widthTimings.push( { width, resizeMs, restMs, rest, measureMs: Date.now() - started, runtimeSheetsMs } );
 		foldFluidMeasurements( { observations, redundantMinHeight, clips, nonRelative }, measured, width, sampledWidths.length === 1 );
 		options.onProgress?.( width, measured.length );
+		await options.onWidth?.( width ).catch( orElse( undefined ) );
 	};
 	const perpetual = async () => new Set( await baseline.evaluate( collectFluidPerpetualIds ) );
 	if ( ! adaptive ) {
@@ -904,6 +907,25 @@ async function waitForRestGeometry( page: Page, baseline: Awaited<ReturnType<typ
 	} )(), 25_000 + settleMs );
 }
 
+
+/**
+ * Visit `widths` with the same armed resize and probe settle as the sweep's
+ * pre-checks, read each through `onWidth`, then return to `original`. For
+ * read-only observations at widths a sweep that learned nothing skipped.
+ */
+export async function visitWidths( page: Page, widths: readonly number[], original: { width: number; height: number }, settleMs: number, onWidth: ( width: number ) => Promise< void > ): Promise< void > {
+	if ( ! widths.length ) return;
+	try {
+		for ( const width of widths ) {
+			await resizeViewport( page, { width, height: original.height } );
+			await settleFluidProbe( page, settleMs );
+			await onWidth( width ).catch( orElse( undefined ) );
+		}
+	} finally {
+		await resizeViewport( page, original );
+		await settleFluidProbe( page, settleMs );
+	}
+}
 
 /** Quiet window of the previous probe settle; outlasts common 250–500 ms resize debounces. */
 export const PROBE_QUIET_MS = 600;

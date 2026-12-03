@@ -26,7 +26,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'exports deferred select
 	const url = `${ origin }/`;
 	const outputDir = mkdtempSync( join( tmpdir(), 'form-hydration-' ) );
 	try {
-		await captureWebsite( { url, outputDir, trustedOrigins: [ url ], deviceMode: 'reflow-only', captureImages: false, learnFluid: true, deferReference: true, templateClusters: false }, {
+		await captureWebsite( { url, outputDir, trustedOrigins: [ url ], deviceMode: 'reflow-only', captureImages: false, learnFluid: true, templateClusters: false }, {
 			findAdapter: () => ( {
 				id: 'neutral-form-fixture', detect: () => true, discover: async () => ( { urls: [ { url } ] } ),
 				liberation: {

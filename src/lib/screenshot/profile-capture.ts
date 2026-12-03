@@ -276,6 +276,7 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		beforeSerialize: pageConfig.beforeSerialize,
 		restoreRuntimeEmoji: pageConfig.restoreRuntimeEmoji,
 		observeSource: pageConfig.observeSource,
+		deferSourceObservation: pageConfig.deferSourceObservation,
 		...( url === urls[ 0 ] && viewport.id === 'desktop' ? { publishRenderedLinks: run.entryLinks.publish } : {} ),
 		...( pageConfig.canonicalizeHtml ? { canonicalizeHtml: pageConfig.canonicalizeHtml } : {} ),
 		...( pageConfig.probeExclusions ? { probeExclusions: pageConfig.probeExclusions } : {} ),

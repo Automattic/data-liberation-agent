@@ -32,7 +32,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'waits for a form data r
 	const url = `${ origin }/`;
 	const outputDir = mkdtempSync( join( tmpdir(), 'limiter-readiness-' ) );
 	try {
-		await captureWebsite( { url, outputDir, trustedOrigins: [ url ], deviceMode: 'reflow-only', captureImages: false, learnFluid: true, deferReference: true, templateClusters: false }, {
+		await captureWebsite( { url, outputDir, trustedOrigins: [ url ], deviceMode: 'reflow-only', captureImages: false, learnFluid: true, templateClusters: false }, {
 			findAdapter: () => ( {
 				id: 'neutral-limiter-fixture', detect: () => true, discover: async () => ( { urls: [ { url } ] } ),
 				liberation: {

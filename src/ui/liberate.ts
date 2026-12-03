@@ -41,13 +41,13 @@ export interface LiberateOptions {
 	/** Learn responsive sizing across widths rather than freezing one. Default: true. */
 	learnFluid?: boolean;
 	/**
-	 * Freeze baseline reference evidence for at most this many routes
-	 * (homepage plus an even sample of the initial routes). Unsampled routes
-	 * skip reference navigation; frozen comparison reports them as uncompared
-	 * scope. Default: the homepage only; 'all' freezes every route.
+	 * Freeze baseline reference evidence during capture for at most this many
+	 * routes (homepage plus an even sample of the initial routes), or 'all'.
+	 * Unsampled routes skip reference navigation; frozen comparison reports
+	 * them as uncompared scope. Default: deferred; `compare` freezes the
+	 * homepage reference on demand.
 	 */
 	referenceSample?: number | 'all';
-	deferReference?: boolean;
 	/** Release package or asset URL recorded as the receipt's `producer.package`; see `CaptureOptions.producerPackage`. */
 	producerPackage?: string;
 	/** Capture time budget in ms until export must begin; see `CaptureOptions.timeBudgetMs`. Default: 17 minutes unless routeLimit is explicit. */
@@ -112,7 +112,6 @@ export async function liberateSite( options: LiberateOptions ): Promise< Liberat
 		captureImages: options.screenshots,
 		learnFluid: options.learnFluid !== false,
 		referenceSample: options.referenceSample,
-		deferReference: options.deferReference,
 		...( options.producerPackage !== undefined ? { producerPackage: options.producerPackage } : {} ),
 		timeBudgetMs: options.timeBudgetMs,
 		routeReserveMs: options.routeReserveMs,

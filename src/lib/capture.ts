@@ -115,17 +115,18 @@ export interface CaptureOptions {
 	 */
 	strict?: boolean;
 	/**
-	 * Freeze baseline reference evidence for at most this many routes
-	 * (browser capture only): the entrypoint plus an even spread of the
-	 * remaining initial routes. Unsampled routes skip reference navigations
-	 * entirely and are reported as uncompared scope by frozen comparison
-	 * instead of failing it. Default: `DEFAULT_REFERENCE_SAMPLE` (the entrypoint
-	 * only). Pass `'all'` to freeze reference evidence for every route
-	 * (full-route parity).
+	 * Freeze baseline reference evidence during capture for at most this many
+	 * routes (browser capture only): the entrypoint plus an even spread of the
+	 * remaining initial routes, or `'all'` for every route. Unsampled routes
+	 * skip reference navigations entirely and are reported as uncompared scope
+	 * by frozen comparison instead of failing it.
+	 *
+	 * Omitted (the default), capture defers the reference: it records the
+	 * entrypoint's alignment evidence in `reference-stage.json`, opens no
+	 * reference pages, and `compare` (or `data-liberation reference`) freezes
+	 * it on demand. The receipt records `captureOptions.deferReference`.
 	 */
 	referenceSample?: number | 'all';
-	/** Export now; freeze capture-declared reference cells with the reference command later. */
-	deferReference?: boolean;
 	/**
 	 * The release package or asset URL this tool was installed from, when the
 	 * caller knows it. Recorded verbatim as the receipt's `producer.package`;
