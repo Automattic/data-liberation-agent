@@ -44,7 +44,7 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - run: npx playwright install chromium
-      - run: npm run build
+      - run: npm run build -- --write
       - run: npm run test:package
 
   test-shard:

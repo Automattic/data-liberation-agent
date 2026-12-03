@@ -91,6 +91,9 @@ describe( 'wix beforeFluid image geometry', () => {
 			expect( await tab.locator( 'img[alt="Slide"]' ).getAttribute( 'src' ) ).toBe( `https://static.wixstatic.com/media/${ media }/v1/fill/w_1189,h_348,al_c,q_85,enc_avif,quality_auto/${ media }` );
 			expect( await tab.locator( 'img[alt="Hidden"]' ).getAttribute( 'src' ) ).toBe( await tab.locator( 'img[alt="Slide"]' ).getAttribute( 'src' ) );
 			expect( await tab.locator( 'img[alt="Hydrated"]' ).getAttribute( 'src' ) ).toBe( sharp );
+			const original = 'data-blocks-engine-capture-original-src';
+			expect( await tab.locator( 'img[alt="Slide"]' ).getAttribute( original ) ).toBe( `https://static.wixstatic.com/media/${ media }` );
+			expect( await tab.locator( 'img[alt="Hydrated"]' ).getAttribute( original ) ).toBeNull();
 		} finally { await tab.close(); }
 	}, 30_000 );
 
@@ -125,9 +128,9 @@ describe( 'serialized Wix image sources', () => {
 			+ `<wow-image data-image-info="${ targeted }"><picture><img src="${ blur }" alt="Wrapped"></picture></wow-image></main>`;
 		const out = canonicalize( html );
 		expect( out ).not.toContain( 'blur_2' );
-		expect( out ).toContain( `<picture><img src="https://static.wixstatic.com/media/${ media }/v1/fill/w_700,h_391,al_c,q_85,enc_avif,quality_auto/${ media }" alt="Wrapped"></picture>` );
+		expect( out ).toContain( `<picture><img src="https://static.wixstatic.com/media/${ media }/v1/fill/w_700,h_391,al_c,q_85,enc_avif,quality_auto/${ media }" data-blocks-engine-capture-original-src="https://static.wixstatic.com/media/${ media }" alt="Wrapped"></picture>` );
 		expect( out ).toContain( `<img src="https://static.wixstatic.com/media/${ media }" alt="Item" style="width: 700px; height: 391px; object-fit: contain;">` );
-		expect( out ).toContain( `<img src="https://static.wixstatic.com/media/${ media }/v1/fill/w_700,h_391,al_c,q_85,enc_avif,quality_auto/${ media }" alt="Cover">` );
+		expect( out ).toContain( `<img src="https://static.wixstatic.com/media/${ media }/v1/fill/w_700,h_391,al_c,q_85,enc_avif,quality_auto/${ media }" data-blocks-engine-capture-original-src="https://static.wixstatic.com/media/${ media }" alt="Cover">` );
 	} );
 
 	it( 'leaves hydrated, undeclared and unnamed images unchanged', () => {

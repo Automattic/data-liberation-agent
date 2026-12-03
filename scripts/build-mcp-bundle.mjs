@@ -5,8 +5,9 @@
 // `npx tsx src/mcp-server.ts` entry has nothing to import once installed as a
 // plugin. The bundles inline every dependency so `.mcp.json` can point a bare
 // `node` at the server bundle. The
-// committed bundles are the plugin's distribution artifacts. Build locally for
-// verification; the main-branch Release workflow commits generated output.
+// committed bundles are the plugin's distribution artifacts. By default, check
+// that both bundles build without overwriting those artifacts. Pass --write to
+// regenerate them; the main-branch Release workflow commits generated output.
 //
 // Exceptions that stay external (resolved at runtime, degrade gracefully):
 // - playwright: browser driver + downloaded browsers can't live in a bundle.
@@ -25,6 +26,7 @@ import { relative, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFile, writeFile } from 'node:fs/promises';
 
+const writeBundles = process.argv.includes('--write');
 const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const srcDir = resolve(pkgRoot, 'src');
 const scriptsDir = resolve(pkgRoot, 'scripts');
@@ -67,6 +69,7 @@ function perModuleImportMetaUrl(outDir) {
 
 const shared = {
   bundle: true,
+  write: writeBundles,
   platform: 'node',
   format: 'esm',
   target: 'node20',
@@ -99,12 +102,14 @@ const capture = await build({
   plugins: [perModuleImportMetaUrl(dirname(captureOutfile))],
 });
 
-await Promise.all([escapeTrailingBundleWhitespace(serverOutfile), escapeTrailingBundleWhitespace(captureOutfile)]);
+if (writeBundles) {
+  await Promise.all([escapeTrailingBundleWhitespace(serverOutfile), escapeTrailingBundleWhitespace(captureOutfile)]);
+}
 
 for (const [result, label] of [
   [server, relative(pkgRoot, serverOutfile)],
   [capture, relative(pkgRoot, captureOutfile)],
 ]) {
   const bytes = Object.values(result.metafile.outputs).reduce((sum, o) => sum + o.bytes, 0);
-  process.stdout.write(`build-mcp-bundle: wrote ${label} (${(bytes / 1024 / 1024).toFixed(1)} MB)\n`);
+  process.stdout.write(`build-mcp-bundle: ${writeBundles ? 'wrote' : 'checked'} ${label} (${(bytes / 1024 / 1024).toFixed(1)} MB)\n`);
 }

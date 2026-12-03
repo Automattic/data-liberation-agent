@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { load } from 'cheerio';
 import { JSDOM } from 'jsdom';
 import { chromium } from 'playwright';
@@ -164,6 +164,20 @@ describe( 'stripShowcaseMarkup', () => {
 			'.data-blocks-engine-capture-slideshow-track{display:flex;height:100%;animation:data-blocks-engine-capture-slideshow'
 		);
 		expect( css ).toContain( '@keyframes data-blocks-engine-capture-slideshow' );
+	} );
+
+	it( 'keeps the original media URL behind each built Wix gallery rendition', () => {
+		const source = load( readFileSync( new URL( '../../../test/fixtures/wix-pro-gallery.html', import.meta.url ), 'utf8' ) );
+		const items = ( JSON.parse( source( '#wix-warmup-data' ).text() ).galleryItems as { mediaToken: string }[] )
+			.map( item => ( { uri: item.mediaToken } ) );
+		const { html } = stripShowcaseMarkup( items, { width: 1340, height: 486 } );
+		const images = load( html )( 'img' ).toArray();
+		expect( images ).toHaveLength( items.length );
+		images.forEach( ( image, index ) => {
+			const original = `https://static.wixstatic.com/media/${ items[ index ]!.uri }`;
+			expect( image.attribs[ 'data-blocks-engine-capture-original-src' ] ).toBe( original );
+			expect( image.attribs.src ).toMatch( `${ original }/v1/fill/w_1340,h_486` );
+		} );
 	} );
 } );
 

@@ -37,7 +37,7 @@
     "prepack": "node scripts/pack-provenance.mjs",
     "postpack": "node scripts/pack-provenance.mjs clean",
     "build": "tsc -p tsconfig.build.json && node scripts/copy-runtime-assets.mjs && node scripts/build-mcp-bundle.mjs",
-    "build:mcp-bundle": "node scripts/build-mcp-bundle.mjs",
+    "build:mcp-bundle": "node scripts/build-mcp-bundle.mjs --write",
     "copy-runtime-assets": "node scripts/copy-runtime-assets.mjs",
     "test": "vitest run",
     "test:package": "node scripts/test-package.mjs",

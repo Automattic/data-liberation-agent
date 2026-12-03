@@ -12,7 +12,7 @@
  */
 import type { Page } from 'playwright';
 import { assignNodeIds, observeBoxTree, BOX_TREE_STYLES, NODE_ID_ATTRIBUTE, type BoxTreeObservation } from './box-tree.js';
-import { INITIAL_SCROLL_CLASS_ATTRIBUTE } from './initial-document.js';
+import { INITIAL_SCROLL_CLASS_ATTRIBUTE, observeRuntimeStateClasses, RUNTIME_STATE_CLASSES } from './initial-document.js';
 import { CURRENT_SOURCE_ATTRIBUTE, parseSrcset, isSrcsetShaped } from '../srcset.js';
 import { CSS_SHORTHAND_REPAIR_FACTORY_SOURCE } from './css-shorthand-repair.js';
 import { portStaticShadowContent } from './shadow-content.js';
@@ -246,6 +246,7 @@ async function serializeDocument( page: Page, captureBoxes: boolean, serverHtml:
 		cleanPortableScaffolding: cleanPortableScaffolding.toString(),
 		portStaticShadowContent: portStaticShadowContent.toString(),
 		normalizeRetainedDocument: normalizeRetainedDocument.toString(),
+		observeRuntimeStateClasses: observeRuntimeStateClasses.toString(),
 		observeBoxTree: observeBoxTree.toString(),
 	} );
 	try {
@@ -257,6 +258,7 @@ async function serializeDocument( page: Page, captureBoxes: boolean, serverHtml:
 			nodeIdAttribute: NODE_ID_ATTRIBUTE,
 			controlAttribute: NATIVE_CONTROL_STATE_ATTRIBUTE,
 			initialScrollClassAttribute: INITIAL_SCROLL_CLASS_ATTRIBUTE,
+			runtimeStateClassesAttribute: RUNTIME_STATE_CLASSES,
 			currentSourceAttribute: CURRENT_SOURCE_ATTRIBUTE,
 			iframeEvidenceAttributes: IFRAME_EVIDENCE_ATTRIBUTES,
 			serverHtml: serverHtml ?? '',

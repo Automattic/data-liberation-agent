@@ -9,6 +9,9 @@
 //
 import type { Page } from 'playwright';
 import { wixStaticMediaUrl } from './capture.js';
+export const ORIGINAL_SRC_ATTRIBUTE = 'data-blocks-engine-capture-original-src';
+
+type WixDeclaredImage = { src: string; originalSrc?: string; width?: number; height?: number };
 
 const WIX_IMAGE_HOST = 'wow-image[data-image-info]';
 /** The host's `<img>`: a direct child, or inside the `<picture>` some Wix sites wrap it in. */
@@ -107,7 +110,10 @@ function applyWixImageGeometry( { selector, declared }: { selector: string; decl
 	return applied;
 }
 
-function applyWixImageSources( { selector, imageSelector, sources }: { selector: string; imageSelector: string; sources: Array< { info: string; replaces: string | null; src: string; width?: number; height?: number } | null > } ): number {
+function applyWixImageSources( { selector, imageSelector, sources, originalSrcAttribute }: {
+	selector: string; imageSelector: string; sources: Array< ( WixDeclaredImage & { info: string; replaces: string | null } ) | null >;
+	originalSrcAttribute: string;
+} ): number {
 	const hosts = [ ...document.querySelectorAll( selector ) ];
 	let applied = 0;
 	hosts.forEach( ( host, index ) => {
@@ -116,6 +122,8 @@ function applyWixImageSources( { selector, imageSelector, sources }: { selector:
 		const image = host.querySelector< HTMLImageElement >( imageSelector );
 		if ( ! image || image.hasAttribute( 'srcset' ) || image.getAttribute( 'src' ) !== source.replaces ) return;
 		image.setAttribute( 'src', source.src );
+		if ( source.originalSrc ) image.setAttribute( originalSrcAttribute, source.originalSrc );
+		else image.removeAttribute( originalSrcAttribute );
 		if ( source.width && ! image.hasAttribute( 'width' ) ) image.setAttribute( 'width', String( source.width ) );
 		if ( source.height && ! image.hasAttribute( 'height' ) ) image.setAttribute( 'height', String( source.height ) );
 		applied++;
@@ -139,14 +147,14 @@ export async function normalizeWixImageSources( page: Page ): Promise< number > 
 		const declared = wixDeclaredImageSource( info );
 		return declared ? { info, replaces: src, ...declared } : null;
 	} );
-	return page.evaluate( applyWixImageSources, { selector: WIX_IMAGE_HOST, imageSelector: WIX_HOST_IMAGE, sources } );
+	return page.evaluate( applyWixImageSources, { selector: WIX_IMAGE_HOST, imageSelector: WIX_HOST_IMAGE, sources, originalSrcAttribute: ORIGINAL_SRC_ATTRIBUTE } );
 }
 
 /**
  * The real source a `data-image-info` declaration names, sized to its declared
  * target when it has one, or null when it names no image.
  */
-export function wixDeclaredImageSource( imageInfo: string ): { src: string; width?: number; height?: number } | null {
+export function wixDeclaredImageSource( imageInfo: string ): WixDeclaredImage | null {
 	try {
 		const value = JSON.parse( imageInfo ) as { imageData?: { uri?: unknown }; targetWidth?: unknown; targetHeight?: unknown };
 		const uri = value?.imageData?.uri;
@@ -155,7 +163,9 @@ export function wixDeclaredImageSource( imageInfo: string ): { src: string; widt
 		const height = value.targetHeight;
 		const sized = typeof width === 'number' && width > 0 && typeof height === 'number' && height > 0;
 		const size = sized ? { width: width as number, height: height as number } : undefined;
-		return { src: wixStaticMediaUrl( uri, size ), ...( size ? { width: size.width, height: size.height } : {} ) };
+		const src = wixStaticMediaUrl( uri, size );
+		const original = wixStaticMediaUrl( uri );
+		return { src, ...( src !== original ? { originalSrc: original } : {} ), ...( size ? { width: size.width, height: size.height } : {} ) };
 	} catch { return null; }
 }
 
@@ -178,7 +188,10 @@ export function restoreWixBlurredImageSources( html: string ): string {
 		const current = decodeAttribute( src );
 		if ( !WIX_BLUR_PLACEHOLDER.test( current ) ) return match;
 		const declared = wixDeclaredImageSource( decodeAttribute( info ) );
-		return declared ? `${ head }${ declared.src.replace( /&/g, '&amp;' ).replace( /"/g, '&quot;' ) }${ tail }` : match;
+		if ( ! declared ) return match;
+		const escape = ( url: string ) => url.replace( /&/g, '&amp;' ).replace( /"/g, '&quot;' ).replace( /</g, '&lt;' );
+		const evidence = declared.originalSrc ? ` ${ ORIGINAL_SRC_ATTRIBUTE }="${ escape( declared.originalSrc ) }"` : '';
+		return `${ head }${ escape( declared.src ) }${ tail }${ evidence }`;
 	} );
 }
 
