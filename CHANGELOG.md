@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.44.1] - 2026-12-03
+
+### Fixed
+- retry references after autoplay alignment times out
+
 ## [0.44.0] - 2026-12-03
 
 ### Added
