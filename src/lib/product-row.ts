@@ -40,6 +40,8 @@ export interface ProductRow {
 	regular_price: string;
 	sale_price?: string;
 	sku?: string;
+	/** The source platform's own identifier for the product, as its storefront links name it. */
+	source_id?: string;
 	stock_status: 'instock' | 'outofstock';
 	variants?: ProductVariant[];
 	images?: Array<{ src: string; alt: string }>;

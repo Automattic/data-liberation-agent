@@ -115,6 +115,8 @@ export function bigcommerceProductRow(html: string, pageUrl: string): { row?: Pr
 	const images = [...new Set([...gallery, ...list(node.image).map(image => typeof image === 'string' ? image : object(image) ? image.url : '')])]
 		.filter((src): src is string => typeof src === 'string' && /^https?:\/\//.test(src))
 		.map(src => ({ src, alt: name }));
+	// The add-to-cart form names the product by the id its cart links carry.
+	const sourceId = $('form[data-cart-item-add] input[name="product_id"]').first().val();
 	const sku = typeof attributes?.sku === 'string' && attributes.sku.trim() ? attributes.sku.trim() : typeof node.sku === 'string' && node.sku.trim() ? node.sku.trim() : undefined;
 	const currency = [price.without_tax?.currency, offer?.priceCurrency].find((value): value is string => typeof value === 'string' && /^[A-Z]{3}$/.test(value));
 	const slug = new URL(pageUrl).pathname.split('/').filter(Boolean).pop() ?? '';
@@ -130,7 +132,7 @@ export function bigcommerceProductRow(html: string, pageUrl: string): { row?: Pr
 			...(category ? { category, category_paths: [trail] } : {}),
 			...(brands.length ? { brands } : {}),
 			regular_price: sale ? listed! : current, ...(sale ? { sale_price: current } : {}),
-			...(sku ? { sku } : {}), stock_status: instock ? 'instock' : 'outofstock',
+			...(sku ? { sku } : {}), ...(typeof sourceId === 'string' && /^\d+$/.test(sourceId) ? { source_id: sourceId } : {}), stock_status: instock ? 'instock' : 'outofstock',
 			...(images.length ? { images } : {}),
 		},
 	};
@@ -249,6 +251,8 @@ export const bigcommerceStructuredContent: StructuredContentSource = {
 	termName: bigcommerceBlogTag,
 	storePages: [
 		{ role: 'cart', route: '/cart.php' },
+		// `cart.php?action=add&product_id=N` adds product N; removing or updating names a cart item instead.
+		{ role: 'add_to_cart', route: '/cart.php', product_parameter: 'product_id' },
 		{ role: 'account', route: '/login.php' },
 		{ role: 'account', route: '/account.php' },
 	],

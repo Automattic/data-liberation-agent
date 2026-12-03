@@ -161,8 +161,11 @@ export interface CatalogCategory {
 
 /** A storefront page the source serves at its own route and the destination store provides natively. */
 export interface StorePage {
-	role: 'cart' | 'account';
+	/** `add_to_cart` is the route a link requests to add one product to the cart. */
+	role: 'cart' | 'account' | 'add_to_cart';
 	route: string;
+	/** For `add_to_cart`: the query parameter naming the product by its `source_id`. */
+	product_parameter?: string;
 }
 
 /** A catalog brand's name and the source route that lists its products. */

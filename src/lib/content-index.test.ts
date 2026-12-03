@@ -18,7 +18,7 @@ it('omits unresolved catalog images with diagnostics and retains products outsid
 	expect(structuredContentIndex([], [], { termName: () => undefined, termArchiveUrl: () => '' }, 'https://shop.test/')).not.toHaveProperty('products');
 	// A BigCommerce store's cart and account live at platform routes; the index names them.
 	expect(structuredContentIndex([entry], [], bigcommerceStructuredContent, 'https://shop.test/').store_pages).toEqual([
-		{ role: 'cart', route: '/cart.php' }, { role: 'account', route: '/login.php' }, { role: 'account', route: '/account.php' },
+		{ role: 'cart', route: '/cart.php' }, { role: 'add_to_cart', route: '/cart.php', product_parameter: 'product_id' }, { role: 'account', route: '/login.php' }, { role: 'account', route: '/account.php' },
 	]);
 	// The store's address comes from the entrypoint's organization declaration.
 	const home = '<script type="application/ld+json">{"@type":"LocalBusiness","name":"Shop","address":{"@type":"PostalAddress","addressCountry":"us","addressRegion":"MN","addressLocality":"Brooklyn Center","postalCode":"55430","streetAddress":"6701 Parkway Cir Suite 400"}}</script>';
