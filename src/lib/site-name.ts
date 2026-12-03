@@ -44,6 +44,48 @@ const ORGANIZATION_TYPES = new Set( [
  */
 export function declaredSiteName( html: string ): string | undefined {
 	let organizationName: string | undefined;
+	for ( const node of jsonLdNodes( html ) ) {
+		if ( typeof node.name !== 'string' || ! node.name.trim() ) continue;
+		if ( types( node ).includes( 'WebSite' ) ) return node.name.trim();
+		if ( organizationName === undefined && isOrganization( node ) ) organizationName = node.name.trim();
+	}
+	return organizationName;
+}
+
+/** A schema.org PostalAddress, in its own property names. */
+export interface PostalAddress {
+	street_address?: string;
+	locality?: string;
+	region?: string;
+	postal_code?: string;
+	/** ISO 3166-1 alpha-2 country code. */
+	country: string;
+}
+
+/**
+ * The first declared organization's postal address. A country is required,
+ * and only as an ISO 3166-1 alpha-2 code, so the address always names one
+ * country unambiguously; each other part is kept only when declared.
+ */
+export function declaredPostalAddress( html: string ): PostalAddress | undefined {
+	for ( const node of jsonLdNodes( html ) ) {
+		if ( ! isOrganization( node ) || ! node.address || typeof node.address !== 'object' ) continue;
+		const address = node.address as Record< string, unknown >;
+		const text = ( value: unknown ) => typeof value === 'string' && value.trim() ? value.trim() : undefined;
+		const countryValue = address.addressCountry && typeof address.addressCountry === 'object' ? ( address.addressCountry as { name?: unknown } ).name : address.addressCountry;
+		const country = text( countryValue )?.toUpperCase();
+		if ( ! country || ! /^[A-Z]{2}$/.test( country ) ) continue;
+		const parts = { street_address: text( address.streetAddress ), locality: text( address.addressLocality ), region: text( address.addressRegion ), postal_code: text( address.postalCode ) };
+		return { ...Object.fromEntries( Object.entries( parts ).filter( ( [ , value ] ) => value !== undefined ) ), country };
+	}
+	return undefined;
+}
+
+type JsonLdNode = Record< string, unknown >;
+
+/** Every node the page's JSON-LD scripts declare, `@graph` members included. */
+function jsonLdNodes( html: string ): JsonLdNode[] {
+	const nodes: JsonLdNode[] = [];
 	for ( const [ , json ] of html.matchAll( /<script\b[^>]*type=["']?application\/ld\+json["']?[^>]*>([\s\S]*?)<\/script>/gi ) ) {
 		let data: unknown;
 		try {
@@ -51,14 +93,18 @@ export function declaredSiteName( html: string ): string | undefined {
 		} catch {
 			continue;
 		}
-		const nodes = ( Array.isArray( data ) ? data : [ data ] ).flatMap( node =>
-			node && typeof node === 'object' && Array.isArray( ( node as { '@graph'?: unknown } )[ '@graph' ] ) ? ( node as { '@graph': unknown[] } )[ '@graph' ] : [ node ] );
-		for ( const node of nodes as Array< { '@type'?: unknown; name?: unknown } | null > ) {
-			const types = Array.isArray( node?.[ '@type' ] ) ? node[ '@type' ] : [ node?.[ '@type' ] ];
-			if ( typeof node?.name !== 'string' || ! node.name.trim() ) continue;
-			if ( types.includes( 'WebSite' ) ) return node.name.trim();
-			if ( organizationName === undefined && types.some( type => typeof type === 'string' && ORGANIZATION_TYPES.has( type ) ) ) organizationName = node.name.trim();
+		for ( const node of Array.isArray( data ) ? data : [ data ] ) {
+			const members = node && typeof node === 'object' && Array.isArray( ( node as { '@graph'?: unknown } )[ '@graph' ] ) ? ( node as { '@graph': unknown[] } )[ '@graph' ] : [ node ];
+			for ( const member of members ) if ( member && typeof member === 'object' ) nodes.push( member as JsonLdNode );
 		}
 	}
-	return organizationName;
+	return nodes;
+}
+
+function types( node: JsonLdNode ): unknown[] {
+	return Array.isArray( node[ '@type' ] ) ? node[ '@type' ] : [ node[ '@type' ] ];
+}
+
+function isOrganization( node: JsonLdNode ): boolean {
+	return types( node ).some( type => typeof type === 'string' && ORGANIZATION_TYPES.has( type ) );
 }
