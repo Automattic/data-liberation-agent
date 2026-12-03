@@ -175,7 +175,7 @@ Tracking: https://github.com/Automattic/data-liberation-agent/issues/215
 ```sh
 npm ci
 npm run setup:browser
-npm run build -- --write
+npm run build
 npm run test:package
 npm test -- --maxWorkers=2 --testTimeout=45000
 ```

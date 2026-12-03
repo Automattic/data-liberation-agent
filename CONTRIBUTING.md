@@ -155,7 +155,7 @@ skills/liberate/  The one skill, which drives the CLI
 scripts/          Build and packaging
 ```
 
-`dist/` remains committed for dependency-free plugin installs, and the `Release` workflow maintains it on main. Feature PRs change source and tests only. `npm run build` checks that the bundles compile without overwriting them. To test fresh bundles, run `npm run build -- --write` and `npm run test:package`, then restore generated output before committing. PR CI rejects authored bundle changes and verifies freshly built output instead of requiring a bundle commit.
+`dist/` remains committed for dependency-free plugin installs, and the `Release` workflow maintains it on main. Feature PRs change source and tests only. Build locally with `npm run build`, run `npm run test:package`, and restore generated output before committing. PR CI rejects authored bundle changes and verifies freshly built output instead of requiring a bundle commit.
 
 For an older branch that already committed bundles, run `git restore --source="$(git merge-base HEAD origin/main)" --staged --worktree -- dist` and commit the restoration before merging main. This removes the branch's generated-output changes so Git can accept main's bundles normally. Never hand-merge minified output.
 
