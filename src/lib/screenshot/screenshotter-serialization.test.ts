@@ -48,6 +48,27 @@ describe('capturePageHtml stylesheet serialization', () => {
     }
   });
 
+  it('records only added runtime class tokens without resetting an unpositioned Squarespace layer', async ({ newPage }) => {
+    const page = await newPage();
+    await page.setContent(`<div class="sqs-slide-layer-content Scroll initial"><span id="unchanged" class="authored"></span><span id="unclassed"></span></div>
+      <script>addEventListener('scroll', () => {
+        const layer = document.querySelector('.sqs-slide-layer-content');
+        layer.classList.remove('initial');
+        layer.classList.add('scroll');
+        document.querySelector('#unclassed').classList.add('Visible');
+      });</script>`);
+    await markInitialScrollClasses(page);
+    await page.evaluate(() => dispatchEvent(new Event('scroll')));
+    await markInitialDocument(page);
+    const html = load(await capturePageHtml(page));
+    const attribute = 'data-blocks-engine-capture-runtime-state-classes';
+    expect(html('.sqs-slide-layer-content').attr(attribute)).toBe('scroll');
+    expect(html('.sqs-slide-layer-content').attr('class')).toBe('sqs-slide-layer-content Scroll scroll');
+    expect(html('#unclassed').attr(attribute)).toBe('Visible');
+    expect(html('#unchanged').attr(attribute)).toBeUndefined();
+    expect(await page.locator(`[${attribute}]`).count()).toBe(0);
+  });
+
   // Two routes in one browser pass; expected wall time is about a second.
   it('restores top after media settling before serializing each route', async ({ newPage }) => {
     const page = await newPage();

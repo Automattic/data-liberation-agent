@@ -1,7 +1,7 @@
 import * as cheerio from 'cheerio';
 import { rewriteSrcset } from '../../lib/srcset.js';
 import type { LiberationHooks } from '../page-actions.js';
-import { isWixBlurPlaceholder, wixDeclaredImageSource } from './image-geometry.js';
+import { isWixBlurPlaceholder, ORIGINAL_SRC_ATTRIBUTE, wixDeclaredImageSource } from './image-geometry.js';
 
 /** Server declarations own member identity; only that member's light render
  * owns its runtime geometry. Repeated identities pair in occurrence order.
@@ -45,6 +45,8 @@ export const rewriteWixDerivedMedia: NonNullable<LiberationHooks['rewriteDerived
 			const declared = wixDeclaredImageSource( wrapper.attr( 'data-image-info' ) ?? '' );
 			if ( ! declared ) return undefined;
 			target.attr( 'src', declared.src ).removeAttr( 'srcset' );
+			if ( declared.originalSrc ) target.attr( ORIGINAL_SRC_ATTRIBUTE, declared.originalSrc );
+			else target.removeAttr( ORIGINAL_SRC_ATTRIBUTE );
 			continue;
 		}
 		for ( const attribute of [ 'src', 'srcset' ] ) {
@@ -65,6 +67,8 @@ export const rewriteWixDerivedMedia: NonNullable<LiberationHooks['rewriteDerived
 			if ( invalid ) return undefined;
 			target.attr( attribute, value );
 		}
-	}
+		const original = source.attr( ORIGINAL_SRC_ATTRIBUTE );
+		if ( original ) target.attr( ORIGINAL_SRC_ATTRIBUTE, original );
+		else target.removeAttr( ORIGINAL_SRC_ATTRIBUTE );	}
 	return derived.html();
 };

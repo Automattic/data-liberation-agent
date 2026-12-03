@@ -11,6 +11,8 @@ interface EntranceState {
 	threshold: number[];
 	repeat: boolean;
 	repeatSides?: Array<'above' | 'below'>;
+	/** Exact CSS custom property names the entrance needs to retain inline. */
+	customProperties?: string[];
 	/** Native CSS owns frames/time; the witness owns only play and terminal attributes. */
 	cssAnimations?: Array<{ name: string; timing: EffectTiming; frames: ComputedKeyframe[] }>;
 	startupContexts?: Array<{ width: number; height: number; started: boolean }>;
@@ -512,8 +514,8 @@ export function mergeViewportEntranceStates( left: string | undefined, right: st
 	if ( scope && left === undefined && a === undefined && b ) return scoped( b, b.devices ?? scope.right );
 	if ( scope && right === undefined && b === undefined && a ) return scoped( a, a.devices ?? scope.left );
 	if ( ! a || ! b ) return undefined;
-	const { startupContexts: aContexts, devices: aDevices, repeatSides: aSides, ...aLifecycle } = a;
-	const { startupContexts: bContexts, devices: bDevices, repeatSides: bSides, ...bLifecycle } = b;
+	const { startupContexts: aContexts, devices: aDevices, repeatSides: aSides, customProperties: aProperties, ...aLifecycle } = a;
+	const { startupContexts: bContexts, devices: bDevices, repeatSides: bSides, customProperties: bProperties, ...bLifecycle } = b;
 	if ( ! isDeepStrictEqual( aLifecycle, bLifecycle ) ) return undefined;
 	if ( ! scope && ! isDeepStrictEqual( aDevices, bDevices ) ) return undefined;
 	const contexts: NonNullable<EntranceState['startupContexts']> = [];
@@ -524,7 +526,9 @@ export function mergeViewportEntranceStates( left: string | undefined, right: st
 	}
 	// Missing side evidence retains the legacy two-sided lifecycle.
 	const repeatSides = aSides && bSides ? [ ...new Set( [ ...aSides, ...bSides ] ) ].sort() : undefined;
-	const merged = { ...aLifecycle, ...( repeatSides ? { repeatSides } : {} ), ...( aContexts || bContexts ? { startupContexts: contexts } : {} ) };
+	const customProperties = [ ...new Set( [ ...( aProperties ?? [] ), ...( bProperties ?? [] ) ] ) ].sort();
+	const merged = { ...aLifecycle, ...( repeatSides ? { repeatSides } : {} ), ...( aContexts || bContexts ? { startupContexts: contexts } : {} ),
+		...( customProperties.length ? { customProperties } : {} ) };
 	return scope ? scoped( merged, [ ...( aDevices ?? scope.left ), ...( bDevices ?? scope.right ) ] ) : JSON.stringify( { ...merged, ...( aDevices ? { devices: aDevices } : {} ) } );
 }
 
@@ -540,6 +544,7 @@ function validViewportEntranceState( state: EntranceState ): boolean {
 	return ! ( typeof state.rootMargin !== 'string' || ! /^-?\d+(?:\.\d+)?(?:px|%)(?:\s+-?\d+(?:\.\d+)?(?:px|%)){0,3}$/.test( state.rootMargin ) || ! Array.isArray( state.threshold ) || ! state.threshold.length ||
 		state.threshold.some( value => typeof value !== 'number' || value < 0 || value > 1 ) ||
 		typeof state.repeat !== 'boolean' ||
+		( state.customProperties !== undefined && ( ! Array.isArray( state.customProperties ) || state.customProperties.some( name => typeof name !== 'string' || ! name.startsWith( '--' ) || name.length < 3 ) ) ) ||
 		( state.repeatSides !== undefined && ( ! state.repeat || ! Array.isArray( state.repeatSides ) || ! state.repeatSides.length ||
 			new Set( state.repeatSides ).size !== state.repeatSides.length || state.repeatSides.some( side => side !== 'above' && side !== 'below' ) ) ) || ! state.attributes || Object.keys( state.attributes ).length === 0 ||
 		( state.cssAnimations !== undefined && ( state.threshold.length !== 1 || ! Array.isArray( state.cssAnimations ) || ! state.cssAnimations.length || state.cssAnimations.length > 32 ||

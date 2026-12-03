@@ -1,5 +1,5 @@
 import * as cheerio from 'cheerio';
-import type { Element } from 'domhandler';
+import type { Element as CheerioElement } from 'domhandler';
 import postcss from 'postcss';
 import type { Page } from 'playwright';
 import { isStackingArtifact } from './document-integrity.js';
@@ -7,7 +7,11 @@ import { RUNTIME_SHEET_PRUNED_ATTRIBUTE } from './fluid-runtime-sheets.js';
 import { WIDTH_CLASSES_ATTRIBUTE, projectViewportClassRules } from './viewport-class-states.js';
 
 const NODE = 'data-blocks-engine-capture-initial-node';
+export const RUNTIME_STATE_CLASSES = 'data-blocks-engine-capture-runtime-state-classes';
+
 export const INITIAL_SCROLL_CLASS_ATTRIBUTE = 'data-blocks-engine-capture-initial-scroll-class';
+
+type InitialClassState = { __dlaInitialScrollBody?: HTMLElement; __dlaInitialClasses?: WeakMap<Element, string | null> };
 
 /** Record before any scrolling; subsequent initial-document marking must not overwrite it. */
 export async function markInitialScrollClasses(page: Page): Promise<void> {
@@ -16,16 +20,35 @@ export async function markInitialScrollClasses(page: Page): Promise<void> {
 		// body, even when no positioned elements exist; later scroll poses are
 		// not initial evidence. Keeping this sentinel off-DOM also leaves
 		// disclosure restoration's markup comparisons untouched.
-		const state = window as unknown as { __dlaInitialScrollBody?: HTMLElement };
+		const state = window as unknown as InitialClassState;
 		if (state.__dlaInitialScrollBody === document.body) return;
 		state.__dlaInitialScrollBody = document.body;
-		for (const node of document.querySelectorAll('body,body *')) {
-			if (node.hasAttribute(attribute)) continue;
+		const classes = state.__dlaInitialClasses = new WeakMap();
+		for (const node of document.querySelectorAll('html,body,body *')) {
+			const initial = node.getAttribute('class');
+			classes.set(node, initial);
+			if (node === document.documentElement || node.hasAttribute(attribute)) continue;
 			const position = getComputedStyle(node).position;
-			if (position === 'fixed' || position === 'sticky') node.setAttribute(attribute, JSON.stringify(node.getAttribute('class')));
+			if (position === 'fixed' || position === 'sticky') node.setAttribute(attribute, JSON.stringify(initial));
 		}
 	}, INITIAL_SCROLL_CLASS_ATTRIBUTE);
 }
+
+/** Compare same-node poses before capture's temporary class writes. */
+export function observeRuntimeStateClasses(): WeakMap<Element, string> {
+	const addedClasses = new WeakMap<Element, string>();
+	const initial = (window as unknown as InitialClassState).__dlaInitialClasses;
+	if (!initial) return addedClasses;
+	for (const node of document.querySelectorAll('html,body,body *')) {
+		const before = initial.get(node);
+		if (before === undefined || before === node.getAttribute('class')) continue;
+		const authored = new Set((before ?? '').split(/[\t\n\f\r ]+/));
+		const added = [...node.classList].filter(token => !authored.has(token));
+		if (added.length) addedClasses.set(node, added.join(' '));
+	}
+	return addedClasses;
+}
+
 // Every property capture rewrites in the live DOM must be listed: an unlisted
 // one keeps its initial value, e.g. a max-height lifted to 100vh alongside its
 // height would serialize back as the capture viewport's pixels and clamp it.
@@ -53,7 +76,7 @@ export async function markInitialDocument(page: Page): Promise<void> {
 }
 
 /** Apply sweep aliases only where this state's capture-width classes agree. */
-export function applyWidthClasses(target: cheerio.Cheerio<Element>): void {
+export function applyWidthClasses(target: cheerio.Cheerio<CheerioElement>): void {
 	const marked = target.attr(WIDTH_CLASSES_ATTRIBUTE);
 	if (marked === undefined) return;
 	target.removeAttr(WIDTH_CLASSES_ATTRIBUTE);
@@ -88,6 +111,9 @@ export function projectInitialDocument(initial: string, learned: string, linkedS
 			// A width sweep may have caused a framework render. Geometry is only
 			// transferable to the same element, not its replacement or new content.
 			for (const [name, value] of Object.entries(source.attr() ?? {})) {
+				// Class and media provenance describe the retained baseline class/src,
+				// not the pose or image rendition left by the width sweep.
+				if (name === RUNTIME_STATE_CLASSES || name === 'data-blocks-engine-capture-original-src') continue;
 				if (name.startsWith('data-blocks-engine-capture-') && name !== NODE && name !== INITIAL_SCROLL_CLASS_ATTRIBUTE) target.attr(name, value);
 			}
 			applyWidthClasses(target);

@@ -54,6 +54,13 @@ Some names never reach `website/`:
 
 They share the namespace anyway, so no capture name falls outside it.
 
+## Runtime classes, interaction hosts and media originals
+
+- `runtime-state-classes` is a non-empty, space-separated list of case-sensitive HTML class tokens added between the initial and settled poses of the same element. It is chrome identity evidence, not an instruction to remove classes from rendered markup.
+- `interaction-host` marks a host whose descendants are driven by a scripted interaction runtime. Its value lists the host's source `data-*` attribute names to carry if the host folds, separated by spaces, or is empty if none need carrying.
+- `viewport-entrance` can include `customProperties`, an array of exact, case-sensitive CSS custom property names (including `--`) required by the entrance. Values stay in the inline style or recorded style poses.
+- `original-src` on an `<img>` is the absolute or capture-relative URL of the original media behind an adapter-built rendition. It does not replace the rendered `src`.
+
 ## Root class width observations
 
 `root-class-contracts` on `<html>` contains a JSON array of `{root, class, minWidth, maxWidth, evidence}`. Evidence is the sorted `{width, html, body}` class-set samples from the open desktop page. Capture probes at most three intermediate fluid-ladder widths (768, 1024, 1280), then restores its original viewport; it never navigates for this observation. Probing precedes source observation, fluid learning and serialization hooks so capture-time mutations cannot hide resize-driven classes. Each width, including restoration, requires matching class sets across a 500ms quiet window after animation frames, bounded to 1.5s; an unstable width invalidates the whole ladder instead of bridging an unproven gap. Only contiguous observed runs absent at the wide capture are projected. The next absent sample bounds the run, so ranges are sampled approximations, not exact measured breakpoints; disjoint runs remain unknown.

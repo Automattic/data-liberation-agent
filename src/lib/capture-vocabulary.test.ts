@@ -89,6 +89,8 @@ describe( 'capture evidence vocabulary', () => {
 			'collection', 'collection-field', 'collection-category-control', 'collection-index', 'collection-empty', 'collection-item', 'collection-members',
 			'collection-status', 'collection-runtime', 'collection-visibility', 'status-template', 'status-hide-zero', 'no-match', 'finite-probe',
 			'choice-index', 'native-control-state', 'native-control-runtime', 'glyph-color', 'anchor-unresolved',
+			// Published in php-transformer-v0.53.0; viewport-entrance allows customProperties.
+			'runtime-state-classes', 'interaction-host', 'original-src', 'viewport-entrance',
 			// Static Site Importer reads these from the same namespace.
 			'device-style', 'selected-document', 'member-login', 'device-selection', 'device-body', 'document-unavailable',
 		];

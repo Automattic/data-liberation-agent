@@ -16,7 +16,8 @@
 // source time to mount a widget, and no source script may run between that
 // sweep and serialization. Entrance poses are stamped in the same task, under
 // the motion hold, because an autoplaying slide can rotate out of a pose read
-// any earlier. The trial writes (dropped runtime hooks, loaded image sources,
+// any earlier. Runtime class additions are also read before these trial writes.
+// The trial writes (dropped runtime hooks, loaded image sources,
 // rendered ratios, lazy backgrounds, text boundaries, paragraph repair) are
 // visible to the source only inside this task and are restored before it
 // ends, so their decisions run in-page between a read and its write rather
@@ -31,6 +32,7 @@ import type { cleanPortableScaffolding } from './portable-scaffolding.js';
 import type { portStaticShadowContent } from './shadow-content.js';
 import type { isGoogleMapHost, portRenderedGoogleMaps } from './rendered-google-maps.js';
 import type { normalizeRetainedDocument } from './retained-document.js';
+import type { observeRuntimeStateClasses } from './initial-document.js';
 
 /** Source text of the document helpers the snapshot pass runs. */
 export interface SerializeDocumentSources {
@@ -44,6 +46,7 @@ export interface SerializeDocumentSources {
 	cleanPortableScaffolding: string;
 	portStaticShadowContent: string;
 	normalizeRetainedDocument: string;
+	observeRuntimeStateClasses: string;
 	observeBoxTree: string;
 }
 
@@ -54,6 +57,7 @@ export interface SerializeDocumentOptions {
 	nodeIdAttribute: string;
 	controlAttribute: string;
 	initialScrollClassAttribute: string;
+	runtimeStateClassesAttribute: string;
 	currentSourceAttribute: string;
 	iframeEvidenceAttributes: { src: string; width: string; height: string };
 	/** The server-delivered document, or '' when unavailable. */
@@ -80,7 +84,7 @@ export interface SerializeDocumentProbe {
 	revealLazyBackgrounds?(): Restore;
 	insertTextBoundaries?(): Restore;
 	repairParagraphDescendants?(): Restore;
-	portSnapshot?( snapshot: HTMLElement, options: SerializeDocumentOptions ): ProfileDiagnostic[];
+	portSnapshot?( snapshot: HTMLElement, options: SerializeDocumentOptions, runtimeClasses: WeakMap<Element, string> ): ProfileDiagnostic[];
 }
 
 /** What one serialization returns to Node. */
@@ -316,8 +320,16 @@ export function installSerializeSnapshot( probe: SerializeDocumentProbe ): void 
 			}
 		};
 	};
-	probe.portSnapshot = ( snapshot, options ) => {
+	probe.portSnapshot = ( snapshot, options, runtimeClasses ) => {
 		const { sources } = probe;
+		const root = document.documentElement;
+		const rootClasses = runtimeClasses.get( root );
+		if ( rootClasses ) snapshot.setAttribute( options.runtimeStateClassesAttribute, rootClasses );
+		const saved = snapshot.querySelectorAll( '*' );
+		root.querySelectorAll( '*' ).forEach( ( node, index ) => {
+			const classes = runtimeClasses.get( node );
+			if ( classes ) saved[ index ]!.setAttribute( options.runtimeStateClassesAttribute, classes );
+		} );
 		// Keep authored reset defaults in markup and observed properties in a
 		// typed inert contract. Neither fact may be substituted for the other.
 		const observeControl = probe.helper< typeof observeNativeControlState >( sources.observeNativeControlState );
@@ -365,6 +377,7 @@ export async function serializeDocument( probe: SerializeDocumentProbe, options:
 	const sentinels = options.captureBoxes ? [ document.body, document.querySelector( 'header,[role="banner"]' ) ].filter( ( node ): node is HTMLElement => node instanceof HTMLElement ).map( element => ( {
 		element, styles: sentinelProperties.map( property => getComputedStyle( element ).getPropertyValue( property ) ),
 	} ) ) : [];
+	const runtimeClasses = probe.helper< typeof observeRuntimeStateClasses >( probe.sources.observeRuntimeStateClasses )();
 	const restoreHooks = probe.detachRuntimeHooks!();
 	const overlays = probe.omitRuntimeOverlays!( options.serverHtml );
 	const images = probe.writeImageEvidence!( options.currentSourceAttribute );
@@ -378,7 +391,7 @@ export async function serializeDocument( probe: SerializeDocumentProbe, options:
 	const restoreParagraphs = probe.repairParagraphDescendants!();
 	try {
 		const snapshot = document.documentElement.cloneNode( true ) as HTMLElement;
-		const findings = probe.portSnapshot!( snapshot, options );
+		const findings = probe.portSnapshot!( snapshot, options, runtimeClasses );
 		const observe = probe.helper< typeof observeBoxTree >( probe.sources.observeBoxTree );
 		const checkedObservation = (): BoxTreeObservation => {
 			const observed = observe( snapshot, options.boxTreeProperties, options.nodeIdAttribute );

@@ -16,9 +16,10 @@ import { markMemberLoginControls, MEMBER_LOGIN_ATTRIBUTE, MEMBER_LOGIN_CLASS_PRE
 import { markEngagementStats, ENGAGEMENT_STATS_ATTRIBUTE, ENGAGEMENT_STATS_CLASS_PREFIX } from '../../lib/engagement-stats.js';
 import { portWixRuntimeEmbeds, WIX_AI_ASSISTANT_LAYER, WIX_CHAT_LAUNCHER_LAYER } from './embeds.js';
 import { portWixVideoPlayers, portWixBackgroundVideos } from './video.js';
-import { normalizeWixImageGeometry, normalizeWixImageSources, restoreWixBlurredImageSources } from './image-geometry.js';
+import { normalizeWixImageGeometry, normalizeWixImageSources, ORIGINAL_SRC_ATTRIBUTE, restoreWixBlurredImageSources } from './image-geometry.js';
 import { normalizeWixGalleryStrips } from './gallery-strip-geometry.js';
 import { staticWixRepeaters } from './repeater-grid.js';
+import { annotateWixInteractionEvidence } from './interaction-evidence.js';
 
 /**
  * The Wix Blog per-post counters (views, comments). The server document holds
@@ -90,7 +91,10 @@ export function stripShowcaseMarkup(
 	const imgs = items
 		.map( ( item ) => {
 			const alt = escapeAttr( item.alt || item.title || '' );
-			return `<img src="${ escapeAttr( wixStaticMediaUrl( item.uri, { width, height } ) ) }" alt="${ alt }">`;
+			const src = wixStaticMediaUrl( item.uri, { width, height } );
+			const original = wixStaticMediaUrl( item.uri );
+			const evidence = src === original ? '' : ` ${ ORIGINAL_SRC_ATTRIBUTE }="${ escapeAttr( original ) }"`;
+			return `<img src="${ escapeAttr( src ) }" alt="${ alt }"${ evidence }>`;
 		} )
 		.join( '' );
 	const html = `<div class="data-blocks-engine-capture-slideshow"><div class="data-blocks-engine-capture-slideshow-track">${ imgs }</div></div>`;
@@ -770,7 +774,11 @@ export const capture: LiberationHooks = {
 	referenceWidths: [ 390, 768, 1440 ],
   resolveClientRedirect: resolveEventFormRedirect,
   rewriteDerivedMedia: rewriteWixDerivedMedia,
-  canonicalizeHtml: ( html, document ) => canonicalizeWixCapturedHtml( restoreWixBlurredImageSources( preserveWixCollections( withoutWixLikeCounts( withoutWixMenuA11yIndication( html ) ) ) ), document ),
+  canonicalizeHtml: ( html, document ) => {
+		const cleaned = withoutWixLikeCounts( withoutWixMenuA11yIndication( html ) );
+		const restored = restoreWixBlurredImageSources( preserveWixCollections( cleaned ) );
+		return annotateWixInteractionEvidence( canonicalizeWixCapturedHtml( restored, document ) );
+	},
   cleanupRules: [
     // Wix publishes the measured height of its own banner into these, and its
     // layout reads them from the sticky header, the page root and the pinned
