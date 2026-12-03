@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { CatalogBrand, CatalogCategory, StorePage, StructuredContentEntry, StructuredContentSource } from '../platform/types.js';
 import { CONTENT_INDEX_SCHEMA } from './diagnostics/schemas.js';
+import { declaredPostalAddress, type PostalAddress } from './site-name.js';
 
 export interface ContentIndexTerm {
 	name: string;
@@ -21,6 +22,8 @@ export interface ContentIndex {
 	product_brands?: CatalogBrand[];
 	/** Platform routes of the store's cart and account pages, so links to them reach the destination store's pages. */
 	store_pages?: StorePage[];
+	/** The postal address the store's entrypoint declares for its organization. */
+	store_address?: PostalAddress;
 	/** Entry facts without their bodies: each post's body ships in its own exported document. */
 	posts: Array< Omit< StructuredContentEntry, 'contentHtml' | 'product' > & { path: string } >;
 	terms: ContentIndexTerm[];
@@ -37,7 +40,7 @@ export function structuredTermArchiveUrls( entries: StructuredContentEntry[], so
  * Paths come from the exporter's allocated routes; a term without a captured
  * archive gets a deterministic generated path and is marked `generated`.
  */
-export function structuredContentIndex( entries: StructuredContentEntry[], routes: Array< { url: string; path: string } >, source: Pick< StructuredContentSource, 'termArchiveUrl' | 'termName' | 'storePages' >, sourceUrl: string, mediaPaths: ReadonlyMap<string, string> = new Map(), diagnostic: (url: string, reason: string) => void = () => {}, categories: CatalogCategory[] = [], brands: CatalogBrand[] = [] ): ContentIndex {
+export function structuredContentIndex( entries: StructuredContentEntry[], routes: Array< { url: string; path: string } >, source: Pick< StructuredContentSource, 'termArchiveUrl' | 'termName' | 'storePages' >, sourceUrl: string, mediaPaths: ReadonlyMap<string, string> = new Map(), diagnostic: (url: string, reason: string) => void = () => {}, categories: CatalogCategory[] = [], brands: CatalogBrand[] = [], entrypointHtml = '' ): ContentIndex {
 	const paths = new Map( routes.map( route => [ route.url, `/${ route.path.replace( /^website\//, '' ) }` ] ) );
 	// A term's archive belongs to the collection of the entries carrying it.
 	const archiveUrl = ( name: string ) => source.termArchiveUrl( name, entries.find( entry => entry.terms.includes( name ) )?.permalink ?? sourceUrl );
@@ -73,12 +76,14 @@ export function structuredContentIndex( entries: StructuredContentEntry[], route
 		// so links to uncaptured products still resolve to the seeded product.
 		return [{ ...row, ...(localized?.length ? { images: localized } : {}), source_route: new URL(entry.permalink).pathname, ...(paths.has(entry.permalink) ? { source_path: paths.get(entry.permalink)! } : {}) }];
 	});
+	const storeAddress = products.length ? declaredPostalAddress( entrypointHtml ) : undefined;
 	return {
 		schema: CONTENT_INDEX_SCHEMA,
 		...(products.length ? { products } : {}),
 		...(products.length && categories.length ? { product_categories: categories } : {}),
 		...(products.length && brands.length ? { product_brands: brands } : {}),
 		...(products.length && source.storePages?.length ? { store_pages: source.storePages } : {}),
+		...(storeAddress ? { store_address: storeAddress } : {}),
 		posts,
 		terms,
 		redirects: [ ...posts.map( post => ( { from: post.permalink, to: post.path } ) ), ...terms.map( term => ( { from: term.sourceUrl, to: term.path } ) ) ],

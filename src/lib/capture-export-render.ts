@@ -785,7 +785,8 @@ export function projectPortableWebsite( { websiteDir, stageDir, sourceUrl, respo
 	}
 	if ( structuredContent?.entries.length ) {
 		const { source, entries, categories, brands } = structuredContent;
-		const content = structuredContentIndex( entries, routes, source, sourceUrl, productMediaPaths, (url, reason) => diagnostics.push({ code: 'product_image_omitted', url, reason, unit: 'asset', severity: 'warning' }), categories, brands );
+		const entrypoint = join( websiteDir, 'index.html' );
+		const content = structuredContentIndex( entries, routes, source, sourceUrl, productMediaPaths, (url, reason) => diagnostics.push({ code: 'product_image_omitted', url, reason, unit: 'asset', severity: 'warning' }), categories, brands, existsSync( entrypoint ) ? readFileSync( entrypoint, 'utf8' ) : '' );
 		for ( const term of content.terms ) {
 			if ( routes.some( route => route.url === term.sourceUrl ) ) continue;
 			const page = cheerio.load( '<!doctype html><html><head><meta charset="utf-8"><title></title></head><body><main><h1></h1><ul></ul></main></body></html>' );

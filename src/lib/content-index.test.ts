@@ -20,6 +20,10 @@ it('omits unresolved catalog images with diagnostics and retains products outsid
 	expect(structuredContentIndex([entry], [], bigcommerceStructuredContent, 'https://shop.test/').store_pages).toEqual([
 		{ role: 'cart', route: '/cart.php' }, { role: 'account', route: '/login.php' }, { role: 'account', route: '/account.php' },
 	]);
+	// The store's address comes from the entrypoint's organization declaration.
+	const home = '<script type="application/ld+json">{"@type":"LocalBusiness","name":"Shop","address":{"@type":"PostalAddress","addressCountry":"us","addressRegion":"MN","addressLocality":"Brooklyn Center","postalCode":"55430","streetAddress":"6701 Parkway Cir Suite 400"}}</script>';
+	expect(structuredContentIndex([entry], [], bigcommerceStructuredContent, 'https://shop.test/', new Map(), () => {}, [], [], home).store_address).toEqual({ street_address: '6701 Parkway Cir Suite 400', locality: 'Brooklyn Center', region: 'MN', postal_code: '55430', country: 'US' });
+	expect(structuredContentIndex([], [], bigcommerceStructuredContent, 'https://shop.test/', new Map(), () => {}, [], [], home), 'a site without products is not a store').not.toHaveProperty('store_address');
 });
 
 it( 'prefers the canonical captured archive over a query variant for the same term', () => {

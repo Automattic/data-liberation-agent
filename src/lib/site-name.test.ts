@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { declaredSiteName, siteNameFromRouteTitles } from './site-name.js';
+import { declaredPostalAddress, declaredSiteName, siteNameFromRouteTitles } from './site-name.js';
 
 describe( 'siteNameFromRouteTitles', () => {
 	it( 'trims the discovered title to the segment every route repeats, wherever the site puts it', () => {
@@ -45,5 +45,22 @@ describe( 'declaredSiteName', () => {
 		expect( declaredSiteName( ld( '{"@graph":[{"@type":"Person","name":"Jo"},{"@type":["WebSite"],"name":"Acme"}]}' ) ) ).toBe( 'Acme' );
 		expect( declaredSiteName( ld( '{"@type":"Person","name":"Jo"}' ) + ld( '{bad' ) ), 'a person is not the site' ).toBeUndefined();
 		expect( declaredSiteName( '<title>Acme</title>' ) ).toBeUndefined();
+	} );
+} );
+
+describe( 'declaredPostalAddress', () => {
+	const page = ( address: unknown, type = 'Store' ) => `<script type="application/ld+json">${ JSON.stringify( { '@graph': [ { '@type': 'WebSite', name: 'Shop' }, { '@type': type, name: 'Shop', address } ] } ) }</script>`;
+
+	it.each( [
+		[ 'a full address', { streetAddress: ' 1 Main St ', addressLocality: 'Springfield', addressRegion: 'IL', postalCode: '62701', addressCountry: 'US' }, { street_address: '1 Main St', locality: 'Springfield', region: 'IL', postal_code: '62701', country: 'US' } ],
+		[ 'a Country node and only the declared parts', { addressLocality: 'Lyon', addressCountry: { '@type': 'Country', name: 'fr' } }, { locality: 'Lyon', country: 'FR' } ],
+		[ 'a country name, which is not a code', { addressLocality: 'Lyon', addressCountry: 'France' }, undefined ],
+		[ 'no country', { addressLocality: 'Lyon' }, undefined ],
+	] )( 'reads %s', ( _label, address, expected ) => {
+		expect( declaredPostalAddress( page( address ) ) ).toEqual( expected );
+	} );
+
+	it( 'reads only organizations', () => {
+		expect( declaredPostalAddress( page( { addressCountry: 'US' }, 'Person' ) ) ).toBeUndefined();
 	} );
 } );
