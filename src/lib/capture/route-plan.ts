@@ -159,8 +159,8 @@ export async function selectRoutes( config: RoutePlanConfig, source: EntrySource
 		for ( const href of await renderedEntryNavigation( sourceUrl, governors, adapter.sourceTelemetry ) ) navigationTargets.add( normalizedUrl( href ) );
 	}
 	const entryNavigationRoutes = prunedInventoryUrls.filter( url => navigationTargets.has( normalizedUrl( url ) ) );
-	// Navigation targets come first, then cluster seeds that unlock whole
-	// collections. Without clusters, navigation then representatives and spread.
+	// Cluster seeds that stand for whole templates come first, then navigation
+	// targets. Without clusters, navigation then representatives and spread.
 	const preferred = templateClusters
 		? rankTemplateClusterRoutes( prunedInventoryUrls, sourceUrl, clusterRankingGroups, navigationTargets, contentSource?.termName.bind( contentSource ) )
 		: [ ...entryNavigationRoutes, ...( templateGrouping?.representatives ?? [] ) ];

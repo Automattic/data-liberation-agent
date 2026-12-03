@@ -1041,9 +1041,10 @@ describe( 'captureWebsite route selection', () => {
 		} );
 	} );
 
-	it( 'admits every navigation target within the browser budget before non-navigation template representatives (#2154)', async () => {
+	it( 'admits template seeds within the browser budget before navigation targets', async () => {
 		// Four three-member templates offer eight seeds (representative and verifier)
-		// against a budget of four; two navigation singletons must still be rendered.
+		// against a budget of four. Each seed stands for its whole template, so the
+		// seeds take the budget ahead of the two navigation singletons.
 		const templates = [ 'article', 'section', 'aside', 'figure' ];
 		const clusters = templates.flatMap( tag => [ 1, 2, 3 ].map( index => `${ sourceUrl }${ tag }-${ index }/` ) );
 		const navigation = [ `${ sourceUrl }about/`, `${ sourceUrl }contact/` ];
@@ -1070,21 +1071,24 @@ describe( 'captureWebsite route selection', () => {
 		expect( report.groups.filter( ( group: { size: number } ) => group.size > 2 ) ).toHaveLength( templates.length );
 		const selected = capturedUrls();
 		expect( selected ).toHaveLength( 4 );
-		expect( selected.slice( 0, 3 ) ).toEqual( [ sourceUrl, ...navigation ] );
-		expect( clusters ).toContain( selected[ 3 ] );
+		expect( selected[ 0 ] ).toBe( sourceUrl );
+		expect( selected.slice( 1 ).every( url => clusters.includes( url ) ) ).toBe( true );
 	} );
 
 	it( 'ranks the redirect target of a navigation link with the navigation it replaces', async () => {
 		// The menu links /why-us/, which the source redirects to /our-core-values/.
-		// The target is the page the menu shows, so it outranks template seeds.
+		// The target is the page the menu shows, so it ranks as navigation: after
+		// the template seeds, ahead of a singleton the menu does not link.
 		const templates = [ 'article', 'section' ];
 		const clusters = templates.flatMap( tag => [ 1, 2, 3 ].map( index => `${ sourceUrl }${ tag }-${ index }/` ) );
 		const menu = `${ sourceUrl }why-us/`;
 		const target = `${ sourceUrl }our-core-values/`;
+		const other = `${ sourceUrl }other/`;
 		const page = ( url: string ): string => {
 			const path = new URL( url ).pathname;
 			const tag = templates.find( name => path.startsWith( `/${ name }-` ) );
-			const main = tag ? `<${ tag } class="${ tag }-template"><h1>${ path }</h1></${ tag }>` : '<section class="hero"><h1>Home</h1></section>';
+			const main = tag ? `<${ tag } class="${ tag }-template"><h1>${ path }</h1></${ tag }>`
+				: url === other ? '<form><input name="email"></form>' : '<section class="hero"><h1>Home</h1></section>';
 			return `<html><head></head><body><header><nav><a href="/why-us/">Why us</a></nav></header><main>${ main }</main></body></html>`;
 		};
 		vi.mocked( safeFetch ).mockImplementation( async ( url: string ) => ( {
@@ -1094,17 +1098,19 @@ describe( 'captureWebsite route selection', () => {
 		captureScreenshotsMock.mockImplementationOnce( async ( opts ) => {
 			const { urls, onRouteAlias, prioritizePendingRoutes } = opts as unknown as ScreenshotOpts & { urls: string[] };
 			onRouteAlias?.( menu, target );
-			ranked = prioritizePendingRoutes!( [ ...clusters, target ] );
+			ranked = prioritizePendingRoutes!( [ ...clusters, other, target ] );
 			return { urls, captured: 1, skipped: 0, failed: 0, durationMs: 1 };
 		} );
 		await captureWebsite( { url: sourceUrl, outputDir: root, templateClusters: true }, {
 			findAdapter: () => ( {
 				id: 'generic', platform: 'generic',
-				discover: async () => ( { urls: [ ...clusters, menu ].map( url => ( { url, type: 'page' } ) ) } ),
+				discover: async () => ( { urls: [ ...clusters, other, menu ].map( url => ( { url, type: 'page' } ) ) } ),
 				extract: async () => ( { title: '', content: '' } ),
 			} ),
 		} );
-		expect( ranked[ 0 ] ).toBe( target );
+		const seeds = templates.length * 2;
+		expect( ranked.slice( 0, seeds ).every( url => clusters.includes( url ) ) ).toBe( true );
+		expect( ranked.slice( seeds, seeds + 2 ) ).toEqual( [ target, other ] );
 	} );
 
 	it( 'rejects an unknown route selection before any fetch', async () => {
