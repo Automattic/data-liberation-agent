@@ -1,11 +1,12 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { availableParallelism, tmpdir, totalmem } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { findAdapter } from '../adapters/index.js';
 import type { CollectedRoute, FailedRouteCollection, ScreenshotManifest } from './capture-export-collection.js';
 import type { ExportCaptureOptions } from './capture-export.js';
+import { runtimeMemoryLimit } from './screenshot/route-admission.js';
 
 /** A route collection holds a few parsed copies of a large builder page; workers use at most a quarter of memory. */
 const WORKER_MEMORY_BYTES = 1.5 * 1024 ** 3;
@@ -49,7 +50,7 @@ export async function precollectCapturedRoutes( options: ExportCaptureOptions ):
 	if ( ! existsSync( manifestPath ) ) return undefined;
 	const urls = Object.entries( ( JSON.parse( readFileSync( manifestPath, 'utf8' ) ) as ScreenshotManifest ).entries ).filter( ( [ , entry ] ) => entry.html ).map( ( [ url ] ) => url );
 	if ( urls.length < MIN_PARALLEL_ROUTES ) return undefined;
-	const workers = Math.min( urls.length, MAX_WORKERS, availableParallelism() - 1, Math.floor( totalmem() / 4 / WORKER_MEMORY_BYTES ) );
+	const workers = Math.min( urls.length, MAX_WORKERS, availableParallelism() - 1, Math.floor( runtimeMemoryLimit() / 4 / WORKER_MEMORY_BYTES ) );
 	if ( workers < 2 ) return undefined;
 	const script = routeWorkerScript( import.meta.url, import.meta.filename );
 	if ( ! script ) return undefined;

@@ -6,6 +6,7 @@
  * at a segment boundary, then admits routes while concurrency, memory, the
  * time budget and the deadlines allow.
  */
+import { logCaptureMemory } from '../capture-memory.js';
 import { orElse } from '../failure-class.js';
 import type { CaptureRun } from './capture-run.js';
 import { expandLinks } from './link-expansion.js';
@@ -171,6 +172,7 @@ function startRoute( run: CaptureRun, pool: RoutePool, url: string ): void {
 		admission.release( kind );
 		routeBudget?.finish( url, run.evidence.probeOverruns.get( url ) );
 		lifecycle.deadlines.finish( url );
+		logCaptureMemory( 'route-complete', url );
 	} ).then( () => {
 		if ( admission.enabled ) admission.sample();
 	} );
