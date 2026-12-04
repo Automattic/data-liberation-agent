@@ -192,6 +192,14 @@ it( 'retains native roots for profile-specific root classes with disclosure stat
 	expect( assembly.evidence ).toMatchObject( { variants: 2, outcome: 'dual-structural' } );
 } );
 
+it( 'reconciles profile-specific root classes when the only expanded state is a listbox trigger', () => {
+	const desktop = '<html><head></head><body class="site"><main id="contact"><h1>Contact</h1><form id="form"><input id="name" name="name"><button id="code" type="button" aria-haspopup="listbox" aria-expanded="false">Country code</button><input id="phone" name="phone" type="tel"></form></main></body></html>';
+	const mobile = desktop.replace( 'class="site"', 'class="site phone"' ).replace( '</h1>', '</h1><p id="call">Tap to call</p>' );
+	const assembly = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+	expect( assembly.evidence ).toMatchObject( { variants: 1, outcome: 'collapsed-identity-subset', mobileOnlyElements: 1 } );
+	expect( cheerio.load( assembly.html )( 'form' ) ).toHaveLength( 1 );
+} );
+
 describe( 'blockPreludes', () => {
 	it( 'matches the block-prelude regular expression in one linear pass', () => {
 		const samples = [ '', '{', 'a{', ';a{b}c;d{', '@media (x){.a,#b{c:d}}', 'a\n{b{c}}', '}}{{;;', `.a{background:url(data:image/png;base64,${ 'Q'.repeat( 4096 ) })}.b{` ];
