@@ -172,6 +172,18 @@ export function sharedRegionIndex(
 	return regionIdx;
 }
 
+/**
+ * Whether a group can reach any verdict but an outcome, decided before any
+ * member is activated. A shared-region verdict needs an outside region
+ * candidate, and a choice-group verdict needs every member under one parent.
+ * A group with neither can only end `no-dialog`, so driving it spends
+ * observation windows on a foregone answer (repeated card parts spread over
+ * separate branches of one tile are the common case).
+ */
+export function drivableGroup( facts: { candidateCount: number; sameMemberParent: boolean } ): boolean {
+	return facts.candidateCount > 0 || facts.sameMemberParent;
+}
+
 export interface GroupDiscoveryFacts {
 	discovery: DiscoveryState;
 	/** A discovery or restoration activation left the route. */

@@ -473,8 +473,10 @@ export type SelectableProbe = ReturnType< typeof extendSelectableProbe >;
 
 /**
  * Find repeated clusters of selectable siblings. Candidacy is broad: ARIA or
- * button semantics, focusability, or a computed `cursor: pointer`. Returns
- * the number of groups, strongest first, kept on the probe.
+ * button semantics, focusability, or a computed `cursor: pointer`.
+ * Pointer-only link-card parts (see `isLinkCardPart`) leave their group here,
+ * before any drive, and a group left with fewer than two members is dropped.
+ * Returns the number of groups, strongest first, kept on the probe.
  */
 export function collectSelectableGroups( probe: SelectableProbe ): number {
 	const { options, visible, textOf, isChrome, isNavigable } = probe;
@@ -561,6 +563,49 @@ export function collectSelectableGroups( probe: SelectableProbe ): number {
 		const role = ( element.getAttribute( 'role' ) || '' ).toLowerCase();
 		return [ 'main', 'document' ].includes( role );
 	};
+	/** Selectable by declared semantics, not only by a pointer cursor. */
+	const isExplicitSelectable = ( element: Element ) => {
+		const role = ( element.getAttribute( 'role' ) || '' ).toLowerCase();
+		return [ 'tab', 'option', 'radio', 'button', 'menuitem', 'menuitemradio' ].includes( role ) ||
+			element.tagName === 'BUTTON' ||
+			element.hasAttribute( 'aria-selected' ) || element.hasAttribute( 'aria-pressed' ) ||
+			( ( element as HTMLElement ).tabIndex >= 0 && element.tagName !== 'A' );
+	};
+	const HEADING = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
+	/** Destinations of the navigable links that carry a heading inside `node`. */
+	const titleLinks = ( node: Element ) => new Set( Array.from( node.querySelectorAll( 'a[href]' ) )
+		.filter( ( link ) => {
+			if ( ! isNavigable( link ) ) return false;
+			if ( link.querySelector( HEADING ) ) return true;
+			const heading = link.closest( HEADING );
+			return Boolean( heading && node.contains( heading ) );
+		} )
+		.map( ( link ) => ( link as HTMLAnchorElement ).href ) );
+	/**
+	 * Whether a member belongs to a titled link card inside the group: its
+	 * nearest ancestor-or-self, up to and including the group root, that holds
+	 * a title link holds exactly one title destination.
+	 */
+	const inTitledLinkCard = ( member: Element, root: Element ): boolean => {
+		for ( let node: Element | null = member; node; node = node.parentElement ) {
+			const destinations = titleLinks( node );
+			if ( destinations.size > 0 ) return destinations.size === 1;
+			if ( node === root ) break;
+		}
+		return false;
+	};
+	/**
+	 * A link-card part: a member that qualified on the pointer cursor alone
+	 * and belongs to a card whose heading links to one page. That covers a
+	 * list of post cards (each member is a card) and a tile whose image and
+	 * caption are separate pointer parts (the group root is the card). A
+	 * reader activating such a card goes to its page; nothing outside it
+	 * changes, so driving it can only spend observation windows. A picker
+	 * zone without a title link stays a member, including one inside an
+	 * article whose permalink title sits outside the picker's group root.
+	 */
+	const isLinkCardPart = ( member: Element, root: Element ) =>
+		! isExplicitSelectable( member ) && inTitledLinkCard( member, root );
 	const isStrong = ( root: Element, members: Element[] ) =>
 		isExplicitContainer( root ) ||
 		members.every( ( member ) => ( member.getAttribute( 'role' ) || '' ).toLowerCase() === 'tab' ) ||
@@ -597,8 +642,12 @@ export function collectSelectableGroups( probe: SelectableProbe ): number {
 		}
 		if ( ! found ) continue;
 		for ( const member of found.members ) assigned.add( member );
-		found.members.sort( documentOrder );
-		groups.push( found );
+		// Link-card parts leave the group. What remains is a group only when
+		// two members are left; a lone straggler beside a card list is not.
+		const members = found.members.filter( ( member ) => ! isLinkCardPart( member, found!.root ) );
+		if ( members.length < 2 ) continue;
+		members.sort( documentOrder );
+		groups.push( { root: found.root, members } );
 	}
 	groups.sort( ( a, b ) => {
 		const strong = Number( isStrong( b.root, b.members ) ) - Number( isStrong( a.root, a.members ) );
@@ -637,7 +686,7 @@ export function readSelectableGroup( probe: SelectableProbe, index: number ): { 
  */
 export function beginSelectableGroup( probe: SelectableProbe, { index, original }: { index: number; original?: number } ):
 	| { expired: RawSelectableRecord }
-	| { memberCount: number; toggleGroup: boolean; initialSelected: Array< boolean | null >; initialTextLengths: number[] } {
+	| { memberCount: number; toggleGroup: boolean; sameMemberParent: boolean; initialSelected: Array< boolean | null >; initialTextLengths: number[] } {
 	const { root, members } = probe.groups[ index ]!;
 	const { isChrome, visible, visibleTextOf, fingerprint, observedSelection, snapshotChoiceGroup } = probe;
 	const candidates: Element[] = [];
@@ -670,6 +719,7 @@ export function beginSelectableGroup( probe: SelectableProbe, { index, original 
 	return {
 		memberCount: members.length,
 		toggleGroup: group.toggleGroup,
+		sameMemberParent: members.every( ( member ) => member.parentElement === members[ 0 ]?.parentElement ),
 		initialSelected: group.initialSelected,
 		initialTextLengths: initialTexts.map( ( text ) => text.length ),
 	};
