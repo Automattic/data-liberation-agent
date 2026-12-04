@@ -202,9 +202,6 @@
 		"src/lib/resume-state/faultpoint.ts": {
 			"throw new FaultInjected(name)": 1
 		},
-		"src/lib/route-budget.ts": {
-			"throw new Error( \"routeLimit must be a positive integer or 'all'\" )": 1
-		},
 		"src/lib/runtime-regions.ts": {
 			"throw new Error('Runtime observation requires at most 32 nonempty region selectors')": 1,
 			"throw new Error('Runtime stylesheet observation exceeds byte budget')": 1,

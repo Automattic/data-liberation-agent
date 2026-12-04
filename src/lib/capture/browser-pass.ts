@@ -169,7 +169,7 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 			assetQueue.enqueueRoute( url, documents, stored );
 			deferral?.routeCaptured( url, documents[ 0 ], interactions, profiles );
 		},
-		...( deferral ? {
+		...( deferral && config.routeLimit !== 'templates' ? {
 			deferRoute: ( url: string ) => deferral.defers( url ),
 			pendingRoute: ( url: string ) => deferral.pending( url ),
 			waitForPendingRoute: () => deferral.waitForCheck(),

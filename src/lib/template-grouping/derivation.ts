@@ -6,13 +6,14 @@ import type { LiberationHooks } from '../../adapters/page-actions.js';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
 import { fetchTemplateDocument } from './fetch.js';
 import { pathWithin } from '../portable-assets.js';
-import { ROUTE_OMITTED_BY_BUDGET } from '../route-budget.js';
+import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
 import { documentRequestUrl, normalizedUrl } from '../url/route-key.js';
 import { routeInScope, scopedRouteKey } from '../url/route-scope.js';
+import { onSiteOrigin } from '../screenshot/same-origin.js';
 import {
 	decide, feedCohort, feedPostSamples, frontierGroupingLimits, frontierRoundLimits, maxDerivedMembers, postCaptureFrontierBounds,
-	TEMPLATE_DECISION_TABLE, TEMPLATE_DEFERRAL_LIMITS, TEMPLATE_CLUSTER_LIMITS, templateGroupingLimits, templateVerificationMember, clusterRepresentative, runtimeRenderBudgetMs, templateClusterUnits, templateRepresentatives, templateSelectionCoverage,
+	TEMPLATE_DECISION_TABLE, TEMPLATE_DEFERRAL_LIMITS, TEMPLATE_CLUSTER_LIMITS, templateGroupingLimits, templateVerificationMember, clusterRepresentative, runtimeRenderBudgetMs, templateClusterUnits, templateRepresentatives, templateSelectionCoverage, TEMPLATE_SAMPLE_OMISSION,
 } from './decisions.js';
 import type { TemplateGroupsReport, TemplateIdentity, TemplateStyleNormalization } from './fingerprint.js';
 import type { EscalatedMember, EscalationFallback } from './fallback.js';
@@ -106,16 +107,18 @@ export function structuredMemberShape( contentSource: StructuredContentSource | 
 }
 
 /** Record the budget's selection in the report, write it, and return the receipt summary. */
-export async function recordTemplateSelection( outputDir: string, report: TemplateGroupsReport, selected: string[], limit: number | undefined ) {
+export async function recordTemplateSelection( outputDir: string, report: TemplateGroupsReport, selected: string[], limit: number | 'templates' | undefined, omitted = report.selection?.browserOmittedUrls ?? [] ) {
 	const { templateGroupsSummary, writeTemplateGroups } = await import( './fingerprint.js' );
-	report.selection = templateSelectionCoverage( report, selected, 'template-coverage', limit );
+	const mode = limit === 'templates' ? limit : 'template-coverage';
+	report.selection = templateSelectionCoverage( report, selected, mode, typeof limit === 'number' ? limit : undefined );
+	if ( mode === 'templates' ) report.selection.browserOmittedUrls = omitted;
 	try {
 		mkdirSync( outputDir, { recursive: true } );
 		writeTemplateGroups( outputDir, report );
 	} catch ( error ) {
 		process.stderr.write( `[template-groups] report not written: ${ error instanceof Error ? error.message : String( error ) }\n` );
 	}
-	process.stderr.write( `[template-groups] route selection template-coverage: ${ report.selection.groupsRepresented } of ${ report.groups.length } groups represented in ${ selected.length } routes\n` );
+	process.stderr.write( `[template-groups] route selection ${ mode }: ${ report.selection.groupsRepresented } of ${ report.groups.length } groups represented in ${ selected.length } routes\n` );
 	return templateGroupsSummary( report );
 }
 
@@ -169,6 +172,8 @@ export async function deriveTemplateClusterMembers( input: {
 	/** Runtime-render stage budget; defaults to `runtimeRenderBudgetMs( timeBudgetMs )`. */
 	runtimeRenderBudgetMs?: number;
 	frontierUrls: string[];
+	/** Template-sample admissions remain browser work even if their render fails. */
+	browserSample?: ReadonlySet< string >;
 	/** Normalized identities of confirmed canonical aliases; their canonical route holds the document. */
 	aliasUrls?: ReadonlySet< string >;
 	governors: SourceRequestGovernors;
@@ -180,7 +185,8 @@ export async function deriveTemplateClusterMembers( input: {
 	/** Platform original-rendition resolver for queued member media (#1701). */
 	resolveImageOriginal?: Platform['resolveImageOriginal'];
 	/** Capture supplies one shared pass for escalations and browser-budget omissions. */
-	acquireRemaining?: ( members: readonly EscalatedMember[] ) => Promise< EscalationFallback >;
+	/** `lateSampled`: template-sample omissions the post-capture frontier found and did not derive. */
+	acquireRemaining?: ( members: readonly EscalatedMember[], lateSampled: readonly RouteDiagnostic[] ) => Promise< EscalationFallback >;
 	/** The adapter's HTTP acquisition profile: escalated members fall back to it instead of being omitted. */
 	acquisition?: HttpAcquisitionProfile;
 	rewriteDerivedMedia?: LiberationHooks['rewriteDerivedMedia'];
@@ -237,6 +243,7 @@ export async function deriveTemplateClusterMembers( input: {
 	const documentIdentities = new Map( [ ...documentUrls ].map( url => [ normalizedUrl( url ), url ] ) );
 	const capturedEntry = ( url: string ) => queue.getEntry( documentIdentities.get( normalizedUrl( url ) ) ?? documentRequestUrl( url ) );
 	const isCaptured = ( url: string ) => Boolean( capturedEntry( url )?.html );
+	const canDerive = ( url: string ) => ! isCaptured( url ) && ! input.browserSample?.has( normalizedUrl( url ) );
 	const { sameOriginPageAnchors } = await import( '../screenshot/unscheduled-anchors.js' );
 	const { stateChangingAction } = await import( '../url/action-url.js' );
 	const { isNonDocumentUrl } = await import( '../extraction/sitemap.js' );
@@ -258,7 +265,8 @@ export async function deriveTemplateClusterMembers( input: {
 	try {
 		const { extendTemplateGroups } = await import( './fingerprint.js' );
 		const grouped = new Set( input.report.groups.flatMap( group => group.members ) );
-		const targets = new Set( input.frontierUrls );
+		// Scheme-only variants of a route are the route itself, never a new template.
+		const targets = new Set( input.frontierUrls.map( url => onSiteOrigin( url, input.sourceUrl )?.href ?? url ) );
 		for ( const url of documentUrls ) {
 			const entry = capturedEntry( url );
 			if ( ! entry?.html ) continue;
@@ -272,7 +280,7 @@ export async function deriveTemplateClusterMembers( input: {
 				}
 			}
 		}
-		const candidates = [ ...targets ].filter( url => ! isCaptured( url ) && ! input.aliasUrls?.has( normalizedUrl( url ) ) && ! grouped.has( url ) && ! offered.has( url ) ).slice( 0, remainingRoutes );
+		const candidates = [ ...targets ].filter( url => canDerive( url ) && ! input.aliasUrls?.has( normalizedUrl( url ) ) && ! grouped.has( url ) && ! offered.has( url ) ).slice( 0, remainingRoutes );
 		for ( const url of targets ) if ( ! linkedTargets.has( normalizedUrl( url ) ) ) linkedTargets.set( normalizedUrl( url ), url );
 		for ( const url of candidates ) offered.add( url );
 		remainingRoutes -= candidates.length;
@@ -306,7 +314,7 @@ export async function deriveTemplateClusterMembers( input: {
 			// takes ordinary acquisition (browser capture, else the HTTP fallback).
 			const attempted = new Set( record.escalated.map( member => member.url ) );
 			for ( const url of unclustered ) {
-				if ( isCaptured( url ) || attempted.has( url ) ) continue;
+				if ( ! canDerive( url ) || attempted.has( url ) ) continue;
 				const gate = 'member_shape_unclustered';
 				const reason = 'member shape has no other member to derive it from';
 				record.escalated.push( { url, gate, reason } );
@@ -335,7 +343,7 @@ export async function deriveTemplateClusterMembers( input: {
 			try {
 				const attempted = new Set( [ ...record.escalated, ...record.unavailable ].map( member => member.url ) );
 				const members = group.members
-					.filter( url => ! isCaptured( url ) && ! attempted.has( url ) )
+					.filter( url => canDerive( url ) && ! attempted.has( url ) )
 					.sort( ( a, b ) => a.localeCompare( b ) );
 				const sourceUnavailable = ( url: string, reason: string ) => {
 					const why = `source unavailable: ${ reason }`;
@@ -530,6 +538,9 @@ export async function deriveTemplateClusterMembers( input: {
 					input.deferral?.release( url, memberSource );
 					input.deferral?.release( url, 'rendered' );
 					if ( 'unavailable' in response ) {
+						if ( input.browserSample && /^HTTP (404|410)$/.test( response.unavailable ) ) {
+							diagnostics.push( { code: 'route_not_found', url, reason: response.unavailable } );
+						}
 						record.unavailable.push( { url, reason: response.unavailable } );
 						unavailableCount++;
 						continue;
@@ -669,11 +680,18 @@ export async function deriveTemplateClusterMembers( input: {
 	}
 	// Omitted means never attempted: a manifest entry (a document, a failure,
 	// a redirect, a 404) carries its own explanation, and a derived route has one.
+	// Under a template sample, a grouped member is a sampling omission, not a budget one.
+	const sampleMembers = new Set( input.browserSample ? input.report.groups.flatMap( group => group.members.map( normalizedUrl ) ) : [] );
+	const lateSampled: RouteDiagnostic[] = [];
 	for ( const [ identity, url ] of linkedTargets ) {
 		if ( ! capturedEntry( url ) && ! input.aliasUrls?.has( identity ) ) {
-			diagnostics.push( { code: ROUTE_OMITTED_BY_BUDGET, url: documentRequestUrl( url ), reason: 'post-capture linked route exceeds the browser capture budget' } );
+			if ( sampleMembers.has( identity ) ) lateSampled.push( { code: ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, url: documentRequestUrl( url ), reason: TEMPLATE_SAMPLE_OMISSION.member } );
+			else diagnostics.push( { code: ROUTE_OMITTED_BY_BUDGET, url: documentRequestUrl( url ), reason: input.browserSample
+				? 'post-capture linked route was not grouped within the frontier grouping limits'
+				: 'post-capture linked route exceeds the browser capture budget' } );
 		}
 	}
+	diagnostics.push( ...lateSampled );
 	enqueueMedia( input.outputDir, deferredMedia, input.resolveImageOriginal );
 
 	// Escalated members fall back to the adapter's governed HTTP acquisition
@@ -683,14 +701,14 @@ export async function deriveTemplateClusterMembers( input: {
 	const runtimeResults = new Map< string, { observed: boolean; reason?: string } >();
 	const fallbackStage = decide( TEMPLATE_DECISION_TABLE.fallback.stage, {
 		blockedClient: Boolean( input.governors.forOrigin( input.sourceUrl ).blockedClient ), acquisition: Boolean( input.acquisition ),
-		escalations: escalations.length, sharedPass: Boolean( input.acquireRemaining ), derivationRan: true, timeBudget: input.timeBudgetMs !== undefined,
+		escalations: escalations.length, sharedPass: Boolean( input.acquireRemaining ), derivationRan: true, acquireBrowserOmissions: false,
 	} ).outcome;
 	if ( fallbackStage === 'run' && input.acquisition ) {
 		const { acquireEscalatedMembers } = await import( './fallback.js' );
 		const fallbackQueue = new ManifestQueue( manifestPath );
 		await fallbackQueue.init();
 		try {
-			const fallback = input.acquireRemaining ? await input.acquireRemaining( escalations ) : await acquireEscalatedMembers( {
+			const fallback = input.acquireRemaining ? await input.acquireRemaining( escalations, lateSampled ) : await acquireEscalatedMembers( {
 				outputDir: input.outputDir, sourceUrl: input.sourceUrl, routeScope: input.routeScope, profile: input.acquisition,
 				governors: input.governors, members: escalations, queue: fallbackQueue, maxTotalBytes: input.maxTotalBytes,
 				runtimeRenderBudgetMs: input.runtimeRenderBudgetMs ?? runtimeRenderBudgetMs( input.timeBudgetMs ),

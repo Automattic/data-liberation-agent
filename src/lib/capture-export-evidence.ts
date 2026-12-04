@@ -8,7 +8,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mergeConsentLayouts } from './consent-banner-layout.js';
 import { normalizedUrl } from './url/route-key.js';
-import { ROUTE_OMITTED_BY_BUDGET } from './route-budget.js';
+import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from './route-budget.js';
 import { scopedRouteKey, routeInScope } from './url/route-scope.js';
 import { join, resolve } from 'node:path';
 import type { MediaStubStore } from './resume-state/index.js';
@@ -669,14 +669,28 @@ export function writeCaptureEvidence( input: CaptureEvidenceInput ): string {
 	// route the source advertised is now either in `routes` or named here with
 	// a reason, never just missing.
 	const linkedPageCoveragePath = join( outputDir, 'linked-page-coverage.json' );
-	const linkedPageCoverage = existsSync( linkedPageCoveragePath ) ? JSON.parse( readFileSync( linkedPageCoveragePath, 'utf8' ) ) as import( './screenshot/types.js' ).ScreenshotResult['linkedPageCoverage'] : undefined;
+	const rawLinkedPageCoverage = existsSync( linkedPageCoveragePath ) ? JSON.parse( readFileSync( linkedPageCoveragePath, 'utf8' ) ) as import( './screenshot/types.js' ).ScreenshotResult['linkedPageCoverage'] : undefined;
+	const templateSample = options.provenance?.captureOptions?.routeLimit === 'templates';
+	const resolvedSampleRefusals = new Set( templateSample ? [
+		...routes.map( route => normalizedUrl( route.url ) ),
+		...( options.discoveryDiagnostics ?? [] ).filter( row => row.code === ROUTE_OMITTED_BY_TEMPLATE_SAMPLING || row.code === 'route_not_found' ).map( row => normalizedUrl( row.url ) ),
+	] : [] );
+	const omission = ( code: unknown ) => code === ROUTE_OMITTED_BY_BUDGET || code === ROUTE_OMITTED_BY_TEMPLATE_SAMPLING || code === 'linked_page_budget_exhausted';
+	// Under a template sample a frontier refusal of a route that shipped (derived
+	// or HTTP-acquired) or was proven absent is resolved: it is not also omitted.
+	const linkedPageCoverage = rawLinkedPageCoverage && templateSample ? {
+		...rawLinkedPageCoverage,
+		diagnostics: rawLinkedPageCoverage.diagnostics.filter( row => ! ( omission( row.code ) && resolvedSampleRefusals.has( normalizedUrl( row.url ) ) ) ),
+	} : rawLinkedPageCoverage;
 	const discoveryDiagnostics = [
 		...( options.discoveryDiagnostics ?? [] ),
 		// Capture reclassifies frontier budget refusals as route budget omissions;
 		// one budget explanation per document is enough.
-		...( linkedPageCoverage?.diagnostics ?? [] ).filter( row => ! options.discoveryDiagnostics?.some( prior =>
-			( prior.code === row.code && prior.url === row.url && prior.reason === row.reason ) ||
-			( row.code === 'linked_page_budget_exhausted' && prior.code === ROUTE_OMITTED_BY_BUDGET && normalizedUrl( prior.url ) === normalizedUrl( row.url ) ) ) ),
+		...( linkedPageCoverage?.diagnostics ?? [] ).filter( row =>
+			! options.discoveryDiagnostics?.some( prior =>
+				( prior.code === row.code && prior.url === row.url && prior.reason === row.reason ) ||
+				( row.code === 'linked_page_budget_exhausted' && prior.code === ROUTE_OMITTED_BY_BUDGET && normalizedUrl( prior.url ) === normalizedUrl( row.url ) ) ||
+				( row.code === ROUTE_OMITTED_BY_TEMPLATE_SAMPLING && omission( prior.code ) && normalizedUrl( prior.url ) === normalizedUrl( row.url ) ) ) ),
 		...( httpInput?.diagnostics ?? [] ),
 		...routeCaptureDiagnostics,
 	];

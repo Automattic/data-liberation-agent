@@ -12,7 +12,7 @@ import type { CaptureResult } from '../capture.js';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
 import { budgetOmittedRoutes, missingRoutes } from '../capture-usability.js';
 import { pathWithin } from '../portable-assets.js';
-import { ROUTE_OMITTED_BY_BUDGET } from '../route-budget.js';
+import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
 import type { ManifestEntry } from '../screenshot/manifest-queue.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
 import { ROUTE_EXCLUDED_ACTION_URL } from '../url/action-url.js';
@@ -48,8 +48,12 @@ export function summarizeCapture( { outputDir }: Pick< CompletionConfig, 'output
 	const initialRefusals = new Set( plan.discoveryDiagnostics
 		.filter( row => row.code === ROUTE_OMITTED_BY_BUDGET || row.code === ROUTE_EXCLUDED_ACTION_URL )
 		.map( row => `${ row.code } ${ row.url }` ) );
+	// Template-sample refusals, by initial selection or by the linked frontier.
+	const sampledOut = new Set( [ ...plan.discoveryDiagnostics, ...screenshotResult.linkedPageCoverage?.diagnostics ?? [] ]
+		.filter( row => row.code === ROUTE_OMITTED_BY_TEMPLATE_SAMPLING ).map( row => normalizedUrl( row.url ) ) );
 	const linkedDiagnostics = ( screenshotResult.linkedPageCoverage?.diagnostics ?? [] ).filter( row =>
-		! initialRefusals.has( `${ row.code } ${ row.url }` ) );
+		! initialRefusals.has( `${ row.code } ${ row.url }` ) &&
+		! ( ( row.code === ROUTE_OMITTED_BY_BUDGET || row.code === 'linked_page_budget_exhausted' ) && sampledOut.has( normalizedUrl( row.url ) ) ) );
 	// A derived route is no longer omitted by budget: it shipped as a
 	// template-cluster derivative, so its omission row is replaced by the
 	// derivation's own loss row (`route_template_derived`).
@@ -67,14 +71,16 @@ export function summarizeCapture( { outputDir }: Pick< CompletionConfig, 'output
 		code: ROUTE_OMITTED_BY_BUDGET, url: documentRequestUrl( url ),
 		reason: 'deferred from browser capture to template-cluster derivation, which did not produce it (see template-clusters.json)',
 	} ) );
-	const captureDiagnostics = [
+	const diagnostics = [
 		...plan.discoveryDiagnostics, ...( screenshotResult.routeDiagnostics ?? [] ), ...linkedDiagnostics,
 		...( derived?.diagnostics ?? [] ), ...underived, ...budgetHttp.diagnostics,
-	].map( row => row.code === 'linked_page_budget_exhausted' ? { ...row, code: ROUTE_OMITTED_BY_BUDGET } : row )
+	];
+	const absentSampledRoutes = new Set( diagnostics.filter( row => row.code === 'route_not_found' && sampledOut.has( normalizedUrl( row.url ) ) ).map( row => normalizedUrl( row.url ) ) );
+	const captureDiagnostics = diagnostics.map( row => row.code === 'linked_page_budget_exhausted' ? { ...row, code: ROUTE_OMITTED_BY_BUDGET } : row )
 		.filter( row => {
-			if ( row.code !== ROUTE_OMITTED_BY_BUDGET ) return true;
+			if ( row.code !== ROUTE_OMITTED_BY_BUDGET && row.code !== ROUTE_OMITTED_BY_TEMPLATE_SAMPLING ) return true;
 			const identity = normalizedUrl( row.url );
-			if ( derivedIdentities.has( identity ) || aliasIdentities.has( identity ) || budgetRows.has( identity ) ) return false;
+			if ( derivedIdentities.has( identity ) || aliasIdentities.has( identity ) || absentSampledRoutes.has( identity ) || budgetRows.has( identity ) ) return false;
 			budgetRows.add( identity );
 			return true;
 		} );

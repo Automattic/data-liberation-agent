@@ -219,6 +219,16 @@ describe( 'buildTemplateGroups', () => {
 		expect( report.coverage ).toMatchObject( { routes: 6, fingerprinted: 2, unfingerprinted: 4, groups: 2 } );
 	} );
 
+	it( 'fingerprints a route whose redirect only changes scheme or adds a slash', async () => {
+		const urls = [ `${ ORIGIN }/`, `${ ORIGIN }/about/`, `${ ORIGIN }/scheme` ];
+		const fetch = async ( url: string ): Promise< SafeFetchResult > => url.endsWith( '/scheme' )
+			? response( url, 200, page( 'about' ), undefined, `${ ORIGIN.replace( 'https:', 'http:' ) }/scheme/` )
+			: response( url, 200, PAGES.get( url )!() );
+		const report = await buildTemplateGroups( { sourceUrl: urls[ 0 ]!, urls }, { fetch: fetch as never } );
+		expect( report.unfingerprinted ).toEqual( [] );
+		expect( report.groups.find( group => group.members.includes( `${ ORIGIN }/about/` ) )!.members ).toContain( `${ ORIGIN }/scheme` );
+	} );
+
 	it( 'bounds the pass by route count, time and bytes, fetching an even spread first', async () => {
 		const sampled = fixtureFetch();
 		const byCount = await buildTemplateGroups( { sourceUrl: INVENTORY[ 0 ]!, urls: INVENTORY, limits: { maxRoutes: 20 } }, sampled );

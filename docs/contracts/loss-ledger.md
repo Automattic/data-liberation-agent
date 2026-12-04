@@ -103,6 +103,7 @@ These are the codes the degrade work added or relies on. Pre-existing codes are 
 | `interaction_unreplayable` | block | warning | A probed choice group cannot be replayed offline (`replay: unsupported`, unverified restoration, partial coverage or a truncated transition); its static markup ships without the interaction. | no | #901 |
 | `route_off_origin` | route | warning | Discovered URL outside the entry origin; dropped before it takes budget. | no | #773 |
 | `route_omitted_by_budget` | route (implicit) | — | Outside the caller's route budget. Not attempted; not a loss. | no | #767 |
+| `route_omitted_by_template_sampling` | route (implicit) | — | Deliberately left out of the browser template sample and not shipped by derivation or HTTP fallback. | no | #2419 |
 | `route_not_found` | route (implicit) | — | Source answered with an absent status. Nothing to copy. | no | — |
 | `route_external_redirect` | route (implicit) | — | Source redirects outside the site scope. | no | — |
 

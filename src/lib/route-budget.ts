@@ -14,11 +14,12 @@ export function referenceObservationBudgetMs( routeRemainingMs: number, profiles
 	return Math.min( 60_000, Math.max( 0, routeRemainingMs ) / Math.max( 1, Math.floor( profilesLeft ) ) / 4 );
 }
 
-/** A positive route count, or `'all'` to capture the whole inventory. */
-export type RouteLimit = number | 'all';
+/** A positive route count, `'all'` for the whole inventory, or `'templates'` for template samples. */
+export type RouteLimit = number | 'all' | 'templates';
 
 /** Discovery diagnostic code for a route left out by the capture's route budget. */
 export const ROUTE_OMITTED_BY_BUDGET = 'route_omitted_by_budget' as const satisfies DiagnosticCode;
+export const ROUTE_OMITTED_BY_TEMPLATE_SAMPLING = 'route_omitted_by_template_sampling' as const satisfies DiagnosticCode;
 
 /** Unresolved-anchor reason for a link whose target route the budget left out. */
 export const OMITTED_ROUTE_REASON = 'target route was omitted by the route budget';
@@ -28,8 +29,8 @@ export function routeBudgetReason( limit: number ): string {
 }
 
 export function validateRouteLimit( limit: unknown ): asserts limit is RouteLimit | undefined {
-	if ( limit === undefined || limit === 'all' ) return;
-	if ( typeof limit !== 'number' || ! Number.isSafeInteger( limit ) || limit < 1 ) throw new Error( "routeLimit must be a positive integer or 'all'" );
+	if ( limit === undefined || limit === 'all' || limit === 'templates' ) return;
+	if ( typeof limit !== 'number' || ! Number.isSafeInteger( limit ) || limit < 1 ) throw new RangeError( "routeLimit must be a positive integer or 'all' or 'templates'" );
 }
 
 /**

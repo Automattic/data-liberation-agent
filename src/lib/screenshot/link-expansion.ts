@@ -22,6 +22,7 @@ import { documentRequestUrl } from '../url/route-key.js';
 import type { CaptureRun, RenderedDocument } from './capture-run.js';
 import { capturedAt } from './route-plan.js';
 import type { RoutePool } from './route-pool.js';
+import { onSiteOrigin } from './same-origin.js';
 import { sameOriginPageAnchors } from './unscheduled-anchors.js';
 
 /** Unscheduled same-scope links, each at the shallowest depth it was found. */
@@ -42,12 +43,18 @@ export async function expandLinks( run: CaptureRun, pool: RoutePool, completedUr
 
 function collectLinkCandidates( run: CaptureRun, completedUrls: string[], rendered?: { url: string; document: RenderedDocument } ): LinkCandidates {
 	const { routeScope } = run.config.source;
-	const { frontier, urls } = run.inventory;
+	const { frontier, urls, entryUrl } = run.inventory;
 	const { serverLinks } = run.evidence;
+	// A scheme-only variant (http:// of an https route) is the same route: key
+	// every candidate on the entry origin so it collapses into the canonical one.
+	const onEntryOrigin = ( link: string ): string => {
+		const moved = onSiteOrigin( link, entryUrl );
+		return moved ? documentRequestUrl( moved.href ) : link;
+	};
 	const scheduled = new Set( urls.map( documentRequestUrl ) );
 	const candidates: LinkCandidates = { urls: new Set(), depths: new Map() };
 	const addServerLinks = ( url: string ): void => {
-		for ( const serverLink of serverLinks.get( url ) ?? [] ) {
+		for ( const serverLink of [ ...serverLinks.get( url ) ?? [] ].map( onEntryOrigin ) ) {
 			const link = routeInScope( serverLink, routeScope ) ? scopedRouteKey( serverLink, routeScope ) : serverLink;
 			if ( routeInScope( link, routeScope ) && ! scheduled.has( documentRequestUrl( link ) ) ) {
 				candidates.urls.add( link );
@@ -56,7 +63,7 @@ function collectLinkCandidates( run: CaptureRun, completedUrls: string[], render
 		}
 	};
 	const addAnchors = ( url: string, anchors: string[] ): void => {
-		for ( const anchor of anchors ) {
+		for ( const anchor of anchors.map( onEntryOrigin ) ) {
 			if (!routeInScope(anchor, routeScope)) continue;
 			const link = scopedRouteKey( anchor, routeScope );
 			if ( ! scheduled.has( documentRequestUrl( link ) ) ) {

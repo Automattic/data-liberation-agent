@@ -194,7 +194,7 @@ if (args.includes('--help')) {
   const notes = [
     result.routesSkipped ? `${result.routesSkipped} reused` : '',
     result.routesFailed ? `${result.routesFailed} failed` : '',
-    result.routesOmitted ? `${result.routesOmitted} omitted by route budget` : '',
+    result.routesOmitted ? `${result.routesOmitted} omitted by route budget or template sample` : '',
     result.complete ? '' : 'incomplete',
   ].filter(Boolean);
   console.log(

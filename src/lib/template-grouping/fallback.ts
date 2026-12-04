@@ -122,6 +122,9 @@ export async function acquireEscalatedMembers( input: {
 				continue;
 			}
 			if ( document.status !== 'acquired' || ! document.documentPath ) {
+				if ( document.httpStatus === 404 || document.httpStatus === 410 ) {
+					result.diagnostics.push( { code: 'route_not_found', url: member.url, reason: `HTTP ${ document.httpStatus }` } );
+				}
 				result.failed.set( member.url, `${ document.status }: ${ document.error ?? document.status }` );
 				continue;
 			}

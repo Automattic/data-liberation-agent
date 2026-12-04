@@ -6,7 +6,7 @@ import type { PhaseLedger } from './phase-ledger.js';
 import { lockMainFrameNavigation } from './probe-guards.js';
 import { sourceGovernorFor, sourcePacingDelayMs } from '../browser-kit/source-traffic.js';
 import { isSourceTransportThrottle } from '../source-request-governor.js';
-import { sameHttpSite } from './same-origin.js';
+import { onSiteOrigin, sameHttpSite } from './same-origin.js';
 import { externalNavigationMessage, navigateSourceDocument, storeExternalBoundary, isNavigationTimeout, maxSourceNavigationBudgetMs, SOURCE_LOAD_INCOMPLETE, SOURCE_SCRIPT_NAVIGATION, SOURCE_NAVIGATION_LIMITS, SOURCE_NAVIGATION_SLOW, SOURCE_NAVIGATION_PACED, SourceNavigationError } from '../source-navigation.js';
 import { resolveDocumentReferences } from '../document-resource-base.js';
 import { applyCaptureRemovals } from './apply-removals.js';
@@ -153,7 +153,9 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 			// Evidence only: a body that cannot be read leaves adapters on their live-DOM path.
 			serverHtml = await Promise.resolve().then( () => response?.text() ).catch( orElse( undefined ) );
 			sourcePolicy = cleanupPolicyForResponse(args.cleanupPolicy ?? cleanupPolicy(), response, serverHtml ?? '');
-			if ( serverHtml ) for ( const link of sameOriginPageAnchors( resolveDocumentReferences( serverHtml, navigationUrl ), navigationUrl ) ) args.serverLinks.add( link );
+			// Links resolve against the delivered document but are keyed on the requested
+			// route's origin: a scheme-only redirect must not mint http:// copies of routes.
+			if ( serverHtml ) for ( const link of sameOriginPageAnchors( resolveDocumentReferences( serverHtml, navigationUrl ), navigationUrl ) ) args.serverLinks.add( onSiteOrigin( link, url )?.href ?? link );
 			navigated = true;
 			break;
 		} catch ( err ) {

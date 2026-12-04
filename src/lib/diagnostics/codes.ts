@@ -60,6 +60,7 @@ export type RouteAdmissionCode =
 	| 'route_alias_canonical'
 	/** A route was left uncaptured by the route budget. */
 	| 'route_omitted_by_budget'
+	| 'route_omitted_by_template_sampling'
 	/** The linked-page frontier stopped at its page, depth or time limit. */
 	| 'linked_page_budget_exhausted'
 	/** A linked page's capture outcome could not be established. */

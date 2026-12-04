@@ -4,7 +4,7 @@
  *   discoverRoutes  adapter discovery, structured content, scope and action
  *                   exclusions, canonical-alias pruning
  *   selectRoutes    template grouping and its source cooldown, entry navigation
- *                   priority, the route budget, and diagnostics for omissions
+ *                   priority, numeric or template-sample admission, and omission diagnostics
  *
  * The plan is shared state for the rest of the run: the browser pass adds
  * navigation targets, canonical aliases, discovery diagnostics and frontier
@@ -19,9 +19,9 @@ import type { DiagnosticCode } from '../diagnostics/codes.js';
 import { normalizeDiscoveredRoutes } from '../extraction/sitemap.js';
 import { extractNavigationLandmarkLinks } from '../html-extract/index.js';
 import { probeCanonicalRouteAliases, ROUTE_ALIAS_CANONICAL, type CanonicalRouteAlias } from '../route-aliases.js';
-import { ROUTE_OMITTED_BY_BUDGET, routeBudgetReason, selectRouteBudget } from '../route-budget.js';
+import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, routeBudgetReason, selectRouteBudget } from '../route-budget.js';
 import { SOURCE_REQUEST_GOVERNOR_DEFAULTS, type SourceRequestGovernors } from '../source-request-governor.js';
-import { rankTemplateClusterRoutes, templateClusterRankingGroups } from '../template-grouping/decisions.js';
+import { rankTemplateClusterRoutes, selectTemplateSample, templateClusterRankingGroups, TEMPLATE_SAMPLE_OMISSION } from '../template-grouping/decisions.js';
 import { groupInventoryTemplates, recordTemplateSelection, structuredMemberShape } from '../template-grouping/derivation.js';
 import { actionUrlExclusion, platformRuntimeExclusion } from '../url/action-url.js';
 import { documentRequestUrl, normalizedUrl } from '../url/route-key.js';
@@ -136,7 +136,7 @@ export async function selectRoutes( config: RoutePlanConfig, source: EntrySource
 	const { sourceUrl, adapter, routeScope } = source;
 	const { routeLimit, templateClusters, outputDir } = config;
 	const { contentSource, contentEntries, prunedInventoryUrls } = discovered;
-	const routeSelection = config.routeSelection ?? ( templateClusters || adapter.templateIdentity ? 'template-coverage' : undefined );
+	const routeSelection = config.routeSelection ?? ( routeLimit === 'templates' || templateClusters || adapter.templateIdentity ? 'template-coverage' : undefined );
 	const provenance = captureProvenance( config.provenance, { referenceSample: config.referenceSample, deferReference: config.deferReference, routeSelection, templateClusters, timeBudgetMs: config.timeBudgetMs } );
 	const templateGrouping = routeSelection === 'template-coverage'
 		? await groupInventoryTemplates( { contentEntries, sourceUrl, urls: prunedInventoryUrls, routeScope, styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses, outputDir, timeBudgetMs: config.timeBudgetMs, wholeInventory: config.wholeInventory, governors } )
@@ -152,27 +152,34 @@ export async function selectRoutes( config: RoutePlanConfig, source: EntrySource
 	const clusterRankingGroups = templateGrouping?.report
 		? templateClusterRankingGroups( templateGrouping.report.groups, structuredMemberShape( contentSource, contentEntries ) )
 		: [];
-	// Explicit count budgets select before capture observes the entry DOM. Only
+	// Explicit sampling budgets select before capture observes the entry DOM. Only
 	// pay for an early render when server chrome cannot supply that priority.
-	if ( routeLimit !== undefined && prunedInventoryUrls.length > routeLimit && navigationTargets.size === 0 && config.acquisition !== 'http' ) {
+	if ( ( routeLimit === 'templates' || ( routeLimit !== undefined && prunedInventoryUrls.length > routeLimit ) ) && navigationTargets.size === 0 && config.acquisition !== 'http' ) {
 		const { renderedEntryNavigation } = await import( '../entry-navigation.js' );
 		for ( const href of await renderedEntryNavigation( sourceUrl, governors, adapter.sourceTelemetry ) ) navigationTargets.add( normalizedUrl( href ) );
 	}
+	if ( routeLimit === 'templates' ) {
+		for ( const { url, canonicalUrl } of discovered.aliases ) {
+			if ( navigationTargets.has( normalizedUrl( url ) ) ) navigationTargets.add( normalizedUrl( canonicalUrl ) );
+		}
+	}
 	const entryNavigationRoutes = prunedInventoryUrls.filter( url => navigationTargets.has( normalizedUrl( url ) ) );
-	// Cluster seeds that stand for whole templates come first, then navigation
-	// targets. Without clusters, navigation then representatives and spread.
-	const preferred = templateClusters
-		? rankTemplateClusterRoutes( prunedInventoryUrls, sourceUrl, clusterRankingGroups, navigationTargets, contentSource?.termName.bind( contentSource ) )
-		: [ ...entryNavigationRoutes, ...( templateGrouping?.representatives ?? [] ) ];
-	const { selected: urls, omitted } = selectRouteBudget( prunedInventoryUrls, routeLimit, preferred, config.projectAdmission );
-	const templateGroups = templateGrouping?.report ? await recordTemplateSelection( outputDir, templateGrouping.report, urls, routeLimit ) : undefined;
+	const report = templateGrouping?.report;
+	const { selected: urls, omitted } = routeLimit === 'templates'
+		? selectTemplateSample( prunedInventoryUrls, report?.groups ?? [], templateClusters ? clusterRankingGroups : [], navigationTargets )
+		: selectRouteBudget( prunedInventoryUrls, routeLimit, templateClusters
+			? rankTemplateClusterRoutes( prunedInventoryUrls, sourceUrl, clusterRankingGroups, navigationTargets, contentSource?.termName.bind( contentSource ) )
+			: [ ...entryNavigationRoutes, ...( templateGrouping?.representatives ?? [] ) ], config.projectAdmission );
+	const templateGroups = report ? await recordTemplateSelection( outputDir, report, urls, routeLimit, omitted ) : undefined;
 	const discoveryDiagnostics: RouteDiagnostic[] = [
 		...discovered.diagnostics,
 		...( templateGrouping?.diagnostic ? [ templateGrouping.diagnostic ] : [] ),
 		...discovered.aliases.map( alias => ( { ...canonicalAliasDiagnostic( alias ), unit: 'route' as const } ) ),
 		// Request identity, as the linked frontier records it, so a link to an
 		// omitted route is the same diagnostic rather than a second one.
-		...omitted.map( url => ( { code: ROUTE_OMITTED_BY_BUDGET, url: documentRequestUrl( url ), reason: routeBudgetReason( routeLimit! ) } ) ),
+		...omitted.map( url => routeLimit === 'templates'
+			? { code: ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, url: documentRequestUrl( url ), reason: TEMPLATE_SAMPLE_OMISSION.member }
+			: { code: ROUTE_OMITTED_BY_BUDGET, url: documentRequestUrl( url ), reason: routeBudgetReason( routeLimit! ) } ),
 	];
 	if ( omitted.length ) process.stderr.write( `[capture] route budget ${ routeLimit }: capturing ${ urls.length } of ${ urls.length + omitted.length } routes\n` );
 	return {
