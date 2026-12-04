@@ -25,6 +25,15 @@ export const BROWSER_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) App
 export const BROWSER_IMAGE_ACCEPT =
   'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8';
 
+/**
+ * Context policy for every browser context that loads a source page. Capture
+ * evaluates its own code inside the page (DOMParser, eval-based probes), and a
+ * source CSP such as `require-trusted-types-for 'script'` would block those
+ * sinks. Bypassing CSP keeps the page's policy from blocking capture-side
+ * evaluation; the page still loads the markup and resources it authored.
+ */
+export const SOURCE_CONTEXT_POLICY = { bypassCSP: true } as const satisfies BrowserContextOptions;
+
 /** Configure Chromium itself, not just context headers (Chromium adds hints later).
  * Every page is configured before its first request, including popups. Routing is
  * also a barrier for pages created by the browser rather than context.newPage().
@@ -142,7 +151,7 @@ export async function installSourceIdentity(context: BrowserContext, options: Br
 
 /** Source contexts must use this factory, not just spread identity options. */
 export async function createSourceContext(browser: Browser, options: BrowserContextOptions = {}, traffic?: { governors?: SourceRequestGovernors; sourceUrl: string; sourceTelemetry?: import('../../platform/types.js').Platform['sourceTelemetry'] }): Promise<BrowserContext> {
-  const context = await browser.newContext({ ...options, serviceWorkers: 'block' });
+  const context = await browser.newContext({ ...options, ...SOURCE_CONTEXT_POLICY, serviceWorkers: 'block' });
   try {
     const governors = traffic?.governors;
     const sourceUrl = traffic?.sourceUrl ?? options.baseURL;
