@@ -5,7 +5,7 @@ import { describe, expect } from 'vitest';
 import { it } from '../../test/browser.js';
 import { documentRedirect, isNavigationTimeout, sameRouteScriptNavigation, navigateSourceDocument, inspectSourceDocument, SOURCE_NAVIGATION_LIMITS, SourceNavigationError, storeExternalBoundary, validateExternalBoundary } from './source-navigation.js';
 import { join } from 'node:path';
-import { SOURCE_DOCUMENT_MAX_BYTES } from './source-document-policy.js';
+import { SOURCE_DOCUMENT_MAX_BYTES, SOURCE_DOCUMENT_MAX_TOTAL_BYTES } from './source-document-policy.js';
 import { isRouteDrift, navigationDocumentUrl } from './screenshot/document-integrity.js';
 import { SourceRequestGovernors } from './source-request-governor.js';
 import { governSourceContext } from './browser-kit/source-traffic.js';
@@ -45,6 +45,9 @@ describe('source response declarations', () => {
 	it('bounds response size and acquisition time and ignores inactive template declarations', async () => {
 		expect(documentRedirect({url:'https://source.test/', status:200, headers:{'content-type':'text/html'}, body:'<template><meta http-equiv="refresh" content="0;url=https://foreign.test/"></template>'})).toBeUndefined();
 		await expect(inspectSourceDocument('https://source.test/', async url => ({url,status:200,headers:{'content-type':'text/html'},body:'x'.repeat(SOURCE_DOCUMENT_MAX_BYTES + 1)}))).rejects.toThrow(/byte budget/);
+		const inlineMedia = (bytes: number) => `<h1>Inline media</h1><img src="data:image/png;base64,${'A'.repeat(bytes)}">`;
+		expect((await inspectSourceDocument('https://source.test/', async url => ({url,status:200,headers:{'content-type':'text/html'},body:inlineMedia(SOURCE_DOCUMENT_MAX_BYTES + 1)}))).status).toBe(200);
+		await expect(inspectSourceDocument('https://source.test/', async url => ({url,status:200,headers:{'content-type':'text/html'},body:inlineMedia(SOURCE_DOCUMENT_MAX_TOTAL_BYTES)}))).rejects.toThrow(/total byte ceiling/);
 		await expect(inspectSourceDocument('https://source.test/', async url => { await new Promise(resolve => setTimeout(resolve, 30)); return {url,status:200,headers:{'content-type':'text/html'},body:'<h1>Late</h1>'}; }, false, 5)).rejects.toThrow(/time budget/);
 	});
 	it('inspects complete admitted documents for late active declarations while ignoring lookalikes', async () => {
@@ -80,6 +83,9 @@ describe.skipIf(!!process.env.SKIP_BROWSER_TESTS || !existsSync(chromium.executa
 			// with the same path plus a marker query, once (guarded by the query).
 			if (request.url === '/lang') { response.end(gzipSync(`<script>location.replace(location.pathname + '?noredirect=en-US')</script><h1 id="tail">Language chooser</h1>`)); return; }
 			if (request.url === '/lang?noredirect=en-US') { response.end(gzipSync('<!doctype html><title>Language page</title><h1 id="tail">Language page content</h1>')); return; }
+			// Inline data: media over the markup budget, delivered with a Content-Length.
+			if (request.url === '/inline-media') { response.removeHeader('content-encoding'); response.end(`<!doctype html><h1 id="tail">Inline media</h1><img src="data:image/png;base64,${'A'.repeat(SOURCE_DOCUMENT_MAX_BYTES + 1)}">`); return; }
+			if (request.url === '/declared-over-ceiling') { response.removeHeader('content-encoding'); response.setHeader('content-length', SOURCE_DOCUMENT_MAX_TOTAL_BYTES + 1); response.end(Buffer.alloc(SOURCE_DOCUMENT_MAX_TOTAL_BYTES + 1, 'A')); return; }
 			if (request.url === '/declared-oversize') { response.removeHeader('content-encoding'); response.setHeader('content-length', SOURCE_DOCUMENT_MAX_BYTES + 1); response.end('x'.repeat(SOURCE_DOCUMENT_MAX_BYTES + 1)); return; }
 			const body = request.url === '/boundary' ? `${html}<meta http-equiv="refresh" content="0;url=${target}">`
 				: request.url === '/decoded-oversize' ? 'x'.repeat(SOURCE_DOCUMENT_MAX_BYTES + 1)
@@ -101,6 +107,9 @@ describe.skipIf(!!process.env.SKIP_BROWSER_TESTS || !existsSync(chromium.executa
 			expect(reloads).toBe(2);
 			expect(await page.locator('#tail').textContent()).toBe('Complete terminal text');
 			for (const path of ['declared-oversize', 'decoded-oversize']) await expect(navigateSourceDocument(page, `${origin}/${path}`)).rejects.toThrow(/document byte budget/);
+			await expect(navigateSourceDocument(page, `${origin}/declared-over-ceiling`)).rejects.toThrow(/total byte ceiling/);
+			await navigateSourceDocument(page, `${origin}/inline-media`);
+			expect(await page.locator('#tail').textContent()).toBe('Inline media');
 			const boundary = (await navigateSourceDocument(page, `${origin}/boundary`)).boundary!;
 			expect(boundary.declaration.target).toBe(target);
 			const outcome = storeExternalBoundary(directory, boundary, 1440, {isMobile:false, hasTouch:false});
