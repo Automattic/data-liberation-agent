@@ -200,6 +200,48 @@ it( 'reconciles profile-specific root classes when the only expanded state is a 
 	expect( cheerio.load( assembly.html )( 'form' ) ).toHaveLength( 1 );
 } );
 
+it.each( [ 'phone', 'desktop' ] )( 'ships a form once when the %s layout splits a field row the other viewport shares', async ( split ) => {
+	const cell = ( column: string, inner: string ) => `<div style="grid-column:${ column }">${ inner }</div>`;
+	const row = ( cells: string ) => `<div class="row" style="display:grid;grid-template-columns:repeat(12,1fr)">${ cells }</div>`;
+	const field = ( id: string, column: string ) => cell( column, `<label id="${ id }-label" for="${ id }">${ id }</label><input id="${ id }" name="${ id }">` );
+	const form = ( rows: string ) => `<html><head><style>.rows{display:flex;flex-direction:column;gap:10px}label{display:block}</style></head><body><main id="contact"><form id="order"><div class="rows">${ rows }</div></form></main></body></html>`;
+	const message = row( cell( '1 / span 12', '<textarea id="message" name="message"></textarea>' ) );
+	const shared = form( row( field( 'first', '1 / span 6' ) + field( 'last', '7 / span 6' ) ) + message );
+	const stacked = form( row( field( 'first', '1 / span 12' ) ) + row( field( 'last', '1 / span 12' ) ) + message );
+	const [ desktop, mobile ] = split === 'phone' ? [ shared, stacked ] : [ stacked, shared ];
+	const assembly = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+	expect( assembly.evidence ).toMatchObject( { variants: 1, outcome: 'collapsed-identity-subset' } );
+	expect( assembly.evidence?.divergedComponents ?? 0 ).toBe( 0 );
+	const $ = cheerio.load( assembly.html );
+	expect( $( 'form' ) ).toHaveLength( 1 );
+	expect( $( 'input, textarea' ).toArray().map( node => $( node ).attr( 'name' ) ) ).toEqual( [ 'first', 'last', 'message' ] );
+	// Moved desktop nodes keep the capture address interactions resolve.
+	const source = cheerio.load( desktop );
+	const addressed = $( '[data-blocks-engine-capture-source-selector]' ).toArray();
+	expect( addressed.length ).toBeGreaterThan( 0 );
+	for ( const node of addressed ) {
+		expect( source( $( node ).attr( 'data-blocks-engine-capture-source-selector' )! ).text() ).toBe( $( node ).text() );
+	}
+	const browser = await chromium.launch();
+	try {
+		const tab = await browser.newPage();
+		await tab.setContent( assembly.html );
+		const boxes = () => tab.evaluate( () => [ 'first', 'last', 'message' ].map( id => {
+			const box = document.getElementById( id )!.getBoundingClientRect();
+			return { left: Math.round( box.left ), top: Math.round( box.top ) };
+		} ) );
+		for ( const [ width, sideBySide ] of [ [ 1440, split === 'phone' ], [ 390, split === 'desktop' ] ] as const ) {
+			await tab.setViewportSize( { width, height: 900 } );
+			const [ first, last, text ] = await boxes();
+			if ( sideBySide ) expect( [ last.top, last.left > first.left ] ).toEqual( [ first.top, true ] );
+			else expect( [ last.left, last.top > first.top ] ).toEqual( [ first.left, true ] );
+			expect( text.top ).toBeGreaterThan( last.top );
+		}
+	} finally {
+		await browser.close();
+	}
+} );
+
 describe( 'blockPreludes', () => {
 	it( 'matches the block-prelude regular expression in one linear pass', () => {
 		const samples = [ '', '{', 'a{', ';a{b}c;d{', '@media (x){.a,#b{c:d}}', 'a\n{b{c}}', '}}{{;;', `.a{background:url(data:image/png;base64,${ 'Q'.repeat( 4096 ) })}.b{` ];
