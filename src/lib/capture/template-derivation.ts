@@ -106,6 +106,7 @@ export async function deriveTemplateRoutes( config: DerivationConfig, source: En
 				...pass.derivationContract,
 				routeScope: source.routeScope,
 				timeBudgetMs: config.requestedTimeBudgetMs,
+				allRoutes: config.allRoutes,
 				deadline: config.timeBudget?.abandonAt,
 				frontierUrls: screenshotResult.linkedPageCoverage?.requiredUrls ?? [],
 				aliasUrls: new Set( plan.aliases.map( alias => normalizedUrl( alias.url ) ) ),
