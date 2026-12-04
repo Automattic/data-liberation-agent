@@ -36,6 +36,15 @@ export function createRouteAdmission( {
 	// only routes without reference pages run is attributed to those. Until a
 	// route without reference pages has been measured, it reserves the
 	// reference estimate.
+	//
+	// The idle floor is the group sampled with no route running, lowered by
+	// any later sample while routes run: running routes only add memory, so
+	// the floor they run on is never above what the group uses. A sample at
+	// an idle moment can still hold memory being released — the shared-chrome
+	// probe's pages before the first route, a finished route's context after
+	// it — and growth measured from that stale floor undershoots the route's
+	// real peak (#2422: a 668 MB estimate for routes peaking at 1.2 GB, so
+	// four were admitted into 4 GB in one tick).
 	const routeKind = ( url: string ): RouteKind => ! referenceRoutes || referenceRoutes.has( url ) ? 'reference' : 'plain';
 	let observedWorkingSet = 0;
 	let idleFloor: number | undefined;
@@ -50,6 +59,7 @@ export function createRouteAdmission( {
 		const active = activeRoutes.reference + activeRoutes.plain;
 		if ( active === 0 ) idleFloor = used;
 		else if ( idleFloor !== undefined ) {
+			idleFloor = Math.min( idleFloor, used );
 			const kind: RouteKind = activeRoutes.reference ? 'reference' : 'plain';
 			routeWorkingSet[ kind ] = Math.max( routeWorkingSet[ kind ], ( used - idleFloor ) / active );
 		}
