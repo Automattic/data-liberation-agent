@@ -2627,7 +2627,10 @@ function resolveResponsivePair(
 		missingBody: desktopBody === undefined || mobileBody === undefined,
 		get nativeEffects() { return /data-blocks-engine-capture-native-effects=/.test( pairHtml ); },
 		get rootStateInteractions() {
-			return rootClasses( desktopHtml ) !== rootClasses( mobileHtml ) && /(?:data-blocks-engine-capture-dialog-ancestor-state|aria-expanded)=/.test( pairHtml );
+			// A listbox trigger replays without ancestor bindings (static-dialogs.ts).
+			const disclosure = ( html: string ) => readDocument( html )( '[aria-expanded]:not([aria-haspopup="listbox" i])' ).length > 0;
+			return rootClasses( desktopHtml ) !== rootClasses( mobileHtml ) &&
+				( /data-blocks-engine-capture-dialog-ancestor-state=/.test( pairHtml ) || disclosure( desktopHtml ) || disclosure( mobileHtml ) );
 		},
 		get nativeInlineCascade() { return requiresNativeInlineCascade( desktopHtml, mobileHtml ); },
 		get equivalent() { return responsiveBodySignature( desktopBody!, pairHtml ) === responsiveBodySignature( mobileBody!, pairHtml ); },
