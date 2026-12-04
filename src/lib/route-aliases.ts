@@ -19,7 +19,7 @@ import { readDocument } from './parsed-documents.js';
 import type { SiteRouteScope } from '../platform/types.js';
 import { mapPool } from './concurrency.js';
 import { safeFetch } from './media-fetch/safe-fetch.js';
-import { SOURCE_DOCUMENT_MAX_BYTES } from './source-document-policy.js';
+import { SOURCE_DOCUMENT_MAX_BYTES, SOURCE_DOCUMENT_MAX_TOTAL_BYTES, sourceDocumentBudgetExceeded } from './source-document-policy.js';
 import { documentRequestUrl } from './url/route-key.js';
 import { routeInScope } from './url/route-scope.js';
 import { isRouteDrift } from './screenshot/document-integrity.js';
@@ -29,6 +29,7 @@ export const ROUTE_ALIAS_LIMITS = {
 	/** Requests in flight at once, as in rendered inspection (#746). */
 	concurrency: 6,
 	requestTimeoutMs: 15_000,
+	/** Markup budget per document; total bytes keep `SOURCE_DOCUMENT_MAX_TOTAL_BYTES`. */
 	maxDocumentBytes: SOURCE_DOCUMENT_MAX_BYTES,
 } as const;
 
@@ -202,14 +203,15 @@ export async function probeCanonicalRouteAliases(
 	const entrypointHost = () => aliasHost ??= ( async () => {
 		try {
 			const response = await dependencies.fetch( input.sourceUrl, {
-				timeoutMs: limits.requestTimeoutMs, maxBytes: limits.maxDocumentBytes,
+				timeoutMs: limits.requestTimeoutMs, maxBytes: SOURCE_DOCUMENT_MAX_TOTAL_BYTES,
 				authorizeUrl: ( target: string ) => {
 					if ( ! routeInScope( target, input.routeScope ) ) throw new Error( 'Canonical proof request is outside the adapter route scope' ); // failure-class: operational
 				},
 			} );
 			if ( response.status < 200 || response.status >= 300 ||
 				! /^text\/html(?:;|$)/i.test( response.headers.get( 'content-type' ) ?? '' ) ||
-				isRouteDrift( response.finalUrl, input.sourceUrl ) ) return undefined;
+				isRouteDrift( response.finalUrl, input.sourceUrl ) ||
+				sourceDocumentBudgetExceeded( response.body, limits.maxDocumentBytes ) ) return undefined;
 			return entrypointCanonicalHost( input.sourceUrl, response.body.toString( 'utf8' ) );
 		} catch { return undefined; }
 	} )();
@@ -220,7 +222,7 @@ export async function probeCanonicalRouteAliases(
 		try {
 			response = await dependencies.fetch( url, {
 				timeoutMs: limits.requestTimeoutMs,
-				maxBytes: limits.maxDocumentBytes,
+				maxBytes: SOURCE_DOCUMENT_MAX_TOTAL_BYTES,
 				authorizeUrl: ( target: string ) => {
 					if ( ! routeInScope( target, input.routeScope ) ) throw new Error( 'Canonical alias request is outside the adapter route scope' ); // failure-class: operational
 				},
@@ -229,6 +231,7 @@ export async function probeCanonicalRouteAliases(
 			kept.push( { url, reason: 'fetch_failed' } );
 			return;
 		}
+		if ( sourceDocumentBudgetExceeded( response.body, limits.maxDocumentBytes ) ) return kept.push( { url, reason: 'fetch_failed' } );
 		if ( response.status < 200 || response.status >= 300 ) return kept.push( { url, reason: 'http_status' } );
 		const contentType = response.headers.get( 'content-type' ) ?? '';
 		if ( ! /^text\/html(?:;|$)/i.test( contentType ) ) return kept.push( { url, reason: 'not_html' } );

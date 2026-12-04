@@ -9,7 +9,7 @@ import { validateOutputDir } from './screenshot/output-layout.js';
 import * as cheerio from 'cheerio';
 import { normalizeCssUrlEscapes } from './css-url-escapes.js';
 import { routeInScope, validateRouteScope } from './url/route-scope.js';
-import { SOURCE_DOCUMENT_MAX_BYTES } from './source-document-policy.js';
+import { SOURCE_DOCUMENT_MAX_TOTAL_BYTES, sourceDocumentBudgetExceeded } from './source-document-policy.js';
 import { SourceRequestGovernor, type SourceRequestGovernors } from './source-request-governor.js';
 import { decodeHtml } from './decode-html.js';
 import { HTTP_ACQUISITION_SCHEMA } from './diagnostics/schemas.js';
@@ -43,6 +43,7 @@ export interface HttpAcquisitionOptions {
 	timeoutMs?: number;
 	/** Absolute end of the capture window; queued requests stop when it closes. */
 	deadline?: number;
+	/** Markup budget per document (default `SOURCE_DOCUMENT_MAX_BYTES`); total bytes keep the hard ceiling. */
 	maxDocumentBytes?: number;
 	/** Stage deduplicated source dependencies; this does not localize a website. */
 	collectAssets?: boolean;
@@ -95,7 +96,7 @@ export async function acquireHttpDocuments( options: HttpAcquisitionOptions, dep
 							governors: null, signal,
 							...(options.routeScope ? { authorizeUrl: (target: string) => { if (!routeInScope(target, options.routeScope)) throw new Error('HTTP document is outside its adapter route scope'); } } : {}),
 							headersForOrigin: requestOrigin => requestOrigin === origin ? variant.headers : undefined,
-							timeoutMs: options.timeoutMs ?? 30_000, maxBytes: options.maxDocumentBytes ?? SOURCE_DOCUMENT_MAX_BYTES,
+							timeoutMs: options.timeoutMs ?? 30_000, maxBytes: SOURCE_DOCUMENT_MAX_TOTAL_BYTES,
 						} );
 					}, { signal } ) ).response;
 					break;
@@ -112,6 +113,8 @@ export async function acquireHttpDocuments( options: HttpAcquisitionOptions, dep
 			const contentType = response.headers.get( 'content-type' ) ?? '';
 			document.rawContentType = contentType;
 			if ( ! /^text\/html(?:;|$)/i.test( contentType ) ) throw new Error( `Not an HTML document: ${ contentType }` );
+			const exceeded = sourceDocumentBudgetExceeded( response.body, options.maxDocumentBytes );
+			if ( exceeded ) throw new Error( exceeded ); // failure-class: operational
 			const key = digest( JSON.stringify( [ url, variant.id ] ) );
 			document.rawPath = `source-documents/${ key }.response.html`;
 			document.rawSha256 = digest( response.body );

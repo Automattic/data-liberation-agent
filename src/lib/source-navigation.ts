@@ -11,7 +11,7 @@ import { nonHtmlDocumentError } from './screenshot/absent-document.js';
 import { documentRequestUrl } from './url/route-key.js';
 import type { SiteRouteScope } from '../platform/types.js';
 import { routeInScope, validateRouteScope } from './url/route-scope.js';
-import { SOURCE_DOCUMENT_MAX_BYTES } from './source-document-policy.js';
+import { SOURCE_DOCUMENT_MAX_TOTAL_BYTES, sourceDocumentBudgetExceeded } from './source-document-policy.js';
 
 import { holdMobileRedirects, type MobileRedirect } from './mobile-redirect.js';
 import { SOURCE_OUTCOME_SCHEMA } from './diagnostics/schemas.js';
@@ -109,7 +109,8 @@ export function installSourceDocumentLoader(page: Page, loader: (url: string, ti
 async function readSourceResponse(route: Route, url: string, timeout: number, reuse = true): Promise<{response: DocumentResponse; rendered: RenderedResponse}> {
 	const supplied = await documentLoaders.get(route.request().frame().page())?.(url, timeout);
 	if (supplied) {
-		if (supplied.body.length > SOURCE_DOCUMENT_MAX_BYTES) throw new SourceNavigationError(`Source document exceeds document byte budget (${supplied.body.length} decoded bytes; limit ${SOURCE_DOCUMENT_MAX_BYTES})`); // failure-class: operational
+		const exceeded = sourceDocumentBudgetExceeded(supplied.body);
+		if (exceeded) throw new SourceNavigationError(exceeded); // failure-class: operational
 		return { rendered: supplied, response: { ...supplied, body: supplied.body.toString('utf8') } };
 	}
 	const cached = reuse && await takeSourceDocument(route.request().frame().page().context(), url, await route.request().allHeaders());
@@ -123,9 +124,12 @@ async function readSourceResponse(route: Route, url: string, timeout: number, re
 		// its bytes are never parsed or rendered, so the document byte budget does
 		// not apply. Binary bytes decoded as UTF-8 would also grow up to 3x.
 		if (status >= 200 && status < 300 && nonHtmlDocumentError(headers['content-type'])) return {rendered: {url, status, headers, body: Buffer.alloc(0)}, response: {url, status, headers: declared, body: ''}};
-		if (Number(headers['content-length'] ?? 0) > SOURCE_DOCUMENT_MAX_BYTES) throw new SourceNavigationError(`Source document exceeds document byte budget (${SOURCE_DOCUMENT_MAX_BYTES} bytes; Content-Length)`);
+		// Content-Length cannot tell markup from inline media, so it is held to the total ceiling only.
+		const declaredLength = Number(headers['content-length'] ?? 0);
+		if (declaredLength > SOURCE_DOCUMENT_MAX_TOTAL_BYTES) throw new SourceNavigationError(`Source document exceeds total byte ceiling (${declaredLength} bytes; Content-Length; limit ${SOURCE_DOCUMENT_MAX_TOTAL_BYTES})`); // failure-class: operational
 		const body = await acquired.body();
-		if (body.length > SOURCE_DOCUMENT_MAX_BYTES) throw new SourceNavigationError(`Source document exceeds document byte budget (${body.length} decoded bytes; limit ${SOURCE_DOCUMENT_MAX_BYTES})`);
+		const exceeded = sourceDocumentBudgetExceeded(body);
+		if (exceeded) throw new SourceNavigationError(exceeded); // failure-class: operational
 		if (reuse) await rememberSourceDocument(route.request().frame().page().context(), url, await route.request().allHeaders(), { url, status, headers, body });
 		return {rendered: {url, status, headers, body}, response: {url, status, headers: declared, body: body.toString('utf8')}};
 	} finally { await acquired.dispose(); }
@@ -224,7 +228,7 @@ export function validateExternalBoundary(outcome: ExternalBoundary, bytes: Buffe
 	const visited = new Set<string>();
 	let declaration: RedirectDeclaration | undefined;
 	for (const response of evidence.responses) {
-		if (response.url !== expected || visited.has(expected) || !sameHttpSite(safeTarget(response.url, false).href, evidence.requestedUrl) || !routeInScope(response.url, evidence.routeScope) || Buffer.byteLength(response.body) > SOURCE_DOCUMENT_MAX_BYTES) throw new Error('Invalid source redirect response chain');
+		if (response.url !== expected || visited.has(expected) || !sameHttpSite(safeTarget(response.url, false).href, evidence.requestedUrl) || !routeInScope(response.url, evidence.routeScope) || sourceDocumentBudgetExceeded(response.body)) throw new Error('Invalid source redirect response chain');
 		visited.add(expected);
 		declaration = documentRedirect(response);
 		if (!declaration) throw new Error('Source outcome lacks a redirect declaration');
@@ -257,8 +261,8 @@ export async function inspectSourceDocument(requestedUrl: string, acquire: (url:
 		const response = await acquire(current, remaining);
 		if (Date.now() > deadline) throw new SourceNavigationError('Source navigation time budget exhausted');
 		if (response.url !== current) throw new SourceNavigationError('Source response identity mismatch');
-		const bytes = Buffer.byteLength(response.body);
-		if (bytes > SOURCE_DOCUMENT_MAX_BYTES) throw new SourceNavigationError(`Source document exceeds document byte budget (${bytes} decoded bytes; limit ${SOURCE_DOCUMENT_MAX_BYTES})`);
+		const exceeded = sourceDocumentBudgetExceeded(response.body);
+		if (exceeded) throw new SourceNavigationError(exceeded); // failure-class: operational
 		const declaration = documentRedirect(response);
 		if (!declaration || declaration.reload) return {status: response.status, response, finalUrl, ...(declaration?.reload ? {reload: declaration} : {})};
 		responses.push(response);
