@@ -48,7 +48,9 @@ export function summarizeCapture( { outputDir }: Pick< CompletionConfig, 'output
 	const initialRefusals = new Set( plan.discoveryDiagnostics
 		.filter( row => row.code === ROUTE_OMITTED_BY_BUDGET || row.code === ROUTE_EXCLUDED_ACTION_URL )
 		.map( row => `${ row.code } ${ row.url }` ) );
-	const sampledOut = new Set( plan.discoveryDiagnostics.filter( row => row.code === ROUTE_OMITTED_BY_TEMPLATE_SAMPLING ).map( row => normalizedUrl( row.url ) ) );
+	// Template-sample refusals, by initial selection or by the linked frontier.
+	const sampledOut = new Set( [ ...plan.discoveryDiagnostics, ...screenshotResult.linkedPageCoverage?.diagnostics ?? [] ]
+		.filter( row => row.code === ROUTE_OMITTED_BY_TEMPLATE_SAMPLING ).map( row => normalizedUrl( row.url ) ) );
 	const linkedDiagnostics = ( screenshotResult.linkedPageCoverage?.diagnostics ?? [] ).filter( row =>
 		! initialRefusals.has( `${ row.code } ${ row.url }` ) &&
 		! ( ( row.code === ROUTE_OMITTED_BY_BUDGET || row.code === 'linked_page_budget_exhausted' ) && sampledOut.has( normalizedUrl( row.url ) ) ) );

@@ -53,7 +53,7 @@ interface FallbackInput {
  * Budget omissions land in `budgetHttp`; the returned result carries only the
  * escalations, so cluster receipts count only escalations.
  */
-async function acquireRemaining( { config, source, plan, pass, governors, budgetHttp }: FallbackInput, escalations: readonly EscalatedMember[] ) {
+async function acquireRemaining( { config, source, plan, pass, governors, budgetHttp }: FallbackInput, escalations: readonly EscalatedMember[], lateSampled: readonly RouteDiagnostic[] = [] ) {
 	const { outputDir, timeBudget } = config;
 	const { screenshotResult } = pass;
 	const { adapter } = source;
@@ -62,7 +62,8 @@ async function acquireRemaining( { config, source, plan, pass, governors, budget
 	const queue = new ManifestQueue( join( outputDir, 'screenshots', 'manifest.json' ) );
 	await queue.init();
 	const escalationIdentities = new Set( escalations.map( member => normalizedUrl( member.url ) ) );
-	const sampled = plan.discoveryDiagnostics.filter( row => row.code === ROUTE_OMITTED_BY_TEMPLATE_SAMPLING ).map( row => row.url );
+	const sampled = [ ...plan.discoveryDiagnostics, ...screenshotResult.linkedPageCoverage?.diagnostics ?? [], ...lateSampled ]
+		.filter( row => row.code === ROUTE_OMITTED_BY_TEMPLATE_SAMPLING ).map( row => row.url );
 	const timed = timeBudget ? [
 		...( screenshotResult.routeDiagnostics ?? [] ),
 		...( screenshotResult.linkedPageCoverage?.diagnostics ?? [] ),
@@ -100,6 +101,8 @@ export async function deriveTemplateRoutes( config: DerivationConfig, source: En
 	const budgetHttp: BudgetHttpAcquisition = { acquired: [], diagnostics: [] };
 	const fallback: FallbackInput = { config, source, plan, pass, governors, budgetHttp };
 	const report = plan.templateGrouping?.report;
+	// The template sample's browser routes: initial selection plus frontier-admitted seeds.
+	const browserSample = config.routeLimit === 'templates' ? new Set( [ ...plan.urls, ...screenshotResult.urls ].map( normalizedUrl ) ) : undefined;
 	const derived = ! governors.forOrigin( sourceUrl ).blockedClient && config.templateClusters && report
 		? await deriveTemplateClusterMembers( {
 				contentEntries: plan.contentEntries,
@@ -113,19 +116,23 @@ export async function deriveTemplateRoutes( config: DerivationConfig, source: En
 				allRoutes: config.allRoutes,
 				deadline: config.timeBudget?.abandonAt,
 				frontierUrls: screenshotResult.linkedPageCoverage?.requiredUrls ?? [],
-				...( config.routeLimit === 'templates' ? { browserSample: new Set( plan.urls.map( normalizedUrl ) ) } : {} ),
+				...( browserSample ? { browserSample } : {} ),
 				aliasUrls: new Set( plan.aliases.map( alias => normalizedUrl( alias.url ) ) ),
 				governors,
 				maxTotalBytes: config.maxTotalBytes,
 				resolveImageOriginal: adapter.resolveImageOriginal?.bind( adapter ),
 				acquisition: adapter.acquisition,
 				deferral,
-				acquireRemaining: escalations => acquireRemaining( fallback, escalations ),
+				acquireRemaining: ( escalations, lateSampled ) => acquireRemaining( fallback, escalations, lateSampled ),
 			} )
 		: undefined;
 	await deferral?.close();
-	const templateGroups = report?.frontier
-		? await recordTemplateSelection( outputDir, report, plan.urls, config.routeLimit )
+	// Frontier grouping can add groups and members after initial selection.
+	const members = report?.groups.flatMap( group => group.members ) ?? [];
+	const templateGroups = report && ( report.frontier || browserSample )
+		? await recordTemplateSelection( outputDir, report,
+			browserSample ? dedupeRouteInventory( [ ...plan.urls, ...members.filter( url => browserSample.has( normalizedUrl( url ) ) ) ] ) : plan.urls, config.routeLimit,
+			browserSample ? dedupeRouteInventory( members.filter( url => ! browserSample.has( normalizedUrl( url ) ) ) ) : undefined )
 		: plan.templateGroups;
 	if ( derived ) {
 		process.stderr.write(

@@ -86,7 +86,8 @@ export interface CaptureOptions {
 	 * default: 'all'. An explicit number or 'all' overrides default time admission;
 	 * an explicit `timeBudgetMs` still bounds the capture. Browser-only `'templates'`
 	 * selects the entrypoint, its navigation destinations, template representatives
-	 * and cluster verifiers, plus ungrouped routes. It has no global time budget.
+	 * and cluster verifiers, plus inventory routes that cannot be fingerprinted;
+	 * linked routes enter only as new group seeds. It has no global time budget.
 	 */
 	routeLimit?: RouteLimit;
 	/**

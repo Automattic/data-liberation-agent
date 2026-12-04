@@ -5,6 +5,7 @@
  *   probeLinkedRouteAliases  server-HTML canonical probes for linked candidates
  *   groupLinkedRoutes        bounded frontier template grouping (template clusters)
  *   prioritizePendingRoutes  pending-route order under time admission or clusters
+ *   templateSample           template-sample browser admission (routeLimit 'templates')
  *
  * Each hook records into the shared route plan: canonical aliases and their
  * diagnostics, and the cluster ranking groups a frontier round admitted.
@@ -15,13 +16,13 @@ import { safeFetch } from '../media-fetch/safe-fetch.js';
 import { probeCanonicalRouteAliases } from '../route-aliases.js';
 import type { ScreenshotOpts } from '../screenshot/types.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
-import { decide, frontierGroupingLimits as templateFrontierLimits, frontierRoundLimits, frontierRouteAllowance, rankTemplateClusterRoutes, templateClusterRankingGroups, TEMPLATE_DECISION_TABLE } from '../template-grouping/decisions.js';
+import { decide, frontierGroupingLimits as templateFrontierLimits, frontierRoundLimits, frontierRouteAllowance, rankTemplateClusterRoutes, templateClusterRankingGroups, templateSampleRefusal, TEMPLATE_DECISION_TABLE } from '../template-grouping/decisions.js';
 import { structuredMemberShape } from '../template-grouping/derivation.js';
 import type { BrowserPassConfig } from './config.js';
 import type { EntrySource } from './entry-source.js';
 import { canonicalAliasDiagnostic, type RoutePlan } from './route-plan.js';
 
-type LinkedRouteHooks = Pick< ScreenshotOpts, 'probeLinkedRouteAliases' | 'linkedCanonicalAliases' | 'limit' | 'groupLinkedRoutes' | 'prioritizePendingRoutes' >;
+type LinkedRouteHooks = Pick< ScreenshotOpts, 'probeLinkedRouteAliases' | 'linkedCanonicalAliases' | 'limit' | 'templateSample' | 'groupLinkedRoutes' | 'prioritizePendingRoutes' >;
 
 export function linkedRouteHooks( config: BrowserPassConfig, source: EntrySource, plan: RoutePlan, governors: SourceRequestGovernors ): LinkedRouteHooks {
 	const { sourceUrl, adapter, routeScope } = source;
@@ -41,8 +42,10 @@ export function linkedRouteHooks( config: BrowserPassConfig, source: EntrySource
 		},
 		...( plan.aliases.length ? { linkedCanonicalAliases: plan.aliases } : {} ),
 		// The same budget bounds linked-page admissions, so the frontier cannot
-		// push the total past it. A template sample spends every slot up front.
-		...( config.routeLimit !== undefined ? { limit: config.routeLimit === 'templates' ? plan.urls.length : config.routeLimit } : {} ),
+		// push the total past it. A template sample has no count: a linked route
+		// enters the browser only when it seeds a group frontier grouping admitted.
+		...( config.routeLimit === 'templates' ? { templateSample: templateSampleAdmission( plan, config.templateClusters ) }
+			: config.routeLimit !== undefined ? { limit: config.routeLimit } : {} ),
 		...frontierGrouping( config, source, plan, governors ),
 		...( config.timeBudget?.projectAdmission || config.templateClusters ? {
 			prioritizePendingRoutes: ( pending: string[] ) => {
@@ -53,6 +56,16 @@ export function linkedRouteHooks( config: BrowserPassConfig, source: EntrySource
 				return [ ...promotedRoutes, ...pending.filter( url => ! promotedRoutes.has( url ) ) ];
 			},
 		} : {} ),
+	};
+}
+
+/** Linked-route admission for `routeLimit: 'templates'`, against the groups as they grow. */
+function templateSampleAdmission( plan: RoutePlan, clusters: boolean ): ( url: string ) => string | undefined {
+	const browser = new Set( plan.urls.map( normalizedUrl ) );
+	return url => {
+		const refusal = templateSampleRefusal( url, plan.templateGrouping?.report?.groups ?? [], clusters ? plan.clusterRankingGroups : [], browser );
+		if ( refusal === undefined ) browser.add( normalizedUrl( url ) );
+		return refusal;
 	};
 }
 

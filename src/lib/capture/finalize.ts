@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import type { CaptureResult, UnresolvedAnchor } from '../capture.js';
 import { hasUncapturedProfiles, missingRoutes, withExportDroppedRoutes } from '../capture-usability.js';
 import { recordFinalWebsiteSize } from '../export-total-budget.js';
-import { ROUTE_OMITTED_BY_BUDGET } from '../route-budget.js';
+import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
 import { NON_DOCUMENT_URL } from '../screenshot/linked-frontier.js';
 import { writeSourceFindings } from '../source-findings.js';
 import { ROUTE_EXCLUDED_ACTION_URL } from '../url/action-url.js';
@@ -62,10 +62,10 @@ export async function finalizeCapture( config: CompletionConfig, source: EntrySo
 		finalSummary.routesFailed === 0 &&
 		! hasUncapturedProfiles( receipt.discoveryDiagnostics ) &&
 		! ( receipt.sourceProfile?.documentSelection?.routes ?? [] ).some( ( route: { missing?: string[] } ) => ( route.missing?.length ?? 0 ) > 0 ) &&
-		// Budget omission is the caller's scope choice, and neither an action URL
+		// Budget and template-sample omission are the caller's scope choice, and neither an action URL
 		// nor a non-document resource is a page (see `budgetOmittedRoutes`,
 		// `actionUrlExclusion`, `NON_DOCUMENT_URL`); links to them carry their own reason.
-		! linkedDiagnostics.some( row => row.code !== ROUTE_OMITTED_BY_BUDGET && row.code !== ROUTE_EXCLUDED_ACTION_URL && row.code !== NON_DOCUMENT_URL ) &&
+		! linkedDiagnostics.some( row => row.code !== ROUTE_OMITTED_BY_BUDGET && row.code !== ROUTE_OMITTED_BY_TEMPLATE_SAMPLING && row.code !== ROUTE_EXCLUDED_ACTION_URL && row.code !== NON_DOCUMENT_URL ) &&
 		unresolvedAnchors.every( ( anchor ) => anchor.reason !== 'target route was not captured' );
 	const result: CaptureResult = {
 		captureReceiptPath,

@@ -1,11 +1,12 @@
 import { documentRequestUrl, normalizedUrl } from '../url/route-key.js';
 import type { SiteRouteScope } from '../../platform/types.js';
 import { routeInScope, scopedRouteKey, validateRouteScope } from '../url/route-scope.js';
-import { ROUTE_OMITTED_BY_BUDGET, routeBudgetReason } from '../route-budget.js';
+import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, routeBudgetReason } from '../route-budget.js';
 import type { CanonicalRouteAlias } from '../route-aliases.js';
 import { actionUrlExclusion, platformRuntimeExclusion } from '../url/action-url.js';
 import { isNonDocumentUrl } from '../extraction/sitemap.js';
 import type { DiagnosticCode } from '../diagnostics/codes.js';
+import { onSiteOrigin } from './same-origin.js';
 
 /** A link target that names a resource, never a page: owned by media or resource acquisition, not route capture. */
 export const NON_DOCUMENT_URL = 'non_document_url' as const satisfies DiagnosticCode;
@@ -42,13 +43,15 @@ export class LinkedFrontier {
 	private readonly deadline: number;
 	private readonly routeIdentities = new Map<string, string>();
 	private readonly capturePageLimit?: number;
+	private readonly templateSample?: (url: string) => string | undefined;
 
-	constructor(limits: LinkedPageLimits & {capturePageLimit?: number} = {}, now = Date.now(), private readonly routeScope?: SiteRouteScope,
+	constructor(limits: LinkedPageLimits & {capturePageLimit?: number; templateSample?: (url: string) => string | undefined} = {}, now = Date.now(), private readonly routeScope?: SiteRouteScope,
 		/** Routes dropped before capture because their rel=canonical is another inventory route. */
 		private aliases: ReadonlyMap<string, string> = new Map(),
 		private aliasRecords: readonly CanonicalRouteAlias[] = [],
 		private readonly runtime?: { sourceUrl: string; runtimePaths?: readonly string[] }) {
 		this.capturePageLimit = limits.capturePageLimit;
+		this.templateSample = limits.templateSample;
 		if (routeScope) validateRouteScope(routeScope);
 		this.limits = {
 			maxPages: limits.maxPages ?? 256,
@@ -73,6 +76,9 @@ export class LinkedFrontier {
 			this.omit(runtime.url, runtime.code, runtime.reason);
 			return false;
 		}
+		// A scheme-only variant of a linked route (http:// of an https entry) is
+		// that route: key it on the entry origin so it never becomes a new page.
+		if (ownership === 'linked' && this.runtime) url = documentRequestUrl(onSiteOrigin(url, this.runtime.sourceUrl)?.href ?? url);
 		url = scopedRouteKey(url, this.routeScope);
 		// A link to a route whose server-HTML canonical is another inventory route
 		// counts as a link to that route: the capture holds its document, so the
@@ -106,6 +112,13 @@ export class LinkedFrontier {
 			this.omit(url, ROUTE_OMITTED_BY_BUDGET, routeBudgetReason(this.capturePageLimit));
 			return false;
 		}
+		// A template sample replaces the count: a linked route that does not seed
+		// its template group is intentionally left to derivation or HTTP acquisition.
+		const sampledOut = ownership === 'linked' ? this.templateSample?.(url) : undefined;
+		if (sampledOut !== undefined) {
+			this.omit(url, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, sampledOut);
+			return false;
+		}
 		// Adapter inventory is already discovered and an alias continues an
 		// admitted route; only linked discovery spends the frontier's own limits.
 		const reason = ownership !== 'linked' ? undefined :
@@ -120,7 +133,7 @@ export class LinkedFrontier {
 		// work already admitted. Its old omission is no longer true.
 		for (let i = this.diagnostics.length - 1; i >= 0; i--) {
 			const row = this.diagnostics[i]!;
-			if (row.url === url && (row.code === 'linked_page_budget_exhausted' || row.code === ROUTE_OMITTED_BY_BUDGET)) this.diagnostics.splice(i, 1);
+			if (row.url === url && (row.code === 'linked_page_budget_exhausted' || row.code === ROUTE_OMITTED_BY_BUDGET || row.code === ROUTE_OMITTED_BY_TEMPLATE_SAMPLING)) this.diagnostics.splice(i, 1);
 		}
 		this.routeIdentities.set(normalizedUrl(url), url);
 		this.depths.set(url, depth);

@@ -21,7 +21,7 @@ import { extractNavigationLandmarkLinks } from '../html-extract/index.js';
 import { probeCanonicalRouteAliases, ROUTE_ALIAS_CANONICAL, type CanonicalRouteAlias } from '../route-aliases.js';
 import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, routeBudgetReason, selectRouteBudget } from '../route-budget.js';
 import { SOURCE_REQUEST_GOVERNOR_DEFAULTS, type SourceRequestGovernors } from '../source-request-governor.js';
-import { rankTemplateClusterRoutes, selectTemplateSample, templateClusterRankingGroups } from '../template-grouping/decisions.js';
+import { rankTemplateClusterRoutes, selectTemplateSample, templateClusterRankingGroups, TEMPLATE_SAMPLE_OMISSION } from '../template-grouping/decisions.js';
 import { groupInventoryTemplates, recordTemplateSelection, structuredMemberShape } from '../template-grouping/derivation.js';
 import { actionUrlExclusion, platformRuntimeExclusion } from '../url/action-url.js';
 import { documentRequestUrl, normalizedUrl } from '../url/route-key.js';
@@ -178,7 +178,7 @@ export async function selectRoutes( config: RoutePlanConfig, source: EntrySource
 		// Request identity, as the linked frontier records it, so a link to an
 		// omitted route is the same diagnostic rather than a second one.
 		...omitted.map( url => routeLimit === 'templates'
-			? { code: ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, url: documentRequestUrl( url ), reason: 'Not selected for browser capture by the template sample' }
+			? { code: ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, url: documentRequestUrl( url ), reason: TEMPLATE_SAMPLE_OMISSION.member }
 			: { code: ROUTE_OMITTED_BY_BUDGET, url: documentRequestUrl( url ), reason: routeBudgetReason( routeLimit! ) } ),
 	];
 	if ( omitted.length ) process.stderr.write( `[capture] route budget ${ routeLimit }: capturing ${ urls.length } of ${ urls.length + omitted.length } routes\n` );

@@ -106,11 +106,12 @@ function linkedAliasMap( aliases?: readonly import('../route-aliases.js').Canoni
 }
 
 /** Build linked admission alongside route admission from the same capture window. */
-export function createLinkedFrontier( opts: Pick< RouteInventoryConfig & SourceAccessConfig, 'linkedPages' | 'limit' | 'routeScope' | 'linkedCanonicalAliases' | 'primaryUrl' | 'runtimePaths' | 'timeBudget' >, startTime: number ): LinkedFrontier | undefined {
+export function createLinkedFrontier( opts: Pick< RouteInventoryConfig & SourceAccessConfig, 'linkedPages' | 'limit' | 'templateSample' | 'routeScope' | 'linkedCanonicalAliases' | 'primaryUrl' | 'runtimePaths' | 'timeBudget' >, startTime: number ): LinkedFrontier | undefined {
 	return opts.linkedPages ? new LinkedFrontier( {
 		...opts.linkedPages,
 		timeoutMs: opts.linkedPages.timeoutMs ?? ( opts.timeBudget ? Math.max( 0, opts.timeBudget.admitUntil - startTime ) : undefined ),
 		capturePageLimit: opts.limit !== undefined && opts.limit >= 0 ? opts.limit : undefined,
+		...( opts.templateSample ? { templateSample: opts.templateSample } : {} ),
 	}, startTime, opts.routeScope, linkedAliasMap( opts.linkedCanonicalAliases ), opts.linkedCanonicalAliases ?? [],
 		opts.primaryUrl ? { sourceUrl: opts.primaryUrl, runtimePaths: opts.runtimePaths } : undefined ) : undefined;
 }

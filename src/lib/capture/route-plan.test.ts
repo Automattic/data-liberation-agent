@@ -3,12 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { defaultAdapter } from '../../adapters/default/index.js';
-import { ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
+import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
+import { createLinkedFrontier } from '../screenshot/route-inventory.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
 import { TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
-import { TEMPLATE_GROUPING_LIMITS } from '../template-grouping/decisions.js';
+import { TEMPLATE_GROUPING_LIMITS, TEMPLATE_SAMPLE_OMISSION, templateClusterRankingGroups } from '../template-grouping/decisions.js';
 import { groupInventoryTemplates } from '../template-grouping/derivation.js';
 import { captureRunConfig } from './config.js';
+import { linkedRouteHooks } from './linked-routes.js';
 import { selectRoutes } from './route-plan.js';
 
 vi.mock( '../template-grouping/derivation.js', async importOriginal => ( {
@@ -16,20 +18,21 @@ vi.mock( '../template-grouping/derivation.js', async importOriginal => ( {
 	groupInventoryTemplates: vi.fn(),
 } ) );
 
-it( 'samples every template without filling unused browser slots or dropping unknown routes', async () => {
-	const sourceUrl = 'https://example.com/';
-	const urls = ( ...paths: string[] ) => paths.map( path => sourceUrl + path );
+const sourceUrl = 'https://example.com/';
+const urls = ( ...paths: string[] ) => paths.map( path => sourceUrl + path );
+const group = ( members: string[], index: number ) => ( {
+	id: `group-${ index }`, key: `${ index }`, representative: members[ 0 ]!, members, size: members.length, skeleton: '',
+	divergence: { pageStyles: null, stylesheets: '', scripts: '', inlineScripts: false, forms: [], controls: [], embeds: [] },
+} );
+
+async function templatePlan( run: ( plan: Awaited< ReturnType< typeof selectRoutes > >, config: Awaited< ReturnType< typeof captureRunConfig > > ) => void ) {
 	const inventory = urls( '', 'nav', 'a1', 'a2', 'a3', 'b1', 'b2', 'b3', 'single', 'unknown' );
-	const groups = [ urls( 'a1', 'a2', 'a3', 'nav' ), urls( 'b1', 'b2', 'b3' ), urls( 'single' ), urls( '' ) ].map( ( members, index ) => ( {
-		id: `group-${ index }`, key: `${ index }`, representative: members[ 0 ]!, members, size: members.length, skeleton: '',
-		divergence: { pageStyles: null, stylesheets: '', scripts: '', inlineScripts: false, forms: [], controls: [], embeds: [] },
-	} ) );
 	vi.mocked( groupInventoryTemplates ).mockResolvedValue( {
 		report: {
 			schema: TEMPLATE_GROUPS_SCHEMA, sourceUrl, limits: TEMPLATE_GROUPING_LIMITS,
 			fingerprint: { version: 1, maxSkeletonDepth: 6 }, throttle: { events: 0 },
 			coverage: { routes: 10, fingerprinted: 9, unfingerprinted: 1, groups: 4, singletons: 2 },
-			groups,
+			groups: [ urls( 'a1', 'a2', 'a3', 'nav' ), urls( 'b1', 'b2', 'b3' ), urls( 'single' ), urls( '' ) ].map( group ),
 			unfingerprinted: [ { url: sourceUrl + 'unknown', reason: 'redirected' } ],
 		},
 	} );
@@ -42,14 +45,51 @@ it( 'samples every template without filling unused browser slots or dropping unk
 		}, {
 			inventoryUrls: inventory, prunedInventoryUrls: inventory, aliases: [], contentEntries: [], diagnostics: [],
 		}, new SourceRequestGovernors() );
-		expect( config.browser.timeBudget ).toBeUndefined();
 		expect( groupInventoryTemplates ).toHaveBeenCalledWith( expect.objectContaining( { urls: inventory, wholeInventory: true } ) );
-		expect( plan.urls ).toEqual( urls( '', 'nav', 'a1', 'a2', 'b1', 'b2', 'single', 'unknown' ) );
-		const omitted = urls( 'a3', 'b3' );
-		expect( plan.templateGroups?.selection ).toEqual( { mode: 'templates', groupsRepresented: 4, groupsOmitted: 0, browserOmittedUrls: omitted } );
-		expect( plan.discoveryDiagnostics.map( ( { code, url } ) => [ code, url ] ) ).toEqual( omitted.map( url => [ ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, url ] ) );
-		expect( plan.provenance.captureOptions.routeLimit ).toBe( 'templates' );
+		run( plan, config );
 	} finally {
 		rmSync( outputDir, { recursive: true, force: true } );
 	}
+}
+
+it( 'samples every template without filling unused browser slots or dropping unknown routes', async () => {
+	await templatePlan( ( plan, config ) => {
+		expect( config.browser.timeBudget ).toBeUndefined();
+		expect( plan.urls ).toEqual( urls( '', 'nav', 'a1', 'a2', 'b1', 'b2', 'single', 'unknown' ) );
+		const omitted = urls( 'a3', 'b3' );
+		expect( plan.templateGroups?.selection ).toEqual( { mode: 'templates', groupsRepresented: 4, groupsOmitted: 0, browserOmittedUrls: omitted } );
+		expect( plan.discoveryDiagnostics.map( ( { code, url, reason } ) => [ code, url, reason ] ) ).toEqual( omitted.map( url => [ ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, url, TEMPLATE_SAMPLE_OMISSION.member ] ) );
+		expect( plan.provenance.captureOptions?.routeLimit ).toBe( 'templates' );
+	} );
+} );
+
+it( 'admits linked routes only as new template seeds, collapsing scheme-only duplicates', async () => {
+	await templatePlan( ( plan, config ) => {
+		const hooks = linkedRouteHooks( config.browser, {
+			sourceUrl, adapter: defaultAdapter, entryHtml: '', detection: { platform: 'unknown', confidence: 'low', signals: [] }, scopeDiagnostics: [],
+		}, plan, new SourceRequestGovernors() );
+		// No route count: the sample, not a slot total, decides linked admission.
+		expect( hooks.limit ).toBeUndefined();
+		const frontier = createLinkedFrontier( { linkedPages: config.browser.linkedPages, limit: hooks.limit, templateSample: hooks.templateSample, primaryUrl: sourceUrl }, Date.now() )!;
+		for ( const url of plan.urls ) expect( frontier.admit( url, 0, Date.now(), 'inventory' ) ).toBe( true );
+		// Frontier grouping found a new template while the browser pass ran.
+		const report = plan.templateGrouping!.report!;
+		report.groups.push( group( urls( 'c1', 'c2', 'c3' ), report.groups.length ) );
+		plan.clusterRankingGroups = templateClusterRankingGroups( report.groups );
+		const admitted = [ 'a3', 'c1', 'c2', 'c3', 'elsewhere' ].filter( path => frontier.admit( sourceUrl + path, 1 ) );
+		// The new group renders its representative and verification member only.
+		expect( admitted ).toEqual( [ 'c1', 'c2' ] );
+		// An http:// copy of a captured or sampled-out route is that route, not a new page.
+		expect( frontier.admit( 'http://example.com/', 1 ) ).toBe( false );
+		expect( frontier.admit( 'http://example.com/b3', 1 ) ).toBe( false );
+		const { diagnostics, requiredUrls } = frontier.coverage();
+		expect( requiredUrls.filter( url => url.startsWith( 'http:' ) ) ).toEqual( [] );
+		expect( diagnostics.map( ( { code, url, reason } ) => [ code, url, reason ] ) ).toEqual( [
+			[ ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, sourceUrl + 'a3', TEMPLATE_SAMPLE_OMISSION.member ],
+			[ ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, sourceUrl + 'c3', TEMPLATE_SAMPLE_OMISSION.member ],
+			[ ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, sourceUrl + 'elsewhere', TEMPLATE_SAMPLE_OMISSION.ungrouped ],
+			[ ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, sourceUrl + 'b3', TEMPLATE_SAMPLE_OMISSION.member ],
+		] );
+		expect( diagnostics.some( row => row.code === ROUTE_OMITTED_BY_BUDGET ) ).toBe( false );
+	} );
 } );

@@ -45,7 +45,7 @@ it.each([
 	{routeLimit: undefined, admitted: 256},
 ])('linked discovery with routeLimit=$routeLimit admits $admitted of 300 linked routes', async ({routeLimit, admitted}) => {
 	const {startedAt, browser} = await captureRunConfig({url: 'https://source.test/', outputDir: '/tmp/unused', routeLimit});
-	const frontier = createLinkedFrontier({linkedPages: browser.linkedPages, limit: browser.routeLimit, timeBudget: browser.timeBudget}, startedAt)!;
+	const frontier = createLinkedFrontier({linkedPages: browser.linkedPages, limit: typeof browser.routeLimit === 'number' ? browser.routeLimit : undefined, timeBudget: browser.timeBudget}, startedAt)!;
 	const results = Array.from({length: 300}, (_, i) => frontier.admit(`https://source.test/post-${i}/`, 1, startedAt));
 	expect(results.filter(Boolean)).toHaveLength(admitted);
 	expect(frontier.coverage().diagnostics).toHaveLength(300 - admitted);

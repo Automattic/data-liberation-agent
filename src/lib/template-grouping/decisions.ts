@@ -506,6 +506,41 @@ export function selectTemplateSample(
 	return { selected, omitted };
 }
 
+/** Reasons a template sample records with `route_omitted_by_template_sampling`. */
+export const TEMPLATE_SAMPLE_OMISSION = {
+	member: 'Template group member not selected for browser capture by the template sample',
+	ungrouped: 'Linked route was not template-grouped during browser capture; post-capture grouping, derivation or governed HTTP acquisition owns it',
+} as const;
+
+/**
+ * Browser admission of a linked route under template sampling: the omission
+ * reason, or undefined to render it. A route enters the browser only as the
+ * representative of its group or sub-cluster, or as the verification member of
+ * a cluster no other browser member verifies yet. `browser` holds the
+ * normalized identities already rendered or admitted.
+ */
+export function templateSampleRefusal(
+	url: string,
+	groups: readonly Pick< GroupShape, 'representative' | 'members' >[],
+	clusters: readonly Pick< GroupShape, 'representative' | 'members' >[],
+	browser: ReadonlySet< string >,
+): string | undefined {
+	const key = normalizedUrl( url );
+	if ( browser.has( key ) ) return undefined;
+	const holds = ( unit: Pick< GroupShape, 'members' > ) => unit.members.some( member => normalizedUrl( member ) === key );
+	const owner = groups.find( holds );
+	if ( ! owner ) return TEMPLATE_SAMPLE_OMISSION.ungrouped;
+	if ( normalizedUrl( owner.representative ) === key ) return undefined;
+	for ( const cluster of clusters.filter( holds ) ) {
+		const representative = normalizedUrl( cluster.representative );
+		if ( representative === key ) return undefined;
+		const verified = cluster.members.some( member => normalizedUrl( member ) !== representative && browser.has( normalizedUrl( member ) ) );
+		const verifier = templateVerificationMember( cluster.members, cluster.representative );
+		if ( ! verified && verifier && normalizedUrl( verifier ) === key ) return undefined;
+	}
+	return TEMPLATE_SAMPLE_OMISSION.member;
+}
+
 export interface TemplateGroupsSelection {
 	mode: 'template-coverage' | 'discovery-order' | 'templates';
 	/** Numeric route budget, entrypoint included; null when there is no fixed count. */

@@ -42,6 +42,12 @@ export interface RouteInventoryConfig {
 	types?: UrlType[];
 	/** Route budget for the whole capture: initial routes and linked admissions together. */
 	limit?: number;
+	/**
+	 * Template-sample admission for linked routes (`routeLimit: 'templates'`):
+	 * the omission reason for a route that does not seed its template group, or
+	 * undefined to capture it. Refusals record `route_omitted_by_template_sampling`.
+	 */
+	templateSample?: ( url: string ) => string | undefined;
 	/** Expand rendered same-origin links through the normal capture queue. */
 	linkedPages?: import('./linked-frontier.js').LinkedPageLimits;
 	/** Routes whose rel=canonical is another inventory route; links to them count as links to that route. */

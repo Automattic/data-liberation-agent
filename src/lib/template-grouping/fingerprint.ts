@@ -7,6 +7,7 @@ import type { SiteRouteScope } from '../../platform/types.js';
 import { mapPool } from '../concurrency.js';
 import { BodyTooLargeError, safeFetch, type SafeFetchResult } from '../media-fetch/safe-fetch.js';
 import { isRouteDrift } from '../screenshot/document-integrity.js';
+import { onSiteOrigin } from '../screenshot/same-origin.js';
 import { SourceRequestGovernor, type SourceRequestGovernors } from '../source-request-governor.js';
 import { spreadSample } from '../route-budget.js';
 import { probeCanonicalRouteAliases, type CanonicalRouteAlias } from '../route-aliases.js';
@@ -20,6 +21,9 @@ import { TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
  * Fetches server HTML within the grouping limits, computes a structural
  * fingerprint of each document, and groups routes that share one. A source
  * throttle stops new fingerprint fetches; already started fetches do not retry.
+ * A redirect that only changes scheme or host alias on the same HTTP site (for
+ * example https://site/a -> http://site/a/) still serves the route's own document, so it is
+ * fingerprinted rather than reported `redirected`.
  * Each group has a representative: its first member in discovery order. The
  * report is evidence for route selection (`routeSelection:
  * 'template-coverage'`); nothing in the website artifact depends on it.
@@ -383,7 +387,9 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 		if ( input.canonicalAliasInventory ) responses.set( url, response );
 		bytes += response.body.length;
 		const contentType = response.headers.get( 'content-type' ) ?? '';
-		const verdict = decide( TEMPLATE_DECISION_TABLE.grouping.routeResponse, { status: response.status, contentType, drifted: isRouteDrift( response.finalUrl, url ) } ).outcome;
+		// Keyed on the requested origin, so a scheme-only redirect is neither drift nor another template.
+		const documentUrl = onSiteOrigin( response.finalUrl, url )?.href ?? response.finalUrl;
+		const verdict = decide( TEMPLATE_DECISION_TABLE.grouping.routeResponse, { status: response.status, contentType, drifted: isRouteDrift( documentUrl, url ) } ).outcome;
 		if ( verdict !== 'fingerprint' ) return { reason: verdict, ...( verdict === 'http_status' ? { httpStatus: response.status } : {} ) };
 		try {
 			const charset = /charset\s*=\s*["']?([^;\s"']+)/i.exec( contentType )?.[ 1 ] ?? 'utf-8';
@@ -394,7 +400,7 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 				decoder = new TextDecoder( 'utf-8' );
 			}
 			const html = decoder.decode( response.body );
-			const fingerprint = templateFingerprint( html, response.finalUrl, input.styleNormalization, input.templateIdentity, input.runtimeStateClasses );
+			const fingerprint = templateFingerprint( html, documentUrl, input.styleNormalization, input.templateIdentity, input.runtimeStateClasses );
 			completedFingerprints++;
 			return { fingerprint };
 		} catch {

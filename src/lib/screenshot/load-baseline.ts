@@ -153,7 +153,9 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 			// Evidence only: a body that cannot be read leaves adapters on their live-DOM path.
 			serverHtml = await Promise.resolve().then( () => response?.text() ).catch( orElse( undefined ) );
 			sourcePolicy = cleanupPolicyForResponse(args.cleanupPolicy ?? cleanupPolicy(), response, serverHtml ?? '');
-			if ( serverHtml ) for ( const link of sameOriginPageAnchors( resolveDocumentReferences( serverHtml, navigationUrl ), navigationUrl ) ) args.serverLinks.add( link );
+			// Links resolve against the delivered document but are keyed on the requested
+			// route's origin: a scheme-only redirect must not mint http:// copies of routes.
+			if ( serverHtml ) for ( const link of sameOriginPageAnchors( resolveDocumentReferences( serverHtml, navigationUrl ), url ) ) args.serverLinks.add( link );
 			navigated = true;
 			break;
 		} catch ( err ) {
