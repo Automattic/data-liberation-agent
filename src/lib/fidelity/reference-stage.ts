@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { findAdapter } from '../../adapters/index.js';
 import { launchChromium } from '../browser-kit/browser-kit.js';
 import { installProbeIntrinsics } from '../browser-kit/probe-intrinsics.js';
+import { SOURCE_CONTEXT_POLICY } from '../browser-kit/source-identity.js';
 import { installSourceDocumentLoader } from '../source-navigation.js';
 import { recordSourceMotion } from '../screenshot/motion-hold.js';
 import { createReferenceCollector, readReferenceArtifact, type ReferenceHandoff } from './reference.js';
@@ -41,7 +42,7 @@ async function runStage( directory: string, state: ReferenceHandoff, dependencie
 		for ( const job of state.jobs ) {
 			// Aliased or withdrawn after capture observed it: no declared cell remains.
 			if ( ! state.cells.some( cell => cell.sourceUrl === job.url && cell.profile === job.device ) ) continue;
-			const context = await browser.newContext();
+			const context = await browser.newContext( SOURCE_CONTEXT_POLICY );
 			try {
 				await installProbeIntrinsics( context );
 				const page = await context.newPage();

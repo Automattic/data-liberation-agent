@@ -5,6 +5,7 @@ import type { HttpAcquisitionProfile } from '../platform/acquisition.js';
 import type { acquireHttpDocuments } from './http-acquisition.js';
 import type { CaptureProgress } from './capture.js';
 import { withTimeout } from './concurrency.js';
+import { SOURCE_CONTEXT_POLICY } from './browser-kit/source-identity.js';
 import { assertPublicHttpUrl } from './media-fetch/safe-fetch.js';
 import { observeRuntimeRegions } from './runtime-regions.js';
 import { stageRuntimeRegions, type RuntimeRegionAttachment } from './embedded-documents.js';
@@ -29,7 +30,7 @@ export async function observeHttpCaptureRegions( options: {
 			const variant = options.profile.variants.find( candidate => candidate.id === document.variant )!;
 			const context = await withTimeout( browser.newContext( {
 				viewport: { width: document.variant === options.roles.mobile ? 390 : 1440, height: 900 },
-				userAgent: new Headers( variant.headers ).get( 'user-agent' ) ?? undefined, serviceWorkers: 'block',
+				userAgent: new Headers( variant.headers ).get( 'user-agent' ) ?? undefined, ...SOURCE_CONTEXT_POLICY, serviceWorkers: 'block',
 			} ), 10_000, 'runtime context create', late => { void late.close().catch( () => {} ); } );
 			try {
 				const observation = await withTimeout( ( async () => {

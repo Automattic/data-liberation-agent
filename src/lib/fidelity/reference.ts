@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rename
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { BrowserContext, Page, Request, Response } from 'playwright';
 import { installProbeIntrinsics } from '../browser-kit/probe-intrinsics.js';
+import { SOURCE_CONTEXT_POLICY } from '../browser-kit/source-identity.js';
 import { PNG } from 'pngjs';
 import { load } from 'cheerio';
 import { observePage, routeSourceMap } from './check.js';
@@ -349,7 +350,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							const storageState = await sourceContext.storageState();
 							if ( stopped ) return entry;
 							const referenceContext = own( await browser.newContext( { ...identity, viewport: { width: viewport, height: 900 },
-								storageState, ignoreHTTPSErrors: true,
+								storageState, ignoreHTTPSErrors: true, ...SOURCE_CONTEXT_POLICY,
 							} ) );
 							ownedResource = referenceContext;
 							if ( stopped ) return entry;
