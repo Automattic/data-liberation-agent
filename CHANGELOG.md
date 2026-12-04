@@ -15,6 +15,13 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.46.11] - 2026-12-04
+
+### Fixed
+- give the entry document read the navigation budget
+- write inline data: images as content-addressed media files
+- measure document admission by markup, not inline data: payloads
+
 ## [0.46.10] - 2026-12-04
 
 ### Changed
