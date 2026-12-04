@@ -1611,13 +1611,14 @@ describe( 'exportWebsiteCapture', () => {
 	};
 
 	it( 'ships only a re-parented component once per viewport and collapses the rest of the page', () => {
-		// The phone layout moves one form field into its own row. Everything else,
-		// the header included, is the same component tree on both sides.
+		// The phone layout moves one form field into a differently built wrapper.
+		// Everything else, the header included, is the same component tree on
+		// both sides.
 		const header = '<header id="comp-header"><nav><a href="#about">About</a></nav></header>';
 		const section = '<section id="about"><h2>About</h2></section>';
 		const { receipt, $ } = exportDualCapture(
 			header + section + '<form id="comp-form"><div class="grid"><div class="cell"><label for="field-a">A</label><input id="field-a"></div><div class="cell"><input id="field-b" aria-describedby="hint-b"><span id="hint-b">Hint</span></div></div></form>',
-			header + section + '<form id="comp-form"><div class="grid"><div class="cell"><label for="field-a">A</label><input id="field-a"></div></div><div class="grid"><div class="cell"><input id="field-b" aria-describedby="hint-b"><span id="hint-b">Hint</span></div></div></form>'
+			header + section + '<form id="comp-form"><div class="grid"><div class="cell"><label for="field-a">A</label><input id="field-a"></div></div><div class="stack"><div class="cell"><input id="field-b" aria-describedby="hint-b"><span id="hint-b">Hint</span></div></div></form>'
 		);
 		expect( receipt.routes[ 0 ].responsiveVariants ).toMatchObject( { variants: 1, outcome: 'collapsed-identity-subset', divergedComponents: 1 } );
 		expect( $( '.data-blocks-engine-capture-mobile-document' ) ).toHaveLength( 0 );
@@ -1629,7 +1630,7 @@ describe( 'exportWebsiteCapture', () => {
 		expect( $( '#comp-form.data-blocks-engine-capture-desktop-only .grid' ) ).toHaveLength( 1 );
 		const phone = $( '#comp-form--data-blocks-engine-capture-mobile.data-blocks-engine-capture-mobile-only' );
 		expect( phone ).toHaveLength( 1 );
-		expect( phone.find( '.grid' ) ).toHaveLength( 2 );
+		expect( phone.find( '.grid, .stack' ) ).toHaveLength( 2 );
 		expect( phone.find( 'label' ).attr( 'for' ) ).toBe( 'field-a--data-blocks-engine-capture-mobile' );
 		expect( phone.find( '#field-b--data-blocks-engine-capture-mobile' ).attr( 'aria-describedby' ) ).toBe( 'hint-b--data-blocks-engine-capture-mobile' );
 		expect( $( '#comp-form' ).next().is( phone ) ).toBe( true );
@@ -1641,7 +1642,7 @@ describe( 'exportWebsiteCapture', () => {
 		// Renaming the phone copy would move the target a link points at.
 		const { receipt } = exportDualCapture(
 			'<nav><a href="#field-b">Jump</a></nav><form id="comp-form"><div class="grid"><div class="cell"><input id="field-a"></div><div class="cell"><input id="field-b"></div></div></form>',
-			'<nav><a href="#field-b">Jump</a></nav><form id="comp-form"><div class="grid"><div class="cell"><input id="field-a"></div></div><div class="grid"><div class="cell"><input id="field-b"></div></div></form>'
+			'<nav><a href="#field-b">Jump</a></nav><form id="comp-form"><div class="grid"><div class="cell"><input id="field-a"></div></div><div class="stack"><div class="cell"><input id="field-b"></div></div></form>'
 		);
 		expect( receipt.routes[ 0 ].responsiveVariants.outcome ).toBe( 'dual-structural' );
 	} );

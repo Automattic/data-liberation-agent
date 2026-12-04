@@ -9,6 +9,7 @@ import selectorParser from 'postcss-selector-parser';
 import type { AnyNode, Element } from 'domhandler';
 import { escapeHtmlAttr } from './html-escape.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
+import { positionalSelectorPath } from './positional-selector.js';
 import { appendScrollDrivenAnimations } from './scroll-driven-animations.js';
 import { cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './css-scope.js';
 import { FLUID_RULES_STYLE_ATTRIBUTE } from './screenshot/fluid-capture.js';
@@ -1032,6 +1033,70 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 			.filter( ( id ) => shared( id ) )
 			.sort()
 			.join( ' ' );
+	// Identical id-less row wrappers that group the same cells differently per
+	// viewport (two fields per desktop row, one per phone row) are layout, not
+	// re-parenting. The finer rows nest inside the coarser ones and each side's
+	// extra wrappers lose their box at the other side of the switch, so the
+	// cells, and the controls inside them, ship once.
+	const regroupRows = ( desktopRows: Element[], mobileRows: Element[], path: string ): boolean => {
+		const rows = [ ...desktopRows, ...mobileRows ];
+		const shell = ( row: Element ) => JSON.stringify( [ row.tagName, row.attribs.class ?? '', row.attribs.style ?? '' ] );
+		if ( rows.length < 3 || rows.some( row => identityOf( row ) || shell( row ) !== shell( rows[ 0 ] as Element ) ) ) return false;
+		const cellsOf = ( $: cheerio.CheerioAPI, list: Element[] ) => list.map( row => $( row ).children().toArray() );
+		const desktopGroups = cellsOf( $d, desktopRows ), mobileGroups = cellsOf( $m, mobileRows );
+		const desktopCells = desktopGroups.flat(), mobileCells = mobileGroups.flat();
+		if ( desktopCells.length !== mobileCells.length || ! desktopCells.every( ( cell, index ) => {
+			const other = mobileCells[ index ] as Element;
+			return cell.tagName === other.tagName && ! UNRENDERED_TAGS.has( cell.tagName ) && ! identityOf( cell ) && ! identityOf( other ) &&
+				! $d( cell ).find( `.${ RESPONSIVE_MOBILE_ONLY_CLASS }` ).length && sharedIdsIn( $d, cell ) === sharedIdsIn( $m, other ) &&
+				$d( cell ).find( '*' ).toArray().every( node => ! identityOf( node ) || shared( identityOf( node )! ) ) &&
+				$m( other ).find( '*' ).toArray().every( node => ! identityOf( node ) || shared( identityOf( node )! ) );
+		} ) ) return false;
+		const ends = ( groups: Element[][] ) => groups.map( ( _group, index ) => groups.slice( 0, index + 1 ).flat().length );
+		const desktopEnds = ends( desktopGroups ), mobileEnds = ends( mobileGroups );
+		const mobileFiner = desktopEnds.every( end => mobileEnds.includes( end ) );
+		if ( desktopEnds.length === mobileEnds.length || ! ( mobileFiner || mobileEnds.every( end => desktopEnds.includes( end ) ) ) ) return false;
+		const [ coarseEnds, fineEnds ] = mobileFiner ? [ desktopEnds, mobileEnds ] : [ mobileEnds, desktopEnds ];
+		const outer = mobileFiner ? RESPONSIVE_DESKTOP_GROUP_CLASS : RESPONSIVE_MOBILE_GROUP_CLASS;
+		const inner = mobileFiner ? RESPONSIVE_MOBILE_GROUP_CLASS : RESPONSIVE_DESKTOP_GROUP_CLASS;
+		// The phone shell takes the phone capture's node-id namespace.
+		const phoneShell = ( row: Element ) => {
+			const copy = $d( `<${ row.tagName }>` ).attr( row.attribs );
+			if ( row.attribs[ NODE_ID_ATTRIBUTE ] ) copy.attr( NODE_ID_ATTRIBUTE, `mobile:${ row.attribs[ NODE_ID_ATTRIBUTE ] }` );
+			return copy;
+		};
+		// Captured interactions address desktop nodes by position; nesting moves
+		// them, so each keeps its capture address like an inserted phone subtree.
+		const body = $d( 'body' ).get( 0 )!;
+		const moved = mobileFiner ? desktopCells : desktopRows;
+		for ( const node of [ ...moved, ...moved.flatMap( root => $d( root ).find( '*' ).toArray() ) ] ) {
+			if ( ! node.attribs.id ) node.attribs[ 'data-blocks-engine-capture-source-selector' ] = positionalSelectorPath( node, { stop: body, prefix: 'body > ', index: 'if-repeated' } );
+		}
+		let start = 0;
+		coarseEnds.forEach( ( end, index ) => {
+			const fine = fineEnds.filter( fineEnd => fineEnd > start && fineEnd <= end ).map( fineEnd => fineEnds.indexOf( fineEnd ) );
+			start = end;
+			if ( fine.length === 1 ) return;
+			if ( mobileFiner ) {
+				const row = $d( desktopRows[ index ] as Element ).addClass( outer );
+				for ( const rowIndex of fine ) {
+					const cells = mobileGroups[ rowIndex ]!.map( cell => desktopCells[ mobileCells.indexOf( cell ) ] as Element );
+					row.append( phoneShell( mobileRows[ rowIndex ] as Element ).addClass( inner ).append( cells ) );
+				}
+			} else {
+				const group = phoneShell( mobileRows[ index ] as Element ).addClass( outer );
+				$d( desktopRows[ fine[ 0 ]! ] as Element ).before( group );
+				for ( const rowIndex of fine ) group.append( $d( desktopRows[ rowIndex ] as Element ).addClass( inner ) );
+			}
+		} );
+		const contents = ( name: string ) => `.${ name }{display:contents!important}`;
+		if ( ! state.desktopRules.includes( contents( RESPONSIVE_MOBILE_GROUP_CLASS ) ) ) {
+			state.desktopRules.push( contents( RESPONSIVE_MOBILE_GROUP_CLASS ) );
+			state.mobileRules.push( contents( RESPONSIVE_DESKTOP_GROUP_CLASS ) );
+		}
+		desktopCells.forEach( ( cell, index ) => projectPair( $d( cell ), $m( mobileCells[ index ] as Element ), `${ path }/${ index }` ) );
+		return true;
+	};
 	return (
 		d: cheerio.Cheerio< Element >,
 		m: cheerio.Cheerio< Element >,
@@ -1049,6 +1114,7 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 		// Mobile-only elements already placed in the desktop tree are islands, not counterparts.
 		const desktopChildren = d.children().toArray().filter( paired( $d ) ).filter( child => ! $d( child ).hasClass( RESPONSIVE_MOBILE_ONLY_CLASS ) );
 		const mobileChildren = m.children().toArray().filter( paired( $m ) );
+		if ( ! deviceKey && regroupRows( desktopChildren, mobileChildren, path ) ) return;
 		// A child that contains an identified component pairs with the child
 		// holding the same component (a form grid whose phone layout drops
 		// cells); otherwise align in document order: each mobile child pairs
@@ -1472,6 +1538,10 @@ function isUnrenderedElement( element: Element ): boolean {
 
 /** Hook path root for id-less chrome paired from <body>; no identity can take it. */
 const BODY_PATH = 'body';
+
+/** Row wrappers only one viewport's grouping renders; they lose their box on the other side of the switch. */
+const RESPONSIVE_DESKTOP_GROUP_CLASS = `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }desktop-group`;
+const RESPONSIVE_MOBILE_GROUP_CLASS = `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }mobile-group`;
 
 function splitDivergedComponents(
 	$d: cheerio.CheerioAPI,
