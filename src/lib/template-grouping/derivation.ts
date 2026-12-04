@@ -11,7 +11,7 @@ import type { SourceRequestGovernors } from '../source-request-governor.js';
 import { documentRequestUrl, normalizedUrl } from '../url/route-key.js';
 import { routeInScope, scopedRouteKey } from '../url/route-scope.js';
 import {
-	decide, feedCohort, feedPostSamples, frontierGroupingLimits, frontierRoundLimits, frontierRouteAllowance, maxDerivedMembers,
+	decide, feedCohort, feedPostSamples, frontierGroupingLimits, frontierRoundLimits, maxDerivedMembers, postCaptureFrontierBounds,
 	TEMPLATE_DECISION_TABLE, TEMPLATE_DEFERRAL_LIMITS, TEMPLATE_CLUSTER_LIMITS, templateGroupingLimits, templateVerificationMember, clusterRepresentative, runtimeRenderBudgetMs, templateClusterUnits, templateRepresentatives, templateSelectionCoverage,
 } from './decisions.js';
 import type { TemplateGroupsReport, TemplateIdentity, TemplateStyleNormalization } from './fingerprint.js';
@@ -160,6 +160,8 @@ export async function deriveTemplateClusterMembers( input: {
 	report: TemplateGroupsReport;
 	routeScope?: SiteRouteScope;
 	timeBudgetMs?: number;
+	/** The caller asked for every route (`routeLimit: 'all'`): late frontier rounds run until no new linked route remains. */
+	allRoutes?: boolean;
 	runtimeWidgetSelectors?: readonly string[];
 	canonicalizeHtml?: ( html: string ) => string;
 	/** Absolute capture deadline, including source throttle waits. */
@@ -240,11 +242,12 @@ export async function deriveTemplateClusterMembers( input: {
 	const { isNonDocumentUrl } = await import( '../extraction/sitemap.js' );
 	const { resolveDocumentReferences, authoredBaseUrl } = await import( '../document-resource-base.js' );
 	const offered = new Set< string >();
-	const diagnosed = new Set< string >();
+	// Every in-scope linked route the rounds saw; omissions are decided once they end.
+	const linkedTargets = new Map< string, string >();
 	const lateLimits = frontierGroupingLimits( input.timeBudgetMs );
 	const lateDeadline = Date.now() + lateLimits.timeBudgetMs;
-	const maxRounds = TEMPLATE_CLUSTER_LIMITS.frontierRounds;
-	let remainingRoutes = frontierRouteAllowance( lateLimits );
+	const { maxRounds, maxRoutes } = postCaptureFrontierBounds( lateLimits, input.allRoutes === true );
+	let remainingRoutes = maxRoutes;
 	// The final scan only explains links from the last derived wave; it
 	// cannot start another grouping or derivation round.
 	for ( let round = 0; round <= maxRounds; round++ ) {
@@ -270,16 +273,10 @@ export async function deriveTemplateClusterMembers( input: {
 			}
 		}
 		const candidates = [ ...targets ].filter( url => ! isCaptured( url ) && ! input.aliasUrls?.has( normalizedUrl( url ) ) && ! grouped.has( url ) && ! offered.has( url ) ).slice( 0, remainingRoutes );
-		for ( const url of targets ) {
-			const identity = normalizedUrl( url );
-			if ( ! isCaptured( url ) && ! input.aliasUrls?.has( identity ) && ! diagnosed.has( identity ) ) {
-				diagnostics.push( { code: ROUTE_OMITTED_BY_BUDGET, url: documentRequestUrl( url ), reason: 'post-capture linked route exceeds the browser capture budget' } );
-				diagnosed.add( identity );
-			}
-		}
+		for ( const url of targets ) if ( ! linkedTargets.has( normalizedUrl( url ) ) ) linkedTargets.set( normalizedUrl( url ), url );
 		for ( const url of candidates ) offered.add( url );
 		remainingRoutes -= candidates.length;
-		if ( decide( TEMPLATE_DECISION_TABLE.grouping.frontierRound, { candidates: candidates.length, round, now: Date.now(), deadline: lateDeadline, requiresCluster: true, hasCluster: input.report.groups.some( group => group.size >= 2 ) } ).outcome === 'extend' ) {
+		if ( decide( TEMPLATE_DECISION_TABLE.grouping.frontierRound, { candidates: candidates.length, round, maxRounds, now: Date.now(), deadline: lateDeadline, requiresCluster: true, hasCluster: input.report.groups.some( group => group.size >= 2 ) } ).outcome === 'extend' ) {
 			await extendTemplateGroups( input.report, {
 				sourceUrl: input.sourceUrl, urls: candidates, routeScope: input.routeScope,
 				templateIdentity: input.templateIdentity, runtimeStateClasses: input.runtimeStateClasses, styleNormalization: input.styleNormalization, governors: input.governors,
@@ -669,6 +666,13 @@ export async function deriveTemplateClusterMembers( input: {
 	}
 
 	if ( derivedUrls.length === derivedBefore ) break;
+	}
+	// Omitted means never attempted: a manifest entry (a document, a failure,
+	// a redirect, a 404) carries its own explanation, and a derived route has one.
+	for ( const [ identity, url ] of linkedTargets ) {
+		if ( ! capturedEntry( url ) && ! input.aliasUrls?.has( identity ) ) {
+			diagnostics.push( { code: ROUTE_OMITTED_BY_BUDGET, url: documentRequestUrl( url ), reason: 'post-capture linked route exceeds the browser capture budget' } );
+		}
 	}
 	enqueueMedia( input.outputDir, deferredMedia, input.resolveImageOriginal );
 

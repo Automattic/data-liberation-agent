@@ -88,6 +88,8 @@ export interface DerivationConfig {
 	outputDir: string;
 	templateClusters: boolean;
 	routeLimit?: number;
+	/** An explicit `routeLimit: 'all'`: post-capture linked derivation takes no round or route cap. */
+	allRoutes: boolean;
 	/** The caller's explicit time budget, not the browser default. */
 	requestedTimeBudgetMs?: number;
 	maxTotalBytes?: number;
@@ -187,7 +189,7 @@ export async function captureRunConfig( options: CaptureOptions ): Promise< Capt
 			captureImages: options.captureImages === true, learnFluid: options.learnFluid !== false, maxTotalBytes: options.maxTotalBytes,
 			routeLimit, templateClusters, timeBudgetMs, timeBudget, routeDeadlineMs: options.routeDeadlineMs,
 		},
-		derivation: { outputDir, templateClusters, routeLimit, requestedTimeBudgetMs: options.timeBudgetMs, maxTotalBytes: options.maxTotalBytes, timeBudget },
+		derivation: { outputDir, templateClusters, routeLimit, allRoutes: options.routeLimit === 'all', requestedTimeBudgetMs: options.timeBudgetMs, maxTotalBytes: options.maxTotalBytes, timeBudget },
 		completion: {
 			outputDir, entryUrl: options.url, checkpoint: options.checkpoint, deferReference: options.deferReference,
 			timeBudget, limits: captureExportLimits( options ),

@@ -3,7 +3,7 @@ import { interactionReportMismatch } from '../interaction-projection.js';
 import type { InteractionStatesReport } from '../screenshot/interaction-capture.js';
 import {
 	clusterRepresentative, decide, deferralConcurrency, fallbackDesktopVariant, feedCohort, feedPostSamples, frontierGroupingLimits, frontierRoundLimits,
-	frontierRouteAllowance, HTTP_FALLBACK_BUDGET_MS, maxDerivedMembers, progressiveOrder, rankTemplateClusterRoutes, runtimeRenderBudgetMs,
+	frontierRouteAllowance, HTTP_FALLBACK_BUDGET_MS, postCaptureFrontierBounds, maxDerivedMembers, progressiveOrder, rankTemplateClusterRoutes, runtimeRenderBudgetMs,
 	TEMPLATE_CLUSTER_LIMITS, TEMPLATE_DECISION_TABLE, TEMPLATE_DEFERRAL_LIMITS, TEMPLATE_GROUPING_LIMITS, templateClusterUnits, templateGroupingLimits,
 	templateRepresentatives, templateSelectionCoverage, templateVerificationMember, type DecisionRule,
 } from './decisions.js';
@@ -58,6 +58,7 @@ const ROWS: Row[] = [
 	// Grouping: late frontier passes, in the browser pass and after it.
 	row( 'grouping', 'no frontier pass without candidates', T.grouping.frontierRound, { ...frontier, candidates: 0 }, 'frontier-no-candidates', 'stop' ),
 	row( 'grouping', 'at most three frontier passes', T.grouping.frontierRound, { ...frontier, round: 3 }, 'frontier-rounds', 'stop' ),
+	row( 'grouping', 'an uncapped post-capture frontier keeps extending', T.grouping.frontierRound, { ...frontier, round: 3, maxRounds: Number.POSITIVE_INFINITY, requiresCluster: true, hasCluster: true }, 'frontier-extend', 'extend' ),
 	row( 'grouping', 'no frontier pass past its deadline', T.grouping.frontierRound, { ...frontier, now: 10 }, 'frontier-deadline', 'stop' ),
 	row( 'grouping', 'post-capture frontier passes need a multi-member group', T.grouping.frontierRound, { ...frontier, requiresCluster: true }, 'frontier-no-cluster', 'stop' ),
 	row( 'grouping', 'a bounded frontier pass extends the groups', T.grouping.frontierRound, { ...frontier, requiresCluster: true, hasCluster: true }, 'frontier-extend', 'extend' ),
@@ -139,6 +140,7 @@ describe( 'template grouping functions', () => {
 		{ name: 'whole inventory without a capture budget', run: () => templateGroupingLimits( { wholeInventory: true } ), expected: { maxRoutes: 'all', timeBudgetMs: 120_000 } },
 		{ name: 'whole inventory spends up to a quarter of the budget', run: () => templateGroupingLimits( { wholeInventory: true, timeBudgetMs: 7_200_000 } ), expected: { maxRoutes: 'all', timeBudgetMs: 1_800_000 } },
 		{ name: 'frontier passes never take whole-inventory limits', run: () => frontierGroupingLimits( 600_000 ), expected: { ...TEMPLATE_GROUPING_LIMITS, timeBudgetMs: 60_000 } },
+		{ name: 'only routeLimit all lifts the post-capture round and route caps', run: () => [ postCaptureFrontierBounds( TEMPLATE_GROUPING_LIMITS, true ), postCaptureFrontierBounds( TEMPLATE_GROUPING_LIMITS, false ) ], expected: [ { maxRounds: Number.POSITIVE_INFINITY, maxRoutes: Number.POSITIVE_INFINITY }, { maxRounds: 3, maxRoutes: 1000 } ] },
 		{ name: 'frontier passes fingerprint a bounded number of routes', run: () => [ frontierRouteAllowance( { ...TEMPLATE_GROUPING_LIMITS, maxRoutes: 'all' } ), frontierRouteAllowance( TEMPLATE_GROUPING_LIMITS ) ], expected: [ 1000, 1000 ] },
 		{ name: 'one frontier pass spends a third of the bytes and the time left', run: () => frontierRoundLimits( TEMPLATE_GROUPING_LIMITS, 7, 5_000, 1_000 ), expected: { ...TEMPLATE_GROUPING_LIMITS, maxRoutes: 7, maxTotalBytes: Math.floor( TEMPLATE_GROUPING_LIMITS.maxTotalBytes / 3 ), timeBudgetMs: 4_000 } },
 		{ name: 'feed samples spread across the archive', run: () => feedPostSamples( Array.from( { length: 11 }, ( _, index ) => `p${ index }` ) ), expected: [ 'p0', 'p2', 'p4', 'p6', 'p8', 'p10' ] },
