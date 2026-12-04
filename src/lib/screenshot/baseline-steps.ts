@@ -30,6 +30,8 @@ import { markInitialDocument, projectInitialDocument } from './initial-document.
 import { loadSourceBaseline } from './load-baseline.js';
 import { type FailureEntry, type ManifestEntry, type ProfileDiagnostic } from './manifest-queue.js';
 import { captureNativeViewTimelines } from './native-view-timelines.js';
+import { collectContentFrameFacts } from './content-frame-facts.js';
+import { sourceHostedContentFrame, sourceHostedContentFrameMessage } from './content-frame-decisions.js';
 import { type ArtifactPlan } from './output-layout.js';
 import { dismissOverlays, pageResponds, settleDocument, withEvaluateTimeout } from './page-helpers.js';
 import { type PhaseLedger } from './phase-ledger.js';
@@ -304,6 +306,19 @@ export function baselineSteps(
 	// that rotate between readings are what the reference must agree on (#2007).
 	let paintedLast: string[] | undefined;
 	const rotation = new PaintRotation();
+	// A saved document whose main content is still a source-hosted frame is a
+	// page loss (#2414, content-frame-decisions.ts). Evidence only: an
+	// unreadable frame tree reports nothing.
+	const recordSourceHostedFrame = async ( html: string ) => {
+		const size = page.viewportSize() ?? { width: viewport.width, height: viewport.height };
+		const frames = await withEvaluateTimeout( collectContentFrameFacts( page ), evaluateTimeoutMs ).catch( orElse( [] ) );
+		const frame = sourceHostedContentFrame( { pageUrl: page.url(), viewport: size, frames, savedHtml: html } );
+		if ( ! frame ) return;
+		( entry.blockLosses ??= [] ).push( {
+			code: 'source_hosted_content_frame', unit: 'page', severity: 'warning', profile: viewport.id,
+			reason: sourceHostedContentFrameMessage( frame ), metrics: { viewportShare: Math.round( frame.share * 100 ) / 100 },
+		} );
+	};
 	const samplePainted = ( painted: string[] ) => {
 		rotation.observe( painted );
 		paintedLast = painted;
@@ -614,6 +629,7 @@ export function baselineSteps(
 					const tree = bindSavedBoxTree( html, 'Saved document', isDesktop || isMobile );
 					writeFileSync( plan.paths.html, html );
 					writeBoxTree( outputDir, plan.paths.html, tree );
+					await recordSourceHostedFrame( html );
 					args.glyphColors?.defer( plan.paths.html, html );
 					entry.html = relative( outputDir, plan.paths.html );
 					entry.documents = { ...entry.documents, [viewport.id]: documentUrl };
@@ -632,6 +648,7 @@ export function baselineSteps(
 					const tree = bindSavedBoxTree( mhtml, 'Saved mobile document', true );
 					writeFileSync( plan.paths.htmlMobile, mhtml );
 					writeBoxTree( outputDir, plan.paths.htmlMobile, tree );
+					await recordSourceHostedFrame( mhtml );
 					args.glyphColors?.defer( plan.paths.htmlMobile, mhtml );
 					entry.mobileHtml = relative( outputDir, plan.paths.htmlMobile );
 					entry.documents = { ...entry.documents, mobile: documentUrl };
