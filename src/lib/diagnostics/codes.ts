@@ -209,6 +209,8 @@ export type CaptureCode =
 	| 'runtime_hidden_overlay_omitted'
 	/** Media mounts were still pending when the route was serialized. */
 	| 'media_mount_pending'
+	/** The saved page's main visible content is still a frame served by the source (`content-frame-decisions.ts`). */
+	| 'source_hosted_content_frame'
 	/** Shared chrome had not finished hydrating when serialized. */
 	| 'chrome_hydration_pending'
 	/** The box tree could not be proven for the route. */

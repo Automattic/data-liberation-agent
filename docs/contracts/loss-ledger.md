@@ -101,6 +101,7 @@ These are the codes the degrade work added or relies on. Pre-existing codes are 
 | `native_timeline_unproven` | block | warning | Native view-timeline evidence was lost on a saved page. | no | #773 |
 | `disclosure_unrestored` | block | error | Disclosure probe could not restore its baseline; hydrated panels were not kept. | no | #773 |
 | `interaction_unreplayable` | block | warning | A probed choice group cannot be replayed offline (`replay: unsupported`, unverified restoration, partial coverage or a truncated transition); its static markup ships without the interaction. | no | #901 |
+| `source_hosted_content_frame` | page | warning | The saved document's main visible content is still an iframe served by the source: it covers at least 75% of the initial viewport, its loaded document or authored `src` has the page's origin or registrable domain, and the frame survives in the saved HTML. One row per saved profile; the message names the frame host and the share of the viewport it covers. Third-party embeds never qualify. `metrics.viewportShare`. See `src/lib/screenshot/content-frame-decisions.ts`. | no | #2414 |
 | `route_off_origin` | route | warning | Discovered URL outside the entry origin; dropped before it takes budget. | no | #773 |
 | `route_omitted_by_budget` | route (implicit) | — | Outside the caller's route budget. Not attempted; not a loss. | no | #767 |
 | `route_not_found` | route (implicit) | — | Source answered with an absent status. Nothing to copy. | no | — |
@@ -235,6 +236,7 @@ The capture receipt and `diagnostics.json` sit next to `website/`, outside the a
 | `route_capture_failed`, `route_export_failed`, `route_path_collision`, `route_off_origin`, `route_capture_skipped_budget`, `route_capture_timeout`, `route_exceeds_total_budget` | `omitted_unit` | route |
 | `route_profile_uncaptured`, `route_profile_capture_timeout` | `omitted_unit` | profile |
 | `asset_exceeds_file_limit`, `asset_exceeds_total_budget` | `omitted_unit` | asset |
+| `source_hosted_content_frame` | `omitted_unit` | page |
 | `route_capture_degraded` | `degraded_unit` | route |
 | `stylesheet_unparseable` | `degraded_unit` | stylesheet |
 | `native_timeline_unproven`, `disclosure_unrestored`, `interaction_unreplayable` | `degraded_unit` | block |
