@@ -96,7 +96,7 @@ export interface RouteDiagnostic {
 	code: DiagnosticCode;
 	url: string;
 	reason: string;
-	unit?: 'route' | 'profile' | 'stylesheet' | 'block' | 'asset';
+	unit?: 'route' | 'profile' | 'page' | 'stylesheet' | 'block' | 'asset';
 	severity?: 'warning' | 'error';
 	/** The declared capture profile a `profile` finding is about. */
 	profile?: string;
