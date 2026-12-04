@@ -14,6 +14,7 @@ import { captureChromeFidelity } from './capture-chrome-fidelity.js';
 import { CHROME_HYDRATION_LANDMARKS, CHROME_HYDRATION_TIMEOUT_MS, waitForChromePlaceholderLinks } from './chrome-hydration.js';
 import { normalizeCaptureState, normalizeGeneratedIds, SCRIPT_MOTION_BUDGET_MS, settleScriptMotion } from './capture-state.js';
 import { snapshotComponents, type ComponentBaseline } from './component-states.js';
+import { captureContentFrames, inlineContentFrames } from './content-frames.js';
 import {
 	countBodyTags,
 	isRouteDrift,
@@ -103,6 +104,7 @@ export interface CapturePerViewportArgs {
 	canonicalQueryAlias?: boolean;
 	initScript?: ScreenshotOpts['initScript'];
 	beforeFluid?: ScreenshotOpts['beforeFluid'];
+	contentFrameSelectors?: ScreenshotOpts['contentFrameSelectors'];
 	beforeSerialize?: (
 		page: import( 'playwright' ).Page,
 		ctx: import( '../../adapters/page-actions.js' ).LiberationContext
@@ -213,6 +215,7 @@ export function baselineSteps(
 	} ).strategy;
 	const isMobile = viewport.id === 'mobile';
 	const canonicalize = ( html: string ) => args.canonicalizeHtml ? args.canonicalizeHtml( html ) : html;
+	let contentFrames: ReadonlyMap<string, string> | undefined;
 	const settleScriptEntrances = async () => {
 		const outcome = await settleScriptMotion( page );
 		if ( outcome?.swept ) process.stderr.write( `[timing] script-motion ${JSON.stringify( { url, viewport: viewport.id, ...outcome } )}\n` );
@@ -293,7 +296,8 @@ export function baselineSteps(
 			return resource ? { css: readFileSync( resource.path, 'utf8' ), url: absolute } : undefined;
 		};
 		const projected = await resourceStore.withProfileStylesheets( page, projectRootClassContracts( projectInitialDocument( state.initialDocument, learned, linkedSheet ), state.rootClassWidths, linkedSheet ), baseUrl );
-		const captured = typeof state.initialTitle === 'string' ? withDocumentTitle( projected, state.initialTitle ) : projected;
+		const inlined = contentFrames ? inlineContentFrames( projected, contentFrames ) : projected;
+		const captured = typeof state.initialTitle === 'string' ? withDocumentTitle( inlined, state.initialTitle ) : inlined;
 		state.rawDocument = frozen ? sanitizeFrozenHtml( captured ) : captured;
 		const html = canonicalize( state.rawDocument );
 		const documentUrl = await page.evaluate( () => ( { url: document.URL, baseUrl: document.baseURI } ) );
@@ -424,6 +428,9 @@ export function baselineSteps(
 						} : undefined );
 				} finally {
 					await aligned?.release();
+				}
+				if ( args.contentFrameSelectors?.length && ( plan.captureHtml || plan.captureMobileHtml ) ) {
+					contentFrames = await captureContentFrames( page, args.contentFrameSelectors, resourceStore, args.diagnostics );
 				}
 				const observed: BoxTreeObservation | undefined = boxNodes;
 				if (observed && 'mismatch' in observed) state.boxTreeMismatch = observed.mismatch;

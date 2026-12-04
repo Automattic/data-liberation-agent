@@ -57,6 +57,8 @@ export const CAPTURE_EVIDENCE_NAMES = {
 		mobile: 'i',
 		/** Id suffix of the middle copy (`<id>--data-blocks-engine-capture-middle`). */
 		middle: 'i',
+		/** Surrogate `<html>`/`<body>` wrappers of an inlined adapter-declared content frame. */
+		'frame-html': 'c', 'frame-body': 'c',
 	},
 	responsive: {
 		'root-class-contracts': 'a',
@@ -105,6 +107,8 @@ export const CAPTURE_EVIDENCE_NAMES = {
  */
 export const CAPTURE_EVIDENCE_FAMILIES = {
 	'<profile>-document': 'c',
+	/** Style scope of an inlined adapter-declared content frame, keyed by the iframe's node id. */
+	'content-frame-<node id>': 'c',
 	'responsive-<hash>': 'c',
 	'responsive-class-<hash>': 'c',
 	'width-class-<hash>': 'c',

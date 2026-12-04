@@ -140,6 +140,7 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 		resolveClientRedirect: liberation?.resolveClientRedirect,
 		beforeFluid: liberation?.beforeFluid,
 		beforeSerialize: liberation?.beforeSerialize,
+		contentFrameSelectors: liberation?.contentFrameSelectors,
 		restoreRuntimeEmoji: liberation?.runtimeEmoji?.restore,
 		observeSource: async ( ...args ) => {
 			const [ sourcePage, url ] = args;

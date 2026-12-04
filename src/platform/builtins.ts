@@ -17,6 +17,7 @@ import { boltHost } from '../hosts/bolt.js';
 import { nextjsAdapter } from '../adapters/nextjs/index.js';
 import { atombioAdapter } from '../adapters/atombio/index.js';
 import { amebaOwndAdapter } from '../adapters/ameba-ownd/index.js';
+import { canvaAdapter } from '../adapters/canva/index.js';
 import { carrdAdapter } from '../adapters/carrd/index.js';
 import { bloggerAdapter } from '../adapters/blogger/index.js';
 import { brandcrowdAdapter } from '../adapters/brandcrowd/index.js';
@@ -57,6 +58,7 @@ const builtins: Platform[] = [
 	atombioAdapter,
 	bloggerAdapter,
 	brandcrowdAdapter,
+	canvaAdapter,
 	carrdAdapter,
 	dudaAdapter,
 	emdashAdapter,

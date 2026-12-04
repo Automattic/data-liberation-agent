@@ -1,4 +1,4 @@
-import type { Page, BrowserContext } from 'playwright';
+import type { Frame, Page, BrowserContext } from 'playwright';
 
 type EscapeFallback = 'punctuation' | 'raw' | 'native-only';
 type TagSpelling = 'lowercase' | 'tagName' | 'localName';
@@ -187,7 +187,7 @@ export const PAGE_HELPERS_SCRIPT = `(() => {
 })()`;
 
 const registrations = new WeakMap<BrowserContext, Promise<void>>();
-const ready = new WeakMap<Page, Promise<void>>();
+const ready = new WeakMap<Page | Frame, Promise<void>>();
 
 /** Register once per context for future documents, including frames. */
 export function installPageHelpers(context: BrowserContext): Promise<void> {
@@ -203,9 +203,9 @@ export function installPageHelpers(context: BrowserContext): Promise<void> {
   return registration;
 }
 
-/** Also bootstrap the current document for consumers given an already-loaded Page. */
-export async function ensurePageHelpers(page: Page): Promise<void> {
-  await installPageHelpers(page.context());
+/** Also bootstrap the current document for consumers given an already-loaded page or frame. */
+export async function ensurePageHelpers(page: Page | Frame): Promise<void> {
+  await installPageHelpers(('context' in page ? page : page.page()).context());
   let current = ready.get(page);
   if (!current) {
     current = page.evaluate(PAGE_HELPERS_SCRIPT).then(() => {}).catch(error => {
