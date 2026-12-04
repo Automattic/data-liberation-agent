@@ -15,6 +15,12 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.46.6] - 2026-12-04
+
+### Fixed
+- run post-capture linked derivation to completion under routeLimit 'all'
+- measure route memory growth from the floor it ran on
+
 ## [0.46.5] - 2026-12-04
 
 ### Changed
