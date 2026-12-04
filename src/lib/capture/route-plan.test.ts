@@ -36,7 +36,7 @@ async function templatePlan( run: ( plan: Awaited< ReturnType< typeof selectRout
 			unfingerprinted: [ { url: sourceUrl + 'unknown', reason: 'redirected' } ],
 		},
 	} );
-	const outputDir = mkdtempSync( join( tmpdir(), 'dla-template-plan-' ) );
+	const outputDir = mkdtempSync( join( tmpdir(), 'template-plan-' ) );
 	try {
 		const config = await captureRunConfig( { url: sourceUrl, outputDir, routeLimit: 'templates' } );
 		const plan = await selectRoutes( config.routes, {
