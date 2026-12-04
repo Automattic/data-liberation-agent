@@ -43,14 +43,25 @@ export function createRouteAdmission( {
 	// an idle moment can still hold memory being released — the shared-chrome
 	// probe's pages before the first route, a finished route's context after
 	// it — and growth measured from that stale floor undershoots the route's
-	// real peak (#2422: a 668 MB estimate for routes peaking at 1.2 GB, so
-	// four were admitted into 4 GB in one tick).
+	// real peak (#2422).
+	//
+	// Concurrency ramps: after each admission the next waits until a sample
+	// shows the group has grown by the admitted route's measured working set
+	// since it started, or that route has finished. A new route allocates
+	// nothing at admission, so admissions against one reading would each see
+	// memory the others are about to take (#2422: four plain routes admitted
+	// in one tick against 2.7 GB, each reserving 583 MB, into a 4 GB limit).
 	const routeKind = ( url: string ): RouteKind => ! referenceRoutes || referenceRoutes.has( url ) ? 'reference' : 'plain';
 	let observedWorkingSet = 0;
 	let idleFloor: number | undefined;
 	const routeWorkingSet: Record< RouteKind, number > = { reference: 0, plain: 0 };
 	const activeRoutes: Record< RouteKind, number > = { reference: 0, plain: 0 };
 	const calibrated: Record< RouteKind, boolean > = { reference: false, plain: false };
+	let ramp: { url: string; startUsed: number; growth: number; settled: Promise< void >; settle: () => void } | undefined;
+	const settleRamp = () => {
+		ramp?.settle();
+		ramp = undefined;
+	};
 	const sampleMemory = (): number => {
 		const available = availableMemory( memoryLimit );
 		if ( ! Number.isFinite( available ) || available < 0 ) throw new Error( 'Capture memory admission: runtime available memory is invalid' );
@@ -63,6 +74,7 @@ export function createRouteAdmission( {
 			const kind: RouteKind = activeRoutes.reference ? 'reference' : 'plain';
 			routeWorkingSet[ kind ] = Math.max( routeWorkingSet[ kind ], ( used - idleFloor ) / active );
 		}
+		if ( ramp && used - ramp.startUsed >= ramp.growth ) settleRamp();
 		return available;
 	};
 	// Before a reference route has completed, reserve a provisional
@@ -74,15 +86,17 @@ export function createRouteAdmission( {
 	// is empty (deferred reference) never completes one, and the provisional
 	// share would otherwise bound every route of the run.
 	const provisional = Math.max( memoryLimit * PROVISIONAL_ROUTE_SHARE, PROVISIONAL_ROUTE_FLOOR_BYTES );
-	const routeEstimate = ( kind: RouteKind ): number => {
+	const measuredRoute = ( kind: RouteKind ): number => {
 		if ( kind === 'plain' && calibrated.plain ) return routeWorkingSet.plain;
-		if ( ! calibrated.reference ) return Math.max( routeWorkingSet.reference, routeWorkingSet.plain, provisional );
-		return routeWorkingSet.reference;
+		return calibrated.reference ? routeWorkingSet.reference : Math.max( routeWorkingSet.reference, routeWorkingSet.plain );
 	};
+	const routeEstimate = ( kind: RouteKind ): number =>
+		( kind === 'plain' && calibrated.plain ) || calibrated.reference ? measuredRoute( kind ) : Math.max( measuredRoute( kind ), provisional );
 	// Reserve one observed per-route working set of its kind for every
 	// running route whose peak may still be ahead, plus the route being
 	// admitted. Even one unseen route can exceed the budget; this admits
-	// overlap, rather than enforcing a per-source byte cap.
+	// overlap, rather than enforcing a per-source byte cap. Nothing is
+	// admitted while the last admitted route is still ramping.
 	const admit = ( kind: RouteKind, runningKinds: Iterable<RouteKind> ): boolean => {
 		const kinds = [ ...runningKinds ];
 		if ( ! enabled ) return true;
@@ -91,6 +105,7 @@ export function createRouteAdmission( {
 			if ( available === 0 ) throw new Error( `Capture memory admission: no available memory at the one-route floor (limit=${ memoryLimit }, observedWorkingSet=${ observedWorkingSet })` );
 			return true;
 		}
+		if ( ramp ) return false;
 		let reserved = routeEstimate( kind );
 		for ( const runningKind of kinds ) reserved += routeEstimate( runningKind );
 		return available >= reserved;
@@ -110,8 +125,23 @@ export function createRouteAdmission( {
 		estimate: routeEstimate,
 		admit,
 		roomForParallelProfiles,
-		start( kind: RouteKind ) { activeRoutes[ kind ]++; },
-		release( kind: RouteKind ) { activeRoutes[ kind ]--; },
+		/** Settles once the ramping route has shown its memory; undefined when none is ramping. */
+		ramped: (): Promise< void > | undefined => ramp?.settled,
+		start( kind: RouteKind, url: string ) {
+			if ( enabled ) {
+				settleRamp();
+				const growth = measuredRoute( kind );
+				const startUsed = memoryLimit - sampleMemory();
+				let settle!: () => void;
+				const settled = new Promise< void >( resolve => { settle = resolve; } );
+				ramp = { url, startUsed, growth, settled, settle };
+			}
+			activeRoutes[ kind ]++;
+		},
+		release( kind: RouteKind, url: string ) {
+			activeRoutes[ kind ]--;
+			if ( ramp?.url === url ) settleRamp();
+		},
 		calibrate( kind: RouteKind ) {
 			sampleMemory();
 			if ( kind === 'reference' || routeWorkingSet.plain > 0 ) calibrated[ kind ] = true;
