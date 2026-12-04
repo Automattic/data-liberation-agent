@@ -78,6 +78,12 @@ describe( 'image identity', () => {
 		expect( Object.keys( identified[ 0 ] ) ).toEqual( [ 'key', 'role', 'decoded', 'inViewport', 'srcsets', 'x', 'y', 'width', 'height', 'contentHash', 'assetHash' ] );
 	} );
 
+	it( 'hashes an inline image export writes as a file, not an inline placeholder', () => {
+		const payload = `data:image/png;base64,${ Buffer.alloc( 4096 ).toString( 'base64' ) }`;
+		const images = measuredImages( [ image( { src: payload } ), image( { src: 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=' } ), image( { src: 'data:image/png;base64,AA' } ) ], 900 );
+		expect( imageHashSources( images ) ).toEqual( [ payload ] );
+	} );
+
 	it( 'normalizes the loaded key and keeps distinct declared renditions', () => {
 		const [ identified ] = identifiedImages( measuredImages( [ image( {
 			src: 'https://example.com/a.jpg',

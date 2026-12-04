@@ -413,7 +413,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 						const diagnostics = JSON.parse( readFileSync( join( directory, 'diagnostics.json' ), 'utf8' ) );
 						expect( diagnostics.unresolvedDependencies ).toEqual( [] );
 						const $ = cheerio.load( readFileSync( join( directory, 'website/index.html' ), 'utf8' ) );
-						expect( $( 'img' ).map( ( _, image ) => $( image ).attr( 'src' ) ).get() ).toEqual( cases.map( fixture => fixture.padding.replaceAll( '\r\n', '\n' ) + ( fixture.value.startsWith( 'data:' ) ? fixture.value : '/media/photo.png' ) + fixture.padding.replaceAll( '\r\n', '\n' ) ) );
+						expect( $( 'img' ).map( ( _, image ) => $( image ).attr( 'src' ) ).get() ).toEqual( cases.map( fixture => fixture.padding.replaceAll( '\r\n', '\n' ) + '/media/photo.png' + fixture.padding.replaceAll( '\r\n', '\n' ) ) );
 						expect( readFileSync( join( directory, 'website/media/photo.png' ) ) ).toEqual( bytes );
 						server = await startStaticServer( join( directory, 'website' ) );
 					}
@@ -421,8 +421,8 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 					await page.goto( server.url, { waitUntil: 'domcontentloaded' } );
 					const after = await sample( page );
 					expect( after.map( ( { currentSrc, ...image } ) => image ) ).toEqual( before.map( ( { currentSrc, ...image } ) => image ) );
-					for ( const image of after.slice( 0, 4 ) ) expect( new URL( image.currentSrc ).pathname ).toBe( '/media/photo.png' );
-					for ( const image of after.slice( 4 ) ) expect( image.currentSrc ).toBe( inline );
+					// The inline copy of the same bytes resolves to the same content-addressed file.
+					for ( const image of after ) expect( new URL( image.currentSrc ).pathname ).toBe( '/media/photo.png' );
 				} finally { await context.close(); }
 			}
 			expect( requests.some( url => url.startsWith( source ) ) ).toBe( false );

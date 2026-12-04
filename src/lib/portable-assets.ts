@@ -2,6 +2,29 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { basename, extname, relative, resolve, sep } from 'node:path';
 export const TRANSPARENT_IMAGE_DATA_URL = 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
+
+/**
+ * Inline images smaller than this stay inline: a file and its request cost
+ * more than the payload (the bundler convention, Vite's `assetsInlineLimit`),
+ * and tiny icons and placeholders stay out of the file budget and the Media
+ * Library.
+ */
+export const INLINE_IMAGE_MIN_BYTES = 4096;
+
+const INLINE_IMAGE = /^\s*data:image\/[\w.+-]+(?:;[^,;]*)*?(;base64)?,/i;
+
+/**
+ * An inline `data:image/*` payload export writes as a media file: at least
+ * `INLINE_IMAGE_MIN_BYTES`, never the transparent placeholder family. Decided
+ * from the string alone; the bytes' signature is checked when they are written.
+ */
+export function materializableInlineImage( url: string ): { base64: boolean; payload: string } | undefined {
+	const match = INLINE_IMAGE.exec( url );
+	if ( ! match || /^\s*data:image\/gif;base64,R0lGODlhAQAB/i.test( url ) ) return undefined;
+	const payload = url.slice( match[ 0 ].length ).trim();
+	const bytes = match[ 1 ] ? Math.floor( payload.replace( /\s+/g, '' ).replace( /=+$/, '' ).length * 3 / 4 ) : payload.length;
+	return bytes >= INLINE_IMAGE_MIN_BYTES ? { base64: Boolean( match[ 1 ] ), payload } : undefined;
+}
 export function fileHash( path: string ): string {
 	return createHash( 'sha256' ).update( readFileSync( path ) ).digest( 'hex' );
 }
