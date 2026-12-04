@@ -15,6 +15,12 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.46.7] - 2026-12-04
+
+### Fixed
+- exit after reporting a fatal error so open handles cannot hang the run
+- preserve responsive fixed image aspect ratios
+
 ## [0.46.6] - 2026-12-04
 
 ### Fixed
