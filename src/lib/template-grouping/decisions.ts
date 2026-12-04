@@ -153,6 +153,8 @@ export interface FrontierRoundFacts {
 	/** Post-capture rounds extend only multi-member groups; false when the round may admit new groups. */
 	requiresCluster: boolean;
 	hasCluster: boolean;
+	/** Rounds allowed; defaults to `TEMPLATE_CLUSTER_LIMITS.frontierRounds`. */
+	maxRounds?: number;
 }
 
 /** Deferral: may a cluster's in-pass verification check start? */
@@ -260,7 +262,7 @@ export const TEMPLATE_DECISION_TABLE = {
 		] as DecisionRule< RouteResponseFacts, 'fingerprint' | UnfingerprintedReason >[],
 		frontierRound: [
 			{ id: 'frontier-no-candidates', when: f => f.candidates === 0, outcome: 'stop' },
-			{ id: 'frontier-rounds', when: f => f.round >= TEMPLATE_CLUSTER_LIMITS.frontierRounds, outcome: 'stop' },
+			{ id: 'frontier-rounds', when: f => f.round >= ( f.maxRounds ?? TEMPLATE_CLUSTER_LIMITS.frontierRounds ), outcome: 'stop' },
 			{ id: 'frontier-deadline', when: f => f.now >= f.deadline, outcome: 'stop' },
 			{ id: 'frontier-no-cluster', when: f => f.requiresCluster && ! f.hasCluster, outcome: 'stop' },
 			{ id: 'frontier-extend', when: always, outcome: 'extend' },
@@ -396,6 +398,17 @@ export function frontierGroupingLimits( timeBudgetMs: number | undefined ): Temp
 /** Routes the frontier passes may still fingerprint in total. */
 export function frontierRouteAllowance( limits: TemplateGroupingLimits ): number {
 	return limits.maxRoutes === 'all' ? TEMPLATE_CLUSTER_LIMITS.frontierRouteCap : limits.maxRoutes;
+}
+
+/**
+ * Post-capture frontier bounds. An explicit `routeLimit: 'all'` lifts the round
+ * count and the route cap: rounds continue until no new linked route remains,
+ * bounded by the stage deadline, as linked discovery keeps its own timeout.
+ */
+export function postCaptureFrontierBounds( limits: TemplateGroupingLimits, allRoutes: boolean ): { maxRounds: number; maxRoutes: number } {
+	return allRoutes
+		? { maxRounds: Number.POSITIVE_INFINITY, maxRoutes: Number.POSITIVE_INFINITY }
+		: { maxRounds: TEMPLATE_CLUSTER_LIMITS.frontierRounds, maxRoutes: frontierRouteAllowance( limits ) };
 }
 
 /** One frontier pass's limits: its own candidates, a third of the bytes, the time left. */

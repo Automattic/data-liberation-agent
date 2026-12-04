@@ -112,6 +112,41 @@ describe( 'route admission calibration', () => {
 		expect( admission.diagnostic( 'plain', 6, 'https://example.test/next' ) ).toMatchObject( { reservedBytes: 1.5 * GiB, calibrated: { reference: false, plain: true } } );
 	} );
 
+	it( 'measures the first route from the floor it ran on, so same-tick admissions fit real peaks (#2422)', () => {
+		// The 4 GB unit from #2422. The first admission samples the group while
+		// the shared-chrome probe's pages are still being released (1.5 GB);
+		// the group then drops to its real 0.88 GB floor before the entrypoint
+		// peaks at 2.17 GB. Measured from the stale sample, the route reads
+		// 668 MB — the issue's estimate — and four routes are admitted in one
+		// tick against 2.85 GB available, where real Wix routes peak at 1.23 GB.
+		const limit = 3_996_811_264;
+		const idleAfterEntrypoint = 1_146_060_800;
+		const realRoutePeak = 1_230_000_000;
+		let used = 1_500_000_000;
+		const admission = createRouteAdmission( { memoryLimit: limit, availableMemory: () => limit - used } );
+		expect( admission.admit( 'reference', [] ) ).toBe( true );
+		admission.start( 'reference' );
+		used = 880_000_000;
+		admission.sample();
+		used = 1_500_000_000 + 667_623_424;
+		admission.sample();
+		admission.calibrate( 'reference' );
+		admission.release( 'reference' );
+		used = idleAfterEntrypoint;
+		admission.sample();
+		expect( admission.estimate( 'plain' ) ).toBe( 1_287_623_424 ); // 2.17 GB peak above the 0.88 GB floor.
+		// One admitRoutes loop: every admission reads the same available memory.
+		const running: RouteKind[] = [];
+		while ( running.length < 8 && admission.admit( 'plain', running ) ) {
+			admission.start( 'plain' );
+			running.push( 'plain' );
+		}
+		expect( admission.diagnostic( 'plain', running.length, 'next' ) ).toMatchObject( { availableBytes: 2_850_750_464, idleFloorBytes: idleAfterEntrypoint } );
+		// The concurrency that fits real peaks is admitted, and no more.
+		expect( running ).toHaveLength( 2 );
+		expect( idleAfterEntrypoint + running.length * realRoutePeak ).toBeLessThanOrEqual( limit );
+	} );
+
 	it( 'runs a route\'s profiles concurrently only with room for another share', () => {
 		let available = 900;
 		const admission = createRouteAdmission( { memoryLimit: 1000, availableMemory: () => available } );

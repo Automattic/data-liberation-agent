@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.46.5] - 2026-12-04
+
+### Changed
+- skip link-card and undrivable groups before selectable-set drives
+
 ## [0.46.4] - 2026-12-04
 
 ### Fixed

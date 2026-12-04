@@ -310,7 +310,7 @@ export function baselineSteps(
 	// page loss (#2414, content-frame-decisions.ts). Evidence only: an
 	// unreadable frame tree reports nothing.
 	const recordSourceHostedFrame = async ( html: string ) => {
-		const size = page.viewportSize() ?? { width: viewport.width, height: viewport.height };
+		const size = { width: viewport.width, height: viewport.height };
 		const frames = await withEvaluateTimeout( collectContentFrameFacts( page ), evaluateTimeoutMs ).catch( orElse( [] ) );
 		const frame = sourceHostedContentFrame( { pageUrl: page.url(), viewport: size, frames, savedHtml: html } );
 		if ( ! frame ) return;

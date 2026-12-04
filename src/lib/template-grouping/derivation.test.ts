@@ -8,6 +8,7 @@ import * as fetching from '../media-fetch/safe-fetch.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
 import { templateFingerprint, TEMPLATE_GROUPING_LIMITS } from './index.js';
 import { TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
+import { captureRunConfig } from '../capture/config.js';
 
 describe( 'failed template cluster HTTP fallback', () => {
 	// One Chromium pass, no full route capture/fluid sweep (~3s).
@@ -224,6 +225,63 @@ describe( 'failed template cluster HTTP fallback', () => {
 			expect( readFileSync( join( outputDir, member.html ), 'utf8' ) ).toBe( page( urls[ 2 ]!, 'desktop' ) );
 			// Verification and the member's desktop document use the desktop render; its phone document the phone render.
 			expect( new Set( renders ) ).toEqual( new Set( [ 'desktop document: desktop', `phone document: ${ phoneAgent }` ] ) );
+		} finally {
+			fetch.mockRestore();
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	} );
+} );
+
+describe( 'post-capture linked route derivation', () => {
+	// A paginated listing past the browser frontier: each page links only to the
+	// next, so every derived page discovers one more uncaptured route. A route the
+	// browser already settled (a failure, a redirect) is never a budget omission.
+	const pages = 12;
+	const pageUrl = ( n: number ) => `https://fixture.example/page/${ n }/`;
+	const failedUrl = 'https://fixture.example/failed/';
+	const redirectUrl = 'https://fixture.example/old.html';
+	const page = ( url: string ) => {
+		const n = Number( new URL( url ).pathname.split( '/' )[ 2 ] );
+		const next = n < pages ? `<a href="/page/${ n + 1 }/">Next</a>` : '';
+		const extra = n === 1 ? `<a href="/failed/">Failed</a><a href="/old.html">Old</a>` : '';
+		return `<html><head><title>Fixture</title></head><body><article id="post"><h1>${ new URL( url ).pathname }</h1><p>Complete post content.</p>${ next }${ extra }</article></body></html>`;
+	};
+
+	it.each( [
+		{ routeLimit: 'all' as const, derived: pages - 2, omitted: [] as number[] },
+		{ routeLimit: 5, derived: 3, omitted: [ 6 ] },
+		{ routeLimit: undefined, derived: 3, omitted: [ 6 ] },
+	] )( 'routeLimit=$routeLimit derives $derived linked pages and omits only never-attempted routes', async ( { routeLimit, derived, omitted } ) => {
+		const parent = join( process.cwd(), '.tmp-test' );
+		mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'late-frontier-' ) );
+		mkdirSync( join( outputDir, 'screenshots' ) );
+		const captured = [ pageUrl( 1 ), pageUrl( 2 ) ];
+		const entries: Record< string, unknown > = Object.fromEntries( captured.map( ( url, i ) => {
+			writeFileSync( join( outputDir, `screenshots/${ i }.html` ), page( url ) );
+			return [ url, { slug: `page-${ i }`, html: `screenshots/${ i }.html`, capturedAt: new Date().toISOString() } ];
+		} ) );
+		// The browser attempted both: one failed, one redirected to a captured route.
+		entries[ failedUrl ] = { slug: 'failed', capturedAt: new Date().toISOString() };
+		entries[ redirectUrl ] = { slug: 'old', capturedAt: new Date().toISOString(), redirectedTo: pageUrl( 1 ) };
+		writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+		const fetch = vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async url => String( url ).includes( '/page/' )
+			? { body: Buffer.from( page( String( url ) ) ), status: 200, finalUrl: String( url ), headers: new Headers( { 'content-type': 'text/html' } ) }
+			: { body: Buffer.from( 'gone' ), status: 500, finalUrl: String( url ), headers: new Headers( { 'content-type': 'text/plain' } ) } );
+		try {
+			const { derivation } = await captureRunConfig( { url: pageUrl( 1 ), outputDir, routeLimit } );
+			const result = await deriveTemplateClusterMembers( {
+				...derivation, timeBudgetMs: derivation.requestedTimeBudgetMs,
+				sourceUrl: pageUrl( 1 ), outputDir, frontierUrls: [], governors: new SourceRequestGovernors(),
+				report: {
+					schema: TEMPLATE_GROUPS_SCHEMA, sourceUrl: pageUrl( 1 ), fingerprint: { version: 1, maxSkeletonDepth: 8 },
+					limits: { ...TEMPLATE_GROUPING_LIMITS }, throttle: { events: 0 }, unfingerprinted: [],
+					coverage: { routes: 2, fingerprinted: 2, unfingerprinted: 0, groups: 1, singletons: 0 },
+					groups: [ { id: 't1', ...templateFingerprint( page( pageUrl( 1 ) ), pageUrl( 1 ) ), representative: pageUrl( 1 ), size: 2, members: [ ...captured ] } ],
+				},
+			} );
+			expect( result.summary.derivedUrls ).toEqual( Array.from( { length: derived }, ( _, i ) => pageUrl( i + 3 ) ) );
+			expect( result.diagnostics.filter( row => row.code === 'route_omitted_by_budget' ).map( row => row.url ) ).toEqual( omitted.map( pageUrl ) );
 		} finally {
 			fetch.mockRestore();
 			rmSync( outputDir, { recursive: true, force: true } );

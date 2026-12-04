@@ -1450,6 +1450,69 @@ describe( 'captureSelectableSetStates', () => {
 		30_000
 	);
 
+	it.skipIf( skipBrowser )(
+		'drives no link-card list and still captures a segmented control beside it',
+		async ({ newPage }) => {
+			// A post list whose cards follow their title link from script, and tiles
+			// whose image and caption are separate pointer parts of one titled card.
+			// Activating either goes to a page; neither is a selectable set. Driving
+			// them spent the drive budget before the segmented control was reached.
+			// Expected wall time: about 3 s.
+			const post = ( slug: string ) => `<li class="card" style="cursor:pointer">
+				<div class="media" style="height:40px;background:#ddd"></div>
+				<h3><a href="/post/${ slug }">Post ${ slug }</a></h3>
+				<p>An excerpt for post ${ slug } that runs longer than its title.</p>
+			</li>`;
+			const tile = ( slug: string ) => `<div class="tile">
+				<div class="thumb" style="cursor:pointer;height:40px;background:#ddd"></div>
+				<div class="caption" style="cursor:pointer"><h3><a href="/recipe/${ slug }">Recipe ${ slug }</a></h3><p>Recipe ${ slug } excerpt copy.</p></div>
+			</div>`;
+			const page = await newPage( { viewport: { width: 1200, height: 800 } } );
+			const navigations: string[] = [];
+			page.on( 'framenavigated', ( frame ) => navigations.push( frame.url() ) );
+			try {
+				await serve( page, `<!doctype html><html><body><main>
+					<ul id="posts">${ [ 'one', 'two', 'three' ].map( post ).join( '' ) }</ul>
+					<div id="tiles">${ [ 'soup', 'salad' ].map( tile ).join( '' ) }</div>
+					<section id="pricing">
+						<div id="billing">
+							<button type="button" id="monthly" aria-pressed="true">Monthly</button>
+							<button type="button" id="yearly" aria-pressed="false">Yearly</button>
+						</div>
+						<div id="price">Monthly plan / 12 euro per month, cancel at any time.</div>
+					</section>
+				</main><script>
+					window.cardClicks = 0;
+					document.querySelectorAll('.card, .thumb, .caption').forEach((card) => card.addEventListener('click', (event) => {
+						window.cardClicks++;
+						if (event.target.closest('a')) return;
+						(card.closest('.card, .tile')).querySelector('a').click();
+					}));
+					const copy = {
+						monthly: 'Monthly plan / 12 euro per month, cancel at any time.',
+						yearly: 'Yearly plan / 120 euro per year, two months free, billed once annually, with priority support included.',
+					};
+					document.querySelectorAll('#billing button').forEach((button) => button.addEventListener('click', () => {
+						document.querySelectorAll('#billing button').forEach((peer) => peer.setAttribute('aria-pressed', String(peer === button)));
+						document.getElementById('price').textContent = copy[button.id];
+					}));
+				</script></body></html>` );
+				const states = await captureSelectableSetStates( page );
+				expect( await page.evaluate( () => ( window as unknown as { cardClicks: number } ).cardClicks ) ).toBe( 0 );
+				expect( states.filter( ( state ) => ! state.set?.selector.includes( 'billing' ) ) ).toEqual( [] );
+				expect( states.map( ( state ) => [ state.trigger.id, state.status ] ) ).toEqual( [
+					[ 'monthly', 'captured' ],
+					[ 'yearly', 'captured' ],
+				] );
+				expect( states[ 1 ].dialog?.html ).toContain( 'Yearly plan' );
+				expect( navigations ).toEqual( [ `${ ORIGIN }/` ] );
+			} finally {
+				await page.close();
+			}
+		},
+		30_000
+	);
+
 	it.skipIf( skipBrowser )( 'returns bounded partial evidence for product-like choice-only groups', async ({ newPage }) => {
 		const page = await newPage();
 		try {

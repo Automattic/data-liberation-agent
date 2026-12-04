@@ -18,6 +18,7 @@ import {
 	DETERMINED_REPLAY,
 	EMPTY_DISCOVERY,
 	MAX_DISCOVERY_PROBES,
+	drivableGroup,
 	drivenReplay,
 	finalizeChoiceRecords,
 	foldDiscovery,
@@ -218,12 +219,15 @@ async function driveSelectableGroups(
 		const original = selectedMemberIndex( read.selection );
 		if ( capturedSets >= limits.maxSets ) break;
 		if ( probedGroups >= limits.maxProbeGroups ) break;
-		probedGroups++;
 		const begun = await probe.evaluate( beginSelectableGroup, { index: groupIndex, ...( original !== undefined ? { original } : {} ) } );
 		if ( 'expired' in begun ) {
 			records.push( begun.expired );
 			break;
 		}
+		// Nothing was activated, so an undrivable group neither records an
+		// outcome nor counts against the probed-group cap.
+		if ( ! drivableGroup( { candidateCount: begun.initialTextLengths.length, sameMemberParent: begun.sameMemberParent } ) ) continue;
+		probedGroups++;
 
 		let discovery = EMPTY_DISCOVERY;
 		const probeLimit = Math.min( begun.memberCount, MAX_DISCOVERY_PROBES );

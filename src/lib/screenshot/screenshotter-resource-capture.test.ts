@@ -66,6 +66,7 @@ function makePage( mobile: boolean, routedRequest?: object ) {
 			return { status: () => 200, text: async () => '<html><body></body></html>' };
 		} ),
 		url: () => currentUrl,
+		mainFrame: () => ( { childFrames: () => [] } ),
 		viewportSize: () => null,
 		content: vi
 			.fn()
