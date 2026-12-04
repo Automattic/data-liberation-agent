@@ -87,7 +87,7 @@ try {
     assert.ok(['complex', 'unknown'].includes(inspection.complexity.band), evidence);
     assert.ok(inspection.rendered.samples[0].capabilities.some((finding) => finding.capability === 'booking'), evidence);
 
-    const capture = await runtime.captureWebsite({ url, outputDir, learnFluid: false, captureImages: true });
+    const capture = await runtime.captureWebsite({ url, outputDir, learnFluid: false, captureImages: true, referenceSample: 1 }); // Freeze the reference at capture: checkFidelity below replays it after the live source changes.
     assert.equal(capture.summary.routesCaptured, 1);
     assert.equal(capture.summary.routesFailed, 0);
     const receipt = JSON.parse(await readFile(capture.captureReceiptPath, 'utf8'));
