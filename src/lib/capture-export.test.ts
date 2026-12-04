@@ -1859,7 +1859,7 @@ describe( 'exportWebsiteCapture', () => {
 		expect( readFileSync( join( outputDir, 'website/media/hydrated.jpg' ), 'utf8' ) ).toBe( 'sharp' );
 	} );
 
-	it( 'exports a loading region resolved in the ready reference documents', () => {
+	it( 'exports a loading region resolved at the other widths capture swept', () => {
 		const capture = exportFixture();
 		const outputDir = capture.build();
 		const sourceUrl = 'https://example.com/';
@@ -1867,14 +1867,10 @@ describe( 'exportWebsiteCapture', () => {
 		const photo = 'https://example.com/product.png';
 		const bytes = PNG.sync.write( new PNG( { width: 2, height: 2 } ) );
 		capture.resource( photo, bytes, 'image/png' );
-		capture.page( sourceUrl, page( '<div><span role="progressbar"></span></div>' ) );
 		const ready = page( `<div><h2>Products</h2><img src="${ photo }" onload="track()"></div>` );
-		const imageRenditionDocuments = [ 390, 1440 ].map( viewport => {
-			const path = `reference/${ viewport }.html`;
-			capture.file( path, ready );
-			return { sourceUrl, viewport, document: { path, sha256: createHash( 'sha256' ).update( ready ).digest( 'hex' ) } };
-		} );
-		exportWebsiteCapture( { outputDir, sourceUrl, platform: 'generic', summary: {}, failures: [], imageRenditionDocuments } );
+		const imageRenditions = { desktop: [ 390, 1440 ].map( viewport => ( { viewport, images: [], loaders: ready } ) ) };
+		capture.page( sourceUrl, page( '<div><span role="progressbar"></span></div>' ), { entry: { imageRenditions } } );
+		exportWebsiteCapture( { outputDir, sourceUrl, platform: 'generic', summary: {}, failures: [] } );
 		const website = join( outputDir, 'website' );
 		const $ = cheerio.load( readResolvedPage( website, join( website, 'index.html' ) ) );
 		expect( $( 'main h2' ).text() ).toBe( 'Products' );
@@ -1895,15 +1891,10 @@ describe( 'exportWebsiteCapture', () => {
 		for ( const [ width, png ] of bytes ) capture.resource( rendition( width ), png, 'image/png' );
 		// The phone check kept the route dual, but its phone document is the
 		// desktop structure, so assembly ships one document.
-		capture.page( sourceUrl, markup( 286 ), { mobile: markup( 171 ) } );
-		const cells = [ [ 'mobile', 390, 165 ], [ 'desktop', 768, 222 ] ] as const;
-		const imageRenditionDocuments = cells.map( ( [ profile, viewport, width ] ) => {
-			const path = `reference/${ profile }-${ viewport }.html`;
-			const html = markup( width );
-			capture.file( path, html );
-			return { sourceUrl, viewport, document: { path, sha256: createHash( 'sha256' ).update( html ).digest( 'hex' ) } };
-		} );
-		const receipt = JSON.parse( readFileSync( exportWebsiteCapture( { outputDir, sourceUrl, platform: 'generic', summary: {}, failures: [], imageRenditionDocuments } ), 'utf8' ) );
+		const slot = ( width: number ) => ( { src: rendition( width ), srcset: `${ rendition( width ) } 1x, ${ rendition( width * 2 ) } 2x`, alt: 'Dish', class: 'cover' } );
+		const imageRenditions = { mobile: [ { viewport: 390, images: [ slot( 165 ) ] } ], desktop: [ { viewport: 768, images: [ slot( 222 ) ] } ] };
+		capture.page( sourceUrl, markup( 286 ), { mobile: markup( 171 ), entry: { imageRenditions } } );
+		const receipt = JSON.parse( readFileSync( exportWebsiteCapture( { outputDir, sourceUrl, platform: 'generic', summary: {}, failures: [] } ), 'utf8' ) );
 		expect( receipt.routes[ 0 ].responsiveVariants ).toMatchObject( { variants: 1, outcome: 'collapsed-equivalent' } );
 		const website = join( outputDir, 'website' );
 		const $ = cheerio.load( readResolvedPage( website, join( website, 'index.html' ) ) );
@@ -1922,13 +1913,10 @@ describe( 'exportWebsiteCapture', () => {
 		const markup = ( width: number ) => `<main><img alt="Hero" src="${ rendition( width ) }" srcset="${ rendition( width ) } 1x, ${ rendition( width * 2 ) } 2x"></main>`;
 		const bytes = new Map( [ 300, 600, 400, 800 ].map( width => [ width, PNG.sync.write( new PNG( { width, height: 2 } ) ) ] ) );
 		for ( const [ width, png ] of bytes ) capture.resource( rendition( width ), png, 'image/png' );
-		capture.page( sourceUrl, markup( 400 ) );
-		const referenceHtml = markup( 300 );
-		const path = 'reference/390.html';
-		capture.file( path, referenceHtml );
-		exportWebsiteCapture( { outputDir, sourceUrl, platform: 'generic', summary: {}, failures: [],
-			imageRenditionDocuments: [ { sourceUrl, viewport: 390, document: { path, sha256: createHash( 'sha256' ).update( referenceHtml ).digest( 'hex' ) } } ],
-		} );
+		// Capture swept 390px and recorded the slot's rendition there; no reference document exists.
+		const observed = { src: rendition( 300 ), srcset: `${ rendition( 300 ) } 1x, ${ rendition( 600 ) } 2x`, alt: 'Hero', class: '' };
+		capture.page( sourceUrl, markup( 400 ), { entry: { imageRenditions: { desktop: [ { viewport: 390, images: [ observed ] } ] } } } );
+		exportWebsiteCapture( { outputDir, sourceUrl, platform: 'generic', summary: {}, failures: [] } );
 		const website = join( outputDir, 'website' );
 		const html = readResolvedPage( website, join( website, 'index.html' ) );
 		const image = cheerio.load( html )( 'img' );

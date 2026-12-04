@@ -20,7 +20,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'retries empty linked re
 	} );
 	const url = `http://127.0.0.1:${ ( server.address() as { port: number } ).port }/`;
 	try {
-		const result = await captureWebsite( { url, outputDir: root, trustedOrigins: [ url ], captureImages: false, learnFluid: false, deferReference: true, templateClusters: false }, {
+		const result = await captureWebsite( { url, outputDir: root, trustedOrigins: [ url ], captureImages: false, learnFluid: false, templateClusters: false }, {
 			findAdapter: () => ( {
 				id: 'hydration-fixture', detect: () => true,
 				discover: async () => ( { urls: [ '', 'transient', 'empty', 'missing' ].map( path => ( { url: url + path } ) ) } ),

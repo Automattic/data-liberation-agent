@@ -41,10 +41,11 @@ export interface LiberateOptions {
 	/** Learn responsive sizing across widths rather than freezing one. Default: true. */
 	learnFluid?: boolean;
 	/**
-	 * Freeze baseline reference evidence for at most this many routes
-	 * (homepage plus an even sample of the initial routes). Unsampled routes
-	 * skip reference navigation; frozen comparison reports them as uncompared
-	 * scope. Default: the homepage only; 'all' freezes every route.
+	 * Freeze baseline reference evidence during capture for at most this many
+	 * routes (homepage plus an even sample of the initial routes), or 'all'.
+	 * Unsampled routes skip reference navigation; frozen comparison reports
+	 * them as uncompared scope. Default: deferred; `compare` freezes the
+	 * homepage reference on demand.
 	 */
 	referenceSample?: number | 'all';
 	deferReference?: boolean;

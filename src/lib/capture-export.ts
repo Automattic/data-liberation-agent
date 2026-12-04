@@ -20,10 +20,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { imageSize } from 'image-size';
-import { normalizedUrl } from './url/route-key.js';
 import { retainObservedImageRenditions } from './observed-image-renditions.js';
 import { recoverLoadingRegions } from './loading-region-recovery.js';
-import { readReferenceArtifact, type ReferenceEntry } from './fidelity/reference.js';
 import * as cheerio from 'cheerio';
 import type { WebsiteInventory } from './website-inventory.js';
 import { renderRoutePages, projectPortableWebsite } from './capture-export-render.js';
@@ -117,8 +115,6 @@ export interface ExportCaptureOptions {
 	provenance?: import( './capture-provenance.js' ).CaptureProvenance;
 	/** Routes collected ahead of export from these same options (see capture-export-parallel.ts). */
 	precollectedRoutes?: ReadonlyMap< string, CollectedRoute | FailedRouteCollection >;
-	/** Ready desktop and phone baseline documents captured at other widths in this run. */
-	imageRenditionDocuments?: readonly ( Pick< ReferenceEntry, 'sourceUrl' | 'viewport' > & { document: NonNullable< ReferenceEntry['document'] > } )[];
 }
 
 /** Options a route collection reads; all plain data except the adapter's document selection. */
@@ -409,13 +405,6 @@ function buildExportCapture(
 		writeFileSync( claimed.htmlPath, appendSourceData( readFileSync( claimed.htmlPath, 'utf8' ), sourceData ) );
 	}
 	routeCaptureDiagnostics.push( ...missingRedirectTargets );
-	const renditionDocuments = new Map<string, NonNullable<ExportCaptureOptions['imageRenditionDocuments']>[number][]>();
-	for ( const sample of options.imageRenditionDocuments ?? [] ) {
-		const key = normalizedUrl( sample.sourceUrl );
-		const documents = renditionDocuments.get( key ) ?? [];
-		documents.push( sample );
-		renditionDocuments.set( key, documents );
-	}
 	const widths = new Map<string, number | undefined>();
 	const capturedWidth = ( url: string ) => {
 		if ( widths.has( url ) ) return widths.get( url );
@@ -431,15 +420,15 @@ function buildExportCapture(
 		return width;
 	};
 	for ( const entry of retainedEntries ) {
-		const samples = renditionDocuments.get( normalizedUrl( entry.url ) );
+		const observed = entry.imageRenditions;
 		// A collapsed phone/desktop pair ships one document, so its phone and
-		// desktop cells both describe that document's image slots.
-		if ( ! samples?.length || entry.documentSelection || entry.hasMobileDocument ) continue;
+		// desktop sweeps both describe that document's image slots.
+		if ( ! observed?.length || entry.documentSelection || entry.hasMobileDocument ) continue;
 		const html = readFileSync( entry.htmlPath, 'utf8' );
-		const documents = samples.map( ( { viewport, document } ) => ( { viewport, html: readReferenceArtifact( outputDir, document ).toString() } ) );
-		const recovered = entry.responsiveVariants ? html : recoverLoadingRegions( html, entry.url, documents, capturedWidth,
+		const loaders = observed.flatMap( ( { viewport, loaders } ) => loaders === undefined ? [] : [ { viewport, html: loaders } ] );
+		const recovered = entry.responsiveVariants ? html : recoverLoadingRegions( html, entry.url, loaders, capturedWidth,
 			document => safeCapturedPageHtml( document, embeddedSources, entry.url ).html );
-		const responsiveHtml = retainObservedImageRenditions( recovered, entry.url, documents, capturedWidth );
+		const responsiveHtml = retainObservedImageRenditions( recovered, entry.url, observed, capturedWidth );
 		if ( responsiveHtml !== html ) writeFileSync( entry.htmlPath, responsiveHtml );
 	}
 	if ( ! httpInput ) routeCaptureDiagnostics.push( ...writeSemanticEvidence( stageDir, semanticEvidencePages( outputDir, retainedEntries, routePathOf ) ) );

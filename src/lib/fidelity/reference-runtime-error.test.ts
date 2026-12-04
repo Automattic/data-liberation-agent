@@ -24,7 +24,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 
 	const url = `http://127.0.0.1:${ ( server.address() as { port: number } ).port }/`;
 	try {
-		const result = await captureWebsite( { url, outputDir: root, captureImages: false, trustedOrigins: [ url ], learnFluid: false }, {
+		const result = await captureWebsite( { url, outputDir: root, captureImages: false, trustedOrigins: [ url ], learnFluid: false, referenceSample: 1 }, {
 			findAdapter: () => ( { id: 'neutral-runtime', detect: () => true, discover: async () => ( { urls: [ { url } ] } ), liberation: { clientErrorShellSelectors: [ '#client-error-shell' ] } } ),
 		} );
 		expect( result.summary.routesFailed ).toBe( 0 );

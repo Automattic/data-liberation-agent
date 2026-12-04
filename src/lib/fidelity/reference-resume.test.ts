@@ -14,7 +14,6 @@ describe( 'resumed reference collection', () => {
 		const entry = { sourceUrl, viewport: 1440, viewportHeight: 900, device: 'desktop', profile: 'desktop', state: 'baseline', readiness: { ready: true, reasons: [] }, document: { path: 'reference/first/1440.html', sha256: 'abc' } };
 		writeFileSync( join( directory, 'fidelity-reference.json' ), JSON.stringify( { schema: 'blocks-engine-capture/fidelity-reference/v1', captureId: 'first', sourceUrl, scope: { cells: [ cell ] }, entries: [ entry ] } ) );
 		const resumed = createReferenceCollector( directory, sourceUrl, [ sourceUrl ], { resume: priorFidelityReference( directory, sourceUrl ) } );
-		expect( resumed.readyDocuments() ).toEqual( [ { sourceUrl, viewport: 1440, document: entry.document } ] );
 		const manifest = JSON.parse( readFileSync( resumed.finalize( receipt ), 'utf8' ) ) as FidelityReference;
 		expect( manifest ).toMatchObject( { captureId: 'first', scope: { cells: [ cell ] }, entries: [ { ...entry } ] } );
 	} );

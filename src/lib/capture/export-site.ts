@@ -50,7 +50,6 @@ async function writeWebsite( config: CompletionConfig, source: EntrySource, plan
 		discoveryDiagnostics: outcome.captureDiagnostics,
 		limits: config.limits,
 		provenance: plan.provenance,
-		imageRenditionDocuments: pass.reference.readyDocuments(),
 	};
 	const precollected = await precollectCapturedRoutes( exportOptions );
 	try {

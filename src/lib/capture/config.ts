@@ -17,10 +17,10 @@ import { captureExportLimits, validateMaxFiles, validateMaxTotalBytes } from '..
 import { DEFAULT_CAPTURE_TIME_BUDGET_MS, validateRouteLimit, validateRouteSelection, type RouteSelection } from '../route-budget.js';
 
 /**
- * Routes that receive frozen baseline reference evidence by default: the
- * entrypoint. Reference navigations are the largest per-route capture cost
- * (#634), and callers that compare bounded samples or drift against the live
- * source never consume the rest. Full-route parity opts in with 'all'.
+ * Routes the deferred reference stage freezes by default: the entrypoint.
+ * Reference navigations are the largest per-route capture cost (#634, #2416),
+ * so capture defers them to `compare` / `data-liberation reference` unless the
+ * caller passes `referenceSample`, which freezes that sample inline.
  */
 export const DEFAULT_REFERENCE_SAMPLE = 1;
 
@@ -55,6 +55,8 @@ export interface RoutePlanConfig {
 	/** Budget selection projects time admission instead of a fixed count. */
 	projectAdmission: boolean;
 	referenceSample?: number;
+	/** The reference is frozen later, by `compare` or the reference stage. */
+	deferReference: boolean;
 	provenance: CaptureProvenanceOptions;
 }
 
@@ -63,7 +65,7 @@ export interface BrowserPassConfig {
 	outputDir: string;
 	startedAt: number;
 	resume?: boolean;
-	deferReference?: boolean;
+	deferReference: boolean;
 	trustedOrigins?: string[];
 	referenceSample?: number;
 	linkedPages: NonNullable< CaptureOptions['linkedPages'] >;
@@ -101,7 +103,7 @@ export interface CompletionConfig {
 	outputDir: string;
 	entryUrl: string;
 	checkpoint?: boolean;
-	deferReference?: boolean;
+	deferReference: boolean;
 	timeBudget?: CaptureTimeBudget;
 	limits: ReturnType< typeof captureExportLimits >;
 }
@@ -156,6 +158,9 @@ export async function captureRunConfig( options: CaptureOptions ): Promise< Capt
 	const startedAt = Date.now();
 	const acquisition = options.acquisition ?? 'browser';
 	const referenceSample = options.referenceSample === 'all' ? undefined : options.referenceSample ?? DEFAULT_REFERENCE_SAMPLE;
+	// An explicit reference sample is the opt-in to freeze it during capture;
+	// HTTP acquisition has no reference to defer.
+	const deferReference = acquisition === 'browser' && ( options.deferReference === true || options.referenceSample === undefined );
 	const routeLimit = options.routeLimit === 'all' ? undefined : options.routeLimit;
 	const timeBudgetMs = options.timeBudgetMs ?? ( acquisition !== 'http' && options.routeLimit === undefined ? DEFAULT_CAPTURE_TIME_BUDGET_MS : undefined );
 	const timeBudget: CaptureTimeBudget | undefined = timeBudgetMs === undefined ? undefined : { ...captureTimeBudgetWindow( startedAt, timeBudgetMs, options.routeReserveMs ), projectAdmission: options.routeLimit === undefined, checkpoint: options.checkpoint };
@@ -173,9 +178,9 @@ export async function captureRunConfig( options: CaptureOptions ): Promise< Capt
 		routes: {
 			outputDir, acquisition, resume: options.resume === true, routeSelection: options.routeSelection, templateClusters, routeLimit,
 			wholeInventory: options.routeLimit === 'all' || templateClusters, timeBudgetMs,
-			projectAdmission: Boolean( timeBudget?.projectAdmission && ! options.checkpoint ), referenceSample,
+			projectAdmission: Boolean( timeBudget?.projectAdmission && ! options.checkpoint ), referenceSample, deferReference,
 			provenance: {
-				acquisition, producerPackage: options.producerPackage, deferReference: options.deferReference, routeLimit: options.routeLimit,
+				acquisition, producerPackage: options.producerPackage, routeLimit: options.routeLimit,
 				routeReserveMs: options.routeReserveMs, routeDeadlineMs: options.routeDeadlineMs, deviceMode: options.deviceMode,
 				learnFluid: options.learnFluid, captureImages: options.captureImages, resume: options.resume, linkedPages: options.linkedPages,
 				http: options.http, maxFileBytes: options.maxFileBytes, maxTotalBytes: options.maxTotalBytes, maxFiles: options.maxFiles,
@@ -183,7 +188,7 @@ export async function captureRunConfig( options: CaptureOptions ): Promise< Capt
 		},
 		browser: {
 			outputDir, startedAt, resume: options.resume,
-			deferReference: options.deferReference, trustedOrigins: options.trustedOrigins,
+			deferReference, trustedOrigins: options.trustedOrigins,
 			// An explicit 'all' route limit leaves linked discovery uncapped too.
 			referenceSample, linkedPages: options.routeLimit === 'all' ? { maxPages: Number.MAX_SAFE_INTEGER, ...options.linkedPages } : options.linkedPages ?? {}, deviceMode: options.deviceMode ?? 'auto',
 			captureImages: options.captureImages === true, learnFluid: options.learnFluid !== false, maxTotalBytes: options.maxTotalBytes,
@@ -191,7 +196,7 @@ export async function captureRunConfig( options: CaptureOptions ): Promise< Capt
 		},
 		derivation: { outputDir, templateClusters, routeLimit, allRoutes: options.routeLimit === 'all', requestedTimeBudgetMs: options.timeBudgetMs, maxTotalBytes: options.maxTotalBytes, timeBudget },
 		completion: {
-			outputDir, entryUrl: options.url, checkpoint: options.checkpoint, deferReference: options.deferReference,
+			outputDir, entryUrl: options.url, checkpoint: options.checkpoint, deferReference,
 			timeBudget, limits: captureExportLimits( options ),
 		},
 	};

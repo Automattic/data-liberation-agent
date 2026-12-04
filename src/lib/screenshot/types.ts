@@ -148,6 +148,8 @@ export interface SourcePageConfig {
 	/** Adapter-owned runtime emoji restoration (`LiberationHooks.runtimeEmoji`), before every serialization. */
 	restoreRuntimeEmoji?: ( page: import('playwright').Page ) => Promise< import('./manifest-queue.js').ProfileDiagnostic[] >;
 	/** Product-owned evidence observer, after source cleanup and before geometry rewriting. */
+	/** The source callback only checkpoints alignment evidence; it opens no reference pages. */
+	deferSourceObservation?: boolean;
 	observeSource?: ( page: import('playwright').Page, url: string, device: string, errors: readonly string[], browserProfile?: Readonly<{ isMobile: boolean; hasTouch: boolean }>, profile?: import('./capture-profiles.js').CaptureProfile, boundary?: import('../source-navigation.js').ExternalBoundary, budgetMs?: number ) => Promise<void>;
 }
 

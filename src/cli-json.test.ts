@@ -36,6 +36,7 @@ function outputBase(): string {
   return relative(process.cwd(), dir);
 }
 
+// Studio's CLI client passes --defer-reference; it must keep parsing.
 const FAST = ['--route-limit', 'all', '--defer-reference', '--no-learn-fluid', '--device-mode', 'reflow-only', '--no-template-clusters'];
 
 afterAll(() => {

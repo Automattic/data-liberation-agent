@@ -1,8 +1,11 @@
 # Reproducible fidelity stages
 
-`captureWebsite` writes `fidelity-reference.json` alongside the receipt. It observes
-independent source navigations before fluid geometry rewriting and HTML
-serialization. Each captured route has reference cells at 390 (mobile context),
+By default `captureWebsite` defers the reference (see
+[deferred reference stage](#deferred-reference-stage)); `compare` freezes it on
+demand. Passing `referenceSample` (`--reference-sample <n|all>`) is the opt-in
+to freeze it inline: capture then writes `fidelity-reference.json` alongside the
+receipt, observing independent source navigations before fluid geometry
+rewriting and HTML serialization. Each captured route has reference cells at 390 (mobile context),
 768 and 1440 CSS pixels, height 900, in `baseline` state. Ready cells include
 reference PNGs even when optional capture screenshots are disabled.
 
@@ -16,8 +19,8 @@ profile. All declared widths still share the same observation budget.
 
 ## Deferred reference stage
 
-`--defer-reference` (`deferReference: true`) keeps reference cells off the capture
-critical path. Capture still declares the cells, records each sampled route's
+Without `--reference-sample`, capture keeps reference cells off its critical
+path (#2416); the receipt's `captureOptions.deferReference` is `true`. Capture still declares the cells, records each sampled route's
 source motion (painted, latent and rotating tokens), browser profile, external
 boundary and runtime errors, the cleanup policy, route scope, sample and trusted
 origins, and extracts entrypoint navigation landmarks. It writes them to
@@ -25,17 +28,21 @@ origins, and extracts entrypoint navigation landmarks. It writes them to
 and reports `reference: { status: 'pending' }` in the result and receipt. Memory
 admission reserves no reference contexts. No `fidelity-reference.json` is written.
 
-`data-liberation reference <dir>` (`runReferenceStage`) observes exactly those cells,
+`compare` runs this stage before its first comparison of a pending capture, and
+`data-liberation reference <dir>` (`runReferenceStage`) runs it on its own. It observes exactly those cells,
 aligned to the recorded motion, then writes the same `fidelity-reference.json`
 compare accepts and marks the receipt `complete`. It checkpoints after each route;
 a re-run keeps ready cells and retries the rest. It never rediscovers routes or
 picks a new moment. Unlike in-capture cells, a deferred cell cannot feed
-viewport-entrance startup poses or responsive image renditions back into the
-already-exported site.
+viewport-entrance startup poses back into the already-exported site.
 
-On a route that ships one document, export can use ready desktop cells (and,
-when a captured phone document collapsed into it, ready phone cells) to retain
-image renditions that the source runtime selected at other sampled widths. It only
+Responsive image renditions do not depend on the reference. On a route that
+ships one document, export retains image renditions the source runtime selected
+at the other widths capture's viewport-class and fluid sweeps visited (and, when
+a captured phone document collapsed into it, at the phone sweep's widths).
+Each sweep width records only image slots and their rendered sources
+(`src/lib/screenshot/image-rendition-facts.ts`), not a document, plus a skeleton
+of any loading region's ancestry for loading-region recovery. It only
 updates unambiguously matched density-based image lists with captured image
 bytes. It emits width descriptors and a `sizes` rule for each observed viewport,
 with the capture-width image still serving as the default at unsampled widths.

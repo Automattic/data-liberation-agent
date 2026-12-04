@@ -63,14 +63,14 @@ export function captureProducer( packageUrl?: string ): CaptureProducer | undefi
 }
 
 export type CaptureProvenanceOptions = Pick< CaptureOptions,
-	'acquisition' | 'producerPackage' | 'deferReference' | 'routeLimit' | 'routeReserveMs' | 'routeDeadlineMs' |
+	'acquisition' | 'producerPackage' | 'routeLimit' | 'routeReserveMs' | 'routeDeadlineMs' |
 	'deviceMode' | 'learnFluid' | 'captureImages' | 'resume' | 'linkedPages' | 'http' | 'maxFileBytes' | 'maxTotalBytes' | 'maxFiles'
 >;
 
 /** The receipt's `producer` and `captureOptions` for one capture, after its defaults are resolved. */
 export function captureProvenance(
 	options: CaptureProvenanceOptions,
-	resolved: { referenceSample?: number; routeSelection?: RouteSelection; templateClusters: boolean; timeBudgetMs?: number },
+	resolved: { referenceSample?: number; deferReference: boolean; routeSelection?: RouteSelection; templateClusters: boolean; timeBudgetMs?: number },
 ): CaptureProvenance & { captureOptions: CaptureOptionsRecord } {
 	const http = options.acquisition === 'http';
 	return {
@@ -78,7 +78,7 @@ export function captureProvenance(
 		captureOptions: {
 			acquisition: http ? 'http' : 'browser',
 			referenceSample: resolved.referenceSample ?? 'all',
-			deferReference: options.deferReference === true,
+			deferReference: resolved.deferReference,
 			routeLimit: options.routeLimit ?? ( resolved.timeBudgetMs !== undefined ? 'time-budget' : 'all' ),
 			routeSelection: resolved.routeSelection ?? DEFAULT_ROUTE_SELECTION,
 			templateClusters: resolved.templateClusters,

@@ -22,7 +22,7 @@ import {
 } from './document-integrity.js';
 import { withDocumentTitle } from './document-title.js';
 import { decideResponsiveStrategy } from '../responsive-strategy/decisions.js';
-import { fluidSweepLogLine, learnAndApplyFluidGeometry, type FluidSeriesMemo, type FluidSweepStats, type FluidWidthRange } from './fluid-capture.js';
+import { fluidSweepLogLine, learnAndApplyFluidGeometry, visitWidths, type FluidSeriesMemo, type FluidSweepStats, type FluidWidthRange } from './fluid-capture.js';
 import { sanitizeFrozenHtml } from './freeze.js';
 import { markGalleryRoots } from './gallery-capture.js';
 import { GlyphColorCache, recordGlyphColors } from './glyph-color.js';
@@ -41,6 +41,9 @@ import { alignSourceMotion, PaintRotation, type PaintReading, readPaintedTokens,
 import { analyzePage } from './site-analysis.js';
 import { preserveStreamedVideoPosters } from './streamed-video.js';
 import { captureViewportClassStates, viewportClassSweepBudgetMs, type ViewportClassMemo } from './viewport-class-states.js';
+import { collectImageRenditionFacts } from './image-rendition-facts.js';
+import { loadingSlotPaths } from '../loading-region-recovery.js';
+import type { ObservedImageRendition } from '../observed-image-renditions.js';
 import { referenceObservationBudgetMs } from '../route-budget.js';
 
 import type { Page } from 'playwright';
@@ -109,6 +112,7 @@ export interface CapturePerViewportArgs {
 	) => Promise<void>;
 	restoreRuntimeEmoji?: ScreenshotOpts['restoreRuntimeEmoji'];
 	observeSource?: ScreenshotOpts['observeSource'];
+	deferSourceObservation?: boolean;
 	/**
 	 * Receives the rendered initial document once source observation is done,
 	 * so the pool can expand the entrypoint's links before its later phases (#2240).
@@ -309,6 +313,16 @@ export function baselineSteps(
 		paintedLast = painted;
 	};
 	const sampleMotion = async () => { if ( args.observeSource ) samplePainted( await readPaintedTokens( page ) ); };
+	// Image renditions at each width the class and fluid sweeps visit: export
+	// recovers single-document routes' srcset/sizes from them (see image-rendition-facts.ts).
+	const renditions = new Map< number, ObservedImageRendition >();
+	let loaderSlotPaths: number[][] | undefined;
+	const observeRenditions = async ( width: number ) => {
+		if ( renditions.has( width ) || ! ( isDesktop || isMobile ) ) return;
+		loaderSlotPaths ??= loadingSlotPaths( state.initialDocument );
+		const facts = await withEvaluateTimeout( page.evaluate( collectImageRenditionFacts, { slotPaths: loaderSlotPaths } ), evaluateTimeoutMs );
+		renditions.set( width, { viewport: width, ...facts } );
+	};
 	const bindSavedBoxTree = ( html: string, document: string, report: boolean ) => {
 		const bound = bindBoxTreeEvidence( html, state.boxTree );
 		if ( 'tree' in bound ) return bound.tree;
@@ -442,7 +456,9 @@ export function baselineSteps(
 			}
 		},
 		{
-			id: 'observe-source', onFailure: 'throw', run: async () => {
+			// Deferred captures checkpoint the existing page's alignment evidence;
+			// only inline observation opens and measures reference pages.
+			id: args.deferSourceObservation ? 'reference-handoff' : 'observe-source', onFailure: 'throw', run: async () => {
 				await args.observeSource?.( page, url, viewport.id, sourceErrors(), args.browserProfile, viewport, undefined,
 					referenceObservationBudgetMs( Math.min( args.routeDeadlineMs || 600_000, args.routeRemainingMs() ), args.routeProfilesLeft?.() ?? 1 ) );
 				if ( args.publishRenderedLinks && state.initialDocument ) {
@@ -500,6 +516,7 @@ export function baselineSteps(
 					// An optional optimization: never more than a quarter of this
 					// profile's share of the route, so later profiles still fit.
 					budgetMs: viewportClassSweepBudgetMs( Math.min( args.routeDeadlineMs || 600_000, args.routeRemainingMs() ), args.routeProfilesLeft?.() ?? 1 ),
+					onWidth: observeRenditions,
 				} ).catch ( orElse( undefined ) ) : undefined;
 				if ( classes?.budgetExhausted ) args.diagnostics?.push( { code: 'viewport_class_sweep_budget_exhausted', reason: `viewport class sweep stopped at its probe or time budget after ${ classes.sampledWidths.length } widths; unproven class toggles stay at the capture width` } );
 				const documentId = isDesktop ? 'desktop' : viewport.id === MIDDLE_PROFILE_ID ? 'middle' : 'mobile';
@@ -514,6 +531,7 @@ export function baselineSteps(
 						settleMs: Math.max( args.settleMs, 800 ),
 						...( args.fluidMemo ? { memo: args.fluidMemo } : {} ),
 						onSweep: stats => { sweep = stats; },
+						onWidth: observeRenditions,
 					} );
 					sweep ??= { sampled: learned.sampledWidths.length, reused: 0, waitedMs: 0 };
 					entry[isDesktop ? 'fluid' : 'fluidMobile'] = {
@@ -536,6 +554,17 @@ export function baselineSteps(
 				// Whether this document shared another route's sweep (see FluidSeriesMemo).
 				process.stderr.write( `${ fluidSweepLogLine( url, documentId, sweep ) }\n` );
 				if ( classes && classes.aliased > 0 && entry.fluid ) entry.fluid.byKind['viewport-class'] = classes.aliased;
+				// A sweep that learned nothing may have skipped the profile's reference
+				// widths; with nothing applied, visiting them cannot disturb the copy.
+				const pose = page.viewportSize();
+				const fluidRecord = entry[isDesktop ? 'fluid' : 'fluidMobile'];
+				if ( pose && fluidRecord && ! fluidRecord.diagnostic && fluidRecord.applied === 0 && ! classes?.aliased && ( isDesktop || isMobile ) ) {
+					// Only a document export could recover something from pays for the visit.
+					const recoverable = loadingSlotPaths( state.initialDocument ).length > 0 || ( state.initialDocument.match( /<img\b[^>]*>/gi ) ?? [] ).some( tag => /\ssrcset=["'][^"']*\d(?:\.\d+)?x\b/i.test( tag ) && ! /\ssizes=/i.test( tag ) );
+					const missing = recoverable ? ( viewport.referenceWidths ?? [] ).filter( width => width !== pose.width && ! renditions.has( width ) ) : [];
+					await visitWidths( page, missing, pose, Math.max( args.settleMs, 800 ), observeRenditions ).catch ( orElse( undefined ) );
+				}
+				if ( renditions.size ) entry.imageRenditions = { ...entry.imageRenditions, [ viewport.id ]: [ ...renditions.values() ] };
 			}
 		},
 		{

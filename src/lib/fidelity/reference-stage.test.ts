@@ -71,7 +71,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 }, 60_000 );
 
 // Two captures, one deferred reference stage and two compares (~60s).
-it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'defers reference cells to a resumable stage that compare accepts', async ({ serve }) => {
+it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'a default capture defers reference cells to a resumable stage that compare accepts', async ({ serve }) => {
 	mkdirSync( '.tmp-test', { recursive: true } );
 	const root = mkdtempSync( join( process.cwd(), '.tmp-test/reference-stage-' ) );
 	const page = ( title: string ) => `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>${ title }</title></head><body><header><nav><a href="/">Home</a> <a href="/about">About</a></nav></header><main><h1>${ title }</h1><p>Static fixture content.</p></main></body></html>`;
@@ -89,9 +89,10 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 		const immediateDir = join( root, 'immediate' );
 		const deferredDir = join( root, 'deferred' );
 		const options = { url, captureImages: false, trustedOrigins: [ url ], learnFluid: false };
-		await captureWebsite( { ...options, outputDir: immediateDir }, { findAdapter } );
+		// An explicit reference sample freezes the reference inline.
+		await captureWebsite( { ...options, outputDir: immediateDir, referenceSample: 1 }, { findAdapter } );
 		const started = Date.now();
-		const deferred = await captureWebsite( { ...options, outputDir: deferredDir, deferReference: true }, { findAdapter } );
+		const deferred = await captureWebsite( { ...options, outputDir: deferredDir }, { findAdapter } );
 		process.stderr.write( `[timing] deferred capture ${ Date.now() - started }ms\n` );
 
 		expect( deferred.reference ).toEqual( { status: 'pending' } );
@@ -103,7 +104,9 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 		expect( handoff.status ).toBe( 'pending' );
 		expect( handoff.entries ).toEqual( [] );
 		expect( handoff.jobs.length ).toBeGreaterThan( 0 );
-		expect( JSON.parse( readFileSync( deferred.captureReceiptPath, 'utf8' ) ).reference ).toEqual( { status: 'pending' } );
+		const deferredReceipt = JSON.parse( readFileSync( deferred.captureReceiptPath, 'utf8' ) );
+		expect( deferredReceipt.reference ).toEqual( { status: 'pending' } );
+		expect( deferredReceipt.captureOptions ).toMatchObject( { deferReference: true, referenceSample: 1 } );
 
 		const stageStarted = Date.now();
 		const stage = await runReferenceStage( deferredDir, { findAdapter } );
@@ -129,7 +132,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 	}
 }, 300_000 );
 
-it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'compare freezes a pending reference stage before comparing', async ({ serve }) => {
+it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'compare on a default capture freezes the reference and compares against it', async ({ serve }) => {
 	mkdirSync( '.tmp-test', { recursive: true } );
 	const root = mkdtempSync( join( process.cwd(), '.tmp-test/reference-compare-' ) );
 	const { origin } = await serve( ( request, response ) => {
@@ -139,10 +142,14 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 	} );
 	try {
 		const url = `${ origin }/`;
-		await captureWebsite( { url, outputDir: root, captureImages: false, trustedOrigins: [ url ], learnFluid: false, deferReference: true } );
+		await captureWebsite( { url, outputDir: root, captureImages: false, trustedOrigins: [ url ], learnFluid: false } );
 		expect( existsSync( join( root, 'fidelity-reference.json' ) ) ).toBe( false );
 		const report = await checkFidelity( { directory: root, settleMs: 0 } );
 		expect( report.pending ).toEqual( [] );
+		expect( report.pass ).toBe( true );
+		const reference = JSON.parse( readFileSync( join( root, 'fidelity-reference.json' ), 'utf8' ) ) as FidelityReference;
+		expect( reference.entries.length ).toBeGreaterThan( 0 );
+		expect( reference.entries.every( entry => entry.readiness.ready ) ).toBe( true );
 		expect( JSON.parse( readFileSync( join( root, 'reference-stage.json' ), 'utf8' ) ).status ).toBe( 'complete' );
 	} finally {
 		rmSync( root, { recursive: true, force: true } );

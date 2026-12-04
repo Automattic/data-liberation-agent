@@ -396,7 +396,7 @@ export function projectViewportClassRules( html: string, linkedSheet: ( href: st
 /** Shared toggle evidence: a presence series, or a proven rejection. */
 export type ViewportClassMemo = Map< string, ReadonlyArray< { width: number; present: boolean } > | 'rejected' >;
 
-export async function captureViewportClassStates( page: Page, options: { widths?: readonly number[]; settleMs?: number; breakpoints?: Set< number >; memo?: ViewportClassMemo; budgetMs?: number; maxProbes?: number } = {} ): Promise< ViewportClassStatesResult > {
+export async function captureViewportClassStates( page: Page, options: { widths?: readonly number[]; settleMs?: number; breakpoints?: Set< number >; memo?: ViewportClassMemo; budgetMs?: number; maxProbes?: number; onWidth?: ( width: number ) => Promise< void > } = {} ): Promise< ViewportClassStatesResult > {
 	const original = page.viewportSize();
 	const none = { aliased: 0, rules: 0, sampledWidths: [] };
 	if ( ! original ) return none;
@@ -462,7 +462,10 @@ export async function captureViewportClassStates( page: Page, options: { widths?
 		if ( ! repeat ) sampledWidths.push( width );
 		await resize( { width, height: original.height } );
 		const diff = await page.evaluate( key => ( window as unknown as Record< symbol, { diff(): Record< number, { added: string[]; removed: string[] } > } > )[ Symbol.for( key ) ]!.diff(), STATE_KEY );
-		if ( ! repeat ) memo.set( width, diff );
+		if ( ! repeat ) {
+			memo.set( width, diff );
+			await options.onWidth?.( width ).catch( orElse( undefined ) );
+		}
 		return diff;
 	};
 	const present = ( diff: Record< number, { added: string[]; removed: string[] } >, toggle: Toggle ) => {

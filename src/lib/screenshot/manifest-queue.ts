@@ -78,6 +78,12 @@ export interface ManifestEntry {
   };
   /** Phone-document learning, whose canvas floor does not select the desktop document. */
   fluidMobile?: ManifestEntry['fluid'];
+  /**
+   * Image slots (and loader-slot skeletons) observed at each width the
+   * desktop and phone sweeps visited, keyed by profile; export recovers
+   * single-document routes' renditions from them (see image-rendition-facts.ts).
+   */
+  imageRenditions?: Record<string, import('../observed-image-renditions.js').ObservedImageRendition[]>;
   /** Whether the route's primary (desktop) profile reused the entrypoint's shared-chrome evidence; per profile under `profiles`. */
   sharedChrome?: import('./chrome-reuse.js').SharedChromeRouteDecision;
   /** Reflow-only site: whether this route was captured desktop only or in both profiles, and why. */

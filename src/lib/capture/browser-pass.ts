@@ -141,6 +141,7 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 		beforeFluid: liberation?.beforeFluid,
 		beforeSerialize: liberation?.beforeSerialize,
 		restoreRuntimeEmoji: liberation?.runtimeEmoji?.restore,
+		deferSourceObservation: config.deferReference,
 		observeSource: async ( ...args ) => {
 			const [ sourcePage, url ] = args;
 			if ( normalizedUrl( url ) === normalizedUrl( sourceUrl ) ) {

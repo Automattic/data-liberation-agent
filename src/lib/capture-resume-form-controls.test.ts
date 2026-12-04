@@ -13,7 +13,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'recaptures a saved docu
 	} );
 	const url = `${ origin }/`;
 	const outputDir = mkdtempSync( join( tmpdir(), 'form-hydration-' ) );
-	const options = { url, outputDir, trustedOrigins: [ url ], deviceMode: 'reflow-only' as const, captureImages: false, templateClusters: false };
+	const options = { url, outputDir, trustedOrigins: [ url ], deviceMode: 'reflow-only' as const, captureImages: false, templateClusters: false, referenceSample: 1 };
 	const dependencies = { findAdapter: () => ( { id: 'form-fixture', detect: () => true, discover: async () => ( { urls: [ { url } ] } ) } ) };
 	try {
 		await captureWebsite( options, dependencies );
