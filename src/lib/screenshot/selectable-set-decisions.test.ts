@@ -3,6 +3,7 @@ import {
 	CHOICE_RESTORE_FAILURE,
 	DETERMINED_REPLAY,
 	EMPTY_DISCOVERY,
+	drivableGroup,
 	drivenReplay,
 	finalizeChoiceRecords,
 	foldDiscovery,
@@ -93,6 +94,16 @@ describe( 'sharedRegionIndex', () => {
 		[ 'is -1 without candidates', [], [], -1 ],
 	] as const )( '%s', ( _label, initial, observations, expected ) => {
 		expect( sharedRegionIndex( [ ...initial ], observations.map( ( entry ) => ( { fps: [ ...entry.fps ], textLengths: [ ...entry.textLengths ] } ) ) ) ).toBe( expected );
+	} );
+} );
+
+describe( 'drivableGroup', () => {
+	it.each( [
+		[ 'drives a group with an outside region candidate', { candidateCount: 2, sameMemberParent: false }, true ],
+		[ 'drives sibling members that may be a choice group', { candidateCount: 0, sameMemberParent: true }, true ],
+		[ 'skips a group that can reach neither verdict', { candidateCount: 0, sameMemberParent: false }, false ],
+	] as const )( '%s', ( _label, input, expected ) => {
+		expect( drivableGroup( input ) ).toBe( expected );
 	} );
 } );
 
