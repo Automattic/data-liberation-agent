@@ -90,6 +90,9 @@ async function poolTurn( run: CaptureRun, pool: RoutePool ): Promise< boolean > 
 	await admitRoutes( run, pool );
 	const progress = new Set( pool.running );
 	if ( pool.entryFirst && ! entryReleased( pool ) && pool.running.size ) progress.add( run.entryLinks.ready );
+	// A route admitted while memory admission ramps waits for the last one to show its memory.
+	const ramped = run.admission.ramped();
+	if ( ramped && pool.cursor < urls.length ) progress.add( ramped );
 	if ( pool.waitingForDeferral && pool.cursor < urls.length && ! routeBudget?.closed() && ! deadlines.stalled ) progress.add( pool.waitingForDeferral );
 	if ( ! progress.size ) return false;
 	if ( ! routeBudget ) await Promise.race( progress );
@@ -165,11 +168,11 @@ function startRoute( run: CaptureRun, pool: RoutePool, url: string ): void {
 	run.browser.urlsSinceRestart++;
 	routeBudget?.start( url );
 	if ( admission.enabled ) process.stderr.write( `[memory-admission] ${ JSON.stringify( admission.diagnostic( kind, pool.running.size + 1, url ) ) }\n` );
-	admission.start( kind );
+	admission.start( kind, url );
 	const pending = captureRoute( run, url ).finally( () => {
 		if ( url === urls[ 0 ] ) pool.entrypointSettled = true;
 		lifecycle.partialCommits.delete( url );
-		admission.release( kind );
+		admission.release( kind, url );
 		routeBudget?.finish( url, run.evidence.probeOverruns.get( url ) );
 		lifecycle.deadlines.finish( url );
 		logCaptureMemory( 'route-complete', url );
