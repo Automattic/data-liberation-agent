@@ -1,4 +1,4 @@
-import { ROUTE_OMITTED_BY_BUDGET } from './route-budget.js';
+import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from './route-budget.js';
 import { ROUTE_EXCEEDS_TOTAL_BUDGET } from './export-total-budget.js';
 import type { DiagnosticCode } from './diagnostics/codes.js';
 
@@ -73,7 +73,7 @@ export function missingRoutes( discoveryDiagnostics: ReadonlyArray< { code?: unk
 }
 
 /**
- * Routes the route budget left out (`route_omitted_by_budget`), one per URL.
+ * Routes the budget or template sample left out, one per URL.
  *
  * Budget omission is the caller's explicit scope choice, not a capture defect:
  * omitted routes never count as failed or missing, links to them are reported
@@ -84,7 +84,7 @@ export function missingRoutes( discoveryDiagnostics: ReadonlyArray< { code?: unk
  */
 export function budgetOmittedRoutes( discoveryDiagnostics: ReadonlyArray< { code?: unknown; url?: unknown } > = [] ): string[] {
 	return [ ...new Set( discoveryDiagnostics.flatMap( diagnostic =>
-		diagnostic.code === ROUTE_OMITTED_BY_BUDGET && typeof diagnostic.url === 'string' ? [ diagnostic.url ] : [] ) ) ];
+		( diagnostic.code === ROUTE_OMITTED_BY_BUDGET || diagnostic.code === ROUTE_OMITTED_BY_TEMPLATE_SAMPLING ) && typeof diagnostic.url === 'string' ? [ diagnostic.url ] : [] ) ) ];
 }
 
 /**

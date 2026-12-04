@@ -84,7 +84,9 @@ export interface CaptureOptions {
 	 * `routesFailed`. Browser default: observed-time admission within
 	 * `DEFAULT_CAPTURE_TIME_BUDGET_MS` (17 minutes), with no fixed count. HTTP
 	 * default: 'all'. An explicit number or 'all' overrides default time admission;
-	 * an explicit `timeBudgetMs` still bounds the capture.
+	 * an explicit `timeBudgetMs` still bounds the capture. Browser-only `'templates'`
+	 * selects the entrypoint, its navigation destinations, template representatives
+	 * and cluster verifiers, plus ungrouped routes. It has no global time budget.
 	 */
 	routeLimit?: RouteLimit;
 	/**

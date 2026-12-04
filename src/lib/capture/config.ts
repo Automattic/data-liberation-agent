@@ -47,8 +47,8 @@ export interface RoutePlanConfig {
 	/** The caller's route selection; the plan defaults it from the adapter. */
 	routeSelection?: RouteSelection;
 	templateClusters: boolean;
-	/** The route-count budget; undefined when unbounded. */
-	routeLimit?: number;
+	/** Numeric or template-sample admission; undefined when there is no fixed selection. */
+	routeLimit?: number | 'templates';
 	/** Group the whole inventory rather than a bounded sample. */
 	wholeInventory: boolean;
 	timeBudgetMs?: number;
@@ -73,7 +73,7 @@ export interface BrowserPassConfig {
 	captureImages: boolean;
 	learnFluid: boolean;
 	maxTotalBytes?: number;
-	routeLimit?: number;
+	routeLimit?: number | 'templates';
 	templateClusters: boolean;
 	timeBudgetMs?: number;
 	timeBudget?: CaptureTimeBudget;
@@ -89,7 +89,7 @@ export interface SectionMediaConfig {
 export interface DerivationConfig {
 	outputDir: string;
 	templateClusters: boolean;
-	routeLimit?: number;
+	routeLimit?: number | 'templates';
 	/** An explicit `routeLimit: 'all'`: post-capture linked derivation takes no round or route cap. */
 	allRoutes: boolean;
 	/** The caller's explicit time budget, not the browser default. */
@@ -137,6 +137,11 @@ async function validateCaptureOptions( options: CaptureOptions ): Promise< void 
 	if ( options.referenceSample !== undefined && options.referenceSample !== 'all' && ( ! Number.isInteger( options.referenceSample ) || options.referenceSample < 1 ) ) throw new Error( "referenceSample must be a positive integer or 'all'" ); // failure-class: programmer
 	validateRouteLimit( options.routeLimit );
 	validateRouteSelection( options.routeSelection );
+	if ( options.routeLimit === 'templates' ) {
+		if ( options.acquisition === 'http' ) throw new RangeError( 'Template route sampling requires browser acquisition' );
+		if ( options.timeBudgetMs !== undefined ) throw new RangeError( 'Template route sampling does not support a capture time budget' );
+		if ( options.routeSelection === 'discovery-order' ) throw new RangeError( 'Template route sampling requires template-coverage route selection' );
+	}
 	validateProducerPackage( options.producerPackage );
 	validateTimeBudgetMs( options.timeBudgetMs );
 	validateRouteReserveMs( options.routeReserveMs );
@@ -177,7 +182,7 @@ export async function captureRunConfig( options: CaptureOptions ): Promise< Capt
 		entry: { url: options.url, acquisition, templateClustersRequested: options.templateClusters },
 		routes: {
 			outputDir, acquisition, resume: options.resume === true, routeSelection: options.routeSelection, templateClusters, routeLimit,
-			wholeInventory: options.routeLimit === 'all' || templateClusters, timeBudgetMs,
+			wholeInventory: options.routeLimit === 'all' || routeLimit === 'templates' || templateClusters, timeBudgetMs,
 			projectAdmission: Boolean( timeBudget?.projectAdmission && ! options.checkpoint ), referenceSample, deferReference,
 			provenance: {
 				acquisition, producerPackage: options.producerPackage, routeLimit: options.routeLimit,

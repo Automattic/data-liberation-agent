@@ -53,7 +53,7 @@ describe('cli', () => {
   }, 30_000);
 
   it('documents the shared route budget and rejects an invalid one before any request', async () => {
-    expect((await runCli(['--help'])).stdout).toContain('--route-limit <n|all>');
+    expect((await runCli(['--help'])).stdout).toContain('--route-limit <n|all|templates>');
     const result = await runCli(['https://example.invalid/', '--route-limit', '0']);
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain('--route-limit requires a positive integer or "all"');

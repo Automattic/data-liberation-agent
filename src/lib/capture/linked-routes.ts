@@ -41,8 +41,8 @@ export function linkedRouteHooks( config: BrowserPassConfig, source: EntrySource
 		},
 		...( plan.aliases.length ? { linkedCanonicalAliases: plan.aliases } : {} ),
 		// The same budget bounds linked-page admissions, so the frontier cannot
-		// push the total past it.
-		...( config.routeLimit !== undefined ? { limit: config.routeLimit } : {} ),
+		// push the total past it. A template sample spends every slot up front.
+		...( config.routeLimit !== undefined ? { limit: config.routeLimit === 'templates' ? plan.urls.length : config.routeLimit } : {} ),
 		...frontierGrouping( config, source, plan, governors ),
 		...( config.timeBudget?.projectAdmission || config.templateClusters ? {
 			prioritizePendingRoutes: ( pending: string[] ) => {

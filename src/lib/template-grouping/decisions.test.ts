@@ -28,7 +28,7 @@ const fetchErrorFacts = { stoppedBeforeStart: false, deadlinePassed: false, tooL
 const response = { status: 200, contentType: 'text/html; charset=utf-8', drifted: false };
 const frontier = { candidates: 4, round: 0, now: 0, deadline: 10, requiresCluster: false, hasCluster: false };
 const check = { size: 4, started: false, verifier: 'https://a.example/b', representativeCaptured: true, verifierCaptured: true };
-const stage = { blockedClient: false, acquisition: true, escalations: 0, sharedPass: false, derivationRan: true, timeBudget: false };
+const stage = { blockedClient: false, acquisition: true, escalations: 0, sharedPass: false, derivationRan: true, acquireBrowserOmissions: false };
 
 // #2245: a projected report whose panels differ from the capture only in byte
 // counts (capture numbering) still matches, so the cluster defers.
@@ -99,7 +99,7 @@ const ROWS: Row[] = [
 	row( 'fallback', 'no acquisition profile, no fallback', T.fallback.stage, { ...stage, acquisition: false, escalations: 3 }, 'stage-no-profile', 'skip' ),
 	row( 'fallback', 'derivation runs the fallback for escalations', T.fallback.stage, { ...stage, escalations: 3 }, 'stage-derivation', 'run' ),
 	row( 'fallback', 'derivation runs the shared pass for budget omissions too', T.fallback.stage, { ...stage, sharedPass: true }, 'stage-derivation', 'run' ),
-	row( 'fallback', 'without derivation a time budget still acquires browser-budget omissions', T.fallback.stage, { ...stage, derivationRan: false, sharedPass: true, timeBudget: true }, 'stage-budget-only', 'run-budget-omissions' ),
+	row( 'fallback', 'without derivation eligible browser-budget omissions are still acquired', T.fallback.stage, { ...stage, derivationRan: false, sharedPass: true, acquireBrowserOmissions: true }, 'stage-budget-only', 'run-budget-omissions' ),
 	row( 'fallback', 'nothing escalated and no budget: no fallback', T.fallback.stage, stage, 'stage-nothing', 'skip' ),
 	row( 'fallback', 'navigation targets are acquired first', T.fallback.priority, { navigationTarget: true, budgetOmission: true, clusterMember: false }, 'priority-navigation', 0 ),
 	row( 'fallback', 'budget-omitted templates precede cluster members', T.fallback.priority, { navigationTarget: false, budgetOmission: true, clusterMember: false }, 'priority-budget-singleton', 1 ),

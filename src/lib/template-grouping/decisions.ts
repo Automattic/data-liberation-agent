@@ -8,6 +8,7 @@
  * one row per table rule, including the #2162/#2183/#2241/#2243/#2245/#2246
  * invariants.
  */
+import { dedupeRouteInventory } from '../route-budget.js';
 import { SOURCE_DOCUMENT_MAX_BYTES } from '../source-document-policy.js';
 import { SOURCE_REQUEST_GOVERNOR_DEFAULTS } from '../source-request-governor.js';
 import { normalizedUrl } from '../url/route-key.js';
@@ -228,7 +229,7 @@ export interface FallbackStageFacts {
 	sharedPass: boolean;
 	/** Post-capture derivation ran (and therefore owned the fallback). */
 	derivationRan: boolean;
-	timeBudget: boolean;
+	acquireBrowserOmissions: boolean;
 }
 
 export type ClusterVerdict =
@@ -327,7 +328,7 @@ export const TEMPLATE_DECISION_TABLE = {
 			{ id: 'stage-blocked', when: f => f.blockedClient, outcome: 'skip' },
 			{ id: 'stage-no-profile', when: f => ! f.acquisition, outcome: 'skip' },
 			{ id: 'stage-derivation', when: f => f.derivationRan && ( f.escalations > 0 || f.sharedPass ), outcome: 'run' },
-			{ id: 'stage-budget-only', when: f => ! f.derivationRan && f.timeBudget, outcome: 'run-budget-omissions' },
+			{ id: 'stage-budget-only', when: f => ! f.derivationRan && f.acquireBrowserOmissions, outcome: 'run-budget-omissions' },
 			{ id: 'stage-nothing', when: always, outcome: 'skip' },
 		] as DecisionRule< FallbackStageFacts, 'skip' | 'run' | 'run-budget-omissions' >[],
 		priority: [
@@ -482,14 +483,39 @@ export function templateRepresentatives( report: { groups: readonly Pick< GroupS
 		.map( ( { group } ) => group.representative );
 }
 
+/** Exhaustive over groups, not members. Ungrouped routes still need an ordinary capture. */
+export function selectTemplateSample(
+	urls: readonly string[],
+	groups: readonly Pick< GroupShape, 'representative' | 'members' >[],
+	clusters: readonly Pick< GroupShape, 'representative' | 'members' >[],
+	navigationTargets: ReadonlySet< string >,
+): { selected: string[]; omitted: string[] } {
+	const grouped = new Set( groups.flatMap( group => group.members.map( normalizedUrl ) ) );
+	const seeds = new Set( groups.map( group => normalizedUrl( group.representative ) ) );
+	for ( const cluster of clusters ) {
+		seeds.add( normalizedUrl( cluster.representative ) );
+		const verifier = templateVerificationMember( cluster.members, cluster.representative );
+		if ( verifier ) seeds.add( normalizedUrl( verifier ) );
+	}
+	const selected: string[] = [];
+	const omitted: string[] = [];
+	for ( const url of dedupeRouteInventory( urls ) ) {
+		const key = normalizedUrl( url );
+		( ! selected.length || seeds.has( key ) || navigationTargets.has( key ) || ! grouped.has( key ) ? selected : omitted ).push( url );
+	}
+	return { selected, omitted };
+}
+
 export interface TemplateGroupsSelection {
-	mode: 'template-coverage' | 'discovery-order';
-	/** Route budget, entrypoint included; null when the whole inventory is captured. */
+	mode: 'template-coverage' | 'discovery-order' | 'templates';
+	/** Numeric route budget, entrypoint included; null when there is no fixed count. */
 	limit: number | null;
 	selected: number;
 	groupsRepresented: number;
 	/** Ids of groups with no selected member. */
 	groupsOmitted: string[];
+	/** Inventory members deliberately not selected for a browser render, even when shipped. */
+	browserOmittedUrls?: string[];
 }
 
 /** Which groups a route selection covers. */

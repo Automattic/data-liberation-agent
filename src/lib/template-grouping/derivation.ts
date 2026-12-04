@@ -106,16 +106,18 @@ export function structuredMemberShape( contentSource: StructuredContentSource | 
 }
 
 /** Record the budget's selection in the report, write it, and return the receipt summary. */
-export async function recordTemplateSelection( outputDir: string, report: TemplateGroupsReport, selected: string[], limit: number | undefined ) {
+export async function recordTemplateSelection( outputDir: string, report: TemplateGroupsReport, selected: string[], limit: number | 'templates' | undefined, omitted = report.selection?.browserOmittedUrls ?? [] ) {
 	const { templateGroupsSummary, writeTemplateGroups } = await import( './fingerprint.js' );
-	report.selection = templateSelectionCoverage( report, selected, 'template-coverage', limit );
+	const mode = limit === 'templates' ? limit : 'template-coverage';
+	report.selection = templateSelectionCoverage( report, selected, mode, typeof limit === 'number' ? limit : undefined );
+	if ( mode === 'templates' ) report.selection.browserOmittedUrls = omitted;
 	try {
 		mkdirSync( outputDir, { recursive: true } );
 		writeTemplateGroups( outputDir, report );
 	} catch ( error ) {
 		process.stderr.write( `[template-groups] report not written: ${ error instanceof Error ? error.message : String( error ) }\n` );
 	}
-	process.stderr.write( `[template-groups] route selection template-coverage: ${ report.selection.groupsRepresented } of ${ report.groups.length } groups represented in ${ selected.length } routes\n` );
+	process.stderr.write( `[template-groups] route selection ${ mode }: ${ report.selection.groupsRepresented } of ${ report.groups.length } groups represented in ${ selected.length } routes\n` );
 	return templateGroupsSummary( report );
 }
 
@@ -169,6 +171,8 @@ export async function deriveTemplateClusterMembers( input: {
 	/** Runtime-render stage budget; defaults to `runtimeRenderBudgetMs( timeBudgetMs )`. */
 	runtimeRenderBudgetMs?: number;
 	frontierUrls: string[];
+	/** Template-sample admissions remain browser work even if their render fails. */
+	browserSample?: ReadonlySet< string >;
 	/** Normalized identities of confirmed canonical aliases; their canonical route holds the document. */
 	aliasUrls?: ReadonlySet< string >;
 	governors: SourceRequestGovernors;
@@ -237,6 +241,7 @@ export async function deriveTemplateClusterMembers( input: {
 	const documentIdentities = new Map( [ ...documentUrls ].map( url => [ normalizedUrl( url ), url ] ) );
 	const capturedEntry = ( url: string ) => queue.getEntry( documentIdentities.get( normalizedUrl( url ) ) ?? documentRequestUrl( url ) );
 	const isCaptured = ( url: string ) => Boolean( capturedEntry( url )?.html );
+	const canDerive = ( url: string ) => ! isCaptured( url ) && ! input.browserSample?.has( normalizedUrl( url ) );
 	const { sameOriginPageAnchors } = await import( '../screenshot/unscheduled-anchors.js' );
 	const { stateChangingAction } = await import( '../url/action-url.js' );
 	const { isNonDocumentUrl } = await import( '../extraction/sitemap.js' );
@@ -272,7 +277,7 @@ export async function deriveTemplateClusterMembers( input: {
 				}
 			}
 		}
-		const candidates = [ ...targets ].filter( url => ! isCaptured( url ) && ! input.aliasUrls?.has( normalizedUrl( url ) ) && ! grouped.has( url ) && ! offered.has( url ) ).slice( 0, remainingRoutes );
+		const candidates = [ ...targets ].filter( url => canDerive( url ) && ! input.aliasUrls?.has( normalizedUrl( url ) ) && ! grouped.has( url ) && ! offered.has( url ) ).slice( 0, remainingRoutes );
 		for ( const url of targets ) if ( ! linkedTargets.has( normalizedUrl( url ) ) ) linkedTargets.set( normalizedUrl( url ), url );
 		for ( const url of candidates ) offered.add( url );
 		remainingRoutes -= candidates.length;
@@ -306,7 +311,7 @@ export async function deriveTemplateClusterMembers( input: {
 			// takes ordinary acquisition (browser capture, else the HTTP fallback).
 			const attempted = new Set( record.escalated.map( member => member.url ) );
 			for ( const url of unclustered ) {
-				if ( isCaptured( url ) || attempted.has( url ) ) continue;
+				if ( ! canDerive( url ) || attempted.has( url ) ) continue;
 				const gate = 'member_shape_unclustered';
 				const reason = 'member shape has no other member to derive it from';
 				record.escalated.push( { url, gate, reason } );
@@ -335,7 +340,7 @@ export async function deriveTemplateClusterMembers( input: {
 			try {
 				const attempted = new Set( [ ...record.escalated, ...record.unavailable ].map( member => member.url ) );
 				const members = group.members
-					.filter( url => ! isCaptured( url ) && ! attempted.has( url ) )
+					.filter( url => canDerive( url ) && ! attempted.has( url ) )
 					.sort( ( a, b ) => a.localeCompare( b ) );
 				const sourceUnavailable = ( url: string, reason: string ) => {
 					const why = `source unavailable: ${ reason }`;
@@ -530,6 +535,9 @@ export async function deriveTemplateClusterMembers( input: {
 					input.deferral?.release( url, memberSource );
 					input.deferral?.release( url, 'rendered' );
 					if ( 'unavailable' in response ) {
+						if ( input.browserSample && /^HTTP (404|410)$/.test( response.unavailable ) ) {
+							diagnostics.push( { code: 'route_not_found', url, reason: response.unavailable } );
+						}
 						record.unavailable.push( { url, reason: response.unavailable } );
 						unavailableCount++;
 						continue;
@@ -683,7 +691,7 @@ export async function deriveTemplateClusterMembers( input: {
 	const runtimeResults = new Map< string, { observed: boolean; reason?: string } >();
 	const fallbackStage = decide( TEMPLATE_DECISION_TABLE.fallback.stage, {
 		blockedClient: Boolean( input.governors.forOrigin( input.sourceUrl ).blockedClient ), acquisition: Boolean( input.acquisition ),
-		escalations: escalations.length, sharedPass: Boolean( input.acquireRemaining ), derivationRan: true, timeBudget: input.timeBudgetMs !== undefined,
+		escalations: escalations.length, sharedPass: Boolean( input.acquireRemaining ), derivationRan: true, acquireBrowserOmissions: false,
 	} ).outcome;
 	if ( fallbackStage === 'run' && input.acquisition ) {
 		const { acquireEscalatedMembers } = await import( './fallback.js' );

@@ -506,6 +506,9 @@ export function templateGroupsSummary( report: TemplateGroupsReport ) {
 		schema: report.schema,
 		report: TEMPLATE_GROUPS_FILE,
 		...report.coverage,
-		...( report.selection ? { selection: { mode: report.selection.mode, groupsRepresented: report.selection.groupsRepresented, groupsOmitted: report.selection.groupsOmitted.length } } : {} ),
+		...( report.selection ? { selection: {
+			mode: report.selection.mode, groupsRepresented: report.selection.groupsRepresented, groupsOmitted: report.selection.groupsOmitted.length,
+			...( report.selection.browserOmittedUrls ? { browserOmittedUrls: report.selection.browserOmittedUrls } : {} ),
+		} } : {} ),
 	};
 }

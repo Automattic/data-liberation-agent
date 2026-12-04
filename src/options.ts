@@ -32,7 +32,7 @@ export const options: Record<Verb, OptionDescriptor[]> = {
   liberate: [
     { key: 'acquisition', flag: 'acquisition', type: 'string', enum: ['browser', 'http'], help: 'browser (default), or http for an unverified review candidate', metavar: 'mode' },
     { key: 'trustedOrigins', flag: 'trusted-origin', type: 'strings', repeat: true, default: () => [], help: 'Vouch for an exact origin you own (scheme, host, port), e.g. http://localhost:8884. Repeatable. Other internal hosts and redirects stay blocked.' },
-    { key: 'routeLimit', flag: 'route-limit', type: 'count', min: 1, help: 'Capture at most n routes, homepage plus an even spread; browser default: 17-minute time window; http default all. Omitted routes are diagnosed, not failed.' },
+    { key: 'routeLimit', flag: 'route-limit', type: 'count', enum: ['all', 'templates'], min: 1, help: 'Capture at most n routes, all routes, or sample every template group (browser only, no time window). Browser default: 17-minute time window; HTTP default: all.' },
     { key: 'routeSelection', flag: 'route-selection', type: 'string', enum: ['discovery-order', 'template-coverage'], metavar: 'mode', help: 'discovery-order (default), or template-coverage: fetch server HTML and keep one route per template group first; writes template-groups.json.' },
     { key: 'templateClusters', flag: 'template-clusters', type: 'boolean', negatable: true, help: 'Template-clustered capture (browser default): capture each template once plus a verification member, derive the other members; derived routes are reported as losses and uncompared scope.' },
     integer('runtimeRouteLimit', 'runtime-route-limit', 'Observe HTTP runtime regions on at most n routes (0-50; default 0).', 0, 50),
@@ -97,10 +97,11 @@ function validate(d: OptionDescriptor, value: unknown, cli: boolean): unknown {
     if (!Array.isArray(values) || values.some(v => typeof v !== 'string' || !v)) return fail('non-empty strings');
     return values;
   }
-  if (d.type === 'count' && value === 'all') return value;
+  const countModes = d.enum ?? ['all'];
+  if (d.type === 'count' && typeof value === 'string' && countModes.includes(value)) return value;
   if (d.type === 'integer' || d.type === 'count' || d.type === 'duration') {
     const n = cli ? d.type === 'duration' ? (d.min === 0 && /^0(?:ms|s|m|h)?$/.test(String(value)) ? 0 : parseDurationMs(String(value))) : Number(value) : value;
-    const description = d.type === 'duration' ? 'a positive duration such as 30s or 30000ms' : d.type === 'count' ? 'a positive integer or "all"' : d.min === 1 && d.max === undefined ? 'a positive integer' : `an integer between ${d.min} and ${d.max}`;
+    const description = d.type === 'duration' ? 'a positive duration such as 30s or 30000ms' : d.type === 'count' ? `a positive integer or ${countModes.map(mode => JSON.stringify(mode)).join(' or ')}` : d.min === 1 && d.max === undefined ? 'a positive integer' : `an integer between ${d.min} and ${d.max}`;
     if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < (d.min ?? 1) || (d.max !== undefined && n > d.max)) return fail(description);
     return n;
   }
@@ -176,7 +177,7 @@ export function mcpInputSchema(verb: Verb) {
   const properties: Record<string, unknown> = { [positional]: { type: 'string', description: positional === 'url' ? 'Source site URL.' : 'Liberated run directory.' } };
   for (const d of options[verb].filter(d => visible(d, 'mcp'))) {
     const numeric = { type: 'integer', minimum: d.min ?? 1, ...(d.max === undefined ? {} : { maximum: d.max }) };
-    const schema = d.type === 'count' ? { anyOf: [numeric, { type: 'string', enum: ['all'] }] }
+    const schema = d.type === 'count' ? { anyOf: [numeric, { type: 'string', enum: d.enum ?? ['all'] }] }
       : d.type === 'integer' || d.type === 'duration' ? numeric
       : d.type === 'strings' ? { type: 'array', items: { type: 'string' } }
       : { type: d.type === 'json' ? 'object' : d.type, ...(d.enum ? { enum: d.enum } : {}) };
@@ -200,7 +201,7 @@ export const HELP = `
 ${(Object.keys(options) as Verb[]).map(verb => `
   ${verb[0].toUpperCase() + verb.slice(1)} options:
 ${options[verb].filter(d => visible(d, 'cli')).map(d => {
-  const label = d.type === 'boolean' ? '' : ` <${d.metavar ?? (d.type === 'count' ? 'n|all' : d.type === 'integer' ? 'n' : d.type === 'duration' ? 'duration' : d.type === 'json' ? 'json' : 'value')}>`;
+  const label = d.type === 'boolean' ? '' : ` <${d.metavar ?? (d.type === 'count' ? ['n', ...(d.enum ?? ['all'])].join('|') : d.type === 'integer' ? 'n' : d.type === 'duration' ? 'duration' : d.type === 'json' ? 'json' : 'value')}>`;
   return `    --${d.flag}${d.type === 'boolean' && d.negatable ? ` / --no-${d.flag}` : ''}${label}  ${d.help}`;
 }).join('\n')}`).join('\n')}
 
