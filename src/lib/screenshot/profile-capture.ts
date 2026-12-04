@@ -274,6 +274,7 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		canonicalQueryAlias: ! primaryRef || documentRequestUrl( url ) !== documentRequestUrl( primaryRef ),
 		beforeFluid: pageConfig.beforeFluid,
 		beforeSerialize: pageConfig.beforeSerialize,
+		contentFrameSelectors: pageConfig.contentFrameSelectors,
 		restoreRuntimeEmoji: pageConfig.restoreRuntimeEmoji,
 		observeSource: pageConfig.observeSource,
 		...( url === urls[ 0 ] && viewport.id === 'desktop' ? { publishRenderedLinks: run.entryLinks.publish } : {} ),

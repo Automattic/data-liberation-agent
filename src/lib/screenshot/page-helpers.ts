@@ -17,7 +17,7 @@
  * `compare/overlay-evidence.json` records what came off each side.
  */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
-import type { JSHandle, Page, Request } from 'playwright';
+import type { Frame, JSHandle, Page, Request } from 'playwright';
 import { collectConsentElementFacts, collectConsentGeometry, collectConsentText, createConsentBannerProbe, type ConsentBannerProbe } from './consent-banner-facts.js';
 import { chooseConsentControls, chooseConsentProse, consentBannerFromFacts, consentGeometryRequest } from './consent-banner-decisions.js';
 import { fluidConsentShapes, mergeConsentLayouts, sameConsentLayout } from '../consent-banner-layout.js';
@@ -100,7 +100,7 @@ export function observePageTraffic( page: Page, telemetry?: TelemetryRequest ): 
  * to the page's readiness sink and returned.
  */
 export async function settleDocument(
-  page: Page,
+  page: Page | Frame,
   wait: string,
   { quietMs, timeoutMs, animations = false, selector, media = false, timerOnly = false }: { quietMs: number; timeoutMs: number; animations?: boolean; selector?: string; media?: boolean; timerOnly?: boolean },
 ): Promise<SettleOutcome> {
@@ -240,7 +240,7 @@ export async function settleDocument(
     /* best-effort: a blocked or crashed page falls through as a spent bound */
   }
   const outcome = { ...result, ms: Date.now() - started };
-  readinessSinks.get(page)?.(wait, outcome);
+  if ('mainFrame' in page) readinessSinks.get(page)?.(wait, outcome);
   return outcome;
 }
 
@@ -394,7 +394,7 @@ export async function waitForDeclaredLoadingState(page: Page, timeoutMs: number 
  * Failed/pending faces remain detectable by fonts.check; this best-effort wait
  * does not decide readiness or let a blocked font hang capture.
  */
-export async function waitForFonts(page: Page, timeoutMs: number = 4_000): Promise<void> {
+export async function waitForFonts(page: Page | Frame, timeoutMs: number = 4_000): Promise<void> {
   try {
     await withEvaluateTimeout(
       page.evaluate(async (budget) => {
@@ -1002,7 +1002,7 @@ export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = 
 }
 
 /** Restore the same top-of-document state used by baseline artifacts and probes. */
-export async function restoreTopScrollState(page: Page): Promise<void> {
+export async function restoreTopScrollState(page: Page | Frame): Promise<void> {
   // One evaluate, issued first: if the driver stops waiting for it, the page
   // still runs it, in order, before any later measurement.
   const canScroll = await withEvaluateTimeout(page.evaluate((poseKey) => {

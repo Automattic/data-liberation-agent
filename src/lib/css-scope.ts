@@ -7,6 +7,8 @@ export interface ScopeOpts {
   scope: string;
   /** Classes carried by the scoped root (for example, source body classes). */
   rootClasses?: readonly string[];
+  /** Surrogate html/body selectors for an embedded document inside the scope. */
+  documentRoots?: { html: string; body: string };
   /** Stable short id (used later for @keyframes namespacing). */
   scopeId?: string;
   /** Rewrite url(...) targets; return null to leave unchanged. */
@@ -107,7 +109,7 @@ export function parseSelectorList(selector: string): selectorParser.Root | undef
   }
 }
 
-function scopeSelector(selector: string, scope: string, rootClasses: ReadonlySet<string>): string | undefined {
+function scopeSelector(selector: string, scope: string, rootClasses: ReadonlySet<string>, documentRoots?: ScopeOpts['documentRoots']): string | undefined {
   // Wrap the scope in :where() so it contributes ZERO specificity. The carried
   // source CSS then keeps its ORIGINAL internal cascade exactly — critical because
   // the same reset/component rules are emitted in both the site sheet (scope
@@ -120,6 +122,14 @@ function scopeSelector(selector: string, scope: string, rootClasses: ReadonlySet
   const whereScope = `:where(${scope})`;
   const scoped = selectorParser((selectors) => {
     selectors.each((sel) => {
+      if (documentRoots) {
+        sel.walk(node => {
+          const root = node.type === 'tag' && node.value.toLowerCase() === 'body' ? documentRoots.body
+            : (node.type === 'tag' && node.value.toLowerCase() === 'html') || (node.type === 'pseudo' && node.value === ':root') ? documentRoots.html
+              : undefined;
+          if (root) node.replaceWith(selectorParser.string({ value: `:where(${root})` }));
+        });
+      }
       const first = sel.first;
       if (
         first &&
@@ -191,7 +201,7 @@ const scopedCssMemo = new CssProjectionMemo();
 export function scopeCss(css: string, opts: ScopeOpts): string {
   // A URL rewriter is caller state, not part of the key.
   if (opts.rewriteUrl) return scopeCssUncached(css, opts);
-  return scopedCssMemo.run(css, [opts.scope, opts.rootClasses ?? [], opts.scopeId ?? null], () => scopeCssUncached(css, opts));
+  return scopedCssMemo.run(css, [opts.scope, opts.rootClasses ?? [], opts.scopeId ?? null, opts.documentRoots ?? null], () => scopeCssUncached(css, opts));
 }
 
 function scopeCssUncached(css: string, opts: ScopeOpts): string {
@@ -209,7 +219,7 @@ function scopeCssUncached(css: string, opts: ScopeOpts): string {
     // Only hoist TOP-LEVEL root font-size; leave @media/@supports/@keyframes-nested
     // rules to the normal scoping pass so a responsive root-font-size breakpoint
     // stays conditional instead of applying unconditionally.
-    if (rule.parent?.type !== 'root') return;
+    if (opts.documentRoots || rule.parent?.type !== 'root') return;
     const isRootSel = rule.selectors.some((s) => ROOT_ANCHOR.has(s.trim()));
     if (!isRootSel) return;
     rule.walkDecls(/^font-size$/i, (decl) => {
@@ -226,7 +236,7 @@ function scopeCssUncached(css: string, opts: ScopeOpts): string {
       /keyframes$/i.test((rule.parent as { name?: string }).name ?? '')
     )
       return;
-    const scoped = rule.selectors.map((s) => scopeSelector(s, opts.scope, rootClasses));
+    const scoped = rule.selectors.map((s) => scopeSelector(s, opts.scope, rootClasses, opts.documentRoots));
     // Leave a browser-dropped rule as authored; it stays inert.
     if (scoped.every((selector) => selector !== undefined)) rule.selector = scoped.join(', ');
   });

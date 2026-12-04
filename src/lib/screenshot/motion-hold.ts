@@ -33,7 +33,7 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
  * first excludes responsive swaps; unexplained swaps are watched unheld for
  * reversals within a bounded window.
  */
-import type { Page } from 'playwright';
+import type { Frame, Page } from 'playwright';
 import { orElse } from '../failure-class.js';
 
 export const MOTION_HOLD_KEY = 'data-liberation.motion-hold';
@@ -165,11 +165,11 @@ export function observeMotionHold(): void {
 type MotionHold = { hold(): boolean; release(): void };
 
 /** Pause the source's own timers. False when the page has no hold installed. */
-export async function holdSourceMotion( page: Page ): Promise<boolean> {
+export async function holdSourceMotion( page: Page | Frame ): Promise<boolean> {
 	return await page.evaluate( key => ( window as unknown as Record<symbol, MotionHold | undefined> )[ Symbol.for( key ) ]?.hold() ?? false, MOTION_HOLD_KEY ).catch( orElse( false ) ) === true;
 }
 
-export async function releaseSourceMotion( page: Page ): Promise<void> {
+export async function releaseSourceMotion( page: Page | Frame ): Promise<void> {
 	await page.evaluate( key => { ( window as unknown as Record<symbol, MotionHold | undefined> )[ Symbol.for( key ) ]?.release(); }, MOTION_HOLD_KEY ).catch( orElse( undefined ) );
 }
 
@@ -178,7 +178,7 @@ export async function releaseSourceMotion( page: Page ): Promise<void> {
  * bound. A transition only animates towards styles the document already has, so
  * finishing it never changes the document; it makes the paint match it.
  */
-export async function settleTransitions( page: Page ): Promise<void> {
+export async function settleTransitions( page: Page | Frame ): Promise<void> {
 	const deadline = Date.now() + TRANSITION_SETTLE_MS;
 	const running = () => page.evaluate( () => document.getAnimations().some( animation => typeof CSSTransition !== 'undefined' && animation instanceof CSSTransition && animation.playState === 'running' ) ).catch( orElse( false ) );
 	while ( await running() === true ) {
@@ -208,7 +208,7 @@ export async function readPaintedTokens( page: Page ): Promise<string[]> {
 }
 
 /** Painted tokens plus the tokens present in the document that do not paint. */
-export async function readPaintState( page: Page ): Promise<PaintReading> {
+export async function readPaintState( page: Page | Frame ): Promise<PaintReading> {
 	await ensurePageHelpers( page );
 	await settleTransitions( page );
 	const reading: unknown = await page.evaluate( () => {

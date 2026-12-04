@@ -209,6 +209,8 @@ export type CaptureCode =
 	| 'runtime_hidden_overlay_omitted'
 	/** Media mounts were still pending when the route was serialized. */
 	| 'media_mount_pending'
+	/** A declared owner-content iframe or its stylesheet could not be projected. */
+	| 'content_frame_unproven'
 	/** Shared chrome had not finished hydrating when serialized. */
 	| 'chrome_hydration_pending'
 	/** The box tree could not be proven for the route. */

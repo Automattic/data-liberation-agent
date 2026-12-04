@@ -10,7 +10,7 @@
  * one task) with its verdicts in `serialize-document-decisions.ts`; this
  * module only sequences the phases.
  */
-import type { Page } from 'playwright';
+import type { Frame, Page } from 'playwright';
 import { assignNodeIds, observeBoxTree, BOX_TREE_STYLES, NODE_ID_ATTRIBUTE, type BoxTreeObservation } from './box-tree.js';
 import { INITIAL_SCROLL_CLASS_ATTRIBUTE, observeRuntimeStateClasses, RUNTIME_STATE_CLASSES } from './initial-document.js';
 import { CURRENT_SOURCE_ATTRIBUTE, parseSrcset, isSrcsetShaped } from '../srcset.js';
@@ -34,7 +34,7 @@ const IFRAME_EVIDENCE_ATTRIBUTES: IframeEvidenceAttributes = {
 	height: 'data-blocks-engine-capture-visual-iframe-height',
 };
 
-export async function capturePageHtml( page: Page, diagnostics?: ProfileDiagnostic[], serverHtml?: string, onBoxTree?: ( observation: BoxTreeObservation | undefined ) => void, onPainted?: ( reading: PaintReading ) => void ): Promise< string > {
+export async function capturePageHtml( page: Page | Frame, diagnostics?: ProfileDiagnostic[], serverHtml?: string, onBoxTree?: ( observation: BoxTreeObservation | undefined ) => void, onPainted?: ( reading: PaintReading ) => void ): Promise< string > {
 	await settleMediaSources( page );
 	await syncCssomStylesheets( page, serverHtml );
 	// Screenshots, probes and the media/style settling above can leave the source
@@ -63,14 +63,14 @@ export async function capturePageHtml( page: Page, diagnostics?: ProfileDiagnost
  * attach media URLs after their player shell is visible: only pages with
  * source-less video elements get a bounded chance to settle.
  */
-async function settleMediaSources( page: Page ): Promise< void > {
+async function settleMediaSources( page: Page | Frame ): Promise< void > {
 	for ( let attempt = 0; attempt < 10 && ( await hydrateMediaSources( page ) ) === true; attempt++ ) {
 		await page.waitForTimeout( 200 );
 	}
 }
 
 /** One media pass; true while a video still has no source. */
-function hydrateMediaSources( page: Page ): Promise< boolean > {
+function hydrateMediaSources( page: Page | Frame ): Promise< boolean > {
 	return page.evaluate( ( evidenceAttributes ) => {
 		let pendingVideoSource = false;
 		for ( const media of document.querySelectorAll( 'audio, video' ) ) {
@@ -147,7 +147,7 @@ function hydrateMediaSources( page: Page ): Promise< boolean > {
  * Repair against the <style> owner's own pre-mutation textContent (read below,
  * before it is overwritten) — see css-shorthand-repair.ts.
  */
-async function syncCssomStylesheets( page: Page, serverHtml: string | undefined ): Promise< void > {
+async function syncCssomStylesheets( page: Page | Frame, serverHtml: string | undefined ): Promise< void > {
 	const stylesRewritten = await page.evaluate(
 		( { factorySrc, serverHtml } ) => {
 			let rewritten = false;
@@ -231,7 +231,7 @@ async function syncCssomStylesheets( page: Page, serverHtml: string | undefined 
  * task: the settle and media waits above give the source time to mount a
  * widget after the last sweep, and no source script runs between these two.
  */
-async function serializeDocument( page: Page, captureBoxes: boolean, serverHtml: string | undefined ): Promise< SerializedDocumentFacts > {
+async function serializeDocument( page: Page | Frame, captureBoxes: boolean, serverHtml: string | undefined ): Promise< SerializedDocumentFacts > {
 	// The probe is created and extended without touching the document; the
 	// cleanup sweep, entrance stamp, trial writes, snapshot and their restores
 	// are one in-page task (`serializeDocument` in serialize-document-facts.ts).
@@ -268,7 +268,7 @@ async function serializeDocument( page: Page, captureBoxes: boolean, serverHtml:
 	}
 }
 
-function clearIframeEvidence( page: Page ): Promise< void > {
+function clearIframeEvidence( page: Page | Frame ): Promise< void > {
 	return page.evaluate( ( evidenceAttributes ) => {
 		for ( const frame of document.querySelectorAll( 'iframe' ) ) {
 			for ( const attribute of Object.values( evidenceAttributes ) ) {
