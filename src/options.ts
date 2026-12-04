@@ -38,6 +38,7 @@ export const options: Record<Verb, OptionDescriptor[]> = {
     integer('runtimeRouteLimit', 'runtime-route-limit', 'Observe HTTP runtime regions on at most n routes (0-50; default 0).', 0, 50),
     { key: 'outputBase', mcpKey: 'outputDir', flag: 'output', type: 'string', default: resolveOutputBase, metavar: 'dir', help: 'Output base directory (default: ~/data-liberation or DLA_OUTPUT_DIR).' },
     boolean('resume', 'resume', 'Reuse artifacts already on disk instead of recapturing.'),
+    boolean('deferReference', 'defer-reference', 'Defer the reference even when --reference-sample is set; compare (or data-liberation reference <dir>) freezes it later. Deferred is the default without --reference-sample.'),
     boolean('deferMedia', 'defer-media', 'Skip the media stage after export. Queued media (media-queue.json) downloads later with: data-liberation media <dir>.'),
     boolean('checkpoint', 'checkpoint', 'Defer export while time-budget-skipped routes remain; resume into the same directory.'),
     boolean('screenshots', 'screenshots', 'Also capture full-page and scrolled PNG screenshots.'),

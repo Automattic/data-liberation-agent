@@ -127,6 +127,8 @@ export interface CaptureOptions {
 	 * it on demand. The receipt records `captureOptions.deferReference`.
 	 */
 	referenceSample?: number | 'all';
+	/** Defer the reference even with `referenceSample` set; the default without one. */
+	deferReference?: boolean;
 	/**
 	 * The release package or asset URL this tool was installed from, when the
 	 * caller knows it. Recorded verbatim as the receipt's `producer.package`;

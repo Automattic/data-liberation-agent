@@ -36,7 +36,8 @@ function outputBase(): string {
   return relative(process.cwd(), dir);
 }
 
-const FAST = ['--route-limit', 'all', '--no-learn-fluid', '--device-mode', 'reflow-only', '--no-template-clusters'];
+// Studio's CLI client passes --defer-reference; it must keep parsing.
+const FAST = ['--route-limit', 'all', '--defer-reference', '--no-learn-fluid', '--device-mode', 'reflow-only', '--no-template-clusters'];
 
 afterAll(() => {
   for (const server of servers) { server.closeAllConnections(); server.close(); }
