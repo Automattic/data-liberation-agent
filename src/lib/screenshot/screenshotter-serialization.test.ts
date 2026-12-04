@@ -314,12 +314,12 @@ describe('capturePageHtml stylesheet serialization', () => {
   });
 
   // One browser page for all cases; expected wall time is a few seconds.
-  it('freezes authored image ratios but not width/height attribute hints', async ({ newPage }) => {
+  it('freezes only authored auto image ratios, not width/height attribute hints', async ({ newPage }) => {
     const page = await newPage({ viewport: { width: 1440, height: 900 } });
     const cases = [
       { name: 'attribute hint', rule: '', expected: undefined },
       { name: 'authored auto ratio via custom property', rule: '--ratio: auto 4 / 3; aspect-ratio: var(--ratio);', expected: 'rendered' },
-      { name: 'authored fixed ratio', rule: 'aspect-ratio: 16 / 9;', expected: '16 / 9' },
+      { name: 'authored fixed ratio', rule: 'aspect-ratio: 16 / 9;', expected: undefined },
     ] as const;
     try {
       for (const { name, rule, expected } of cases) {
@@ -420,6 +420,37 @@ describe('capturePageHtml stylesheet serialization', () => {
       await source.close();
       await copy.close();
     }
+  });
+
+  it('lets media queries change a fixed image ratio after capture', async ({ newContext }) => {
+    const context = await newContext({ viewport: { width: 1440, height: 900 } });
+    await context.route('https://cdn.example.test/photo.svg', (route) => route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="1536" height="1024"><rect width="100%" height="100%" fill="#7a9"/></svg>',
+    }));
+    const source = await context.newPage();
+    const copy = await context.newPage();
+    await source.setContent(`<!doctype html><style>
+      body{margin:0}.wrap{display:grid;grid-template-columns:1fr 1fr;gap:24px;padding:24px}
+      .photo{display:block;width:100%;height:auto;aspect-ratio:1.065;object-fit:cover}
+      @media (max-width:900px){.photo{aspect-ratio:.84}}
+      @media (max-width:600px){.wrap{grid-template-columns:1fr}.photo{aspect-ratio:1.35}}
+    </style><main class="wrap"><div>Text</div><img class="photo" src="https://cdn.example.test/photo.svg" alt="" width="1536" height="1024"></main>`);
+    await source.locator('img').evaluate((image) => (image as HTMLImageElement).decode());
+    const html = await capturePageHtml(source);
+    await copy.setContent(html);
+    await copy.locator('img').evaluate((image) => (image as HTMLImageElement).decode());
+
+    const box = (page: typeof source) => page.locator('img').evaluate((image) => {
+      const rect = image.getBoundingClientRect();
+      return `${Math.round(rect.width)}x${Math.round(rect.height)}`;
+    });
+    for (const width of [1440, 800, 390]) {
+      await source.setViewportSize({ width, height: 900 });
+      await copy.setViewportSize({ width, height: 900 });
+      expect.soft(await box(copy), `${width}px`).toBe(await box(source));
+    }
+    expect(load(html)('img.photo').css('aspect-ratio')).toBeUndefined();
   });
 
   it('keeps a var() animation shorthand whose re-spaced selector collapsed to empty longhands', async ({ newPage }) => {

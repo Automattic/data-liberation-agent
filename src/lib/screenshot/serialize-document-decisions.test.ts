@@ -100,8 +100,8 @@ describe( 'imageAspectRatio', () => {
 		{ name: 'no ratio', facts: { aspectRatio: 'auto', widthAttribute: null, heightAttribute: null, renderedWidth: 100, renderedHeight: 50 }, ratio: null },
 		{ name: 'an attribute hint', facts: { aspectRatio: 'auto 4 / 3', widthAttribute: '400', heightAttribute: '300', renderedWidth: 100, renderedHeight: 50 }, ratio: null },
 		{ name: 'an auto ratio from CSS', facts: { aspectRatio: 'auto 16 / 9', widthAttribute: null, heightAttribute: null, renderedWidth: 160, renderedHeight: 90.5 }, ratio: '160 / 90.5' },
-		{ name: 'a fixed authored ratio', facts: { aspectRatio: '1 / 1', widthAttribute: null, heightAttribute: null, renderedWidth: 120, renderedHeight: 80 }, ratio: '1 / 1' },
-		{ name: 'an unrendered image', facts: { aspectRatio: '1 / 1', widthAttribute: null, heightAttribute: null, renderedWidth: 0, renderedHeight: 80 }, ratio: null },
+		{ name: 'a fixed authored ratio left to the stylesheet', facts: { aspectRatio: '1 / 1', widthAttribute: null, heightAttribute: null, renderedWidth: 120, renderedHeight: 80 }, ratio: null },
+		{ name: 'an unrendered image', facts: { aspectRatio: 'auto 1 / 1', widthAttribute: null, heightAttribute: null, renderedWidth: 0, renderedHeight: 80 }, ratio: null },
 	];
 	it.each( cases )( '$name → $ratio', ( { facts, ratio } ) => {
 		expect( imageAspectRatio( facts ) ).toBe( ratio );
