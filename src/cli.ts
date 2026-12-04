@@ -26,7 +26,10 @@ await main();
   const code = typeof failure.code === 'string' && failure.code ? failure.code : undefined;
   process.stderr.write(jsonOutput || code || failure.evidence
     ? `${JSON.stringify({ error: failure.message ?? String(error), ...(code ? { code } : {}), ...(failure.evidence ? { evidence: failure.evidence } : {}) })}\n`
-    : `${failure.message ?? String(error)}\n`);
+    : `${failure.message ?? String(error)}\n`,
+    // Open handles (sockets, timers, browsers) would otherwise keep a failed run
+    // alive; exit only once the failure line has flushed, even to a pipe.
+    () => process.exit(1));
   process.exitCode = 1;
 }
 
