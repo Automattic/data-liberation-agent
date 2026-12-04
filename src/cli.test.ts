@@ -4,9 +4,9 @@ import { describe, expect, it } from 'vitest';
 
 const CLI = fileURLToPath(new URL('./cli.ts', import.meta.url));
 
-function runCli(args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+function runCli(args: string[], nodeArgs: string[] = []): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--import', 'tsx', CLI, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [...nodeArgs, '--import', 'tsx', CLI, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk) => { stdout += String(chunk); });
@@ -104,4 +104,15 @@ describe('cli', () => {
     expect(result.stderr).toContain('"capture"');
     expect(result.stderr).not.toContain('unparseable URL');
   }, 30_000);
+
+  it('exits non-zero promptly after a fatal error while a handle stays open, with the JSON error flushed to piped stderr', async () => {
+    // A preloaded, never-cleared interval stands in for sockets and browsers left open by a failed run.
+    const holdOpen = ['--import', 'data:text/javascript,setInterval(() => {}, 1000)'];
+    const started = Date.now();
+    const result = await runCli(['https://example.invalid/', '--route-limit', '0', '--json'], holdOpen);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(JSON.parse(result.stderr.trim())).toMatchObject({ error: expect.stringContaining('--route-limit requires a positive integer') });
+  }, 15_000);
 });
