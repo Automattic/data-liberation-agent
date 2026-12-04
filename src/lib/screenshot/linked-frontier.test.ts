@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { captureScreenshots } from './screenshotter.js';
 import { createLinkedFrontier } from './route-inventory.js';
 import { captureTimeBudgetWindow } from '../capture-time-budget.js';
+import { captureRunConfig } from '../capture/config.js';
 import { LinkedFrontier } from './linked-frontier.js';
 import { createReferenceCollector, readReferenceArtifact } from '../fidelity/reference.js';
 import { exportWebsiteCapture } from '../capture-export.js';
@@ -36,6 +37,18 @@ it('uses the capture admission window for late linked pages unless explicitly ov
 	// An already-spent admission window must not restart the default timeout.
 	const spent = createLinkedFrontier({linkedPages: {}, timeBudget}, timeBudget.admitUntil + minute)!;
 	expect(spent.admit('https://source.test/spent', 1, timeBudget.admitUntil + minute)).toBe(false);
+});
+
+it.each([
+	{routeLimit: 'all' as const, admitted: 300},
+	{routeLimit: 5, admitted: 5},
+	{routeLimit: undefined, admitted: 256},
+])('linked discovery with routeLimit=$routeLimit admits $admitted of 300 linked routes', async ({routeLimit, admitted}) => {
+	const {startedAt, browser} = await captureRunConfig({url: 'https://source.test/', outputDir: '/tmp/unused', routeLimit});
+	const frontier = createLinkedFrontier({linkedPages: browser.linkedPages, limit: browser.routeLimit, timeBudget: browser.timeBudget}, startedAt)!;
+	const results = Array.from({length: 300}, (_, i) => frontier.admit(`https://source.test/post-${i}/`, 1, startedAt));
+	expect(results.filter(Boolean)).toHaveLength(admitted);
+	expect(frontier.coverage().diagnostics).toHaveLength(300 - admitted);
 });
 
 it('merges slash identities while preserving query, depth and time boundaries', () => {
