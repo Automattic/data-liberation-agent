@@ -6,6 +6,7 @@
 // observation's measurements lives here, so it is testable without a browser.
 //
 import { srcsetReferences } from '../srcset.js';
+import { materializableInlineImage } from '../portable-assets.js';
 import { normalizeImageKey, type HashTarget, type RenderedImage, type RenderedTextStyle } from './score.js';
 
 export interface Box { x: number; y: number; width: number; height: number }
@@ -154,9 +155,14 @@ export function measuredImages( images: ImageFact[], innerHeight: number ): Page
 		} ) );
 }
 
-/** Sources whose bytes can identify an image; data: and blob: URLs cannot. */
+/**
+ * Sources whose bytes can identify an image. Blob URLs and inline placeholders
+ * cannot; an inline image export writes as a media file can, so the source's
+ * payload and the copy's file pair by their identical bytes.
+ */
 export function hashableSource( src: string ): boolean {
-	return !! src && ! src.startsWith( 'data:' ) && ! src.startsWith( 'blob:' );
+	if ( src.startsWith( 'data:' ) ) return Boolean( materializableInlineImage( src ) );
+	return !! src && ! src.startsWith( 'blob:' );
 }
 
 /** Distinct sources the page should fetch and digest, in first-seen order. */

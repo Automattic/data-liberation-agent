@@ -523,3 +523,48 @@ export function removeDanglingResourceReference( html: string, reference: string
 	scripts.remove();
 	return $.html();
 }
+
+/** `url(data:image/…)` references in CSS, localized where `localize` returns a portable URL. */
+export function rewriteInlineCssImages( css: string, localize: ( url: string ) => string | undefined ): string {
+	return /data:image\//i.test( css ) ? rewriteCssUrlReferences( css, url => localize( url ) ?? url ) : css;
+}
+
+/**
+ * Inline image payloads in `img` `src`/`srcset`, `source` `srcset`, `<style>`
+ * and `style=""`, localized where `localize` returns a portable URL. Other
+ * `data:` uses (scripts, metadata, links) are left as authored.
+ */
+export function rewriteInlineHtmlImages( html: string, localize: ( url: string ) => string | undefined ): string {
+	if ( ! /data:image\//i.test( html ) ) return html;
+	const $ = readDocument( html );
+	const edits: Array< () => void > = [];
+	const edit = ( value: string, rewritten: string, apply: ( value: string ) => void ) => {
+		if ( rewritten !== value ) edits.push( () => apply( rewritten ) );
+	};
+	$( 'img[src]' ).each( ( _, element ) => {
+		const node = $( element );
+		const src = node.attr( 'src' )!;
+		// Authored padding around the URL is kept, as for every localized src.
+		const local = localize( src.trim() );
+		edit( src, local ? src.replace( src.trim(), () => local ) : src, value => node.attr( 'src', value ) );
+	} );
+	$( 'img[srcset],source[srcset]' ).each( ( _, element ) => {
+		const node = $( element );
+		const srcset = node.attr( 'srcset' )!;
+		edit( srcset, rewriteSrcset( srcset, url => localize( url ) ?? url ), value => node.attr( 'srcset', value ) );
+	} );
+	$( 'style' ).each( ( _, element ) => {
+		const node = $( element );
+		const css = node.html() ?? '';
+		edit( css, rewriteInlineCssImages( css, localize ), value => node.html( value ) );
+	} );
+	$( '[style]' ).each( ( _, element ) => {
+		const node = $( element );
+		const css = node.attr( 'style' )!;
+		edit( css, rewriteInlineCssImages( css, localize ), value => node.attr( 'style', value ) );
+	} );
+	if ( ! edits.length ) return html;
+	releaseDocument( html, $ );
+	for ( const apply of edits ) apply();
+	return $.html();
+}

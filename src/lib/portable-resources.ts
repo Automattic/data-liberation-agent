@@ -12,14 +12,17 @@
  * `portable-references.ts`.
  */
 import { WebsiteInventory } from './website-inventory.js';
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import * as cheerio from 'cheerio';
 import { isInlineUrl } from './self-contain.js';
 import type { CapturedResourceManifest } from './screenshot/resource-capture.js';
-import { fileHash, pathWithin, portableResourcePath, portableAssetUrl, uniqueAssetPath, TRANSPARENT_IMAGE_DATA_URL } from './portable-assets.js';
+import { fileHash, materializableInlineImage, pathWithin, portableResourcePath, portableAssetUrl, uniqueAssetPath, TRANSPARENT_IMAGE_DATA_URL } from './portable-assets.js';
 import { DEFAULT_MAX_FILE_BYTES } from './export-file-limit.js';
-import { dependencyReferences, isExcludedRendition, preparePortableReplacements, replaceDanglingCssUrls, removeDanglingMediaSources, removeDanglingResourceReference, stripExcludedRenditionReferences, type DanglingMediaSource, type PortableDependency } from './portable-references.js';
+import { dependencyReferences, isExcludedRendition, preparePortableReplacements, replaceDanglingCssUrls, removeDanglingMediaSources, removeDanglingResourceReference, rewriteInlineCssImages, rewriteInlineHtmlImages, stripExcludedRenditionReferences, type DanglingMediaSource, type PortableDependency } from './portable-references.js';
+import { imageContentType } from './image-assets.js';
+import { extensionFromContentType } from './media-fetch/media.js';
 import { stripImageSetCandidates } from './srcset.js';
 
 /** The format named by a recognized binary signature, or undefined for text and unknown bytes. */
@@ -49,6 +52,23 @@ function recognizedBinaryContentType( path: string ): string | undefined {
 	if ( head === 'OggS' ) return 'audio/ogg';
 	if ( bytes.toString( 'ascii', 0, 3 ) === 'ID3' ) return 'audio/mpeg';
 	return undefined;
+}
+
+/** Decoded inline image bytes, when their signature names an image type export ships. */
+function inlineImageBytes( url: string ): { bytes: Buffer; contentType: string } | undefined {
+	const image = materializableInlineImage( url );
+	if ( ! image ) return undefined;
+	let bytes: Buffer;
+	if ( image.base64 ) {
+		const payload = image.payload.replace( /\s+/g, '' );
+		if ( ! /^[A-Za-z0-9+/]*={0,2}$/.test( payload ) || payload.length % 4 === 1 ) return undefined;
+		bytes = Buffer.from( payload, 'base64' );
+	} else {
+		try { bytes = Buffer.from( decodeURIComponent( image.payload ) ); } catch { return undefined; }
+	}
+	// The declared MIME type is a claim; the bytes name the format and extension.
+	const contentType = imageContentType( bytes );
+	return contentType ? { bytes, contentType } : undefined;
 }
 
 export interface PortableResourceOptions {
@@ -144,6 +164,24 @@ export function materializePortableResources( options: PortableResourceOptions )
 	const sourceHashesByPortablePath = new Map< string, string >();
 	const sourceHashesByFile = new Map< string, string >();
 	const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
+	// Inline image payloads become content-addressed media files, deduplicated
+	// with every other copied asset by hash. Files count in the website budget.
+	// Not memoized by URL: a key would retain its whole multi-megabyte document.
+	const localizeInlineImage = ( url: string, documentUrl: string ): string | undefined => {
+		const image = inlineImageBytes( url );
+		if ( ! image || image.bytes.length > maxFileBytes ) return undefined;
+		const contentHash = createHash( 'sha256' ).update( image.bytes ).digest( 'hex' );
+		let relativePath = assetPathsByHash.get( contentHash );
+		if ( relativePath === undefined ) {
+			relativePath = uniqueAssetPath( join( 'media', `inline-${ contentHash.slice( 0, 16 ) }${ extensionFromContentType( image.contentType ) }` ), contentHash, assetHashesByPath );
+			mkdirSync( dirname( join( websiteDir, relativePath ) ), { recursive: true } );
+			writeFileSync( join( websiteDir, relativePath ), image.bytes );
+			assetPathsByHash.set( contentHash, relativePath );
+			assetHashesByPath.set( relativePath, contentHash );
+			assets.push( { sourceUrl: `${ documentUrl }#inline-image-${ contentHash }`, path: `website/${ relativePath.replace( /\\/g, '/' ) }` } );
+		}
+		return portableAssetUrl( relativePath );
+	};
 	const promoteCapturedMediaReplacement = ( dependencyUrl: string, documentUrl: string ) => {
 		const portablePath = resourceReplacements.get( dependencyUrl );
 		if ( ! portablePath ) return;
@@ -290,6 +328,7 @@ export function materializePortableResources( options: PortableResourceOptions )
 				}
 				content = replaceDanglingCssUrls( content, danglingCss, rejectedReplacementKeys );
 				content = preparePortableReplacements( stylesheetReplacements, rejectedReplacementKeys )( content );
+				content = rewriteInlineCssImages( content, url => localizeInlineImage( url, dependency.url ) );
 			} else {
 				content = preparePortableReplacements( mediaReplacements, rejectedReplacementKeys )( content );
 			}
@@ -380,6 +419,8 @@ export function materializePortableResources( options: PortableResourceOptions )
 			}
 		}
 		flushDangling();
+		// After dependency resolution, so the local paths are not read as captured dependencies.
+		html = rewriteInlineHtmlImages( html, url => localizeInlineImage( url, entry.url ) );
 		if ( html !== originalHtml ) writeFileSync( entry.htmlPath, html );
 	}
 
