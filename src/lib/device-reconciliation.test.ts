@@ -4,6 +4,7 @@ import { describe, expect } from 'vitest';
 import { it } from '../../test/browser.js';
 import { reconcileDeviceDocuments } from './device-reconciliation.js';
 import type { DeviceDocumentSelection } from './document-selection.js';
+import { RUNTIME_STATE_CLASSES } from './screenshot/initial-document.js';
 import { VIEWPORT_ENTRANCE_ATTRIBUTE as ENTRANCE, withViewportEntrances } from './viewport-entrances.js';
 
 const selection: DeviceDocumentSelection = {
@@ -29,11 +30,26 @@ describe( 'device component reconciliation', () => {
 	it.each( [
 		[ 'text-align:right', 'text-align: right', false ],
 		[ 'text-align: right', 'text-align: left', true ],
+		// An empty style attribute declares nothing, exactly like an absent one.
+		[ undefined, '', false ],
+		[ undefined, 'text-align: left', true ],
 	] )( 'records device inline style only when declarations differ (%s / %s)', ( desktopStyle, tabletStyle, recorded ) => {
-		const list = ( style: string ) => `<ul id="menu" style="${ style }"><li id="item">Item</li></ul>`;
+		const list = ( style: string | undefined ) => `<ul id="menu"${ style === undefined ? '' : ` style="${ style }"` }><li id="item">Item</li></ul>`;
 		const result = reconcileDeviceDocuments( { desktop: document( list( desktopStyle ) ), tablet: document( list( tabletStyle ) ) }, selection );
 		expect( result.reconciled.has( 'tablet' ) ).toBe( true );
 		expect( cheerio.load( result.body )( '#menu' ).attr( 'data-blocks-engine-capture-device-inline' ) !== undefined ).toBe( recorded );
+	} );
+
+	it.each( [
+		[ 'reveal', 'is-visible', false ],
+		[ '', 'is-visible', true ],
+	] )( 'ignores capture-marked runtime state classes when comparing device classes (marked %j / %j)', ( desktopMarked, tabletMarked, recorded ) => {
+		// One capture saw a scroll entrance already fired; the runtime re-adds that
+		// state on every device, so it is not a per-device class difference.
+		const list = ( classes: string, marked: string ) => `<ul id="menu" class="${ classes }"${ marked ? ` ${ RUNTIME_STATE_CLASSES }="${ marked }"` : '' }><li id="item">Item</li></ul>`;
+		const result = reconcileDeviceDocuments( { desktop: document( list( 'menu reveal', desktopMarked ) ), tablet: document( list( 'menu is-visible', tabletMarked ) ) }, selection );
+		expect( result.reconciled.has( 'tablet' ) ).toBe( true );
+		expect( cheerio.load( result.body )( '#menu' ).attr( 'data-blocks-engine-capture-device-class' ) !== undefined ).toBe( recorded );
 	} );
 
 	it( 'collapses differing data scripts with a linked stylesheet, keeping the default copy', () => {

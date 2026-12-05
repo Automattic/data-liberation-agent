@@ -9,6 +9,7 @@ import selectorParser from 'postcss-selector-parser';
 import type { AnyNode, Element } from 'domhandler';
 import { escapeHtmlAttr } from './html-escape.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
+import { RUNTIME_STATE_CLASSES } from './screenshot/initial-document.js';
 import { positionalSelectorPath } from './positional-selector.js';
 import { appendScrollDrivenAnimations } from './scroll-driven-animations.js';
 import { cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './css-scope.js';
@@ -437,12 +438,12 @@ function discoverIdentityAttributes( desktop: cheerio.CheerioAPI, mobile: cheeri
  */
 function sameInlineStyle( a: string | undefined, b: string | undefined ): boolean {
 	if ( a === b ) return true;
-	if ( a === undefined || b === undefined ) return false;
+	// An absent style attribute and an empty one declare nothing alike.
 	const normalized = ( style: string ) => inlineDeclarations( style ).map( ( declaration ) => {
 		const colon = declaration.indexOf( ':' );
 		return colon < 0 ? declaration : `${ declaration.slice( 0, colon ).trim().toLowerCase() }:${ cssomPrecision( declaration.slice( colon + 1 ).trim() ) }`;
 	} ).join( ';' );
-	return normalized( a ) === normalized( b );
+	return normalized( a ?? '' ) === normalized( b ?? '' );
 }
 
 /** Numbers rounded to the six significant digits CSSOM serializes. */
@@ -807,7 +808,12 @@ function projectDeviceAttributes( d: cheerio.Cheerio< Element >, m: cheerio.Chee
 		// a structural difference: the selected device's runtime swaps the
 		// recorded tokens, leaving any token added after reconciliation.
 		const ownClasses = ( d.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( token => token && token !== RESPONSIVE_DESKTOP_ONLY_CLASS && token !== RESPONSIVE_MOBILE_ONLY_CLASS ).join( ' ' );
-		if ( ownClasses !== ( m.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean ).join( ' ' ) ) {
+		// Tokens either capture marked as runtime state (a scroll entrance that
+		// had already fired in one capture) are the page's own runtime, not a
+		// per-device class: the runtime re-applies them on every device.
+		const runtimeState = new Set( [ d, m ].flatMap( node => ( node.attr( RUNTIME_STATE_CLASSES ) ?? '' ).split( /\s+/ ).filter( Boolean ) ) );
+		const authored = ( classes: string ) => classes.split( /\s+/ ).filter( token => token && ! runtimeState.has( token ) ).join( ' ' );
+		if ( authored( ownClasses ) !== authored( m.attr( 'class' ) ?? '' ) ) {
 			d.attr( 'data-blocks-engine-capture-device-class', JSON.stringify( { ...( defaultKey ? { [ defaultKey ]: ownClasses } : {} ), [ deviceKey ]: m.attr( 'class' ) ?? '' } ) );
 			const original = m.attr( 'class' );
 			deviceInlineRestores.push( () => { if ( original === undefined ) m.removeAttr( 'class' ); else m.attr( 'class', original ); } );
