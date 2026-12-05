@@ -51,6 +51,21 @@ it.each([
 	expect(frontier.coverage().diagnostics).toHaveLength(300 - admitted);
 });
 
+it('linked discovery with routeLimit=all has no wall-clock deadline unless the caller sets one', async () => {
+	const hours = (n: number) => n * 3_600_000;
+	const frontierFor = async (options: Partial<Parameters<typeof captureRunConfig>[0]>) => {
+		const {startedAt, browser} = await captureRunConfig({url: 'https://source.test/', outputDir: '/tmp/unused', routeLimit: 'all', ...options});
+		return {startedAt, frontier: createLinkedFrontier({linkedPages: browser.linkedPages, limit: browser.routeLimit, timeBudget: browser.timeBudget}, startedAt)!};
+	};
+	const uncapped = await frontierFor({});
+	expect(uncapped.frontier.admit('https://source.test/late/', 1, uncapped.startedAt + hours(4))).toBe(true);
+	expect(uncapped.frontier.coverage().diagnostics).toEqual([]);
+	const explicit = await frontierFor({linkedPages: {timeoutMs: 60_000}});
+	expect(explicit.frontier.admit('https://source.test/late/', 1, explicit.startedAt + hours(4))).toBe(false);
+	const budgeted = await frontierFor({timeBudgetMs: hours(1)});
+	expect(budgeted.frontier.admit('https://source.test/late/', 1, budgeted.startedAt + hours(4))).toBe(false);
+});
+
 it('merges slash identities while preserving query, depth and time boundaries', () => {
 	const frontier = new LinkedFrontier({maxPages: 2, maxDepth: 1, timeoutMs: 100}, 0);
 	expect(frontier.admit('https://source.test/catalog/?tag=Research#one', 0, 0)).toBe(true);
