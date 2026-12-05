@@ -186,7 +186,47 @@ it( 'does not merge sheets with different media even when body classes do not af
 	expect( $( '[data-blocks-engine-capture-device-style]' ) ).toHaveLength( 5 );
 } );
 
+it( 'counts only the documents a route ships once devices reconcile into the default', () => {
+	const variants = ( decorate?: ( html: string, key: string ) => string ) => {
+		const dir = directory(); exported( dir, true, decorate );
+		return JSON.parse( readFileSync( join( dir, 'capture-receipt.json' ), 'utf8' ) ).routes[ 0 ].responsiveVariants;
+	};
+	const shared = variants( html => html.replace( /<h1>\w+ document<\/h1>/, '<h1 id="title">Shared document</h1>' ).replace( /data-fixture-document="\w+"/, 'id="canvas"' ) );
+	expect( shared ).toMatchObject( { variants: 1, outcome: 'collapsed-identity-subset', devices: { mobile: { outcome: 'collapsed-identity-subset' }, tablet: { outcome: 'collapsed-identity-subset' } } } );
+	expect( variants() ).toMatchObject( { variants: 3 } );
+} );
+
 describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'portable source-owned document selection', () => {
+	it.for( [ 'phone', 'desktop' ] )( 'ships a form once when the %s document splits a field row the other device shares', async ( split, { newPage } ) => {
+		const cell = ( column: string, inner: string ) => `<div style="grid-column:${ column }">${ inner }</div>`;
+		const row = ( cells: string ) => `<div class="row" style="display:grid;grid-template-columns:repeat(12,1fr)">${ cells }</div>`;
+		const field = ( id: string, column: string ) => cell( column, `<label id="${ id }-label" for="${ id }">${ id }</label><input id="${ id }" name="${ id }">` );
+		const form = ( rows: string ) => `<!doctype html><html><head><meta name="viewport" content="width=device-width"><style>body{margin:0}.rows{display:flex;flex-direction:column;gap:10px}label{display:block}</style></head><body><main id="contact"><form id="order"><div class="rows">${ rows }</div></form></main></body></html>`;
+		const message = row( cell( '1 / span 12', '<textarea id="message" name="message"></textarea>' ) );
+		const shared = form( row( field( 'first', '1 / span 6' ) + field( 'last', '7 / span 6' ) ) + message );
+		const stacked = form( row( field( 'first', '1 / span 12' ) ) + row( field( 'last', '1 / span 12' ) ) + message );
+		const [ desktop, mobile ] = split === 'phone' ? [ shared, stacked ] : [ stacked, shared ];
+		const phoneSelection = { ...selection, documents: [ 'desktop', 'mobile' ], rules: [ { userAgent: 'iPhone', document: 'mobile' } ] };
+		const assembly = assembleDeviceDocuments( { desktop, mobile }, phoneSelection );
+		expect( assembly.evidence?.devices.mobile ).toMatchObject( { outcome: 'collapsed-identity-subset', divergedComponents: 0 } );
+		const $ = cheerio.load( assembly.html );
+		expect( $( 'form' ) ).toHaveLength( 1 );
+		expect( $( 'input, textarea' ).toArray().map( node => $( node ).attr( 'name' ) ) ).toEqual( [ 'first', 'last', 'message' ] );
+		const html = installDeviceSelection( assembly.html, assembly );
+		for ( const [ userAgent, sideBySide ] of [ [ 'NeutralDesktop', split === 'phone' ], [ 'Neutral iPhone', split === 'desktop' ] ] as const ) {
+			const page = await newPage( { userAgent, viewport: { width: 1024, height: 900 } } );
+			await page.setContent( html );
+			const [ first, last, text ] = await page.evaluate( () => [ 'first', 'last', 'message' ].map( id => {
+				const box = document.getElementById( id )!.getBoundingClientRect();
+				return { left: Math.round( box.left ), top: Math.round( box.top ) };
+			} ) );
+			if ( sideBySide ) expect( [ last.top, last.left > first.left ], userAgent ).toEqual( [ first.top, true ] );
+			else expect( [ last.left, last.top > first.top ], userAgent ).toEqual( [ first.left, true ] );
+			expect( text.top, userAgent ).toBeGreaterThan( last.top );
+			await page.close();
+		}
+	} );
+
 	it( 'activates shared and device-only styles once for each selected identity', async ({ newPage }) => {
 		const assembly = assembleDeviceDocuments( {
 			desktop: sharedDocument( '.card{border-top:1px solid blue}' ), mobile: sharedDocument( '.card{border-top:2px solid blue}' ), tablet: sharedDocument( '.card{border-top:3px solid blue}' ),

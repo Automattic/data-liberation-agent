@@ -1091,7 +1091,17 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 	// viewport (two fields per desktop row, one per phone row) are layout, not
 	// re-parenting. The finer rows nest inside the coarser ones and each side's
 	// extra wrappers lose their box at the other side of the switch, so the
-	// cells, and the controls inside them, ship once.
+	// cells, and the controls inside them, ship once. Device documents have no
+	// width switch: each extra wrapper keeps its box only on the device that
+	// rendered it, through the device-inline evidence the selection runtime
+	// applies, and loses it (display:contents) everywhere else.
+	const withoutBox = ( style: string | undefined ) => `${ ( style ?? '' ).trim().replace( /;+$/, '' ) }${ style?.trim() ? ';' : '' }display:contents`;
+	const boxOnly = < T extends AnyNode >( node: cheerio.Cheerio< T >, phone: boolean, className: string ) => {
+		if ( ! deviceKey ) return node.addClass( className );
+		const style = node.attr( 'style' );
+		if ( phone ) node.attr( 'style', withoutBox( style ) );
+		return node.attr( 'data-blocks-engine-capture-device-inline', JSON.stringify( { [ deviceKey ]: phone ? style ?? '' : withoutBox( style ) } ) );
+	};
 	const regroupRows = ( desktopRows: Element[], mobileRows: Element[], path: string ): boolean => {
 		const rows = [ ...desktopRows, ...mobileRows ];
 		const shell = ( row: Element ) => JSON.stringify( [ row.tagName, row.attribs.class ?? '', row.attribs.style ?? '' ] );
@@ -1132,18 +1142,18 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 			start = end;
 			if ( fine.length === 1 ) return;
 			if ( mobileFiner ) {
-				const row = $d( desktopRows[ index ] as Element ).addClass( outer );
+				const row = boxOnly( $d( desktopRows[ index ] as Element ), false, outer );
 				for ( const rowIndex of fine ) {
 					const cells = mobileGroups[ rowIndex ]!.map( cell => desktopCells[ mobileCells.indexOf( cell ) ] as Element );
-					row.append( phoneShell( mobileRows[ rowIndex ] as Element ).addClass( inner ).append( cells ) );
+					row.append( boxOnly( phoneShell( mobileRows[ rowIndex ] as Element ), true, inner ).append( cells ) );
 				}
 			} else {
-				const group = phoneShell( mobileRows[ index ] as Element ).addClass( outer );
+				const group = boxOnly( phoneShell( mobileRows[ index ] as Element ), true, outer );
 				$d( desktopRows[ fine[ 0 ]! ] as Element ).before( group );
-				for ( const rowIndex of fine ) group.append( $d( desktopRows[ rowIndex ] as Element ).addClass( inner ) );
+				for ( const rowIndex of fine ) group.append( boxOnly( $d( desktopRows[ rowIndex ] as Element ), false, inner ) );
 			}
 		} );
-		dropGroupBoxesAcrossSwitch();
+		if ( ! deviceKey ) dropGroupBoxesAcrossSwitch();
 		desktopCells.forEach( ( cell, index ) => projectPair( $d( cell ), $m( mobileCells[ index ] as Element ), `${ path }/${ index }` ) );
 		return true;
 	};
@@ -1167,7 +1177,7 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 			m.children().toArray().filter( paired( $m ) ),
 		] as const;
 		let [ desktopChildren, mobileChildren ] = children();
-		if ( ! deviceKey && regroupRows( desktopChildren, mobileChildren, path ) ) return;
+		if ( regroupRows( desktopChildren, mobileChildren, path ) ) return;
 		const wrapped = new Set< Element >();
 		for ( let pair = deviceKey ? undefined : wrapThroughDeviceWrapper( desktopChildren, mobileChildren ); pair; pair = wrapThroughDeviceWrapper( desktopChildren, mobileChildren ) ) {
 			pair.forEach( node => wrapped.add( node ) );

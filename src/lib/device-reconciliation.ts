@@ -13,6 +13,7 @@ const ONLY = 'data-blocks-engine-capture-device-only';
 const HIDE = 'data-blocks-engine-capture-device-hide';
 const INLINE = 'data-blocks-engine-capture-device-inline';
 const CLASS = 'data-blocks-engine-capture-device-class';
+const SOURCE_SELECTOR = 'data-blocks-engine-capture-source-selector';
 
 export interface DeviceReconciliationEvidence {
 	outcome: 'collapsed-identity-subset' | 'dual-structural';
@@ -137,6 +138,29 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 			const copy = device( marker.node ).clone().attr( 'id', `${ fragment }--data-blocks-engine-capture-${ key }` ).attr( ONLY, key ).attr( RESPONSIVE_FRAGMENT, fragment );
 			landing( marker.section ).prepend( device.html( copy ) );
 		}
+		// Rows the device groups differently (two fields per default row, one per
+		// phone row) nest: each row shell the pair added holds the default's
+		// cells and keeps its box only where its device-inline evidence gives
+		// one. Shells move nodes, so they apply only while those nodes are still
+		// siblings under their default parent.
+		const shells = $( 'body *' ).toArray().filter( node => node.attribs[ NODE ] === undefined && node.attribs[ INLINE ] !== undefined &&
+			$( node ).closest( `[${ ONLY }], .${ RESPONSIVE_MOBILE_ONLY_CLASS }` ).length === 0 && $( node ).children( `[${ NODE }]` ).length > 0 );
+		const regroups = shells.map( shell => {
+			const parentId = $( shell ).parent().attr( NODE );
+			const parent = parentId === undefined ? merged( 'body' ) : merged( `[${ NODE }="${ parentId }"]` );
+			const cells = $( shell ).children().toArray().map( child => parent.children( `[${ NODE }="${ child.attribs[ NODE ] ?? '' }"]` ) );
+			const movable = parent.length === 1 && cells.length === $( shell ).children().length && cells.every( cell => cell.length === 1 );
+			return { shell, cells, movable };
+		} );
+		if ( regroups.some( regroup => ! regroup.movable ) ) {
+			devices[ key ] = { outcome: 'dual-structural', reason: 'Device row regrouping conflicts with an already reconciled device' };
+			continue;
+		}
+		for ( const { shell, cells } of regroups ) {
+			const copy = merged( `<${ shell.tagName }>` ).attr( shell.attribs );
+			cells[ 0 ]!.before( copy );
+			for ( const cell of cells ) copy.append( cell );
+		}
 		reconciled.add( key );
 		devices[ key ] = { outcome: 'collapsed-identity-subset', matchedNodes: pair.matchedNodes, desktopOnlyElements: pair.desktopOnlyElements, mobileOnlyElements: pair.mobileOnlyElements, projectedElements: pair.projectedElements, divergedComponents: pair.divergedComponents };
 		// Variant clones inherit source markers; only their default-side copies
@@ -153,6 +177,8 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 			}
 			const entrance = entrances.get( source.attr( NODE )! );
 			if ( entrance !== undefined ) target.attr( VIEWPORT_ENTRANCE_ATTRIBUTE, entrance );
+			// A node a row regroup moved keeps the capture address interactions resolve.
+			if ( source.attr( SOURCE_SELECTOR ) && target.attr( SOURCE_SELECTOR ) === undefined ) target.attr( SOURCE_SELECTOR, source.attr( SOURCE_SELECTOR )! );
 			for ( const attribute of [ INLINE, CLASS ] ) if ( source.attr( attribute ) ) {
 				target.attr( attribute, JSON.stringify( { ...JSON.parse( target.attr( attribute ) ?? '{}' ), ...JSON.parse( source.attr( attribute )! ) } ) );
 			}

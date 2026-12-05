@@ -547,7 +547,8 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 	}
 	const assembly = deviceAssembly ? {
 		html: deviceAssembly.html, hasMobileDocument: 'mobile' in sourceDocuments, portableNormalization: 'applied' as const,
-		evidence: { variants: Object.keys( deviceAssembly.viewports ).length, ...deviceAssembly.evidence! },
+		// A device reconciled into the default document ships no document of its own.
+		evidence: { variants: Object.keys( deviceAssembly.viewports ).filter( key => key === deviceAssembly.selection.defaultDocument || deviceAssembly.evidence?.devices[ key ]?.outcome !== 'collapsed-identity-subset' ).length, ...deviceAssembly.evidence! },
 	} : assembleResponsiveCapture( {
 		rawDesktopHtml,
 		rawMobileHtml,
