@@ -620,11 +620,14 @@ window.embeddingBeforeFrame=embeddingSnapshot();window.embeddingFrames=[];functi
 				expect( actual ).toEqual( expected );
 				expect( ( actual as { selected: string } ).selected ).toBe( profile.key );
 				for ( const state of frames ) expect( state ).toEqual( actual );
-				// Each selected style is active once, directly after its inert declaration; all others stay inert.
-				const declared = media.filter( node => node.device );
-				expect( declared.every( node => node.media === 'not all' ) ).toBe( true );
-				const active = media.filter( node => ! node.device );
-				expect( active ).toEqual( declared.filter( node => node.device!.split( /\s+/ ).includes( profile.key ) ).map( node => ( { device: null, media: node.source, source: node.source } ) ) );
+				// Each selected style is active once, in place of its inert
+				// declaration (a parsed inert copy would double its CSS); all
+				// others stay inert.
+				const $ = cheerio.load( readFileSync( join( dir, 'website', route.path, 'index.html' ), 'utf8' ) );
+				const declared = $( '[data-blocks-engine-capture-source-media]' ).toArray().map( node => ( {
+					device: $( node ).attr( 'data-blocks-engine-capture-device-style' ) ?? null, media: $( node ).attr( 'media' ) ?? null, source: $( node ).attr( 'data-blocks-engine-capture-source-media' ) ?? null } ) );
+				expect( declared.every( node => node.device && node.media === 'not all' ) ).toBe( true );
+				expect( media ).toEqual( declared.map( node => node.device!.split( /\s+/ ).includes( profile.key ) ? { device: null, media: node.source, source: node.source } : node ) );
 				rows.push( { profile: profile.key, width, route: route.file, actual } );
 				await context.close();
 			}
