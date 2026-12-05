@@ -114,6 +114,25 @@ describe( 'CapturedResourceStore', () => {
 		expect( deferred.sort() ).toEqual( [ 'https://cdn.example/hero.jpg?format=1500w', `${ origin }body.jpg`, `${ origin }thumb.jpg` ] );
 		expect( fetched ).toEqual( [ `${ origin }site.css` ] );
 	} );
+	it( 'keeps a stored stylesheet when a later store on the same capture reaches it again', async () => {
+		const outputDir = mkdtempSync( join( tmpdir(), 'liberation-stored-sheet-' ) );
+		dirs.push( outputDir );
+		const origin = 'https://example.com/';
+		const html = '<link rel="stylesheet" href="https://fonts.example/css?family=Probe">';
+		const sheet = ( face: string ) => async ( url: string ) => ( {
+			finalUrl: url, status: 200, headers: new Headers( { 'content-type': url.endsWith( '.woff2' ) ? 'font/woff2' : 'text/css' } ),
+			body: Buffer.from( url.endsWith( '.woff2' ) ? 'wOF2' : `@font-face{font-family:Probe;src:url(https://fonts.example/${ face }.woff2)}` ),
+		} );
+		const browser = new CapturedResourceStore( outputDir, origin, sheet( 'browser' ) );
+		await browser.captureDomDependencies( html, origin );
+		await browser.flush();
+		const fetched: string[] = [];
+		const fallback = new CapturedResourceStore( outputDir, origin, async url => { fetched.push( url ); return sheet( 'other-client' )( url ); } );
+		await fallback.captureDomDependencies( html, `${ origin }member/` );
+		await fallback.flush();
+		expect( fallback.storedText( 'https://fonts.example/css?family=Probe' ) ).toContain( '/browser.woff2' );
+		expect( fetched ).toEqual( [] );
+	} );
 	it( 'retries a referenced image once when its first fetch is transiently unavailable', async () => {
 		const outputDir = mkdtempSync( join( tmpdir(), 'liberation-transient-' ) );
 		dirs.push( outputDir );
