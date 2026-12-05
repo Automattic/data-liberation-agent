@@ -1112,6 +1112,8 @@ export interface OverlayCandidate {
   isLandmark?: boolean;      // semantic site chrome must not be dismissed as a nested overlay
   hasMenu?: boolean;         // holds a navigation menu (nav landmark or a list of ≥3 links)
   nonLinkText?: string;      // lowercased text outside links, truncated (set with hasMenu)
+  inViewport?: boolean;      // its box intersects the viewport (false: parked off-screen)
+  ariaHidden?: boolean;      // it or an ancestor carries aria-hidden="true"
 }
 
 /** Page-global scroll-lock state (one modal locking scroll affects the page). */
@@ -1259,9 +1261,14 @@ export function selectOverlayTargets(d: OverlayDetection): OverlayTarget[] {
     // headers commonly contain a mobile menu toggle). It is useful after an
     // overlay has been identified, but by itself must not turn the global
     // scroll-lock signal into evidence that this candidate is a takeover.
-    const hasOverlayEvidence =
+    // A layer parked wholly outside the viewport (a cart drawer moved off by
+    // translate-x-full) or hidden from assistive tech is closed UI, not a layer
+    // over the content (#2468). Its full box still scores dialog + coverage, so
+    // without this capture and compare would hide authored drawer text.
+    const blocksContent = c.inViewport !== false && !c.ariaHidden;
+    const hasOverlayEvidence = blocksContent && (
       hasModalRole || c.vendorHint || (c.hasCloseAffordance && c.coverageRatio >= 0.15) ||
-      (c.hasBackdrop && c.coverageRatio >= 0.15);
+      (c.hasBackdrop && c.coverageRatio >= 0.15));
     if (isConsentBanner(c)) {
       consents.push({
         idx: c.idx, kind: 'consent', score, signals: [...signals, 'consent'],
@@ -1309,6 +1316,10 @@ async function detectOverlays(page: Page): Promise<OverlayDetection> {
           cs.overflowY === 'hidden' || cs.overflowY === 'clip') return true;
       return SCROLL_LOCK.test(cls(el));
     });
+
+    const inViewport = (r: DOMRect) =>
+      Math.min(r.right, vw) - Math.max(r.left, 0) > 0 && Math.min(r.bottom, vh) - Math.max(r.top, 0) > 0;
+    const ariaHidden = (el: Element) => !!el.closest('[aria-hidden="true"]');
 
     const cssPath = (el: Element) => {
       const tag = el.tagName.toLowerCase();
@@ -1384,6 +1395,8 @@ async function detectOverlays(page: Page): Promise<OverlayDetection> {
         text: (el.textContent || '').toLowerCase().slice(0, 400),
         ariaLabel: ((el.getAttribute('aria-label') || '').toLowerCase()) || null,
         hasCloseAffordance: !!close,
+        inViewport: inViewport(r),
+        ariaHidden: ariaHidden(el),
         ...menuOf(el),
         isLandmark: /^(HEADER|NAV)$/.test(el.tagName) ||
           ['banner', 'navigation', 'contentinfo'].includes((el.getAttribute('role') || '').toLowerCase()),
