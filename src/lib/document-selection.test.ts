@@ -158,6 +158,23 @@ it( 'preserves each device cascade across reversed, repeated, linked and interle
 	}
 } );
 
+it( 'emits a stylesheet link shared by device documents once', () => {
+	// Neutral source: both devices load the same sheet (with different capture
+	// node ids); only desktop loads a second, so that one stays desktop-only.
+	const document = ( id: string, extra: string ) => `<html><head><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/shared.css" crossorigin="anonymous" data-blocks-engine-node-id="${ id }">${ extra }</head><body></body></html>`;
+	const $ = cheerio.load( assembleDeviceDocuments( {
+		desktop: document( 'n1', '<link rel="stylesheet" href="/wide.css">' ), mobile: document( 'n2', '' ),
+	}, selection ).html );
+	const links = $( 'link[data-blocks-engine-capture-device-style]' ).toArray().map( node => [ $( node ).attr( 'href' ), $( node ).attr( 'data-blocks-engine-capture-device-style' ), $( node ).attr( 'media' ) ] );
+	expect( links ).toEqual( [ [ '/shared.css', 'desktop mobile', 'not all' ], [ '/wide.css', 'desktop', 'not all' ] ] );
+} );
+
+it( 'keeps device links with differing media separate', () => {
+	const document = ( media: string ) => `<html><head><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/shared.css" media="${ media }"></head><body></body></html>`;
+	const $ = cheerio.load( assembleDeviceDocuments( { desktop: document( 'screen' ), mobile: document( 'print' ) }, selection ).html );
+	expect( $( 'link[data-blocks-engine-capture-device-style]' ).toArray().map( node => $( node ).attr( 'data-blocks-engine-capture-device-style' ) ).sort() ).toEqual( [ 'desktop', 'mobile' ] );
+} );
+
 it( 'merges identical body-class projections despite different device body classes', () => {
 	const css = 'body.site .card{color:red}body{margin:7px}';
 	const document = ( classes: string ) => `<html><head><meta name="viewport" content="width=device-width"><style>${ css }</style></head><body class="${ classes }"><div class="card">Hi</div></body></html>`;
@@ -551,8 +568,10 @@ window.embeddingBeforeFrame=embeddingSnapshot();window.embeddingFrames=[];functi
 			return { route: route.file, deviceStyles: $( '[data-blocks-engine-capture-device-style]' ).length, runtimes: $( 'script[data-blocks-engine-capture-device-selection]' ).length,
 				activators: $( 'script[data-blocks-engine-capture-device-styles]' ).length, documentWrites: $( 'script' ).toArray().filter( node => /document\.write/.test( $( node ).text() ) ).length };
 		} );
+		// Four inline styles per device (two identical across devices) plus two
+		// links that every device shares: a linked sheet is emitted once.
 		writeFileSync( join( dir, 'device-style-counts.json' ), JSON.stringify( counts, null, 2 ) );
-		expect( counts ).toEqual( routes.map( route => ( { route: route.file, deviceStyles: keys.length * 6 - 2, runtimes: 1, activators: 0, documentWrites: 0 } ) ) );
+		expect( counts ).toEqual( routes.map( route => ( { route: route.file, deviceStyles: keys.length * 4 - 2 + 2, runtimes: 1, activators: 0, documentWrites: 0 } ) ) );
 
 		const { server: origin } = await serve(( request, response ) => {
 			const [ path ] = ( request.url ?? '/' ).split( '?' );

@@ -142,7 +142,12 @@ export function assembleDeviceDocuments( documents: Record<string, string>, sele
 				roots: rootCss( css, rootClasses ),
 			} ), onUnparseable );
 			if ( css !== undefined && projection === undefined ) continue;
-			const identity = projection === undefined ? undefined : JSON.stringify( [ projection.scoped + projection.roots, media ] );
+			// A linked sheet is not projected into a device scope, so the same link
+			// in two device documents is one sheet that serves both. Emitting a copy
+			// per device made consumers see every rule twice. Node ids are capture
+			// bookkeeping, not part of what the link loads.
+			const identity = projection !== undefined ? JSON.stringify( [ projection.scoped + projection.roots, media ] ) :
+				css === undefined ? JSON.stringify( [ 'link', Object.entries( ( node as Element ).attribs ).filter( ( [ name ] ) => name !== 'data-blocks-engine-node-id' ).sort( ( [ a ], [ b ] ) => a < b ? -1 : a > b ? 1 : 0 ), media ] ) : undefined;
 			const after = previous ? sheets.indexOf( previous ) + 1 : 0;
 			// Prefer forward reuse. Backward reuse swaps this sheet across every
 			// intervening entry and needs cascade proof in this captured DOM.
