@@ -6,7 +6,8 @@ import { describe, expect, it as unit } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { exportWebsiteCapture } from '../capture-export.js';
 import { createReferenceCollector, type FidelityReference } from '../fidelity/reference.js';
-import { alignSourceMotion, capturedSwaps, holdSourceMotion, MOTION_HOLD_KEY, motionDisagreement, PaintRotation, observeMotionHold, readPaintedTokens, readPaintState, releaseSourceMotion, RouteMotionEvidence, swapCandidates } from './motion-hold.js';
+import { alignSourceMotion, capturedSwaps, holdSourceMotion, MOTION_HOLD_KEY, motionDisagreement, PaintRotation, observeMotionHold, readPaintedTokens, readPaintState, recordedSourceMotion, releaseSourceMotion, RouteMotionEvidence, type SourceMotion, swapCandidates } from './motion-hold.js';
+import { NODE_ID_ATTRIBUTE } from './box-tree.js';
 import { captureScreenshots } from './screenshotter.js';
 
 describe( 'motion agreement', () => {
@@ -206,6 +207,37 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			}
 		} finally { if ( ! process.env.KEEP_MOTION ) rmSync( directory, { recursive: true, force: true } ); }
 	}, 120_000 );
+
+	// About ten seconds: one capture, no reference cells.
+	it( 'does not record an entrance replayed by capture\'s own wrapper probe as source rotation', async ( { serve } ) => {
+		// A runtime that remounts replays its entrance whenever the element is
+		// re-inserted, as layout-geometry's real wrapper removal does (#2462). The
+		// replay finishes once capture next touches the document (node ids are
+		// stamped just before serialization), so readings in between see it hidden.
+		const html = `<!doctype html><html><body><main><h1>About</h1><div class="wrap"><p id="enter">Replayed entrance</p></div></main><script>
+			const p = document.getElementById('enter');
+			const inserted = records => records.some(record => [...record.addedNodes].some(node => node.nodeType === 1 && (node === p || node.contains(p))));
+			new MutationObserver(records => {
+				if (inserted(records)) p.style.opacity = '0';
+				else if (records.some(record => record.attributeName === '${ NODE_ID_ATTRIBUTE }')) p.style.opacity = '1';
+			}).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['${ NODE_ID_ATTRIBUTE }'] });
+		</script></body></html>`;
+		const { origin } = await serve( ( _request, response ) => { response.setHeader( 'content-type', 'text/html' ); response.end( html ); } );
+		const url = `${ origin }/`;
+		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
+		const directory = mkdtempSync( join( parent, 'motion-hold-entrance-' ) );
+		const motions: SourceMotion[] = [];
+		try {
+			const captured = await captureScreenshots( { urls: [ url ], primaryUrl: url, outputDir: directory, concurrency: 1, settleMs: 100, learnFluid: false, observeSource: async page => { const motion = recordedSourceMotion( page ); if ( motion ) motions.push( motion ); } } );
+			expect( captured.failed ).toBe( 0 );
+			expect( motions.length ).toBeGreaterThan( 0 );
+			for ( const motion of motions ) {
+				// The entrance finished before serialization, after a hidden reading.
+				expect( motion.painted ).toContain( 'text:Replayed entrance' );
+				expect( motion.rotating ).not.toContain( 'text:Replayed entrance' );
+			}
+		} finally { rmSync( directory, { recursive: true, force: true } ); }
+	}, 60_000 );
 
 	// About four seconds: one page, one slow rotation, one static page.
 	it( 'aligns a reference at another width to capture only when the swapped slide rotates on its own', async ( { newPage, serve } ) => {

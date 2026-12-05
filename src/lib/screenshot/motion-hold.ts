@@ -29,7 +29,9 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
  * images are painted in that document. The first profile of a route to reach
  * serialization owns the route's moment; concurrent profiles wait for it and
  * align to it (`RouteMotionEvidence`). Capture also records which tokens
- * reversed visibility while the capture page was alive. A late entrance occurring during a slide
+ * reversed visibility while the capture page was alive, on its own: readings
+ * are not compared across capture's own probes (wrapper removal, resizes),
+ * since a runtime replays its entrances after them (#2462). A late entrance occurring during a slide
  * change is not itself rotation. The reference holds before it reads its document and
  * screenshots; when a rotating token disagrees with capture, it releases and
  * re-holds until the source reaches the captured state or the bound ends. At
@@ -306,7 +308,13 @@ export async function readPaintState( page: Page ): Promise<PaintReading> {
 	return { painted: strings( record.painted ), latent: strings( record.latent ), width: typeof record.width === 'number' ? record.width : 0 };
 }
 
-/** Track reversals per token, not simultaneous changes in unrelated regions. */
+/**
+ * Track reversals per token, not simultaneous changes in unrelated regions.
+ * `interrupt()` marks a change capture caused itself (a probe that detached
+ * and restored wrappers, or resized the page): a runtime can replay its
+ * entrances in response, so the next reading starts a new run instead of being
+ * compared with the one before the probe (#2462).
+ */
 export class PaintRotation {
 	private previous?: Set<string>;
 	private readonly appeared = new Set<string>();
@@ -314,6 +322,9 @@ export class PaintRotation {
 	readonly rotating: Set<string>;
 
 	constructor( known: Iterable<string> = [] ) { this.rotating = new Set( known ); }
+
+	/** The page was perturbed by capture, not by the source: do not compare across it. */
+	interrupt(): void { this.previous = undefined; }
 
 	observe( painted: readonly string[] ): void {
 		const current = new Set( painted );
@@ -502,7 +513,10 @@ export async function alignSourceMotion( page: Page, captured: SourceMotion | un
 		for ( const token of currentSwap ) if ( ! explained.has( token ) ) candidates.add( token );
 		if ( held && captured && unconfirmed() && ! widthProbed && captured.width !== reading.width ) {
 			widthProbed = true;
-			for ( const token of await responsiveSwaps( page, captured, reading, candidates ).catch( orElse( [] ) ) ) {
+			const probed = await responsiveSwaps( page, captured, reading, candidates ).catch( orElse( [] ) );
+			// The probe resized the page; a remount it caused is not rotation.
+			rotation.interrupt();
+			for ( const token of probed ) {
 				explained.add( token );
 				candidates.delete( token );
 			}

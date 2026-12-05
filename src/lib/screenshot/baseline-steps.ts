@@ -349,6 +349,9 @@ export function baselineSteps(
 
 				let capture: GeometryCapture;
 				try {
+					// Detaching and restoring wrappers can make a runtime replay its
+					// entrances; that is capture's doing, not source motion (#2462).
+					rotation.interrupt();
 					capture = await captureLayoutGeometry( page, viewport );
 				} catch {
 					// Evidence-producing omission, not a step failure policy.
@@ -365,6 +368,8 @@ export function baselineSteps(
 		{
 			id: 'root-class', when: () => isDesktop && plan.captureHtml, onFailure: 'drop-profile', partial: ( _ctx, error ) => { fail( 'evaluate', `root class source probe unproven: evaluate timeout or failure: ${ String( error ) }` ); }, run: async () => {
 				const startedAt = Date.now();
+				// The width ladder can remount the runtime: not source motion.
+				rotation.interrupt();
 				const onUnproven = ( reason: string ) => args.diagnostics?.push( {
 					code: 'root_class_source_probe_unproven', reason: `${ url }: ${ reason }`,
 				} );
