@@ -422,21 +422,24 @@ export function baselineSteps(
 				await restoreLoadTimeSheets( page ).catch ( orElse( 0 ) );
 				await waitForMountedMedia();
 				await stampNodeIds( page );
-				// Another profile of this route already serialized: wait (held) for the
-				// source to show that moment, so every document of the route agrees.
-				const routeMoment = args.observeSource ? args.routeMotion?.get( url ) : undefined;
-				const aligned = routeMoment ? await alignSourceMotion( page, routeMoment, paintedLast ? [ paintedLast ] : [] ) : undefined;
+				// Another profile of this route owns its moment: wait for it, then wait
+				// (held) for the source to show it, so every document of the route agrees.
+				const route = args.observeSource ? await args.routeMotion?.enter( url ) : undefined;
+				const routeMoment = route?.moment;
+				let aligned: Awaited<ReturnType<typeof alignSourceMotion>> | undefined;
 				let boxNodes: BoxTreeObservation | undefined;
 				try {
+					aligned = routeMoment ? await alignSourceMotion( page, routeMoment, paintedLast ? [ paintedLast ] : [] ) : undefined;
 					state.initialDocument = await capturePageHtml( page, args.diagnostics, serverHtml,
 						(isDesktop || isMobile) && (plan.captureHtml || plan.captureMobileHtml) ? observation => { boxNodes = observation; } : undefined,
 						args.observeSource ? ( { painted, latent, width } ) => {
 							samplePainted( painted );
 							const motion = { painted, latent, width, rotating: [ ...new Set( [ ...rotation.rotating, ...routeMoment?.rotating ?? [] ] ) ].sort() };
 							recordSourceMotion( page, motion );
-							args.routeMotion?.claim( url, motion );
+							route?.claim( motion );
 						} : undefined );
 				} finally {
+					route?.leave();
 					await aligned?.release();
 				}
 				const observed: BoxTreeObservation | undefined = boxNodes;

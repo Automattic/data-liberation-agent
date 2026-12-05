@@ -186,8 +186,12 @@ source's own timeouts, intervals and animation frames without rewriting its
 state; callbacks registered during a hold (probe code) still run. Capture holds
 across its baseline serialization and records which text and images paint, plus
 the tokens whose visibility reversed while its page was alive. A one-way
-entrance is not rotation, even if it finishes during a slide change. Later
-profiles of the route wait for that same moment before serializing. A reference
+entrance is not rotation, even if it finishes during a slide change. Taking a
+hold first lets render work the source queued just before it (a timer's posted
+message) run, so the held document does not change under the hold. The first
+profile of a route to reach serialization owns its moment; the other profiles,
+which run concurrently, wait for it (bounded) and then wait for the source to
+show that moment before serializing. A reference
 cell releases and re-holds until rotating tokens agree with capture, bounded to
 30 seconds. If motion disagreement is the only readiness failure, the collector
 tries one fresh page load against the same captured moment, within its existing

@@ -6,7 +6,7 @@ import { describe, expect, it as unit } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { exportWebsiteCapture } from '../capture-export.js';
 import { createReferenceCollector, type FidelityReference } from '../fidelity/reference.js';
-import { alignSourceMotion, capturedSwaps, holdSourceMotion, motionDisagreement, PaintRotation, observeMotionHold, readPaintedTokens, readPaintState, releaseSourceMotion, swapCandidates } from './motion-hold.js';
+import { alignSourceMotion, capturedSwaps, holdSourceMotion, MOTION_HOLD_KEY, motionDisagreement, PaintRotation, observeMotionHold, readPaintedTokens, readPaintState, releaseSourceMotion, RouteMotionEvidence, swapCandidates } from './motion-hold.js';
 import { captureScreenshots } from './screenshotter.js';
 
 describe( 'motion agreement', () => {
@@ -34,6 +34,29 @@ describe( 'motion agreement', () => {
 		expect( capturedSwaps( captured, { ...observed, width: 390 } ) ).toEqual( [] );
 		// Content that only appeared (a late reveal) is not a swap.
 		expect( capturedSwaps( captured, { painted: [ 'text:Title', 'text:One', 'text:Two' ], latent: [ 'text:Three' ], width: 1440 } ) ).toEqual( [] );
+	} );
+
+	unit( 'gives a route one moment even when its profiles reach serialization together', async () => {
+		const evidence = new RouteMotionEvidence();
+		const moment = { painted: [ 'text:One' ], latent: [ 'text:Two' ], rotating: [], width: 1440 };
+		// Both profiles enter before either has serialized.
+		const owner = await evidence.enter( '/' );
+		const waiter = evidence.enter( '/' );
+		expect( owner.moment ).toBeUndefined();
+		owner.claim( moment );
+		owner.leave();
+		expect( ( await waiter ).moment ).toBe( moment );
+		// An owner that fails before serializing hands the route to the next profile.
+		const failed = await evidence.enter( '/other' );
+		const next = evidence.enter( '/other' );
+		failed.leave();
+		const successor = await next;
+		expect( successor.moment ).toBeUndefined();
+		successor.claim( moment );
+		expect( ( await evidence.enter( '/other' ) ).moment ).toBe( moment );
+		// A waiter is bounded and then serializes unaligned.
+		await evidence.enter( '/stuck' );
+		expect( ( await evidence.enter( '/stuck', 10 ) ).moment ).toBeUndefined();
 	} );
 
 	unit( 'treats the same swap at another width only as a candidate', () => {
@@ -113,6 +136,28 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		await releaseSourceMotion( page );
 		await page.waitForFunction( ( ticks: number ) => { const state = window as unknown as { ticks: number; late: boolean; rearmed: boolean }; return state.ticks > ticks && state.late && state.rearmed; }, before.ticks );
 	}, 20_000 );
+
+	// Sub-second: one page. A framework timer posts its render; the render lands after the hold.
+	it( 'runs a render the source queued just before the hold before the held document is read', async ( { newPage, serve } ) => {
+		const { origin } = await serve( ( _request, response ) => {
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( `<!doctype html><p id="slide">One</p><script>
+				const channel = new MessageChannel();
+				channel.port1.onmessage = () => { document.getElementById('slide').textContent = 'Two'; };
+				window.queueRender = () => channel.port2.postMessage(0);
+			</script>` );
+		} );
+		const page = await newPage();
+		await page.addInitScript( observeMotionHold );
+		await page.goto( `${ origin }/` );
+		const held = await page.evaluate( async key => {
+			( window as unknown as { queueRender(): void } ).queueRender();
+			const hold = ( window as unknown as Record<symbol, { hold(): Promise<boolean> }> )[ Symbol.for( key ) ]!;
+			return { held: await hold.hold(), text: document.getElementById( 'slide' )!.textContent };
+		}, MOTION_HOLD_KEY );
+		expect( held ).toEqual( { held: true, text: 'Two' } );
+		await releaseSourceMotion( page );
+	}, 15_000 );
 
 	it( 'aligns the held slide even when an unrelated entrance finished during rotation', async ( { newPage, serve } ) => {
 		const html = carousel( 800, 1 ).replace( 'transition:opacity .7s', '' ).replace( '<main>', '<main><p>Late entrance</p>' );

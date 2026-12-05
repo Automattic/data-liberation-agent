@@ -217,4 +217,19 @@ addEventListener('scroll', update, { passive: true }); update();
 			expect( report.pass ).toBe( true );
 		} finally {  rmSync( directory, { recursive: true, force: true } ); }
 	}, 60_000 );
+	// Sub-second: one page. Capture dispatches bare scroll events (restoreTopScrollState).
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )( 'does not promote a slide that fades in next to a scroll event that moved nothing (#2073)', async ( { newPage } ) => {
+		const page = await newPage( { viewport: { width: 1024, height: 700 } } );
+		await page.addInitScript( observeViewportEntrances );
+		await page.goto( `data:text/html,${ encodeURIComponent( `<style>body{margin:0}.slide{height:200px;opacity:0;transition:opacity .3s}.slide.active{opacity:1}</style>
+			<section><blockquote class="slide active">One</blockquote><blockquote class="slide" id="next">Two</blockquote></section>` ) }` );
+		await page.evaluate( () => {
+			// The page cannot scroll: the event brings nothing into view.
+			dispatchEvent( new Event( 'scroll' ) );
+			document.getElementById( 'next' )!.classList.add( 'active' );
+		} );
+		await page.locator( '#next' ).evaluate( async element => { await Promise.all( element.getAnimations().map( effect => effect.finished ) ); } );
+		await stampViewportEntrances( page );
+		expect( await page.locator( '#next' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance' ) ).toBeNull();
+	}, 20_000 );
 } );
