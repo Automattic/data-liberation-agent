@@ -242,6 +242,38 @@ it.each( [ 'phone', 'desktop' ] )( 'ships a form once when the %s layout splits 
 	}
 } );
 
+it.each( [ 'desktop', 'phone' ] )( 'ships a control once when only the %s layout wraps it in an extra element', async ( wrapped ) => {
+	// One viewport anchors a country-code popover next to its trigger; the other renders the trigger bare.
+	const trigger = '<button class="code" type="button">+1</button>';
+	const bare = `<span class="prefix">${ trigger }</span>`;
+	const anchored = `<span class="prefix"><span class="anchor" style="display:flex;align-items:center;padding-left:24px">${ trigger }<div class="panel" hidden><div role="listbox"><div role="option">Canada</div></div></div></span></span>`;
+	const form = ( prefix: string ) => `<html><head><style>.prefix{display:flex}</style></head><body><main id="contact"><form id="order"><div class="field"><label for="phone">Phone</label>${ prefix }<input id="phone" name="phone" type="tel"></div></form></main></body></html>`;
+	const [ desktop, mobile ] = wrapped === 'desktop' ? [ form( anchored ), form( bare ) ] : [ form( bare ), form( anchored ) ];
+	const assembly = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+	expect( assembly.evidence ).toMatchObject( { variants: 1, outcome: 'collapsed-identity-subset' } );
+	const $ = cheerio.load( assembly.html );
+	expect( $( 'button' ) ).toHaveLength( 1 );
+	expect( $( 'button' ).closest( '[class*="-only"]' ) ).toHaveLength( 0 );
+	expect( $( '[role="listbox"]' ) ).toHaveLength( 1 );
+	const browser = await chromium.launch();
+	try {
+		const tab = await browser.newPage();
+		const box = () => tab.evaluate( () => {
+			const rect = document.querySelector( 'button' )!.getBoundingClientRect();
+			return [ rect.left, rect.top, rect.width, rect.height ].map( Math.round );
+		} );
+		for ( const [ width, source ] of [ [ 1440, desktop ], [ 390, mobile ] ] as const ) {
+			await tab.setViewportSize( { width, height: 900 } );
+			await tab.setContent( source );
+			const expected = await box();
+			await tab.setContent( assembly.html );
+			expect( await box() ).toEqual( expected );
+		}
+	} finally {
+		await browser.close();
+	}
+} );
+
 describe( 'blockPreludes', () => {
 	it( 'matches the block-prelude regular expression in one linear pass', () => {
 		const samples = [ '', '{', 'a{', ';a{b}c;d{', '@media (x){.a,#b{c:d}}', 'a\n{b{c}}', '}}{{;;', `.a{background:url(data:image/png;base64,${ 'Q'.repeat( 4096 ) })}.b{` ];
