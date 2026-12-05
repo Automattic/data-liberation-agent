@@ -531,18 +531,25 @@ export function wireCapturedDialogs(
 	return $.html();
 }
 
-/** Replace only the exact navigation button whose source click changed routes. */
+/**
+ * Replace only the exact navigation button whose source click changed routes.
+ * A lone button (its sibling group is itself) is identified the same way: its
+ * label and a parent holding no other button or link. Buttons with popup or
+ * toggle semantics are never route candidates at the source, so a same-label
+ * popup trigger stays a button.
+ */
 export function wireCapturedRouteNavigation( html: string, routes: CapturedRouteNavigation[] ): string {
 	if ( routes.length === 0 ) return html;
 	const $ = cheerio.load( html );
 	let changed = false;
 	for ( const route of routes ) {
-		if ( route.siblings.length < 2 ) continue;
+		if ( route.siblings.length === 0 ) continue;
 		// Responsive document merging may add wrappers or retain two device copies.
 		// The observed sibling group, not a bare label, identifies those copies.
 		$( 'header button,[role="banner"] button,nav button,[role="navigation"] button' ).each( ( _, element ) => {
 			const button = $( element );
 			if ( button.closest( 'form,a,details' ).length ) return;
+			if ( button.is( '[aria-haspopup],[aria-expanded],[aria-controls],[role="tab"],[aria-pressed]' ) ) return;
 			if ( normalizedText( button.attr( 'aria-label' ) || button.text() ) !== route.label ) return;
 			const siblings = button.parent().children( 'button,a' ).map( ( __, sibling ) =>
 				normalizedText( $( sibling ).attr( 'aria-label' ) || $( sibling ).text() )

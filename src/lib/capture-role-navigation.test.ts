@@ -10,6 +10,8 @@ import type { InteractionStatesReport } from './screenshot/interaction-capture.j
 
 // Reduced Radix/shadcn Select portal and button-router header shapes. Neither
 // relies on framework names, inferred labels, or aria-haspopup for semantics.
+// Discovery lists /about; /contact is reachable only through its router button
+// (#2450), so capturing it proves the observed destination joins the frontier.
 const source = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>body{margin:0;padding:20px}header{display:flex;gap:20px}button{padding:12px}main{margin-top:30px}[data-radix-popper-content-wrapper]{position:absolute;top:180px;background:white;padding:12px}</style>
 </head><body><header><button id="home" type="button">Home</button><button id="about" type="button">About</button><button id="contact" type="button">Contact</button><button id="action" type="button">Refresh</button></header>
@@ -45,9 +47,12 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('exports owned listbox semant
 
 	try {
 		const result = await captureWebsite({ url, outputDir: root, captureImages: false, trustedOrigins: [url], learnFluid: false }, {
-			findAdapter: () => ({ id: 'neutral-surfaces', detect: () => true, discover: async () => ({ urls: [url, `${url}about`, `${url}contact`].map(url => ({ url })) }) }),
+			findAdapter: () => ({ id: 'neutral-surfaces', detect: () => true, discover: async () => ({ urls: [url, `${url}about`].map(url => ({ url })) }) }),
 		});
 		expect(result.summary.routesFailed).toBe(0);
+		expect(result.summary.routesDiscovered).toBe(3);
+		const receipt = JSON.parse(readFileSync(result.captureReceiptPath, 'utf8')) as { routes: Array<{ url: string }> };
+		expect(receipt.routes.map(route => route.url)).toContain(`${url}contact`);
 		copyRoot = join(root, 'website');
 		const evidence = resolveInteractionComponents(JSON.parse(readFileSync(join(root, 'interaction-states.json'), 'utf8')) as { pages: Array<Omit<InteractionStatesReport, 'components'> & ComponentPage> });
 		const entry = evidence.pages.find(page => page.sourceUrl === url)!;

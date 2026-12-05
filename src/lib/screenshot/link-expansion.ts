@@ -5,7 +5,10 @@
  * contract proves local documents and external boundaries; successful HTML is
  * never reduced to a classification-only probe. With a linked frontier the
  * candidates are grouped, ranked and admitted; without one, up to 32 are
- * inspected so export can name absent or external links.
+ * inspected so export can name absent or external links. Same-site router
+ * destinations the route-navigation probe observed (`interactions.routeNavigation`)
+ * are candidates like anchors, so a page reached only through a header button
+ * is admitted under the same scope, budget and template-sampling rules.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -78,6 +81,10 @@ function collectLinkCandidates( run: CaptureRun, completedUrls: string[], render
 	}
 	for ( const url of completedUrls ) {
 		addServerLinks( url );
+		// A router destination the route-navigation probe observed is a link the
+		// page offers through a button: discovered exactly like an anchor.
+		const origin = new URL( url ).origin;
+		addAnchors( url, ( run.artifacts.manifest.getEntry( url )?.interactions?.routeNavigation ?? [] ).map( route => new URL( route.url ) ).filter( link => link.origin === origin ).map( link => ( link.hash = '', link.href ) ) );
 		for ( const html of savedDocuments( run, url ) ) {
 			const entry = run.artifacts.manifest.getEntry( url )!;
 			const collectionLinks = ( entry.interactions?.components ?? [] ).flatMap( component => component.collection?.members.flatMap( member => member.url ? [ member.url ] : [] ) ?? [] ).filter( link => new URL( link ).origin === new URL( url ).origin );

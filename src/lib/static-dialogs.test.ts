@@ -2,7 +2,7 @@ import { describe, expect } from 'vitest';
 import { it } from '../../test/browser.js';
 
 import * as cheerio from 'cheerio';
-import { wireCapturedDialogs } from './static-dialogs.js';
+import { wireCapturedDialogs, wireCapturedRouteNavigation } from './static-dialogs.js';
 import type { CapturedDialogInteraction } from './screenshot/interaction-capture.js';
 import { captureTriggeredDialogs } from './screenshot/interaction-capture.js';
 
@@ -903,5 +903,20 @@ describe( 'wireCapturedDialogs', () => {
 		expect( html ).toContain( 'role="option"' );
 		expect( html ).toContain( 'Canada +1' );
 		expect( html ).toContain( 'data-blocks-engine-capture-listbox-runtime' );
+	} );
+} );
+
+describe( 'wireCapturedRouteNavigation', () => {
+	it( 'links a lone router button by its label and sibling group, never a same-label popup trigger', () => {
+		// Reduced ponte-bonita018 header (#2450): the desktop pill is alone in its
+		// wrapper; the phone copy is an icon toggle with the same accessible name.
+		const html = '<header><div><button type="button" class="pill">Quiénes somos</button></div>' +
+			'<div><button type="button" aria-label="Quiénes somos" aria-expanded="false">i</button></div>' +
+			'<div><button type="button">Quiénes somos</button><button type="button">Carrito</button></div></header>';
+		const $ = cheerio.load( wireCapturedRouteNavigation( html, [ { selector: 'body > header > div > button', label: 'Quiénes somos', siblings: [ 'Quiénes somos' ], url: 'https://shop.test/about' } ] ) );
+		expect( $( 'a.pill' ).attr( 'href' ) ).toBe( 'https://shop.test/about' );
+		expect( $( 'a.pill' ).attr( 'type' ) ).toBeUndefined();
+		expect( $( 'button[aria-expanded]' ).length ).toBe( 1 );
+		expect( $( 'header a' ).length ).toBe( 1 );
 	} );
 } );
