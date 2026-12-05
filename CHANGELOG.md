@@ -15,6 +15,12 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.47.5] - 2026-12-05
+
+### Fixed
+- queue observed router destinations for capture
+- capture initial dialogs before route probes and restore surfaces a probe opens
+
 ## [0.47.4] - 2026-12-05
 
 ### Fixed
