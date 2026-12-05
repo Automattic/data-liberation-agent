@@ -15,6 +15,12 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.47.4] - 2026-12-05
+
+### Fixed
+- ignore a nonce sibling that the client router moved to another route
+- treat a load-time client router redirect as a route alias
+
 ## [0.47.3] - 2026-12-05
 
 ### Fixed
