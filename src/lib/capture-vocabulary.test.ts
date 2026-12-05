@@ -30,7 +30,9 @@ const OLD = { dla: 'dla', liberation: [ 'data', 'liberation' ].join( '-' ) };
 const OLD_NAMES = [
 	new RegExp( `data-${ OLD.dla }-`, 'i' ),
 	new RegExp( `${ OLD.liberation }-(?!agent)`, 'i' ),
-	new RegExp( `${ OLD.liberation }/[\\w.-]+/v\\d`, 'i' ),
+	// `commerce-catalog/v1` is a new cross-repo contract fixed with Static Site
+	// Importer's commerce scorecard (#2472), not a retired evidence name.
+	new RegExp( `${ OLD.liberation }/(?!commerce-catalog/v1\\b)[\\w.-]+/v\\d`, 'i' ),
 	new RegExp( `--${ OLD.dla }-`, 'i' ),
 	new RegExp( `(?<![\\w$-])${ OLD.dla }-[a-z0-9$]` ),
 	new RegExp( `\\b${ OLD.dla }/sticky\\b`, 'i' ),

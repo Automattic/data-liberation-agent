@@ -122,6 +122,8 @@ export const TEMPLATE_GROUPS_SCHEMA = 'data-liberation-agent/template-groups/v1'
 
 /** Platform collections extracted from the source (Wix). */
 export const SOURCE_COLLECTIONS_SCHEMA = 'source/collections/v1';
+/** `commerce-catalog.json` beside the receipt: the products the source sells (Static Site Importer commerce scorecard). */
+export const COMMERCE_CATALOG_SCHEMA = 'data-liberation/commerce-catalog/v1';
 
 /** Every registered sidecar schema. */
 export const SIDECAR_SCHEMAS = [
@@ -137,7 +139,7 @@ export const SIDECAR_SCHEMAS = [
 	BOX_TREE_SCHEMA, EXPORT_BOX_TREE_SCHEMA, LAYOUT_GEOMETRY_PROOF_SCHEMA,
 	CONSENT_BANNER_SCHEMA, SOURCE_FINDINGS_SCHEMA,
 	CONTENT_INDEX_SCHEMA, MEDIA_QUEUE_SCHEMA, TEMPLATE_CLUSTERS_SCHEMA, TEMPLATE_GROUPS_SCHEMA,
-	SOURCE_COLLECTIONS_SCHEMA,
+	SOURCE_COLLECTIONS_SCHEMA, COMMERCE_CATALOG_SCHEMA,
 ] as const;
 
 export type SidecarSchema = typeof SIDECAR_SCHEMAS[ number ];
