@@ -84,7 +84,19 @@ export function observeViewportEntrances(): void {
 	let scrolledAt = -Infinity;
 	let resizedAt = -Infinity;
 	let inputs = 0, batches = 0;
-	addEventListener( 'scroll', () => { scrolledAt = performance.now(); inputs++; }, true );
+	// A scroll counts only when it moved its scroller. Capture dispatches bare
+	// `scroll` events to make headers recompute (restoreTopScrollState); on a
+	// page that cannot scroll they bring nothing into view, and a carousel
+	// slide changing next to one is rotation, not an entrance (#2073).
+	const offsets = new WeakMap<EventTarget, string>();
+	addEventListener( 'scroll', event => {
+		const scroller = event.target instanceof Element ? event.target : null;
+		const target = scroller ?? window;
+		const offset = scroller ? `${ scroller.scrollLeft },${ scroller.scrollTop }` : `${ scrollX },${ scrollY }`;
+		if ( ( offsets.get( target ) ?? '0,0' ) === offset ) return;
+		offsets.set( target, offset );
+		scrolledAt = performance.now(); inputs++;
+	}, true );
 	// Script motion (#1466): inline motion properties a runtime writes frame by
 	// frame (rAF springs) or keyframes it plays through WAAPI. The copy never runs
 	// that script, so capture lets this motion come to rest before reading it.

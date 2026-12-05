@@ -19,12 +19,17 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
  * stack is read; probe evaluations and init scripts have anonymous outermost
  * frames and run normally, even through page-script pass-through wrappers.
  * The source's state is never rewritten;
- * its clock is paused. In-flight CSS transitions are settled before a held
+ * its clock is paused. Taking the hold drains work the source queued just
+ * before it (a timer that already posted its render message): message and
+ * timer round trips run until one changes no DOM, so the held document is the
+ * one that stays held. In-flight CSS transitions are settled before a held
  * document is read or screenshotted, so a slide fading in paints its end state.
  *
  * Capture holds around its baseline serialization and records which text and
- * images are painted in that document, plus which tokens reversed visibility
- * while the capture page was alive. A late entrance occurring during a slide
+ * images are painted in that document. The first profile of a route to reach
+ * serialization owns the route's moment; concurrent profiles wait for it and
+ * align to it (`RouteMotionEvidence`). Capture also records which tokens
+ * reversed visibility while the capture page was alive. A late entrance occurring during a slide
  * change is not itself rotation. The reference holds before it reads its document and
  * screenshots; when a rotating token disagrees with capture, it releases and
  * re-holds until the source reaches the captured state or the bound ends. At
@@ -77,6 +82,8 @@ export function observeMotionHold(): void {
 	const nativeFrame = scope.requestAnimationFrame;
 	const nativeCancelFrame = scope.cancelAnimationFrame;
 	const NativeError = Error;
+	const NativeChannel = MessageChannel;
+	const NativeObserver = MutationObserver;
 	let sequence = 0;
 	// 0 while running; otherwise callbacks registered before this sequence are held.
 	let heldFrom = 0;
@@ -139,9 +146,32 @@ export function observeMotionHold(): void {
 		};
 	}
 	Object.defineProperty( window, key, { configurable: true, value: {
-		hold(): boolean {
+		hold(): Promise<boolean> {
 			if ( heldFrom === 0 ) heldFrom = ++sequence;
-			return true;
+			// A timer that fired just before the hold may already have queued the
+			// render it schedules (a framework posts a message, then commits). Let
+			// queued work run before anything reads the held document: one message
+			// and one timer round trip at a time, until one changes nothing (bounded).
+			return new Promise( resolve => {
+				let changed = false;
+				const observer = new NativeObserver( () => { changed = true; } );
+				observer.observe( document, { subtree: true, childList: true, attributes: true, characterData: true } );
+				const channel = new NativeChannel();
+				let rounds = 0;
+				const done = () => {
+					observer.disconnect();
+					channel.port1.close();
+					nativeClear.call( window, bound );
+					resolve( true );
+				};
+				const bound: number = nativeSet.call( window, done, 500 );
+				channel.port1.onmessage = () => nativeSet.call( window, () => {
+					if ( observer.takeRecords().length ) changed = true;
+					if ( changed && ++rounds < 20 ) { changed = false; channel.port2.postMessage( 0 ); return; }
+					done();
+				}, 0 );
+				channel.port2.postMessage( 0 );
+			} );
 		},
 		release(): void {
 			if ( heldFrom === 0 ) return;
@@ -162,7 +192,7 @@ export function observeMotionHold(): void {
 	} } );
 }
 
-type MotionHold = { hold(): boolean; release(): void };
+type MotionHold = { hold(): Promise<boolean>; release(): void };
 
 /** Pause the source's own timers. False when the page has no hold installed. */
 export async function holdSourceMotion( page: Page ): Promise<boolean> {
@@ -359,16 +389,67 @@ async function responsiveSwaps( page: Page, captured: SourceMotion, cell: PaintR
 	return [ ...candidates ].filter( token => visibility( atCapture, token ) === visibility( captured, token ) && visibility( restored, token ) === visibility( cell, token ) );
 }
 
+/** A profile's place in its route's moment: the moment to align to, or the duty to set it. */
+export interface RouteMoment {
+	/** The moment an earlier profile serialized; undefined when this profile sets it. */
+	moment?: SourceMotion;
+	/** Record the moment this profile serialized. A no-op unless this profile owns the route. */
+	claim( motion: SourceMotion ): void;
+	/** Leave the route. An owner that never claimed hands the moment to the next profile. */
+	leave(): void;
+}
+
+interface OwnedMoment { motion?: SourceMotion; settled: Promise<void>; settle(): void }
+
 /**
- * One moment per route: the first profile to serialize a route sets it, and
- * later profiles of that route wait for the source to reach it before they
- * serialize, so an export that ships one document for every width still
- * agrees with every reference cell.
+ * One moment per route: the first profile to reach baseline serialization owns
+ * it, and later profiles of that route wait for the owner's moment, then wait
+ * for the source to reach it before they serialize, so an export that ships
+ * one document for every width still agrees with every reference cell.
+ *
+ * Profiles of a route run concurrently. Ownership is taken synchronously on
+ * entry, not when a moment is recorded: otherwise two profiles can both find
+ * no moment, serialize different slides, and ship them side by side (#2073).
+ * A waiter is bounded; past the bound it serializes unaligned.
  */
 export class RouteMotionEvidence {
-	private readonly routes = new Map<string, SourceMotion>();
-	get( url: string ): SourceMotion | undefined { return this.routes.get( url ); }
-	claim( url: string, motion: SourceMotion ): void { if ( ! this.routes.has( url ) ) this.routes.set( url, motion ); }
+	private readonly routes = new Map<string, OwnedMoment>();
+
+	async enter( url: string, waitMs = MOTION_ALIGN_TIMEOUT_MS ): Promise<RouteMoment> {
+		const deadline = Date.now() + waitMs;
+		const detached: RouteMoment = { claim: () => undefined, leave: () => undefined };
+		for ( ;; ) {
+			const route = this.routes.get( url );
+			if ( ! route ) {
+				let settle!: () => void;
+				const settled = new Promise<void>( resolve => { settle = resolve; } );
+				const owned: OwnedMoment = { settled, settle };
+				this.routes.set( url, owned );
+				return {
+					claim: motion => {
+						if ( this.routes.get( url ) !== owned || owned.motion ) return;
+						owned.motion = motion;
+						settle();
+					},
+					leave: () => {
+						if ( this.routes.get( url ) !== owned || owned.motion ) return;
+						this.routes.delete( url );
+						settle();
+					},
+				};
+			}
+			if ( route.motion ) return { ...detached, moment: route.motion };
+			const remaining = deadline - Date.now();
+			if ( remaining <= 0 ) return detached;
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const settled = await Promise.race( [
+				route.settled.then( () => true ),
+				new Promise<false>( resolve => { timer = setTimeout( () => resolve( false ), remaining ); } ),
+			] );
+			clearTimeout( timer );
+			if ( ! settled ) return detached;
+		}
+	}
 }
 
 const recorded = new WeakMap<Page, SourceMotion>();
