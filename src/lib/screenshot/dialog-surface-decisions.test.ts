@@ -13,7 +13,7 @@ import {
 	type DialogSurfaceFacts,
 } from './dialog-surface-decisions.js';
 
-const quiet = { spontaneous: false, slideSet: false };
+const quiet = { spontaneous: false, slideSet: false, containsTrigger: false };
 const candidate = ( ref: number, overrides: Partial< DialogCandidateFact > = {} ): DialogCandidateFact => ( {
 	ref, escapedId: null, visible: true, visibleBefore: false, semantic: false, inCarousel: false, width: 300, height: 300, ...quiet, ...overrides,
 } );
@@ -37,18 +37,18 @@ describe( 'chooseDialogSurface', () => {
 		{ name: 'a collapsed trigger opened nothing', facts: facts( { triggerCollapsed: true, candidates: [ candidate( 1 ) ] } ), expected: undefined },
 		{
 			name: 'climbs a controlled panel to its revealed root',
-			facts: facts( { controlled: [ { ref: 1, shown: true, visibleBefore: false, root: 2, semantic: { ref: 3, visible: true } } ] } ),
+			facts: facts( { controlled: [ { ref: 1, shown: true, visibleBefore: false, containsTrigger: false, root: 2, semantic: { ref: 3, visible: true } } ] } ),
 			expected: { ref: 2, motion: false, surfaceRef: 2, ownedSurfaceRef: 3 },
 		},
 		{
 			name: 'keeps an authored aria-controls disclosure panel, even when visible before',
-			facts: facts( { controlled: [ { ref: 1, shown: true, visibleBefore: true, root: 2, semantic: null } ] } ),
+			facts: facts( { controlled: [ { ref: 1, shown: true, visibleBefore: true, containsTrigger: false, root: 2, semantic: null } ] } ),
 			controlledDisclosure: true,
 			expected: { ref: 1, motion: false, surfaceRef: 1, ownedSurfaceRef: null },
 		},
 		{
 			name: 'skips a controlled panel visible before for an ordinary trigger',
-			facts: facts( { controlled: [ { ref: 1, shown: true, visibleBefore: true, root: 1, semantic: null } ], candidates: [ candidate( 4 ) ] } ),
+			facts: facts( { controlled: [ { ref: 1, shown: true, visibleBefore: true, containsTrigger: false, root: 1, semantic: null } ], candidates: [ candidate( 4 ) ] } ),
 			expected: { ref: 4, motion: false, surfaceRef: 4, ownedSurfaceRef: null },
 		},
 		{
@@ -81,6 +81,21 @@ describe( 'chooseDialogSurface', () => {
 			name: 'skips a drawer whose parent also slid',
 			facts: facts( { offscreen: [ offscreen( 1, { parent: 1 } ), offscreen( 2 ) ] } ),
 			expected: { ref: 2, motion: true, surfaceRef: null, ownedSurfaceRef: null },
+		},
+		{
+			name: 'never takes an element holding the trigger on any path, nor content it carried into view',
+			facts: facts( {
+				controlled: [ { ref: 1, shown: true, visibleBefore: false, containsTrigger: true, root: 1, semantic: null } ],
+				candidates: [ candidate( 2, { containsTrigger: true, semantic: true } ) ],
+				revealed: [ { ref: 3, interactive: true, ...quiet, containsTrigger: true } ],
+				offscreen: [ offscreen( 4, { containsTrigger: true } ), offscreen( 5, { parent: 0, position: 'absolute' } ) ],
+			} ),
+			expected: undefined,
+		},
+		{
+			name: 'keeps looking past an element holding the trigger for the panel it opened',
+			facts: facts( { candidates: [ candidate( 1, { containsTrigger: true } ), candidate( 2, { semantic: true } ) ] } ),
+			expected: { ref: 2, motion: false, surfaceRef: 2, ownedSurfaceRef: null },
 		},
 		{ name: 'reveal and motion need visible-before marks', facts: facts( { marked: false, revealed: [ { ref: 1, interactive: true, ...quiet } ], offscreen: [ offscreen( 2 ) ] } ), expected: undefined },
 	] )( '$name', ( { facts, existing = [], controlledDisclosure = false, expected } ) => {

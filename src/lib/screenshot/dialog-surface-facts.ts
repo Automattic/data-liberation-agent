@@ -88,7 +88,7 @@ export function collectDialogSurfaceFacts( probe: DialogSurfaceProbe ): DialogSu
 					sibling.tagName === current.tagName && sibling.hasAttribute( 'data-lib-visible-before' ) && ! visible( sibling ) );
 			}
 		}
-		return { spontaneous: changed, slideSet };
+		return { spontaneous: changed, slideSet, containsTrigger: trigger !== null && element.contains( trigger ) };
 	};
 	const controlled = ( trigger?.getAttribute( 'aria-controls' ) ?? '' ).split( /\s+/ )
 		.map( id => document.getElementById( id ) ).filter( ( element ): element is HTMLElement => element !== null );
@@ -96,6 +96,7 @@ export function collectDialogSurfaceFacts( probe: DialogSurfaceProbe ): DialogSu
 		const semantic = element.matches( semanticSelector ) ? element : element.querySelector( semanticSelector );
 		return {
 			ref: ref( element ), visibleBefore: element.hasAttribute( 'data-lib-visible-before' ), root: ref( probe.revealedRoot( element ) ),
+			containsTrigger: trigger !== null && element.contains( trigger ),
 			shown: visible( element ) || Array.from( element.querySelectorAll( '*' ) ).some( visible ),
 			semantic: semantic ? { ref: ref( semantic ), visible: visible( semantic ) } : null,
 		};
