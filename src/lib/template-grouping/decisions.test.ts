@@ -3,7 +3,7 @@ import { interactionReportMismatch } from '../interaction-projection.js';
 import type { InteractionStatesReport } from '../screenshot/interaction-capture.js';
 import {
 	clusterRepresentative, decide, deferralConcurrency, fallbackDesktopVariant, feedCohort, feedPostSamples, frontierGroupingLimits, frontierRoundLimits,
-	frontierRouteAllowance, HTTP_FALLBACK_BUDGET_MS, postCaptureFrontierBounds, maxDerivedMembers, progressiveOrder, rankTemplateClusterRoutes, runtimeRenderBudgetMs,
+	frontierRouteAllowance, heldCaptureRoutes, HTTP_FALLBACK_BUDGET_MS, postCaptureFrontierBounds, maxDerivedMembers, progressiveOrder, rankTemplateClusterRoutes, runtimeRenderBudgetMs,
 	TEMPLATE_CLUSTER_LIMITS, TEMPLATE_DECISION_TABLE, TEMPLATE_DEFERRAL_LIMITS, TEMPLATE_GROUPING_LIMITS, templateClusterUnits, templateGroupingLimits,
 	templateRepresentatives, templateSelectionCoverage, templateVerificationMember, type DecisionRule,
 } from './decisions.js';
@@ -148,6 +148,11 @@ describe( 'template grouping functions', () => {
 		{ name: 'one sample decides no cohort', run: () => feedCohort( [ { id: 'a', members: [ 'p0' ] } ], [ 'p0' ] ), expected: undefined },
 		{ name: 'larger groups are preferred representatives', run: () => templateRepresentatives( { groups: [ { size: 1, representative: 'a' }, { size: 3, representative: 'b' }, { size: 3, representative: 'c' } ] } ), expected: [ 'b', 'c', 'a' ] },
 		{ name: 'selection coverage names omitted groups', run: () => templateSelectionCoverage( { groups: [ { id: 't1', members: [ 'a' ] }, { id: 't2', members: [ 'b' ] } ] }, [ 'a' ], 'template-coverage', 5 ), expected: { mode: 'template-coverage', limit: 5, selected: 1, groupsRepresented: 1, groupsOmitted: [ 't2' ] } },
+		{ name: 'held routes: documents, plus redirects and aliases whose target is held (#2464)', run: () => heldCaptureRoutes( {
+			[ url( '/' ) ]: { redirectedTo: url( '/products' ) }, [ url( '/products' ) ]: { html: 'p.html' }, [ url( '/about' ) ]: { html: 'a.html' },
+			[ url( '/gone' ) ]: { redirectedTo: url( '/missing' ) }, [ url( '/failed' ) ]: { redirectedTo: url( '/about' ) }, [ url( '/absent' ) ]: { html: 'x.html', sourceAbsentStatus: 404 },
+			[ url( '/away' ) ]: { redirectedTo: 'https://other.example/', externalRedirect: true },
+		}, [ { url: url( '/alias' ), canonicalUrl: url( '/' ) }, { url: url( '/orphan' ), canonicalUrl: url( '/never' ) } ], new Set( [ url( '/failed' ) ] ) ), expected: [ url( '/products' ), url( '/about' ), url( '/' ), url( '/alias' ) ] },
 		{ name: 'the verifier is the first query-free non-representative member', run: () => templateVerificationMember( [ url( '/a' ), url( '/b?x=1' ), url( '/c' ) ], url( '/a' ) ), expected: url( '/c' ) },
 		{ name: 'an ineligible verifier is skipped, never replaced by a query rendition', run: () => templateVerificationMember( [ url( '/a' ), url( '/b?x=1' ), url( '/c' ) ], url( '/a' ), member => member.includes( '?' ) ), expected: undefined },
 		{ name: 'a usable representative keeps its role', run: () => clusterRepresentative( { representative: 'r', members: [ 'r', 'b', 'a' ] }, () => true ), expected: 'r' },

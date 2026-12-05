@@ -1128,6 +1128,47 @@ describe( 'captureWebsite route selection', () => {
 		expect( ranked.slice( seeds, seeds + 2 ) ).toEqual( [ target, other ] );
 	} );
 
+	// #2464: a linked route grouped during capture forms a new group after
+	// admission. Selection describes the routes the capture holds when the
+	// report and receipt are written; the entry is held through its client
+	// redirect to a route no group lists.
+	it.each( [
+		{ name: 'captured', captured: true, groupsOmitted: [] as string[] },
+		{ name: 'not captured', captured: false, groupsOmitted: [ 't2' ] },
+	] )( 'records template selection from the final held routes when a late group is $name', async ( { captured, groupsOmitted } ) => {
+		const about = `${ sourceUrl }about`;
+		const products = `${ sourceUrl }products`;
+		const page = ( url: string ) => `<html><head></head><body><main>${ url === about ? '<div class="team"><ul><li>Person</li></ul></div>' : '<section class="hero"><h1>Home</h1></section>' }</main></body></html>`;
+		vi.mocked( safeFetch ).mockImplementation( async ( url: string ) => ( {
+			finalUrl: url, status: 200, headers: new Headers( { 'content-type': 'text/html' } ), body: Buffer.from( page( url ) ),
+		} ) );
+		captureScreenshotsMock.mockImplementationOnce( async ( opts ) => {
+			const { urls, groupLinkedRoutes } = opts as unknown as ScreenshotOpts & { urls: string[] };
+			await groupLinkedRoutes!( [ about ] );
+			mkdirSync( join( root, 'screenshots', 'html' ), { recursive: true } );
+			const entries: Record< string, { slug: string; html?: string; redirectedTo?: string } > = { [ sourceUrl ]: { slug: 'home', redirectedTo: products } };
+			for ( const url of [ products, ...( captured ? [ about ] : [] ) ] ) {
+				const slug = new URL( url ).pathname.slice( 1 );
+				writeFileSync( join( root, 'screenshots', 'html', `${ slug }.html` ), page( url ) );
+				entries[ url ] = { slug, html: `screenshots/html/${ slug }.html` };
+			}
+			writeFileSync( join( root, 'screenshots', 'manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+			return { urls: [ ...urls, products, ...( captured ? [ about ] : [] ) ], captured: captured ? 2 : 1, skipped: 0, failed: 0, durationMs: 1 };
+		} );
+		const result = await captureWebsite( { url: sourceUrl, outputDir: root, routeLimit: 'all', routeSelection: 'template-coverage', templateClusters: true }, {
+			findAdapter: () => ( {
+				id: 'generic', platform: 'generic',
+				discover: async () => ( { urls: [] } ),
+				extract: async () => ( { title: '', content: '' } ),
+			} ),
+		} );
+		const report = JSON.parse( readFileSync( join( root, 'template-groups.json' ), 'utf8' ) );
+		expect( report.groups.map( ( group: { id: string; members: string[] } ) => [ group.id, group.members ] ) ).toEqual( [ [ 't1', [ sourceUrl ] ], [ 't2', [ about ] ] ] );
+		expect( report.selection ).toMatchObject( { mode: 'template-coverage', groupsRepresented: 2 - groupsOmitted.length, groupsOmitted } );
+		expect( JSON.parse( readFileSync( result.captureReceiptPath, 'utf8' ) ).templateGroups.selection )
+			.toEqual( { mode: 'template-coverage', groupsRepresented: 2 - groupsOmitted.length, groupsOmitted: groupsOmitted.length } );
+	} );
+
 	it( 'rejects an unknown route selection before any fetch', async () => {
 		await expect( captureWebsite( { url: sourceUrl, outputDir: root, routeSelection: 'clusters' as never }, adapter() ) )
 			.rejects.toThrow( 'routeSelection must be one of discovery-order, template-coverage' );

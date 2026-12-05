@@ -13,11 +13,12 @@
  * fallback (`template-grouping/fallback.ts`); without template grouping there
  * are still browser-budget omissions to acquire.
  */
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
 import { dedupeRouteInventory, ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
-import { decide, runtimeRenderBudgetMs, TEMPLATE_DECISION_TABLE } from '../template-grouping/decisions.js';
+import { decide, heldCaptureRoutes, runtimeRenderBudgetMs, TEMPLATE_DECISION_TABLE } from '../template-grouping/decisions.js';
 import { deriveTemplateClusterMembers, recordTemplateSelection, ROUTE_TEMPLATE_ESCALATED } from '../template-grouping/derivation.js';
 import type { EscalatedMember } from '../template-grouping/fallback.js';
 import { normalizedUrl } from '../url/route-key.js';
@@ -94,6 +95,19 @@ async function acquireRemaining( { config, source, plan, pass, governors, budget
 	}
 }
 
+/**
+ * Routes the manifest holds after derivation and HTTP acquisition, aliases
+ * resolved to their canonical documents, spelled as the groups list them.
+ */
+function heldRoutes( outputDir: string, plan: RoutePlan, members: readonly string[] ): string[] {
+	const read = < T >( path: string, fallback: T ): T => existsSync( path ) ? JSON.parse( readFileSync( path, 'utf8' ) ) as T : fallback;
+	const manifest = read< { entries?: Parameters< typeof heldCaptureRoutes >[ 0 ] } >( join( outputDir, 'screenshots', 'manifest.json' ), {} );
+	const failures = read< { url: string }[] >( join( outputDir, 'screenshots', 'failures.json' ), [] );
+	const spelling = new Map( members.map( url => [ normalizedUrl( url ), url ] ) );
+	return heldCaptureRoutes( manifest.entries ?? {}, plan.aliases, new Set( failures.map( failure => failure.url ) ) )
+		.map( url => spelling.get( normalizedUrl( url ) ) ?? url );
+}
+
 export async function deriveTemplateRoutes( config: DerivationConfig, source: EntrySource, plan: RoutePlan, pass: BrowserPass, governors: SourceRequestGovernors, mediaStartedAt: number ): Promise< TemplateDerivation > {
 	const { outputDir } = config;
 	const { sourceUrl, adapter } = source;
@@ -127,13 +141,6 @@ export async function deriveTemplateRoutes( config: DerivationConfig, source: En
 			} )
 		: undefined;
 	await deferral?.close();
-	// Frontier grouping can add groups and members after initial selection.
-	const members = report?.groups.flatMap( group => group.members ) ?? [];
-	const templateGroups = report && ( report.frontier || browserSample )
-		? await recordTemplateSelection( outputDir, report,
-			browserSample ? dedupeRouteInventory( [ ...plan.urls, ...members.filter( url => browserSample.has( normalizedUrl( url ) ) ) ] ) : plan.urls, config.routeLimit,
-			browserSample ? dedupeRouteInventory( members.filter( url => ! browserSample.has( normalizedUrl( url ) ) ) ) : undefined )
-		: plan.templateGroups;
 	if ( derived ) {
 		process.stderr.write(
 			`[template-clusters] ${ derived.summary.derived } derived, ${ derived.summary.escalated } escalated (${ derived.summary.httpAcquired } HTTP-acquired), ${ derived.summary.unavailable } unavailable, ${ Date.now() - mediaStartedAt }ms\n`
@@ -145,5 +152,13 @@ export async function deriveTemplateRoutes( config: DerivationConfig, source: En
 	} ).outcome === 'run-budget-omissions' ) {
 		await acquireRemaining( fallback, [] );
 	}
+	// Frontier grouping can add groups and members after initial selection, so
+	// template coverage is recorded over the routes the capture now holds (#2464).
+	const members = report?.groups.flatMap( group => group.members ) ?? [];
+	const templateGroups = report && ( report.frontier || browserSample )
+		? await recordTemplateSelection( outputDir, report,
+			browserSample ? dedupeRouteInventory( [ ...plan.urls, ...members.filter( url => browserSample.has( normalizedUrl( url ) ) ) ] ) : heldRoutes( outputDir, plan, members ), config.routeLimit,
+			browserSample ? dedupeRouteInventory( members.filter( url => ! browserSample.has( normalizedUrl( url ) ) ) ) : undefined )
+		: plan.templateGroups;
 	return { derived, budgetHttp, templateGroups };
 }
