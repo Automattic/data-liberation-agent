@@ -17,6 +17,16 @@ import { reportReadiness, triggerLazyLoad, waitForStable, type SettleOutcome, ty
 const BEACON_EVERY_MS = 250;
 const HELD_DATA_MS = 1_200;
 
+// When each held response was handed to the socket, keyed by request path.
+// Both servers run in this process, so these share a clock with the readiness
+// sink: quiet declared at or after this instant proves the wait held for the
+// response, however long `load` took to fire after the request started.
+const landedAt = new Map<string, number>();
+const holdThenEnd = ( path: string, end: () => void ) => setTimeout( () => {
+	landedAt.set( path, Date.now() );
+	end();
+}, HELD_DATA_MS );
+
 function beaconOrigin(): RequestListener {
 	return ( request, response ) => {
 		if ( request.url === '/telemetry' ) {
@@ -27,12 +37,12 @@ function beaconOrigin(): RequestListener {
 			// A slow cross-origin data response the page renders from.
 			response.setHeader( 'access-control-allow-origin', '*' );
 			response.setHeader( 'content-type', 'application/json' );
-			setTimeout( () => response.end( '{"ok":true}' ), HELD_DATA_MS );
+			holdThenEnd( '/late-hydration', () => response.end( '{"ok":true}' ) );
 			return;
 		}
 		if ( request.url === '/held-data' ) {
 			// A slow cross-origin data response: while pending it must hold the wait.
-			setTimeout( () => response.end(), HELD_DATA_MS );
+			holdThenEnd( '/held-data', () => response.end() );
 			return;
 		}
 		if ( request.url === '/orphan-data' ) {
@@ -63,10 +73,10 @@ function chattyOrigin( beaconPort: number ): RequestListener {
 	return ( request, response ) => {
 		if ( request.url === '/slow-data' ) {
 			// Held long enough that the response lands well after `load`.
-			setTimeout( () => {
+			holdThenEnd( '/slow-data', () => {
 				response.setHeader( 'content-type', 'application/json' );
 				response.end( '{"ok":true}' );
-			}, HELD_DATA_MS );
+			} );
 			return;
 		}
 		if ( request.url === '/data' ) {
@@ -118,15 +128,34 @@ describe.skipIf( !! process.env.SKIP_BROWSER_TESTS || ! existsSync( chromium.exe
   await use();
  }, { auto: true }] });
 
-	async function settledPage( { newPage }: Pick<BrowserFixtures, 'newPage'>, telemetry?: TelemetryRequest ): Promise< { page: Page; waits: Array< { wait: string } & SettleOutcome > } > {
+	type RecordedWait = { wait: string; at: number } & SettleOutcome;
+
+	async function settledPage( { newPage }: Pick<BrowserFixtures, 'newPage'>, telemetry?: TelemetryRequest ): Promise< { page: Page; waits: RecordedWait[] } > {
+		landedAt.clear();
 		const page = await newPage();
-		const waits: Array< { wait: string } & SettleOutcome > = [];
-		reportReadiness( page, ( wait, outcome ) => waits.push( { wait, ...outcome } ), telemetry );
+		const waits: RecordedWait[] = [];
+		// `at` is when the wait reported its outcome: the instant quiet was declared.
+		reportReadiness( page, ( wait, outcome ) => waits.push( { wait, at: Date.now(), ...outcome } ), telemetry );
 		return { page, waits };
 	}
 
-	function recorded( waits: Array< { wait: string } & SettleOutcome >, name: string ): ( { wait: string } & SettleOutcome ) | undefined {
+	function recorded( waits: RecordedWait[], name: string ): RecordedWait | undefined {
 		return waits.find( ( w ) => w.wait === name );
+	}
+
+	/**
+	 * The wait was still facing the held response when it began, and declared
+	 * quiet only after the response landed. Measuring `ms` from the wait's start
+	 * instead would charge the hold for the time between the request starting
+	 * and `load` firing, which varies with machine load.
+	 */
+	function expectHeldUntilLanded( network: RecordedWait | undefined, path: string ): void {
+		const landed = landedAt.get( path );
+		expect( landed, `${ path } landed` ).toBeTypeOf( 'number' );
+		expect( network ).toBeDefined();
+		const waitStarted = network!.at - network!.ms;
+		expect( landed! ).toBeGreaterThan( waitStarted );
+		expect( network!.at ).toBeGreaterThanOrEqual( landed! );
 	}
 
 	it( 'resolves the stable wait at the first quiet gap while analytics beacons never stop', async ({ newPage }) => {
@@ -151,7 +180,7 @@ describe.skipIf( !! process.env.SKIP_BROWSER_TESTS || ! existsSync( chromium.exe
 		expect( network?.reason ).toBe( 'quiet' );
 		// The response is held 1.2s by the server; quiet cannot be declared
 		// before it has landed.
-		expect( network?.ms ).toBeGreaterThanOrEqual( 900 );
+		expectHeldUntilLanded( network, '/slow-data' );
 		// The render the response fed is on the page (DOM quiescence held).
 		expect( await page.evaluate( () => document.querySelector( '#hydrated' )?.textContent ) ).toBe( 'hydrated content' );
 		await page.close();
@@ -165,7 +194,7 @@ describe.skipIf( !! process.env.SKIP_BROWSER_TESTS || ! existsSync( chromium.exe
 		expect( network?.reason ).toBe( 'quiet' );
 		// Completed beacons do not reopen the window, but a data response still
 		// in flight holds the wait until it lands (1.2s here).
-		expect( network?.ms ).toBeGreaterThanOrEqual( 900 );
+		expectHeldUntilLanded( network, '/held-data' );
 		await page.close();
 	}, 30_000 );
 
@@ -198,7 +227,7 @@ describe.skipIf( !! process.env.SKIP_BROWSER_TESTS || ! existsSync( chromium.exe
 		const network = recorded( waits, 'network-quiet' );
 		expect( network?.reason ).toBe( 'quiet' );
 		// Held for the hydration response (1.2s), not the beacon (never).
-		expect( network?.ms ).toBeGreaterThanOrEqual( 900 );
+		expectHeldUntilLanded( network, '/late-hydration' );
 		expect( network?.ms ).toBeLessThan( 4_000 );
 		expect( await page.evaluate( () => document.querySelector( '#hydrated' )?.textContent ) ).toBe( 'hydrated content' );
 		await page.close();
