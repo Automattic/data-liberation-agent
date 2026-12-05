@@ -1038,6 +1038,60 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 	// re-parenting. The finer rows nest inside the coarser ones and each side's
 	// extra wrappers lose their box at the other side of the switch, so the
 	// cells, and the controls inside them, ship once.
+	// A wrapper only one viewport renders loses its box on the other side.
+	const dropGroupBoxesAcrossSwitch = () => {
+		const contents = ( name: string ) => `.${ name }{display:contents!important}`;
+		if ( state.desktopRules.includes( contents( RESPONSIVE_MOBILE_GROUP_CLASS ) ) ) return;
+		state.desktopRules.push( contents( RESPONSIVE_MOBILE_GROUP_CLASS ) );
+		state.mobileRules.push( contents( RESPONSIVE_DESKTOP_GROUP_CLASS ) );
+	};
+	// An id-less wrapper only one viewport renders around siblings both render
+	// (a popover anchor around a trigger the phone layout renders bare) is
+	// layout, not a different element. Pairing nothing there would ship the
+	// siblings twice: inside the wrapper on one side, bare on the other. A bare
+	// copy of the wrapper takes them on the other side, so the walk pairs
+	// through it and the copy loses its box on that side of the switch.
+	const wrapThroughDeviceWrapper = ( desktopChildren: Element[], mobileChildren: Element[] ): [ Element, Element ] | undefined => {
+		const key = ( node: Element ) => `${ node.tagName } ${ node.attribs.class ?? '' }`;
+		const sides = [
+			{ own: desktopChildren, other: mobileChildren, $own: $d, $other: $m, phone: false },
+			{ own: mobileChildren, other: desktopChildren, $own: $m, $other: $d, phone: true },
+		];
+		for ( const { own, other, $own, $other, phone } of sides ) {
+			const ownKeys = new Set( own.map( key ) ), otherKeys = new Set( other.map( key ) );
+			for ( const [ index, wrapper ] of own.entries() ) {
+				if ( identityOf( wrapper ) || otherKeys.has( key( wrapper ) ) ) continue;
+				// Equal sibling counts already pair this position by tag.
+				if ( own.length === other.length && other[ index ]?.tagName === wrapper.tagName ) continue;
+				const inner = $own( wrapper ).children().toArray().map( key );
+				const matched = other.filter( node => ! ownKeys.has( key( node ) ) && inner.includes( key( node ) ) );
+				const start = other.indexOf( matched[ 0 ] as Element );
+				const order = matched.map( node => inner.indexOf( key( node ) ) );
+				if (
+					matched.length === 0 ||
+					matched.some( ( node, offset ) => other[ start + offset ] !== node || ( offset > 0 && order[ offset ]! <= order[ offset - 1 ]! ) )
+				) continue;
+				const attributes = Object.fromEntries( Object.entries( wrapper.attribs ).filter( ( [ name ] ) => name !== 'class' && name !== 'style' ) );
+				const copy = $other( `<${ wrapper.tagName }>` ) as cheerio.Cheerio< Element >;
+				if ( phone ) {
+					// Captured interactions address desktop nodes by position;
+					// moved nodes keep their capture address, and the phone
+					// wrapper takes the phone capture's node-id namespace.
+					const body = $d( 'body' ).get( 0 )!;
+					for ( const node of [ ...matched, ...matched.flatMap( root => $d( root ).find( '*' ).toArray() ) ] ) {
+						if ( ! node.attribs.id ) node.attribs[ 'data-blocks-engine-capture-source-selector' ] = positionalSelectorPath( node, { stop: body, prefix: 'body > ', index: 'if-repeated' } );
+					}
+					copy.attr( attributes ).addClass( RESPONSIVE_MOBILE_GROUP_CLASS );
+					if ( attributes[ NODE_ID_ATTRIBUTE ] ) copy.attr( NODE_ID_ATTRIBUTE, `mobile:${ attributes[ NODE_ID_ATTRIBUTE ] }` );
+				} else $own( wrapper ).addClass( RESPONSIVE_DESKTOP_GROUP_CLASS );
+				$other( matched[ 0 ] as Element ).before( copy );
+				copy.append( matched );
+				dropGroupBoxesAcrossSwitch();
+				return phone ? [ copy.get( 0 )!, wrapper ] : [ wrapper, copy.get( 0 )! ];
+			}
+		}
+		return undefined;
+	};
 	const regroupRows = ( desktopRows: Element[], mobileRows: Element[], path: string ): boolean => {
 		const rows = [ ...desktopRows, ...mobileRows ];
 		const shell = ( row: Element ) => JSON.stringify( [ row.tagName, row.attribs.class ?? '', row.attribs.style ?? '' ] );
@@ -1089,11 +1143,7 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 				for ( const rowIndex of fine ) group.append( $d( desktopRows[ rowIndex ] as Element ).addClass( inner ) );
 			}
 		} );
-		const contents = ( name: string ) => `.${ name }{display:contents!important}`;
-		if ( ! state.desktopRules.includes( contents( RESPONSIVE_MOBILE_GROUP_CLASS ) ) ) {
-			state.desktopRules.push( contents( RESPONSIVE_MOBILE_GROUP_CLASS ) );
-			state.mobileRules.push( contents( RESPONSIVE_DESKTOP_GROUP_CLASS ) );
-		}
+		dropGroupBoxesAcrossSwitch();
 		desktopCells.forEach( ( cell, index ) => projectPair( $d( cell ), $m( mobileCells[ index ] as Element ), `${ path }/${ index }` ) );
 		return true;
 	};
@@ -1112,9 +1162,19 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 			return ! childId || shared( childId );
 		};
 		// Mobile-only elements already placed in the desktop tree are islands, not counterparts.
-		const desktopChildren = d.children().toArray().filter( paired( $d ) ).filter( child => ! $d( child ).hasClass( RESPONSIVE_MOBILE_ONLY_CLASS ) );
-		const mobileChildren = m.children().toArray().filter( paired( $m ) );
+		const children = () => [
+			d.children().toArray().filter( paired( $d ) ).filter( child => ! $d( child ).hasClass( RESPONSIVE_MOBILE_ONLY_CLASS ) ),
+			m.children().toArray().filter( paired( $m ) ),
+		] as const;
+		let [ desktopChildren, mobileChildren ] = children();
 		if ( ! deviceKey && regroupRows( desktopChildren, mobileChildren, path ) ) return;
+		const wrapped = new Set< Element >();
+		for ( let pair = deviceKey ? undefined : wrapThroughDeviceWrapper( desktopChildren, mobileChildren ); pair; pair = wrapThroughDeviceWrapper( desktopChildren, mobileChildren ) ) {
+			pair.forEach( node => wrapped.add( node ) );
+			[ desktopChildren, mobileChildren ] = children().map( list => list.filter( node => ! wrapped.has( node ) ) ) as [ Element[], Element[] ];
+			const [ desktopWrapper, mobileWrapper ] = pair;
+			projectPair( $d( desktopWrapper ), $m( mobileWrapper ), `${ path }/${ $d( desktopWrapper ).index() }` );
+		}
 		// A child that contains an identified component pairs with the child
 		// holding the same component (a form grid whose phone layout drops
 		// cells); otherwise align in document order: each mobile child pairs
