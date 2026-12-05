@@ -16,6 +16,7 @@ import { documentRequestUrl } from '../url/route-key.js';
 import { observeViewportEntrances } from '../viewport-entrances.js';
 import { isSourceCaptureUrl } from './absent-document.js';
 import { CLIENT_ERROR_SHELL_FAILURE, type CapturePerViewportArgs } from './baseline-steps.js';
+import { isRouteDrift } from './document-integrity.js';
 import { sendLog } from './capture-log.js';
 import { replayBrowserIdentity } from './capture-profiles.js';
 import type { CaptureRun } from './capture-run.js';
@@ -193,6 +194,10 @@ function absentDocumentProbe( run: CaptureRun, url: string, attempt: ProfileAtte
 			const status = navigation.response?.status() ?? 0;
 			if ( status !== 200 || navigation.boundary || navigation.redirectedTo || navigation.scriptNavigationUrl ) return undefined;
 			await waitForStable( probe );
+			// A client router that moved the sibling to another route (History API,
+			// no document request) rendered that route, not an unknown path: no
+			// more evidence than the server redirect refused above.
+			if ( isRouteDrift( probe.url(), sibling ) ) return undefined;
 			await dismissOverlays( probe );
 			return { status, html: await probe.content() };
 		} catch ( error ) {
