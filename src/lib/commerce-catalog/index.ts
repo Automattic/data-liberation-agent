@@ -4,15 +4,20 @@
  * beside `capture-receipt.json` (docs/commerce-catalog.md).
  *
  * Rules:
- * - Extractors fill the same record: JSON-LD and visible cards from captured
- *   pages, Shopify's `/products.json` from the network. A new platform is a
- *   new extractor, not a new shape.
+ * - Extractors fill the same record: JSON-LD, microdata and visible cards
+ *   from captured pages; Shopify's `/products.json` (with its collections) and
+ *   WooCommerce's Store API from the network. A new platform is a new
+ *   extractor, not a new shape.
+ * - Captured pages are browser-serialized documents or, under HTTP
+ *   acquisition, the raw server responses; both feed the same builder.
  * - The Shopify extractor runs when detection named Shopify or the platform is
  *   unknown (page 1 of `/products.json` is the probe), or captured pages carry
- *   Shopify storefront markers.
+ *   Shopify storefront markers. The WooCommerce extractor runs when detection
+ *   named WooCommerce or captured pages carry WooCommerce markers, and only if
+ *   Shopify was not found.
  * - Duplicates merge by slug or product URL (and by title for an unlinked
- *   card). The richer source leads (`shopify-json` > `json-ld` > `cards`); the
- *   other only fills fields the leader lacks.
+ *   card). The richer source leads (an enumerating extractor > `json-ld` /
+ *   `microdata` > `cards`); the other only fills fields the leader lacks.
  * - `complete` is true only when an extractor enumerated the whole catalog.
  *   Then products only seen on captured pages that the enumeration lacks are
  *   dropped with an omission; otherwise the catalog is a sample and says so.
@@ -26,8 +31,10 @@ import { COMMERCE_CATALOG_SCHEMA } from '../diagnostics/schemas.js';
 import { safeFetch } from '../media-fetch/safe-fetch.js';
 import { productsFromCards } from './cards.js';
 import { productsFromJsonLd } from './json-ld.js';
+import { productsFromMicrodata } from './microdata.js';
 import { slugify } from './normalize.js';
 import { enumerateShopifyCatalog, type CatalogFetchJson } from './shopify.js';
+import { enumerateWooCommerceCatalog } from './woocommerce.js';
 import {
 	COMMERCE_CATALOG_FILE,
 	type CommerceCatalog, type CommerceCatalogReceipt, type CommerceExtractor, type CommerceOmission, type CommercePlatform, type CommerceProduct,
@@ -36,13 +43,15 @@ import {
 export * from './types.js';
 export { productsFromJsonLd, productsFromJsonLdScripts } from './json-ld.js';
 export { productsFromCards } from './cards.js';
-export { enumerateShopifyCatalog, shopifyCatalogProduct, type CatalogFetchJson } from './shopify.js';
+export { productsFromMicrodata } from './microdata.js';
+export { collectionCategories, enumerateShopifyCatalog, enumerateShopifyCollections, shopifyCatalogProduct, type CatalogFetchJson } from './shopify.js';
+export { enumerateWooCommerceCatalog, wooCommerceCatalogProduct } from './woocommerce.js';
 
 const MAX_PRODUCTS = 10_000;
-const EXTRACTORS: CommerceExtractor[] = [ 'json-ld', 'shopify-json', 'cards' ];
-const RANK: Record< CommerceExtractor, number > = { 'shopify-json': 3, 'json-ld': 2, cards: 1 };
+const EXTRACTORS: CommerceExtractor[] = [ 'json-ld', 'microdata', 'shopify-json', 'woocommerce-store-api', 'cards' ];
+const RANK: Record< CommerceExtractor, number > = { 'shopify-json': 3, 'woocommerce-store-api': 3, 'json-ld': 2, microdata: 2, cards: 1 };
 const SHOPIFY_MARKERS = /cdn\.shopify\.com|\bShopify\.shop\s*=|\/cdn\/shop\//;
-const WOOCOMMERCE_MARKERS = /class="[^"]*\bwoocommerce(?:-page)?\b/;
+const WOOCOMMERCE_MARKERS = /class="[^"]*\bwoocommerce(?:-page)?\b|\/wp-content\/plugins\/woocommerce\//;
 
 export interface CatalogPage {
 	url: string;
@@ -126,10 +135,10 @@ export function mergeProducts( products: readonly CommerceProduct[] ): { product
 	return { products: merged, sources };
 }
 
-function commercePlatform( detected: string, shopify: boolean, pages: string[] ): CommercePlatform {
+function commercePlatform( detected: string, shopify: boolean, woocommerce: boolean ): CommercePlatform {
 	if ( detected === 'shopify' || shopify ) return 'shopify';
 	if ( detected === 'bigcommerce' ) return 'bigcommerce';
-	if ( detected === 'woocommerce' || pages.some( html => WOOCOMMERCE_MARKERS.test( html ) ) ) return 'woocommerce';
+	if ( detected === 'woocommerce' || woocommerce ) return 'woocommerce';
 	return 'generic';
 }
 
@@ -138,42 +147,58 @@ export async function buildCommerceCatalog( options: BuildCommerceCatalogOptions
 	const origin = new URL( options.sourceUrl ).origin;
 	const omissions: CommerceOmission[] = [];
 	const sampled: CommerceProduct[] = [];
-	const documents: string[] = [];
 	let shopifyMarkers = false;
+	let wooMarkers = false;
 	for ( const page of options.pages ) {
 		let html: string;
 		try { html = page.html(); } catch ( error ) {
 			omissions.push( { reason: 'page_unreadable', detail: `${ page.url }: ${ error instanceof Error ? error.message : String( error ) }` } );
 			continue;
 		}
-		documents.push( html.slice( 0, 64 * 1024 ) );
 		shopifyMarkers ||= SHOPIFY_MARKERS.test( html );
+		wooMarkers ||= WOOCOMMERCE_MARKERS.test( html );
 		try { sampled.push( ...productsFromJsonLd( html, page.url ) ); } catch ( error ) {
 			omissions.push( { reason: 'json_ld_failed', detail: `${ page.url }: ${ error instanceof Error ? error.message : String( error ) }` } );
+		}
+		try { sampled.push( ...productsFromMicrodata( html, page.url ) ); } catch ( error ) {
+			omissions.push( { reason: 'microdata_failed', detail: `${ page.url }: ${ error instanceof Error ? error.message : String( error ) }` } );
 		}
 		try { sampled.push( ...productsFromCards( html, page.url ) ); } catch ( error ) {
 			omissions.push( { reason: 'cards_failed', detail: `${ page.url }: ${ error instanceof Error ? error.message : String( error ) }` } );
 		}
 	}
 	let enumerated: CommerceProduct[] = [];
+	let enumerator: CommerceExtractor | null = null;
 	let complete = false;
 	let shopifyDetected = false;
+	let wooDetected = false;
+	const fetchJson = options.fetchJson ?? governedFetchJson;
 	if ( options.detectedPlatform === 'shopify' || options.detectedPlatform === 'unknown' || shopifyMarkers ) {
-		const shopify = await enumerateShopifyCatalog( origin, options.fetchJson ?? governedFetchJson, { deadline: options.deadline } );
+		const shopify = await enumerateShopifyCatalog( origin, fetchJson, { deadline: options.deadline } );
 		shopifyDetected = shopify.detected;
 		complete = shopify.detected && shopify.complete;
 		enumerated = shopify.products;
-		if ( shopify.detected ) omissions.push( ...shopify.omissions );
+		if ( shopify.detected ) { omissions.push( ...shopify.omissions ); enumerator = 'shopify-json'; }
 		else if ( options.detectedPlatform === 'shopify' ) omissions.push( { reason: 'shopify_products_json_unavailable', detail: `${ origin }/products.json did not answer with a products array; catalog sampled from captured pages` } );
+	}
+	if ( ! shopifyDetected && ( options.detectedPlatform === 'woocommerce' || wooMarkers ) ) {
+		const woo = await enumerateWooCommerceCatalog( origin, fetchJson, { deadline: options.deadline } );
+		wooDetected = woo.detected;
+		if ( woo.detected ) {
+			complete = woo.complete;
+			enumerated = woo.products;
+			enumerator = 'woocommerce-store-api';
+			omissions.push( ...woo.omissions );
+		} else omissions.push( { reason: 'woocommerce_store_api_unavailable', detail: `${ origin }/wp-json/wc/store/v1/products did not answer with a products array; catalog sampled from captured pages` } );
 	}
 	const merged = mergeProducts( [ ...enumerated, ...sampled ] );
 	let products = merged.products;
 	let contributors = merged.sources;
 	if ( complete ) {
-		const stray = products.filter( product => product.evidence.extractor !== 'shopify-json' );
+		const stray = products.filter( product => product.evidence.extractor !== enumerator );
 		if ( stray.length ) {
-			contributors = contributors.filter( ( _, index ) => products[ index ]!.evidence.extractor === 'shopify-json' );
-			products = products.filter( product => product.evidence.extractor === 'shopify-json' );
+			contributors = contributors.filter( ( _, index ) => products[ index ]!.evidence.extractor === enumerator );
+			products = products.filter( product => product.evidence.extractor === enumerator );
 			omissions.push( { reason: 'sampled_product_not_in_catalog', detail: `${ stray.length } product(s) seen on captured pages but absent from the enumerated catalog were left out: ${ stray.slice( 0, 5 ).map( product => product.source_url ).join( ', ' ) }` } );
 		}
 	} else if ( products.length ) {
@@ -185,7 +210,7 @@ export async function buildCommerceCatalog( options: BuildCommerceCatalogOptions
 		contributors = contributors.slice( 0, MAX_PRODUCTS );
 		complete = false;
 	}
-	const platform = commercePlatform( options.detectedPlatform, shopifyDetected, documents );
+	const platform = commercePlatform( options.detectedPlatform, shopifyDetected, wooDetected || wooMarkers );
 	if ( ! products.length && platform === 'generic' ) return null;
 	// Enrichment counts too: a record led by one extractor may carry another's fields.
 	const sources = new Set< CommerceExtractor >( contributors.flatMap( set => [ ...set ] ) );
@@ -211,4 +236,19 @@ export async function writeCommerceCatalog( outputDir: string, options: BuildCom
 		process.stderr.write( `[commerce-catalog] skipped: ${ error instanceof Error ? error.message : String( error ) }\n` );
 		return null;
 	}
+}
+
+/**
+ * Record the catalog on a capture receipt: `commerceCatalog` (null when none
+ * was written) and, since importers forward `reports` rather than hardcoding
+ * sidecar names, the file in `reports`.
+ */
+export function recordCommerceCatalog( receipt: { commerceCatalog?: CommerceCatalogReceipt | null; reports?: unknown }, record: CommerceCatalogReceipt | null ): void {
+	receipt.commerceCatalog = record;
+	if ( record && Array.isArray( receipt.reports ) && ! receipt.reports.includes( record.path ) ) receipt.reports = [ ...receipt.reports, record.path ].sort();
+}
+
+/** The `[timing]` line capture prints for the catalog stage. */
+export function commerceCatalogTiming( startedAt: number, record: CommerceCatalogReceipt | null ): string {
+	return `[timing] commerce-catalog ${ Date.now() - startedAt }ms (${ record ? `${ record.productCount } products, ${ record.platform }, ${ record.complete ? 'complete' : 'sampled' }` : 'none' })\n`;
 }

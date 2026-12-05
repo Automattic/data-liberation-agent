@@ -95,7 +95,7 @@ async function engagementStats( config: CompletionConfig, source: EntrySource, p
  */
 async function commerceCatalog( config: CompletionConfig, source: EntrySource ) {
 	const startedAt = Date.now();
-	const { writeCommerceCatalog } = await import( '../commerce-catalog/index.js' );
+	const { writeCommerceCatalog, commerceCatalogTiming } = await import( '../commerce-catalog/index.js' );
 	let entries: Record< string, CaptureManifestEntry > = {};
 	try {
 		entries = ( JSON.parse( readFileSync( join( config.outputDir, 'screenshots', 'manifest.json' ), 'utf8' ) ) as ScreenshotManifest ).entries ?? {};
@@ -106,7 +106,7 @@ async function commerceCatalog( config: CompletionConfig, source: EntrySource ) 
 	const record = await writeCommerceCatalog( config.outputDir, {
 		sourceUrl: source.sourceUrl, detectedPlatform: source.detection.platform, pages, deadline: config.timeBudget?.abandonAt,
 	} );
-	process.stderr.write( `[timing] commerce-catalog ${ Date.now() - startedAt }ms (${ record ? `${ record.productCount } products, ${ record.platform }, ${ record.complete ? 'complete' : 'sampled' }` : 'none' })\n` );
+	process.stderr.write( commerceCatalogTiming( startedAt, record ) );
 	return record;
 }
 
@@ -134,9 +134,7 @@ export async function exportSite( config: CompletionConfig, source: EntrySource,
 	if ( screenshotResult.sharedChrome ) receipt.sharedChrome = screenshotResult.sharedChrome;
 	const engagement = await engagementStats( config, source, pass, outcome );
 	if ( engagement ) receipt.engagementStats = engagement;
-	receipt.commerceCatalog = await commerceCatalog( config, source );
-	// An importer forwards `reports` rather than hardcoding sidecar names.
-	if ( receipt.commerceCatalog && Array.isArray( receipt.reports ) && ! receipt.reports.includes( receipt.commerceCatalog.path ) ) receipt.reports = [ ...receipt.reports, receipt.commerceCatalog.path ].sort();
+	( await import( '../commerce-catalog/index.js' ) ).recordCommerceCatalog( receipt, await commerceCatalog( config, source ) );
 	writeFileSync( captureReceiptPath, `${ JSON.stringify( receipt, null, 2 ) }\n` );
 	process.stderr.write( `[timing] homepage-preview ${ Date.now() - previewStartedAt }ms\n` );
 	return { captureReceiptPath, receipt };
