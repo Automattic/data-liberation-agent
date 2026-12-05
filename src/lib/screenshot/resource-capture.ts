@@ -1207,6 +1207,11 @@ export class CapturedResourceStore {
 		}
 		const existing = this.captures.get( url );
 		if ( existing ) return existing;
+		// Bytes already stored for this run (by the browser, or by another store
+		// on the same capture) stay authoritative: a direct fetch presents another
+		// client, and a user-agent-negotiated stylesheet (Google Fonts) would then
+		// declare faces the browser never loaded.
+		if ( this.manifest.resources[ url ] ) return Promise.resolve();
 		const capture = ( async () => {
 			// The real Content-Type isn't known until the fetch responds, so the
 			// wider video/audio ceiling (when warranted) is decided from the url
