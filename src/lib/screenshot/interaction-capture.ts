@@ -78,10 +78,17 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 	for ( const candidate of candidates ) {
 		if ( ! candidate.label || page.url() !== sourceUrl ) break;
 		try {
+			await markRestingSurfaces( page );
 			await page.locator( candidate.selector ).click( { timeout: 1_000 } );
 			await page.waitForFunction( ( before: string ) => location.href !== before, sourceUrl, { timeout: 500 } ).catch( orElse( undefined ) );
 			const after = new URL( page.url() );
-			if ( after.origin !== original.origin || after.href === original.href || after.pathname === original.pathname && after.search === original.search ) continue;
+			if ( after.origin !== original.origin || after.href === original.href || after.pathname === original.pathname && after.search === original.search ) {
+				// A click that opened a surface instead of navigating must not leave
+				// it for the next candidate (or for initial-dialog capture); stop
+				// probing a page it cannot restore.
+				if ( ! await closeOpenedSurfaces( page, candidate.selector ) ) break;
+				continue;
+			}
 			routes.push( { ...candidate, url: after.href } );
 			await page.evaluate( () => history.back() );
 			await page.waitForURL( sourceUrl, { timeout: 1_000 } );
@@ -93,6 +100,42 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 	}
 	return routes;
 }
+
+const OPENED_SURFACE_SELECTOR = 'dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
+
+/** Remember which semantic dialog surfaces are visible before a route-probe click. */
+async function markRestingSurfaces( page: Page ): Promise< void > {
+	await page.evaluate( surfaceSelector => {
+		const resting = new WeakSet< Element >( Array.from( document.querySelectorAll( surfaceSelector ) )
+			.filter( element => window.__dlaPage.visible( element, { opacity: 'own' } ) ) );
+		( globalThis as typeof globalThis & { __dlaRouteProbeResting?: WeakSet< Element > } ).__dlaRouteProbeResting = resting;
+	}, OPENED_SURFACE_SELECTOR ).catch( orElse( undefined ) );
+}
+
+/** Close semantic dialog surfaces a route-probe click revealed; false when one stays open. */
+async function closeOpenedSurfaces( page: Page, triggerSelector: string ): Promise< boolean > {
+	const opened = await page.evaluate( surfaceSelector => {
+		const resting = ( globalThis as typeof globalThis & { __dlaRouteProbeResting?: WeakSet< Element > } ).__dlaRouteProbeResting;
+		for ( const element of document.querySelectorAll( '[data-lib-route-probe-surface]' ) ) element.removeAttribute( 'data-lib-route-probe-surface' );
+		return Array.from( document.querySelectorAll( surfaceSelector ) )
+			.filter( element => ! resting?.has( element ) && ! element.parentElement?.closest( surfaceSelector ) && window.__dlaPage.visible( element, { opacity: 'own' } ) )
+			.map( ( element, index ) => {
+				element.setAttribute( 'data-lib-route-probe-surface', String( index ) );
+				return `[data-lib-route-probe-surface="${ index }"]`;
+			} );
+	}, OPENED_SURFACE_SELECTOR ).catch( orElse( [] as string[] ) );
+	try {
+		for ( const selector of opened ) {
+			if ( ! await closeCapturedDialog( page, selector, triggerSelector ) ) return false;
+		}
+		return true;
+	} finally {
+		await page.evaluate( () => {
+			for ( const element of document.querySelectorAll( '[data-lib-route-probe-surface]' ) ) element.removeAttribute( 'data-lib-route-probe-surface' );
+		} ).catch( orElse( undefined ) );
+	}
+}
+
 const POPUP_SURFACE_SELECTOR =
 	'dialog,[role="dialog"],[aria-modal="true"],[role="listbox"],[role="menu"],[role="tree"],[role="grid"],nav,[class*="header-menu"]';
 const SEMANTIC_POPUP_SELECTOR =
@@ -355,12 +398,14 @@ export async function captureTriggeredDialogs(
 	// The page's resting root classes, before any probe clicks a control.
 	const pageRoots = await rootClasses( page ).catch( orElse( undefined ) );
 	let restingRoots = pageRoots;
+	// Initially visible dialogs describe the resting page: capture (and
+	// dismiss) them before any probe clicks a control that could open one.
+	const initialDialogs = await captureInitiallyVisibleDialogs( page );
 	// Route transitions and popup transitions share controls. Observe routes
 	// first, restore them, then exclude proven destinations from popup clicks.
 	const routeNavigation = await captureRouteNavigation( page, sourceUrl, { skip: options.navigationSkip ?? options.skip } ).catch( orElse( [] ) );
 	const skip = [ options.skip, ...routeNavigation.map( route => route.selector ) ].filter( Boolean ).join( ',' ) || undefined;
 	await rememberBaselinePanels( page );
-	const initialDialogs = await captureInitiallyVisibleDialogs( page );
 	const triggers = ( await page.evaluate( ( { limit, popupTypes, plainLimit, navLimit, skip, runtimeRoots }: { limit: number; popupTypes: string[]; plainLimit: number; navLimit: number; skip?: string; runtimeRoots: string } ) => {
 		const runtimeOwned = new Function( 'return (' + runtimeRoots + ')' )() as (element: Element) => boolean;
 		const owned = ( element: Element ): boolean => runtimeOwned( element ) || skip !== undefined && element.matches( skip );
