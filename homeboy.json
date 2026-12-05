@@ -6,6 +6,7 @@
   "extensions": {
     "nodejs": {}
   },
+  "agent_task": { "gate_timeout_seconds": 3600 },
   "release": {
     "publish": false,
     "github_release": { "owner": "ci" }
