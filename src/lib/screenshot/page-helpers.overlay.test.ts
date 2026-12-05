@@ -320,6 +320,42 @@ describe('dismissOverlays — Tier 1 graceful close (Playwright)', () => {
   });
 });
 
+// A cart drawer (ponte-bonita018, #2468): fixed role=alertdialog, ~60% of the
+// viewport, parked off-screen by translate-x-full until the cart opens. It is
+// not blocking anything, so neither capture nor compare may hide it.
+const drawerPage = (drawerStyle: string, attrs = '') => `<!doctype html><html><head><style>
+  body { margin: 0; }
+  .drawer { position: fixed; top: 0; right: 0; width: 60vw; height: 100vh; z-index: 1000;
+    background: #fff; ${drawerStyle} }
+</style></head><body>
+  <div class="drawer" role="alertdialog" ${attrs}>
+    <p>Su pedido</p><button aria-label="Close">×</button><a href="/shop">CONTINUAR COMPRANDO</a>
+  </div>
+  <main style="height:2000px">Page content stays.</main>
+</body></html>`;
+
+describe('dismissOverlays — off-viewport and aria-hidden layers are not takeovers (Playwright)', () => {
+  it.for([
+    { name: 'drawer translated fully off-viewport', html: drawerPage('transform: translateX(100%);'), dismissed: false },
+    { name: 'drawer positioned past the left edge', html: drawerPage('right: auto; left: -60vw;'), dismissed: false },
+    { name: 'on-screen drawer marked aria-hidden', html: drawerPage('', 'aria-hidden="true"'), dismissed: false },
+    { name: 'visible full-viewport modal', html: drawerPage('width: 100vw;', 'aria-modal="true"'), dismissed: true },
+  ])('$name → dismissed: $dismissed', async ({ html, dismissed }, { newPage }) => {
+    const page = await newPage({ viewport: { width: 768, height: 1024 } });
+    await page.setContent(html);
+    try {
+      const result = await dismissOverlays(page);
+      expect(result.length > 0).toBe(dismissed);
+      const drawerText = await page.locator('.drawer').evaluate((el) =>
+        getComputedStyle(el).display === 'none' || !el.isConnected ? '' : (el.textContent || '').replace(/\s+/g, ' ').trim());
+      if (dismissed) expect(drawerText).toBe('');
+      else expect(drawerText).toBe('Su pedido×CONTINUAR COMPRANDO');
+    } finally {
+      await page.close();
+    }
+  });
+});
+
 describe('dismissOverlays — a layer holding the page content (Playwright)', () => {
   it('leaves a full-viewport, high-z root that contains the page content in place', async ({ newPage }) => {
     const page = await newPage();
