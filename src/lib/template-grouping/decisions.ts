@@ -561,6 +561,40 @@ export function templateSelectionCoverage( report: { groups: readonly Pick< Grou
 }
 
 /**
+ * Routes a finished capture holds, for template selection coverage (#2464):
+ * each manifest document, plus each redirect or confirmed canonical alias
+ * whose target is held, as export's `duplicateRoutes` resolves them. A
+ * failed, omitted, absent or deferred-but-underived route holds no document,
+ * so its group stays omitted. Derived and HTTP-acquired members are manifest
+ * documents, but their representative already holds their group.
+ */
+export function heldCaptureRoutes(
+	entries: Readonly< Record< string, { html?: string; redirectedTo?: string; externalRedirect?: boolean; sourceAbsentStatus?: number } > >,
+	aliases: readonly { url: string; canonicalUrl: string }[],
+	failed: ReadonlySet< string > = new Set(),
+): string[] {
+	const held = new Map< string, string >();
+	for ( const [ url, entry ] of Object.entries( entries ) ) {
+		if ( entry.html && ! entry.redirectedTo && ! entry.externalRedirect && ! entry.sourceAbsentStatus ) held.set( normalizedUrl( url ), url );
+	}
+	const pending = [
+		...Object.entries( entries ).filter( ( [ url, entry ] ) => entry.redirectedTo && ! entry.externalRedirect && ! failed.has( url ) ).map( ( [ url, entry ] ) => ( { url, target: entry.redirectedTo! } ) ),
+		...aliases.map( alias => ( { url: alias.url, target: alias.canonicalUrl } ) ),
+	];
+	// Chains (an alias of a redirect) resolve over repeated passes.
+	for ( let grew = true; grew; ) {
+		grew = false;
+		for ( const alias of pending ) {
+			const key = normalizedUrl( alias.url );
+			if ( held.has( key ) || ! held.has( normalizedUrl( alias.target ) ) ) continue;
+			held.set( key, alias.url );
+			grew = true;
+		}
+	}
+	return [ ...held.values() ];
+}
+
+/**
  * The cluster's verification member: the first member in discovery order
  * other than the representative, without a query. Discovery order keeps the
  * verifier seed stable when frontier members append. Ranking admits it next
