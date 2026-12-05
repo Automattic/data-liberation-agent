@@ -6,6 +6,12 @@
 // the choice of surface, its thresholds, its role and its presentation live
 // here, where a fixture test covers them without a browser.
 //
+// An element that is the trigger or an ancestor of it is never the panel the
+// trigger opens, on every path: it was rendered before activation (the
+// trigger was activated inside it), and a class or position change on it is a
+// side effect of the activation. Recorded as a panel, its closed state would
+// hide always-visible content such as a site header.
+//
 
 /** Whether a reveal happens without this activation. */
 export interface DialogRevealFact {
@@ -13,6 +19,8 @@ export interface DialogRevealFact {
   spontaneous: boolean;
   /** ARIA carousel ancestry, or a peer swap: a like sibling visible before is now hidden. */
   slideSet: boolean;
+  /** The element is the trigger or an ancestor of it. */
+  containsTrigger: boolean;
 }
 
 /** An element the trigger's `aria-controls` names. */
@@ -21,6 +29,8 @@ export interface DialogControlledFact {
   /** The element, or something inside it, is visible. */
   shown: boolean;
   visibleBefore: boolean;
+  /** The element is the trigger or an ancestor of it. */
+  containsTrigger: boolean;
   /** The outermost wrapper above it the activation revealed. */
   root: number;
   /** The element itself when semantic, else its first semantic descendant. */
@@ -127,24 +137,27 @@ export function chooseDialogSurface(
 	if ( facts.triggerCollapsed ) return undefined;
 	// Ownership and semantic identity are separate from the outer box we
 	// serialize. Portals (notably Select poppers) wrap the ARIA surface.
-	const ownedSurface = facts.controlled.find( fact => fact.semantic?.visible )?.semantic!.ref;
-	const ownedFact = facts.controlled.find( fact => fact.shown && ( controlledDisclosure || ! fact.visibleBefore ) );
+	const controlled = facts.controlled.filter( fact => ! fact.containsTrigger );
+	const ownedSurface = controlled.find( fact => fact.semantic?.visible )?.semantic!.ref;
+	const ownedFact = controlled.find( fact => fact.shown && ( controlledDisclosure || ! fact.visibleBefore ) );
 	// For an authored aria-controls disclosure, the controlled element is the
 	// panel. Do not promote it to an enclosing landmark (for example a header).
 	const owned = ownedFact ? ( controlledDisclosure ? ownedFact.ref : ownedFact.root ) : undefined;
 	const wasVisible = ( fact: DialogCandidateFact, index: number ) =>
 		facts.marked ? fact.visibleBefore : existing.includes( fact.escapedId !== null ? `#${ fact.escapedId }` : `dialog-candidate:${ index }` );
 	const surface = owned ?? facts.candidates.find( ( fact, index ) => {
-		if ( ! fact.visible || wasVisible( fact, index ) ) return false;
+		if ( ! fact.visible || wasVisible( fact, index ) || fact.containsTrigger ) return false;
 		if ( fact.semantic && ! fact.inCarousel ) return true;
 		if ( independent( fact ) ) return false;
 		return fact.width * fact.height > DIALOG_SURFACE_MIN_AREA;
 	} )?.ref;
 	// Otherwise the outermost element the activation revealed that holds
 	// interactive content: an in-flow menu panel is often a plain <div>.
-	const revealed = surface ?? ( facts.marked ? facts.revealed.find( fact => ! independent( fact ) && fact.interactive )?.ref : undefined );
+	const revealed = surface ?? ( facts.marked ? facts.revealed.find( fact => ! independent( fact ) && ! fact.containsTrigger && fact.interactive )?.ref : undefined );
+	// Content inside the element holding the trigger moved with it.
+	const carried = ( fact: DialogOffscreenFact ): boolean => fact.containsTrigger || fact.parent >= 0 && carried( facts.offscreen[ fact.parent ]! );
 	const moved = revealed ?? ( facts.marked
-		? facts.offscreen.find( fact => slidIntoView( fact ) && ( fact.parent < 0 || ! slidIntoView( facts.offscreen[ fact.parent ]! ) ) )?.ref
+		? facts.offscreen.find( fact => ! carried( fact ) && slidIntoView( fact ) && ( fact.parent < 0 || ! slidIntoView( facts.offscreen[ fact.parent ]! ) ) )?.ref
 		: undefined );
 	if ( moved === undefined ) return undefined;
 	return { ref: moved, motion: revealed === undefined, surfaceRef: surface ?? null, ownedSurfaceRef: ownedSurface ?? null };
