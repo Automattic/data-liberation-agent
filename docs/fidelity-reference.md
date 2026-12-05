@@ -264,7 +264,8 @@ links and redirect aliases bind exact addresses to the allocated document paths.
 
 `CaptureOptions.linkedPages` configures `maxPages` (256 by default; uncapped
 when `routeLimit` is `'all'`), `maxDepth`
-(8 linked hops), and `timeoutMs` (1,800,000 ms). The time budget bounds new linked
+(8 linked hops), and `timeoutMs` (1,800,000 ms; uncapped when `routeLimit` is
+`'all'` without `timeBudgetMs`). The time budget bounds new linked
 admission; all admitted work completes under its ordinary navigation/capture
 deadlines. Adapter-owned initial inventory and proven redirect continuations are
 admitted independently of expansion budgets. Seeds and aliases count toward the
