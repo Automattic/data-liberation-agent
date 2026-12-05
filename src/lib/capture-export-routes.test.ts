@@ -397,15 +397,24 @@ describe( 'entrypoint failure reporting', () => {
 		) ).toThrow( 'Source homepage https://example.com/ redirects to https://example.com/home/, which was not captured: desktop/goto: HTTP 500' );
 	} );
 
-	it( 'says so when the source URL redirected to a route that was captured separately', () => {
+	it( 'adopts the captured redirect target as the homepage when the source URL redirected to it', () => {
 		const dir = stage( 'data-blocks-engine-capture-entrypoint-redirect-captured-' );
 		const home = entry( dir, 'home.html', 'https://example.com/home/', '<h1>Home</h1>' );
-		expect( () => allocateCaptureRoutes(
-			[ home ],
+		const about = entry( dir, 'about.html', 'https://example.com/about/', '<h1>About</h1>' );
+		const routes = allocateCaptureRoutes(
+			[ about, home ],
 			'https://example.com/',
 			[ { url: 'https://example.com/', target: 'https://example.com/home/' } ],
 			[]
-		) ).toThrow( 'Source homepage https://example.com/ redirects to https://example.com/home/, which was captured as a separate route' );
+		);
+		expect( routes.entrypointUrl ).toBe( home.url );
+		expect( routes.entrypointEntry ).toBe( home );
+		expect( routes.routePathOf( home.url ) ).toBe( 'index.html' );
+		expect( routes.retainedEntries ).toEqual( [ home, about ] );
+		expect( routes.duplicateRoutes ).toEqual( [ { url: 'https://example.com/', canonicalUrl: home.url, path: 'website/index.html' } ] );
+		expect( routes.canonicalRouteAliases.get( 'https://example.com/' ) ).toBe( 'index.html' );
+		// The homepage file serves the source URL itself; no self-redirect rule.
+		expect( routes.portableRedirects ).toEqual( [] );
 	} );
 
 	it( 'reports a pre-capture canonical alias exactly like a captured-then-collapsed duplicate', () => {

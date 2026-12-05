@@ -36,6 +36,9 @@ export const ROUTE_ALIAS_LIMITS = {
 /** Discovery diagnostic code for a route skipped because its canonical is another inventory route. */
 export const ROUTE_ALIAS_CANONICAL = 'route_alias_canonical' as const satisfies DiagnosticCode;
 
+/** Capture diagnostic code for a route whose own script moved it to another route while it loaded. */
+export const ROUTE_ALIAS_CLIENT_REDIRECT = 'route_alias_client_redirect' as const satisfies DiagnosticCode;
+
 export interface CanonicalRouteAlias {
 	/** The inventory route that was skipped. */
 	url: string;
