@@ -338,6 +338,10 @@ it.each( [
 }, 60_000 );
 
 // Two route documents share unstable header chrome; approximately 5 seconds.
+// The header follows how often the viewport has entered a width, not the
+// width alone: each first visit matches the breakpoints, each revisit inverts
+// them. Counting width changes rather than raw resize events keeps the state
+// independent of how Chromium coalesces or repeats resize events (#2456).
 it( 'memoizes a shared header toggle rejected by the repeat pass (#2222)', async () => {
 	const browser = await chromium.launch();
 	try {
@@ -346,19 +350,21 @@ it( 'memoizes a shared header toggle rejected by the repeat pass (#2222)', async
 		for ( const route of [ 'first', 'second' ] ) {
 			const page = await browser.newPage( { viewport: { width: 1440, height: 900 } } );
 			await page.setContent( `<style>.header.is-inline{color:red}</style><header class="header">Shared</header><main>${ route }</main><script>
-			let flip=false;
+			const visits={};let last=innerWidth;
 			addEventListener('resize',()=>{
-				flip=!flip;
-				const fits=innerWidth>=600 && innerWidth<768 || innerWidth>=1600;
-				document.querySelector('header').classList.toggle('is-inline',fits!==flip);
+				if(innerWidth===last)return;
+				last=innerWidth;visits[last]=(visits[last]||0)+1;
+				const fits=last>=600 && last<768 || last>=1600;
+				document.querySelector('header').classList.toggle('is-inline',fits===(visits[last]%2===1));
 			});</script>` );
 			results.push( await captureViewportClassStates( page, { settleMs: 0, memo } ) );
 			await page.close();
 		}
-		// Before rejection memoization both routes sampled 37 widths. The first
-		// route still does the same work and learns no aliases or rules.
+		// Before rejection memoization both routes swept the ladder and bisected
+		// all three flips: five ladder widths plus 8 + 8 + 9 search probes. The
+		// first route still does that work and learns no aliases or rules.
 		expect( results[ 0 ] ).toEqual( { aliased: 0, rules: 0, sampledWidths: expect.any( Array ) } );
-		expect( results[ 0 ]!.sampledWidths ).toHaveLength( 37 );
+		expect( results[ 0 ]!.sampledWidths ).toHaveLength( 30 );
 		expect( [ ...memo.values() ] ).toEqual( [ 'rejected' ] );
 		expect( results[ 1 ] ).toEqual( { aliased: 0, rules: 0, sampledWidths: [ 390, 1920 ] } );
 	} finally {
