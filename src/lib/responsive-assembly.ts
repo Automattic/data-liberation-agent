@@ -1033,11 +1033,6 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 			.filter( ( id ) => shared( id ) )
 			.sort()
 			.join( ' ' );
-	// Identical id-less row wrappers that group the same cells differently per
-	// viewport (two fields per desktop row, one per phone row) are layout, not
-	// re-parenting. The finer rows nest inside the coarser ones and each side's
-	// extra wrappers lose their box at the other side of the switch, so the
-	// cells, and the controls inside them, ship once.
 	// A wrapper only one viewport renders loses its box on the other side.
 	const dropGroupBoxesAcrossSwitch = () => {
 		const contents = ( name: string ) => `.${ name }{display:contents!important}`;
@@ -1064,7 +1059,7 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 				// Equal sibling counts already pair this position by tag.
 				if ( own.length === other.length && other[ index ]?.tagName === wrapper.tagName ) continue;
 				const inner = $own( wrapper ).children().toArray().map( key );
-				const matched = other.filter( node => ! ownKeys.has( key( node ) ) && inner.includes( key( node ) ) );
+				const matched = other.filter( node => ! identityOf( node ) && ! ownKeys.has( key( node ) ) && inner.includes( key( node ) ) );
 				const start = other.indexOf( matched[ 0 ] as Element );
 				const order = matched.map( node => inner.indexOf( key( node ) ) );
 				if (
@@ -1092,6 +1087,11 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 		}
 		return undefined;
 	};
+	// Identical id-less row wrappers that group the same cells differently per
+	// viewport (two fields per desktop row, one per phone row) are layout, not
+	// re-parenting. The finer rows nest inside the coarser ones and each side's
+	// extra wrappers lose their box at the other side of the switch, so the
+	// cells, and the controls inside them, ship once.
 	const regroupRows = ( desktopRows: Element[], mobileRows: Element[], path: string ): boolean => {
 		const rows = [ ...desktopRows, ...mobileRows ];
 		const shell = ( row: Element ) => JSON.stringify( [ row.tagName, row.attribs.class ?? '', row.attribs.style ?? '' ] );
