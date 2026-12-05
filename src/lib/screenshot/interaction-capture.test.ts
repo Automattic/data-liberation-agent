@@ -260,6 +260,31 @@ describe( 'captureTriggeredDialogs', () => {
 	);
 
 	it.skipIf( skipBrowserTests )(
+		'does not record a modal that a route-probe click opened as an initially visible dialog',
+		async ({ newPage }) => {
+			// Reduced from a storefront header: a plain coupon button mounts an
+			// aria-modal alertdialog without navigating (#2449).
+			const origin = 'https://coupon.test';
+			const source = String.raw`<!doctype html><title>Shop</title>
+				<header><button class="coupon" onclick="document.body.insertAdjacentHTML('beforeend','<div role=alertdialog aria-modal=true style=position:fixed;inset:0;background:#0008><div style=background:#fff;width:300px><h1>Apply a discount</h1><input placeholder=Coupon><button onclick=this.closest(\'[role=alertdialog]\').remove() aria-label=Close>x</button></div></div>')"><span>Apply a discount</span></button><button>About</button></header>
+				<main><h1>Products</h1></main>`;
+			const page = await newPage( { viewport: { width: 1200, height: 800 } } );
+			await page.route( `${ origin }/**`, route => route.fulfill( { contentType: 'text/html', body: source } ) );
+			await page.goto( `${ origin }/` );
+			const baseline = await page.content();
+			const report = await captureTriggeredDialogs( page, `${ origin }/` );
+			expect( report.initialDialogs ?? [] ).toEqual( [] );
+			// The later trigger probe observes it as a surface its button opens.
+			expect( report.states.find( state => state.trigger.label === 'Apply a discount' )?.dialog?.role ).toBe( 'alertdialog' );
+			expect( await page.locator( '[role="alertdialog"]:visible' ).count() ).toBe( 0 );
+			await page.setContent( wireCapturedDialogs( baseline, report.states, report.initialDialogs ) );
+			expect( await page.locator( 'details.data-blocks-engine-capture-initial-dialog[open]' ).count() ).toBe( 0 );
+			expect( await page.getByPlaceholder( 'Coupon' ).isVisible().catch( () => false ) ).toBe( false );
+		},
+		30_000
+	);
+
+	it.skipIf( skipBrowserTests )(
 		'discovers an unbound dialog trigger',
 		async ({ newPage }) => {
 
