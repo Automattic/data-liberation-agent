@@ -19,7 +19,8 @@ import { rejectedNavigationReason } from './navigation-rejection.js';
 import { waitForStable, waitForFormChoices, triggerLazyLoad, dismissOverlays, pageResponds, withEvaluateTimeout, isEvaluateTimeout } from './page-helpers.js';
 import { markInitialScrollClasses } from './initial-document.js';
 import { sameOriginPageAnchors } from './unscheduled-anchors.js';
-import { ROUTE_ALIAS_CANONICAL, queryOnlyCanonicalTarget } from '../route-aliases.js';
+import { ROUTE_ALIAS_CANONICAL, ROUTE_ALIAS_CLIENT_REDIRECT, queryOnlyCanonicalTarget } from '../route-aliases.js';
+import { routeInScope } from '../url/route-scope.js';
 import { orElse } from '../failure-class.js';
 import { stylesheetLoadFailure } from './stylesheet-load.js';
 
@@ -225,7 +226,9 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 	// Initial declarations have been classified. Any later main-document
 	// request during baseline preparation is drift, even if aborting leaves the
 	// old DOM intact. Keep the network boundary without hiding the failure.
+	let documentDrift = false;
 	const baselineDrift = ( destination: string ) => {
+		documentDrift = true;
 		if ( ! sameHttpSite( destination, url ) ) {
 			externalNavigation = externalNavigationMessage( destination );
 			fail( 'content', externalNavigation );
@@ -245,6 +248,19 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 			reason: `${ url }: media component ${ selector } remained unmounted at the readiness deadline`,
 		} );
 	} );
+	// The page's own script moved it to another same-site route through the
+	// History API while it loaded (a client router redirecting `/` to
+	// `/products`). No document request was made and no probe or interaction
+	// has run yet, so this is the client-side form of a server redirect: an
+	// alias of the target, captured once under its own URL. Any later change
+	// of route remains drift.
+	const clientTarget = documentDrift ? undefined : serverRedirectTarget( navigationUrl, page.url() );
+	if ( clientTarget && routeInScope( clientTarget, args.routeScope ) ) {
+		args.diagnostics?.push( { code: ROUTE_ALIAS_CLIENT_REDIRECT, reason: `source script moved the loaded route to ${ clientTarget } before capture began; captured once under that route` } );
+		entry.redirectedTo = clientTarget;
+		await releaseBaselineNavigation();
+		return undefined;
+	}
 	// The shorter phone pass must not freeze a load-delayed iframe reveal.
 	// No hidden frames means no timer or observer; permanent hides are bounded.
 	if ( isMobile ) await withEvaluateTimeout( page.evaluate( waitForHiddenEmbeds, 5_000 ), evaluateTimeoutMs ).catch( orElse( undefined ) );

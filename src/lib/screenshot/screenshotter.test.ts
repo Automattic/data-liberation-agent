@@ -912,15 +912,17 @@ describe('captureScreenshots', () => {
           // load, disclosure hydration…) turning out to navigate a client-routed
           // SPA: by the time HTML is serialized, page.url() names a different
           // route than the one this pass was asked to capture.
-          page.url = vi.fn().mockReturnValue('https://example.com/browse');
+          page.url = vi.fn(() => drifted ? 'https://example.com/browse' : 'https://example.com/home');
           return page;
         }),
       );
+      let drifted = false;
       const result = await captureScreenshots({
         urls: ['https://example.com/home'],
         outputDir: dir,
         concurrency: 1,
         settleMs: 0,
+        beforeSerialize: async () => { drifted = true; },
       });
       expect(result.failed).toBeGreaterThan(0);
       expect(existsSync(join(dir, 'html', 'home.html'))).toBe(false);

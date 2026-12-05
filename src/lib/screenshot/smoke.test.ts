@@ -207,8 +207,10 @@ describe.skipIf(process.env.SKIP_BROWSER_TESTS)('screenshot smoke (real Chromium
       '/new': tallHtml('NEW'),
       '/target': tallHtml('TARGET'),
       '/missing-html': tallHtml('NOT CAPTURED'),
-      // A client-routed control navigating the page away after load.
-      '/spa': tallHtml('SPA').replace('</body>', '<script>addEventListener("load",()=>history.pushState({},"","/new"))</script></body>'),
+      // A client-routed control navigating the page away once capture scrolls it.
+      '/spa': tallHtml('SPA').replace('</body>', '<script>addEventListener("scroll",()=>history.pushState({},"","/new"),{once:true})</script></body>'),
+      // The page's own router moving it to another route while it loads (#2445).
+      '/shop': tallHtml('NEW').replace('</body>', '<script>setTimeout(()=>history.replaceState(null,"","/new"),300)</script></body>'),
       '/phone-site': tallHtml('DESKTOP ROUTE'),
       '/m/': tallHtml('SEPARATE MOBILE SITE'),
     };
@@ -245,14 +247,14 @@ describe.skipIf(process.env.SKIP_BROWSER_TESTS)('screenshot smoke (real Chromium
     const outputDir = mkdtempSync(join(TMP_ROOT, 'redirect-out-'));
     try {
       await captureScreenshots({
-        urls: ['/', '/old', '/temp', '/new', '/elsewhere', '/spa', '/phone-site'].map((path) => `${origin}${path}`),
+        urls: ['/', '/old', '/temp', '/new', '/elsewhere', '/spa', '/shop', '/phone-site'].map((path) => `${origin}${path}`),
         outputDir,
         concurrency: 2,
       });
       const manifest = JSON.parse(readFileSync(join(outputDir, 'screenshots', 'manifest.json'), 'utf8'));
       const failures = JSON.parse(readFileSync(join(outputDir, 'screenshots', 'failures.json'), 'utf8')) as Array<{ url: string; error: string }>;
       // Aliases carry no artifacts of their own and are never failures.
-      for (const [alias, target] of [['/old', '/new'], ['/temp', '/new'], ['/elsewhere', '/target']]) {
+      for (const [alias, target] of [['/old', '/new'], ['/temp', '/new'], ['/elsewhere', '/target'], ['/shop', '/new']]) {
         expect(manifest.entries[`${origin}${alias}`]).toMatchObject({ redirectedTo: `${origin}${target}` });
         expect(manifest.entries[`${origin}${alias}`].html).toBeUndefined();
       }
@@ -263,6 +265,7 @@ describe.skipIf(process.env.SKIP_BROWSER_TESTS)('screenshot smoke (real Chromium
       expect(readFileSync(join(outputDir, 'html', 'new.html'), 'utf8')).toContain('NEW');
       expect(existsSync(join(outputDir, 'html', 'old.html'))).toBe(false);
       expect(existsSync(join(outputDir, 'html', 'temp.html'))).toBe(false);
+      expect(existsSync(join(outputDir, 'html', 'shop.html'))).toBe(false);
       expect(failures.filter((f) => /route drift/.test(f.error)).map((f) => f.url)).toEqual([`${origin}/spa`]);
       expect(manifest.entries[`${origin}/spa`].html).toBeUndefined();
       expect(manifest.entries[`${origin}/unscheduled`]).toMatchObject({ externalRedirect: true });

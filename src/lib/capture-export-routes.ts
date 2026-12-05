@@ -224,9 +224,18 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 	const exactEntrypointCandidates = requestedEntrypointCandidates.length > 0
 		? requestedEntrypointCandidates
 		: capturedEntries.filter( ( { url } ) => normalizedUrl( url ) === normalizedSourceUrl );
-	const entrypointCandidates = exactEntrypointCandidates.length > 0
+	const canonicalEntrypointCandidates = exactEntrypointCandidates.length > 0
 		? exactEntrypointCandidates
 		: capturedEntries.filter( ( { canonicalUrl } ) => canonicalUrl !== undefined && normalizedUrl( canonicalUrl ) === normalizedSourceUrl );
+	// The source URL redirected (on the server or through its own client router)
+	// to a route that was captured: that route is the homepage, as entry
+	// resolution adopts a server redirect's final URL.
+	const sourceRedirect = canonicalEntrypointCandidates.length === 0
+		? redirectAliases.find( ( { url } ) => documentIdentity( url ) === normalizedSourceUrl )
+		: undefined;
+	const entrypointCandidates = sourceRedirect
+		? capturedEntries.filter( ( { url } ) => documentRequestUrl( url ) === documentRequestUrl( sourceRedirect.target ) )
+		: canonicalEntrypointCandidates;
 	if ( entrypointCandidates.length !== 1 ) {
 		// A homepage the capture recorded as failed, absent or redirected is not
 		// an ambiguous homepage: report the recorded cause so the caller sees it.
@@ -511,7 +520,8 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 		const from = publicPathname( url );
 		const to = `/${ destination }`;
 		// Path-only static redirect rules cannot distinguish query renditions.
-		if ( ! new URL( url ).search && from && from !== to ) portableRedirects.push( { from, to } );
+		// The source URL adopted its target as the homepage, so it serves it.
+		if ( ! new URL( url ).search && from && from !== to && url !== sourceRedirect?.url ) portableRedirects.push( { from, to } );
 	}
 	// Routes whose server-HTML canonical was another inventory route never ran
 	// the browser, so their result is recorded here to match a capture that had
