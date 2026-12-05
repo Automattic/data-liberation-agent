@@ -5,7 +5,9 @@ import { buildCommerceCatalog, mergeProducts, writeCommerceCatalog } from './ind
 import { productsFromJsonLd, productsFromJsonLdScripts } from './json-ld.js';
 import { productsFromCards } from './cards.js';
 import { decimalPrice } from './normalize.js';
-import { enumerateShopifyCatalog, SHOPIFY_PAGE_LIMIT } from './shopify.js';
+import { productsFromMicrodata } from './microdata.js';
+import { collectionCategories, enumerateShopifyCatalog, enumerateShopifyCollections, SHOPIFY_PAGE_LIMIT } from './shopify.js';
+import { enumerateWooCommerceCatalog, minorUnitPrice, WOOCOMMERCE_PAGE_LIMIT, wooCommerceCatalogProduct } from './woocommerce.js';
 import type { CommerceProduct } from './types.js';
 
 const page = 'https://shop.example/products/linen-shirt';
@@ -96,6 +98,56 @@ describe( 'JSON-LD extractor', () => {
 	} );
 } );
 
+describe( 'microdata extractor', () => {
+	const cases: Array< { name: string; html: string; expected: Array< Partial< CommerceProduct > & { variantCount?: number } > } > = [
+		{
+			name: 'Product with a nested Offer, content attributes and link availability',
+			html: `<div itemscope itemtype="https://schema.org/Product" id="p1">
+				<h1 itemprop="name">Linen shirt</h1><img itemprop="image" src="/a.jpg"><meta itemprop="sku" content="LS-1">
+				<div itemprop="description"><p>Soft &amp; light</p></div><span itemprop="category">Shirts</span>
+				<div itemprop="offers" itemscope itemtype="https://schema.org/Offer">
+					<span itemprop="price" content="19.00">$19</span><meta itemprop="priceCurrency" content="usd">
+					<link itemprop="availability" href="https://schema.org/InStock">
+				</div></div>`,
+			expected: [ { name: 'Linen shirt', slug: 'linen-shirt', source_url: page, price: '19.00', regular_price: '19.00', sale_price: null, currency: 'USD', sku: 'LS-1', available: true,
+				images: [ 'https://shop.example/a.jpg' ], categories: [ 'Shirts' ], description: 'Soft & light', variantCount: 0, evidence: { extractor: 'microdata', locator: `${ page } #p1` } } ],
+		},
+		{
+			name: 'AggregateOffer lowPrice and a sold-out http://schema.org type',
+			html: `<li itemscope itemtype="http://schema.org/Product"><a itemprop="url" href="/products/hat"><span itemprop="name">Hat</span></a>
+				<div itemprop="offers" itemscope itemtype="http://schema.org/AggregateOffer"><span itemprop="lowPrice">12,50</span><meta itemprop="priceCurrency" content="EUR">
+				<meta itemprop="availability" content="http://schema.org/OutOfStock"></div></li>`,
+			expected: [ { name: 'Hat', slug: 'hat', source_url: 'https://shop.example/products/hat', price: '12.50', currency: 'EUR', available: false } ],
+		},
+		{
+			name: 'several products in a listing, each owning only its own properties',
+			html: `<ul><li itemscope itemtype="https://schema.org/Product"><span itemprop="name">A</span><span itemprop="offers" itemscope itemtype="https://schema.org/Offer"><span itemprop="price">1</span></span></li>
+				<li itemscope itemtype="https://schema.org/Product"><span itemprop="name">B</span><span itemprop="offers" itemscope itemtype="https://schema.org/Offer"><span itemprop="price">2</span></span></li></ul>`,
+			expected: [ { name: 'A', price: '1.00' }, { name: 'B', price: '2.00' } ],
+		},
+		{
+			name: 'Product nested as an ItemList element',
+			html: `<div itemscope itemtype="https://schema.org/ItemList"><div itemprop="itemListElement" itemscope itemtype="https://schema.org/Product"><span itemprop="name">Mug</span></div></div>`,
+			expected: [ { name: 'Mug', price: null } ],
+		},
+		{
+			name: 'non-product items, nameless products and off-origin products',
+			html: `<div itemscope itemtype="https://schema.org/Organization"><span itemprop="name">Shop</span></div>
+				<div itemscope itemtype="https://schema.org/Product"><span itemprop="offers" itemscope itemtype="https://schema.org/Offer"><span itemprop="price">3</span></span></div>
+				<div itemscope itemtype="https://schema.org/Product"><a itemprop="url" href="https://other.example/x">x</a><span itemprop="name">Elsewhere</span></div>`,
+			expected: [],
+		},
+	];
+	it.each( cases )( '$name', ( { html, expected } ) => {
+		const products = productsFromMicrodata( `<html><body>${ html }</body></html>`, page );
+		expect( products ).toHaveLength( expected.length );
+		expected.forEach( ( { variantCount, ...fields }, index ) => {
+			expect( products[ index ] ).toMatchObject( { ...fields, evidence: { extractor: 'microdata' } } );
+			if ( variantCount !== undefined ) expect( products[ index ]!.variants ).toHaveLength( variantCount );
+		} );
+	} );
+} );
+
 describe( 'card extractor', () => {
 	// The shape of a RediRedi storefront listing card (ponte-bonita018.rdi.store).
 	const listing = 'https://store.example/products';
@@ -145,9 +197,9 @@ describe( 'Shopify extractor', () => {
 	}
 
 	it( 'paginates to a short page and is complete', async () => {
-		const fetchJson = mockFetch( [ pageOf( 0, 250 ), pageOf( 250, 3 ) ] );
+		const fetchJson = mockFetch( [ pageOf( 0, 250 ), pageOf( 250, 3 ) ], { '/cart.js': { currency: 'CAD' }, '/collections.json': { collections: [] } } );
 		const result = await enumerateShopifyCatalog( origin, fetchJson );
-		expect( result ).toMatchObject( { detected: true, complete: true, pagesRead: 2, currency: 'CAD', omissions: [] } );
+		expect( result ).toMatchObject( { detected: true, complete: true, pagesRead: 2, currency: 'CAD', omissions: [], collectionsRead: 0 } );
 		expect( result.products ).toHaveLength( 253 );
 		expect( result.products[ 0 ] ).toEqual( {
 			source_url: `${ origin }/products/p0`, name: 'P0', slug: 'p0', price: '19.00', sale_price: null, regular_price: '19.00', currency: 'CAD',
@@ -155,25 +207,25 @@ describe( 'Shopify extractor', () => {
 			evidence: { extractor: 'shopify-json', locator: `${ origin }/products.json?limit=250&page=1` },
 		} );
 		expect( fetchJson.mock.calls.map( ( [ url ] ) => url ) ).toEqual( [
-			`${ origin }/products.json?limit=250&page=1`, `${ origin }/products.json?limit=250&page=2`, `${ origin }/cart.js`,
+			`${ origin }/products.json?limit=250&page=1`, `${ origin }/products.json?limit=250&page=2`, `${ origin }/cart.js`, `${ origin }/collections.json?limit=250&page=1`,
 		] );
 	} );
 
 	it( 'stops incomplete at the page bound, on a failed page and on a stalled page', async () => {
-		const bounded = await enumerateShopifyCatalog( origin, mockFetch( [ pageOf( 0, 250 ), pageOf( 250, 250 ), pageOf( 500, 250 ) ] ), { maxPages: 2 } );
+		const bounded = await enumerateShopifyCatalog( origin, mockFetch( [ pageOf( 0, 250 ), pageOf( 250, 250 ), pageOf( 500, 250 ) ] ), { maxPages: 2, collections: false } );
 		expect( bounded ).toMatchObject( { complete: false, pagesRead: 2, omissions: [ { reason: 'shopify_pagination_bounded' } ] } );
 		expect( bounded.products ).toHaveLength( 500 );
 
-		const failed = await enumerateShopifyCatalog( origin, mockFetch( [ pageOf( 0, 250 ), null as unknown as unknown[] ] ).mockImplementation( async ( url: string ) => url.includes( 'page=2' ) ? null : url.includes( 'products.json' ) ? { products: pageOf( 0, 250 ) } : null ) );
+		const failed = await enumerateShopifyCatalog( origin, mockFetch( [ pageOf( 0, 250 ), null as unknown as unknown[] ] ).mockImplementation( async ( url: string ) => url.includes( 'page=2' ) ? null : url.includes( 'products.json' ) ? { products: pageOf( 0, 250 ) } : null ), { collections: false } );
 		expect( failed ).toMatchObject( { complete: false, omissions: [ { reason: 'shopify_page_failed' }, { reason: 'currency_unavailable' } ] } );
 
-		const stalled = await enumerateShopifyCatalog( origin, mockFetch( [ pageOf( 0, 250 ), pageOf( 0, 250 ) ] ) );
+		const stalled = await enumerateShopifyCatalog( origin, mockFetch( [ pageOf( 0, 250 ), pageOf( 0, 250 ) ] ), { collections: false } );
 		expect( stalled ).toMatchObject( { complete: false, omissions: [ { reason: 'shopify_pagination_stalled' } ] } );
 	} );
 
 	it( 'is not detected when /products.json is not a products array', async () => {
 		const result = await enumerateShopifyCatalog( origin, vi.fn( async () => null ) );
-		expect( result ).toEqual( { detected: false, complete: false, products: [], omissions: [], currency: null, pagesRead: 0 } );
+		expect( result ).toEqual( { detected: false, complete: false, products: [], omissions: [], currency: null, pagesRead: 0, collectionsRead: 0 } );
 	} );
 
 	it( 'maps real options to variants and a compare-at price to a sale', async () => {
@@ -195,6 +247,157 @@ describe( 'Shopify extractor', () => {
 	} );
 } );
 
+describe( 'Shopify collections', () => {
+	const origin = 'https://shop.example';
+	const products = ( ...handles: string[] ) => ( { products: handles.map( handle => ( { handle, title: handle } ) ) } );
+	const store = ( routes: Record< string, unknown > ) => vi.fn( async ( url: string ) => {
+		const parsed = new URL( url );
+		return routes[ `${ parsed.pathname }?${ parsed.searchParams.get( 'page' ) }` ] ?? null;
+	} );
+
+	it( 'reads every collection and its member handles, skipping the home page collection and empty collections', async () => {
+		const fetchJson = store( {
+			'/collections.json?1': { collections: [
+				{ handle: 'frontpage', title: 'Home page', products_count: 2 }, { handle: 'cookies', title: 'Cookies', products_count: 2 },
+				{ handle: 'merch', title: 'Merch' }, { handle: 'empty', title: 'Empty', products_count: 0 },
+			] },
+			'/collections/cookies/products.json?1': products( 'choc', 'oat' ),
+			'/collections/merch/products.json?1': products( 'tee' ),
+		} );
+		const result = await enumerateShopifyCollections( origin, fetchJson );
+		expect( result ).toEqual( { complete: true, omissions: [], collections: [
+			{ handle: 'cookies', title: 'Cookies', products: [ 'choc', 'oat' ] }, { handle: 'merch', title: 'Merch', products: [ 'tee' ] }, { handle: 'empty', title: 'Empty', products: [] },
+		] } );
+		expect( fetchJson.mock.calls.map( ( [ url ] ) => url ) ).not.toContain( `${ origin }/collections/frontpage/products.json?limit=250&page=1` );
+		expect( fetchJson.mock.calls.map( ( [ url ] ) => url ) ).not.toContain( `${ origin }/collections/empty/products.json?limit=250&page=1` );
+	} );
+
+	it.each( [
+		{ name: 'a failed collection page', routes: { '/collections.json?1': { collections: [ { handle: 'a', title: 'A' } ] } }, options: {}, reason: 'shopify_collections_failed' },
+		{ name: 'no collections endpoint', routes: {}, options: {}, reason: 'shopify_collections_failed' },
+		{ name: 'too many collections', routes: { '/collections.json?1': { collections: [ { handle: 'a', title: 'A' }, { handle: 'b', title: 'B' } ] } }, options: { maxCollections: 1 }, reason: 'shopify_collections_bounded' },
+		{ name: 'the request budget', routes: { '/collections.json?1': { collections: [ { handle: 'a', title: 'A' } ] }, '/collections/a/products.json?1': products( 'x' ) }, options: { maxRequests: 1 }, reason: 'shopify_collections_bounded' },
+		{ name: 'the deadline', routes: {}, options: { deadline: 0 }, reason: 'shopify_collections_deadline' },
+	] )( 'is incomplete, with no membership, on $name', async ( { routes, options, reason } ) => {
+		expect( await enumerateShopifyCollections( origin, store( routes ), options ) ).toMatchObject( { complete: false, collections: [], omissions: [ { reason } ] } );
+	} );
+
+	it( 'drops collections holding the whole catalog', () => {
+		const collections = [ { handle: 'all', title: 'All products', products: [ 'a', 'b' ] }, { handle: 'c', title: 'Cookies', products: [ 'a' ] } ];
+		expect( collectionCategories( collections, new Set( [ 'a', 'b' ] ) ) ).toEqual( new Map( [ [ 'a', [ 'Cookies' ] ] ] ) );
+		// Without a complete catalog nothing proves a collection is "everything".
+		expect( collectionCategories( collections, null ) ).toEqual( new Map( [ [ 'a', [ 'All products', 'Cookies' ] ], [ 'b', [ 'All products' ] ] ] ) );
+	} );
+
+	it( 'categorises the catalog by collection when enumeration completes, else keeps product_type', async () => {
+		const catalog = { products: [
+			{ handle: 'choc', title: 'Choc', product_type: 'Food', variants: [ { price: '5' } ], options: [] },
+			{ handle: 'tee', title: 'Tee', product_type: 'Apparel', variants: [ { price: '20' } ], options: [] },
+			{ handle: 'gift', title: 'Gift card', product_type: 'Gift', variants: [ { price: '10' } ], options: [] },
+		] };
+		const routes = {
+			'/products.json?1': catalog,
+			'/collections.json?1': { collections: [ { handle: 'all', title: 'All' }, { handle: 'cookies', title: 'Cookies' }, { handle: 'merch', title: 'Merch' } ] },
+			'/collections/all/products.json?1': products( 'choc', 'tee', 'gift' ),
+			'/collections/cookies/products.json?1': products( 'choc' ),
+			'/collections/merch/products.json?1': products( 'tee', 'choc' ),
+		};
+		const complete = await enumerateShopifyCatalog( origin, store( routes ) );
+		expect( complete.collectionsRead ).toBe( 3 );
+		expect( complete.products.map( product => [ product.slug, product.categories ] ) ).toEqual( [ [ 'choc', [ 'Cookies', 'Merch' ] ], [ 'tee', [ 'Merch' ] ], [ 'gift', [ 'Gift' ] ] ] );
+
+		const partial = await enumerateShopifyCatalog( origin, store( { ...routes, '/collections/merch/products.json?1': null } ) );
+		expect( partial.collectionsRead ).toBe( 0 );
+		expect( partial.products.map( product => product.categories ) ).toEqual( [ [ 'Food' ], [ 'Apparel' ], [ 'Gift' ] ] );
+		expect( partial.omissions ).toEqual( [ { reason: 'currency_unavailable', detail: expect.any( String ) }, { reason: 'shopify_collections_failed', detail: expect.stringContaining( 'categories fall back to product_type' ) } ] );
+	} );
+} );
+
+describe( 'WooCommerce Store API extractor', () => {
+	const origin = 'https://woo.example';
+	const wooProduct = ( id: number, overrides: Record< string, unknown > = {} ) => ( {
+		id, name: `Product ${ id }`, slug: `product-${ id }`, type: 'simple', permalink: `${ origin }/product/product-${ id }/`, sku: '',
+		short_description: '<p>Short</p>', description: '<p>Long &amp; full</p>', on_sale: false,
+		prices: { price: '4800', regular_price: '4800', sale_price: '4800', currency_code: 'USD', currency_minor_unit: 2 },
+		images: [ { src: `${ origin }/wp-content/uploads/${ id }.png` } ], categories: [ { name: 'Jackets &amp; Shirts' } ],
+		attributes: [], variations: [], is_in_stock: true, ...overrides,
+	} );
+
+	it.each( [
+		[ '4800', 2, '48.00' ], [ '1999', 2, '19.99' ], [ '500', 0, '500.00' ], [ '12345', 3, '12.35' ], [ 0, 2, '0.00' ], [ '', 2, null ], [ '12.5', 2, null ], [ '-1', 2, null ],
+	] )( 'minor-unit price %j at %j → %j', ( value, unit, expected ) => expect( minorUnitPrice( value, unit ) ).toBe( expected ) );
+
+	it.each( [
+		{
+			name: 'simple product',
+			product: wooProduct( 1 ),
+			expected: { source_url: `${ origin }/product/product-1/`, name: 'Product 1', slug: 'product-1', price: '48.00', regular_price: '48.00', sale_price: null, currency: 'USD', sku: null,
+				images: [ `${ origin }/wp-content/uploads/1.png` ], categories: [ 'Jackets & Shirts' ], variants: [], description: 'Long & full', available: true },
+		},
+		{
+			name: 'on sale',
+			product: wooProduct( 2, { on_sale: true, sku: 'S-2', is_in_stock: false, prices: { price: '3000', regular_price: '4000', sale_price: '3000', currency_code: 'eur', currency_minor_unit: 2 } } ),
+			expected: { price: '30.00', regular_price: '40.00', sale_price: '30.00', currency: 'EUR', sku: 'S-2', available: false },
+		},
+		{
+			name: 'variable product with term-named variation options',
+			product: wooProduct( 3, { type: 'variable', attributes: [ { name: 'Size', terms: [ { slug: 'sm', name: 'SM' }, { slug: 'lg', name: 'LG' } ] } ],
+				variations: [ { id: 31, attributes: [ { name: 'Size', value: 'sm' } ] }, { id: 32, attributes: [ { name: 'Size', value: 'lg' } ] } ] } ),
+			expected: { variants: [ { name: 'SM', options: { Size: 'SM' }, price: null, sku: null, available: null }, { name: 'LG', options: { Size: 'LG' }, price: null, sku: null, available: null } ] },
+		},
+		{
+			name: 'off-origin permalink',
+			product: wooProduct( 4, { permalink: 'https://cdn.other.example/p/4' } ),
+			expected: { source_url: `${ origin }/?post_type=product&p=4`, slug: 'product-4' },
+		},
+	] )( '$name', ( { product, expected } ) => {
+		expect( wooCommerceCatalogProduct( product, origin, 'loc' ) ).toMatchObject( { ...expected, evidence: { extractor: 'woocommerce-store-api', locator: 'loc' } } );
+	} );
+
+	const pageOf = ( start: number, count: number ) => Array.from( { length: count }, ( _, index ) => wooProduct( start + index ) );
+	const api = ( pages: Array< unknown[] | null >, prefix = '/wp-json/wc/store/v1/products' ) => vi.fn( async ( url: string ) => {
+		const parsed = new URL( url );
+		const route = parsed.searchParams.get( 'rest_route' );
+		if ( ( route ? `/?rest_route=${ route }` : parsed.pathname ) !== prefix ) return null;
+		expect( parsed.searchParams.get( 'per_page' ) ).toBe( String( WOOCOMMERCE_PAGE_LIMIT ) );
+		return pages[ Number( parsed.searchParams.get( 'page' ) ) - 1 ] ?? [];
+	} );
+
+	it( 'paginates to a short page and is complete', async () => {
+		const fetchJson = api( [ pageOf( 1, 100 ), pageOf( 101, 5 ) ] );
+		const result = await enumerateWooCommerceCatalog( origin, fetchJson );
+		expect( result ).toMatchObject( { detected: true, complete: true, pagesRead: 2, omissions: [] } );
+		expect( result.products ).toHaveLength( 105 );
+		expect( result.products[ 0 ]!.evidence.locator ).toBe( `${ origin }/wp-json/wc/store/v1/products?per_page=100&page=1` );
+	} );
+
+	it( 'falls back to ?rest_route= without pretty permalinks', async () => {
+		const result = await enumerateWooCommerceCatalog( origin, api( [ pageOf( 1, 2 ) ], '/?rest_route=/wc/store/v1/products' ) );
+		expect( result ).toMatchObject( { detected: true, complete: true } );
+		expect( result.products[ 0 ]!.evidence.locator ).toBe( `${ origin }/?rest_route=/wc/store/v1/products&per_page=100&page=1` );
+	} );
+
+	it.each( [
+		{ name: 'page bound', pages: [ pageOf( 1, 100 ), pageOf( 101, 100 ) ], options: { maxPages: 1 }, reason: 'woocommerce_pagination_bounded', count: 100 },
+		{ name: 'failed page', pages: [ pageOf( 1, 100 ), null ], options: {}, reason: 'woocommerce_page_failed', count: 100 },
+		{ name: 'stalled page', pages: [ pageOf( 1, 100 ), pageOf( 1, 100 ) ], options: {}, reason: 'woocommerce_pagination_stalled', count: 100 },
+	] )( 'is incomplete at a $name', async ( { pages, options, reason, count } ) => {
+		const fetchJson = vi.fn( async ( url: string ) => {
+			const parsed = new URL( url );
+			if ( parsed.pathname !== '/wp-json/wc/store/v1/products' ) return null;
+			const page = pages[ Number( parsed.searchParams.get( 'page' ) ) - 1 ];
+			return page === undefined ? [] : page;
+		} );
+		const result = await enumerateWooCommerceCatalog( origin, fetchJson, options );
+		expect( result ).toMatchObject( { detected: true, complete: false, omissions: [ { reason } ] } );
+		expect( result.products ).toHaveLength( count );
+	} );
+
+	it( 'is not detected when neither route answers with an array', async () => {
+		expect( await enumerateWooCommerceCatalog( origin, vi.fn( async () => ( { code: 'rest_no_route' } ) ) ) ).toEqual( { detected: false, complete: false, products: [], omissions: [], pagesRead: 0 } );
+	} );
+} );
+
 describe( 'catalog assembly', () => {
 	const jsonLdPage = { url: 'https://shop.example/products/p0', html: () => `<script type="application/ld+json">${ ld( { '@type': 'Product', name: 'P0', sku: 'JSONLD', offers: { price: '18', priceCurrency: 'CAD' } } ) }</script>` };
 
@@ -204,7 +407,7 @@ describe( 'catalog assembly', () => {
 		expect( catalog ).toMatchObject( { schema: 'data-liberation/commerce-catalog/v1', platform: 'shopify', complete: true, product_count: 1, extractors_used: [ 'json-ld', 'shopify-json' ] } );
 		// Shopify's price leads; JSON-LD fills the currency the store endpoints withheld, and the sku.
 		expect( catalog!.products[ 0 ] ).toMatchObject( { price: '19.00', currency: 'CAD', sku: 'JSONLD', evidence: { extractor: 'shopify-json' } } );
-		expect( catalog!.omissions.map( omission => omission.reason ) ).toEqual( [ 'currency_unavailable', 'sampled_product_not_in_catalog' ] );
+		expect( catalog!.omissions.map( omission => omission.reason ) ).toEqual( [ 'currency_unavailable', 'shopify_collections_failed', 'sampled_product_not_in_catalog' ] );
 	} );
 
 	it( 'samples pages when no catalog endpoint answers, and records why', async () => {
@@ -220,6 +423,24 @@ describe( 'catalog assembly', () => {
 		expect( await buildCommerceCatalog( { sourceUrl: 'https://x.example/', detectedPlatform: 'unknown', pages: [], fetchJson } ) ).toBeNull();
 		expect( fetchJson ).toHaveBeenCalledTimes( 1 );
 		expect( await buildCommerceCatalog( { sourceUrl: 'https://big.example/', detectedPlatform: 'bigcommerce', pages: [], fetchJson } ) ).toMatchObject( { platform: 'bigcommerce', product_count: 0, products: [], complete: false } );
+	} );
+
+	it( 'enumerates WooCommerce stores through the Store API when pages carry WooCommerce markers', async () => {
+		const wooPage = { url: 'https://woo.example/product/mug/', html: () => `<body class="product-template-default woocommerce woocommerce-page"><div itemscope itemtype="https://schema.org/Product"><span itemprop="name">Mug</span></div></body>` };
+		const strayPage = { url: 'https://woo.example/product/gone/', html: () => `<script type="application/ld+json">${ ld( { '@type': 'Product', name: 'Gone' } ) }</script>` };
+		const fetchJson = vi.fn( async ( url: string ) => url.includes( '/wp-json/wc/store/v1/products' ) ? [ { id: 7, name: 'Mug', slug: 'mug', permalink: 'https://woo.example/product/mug/', prices: { price: '1200', currency_code: 'GBP', currency_minor_unit: 2 }, is_in_stock: true } ] : null );
+		const catalog = await buildCommerceCatalog( { sourceUrl: 'https://woo.example/', detectedPlatform: 'unknown', pages: [ wooPage, strayPage ], fetchJson } );
+		expect( catalog ).toMatchObject( { platform: 'woocommerce', complete: true, product_count: 1, extractors_used: [ 'microdata', 'woocommerce-store-api' ],
+			products: [ { name: 'Mug', price: '12.00', currency: 'GBP', evidence: { extractor: 'woocommerce-store-api' } } ] } );
+		expect( catalog!.omissions.map( omission => omission.reason ) ).toEqual( [ 'sampled_product_not_in_catalog' ] );
+		// The unknown platform probed Shopify first; it answered with nothing, so the Store API ran.
+		expect( fetchJson.mock.calls[ 0 ]![ 0 ] ).toBe( 'https://woo.example/products.json?limit=250&page=1' );
+	} );
+
+	it( 'samples a WooCommerce store whose Store API does not answer, and says so', async () => {
+		const catalog = await buildCommerceCatalog( { sourceUrl: 'https://woo.example/', detectedPlatform: 'woocommerce', pages: [ jsonLdPage ], fetchJson: async () => null } );
+		expect( catalog ).toMatchObject( { platform: 'woocommerce', complete: false, product_count: 1 } );
+		expect( catalog!.omissions.map( omission => omission.reason ) ).toEqual( [ 'woocommerce_store_api_unavailable', 'sampled_from_captured_pages' ] );
 	} );
 
 	it( 'merges an unlinked card into the JSON-LD record of the same title', () => {

@@ -9,7 +9,7 @@ import type { COMMERCE_CATALOG_SCHEMA } from '../diagnostics/schemas.js';
 export const COMMERCE_CATALOG_FILE = 'commerce-catalog.json';
 
 export type CommercePlatform = 'shopify' | 'woocommerce' | 'bigcommerce' | 'generic';
-export type CommerceExtractor = 'json-ld' | 'shopify-json' | 'cards';
+export type CommerceExtractor = 'json-ld' | 'microdata' | 'shopify-json' | 'woocommerce-store-api' | 'cards';
 
 export interface CommerceVariant {
 	name: string | null;

@@ -18,7 +18,7 @@
  */
 import * as cheerio from 'cheerio';
 import { list, object, type JsonLdNode } from '../../adapters/product-jsonld.js';
-import type { CommerceProduct, CommerceVariant } from './types.js';
+import type { CommerceExtractor, CommerceProduct, CommerceVariant } from './types.js';
 import { absoluteUrl, availability, currencyCode, decimalPrice, plainText, pricePair, productUrl, slugFromUrl, slugify, unique } from './normalize.js';
 
 const MAX_SCRIPTS = 32;
@@ -101,7 +101,7 @@ function variantRecord( node: JsonLdNode, variesBy: string[] ): CommerceVariant 
 	};
 }
 
-function productRecord( node: JsonLdNode, pageUrl: string, locator: string ): CommerceProduct | null {
+function productRecord( node: JsonLdNode, pageUrl: string, locator: string, extractor: CommerceExtractor ): CommerceProduct | null {
 	const name = typeof node.name === 'string' ? node.name.trim() : '';
 	if ( ! name ) return null;
 	const page = new URL( pageUrl );
@@ -136,7 +136,7 @@ function productRecord( node: JsonLdNode, pageUrl: string, locator: string ): Co
 		variants,
 		description: plainText( node.description ),
 		available: known.length ? known.some( Boolean ) : null,
-		evidence: { extractor: 'json-ld', locator },
+		evidence: { extractor, locator },
 	};
 }
 
@@ -147,22 +147,32 @@ export function productsFromJsonLdScripts( scripts: readonly string[], pageUrl: 
 		if ( Buffer.byteLength( source ) > MAX_SCRIPT_BYTES ) return;
 		let data: unknown;
 		try { data = JSON.parse( source ); } catch { return; }
-		const locator = `${ pageUrl } script[type="application/ld+json"]:nth(${ index })`;
-		const visit = ( value: unknown, depth: number ): void => {
-			if ( depth > MAX_DEPTH ) return;
-			if ( Array.isArray( value ) ) { for ( const item of value ) visit( item, depth + 1 ); return; }
-			if ( ! object( value ) ) return;
-			const kinds = types( value );
-			if ( kinds.includes( 'Product' ) || kinds.includes( 'ProductGroup' ) ) {
-				const product = productRecord( value, pageUrl, locator );
-				if ( product ) products.push( product );
-				// Variants and offers belong to this product; nothing below is another product.
-				return;
-			}
-			for ( const [ key, child ] of Object.entries( value ) ) if ( key !== '@context' ) visit( child, depth + 1 );
-		};
-		visit( data, 0 );
+		products.push( ...productsFromSchemaNodes( data, pageUrl, `${ pageUrl } script[type="application/ld+json"]:nth(${ index })`, 'json-ld' ) );
 	} );
+	return products;
+}
+
+/**
+ * Every product in schema.org data shaped like JSON-LD (`@type` plus
+ * properties). The microdata extractor reads its items into this shape so both
+ * share one set of product, offer and variant rules.
+ */
+export function productsFromSchemaNodes( data: unknown, pageUrl: string, locator: string, extractor: CommerceExtractor ): CommerceProduct[] {
+	const products: CommerceProduct[] = [];
+	const visit = ( value: unknown, depth: number ): void => {
+		if ( depth > MAX_DEPTH ) return;
+		if ( Array.isArray( value ) ) { for ( const item of value ) visit( item, depth + 1 ); return; }
+		if ( ! object( value ) ) return;
+		const kinds = types( value );
+		if ( kinds.includes( 'Product' ) || kinds.includes( 'ProductGroup' ) ) {
+			const product = productRecord( value, pageUrl, locator, extractor );
+			if ( product ) products.push( product );
+			// Variants and offers belong to this product; nothing below is another product.
+			return;
+		}
+		for ( const [ key, child ] of Object.entries( value ) ) if ( key !== '@context' ) visit( child, depth + 1 );
+	};
+	visit( data, 0 );
 	return products;
 }
 

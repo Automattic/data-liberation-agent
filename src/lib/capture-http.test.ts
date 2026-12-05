@@ -163,6 +163,34 @@ describe('orchestrated HTTP review capture', () => {
 			vi.mocked(safeFetch).mockImplementation(originalFetch);
 		}
 	});
+	it('writes the commerce catalog from the raw server HTML and records it on the receipt', async () => {
+		const { captureWebsite: capture } = await import('../index.js');
+		const outputDir = directory();
+		const product = `${url}products/field-jacket`;
+		const jsonLd = JSON.stringify({ '@type': 'Product', name: 'Field jacket', sku: 'FJ-1', offers: { '@type': 'Offer', price: '120', priceCurrency: 'EUR' } });
+		const originalFetch = vi.mocked(safeFetch).getMockImplementation()!;
+		vi.mocked(safeFetch).mockImplementation(async target => ({
+			finalUrl: target, status: 200,
+			headers: new Headers({ 'content-type': 'text/html' }),
+			// The profile below strips every script while preparing: the catalog must read the raw response.
+			body: Buffer.from(`<html><head><title>Jacket</title></head><body><h1>Field jacket</h1>${target === product ? `<script type="application/ld+json">${jsonLd}</script>` : `<a href="/products/field-jacket">Jacket</a>`}</body></html>`),
+		}));
+		const platform = adapter();
+		platform.discover = async () => ({ urls: [url, product].map(url => ({ url })) });
+		platform.acquisition = { ...platform.acquisition!, prepare: html => ({ html: html.replace(/<script\b[\s\S]*?<\/script>/g, '') }) };
+		try {
+			const result = await capture({ url, outputDir, acquisition: 'http' }, { findAdapter: () => platform });
+			const receipt = JSON.parse(readFileSync(result.captureReceiptPath, 'utf8'));
+			expect(receipt.commerceCatalog).toEqual({ path: 'commerce-catalog.json', platform: 'generic', productCount: 1, complete: false });
+			expect(receipt.reports).toContain('commerce-catalog.json');
+			expect(JSON.parse(readFileSync(join(outputDir, 'commerce-catalog.json'), 'utf8'))).toMatchObject({
+				schema: 'data-liberation/commerce-catalog/v1', extractors_used: ['json-ld'],
+				products: [{ source_url: product, name: 'Field jacket', price: '120.00', currency: 'EUR', sku: 'FJ-1' }],
+			});
+		} finally {
+			vi.mocked(safeFetch).mockImplementation(originalFetch);
+		}
+	});
 	it('collapses a canonical alias whose attribute values differ only by whitespace', async () => {
 		const { captureWebsite: capture } = await import('../index.js');
 		const outputDir = directory();

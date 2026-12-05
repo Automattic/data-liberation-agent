@@ -6,7 +6,8 @@ import { budgetOmittedRoutes, missingRoutes } from './capture-usability.js';
 import type { RouteDiagnostic } from './capture-export-routes.js';
 import { writeSourceFindings } from './source-findings.js';
 import { captureExportLimits, recordFinalWebsiteSize } from './export-total-budget.js';
-import { acquireHttpDocuments } from './http-acquisition.js';
+import { acquireHttpDocuments, type AcquiredHttpDocument } from './http-acquisition.js';
+import { decodeHtml } from './decode-html.js';
 import { materializeHttpDocuments } from './http-materialization.js';
 
 export interface HttpCaptureOptions {
@@ -19,6 +20,24 @@ export function validateHttpCaptureOptions( options: CaptureOptions ): void {
 	if ( options.captureImages ) throw new Error( 'HTTP review capture does not produce source screenshots' );
 	const runtimeLimit = options.http?.runtimeRouteLimit;
 	if ( runtimeLimit !== undefined && ( ! Number.isSafeInteger( runtimeLimit ) || runtimeLimit < 0 || runtimeLimit > 50 ) ) throw new Error( 'Runtime route limit must be an integer from 0 to 50' );
+}
+
+/**
+ * `commerce-catalog.json` from the server HTML each acquired route answered
+ * with (the raw response, before the profile prepared it: preparation may drop
+ * the scripts JSON-LD lives in) and the source's catalog endpoints, through the
+ * same builder as browser capture. Never fails the capture.
+ */
+async function httpCommerceCatalog( outputDir: string, sourceUrl: string, detectedPlatform: string, documents: readonly AcquiredHttpDocument[], receipt: Record< string, unknown > ): Promise< void > {
+	const startedAt = Date.now();
+	const { writeCommerceCatalog, recordCommerceCatalog, commerceCatalogTiming } = await import( './commerce-catalog/index.js' );
+	const pages = documents.filter( document => document.status === 'acquired' && ( document.rawPath ?? document.documentPath ) ).map( document => ( {
+		url: document.url,
+		html: () => document.rawPath ? decodeHtml( readFileSync( join( outputDir, document.rawPath ) ), document.rawContentType ?? '', { fatal: false } ) : readFileSync( join( outputDir, document.documentPath! ), 'utf8' ),
+	} ) );
+	const record = await writeCommerceCatalog( outputDir, { sourceUrl, detectedPlatform, pages } );
+	recordCommerceCatalog( receipt, record );
+	process.stderr.write( commerceCatalogTiming( startedAt, record ) );
 }
 
 export type HttpCaptureConfig = Pick< CaptureOptions, 'outputDir' | 'http' | 'maxFileBytes' | 'maxTotalBytes' | 'maxFiles' >;
@@ -74,6 +93,7 @@ export async function captureHttpWebsite( input: {
 	receipt.orchestration = { mode: 'http', requestedRoutes: urls.length, discoveredRoutes: urls.length + summary.routesOmitted, runtimeRouteLimit: options.http?.runtimeRouteLimit ?? 0, runtime, verification: 'unverified' };
 	if ( input.templateGroups ) receipt.templateGroups = input.templateGroups;
 	if ( input.templateClustersDecision ) receipt.templateClustersDecision = input.templateClustersDecision;
+	await httpCommerceCatalog( options.outputDir, input.sourceUrl, input.detection.platform, acquisition.documents.filter( document => document.variant === roles.desktop ), receipt );
 	writeFileSync( captureReceiptPath, JSON.stringify( receipt, null, 2 ) + '\n' );
 	const diagnosticPath = join( options.outputDir, 'diagnostics.json' );
 	const diagnostic = JSON.parse( readFileSync( diagnosticPath, 'utf8' ) );

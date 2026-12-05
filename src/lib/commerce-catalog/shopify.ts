@@ -12,13 +12,25 @@
  * - A single variant with Shopify's placeholder option (`Title: Default Title`)
  *   is a simple product: no variants. Real options become variant options.
  * - The store currency comes from `/cart.js`, then `/meta.json`.
- * - `product_type` is the category; collections are not enumerated here.
+ * - Categories are the store's collections (`/collections.json`, then each
+ *   collection's `/collections/<handle>/products.json`), used only when every
+ *   collection was enumerated to its end within the bounds; a partial
+ *   membership map would silently misfile products, so any failure keeps
+ *   `product_type` for every product and records why. Shopify's `frontpage`
+ *   (home page) collection and collections holding every product of a
+ *   complete catalog ("All products") categorise nothing and are skipped. A
+ *   product in no remaining collection keeps its `product_type`.
  */
+import { mapPool } from '../concurrency.js';
 import type { CommerceOmission, CommerceProduct, CommerceVariant } from './types.js';
 import { absoluteUrl, currencyCode, decimalPrice, plainText, pricePair, unique } from './normalize.js';
 
 export const SHOPIFY_PAGE_LIMIT = 250;
 export const SHOPIFY_MAX_PAGES = 40;
+export const SHOPIFY_MAX_COLLECTIONS = 100;
+/** Pages of one collection's products; the whole collection walk shares the request budget below. */
+export const SHOPIFY_MAX_COLLECTION_PAGES = 20;
+export const SHOPIFY_MAX_COLLECTION_REQUESTS = 300;
 
 /** A bounded JSON GET: the parsed body on a 200, null otherwise. Must not throw. */
 export type CatalogFetchJson = ( url: string ) => Promise< unknown | null >;
@@ -30,6 +42,8 @@ export interface ShopifyCatalogResult {
 	omissions: CommerceOmission[];
 	currency: string | null;
 	pagesRead: number;
+	/** Collections behind `categories`; 0 when categories are `product_type`. */
+	collectionsRead: number;
 }
 
 type Json = Record< string, any >;
@@ -84,6 +98,96 @@ export function shopifyCatalogProduct( product: Json, origin: string, locator: s
 	};
 }
 
+export interface ShopifyCollection {
+	handle: string;
+	title: string;
+	/** Member product handles. */
+	products: string[];
+}
+
+export interface ShopifyCollectionsResult {
+	/** Every collection was enumerated to its end. */
+	complete: boolean;
+	/** Empty unless complete. */
+	collections: ShopifyCollection[];
+	omissions: CommerceOmission[];
+}
+
+/**
+ * Enumerate the storefront's collections and their member handles. Never
+ * throws; `complete` is false (with an omission) when any page failed,
+ * stalled, or ran past a bound or the deadline.
+ */
+export async function enumerateShopifyCollections( origin: string, fetchJson: CatalogFetchJson, options: { deadline?: number; maxCollections?: number; maxPages?: number; maxRequests?: number } = {} ): Promise< ShopifyCollectionsResult > {
+	const maxCollections = options.maxCollections ?? SHOPIFY_MAX_COLLECTIONS;
+	const maxPages = options.maxPages ?? SHOPIFY_MAX_COLLECTION_PAGES;
+	const maxRequests = options.maxRequests ?? SHOPIFY_MAX_COLLECTION_REQUESTS;
+	let requests = 0;
+	let failure: CommerceOmission | null = null;
+	const fail = ( reason: string, detail: string ) => { failure ??= { reason, detail }; };
+	const incomplete = (): ShopifyCollectionsResult => ( { complete: false, collections: [], omissions: [ failure! ] } );
+	// Rows of every page until a short page; null when the walk stopped early (the failure is recorded).
+	const paginate = async ( path: string, key: string ): Promise< Json[] | null > => {
+		const items: Json[] = [];
+		const seen = new Set< string >();
+		for ( let page = 1; ; page++ ) {
+			const url = `${ origin }${ path }?limit=${ SHOPIFY_PAGE_LIMIT }&page=${ page }`;
+			if ( failure ) return null;
+			if ( page > maxPages ) { fail( 'shopify_collections_bounded', `Stopped ${ path } after ${ maxPages } pages` ); return null; }
+			if ( requests >= maxRequests ) { fail( 'shopify_collections_bounded', `Collection enumeration spent its ${ maxRequests }-request budget before ${ url }` ); return null; }
+			if ( options.deadline !== undefined && Date.now() >= options.deadline ) { fail( 'shopify_collections_deadline', `Capture time budget spent before ${ url }` ); return null; }
+			requests++;
+			const body = await fetchJson( url );
+			const rows = isObject( body ) && Array.isArray( body[ key ] ) ? ( body[ key ] as unknown[] ).filter( isObject ) : null;
+			if ( ! rows ) { fail( 'shopify_collections_failed', `${ url } did not answer with a ${ key } array` ); return null; }
+			let fresh = 0;
+			for ( const row of rows ) {
+				const handle = text( row.handle );
+				if ( ! handle || seen.has( handle ) ) continue;
+				seen.add( handle );
+				items.push( row );
+				fresh++;
+			}
+			if ( rows.length < SHOPIFY_PAGE_LIMIT ) return items;
+			if ( ! fresh ) { fail( 'shopify_collections_failed', `${ url } added no new ${ key }` ); return null; }
+		}
+	};
+	const listed = await paginate( '/collections.json', 'collections' );
+	if ( ! listed ) return incomplete();
+	const wanted = listed.filter( collection => collection.handle !== 'frontpage' && text( collection.title ) );
+	if ( wanted.length > maxCollections ) {
+		fail( 'shopify_collections_bounded', `${ wanted.length } collections exceed the ${ maxCollections }-collection bound` );
+		return incomplete();
+	}
+	// An empty collection needs no request; a missing count is fetched.
+	const members = await mapPool( wanted, 4, async collection =>
+		collection.products_count === 0 ? [] : paginate( `/collections/${ encodeURIComponent( collection.handle ) }/products.json`, 'products' ) );
+	if ( failure ) return incomplete();
+	return {
+		complete: true,
+		collections: wanted.map( ( collection, index ) => ( { handle: collection.handle, title: text( collection.title )!, products: members[ index ]!.map( product => product.handle as string ) } ) ),
+		omissions: [],
+	};
+}
+
+/**
+ * Product handle → collection titles. With a complete catalog, a collection
+ * holding every one of its products categorises nothing and is skipped.
+ */
+export function collectionCategories( collections: readonly ShopifyCollection[], catalog: ReadonlySet< string > | null ): Map< string, string[] > {
+	const categories = new Map< string, string[] >();
+	for ( const collection of collections ) {
+		const members = new Set( collection.products );
+		if ( catalog && catalog.size > 1 && [ ...catalog ].every( handle => members.has( handle ) ) ) continue;
+		for ( const handle of members ) {
+			const titles = categories.get( handle ) ?? [];
+			if ( ! titles.includes( collection.title ) ) titles.push( collection.title );
+			categories.set( handle, titles );
+		}
+	}
+	return categories;
+}
+
 async function storeCurrency( origin: string, fetchJson: CatalogFetchJson ): Promise< string | null > {
 	for ( const path of [ '/cart.js', '/meta.json' ] ) {
 		const body = await fetchJson( `${ origin }${ path }` );
@@ -94,7 +198,7 @@ async function storeCurrency( origin: string, fetchJson: CatalogFetchJson ): Pro
 }
 
 /** Enumerate a Shopify storefront's public catalog. Never throws. */
-export async function enumerateShopifyCatalog( origin: string, fetchJson: CatalogFetchJson, options: { maxPages?: number; deadline?: number } = {} ): Promise< ShopifyCatalogResult > {
+export async function enumerateShopifyCatalog( origin: string, fetchJson: CatalogFetchJson, options: { maxPages?: number; deadline?: number; collections?: false | Parameters< typeof enumerateShopifyCollections >[ 2 ] } = {} ): Promise< ShopifyCatalogResult > {
 	const maxPages = options.maxPages ?? SHOPIFY_MAX_PAGES;
 	const raw: Array< { product: Json; locator: string } > = [];
 	const omissions: CommerceOmission[] = [];
@@ -133,7 +237,7 @@ export async function enumerateShopifyCatalog( origin: string, fetchJson: Catalo
 			break;
 		}
 	}
-	if ( ! detected ) return { detected, complete: false, products: [], omissions, currency: null, pagesRead };
+	if ( ! detected ) return { detected, complete: false, products: [], omissions, currency: null, pagesRead, collectionsRead: 0 };
 	const currency = raw.length ? await storeCurrency( origin, fetchJson ) : null;
 	if ( raw.length && ! currency ) omissions.push( { reason: 'currency_unavailable', detail: `${ origin }/cart.js and /meta.json named no ISO 4217 currency` } );
 	const products: CommerceProduct[] = [];
@@ -142,5 +246,19 @@ export async function enumerateShopifyCatalog( origin: string, fetchJson: Catalo
 		if ( record ) products.push( record );
 		else omissions.push( { reason: 'product_unrepresentable', detail: `${ locator }: product without a handle or title` } );
 	}
-	return { detected, complete, products, omissions, currency, pagesRead };
+	let collectionsRead = 0;
+	if ( products.length && options.collections !== false ) {
+		const collections = await enumerateShopifyCollections( origin, fetchJson, { deadline: options.deadline, ...options.collections } );
+		if ( collections.complete ) {
+			const categories = collectionCategories( collections.collections, complete ? new Set( products.map( product => product.slug ) ) : null );
+			collectionsRead = collections.collections.length;
+			for ( const product of products ) {
+				const titles = categories.get( product.slug );
+				if ( titles?.length ) product.categories = titles;
+			}
+		} else {
+			omissions.push( ...collections.omissions.map( omission => ( { ...omission, detail: `${ omission.detail }; categories fall back to product_type` } ) ) );
+		}
+	}
+	return { detected, complete, products, omissions, currency, pagesRead, collectionsRead };
 }
