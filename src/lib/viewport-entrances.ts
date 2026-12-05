@@ -299,9 +299,12 @@ export function observeViewportEntrances(): void {
 			// must prove a hidden-to-visible transition. In particular, never
 			// promote a visible-at-load element's scroll-out exit into an entrance.
 			// `none` is too narrow: perspective and z-only terms can also leave
-			// every point in the element's z=0 plane unchanged.
+			// every point in the element's z=0 plane unchanged. Keyframes keep
+			// box-relative lengths (`translateY(-100%)`) DOMMatrix cannot parse: those
+			// prove nothing (undefined) rather than throw into the source document.
 			const planeUnchanged = ( transform: string ) => {
-				const m = new DOMMatrixReadOnly( transform );
+				let m: DOMMatrixReadOnly;
+				try { m = new DOMMatrixReadOnly( transform ); } catch { return undefined; }
 				return [ m.m11 - 1, m.m12, m.m14, m.m21, m.m22 - 1, m.m24, m.m41, m.m42, m.m44 - 1 ]
 					.every( term => Math.abs( term ) < 1e-6 );
 			};
@@ -311,7 +314,7 @@ export function observeViewportEntrances(): void {
 				const first = frames[ 0 ], last = frames[ frames.length - 1 ];
 				return effect.transitionProperty === 'opacity' && Number( first?.opacity ) === 0 && Number( last?.opacity ) === 1 ||
 					effect.transitionProperty === 'transform' && typeof first?.transform === 'string' && typeof last?.transform === 'string' &&
-					! planeUnchanged( first.transform ) && planeUnchanged( last.transform );
+					planeUnchanged( first.transform ) === false && planeUnchanged( last.transform ) === true;
 			} );
 			if ( ! reveal ) { scrollCandidates.delete( element ); return; }
 			const box = element.getBoundingClientRect();

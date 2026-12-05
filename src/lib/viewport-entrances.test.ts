@@ -9,6 +9,7 @@ import { stampNodeIds } from './screenshot/box-tree.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { triggerLazyLoad } from './screenshot/page-helpers.js';
 import { startStaticServer } from './static-server.js';
+import { watchSourceRuntimeErrors } from './source-readiness.js';
 import { checkMotion } from './fidelity/rendered-contract-checks.js';
 import { observePage, checkFidelity } from './fidelity/check.js';
 import { createReferenceCollector } from './fidelity/reference.js';
@@ -231,5 +232,25 @@ addEventListener('scroll', update, { passive: true }); update();
 		await page.locator( '#next' ).evaluate( async element => { await Promise.all( element.getAnimations().map( effect => effect.finished ) ); } );
 		await stampViewportEntrances( page );
 		expect( await page.locator( '#next' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance' ) ).toBeNull();
+	}, 20_000 );
+	// A transition keyframe can carry box-relative lengths DOMMatrix cannot parse.
+	// The observer must not throw them into the source document as runtime errors.
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )( 'treats a box-relative transform transition as unproven instead of a source runtime error', async ( { newPage } ) => {
+		const page = await newPage( { viewport: { width: 390, height: 700 } } );
+		await page.addInitScript( observeViewportEntrances );
+		const runtimeErrors = await watchSourceRuntimeErrors( page );
+		try {
+			await page.goto( `data:text/html,${ encodeURIComponent( `<style>body{margin:0}.spacer{height:3000px}
+				header{position:fixed;top:0;left:0;right:0;height:60px;background:#222;transition:transform .2s}header.away{transform:translateY(calc(-100% - 4px))}</style>
+				<header id="bar">Bar</header><div class="spacer"></div><script>let last=0;addEventListener('scroll',()=>{document.getElementById('bar').classList.toggle('away',scrollY>last);last=scrollY;},{passive:true});</script>` ) }` );
+			for ( const y of [ 600, 300 ] ) {
+				await page.evaluate( y => scrollTo( 0, y ), y );
+				await page.locator( '#bar' ).evaluate( async element => { await new Promise( resolve => setTimeout( resolve, 50 ) ); await Promise.all( element.getAnimations().map( effect => effect.finished ) ); } );
+			}
+			expect( await page.locator( '#bar' ).getAttribute( 'class' ) ).toBe( '' );
+			expect( runtimeErrors.settle().reasons ).toEqual( [] );
+			await stampViewportEntrances( page );
+			expect( await page.locator( '#bar' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance' ) ).toBeNull();
+		} finally { runtimeErrors.dispose(); }
 	}, 20_000 );
 } );
