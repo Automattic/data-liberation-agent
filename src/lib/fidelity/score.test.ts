@@ -179,6 +179,19 @@ describe( 'scoreViewport', () => {
 		expect( scoreViewport( at( 1440 ), at( 1440, { title: 'Other' } ) ).pass ).toBe( false );
 	} );
 
+	it.each( [
+		{ name: 'empty source title, derived copy title', source: '', copy: 'About - Site', pass: true, note: true },
+		{ name: 'whitespace-only source title', source: '  \n ', copy: 'About - Site', pass: true, note: true },
+		{ name: 'both titles empty', source: '', copy: '', pass: true, note: false },
+		{ name: 'non-empty titles that differ', source: 'A', copy: 'B', pass: false, note: false },
+		{ name: 'non-empty source title, empty copy title', source: 'A', copy: '', pass: false, note: false },
+	] )( 'title: $name', ( { source, copy, pass, note } ) => {
+		const score = scoreViewport( at( 768, { title: source } ), at( 768, { title: copy } ) );
+		expect( score.pass ).toBe( pass );
+		expect( score.failures.some( failure => failure.startsWith( 'title ' ) ) ).toBe( ! pass );
+		expect( score.notes.some( entry => entry.startsWith( 'title ' ) ) ).toBe( note );
+	} );
+
 	it( 'tolerates one pixel of image rounding', () => {
 		expect( scoreViewport( at( 1440, { widestImage: 1440 } ), at( 1440, { widestImage: 1441 } ) ).pass ).toBe(
 			true

@@ -372,7 +372,14 @@ export function scoreViewport(
 	const failures: string[] = [];
 	const notes: string[] = [];
 
-	if ( source.title !== liberated.title ) {
+	// A source document without a title gives the copy nothing to match: the
+	// destination may derive one (WordPress shows "About - Site"), and that is
+	// a note, not drift. A non-empty source title is still compared strictly.
+	if ( source.title.trim() === '' ) {
+		if ( liberated.title.trim() !== '' ) {
+			notes.push( `title "${ liberated.title }" present where source has none (not a failure)` );
+		}
+	} else if ( source.title !== liberated.title ) {
 		failures.push( `title "${ liberated.title }" !== source "${ source.title }"` );
 	}
 	if ( source.textChars !== liberated.textChars ) {
