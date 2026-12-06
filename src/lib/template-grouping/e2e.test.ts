@@ -205,6 +205,11 @@ describe( 'template-cluster derivation e2e (#784 phase 1)', () => {
 			const captured = header( 'post-1' );
 			expect( captured.trigger ).toBe( true );
 			expect( header( 'post-4' ) ).toEqual( captured );
+			// The derived member's report is its own, not a second copy of the
+			// representative's that consumers would stack onto it (#2481).
+			const pages = ( JSON.parse( readFileSync( join( outputDir, 'interaction-states.json' ), 'utf8' ) ) as { pages: Array<{ sourceUrl: string }> } ).pages.map( page => page.sourceUrl );
+			expect( pages ).toContain( memberUrl );
+			expect( pages.length ).toBe( new Set( pages ).size );
 		} finally {
 			admissionSpy.mockRestore();
 			deferralSpy.mockRestore();
