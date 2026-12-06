@@ -60,6 +60,7 @@ They share the namespace anyway, so no capture name falls outside it.
 - `interaction-host` marks a host whose descendants are driven by a scripted interaction runtime. Its value lists the host's source `data-*` attribute names to carry if the host folds, separated by spaces, or is empty if none need carrying.
 - `viewport-entrance` can include `customProperties`, an array of exact, case-sensitive CSS custom property names (including `--`) required by the entrance. Values stay in the inline style or recorded style poses.
 - `original-src` on an `<img>` is the absolute or capture-relative URL of the original media behind an adapter-built rendition. It does not replace the rendered `src`.
+- `fallback-src` on an `<img>` is the captured source behind an adapter's replacement `src` that capture still has to acquire. It never reaches the exported site: export keeps `src` when its bytes were verified, restores `fallback-src` otherwise, and drops the attribute either way (`src/lib/fallback-sources.ts`).
 
 ## Root class width observations
 

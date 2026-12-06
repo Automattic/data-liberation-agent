@@ -15,6 +15,8 @@ import { safeCapturedPageHtml } from './captured-page-html.js';
 import { captureCanonicalHost, capturedDocumentReferences, collectCapturedRoutes, collectMediaCandidates, collectRouteLinks, type CollectedRoute, type FailedRouteCollection, type RouteCollectionContext, type ScreenshotManifest } from './capture-export-collection.js';
 import { deferredMediaReferences, linkDeferredMedia, recordMediaLedger } from './media-queue.js';
 import { withParsedDocuments } from './parsed-documents.js';
+import { resolveFallbackSources } from './fallback-sources.js';
+import { readAssets } from './image-assets.js';
 import { type DocumentSelection } from './document-selection.js';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -427,6 +429,16 @@ function buildExportCapture(
 		const canonical = options.canonicalizeHtml( html );
 		if ( canonical !== html ) writeFileSync( entry.htmlPath, canonical );
 	}
+	// An adapter's replacement source ships only when its bytes were verified;
+	// otherwise the image keeps the source it was captured with.
+	const verifiedSources = new Set( readAssets( outputDir ).flatMap( record => record.original ? record.source_urls : [] ) );
+	const settleFallbackSources = ( entry: { url: string }, html: string ) =>
+		resolveFallbackSources( html, entry.url, url => verifiedSources.has( url ) || Boolean( resourceManifest.resources[ url ] ) );
+	for ( const entry of retainedEntries ) {
+		const html = readFileSync( entry.htmlPath, 'utf8' );
+		const settled = settleFallbackSources( entry, html );
+		if ( settled !== html ) writeFileSync( entry.htmlPath, settled );
+	}
 	for ( const entry of retainedEntries ) {
 		const observed = entry.imageRenditions;
 		// A collapsed phone/desktop pair ships one document, so its phone and
@@ -518,7 +530,8 @@ function buildExportCapture(
 	// Canonicalize each complete route before styles leave its document. Linked
 	// sheets are content-addressed and may be shared; never rewrite them in place.
 	if ( options.canonicalizeHtml ) for ( const entry of retainedEntries ) {
-		writeFileSync( entry.htmlPath, options.canonicalizeHtml( readFileSync( entry.htmlPath, 'utf8' ) ) );
+		// Canonicalizing a restored fallback names the replacement again: settle it the same way.
+		writeFileSync( entry.htmlPath, settleFallbackSources( entry, options.canonicalizeHtml( readFileSync( entry.htmlPath, 'utf8' ) ) ) );
 	}
 	const stylesheetStage = materializeSharedStylesheets( {
 		entries: retainedEntries, websiteDir, sourceUrl: options.sourceUrl,
