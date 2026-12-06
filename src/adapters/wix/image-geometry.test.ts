@@ -140,4 +140,24 @@ describe( 'serialized Wix image sources', () => {
 			+ `<wow-image data-image-info="${ unnamed }"><img src="${ blur }" alt="Unnamed"></wow-image></main>`;
 		expect( canonicalize( html ) ).toBe( html );
 	} );
+
+	// A container background (`displayMode` on the host) is a centred cover of
+	// the original that Wix re-crops per box. The crop served at 390 lacks the
+	// sides a 768 box of another aspect shows, so it is replaced by the
+	// original's whole frame (#2488).
+	it( 'carries a background fill crop as the original\'s whole frame', () => {
+		const background = attr( { containerId: 'comp-a', displayMode: 'fill', isSEOBot: false, imageData: { width: 1920, height: 1280, uri: media, name: 'hero.png', displayMode: 'fill', quality: {}, focalPoint: { x: 50, y: 50 } } } );
+		const crop = ( width: number, height: number ) => `https://static.wixstatic.com/media/${ media }/v1/fill/w_${ width },h_${ height },fp_0.50_0.50,q_90,enc_auto/hero.png`;
+		const host = ( src: string, style = 'object-fit: cover;width: 100%;height: 100%' ) =>
+			`<wow-image id="bgImg_comp-a" data-image-info="${ background }"><img alt="hero" style="${ style }" src="${ src }" width="738" height="658"></wow-image>`;
+		const out = canonicalize( `<main>${ host( crop( 738, 658 ) ) }</main>` );
+		const frame = `https://static.wixstatic.com/media/${ media }/v1/fill/w_1920,h_1280,fp_0.50_0.50,q_90/hero.avif`;
+		expect( out ).toBe( `<main><wow-image id="bgImg_comp-a" data-image-info="${ background }"><img alt="hero" style="object-fit: cover;width: 100%;height: 100%" src="${ frame }"></wow-image></main>` );
+		expect( canonicalize( out ) ).toBe( out );
+		// Not a centred cover of the whole box: left as captured.
+		const contained = `<main>${ host( crop( 738, 658 ), 'object-fit: contain;width: 100%;height: 100%' ) }</main>`;
+		expect( canonicalize( contained ) ).toBe( contained );
+		const offCentre = `<main>${ host( crop( 738, 658 ) ).replace( background, attr( { displayMode: 'fill', imageData: { width: 1920, height: 1280, uri: media, focalPoint: { x: 20, y: 50 } } } ) ) }</main>`;
+		expect( canonicalize( offCentre ) ).toBe( offCentre );
+	} );
 } );

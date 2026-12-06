@@ -16,7 +16,7 @@ import { markMemberLoginControls, MEMBER_LOGIN_ATTRIBUTE, MEMBER_LOGIN_CLASS_PRE
 import { markEngagementStats, ENGAGEMENT_STATS_ATTRIBUTE, ENGAGEMENT_STATS_CLASS_PREFIX } from '../../lib/engagement-stats.js';
 import { portWixRuntimeEmbeds, WIX_AI_ASSISTANT_LAYER, WIX_CHAT_LAUNCHER_LAYER } from './embeds.js';
 import { portWixVideoPlayers, portWixBackgroundVideos } from './video.js';
-import { normalizeWixImageGeometry, normalizeWixImageSources, ORIGINAL_SRC_ATTRIBUTE, restoreWixBlurredImageSources } from './image-geometry.js';
+import { frameWixFillRenditions, normalizeWixImageGeometry, normalizeWixImageSources, ORIGINAL_SRC_ATTRIBUTE, restoreWixBlurredImageSources } from './image-geometry.js';
 import { normalizeWixGalleryStrips } from './gallery-strip-geometry.js';
 import { staticWixRepeaters } from './repeater-grid.js';
 import { annotateWixInteractionEvidence } from './interaction-evidence.js';
@@ -776,7 +776,8 @@ export const capture: LiberationHooks = {
   rewriteDerivedMedia: rewriteWixDerivedMedia,
   canonicalizeHtml: ( html, document ) => {
 		const cleaned = withoutWixLikeCounts( withoutWixMenuA11yIndication( html ) );
-		const restored = restoreWixBlurredImageSources( preserveWixCollections( cleaned ) );
+		// Background crops become the original's whole frame (see image-geometry.ts).
+		const restored = frameWixFillRenditions( restoreWixBlurredImageSources( preserveWixCollections( cleaned ) ) );
 		return annotateWixInteractionEvidence( canonicalizeWixCapturedHtml( restored, document ) );
 	},
   cleanupRules: [
