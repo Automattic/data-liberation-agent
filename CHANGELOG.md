@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.49.0] - 2026-12-06
+
+### Added
+- read microdata, WooCommerce Store API and Shopify collections into the commerce catalog, also under HTTP acquisition
+
 ## [0.48.1] - 2026-12-05
 
 ### Fixed
