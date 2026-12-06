@@ -152,7 +152,7 @@ describe( 'serialized Wix image sources', () => {
 			`<wow-image id="bgImg_comp-a" data-image-info="${ background }"><img alt="hero" style="${ style }" src="${ src }" width="738" height="658"></wow-image>`;
 		const out = canonicalize( `<main>${ host( crop( 738, 658 ) ) }</main>` );
 		const frame = `https://static.wixstatic.com/media/${ media }/v1/fill/w_1920,h_1280,fp_0.50_0.50,q_90/hero.avif`;
-		expect( out ).toBe( `<main><wow-image id="bgImg_comp-a" data-image-info="${ background }"><img alt="hero" style="object-fit: cover;width: 100%;height: 100%" src="${ frame }"></wow-image></main>` );
+		expect( out ).toBe( `<main><wow-image id="bgImg_comp-a" data-image-info="${ background }"><img alt="hero" style="object-fit: cover;width: 100%;height: 100%" src="${ frame }" data-blocks-engine-capture-fallback-src="${ crop( 738, 658 ) }"></wow-image></main>` );
 		expect( canonicalize( out ) ).toBe( out );
 		// Not a centred cover of the whole box: left as captured.
 		const contained = `<main>${ host( crop( 738, 658 ), 'object-fit: contain;width: 100%;height: 100%' ) }</main>`;

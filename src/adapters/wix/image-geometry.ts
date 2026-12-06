@@ -9,6 +9,7 @@
 //
 import type { Page } from 'playwright';
 import { wixStaticMediaUrl } from './capture.js';
+import { FALLBACK_SRC_ATTRIBUTE } from '../../lib/fallback-sources.js';
 export const ORIGINAL_SRC_ATTRIBUTE = 'data-blocks-engine-capture-original-src';
 
 type WixDeclaredImage = { src: string; originalSrc?: string; width?: number; height?: number };
@@ -286,13 +287,15 @@ export function frameWixFillRenditions( html: string ): string {
 	if ( ! html.includes( 'wow-image' ) ) return html;
 	return html.replace( WIX_SERIALIZED_HOST_IMAGE, ( match, head: string, info: string, image: string ) => {
 		const src = attributeOf( image, 'src' );
-		if ( src === null ) return match;
+		if ( src === null || image.includes( ` ${ FALLBACK_SRC_ATTRIBUTE }=` ) ) return match;
 		const framed = wixFillFrameSource( decodeAttribute( info ), { src, style: attributeOf( image, 'style' ) ?? '', srcset: attributeOf( image, 'srcset' ) } );
 		if ( ! framed ) return match;
 		const escape = ( url: string ) => url.replace( /&/g, '&amp;' ).replace( /"/g, '&quot;' ).replace( /</g, '&lt;' );
 		// The new source is the original's whole frame: no other original remains to name.
+		// The captured crop stays as the fallback export ships when the frame
+		// is not acquired (src/lib/fallback-sources.ts).
 		const rewritten = image
-			.replace( /(\ssrc=")[^"]*(")/, ( _whole, open: string, close: string ) => `${ open }${ escape( framed ) }${ close }` )
+			.replace( /(\ssrc=")[^"]*(")/, ( _whole, open: string, close: string ) => `${ open }${ escape( framed ) }${ close } ${ FALLBACK_SRC_ATTRIBUTE }="${ escape( src ) }"` )
 			.replace( new RegExp( `\\s${ ORIGINAL_SRC_ATTRIBUTE }="[^"]*"` ), '' )
 			.replace( /\s(?:width|height)="[^"]*"/g, '' );
 		return `${ head }${ rewritten }`;
