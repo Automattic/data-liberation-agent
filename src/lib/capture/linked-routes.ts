@@ -49,7 +49,7 @@ export function linkedRouteHooks( config: BrowserPassConfig, source: EntrySource
 		...frontierGrouping( config, source, plan, governors ),
 		...( config.timeBudget?.projectAdmission || config.templateClusters ? {
 			prioritizePendingRoutes: ( pending: string[] ) => {
-				if ( config.templateClusters ) return rankTemplateClusterRoutes( pending, sourceUrl, plan.clusterRankingGroups, plan.navigationTargets, plan.contentSource?.termName.bind( plan.contentSource ) );
+				if ( config.templateClusters ) return rankTemplateClusterRoutes( pending, sourceUrl, plan.clusterRankingGroups, plan.navigationTargets, plan.contentSource?.termName.bind( plan.contentSource ), plan.catalog );
 				const pendingRoutes = new Set( pending );
 				const promoted = [ ...plan.prunedInventoryUrls.filter( url => plan.navigationTargets.has( normalizedUrl( url ) ) ), ...( plan.templateGrouping?.representatives ?? [] ) ].filter( url => pendingRoutes.has( url ) );
 				const promotedRoutes = new Set( promoted );

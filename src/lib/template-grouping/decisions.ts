@@ -621,7 +621,9 @@ export function rankTemplateClusterRoutes(
 	groups: readonly Pick< GroupShape, 'size' | 'representative' | 'members' >[],
 	navigationTargets: ReadonlySet< string >,
 	termName?: ( url: string ) => string | undefined,
+	catalog?: CatalogRouteSignals,
 ): string[] {
+	const reserves = new Map( ( catalog ? catalogRouteReserves( routes, entrypoint, groups, navigationTargets, catalog ) : [] ).map( ( url, index ) => [ normalizedUrl( url ), index ] ) );
 	const clustered = new Set< string >();
 	const seeds = new Map< string, number >();
 	const singletons = new Set( groups.filter( group => group.size <= 2 ).flatMap( group => group.members.map( normalizedUrl ) ) );
@@ -633,21 +635,84 @@ export function rankTemplateClusterRoutes(
 	const entryKey = normalizedUrl( entrypoint );
 	const ranked = routes.map( url => {
 		const key = normalizedUrl( url );
-		// Entry, then the seeds of every multi-page template, largest first: each
+		// Entry, then a catalog's reserved page types (`catalogRouteReserves`),
+		// then the seeds of every multi-page template, largest first: each
 		// stands for its whole cluster, so a spent budget never leaves a template
 		// without a document. Then canonical navigation targets (the set HTTP
 		// acquisition also prioritizes), those a seed already stands for (a
 		// mega-menu's category links), singletons nothing can derive, the rest,
 		// then cluster members their seeds derive.
 		const tier = key === entryKey ? 0
+			// A catalog's page types come before group size spends the budget (#2482).
+			: reserves.has( key ) ? 0.5
 			: seeds.has( key ) ? 1
 			: navigationTargets.has( key ) ? ( clustered.has( key ) ? 3 : 2 )
 			: clustered.has( key ) ? 6
 			: singletons.has( key ) ? 4 : 5;
 		const archive = termName?.( url ) !== undefined || /\/(?:tag|category)(?:\/|$)/.test( new URL( url ).pathname );
-		return { url, tier, archive: Number( archive ), seed: seeds.get( key ) ?? 0 };
+		return { url, tier, archive: Number( archive && ! reserves.has( key ) ), seed: reserves.get( key ) ?? seeds.get( key ) ?? 0 };
 	} );
 	return ranked.sort( ( a, b ) => a.tier - b.tier || a.archive - b.archive || a.seed - b.seed ).map( route => route.url );
+}
+
+/** A catalog's page types as structured content declares them at selection time (#2482). */
+export interface CatalogRouteSignals {
+	/** Product-detail routes: permalinks of entries that carry a product row. */
+	products: readonly string[];
+	/** Catalog listing routes the source declares (product categories). */
+	listings?: readonly string[];
+	/** Term-archive recognizer: the listing candidates when no category route is in inventory. */
+	termName?: ( url: string ) => string | undefined;
+	/** The storefront cart route the source declares. */
+	cart?: string;
+}
+
+/**
+ * Routes a catalog's page types reserve in a route budget before group size
+ * fills it (#2482). Ranking by group size alone lets a store's blog and page
+ * templates spend a small budget and leaves no product or listing document.
+ * Without product routes nothing is reserved. Otherwise, each when in
+ * inventory and not the entrypoint, in this order:
+ *
+ * - one product-detail route: the representative of the largest unit
+ *   standing for one, so the reserve is also that template's seed; else the
+ *   first product route in inventory order.
+ * - one listing route: a declared category route, or a term archive when the
+ *   inventory holds none; a navigation target first, then the shallowest
+ *   path (a nested archive is a filtered view of its parent listing), then
+ *   the representative of the largest unit, then inventory order.
+ * - the declared cart route.
+ */
+export function catalogRouteReserves(
+	routes: readonly string[],
+	entrypoint: string,
+	groups: readonly Pick< GroupShape, 'size' | 'representative' >[],
+	navigationTargets: ReadonlySet< string >,
+	catalog: CatalogRouteSignals,
+): string[] {
+	const entryKey = normalizedUrl( entrypoint );
+	const inventory = dedupeRouteInventory( routes ).filter( url => normalizedUrl( url ) !== entryKey );
+	const products = new Set( catalog.products.map( normalizedUrl ) );
+	const productRoutes = inventory.filter( url => products.has( normalizedUrl( url ) ) );
+	if ( ! productRoutes.length ) return [];
+	const unitSize = new Map< string, number >();
+	for ( const group of groups ) {
+		const key = normalizedUrl( group.representative );
+		unitSize.set( key, Math.max( unitSize.get( key ) ?? 0, group.size ) );
+	}
+	const depth = ( url: string ) => new URL( url ).pathname.split( '/' ).filter( Boolean ).length;
+	const best = ( candidates: string[], ...keys: Array< ( url: string ) => number > ) => candidates
+		.map( ( url, index ) => ( { url, index, scores: keys.map( key => key( url ) ) } ) )
+		.sort( ( a, b ) => a.scores.reduce( ( order, score, at ) => order || b.scores[ at ]! - score, 0 ) || a.index - b.index )[ 0 ]?.url;
+	const size = ( url: string ) => unitSize.get( normalizedUrl( url ) ) ?? 0;
+	const product = best( productRoutes, size )!;
+	const declared = new Set( ( catalog.listings ?? [] ).map( normalizedUrl ) );
+	const categories = inventory.filter( url => declared.has( normalizedUrl( url ) ) && ! products.has( normalizedUrl( url ) ) );
+	const listings = categories.length ? categories : inventory.filter( url => ! products.has( normalizedUrl( url ) ) && catalog.termName?.( url ) !== undefined );
+	const listing = best( listings, url => Number( navigationTargets.has( normalizedUrl( url ) ) ), url => -depth( url ), size );
+	const cartKey = catalog.cart ? normalizedUrl( catalog.cart ) : undefined;
+	const cart = inventory.find( url => normalizedUrl( url ) === cartKey );
+	return [ product, ...( listing ? [ listing ] : [] ), ...( cart ? [ cart ] : [] ) ];
 }
 
 /** Members derived at most per cluster: the cap, or every structured-content entry. */
