@@ -9,6 +9,7 @@ import selectorParser from 'postcss-selector-parser';
 import type { AnyNode, Element } from 'domhandler';
 import { escapeHtmlAttr } from './html-escape.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
+import { RUNTIME_STATE_CLASSES } from './screenshot/initial-document.js';
 import { positionalSelectorPath } from './positional-selector.js';
 import { appendScrollDrivenAnimations } from './scroll-driven-animations.js';
 import { cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './css-scope.js';
@@ -437,12 +438,12 @@ function discoverIdentityAttributes( desktop: cheerio.CheerioAPI, mobile: cheeri
  */
 function sameInlineStyle( a: string | undefined, b: string | undefined ): boolean {
 	if ( a === b ) return true;
-	if ( a === undefined || b === undefined ) return false;
+	// An absent style attribute and an empty one declare nothing alike.
 	const normalized = ( style: string ) => inlineDeclarations( style ).map( ( declaration ) => {
 		const colon = declaration.indexOf( ':' );
 		return colon < 0 ? declaration : `${ declaration.slice( 0, colon ).trim().toLowerCase() }:${ cssomPrecision( declaration.slice( colon + 1 ).trim() ) }`;
 	} ).join( ';' );
-	return normalized( a ) === normalized( b );
+	return normalized( a ?? '' ) === normalized( b ?? '' );
 }
 
 /** Numbers rounded to the six significant digits CSSOM serializes. */
@@ -807,7 +808,12 @@ function projectDeviceAttributes( d: cheerio.Cheerio< Element >, m: cheerio.Chee
 		// a structural difference: the selected device's runtime swaps the
 		// recorded tokens, leaving any token added after reconciliation.
 		const ownClasses = ( d.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( token => token && token !== RESPONSIVE_DESKTOP_ONLY_CLASS && token !== RESPONSIVE_MOBILE_ONLY_CLASS ).join( ' ' );
-		if ( ownClasses !== ( m.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean ).join( ' ' ) ) {
+		// Tokens either capture marked as runtime state (a scroll entrance that
+		// had already fired in one capture) are the page's own runtime, not a
+		// per-device class: the runtime re-applies them on every device.
+		const runtimeState = new Set( [ d, m ].flatMap( node => ( node.attr( RUNTIME_STATE_CLASSES ) ?? '' ).split( /\s+/ ).filter( Boolean ) ) );
+		const authored = ( classes: string ) => classes.split( /\s+/ ).filter( token => token && ! runtimeState.has( token ) ).join( ' ' );
+		if ( authored( ownClasses ) !== authored( m.attr( 'class' ) ?? '' ) ) {
 			d.attr( 'data-blocks-engine-capture-device-class', JSON.stringify( { ...( defaultKey ? { [ defaultKey ]: ownClasses } : {} ), [ deviceKey ]: m.attr( 'class' ) ?? '' } ) );
 			const original = m.attr( 'class' );
 			deviceInlineRestores.push( () => { if ( original === undefined ) m.removeAttr( 'class' ); else m.attr( 'class', original ); } );
@@ -1091,7 +1097,17 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 	// viewport (two fields per desktop row, one per phone row) are layout, not
 	// re-parenting. The finer rows nest inside the coarser ones and each side's
 	// extra wrappers lose their box at the other side of the switch, so the
-	// cells, and the controls inside them, ship once.
+	// cells, and the controls inside them, ship once. Device documents have no
+	// width switch: each extra wrapper keeps its box only on the device that
+	// rendered it, through the device-inline evidence the selection runtime
+	// applies, and loses it (display:contents) everywhere else.
+	const withoutBox = ( style: string | undefined ) => `${ ( style ?? '' ).trim().replace( /;+$/, '' ) }${ style?.trim() ? ';' : '' }display:contents`;
+	const boxOnly = < T extends AnyNode >( node: cheerio.Cheerio< T >, phone: boolean, className: string ) => {
+		if ( ! deviceKey ) return node.addClass( className );
+		const style = node.attr( 'style' );
+		if ( phone ) node.attr( 'style', withoutBox( style ) );
+		return node.attr( 'data-blocks-engine-capture-device-inline', JSON.stringify( { [ deviceKey ]: phone ? style ?? '' : withoutBox( style ) } ) );
+	};
 	const regroupRows = ( desktopRows: Element[], mobileRows: Element[], path: string ): boolean => {
 		const rows = [ ...desktopRows, ...mobileRows ];
 		const shell = ( row: Element ) => JSON.stringify( [ row.tagName, row.attribs.class ?? '', row.attribs.style ?? '' ] );
@@ -1132,18 +1148,18 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 			start = end;
 			if ( fine.length === 1 ) return;
 			if ( mobileFiner ) {
-				const row = $d( desktopRows[ index ] as Element ).addClass( outer );
+				const row = boxOnly( $d( desktopRows[ index ] as Element ), false, outer );
 				for ( const rowIndex of fine ) {
 					const cells = mobileGroups[ rowIndex ]!.map( cell => desktopCells[ mobileCells.indexOf( cell ) ] as Element );
-					row.append( phoneShell( mobileRows[ rowIndex ] as Element ).addClass( inner ).append( cells ) );
+					row.append( boxOnly( phoneShell( mobileRows[ rowIndex ] as Element ), true, inner ).append( cells ) );
 				}
 			} else {
-				const group = phoneShell( mobileRows[ index ] as Element ).addClass( outer );
+				const group = boxOnly( phoneShell( mobileRows[ index ] as Element ), true, outer );
 				$d( desktopRows[ fine[ 0 ]! ] as Element ).before( group );
-				for ( const rowIndex of fine ) group.append( $d( desktopRows[ rowIndex ] as Element ).addClass( inner ) );
+				for ( const rowIndex of fine ) group.append( boxOnly( $d( desktopRows[ rowIndex ] as Element ), false, inner ) );
 			}
 		} );
-		dropGroupBoxesAcrossSwitch();
+		if ( ! deviceKey ) dropGroupBoxesAcrossSwitch();
 		desktopCells.forEach( ( cell, index ) => projectPair( $d( cell ), $m( mobileCells[ index ] as Element ), `${ path }/${ index }` ) );
 		return true;
 	};
@@ -1167,7 +1183,7 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 			m.children().toArray().filter( paired( $m ) ),
 		] as const;
 		let [ desktopChildren, mobileChildren ] = children();
-		if ( ! deviceKey && regroupRows( desktopChildren, mobileChildren, path ) ) return;
+		if ( regroupRows( desktopChildren, mobileChildren, path ) ) return;
 		const wrapped = new Set< Element >();
 		for ( let pair = deviceKey ? undefined : wrapThroughDeviceWrapper( desktopChildren, mobileChildren ); pair; pair = wrapThroughDeviceWrapper( desktopChildren, mobileChildren ) ) {
 			pair.forEach( node => wrapped.add( node ) );

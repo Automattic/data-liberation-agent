@@ -158,6 +158,23 @@ it( 'preserves each device cascade across reversed, repeated, linked and interle
 	}
 } );
 
+it( 'emits a stylesheet link shared by device documents once', () => {
+	// Neutral source: both devices load the same sheet (with different capture
+	// node ids); only desktop loads a second, so that one stays desktop-only.
+	const document = ( id: string, extra: string ) => `<html><head><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/shared.css" crossorigin="anonymous" data-blocks-engine-node-id="${ id }">${ extra }</head><body></body></html>`;
+	const $ = cheerio.load( assembleDeviceDocuments( {
+		desktop: document( 'n1', '<link rel="stylesheet" href="/wide.css">' ), mobile: document( 'n2', '' ),
+	}, selection ).html );
+	const links = $( 'link[data-blocks-engine-capture-device-style]' ).toArray().map( node => [ $( node ).attr( 'href' ), $( node ).attr( 'data-blocks-engine-capture-device-style' ), $( node ).attr( 'media' ) ] );
+	expect( links ).toEqual( [ [ '/shared.css', 'desktop mobile', 'not all' ], [ '/wide.css', 'desktop', 'not all' ] ] );
+} );
+
+it( 'keeps device links with differing media separate', () => {
+	const document = ( media: string ) => `<html><head><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/shared.css" media="${ media }"></head><body></body></html>`;
+	const $ = cheerio.load( assembleDeviceDocuments( { desktop: document( 'screen' ), mobile: document( 'print' ) }, selection ).html );
+	expect( $( 'link[data-blocks-engine-capture-device-style]' ).toArray().map( node => $( node ).attr( 'data-blocks-engine-capture-device-style' ) ).sort() ).toEqual( [ 'desktop', 'mobile' ] );
+} );
+
 it( 'merges identical body-class projections despite different device body classes', () => {
 	const css = 'body.site .card{color:red}body{margin:7px}';
 	const document = ( classes: string ) => `<html><head><meta name="viewport" content="width=device-width"><style>${ css }</style></head><body class="${ classes }"><div class="card">Hi</div></body></html>`;
@@ -186,7 +203,47 @@ it( 'does not merge sheets with different media even when body classes do not af
 	expect( $( '[data-blocks-engine-capture-device-style]' ) ).toHaveLength( 5 );
 } );
 
+it( 'counts only the documents a route ships once devices reconcile into the default', () => {
+	const variants = ( decorate?: ( html: string, key: string ) => string ) => {
+		const dir = directory(); exported( dir, true, decorate );
+		return JSON.parse( readFileSync( join( dir, 'capture-receipt.json' ), 'utf8' ) ).routes[ 0 ].responsiveVariants;
+	};
+	const shared = variants( html => html.replace( /<h1>\w+ document<\/h1>/, '<h1 id="title">Shared document</h1>' ).replace( /data-fixture-document="\w+"/, 'id="canvas"' ) );
+	expect( shared ).toMatchObject( { variants: 1, outcome: 'collapsed-identity-subset', devices: { mobile: { outcome: 'collapsed-identity-subset' }, tablet: { outcome: 'collapsed-identity-subset' } } } );
+	expect( variants() ).toMatchObject( { variants: 3 } );
+} );
+
 describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'portable source-owned document selection', () => {
+	it.for( [ 'phone', 'desktop' ] )( 'ships a form once when the %s document splits a field row the other device shares', async ( split, { newPage } ) => {
+		const cell = ( column: string, inner: string ) => `<div style="grid-column:${ column }">${ inner }</div>`;
+		const row = ( cells: string ) => `<div class="row" style="display:grid;grid-template-columns:repeat(12,1fr)">${ cells }</div>`;
+		const field = ( id: string, column: string ) => cell( column, `<label id="${ id }-label" for="${ id }">${ id }</label><input id="${ id }" name="${ id }">` );
+		const form = ( rows: string ) => `<!doctype html><html><head><meta name="viewport" content="width=device-width"><style>body{margin:0}.rows{display:flex;flex-direction:column;gap:10px}label{display:block}</style></head><body><main id="contact"><form id="order"><div class="rows">${ rows }</div></form></main></body></html>`;
+		const message = row( cell( '1 / span 12', '<textarea id="message" name="message"></textarea>' ) );
+		const shared = form( row( field( 'first', '1 / span 6' ) + field( 'last', '7 / span 6' ) ) + message );
+		const stacked = form( row( field( 'first', '1 / span 12' ) ) + row( field( 'last', '1 / span 12' ) ) + message );
+		const [ desktop, mobile ] = split === 'phone' ? [ shared, stacked ] : [ stacked, shared ];
+		const phoneSelection = { ...selection, documents: [ 'desktop', 'mobile' ], rules: [ { userAgent: 'iPhone', document: 'mobile' } ] };
+		const assembly = assembleDeviceDocuments( { desktop, mobile }, phoneSelection );
+		expect( assembly.evidence?.devices.mobile ).toMatchObject( { outcome: 'collapsed-identity-subset', divergedComponents: 0 } );
+		const $ = cheerio.load( assembly.html );
+		expect( $( 'form' ) ).toHaveLength( 1 );
+		expect( $( 'input, textarea' ).toArray().map( node => $( node ).attr( 'name' ) ) ).toEqual( [ 'first', 'last', 'message' ] );
+		const html = installDeviceSelection( assembly.html, assembly );
+		for ( const [ userAgent, sideBySide ] of [ [ 'NeutralDesktop', split === 'phone' ], [ 'Neutral iPhone', split === 'desktop' ] ] as const ) {
+			const page = await newPage( { userAgent, viewport: { width: 1024, height: 900 } } );
+			await page.setContent( html );
+			const [ first, last, text ] = await page.evaluate( () => [ 'first', 'last', 'message' ].map( id => {
+				const box = document.getElementById( id )!.getBoundingClientRect();
+				return { left: Math.round( box.left ), top: Math.round( box.top ) };
+			} ) );
+			if ( sideBySide ) expect( [ last.top, last.left > first.left ], userAgent ).toEqual( [ first.top, true ] );
+			else expect( [ last.left, last.top > first.top ], userAgent ).toEqual( [ first.left, true ] );
+			expect( text.top, userAgent ).toBeGreaterThan( last.top );
+			await page.close();
+		}
+	} );
+
 	it( 'activates shared and device-only styles once for each selected identity', async ({ newPage }) => {
 		const assembly = assembleDeviceDocuments( {
 			desktop: sharedDocument( '.card{border-top:1px solid blue}' ), mobile: sharedDocument( '.card{border-top:2px solid blue}' ), tablet: sharedDocument( '.card{border-top:3px solid blue}' ),
@@ -511,8 +568,10 @@ window.embeddingBeforeFrame=embeddingSnapshot();window.embeddingFrames=[];functi
 			return { route: route.file, deviceStyles: $( '[data-blocks-engine-capture-device-style]' ).length, runtimes: $( 'script[data-blocks-engine-capture-device-selection]' ).length,
 				activators: $( 'script[data-blocks-engine-capture-device-styles]' ).length, documentWrites: $( 'script' ).toArray().filter( node => /document\.write/.test( $( node ).text() ) ).length };
 		} );
+		// Four inline styles per device (two identical across devices) plus two
+		// links that every device shares: a linked sheet is emitted once.
 		writeFileSync( join( dir, 'device-style-counts.json' ), JSON.stringify( counts, null, 2 ) );
-		expect( counts ).toEqual( routes.map( route => ( { route: route.file, deviceStyles: keys.length * 6 - 2, runtimes: 1, activators: 0, documentWrites: 0 } ) ) );
+		expect( counts ).toEqual( routes.map( route => ( { route: route.file, deviceStyles: keys.length * 4 - 2 + 2, runtimes: 1, activators: 0, documentWrites: 0 } ) ) );
 
 		const { server: origin } = await serve(( request, response ) => {
 			const [ path ] = ( request.url ?? '/' ).split( '?' );
@@ -561,11 +620,14 @@ window.embeddingBeforeFrame=embeddingSnapshot();window.embeddingFrames=[];functi
 				expect( actual ).toEqual( expected );
 				expect( ( actual as { selected: string } ).selected ).toBe( profile.key );
 				for ( const state of frames ) expect( state ).toEqual( actual );
-				// Each selected style is active once, directly after its inert declaration; all others stay inert.
-				const declared = media.filter( node => node.device );
-				expect( declared.every( node => node.media === 'not all' ) ).toBe( true );
-				const active = media.filter( node => ! node.device );
-				expect( active ).toEqual( declared.filter( node => node.device!.split( /\s+/ ).includes( profile.key ) ).map( node => ( { device: null, media: node.source, source: node.source } ) ) );
+				// Each selected style is active once, in place of its inert
+				// declaration (a parsed inert copy would double its CSS); all
+				// others stay inert.
+				const $ = cheerio.load( readFileSync( join( dir, 'website', route.path, 'index.html' ), 'utf8' ) );
+				const declared = $( '[data-blocks-engine-capture-source-media]' ).toArray().map( node => ( {
+					device: $( node ).attr( 'data-blocks-engine-capture-device-style' ) ?? null, media: $( node ).attr( 'media' ) ?? null, source: $( node ).attr( 'data-blocks-engine-capture-source-media' ) ?? null } ) );
+				expect( declared.every( node => node.device && node.media === 'not all' ) ).toBe( true );
+				expect( media ).toEqual( declared.map( node => node.device!.split( /\s+/ ).includes( profile.key ) ? { device: null, media: node.source, source: node.source } : node ) );
 				rows.push( { profile: profile.key, width, route: route.file, actual } );
 				await context.close();
 			}
