@@ -9,6 +9,7 @@
 //
 import type { Page } from 'playwright';
 import { wixStaticMediaUrl } from './capture.js';
+import { FALLBACK_SRC_ATTRIBUTE } from '../../lib/fallback-sources.js';
 export const ORIGINAL_SRC_ATTRIBUTE = 'data-blocks-engine-capture-original-src';
 
 type WixDeclaredImage = { src: string; originalSrc?: string; width?: number; height?: number };
@@ -217,11 +218,19 @@ const WIX_FILL_RENDITION = /^https:\/\/static\.wixstatic\.com\/media\/([^/?#]+)\
  * missing pixels were. A rendition with the original's own aspect covers
  * the box exactly as the source does at every width.
  *
+ * A responsive image component (`data-is-responsive` on the host, `fill`
+ * declared only on its image data) is the same rendering: its box comes from
+ * the component's layout, not from the image, and Wix serves a centred cover
+ * crop sized to that box at every width (`w_324,h_361` at 1440, `w_716,h_664`
+ * at 390 for a square original). The crop captured at 1440 zooms into the
+ * 390 and 768 boxes, so it gets the whole frame too (#2488). Its `<img>`
+ * declares no height inline; the component's stylesheet stretches it.
+ *
  * Only the centred cover of the whole box is that rendering, so a declared
  * crop, an off-centre focal point or alignment, a responsive candidate list
  * or any other fit leaves the image as captured.
  */
-export function wixFillFrameSource( imageInfo: string, image: { src: string; style: string; srcset?: string | null } ): string | null {
+export function wixFillFrameSource( imageInfo: string, image: { src: string; style: string; srcset?: string | null }, host: { responsive?: boolean } = {} ): string | null {
 	if ( image.srcset ) return null;
 	let info: { displayMode?: unknown; alignType?: unknown; imageData?: { uri?: unknown; width?: unknown; height?: unknown; displayMode?: unknown; crop?: unknown; focalPoint?: { x?: unknown; y?: unknown } | null } };
 	try {
@@ -230,7 +239,12 @@ export function wixFillFrameSource( imageInfo: string, image: { src: string; sty
 		return null;
 	}
 	const data = info?.imageData;
-	if ( ! data || info.displayMode !== 'fill' || ( data.displayMode !== undefined && data.displayMode !== 'fill' ) ) return null;
+	if ( ! data ) return null;
+	// A container background declares the mode on the host; a responsive image
+	// component declares it only on its image data.
+	const background = info.displayMode === 'fill' && ( data.displayMode === undefined || data.displayMode === 'fill' );
+	const component = host.responsive === true && info.displayMode === undefined && data.displayMode === 'fill';
+	if ( ! background && ! component ) return null;
 	if ( info.alignType !== undefined && info.alignType !== 'center' ) return null;
 	if ( data.crop !== undefined ) return null;
 	const focus = data.focalPoint;
@@ -242,7 +256,9 @@ export function wixFillFrameSource( imageInfo: string, image: { src: string; sty
 		const colon = declaration.indexOf( ':' );
 		if ( colon > 0 ) declarations.set( declaration.slice( 0, colon ).trim().toLowerCase(), declaration.slice( colon + 1 ).trim().toLowerCase() );
 	}
-	if ( declarations.get( 'object-fit' ) !== 'cover' || declarations.get( 'width' ) !== '100%' || declarations.get( 'height' ) !== '100%' ) return null;
+	const boxHeight = declarations.get( 'height' );
+	if ( declarations.get( 'object-fit' ) !== 'cover' || declarations.get( 'width' ) !== '100%' ) return null;
+	if ( boxHeight !== '100%' && ! ( component && boxHeight === undefined ) ) return null;
 	if ( ! [ undefined, 'center', 'center center', '50% 50%' ].includes( declarations.get( 'object-position' ) ) ) return null;
 	const rendition = WIX_FILL_RENDITION.exec( image.src );
 	if ( ! rendition ) return null;
@@ -271,14 +287,16 @@ export function wixFillFrameSource( imageInfo: string, image: { src: string; sty
 	return `${ frame[ 1 ] }${ [ `w_${ frameWidth }`, `h_${ frameHeight }`, ...params ].join( ',' ) }/${ file }`;
 }
 
-const WIX_SERIALIZED_HOST_IMAGE = /(<wow-image\b[^>]*?\sdata-image-info="([^"]*)"[^>]*>\s*)(<img\b[^>]*>)/g;
+// The `<img>` directly inside the host, or inside a `<picture>` with no
+// `<source>` candidates before it.
+const WIX_SERIALIZED_HOST_IMAGE = /(<wow-image\b[^>]*?\sdata-image-info="([^"]*)"[^>]*>\s*(?:<picture\b[^>]*>\s*)?)(<img\b[^>]*>)/g;
 const attributeOf = ( tag: string, name: string ): string | null => {
 	const match = new RegExp( `\\s${ name }="([^"]*)"` ).exec( tag );
 	return match ? decodeAttribute( match[ 1 ]! ) : null;
 };
 
 /**
- * Point each serialized background `fill` image at its whole-frame rendition
+ * Point each serialized background or responsive component `fill` image at its whole-frame rendition
  * ({@link wixFillFrameSource}). The serialized document is what export and
  * import read; the live page keeps the runtime's crop.
  */
@@ -286,13 +304,16 @@ export function frameWixFillRenditions( html: string ): string {
 	if ( ! html.includes( 'wow-image' ) ) return html;
 	return html.replace( WIX_SERIALIZED_HOST_IMAGE, ( match, head: string, info: string, image: string ) => {
 		const src = attributeOf( image, 'src' );
-		if ( src === null ) return match;
-		const framed = wixFillFrameSource( decodeAttribute( info ), { src, style: attributeOf( image, 'style' ) ?? '', srcset: attributeOf( image, 'srcset' ) } );
+		if ( src === null || image.includes( ` ${ FALLBACK_SRC_ATTRIBUTE }=` ) ) return match;
+		const responsive = /^<wow-image\b[^>]*?\sdata-is-responsive="true"/.test( head );
+		const framed = wixFillFrameSource( decodeAttribute( info ), { src, style: attributeOf( image, 'style' ) ?? '', srcset: attributeOf( image, 'srcset' ) }, { responsive } );
 		if ( ! framed ) return match;
 		const escape = ( url: string ) => url.replace( /&/g, '&amp;' ).replace( /"/g, '&quot;' ).replace( /</g, '&lt;' );
 		// The new source is the original's whole frame: no other original remains to name.
+		// The captured crop stays as the fallback export ships when the frame
+		// is not acquired (src/lib/fallback-sources.ts).
 		const rewritten = image
-			.replace( /(\ssrc=")[^"]*(")/, ( _whole, open: string, close: string ) => `${ open }${ escape( framed ) }${ close }` )
+			.replace( /(\ssrc=")[^"]*(")/, ( _whole, open: string, close: string ) => `${ open }${ escape( framed ) }${ close } ${ FALLBACK_SRC_ATTRIBUTE }="${ escape( src ) }"` )
 			.replace( new RegExp( `\\s${ ORIGINAL_SRC_ATTRIBUTE }="[^"]*"` ), '' )
 			.replace( /\s(?:width|height)="[^"]*"/g, '' );
 		return `${ head }${ rewritten }`;

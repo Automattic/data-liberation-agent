@@ -28,6 +28,7 @@ url → detect platform → discover routes → capture each route in a browser
 - `src/lib/screenshot/` — the browser work: rendering, settling, DOM capture, CSS aggregation, interaction capture, fluid learning.
 - `src/lib/capture-export.ts` — captured routes → the portable `website/` tree; published by `export-publication.ts` (`docs/export-publication.md`).
 - `src/lib/portable-media-plan.ts`, `portable-media.ts`, `portable-resources.ts` — the media plan, admitted-media copying, and captured-resource copying/rewriting.
+- `src/lib/fallback-sources.ts` — an adapter's replacement image source ships only once acquired; otherwise the captured source it kept is restored at export.
 - `src/lib/shared-stylesheets.ts` — shared inline stylesheets hoisted, localized and deduplicated across staged routes.
 - `src/lib/capture-export-evidence.ts` — the single owner of evidence, report and receipt projection.
 - `src/lib/responsive-strategy/decisions.ts` — `RESPONSIVE_DECISION_TABLE` for capture and export (`docs/document-selection.md`).
