@@ -419,6 +419,14 @@ function buildExportCapture(
 		widths.set( url, width );
 		return width;
 	};
+	// Canonicalize before media is collected, so a source the adapter's
+	// canonical form names (and section media acquired) is a media reference.
+	// Repeated below once resources are localized: canonicalization is idempotent.
+	if ( options.canonicalizeHtml ) for ( const entry of retainedEntries ) {
+		const html = readFileSync( entry.htmlPath, 'utf8' );
+		const canonical = options.canonicalizeHtml( html );
+		if ( canonical !== html ) writeFileSync( entry.htmlPath, canonical );
+	}
 	for ( const entry of retainedEntries ) {
 		const observed = entry.imageRenditions;
 		// A collapsed phone/desktop pair ships one document, so its phone and

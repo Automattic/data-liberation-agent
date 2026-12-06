@@ -195,6 +195,110 @@ export function restoreWixBlurredImageSources( html: string ): string {
 	} );
 }
 
+/** Long edge of the whole-frame rendition requested for a background `fill` image. */
+const WIX_FILL_FRAME_MAX_WIDTH = 1920;
+
+const WIX_FILL_FRAME = /^(https:\/\/static\.wixstatic\.com\/media\/[^/?#]+\/v1\/fill\/)([^/?#]+)\/([^/?#]+)$/;
+const WIX_FILL_RENDITION = /^https:\/\/static\.wixstatic\.com\/media\/([^/?#]+)\/v1\/fill\/w_(\d+),h_(\d+)[,/]/;
+
+/**
+ * The whole-frame source for a background media image whose captured `src`
+ * is only the crop Wix served for the capture viewport, or null when the
+ * image is not such a crop.
+ *
+ * A `<wow-image>` that declares `displayMode: fill` on the host itself is a
+ * container background: Wix re-requests a centred cover crop of the original
+ * sized to the box at every width, so the captured file holds only the part
+ * of the original visible at the capture viewport (`w_738,h_658` of a
+ * 1920x1280 original at 390). At a width whose box has another aspect the
+ * source shows parts of the original that crop never contained, and neither
+ * covering the crop again nor restoring the original's frame around it
+ * reproduces them: the first zooms in, the second paints nothing where the
+ * missing pixels were. A rendition with the original's own aspect covers
+ * the box exactly as the source does at every width.
+ *
+ * Only the centred cover of the whole box is that rendering, so a declared
+ * crop, an off-centre focal point or alignment, a responsive candidate list
+ * or any other fit leaves the image as captured.
+ */
+export function wixFillFrameSource( imageInfo: string, image: { src: string; style: string; srcset?: string | null } ): string | null {
+	if ( image.srcset ) return null;
+	let info: { displayMode?: unknown; alignType?: unknown; imageData?: { uri?: unknown; width?: unknown; height?: unknown; displayMode?: unknown; crop?: unknown; focalPoint?: { x?: unknown; y?: unknown } | null } };
+	try {
+		info = JSON.parse( imageInfo );
+	} catch {
+		return null;
+	}
+	const data = info?.imageData;
+	if ( ! data || info.displayMode !== 'fill' || ( data.displayMode !== undefined && data.displayMode !== 'fill' ) ) return null;
+	if ( info.alignType !== undefined && info.alignType !== 'center' ) return null;
+	if ( data.crop !== undefined ) return null;
+	const focus = data.focalPoint;
+	if ( focus !== undefined && focus !== null && ( Number( focus.x ) !== 50 || Number( focus.y ) !== 50 ) ) return null;
+	const { uri, width, height } = data;
+	if ( typeof uri !== 'string' || ! uri || typeof width !== 'number' || typeof height !== 'number' || ! ( width > 0 ) || ! ( height > 0 ) ) return null;
+	const declarations = new Map< string, string >();
+	for ( const declaration of image.style.split( ';' ) ) {
+		const colon = declaration.indexOf( ':' );
+		if ( colon > 0 ) declarations.set( declaration.slice( 0, colon ).trim().toLowerCase(), declaration.slice( colon + 1 ).trim().toLowerCase() );
+	}
+	if ( declarations.get( 'object-fit' ) !== 'cover' || declarations.get( 'width' ) !== '100%' || declarations.get( 'height' ) !== '100%' ) return null;
+	if ( ! [ undefined, 'center', 'center center', '50% 50%' ].includes( declarations.get( 'object-position' ) ) ) return null;
+	const rendition = WIX_FILL_RENDITION.exec( image.src );
+	if ( ! rendition ) return null;
+	let renditionUri: string;
+	try {
+		renditionUri = decodeURIComponent( rendition[ 1 ]! );
+	} catch {
+		return null;
+	}
+	if ( renditionUri !== uri ) return null;
+	const aspect = width / height;
+	const renditionAspect = Number( rendition[ 2 ] ) / Number( rendition[ 3 ] );
+	// A rendition already of the original's aspect is the whole frame.
+	if ( Math.abs( renditionAspect / aspect - 1 ) <= 0.01 ) return null;
+	const frame = WIX_FILL_FRAME.exec( image.src );
+	if ( ! frame ) return null;
+	const frameWidth = Math.max( 1, Math.round( Math.min( width, WIX_FILL_FRAME_MAX_WIDTH ) ) );
+	const frameHeight = Math.max( 1, Math.round( frameWidth / aspect ) );
+	// The rendition's own parameters, sized to the original's aspect. Wix
+	// negotiates `enc_auto` with the request's Accept header, and media
+	// acquisition asks for any type, which returns the original PNG at full
+	// size; the file name's extension fixes the encoding instead.
+	const params = frame[ 2 ]!.split( ',' )
+		.filter( param => ! /^(?:w_|h_|enc_)/.test( param ) && param !== 'quality_auto' );
+	const file = /\.[a-z0-9]+$/i.test( frame[ 3 ]! ) ? frame[ 3 ]!.replace( /\.[a-z0-9]+$/i, '.avif' ) : `${ frame[ 3 ] }.avif`;
+	return `${ frame[ 1 ] }${ [ `w_${ frameWidth }`, `h_${ frameHeight }`, ...params ].join( ',' ) }/${ file }`;
+}
+
+const WIX_SERIALIZED_HOST_IMAGE = /(<wow-image\b[^>]*?\sdata-image-info="([^"]*)"[^>]*>\s*)(<img\b[^>]*>)/g;
+const attributeOf = ( tag: string, name: string ): string | null => {
+	const match = new RegExp( `\\s${ name }="([^"]*)"` ).exec( tag );
+	return match ? decodeAttribute( match[ 1 ]! ) : null;
+};
+
+/**
+ * Point each serialized background `fill` image at its whole-frame rendition
+ * ({@link wixFillFrameSource}). The serialized document is what export and
+ * import read; the live page keeps the runtime's crop.
+ */
+export function frameWixFillRenditions( html: string ): string {
+	if ( ! html.includes( 'wow-image' ) ) return html;
+	return html.replace( WIX_SERIALIZED_HOST_IMAGE, ( match, head: string, info: string, image: string ) => {
+		const src = attributeOf( image, 'src' );
+		if ( src === null ) return match;
+		const framed = wixFillFrameSource( decodeAttribute( info ), { src, style: attributeOf( image, 'style' ) ?? '', srcset: attributeOf( image, 'srcset' ) } );
+		if ( ! framed ) return match;
+		const escape = ( url: string ) => url.replace( /&/g, '&amp;' ).replace( /"/g, '&quot;' ).replace( /</g, '&lt;' );
+		// The new source is the original's whole frame: no other original remains to name.
+		const rewritten = image
+			.replace( /(\ssrc=")[^"]*(")/, ( _whole, open: string, close: string ) => `${ open }${ escape( framed ) }${ close }` )
+			.replace( new RegExp( `\\s${ ORIGINAL_SRC_ATTRIBUTE }="[^"]*"` ), '' )
+			.replace( /\s(?:width|height)="[^"]*"/g, '' );
+		return `${ head }${ rewritten }`;
+	} );
+}
+
 /** Normalize every declared Wix image on the page; returns how many were rewritten. */
 export async function normalizeWixImageGeometry( page: Page ): Promise< number > {
 	const infos = await page.evaluate( ( selector ) =>

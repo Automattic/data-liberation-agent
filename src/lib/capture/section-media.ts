@@ -29,7 +29,7 @@ export async function collectSectionMedia( config: SectionMediaConfig, source: E
 	progress.emit( { phase: 'media', current: screenshotResult.captured, total: screenshotResult.urls.length } );
 	const mediaStartedAt = Date.now();
 	logCaptureMemory( 'media-start' );
-	const downloadedSectionMedia = governors.forOrigin( source.sourceUrl ).blockedClient ? 0 : await downloadCaptureSectionMedia( config.outputDir, screenshotResult.urls, config.deadline, source.adapter.resolveImageOriginal?.bind( source.adapter ), pass.catalogImages );
+	const downloadedSectionMedia = governors.forOrigin( source.sourceUrl ).blockedClient ? 0 : await downloadCaptureSectionMedia( config.outputDir, screenshotResult.urls, config.deadline, source.adapter.resolveImageOriginal?.bind( source.adapter ), pass.catalogImages, source.adapter.liberation?.canonicalizeHtml?.bind( source.adapter.liberation ) );
 	process.stderr.write(
 		`[timing] section-media ${ Date.now() - mediaStartedAt }ms (${ downloadedSectionMedia } downloaded)\n`
 	);
@@ -44,6 +44,12 @@ export async function downloadCaptureSectionMedia(
 	deadline?: number,
 	resolveImageOriginal?: Platform['resolveImageOriginal'],
 	catalogImages: string[] = [],
+	/**
+	 * The adapter's serialized-document canonicalization. Export applies it to
+	 * every stored route again, so a route reused from an earlier run is read
+	 * here as export will ship it and the sources it names are acquired.
+	 */
+	canonicalizeHtml?: ( html: string ) => string,
 ): Promise< number > {
 	const pageRoutes = new Set(
 		urls.flatMap( ( url ) => {
@@ -109,7 +115,7 @@ export async function downloadCaptureSectionMedia(
 		if (catalogImages.length) yield { url: urls[0]!, html: catalogImageHtml(catalogImages) };
 		for ( const document of documents ) {
 			const text = readFileSync( document.path, 'utf8' );
-			yield { url: document.url, html: document.css ? `<style>${ text }</style>` : text };
+			yield { url: document.url, html: document.css ? `<style>${ text }</style>` : canonicalizeHtml ? canonicalizeHtml( text ) : text };
 		}
 	}
 	// Most of this phase is verifying every captured asset, not section downloads.
