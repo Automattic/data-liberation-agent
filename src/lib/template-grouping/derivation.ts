@@ -626,10 +626,13 @@ export async function deriveTemplateClusterMembers( input: {
 					const repProfile = repEntry.profiles?.desktop;
 					// A verified projection carries every observed menu and dialog
 					// over to the member; otherwise only site chrome identical to the
-					// representative's keeps its dropdowns and menus.
-					const memberInteractions = decide( TEMPLATE_DECISION_TABLE.derivation.memberInteractions, { projectionVerified: interactionsVerified } ).outcome === 'projected'
+					// representative's keeps its dropdowns and menus. Either report is
+					// the member's own: consumers key reports by `sourceUrl`, so the
+					// representative's would stack every member's states onto it (#2481).
+					const projectedInteractions = decide( TEMPLATE_DECISION_TABLE.derivation.memberInteractions, { projectionVerified: interactionsVerified } ).outcome === 'projected'
 						? projectInteractionReport( repProcessedHtml, derivation.html, repEntry.interactions )
 						: chromeInteractionStates( repProcessedHtml, derivation.html, repEntry.interactions );
+					const memberInteractions = projectedInteractions && { ...projectedInteractions, sourceUrl: url };
 					const repMobileProfile = memberMobilePath ? repEntry.profiles?.mobile : undefined;
 					await queue.updateEntry( url, {
 						slug,
