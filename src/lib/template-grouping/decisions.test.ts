@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { interactionReportMismatch } from '../interaction-projection.js';
+import { selectRouteBudget } from '../route-budget.js';
+import { normalizedUrl } from '../url/route-key.js';
 import type { InteractionStatesReport } from '../screenshot/interaction-capture.js';
 import {
-	clusterRepresentative, decide, deferralConcurrency, fallbackDesktopVariant, feedCohort, feedPostSamples, frontierGroupingLimits, frontierRoundLimits,
+	catalogRouteReserves, clusterRepresentative, decide, deferralConcurrency, fallbackDesktopVariant, feedCohort, feedPostSamples, frontierGroupingLimits, frontierRoundLimits,
 	frontierRouteAllowance, heldCaptureRoutes, HTTP_FALLBACK_BUDGET_MS, postCaptureFrontierBounds, maxDerivedMembers, progressiveOrder, rankTemplateClusterRoutes, runtimeRenderBudgetMs,
 	TEMPLATE_CLUSTER_LIMITS, TEMPLATE_DECISION_TABLE, TEMPLATE_DEFERRAL_LIMITS, TEMPLATE_GROUPING_LIMITS, templateClusterUnits, templateGroupingLimits,
 	templateRepresentatives, templateSelectionCoverage, templateVerificationMember, type DecisionRule,
@@ -183,6 +185,54 @@ describe( 'template grouping functions', () => {
 		} );
 		it( 'keeps the group representative inside its own shape', () => {
 			expect( templateClusterUnits( { ...group, representative: urls[ 5 ]! }, shapeOf ).units[ 0 ]!.representative ).toBe( urls[ 5 ] );
+		} );
+	} );
+
+	describe( 'catalog route reserves (#2482)', () => {
+		// A store as template-coverage selected it: blog, page and news templates
+		// outrank the shop by size, and member shapes leave every product unclustered.
+		const blog = Array.from( { length: 49 }, ( _, index ) => url( `/blogs/resources/post-${ index }` ) );
+		const pages = Array.from( { length: 7 }, ( _, index ) => url( `/pages/policy-${ index }` ) );
+		const news = Array.from( { length: 7 }, ( _, index ) => url( `/blogs/news/story-${ index }` ) );
+		const products = Array.from( { length: 4 }, ( _, index ) => url( `/products/cookie-${ index }` ) );
+		const tags = [ url( '/collections/all/gluten-free' ), url( '/collections/all/vegan' ), url( '/collections/all/nut-free' ) ];
+		const collections = [ 'crunchy-cookies', 'grahams', 'minis', 'snack-packs', 'holiday' ].map( handle => url( `/collections/${ handle }` ) );
+		const inventory = [ url( '/' ), ...tags, ...products, ...pages, ...blog, ...news, ...collections, url( '/cart' ) ];
+		const groups = [
+			{ size: 1, representative: url( '/' ), members: [ url( '/' ) ] },
+			{ size: 49, representative: blog[ 0 ]!, members: blog },
+			{ size: 7, representative: pages[ 0 ]!, members: pages },
+			{ size: 7, representative: news[ 0 ]!, members: news },
+			{ size: 3, representative: tags[ 0 ]!, members: tags },
+			...products.map( product => ( { size: 1, representative: product, members: [ product ] } ) ),
+			{ size: 2, representative: collections[ 0 ]!, members: collections.slice( 0, 2 ) },
+		];
+		const termName = ( route: string ) => /\/collections\/(?!all\/?$)/.test( new URL( route ).pathname ) ? new URL( route ).pathname : undefined;
+		const budget = ( catalog?: Parameters< typeof catalogRouteReserves >[ 4 ] ) =>
+			selectRouteBudget( inventory, 8, rankTemplateClusterRoutes( inventory, url( '/' ), groups, new Set(), termName, catalog ) ).selected;
+		const isProduct = ( route: string ) => route.includes( '/products/' );
+		const isCollection = ( route: string ) => /^\/collections\/[^/]+$/.test( new URL( route ).pathname );
+
+		it( 'group size alone spends a small budget without a product or collection page', () => {
+			expect( budget().some( isProduct ) ).toBe( false );
+			expect( budget().some( isCollection ) ).toBe( false );
+		} );
+		it( 'reserves a product and a collection page before group size fills the budget', () => {
+			const selected = budget( { products, termName } );
+			expect( selected.slice( 0, 3 ) ).toEqual( [ url( '/' ), products[ 0 ], collections[ 0 ] ] );
+			expect( selected ).toHaveLength( 8 );
+			expect( selected ).toContain( blog[ 0 ] );
+		} );
+		it.each( [
+			{ name: 'nothing without product routes', catalog: { products: [ url( '/elsewhere' ) ], termName }, expected: [] },
+			{ name: 'the product representing the largest unit', catalog: { products, termName }, groups: [ { size: 3, representative: products[ 2 ]! } ], expected: [ products[ 2 ], collections[ 0 ] ] },
+			{ name: 'a declared category over term archives', catalog: { products, termName, listings: [ url( '/category/biscuits' ) ] }, routes: [ ...inventory, url( '/category/biscuits' ) ], expected: [ products[ 0 ], url( '/category/biscuits' ) ] },
+			{ name: 'a navigation-linked listing first', catalog: { products, termName }, navigation: [ tags[ 1 ]! ], expected: [ products[ 0 ], tags[ 1 ] ] },
+			{ name: 'then the shallowest listing', catalog: { products, termName }, groups: [ { size: 3, representative: tags[ 2 ]! } ], expected: [ products[ 0 ], collections[ 0 ] ] },
+			{ name: 'then the listing representing the largest unit', catalog: { products, termName }, groups: [ { size: 3, representative: collections[ 3 ]! } ], expected: [ products[ 0 ], collections[ 3 ] ] },
+			{ name: 'the declared cart when in inventory', catalog: { products, termName, cart: url( '/cart' ) }, expected: [ products[ 0 ], collections[ 0 ], url( '/cart' ) ] },
+		] )( 'reserves $name', ( { catalog, groups: unitGroups, routes, navigation, expected } ) => {
+			expect( catalogRouteReserves( routes ?? inventory, url( '/' ), unitGroups ?? groups, new Set( ( navigation ?? [] ).map( normalizedUrl ) ), catalog ) ).toEqual( expected );
 		} );
 	} );
 

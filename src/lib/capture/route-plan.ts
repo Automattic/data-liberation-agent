@@ -21,7 +21,7 @@ import { extractNavigationLandmarkLinks } from '../html-extract/index.js';
 import { probeCanonicalRouteAliases, ROUTE_ALIAS_CANONICAL, type CanonicalRouteAlias } from '../route-aliases.js';
 import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, routeBudgetReason, selectRouteBudget } from '../route-budget.js';
 import { SOURCE_REQUEST_GOVERNOR_DEFAULTS, type SourceRequestGovernors } from '../source-request-governor.js';
-import { rankTemplateClusterRoutes, selectTemplateSample, templateClusterRankingGroups, TEMPLATE_SAMPLE_OMISSION } from '../template-grouping/decisions.js';
+import { rankTemplateClusterRoutes, selectTemplateSample, templateClusterRankingGroups, TEMPLATE_SAMPLE_OMISSION, type CatalogRouteSignals } from '../template-grouping/decisions.js';
 import { groupInventoryTemplates, recordTemplateSelection, structuredMemberShape } from '../template-grouping/derivation.js';
 import { actionUrlExclusion, platformRuntimeExclusion } from '../url/action-url.js';
 import { documentRequestUrl, normalizedUrl } from '../url/route-key.js';
@@ -60,6 +60,8 @@ export interface RoutePlan extends DiscoveredRoutes {
 	templateGrouping?: TemplateGrouping;
 	/** Entry navigation targets, normalized; the browser pass adds rendered ones. */
 	navigationTargets: Set< string >;
+	/** Catalog page types cluster ranking reserves budget for (#2482); absent without product routes. */
+	catalog?: CatalogRouteSignals;
 	/** Template-cluster ranking groups; frontier grouping replaces them. */
 	clusterRankingGroups: ReturnType< typeof templateClusterRankingGroups >;
 	/** The routes the budget selected, entrypoint first. */
@@ -68,6 +70,20 @@ export interface RoutePlan extends DiscoveredRoutes {
 	templateGroups?: Awaited< ReturnType< typeof recordTemplateSelection > >;
 	/** Discovery diagnostics; the browser pass appends linked canonical aliases. */
 	discoveryDiagnostics: RouteDiagnostic[];
+}
+
+/** Catalog page types from structured content: present only when entries carry product rows. */
+function catalogSignals( sourceUrl: string, contentSource: StructuredContentSource | undefined, structuredContent: StructuredContent | undefined, entries: StructuredContent['entries'] ): CatalogRouteSignals | undefined {
+	const products = entries.filter( entry => entry.product ).map( entry => entry.permalink );
+	if ( ! contentSource || ! products.length ) return undefined;
+	const absolute = ( route: string ) => new URL( route, sourceUrl ).href;
+	const cart = contentSource.storePages?.find( page => page.role === 'cart' )?.route;
+	return {
+		products,
+		listings: ( structuredContent?.categories ?? [] ).map( category => absolute( category.source_route ) ),
+		termName: contentSource.termName.bind( contentSource ),
+		...( cart ? { cart: absolute( cart ) } : {} ),
+	};
 }
 
 export function canonicalAliasDiagnostic( { url, canonicalUrl }: CanonicalRouteAlias ): RouteDiagnostic {
@@ -165,10 +181,11 @@ export async function selectRoutes( config: RoutePlanConfig, source: EntrySource
 	}
 	const entryNavigationRoutes = prunedInventoryUrls.filter( url => navigationTargets.has( normalizedUrl( url ) ) );
 	const report = templateGrouping?.report;
+	const catalog = routeSelection === 'template-coverage' ? catalogSignals( sourceUrl, contentSource, discovered.structuredContent, contentEntries ) : undefined;
 	const { selected: urls, omitted } = routeLimit === 'templates'
 		? selectTemplateSample( prunedInventoryUrls, report?.groups ?? [], templateClusters ? clusterRankingGroups : [], navigationTargets )
 		: selectRouteBudget( prunedInventoryUrls, routeLimit, templateClusters
-			? rankTemplateClusterRoutes( prunedInventoryUrls, sourceUrl, clusterRankingGroups, navigationTargets, contentSource?.termName.bind( contentSource ) )
+			? rankTemplateClusterRoutes( prunedInventoryUrls, sourceUrl, clusterRankingGroups, navigationTargets, contentSource?.termName.bind( contentSource ), catalog )
 			: [ ...entryNavigationRoutes, ...( templateGrouping?.representatives ?? [] ) ], config.projectAdmission );
 	const templateGroups = report ? await recordTemplateSelection( outputDir, report, urls, routeLimit, omitted ) : undefined;
 	const discoveryDiagnostics: RouteDiagnostic[] = [
@@ -183,7 +200,7 @@ export async function selectRoutes( config: RoutePlanConfig, source: EntrySource
 	];
 	if ( omitted.length ) process.stderr.write( `[capture] route budget ${ routeLimit }: capturing ${ urls.length } of ${ urls.length + omitted.length } routes\n` );
 	return {
-		...discovered, provenance, templateGrouping, navigationTargets, clusterRankingGroups, urls,
+		...discovered, provenance, templateGrouping, navigationTargets, clusterRankingGroups, urls, ...( catalog ? { catalog } : {} ),
 		templateGroups, discoveryDiagnostics,
 	};
 }
