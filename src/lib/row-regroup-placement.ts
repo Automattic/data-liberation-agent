@@ -24,8 +24,8 @@ import { inlineDeclarations } from './viewport-correspondence.js';
 export interface FlatRowPlacement {
 	/** The finer side's inline style for each cell. */
 	cellStyles: Map< Element, string >;
-	/** Extra declarations the merged row needs on the finer side, if any. */
-	rowStyle: string;
+	/** The merged row's auto-row tracks on the finer side, when they differ. */
+	autoRows?: string;
 }
 
 type Declared = Map< string, { value: string; important: boolean } >;
@@ -67,6 +67,12 @@ function parseDeclaration( declaration: string ): [ string, string, boolean ] | 
 function declared( $: cheerio.CheerioAPI, sheets: readonly Root[], node: Element, properties: readonly string[] ): Declared | undefined {
 	const wanted = new Set( properties );
 	const result: Declared = new Map();
+	const escape = ( text: string ) => text.replace( /[.*+?^${}()|[\]\\]/g, '\\$&' );
+	const names = [
+		...( node.attribs.class ?? '' ).split( /\s+/ ).filter( Boolean ).map( ( token ) => `\\.${ escape( token ) }` ),
+		...( node.attribs.id ? [ `#${ escape( node.attribs.id ) }` ] : [] ),
+		`(?:^|[\\s>+~(,])${ node.tagName }`,
+	].map( ( name ) => new RegExp( `${ name }(?![\\w-])`, 'i' ) );
 	let settled = true;
 	for ( const sheet of sheets ) {
 		sheet.walkRules( ( rule ) => {
@@ -79,6 +85,9 @@ function declared( $: cheerio.CheerioAPI, sheets: readonly Root[], node: Element
 				try {
 					if ( $( node ).is( selector ) ) matches = true;
 				} catch {
+					// A selector the matcher cannot read settles nothing about a
+					// node it never names.
+					if ( ! names.some( ( name ) => name.test( selector ) ) ) continue;
 					settled = false;
 					return;
 				}
@@ -155,7 +164,8 @@ function cellRows( $: cheerio.CheerioAPI, sheets: readonly Root[], cells: readon
 	const placements = cells.map( ( cell ) => {
 		const values = declared( $, sheets, cell, PLACEMENT );
 		if ( ! values || [ 'grid-row-start', 'grid-row-end', 'grid-area', 'grid-column-start', 'grid-column-end' ].some( ( property ) => values.has( property ) ) ) return undefined;
-		if ( settledValue( values, [ 'margin-top', 'margin-block-start' ], [ 'margin', 'margin-block' ] ) !== undefined ) return undefined;
+		const margin = settledValue( values, [ 'margin-top', 'margin-block-start' ], [ 'margin', 'margin-block' ] );
+		if ( margin === null || ( margin !== undefined && ! ZERO.test( margin ) ) ) return undefined;
 		const row = gridLines( values.get( 'grid-row' )?.value );
 		const column = gridLines( values.get( 'grid-column' )?.value );
 		return row && column ? { row, column } : undefined;
@@ -222,12 +232,20 @@ export function flatRowPlacement(
 		if ( continues && opening && ( ! rows.some( ( [ start ] ) => start === 1 ) || rows.some( ( [ start, span ] ) => start === 1 && span > 1 ) ) ) return undefined;
 		rowCells.forEach( ( cell, cellIndex ) => {
 			const [ start, span ] = rows[ cellIndex ]!;
-			const declarations = inlineDeclarations( cell.attribs.style ?? '' ).filter( ( declaration ) => ! /^grid-row\s*:/i.test( declaration ) );
-			declarations.push( `grid-row:${ offset + start } / span ${ span }` );
-			if ( continues && opening && start === 1 ) declarations.push( `margin-top:${ opening }` );
-			cellStyles.set( cell, declarations.join( ';' ) );
+			let style = withDeclaration( cell.attribs.style ?? '', 'grid-row', `${ offset + start } / span ${ span }` );
+			if ( continues && opening && start === 1 ) style = withDeclaration( style, 'margin-top', opening );
+			cellStyles.set( cell, style );
 		} );
 		offset += tracks;
 	}
-	return { cellStyles, rowStyle: flexible ? `grid-auto-rows:${ autoRows.map( ( track ) => /fr$/i.test( track ) ? 'auto' : track ).join( ' ' ) }` : '' };
+	return { cellStyles, autoRows: flexible ? autoRows.map( ( track ) => /fr$/i.test( track ) ? 'auto' : track ).join( ' ' ) : undefined };
+}
+
+/** An inline style with `property` set to `value`, in place when it already declares it. */
+export function withDeclaration( style: string, property: string, value: string ): string {
+	const declarations = inlineDeclarations( style );
+	const index = declarations.findIndex( ( declaration ) => parseDeclaration( declaration )?.[ 0 ] === property );
+	if ( index >= 0 ) declarations[ index ] = `${ property }:${ value }`;
+	else declarations.push( `${ property }:${ value }` );
+	return declarations.join( ';' );
 }

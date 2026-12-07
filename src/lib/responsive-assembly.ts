@@ -12,7 +12,7 @@ import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
 import { RUNTIME_STATE_CLASSES } from './screenshot/initial-document.js';
 import { positionalSelectorPath } from './positional-selector.js';
 import { appendScrollDrivenAnimations } from './scroll-driven-animations.js';
-import { flatRowPlacement } from './row-regroup-placement.js';
+import { flatRowPlacement, withDeclaration } from './row-regroup-placement.js';
 import type { Root } from 'postcss';
 import { cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './css-scope.js';
 import { FLUID_RULES_STYLE_ATTRIBUTE } from './screenshot/fluid-capture.js';
@@ -1099,12 +1099,14 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 	};
 	// Identical id-less row wrappers that group the same cells differently per
 	// viewport (two fields per desktop row, one per phone row) are layout, not
-	// re-parenting. The finer rows nest inside the coarser ones and each side's
-	// extra wrappers lose their box at the other side of the switch, so the
-	// cells, and the controls inside them, ship once. Device documents have no
-	// width switch: each extra wrapper keeps its box only on the device that
-	// rendered it, through the device-inline evidence the selection runtime
-	// applies, and loses it (display:contents) everywhere else.
+	// re-parenting. Where the declared styles settle it, each coarse row holds
+	// its cells directly and the finer side places them on its own row
+	// breaks. Otherwise the finer rows nest inside the coarser ones and each
+	// side's extra wrappers lose their box at the other side of the switch.
+	// Either way the cells, and the controls inside them, ship once. Device
+	// documents have no width switch: each extra wrapper keeps its box only on
+	// the device that rendered it, through the device-inline evidence the
+	// selection runtime applies, and loses it (display:contents) elsewhere.
 	const withoutBox = ( style: string | undefined ) => `${ ( style ?? '' ).trim().replace( /;+$/, '' ) }${ style?.trim() ? ';' : '' }display:contents`;
 	const boxOnly = < T extends AnyNode >( node: cheerio.Cheerio< T >, phone: boolean, className: string ) => {
 		if ( ! deviceKey ) return node.addClass( className );
@@ -1154,17 +1156,13 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 				$d( kept ).append( $d( row ).children() );
 				$d( row ).remove();
 			}
-			if ( ! placement.rowStyle || fineEnds.filter( fineEnd => fineEnd > begin && fineEnd <= end ).length < 2 ) continue;
+			if ( ! placement.autoRows || fineEnds.filter( fineEnd => fineEnd > begin && fineEnd <= end ).length < 2 ) continue;
 			const row = $d( kept );
-			const style = row.attr( 'style' ) ?? '';
-			const withRows = `${ style.trim().replace( /;+$/, '' ) }${ style.trim() ? ';' : '' }${ placement.rowStyle }`;
-			if ( deviceKey ) {
-				if ( ! mobileFiner ) row.attr( 'style', withRows );
-				row.attr( 'data-blocks-engine-capture-device-inline', JSON.stringify( { [ deviceKey ]: mobileFiner ? withRows : style } ) );
-			} else {
-				const hook = `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }rows-${ createHash( 'sha256' ).update( placement.rowStyle ).digest( 'hex' ).slice( 0, 12 ) }`;
+			if ( deviceKey ) row.attr( 'data-blocks-engine-capture-device-inline', JSON.stringify( { [ deviceKey ]: withDeclaration( row.attr( 'style' ) ?? '', 'grid-auto-rows', placement.autoRows ) } ) );
+			else {
+				const hook = `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }rows-${ createHash( 'sha256' ).update( placement.autoRows ).digest( 'hex' ).slice( 0, 12 ) }`;
 				row.addClass( hook );
-				const rule = importantRule( `.${ hook }`, placement.rowStyle );
+				const rule = importantRule( `.${ hook }`, `grid-auto-rows:${ placement.autoRows }` );
 				const rules = mobileFiner ? state.mobileRules : state.desktopRules;
 				if ( ! rules.includes( rule ) ) rules.push( rule );
 			}

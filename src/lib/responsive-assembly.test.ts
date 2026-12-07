@@ -282,7 +282,7 @@ it.each( [ 'phone', 'desktop' ] )( 'keeps each regrouped field cell under one ro
 	const field = ( id: string, column: string, control = `<input id="${ id }" name="${ id }">` ) =>
 		cell( `${ id }-label`, 1, column, `<label for="${ id }">${ id }</label>` ) + cell( id, 2, column, control );
 	const row = ( cells: string ) => `<div class="row" style="display:grid;grid-auto-rows:minmax(min-content, max-content) 1fr;width:100%">${ cells }</div>`;
-	const form = ( rows: string ) => `<!doctype html><html><head><style>body{margin:0}.cols{display:flex;flex-direction:column;gap:var(--row-spacing,24px)}.row{grid-template-columns:repeat(12,minmax(0,1fr));column-gap:16px}input,textarea{display:block;width:100%;box-sizing:border-box}textarea{height:120px}</style></head><body><form id="order"><div class="cols">${ rows }</div></form></body></html>`;
+	const form = ( rows: string ) => `<!doctype html><html><head><style>body,div{margin:0}#page :where(.other)-layer{display:block}.cols{display:flex;flex-direction:column;gap:var(--row-spacing,24px)}.row{grid-template-columns:repeat(12,minmax(0,1fr));column-gap:16px}input,textarea{display:block;width:100%;box-sizing:border-box}textarea{height:120px}</style></head><body><form id="order"><div class="cols">${ rows }</div></form></body></html>`;
 	const note = '<textarea id="note" name="note"></textarea>';
 	const shared = form( row( field( 'first', '1 / span 6' ) + field( 'note', '7 / span 6', note ) ) + row( field( 'email', '1 / span 12' ) ) );
 	const stacked = form( row( field( 'first', '1 / span 12' ) ) + row( field( 'note', '1 / span 12', note ) ) + row( field( 'email', '1 / span 12' ) ) );
