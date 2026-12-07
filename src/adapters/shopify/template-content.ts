@@ -62,7 +62,7 @@ export async function enumerateShopifyProducts(sourceUrl: string, options: Param
 				const row = shopifyProductRow(product, currency);
 				if (!row) diagnostics.push({ code: 'product_row_omitted', url: `${origin}/products/${product.handle}`, reason: 'Catalog product has unrepresentable price, stock or option evidence' });
 				entries.push({ ...(row ? { product: row } : {}), permalink: `${origin}/products/${product.handle}`, slug: product.handle, kind: 'page', title: product.title,
-					contentHtml: product.body_html, published: product.published_at, updated: product.updated_at, author: product.vendor,
+					contentHtml: product.body_html, published: product.published_at, updated: product.updated_at,
 					terms: (typeof product.tags === 'string' ? product.tags.split(',') : product.tags).map((tag: string) => tag.trim()).filter(Boolean),
 					images: Array.isArray(product.images) ? product.images.flatMap((image: { src?: unknown }) => typeof image?.src === 'string' && /^https?:\/\//.test(image.src) ? [image.src] : []) : [],
 					...(prices.size === 1 ? { price: [...prices][0] } : {}),
