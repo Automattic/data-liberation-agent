@@ -4,6 +4,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import * as cheerio from 'cheerio';
 import type { Element } from 'domhandler';
 import { NODE_ID_ATTRIBUTE, type BoxTree } from './screenshot/box-tree.js';
+import { scriptlessHash } from './screenshot/scriptless-hash.js';
 import { resolvePage } from './site-includes.js';
 import { rewriteCssUrlReferences } from './srcset.js';
 import type { WebsiteInventory } from './website-inventory.js';
@@ -178,7 +179,7 @@ export function projectExportBoxTree(html: string, source: BoxTree, sourcePath: 
 		}
 	}
 	return { schema: source.schema, viewports: source.viewports, source_path: sourcePath,
-		source_hash: sha256(bytes), ...(Object.keys(includes).length ? { includes } : {}), nodes };
+		source_hash: sha256(bytes), scriptless_source_hash: scriptlessHash(bytes), ...(Object.keys(includes).length ? { includes } : {}), nodes };
 }
 
 /** Element identity independent of route-local numbering: tag plus authored `id`. */
