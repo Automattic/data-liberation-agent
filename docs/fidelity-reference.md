@@ -92,6 +92,13 @@ profile and width is recaptured instead of reused. This refreshes the affected
 profile's capture artifacts without replacing its ready reference or forcing a
 recapture of unrelated routes.
 
+A reference cell whose source document did not arrive within the navigation
+budget gets the same single slow-source retry capture navigation gets, at twice
+the budget, and records `source_navigation_slow` as a diagnostic when the retry
+delivers it. A cell still left unready by a navigation timeout holds no source
+evidence, so `--resume` recaptures that profile and re-observes its unready
+cells instead of keeping the timeout frozen.
+
 Frozen cells share one browser and preview server, but each owns a fresh browser
 context with its recorded source profile. Reports retain required-cell order,
 regardless of completion order. Cell failures remain pending while other cells

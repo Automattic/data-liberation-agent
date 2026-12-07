@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../test/browser.js';
-import { documentRedirect, isNavigationTimeout, sameRouteScriptNavigation, navigateSourceDocument, inspectSourceDocument, SOURCE_NAVIGATION_LIMITS, SourceNavigationError, storeExternalBoundary, validateExternalBoundary } from './source-navigation.js';
+import { documentRedirect, isNavigationTimeout, sameRouteScriptNavigation, navigateSourceDocument, navigateSlowSourceDocument, SLOW_SOURCE_BUDGET_FACTOR, inspectSourceDocument, SOURCE_NAVIGATION_LIMITS, SourceNavigationError, storeExternalBoundary, validateExternalBoundary } from './source-navigation.js';
 import { join } from 'node:path';
 import { SOURCE_DOCUMENT_MAX_BYTES, SOURCE_DOCUMENT_MAX_TOTAL_BYTES } from './source-document-policy.js';
 import { isRouteDrift, navigationDocumentUrl } from './screenshot/document-integrity.js';
@@ -301,6 +301,33 @@ describe.skipIf(!!process.env.SKIP_BROWSER_TESTS || !existsSync(chromium.executa
 			}
 		}
 	}, 60_000);
+	it('gives frozen source evidence the single slow-source retry when a cold document outlasts the budget', async ({ serve, newPage }) => {
+		// A cold server-rendered cache: the first request outlasts the budget,
+		// the retry is answered within the slow-source budget.
+		let requests = 0;
+		const { origin } = await serve((request, response) => {
+			response.setHeader('content-type', 'text/html');
+			if (request.url === '/never') return;
+			if (request.url === '/refused') { response.writeHead(302, {location: 'https://foreign.test/'}); response.end(); return; }
+			const delay = ++requests === 1 ? 2_000 : 1_200;
+			setTimeout(() => response.end('<h1 id="text">Cold document</h1>'), delay);
+		});
+		const page = await newPage();
+		const cold = await navigateSlowSourceDocument(page, `${origin}/privacy-policy`, {timeoutMs: 1_000});
+		expect(cold.response?.status()).toBe(200);
+		expect(await page.locator('#text').textContent()).toBe('Cold document');
+		expect(cold.slow).toMatchObject({budgetMs: 1_000, retryBudgetMs: 1_000 * SLOW_SOURCE_BUDGET_FACTOR});
+		expect(isNavigationTimeout(new Error(cold.slow!.error))).toBe(true);
+		// The retry is single and bounded: a dead document still times out.
+		const started = Date.now();
+		const never = await navigateSlowSourceDocument(page, `${origin}/never`, {timeoutMs: 1_000}).catch((error: unknown) => error);
+		expect(isNavigationTimeout(never)).toBe(true);
+		expect(Date.now() - started).toBeLessThan(1_000 * (1 + SLOW_SOURCE_BUDGET_FACTOR) + 2_000);
+		// Non-timeout outcomes are returned as they were, never retried.
+		const served = requests;
+		expect((await navigateSlowSourceDocument(page, `${origin}/refused`, {timeoutMs: 1_000})).boundary).toBeDefined();
+		expect(requests).toBe(served);
+	}, 30_000);
 	it('bounds origin admission by the navigation budget while a throttled slot is held', async ({ serve, newContext }) => {
 		const { server } = await serve((_request, response) => { response.setHeader('content-type', 'text/html'); response.end('<h1>Admitted</h1>'); });
 
