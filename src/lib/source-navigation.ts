@@ -292,7 +292,31 @@ export async function inspectSourceDocument(requestedUrl: string, acquire: (url:
  * within what remains of the same budget, and `loadIncomplete` reports a
  * delivered document whose subresources were still pending when it ran out.
  */
-export async function navigateSourceDocument(page: Page, requestedUrl: string, options: {timeoutMs?: number; publicUrlsOnly?: boolean; routeScope?: SiteRouteScope; /** Cap on the best-effort `load` wait after the document is parsed. */ loadWaitMs?: number} = {}): Promise<{response: Response | null; loadIncomplete?: true; subresourceLoss?: true; navigationUrl?: string; redirectedTo?: string; boundary?: BoundaryObservation; /** Same-route query the delivered document's script navigated to, replayed as its reload. */ scriptNavigationUrl?: string; mobileRedirects?: MobileRedirect[]}> {
+type SourceNavigationOptions = {timeoutMs?: number; publicUrlsOnly?: boolean; routeScope?: SiteRouteScope; /** Cap on the best-effort `load` wait after the document is parsed. */ loadWaitMs?: number};
+type SourceNavigationResult = {response: Response | null; loadIncomplete?: true; subresourceLoss?: true; navigationUrl?: string; redirectedTo?: string; boundary?: BoundaryObservation; /** Same-route query the delivered document's script navigated to, replayed as its reload. */ scriptNavigationUrl?: string; mobileRedirects?: MobileRedirect[]};
+
+/**
+ * Navigation for callers without their own retry loop (frozen source
+ * evidence): a document that did not arrive within the budget gets the single
+ * slow-source retry capture navigation also gives it, at
+ * `SLOW_SOURCE_BUDGET_FACTOR` times the budget. A cold server-rendered origin
+ * that capture accepted on its slow retry must not leave the reference of the
+ * same route unready. Only timeouts retry; policy and transport failures do not.
+ * `slow` reports the timed-out first attempt as evidence.
+ */
+export async function navigateSlowSourceDocument(page: Page, requestedUrl: string, options: SourceNavigationOptions = {}): Promise<SourceNavigationResult & {slow?: {budgetMs: number; retryBudgetMs: number; error: string}}> {
+	const budgetMs = options.timeoutMs ?? SOURCE_NAVIGATION_LIMITS.timeoutMs;
+	try {
+		return await navigateSourceDocument(page, requestedUrl, {...options, timeoutMs: budgetMs});
+	} catch (error) {
+		if (!isNavigationTimeout(error)) throw error; // failure-class: operational
+		const retryBudgetMs = budgetMs * SLOW_SOURCE_BUDGET_FACTOR;
+		const result = await navigateSourceDocument(page, requestedUrl, {...options, timeoutMs: retryBudgetMs});
+		return {...result, slow: {budgetMs, retryBudgetMs, error: (error as Error).message.split('\n')[0]!}};
+	}
+}
+
+export async function navigateSourceDocument(page: Page, requestedUrl: string, options: SourceNavigationOptions = {}): Promise<SourceNavigationResult> {
 	const deadline = Date.now() + (options.timeoutMs ?? SOURCE_NAVIGATION_LIMITS.timeoutMs);
 	for (let attempt = 1; ; attempt++) {
 		const before = sourceLoadInterruptions(page);

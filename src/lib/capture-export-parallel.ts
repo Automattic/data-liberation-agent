@@ -68,6 +68,9 @@ export async function precollectCapturedRoutes( options: ExportCaptureOptions ):
 		return undefined;
 	}
 	let next = 0;
+	// A route whose worker died before returning it, handed once to a surviving worker.
+	const orphaned: number[] = [];
+	const retried = new Set< number >();
 	const run = () => new Promise< void >( done => {
 		let worker: Worker;
 		try {
@@ -77,14 +80,21 @@ export async function precollectCapturedRoutes( options: ExportCaptureOptions ):
 			done();
 			return;
 		}
+		let inFlight: number | undefined;
 		const send = () => {
-			if ( next >= urls.length ) { void worker.terminate(); return; }
-			const ordinal = next++;
+			const ordinal = orphaned.shift() ?? ( next < urls.length ? next++ : undefined );
+			inFlight = ordinal;
+			if ( ordinal === undefined ) { void worker.terminate(); return; }
 			worker.postMessage( { url: urls[ ordinal ], ordinal } );
 		};
 		worker.on( 'message', ( { url, route }: { url: string; route: CollectedRoute | FailedRouteCollection } ) => { routes.set( url, route ); send(); } );
-		// A worker that dies leaves its routes to the export's inline collection.
-		worker.on( 'error', ( error: Error ) => process.stderr.write( `[export] route worker stopped: ${ error.message }\n` ) );
+		// A worker that dies hands its in-flight route to a surviving worker once
+		// (a route that kills two workers is left to the export's inline collection).
+		worker.on( 'error', ( error: Error ) => {
+			process.stderr.write( `[export] route worker stopped: ${ error.message }\n` );
+			if ( inFlight !== undefined && ! retried.has( inFlight ) ) { retried.add( inFlight ); orphaned.push( inFlight ); }
+			inFlight = undefined;
+		} );
 		worker.on( 'exit', () => done() );
 		send();
 	} );

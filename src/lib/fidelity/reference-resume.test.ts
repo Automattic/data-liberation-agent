@@ -17,4 +17,19 @@ describe( 'resumed reference collection', () => {
 		const manifest = JSON.parse( readFileSync( resumed.finalize( receipt ), 'utf8' ) ) as FidelityReference;
 		expect( manifest ).toMatchObject( { captureId: 'first', scope: { cells: [ cell ] }, entries: [ { ...entry } ] } );
 	} );
+	it( 'recaptures a resumed profile whose source document timed out before it arrived', () => {
+		const directory = mkdtempSync( join( tmpdir(), 'reference-resume-' ) );
+		const sourceUrl = 'https://example.com/';
+		const cell = ( profile: string, viewport: number ) => ( { sourceUrl, profile, viewport, state: 'baseline' } );
+		const entry = ( profile: string, viewport: number, reasons: string[] ) => ( { ...cell( profile, viewport ), viewportHeight: 900, device: profile, readiness: { ready: reasons.length === 0, reasons } } );
+		writeFileSync( join( directory, 'fidelity-reference.json' ), JSON.stringify( { schema: 'blocks-engine-capture/fidelity-reference/v1', captureId: 'first', sourceUrl,
+			scope: { cells: [ cell( 'desktop', 1440 ), cell( 'mobile', 390 ), cell( 'tablet', 768 ) ] },
+			entries: [ entry( 'desktop', 1440, [ `TimeoutError: route.fetch: Timeout 29997ms exceeded.\nCall log:\n  - GET ${ sourceUrl }` ] ), entry( 'mobile', 390, [] ), entry( 'tablet', 768, [ 'source fonts pending or failed' ] ) ] } ) );
+		const resumed = createReferenceCollector( directory, sourceUrl, [ sourceUrl ], { resume: priorFidelityReference( directory, sourceUrl ) } );
+		const html = join( directory, 'saved.html' );
+		writeFileSync( html, '<h1>Saved</h1>' );
+		expect( resumed.incompleteSavedProfile( sourceUrl, { id: 'desktop', width: 1440, height: 900 }, html ) ).toBe( true );
+		expect( resumed.incompleteSavedProfile( sourceUrl, { id: 'mobile', width: 390, height: 900 }, html ) ).toBe( false );
+		expect( resumed.incompleteSavedProfile( sourceUrl, { id: 'tablet', width: 768, height: 900 }, html ) ).toBe( false );
+	} );
 } );
