@@ -71,17 +71,51 @@ jobs:
       - run: npm run build
       - run: npx vitest run --shard=${{ matrix.shard }}/4
 
+  importer-device-scripts:
+    name: Static Site Importer device scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Automattic/static-site-importer
+          ref: main
+          path: static-site-importer
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
+        with:
+          php-version: '8.4'
+          coverage: none
+          tools: composer:v2
+      - run: npm ci --ignore-scripts
+      - run: composer install --no-interaction --prefer-dist --no-progress
+        working-directory: static-site-importer
+      - name: Check the generated scripts against the importer policy
+        shell: bash
+        run: |
+          git -C static-site-importer rev-parse HEAD
+          npx tsx .github/scripts/generate-device-pages.ts |
+            php .github/scripts/check-importer-device-scripts.php static-site-importer
+
   test:
     if: always()
-    needs: [checks, test-shard]
+    needs: [checks, test-shard, importer-device-scripts]
     runs-on: ubuntu-latest
     steps:
-      - name: Require checks and all test shards to succeed
+      - name: Require all CI jobs to succeed
         env:
           CHECKS_RESULT: ${{ needs.checks.result }}
           SHARDS_RESULT: ${{ needs.test-shard.result }}
+          IMPORTER_RESULT: ${{ needs.importer-device-scripts.result }}
         run: |
-          if [[ "$CHECKS_RESULT" != "success" || "$SHARDS_RESULT" != "success" ]]; then
-            echo "checks: $CHECKS_RESULT; test shards: $SHARDS_RESULT"
+          if [[ "$CHECKS_RESULT" != "success" || "$SHARDS_RESULT" != "success" || "$IMPORTER_RESULT" != "success" ]]; then
+            echo "checks: $CHECKS_RESULT; test shards: $SHARDS_RESULT; importer device scripts: $IMPORTER_RESULT"
             exit 1
           fi
