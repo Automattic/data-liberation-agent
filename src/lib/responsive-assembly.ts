@@ -12,6 +12,8 @@ import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
 import { RUNTIME_STATE_CLASSES } from './screenshot/initial-document.js';
 import { positionalSelectorPath } from './positional-selector.js';
 import { appendScrollDrivenAnimations } from './scroll-driven-animations.js';
+import { flatRowPlacement, withDeclaration } from './row-regroup-placement.js';
+import type { Root } from 'postcss';
 import { cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './css-scope.js';
 import { FLUID_RULES_STYLE_ATTRIBUTE } from './screenshot/fluid-capture.js';
 import { documentElementTags } from './screenshot/document-integrity.js';
@@ -487,7 +489,7 @@ export function identitySubsetMerge(
 	const islands = placeIdentityIslands( indexed, ancestry, cannotMerge );
 	if ( ! islands ) return undefined;
 	const { classAliases, retainedClassTokens, desktopClassAliases } = aliases;
-	const projection = identityProjection( { indexed, shared, switchWidth, deviceKey, defaultKey, learnedTransforms, aliases } );
+	const projection = identityProjection( { indexed, shared, switchWidth, deviceKey, defaultKey, learnedTransforms, aliases, styles: { desktop: desktopHtml, mobile: mobileHtml } } );
 	const { pairChildren, projectPair, state } = projection;
 	const { divergedRoots, deviceInlineRestores, desktopRules, mobileRules } = state;
 	// Chrome no identified component encloses (a builder's navbar) pairs from
@@ -837,6 +839,8 @@ interface IdentityProjectionOptions {
 	defaultKey?: string;
 	learnedTransforms: string[];
 	aliases: ReturnType< typeof responsiveClassAliases >;
+	/** Each capture's document, for the stylesheets its layout depends on. */
+	styles: { desktop: string; mobile: string };
 }
 
 interface IdentityProjectionState {
@@ -1095,18 +1099,75 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 	};
 	// Identical id-less row wrappers that group the same cells differently per
 	// viewport (two fields per desktop row, one per phone row) are layout, not
-	// re-parenting. The finer rows nest inside the coarser ones and each side's
-	// extra wrappers lose their box at the other side of the switch, so the
-	// cells, and the controls inside them, ship once. Device documents have no
-	// width switch: each extra wrapper keeps its box only on the device that
-	// rendered it, through the device-inline evidence the selection runtime
-	// applies, and loses it (display:contents) everywhere else.
+	// re-parenting. Where the declared styles settle it, each coarse row holds
+	// its cells directly and the finer side places them on its own row
+	// breaks. Otherwise the finer rows nest inside the coarser ones and each
+	// side's extra wrappers lose their box at the other side of the switch.
+	// Either way the cells, and the controls inside them, ship once. Device
+	// documents have no width switch: each extra wrapper keeps its box only on
+	// the device that rendered it, through the device-inline evidence the
+	// selection runtime applies, and loses it (display:contents) elsewhere.
 	const withoutBox = ( style: string | undefined ) => `${ ( style ?? '' ).trim().replace( /;+$/, '' ) }${ style?.trim() ? ';' : '' }display:contents`;
 	const boxOnly = < T extends AnyNode >( node: cheerio.Cheerio< T >, phone: boolean, className: string ) => {
 		if ( ! deviceKey ) return node.addClass( className );
 		const style = node.attr( 'style' );
 		if ( phone ) node.attr( 'style', withoutBox( style ) );
 		return node.attr( 'data-blocks-engine-capture-device-inline', JSON.stringify( { [ deviceKey ]: phone ? style ?? '' : withoutBox( style ) } ) );
+	};
+	const sheets = { desktop: undefined as Root[] | undefined, mobile: undefined as Root[] | undefined };
+	const sheetsOf = ( side: 'desktop' | 'mobile' ): Root[] => sheets[ side ] ??= styleBlocks( options.styles[ side ] ).flatMap( block => {
+		try {
+			return [ parseCss( block ) ];
+		} catch {
+			return [];
+		}
+	} );
+	// Fewer wrappers than nesting: one row per coarse row holds every cell, and
+	// the finer side places the cells where its own rows put them.
+	const flattenRows = ( desktopRows: Element[], mobileRows: Element[], desktopGroups: Element[][], mobileGroups: Element[][], coarseEnds: number[], fineEnds: number[], mobileFiner: boolean ): Array< () => void > | undefined => {
+		// Every device pairs with the unmodified default document and carries
+		// back only per-device evidence, so the default's own rows cannot merge.
+		if ( deviceKey && ! mobileFiner ) return undefined;
+		const [ $f, fineRows, fineGroups ] = mobileFiner ? [ $m, mobileRows, mobileGroups ] : [ $d, desktopRows, desktopGroups ];
+		const placement = flatRowPlacement( $f, sheetsOf( mobileFiner ? 'mobile' : 'desktop' ), fineRows, fineGroups, coarseEnds );
+		if ( ! placement ) return undefined;
+		const restores: Array< () => void > = [];
+		for ( const [ cell, style ] of placement.cellStyles ) {
+			const original = cell.attribs.style;
+			cell.attribs.style = style;
+			// The phone capture stays as captured for anything shipped per viewport.
+			if ( mobileFiner ) restores.push( () => { if ( original === undefined ) delete cell.attribs.style; else cell.attribs.style = original; } );
+		}
+		const body = $d( 'body' ).get( 0 )!;
+		let start = 0;
+		for ( const end of coarseEnds ) {
+			const begin = start;
+			const rows = mobileFiner ? [ desktopRows[ coarseEnds.indexOf( end ) ] as Element ] : desktopRows.filter( ( _row, index ) => {
+				const count = desktopGroups.slice( 0, index + 1 ).flat().length;
+				return count > start && count <= end;
+			} );
+			start = end;
+			const [ kept, ...merged ] = rows as [ Element, ...Element[] ];
+			// Captured interactions address desktop nodes by position.
+			for ( const node of merged.flatMap( row => $d( row ).find( '*' ).toArray() ) ) {
+				if ( ! node.attribs.id ) node.attribs[ 'data-blocks-engine-capture-source-selector' ] = positionalSelectorPath( node, { stop: body, prefix: 'body > ', index: 'if-repeated' } );
+			}
+			for ( const row of merged ) {
+				$d( kept ).append( $d( row ).children() );
+				$d( row ).remove();
+			}
+			if ( ! placement.autoRows || fineEnds.filter( fineEnd => fineEnd > begin && fineEnd <= end ).length < 2 ) continue;
+			const row = $d( kept );
+			if ( deviceKey ) row.attr( 'data-blocks-engine-capture-device-inline', JSON.stringify( { [ deviceKey ]: withDeclaration( row.attr( 'style' ) ?? '', 'grid-auto-rows', placement.autoRows ) } ) );
+			else {
+				const hook = `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }rows-${ createHash( 'sha256' ).update( placement.autoRows ).digest( 'hex' ).slice( 0, 12 ) }`;
+				row.addClass( hook );
+				const rule = importantRule( `.${ hook }`, `grid-auto-rows:${ placement.autoRows }` );
+				const rules = mobileFiner ? state.mobileRules : state.desktopRules;
+				if ( ! rules.includes( rule ) ) rules.push( rule );
+			}
+		}
+		return restores;
 	};
 	const regroupRows = ( desktopRows: Element[], mobileRows: Element[], path: string ): boolean => {
 		const rows = [ ...desktopRows, ...mobileRows ];
@@ -1127,6 +1188,12 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 		const mobileFiner = desktopEnds.every( end => mobileEnds.includes( end ) );
 		if ( desktopEnds.length === mobileEnds.length || ! ( mobileFiner || mobileEnds.every( end => desktopEnds.includes( end ) ) ) ) return false;
 		const [ coarseEnds, fineEnds ] = mobileFiner ? [ desktopEnds, mobileEnds ] : [ mobileEnds, desktopEnds ];
+		const flattened = flattenRows( desktopRows, mobileRows, desktopGroups, mobileGroups, coarseEnds, fineEnds, mobileFiner );
+		if ( flattened ) {
+			desktopCells.forEach( ( cell, index ) => projectPair( $d( cell ), $m( mobileCells[ index ] as Element ), `${ path }/${ index }` ) );
+			state.deviceInlineRestores.push( ...flattened );
+			return true;
+		}
 		const outer = mobileFiner ? RESPONSIVE_DESKTOP_GROUP_CLASS : RESPONSIVE_MOBILE_GROUP_CLASS;
 		const inner = mobileFiner ? RESPONSIVE_MOBILE_GROUP_CLASS : RESPONSIVE_DESKTOP_GROUP_CLASS;
 		// The phone shell takes the phone capture's node-id namespace.
