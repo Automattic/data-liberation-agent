@@ -2,7 +2,7 @@ import type { Page } from 'playwright';
 import { isIntegrityError } from '../failure-class.js';
 import { choiceGroupInteractionLosses } from '../static-dialogs.js';
 import { SkipSet, type CaptureStep } from './capture-steps.js';
-import { clearChromeMarks, learnSharedChrome, reuseSharedChrome, type ChromeReuse, type SharedChromeProbe } from './chrome-reuse.js';
+import { clearChromeMarks, learnSharedChrome, reuseSharedChrome, withoutChromeMarks, type ChromeReuse, type SharedChromeProbe } from './chrome-reuse.js';
 import { captureCollections } from './collection-capture.js';
 import { exploreComponents, popupComponents, type ComponentBaseline, type CapturedComponent } from './component-states.js';
 import { probePhoneOnlyChrome } from './device-mode-probe.js';
@@ -136,9 +136,11 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 	step( { id: 'dialogs', bound: 'probe-budget', guard: 'read-only', run: async c => {
 		c.state.skip = SkipSet.of( c.state.chrome?.skip, c.state.excluded.skip ).with( c.componentBaseline.skip );
 		const skip = c.state.skip.selector();
-		c.state.interactions = skip
+		// Reused chrome stays marked while this route probes: a panel holding it
+		// (a phone drawer around the matched nav) must not record the marks.
+		c.state.interactions = withoutChromeMarks( skip
 			? await captureTriggeredDialogs( c.page, c.url, { skip, navigationSkip: SkipSet.of( c.state.excluded.skip, c.componentBaseline.skip ).selector() ?? '' } )
-			: await captureTriggeredDialogs( c.page, c.url );
+			: await captureTriggeredDialogs( c.page, c.url ) );
 		if ( c.state.chrome?.states.length ) c.state.interactions.states.push( ...c.state.chrome.states );
 		c.state.chromeProbed.dialogs = true;
 	}, partial: c => {
@@ -181,7 +183,10 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		await dismissOverlays( c.page );
 		c.state.interactions?.states.push( ...await captureTypedSearchStates( c.page, c.state.selectableStates, { skip: SkipSet.of( c.state.excluded.skip, collectionSkip( c.state ), c.state.chrome?.skip ).selector() } ) );
 	} } ),
-	step( { id: 'shared-chrome', bound: 'probe-budget', when: c => Boolean( c.state.chrome?.skip ), run: c => clearChromeMarks( c.page ) } ),
+	step( { id: 'shared-chrome', bound: 'probe-budget', when: c => Boolean( c.state.chrome?.skip ), run: async c => {
+		await clearChromeMarks( c.page );
+		if ( c.state.interactions ) c.state.interactions = withoutChromeMarks( c.state.interactions );
+	} } ),
 	step( { id: 'shared-chrome', continuePhase: true, when: c => Boolean( c.state.interactions ), run: async c => { c.state.promoted = true; c.promote( c.state.interactions! ); } } ),
 	step( { id: 'scripted-links', guard: 'read-only', when: c => Boolean( c.scriptedLinkSignatures.length ), run: async c => {
 		const startedAt = Date.now();

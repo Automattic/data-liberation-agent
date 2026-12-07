@@ -4,7 +4,7 @@ import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import { installProbeIntrinsics } from '../browser-kit/probe-intrinsics.js';
-import { anchorChromeStates, builderChromeRoots, readChromeLandmarks, reuseSharedChrome } from './chrome-reuse.js';
+import { anchorChromeStates, builderChromeRoots, probeChromeOnPage, readChromeLandmarks, reuseSharedChrome } from './chrome-reuse.js';
 import type { CapturedDialogInteraction } from './interaction-capture.js';
 
 const skipBrowser = Boolean(process.env.SKIP_BROWSER_TESTS) || !existsSync(chromium.executablePath());
@@ -56,4 +56,27 @@ it.skipIf(skipBrowser)('reads and reuses shared chrome identically through the c
   expect(reuse.states[0]!.trigger.selector).toBe('#top-b2_open');
   expect(reusedMarks).toBeGreaterThan(0);
   expect(results[1]).toEqual(results[0]);
+}, 30_000);
+
+// A phone drawer that wraps the site nav: the nav is itself a chrome root, so
+// the entrypoint probe opens the drawer while that root is marked. The marker
+// must not reach the recorded panel, or the entry route's drawer differs from
+// the one every other route records.
+it.skipIf(skipBrowser)('records entrypoint chrome panels without the probe\'s root marker', async ({ newPage }) => {
+  const page = await newPage({ viewport: { width: 390, height: 768 } });
+  await page.route('https://chrome.test/**', route => route.fulfill({
+    contentType: 'text/html',
+    body: `<!doctype html><html><body><header><button aria-label="Open navigation menu" aria-haspopup="dialog" aria-controls="drawer">Menu</button>
+<div id="drawer" role="dialog" aria-modal="true" hidden><nav aria-label="Site"><a href="/">Home</a><a href="/blog">Blog</a></nav></div></header>
+<main><h1>Home</h1></main><script>
+document.querySelector('header button').addEventListener('click', () => { document.getElementById('drawer').hidden = false; });
+addEventListener('keydown', event => { if (event.key === 'Escape') document.getElementById('drawer').hidden = true; });
+</script></body></html>`,
+  }));
+  await page.goto('https://chrome.test/');
+  const probe = await probeChromeOnPage(page, page.url(), {});
+  const drawer = probe.evidence!.states.map(anchored => anchored.state).find(state => state.dialog?.html.includes('aria-label="Site"'));
+  expect(drawer?.status).toBe('captured');
+  expect(drawer!.dialog!.html).not.toContain('data-lib-chrome-root');
+  expect(await page.locator('[data-lib-chrome-root]').count()).toBe(0);
 }, 30_000);

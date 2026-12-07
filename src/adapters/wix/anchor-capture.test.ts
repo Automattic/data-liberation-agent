@@ -279,6 +279,54 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix runtime ancho
 		}
 	} );
 
+	// Wix's phone header: a `div[role="button"]` toggle with no disclosure
+	// state opens a dialog holding the site nav, while a video widget in the
+	// page content labels its own options button "menu".
+	it( 'opens a role="button" navigation toggle rather than an unrelated "menu" control', async ({ newPage }) => {
+
+		{
+			const page = await newPage( { viewport: { width: 390, height: 768 } } );
+			const video = '<div class="video"><button class="video-menu" aria-label="menu" onclick="this.dataset.clicks = String(Number(this.dataset.clicks || 0) + 1)">⋯</button></div>';
+			await page.route( 'https://anchor.test/**', ( route ) => route.fulfill( {
+				contentType: 'text/html',
+				body: `<style>body{margin:0}header{position:fixed;top:0;z-index:5;height:40px}#drawer{display:none;position:fixed;inset:40px 0 0;background:#fff}section{height:1000px}</style>
+					<main>${ video }<section>Top</section><section id="team-source">Team</section><section id="contact-source">Contact</section><section>End</section></main>
+					<header><div id="toggle" role="button" tabindex="0" aria-label="Open navigation menu">☰</div>
+					<div id="drawer" role="dialog" aria-modal="true"><div id="overlay"></div><nav aria-label="Site"><a href="https://anchor.test/" data-anchor="team">Team</a><a href="https://anchor.test/" data-anchor="contact">Contact</a><a href="https://anchor.test/blog">Blog</a></nav></div></header>
+					<script>
+						const drawer = document.getElementById('drawer');
+						const toggle = document.getElementById('toggle');
+						// Like Wix's animation, opening leaves inline styles on the drawer's layers.
+						const show = open => { if (open) Object.assign(document.getElementById('overlay').style, { opacity: '1', visibility: 'inherit' }); drawer.style.display = open ? 'block' : 'none'; toggle.setAttribute('aria-label', open ? 'Close navigation menu' : 'Open navigation menu'); };
+						toggle.addEventListener('click', () => show(drawer.style.display !== 'block'));
+						addEventListener('keydown', event => { if (event.key === 'Escape') show(false); });
+						drawer.addEventListener('click', event => {
+							const link = event.target.closest('a');
+							if (!link || !link.dataset.anchor) return;
+							event.preventDefault();
+							if (!event.isTrusted) return;
+							show(false);
+							window.scrollTo({top:link.dataset.anchor === 'team' ? 1000 : 2000,behavior:'instant'});
+						});
+					</script>`,
+			} ) );
+			await page.goto( 'https://anchor.test/' );
+			await capture.prepare!( page, { url: page.url(), viewport: 'mobile' } );
+			for ( const fragment of [ 'team', 'contact' ] ) {
+				const link = page.locator( `a[data-anchor="${ fragment }"]` );
+				expect( await link.getAttribute( 'data-blocks-engine-capture-anchor-unresolved' ) ).toBeNull();
+				// The same href a route without these sections records for the link.
+				expect( await link.getAttribute( 'href' ) ).toBe( `/#${ fragment }` );
+				expect( await page.locator( `#${ fragment }-source > #${ fragment }[data-blocks-engine-capture-anchor-target="${ fragment }"]` ).count() ).toBe( 1 );
+			}
+			expect( await page.locator( '.video-menu' ).getAttribute( 'data-clicks' ) ).toBeNull();
+			expect( await page.locator( '#drawer' ).evaluate( ( drawer ) => getComputedStyle( drawer ).display ) ).toBe( 'none' );
+			// The drawer is recorded as it rests, as on a route that never opened it.
+			expect( await page.locator( '#drawer' ).getAttribute( 'style' ) ).toBeNull();
+			expect( await page.locator( '#overlay' ).getAttribute( 'style' ) ).toBeNull();
+		}
+	}, 30_000 );
+
 	it( 'closes an opened menu when it contains no rendered fragment trigger', async ({ newPage }) => {
 
 		{

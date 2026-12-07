@@ -59,3 +59,45 @@ it.skipIf( ! existsSync( chromium.executablePath() ) )( 'reuses nested nav negat
 		rmSync( outputDir, { recursive: true, force: true } );
 	}
 }, 180_000 );
+
+// One desktop pipeline pass, two local pages; approximately 20 seconds.
+// The header differs per route but its drawer's nav matches the entrypoint's,
+// so each route probes the drawer in place while that nested nav is marked.
+it.skipIf( ! existsSync( chromium.executablePath() ) )( 'records a drawer around a matched nested nav without chrome-probe marks', async () => {
+	const server = createServer( ( request, response ) => {
+		if ( request.url?.includes( 'liberation-absent-' ) ) { response.writeHead( 404 ); response.end(); return; }
+		const url = new URL( request.url!, 'http://fixture' );
+		response.setHeader( 'content-type', 'text/html' );
+		response.end( `<!doctype html><style>body{font:16px Arial}#drawer{position:fixed;inset:0;background:#fff}[hidden]{display:none!important}</style>
+<header><h1>Page ${ url.pathname }</h1><button aria-haspopup="dialog" aria-controls="drawer" aria-expanded="false">Open navigation menu</button>
+<div id="drawer" role="dialog" aria-modal="true" hidden><nav aria-label="Site"><ul><li><a href="/">Home</a></li><li><a href="/two">Two</a></li></ul></nav><button class="close" aria-label="Close">×</button></div></header>
+<main><p>Content of ${ url.pathname }</p></main>
+<script>const drawer = document.getElementById('drawer'), toggle = document.querySelector('header > button');
+toggle.addEventListener('click', () => { drawer.hidden = false; toggle.setAttribute('aria-expanded', 'true'); });
+drawer.querySelector('.close').addEventListener('click', () => { drawer.hidden = true; toggle.setAttribute('aria-expanded', 'false'); });</script>` );
+	} );
+	await new Promise<void>( resolve => server.listen( 0, '127.0.0.1', resolve ) );
+	const origin = `http://127.0.0.1:${ ( server.address() as { port: number } ).port }`;
+	const parent = join( process.cwd(), '.tmp-test' );
+	mkdirSync( parent, { recursive: true } );
+	const outputDir = mkdtempSync( join( parent, 'nested-chrome-marks-' ) );
+	try {
+		const urls = [ '/', '/two' ].map( path => origin + path );
+		await captureScreenshots( {
+			urls, primaryUrl: urls[ 0 ], outputDir, concurrency: 1, settleMs: 50,
+			learnFluid: false, force: true, sharedChrome: true,
+			viewports: [ { id: 'desktop', width: 1440, height: 900 } ],
+		} );
+		const { entries } = JSON.parse( readFileSync( join( outputDir, 'screenshots/manifest.json' ), 'utf8' ) ) as { entries: Record<string, ManifestEntry> };
+		expect( entries[ urls[ 1 ]! ]!.sharedChrome ).toMatchObject( { nestedMatches: 1 } );
+		for ( const url of urls ) {
+			const drawer = entries[ url ]!.interactions!.states.find( state => state.dialog?.selector.includes( 'drawer' ) );
+			expect( drawer?.status ).toBe( 'captured' );
+			expect( drawer!.dialog!.html ).toContain( 'aria-label="Site"' );
+			expect( drawer!.dialog!.html ).not.toContain( 'data-lib-chrome-' );
+		}
+	} finally {
+		await new Promise<void>( resolve => server.close( () => resolve() ) );
+		rmSync( outputDir, { recursive: true, force: true } );
+	}
+}, 180_000 );
