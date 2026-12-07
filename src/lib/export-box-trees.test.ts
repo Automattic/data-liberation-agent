@@ -6,6 +6,7 @@ import { expect, it, vi } from 'vitest';
 import { exportFixture } from '../../test/export-fixture.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import type { BoxTree } from './screenshot/box-tree.js';
+import { scriptlessHash } from './screenshot/scriptless-hash.js';
 import { compactBoxTree, namespaceExportBoxTreeIds, projectExportBoxTree, writeExportBoxTrees, type CompactExportBoxTree, type ExportBoxTree } from './export-box-trees.js';
 import { WebsiteInventory } from './website-inventory.js';
 import { BOX_TREE_SCHEMA } from './diagnostics/schemas.js';
@@ -37,6 +38,7 @@ it('exports hash-bound evidence after script removal and export wrapping', () =>
 	expect(bytes.toString()).not.toContain('window.foo');
 	expect(tree.source_path).toBe('website/index.html');
 	expect(tree.source_hash).toBe(createHash('sha256').update(bytes).digest('hex'));
+	expect(tree.scriptless_source_hash).toBe(scriptlessHash(bytes));
 	expect(JSON.parse(readFileSync(join(outputDir, 'website/box-tree/index.json'), 'utf8')).schema).toBe('blocks-engine/box-tree/v3');
 	expect(tree.viewports).toEqual(source.viewports);
 	expect(Object.keys(tree.nodes).sort()).toEqual(['body', 'main', 'root', 'text']);

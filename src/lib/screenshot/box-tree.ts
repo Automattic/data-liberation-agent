@@ -6,6 +6,7 @@ import type { AnyNode, Element as TagElement } from 'domhandler';
 import type { Page } from 'playwright';
 import { normalizeRetainedDocument } from './retained-document.js';
 import { BOX_TREE_SCHEMA } from '../diagnostics/schemas.js';
+import { scriptlessHash } from './scriptless-hash.js';
 
 export const NODE_ID_ATTRIBUTE = 'data-blocks-engine-node-id';
 
@@ -44,6 +45,8 @@ export type BoxTree = {
 	schema: typeof BOX_TREE_SCHEMA;
 	source_path: string;
 	source_hash: string;
+	/** Blocks Engine `BoxTree::scriptlessHash()` of the bound bytes; binds after an importer strips scripts. */
+	scriptless_source_hash?: string;
 	viewports: Record<string, { width: number; height: number }>;
 	nodes: Record<string, { children: string[]; viewports: Record<string, Observation> }>;
 };
@@ -144,7 +147,7 @@ export function observeBoxTree(snapshot: Element, properties: readonly string[],
 	return { nodes };
 }
 
-type BoundTree = Omit<BoxTree, 'source_path' | 'source_hash'>;
+type BoundTree = Omit<BoxTree, 'source_path' | 'source_hash' | 'scriptless_source_hash'>;
 
 const CAPTURE_MARKER_PREFIX = 'data-blocks-engine-capture-';
 
@@ -246,7 +249,7 @@ export function settleResize({ quietMs, budgetMs }: typeof RESIZE_SETTLE): Promi
 }
 
 /** Observe extra widths immediately after serialization, keeping only stable ones. */
-export async function captureBoxTree(page: Page, html: string, viewports: BoxTree['viewports'], initial?: { name: string; nodes: BoxTree['nodes'] }, onUnproven?: (mismatch: BoxTreeMismatch) => void, onDroppedViewport?: (name: string, mismatch: BoxTreeMismatch) => void): Promise<Omit<BoxTree, 'source_path' | 'source_hash'> | undefined> {
+export async function captureBoxTree(page: Page, html: string, viewports: BoxTree['viewports'], initial?: { name: string; nodes: BoxTree['nodes'] }, onUnproven?: (mismatch: BoxTreeMismatch) => void, onDroppedViewport?: (name: string, mismatch: BoxTreeMismatch) => void): Promise<Omit<BoxTree, 'source_path' | 'source_hash' | 'scriptless_source_hash'> | undefined> {
 	const $ = cheerio.load(html);
 	const nodes: BoxTree['nodes'] = {};
 	let mismatch: BoxTreeMismatch | undefined;
@@ -330,7 +333,8 @@ export function writeBoxTree(outputDir: string, htmlPath: string, tree: Awaited<
 	if (!tree) return;
 	const source_path = relative(outputDir, htmlPath).split('\\').join('/');
 	const path = join(outputDir, 'box-tree', source_path.replace(/^html(?:-mobile)?\//, '').replace(/\.html$/, source_path.startsWith('html-mobile/') ? '.mobile.json' : '.json'));
-	const content = JSON.stringify({ ...tree, source_path, source_hash: createHash('sha256').update(readFileSync(htmlPath)).digest('hex') });
+	const bytes = readFileSync(htmlPath);
+	const content = JSON.stringify({ ...tree, source_path, source_hash: createHash('sha256').update(bytes).digest('hex'), scriptless_source_hash: scriptlessHash(bytes) });
 	if (Buffer.byteLength(content) > 32 * 1024 * 1024) return;
 	mkdirSync(dirname(path), { recursive: true });
 	writeFileSync(path, content + '\n');
@@ -343,11 +347,13 @@ export function finalizeBoxTreeHashes(outputDir: string): void {
 	for (const file of readdirSync(directory, { recursive: true, encoding: 'utf8' }).filter(file => file.endsWith('.json'))) {
 		const path = join(directory, file);
 		const previous = JSON.parse(readFileSync(path, 'utf8')) as BoxTree;
-		const html = readFileSync(join(outputDir, previous.source_path), 'utf8');
+		const bytes = readFileSync(join(outputDir, previous.source_path));
+		const html = bytes.toString('utf8');
 		const bound = bindBoxTree(html, previous);
 		if (!bound) { unlinkSync(path); continue; }
 		const tree = { ...previous, ...bound };
 		tree.source_hash = createHash('sha256').update(html).digest('hex');
+		tree.scriptless_source_hash = scriptlessHash(html);
 		writeFileSync(path, JSON.stringify(tree) + '\n');
 	}
 }

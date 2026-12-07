@@ -7,6 +7,7 @@ import { load } from 'cheerio';
 import { expect, it } from 'vitest';
 import { captureWebsite } from '../capture.js';
 import { BOX_TREE_STYLES, NODE_ID_ATTRIBUTE } from './box-tree.js';
+import { scriptlessHash } from './scriptless-hash.js';
 import { BOX_TREE_SCHEMA } from '../diagnostics/schemas.js';
 
 // One public capture (~20 seconds). Optional consumer checkout enables the actual PHP intake assertion.
@@ -50,6 +51,7 @@ it.skipIf(process.env.SKIP_BROWSER_TESTS)('publishes complete source-bound box t
 			expect(tree.schema).toBe(BOX_TREE_SCHEMA);
 			expect(tree.source_path).toBe(entry.html);
 			expect(tree.source_hash).toBe(createHash('sha256').update(html).digest('hex'));
+			expect(tree.scriptless_source_hash).toBe(scriptlessHash(html));
 			expect(receipt.reports).not.toContain(sidecar);
 			const $ = load(html);
 			const learnedStyles = $('style[data-blocks-engine-capture-fluid-rules],style[data-blocks-engine-capture-fluid-sheet-rules]').toArray();
