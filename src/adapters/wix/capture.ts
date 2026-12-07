@@ -452,7 +452,8 @@ async function openCollapsedMenu( page: Page, linkIndex: number ): Promise< bool
 		const link = document.querySelectorAll( 'a[data-blocks-engine-capture-anchor-fragment]' )[ linkIndex ];
 		const navigation = link?.closest( 'nav,[role="navigation"],[data-hook="menu-root"]' );
 		if ( ! navigation ) return -1;
-		const buttons = [ ...document.querySelectorAll< HTMLButtonElement >( 'button' ) ];
+		// Wix's phone menu toggle is a `div[role="button"]`, not a `<button>`.
+		const buttons = [ ...document.querySelectorAll< HTMLElement >( 'button,[role="button"]' ) ];
 		const visible = buttons.filter( button => window.__dlaPage.visible( button, { display: false, opacity: 'not-zero-string' } ) );
 		const disclosure = visible.find( ( button ) => {
 			if ( ! [ 'false', 'true' ].includes( button.getAttribute( 'aria-expanded' ) ?? '' ) ) return false;
@@ -463,8 +464,28 @@ async function openCollapsedMenu( page: Page, linkIndex: number ): Promise< bool
 				navigation.contains( button ) || controls.some( ( target ) => target.contains( link ) )
 			);
 		} );
-		// Older menus declare neither expanded state nor a controlled region.
-		const legacy = visible.find( ( button ) => /^\s*menu\s*$/i.test( button.getAttribute( 'aria-label' ) ?? '' ) );
+		// Older menus declare neither expanded state nor a controlled region:
+		// only a label ("Menu", "Open navigation menu") names the opener. Other
+		// widgets label their own controls "menu" too (a video player's
+		// options), so the labelled control nearest the navigation wins.
+		const depth = ( node: Node | null ) => {
+			let count = 0;
+			for ( ; node; node = node.parentNode ) count++;
+			return count;
+		};
+		const ancestors = new Set< Node >();
+		for ( let node: Node | null = navigation; node; node = node.parentNode ) ancestors.add( node );
+		// Depth of the deepest ancestor the control shares with the navigation.
+		const shared = ( button: HTMLElement ) => {
+			let node: Node | null = button;
+			while ( node && ! ancestors.has( node ) ) node = node.parentNode;
+			return depth( node );
+		};
+		const legacy = visible
+			.filter( ( button ) => /\b(?:menu|navigation)\b/i.test( button.getAttribute( 'aria-label' ) ?? '' ) )
+			.map( ( button ) => ( { button, depth: shared( button ) } ) )
+			.reduce< { button: HTMLElement; depth: number } | undefined >( ( best, candidate ) => ( ! best || candidate.depth > best.depth ? candidate : best ), undefined )
+			?.button;
 		const button = disclosure ?? legacy;
 		if ( ! button ) return -1;
 		button.setAttribute( 'data-blocks-engine-capture-anchor-opener', '' );
@@ -475,7 +496,7 @@ async function openCollapsedMenu( page: Page, linkIndex: number ): Promise< bool
 		return buttons.indexOf( button );
 	}, linkIndex );
 	if ( buttonIndex >= 0 ) {
-		const candidate = page.locator( 'button' ).nth( buttonIndex );
+		const candidate = page.locator( '[data-blocks-engine-capture-anchor-opener]' ).first();
 		try {
 			if ( await candidate.getAttribute( 'aria-expanded' ) !== 'true' ) {
 				await candidate.click( { timeout: WIX_ANCHOR_SCROLL_MAX_MILLISECONDS } );
@@ -496,13 +517,22 @@ async function openCollapsedMenu( page: Page, linkIndex: number ): Promise< bool
 	return false;
 }
 
-/** Record each element's interaction state attributes before the capture interacts with the page. */
+/** Record each element's interaction state attributes (and dialog layers' inline styles) before the capture interacts with the page. */
 export function snapshotInteractionAttributes(): void {
 	const names = [ 'data-animation-name', 'data-animation-state', 'data-open', 'data-hovered', 'data-focused' ];
 	const store = new Map< Element, Record< string, string | null > >();
 	for ( const element of document.querySelectorAll( '[data-part="menu-item"], [data-animation-name], [data-animation-state]' ) ) {
 		const values: Record< string, string | null > = {};
 		for ( const name of names ) values[ name ] = element.getAttribute( name );
+		store.set( element, values );
+	}
+	// Opening a collapsed menu to follow its links runs the drawer's open and
+	// close animations, which leave inline styles (`opacity: 1; visibility:
+	// inherit`) on its layers. Only the route whose links are same-page opens
+	// it, so the residue would set that route's header apart.
+	for ( const element of document.querySelectorAll( '[role="dialog"], [role="dialog"] *' ) ) {
+		const values = store.get( element ) ?? {};
+		values.style = element.getAttribute( 'style' );
 		store.set( element, values );
 	}
 	( window as unknown as { __dlaInteractionAttributes?: typeof store } ).__dlaInteractionAttributes = store;
@@ -513,13 +543,15 @@ export function snapshotInteractionAttributes(): void {
  * and drop the ones they added, so the page is captured at rest.
  */
 export function restoreInteractionAttributes(): void {
-	const names = [ 'data-animation-name', 'data-animation-state', 'data-open', 'data-hovered', 'data-focused' ];
 	const store = ( window as unknown as { __dlaInteractionAttributes?: Map< Element, Record< string, string | null > > } ).__dlaInteractionAttributes;
 	if ( ! store ) return;
 	for ( const [ element, values ] of store ) {
 		if ( ! element.isConnected ) continue;
-		for ( const name of names ) {
+		for ( const name of Object.keys( values ) ) {
 			const value = values[ name ];
+			// Chromium serializes a script-written inline style lazily: reading it
+			// first keeps that pending write from returning as `style=""`.
+			if ( name === 'style' ) element.getAttribute( name );
 			if ( value === null || value === undefined ) element.removeAttribute( name );
 			else element.setAttribute( name, value );
 		}
