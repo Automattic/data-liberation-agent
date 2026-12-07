@@ -16,6 +16,7 @@ import { MediaStubStore } from './resume-state/index.js';
 import { pathWithin } from './portable-assets.js';
 import { isPlatformDefaultIconLink } from './platform-default-icons.js';
 import type { CapturedResourceManifest } from './screenshot/resource-capture.js';
+import { FALLBACK_SRC_ATTRIBUTE } from './fallback-sources.js';
 
 /** Capture-owned resource identity. Export copies these bytes, never a substitute. */
 export interface AssetRecord {
@@ -202,6 +203,10 @@ export function collectAssets( documents: ImageDocuments, resolve?: ImageResolve
 			}
 			const representative = portableSrcsetRepresentative( candidates );
 			if ( values.length ) add( values, lightbox ?? representative?.url ?? values[ 0 ], url, references, lightbox ? Infinity : representative?.size ?? 0, 'image', candidates.map( candidate => candidate.url ), src );
+			// The captured source behind an adapter's replacement is its own asset:
+			// export ships it when the replacement is not acquired (fallback-sources.ts).
+			const captured = $( node ).is( 'img' ) ? $( node ).attr( FALLBACK_SRC_ATTRIBUTE ) : undefined;
+			if ( captured ) add( [ captured ], captured, url, reference( captured, kind, `image:${ _i }:fallback` ) );
 		} );
 		$( 'a[href]' ).each( ( i, node ) => {
 			const href = $( node ).attr( 'href' )!;

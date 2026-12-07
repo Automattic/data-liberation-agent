@@ -152,12 +152,30 @@ describe( 'serialized Wix image sources', () => {
 			`<wow-image id="bgImg_comp-a" data-image-info="${ background }"><img alt="hero" style="${ style }" src="${ src }" width="738" height="658"></wow-image>`;
 		const out = canonicalize( `<main>${ host( crop( 738, 658 ) ) }</main>` );
 		const frame = `https://static.wixstatic.com/media/${ media }/v1/fill/w_1920,h_1280,fp_0.50_0.50,q_90/hero.avif`;
-		expect( out ).toBe( `<main><wow-image id="bgImg_comp-a" data-image-info="${ background }"><img alt="hero" style="object-fit: cover;width: 100%;height: 100%" src="${ frame }"></wow-image></main>` );
+		expect( out ).toBe( `<main><wow-image id="bgImg_comp-a" data-image-info="${ background }"><img alt="hero" style="object-fit: cover;width: 100%;height: 100%" src="${ frame }" data-blocks-engine-capture-fallback-src="${ crop( 738, 658 ) }"></wow-image></main>` );
 		expect( canonicalize( out ) ).toBe( out );
 		// Not a centred cover of the whole box: left as captured.
 		const contained = `<main>${ host( crop( 738, 658 ), 'object-fit: contain;width: 100%;height: 100%' ) }</main>`;
 		expect( canonicalize( contained ) ).toBe( contained );
 		const offCentre = `<main>${ host( crop( 738, 658 ) ).replace( background, attr( { displayMode: 'fill', imageData: { width: 1920, height: 1280, uri: media, focalPoint: { x: 20, y: 50 } } } ) ) }</main>`;
 		expect( canonicalize( offCentre ) ).toBe( offCentre );
+	} );
+
+	// A responsive image component declares `fill` only on its image data and
+	// takes its box from the component layout. The crop captured at 1440
+	// (`w_324,h_361` of a square original) zoomed into the 390 and 768 boxes of
+	// another aspect, where Wix serves another centred crop (#2488).
+	it( 'carries a responsive image component\'s fill crop as the original\'s whole frame', () => {
+		const component = attr( { alignType: 'center', containerId: 'comp-b', encoding: 'AVIF', imageData: { name: 'Group.png', uri: media, width: 2560, height: 2560, type: 'Builder.Image', displayMode: 'fill' } } );
+		const crop = `https://static.wixstatic.com/media/${ media }/v1/fill/w_324,h_361,al_c,q_85,usm_0.66_1.00_0.01,enc_avif,quality_auto/Group%20A.png`;
+		const host = ( attributes: string ) =>
+			`<main><wow-image id="img-comp-b" data-image-info="${ component }"${ attributes } class="_wowImage"><picture><img role="presentation" alt="" style="object-fit: cover;width: 100%" src="${ crop }"></picture></wow-image></main>`;
+		const out = canonicalize( host( ' data-is-responsive="true"' ) );
+		const frame = `https://static.wixstatic.com/media/${ media }/v1/fill/w_1920,h_1920,al_c,q_85,usm_0.66_1.00_0.01/Group%20A.avif`;
+		expect( out ).toContain( `<picture><img role="presentation" alt="" style="object-fit: cover;width: 100%" src="${ frame }" data-blocks-engine-capture-fallback-src="${ crop }"></picture>` );
+		expect( canonicalize( out ) ).toBe( out );
+		// Without the responsive component layout the box may follow the image: left as captured.
+		const fixed = host( '' );
+		expect( canonicalize( fixed ) ).toBe( fixed );
 	} );
 } );
