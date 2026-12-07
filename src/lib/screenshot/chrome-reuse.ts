@@ -33,6 +33,7 @@
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { BrowserContext, BrowserContextOptions } from 'playwright';
 import { captureTriggeredDialogs } from './interaction-capture.js';
+import { canonicalizeInteractionReport } from './canonicalize-interaction-report.js';
 import { captureSelectableSetStates } from './selectable-set-capture.js';
 import { restoreTopScrollState, dismissOverlays, withEvaluateTimeout } from './page-helpers.js';
 import { CHROME_HYDRATION_LANDMARKS, CHROME_HYDRATION_TIMEOUT_MS, waitForChromePlaceholderLinks } from './chrome-hydration.js';
@@ -202,6 +203,17 @@ export async function anchorChromeStates( page: Page, landmarks: readonly Chrome
 	return anchoredChromeStates( states, fields, anchors );
 }
 
+const CHROME_MARKS = new RegExp( `\\s(?:${ CHROME_ROOT_ATTRIBUTE }|${ CHROME_REUSED_ATTRIBUTE })(?:="")?`, 'g' );
+
+/**
+ * Drop the chrome-probe marks from serialized evidence. They sit on the page
+ * only while a probe runs, so a panel recorded then (a phone drawer holding
+ * the site nav) would carry them on one route and not on another.
+ */
+export function withoutChromeMarks< T >( report: T ): T {
+	return canonicalizeInteractionReport( report, html => html.replace( CHROME_MARKS, '' ) );
+}
+
 export async function clearChromeMarks( page: Page ): Promise< void > {
 	await page.evaluate( clearChromeAttributes, [ CHROME_ROOT_ATTRIBUTE, CHROME_REUSED_ATTRIBUTE ] ).catch( orElse( undefined ) );
 }
@@ -330,6 +342,9 @@ export async function probeChromeOnPage(
 			await release();
 			await clearChromeMarks( page );
 		}
+		// The probe ran with the entrypoint's roots marked, so a panel that holds
+		// a root (a phone drawer around the site nav) serialized the marker.
+		states = withoutChromeMarks( states );
 	}
 	// Phone-only controls of a builder navbar with no landmark name their own root.
 	const builderRoots = await builderChromeRoots( page, options.additionalStates ?? [] );
