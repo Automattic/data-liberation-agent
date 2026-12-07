@@ -83,6 +83,35 @@ describe( 'device component reconciliation', () => {
 		expect( $( '[id^="card--"]' ) ).toHaveLength( 0 );
 	} );
 
+	it.each( [
+		[ 'the same marked slot', 'data-slot="story"', 'data-slot="story"', true ],
+		[ 'another marked slot', 'data-slot="story"', 'data-slot="sidebar"', false ],
+		[ 'capture bookkeeping', 'data-blocks-engine-node-id="n7"', 'data-blocks-engine-node-id="n7"', false ],
+	] )( 'projects wrapper classes only for %s', ( _label, desktopMarker, tabletMarker, collapsed ) => {
+		const story = '<section id="story"><h2>Story</h2><p><a href="/read">Read more</a></p></section>';
+		const result = reconcileDeviceDocuments( {
+			desktop: document( `<div ${ desktopMarker } class="wide">${ story }</div>` ),
+			tablet: document( `<div ${ tabletMarker } class="compact">${ story }</div>` ),
+		}, selection, () => '.compact{padding:1rem}' );
+		expect( result.reconciled.has( 'tablet' ) ).toBe( collapsed );
+		if ( collapsed ) {
+			const $ = cheerio.load( result.body );
+			expect( $( '[data-slot="story"] > #story a' ).attr( 'href' ) ).toBe( '/read' );
+			expect( $( '#story' ) ).toHaveLength( 1 );
+			expect( JSON.parse( $( '[data-slot="story"]' ).attr( 'data-blocks-engine-capture-device-class' )! ) ).toEqual( { desktop: 'wide', tablet: 'compact' } );
+		}
+	} );
+
+	it( 'keeps the native document when a restyled wrapper changes sibling position', () => {
+		const wrapper = ( classes: string ) => `<div data-slot="story" class="${ classes }"><section id="story">Story</section></div>`;
+		const sibling = '<aside id="related">Related</aside>';
+		const result = reconcileDeviceDocuments( {
+			desktop: document( wrapper( 'wide' ) + sibling ),
+			tablet: document( sibling + wrapper( 'compact' ) ),
+		}, selection );
+		expect( result.reconciled.has( 'tablet' ) ).toBe( false );
+	} );
+
 	it( 'keeps each device\'s anchor landing as its own copy of the fragment target', () => {
 		const marker = '<span id="story" data-blocks-engine-capture-anchor-target="story" data-blocks-engine-capture-anchor-source-id="SECTION" aria-hidden="true"></span>';
 		const sections = ( landing: string ) => [ 'first', 'second' ].map( id => `<section id="${ id }">${ id === landing ? marker.replace( 'SECTION', id ) : '' }<p id="${ id }-text">${ id }</p></section>` ).join( '' );

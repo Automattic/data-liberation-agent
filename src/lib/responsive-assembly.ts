@@ -57,6 +57,9 @@ import {
  * pair had a binding gate. Middle width-range documents (`portableMiddleHtml`)
  * always take the structural dual path and ship as further wrappers between the
  * mobile and desktop documents, never collapsed.
+ * For device-selected documents, a class change on an anonymous wrapper is
+ * presentation only when its source attributes, sibling slot and single-child
+ * path to a shared component agree, and the projection pairs those wrappers.
  */
 
 /**
@@ -501,6 +504,7 @@ export function identitySubsetMerge(
 		if ( mobileElement ) projectPair( $d( desktopElement ), $m( mobileElement ), id );
 	}
 	if ( state.incompatibleEntrance ) return cannotMerge( 'Viewport entrance evidence is invalid or incompatible across device documents' );
+	if ( state.unpairedRestyledWrappers.size > 0 ) return cannotMerge( 'Restyled component wrappers could not be paired' );
 	deviceInlineRestores.forEach( restore => restore() );
 	const divergedComponents = splitDivergedComponents( $d, $m, divergedRoots, desktopIds, mobileIds, deviceKey, identityOf );
 	if ( divergedComponents === undefined ) return cannotMerge( 'Divergent component anchor identity or placement cannot be preserved' );
@@ -845,6 +849,7 @@ interface IdentityProjectionOptions {
 
 interface IdentityProjectionState {
 	divergedRoots: Set< string >;
+	unpairedRestyledWrappers: Map< Element, Element >;
 	deviceInlineRestores: Array< () => void >;
 	desktopRules: string[];
 	mobileRules: string[];
@@ -855,6 +860,37 @@ interface IdentityProjectionState {
 }
 
 type IdentityWalk = ( desktop: cheerio.Cheerio< Element >, mobile: cheerio.Cheerio< Element >, path: string ) => void;
+
+/** A source marker and the same slot on a single path to a shared component
+ * prove a restyled wrapper's identity without assuming equal tags imply it. */
+function sameRestyledWrapper(
+	desktop: Element, device: Element, identityOf: ( node: Element ) => string | undefined, shared: ( id: string ) => boolean
+): boolean {
+	const sourceAttributes = ( node: Element ) => Object.entries( node.attribs ).filter( ( [ name ] ) =>
+		name !== 'class' && name !== 'style' && ! name.startsWith( 'data-blocks-engine-' )
+	).sort();
+	const attrs = sourceAttributes( desktop );
+	if ( ! attrs.some( ( [ name, value ] ) => name.startsWith( 'data-' ) && value.trim() ) ||
+		JSON.stringify( attrs ) !== JSON.stringify( sourceAttributes( device ) ) ) return false;
+	const renderedChildren = ( node: AnyNode | null ) => ( node && 'children' in node ? node.children : [] )
+		.filter( ( child ): child is Element => isElementNode( child ) && ! UNRENDERED_TAGS.has( child.tagName ) );
+	const siblings = renderedChildren( desktop.parent ), otherSiblings = renderedChildren( device.parent );
+	if ( siblings.length !== otherSiblings.length || siblings.indexOf( desktop ) !== otherSiblings.indexOf( device ) ) return false;
+	const pathToAnchor = ( wrapper: Element ): string | undefined => {
+		const path: string[] = [];
+		let node = wrapper;
+		while ( true ) {
+			const children = renderedChildren( node );
+			if ( children.length !== 1 || node.children.some( child => child.type === 'text' && child.data.trim() ) ) return undefined;
+			node = children[ 0 ]!;
+			path.push( node.tagName );
+			const id = identityOf( node );
+			if ( id ) return shared( id ) ? JSON.stringify( [ path, id ] ) : undefined;
+		}
+	};
+	const path = pathToAnchor( desktop );
+	return path !== undefined && path === pathToAnchor( device );
+}
 
 /** Build the mutually recursive presentation and child-placement walks for one merge. */
 function identityProjection( options: IdentityProjectionOptions ) {
@@ -873,26 +909,42 @@ function identityProjection( options: IdentityProjectionOptions ) {
 	// walk records the shared component it started from, and only that
 	// component ships once per viewport.
 	const divergedRoots = new Set< string >();
+	const unpairedRestyledWrappers = new Map< Element, Element >();
 	if ( deviceKey ) {
 		// A wrapper with an identity only one device renders (a desktop page
 		// transition layer) stays in the tree and keeps rendering around the
 		// shared components it wraps, so it is not a placement difference.
-		const placement = ( $: cheerio.CheerioAPI, node: Element ) => {
-			const steps: string[] = [];
+		const placement = ( node: Element ) => {
+			const steps: Element[] = [];
 			for ( let parent = node.parent; parent && isElementNode( parent ) && parent.tagName !== 'body'; parent = parent.parent ) {
 				const parentId = identityOf( parent );
 				if ( parentId && ! shared( parentId ) ) continue;
-				steps.unshift( parentId ?? `${ parent.tagName }.${ $( parent ).attr( 'class' ) ?? '' }` );
+				steps.unshift( parent );
 			}
-			return steps.join( '/' );
+			return steps;
 		};
 		for ( const [ id, node ] of desktopIds ) {
 			const other = mobileIds.get( id );
-			if ( other && placement( $d, node ) !== placement( $m, other ) ) divergedRoots.add( id );
+			if ( ! other ) continue;
+			const desktopPath = placement( node ), devicePath = placement( other );
+			const restyled: Array< [ Element, Element ] > = [];
+			const samePlacement = desktopPath.length === devicePath.length && desktopPath.every( ( step, index ) => {
+				const counterpart = devicePath[ index ]!;
+				const left = identityOf( step ), right = identityOf( counterpart );
+				if ( left || right ) return left === right;
+				if ( step.tagName !== counterpart.tagName ) return false;
+				if ( ( step.attribs.class ?? '' ) === ( counterpart.attribs.class ?? '' ) ) return true;
+				if ( ! sameRestyledWrapper( step, counterpart, identityOf, shared ) ) return false;
+				restyled.push( [ step, counterpart ] );
+				return true;
+			} );
+			if ( samePlacement ) {
+				for ( const [ step, counterpart ] of restyled ) unpairedRestyledWrappers.set( step, counterpart );
+			} else divergedRoots.add( id );
 		}
 	}
 	const state: IdentityProjectionState = {
-		divergedRoots, deviceInlineRestores: [], desktopRules: [], mobileRules: [],
+		divergedRoots, unpairedRestyledWrappers, deviceInlineRestores: [], desktopRules: [], mobileRules: [],
 		incompatibleEntrance: false, projectedElements: 0, anonymousMobileOnly: 0, hiddenDesktopOnly: 0,
 	};
 	const projectPair = identityPairProjector( options, state, ( d, m, path ) => pairChildren( d, m, path ) );
@@ -939,6 +991,7 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 			divergedRoots.add( path.split( '/' )[ 0 ] as string );
 			return;
 		}
+		if ( state.unpairedRestyledWrappers.get( d.get( 0 )! ) === m.get( 0 )! ) state.unpairedRestyledWrappers.delete( d.get( 0 )! );
 		if ( deviceKey && ( d.attr( VIEWPORT_ENTRANCE_ATTRIBUTE ) !== undefined || m.attr( VIEWPORT_ENTRANCE_ATTRIBUTE ) !== undefined ) ) {
 			const scope = defaultKey ? { left: [ defaultKey ], right: [ deviceKey ], all: [ defaultKey, deviceKey ] } : undefined;
 			const entrance = mergeViewportEntranceStates( d.attr( VIEWPORT_ENTRANCE_ATTRIBUTE ), m.attr( VIEWPORT_ENTRANCE_ATTRIBUTE ), scope );
