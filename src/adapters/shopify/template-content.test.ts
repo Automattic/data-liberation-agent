@@ -6,7 +6,7 @@ import { shopifyAdapter } from './index.js';
 import { enumerateShopifyProducts, productBodyEquivalent, productMemberDocument, productMemberShape, shopifyStructuredContent } from './template-content.js';
 
 const product = (handle: string) => ({ handle, title: `Product ${handle}`, body_html: '<p>Neutral <a href="/pages/details">description</a><img src="/body.png"></p>', vendor: 'Example vendor', tags: ['Sample'], published_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-02T00:00:00Z', images: [{ src: `https://example.com/${handle}.png` }], options: [{ name: 'Title', values: ['Default Title'] }], variants: [{ price: handle === 'one' ? '10.00' : '20.00', available: true }] });
-const entry = (handle: string) => ({ permalink: `https://example.com/products/${handle}`, slug: handle, kind: 'page' as const, title: `Product ${handle}`, contentHtml: product(handle).body_html, published: product(handle).published_at, updated: product(handle).updated_at, terms: ['Sample'], images: [`https://example.com/${handle}.png`], price: handle === 'one' ? '10.00' : '20.00' });
+const entry = (handle: string) => ({ permalink: `https://example.com/products/${handle}`, slug: handle, kind: 'page' as const, title: `Product ${handle}`, contentHtml: product(handle).body_html, published: product(handle).published_at, updated: product(handle).updated_at, author: '', terms: ['Sample'], images: [`https://example.com/${handle}.png`], price: handle === 'one' ? '10.00' : '20.00' });
 const document = `<html><head><title>Product one — Example store</title><link rel="canonical" href="/products/one"></head><body class="template-product"><main><h1>Product one</h1><div class="product__description">${entry('one').contentHtml}</div><div class="product__media"><img src="/one.png" srcset="/one.png 400w" width="400"></div><span class="price-item--regular">$10.00</span><a href="/products/one">Self</a></main></body></html>`;
 afterEach(() => vi.unstubAllGlobals());
 
@@ -29,7 +29,6 @@ describe('Shopify structured catalog', () => {
 		const result = await enumerateShopifyProducts('https://example.com/', { governors });
 		expect(result.entries.map(item => item.slug)).toEqual(['one', 'two']);
 		expect(result.entries[0]).toMatchObject({ ...entry('one'), terms: ['Sample', 'collection:samples'] });
-		expect(result.entries[0]).not.toHaveProperty('author');
 		expect(result.diagnostics).toEqual([expect.objectContaining({ code: 'product_rejected' })]);
 		expect(requests.filter(url => url === 'https://example.com/products.json?limit=250&page=1')).toHaveLength(2);
 		expect(admission).toHaveBeenCalledTimes(6);
