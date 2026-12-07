@@ -29,6 +29,7 @@ describe('Shopify structured catalog', () => {
 		const result = await enumerateShopifyProducts('https://example.com/', { governors });
 		expect(result.entries.map(item => item.slug)).toEqual(['one', 'two']);
 		expect(result.entries[0]).toMatchObject({ ...entry('one'), terms: ['Sample', 'collection:samples'] });
+		expect(result.entries[0]).not.toHaveProperty('author');
 		expect(result.diagnostics).toEqual([expect.objectContaining({ code: 'product_rejected' })]);
 		expect(requests.filter(url => url === 'https://example.com/products.json?limit=250&page=1')).toHaveLength(2);
 		expect(admission).toHaveBeenCalledTimes(6);
