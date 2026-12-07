@@ -215,10 +215,11 @@ it.each( [ 'phone', 'desktop' ] )( 'ships a form once when the %s layout splits 
 	const $ = cheerio.load( assembly.html );
 	expect( $( 'form' ) ).toHaveLength( 1 );
 	expect( $( 'input, textarea' ).toArray().map( node => $( node ).attr( 'name' ) ) ).toEqual( [ 'first', 'last', 'message' ] );
-	// Moved desktop nodes keep the capture address interactions resolve.
+	// Moved desktop nodes keep the capture address interactions resolve; the
+	// phone split moves none, its cells stay in the desktop row.
 	const source = cheerio.load( desktop );
 	const addressed = $( '[data-blocks-engine-capture-source-selector]' ).toArray();
-	expect( addressed.length ).toBeGreaterThan( 0 );
+	expect( addressed.length > 0 ).toBe( split === 'desktop' );
 	for ( const node of addressed ) {
 		expect( source( $( node ).attr( 'data-blocks-engine-capture-source-selector' )! ).text() ).toBe( $( node ).text() );
 	}
@@ -268,6 +269,40 @@ it.each( [ 'desktop', 'phone' ] )( 'ships a control once when only the %s layout
 			const expected = await box();
 			await tab.setContent( assembly.html );
 			expect( await box() ).toEqual( expected );
+		}
+	} finally {
+		await browser.close();
+	}
+} );
+
+it.each( [ 'phone', 'desktop' ] )( 'keeps each regrouped field cell under one row wrapper when the %s layout splits rows', async ( split ) => {
+	// A builder form: each row is a grid with a label track and a field track,
+	// rows stack in a flex column, and the finer layout gives each field its own row.
+	const cell = ( id: string, row: number, column: string, inner: string ) => `<div class="cell ${ id }-cell" style="grid-row:${ row } / span 1;grid-column:${ column }">${ inner }</div>`;
+	const field = ( id: string, column: string, control = `<input id="${ id }" name="${ id }">` ) =>
+		cell( `${ id }-label`, 1, column, `<label for="${ id }">${ id }</label>` ) + cell( id, 2, column, control );
+	const row = ( cells: string ) => `<div class="row" style="display:grid;grid-auto-rows:minmax(min-content, max-content) 1fr;width:100%">${ cells }</div>`;
+	const form = ( rows: string ) => `<!doctype html><html><head><style>body{margin:0}.cols{display:flex;flex-direction:column;gap:var(--row-spacing,24px)}.row{grid-template-columns:repeat(12,minmax(0,1fr));column-gap:16px}input,textarea{display:block;width:100%;box-sizing:border-box}textarea{height:120px}</style></head><body><form id="order"><div class="cols">${ rows }</div></form></body></html>`;
+	const note = '<textarea id="note" name="note"></textarea>';
+	const shared = form( row( field( 'first', '1 / span 6' ) + field( 'note', '7 / span 6', note ) ) + row( field( 'email', '1 / span 12' ) ) );
+	const stacked = form( row( field( 'first', '1 / span 12' ) ) + row( field( 'note', '1 / span 12', note ) ) + row( field( 'email', '1 / span 12' ) ) );
+	const [ desktop, mobile ] = split === 'phone' ? [ shared, stacked ] : [ stacked, shared ];
+	const assembly = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+	expect( assembly.evidence ).toMatchObject( { variants: 1, outcome: 'collapsed-identity-subset' } );
+	const $ = cheerio.load( assembly.html );
+	expect( $( 'input, textarea' ).toArray().map( node => $( node ).attr( 'name' ) ) ).toEqual( [ 'first', 'note', 'email' ] );
+	// Both captures hold every cell one row wrapper below the column stack.
+	expect( $( '.cell' ).toArray().map( node => $( node ).parent().parent().hasClass( 'cols' ) ) ).toEqual( Array( 6 ).fill( true ) );
+	const browser = await chromium.launch();
+	try {
+		const tab = await browser.newPage();
+		const boxes = ( html: string ) => tab.setContent( html ).then( () => tab.evaluate( () => Array.from( document.querySelectorAll( '.cell' ), node => {
+			const box = node.getBoundingClientRect();
+			return [ node.classList[ 1 ], Math.round( box.left ), Math.round( box.top ), Math.round( box.width ), Math.round( box.height ) ].join( ' ' );
+		} ) ) );
+		for ( const [ width, source ] of [ [ 1440, desktop ], [ 390, mobile ] ] as const ) {
+			await tab.setViewportSize( { width, height: 900 } );
+			expect( await boxes( assembly.html ), `${ width }px` ).toEqual( await boxes( source ) );
 		}
 	} finally {
 		await browser.close();

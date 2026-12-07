@@ -244,6 +244,32 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'portable source-o
 		}
 	} );
 
+	it( 'keeps each field cell under one row wrapper when the phone document splits a row', async ( { newPage } ) => {
+		const cell = ( id: string, row: number, column: string, inner: string ) => `<div class="cell ${ id }-cell" style="grid-row:${ row } / span 1;grid-column:${ column }">${ inner }</div>`;
+		const field = ( id: string, column: string, control = `<input id="${ id }" name="${ id }">` ) =>
+			cell( `${ id }-label`, 1, column, `<label for="${ id }">${ id }</label>` ) + cell( id, 2, column, control );
+		const row = ( cells: string ) => `<div class="row" style="display:grid;grid-auto-rows:minmax(min-content, max-content) 1fr;width:100%">${ cells }</div>`;
+		const form = ( rows: string ) => `<!doctype html><html><head><meta name="viewport" content="width=device-width"><style>body{margin:0}.cols{display:flex;flex-direction:column;gap:var(--row-spacing,24px)}.row{grid-template-columns:repeat(12,minmax(0,1fr));column-gap:16px}input,textarea{display:block;width:100%;box-sizing:border-box}textarea{height:120px}</style></head><body><main id="contact"><form id="order"><div class="cols">${ rows }</div></form></main></body></html>`;
+		const note = '<textarea id="note" name="note"></textarea>';
+		const desktop = form( row( field( 'first', '1 / span 6' ) + field( 'note', '7 / span 6', note ) ) + row( field( 'email', '1 / span 12' ) ) );
+		const mobile = form( row( field( 'first', '1 / span 12' ) ) + row( field( 'note', '1 / span 12', note ) ) + row( field( 'email', '1 / span 12' ) ) );
+		const assembly = assembleDeviceDocuments( { desktop, mobile }, { ...selection, documents: [ 'desktop', 'mobile' ], rules: [ { userAgent: 'iPhone', document: 'mobile' } ] } );
+		expect( assembly.evidence?.devices.mobile ).toMatchObject( { outcome: 'collapsed-identity-subset', divergedComponents: 0 } );
+		const $ = cheerio.load( assembly.html );
+		expect( $( 'input, textarea' ).toArray().map( node => $( node ).attr( 'name' ) ) ).toEqual( [ 'first', 'note', 'email' ] );
+		expect( $( '.cell' ).toArray().map( node => $( node ).parent().parent().hasClass( 'cols' ) ) ).toEqual( Array( 6 ).fill( true ) );
+		const html = installDeviceSelection( assembly.html, assembly );
+		for ( const [ userAgent, width, source ] of [ [ 'NeutralDesktop', 1440, desktop ], [ 'Neutral iPhone', 390, mobile ] ] as const ) {
+			const page = await newPage( { userAgent, viewport: { width, height: 900 } } );
+			const boxes = ( content: string ) => page.setContent( content ).then( () => page.evaluate( () => Array.from( document.querySelectorAll( '.cell' ), node => {
+				const box = node.getBoundingClientRect();
+				return [ node.classList[ 1 ], Math.round( box.left ), Math.round( box.top ), Math.round( box.width ), Math.round( box.height ) ].join( ' ' );
+			} ) ) );
+			expect( await boxes( html ), userAgent ).toEqual( await boxes( source ) );
+			await page.close();
+		}
+	} );
+
 	it( 'activates shared and device-only styles once for each selected identity', async ({ newPage }) => {
 		const assembly = assembleDeviceDocuments( {
 			desktop: sharedDocument( '.card{border-top:1px solid blue}' ), mobile: sharedDocument( '.card{border-top:2px solid blue}' ), tablet: sharedDocument( '.card{border-top:3px solid blue}' ),
