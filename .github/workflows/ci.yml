@@ -95,7 +95,7 @@ jobs:
           coverage: none
           tools: composer:v2
       - run: npm ci --ignore-scripts
-      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: composer install --no-interaction --prefer-dist --no-progress --no-scripts --no-plugins --no-dev
         working-directory: static-site-importer
       - name: Check the generated scripts against the importer policy
         shell: bash
