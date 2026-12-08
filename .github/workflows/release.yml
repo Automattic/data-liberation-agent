@@ -16,7 +16,10 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Measured worst case (#2533): ~12.5 min uncached browser install, ~1 min
+    # package tests and ~22.5 min unit tests, about 38 min with setup. Step
+    # timeouts below name the step that ran out before this job limit does.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
         with:
@@ -30,10 +33,32 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci --ignore-scripts
-      - run: npx playwright install --with-deps chromium
+      - name: Resolve installed Playwright version
+        id: playwright
+        run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browser
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+      - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 20
+        run: npx playwright install chromium
+      # System libraries come from a slow apt mirror (up to 12.5 min, #2533).
+      # The runner image already carries what Chromium needs (see ci.yml), so
+      # they are only refreshed alongside a fresh browser download.
+      - name: Install Playwright system dependencies
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 20
+        run: npx playwright install-deps chromium
       - run: npm run build
+        timeout-minutes: 10
       - run: npm run test:package
+        timeout-minutes: 10
       - run: npm test
+        timeout-minutes: 35
 
       - name: Commit verified plugin bundles
         id: bundles
