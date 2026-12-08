@@ -388,10 +388,15 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 	} };
 }
 
+/**
+ * Probe the page's popup triggers. Each completed outcome is appended to
+ * `options.states` as soon as it is recorded, so a caller whose probe budget
+ * expires mid-probe keeps the outcomes already observed.
+ */
 export async function captureTriggeredDialogs(
 	page: Page,
 	sourceUrl: string,
-	options: { skip?: string; navigationSkip?: string } = {}
+	options: { skip?: string; navigationSkip?: string; states?: CapturedDialogInteraction[] } = {}
 ): Promise< InteractionStatesReport > {
 	await ensurePageHelpers(page);
 	const viewport = page.viewportSize() ?? { width: 0, height: 0 };
@@ -554,7 +559,7 @@ export async function captureTriggeredDialogs(
 	// Observe one equivalent wait window without activation, not once per button.
 	// Autoplay and other independent changes are not evidence of a popup opening.
 	if ( triggers.length ) await observeSpontaneousPanelChanges( page );
-	const states: CapturedDialogInteraction[] = [];
+	const states: CapturedDialogInteraction[] = options.states ?? [];
 	const restingPanels: Array< { candidate: number; settle: ( inline: boolean ) => void } > = [];
 	// Keep navigation defaults suppressed for the complete popup probe transaction,
 	// including Escape/close-trigger restoration clicks. Source click handlers

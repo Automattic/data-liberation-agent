@@ -3,7 +3,9 @@ import type { ProfileDiagnostic } from './manifest-queue.js';
 import { orElse } from '../failure-class.js';
 
 /** All post-baseline probes share this allocation; most route time remains for
- * baseline capture, other profiles, recording and resource cleanup. A timeout
+ * baseline capture, other profiles, recording and resource cleanup. Each phase
+ * may spend its own allotment (by default a tenth of the route deadline, at
+ * most 30s; a step may claim a larger one) within the shared window. A timeout
  * closes the probe page: racing alone would leave browser evaluations driving
  * the source and mutating evidence after the phase returned. */
 export function createPhaseBudget( page: Page, routeDeadlineMs: number, diagnostic: ( value: ProfileDiagnostic ) => void, overrun: ( ms: number ) => void = () => {} ) {
@@ -13,16 +15,16 @@ export function createPhaseBudget( page: Page, routeDeadlineMs: number, diagnost
 	let expired = false;
 	return {
 		expired: () => expired,
-		async run<T>( phase: string, drive: () => Promise<T>, partial: T ): Promise<T> {
+		async run<T>( phase: string, drive: () => Promise<T>, partial: T, allotmentMs = ms ): Promise<T> {
 			if ( expired ) return partial;
 			const started = Date.now();
-			const remaining = Math.max( 0, Math.min( ms - ( spent.get( phase ) ?? 0 ), end - started ) );
+			const remaining = Math.max( 0, Math.min( allotmentMs - ( spent.get( phase ) ?? 0 ), end - started ) );
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			const timeout = new Promise<T>( resolve => {
 				timer = setTimeout( () => {
 					expired = true;
 					overrun( Date.now() - started );
-					diagnostic( { code: 'interaction_phase_budget_exceeded', reason: `${ phase } exceeded ${ ms }ms; partial interaction evidence retained; remaining probes skipped` } );
+					diagnostic( { code: 'interaction_phase_budget_exceeded', reason: `${ phase } exceeded ${ allotmentMs }ms; partial interaction evidence retained; remaining probes skipped` } );
 					void page.close( { runBeforeUnload: false } ).catch( orElse( undefined ) );
 					resolve( partial );
 				}, remaining );
