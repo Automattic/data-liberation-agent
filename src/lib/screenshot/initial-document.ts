@@ -2,6 +2,7 @@ import * as cheerio from 'cheerio';
 import type { Element as CheerioElement } from 'domhandler';
 import postcss from 'postcss';
 import type { Page } from 'playwright';
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import { isStackingArtifact } from './document-integrity.js';
 import { RUNTIME_SHEET_PRUNED_ATTRIBUTE } from './fluid-runtime-sheets.js';
 import { WIDTH_CLASSES_ATTRIBUTE, projectViewportClassRules } from './viewport-class-states.js';
@@ -11,10 +12,19 @@ export const RUNTIME_STATE_CLASSES = 'data-blocks-engine-capture-runtime-state-c
 
 export const INITIAL_SCROLL_CLASS_ATTRIBUTE = 'data-blocks-engine-capture-initial-scroll-class';
 
-type InitialClassState = { __dlaInitialScrollBody?: HTMLElement; __dlaInitialClasses?: WeakMap<Element, string | null> };
+/**
+ * Viewport-anchored chrome in view at load: fixed or sticky elements, and
+ * their descendants, visible inside the load viewport before any scrolling.
+ * Scroll can move it out of view and back; no control opens it. Read only at
+ * the viewport width it was recorded at.
+ */
+interface InitialAnchoredChrome { width: number; elements: WeakSet<Element> }
+
+type InitialClassState = { __dlaInitialScrollBody?: HTMLElement; __dlaInitialClasses?: WeakMap<Element, string | null>; __dlaInitialAnchoredChrome?: InitialAnchoredChrome };
 
 /** Record before any scrolling; subsequent initial-document marking must not overwrite it. */
 export async function markInitialScrollClasses(page: Page): Promise<void> {
+	await ensurePageHelpers(page);
 	await page.evaluate(attribute => {
 		// The baseline and fluid passes both mark the document. Scan once per
 		// body, even when no positioned elements exist; later scroll poses are
@@ -24,12 +34,20 @@ export async function markInitialScrollClasses(page: Page): Promise<void> {
 		if (state.__dlaInitialScrollBody === document.body) return;
 		state.__dlaInitialScrollBody = document.body;
 		const classes = state.__dlaInitialClasses = new WeakMap();
+		const anchored = new WeakSet<Element>();
+		const chrome = (state.__dlaInitialAnchoredChrome = { width: window.innerWidth, elements: new WeakSet() }).elements;
 		for (const node of document.querySelectorAll('html,body,body *')) {
 			const initial = node.getAttribute('class');
 			classes.set(node, initial);
-			if (node === document.documentElement || node.hasAttribute(attribute)) continue;
+			if (node === document.documentElement) continue;
 			const position = getComputedStyle(node).position;
-			if (position === 'fixed' || position === 'sticky') node.setAttribute(attribute, JSON.stringify(initial));
+			const fixed = position === 'fixed' || position === 'sticky';
+			// A fixed body is a scroll lock, not chrome.
+			if (node !== document.body && (fixed || anchored.has(node.parentElement!))) {
+				anchored.add(node);
+				if (window.__dlaPage.visible(node, { opacity: 'ancestors', geometry: 'viewport-overlap' })) chrome.add(node);
+			}
+			if (!node.hasAttribute(attribute) && fixed) node.setAttribute(attribute, JSON.stringify(initial));
 		}
 	}, INITIAL_SCROLL_CLASS_ATTRIBUTE);
 }
