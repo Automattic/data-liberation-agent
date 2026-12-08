@@ -76,6 +76,43 @@ export function isAbsentDocumentRender( html: string ): boolean {
 	return hasAbsentDocumentHeading;
 }
 
+/** Owner-readable outcome for an entry that shows visitors only a sign-in prompt. */
+export const SIGN_IN_GATE_FAILURE = 'This address shows visitors a sign-in page, so its content can\'t be copied. Make it public (publish or share it) and import its public address.';
+
+const SITE_CHROME = 'header, footer, nav, [role="banner"], [role="navigation"], [role="contentinfo"]';
+
+/**
+ * A rendered document that is only a sign-in prompt for itself: thin (no
+ * content root, body text within the absent-document ceiling) and offering,
+ * outside site chrome, a same-origin link whose query carries this document's
+ * own path as its return target (`/login?returnTo=%2Fartifact%2Fabc`).
+ *
+ * Structural like `isAbsentDocumentRender`: no sign-in wording or vendor is
+ * matched. A page with real content beside a header "Log in" link that
+ * carries a return parameter has a content root or more text, and its link
+ * sits in chrome, so it is never matched.
+ */
+export function isSignInGateRender( html: string, documentUrl: string ): boolean {
+	const $ = cheerio.load( html );
+	$( 'script, style, noscript, template' ).remove();
+	if ( $( 'main, [role="main"], article' ).length ) return false;
+	const bodyText = $( 'body' ).text().replace( /\s+/g, ' ' ).trim();
+	if ( bodyText.length > ABSENT_DOCUMENT_MAX_BODY_TEXT_LENGTH ) return false;
+	const self = new URL( documentUrl );
+	const ownPath = ( url: URL ) => normalizeRoute( url.href ) === normalizeRoute( self.href );
+	return $( 'a[href]' ).toArray().some( ( element ) => {
+		if ( $( element ).closest( SITE_CHROME ).length ) return false;
+		let link: URL;
+		try { link = new URL( $( element ).attr( 'href' ) ?? '', self ); } catch { return false; }
+		if ( link.origin !== self.origin || ownPath( link ) ) return false;
+		return [ ...link.searchParams.values() ].some( ( value ) => {
+			// Only a path or an absolute URL names a return target; a bare token does not.
+			if ( ! value.startsWith( '/' ) && ! /^https?:\/\//i.test( value ) ) return false;
+			try { return ownPath( new URL( value, self ) ); } catch { return false; }
+		} );
+	} );
+}
+
 /** Content-only signature: landmarks are shared chrome, not route evidence.
  * Ignore machinery and the requested slug, but retain media/control identity so
  * equally short pages with different non-text content do not become matches. */

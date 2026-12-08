@@ -228,6 +228,7 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		rootClassEvidence: evidence.rootClassEvidence,
 		routeMotion: evidence.routeMotion,
 		requireNonEmptyDocument: linked,
+		refuseSignInGate: ! linked,
 		absentDocument: linked ? absentDocumentProbe( run, url, attempt ) : undefined,
 		routeDeadlineMs,
 		routeRemainingMs: () => routeDeadlineMs ? Math.max( 1, routeDeadlineMs - ( Date.now() - startedAt ) ) : 600_000,

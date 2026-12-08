@@ -3,6 +3,7 @@ import {
 	isAbsentDocumentError,
 	isAbsentDocumentRender,
 	isEmptyDocumentRender,
+	isSignInGateRender,
 	nonHtmlDocumentError,
 } from './absent-document.js';
 
@@ -124,5 +125,22 @@ describe( 'nonHtmlDocumentError', () => {
 		expect( nonHtmlDocumentError( 'text/html; charset=utf-8' ) ).toBeUndefined();
 		expect( nonHtmlDocumentError( 'application/xhtml+xml' ) ).toBeUndefined();
 		expect( nonHtmlDocumentError( undefined ) ).toBeUndefined();
+	} );
+} );
+
+describe( 'isSignInGateRender', () => {
+	const entry = 'https://app.example/artifact/abc';
+	const prompt = ( link: string ) => `<html><body><div id="root"><h2>Sign in to view this page</h2><a href="${ link }">Sign in</a></div></body></html>`;
+	const content = '<main><h1>Field notes</h1><p>Real paragraphs of published content.</p><p>More of it.</p></main>';
+	it.each( [
+		[ 'a thin prompt linking to sign-in with its own path as return target (#2513)', prompt( '/login?returnTo=%2Fartifact%2Fabc%3Fask%3Dreturn' ), true ],
+		[ 'an absolute same-origin return target', prompt( '/login?next=https%3A%2F%2Fapp.example%2Fartifact%2Fabc%2F' ), true ],
+		[ 'real content beside a header sign-in link with a return parameter', `<html><body><header><a href="/login?returnTo=%2Fartifact%2Fabc">Log in</a></header>${ content }</body></html>`, false ],
+		[ 'a thin page whose only return link is in its header', '<html><body><header><a href="/login?returnTo=%2Fartifact%2Fabc">Log in</a></header><h1>Coming soon</h1></body></html>', false ],
+		[ 'a return target naming another path', prompt( '/login?returnTo=%2Fartifact%2Fother' ), false ],
+		[ 'a cross-origin sign-in link', prompt( 'https://auth.example/login?returnTo=%2Fartifact%2Fabc' ), false ],
+		[ 'a bare token parameter', prompt( '/login?ref=abc' ), false ],
+	] )( '%s', ( _name, html, expected ) => {
+		expect( isSignInGateRender( html, entry ) ).toBe( expected );
 	} );
 } );

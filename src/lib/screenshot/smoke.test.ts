@@ -149,6 +149,40 @@ describe.skipIf(process.env.SKIP_BROWSER_TESTS)('screenshot smoke (real Chromium
       rmSync(outputDir, { recursive: true, force: true });
     }
   }, 60_000);
+  // #2513: an entry rendering only a sign-in prompt for itself is refused; the
+  // same return-to-me link in a header beside real content is not (~4s total).
+  const signInPrompt = `<h2>Sign in to view this page</h2><a href="/login?returnTo=' + encodeURIComponent(location.pathname) + '">Sign in</a>`;
+  const publicPage = `<header><a href="/login?returnTo=' + encodeURIComponent(location.pathname) + '">Log in</a></header><main><h1>Field notes</h1><p>Published paragraphs a visitor can read.</p><p>More of them.</p></main>`;
+  it.each([
+    ['refuses an entry that only shows a sign-in prompt', signInPrompt, 0],
+    ['captures real content beside a header sign-in link', publicPage, 1],
+  ])('%s', async (_name, body, captured) => {
+    mkdirSync(TMP_ROOT, { recursive: true });
+    const source = createServer((req, res) => {
+      if (!req.url?.startsWith('/artifact/abc')) { res.writeHead(403); res.end(); return; }
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end(`<!doctype html><html><head><title>Sign in</title></head><body><div id="root"></div><script>document.getElementById('root').innerHTML = '${body}';</script></body></html>`);
+    });
+    await new Promise<void>((r) => source.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${(source.address() as { port: number }).port}/artifact/abc`;
+    const outputDir = mkdtempSync(join(TMP_ROOT, 'sign-in-gate-'));
+    try {
+      const result = await captureScreenshots({
+        urls: [url], outputDir, concurrency: 1,
+        viewports: [{ id: 'desktop', width: 1440, height: 900 }],
+      });
+      expect(result.captured).toBe(captured);
+      const manifest = JSON.parse(readFileSync(join(outputDir, 'screenshots', 'manifest.json'), 'utf8'));
+      expect(Boolean(manifest.entries[url]?.html)).toBe(captured === 1);
+      const failuresPath = join(outputDir, 'screenshots', 'failures.json');
+      const failures = existsSync(failuresPath) ? JSON.parse(readFileSync(failuresPath, 'utf8')) as Array<{ error: string }> : [];
+      expect(failures.some(({ error }) => error.startsWith('This address shows visitors a sign-in page'))).toBe(captured === 0);
+    } finally {
+      await new Promise<void>((r) => source.close(() => r()));
+      rmSync(outputDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   // Two timings cover initial navigation and the later baseline lock (~5s total).
   it.each([0, 1500])('refuses a loader navigating to another site after %ims', async (delay) => {
     mkdirSync(TMP_ROOT, { recursive: true });
