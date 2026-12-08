@@ -6,6 +6,8 @@ import { isSourcePromotion } from './source-cleanup.js';
 import { portableFormAction } from './url/form-action.js';
 import { portableVisualIframeWidth } from './visual-iframe-geometry.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
+import type { PaintedNodes } from './painted-box-evidence.js';
+import type { AnyNode } from 'domhandler';
 import { RUNTIME_OWNED_REGIONS_SCHEMA } from './diagnostics/schemas.js';
 import type { DiagnosticCode } from './diagnostics/codes.js';
 
@@ -69,7 +71,12 @@ const HUBSPOT_FORM_HOSTS = new Map( [
 	[ 'eu1', 'js-eu1.hsforms.net' ],
 ] );
 
-export function renderedHtml( html: string ): string {
+/**
+ * `painted` answers, by capture node id, whether the box tree measured a
+ * visible painted box (painted-box-evidence.ts). Measured paint outranks the
+ * empty-scaffolding guess below; without it the guess decides alone.
+ */
+export function renderedHtml( html: string, painted?: PaintedNodes ): string {
 	const $ = ownDocument( html.replace( /<noscript\b[^>]*>[\s\S]*?<\/noscript\s*>/gi, '' ) );
 	$( 'img[src],img[srcset]' ).each( ( _index, element ) => {
 		const node = $( element );
@@ -129,6 +136,7 @@ export function renderedHtml( html: string ): string {
 		}
 		node.remove();
 	} );
+	const measuredLayers = new Set< AnyNode >();
 	$( 'div,section,aside,footer' ).each( ( _index, element ) => {
 		const node = $( element );
 		const rendered = node.clone();
@@ -141,6 +149,7 @@ export function renderedHtml( html: string ): string {
 		)
 			return;
 		if ( node.parents( 'main,article' ).length > 0 ) return;
+		if ( measuredLayers.size && node.parents().toArray().some( ( parent ) => measuredLayers.has( parent ) ) ) return;
 		const style = node.attr( 'style' ) ?? '';
 		const idAndClass = `${ node.attr( 'id' ) ?? '' } ${ node.attr( 'class' ) ?? '' }`;
 		// A site footer is authored page structure, not runtime scaffolding, and
@@ -160,12 +169,20 @@ export function renderedHtml( html: string ): string {
 					! /^(?:has|is)-/i.test( token ) &&
 					/(?:account.*app|app.*account|footer|modal|mount|portal|popup|toast)/i.test( token )
 			);
-		if (
-			/(?:^|;)\s*(?:position\s*:\s*(?:fixed|absolute)|bottom\s*:)/i.test( style ) ||
-			( ! isContentInfoLandmark && namesScaffoldingRole )
-		) {
-			node.remove();
+		const detached = /(?:^|;)\s*(?:position\s*:\s*(?:fixed|absolute)|bottom\s*:)/i.test( style );
+		if ( ! detached && ( isContentInfoLandmark || ! namesScaffoldingRole ) ) return;
+		// An empty box the capture measured painting, or holding a box that
+		// does (a builder's background layer named for the footer it colours),
+		// was on screen: keep it and everything inside it, whatever its name
+		// or inline style suggests.
+		if ( painted && [ element, ...node.find( `[${ NODE_ID_ATTRIBUTE }]` ).toArray() ].some( ( candidate ) => {
+			const id = $( candidate ).attr( NODE_ID_ATTRIBUTE );
+			return id !== undefined && painted( id );
+		} ) ) {
+			measuredLayers.add( element );
+			return;
 		}
+		node.remove();
 	} );
 	const allLinks = $( 'body a[href]' )
 		.map( ( _index, link ) => $( link ).attr( 'href' ) ?? '' )

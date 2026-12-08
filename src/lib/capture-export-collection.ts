@@ -43,6 +43,7 @@ import { decideResponsiveStrategy } from './responsive-strategy/decisions.js';
 import { withoutPlatformDefaultIcons } from './platform-default-icons.js';
 import { structuredContentIndex } from './content-index.js';
 import { normalizedDeclarativeFormEmbeds, renderedHtml, safeCapturedPageHtml } from './captured-page-html.js';
+import { capturedPaintedNodes, type PaintedNodes } from './painted-box-evidence.js';
 import { INTERACTION_STATES_SCHEMA, LEGACY_INTERACTION_STATES_SCHEMA, SCROLL_STATES_SCHEMA } from './diagnostics/schemas.js';
 import type { DiagnosticCode } from './diagnostics/codes.js';
 
@@ -461,10 +462,16 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 	if (rawMobileHtml !== undefined) rawMobileHtml = withoutPlatformDefaultIcons(resolveDocumentReferences(rawMobileHtml, entry.documents?.mobile?.url ?? url, entry.documents?.mobile?.baseUrl, documentReferences), entry.documents?.mobile?.url ?? url);
 	if (rawMobileHtml !== undefined) rawMobileHtml = lowerScriptedLinks(rawMobileHtml, entry.scriptedLinks?.mobile);
 	const sourceDocuments: Record<string, string> = { desktop: rawDesktopHtml, ...( rawMobileHtml === undefined ? {} : { mobile: rawMobileHtml } ) };
+	// Each document's measured paint, from the box tree bound to its captured file.
+	const paintedNodes: Record<string, PaintedNodes> = {
+		desktop: capturedPaintedNodes( outputDir, capturedHtmlPath ),
+		...( rawMobileHtml === undefined ? {} : { mobile: capturedPaintedNodes( outputDir, mobileHtmlPath ) } ),
+	};
 	for ( const [ key, profile ] of Object.entries( entry.profiles ?? {} ) ) {
 		if ( key === 'desktop' || key === 'mobile' || ! profile.html ) continue;
 		const path = resolve( outputDir, profile.html );
 		if ( ! pathWithin( outputDir, path ) || ! existsSync( path ) ) throw new IntegrityError( `Device document is missing or outside capture: ${ key }` );
+		paintedNodes[ key ] = capturedPaintedNodes( outputDir, path );
 		const documentUrl = entry.documents?.[ key ];
 		sourceDocuments[ key ] = lowerScriptedLinks( withoutPlatformDefaultIcons( resolveDocumentReferences( readFileSync( path, 'utf8' ), documentUrl?.url ?? url, documentUrl?.baseUrl, documentReferences ), documentUrl?.url ?? url ), entry.scriptedLinks?.[ key ] );
 	}
@@ -515,19 +522,19 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 	// result per exact input within this route, without retaining parser trees
 	// or carrying document state into the next route.
 	const normalizedDocuments = new Map< string, string >();
-	const portableDocument = ( html: string ): string => {
+	const portableDocument = ( html: string, painted: PaintedNodes | undefined ): string => {
 		let normalized = normalizedDocuments.get( html );
 		if ( normalized === undefined ) {
-			normalized = normalizedDeclarativeFormEmbeds( renderedHtml( html ) );
+			normalized = normalizedDeclarativeFormEmbeds( renderedHtml( html, painted ) );
 			normalizedDocuments.set( html, normalized );
 		}
 		return normalized;
 	};
-	const desktopHtml = portableDocument( rawDesktopHtml );
+	const desktopHtml = portableDocument( rawDesktopHtml, paintedNodes.desktop );
 	const mobileHtml =
 		rawMobileHtml === undefined
 			? undefined
-			: portableDocument( rawMobileHtml );
+			: portableDocument( rawMobileHtml, paintedNodes.mobile );
 	const readCapturedStylesheet = ( href: string ): string | undefined => {
 		let resource;
 		try { resource = resourceManifest.resources[ new URL( href, url ).href ]; } catch { return undefined; }
@@ -539,7 +546,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		result.diagnostics.push( { code: 'stylesheet_unparseable', url, reason, unit: 'stylesheet', severity: 'warning' } );
 	};
 	const deviceAssembly = selection?.kind === 'device' ? assembleDeviceDocuments(
-		Object.fromEntries( Object.entries( sourceDocuments ).map( ( [ key, html ] ) => [ key, portableDocument( html ) ] ) ), selection, onUnparseableStylesheet, readCapturedStylesheet
+		Object.fromEntries( Object.entries( sourceDocuments ).map( ( [ key, html ] ) => [ key, portableDocument( html, paintedNodes[ key ] ) ] ) ), selection, onUnparseableStylesheet, readCapturedStylesheet
 	) : undefined;
 	if ( deviceAssembly ) {
 		result.deviceSelections.push( { url, id: deviceAssembly.selection.id, documents: deviceAssembly.selection.documents, missing: deviceAssembly.missing, evidence: deviceAssembly.selection.evidence } );
@@ -556,7 +563,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		portableMobileHtml: mobileHtml,
 		switchWidth: detectedFloor,
 		...( rawMiddleHtml === undefined || middle?.maxWidth === undefined ? {} : {
-			portableMiddleHtml: [ { html: portableDocument( rawMiddleHtml ), minWidth: middle.minWidth, maxWidth: middle.maxWidth } ],
+			portableMiddleHtml: [ { html: portableDocument( rawMiddleHtml, paintedNodes[ MIDDLE_PROFILE_ID ] ), minWidth: middle.minWidth, maxWidth: middle.maxWidth } ],
 		} ),
 		onUnparseableStylesheet,
 	} );
@@ -581,8 +588,9 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		const aliases = new Map( [ ...moved ].filter( ( [ , scope ] ) => scope === MOBILE_DOCUMENT_CLASS ).map( ( [ token ] ) => [ token, `data-blocks-engine-capture-responsive-class-${ createHash( 'sha256' ).update( token ).digest( 'hex' ).slice( 0, 12 ) }` ] ) );
 		if ( moved.size ) result.collapsedProjection = [ JSON.stringify( [ ...moved ] ), { moved, aliases, width: detectedFloor ?? DEFAULT_SWITCH_WIDTH } ];
 	}
+	// A raw collapse keeps the desktop document's node identities.
 	const capturedHtml = assembly.portableNormalization === 'pending'
-		? portableDocument( assembly.html )
+		? portableDocument( assembly.html, paintedNodes.desktop )
 		: assembly.html;
 	normalizedDocuments.clear();
 	// safeCapturedPageHtml removes <base>; record its stylesheet semantics first.

@@ -328,11 +328,16 @@ export async function captureBoxTree(page: Page, html: string, viewports: BoxTre
 	return Object.keys(stable).length ? { schema: BOX_TREE_SCHEMA, viewports: stable, nodes } : undefined;
 }
 
+/** Where a captured document's box tree is written, from its capture-relative path. */
+export function boxTreePath(outputDir: string, sourcePath: string): string {
+	return join(outputDir, 'box-tree', sourcePath.replace(/^html(?:-mobile)?\//, '').replace(/\.html$/, sourcePath.startsWith('html-mobile/') ? '.mobile.json' : '.json'));
+}
+
 export function writeBoxTree(outputDir: string, htmlPath: string, tree: Awaited<ReturnType<typeof captureBoxTree>>): void {
 	tree = bindBoxTree(readFileSync(htmlPath, 'utf8'), tree);
 	if (!tree) return;
 	const source_path = relative(outputDir, htmlPath).split('\\').join('/');
-	const path = join(outputDir, 'box-tree', source_path.replace(/^html(?:-mobile)?\//, '').replace(/\.html$/, source_path.startsWith('html-mobile/') ? '.mobile.json' : '.json'));
+	const path = boxTreePath(outputDir, source_path);
 	const bytes = readFileSync(htmlPath);
 	const content = JSON.stringify({ ...tree, source_path, source_hash: createHash('sha256').update(bytes).digest('hex'), scriptless_source_hash: scriptlessHash(bytes) });
 	if (Buffer.byteLength(content) > 32 * 1024 * 1024) return;
