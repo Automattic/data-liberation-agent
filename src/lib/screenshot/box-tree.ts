@@ -7,6 +7,9 @@ import type { Page } from 'playwright';
 import { normalizeRetainedDocument } from './retained-document.js';
 import { BOX_TREE_SCHEMA } from '../diagnostics/schemas.js';
 import { scriptlessHash } from './scriptless-hash.js';
+import { RULE_MATCH_BUDGET, observeRuleMatches } from './rule-match-facts.js';
+import { selectorMatchPlan } from './rule-match-decisions.js';
+import { addRuleMatchViewport, type RuleMatchObservation, type RuleMatchTable } from './rule-matches.js';
 
 export const NODE_ID_ATTRIBUTE = 'data-blocks-engine-node-id';
 
@@ -49,6 +52,8 @@ export type BoxTree = {
 	scriptless_source_hash?: string;
 	viewports: Record<string, { width: number; height: number }>;
 	nodes: Record<string, { children: string[]; viewports: Record<string, Observation> }>;
+	/** Each author style rule's matched node IDs per viewport (`RULE_MATCH_SCHEMA`). */
+	rule_matches?: RuleMatchTable;
 };
 
 /** The first node at which saved bytes and observed topology disagree. */
@@ -60,7 +65,10 @@ export type BoxTreeMismatch = {
 	path: string;
 	detail?: string;
 };
-export type BoxTreeObservation = { nodes: BoxTree['nodes'] } | { mismatch: BoxTreeMismatch };
+export type BoxTreeObservation = { nodes: BoxTree['nodes']; rules?: RuleMatchObservation } | { mismatch: BoxTreeMismatch };
+
+/** Matches author rules against the retained node IDs; `observeBoxTree` calls it after the nodes bind. */
+export type RuleMatcher = (ids: string[]) => RuleMatchObservation;
 
 export function describeBoxTreeMismatch(mismatch: BoxTreeMismatch): string {
 	const node = mismatch.id ? ` ${mismatch.id}` : '';
@@ -69,7 +77,7 @@ export function describeBoxTreeMismatch(mismatch: BoxTreeMismatch): string {
 }
 
 /** Runs in the serializer's synchronous browser task, against its cleaned snapshot. */
-export function observeBoxTree(snapshot: Element, properties: readonly string[], attribute: string): BoxTreeObservation {
+export function observeBoxTree(snapshot: Element, properties: readonly string[], attribute: string, matchRules?: RuleMatcher): BoxTreeObservation {
 	const path = (element: Element) => {
 		const parts: string[] = [];
 		for (let node: Element | null = element; node && parts.length < 8; node = node.parentElement) {
@@ -144,7 +152,10 @@ export function observeBoxTree(snapshot: Element, properties: readonly string[],
 		}
 		nodes[id] = { children, viewports: { capture: observation } };
 	}
-	return { nodes };
+	// The rule table is optional evidence: a failure leaves the geometry proven without it.
+	let rules: RuleMatchObservation | undefined;
+	try { rules = matchRules?.(Object.keys(nodes)); } catch { rules = undefined; }
+	return rules ? { nodes, rules } : { nodes };
 }
 
 type BoundTree = Omit<BoxTree, 'source_path' | 'source_hash' | 'scriptless_source_hash'>;
@@ -249,7 +260,7 @@ export function settleResize({ quietMs, budgetMs }: typeof RESIZE_SETTLE): Promi
 }
 
 /** Observe extra widths immediately after serialization, keeping only stable ones. */
-export async function captureBoxTree(page: Page, html: string, viewports: BoxTree['viewports'], initial?: { name: string; nodes: BoxTree['nodes'] }, onUnproven?: (mismatch: BoxTreeMismatch) => void, onDroppedViewport?: (name: string, mismatch: BoxTreeMismatch) => void): Promise<Omit<BoxTree, 'source_path' | 'source_hash' | 'scriptless_source_hash'> | undefined> {
+export async function captureBoxTree(page: Page, html: string, viewports: BoxTree['viewports'], initial?: { name: string; nodes: BoxTree['nodes']; rules?: RuleMatchObservation }, onUnproven?: (mismatch: BoxTreeMismatch) => void, onDroppedViewport?: (name: string, mismatch: BoxTreeMismatch) => void): Promise<Omit<BoxTree, 'source_path' | 'source_hash' | 'scriptless_source_hash'> | undefined> {
 	const $ = cheerio.load(html);
 	const nodes: BoxTree['nodes'] = {};
 	let mismatch: BoxTreeMismatch | undefined;
@@ -262,12 +273,14 @@ export async function captureBoxTree(page: Page, html: string, viewports: BoxTre
 	if (mismatch) { onUnproven?.(mismatch); return; }
 	const original = page.viewportSize();
 	const stable: BoxTree['viewports'] = {};
+	let ruleMatches: RuleMatchTable | undefined;
 	if (initial) {
 		const bound = bindBoxTreeEvidence(html, { schema: BOX_TREE_SCHEMA, viewports: {}, nodes: initial.nodes });
 		if (!('tree' in bound)) { onUnproven?.(bound.mismatch ?? { kind: 'missing', path: 'html' }); return; }
 		if (!original) return;
 		stable[initial.name] = original;
 		for (const [id, node] of Object.entries(nodes)) node.viewports[initial.name] = bound.tree.nodes[id].viewports.capture;
+		if (initial.rules) ruleMatches = addRuleMatchViewport(undefined, initial.name, initial.rules);
 	}
 	// The page checks topology only. Observations accumulate in `nodes` per
 	// viewport and would otherwise be serialized into every later read.
@@ -277,7 +290,7 @@ export async function captureBoxTree(page: Page, html: string, viewports: BoxTre
 			if (name === initial?.name) continue;
 			await page.setViewportSize(size);
 			await page.evaluate(settleResize, RESIZE_SETTLE);
-			const readObservation = () => page.evaluate(({ attribute, properties, topology, html, observerSource, normalizeDocumentSource }) => {
+			const readObservation = () => page.evaluate(({ attribute, properties, topology, html, observerSource, normalizeDocumentSource, ruleMatcherSource, selectorPlanSource, ruleBudget }) => {
 				// A visitor loading at this width sees the end state, not a resize transition mid-flight.
 				for (const animation of document.getAnimations()) if (animation instanceof CSSTransition) animation.finish();
 				// Compare retained topology on a clone; geometry still comes from the live source.
@@ -296,9 +309,12 @@ export async function captureBoxTree(page: Page, html: string, viewports: BoxTre
 				// The protected constructor binds saved probe intrinsics; indirect eval
 				// would resolve built-ins from the source page's mutable globals.
 				const observe = new Function(`return (${observerSource})`)() as typeof observeBoxTree;
-				const observed = observe(new DOMParser().parseFromString(html, 'text/html').documentElement, properties, attribute);
-				return 'mismatch' in observed ? observed : { observations: Object.fromEntries(Object.entries(observed.nodes).map(([id, node]) => [id, node.viewports.capture])) };
-			}, { attribute: NODE_ID_ATTRIBUTE, properties: BOX_TREE_STYLES, topology, html, observerSource: observeBoxTree.toString(), normalizeDocumentSource: normalizeRetainedDocument.toString() });
+				const matchRules = new Function(`return (${ruleMatcherSource})`)() as typeof observeRuleMatches;
+				const plan = new Function(`return (${selectorPlanSource})`)() as typeof selectorMatchPlan;
+				const observed = observe(new DOMParser().parseFromString(html, 'text/html').documentElement, properties, attribute, ids => matchRules(attribute, ids, plan, ruleBudget));
+				return 'mismatch' in observed ? observed : { observations: Object.fromEntries(Object.entries(observed.nodes).map(([id, node]) => [id, node.viewports.capture])), rules: observed.rules };
+			}, { attribute: NODE_ID_ATTRIBUTE, properties: BOX_TREE_STYLES, topology, html, observerSource: observeBoxTree.toString(), normalizeDocumentSource: normalizeRetainedDocument.toString(),
+				ruleMatcherSource: observeRuleMatches.toString(), selectorPlanSource: selectorMatchPlan.toString(), ruleBudget: RULE_MATCH_BUDGET });
 			let reading = await readObservation();
 			if (reading && 'mismatch' in reading && reading.mismatch.kind === 'stylesheet') {
 				await page.waitForTimeout(250);
@@ -316,6 +332,7 @@ export async function captureBoxTree(page: Page, html: string, viewports: BoxTre
 			}
 			stable[name] = size;
 			for (const [id, observation] of Object.entries(observations)) nodes[id].viewports[name] = observation;
+			if (reading && 'rules' in reading && reading.rules) ruleMatches = addRuleMatchViewport(ruleMatches, name, reading.rules);
 		}
 	} finally {
 		if (original) {
@@ -325,7 +342,10 @@ export async function captureBoxTree(page: Page, html: string, viewports: BoxTre
 			await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 		}
 	}
-	return Object.keys(stable).length ? { schema: BOX_TREE_SCHEMA, viewports: stable, nodes } : undefined;
+	if (!Object.keys(stable).length) return undefined;
+	// Every declared viewport needs its matches; a partial table would read as rules that matched nothing.
+	const rule_matches = ruleMatches && Object.keys(stable).every(name => Object.hasOwn(ruleMatches!.viewports, name)) ? ruleMatches : undefined;
+	return { schema: BOX_TREE_SCHEMA, viewports: stable, nodes, ...(rule_matches ? { rule_matches } : {}) };
 }
 
 /** Where a captured document's box tree is written, from its capture-relative path. */
@@ -333,14 +353,22 @@ export function boxTreePath(outputDir: string, sourcePath: string): string {
 	return join(outputDir, 'box-tree', sourcePath.replace(/^html(?:-mobile)?\//, '').replace(/\.html$/, sourcePath.startsWith('html-mobile/') ? '.mobile.json' : '.json'));
 }
 
+/** Largest capture-root box-tree sidecar, Blocks Engine's `BoxTree::MAX_BYTES`. */
+const MAX_CAPTURE_BOX_TREE_BYTES = 32 * 1024 * 1024;
+
 export function writeBoxTree(outputDir: string, htmlPath: string, tree: Awaited<ReturnType<typeof captureBoxTree>>): void {
 	tree = bindBoxTree(readFileSync(htmlPath, 'utf8'), tree);
 	if (!tree) return;
 	const source_path = relative(outputDir, htmlPath).split('\\').join('/');
 	const path = boxTreePath(outputDir, source_path);
 	const bytes = readFileSync(htmlPath);
-	const content = JSON.stringify({ ...tree, source_path, source_hash: createHash('sha256').update(bytes).digest('hex'), scriptless_source_hash: scriptlessHash(bytes) });
-	if (Buffer.byteLength(content) > 32 * 1024 * 1024) return;
+	const hashes = { source_path, source_hash: createHash('sha256').update(bytes).digest('hex'), scriptless_source_hash: scriptlessHash(bytes) };
+	let content = JSON.stringify({ ...tree, ...hashes });
+	// The rule table is optional evidence: never let it cost the geometry its sidecar.
+	if (Buffer.byteLength(content) > MAX_CAPTURE_BOX_TREE_BYTES && tree.rule_matches) {
+		content = JSON.stringify({ ...tree, rule_matches: undefined, ...hashes });
+	}
+	if (Buffer.byteLength(content) > MAX_CAPTURE_BOX_TREE_BYTES) return;
 	mkdirSync(dirname(path), { recursive: true });
 	writeFileSync(path, content + '\n');
 }

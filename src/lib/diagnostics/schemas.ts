@@ -97,6 +97,13 @@ export const BOX_TREE_SCHEMA = 'blocks-engine/box-tree/v2';
  * evidence. Capture's own `box-tree/` sidecars stay v2.
  */
 export const EXPORT_BOX_TREE_SCHEMA = 'blocks-engine/box-tree/v3';
+/**
+ * The rule match table a box-tree sidecar (v2 and v3) may carry as `rule_matches`: for each
+ * author style rule, the node IDs its selectors matched in the capture browser at each
+ * captured viewport. Optional and additive, so box-tree readers that predate it ignore it.
+ * See `docs/box-tree-v2-validation.md`.
+ */
+export const RULE_MATCH_SCHEMA = 'blocks-engine/rule-matches/v1';
 /** Layout-geometry proof. */
 export const LAYOUT_GEOMETRY_PROOF_SCHEMA = 'blocks-engine/layout-geometry-proof/v1';
 
@@ -136,7 +143,7 @@ export const SIDECAR_SCHEMAS = [
 	RUNTIME_REGIONS_SCHEMA, SCROLL_STATES_SCHEMA, SHOPIFY_HTTP_PROOF_SCHEMA, SOURCE_BEHAVIOR_SCHEMA,
 	SOURCE_BEHAVIOR_REPORT_SCHEMA, SOURCE_CAPABILITY_VOCABULARY, CLEANUP_SCHEMA, SOURCE_INTERACTIVITY_SCHEMA,
 	SOURCE_OUTCOME_SCHEMA, SOURCE_PROFILE_SCHEMA,
-	BOX_TREE_SCHEMA, EXPORT_BOX_TREE_SCHEMA, LAYOUT_GEOMETRY_PROOF_SCHEMA,
+	BOX_TREE_SCHEMA, EXPORT_BOX_TREE_SCHEMA, RULE_MATCH_SCHEMA, LAYOUT_GEOMETRY_PROOF_SCHEMA,
 	CONSENT_BANNER_SCHEMA, SOURCE_FINDINGS_SCHEMA,
 	CONTENT_INDEX_SCHEMA, MEDIA_QUEUE_SCHEMA, TEMPLATE_CLUSTERS_SCHEMA, TEMPLATE_GROUPS_SCHEMA,
 	SOURCE_COLLECTIONS_SCHEMA, COMMERCE_CATALOG_SCHEMA,

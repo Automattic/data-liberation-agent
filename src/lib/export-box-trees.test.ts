@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 // @ts-ignore TS6059: test fixture lives outside production rootDir.
@@ -9,7 +9,7 @@ import type { BoxTree } from './screenshot/box-tree.js';
 import { scriptlessHash } from './screenshot/scriptless-hash.js';
 import { compactBoxTree, namespaceExportBoxTreeIds, projectExportBoxTree, writeExportBoxTrees, type CompactExportBoxTree, type ExportBoxTree } from './export-box-trees.js';
 import { WebsiteInventory } from './website-inventory.js';
-import { BOX_TREE_SCHEMA } from './diagnostics/schemas.js';
+import { BOX_TREE_SCHEMA, RULE_MATCH_SCHEMA } from './diagnostics/schemas.js';
 
 const source: BoxTree = {
 	schema: BOX_TREE_SCHEMA, source_path: 'html/home.html', source_hash: 'raw',
@@ -117,6 +117,40 @@ it('leaves out a sidecar over the per-file limit instead of writing a file the i
 		expect(writeExportBoxTrees(root, join(root, 'website'), pages, new WebsiteInventory(join(root, 'website')), new Map(), 4096)).toEqual(['website/box-tree/about.json']);
 		expect(existsSync(join(root, 'website/box-tree/index.json'))).toBe(false);
 		expect(stderr.mock.calls.map(([line]) => String(line)).join('')).toMatch(/box-tree sidecar website\/box-tree\/index\.json is \d+ bytes, over the 4096-byte per-file limit; not written/);
+	} finally {
+		stderr.mockRestore();
+	}
+});
+
+it('projects the rule match table with its tree: phone matches renamed, unkept IDs dropped, and left out before the geometry is', () => {
+	const fixture = exportFixture();
+	const root = fixture.build();
+	const desktopHtml = '<html data-blocks-engine-node-id="n0"><body data-blocks-engine-node-id="n1"><p data-blocks-engine-node-id="n2">A</p><p data-blocks-engine-node-id="n3">B</p></body></html>';
+	const mobileHtml = '<html data-blocks-engine-node-id="m0"><body data-blocks-engine-node-id="m1"><p data-blocks-engine-node-id="m2">A</p></body></html>';
+	fixture.file('html/home.html', desktopHtml);
+	fixture.file('html-mobile/home.html', mobileHtml);
+	// The export drops the second paragraph's identity, so its matches go too.
+	fixture.file('website/index.html', desktopHtml.replace(' data-blocks-engine-node-id="n3"', ''));
+	const rule = { sheet: 0, path: [0], selector: 'p', selectors: [{ text: 'p' }] };
+	const desktop = { ...captured('html/home.html', 'desktop', { width: 1440, height: 900 }, { n0: ['n1'], n1: ['n2', 'n3'], n2: [], n3: [] }, 100),
+		rule_matches: { schema: RULE_MATCH_SCHEMA, sheets: [{ href: 'https://example.com/site.css' }], rules: [rule], viewports: { desktop: [[['n2', 'n3']]] } } } as BoxTree;
+	const mobile = { ...captured('html-mobile/home.html', 'mobile', { width: 402, height: 681 }, { m0: ['m1'], m1: ['m2'], m2: [] }, 40),
+		rule_matches: { schema: RULE_MATCH_SCHEMA, sheets: [{ href: 'https://example.com/site.css' }], rules: [rule], viewports: { mobile: [[['m2']]] } } } as BoxTree;
+	fixture.json('box-tree/home.json', desktop);
+	fixture.json('box-tree/home.mobile.json', mobile);
+	const pages = [{ sourcePath: 'html/home.html', path: 'index.html', url: 'https://example.com/' }];
+	writeExportBoxTrees(root, join(root, 'website'), pages, new WebsiteInventory(join(root, 'website')), new Map(), undefined, url => url.replace('https://example.com/', '/'));
+	const result = JSON.parse(readFileSync(join(root, 'website/box-tree/index.json'), 'utf8')) as ExportBoxTree;
+	expect(result.rule_matches).toEqual({ schema: RULE_MATCH_SCHEMA, sheets: [{ href: '/site.css' }], rules: [rule], viewports: { desktop: [[['n2']]], mobile: [[['n2']]] } });
+	const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+	try {
+		const limit = Buffer.byteLength(readFileSync(join(root, 'website/box-tree/index.json'))) - 1;
+		rmSync(join(root, 'website/box-tree'), { recursive: true });
+		expect(writeExportBoxTrees(root, join(root, 'website'), pages, new WebsiteInventory(join(root, 'website')), new Map(), limit)).toEqual(['website/box-tree/index.json']);
+		const geometry = JSON.parse(readFileSync(join(root, 'website/box-tree/index.json'), 'utf8')) as ExportBoxTree;
+		expect(geometry.rule_matches).toBeUndefined();
+		expect(Object.keys(geometry.nodes).sort()).toEqual(['n0', 'n1', 'n2']);
+		expect(stderr.mock.calls.map(([line]) => String(line)).join('')).toContain('writing it without the table');
 	} finally {
 		stderr.mockRestore();
 	}

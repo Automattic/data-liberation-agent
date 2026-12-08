@@ -79,3 +79,59 @@ every node it keeps has an observation for each declared viewport.
   the phone capture's IDs, so they are namespaced `mobile:` too. That keeps every ID
   unique, and the page still merges phone observations onto its desktop nodes.
 - Routes without a phone capture keep their declared viewports.
+
+## Rule match table (#2521)
+
+Box-tree sidecars (capture `box-tree/` v2 and exported `website/box-tree/` v3) may carry
+`rule_matches`, schema `blocks-engine/rule-matches/v1` (Stage A of
+blocks-engine#8103). It records, for every author style rule, which retained elements its
+selectors matched in the capture browser after the source runtime ran. The field is
+optional and additive: box-tree readers that predate it ignore it, so the box-tree
+schema strings are unchanged.
+
+```json
+"rule_matches": {
+  "schema": "blocks-engine/rule-matches/v1",
+  "sheets": [{ "owner": "n4", "inline": 0 }, { "owner": "n7", "href": "assets/site.css" }],
+  "rules": [
+    { "sheet": 0, "path": [3, 0], "selector": ".card:hover, .card::before",
+      "conditions": ["@media (max-width: 600px)"],
+      "selectors": [
+        { "text": ".card:hover", "matched_as": ".card", "state": ["hover"] },
+        { "text": ".card::before", "matched_as": ".card", "pseudo_element": "before" }
+      ] }
+  ],
+  "viewports": { "desktop": [[["n15", "n18"], ["n15", "n18"]]], "mobile": [null] }
+}
+```
+
+- **Sheets** are the document's author sheets whose `<style>`/`<link>` owner the box
+  tree retained: `owner` (route-local node ID), and `href` (absolute in capture
+  sidecars, website-local in exported ones) or `inline` (index among retained inline
+  sheets). An `@import`ed sheet is its own entry with `parent` and `import_path`.
+  Capture-owned, removed, constructed and shadow-root sheets are not listed. A sheet
+  whose rules cannot be read is listed with `unreadable` (`cross-origin`); one past the
+  50,000-rule budget counts the rest in `omitted_rules`.
+- **Rules** are keyed by `sheet`, `path` (rule index path through `@media`, `@supports`,
+  `@container`, `@layer`, `@scope` and nesting) and `selector`. `conditions` lists the
+  enclosing preludes, outermost first. Non-style rules (keyframes, font faces) are not
+  listed. `selectors` splits the selector list; each one has its matched selector:
+  - dynamic pseudo-classes on the subject (`:hover`, `:focus`, `:focus-visible`,
+    `:focus-within`, `:active`, `:checked`) are stripped and named in `state`; state on
+    an ancestor (`.card:hover .title`) is kept;
+  - a pseudo-element (`::before`, `::after`, `::marker`, `::placeholder`, …) is stripped
+    and named in `pseudo_element`, so matches name the originating element;
+  - a nested rule resolves its parent with `:is()` semantics;
+  - `matched_as` is present only when the matched selector differs from `text`.
+  A selector the browser cannot match carries `unmatched_reason` (`invalid-selector`,
+  `scoped-rule` inside `@scope`, `time-budget` after 15 s of matching, or `rule-budget`)
+  and an empty match list; it is never dropped.
+- **Viewports** declare the same names as the tree's `viewports`. `viewports[name][i]`
+  is rule `i`'s matches there, one node ID list per selector, in document order, or
+  `null` when the rule was not in the document observed at that viewport. Matches come
+  from the live document at each width, the same DOM the geometry was read from.
+- Export projects the table with its tree: IDs the exported sidecar does not keep are
+  dropped, the phone capture's `mobile` matches are renamed to their desktop
+  counterparts, and grafted phone fragments take the phone capture's matches. A
+  sidecar over the per-file limit with the table is written without it, so the table
+  never costs the geometry its evidence.

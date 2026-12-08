@@ -11,6 +11,8 @@
  * module only sequences the phases.
  */
 import type { Page } from 'playwright';
+import { RULE_MATCH_BUDGET, observeRuleMatches } from './rule-match-facts.js';
+import { selectorMatchPlan } from './rule-match-decisions.js';
 import { assignNodeIds, observeBoxTree, BOX_TREE_STYLES, NODE_ID_ATTRIBUTE, type BoxTreeObservation } from './box-tree.js';
 import { INITIAL_SCROLL_CLASS_ATTRIBUTE, observeRuntimeStateClasses, RUNTIME_STATE_CLASSES } from './initial-document.js';
 import { CURRENT_SOURCE_ATTRIBUTE, parseSrcset, isSrcsetShaped } from '../srcset.js';
@@ -248,6 +250,8 @@ async function serializeDocument( page: Page, captureBoxes: boolean, serverHtml:
 		normalizeRetainedDocument: normalizeRetainedDocument.toString(),
 		observeRuntimeStateClasses: observeRuntimeStateClasses.toString(),
 		observeBoxTree: observeBoxTree.toString(),
+		observeRuleMatches: observeRuleMatches.toString(),
+		selectorMatchPlan: selectorMatchPlan.toString(),
 	} );
 	try {
 		await probe.evaluate( installSerializeTrials );
@@ -255,6 +259,7 @@ async function serializeDocument( page: Page, captureBoxes: boolean, serverHtml:
 		return await probe.evaluate( serializeDocumentTask, {
 			captureBoxes,
 			boxTreeProperties: BOX_TREE_STYLES,
+			ruleMatchBudget: RULE_MATCH_BUDGET,
 			nodeIdAttribute: NODE_ID_ATTRIBUTE,
 			controlAttribute: NATIVE_CONTROL_STATE_ATTRIBUTE,
 			initialScrollClassAttribute: INITIAL_SCROLL_CLASS_ATTRIBUTE,
