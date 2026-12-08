@@ -349,6 +349,10 @@ export function installSerializeSnapshot( probe: SerializeDocumentProbe ): void 
 			if ( classes === null ) node.removeAttribute( 'class' );
 			else node.setAttribute( 'class', classes );
 			node.removeAttribute( options.initialScrollClassAttribute );
+			// Scroll-state tokens the restore removed are no runtime state of this copy.
+			const kept = ( node.getAttribute( options.runtimeStateClassesAttribute ) ?? '' ).split( ' ' ).filter( token => token && node.classList.contains( token ) );
+			if ( kept.length ) node.setAttribute( options.runtimeStateClassesAttribute, kept.join( ' ' ) );
+			else node.removeAttribute( options.runtimeStateClassesAttribute );
 		}
 		// The copy is always serialized in standards mode; record a quirks-mode source.
 		if ( document.compatMode === 'BackCompat' ) snapshot.setAttribute( 'data-blocks-engine-capture-compat-mode', 'BackCompat' );
