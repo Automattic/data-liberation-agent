@@ -10,41 +10,47 @@ import { rewriteCssUrlReferences } from './srcset.js';
 import type { WebsiteInventory } from './website-inventory.js';
 import { BOX_TREE_SCHEMA, EXPORT_BOX_TREE_SCHEMA } from './diagnostics/schemas.js';
 
-const DEVICE_DOCUMENT_WRAPPERS = '.data-blocks-engine-capture-mobile-document, .data-blocks-engine-capture-middle-document';
+const ALTERNATE_DEVICE_DOCUMENTS = ['mobile', 'middle', 'tablet'].map(profile => ({
+	profile,
+	className: 'data-blocks-engine-capture-' + profile + '-document',
+}));
+const DEVICE_DOCUMENT_WRAPPERS = ALTERNATE_DEVICE_DOCUMENTS.map(({ className }) => '.' + className).join(', ');
 const DESKTOP_DOCUMENT_WRAPPER = '.data-blocks-engine-capture-desktop-document';
 const MOBILE_ONLY_FRAGMENT = '.data-blocks-engine-capture-mobile-only';
 
+const mentionsAlternateDocument = (html: string): boolean =>
+	ALTERNATE_DEVICE_DOCUMENTS.some(({ className }) => html.includes(className));
+
 /**
- * Device captures stamp route-local IDs independently; keep their evidence distinct.
- * Phone and middle documents namespace their whole subtree. A phone-only fragment
- * grafted into the desktop document (#1994) carries the phone capture's IDs, which
- * collide with unrelated desktop nodes, so it takes the same `mobile:` namespace.
+ * Alternate device captures stamp route-local IDs independently, so namespace
+ * their whole subtrees. Phone-only fragments grafted into the desktop document
+ * carry phone IDs as well (#1994).
  */
 export function namespaceExportBoxTreeIds(html: string): string {
 	if (!html.includes(NODE_ID_ATTRIBUTE)) return html;
-	if (!html.includes('data-blocks-engine-capture-mobile-document') && !html.includes('data-blocks-engine-capture-middle-document')
-		&& !html.includes('data-blocks-engine-capture-mobile-only')) return html;
+	if (!mentionsAlternateDocument(html) && !html.includes('data-blocks-engine-capture-mobile-only')) return html;
 	const $ = cheerio.load(html);
-	$(DEVICE_DOCUMENT_WRAPPERS).each((_index, wrapper) => {
-		const prefix = $(wrapper).hasClass('data-blocks-engine-capture-mobile-document') ? 'mobile:' : 'middle:';
-		$(wrapper).find(`[${NODE_ID_ATTRIBUTE}]`).addBack(`[${NODE_ID_ATTRIBUTE}]`).each((_i, element) => {
-			$(element).attr(NODE_ID_ATTRIBUTE, prefix + $(element).attr(NODE_ID_ATTRIBUTE));
+	const stamped = '[' + NODE_ID_ATTRIBUTE + ']';
+	for (const { profile, className } of ALTERNATE_DEVICE_DOCUMENTS) {
+		const prefix = profile + ':';
+		$('.' + className).find(stamped).addBack(stamped).each((_i, element) => {
+			const id = $(element).attr(NODE_ID_ATTRIBUTE)!;
+			if (!id.startsWith(prefix)) $(element).attr(NODE_ID_ATTRIBUTE, prefix + id);
 		});
-	});
+	}
 	$(MOBILE_ONLY_FRAGMENT).filter((_index, fragment) => $(fragment).closest(DEVICE_DOCUMENT_WRAPPERS).length === 0).each((_index, fragment) => {
-		$(fragment).find(`[${NODE_ID_ATTRIBUTE}]`).addBack(`[${NODE_ID_ATTRIBUTE}]`).each((_i, element) => {
+		$(fragment).find(stamped).addBack(stamped).each((_i, element) => {
 			const id = $(element).attr(NODE_ID_ATTRIBUTE)!;
 			// Nested fragments are visited once per enclosing fragment.
-			if (!id.startsWith('mobile:')) $(element).attr(NODE_ID_ATTRIBUTE, `mobile:${id}`);
+			if (!id.startsWith('mobile:')) $(element).attr(NODE_ID_ATTRIBUTE, 'mobile:' + id);
 		});
 	});
 	return $.html();
 }
 
-/** Whether the page serves separate width-selected phone or middle documents. */
+/** Whether the page serves a separate document for another device or width. */
 const hasDeviceDocuments = (html: string): boolean =>
-	(html.includes('data-blocks-engine-capture-mobile-document') || html.includes('data-blocks-engine-capture-middle-document'))
-	&& cheerio.load(html)(DEVICE_DOCUMENT_WRAPPERS).length > 0;
+	mentionsAlternateDocument(html) && cheerio.load(html)(DEVICE_DOCUMENT_WRAPPERS).length > 0;
 
 /**
  * Largest box-tree sidecar export writes, including JSON encoding and newline.
