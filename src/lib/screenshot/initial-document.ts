@@ -12,6 +12,7 @@ export const RUNTIME_STATE_CLASSES = 'data-blocks-engine-capture-runtime-state-c
 export const INITIAL_SCROLL_CLASS_ATTRIBUTE = 'data-blocks-engine-capture-initial-scroll-class';
 
 type InitialClassState = { __dlaInitialScrollBody?: HTMLElement; __dlaInitialClasses?: WeakMap<Element, string | null> };
+type InitialNodeState = { __dlaInitialNodes?: WeakMap<Element, string> };
 
 /** Record before any scrolling; subsequent initial-document marking must not overwrite it. */
 export async function markInitialScrollClasses(page: Page): Promise<void> {
@@ -70,8 +71,35 @@ function learnedStyle(initial: string, learned: string): string {
 export async function markInitialDocument(page: Page): Promise<void> {
 	await markInitialScrollClasses(page);
 	await page.evaluate(attribute => {
+		// The mark is an attribute, so a runtime's cloneNode() copies it onto new
+		// elements (infinite-carousel clones rebuilt on resize). Each element's own
+		// mark is also kept off-DOM, where cloning cannot reach it.
+		const owners = (window as unknown as InitialNodeState).__dlaInitialNodes = new WeakMap();
 		let index = 0;
-		for (const node of document.querySelectorAll('body,body *')) node.setAttribute(attribute, String(index++));
+		for (const node of document.querySelectorAll('body,body *')) {
+			const mark = String(index++);
+			node.setAttribute(attribute, mark);
+			owners.set(node, mark);
+		}
+	}, NODE);
+}
+
+/**
+ * Drop correspondence marks that elements did not receive from markInitialDocument
+ * (copied by cloneNode() or innerHTML), so only the marked element itself can
+ * carry learned geometry back to its initial node.
+ */
+export async function releaseCopiedInitialMarks(page: Page): Promise<number> {
+	return page.evaluate(attribute => {
+		const owners = (window as unknown as InitialNodeState).__dlaInitialNodes;
+		if (!owners) return 0;
+		let released = 0;
+		for (const node of document.querySelectorAll(`[${attribute}]`)) {
+			if (owners.get(node) === node.getAttribute(attribute)) continue;
+			node.removeAttribute(attribute);
+			released++;
+		}
+		return released;
 	}, NODE);
 }
 
@@ -102,7 +130,13 @@ export function projectInitialDocument(initial: string, learned: string, linkedS
 	if (isStackingArtifact(initial) || isStackingArtifact(learned)) return isStackingArtifact(initial) ? initial : learned;
 	const $ = cheerio.load(initial);
 	const later = cheerio.load(learned);
-	const learnedById = new Map(later(`[${NODE}]`).toArray().map(node => [later(node).attr(NODE)!, node]));
+	// A mark several later elements share names no single element: transferring
+	// any one's geometry could move the initial node to a copy's position.
+	const learnedById = new Map<string, CheerioElement | null>();
+	for (const node of later(`[${NODE}]`).toArray()) {
+		const id = later(node).attr(NODE)!;
+		learnedById.set(id, learnedById.has(id) ? null : node);
+	}
 	$(`[${NODE}]`).each((_index, node) => {
 		const target = $(node);
 		const matched = learnedById.get(target.attr(NODE)!);
