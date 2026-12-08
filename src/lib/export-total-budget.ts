@@ -142,6 +142,11 @@ export function measureWebsite( websiteDir: string, inventory = new WebsiteInven
 	return { files, totalBytes: files.reduce( ( sum, file ) => sum + file.bytes, 0 ) };
 }
 
+/** Optional geometry evidence (`website/box-tree/*.json`): the budget drops it before any content asset or route. */
+export function isBoxTreeSidecar( path: string ): boolean {
+	return path.startsWith( 'box-tree/' ) && path.endsWith( '.json' );
+}
+
 /** A captured asset export can leave out: its file and every source URL exported as it. */
 export interface DroppableAsset {
 	path: string;
@@ -428,7 +433,7 @@ export function planExportBudget( input: ExportBudgetPlanInput ): ExportBudgetPl
 
 	// Optional geometry evidence ranks below every unique content asset and route.
 	const droppedPaths = new Set< string >();
-	for ( const { path, bytes } of measured.files.filter( file => file.path.startsWith( 'box-tree/' ) && file.path.endsWith( '.json' ) && ! next.boxTrees.has( file.path ) )
+	for ( const { path, bytes } of measured.files.filter( file => isBoxTreeSidecar( file.path ) && ! next.boxTrees.has( file.path ) )
 		.sort( ( a, b ) => b.bytes - a.bytes || compare( a.path, b.path ) ) ) {
 		if ( satisfied() ) break;
 		next.boxTrees.set( path, bytes );
