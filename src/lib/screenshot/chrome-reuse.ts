@@ -307,8 +307,36 @@ export async function learnSharedChrome( page: Page, probe: SharedChromeProbe, u
 	return evidence;
 }
 
-/** Bound on the one-time chrome probe of one profile; routes then probe their chrome in place. */
-const SHARED_CHROME_PROBE_MS = 120_000;
+/**
+ * Bound on the one-time chrome probe of one profile, and on a route's probe of
+ * chrome no evidence covers (`probeUnmatchedChrome`).
+ */
+export const SHARED_CHROME_PROBE_MS = 120_000;
+
+/**
+ * Probe, on a route, the chrome no evidence covers before the route's own
+ * controls, as the entrypoint probe does: only controls inside the unmatched
+ * roots are clicked (reused triggers stay skipped). That chrome is shared, so
+ * its panels belong on every route that renders it; probed among the route's
+ * own controls it competes for their budget, and a control-heavy page could
+ * expire before reaching it. Outcomes are appended to `states` as they are
+ * recorded, and the replayable ones' triggers are marked reused, so the
+ * route's dialog probe does not click them again.
+ */
+export async function probeUnmatchedChrome( page: Page, url: string, chrome: ChromeReuse, states: CapturedDialogInteraction[] ): Promise< ChromeReuse > {
+	const roots = chrome.unmatchedRoots ?? [];
+	if ( ! roots.length ) return chrome;
+	await page.evaluate( markReusedChrome, { roots, rejected: [], attribute: CHROME_ROOT_ATTRIBUTE } );
+	try {
+		await captureTriggeredDialogs( page, url, { skip: [ OUTSIDE_CHROME, chrome.skip ].filter( Boolean ).join( ', ' ), navigationSkip: '*', states } );
+	} finally {
+		await page.evaluate( clearChromeAttributes, [ CHROME_ROOT_ATTRIBUTE ] ).catch( orElse( undefined ) );
+	}
+	const probed = withoutChromeMarks( states );
+	const triggers = replayableChromeStates( probed ).map( state => state.trigger.selector );
+	if ( triggers.length ) await page.evaluate( markReusedChrome, { roots: triggers, rejected: [], attribute: CHROME_REUSED_ATTRIBUTE } );
+	return { ...chrome, states: [ ...chrome.states, ...probed ], ...( chrome.skip || triggers.length ? { skip: `[${ CHROME_REUSED_ATTRIBUTE }]` } : {} ) };
+}
 
 /**
  * Probe the shared chrome of a loaded, prepared entrypoint page: only controls

@@ -2,7 +2,7 @@ import type { Page } from 'playwright';
 import { isIntegrityError } from '../failure-class.js';
 import { choiceGroupInteractionLosses } from '../static-dialogs.js';
 import { SkipSet, type CaptureStep } from './capture-steps.js';
-import { clearChromeMarks, learnSharedChrome, reuseSharedChrome, withoutChromeMarks, type ChromeReuse, type SharedChromeProbe } from './chrome-reuse.js';
+import { clearChromeMarks, learnSharedChrome, probeUnmatchedChrome, reuseSharedChrome, SHARED_CHROME_PROBE_MS, withoutChromeMarks, type ChromeReuse, type SharedChromeProbe } from './chrome-reuse.js';
 import { captureCollections } from './collection-capture.js';
 import { exploreComponents, popupComponents, type ComponentBaseline, type CapturedComponent } from './component-states.js';
 import { probePhoneOnlyChrome } from './device-mode-probe.js';
@@ -30,7 +30,10 @@ export interface PostBaselineState {
 	selectableStates: CapturedDialogInteraction[];
 	selectableFailed?: boolean;
 	/** Chrome probes that completed on this route; only complete probes teach later routes. */
-	chromeProbed: { dialogs?: boolean; phoneOnly?: boolean };
+	chromeProbed: { chrome?: boolean; dialogs?: boolean; phoneOnly?: boolean };
+	/** Outcomes of this route's unmatched-chrome probe and dialog probe, kept as they complete. */
+	chromeStates: CapturedDialogInteraction[];
+	dialogStates: CapturedDialogInteraction[];
 	/** Set once the report has been merged into the route; expiry never merges it twice. */
 	promoted?: boolean;
 	skip: SkipSet;
@@ -57,7 +60,7 @@ export interface PostBaselineContext {
 }
 
 export function createPostBaselineState(): PostBaselineState {
-	return { excluded: { diagnostics: [] }, collections: [], components: [], galleryStates: [], selectableStates: [], chromeProbed: {}, skip: SkipSet.of() };
+	return { excluded: { diagnostics: [] }, collections: [], components: [], galleryStates: [], selectableStates: [], chromeProbed: {}, chromeStates: [], dialogStates: [], skip: SkipSet.of() };
 }
 
 const phoneOnlyChrome = ( c: PostBaselineContext ) => Boolean( c.isDesktop && c.reflowPhoneViewport && c.state.chrome?.unmatchedRoots?.length );
@@ -100,6 +103,20 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 			c.entry.sharedChrome = c.state.chrome.decision;
 		}
 	} } ),
+	// Chrome no evidence covers is still shared: it is probed next, with the
+	// one-time chrome allotment, and taught to later routes, so a route whose
+	// own controls exhaust their budget still records it.
+	step( { id: 'chrome-dialogs', bound: { probeBudgetMs: SHARED_CHROME_PROBE_MS }, guard: 'read-only', when: c => Boolean( c.state.chrome?.unmatchedRoots?.length ), run: async c => {
+		await withReadOnlyProbes( c.page, () => dismissOverlays( c.page ) );
+		c.state.chrome = await probeUnmatchedChrome( c.page, c.url, c.state.chrome!, c.state.chromeStates );
+		c.state.chromeProbed.chrome = true;
+		if ( c.sharedChrome && c.state.chrome.learn && ! phoneOnlyChrome( c ) ) {
+			await learnSharedChrome( c.page, c.sharedChrome, c.page.url(), c.state.chrome.learn, c.state.chrome.states );
+		}
+	}, partial: c => {
+		if ( c.state.chromeProbed.chrome || ! c.state.chrome ) return;
+		c.state.chrome = { ...c.state.chrome, states: [ ...c.state.chrome.states, ...withoutChromeMarks( c.state.chromeStates ) ] };
+	} } ),
 	step( { id: 'dialogs', bound: 'probe-budget', run: async c => {
 		if ( ! c.sharedChrome ) await restoreTopScrollState( c.page );
 		await withReadOnlyProbes( c.page, () => dismissOverlays( c.page ) );
@@ -138,13 +155,15 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		const skip = c.state.skip.selector();
 		// Reused chrome stays marked while this route probes: a panel holding it
 		// (a phone drawer around the matched nav) must not record the marks.
+		const states = c.state.dialogStates;
 		c.state.interactions = withoutChromeMarks( skip
-			? await captureTriggeredDialogs( c.page, c.url, { skip, navigationSkip: SkipSet.of( c.state.excluded.skip, c.componentBaseline.skip ).selector() ?? '' } )
-			: await captureTriggeredDialogs( c.page, c.url ) );
+			? await captureTriggeredDialogs( c.page, c.url, { skip, navigationSkip: SkipSet.of( c.state.excluded.skip, c.componentBaseline.skip ).selector() ?? '', states } )
+			: await captureTriggeredDialogs( c.page, c.url, { states } ) );
 		if ( c.state.chrome?.states.length ) c.state.interactions.states.push( ...c.state.chrome.states );
 		c.state.chromeProbed.dialogs = true;
 	}, partial: c => {
-		c.state.interactions = { schema: INTERACTION_STATES_SCHEMA, sourceUrl: c.url, viewport: { width: c.viewport.width, height: c.viewport.height }, capturedAt: new Date().toISOString(), states: [] };
+		// Outcomes this probe completed before the budget expired are kept.
+		c.state.interactions = { schema: INTERACTION_STATES_SCHEMA, sourceUrl: c.url, viewport: { width: c.viewport.width, height: c.viewport.height }, capturedAt: new Date().toISOString(), states: withoutChromeMarks( [ ...c.state.dialogStates ] ) };
 		if ( c.state.chrome?.states.length ) c.state.interactions.states.push( ...c.state.chrome.states );
 	} } ),
 	step( { id: 'shared-chrome', bound: 'probe-budget', guard: 'read-only', when: phoneOnlyChrome, run: async c => {

@@ -214,7 +214,7 @@ describe( 'captureScreenshots interactions', () => {
 				} );
 				expect( result.failed ).toBe( 0 );
 				expect( captureDialogs ).toHaveBeenCalledTimes( expectedCalls );
-				expect( captureDialogs ).toHaveBeenCalledWith( mobilePage, 'https://example.com/tianna' );
+				expect( captureDialogs ).toHaveBeenCalledWith( mobilePage, 'https://example.com/tianna', { states: expect.any( Array ) } );
 				expect( triggerClicks ).toBe( 1 );
 				expect( mobilePage.screenshot.mock.invocationCallOrder.at( -1 ) ).toBeLessThan(
 					captureDialogs.mock.invocationCallOrder.at( -1 )!
@@ -368,8 +368,8 @@ describe( 'captureScreenshots interactions', () => {
 			} );
 			expect( result.failed ).toBe( 0 );
 			expect( captureDialogs ).toHaveBeenCalledTimes( 2 );
-			expect( captureDialogs ).toHaveBeenCalledWith( desktopPage, 'https://example.com/third-document' );
-			expect( captureDialogs ).toHaveBeenCalledWith( mobilePage, 'https://example.com/third-document' );
+			expect( captureDialogs ).toHaveBeenCalledWith( desktopPage, 'https://example.com/third-document', { states: expect.any( Array ) } );
+			expect( captureDialogs ).toHaveBeenCalledWith( mobilePage, 'https://example.com/third-document', { states: expect.any( Array ) } );
 			const manifest = JSON.parse(
 				readFileSync( join( outputDir, 'screenshots', 'manifest.json' ), 'utf8' )
 			) as { entries: Record<string, { interactions?: unknown; profiles: Record<string, { interactions?: unknown; html?: string }> }> };
