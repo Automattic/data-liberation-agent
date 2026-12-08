@@ -15,6 +15,14 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.49.13] - 2026-12-08
+
+### Changed
+- Probe uncovered shared chrome before route controls and keep partial dialog outcomes
+
+### Fixed
+- never record capture marker classes as runtime-state classes
+
 ## [0.49.12] - 2026-12-08
 
 ### Fixed
