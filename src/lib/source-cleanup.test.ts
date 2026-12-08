@@ -837,6 +837,30 @@ describe('captcha widget cleanup', () => {
     }, 20_000);
   }
 
+  it('removes Wix CAPTCHA controls and keeps the authored form fields', async ({ newPage }) => {
+    const page = await newPage();
+    await page.setContent(contactFormHtml(`
+  <div id="captcha" class="wixui-captcha">
+    <div><textarea name="g-recaptcha-response" style="display: none"></textarea></div>
+    <input type="checkbox" aria-hidden="true" tabindex="-1">
+  </div>
+  <label><input type="checkbox" name="consent" required> I agree</label>
+  <textarea name="details" hidden></textarea>
+  <input type="hidden" name="form-id" value="contact">
+    `));
+    const fields = page.locator('#contact > :not(#captcha)');
+    const before = await fields.evaluateAll(nodes => nodes.map(node => node.outerHTML));
+
+    const report = await applySourceCleanup(page, policy);
+
+    expect(await page.locator('#captcha').count()).toBe(0);
+    expect(await fields.evaluateAll(nodes => nodes.map(node => node.outerHTML))).toEqual(before);
+    expect(report.records).toContainEqual(expect.objectContaining({
+      rule: 'wix-captcha', category: 'provider-service', action: 'remove',
+    }));
+    expect(report.failures).toEqual([]);
+  });
+
   it('removes Blogger hosted runtime elements with provider-service evidence, retaining content and other frames', async ({ serve, newPage }) => {
     const page = await newPage();
     try {

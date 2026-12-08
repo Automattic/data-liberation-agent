@@ -828,6 +828,9 @@ export const capture: LiberationHooks = {
     { id: 'wix-members-gate', category: 'provider-service',
       selector: '[data-testid="siteMembersDialogBlockingLayer"], #SM_ROOT_COMP:has(input[type="password"])', accessGate: { provider: 'Wix' } },
     { id: 'wix-members-dialog', category: 'provider-service', selector: '[data-testid="siteMembersDialogLayout"]' },
+    // Wix mounts the reCAPTCHA response and its own proxy checkbox under this
+    // component instead of the standard reCAPTCHA widget root.
+    { id: 'wix-captcha', category: 'provider-service', selector: '.wixui-captcha' },
     { id: 'wix-ai-assistant', category: 'provider-service', selector: WIX_AI_ASSISTANT_LAYER },
     { id: 'wix-chat-launcher', category: 'provider-service', selector: WIX_CHAT_LAUNCHER_LAYER },
     // Wix mirrors its response headers into <meta http-equiv="X-Wix-…">: the
