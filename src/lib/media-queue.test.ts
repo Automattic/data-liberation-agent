@@ -112,6 +112,36 @@ describe( 'media queue job', () => {
 		expect( urls.map( linked ) ).toEqual( [ true, true, false ] );
 	} );
 
+	it.each( [
+		{ name: 'only as many as the media needs', sizes: { 'small.png': 100, 'medium.png': 300 }, keptSidecars: [ 'small.json' ], linked: [ true, true ], final: { totalBytes: 1550, files: 4, withinBudget: true } },
+		{ name: 'all of them before leaving out media that still does not fit', sizes: { 'small.png': 100, 'medium.png': 400, 'large.png': 500 }, keptSidecars: [], linked: [ true, true, false ], final: { totalBytes: 1500, files: 3, withinBudget: true } },
+	] )( 'drops box-tree sidecars, largest first, before queued media: $name', async ( { sizes, keptSidecars, linked: expected, final } ) => {
+		// 250 bytes of room under the post-export reserve; the sidecars hold 350 more.
+		writeFileSync( join( outputDir, 'website', 'index.html' ), 'x'.repeat( 1000 ) );
+		mkdirSync( join( outputDir, 'website', 'box-tree' ) );
+		writeFileSync( join( outputDir, 'website', 'box-tree', 'large.json' ), 'x'.repeat( 200 ) );
+		writeFileSync( join( outputDir, 'website', 'box-tree', 'small.json' ), 'x'.repeat( 150 ) );
+		writeFileSync( join( outputDir, 'capture-receipt.json' ), JSON.stringify( {
+			exportBudget: { maxTotalBytes: 1700, maxFiles: 100, reservedBytes: 100, reservedFiles: 1, totalBytes: 1350, files: 3, withinBudget: true, droppedBoxTrees: 0, final: { totalBytes: 1350, files: 3, withinBudget: true } },
+		} ) );
+		const urls = Object.keys( sizes ).map( name => `https://cdn.example/m/${ name }` );
+		enqueueMedia( outputDir, urls );
+		vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async requested =>
+			response( String( requested ), 200, { 'content-type': 'image/png' }, Buffer.alloc( ( sizes as Record< string, number > )[ String( requested ).split( '/' ).at( -1 )! ]! ) ) );
+		const report = await runMediaQueue( outputDir );
+
+		const linked = ( url: string ) => existsSync( join( outputDir, 'website', readMediaQueue( outputDir ).entries.find( entry => entry.url === url )!.path ) );
+		expect( urls.map( linked ) ).toEqual( expected );
+		expect( [ 'large.json', 'small.json' ].filter( name => existsSync( join( outputDir, 'website', 'box-tree', name ) ) ) ).toEqual( keptSidecars );
+		expect( report.dropped ).toBe( expected.filter( kept => ! kept ).length );
+		const receipt = JSON.parse( readFileSync( join( outputDir, 'capture-receipt.json' ), 'utf8' ) );
+		expect( receipt.exportBudget ).toMatchObject( { droppedBoxTrees: 2 - keptSidecars.length, final } );
+
+		// Resuming drops nothing more and counts nothing twice.
+		await runMediaQueue( outputDir );
+		expect( JSON.parse( readFileSync( join( outputDir, 'capture-receipt.json' ), 'utf8' ) ).exportBudget ).toEqual( receipt.exportBudget );
+	} );
+
 	it( 'carries reference pins forward over the receipt and HTML it rewrites, and only those bytes', async () => {
 		const url = 'https://cdn.example/img/AVvXsE=s0';
 		enqueueMedia( outputDir, [ url, 'https://cdn.example/a/broken.png' ] );
