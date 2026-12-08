@@ -12,7 +12,7 @@
  * resumes from the queue.
  */
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { safeFetch } from './media-fetch/safe-fetch.js';
 import { portableResourcePath } from './portable-assets.js';
@@ -21,7 +21,7 @@ import { repinReferenceArtifact } from './fidelity/reference.js';
 import { SourceRequestGovernors, THROTTLE_STATUSES, parseRetryAfter } from './source-request-governor.js';
 import { MEDIA_QUEUE_SCHEMA } from './diagnostics/schemas.js';
 import type { DiagnosticCode } from './diagnostics/codes.js';
-import { ASSET_EXCEEDS_TOTAL_BUDGET, assetExceedsTotalBudget, finalWebsiteSize, measureWebsite, type ExportTotalBudget } from './export-total-budget.js';
+import { ASSET_EXCEEDS_TOTAL_BUDGET, assetExceedsTotalBudget, finalWebsiteSize, isBoxTreeSidecar, measureWebsite, type ExportTotalBudget } from './export-total-budget.js';
 
 export const MEDIA_QUEUE_FILE = 'media-queue.json';
 /** Stable store for downloaded files, outside the replaceable export generation. */
@@ -155,9 +155,10 @@ function recordedExportBudget( outputDir: string ): ExportTotalBudget | undefine
 /**
  * Link completed files into the current `website/` generation (after each
  * export and after the media job). Files fill only the room the export left
- * under its budget, post-export reserve included, smallest first, so the
- * largest files are the ones left out, as export drops them. A file left out
- * stays stored and is reported by `recordMediaLedger`.
+ * under its budget, post-export reserve included, smallest first. When a file
+ * does not fit, box-tree sidecars are removed first, largest first, as export
+ * drops them; then the largest files are the ones left out, as export drops
+ * assets. A file left out stays stored and is reported by `recordMediaLedger`.
  */
 export function linkDeferredMedia( outputDir: string ): void {
 	const websiteDir = join( outputDir, 'website' );
@@ -171,12 +172,37 @@ export function linkDeferredMedia( outputDir: string ): void {
 	const website = budget && measureWebsite( websiteDir );
 	let roomBytes = budget ? budget.maxTotalBytes - ( budget.reservedBytes ?? 0 ) - website!.totalBytes : Infinity;
 	let roomFiles = budget ? budget.maxFiles - ( budget.reservedFiles ?? 0 ) - website!.files.length : Infinity;
+	const sidecars = ( website?.files ?? [] ).filter( file => isBoxTreeSidecar( file.path ) )
+		.sort( ( a, b ) => b.bytes - a.bytes || ( a.path < b.path ? -1 : a.path > b.path ? 1 : 0 ) );
+	let sidecarBytes = sidecars.reduce( ( sum, file ) => sum + file.bytes, 0 );
+	let droppedBoxTrees = 0;
 	for ( const { path, bytes } of files ) {
-		if ( bytes > roomBytes || roomFiles < 1 ) break;
+		if ( bytes > roomBytes + sidecarBytes || roomFiles + sidecars.length < 1 ) break;
+		while ( bytes > roomBytes || roomFiles < 1 ) {
+			const sidecar = sidecars.shift()!;
+			rmSync( join( websiteDir, sidecar.path ) );
+			roomBytes += sidecar.bytes;
+			roomFiles += 1;
+			sidecarBytes -= sidecar.bytes;
+			droppedBoxTrees++;
+		}
 		linkIntoWebsite( outputDir, path );
 		roomBytes -= bytes;
 		roomFiles -= 1;
 	}
+	if ( droppedBoxTrees ) recordDroppedBoxTrees( outputDir, droppedBoxTrees );
+}
+
+/** Add box-tree sidecars the media stage removed to the export's `droppedBoxTrees`. */
+function recordDroppedBoxTrees( outputDir: string, count: number ): void {
+	const receiptPath = join( outputDir, 'capture-receipt.json' );
+	const before = readFileSync( receiptPath, 'utf8' );
+	const receipt = JSON.parse( before ) as { exportBudget: ExportTotalBudget & { droppedBoxTrees?: number } };
+	receipt.exportBudget.droppedBoxTrees = ( receipt.exportBudget.droppedBoxTrees ?? 0 ) + count;
+	const after = `${ JSON.stringify( receipt, null, 2 ) }\n`;
+	writeAtomic( receiptPath, after );
+	repinReferenceArtifact( outputDir, 'capture-receipt.json', before, after );
+	process.stderr.write( `[budget] media stage dropped ${ count } box-tree sidecars to keep queued media within the ${ receipt.exportBudget.maxTotalBytes }-byte export budget\n` );
 }
 
 /** Completed entries whose file is not in `website/`: the export budget left them out. */
