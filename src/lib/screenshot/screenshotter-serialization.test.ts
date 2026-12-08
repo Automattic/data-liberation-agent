@@ -6,8 +6,30 @@ import type { ProfileDiagnostic } from './manifest-queue.js';
 import { INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, markInitialDocument } from './initial-document.js';
 import { sanitizeFrozenHtml } from './freeze.js';
 import { load } from 'cheerio';
+import { markMemberLoginControls, MEMBER_LOGIN_ATTRIBUTE, MEMBER_LOGIN_CLASS_PREFIX } from '../member-login.js';
 
 describe('capturePageHtml stylesheet serialization', () => {
+
+  it('never records a capture marker class as runtime state, whenever it is added', async ({ newPage }) => {
+    const page = await newPage();
+    await page.setContent(`<header><button id="early" class="handle">Log In</button><button id="late" class="handle">Log In</button></header>
+      <script>addEventListener('scroll', () => document.querySelector('#late').classList.add('is-scrolled'));</script>`);
+    const mark = (selector: string) => page.evaluate(markMemberLoginControls, {
+      provider: 'acme', controls: selector, attribute: MEMBER_LOGIN_ATTRIBUTE, classPrefix: MEMBER_LOGIN_CLASS_PREFIX,
+    });
+    // One control is marked before the initial snapshot, the other after it.
+    await mark('#early');
+    await markInitialScrollClasses(page);
+    await page.evaluate(() => dispatchEvent(new Event('scroll')));
+    await mark('#late');
+    await markInitialDocument(page);
+    const html = load(await capturePageHtml(page));
+    const attribute = 'data-blocks-engine-capture-runtime-state-classes';
+    expect(html('#early').attr('class')).toBe(`handle ${MEMBER_LOGIN_CLASS_PREFIX}acme`);
+    expect(html('#late').attr('class')).toBe(`handle is-scrolled ${MEMBER_LOGIN_CLASS_PREFIX}acme`);
+    expect(html('#early').attr(attribute)).toBeUndefined();
+    expect(html('#late').attr(attribute)).toBe('is-scrolled');
+  });
 
   // Two routes in one browser pass; expected wall time is about a second.
   it('serializes the same initial classes for fixed chrome after a route was scrolled', async ({ newPage }) => {
