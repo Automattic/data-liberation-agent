@@ -9,6 +9,7 @@ import { resolvePage } from './site-includes.js';
 import { rewriteCssUrlReferences } from './srcset.js';
 import type { WebsiteInventory } from './website-inventory.js';
 import { BOX_TREE_SCHEMA, EXPORT_BOX_TREE_SCHEMA } from './diagnostics/schemas.js';
+import { addRuleMatchViewport, graftRuleMatches, projectRuleMatches, ruleMatchViewport } from './screenshot/rule-matches.js';
 
 const ALTERNATE_DEVICE_DOCUMENTS = ['mobile', 'middle', 'tablet'].map(profile => ({
 	profile,
@@ -144,7 +145,9 @@ export function localizeBoxTreeUrls<T extends BoxTree>(tree: T, documentUrl: str
 		}
 		nodes[id] = { ...node, viewports };
 	}
-	return { ...tree, nodes };
+	// Rule keys name the sheet the page links, so a linked sheet's URL is localized like the page's.
+	const rule_matches = tree.rule_matches && { ...tree.rule_matches, sheets: tree.rule_matches.sheets.map(sheet => sheet.href === undefined ? sheet : { ...sheet, href: localize(sheet.href, documentUrl) }) };
+	return { ...tree, nodes, ...(rule_matches ? { rule_matches } : {}) };
 }
 
 const sha256 = (bytes: Buffer | string): string => createHash('sha256').update(bytes).digest('hex');
@@ -184,8 +187,10 @@ export function projectExportBoxTree(html: string, source: BoxTree, sourcePath: 
 			parent = parent.parent;
 		}
 	}
+	const rule_matches = source.rule_matches && projectRuleMatches(source.rule_matches, new Set(Object.keys(nodes)), declared);
 	return { schema: source.schema, viewports: source.viewports, source_path: sourcePath,
-		source_hash: sha256(bytes), scriptless_source_hash: scriptlessHash(bytes), ...(Object.keys(includes).length ? { includes } : {}), nodes };
+		source_hash: sha256(bytes), scriptless_source_hash: scriptlessHash(bytes), ...(Object.keys(includes).length ? { includes } : {}), nodes,
+		...(rule_matches && declared.every(viewport => Object.hasOwn(rule_matches.viewports, viewport)) ? { rule_matches } : {}) };
 }
 
 /** Element identity independent of route-local numbering: tag plus authored `id`. */
@@ -246,7 +251,15 @@ export function mergeMobileBoxTree(desktop: BoxTree, desktopHtml: string, mobile
 		const observation = node.viewports.mobile ?? (match === undefined ? undefined : mobile.nodes[match].viewports.mobile);
 		nodes[id] = { children: node.children, viewports: { ...node.viewports, ...(observation ? { mobile: observation } : {}) } };
 	}
-	return { ...desktop, viewports: { ...desktop.viewports, mobile: desktop.viewports.mobile ?? size }, nodes };
+	// The phone capture's matches at phone width, renamed to desktop counterparts, unless the
+	// desktop capture matched this document there itself.
+	let rule_matches = desktop.rule_matches;
+	const phoneMatches = mobile.rule_matches && ruleMatchViewport(mobile.rule_matches, 'mobile');
+	if (rule_matches && phoneMatches && !Object.hasOwn(rule_matches.viewports, 'mobile')) {
+		const desktopOf = new Map([...counterpart].map(([left, right]) => [right, left]));
+		rule_matches = addRuleMatchViewport(rule_matches, 'mobile', phoneMatches, id => desktopOf.get(id));
+	}
+	return { ...desktop, viewports: { ...desktop.viewports, mobile: desktop.viewports.mobile ?? size }, nodes, ...(rule_matches ? { rule_matches } : {}) };
 }
 
 /**
@@ -267,6 +280,7 @@ export function graftPhoneFragmentObservations(tree: BoxTree, html: string, mobi
 	const tags = new Map([...signaturesOf(mobileHtml)].map(([id, signature]) => [id, signature.slice(0, signature.indexOf('#'))]));
 	const declared = Object.keys(tree.viewports);
 	const nodes: BoxTree['nodes'] = { ...tree.nodes };
+	const grafted: Array<[string, string]> = [];
 	// Every phone-namespaced element of the shared document: grafted fragments,
 	// and phone renderings the assembly adopted in place of a desktop placeholder.
 	$(`[${NODE_ID_ATTRIBUTE}^="mobile:"]`).filter((_index, element) => $(element).closest(DEVICE_DOCUMENT_WRAPPERS).length === 0).each((_i, element) => {
@@ -276,8 +290,10 @@ export function graftPhoneFragmentObservations(tree: BoxTree, html: string, mobi
 		if (!node || Object.hasOwn(nodes, id) || tags.get(phoneId) !== (element as Element).tagName
 			|| !declared.every(viewport => Object.hasOwn(node.viewports, viewport))) return;
 		nodes[id] = { children: [], viewports: Object.fromEntries(declared.map(viewport => [viewport, node.viewports[viewport]])) };
+		grafted.push([phoneId, id]);
 	});
-	return { ...tree, nodes };
+	const rule_matches = tree.rule_matches && mobile.rule_matches ? graftRuleMatches(tree.rule_matches, mobile.rule_matches, grafted, declared) : tree.rule_matches;
+	return { ...tree, nodes, ...(rule_matches ? { rule_matches } : {}) };
 }
 
 /**
@@ -344,7 +360,12 @@ export function writeExportBoxTrees(captureRoot: string, websiteDir: string, pag
 		const tree = localizeUrl && page.url ? localizeBoxTreeUrls(projected, page.url, localizeUrl) : projected;
 		// A captured resource must never be overwritten by generated evidence.
 		if (existsSync(join(websiteDir, path))) continue;
-		const content = JSON.stringify(compactBoxTree(tree)) + '\n';
+		let content = JSON.stringify(compactBoxTree(tree)) + '\n';
+		// The rule table is optional evidence: never let it cost the geometry its sidecar.
+		if (Buffer.byteLength(content) > maxFileBytes && tree.rule_matches) {
+			process.stderr.write(`[budget] box-tree sidecar website/${path} is over the ${maxFileBytes}-byte per-file limit with its rule match table; writing it without the table\n`);
+			content = JSON.stringify(compactBoxTree({ ...tree, rule_matches: undefined })) + '\n';
+		}
 		const contentBytes = Buffer.byteLength(content);
 		// Optional evidence: the page imports without it, but not with a file the importer refuses.
 		if (contentBytes > maxFileBytes) {

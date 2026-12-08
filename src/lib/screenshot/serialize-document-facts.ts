@@ -26,6 +26,8 @@
 
 import type { SerializeDocumentDecisions } from './serialize-document-decisions.js';
 import type { assignNodeIds, BoxTreeObservation, observeBoxTree } from './box-tree.js';
+import type { observeRuleMatches } from './rule-match-facts.js';
+import type { selectorMatchPlan } from './rule-match-decisions.js';
 import type { ProfileDiagnostic } from './manifest-queue.js';
 import type { observeNativeControlState } from '../native-control-state.js';
 import type { cleanPortableScaffolding } from './portable-scaffolding.js';
@@ -48,12 +50,15 @@ export interface SerializeDocumentSources {
 	normalizeRetainedDocument: string;
 	observeRuntimeStateClasses: string;
 	observeBoxTree: string;
+	observeRuleMatches: string;
+	selectorMatchPlan: string;
 }
 
 /** Attribute names and options the serialization pass writes or reads. */
 export interface SerializeDocumentOptions {
 	captureBoxes: boolean;
 	boxTreeProperties: readonly string[];
+	ruleMatchBudget: { rules: number; ms: number };
 	nodeIdAttribute: string;
 	controlAttribute: string;
 	initialScrollClassAttribute: string;
@@ -397,8 +402,11 @@ export async function serializeDocument( probe: SerializeDocumentProbe, options:
 		const snapshot = document.documentElement.cloneNode( true ) as HTMLElement;
 		const findings = probe.portSnapshot!( snapshot, options, runtimeClasses );
 		const observe = probe.helper< typeof observeBoxTree >( probe.sources.observeBoxTree );
+		const matchRules = probe.helper< typeof observeRuleMatches >( probe.sources.observeRuleMatches );
+		const plan = probe.helper< typeof selectorMatchPlan >( probe.sources.selectorMatchPlan );
 		const checkedObservation = (): BoxTreeObservation => {
-			const observed = observe( snapshot, options.boxTreeProperties, options.nodeIdAttribute );
+			const observed = observe( snapshot, options.boxTreeProperties, options.nodeIdAttribute,
+				ids => matchRules( options.nodeIdAttribute, ids, plan, options.ruleMatchBudget ) );
 			if ( 'mismatch' in observed ) return observed;
 			for ( const { element, styles } of sentinels ) {
 				const id = element.getAttribute( options.nodeIdAttribute )!;
