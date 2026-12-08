@@ -601,7 +601,12 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 		},
 		checkpoint,
 		incompleteSavedProfile( url: string, profile: CaptureProfile, htmlPath: string ): boolean {
-			if ( options.resume?.entries.some( entry => entry.sourceUrl === url && entry.profile === profile.id && motionMismatch( entry ) ) ) return true;
+			// A cell the earlier run stopped observing when its budget ran out says
+			// nothing about the source, only about that run. Reusing the saved
+			// profile would carry the gap into every later resume, since a reused
+			// profile is never observed again; recapture it so the cell is measured.
+			if ( options.resume?.entries.some( entry => entry.sourceUrl === url && entry.profile === profile.id &&
+				( motionMismatch( entry ) || ( ! entry.readiness.ready && entry.readiness.reasons.includes( REFERENCE_BUDGET_EXCEEDED ) ) ) ) ) return true;
 			// Compare at the snapshot's own width, not a different responsive
 			// layout. Keep the frozen evidence; recapture the incomplete input.
 			const entry = options.resume?.entries.find( candidate => candidate.sourceUrl === url &&
