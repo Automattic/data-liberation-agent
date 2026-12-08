@@ -12,6 +12,11 @@
 // side effect of the activation. Recorded as a panel, its closed state would
 // hide always-visible content such as a site header.
 //
+// Viewport-anchored chrome that was in view at load (a sticky header) is not
+// opened by a control either. Scrolling hides it and brings it back on its own
+// schedule, so a probe's scroll to its trigger can bring it back around the
+// click. Only ownership (`aria-controls`) or popup semantics name it a panel.
+//
 
 /** Whether a reveal happens without this activation. */
 export interface DialogRevealFact {
@@ -19,6 +24,8 @@ export interface DialogRevealFact {
   spontaneous: boolean;
   /** ARIA carousel ancestry, or a peer swap: a like sibling visible before is now hidden. */
   slideSet: boolean;
+  /** Fixed or sticky chrome (or content inside it) that was visible in the viewport at load. */
+  restingChrome: boolean;
   /** The element is the trigger or an ancestor of it. */
   containsTrigger: boolean;
 }
@@ -108,7 +115,7 @@ export const DIALOG_SLID_MIN_VIEWPORT_AREA = 10_000;
 /** Movement beyond which a panel slid rather than reflowed. */
 export const DIALOG_MOTION_PX = 48;
 
-const independent = ( fact: DialogRevealFact ) => fact.spontaneous || fact.slideSet;
+const independent = ( fact: DialogRevealFact ) => fact.spontaneous || fact.slideSet || fact.restingChrome;
 
 /** Whether an offscreen element slid into view as a drawer this activation opened. */
 export function slidIntoView( fact: DialogOffscreenFact ): boolean {

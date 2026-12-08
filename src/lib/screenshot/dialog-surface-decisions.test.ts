@@ -13,7 +13,7 @@ import {
 	type DialogSurfaceFacts,
 } from './dialog-surface-decisions.js';
 
-const quiet = { spontaneous: false, slideSet: false, containsTrigger: false };
+const quiet = { spontaneous: false, slideSet: false, restingChrome: false, containsTrigger: false };
 const candidate = ( ref: number, overrides: Partial< DialogCandidateFact > = {} ): DialogCandidateFact => ( {
 	ref, escapedId: null, visible: true, visibleBefore: false, semantic: false, inCarousel: false, width: 300, height: 300, ...quiet, ...overrides,
 } );
@@ -97,6 +97,20 @@ describe( 'chooseDialogSurface', () => {
 			facts: facts( { candidates: [ candidate( 1, { containsTrigger: true } ), candidate( 2, { semantic: true } ) ] } ),
 			expected: { ref: 2, motion: false, surfaceRef: 2, ownedSurfaceRef: null },
 		},
+		{
+			name: 'never takes chrome in view at load that scrolled back, unless the trigger owns it or it is a popup',
+			facts: facts( {
+				candidates: [ candidate( 1, { restingChrome: true } ) ],
+				revealed: [ { ref: 2, interactive: true, ...quiet, restingChrome: true } ],
+				offscreen: [ offscreen( 3, { restingChrome: true, position: 'sticky', transformed: true } ) ],
+			} ),
+			expected: undefined,
+		},
+		{
+			name: 'keeps a semantic popup that was in view at load',
+			facts: facts( { candidates: [ candidate( 1, { restingChrome: true, semantic: true } ) ] } ),
+			expected: { ref: 1, motion: false, surfaceRef: 1, ownedSurfaceRef: null },
+		},
 		{ name: 'reveal and motion need visible-before marks', facts: facts( { marked: false, revealed: [ { ref: 1, interactive: true, ...quiet } ], offscreen: [ offscreen( 2 ) ] } ), expected: undefined },
 	] )( '$name', ( { facts, existing = [], controlledDisclosure = false, expected } ) => {
 		expect( chooseDialogSurface( facts, { existing, controlledDisclosure } ) ).toEqual( expected );
@@ -117,6 +131,8 @@ describe( 'slidIntoView', () => {
 		{ name: 'a controlled in-flow panel', fact: offscreen( 1, { position: 'static', controlled: true } ), expected: true },
 		{ name: 'an independent reveal', fact: offscreen( 1, { spontaneous: true } ), expected: false },
 		{ name: 'an independent semantic popup', fact: offscreen( 1, { spontaneous: true, semantic: true } ), expected: true },
+		{ name: 'chrome in view at load', fact: offscreen( 1, { restingChrome: true } ), expected: false },
+		{ name: 'controlled chrome in view at load', fact: offscreen( 1, { restingChrome: true, controlled: true } ), expected: true },
 		{ name: 'without interactive content', fact: offscreen( 1, { interactive: false } ), expected: false },
 	] )( '$name', ( { fact, expected } ) => {
 		expect( slidIntoView( fact ) ).toBe( expected );

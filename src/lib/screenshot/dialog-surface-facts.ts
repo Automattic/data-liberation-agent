@@ -73,6 +73,9 @@ export function collectDialogSurfaceFacts( probe: DialogSurfaceProbe ): DialogSu
 	const facts: DialogSurfaceFacts = { triggerCollapsed: trigger?.getAttribute( 'aria-expanded' ) === 'false', marked, controlled: [], candidates: [], revealed: [], offscreen: [] };
 	if ( facts.triggerCollapsed ) return facts;
 	const spontaneous = ( globalThis as typeof globalThis & { __dlaSpontaneousPanels?: WeakSet< Element > } ).__dlaSpontaneousPanels;
+	// Recorded by markInitialScrollClasses at load (initial-document.ts).
+	const anchored = ( globalThis as typeof globalThis & { __dlaInitialAnchoredChrome?: { width: number; elements: WeakSet< Element > } } ).__dlaInitialAnchoredChrome;
+	const restingChrome = anchored?.width === window.innerWidth ? anchored.elements : undefined;
 	// A slide is revealed by its carousel, whenever autoplay advances, not by
 	// an unrelated trigger. Evidence is ARIA carousel ancestry or a peer swap:
 	// the item became visible while a like sibling visible before is now hidden.
@@ -88,7 +91,7 @@ export function collectDialogSurfaceFacts( probe: DialogSurfaceProbe ): DialogSu
 					sibling.tagName === current.tagName && sibling.hasAttribute( 'data-lib-visible-before' ) && ! visible( sibling ) );
 			}
 		}
-		return { spontaneous: changed, slideSet, containsTrigger: trigger !== null && element.contains( trigger ) };
+		return { spontaneous: changed, slideSet, restingChrome: restingChrome?.has( element ) ?? false, containsTrigger: trigger !== null && element.contains( trigger ) };
 	};
 	const controlled = ( trigger?.getAttribute( 'aria-controls' ) ?? '' ).split( /\s+/ )
 		.map( id => document.getElementById( id ) ).filter( ( element ): element is HTMLElement => element !== null );
