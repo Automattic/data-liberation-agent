@@ -1,5 +1,5 @@
 import { load } from 'cheerio';
-import { isEmptyDocumentRender } from './absent-document.js';
+import { isEmptyDocumentRender, isSignInGateRender, SIGN_IN_GATE_FAILURE } from './absent-document.js';
 import { bindBoxTreeEvidence, captureBoxTree, describeBoxTreeMismatch, stampNodeIds, writeBoxTree, type BoxTree, type BoxTreeMismatch, type BoxTreeObservation } from './box-tree.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -68,6 +68,8 @@ export interface CapturePerViewportArgs {
 	absentDocument?: ( html: string ) => Promise<boolean>;
 	/** Linked desktop routes must have rendered content before they can be saved. */
 	requireNonEmptyDocument?: boolean;
+	/** The entry must not render only a sign-in prompt for itself (see isSignInGateRender). */
+	refuseSignInGate?: boolean;
 	rootClassEvidence: RootClassEvidence;
 	/** The route moment shared by every profile's serialization (#2007). */
 	routeMotion?: RouteMotionEvidence;
@@ -641,6 +643,8 @@ export function baselineSteps(
 					fail( 'content', `nested document capture (${ countBodyTags( html ) } <body> in one page); HTML not persisted` );
 				} else if ( isDesktop && args.requireNonEmptyDocument && isEmptyDocumentRender( html ) ) {
 					fail( 'content', 'rendered document is empty' );
+				} else if ( isDesktop && args.refuseSignInGate && ! args.entry.accessGate && isSignInGateRender( html, capturedUrl ) ) {
+					fail( 'content', SIGN_IN_GATE_FAILURE );
 				} else if ( shellSelector !== undefined ) {
 					// The source's client runtime crashed under capture and replaced the
 					// document with its framework error shell. It is never page content:
