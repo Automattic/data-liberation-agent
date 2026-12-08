@@ -8,6 +8,9 @@ import { mergeViewportEntranceStates, observeViewportEntrances, stampViewportEnt
 import { stampNodeIds } from './screenshot/box-tree.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { triggerLazyLoad } from './screenshot/page-helpers.js';
+import { capturePageHtml } from './screenshot/page-serialization.js';
+import { markInitialDocument } from './screenshot/initial-document.js';
+import * as cheerio from 'cheerio';
 import { startStaticServer } from './static-server.js';
 import { watchSourceRuntimeErrors } from './source-readiness.js';
 import { checkMotion } from './fidelity/rendered-contract-checks.js';
@@ -252,5 +255,38 @@ addEventListener('scroll', update, { passive: true }); update();
 			await stampViewportEntrances( page );
 			expect( await page.locator( '#bar' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance' ) ).toBeNull();
 		} finally { runtimeErrors.dispose(); }
+	}, 20_000 );
+	// #2518. One browser pass, two routes; about three seconds. A hide-on-scroll header is
+	// visible at load: the capture sweep hides it on the way down and reveals it
+	// on the way back up. That reveal is a return, not an entrance, so a scrolled
+	// route must serialize the header exactly as a route that never scrolled it.
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )( 'serializes a hide-on-scroll header at rest on every route, not as a viewport entrance', async ( { newPage } ) => {
+		const page = await newPage( { viewport: { width: 1024, height: 700 } } );
+		await page.addInitScript( observeViewportEntrances );
+		await page.route( 'https://chrome.test/**', route => route.fulfill( { contentType: 'text/html', body: `<!doctype html><html><head><style>
+body{margin:0} header{position:sticky;top:0;height:80px;background:#222;color:#fff;transition:transform .2s}
+header.away{transform:translateY(-60px)} header.back{transform:translateY(0)} .page{height:3000px}
+</style></head><body><header class="bar"><a href="/">Home</a></header><main class="page">Content</main><script>
+let last = 0;
+addEventListener( 'scroll', () => {
+	const bar = document.querySelector( 'header' );
+	if ( scrollY > last && scrollY > 80 ) { bar.classList.remove( 'back' ); bar.classList.add( 'away' ); }
+	else if ( scrollY < last && bar.classList.contains( 'away' ) ) { bar.classList.remove( 'away' ); bar.classList.add( 'back' ); }
+	last = scrollY;
+}, { passive: true } );
+</script></body></html>` } ) );
+		const headers: string[] = [];
+		for ( const route of [ 'at-rest', 'swept' ] ) {
+			await page.goto( `https://chrome.test/${ route }` );
+			await markInitialDocument( page );
+			if ( route === 'swept' ) {
+				await triggerLazyLoad( page );
+				await expect.poll( () => page.locator( 'header' ).getAttribute( 'class' ) ).toBe( 'bar back' );
+			}
+			const $ = cheerio.load( withViewportEntrances( await capturePageHtml( page ) ) );
+			headers.push( $.html( $( 'header' ).removeAttr( 'data-blocks-engine-node-id' ) ) );
+		}
+		expect( headers[ 1 ] ).not.toContain( 'data-blocks-engine-capture-viewport-entrance' );
+		expect( headers[ 1 ] ).toBe( headers[ 0 ] );
 	}, 20_000 );
 } );

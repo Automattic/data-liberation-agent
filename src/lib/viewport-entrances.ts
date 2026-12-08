@@ -72,6 +72,10 @@ export function observeViewportEntrances(): void {
 	// Attribute delivery precedes transitionrun. Keep candidates separate from
 	// entrance state: an exit or unrelated mutation must never acquire an after pose.
 	const scrollCandidates = new WeakMap<Element, { before: Record<string, string>; at: number }>();
+	// A scroll that hides a visible element (a hide-on-scroll header) proves it
+	// was shown before any scroll: its reveal on a later scroll is a return to
+	// that pose, not an entrance, and capture keeps its at-rest pose (#2518).
+	const concealed = new WeakSet<Element>();
 	const transitions = new Map<Element, Map<string, string>>();
 	// Scroll-scrubbed inline styles (#1158): a style written in the frame after a
 	// scroll, which later returns to a value it held before, is a function of scroll
@@ -293,8 +297,6 @@ export function observeViewportEntrances(): void {
 		if ( ! ( element instanceof Element ) || event.pseudoElement ) return;
 		let target = targets.get( element );
 		if ( ! target ) {
-			const candidate = scrollCandidates.get( element );
-			if ( ! candidate || performance.now() - candidate.at > 150 || performance.now() - scrolledAt > 150 ) return;
 			// The source's own keyframes, not class names or the scroll alone,
 			// must prove a hidden-to-visible transition. In particular, never
 			// promote a visible-at-load element's scroll-out exit into an entrance.
@@ -308,15 +310,19 @@ export function observeViewportEntrances(): void {
 				return [ m.m11 - 1, m.m12, m.m14, m.m21, m.m22 - 1, m.m24, m.m41, m.m42, m.m44 - 1 ]
 					.every( term => Math.abs( term ) < 1e-6 );
 			};
-			const reveal = element.getAnimations().some( effect => {
-				if ( ! ( effect instanceof CSSTransition ) || ! ( effect.effect instanceof KeyframeEffect ) ) return false;
-				const frames = effect.effect.getKeyframes();
-				const first = frames[ 0 ], last = frames[ frames.length - 1 ];
-				return effect.transitionProperty === 'opacity' && Number( first?.opacity ) === 0 && Number( last?.opacity ) === 1 ||
-					effect.transitionProperty === 'transform' && typeof first?.transform === 'string' && typeof last?.transform === 'string' &&
-					planeUnchanged( first.transform ) === false && planeUnchanged( last.transform ) === true;
-			} );
-			if ( ! reveal ) { scrollCandidates.delete( element ); return; }
+			const shows = ( from: Keyframe | undefined, to: Keyframe | undefined, property: string ) =>
+				property === 'opacity' && Number( from?.opacity ) === 0 && Number( to?.opacity ) === 1 ||
+				property === 'transform' && typeof from?.transform === 'string' && typeof to?.transform === 'string' &&
+				planeUnchanged( from.transform ) === false && planeUnchanged( to.transform ) === true;
+			const moves = element.getAnimations().flatMap( effect => effect instanceof CSSTransition && effect.effect instanceof KeyframeEffect
+				? [ { property: effect.transitionProperty, frames: effect.effect.getKeyframes() } ] : [] );
+			// Any hide once the page has scrolled counts: a busy main thread can
+			// deliver the hide outside the window that admits a reveal.
+			if ( scrolledAt > -Infinity && moves.some( ( { property, frames } ) => shows( frames[ frames.length - 1 ], frames[ 0 ], property ) ) ) concealed.add( element );
+			const candidate = scrollCandidates.get( element );
+			if ( ! candidate || performance.now() - candidate.at > 150 || performance.now() - scrolledAt > 150 ) return;
+			const reveal = moves.some( ( { property, frames } ) => shows( frames[ 0 ], frames[ frames.length - 1 ], property ) );
+			if ( ! reveal || concealed.has( element ) ) { scrollCandidates.delete( element ); return; }
 			const box = element.getBoundingClientRect();
 			if ( ! ( box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < innerHeight && box.right > 0 && box.left < innerWidth ) ) { scrollCandidates.delete( element ); return; }
 			target = { before: candidate.before, entered: true, ratio: 0, qualified: true, cssStarted: false, cssComplete: false, cssCandidate: false,
