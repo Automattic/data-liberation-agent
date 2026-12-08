@@ -194,8 +194,9 @@ export async function captureRunConfig( options: CaptureOptions ): Promise< Capt
 		browser: {
 			outputDir, startedAt, resume: options.resume,
 			deferReference, trustedOrigins: options.trustedOrigins,
-			// An explicit 'all' route limit leaves linked discovery uncapped too.
-			referenceSample, linkedPages: options.routeLimit === 'all' ? { maxPages: Number.MAX_SAFE_INTEGER, ...options.linkedPages } : options.linkedPages ?? {}, deviceMode: options.deviceMode ?? 'auto',
+			// An explicit 'all' route limit leaves linked discovery uncapped too:
+			// no page cap and, unless a time budget applies, no wall-clock deadline.
+			referenceSample, linkedPages: options.routeLimit === 'all' ? { maxPages: Number.MAX_SAFE_INTEGER, ...( timeBudget ? {} : { timeoutMs: Number.MAX_SAFE_INTEGER } ), ...options.linkedPages } : options.linkedPages ?? {}, deviceMode: options.deviceMode ?? 'auto',
 			captureImages: options.captureImages === true, learnFluid: options.learnFluid !== false, maxTotalBytes: options.maxTotalBytes,
 			routeLimit, templateClusters, timeBudgetMs, timeBudget, routeDeadlineMs: options.routeDeadlineMs,
 		},
