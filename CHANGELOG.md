@@ -15,6 +15,16 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.49.12] - 2026-12-08
+
+### Fixed
+- never bind sticky chrome in view at load as a triggered panel
+- keep a hide-on-scroll header at rest instead of promoting its reveal to an entrance
+- remove captured CAPTCHA widgets
+- never freeze a challenged reference navigation
+- refuse an entry that only shows a sign-in prompt for itself
+- namespace tablet box-tree IDs
+
 ## [0.49.11] - 2026-12-08
 
 ### Fixed
