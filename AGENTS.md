@@ -41,6 +41,7 @@ url → detect platform → discover routes → capture each route in a browser
 - `src/lib/screenshot/dynamic-content.ts`, `selectable-set-capture.ts`, `layout-geometry-capture.ts`, `interaction-capture.ts`, `page-helpers.ts` (consent banners), `screenshotter.ts` (`capturePageHtml` document serialization) — interaction and layout probes, each split into `*-facts.ts` collectors and `*-decisions.ts` (see "Page facts and decisions").
 - `src/lib/screenshot/chrome-reuse.ts` — shared-chrome popup states probed once at the entrypoint and reused on matching routes.
 - `src/lib/self-contain.ts` — strips anything that would still reach the network.
+- `src/lib/painted-box-evidence.ts` — measured paint from a document's bound box tree; export's empty-scaffolding prune (`renderedHtml`) never removes a box the capture measured painting.
 - `src/lib/static-server.ts` — the include-aware preview server shared by `--serve`, `compare` and self-consistency; `src/lib/css-scope.ts` — CSS parsing, selector scoping and stylesheet projection for export.
 - `src/lib/shared-chrome.ts` — the final export step: shared landmark ranges become `website/parts/` include resources.
 - `src/lib/site-includes.ts` — the include grammar and bounded resolver for preview serving and offline fidelity.
