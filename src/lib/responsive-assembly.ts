@@ -58,8 +58,9 @@ import {
  * always take the structural dual path and ship as further wrappers between the
  * mobile and desktop documents, never collapsed.
  * For device-selected documents, a class change on an anonymous wrapper is
- * presentation only when its source attributes, sibling slot and single-child
+ * presentation only when its attributes, source sibling slot and single-child
  * path to a shared component agree, and the projection pairs those wrappers.
+ * If the projection cannot pair them, retry with ordinary divergent placement.
  */
 
 /**
@@ -478,6 +479,18 @@ export function identitySubsetMerge(
 	onUnreconciled?: ( reason: string ) => void,
 	defaultKey?: string
 ): ViewportTreeReconciliation | undefined {
+	return mergeIdentitySubset( desktopHtml, mobileHtml, switchWidth, deviceKey, onUnreconciled, defaultKey, true );
+}
+
+function mergeIdentitySubset(
+	desktopHtml: string,
+	mobileHtml: string,
+	switchWidth: number,
+	deviceKey: string | undefined,
+	onUnreconciled: ( ( reason: string ) => void ) | undefined,
+	defaultKey: string | undefined,
+	matchRestyledWrappers: boolean
+): ViewportTreeReconciliation | undefined {
 	const cannotMerge = ( reason: string ): undefined => { onUnreconciled?.( reason ); return undefined; };
 	const desktopBody = responsiveBodyContent( desktopHtml );
 	const learnedTransforms = learnedTransformSelectors( desktopHtml );
@@ -492,7 +505,7 @@ export function identitySubsetMerge(
 	const islands = placeIdentityIslands( indexed, ancestry, cannotMerge );
 	if ( ! islands ) return undefined;
 	const { classAliases, retainedClassTokens, desktopClassAliases } = aliases;
-	const projection = identityProjection( { indexed, shared, switchWidth, deviceKey, defaultKey, learnedTransforms, aliases, styles: { desktop: desktopHtml, mobile: mobileHtml } } );
+	const projection = identityProjection( { indexed, shared, switchWidth, deviceKey, defaultKey, learnedTransforms, aliases, matchRestyledWrappers, styles: { desktop: desktopHtml, mobile: mobileHtml } } );
 	const { pairChildren, projectPair, state } = projection;
 	const { divergedRoots, deviceInlineRestores, desktopRules, mobileRules } = state;
 	// Chrome no identified component encloses (a builder's navbar) pairs from
@@ -503,8 +516,12 @@ export function identitySubsetMerge(
 		const mobileElement = mobileIds.get( id );
 		if ( mobileElement ) projectPair( $d( desktopElement ), $m( mobileElement ), id );
 	}
+	// The walk already mutated both trees. Start again so ordinary placement
+	// can split the enclosing component without inheriting partial projections.
+	if ( state.unpairedRestyledWrappers.size > 0 ) {
+		return mergeIdentitySubset( desktopHtml, mobileHtml, switchWidth, deviceKey, onUnreconciled, defaultKey, false );
+	}
 	if ( state.incompatibleEntrance ) return cannotMerge( 'Viewport entrance evidence is invalid or incompatible across device documents' );
-	if ( state.unpairedRestyledWrappers.size > 0 ) return cannotMerge( 'Restyled component wrappers could not be paired' );
 	deviceInlineRestores.forEach( restore => restore() );
 	const divergedComponents = splitDivergedComponents( $d, $m, divergedRoots, desktopIds, mobileIds, deviceKey, identityOf );
 	if ( divergedComponents === undefined ) return cannotMerge( 'Divergent component anchor identity or placement cannot be preserved' );
@@ -843,6 +860,7 @@ interface IdentityProjectionOptions {
 	defaultKey?: string;
 	learnedTransforms: string[];
 	aliases: ReturnType< typeof responsiveClassAliases >;
+	matchRestyledWrappers: boolean;
 	/** Each capture's document, for the stylesheets its layout depends on. */
 	styles: { desktop: string; mobile: string };
 }
@@ -861,20 +879,30 @@ interface IdentityProjectionState {
 
 type IdentityWalk = ( desktop: cheerio.Cheerio< Element >, mobile: cheerio.Cheerio< Element >, path: string ) => void;
 
+// Capture identity marks are bookkeeping. Class, style and entrance state
+// are projected by the merge. Other attributes can affect device behavior.
+const RESTYLED_WRAPPER_IGNORED_ATTRIBUTES = new Set( [
+	'class', 'style', NODE_ID_ATTRIBUTE, ...CORRESPONDENCE_ATTRIBUTES,
+	'data-blocks-engine-capture-reconcile-node', VIEWPORT_ENTRANCE_ATTRIBUTE,
+] );
+
 /** A source marker and the same slot on a single path to a shared component
  * prove a restyled wrapper's identity without assuming equal tags imply it. */
 function sameRestyledWrapper(
 	desktop: Element, device: Element, identityOf: ( node: Element ) => string | undefined, shared: ( id: string ) => boolean
 ): boolean {
-	const sourceAttributes = ( node: Element ) => Object.entries( node.attribs ).filter( ( [ name ] ) =>
-		name !== 'class' && name !== 'style' && ! name.startsWith( 'data-blocks-engine-' )
-	).sort();
-	const attrs = sourceAttributes( desktop );
-	if ( ! attrs.some( ( [ name, value ] ) => name.startsWith( 'data-' ) && value.trim() ) ||
-		JSON.stringify( attrs ) !== JSON.stringify( sourceAttributes( device ) ) ) return false;
+	const attributes = ( node: Element ) => Object.entries( node.attribs )
+		.filter( ( [ name ] ) => ! RESTYLED_WRAPPER_IGNORED_ATTRIBUTES.has( name ) ).sort();
+	const attrs = attributes( desktop );
+	if ( ! attrs.some( ( [ name, value ] ) => name.startsWith( 'data-' ) && ! name.startsWith( 'data-blocks-engine-' ) && value.trim() ) ||
+		JSON.stringify( attrs ) !== JSON.stringify( attributes( device ) ) ) return false;
 	const renderedChildren = ( node: AnyNode | null ) => ( node && 'children' in node ? node.children : [] )
 		.filter( ( child ): child is Element => isElementNode( child ) && ! UNRENDERED_TAGS.has( child.tagName ) );
-	const siblings = renderedChildren( desktop.parent ), otherSiblings = renderedChildren( device.parent );
+	// Device-only islands have already been inserted into the desktop tree.
+	const siblings = renderedChildren( desktop.parent ).filter( child =>
+		! ( child.attribs.class ?? '' ).split( /\s+/ ).includes( RESPONSIVE_MOBILE_ONLY_CLASS )
+	);
+	const otherSiblings = renderedChildren( device.parent );
 	if ( siblings.length !== otherSiblings.length || siblings.indexOf( desktop ) !== otherSiblings.indexOf( device ) ) return false;
 	const pathToAnchor = ( wrapper: Element ): string | undefined => {
 		const path: string[] = [];
@@ -894,7 +922,7 @@ function sameRestyledWrapper(
 
 /** Build the mutually recursive presentation and child-placement walks for one merge. */
 function identityProjection( options: IdentityProjectionOptions ) {
-	const { indexed, shared, deviceKey } = options;
+	const { indexed, shared, deviceKey, matchRestyledWrappers } = options;
 	const { desktop: { $: $d, ids: desktopIds }, mobile: { $: $m, ids: mobileIds }, identityOf } = indexed;
 	// One element now serves both viewports, but each capture rendered it with
 	// its own presentation: a builder rescales text for phones through inline
@@ -934,7 +962,7 @@ function identityProjection( options: IdentityProjectionOptions ) {
 				if ( left || right ) return left === right;
 				if ( step.tagName !== counterpart.tagName ) return false;
 				if ( ( step.attribs.class ?? '' ) === ( counterpart.attribs.class ?? '' ) ) return true;
-				if ( ! sameRestyledWrapper( step, counterpart, identityOf, shared ) ) return false;
+				if ( ! matchRestyledWrappers || ! sameRestyledWrapper( step, counterpart, identityOf, shared ) ) return false;
 				restyled.push( [ step, counterpart ] );
 				return true;
 			} );

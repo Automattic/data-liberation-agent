@@ -112,6 +112,36 @@ describe( 'device component reconciliation', () => {
 		expect( result.reconciled.has( 'tablet' ) ).toBe( false );
 	} );
 
+	it( 'checks the desktop wrapper slot before tablet-only siblings are inserted', () => {
+		const story = ( classes: string ) => `<div data-slot="story" class="${ classes }"><section id="story">Story</section></div>`;
+		const result = reconcileDeviceDocuments( {
+			desktop: document( story( 'wide' ) ),
+			tablet: document( '<aside id="tablet-promo">Tablet promo</aside>' + story( 'compact' ) ),
+		}, selection );
+		expect( result.evidence.devices.tablet.outcome ).toBe( 'dual-structural' );
+	} );
+
+	it( 'keeps the device document when only its restyled wrapper has a disclosure', () => {
+		const story = '<section id="story">Story</section>';
+		const result = reconcileDeviceDocuments( {
+			desktop: document( `<div data-slot="story" class="wide">${ story }</div>` ),
+			tablet: document( `<div data-slot="story" class="compact" data-blocks-engine-capture-disclosure="panel">${ story }</div>` ),
+		}, selection );
+		expect( result.evidence.devices.tablet.outcome ).toBe( 'dual-structural' );
+	} );
+
+	it( 'splits a divergent enclosing component when its restyled wrapper cannot be paired', () => {
+		const teaser = ( href: string, classes: string ) => `<a id="teaser" href="${ href }"><div data-slot="story" class="${ classes }"><span id="story">Story</span></div></a>`;
+		const result = reconcileDeviceDocuments( {
+			desktop: document( teaser( '/wide', 'wide' ) ),
+			tablet: document( teaser( '/compact', 'compact' ) ),
+		}, selection, () => '.compact{padding:1rem}' );
+		expect( result.evidence.devices.tablet ).toMatchObject( { outcome: 'collapsed-identity-subset', divergedComponents: 1 } );
+		const $ = cheerio.load( result.body );
+		expect( $( '#teaser > .wide' ).parent().attr( 'href' ) ).toBe( '/wide' );
+		expect( $( '#teaser--data-blocks-engine-capture-tablet > .compact' ).parent().attr( 'href' ) ).toBe( '/compact' );
+	} );
+
 	it( 'keeps each device\'s anchor landing as its own copy of the fragment target', () => {
 		const marker = '<span id="story" data-blocks-engine-capture-anchor-target="story" data-blocks-engine-capture-anchor-source-id="SECTION" aria-hidden="true"></span>';
 		const sections = ( landing: string ) => [ 'first', 'second' ].map( id => `<section id="${ id }">${ id === landing ? marker.replace( 'SECTION', id ) : '' }<p id="${ id }-text">${ id }</p></section>` ).join( '' );
