@@ -26,7 +26,7 @@ import { fluidSweepLogLine, learnAndApplyFluidGeometry, visitWidths, type FluidS
 import { sanitizeFrozenHtml } from './freeze.js';
 import { markGalleryRoots } from './gallery-capture.js';
 import { GlyphColorCache, recordGlyphColors } from './glyph-color.js';
-import { markInitialDocument, projectInitialDocument } from './initial-document.js';
+import { markInitialDocument, projectInitialDocument, releaseCopiedInitialMarks } from './initial-document.js';
 import { loadSourceBaseline } from './load-baseline.js';
 import { type FailureEntry, type ManifestEntry, type ProfileDiagnostic } from './manifest-queue.js';
 import { captureNativeViewTimelines } from './native-view-timelines.js';
@@ -274,6 +274,8 @@ export function baselineSteps(
 		} );
 		entry.sourceDeadFragments = { ...entry.sourceDeadFragments, [ viewport.id ]: sourceDeadFragments };
 		let laterNodes: BoxTree['nodes'] | undefined;
+		// Runtimes that re-clone elements during the sweep copy correspondence marks.
+		await releaseCopiedInitialMarks( page );
 		const learned = await capturePageHtml( page, args.diagnostics, undefined, observation => { laterNodes = observation && 'nodes' in observation ? observation.nodes : undefined; } );
 		if (state.boxTree && laterNodes) {
 			// Learning adds inert evidence sheets after the initial snapshot. Observe
