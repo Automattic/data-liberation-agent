@@ -70,10 +70,10 @@ every node it keeps has an observation for each declared viewport.
   describes the phone document and is never merged.
 - Nodes without an observation in every declared viewport are dropped, and `children`
   point to the nearest kept descendants.
-- Assembled pages (`mobile:`/`middle:` identities in width-selected wrappers) serve
+- Assembled pages (`mobile:`, `middle:`, or `tablet:` identities in separate wrappers) serve
   their desktop document only at desktop widths, so the sidecar declares `desktop` and
-  the desktop document's nodes keep the desktop capture's observations. Phone and
-  middle identities and the width-selected wrappers themselves stay unobserved.
+  the desktop document's nodes keep the desktop capture's observations. Alternate
+  device identities and their wrappers stay unobserved.
 - Phone-only fragments grafted into a single served document
   (`data-blocks-engine-capture-mobile-only` outside any width-selected wrapper) carry
   the phone capture's IDs, so they are namespaced `mobile:` too. That keeps every ID

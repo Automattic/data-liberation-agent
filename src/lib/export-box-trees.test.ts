@@ -164,9 +164,8 @@ it('writes v3, so a long page that repeats few style sets fits the per-file limi
 	expect(Object.values(expand(compact).nodes).every(node => node.viewports.desktop.used_styles === undefined || JSON.stringify(node.viewports.desktop.used_styles) === JSON.stringify(used))).toBe(true);
 });
 
-it('keeps desktop evidence in assembled documents, leaving phone identities and width-selected wrappers unobserved', () => {
-	const html = namespaceExportBoxTreeIds('<html><body><div class="data-blocks-engine-capture-desktop-document" data-blocks-engine-node-id="body"><p data-blocks-engine-node-id="text">Desktop</p></div><div class="data-blocks-engine-capture-mobile-document" data-blocks-engine-node-id="body"><p data-blocks-engine-node-id="text">Phone</p></div></body></html>');
-	expect(html).toContain('data-blocks-engine-node-id="mobile:text"');
+it.each(['mobile', 'middle', 'tablet'])('keeps desktop evidence alongside a separate %s document', profile => {
+	const html = namespaceExportBoxTreeIds(`<html><body><div class="data-blocks-engine-capture-desktop-document" data-blocks-engine-node-id="body"><p data-blocks-engine-node-id="text">Desktop</p></div><div class="data-blocks-engine-capture-${profile}-document" data-blocks-engine-node-id="body"><p data-blocks-engine-node-id="text">Alternate</p></div></body></html>`);
 	const fixture = exportFixture();
 	fixture.file('website/index.html', html);
 	fixture.file('html/home.html', '<html><body data-blocks-engine-node-id="body"><p data-blocks-engine-node-id="text">Desktop</p></body></html>');
@@ -180,6 +179,8 @@ it('keeps desktop evidence in assembled documents, leaving phone identities and 
 	const tree = readSidecar(join(fixture.build(), 'website/box-tree/index.json'));
 	expect(tree.viewports).toEqual({ desktop: { width: 1440, height: 900 } });
 	expect(tree.nodes).toEqual({ text: { children: [], viewports: { desktop: source.nodes.text.viewports.desktop } } });
+	expect(html).toContain(`data-blocks-engine-node-id="${profile}:text"`);
+	expect(namespaceExportBoxTreeIds(html)).toBe(html);
 });
 
 it('namespaces grafted phone-only fragments so desktop nodes keep evidence at both widths (#1994)', () => {
