@@ -52,8 +52,15 @@ export async function markInitialScrollClasses(page: Page): Promise<void> {
 	}, INITIAL_SCROLL_CLASS_ATTRIBUTE);
 }
 
-/** Compare same-node poses before capture's temporary class writes. */
+/**
+ * Compare same-node poses before capture's temporary class writes. Classes
+ * capture adds itself (`data-blocks-engine-capture-*` markers, such as a
+ * member sign-in control's) are capture contract, not page state: whether one
+ * lands before or after the initial snapshot must not change the record.
+ */
 export function observeRuntimeStateClasses(): WeakMap<Element, string> {
+	// Serialized into the page, so CAPTURE_EVIDENCE_PREFIX is spelled out here.
+	const capturePrefix = 'data-blocks-engine-capture-';
 	const addedClasses = new WeakMap<Element, string>();
 	const initial = (window as unknown as InitialClassState).__dlaInitialClasses;
 	if (!initial) return addedClasses;
@@ -61,7 +68,7 @@ export function observeRuntimeStateClasses(): WeakMap<Element, string> {
 		const before = initial.get(node);
 		if (before === undefined || before === node.getAttribute('class')) continue;
 		const authored = new Set((before ?? '').split(/[\t\n\f\r ]+/));
-		const added = [...node.classList].filter(token => !authored.has(token));
+		const added = [...node.classList].filter(token => !authored.has(token) && !token.startsWith(capturePrefix));
 		if (added.length) addedClasses.set(node, added.join(' '));
 	}
 	return addedClasses;
