@@ -160,6 +160,15 @@ export class TemplateClusterDeferral {
 		return document;
 	}
 
+	/**
+	 * A memoized document, without starting one. Fetches started here end
+	 * with the light-render window, so post-capture derivation fetches a
+	 * server document the deferral does not hold within its own deadline.
+	 */
+	held( url: string, source: MemberDocumentSource, profile?: RenderProfile ): Promise< MemberDocument > | undefined {
+		return this.documents.get( documentKey( url, source, profile ) );
+	}
+
 	/** Drop a consumed document. */
 	release( url: string, source: MemberDocumentSource, profile?: RenderProfile ): void {
 		this.documents.delete( documentKey( url, source, profile ) );
