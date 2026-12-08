@@ -24,6 +24,8 @@ import { observeStylesheetLoadErrors, trackStylesheetLoads, unappliedStylesheets
 import { watchSourceRuntimeErrors } from '../source-readiness.js';
 import { alignSourceMotion, MOTION_ALIGN_TIMEOUT_MS, observeMotionHold, readPaintedTokens, recordedSourceMotion, type SourceMotion } from '../screenshot/motion-hold.js';
 import { FIDELITY_REFERENCE_SCHEMA, REFERENCE_STAGE_SCHEMA } from '../diagnostics/schemas.js';
+import { isSecurityServiceRejection, rejectedNavigationReason } from '../screenshot/navigation-rejection.js';
+import type { DiagnosticCode } from '../diagnostics/codes.js';
 
 /** Upper bound for in-flight source images to settle before the reference is frozen. */
 const MEDIA_READY_TIMEOUT_MS = 10_000;
@@ -37,6 +39,8 @@ const SOURCE_STYLESHEETS_UNAPPLIED = 'source stylesheets pending or failed';
 const STYLESHEET_CELL_RETRIES = 2;
 const REFERENCE_BUDGET_EXCEEDED = 'reference observation exceeded its budget';
 const SOURCE_MOTION_DISAGREES = 'source motion disagrees with capture';
+/** A reference cell whose navigation the source's security service refused; diagnostics.json names it. */
+const REFERENCE_SOURCE_REFUSED = 'reference_source_refused' as const satisfies DiagnosticCode;
 // Inline observation shares the sandbox with the capture page and other routes.
 const SERIAL_INLINE_REFERENCE_LIMIT = 4 * 1024 ** 3;
 
@@ -338,6 +342,18 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						if ( diagnostics.size ) entry.readiness.diagnostics = [ ...diagnostics ];
 					};
 					const rendererCrash = () => entry.readiness.reasons.push( 'source renderer crashed' );
+					// Capture's navigation rejection, applied to every main-frame document
+					// this cell loads: a challenge reached by redirect or by a later script
+					// navigation is never frozen as the route's reference.
+					let rejectedDocument: string | undefined;
+					const documentResponse = ( response: Response ) => {
+						if ( response.status() >= 400 && response.request().isNavigationRequest() && response.frame() === referencePage?.mainFrame() )
+							rejectedDocument ??= `Reference navigation ${ rejectedNavigationReason( response.status(), response.headers() ) }`;
+					};
+					const freeze = ( name: string, bytes: string | Buffer ): ReferenceArtifact => {
+						if ( rejectedDocument ) throw new Error( rejectedDocument );
+						return store( name, bytes );
+					};
 					let releaseNavigation: (() => Promise<void>) | undefined;
 					let releaseMotion: (() => Promise<void>) | undefined;
 					let navigationUrl = url;
@@ -370,6 +386,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							}
 							await referencePage.setViewportSize( { width: viewport, height: 900 } );
 						}
+						referencePage.on( 'response', documentResponse );
 						if (expectedBoundary) {
 							const navigation = await navigateSourceDocument(referencePage, url, {publicUrlsOnly: options.publicUrlsOnly, routeScope: options.routeScope ?? expectedBoundary.routeScope});
 							if ( stopped ) return entry;
@@ -428,7 +445,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							// Match capture navigation: bounded layout, media and font checks
 							// below own readiness, not the load event of every resource.
 							const response = navigation ? navigation.response : await referencePage.goto( url, { waitUntil: 'domcontentloaded', timeout: 60_000 } );
-							if ( response && ! response.ok() ) throw new Error( `Reference navigation HTTP ${ response.status() }` );
+							if ( response && ! response.ok() ) throw new Error( `Reference navigation ${ rejectedNavigationReason( response.status(), response.headers() ) }` );
 							navigationUrl = navigationDocumentUrl( url, response?.url() ?? url, Boolean( response?.request().redirectedFrom() ) );
 							// Same host residue capture removed from this response, so the
 							// frozen screenshot and the captured DOM agree.
@@ -502,7 +519,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						const stem = `${ digest( url ).slice( 0, 24 ) }-${ digest( device ).slice( 0, 12 ) }-${ viewport }`;
 						entry.viewportMeta = await referencePage.evaluate( () => document.querySelector( 'meta[name="viewport"]' )?.getAttribute( 'content' ) ?? undefined );
 						if ( stopped ) return entry;
-						entry.observation = store( `${ stem }.json`, JSON.stringify( observation ) );
+						entry.observation = freeze( `${ stem }.json`, JSON.stringify( observation ) );
 						const stability = await settleDocument( referencePage, 'reference-admission', { quietMs: 500, timeoutMs: 5_000, animations: true } );
 						if ( stability.reason !== 'quiet' ) entry.readiness.reasons.push( 'source document did not settle' );
 						if ( stability.excludedMotion?.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...stability.excludedMotion.map( selector => `source perpetual motion excluded: ${ selector }` ) ];
@@ -525,15 +542,15 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						if ( isRouteDrift( referencePage.url(), navigationUrl ) && ! entry.readiness.reasons.includes( 'source route drift' ) ) entry.readiness.reasons.push( 'source route drift' );
 						const screenshot = await captureViewportScreenshot( referencePage );
 						if ( stopped ) return entry;
-						entry.document = store( `${ stem }.html`, html );
-						entry.screenshot = store( `${ stem }.png`, screenshot );
+						entry.document = freeze( `${ stem }.html`, html );
+						entry.screenshot = freeze( `${ stem }.png`, screenshot );
 						// CDP's beyond-viewport capture can temporarily change the mobile
 						// layout viewport. Bind startup evidence to the measured baseline,
 						// not the screenshot compositor's transient canvas.
 						await collectViewportEntranceStartup( referencePage, page );
 						const fullPageScreenshot = await captureFullPageScreenshot( referencePage, stability.excludedMotion );
 						if ( stopped ) return entry;
-						entry.fullPageScreenshot = store( `${ stem }-full.png`, fullPageScreenshot );
+						entry.fullPageScreenshot = freeze( `${ stem }-full.png`, fullPageScreenshot );
 						recordRuntimeErrors();
 						entry.readiness.ready = entry.readiness.reasons.length === 0;
 					} catch ( error ) {
@@ -547,6 +564,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							await releaseNavigation?.();
 						} finally {
 							referencePage?.off( 'crash', rendererCrash );
+							referencePage?.off( 'response', documentResponse );
 							if ( ownedResource ) await close( ownedResource );
 						}
 					}
@@ -660,9 +678,25 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			};
 			const path = join( directory, 'fidelity-reference.json' );
 			writeFileSync( path, `${ JSON.stringify( manifest, null, 2 ) }\n` );
+			recordRefusedReferences( directory, entries );
 			return path;
 		},
 	};
+}
+
+/** Name each cell the source's security service refused in diagnostics.json, so it reads as unmeasured, not missing by accident. */
+function recordRefusedReferences( directory: string, entries: readonly ReferenceEntry[] ): void {
+	const path = join( directory, 'diagnostics.json' );
+	if ( ! existsSync( path ) ) return;
+	const diagnostics = JSON.parse( readFileSync( path, 'utf8' ) ) as { referenceDiagnostics?: unknown[] };
+	const refused = entries.flatMap( entry => {
+		const reason = entry.readiness.reasons.find( isSecurityServiceRejection );
+		return reason ? [ { code: REFERENCE_SOURCE_REFUSED, url: entry.sourceUrl, profile: entry.profile ?? entry.device, viewport: entry.viewport, reason } ] : [];
+	} );
+	if ( ! refused.length && ! diagnostics.referenceDiagnostics ) return;
+	diagnostics.referenceDiagnostics = refused;
+	writeFileSync( `${ path }.tmp`, `${ JSON.stringify( diagnostics, null, 2 ) }\n` );
+	renameSync( `${ path }.tmp`, path );
 }
 
 export function readFrozenObservation( directory: string, entry: ReferenceEntry ): { observation: LayoutObservation; png: Buffer; fullPagePng?: Buffer } {

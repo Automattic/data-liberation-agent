@@ -357,6 +357,11 @@ export type EvidenceCode =
 	/** The source's consent banner differs from the copy's. */
 	| 'consent_banner_differs';
 
+/** Frozen fidelity reference evidence (`fidelity/reference.ts`), recorded in diagnostics.json `referenceDiagnostics`. */
+export type ReferenceCode =
+	/** The source's security service refused a reference navigation; the cell has no frozen evidence. */
+	| 'reference_source_refused';
+
 export type DiagnosticCode =
 	| DiscoveryCode
 	| RouteAdmissionCode
@@ -368,7 +373,8 @@ export type DiagnosticCode =
 	| HttpCode
 	| RouteOutcomeCode
 	| ExportCode
-	| EvidenceCode;
+	| EvidenceCode
+	| ReferenceCode;
 
 /** A literal code type that fails to compile unless the code is registered. */
 export type Registered< C extends DiagnosticCode > = C;
