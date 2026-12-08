@@ -706,6 +706,47 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			 rmSync( directory, { recursive: true, force: true } );
 		}
 	}, 30_000 );
+	// Two modes x two reference cells (~1s): capture's first request is served, the reference session is challenged.
+	it( 'never freezes a challenge reached by redirect or source script and names the refused cells in diagnostics', async ({ serve, newContext }) => {
+		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
+		const directory = mkdtempSync( join( parent, 'reference-challenge-' ) );
+		let documents = 0;
+		let mode: 'redirect' | 'script' = 'redirect';
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url?.startsWith( '/challenge' ) ) {
+				response.writeHead( 403, { 'content-type': 'text/html', 'cf-mitigated': 'challenge' } );
+				response.end( '<title>Just a moment...</title><h1>Verify you are human</h1>' );
+			} else if ( request.url === '/' && documents++ > 0 && mode === 'redirect' ) {
+				response.writeHead( 302, { location: '/challenge?to=/' } ); response.end();
+			} else {
+				response.writeHead( 200, { 'content-type': 'text/html' } );
+				// The observed hosted app: its delivered document sends the reference session to the challenge.
+				response.end( `<meta name="viewport" content="width=device-width,initial-scale=1"><title>Neutral route</title><h1>Neutral route</h1>${ documents > 1 ? '<script>location.replace("/challenge?to=/")</script>' : '' }` );
+			}
+		} );
+		const url = `${ origin }/`;
+		const reason = 'Error: Reference navigation HTTP 403; challenge: cf-mitigated=challenge';
+		try {
+			for ( mode of [ 'redirect', 'script' ] as const ) {
+				documents = 0;
+				const page = await ( await newContext() ).newPage();
+				await page.goto( url );
+				writeFileSync( join( directory, 'diagnostics.json' ), JSON.stringify( { complete: true, failures: [] } ) );
+				const collector = createReferenceCollector( directory, url, [ url ] );
+				await collector.observe( page, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 768, 1440 ] } );
+				const receipt = join( directory, 'receipt.json' ); writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+				const manifest = JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference;
+				for ( const entry of manifest.entries ) {
+					expect( entry.readiness.ready, mode ).toBe( false );
+					expect( entry.readiness.reasons, mode ).toContain( reason );
+					expect( entry.document, mode ).toBeUndefined();
+				}
+				expect( existsSync( join( directory, 'reference' ) ), mode ).toBe( false );
+				expect( JSON.parse( readFileSync( join( directory, 'diagnostics.json' ), 'utf8' ) ).referenceDiagnostics, mode ).toEqual( [ 768, 1440 ].map( viewport =>
+					( { code: 'reference_source_refused', url, profile: 'desktop', viewport, reason } ) ) );
+			}
+		} finally { rmSync( directory, { recursive: true, force: true } ); }
+	}, 30_000 );
 	it( 'settles unused local fallback stacks at each frozen viewport', async ({ newPage }) => {
 		const parent = join(process.cwd(), '.tmp-test'); mkdirSync(parent, { recursive: true });
 		const directory = mkdtempSync(join(parent, 'reference-fonts-'));

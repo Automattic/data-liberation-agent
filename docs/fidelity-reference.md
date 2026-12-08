@@ -17,6 +17,16 @@ In sandboxes with a memory limit of 4 GiB or less, inline observation closes
 one reference width's browser context before starting the next width of that
 profile. All declared widths still share the same observation budget.
 
+Reference navigations apply capture's navigation rejection to every main-frame
+document a cell loads, including the final response of a redirect and a later
+source-script navigation. A cell whose document was refused (HTTP 4xx/5xx, such
+as a `cf-mitigated: challenge` interstitial) stores no reference artifacts and
+stays not ready with the classified reason. Cells the source's security service
+refused are also listed in `diagnostics.json` `referenceDiagnostics` with code
+`reference_source_refused`, so compare reports them as unmeasured rather than
+measuring parity against the interstitial. They are not retried: re-requesting
+a challenge immediately does not clear it.
+
 ## Deferred reference stage
 
 Without `--reference-sample`, capture keeps reference cells off its critical
