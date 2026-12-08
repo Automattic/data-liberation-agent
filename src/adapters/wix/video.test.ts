@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
+import { capturePageHtml } from '../../lib/screenshot/page-serialization.js';
 import { capture } from './capture.js';
 import { selectWixVideoRendition, wixVideoRecord } from './video.js';
 
@@ -187,6 +188,7 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix video player 
 			expect( await player.evaluate( ( element ) => element.matches( '[class*="wix-video-player"]' ) ) ).toBe( true );
 			await page.mouse.move( 720, 405 );
 			expect( await overlay.evaluate( ( element ) => getComputedStyle( element ).visibility ) ).toBe( 'hidden' );
+			await page.mouse.move( 0, 899 );
 			const video = player.locator( 'video' );
 			expect( await video.count() ).toBe( 1 );
 			const attributes = await video.evaluate( ( element ) => Object.fromEntries(
@@ -211,6 +213,12 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix video player 
 			// A video outside the player component is not this contract.
 			expect( await page.locator( '#background wow-video' ).count() ).toBe( 1 );
 			expect( await page.content() ).not.toMatch( /data-blocks-engine-capture-wix-video="/ );
+
+			// The stylesheet survives into the captured document, where a
+			// page-added sheet is kept only when it styles something at rest.
+			const serverHtml = await ( await page.request.get( `${ origin }/` ) ).text();
+			const html = await capturePageHtml( page, [], serverHtml );
+			expect( html ).toMatch( /<style id="data-blocks-engine-capture-wix-video-css">[^<]*video::-webkit-media-controls-panel/ );
 		}
 	}, 30_000 );
 } );

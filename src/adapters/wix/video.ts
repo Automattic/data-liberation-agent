@@ -45,8 +45,11 @@ const PLAYER_CSS_ID = 'data-blocks-engine-capture-wix-video-css';
  * At rest the player shows the source's overlay and no native control panel;
  * on hover or focus the native controls replace the overlay. A focused video
  * (it takes focus when clicked) keeps the overlay hidden while it plays.
+ * The overlay rule matches at rest, which serialization requires to keep a
+ * stylesheet the page added (see page-serialization.ts).
  */
 const PLAYER_CSS =
+	`.${ PLAYER_CLASS } .${ OVERLAY_CLASS }{pointer-events:none}` +
 	`.${ PLAYER_CLASS }:not(:hover):not(:focus-within) video::-webkit-media-controls-panel{display:none}` +
 	`.${ PLAYER_CLASS }:hover .${ OVERLAY_CLASS },.${ PLAYER_CLASS }:focus-within .${ OVERLAY_CLASS }{visibility:hidden}`;
 const HEAD_TIMEOUT_MS = 10_000;
