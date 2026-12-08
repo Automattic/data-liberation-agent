@@ -7,11 +7,12 @@
  * queued, so the export can reference the file before it exists. The media
  * job runs after the export: it downloads each original once into
  * `deferred-media/` (outside the export generation), links it into
- * `website/`, and records every file that still fails in the capture
- * receipt's loss ledger. A re-run resumes from the queue.
+ * `website/` within the export budget, and records every file that still
+ * fails or does not fit in the capture receipt's loss ledger. A re-run
+ * resumes from the queue.
  */
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { safeFetch } from './media-fetch/safe-fetch.js';
 import { portableResourcePath } from './portable-assets.js';
@@ -20,6 +21,7 @@ import { repinReferenceArtifact } from './fidelity/reference.js';
 import { SourceRequestGovernors, THROTTLE_STATUSES, parseRetryAfter } from './source-request-governor.js';
 import { MEDIA_QUEUE_SCHEMA } from './diagnostics/schemas.js';
 import type { DiagnosticCode } from './diagnostics/codes.js';
+import { ASSET_EXCEEDS_TOTAL_BUDGET, assetExceedsTotalBudget, finalWebsiteSize, measureWebsite, type ExportTotalBudget } from './export-total-budget.js';
 
 export const MEDIA_QUEUE_FILE = 'media-queue.json';
 /** Stable store for downloaded files, outside the replaceable export generation. */
@@ -52,6 +54,8 @@ export interface MediaJobReport {
 	done: number;
 	failed: number;
 	pending: number;
+	/** Stored, but left out of `website/` to keep it within the export budget (`asset_exceeds_total_budget`). */
+	dropped: number;
 	downloaded: number;
 	failures: Array< { url: string; status?: number; reason: string } >;
 }
@@ -139,9 +143,47 @@ function linkIntoWebsite( outputDir: string, path: string ): void {
 	try { linkSync( source, target ); } catch { copyFileSync( source, target ); }
 }
 
-/** Link every completed file into the current `website/` generation (after each export). */
+/** The export budget the capture receipt recorded, if any. */
+function recordedExportBudget( outputDir: string ): ExportTotalBudget | undefined {
+	try {
+		return ( JSON.parse( readFileSync( join( outputDir, 'capture-receipt.json' ), 'utf8' ) ) as { exportBudget?: ExportTotalBudget } ).exportBudget;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Link completed files into the current `website/` generation (after each
+ * export and after the media job). Files fill only the room the export left
+ * under its budget, post-export reserve included, smallest first, so the
+ * largest files are the ones left out, as export drops them. A file left out
+ * stays stored and is reported by `recordMediaLedger`.
+ */
 export function linkDeferredMedia( outputDir: string ): void {
-	for ( const path of new Set( readMediaQueue( outputDir ).entries.filter( entry => entry.status === 'done' ).map( entry => entry.path ) ) ) linkIntoWebsite( outputDir, path );
+	const websiteDir = join( outputDir, 'website' );
+	if ( ! existsSync( websiteDir ) ) return;
+	const files = [ ...new Set( readMediaQueue( outputDir ).entries.filter( entry => entry.status === 'done' ).map( entry => entry.path ) ) ]
+		.filter( path => existsSync( join( outputDir, path ) ) && ! existsSync( join( websiteDir, path ) ) )
+		.map( path => ( { path, bytes: statSync( join( outputDir, path ) ).size } ) )
+		.sort( ( a, b ) => a.bytes - b.bytes || ( a.path < b.path ? -1 : a.path > b.path ? 1 : 0 ) );
+	if ( ! files.length ) return;
+	const budget = recordedExportBudget( outputDir );
+	const website = budget && measureWebsite( websiteDir );
+	let roomBytes = budget ? budget.maxTotalBytes - ( budget.reservedBytes ?? 0 ) - website!.totalBytes : Infinity;
+	let roomFiles = budget ? budget.maxFiles - ( budget.reservedFiles ?? 0 ) - website!.files.length : Infinity;
+	for ( const { path, bytes } of files ) {
+		if ( bytes > roomBytes || roomFiles < 1 ) break;
+		linkIntoWebsite( outputDir, path );
+		roomBytes -= bytes;
+		roomFiles -= 1;
+	}
+}
+
+/** Completed entries whose file is not in `website/`: the export budget left them out. */
+function droppedEntries( outputDir: string, queue: MediaQueue ): MediaQueueEntry[] {
+	const websiteDir = join( outputDir, 'website' );
+	if ( ! existsSync( websiteDir ) ) return [];
+	return queue.entries.filter( entry => entry.status === 'done' && existsSync( join( outputDir, entry.path ) ) && ! existsSync( join( websiteDir, entry.path ) ) );
 }
 
 /** Rewrite exported HTML references from provisional extensionless paths to their final names. */
@@ -163,16 +205,22 @@ function renameWebsiteReferences( outputDir: string, renames: ReadonlyMap< strin
 	visit( join( outputDir, 'website' ) );
 }
 
-/** Write the queue outcome into the capture receipt: a `media` summary and one loss row per failed file. */
-export function recordMediaLedger( outputDir: string, report: MediaJobReport = summarize( readMediaQueue( outputDir ), 0 ) ): void {
+/** Write the queue outcome into the capture receipt: a `media` summary, one loss row per failed file and one per file the export budget left out. */
+export function recordMediaLedger( outputDir: string, report: MediaJobReport = summarize( outputDir, readMediaQueue( outputDir ), 0 ) ): void {
 	const receiptPath = join( outputDir, 'capture-receipt.json' );
 	if ( ! existsSync( receiptPath ) || ! report.total ) return;
 	const before = readFileSync( receiptPath, 'utf8' );
-	const receipt = JSON.parse( before ) as { media?: unknown; discoveryDiagnostics?: Array< { code: string } > };
+	const receipt = JSON.parse( before ) as { media?: unknown; exportBudget?: ExportTotalBudget & { final?: unknown }; discoveryDiagnostics?: Array< { code: string; url?: string } > };
 	const { downloaded: _downloaded, ...media } = report;
 	receipt.media = media;
+	const queue = readMediaQueue( outputDir );
+	const queued = new Set( queue.entries.map( entry => entry.url ) );
+	const budget = receipt.exportBudget;
+	// The media stage ran after the final size was recorded.
+	if ( budget?.final ) budget.final = finalWebsiteSize( join( outputDir, 'website' ), budget );
 	receipt.discoveryDiagnostics = [
-		...( receipt.discoveryDiagnostics ?? [] ).filter( row => row.code !== MEDIA_DOWNLOAD_FAILED ),
+		...( receipt.discoveryDiagnostics ?? [] ).filter( row => row.code !== MEDIA_DOWNLOAD_FAILED && ! ( row.code === ASSET_EXCEEDS_TOTAL_BUDGET && queued.has( row.url! ) ) ),
+		...( budget ? droppedEntries( outputDir, queue ).map( entry => assetExceedsTotalBudget( entry.url, statSync( join( outputDir, entry.path ) ).size, budget ) ) : [] ),
 		...report.failures.map( failure => ( {
 			code: MEDIA_DOWNLOAD_FAILED, url: failure.url, reason: failure.reason, unit: 'asset', severity: 'error',
 			...( failure.status ? { metrics: { status: failure.status } } : {} ),
@@ -184,10 +232,10 @@ export function recordMediaLedger( outputDir: string, report: MediaJobReport = s
 	repinReferenceArtifact( outputDir, 'capture-receipt.json', before, after );
 }
 
-function summarize( queue: MediaQueue, downloaded: number ): MediaJobReport {
+function summarize( outputDir: string, queue: MediaQueue, downloaded: number ): MediaJobReport {
 	const count = ( status: MediaQueueEntry[ 'status' ] ) => queue.entries.filter( entry => entry.status === status ).length;
 	return {
-		queue: MEDIA_QUEUE_FILE, total: queue.entries.length, done: count( 'done' ), failed: count( 'failed' ), pending: count( 'pending' ), downloaded,
+		queue: MEDIA_QUEUE_FILE, total: queue.entries.length, done: count( 'done' ), failed: count( 'failed' ), pending: count( 'pending' ), dropped: droppedEntries( outputDir, queue ).length, downloaded,
 		failures: queue.entries.filter( entry => entry.status === 'failed' ).map( entry => ( {
 			url: entry.url, ...( entry.httpStatus ? { status: entry.httpStatus } : {} ), reason: entry.lastError ?? 'download failed',
 		} ) ),
@@ -249,7 +297,6 @@ export async function runMediaQueue( outputDir: string, options: MediaJobOptions
 						const path = /\.[a-z0-9]{2,5}$/i.test( first.path ) ? first.path : portableResourcePath( first.path, contentType ) ?? first.path;
 						if ( path !== first.path ) renames.set( `/${ first.path }`, `/${ path }` );
 						writeAtomic( join( outputDir, path ), response.body );
-						linkIntoWebsite( outputDir, path );
 						update( { path, status: 'done', contentType, bytes: response.body.length, httpStatus: response.status, lastError: undefined } );
 						downloaded++;
 						return;
@@ -295,9 +342,10 @@ export async function runMediaQueue( outputDir: string, options: MediaJobOptions
 	} finally {
 		flush( true );
 		renameWebsiteReferences( outputDir, renames );
+		linkDeferredMedia( outputDir );
 	}
-	const report = summarize( queue, downloaded );
+	const report = summarize( outputDir, queue, downloaded );
 	recordMediaLedger( outputDir, report );
-	options.log?.( `[media] ${ report.done }/${ report.total } stored (${ downloaded } downloaded), ${ report.failed } failed, ${ report.pending } pending` );
+	options.log?.( `[media] ${ report.done }/${ report.total } stored (${ downloaded } downloaded), ${ report.dropped } over the export budget, ${ report.failed } failed, ${ report.pending } pending` );
 	return report;
 }
