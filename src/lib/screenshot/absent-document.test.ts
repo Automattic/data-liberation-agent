@@ -134,6 +134,7 @@ describe( 'isSignInGateRender', () => {
 	const content = '<main><h1>Field notes</h1><p>Real paragraphs of published content.</p><p>More of it.</p></main>';
 	it.each( [
 		[ 'a thin prompt linking to sign-in with its own path as return target (#2513)', prompt( '/login?returnTo=%2Fartifact%2Fabc%3Fask%3Dreturn' ), true ],
+		[ 'a prompt beside an empty content root (an app frame slot)', '<html><body><main><div id="frame-slot"><div hidden></div></div></main><div id="err"><h2>Sign in to view this page</h2><a href="/login?returnTo=%2Fartifact%2Fabc">Sign in</a></div></body></html>', true ],
 		[ 'an absolute same-origin return target', prompt( '/login?next=https%3A%2F%2Fapp.example%2Fartifact%2Fabc%2F' ), true ],
 		[ 'real content beside a header sign-in link with a return parameter', `<html><body><header><a href="/login?returnTo=%2Fartifact%2Fabc">Log in</a></header>${ content }</body></html>`, false ],
 		[ 'a thin page whose only return link is in its header', '<html><body><header><a href="/login?returnTo=%2Fartifact%2Fabc">Log in</a></header><h1>Coming soon</h1></body></html>', false ],

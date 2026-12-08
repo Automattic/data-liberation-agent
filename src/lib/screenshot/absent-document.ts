@@ -79,11 +79,13 @@ export function isAbsentDocumentRender( html: string ): boolean {
 /** Owner-readable outcome for an entry that shows visitors only a sign-in prompt. */
 export const SIGN_IN_GATE_FAILURE = 'This address shows visitors a sign-in page, so its content can\'t be copied. Make it public (publish or share it) and import its public address.';
 
+const CONTENT_MEDIA = 'img, picture, video, audio, iframe, canvas, svg, object, embed';
+
 const SITE_CHROME = 'header, footer, nav, [role="banner"], [role="navigation"], [role="contentinfo"]';
 
 /**
  * A rendered document that is only a sign-in prompt for itself: thin (no
- * content root, body text within the absent-document ceiling) and offering,
+ * filled content root, body text within the absent-document ceiling) and offering,
  * outside site chrome, a same-origin link whose query carries this document's
  * own path as its return target (`/login?returnTo=%2Fartifact%2Fabc`).
  *
@@ -95,7 +97,10 @@ const SITE_CHROME = 'header, footer, nav, [role="banner"], [role="navigation"], 
 export function isSignInGateRender( html: string, documentUrl: string ): boolean {
 	const $ = cheerio.load( html );
 	$( 'script, style, noscript, template' ).remove();
-	if ( $( 'main, [role="main"], article' ).length ) return false;
+	// A content root counts only when it holds something: an app can keep an
+	// empty mount (a frame slot, a hidden loader) beside the prompt.
+	const filled = ( _: number, root: Parameters< typeof $ >[ 0 ] ) => Boolean( $( root ).text().trim() ) || $( root ).find( CONTENT_MEDIA ).length > 0;
+	if ( $( 'main, [role="main"], article' ).filter( filled ).length ) return false;
 	const bodyText = $( 'body' ).text().replace( /\s+/g, ' ' ).trim();
 	if ( bodyText.length > ABSENT_DOCUMENT_MAX_BODY_TEXT_LENGTH ) return false;
 	const self = new URL( documentUrl );
