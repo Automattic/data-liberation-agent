@@ -6,6 +6,8 @@ export type RouteKind = 'reference' | 'plain';
 /** Uncalibrated per-route reservation: this share of the memory limit, or the floor when larger. */
 const PROVISIONAL_ROUTE_SHARE = 1 / 8;
 const PROVISIONAL_ROUTE_FLOOR_BYTES = 2 * 1024 ** 3;
+/** A ramping route whose memory has grown and then not risen for this long has peaked. */
+const RAMP_QUIET_MS = 2000;
 
 /** The memory this process group may use: its cgroup limit, or the machine's when it has none. */
 export function runtimeMemoryLimit(): number {
@@ -45,19 +47,33 @@ export function createRouteAdmission( {
 	// it — and growth measured from that stale floor undershoots the route's
 	// real peak (#2422).
 	//
+	// Without a cgroup the group is the whole machine, so host growth while a
+	// route runs is indistinguishable from the route. An estimate is therefore
+	// the larger of two windows per kind: the peak since that kind's last
+	// calibration, and the peak of the window before it. A spike of host load
+	// inflates the estimate only until the next route of its kind completes;
+	// memory the host keeps moves into the idle floor at the next idle sample.
+	// A run-long maximum would ratchet upward with every bit of host noise
+	// (#2532).
+	//
 	// Concurrency ramps: after each admission the next waits until a sample
 	// shows the group has grown by the admitted route's measured working set
-	// since it started, or that route has finished. A new route allocates
+	// since it started, its growth has peaked (risen, then not risen for
+	// RAMP_QUIET_MS), or that route has finished. A route lighter than the
+	// estimate, such as a 404 page, never reaches the growth target, and
+	// waiting for it to finish serialized capture (#2532). A new route allocates
 	// nothing at admission, so admissions against one reading would each see
 	// memory the others are about to take (#2422: four plain routes admitted
 	// in one tick against 2.7 GB, each reserving 583 MB, into a 4 GB limit).
 	const routeKind = ( url: string ): RouteKind => ! referenceRoutes || referenceRoutes.has( url ) ? 'reference' : 'plain';
 	let observedWorkingSet = 0;
 	let idleFloor: number | undefined;
-	const routeWorkingSet: Record< RouteKind, number > = { reference: 0, plain: 0 };
+	const committedWorkingSet: Record< RouteKind, number > = { reference: 0, plain: 0 };
+	const windowWorkingSet: Record< RouteKind, number > = { reference: 0, plain: 0 };
+	const workingSet = ( kind: RouteKind ): number => Math.max( committedWorkingSet[ kind ], windowWorkingSet[ kind ] );
 	const activeRoutes: Record< RouteKind, number > = { reference: 0, plain: 0 };
 	const calibrated: Record< RouteKind, boolean > = { reference: false, plain: false };
-	let ramp: { url: string; startUsed: number; growth: number; settled: Promise< void >; settle: () => void } | undefined;
+	let ramp: { url: string; startUsed: number; growth: number; peakUsed: number; peakAt: number; settled: Promise< void >; settle: () => void } | undefined;
 	const settleRamp = () => {
 		ramp?.settle();
 		ramp = undefined;
@@ -72,9 +88,17 @@ export function createRouteAdmission( {
 		else if ( idleFloor !== undefined ) {
 			idleFloor = Math.min( idleFloor, used );
 			const kind: RouteKind = activeRoutes.reference ? 'reference' : 'plain';
-			routeWorkingSet[ kind ] = Math.max( routeWorkingSet[ kind ], ( used - idleFloor ) / active );
+			windowWorkingSet[ kind ] = Math.max( windowWorkingSet[ kind ], ( used - idleFloor ) / active );
 		}
-		if ( ramp && used - ramp.startUsed >= ramp.growth ) settleRamp();
+		if ( ramp ) {
+			const now = Date.now();
+			if ( used > ramp.peakUsed ) {
+				ramp.peakUsed = used;
+				ramp.peakAt = now;
+			}
+			const peaked = ramp.peakUsed > ramp.startUsed && now - ramp.peakAt >= RAMP_QUIET_MS;
+			if ( peaked || used - ramp.startUsed >= ramp.growth ) settleRamp();
+		}
 		return available;
 	};
 	// Before a reference route has completed, reserve a provisional
@@ -87,8 +111,8 @@ export function createRouteAdmission( {
 	// share would otherwise bound every route of the run.
 	const provisional = Math.max( memoryLimit * PROVISIONAL_ROUTE_SHARE, PROVISIONAL_ROUTE_FLOOR_BYTES );
 	const measuredRoute = ( kind: RouteKind ): number => {
-		if ( kind === 'plain' && calibrated.plain ) return routeWorkingSet.plain;
-		return calibrated.reference ? routeWorkingSet.reference : Math.max( routeWorkingSet.reference, routeWorkingSet.plain );
+		if ( kind === 'plain' && calibrated.plain ) return workingSet( 'plain' );
+		return calibrated.reference ? workingSet( 'reference' ) : Math.max( workingSet( 'reference' ), workingSet( 'plain' ) );
 	};
 	const routeEstimate = ( kind: RouteKind ): number =>
 		( kind === 'plain' && calibrated.plain ) || calibrated.reference ? measuredRoute( kind ) : Math.max( measuredRoute( kind ), provisional );
@@ -134,7 +158,7 @@ export function createRouteAdmission( {
 				const startUsed = memoryLimit - sampleMemory();
 				let settle!: () => void;
 				const settled = new Promise< void >( resolve => { settle = resolve; } );
-				ramp = { url, startUsed, growth, settled, settle };
+				ramp = { url, startUsed, growth, peakUsed: startUsed, peakAt: Date.now(), settled, settle };
 			}
 			activeRoutes[ kind ]++;
 		},
@@ -144,10 +168,15 @@ export function createRouteAdmission( {
 		},
 		calibrate( kind: RouteKind ) {
 			sampleMemory();
-			if ( kind === 'reference' || routeWorkingSet.plain > 0 ) calibrated[ kind ] = true;
+			// A route that completed without a sample attributed to its kind leaves the last window in place.
+			if ( windowWorkingSet[ kind ] > 0 ) {
+				committedWorkingSet[ kind ] = windowWorkingSet[ kind ];
+				windowWorkingSet[ kind ] = 0;
+			}
+			if ( kind === 'reference' || committedWorkingSet.plain > 0 ) calibrated[ kind ] = true;
 		},
 		diagnostic( kind: RouteKind, active: number, url: string ) {
-			return { limitBytes: memoryLimit, availableBytes: sampleMemory(), observedWorkingSetBytes: observedWorkingSet, idleFloorBytes: idleFloor, routeWorkingSetBytes: { reference: Math.round( routeWorkingSet.reference ), plain: Math.round( routeWorkingSet.plain ) }, reservedBytes: routeEstimate( kind ), activeRoutes: active, calibrated, kind, url };
+			return { limitBytes: memoryLimit, availableBytes: sampleMemory(), observedWorkingSetBytes: observedWorkingSet, idleFloorBytes: idleFloor, routeWorkingSetBytes: { reference: Math.round( workingSet( 'reference' ) ), plain: Math.round( workingSet( 'plain' ) ) }, reservedBytes: routeEstimate( kind ), activeRoutes: active, calibrated, kind, url };
 		},
 	};
 }
