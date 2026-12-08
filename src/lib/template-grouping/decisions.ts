@@ -261,6 +261,12 @@ export const TEMPLATE_DECISION_TABLE = {
 			{ id: 'response-redirected', when: f => f.drifted, outcome: 'redirected' },
 			{ id: 'response-fingerprint', when: always, outcome: 'fingerprint' },
 		] as DecisionRule< RouteResponseFacts, 'fingerprint' | UnfingerprintedReason >[],
+		// A definitive missing status proves the route absent at the source, so no
+		// browser route starts for it; transient outcomes keep the browser path.
+		unfingerprintedRoute: [
+			{ id: 'route-absent', when: f => f.reason === 'http_status' && ( f.httpStatus === 404 || f.httpStatus === 410 ), outcome: 'absent', protects: '#2531' },
+			{ id: 'route-browser', when: always, outcome: 'browser' },
+		] as DecisionRule< { reason: UnfingerprintedReason; httpStatus?: number }, 'absent' | 'browser' >[],
 		frontierRound: [
 			{ id: 'frontier-no-candidates', when: f => f.candidates === 0, outcome: 'stop' },
 			{ id: 'frontier-rounds', when: f => f.round >= ( f.maxRounds ?? TEMPLATE_CLUSTER_LIMITS.frontierRounds ), outcome: 'stop' },
@@ -539,6 +545,12 @@ export function templateSampleRefusal(
 		if ( ! verified && verifier && normalizedUrl( verifier ) === key ) return undefined;
 	}
 	return TEMPLATE_SAMPLE_OMISSION.member;
+}
+
+/** The missing status grouping proved for a route (#2531); undefined keeps the browser path. */
+export function sourceAbsentStatus( report: { unfingerprinted: readonly { url: string; reason: UnfingerprintedReason; httpStatus?: number }[] } | undefined, url: string ): 404 | 410 | undefined {
+	const row = report?.unfingerprinted.find( candidate => candidate.url === url );
+	return row && decide( TEMPLATE_DECISION_TABLE.grouping.unfingerprintedRoute, row ).outcome === 'absent' ? row.httpStatus as 404 | 410 : undefined;
 }
 
 export interface TemplateGroupsSelection {

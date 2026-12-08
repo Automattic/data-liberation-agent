@@ -10,6 +10,8 @@ import { captureWebsite } from '../capture.js';
 import { TemplateClusterDeferral } from './deferral.js';
 import { buildTemplateGroups } from './fingerprint.js';
 import { compareDerivedWithCapture } from './transplant.js';
+import { discoverGeneric } from '../../adapters/discover-generic.js';
+import { SOURCE_USER_AGENT } from '../browser-kit/source-identity.js';
 
 /**
  * The #784 phase-1 fixture: a local source whose six posts share one article
@@ -42,6 +44,8 @@ const bodyText = ( html: string ): string => normalizedWhitespace( cheerio.load(
 const normalizedWhitespace = ( text: string ): string => text.replace( /\s+/g, ' ' ).trim();
 
 let rendered: Map< string, string >;
+/** Every request the fixture served: path and user agent. */
+const requests: Array< { path: string; userAgent: string } > = [];
 let server: import('node:http').Server;
 let port = 0;
 
@@ -60,13 +64,14 @@ beforeAll( async () => {
 		[ '/tabs/', member( 'tabs-post', { frames: false, heading: 'Tabs Post' } ).replace( '</article>', '<div class="tabs" role="tablist"><button role="tab">A</button></div></article>' ) ],
 		[ '/form/', member( 'form-post', { heading: 'Form Post' } ).replace( '</article>', '<form class="newsletter" action="/x"><input type="email"></form></article>' ) ],
 		[ '/robots.txt', '' ],
-		[ '/sitemap.xml', `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${
-			[ '/post-1/', '/post-2/', '/post-3/', '/post-4/', '/post-9/', '/tabs/', '/form/' ].map( path => `<url><loc>${ BASE }:PORT${ port }${ path }</loc></url>` ).join( '' ) }</urlset>` ],
 	] );
 	server = createServer( ( request: IncomingMessage, response: ServerResponse ) => {
 		const path = ( request.url ?? '/' ).split( '?' )[ 0 ]!;
+		requests.push( { path, userAgent: request.headers[ 'user-agent' ] ?? '' } );
 		const document = rendered.get( path === '/' ? '/' : `${ path.replace( /\/$/, '' ) }/` );
 		if ( request.url === '/robots.txt' ) { response.end( '' ); return; }
+		const sitemap = path === '/sitemap.xml' ? rendered.get( path ) : undefined;
+		if ( sitemap ) { response.setHeader( 'Content-Type', 'application/xml' ); response.end( sitemap ); return; }
 		if ( ! document ) { response.statusCode = 404; response.end( 'not found' ); return; }
 		response.setHeader( 'Content-Type', 'text/html' );
 		const served = /Mobile|iPhone|Android/.test( request.headers[ 'user-agent' ] ?? '' ) ? phoneMenu( document ) : document;
@@ -74,7 +79,6 @@ beforeAll( async () => {
 	} );
 	await new Promise< void >( resolve => server.listen( 0, resolve ) );
 	port = ( server.address() as { port: number } ).port;
-	rendered.set( '/sitemap.xml', rendered.get( '/sitemap.xml' )!.replaceAll( 'PORT', String( port ) ) );
 } );
 
 const sitemapPaths = [ '/post-1/', '/post-2/', '/post-3/', '/post-4/', '/post-9/', '/tabs/', '/form/' ];
@@ -465,6 +469,40 @@ describe( 'template-cluster derivation e2e (#784 phase 1)', () => {
 			else console.error( 'TC_KEEP output at', outputDir );
 		}
 	}, 240_000 );
+	// One browser pass (entry + one page), about 12 seconds; on main the 404 route alone cost ~85 seconds.
+	it( 'records a route template grouping proved 404 as not found without starting a browser route (#2531)', async () => {
+		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'template-coverage-absent-' ) );
+		const url = `${ BASE }:${ port }/`;
+		const origin = new URL( url ).origin;
+		const missing = `${ origin }/missing/`;
+		rendered.set( '/sitemap.xml', `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${ origin }/post-1/</loc></url><url><loc>${ missing }</loc></url></urlset>` );
+		requests.length = 0;
+		try {
+			const captured = await captureWebsite( { url, outputDir, captureImages: false, learnFluid: false, templateClusters: false, routeSelection: 'template-coverage' }, {
+				findAdapter: () => ( { id: 'neutral-sitemap', detect: () => true, discover: ( source: string, opts: Record< string, unknown > ) => discoverGeneric( source, opts ) } ),
+			} );
+			const groups = JSON.parse( readFileSync( join( outputDir, 'template-groups.json' ), 'utf8' ) );
+			expect( groups.unfingerprinted ).toEqual( [ { url: missing, reason: 'http_status', httpStatus: 404 } ] );
+			// Only the server-HTML probes reached the missing route: no browser
+			// device check, navigation or reference evidence requested it.
+			const missingRequests = requests.filter( row => row.path === '/missing/' );
+			expect( missingRequests.length ).toBeGreaterThan( 0 );
+			expect( missingRequests.filter( row => row.userAgent !== SOURCE_USER_AGENT ) ).toEqual( [] );
+			const entry = JSON.parse( readFileSync( join( outputDir, 'screenshots', 'manifest.json' ), 'utf8' ) ).entries[ missing ];
+			expect( entry ).toMatchObject( { sourceAbsentStatus: 404 } );
+			expect( entry.html ).toBeUndefined();
+			// Reported as a browser-observed 404 is: excluded and not found, never failed.
+			const receipt = JSON.parse( readFileSync( captured.captureReceiptPath, 'utf8' ) );
+			expect( receipt.excludedRoutes ).toEqual( [ missing ] );
+			expect( receipt.discoveryDiagnostics ).toContainEqual( expect.objectContaining( { code: 'route_not_found', url: missing } ) );
+			expect( receipt.routes.map( ( route: { url: string } ) => route.url ) ).toEqual( [ url, `${ origin }/post-1/` ] );
+			expect( captured.summary ).toMatchObject( { routesFailed: 0 } );
+		} finally {
+			rendered.delete( '/sitemap.xml' );
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	}, 180_000 );
 afterAll( () => new Promise< void >( resolve => server.close( () => resolve() ) ) );
 } );
 

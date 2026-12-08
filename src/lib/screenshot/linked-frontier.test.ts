@@ -55,7 +55,7 @@ it('linked discovery with routeLimit=all has no wall-clock deadline unless the c
 	const hours = (n: number) => n * 3_600_000;
 	const frontierFor = async (options: Partial<Parameters<typeof captureRunConfig>[0]>) => {
 		const {startedAt, browser} = await captureRunConfig({url: 'https://source.test/', outputDir: '/tmp/unused', routeLimit: 'all', ...options});
-		return {startedAt, frontier: createLinkedFrontier({linkedPages: browser.linkedPages, limit: browser.routeLimit, timeBudget: browser.timeBudget}, startedAt)!};
+		return {startedAt, frontier: createLinkedFrontier({linkedPages: browser.linkedPages, limit: browser.routeLimit === 'templates' ? undefined : browser.routeLimit, timeBudget: browser.timeBudget}, startedAt)!};
 	};
 	const uncapped = await frontierFor({});
 	expect(uncapped.frontier.admit('https://source.test/late/', 1, uncapped.startedAt + hours(4))).toBe(true);

@@ -4,13 +4,19 @@
  * Each turn expands links from completed routes (link-expansion.ts), reorders
  * pending routes once the entrypoint released them, restarts an idle browser
  * at a segment boundary, then admits routes while concurrency, memory, the
- * time budget and the deadlines allow.
+ * time budget and the deadlines allow. A route whose server response already
+ * proved it missing (404/410) is recorded absent at admission, as link
+ * inspection records an absent link, and starts no browser work.
  */
 import { logCaptureMemory } from '../capture-memory.js';
 import { orElse } from '../failure-class.js';
+import { slugify } from '../url/index.js';
+import { isSourceCaptureUrl } from './absent-document.js';
+import { sendLog } from './capture-log.js';
 import type { CaptureRun } from './capture-run.js';
 import { expandLinks } from './link-expansion.js';
 import { captureRoute } from './route-capture.js';
+import { capturedAt } from './route-plan.js';
 import type { RouteKind } from './route-admission.js';
 
 /** The pool's position in the route queue and its running routes. */
@@ -122,19 +128,35 @@ function deferred( run: CaptureRun, url: string ): boolean {
 	return deferredRoutes.has( url );
 }
 
+/** Asked once, at admission: a route the source proved missing is recorded absent, never started. */
+async function recordedAbsent( run: CaptureRun, url: string ): Promise< boolean > {
+	const { absentRoutes } = run.tally;
+	if ( absentRoutes.has( url ) ) return true;
+	const status = run.config.pool.sourceAbsentStatus?.( url );
+	if ( ! status || isSourceCaptureUrl( url, run.config.inventory.primaryUrl ) ) return false;
+	const { manifest } = run.artifacts;
+	await manifest.updateEntry( url, { slug: manifest.getEntry( url )?.slug ?? await manifest.claimSlug( slugify( url ) ), capturedAt: capturedAt(), sourceAbsentStatus: status } );
+	absentRoutes.add( url );
+	run.tally.skipped++;
+	sendLog( run.config.run.server, `[skip] ${ url } (HTTP ${ status } before capture)` );
+	run.tally.completed++;
+	run.config.evidence.onProgress?.( run.tally.completed, run.inventory.urls.length, url );
+	return true;
+}
+
 /**
  * Whether the route at the cursor may start. Preserves pending order, but
  * lets unrelated work fill slots while a cluster waits for its verifier.
  * Failed/missing seeds fall back once idle.
  */
-function budgetAdmits( run: CaptureRun, pool: RoutePool ): boolean {
+async function budgetAdmits( run: CaptureRun, pool: RoutePool ): Promise< boolean > {
 	const { urls, routeBudget } = run.inventory;
 	const { pool: poolConfig, source, run: runConfig } = run.config;
 	pool.waitingForDeferral = poolConfig.waitForPendingRoute?.();
 	let candidate = -1;
 	for ( let index = pool.cursor; index < urls.length; index++ ) {
 		const url = urls[ index ]!;
-		if ( run.tally.reusedRoutes.has( url ) || deferred( run, url ) || source.governors?.forOrigin( url ).blockedClient ) {
+		if ( run.tally.reusedRoutes.has( url ) || await recordedAbsent( run, url ) || deferred( run, url ) || source.governors?.forOrigin( url ).blockedClient ) {
 			urls.splice( pool.cursor++, 0, urls.splice( index, 1 )[ 0 ]! );
 			continue;
 		}
@@ -153,7 +175,7 @@ function budgetAdmits( run: CaptureRun, pool: RoutePool ): boolean {
 async function admitRoutes( run: CaptureRun, pool: RoutePool ): Promise< void > {
 	const { urls } = run.inventory;
 	const { admission } = run;
-	while ( budgetAdmits( run, pool ) && pool.running.size < run.config.run.concurrency && admission.admit( admission.kind( urls[ pool.cursor ]! ), pool.runningKinds.values() ) ) {
+	while ( await budgetAdmits( run, pool ) && pool.running.size < run.config.run.concurrency && admission.admit( admission.kind( urls[ pool.cursor ]! ), pool.runningKinds.values() ) ) {
 		// The segment loop established chrome evidence before successor
 		// admission. Keep that guarantee even when this pool never idles.
 		if ( pool.cursor > 0 ) await run.site.sharedChrome.ensure();
