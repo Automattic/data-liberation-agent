@@ -1,5 +1,4 @@
 import { sourceFetch as fetch } from '../media-fetch/capture-requests.js';
-import { SOURCE_USER_AGENT } from '../browser-kit/source-identity.js';
 import { registeredPlatforms } from '../../platform/registry.js';
 import type { Platform, PlatformHttpSignal, PlatformPathProbe, PlatformSourceSignal } from '../../platform/types.js';
 import '../../platform/builtins.js';
@@ -79,7 +78,6 @@ async function matchPathProbes(url: string): Promise<DetectionResult> {
         if (target.origin !== new URL(url).origin) continue;
         const response = await fetch(target.toString(), {
           method: 'HEAD',
-          headers: { 'User-Agent': SOURCE_USER_AGENT },
           signal: AbortSignal.timeout(10000),
           redirect: 'manual',
         });
@@ -105,7 +103,6 @@ export async function detectFromHttp(url: string): Promise<DetectionResult> {
     const response = await fetch(normalized, {
       signal: AbortSignal.timeout(10000),
       redirect: 'follow',
-      headers: { 'User-Agent': SOURCE_USER_AGENT },
     });
     let html = '';
     try { html = await response.text(); } catch { /* source matching is best-effort */ }

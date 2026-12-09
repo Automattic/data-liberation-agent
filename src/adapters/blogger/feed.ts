@@ -6,7 +6,6 @@ import { safeFetch } from '../../lib/media-fetch/safe-fetch.js';
 export const BLOGGER_FEED_REQUESTED_RESULTS = 500;
 export const BLOGGER_FEED_PAGE_CAP = 40;
 
-import { SOURCE_USER_AGENT } from '../../lib/browser-kit/source-identity.js';
 import type { DiagnosticCode } from '../../lib/diagnostics/codes.js';
 
 export interface FeedDiagnostic {
@@ -157,7 +156,7 @@ export async function enumerateBloggerPosts(
 		try {
 			const response = await safeFetch(pageUrl, {
 				fetchImpl, governors: options.governors, timeoutMs: 15_000, maxBytes: 32 * 1024 * 1024,
-				headers: { 'User-Agent': SOURCE_USER_AGENT, Accept: 'application/atom+xml, application/xml, text/xml' },
+				headers: { Accept: 'application/atom+xml, application/xml, text/xml' },
 			});
 			if (response.status < 200 || response.status >= 300) throw new Error(`HTTP ${response.status}`);
 			parsed = parseBloggerFeed(response.body.toString('utf8'), origin, options.kind);

@@ -2,7 +2,6 @@ import { fetchSitemapWithDiagnostics, extractSameOriginLinks, resolvePageLink, n
 import { extractNavLinks } from '../lib/html-extract/index.js';
 import { extractSiteMetadata } from './site-metadata.js';
 import { createSourcePage, sourceContextOptions, launchChromium } from '../lib/browser-kit/browser-kit.js';
-import { SOURCE_USER_AGENT } from '../lib/browser-kit/source-identity.js';
 import { sourceFetch } from '../lib/media-fetch/capture-requests.js';
 import { decodeHtml } from '../lib/decode-html.js';
 
@@ -30,7 +29,6 @@ export async function discoverGeneric(
   if (typeof opts.entryHtml !== 'string') try {
     const resp = await sourceFetch(normalized, {
       signal: AbortSignal.timeout(15000),
-      headers: { 'User-Agent': SOURCE_USER_AGENT },
     });
     if (resp.ok) homepageHtml = decodeHtml(new Uint8Array(await resp.arrayBuffer()), resp.headers.get('content-type') ?? '', { fatal: false });
     else await resp.body?.cancel();

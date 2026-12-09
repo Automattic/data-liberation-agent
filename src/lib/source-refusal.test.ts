@@ -3,6 +3,7 @@ import { SourceRequestGovernor, isSourceTransportThrottle } from './source-reque
 
 it('uses one classifier with a narrower refusal predicate', () => {
  expect(isSourceTransportThrottle({ cause: { code: 'ECONNRESET' } }, true)).toBe(true);
+ expect(isSourceTransportThrottle({ cause: { code: 'UND_ERR_SOCKET', message: 'other side closed' } }, true)).toBe(true);
  expect(isSourceTransportThrottle(new Error('CONTENT_LENGTH_MISMATCH'))).toBe(true);
  expect(isSourceTransportThrottle(new Error('CONTENT_LENGTH_MISMATCH'), true)).toBe(false);
  expect(isSourceTransportThrottle(new Error('Timeout'), true)).toBe(false);

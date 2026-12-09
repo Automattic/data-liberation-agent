@@ -1,7 +1,6 @@
 import * as cheerio from 'cheerio';
 import type { StructuredContentEntry, StructuredContentSource, StructuredContentEnumeration } from '../../platform/types.js';
 import { safeFetch } from '../../lib/media-fetch/safe-fetch.js';
-import { SOURCE_USER_AGENT } from '../../lib/browser-kit/source-identity.js';
 import { extractSameOriginLinks } from '../../lib/extraction/sitemap.js';
 import { fetchSqsJson } from './content.js';
 import { discoveredCollectionProbes } from './discover.js';
@@ -164,7 +163,7 @@ export const squarespaceStructuredContent: StructuredContentSource = {
 		// The same public links used by discovery, without invoking sitemap or
 		// browser discovery (and without any ungoverned source requests).
 		try {
-			const response = await safeFetch(sourceUrl, { governors, timeoutMs: 15_000, maxBytes: 32 * 1024 * 1024, headers: { 'User-Agent': SOURCE_USER_AGENT } });
+			const response = await safeFetch(sourceUrl, { governors, timeoutMs: 15_000, maxBytes: 32 * 1024 * 1024 });
 			if (response.status >= 200 && response.status < 300) {
 				for (const link of extractSameOriginLinks(response.body.toString('utf8'), sourceUrl)) {
 					const url = new URL(link);
@@ -238,7 +237,7 @@ export const squarespaceStructuredContent: StructuredContentSource = {
 		// Font IDs are not in the collection feed. Never ship the representative's
 		// set on faith: one bounded governed document request supplies this slot.
 		if (!options) return undefined;
-		return safeFetch(member.permalink, { governors: options.governors, timeoutMs: 15_000, maxBytes: 32 * 1024 * 1024, headers: { 'User-Agent': SOURCE_USER_AGENT } }).then(response => {
+		return safeFetch(member.permalink, { governors: options.governors, timeoutMs: 15_000, maxBytes: 32 * 1024 * 1024 }).then(response => {
 			if (response.status < 200 || response.status >= 300) return undefined;
 			const page = cheerio.load(response.body.toString('utf8'));
 			const $ = cheerio.load(synthesized);

@@ -1,5 +1,4 @@
 import { sourceFetch as fetch } from '../../lib/media-fetch/capture-requests.js';
-import { SOURCE_USER_AGENT } from '../../lib/browser-kit/source-identity.js';
 import { fetchSitemapWithDiagnostics, classifyUrl } from '../../lib/extraction/sitemap.js';
 import { extractNavLinks } from '../../lib/html-extract/index.js';
 import { extractSiteMetadata } from '../site-metadata.js';
@@ -24,7 +23,6 @@ export async function discover(url: string, _opts: Record<string, unknown>): Pro
   if (typeof _opts.entryHtml !== 'string') try {
     const resp = await fetch(normalized, {
       signal: AbortSignal.timeout(15000),
-      headers: { 'User-Agent': SOURCE_USER_AGENT },
     });
     if (resp.ok) {
       homepageHtml = await resp.text();

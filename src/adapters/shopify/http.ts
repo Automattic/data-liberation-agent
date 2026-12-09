@@ -1,5 +1,4 @@
 import { sourceFetch as fetch } from '../../lib/media-fetch/capture-requests.js';
-import { SOURCE_USER_AGENT } from '../../lib/browser-kit/source-identity.js';
 
 /**
  * Attempt to fetch a Shopify JSON endpoint. Returns null if the store blocks it.
@@ -10,7 +9,6 @@ export async function fetchShopifyJson<T>(url: string, bounds?: { maxBytes: numb
       signal: AbortSignal.timeout(15000),
       redirect: bounds?.sameOrigin ? 'error' : 'follow',
       headers: {
-        'User-Agent': SOURCE_USER_AGENT,
         Accept: 'application/json',
       },
     });

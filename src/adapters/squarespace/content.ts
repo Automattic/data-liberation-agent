@@ -1,5 +1,4 @@
 import { sourceFetch as fetch } from '../../lib/media-fetch/capture-requests.js';
-import { SOURCE_USER_AGENT } from '../../lib/browser-kit/source-identity.js';
 import { IMAGE_EXTENSIONS } from '../../lib/html-extract/index.js';
 import type { SqsJsonResponse } from './types.js';
 import { safeFetch } from '../../lib/media-fetch/safe-fetch.js';
@@ -36,16 +35,13 @@ async function requestSqsJson(jsonUrl: string, governors?: SourceRequestGovernor
     if (governors) {
       const response = await safeFetch(jsonUrl, {
         governors, timeoutMs: 15_000, maxBytes: 32 * 1024 * 1024,
-        headers: { 'User-Agent': SOURCE_USER_AGENT, Accept: 'application/json' },
+        headers: { Accept: 'application/json' },
       });
       if (response.status < 200 || response.status >= 300) return null;
       return JSON.parse(response.body.toString('utf8')) as SqsJsonResponse;
     }
     const resp = await fetch(jsonUrl, {
       signal: AbortSignal.timeout(15000),
-      headers: {
-        'User-Agent': SOURCE_USER_AGENT,
-      },
     });
     if (!resp.ok) return null;
     return (await resp.json()) as SqsJsonResponse;

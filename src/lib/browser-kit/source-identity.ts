@@ -1,6 +1,6 @@
 import type { Browser, BrowserContext, BrowserContextOptions, Page, Route } from 'playwright';
 import { attributeSourceDevice, continueSourceRoute, fetchSourceRoute, governSourceContext, sourceGovernorFor, sourceNavigationHeaders } from './source-traffic.js';
-import { SourceBlockedClientError, isSourceTransportThrottle, type SourceRequestGovernors } from '../source-request-governor.js';
+import { SourceBlockedClientError, isSourceTransportThrottle, type SourceRequestGovernor, type SourceRequestGovernors } from '../source-request-governor.js';
 import { installProbeIntrinsics } from './probe-intrinsics.js';
 
 /** Shared identity for Node-side HTTP requests to source sites (not browser device profiles). */
@@ -14,6 +14,15 @@ export const SOURCE_USER_AGENT = 'Mozilla/5.0 (compatible; DataLiberation/1.0)';
  * must be the one a visitor's browser receives.
  */
 export const BROWSER_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36';
+
+/**
+ * The User-Agent of a Node-side request to a source origin: the declared
+ * identity, or the browser identity once that origin's governor saw the
+ * declared one refused (`SourceRequestGovernor.declaredIdentityRefused`).
+ */
+export function sourceUserAgent(governor: SourceRequestGovernor | undefined): string {
+  return governor?.declaredIdentityRefused ? BROWSER_USER_AGENT : SOURCE_USER_AGENT;
+}
 
 /**
  * DLA's Accept header for image requests, independent of Chromium's codecs.

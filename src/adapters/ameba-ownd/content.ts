@@ -2,7 +2,6 @@ import * as cheerio from 'cheerio';
 import type { StructuredContentEntry, StructuredContentEnumeration, StructuredContentSource } from '../../platform/types.js';
 import type { SourceRequestGovernors } from '../../lib/source-request-governor.js';
 import { safeFetch } from '../../lib/media-fetch/safe-fetch.js';
-import { SOURCE_USER_AGENT } from '../../lib/browser-kit/source-identity.js';
 import { amebaNextState, type AmebaBlock, type AmebaCategory, type AmebaPost } from './next-data.js';
 import { amebaCategoryId, amebaCategoryUrl, amebaPostListUrl, amebaPostUrl } from './routes.js';
 import type { DiagnosticCode } from '../../lib/diagnostics/codes.js';
@@ -117,7 +116,7 @@ export function amebaTermName( url: string ): string | undefined {
 }
 
 async function fetchDocument( url: string, governors: SourceRequestGovernors ): Promise< string | undefined > {
-	const response = await safeFetch( url, { governors, timeoutMs: 15_000, maxBytes: 16 * 1024 * 1024, headers: { 'User-Agent': SOURCE_USER_AGENT } } );
+	const response = await safeFetch( url, { governors, timeoutMs: 15_000, maxBytes: 16 * 1024 * 1024 } );
 	return response.status >= 200 && response.status < 300 ? response.body.toString( 'utf8' ) : undefined;
 }
 

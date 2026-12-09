@@ -1,7 +1,6 @@
 import * as cheerio from 'cheerio';
 import { gunzipSync } from 'node:zlib';
 import { sourceFetch } from '../media-fetch/capture-requests.js';
-import { SOURCE_USER_AGENT } from '../browser-kit/source-identity.js';
 import { createSourcePage, launchChromium, sourceContextOptions } from '../browser-kit/browser-kit.js';
 import { assertPublicHttpUrl, safeFetch } from '../media-fetch/safe-fetch.js';
 
@@ -260,7 +259,7 @@ export async function fetchSitemapWithDiagnostics(baseUrl: string, options: Site
     return { urls: [], diagnostics: [] };
   }
   const readDocument = options.fetchDocument ?? (async (url: string) => {
-    const response = await sourceFetch(url, { signal: AbortSignal.timeout(15000), headers: { 'User-Agent': SOURCE_USER_AGENT } });
+    const response = await sourceFetch(url, { signal: AbortSignal.timeout(15000) });
     return { status: response.status, body: Buffer.from(await response.arrayBuffer()), headers: response.headers };
   });
   const readText = async (url: string) => {
