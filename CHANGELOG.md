@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.51.0] - 2026-12-09
+
+### Added
+- capture Claude artifact share links from the artifact's frame origin
+
 ## [0.50.3] - 2026-12-09
 
 ### Fixed
