@@ -30,6 +30,27 @@ describe.skipIf( skipped )( 'image visibility', () => {
 			}
 		}
 	}, 30_000 );
+	it( 'measures an image whose overflow-hidden ancestor is display:contents, which generates no clipping box', async ({ newPage }) => {
+
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		{
+			const asset = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1440' height='600'%3E%3Crect width='1440' height='600' fill='blue'/%3E%3C/svg%3E";
+			const fixture = ( display: string ) => `<style>body{margin:0}.slide{position:relative;height:600px;overflow:hidden}
+				.frame{display:${ display };overflow:hidden;margin:0}.slide img{width:100%;height:600px}</style>
+				<div class="slide"><figure class="frame"><a style="display:block"><img src="${ asset }"></a></figure></div>`;
+			const observe = () => observePage( page, page.url(), 1440, 0, null, undefined, undefined, true, true );
+			await page.setContent( fixture( 'block' ) );
+			const source = await observe();
+			expect( source.widestImage ).toBe( 1440 );
+			await page.setContent( fixture( 'contents' ) );
+			const copy = await observe();
+			expect( copy.widestImage ).toBe( 1440 );
+			expect( scoreViewport( source, copy ).failures.filter( failure => failure.startsWith( 'widest image' ) ) ).toEqual( [] );
+			// A real zero-width clip still hides the image.
+			await page.setContent( fixture( 'block;width:0' ) );
+			expect( ( await observe() ).widestImage ).toBeNull();
+		}
+	}, 30_000 );
 	it( 'ignores parked cards, including cards clipped inside the viewport, but detects a visible decode regression', async ({ newPage }) => {
 
 		const page = await newPage( { viewport: { width: 390, height: 900 } } );

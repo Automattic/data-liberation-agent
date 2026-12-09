@@ -190,6 +190,53 @@ describe( 'route admission calibration', () => {
 		expect( peakActive ).toBe( 2 );
 	} );
 
+	it.each( [
+		{ name: 'plateaus below the estimate', growth: ( tick: number ) => Math.min( tick, 4 ) * 0.25 * GiB, admitted: true },
+		{ name: 'reaches the estimate', growth: ( tick: number ) => Math.min( tick, 8 ) * 0.5 * GiB, admitted: true },
+		{ name: 'is still growing below the estimate', growth: ( tick: number ) => tick * 0.1 * GiB, admitted: false },
+		{ name: 'has not grown yet (#2422)', growth: () => 0, admitted: false },
+	] )( 'admits the next route before the first releases only once it $name (#2532)', ( { growth, admitted } ) => {
+		vi.useFakeTimers();
+		try {
+			const floor = 20 * GiB;
+			let used = floor;
+			const admission = createRouteAdmission( { memoryLimit: 48 * GiB, availableMemory: limit => limit - used } );
+			admission.start( 'reference', 'entry' );
+			used = floor + 4 * GiB; // Host load inflates the entrypoint's estimate.
+			admission.calibrate( 'reference' );
+			admission.release( 'reference', 'entry' );
+			used = floor;
+			admission.start( 'reference', 'light' );
+			for ( let tick = 1; tick <= 30; tick++ ) {
+				vi.advanceTimersByTime( 100 );
+				used = floor + growth( tick );
+				admission.sample();
+			}
+			expect( admission.ramped() === undefined ).toBe( admitted );
+			expect( admission.admit( 'reference', [ 'reference' ] ) ).toBe( admitted );
+		} finally {
+			vi.useRealTimers();
+		}
+	} );
+
+	it( 'lets host growth during one route inflate the estimate only until the next route calibrates (#2532)', () => {
+		const floor = 20 * GiB;
+		let used = floor;
+		const admission = createRouteAdmission( { memoryLimit: 48 * GiB, availableMemory: limit => limit - used } );
+		const run = ( url: string, peak: number ) => {
+			admission.start( 'reference', url );
+			used = floor + peak;
+			admission.calibrate( 'reference' );
+			admission.release( 'reference', url );
+			used = floor;
+		};
+		run( 'a', 1 * GiB );
+		run( 'b', 4 * GiB ); // 3 GiB of host load came and went while b ran.
+		expect( admission.estimate( 'reference' ) ).toBe( 4 * GiB );
+		run( 'c', 1 * GiB );
+		expect( admission.estimate( 'reference' ) ).toBe( 1 * GiB );
+	} );
+
 	it( 'runs a route\'s profiles concurrently only with room for another share', () => {
 		let available = 900;
 		const admission = createRouteAdmission( { memoryLimit: 1000, availableMemory: () => available } );

@@ -51,7 +51,9 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		const rect = element.getBoundingClientRect();
 		let left = Math.max( 0, rect.left ), right = Math.min( window.innerWidth, rect.right );
 		for ( let parent = element.parentElement; parent && left < right; parent = parent.parentElement ) {
-			if ( ! /^(auto|scroll|hidden|clip)$/.test( getComputedStyle( parent ).overflowX ) ) continue;
+			// display:contents generates no box, so its computed overflow clips nothing.
+			const style = getComputedStyle( parent );
+			if ( style.display === 'contents' || ! /^(auto|scroll|hidden|clip)$/.test( style.overflowX ) ) continue;
 			const box = parent.getBoundingClientRect();
 			left = Math.max( left, box.left + parent.clientLeft );
 			right = Math.min( right, box.left + parent.clientLeft + parent.clientWidth );
