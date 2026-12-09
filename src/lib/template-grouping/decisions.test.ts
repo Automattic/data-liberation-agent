@@ -57,6 +57,11 @@ const ROWS: Row[] = [
 	row( 'grouping', 'a non-HTML response is not fingerprinted', T.grouping.routeResponse, { ...response, contentType: 'application/json' }, 'response-not-html', 'not_html' ),
 	row( 'grouping', 'a response for another route is not fingerprinted', T.grouping.routeResponse, { ...response, drifted: true }, 'response-redirected', 'redirected' ),
 	row( 'grouping', 'a 2xx HTML response for the route is fingerprinted', T.grouping.routeResponse, response, 'response-fingerprint', 'fingerprint' ),
+	row( 'grouping', 'a 404 response proves the route absent at the source', T.grouping.unfingerprintedRoute, { reason: 'http_status', httpStatus: 404 }, 'route-absent', 'absent' ),
+	row( 'grouping', 'a 410 response proves the route absent at the source', T.grouping.unfingerprintedRoute, { reason: 'http_status', httpStatus: 410 }, 'route-absent', 'absent' ),
+	row( 'grouping', 'a 5xx response keeps the browser path', T.grouping.unfingerprintedRoute, { reason: 'http_status', httpStatus: 503 }, 'route-browser', 'browser' ),
+	row( 'grouping', 'a 429 response keeps the browser path', T.grouping.unfingerprintedRoute, { reason: 'http_status', httpStatus: 429 }, 'route-browser', 'browser' ),
+	row( 'grouping', 'a failed or throttled fetch keeps the browser path', T.grouping.unfingerprintedRoute, { reason: 'fetch_failed' }, 'route-browser', 'browser' ),
 	// Grouping: late frontier passes, in the browser pass and after it.
 	row( 'grouping', 'no frontier pass without candidates', T.grouping.frontierRound, { ...frontier, candidates: 0 }, 'frontier-no-candidates', 'stop' ),
 	row( 'grouping', 'at most three frontier passes', T.grouping.frontierRound, { ...frontier, round: 3 }, 'frontier-rounds', 'stop' ),
@@ -124,7 +129,7 @@ describe( 'template decision table', () => {
 			}
 		}
 		const protectedBy = new Set( Object.values( T ).flatMap( stage => Object.values( stage ).flat() as DecisionRule< never, unknown >[] ).map( rule => rule.protects ).filter( Boolean ) );
-		expect( [ ...protectedBy ].sort() ).toEqual( [ '#2162', '#2183', '#2241', '#2243', '#2245', '#2246' ] );
+		expect( [ ...protectedBy ].sort() ).toEqual( [ '#2162', '#2183', '#2241', '#2243', '#2245', '#2246', '#2531' ] );
 	} );
 } );
 

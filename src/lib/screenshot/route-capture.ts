@@ -101,8 +101,8 @@ function beginRouteCapture( run: CaptureRun, claim: RouteClaim, device: RouteDev
 	const { url, slug, existing } = claim;
 	const { force } = run.config.run;
 	// `redirectedTo` is always written, so a URL that stopped redirecting
-	// does not keep a prior run's alias through the manifest's merge.
-	const entry: ManifestEntry = { slug, capturedAt: capturedAt(), redirectedTo: undefined, phoneSentTo: profiles.reusedPhoneSentTo, externalRedirect: undefined, sourceOutcomes: undefined, blockLosses: undefined, deviceMode: device.decision,
+	// does not keep a prior run's alias (or absence) through the manifest's merge.
+	const entry: ManifestEntry = { slug, capturedAt: capturedAt(), redirectedTo: undefined, phoneSentTo: profiles.reusedPhoneSentTo, externalRedirect: undefined, sourceAbsentStatus: undefined, sourceOutcomes: undefined, blockLosses: undefined, deviceMode: device.decision,
 		documents: force ? {} : { ...existing?.documents }, profiles: force ? {} : { ...existing?.profiles } };
 	const route: RouteCapture = { claim, device, profiles, entry, failures: [], merged: new Set() };
 	run.lifecycle.partialCommits.set( url, abandonment => commitPartialRoute( run, route, abandonment ) );

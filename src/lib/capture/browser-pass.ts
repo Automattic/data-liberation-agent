@@ -15,6 +15,7 @@ import type { ScreenshotOpts, ScreenshotResult } from '../screenshot/types.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
 import { DEFAULT_CAPTURE_TIME_BUDGET_MS } from '../route-budget.js';
 import { extractNavigationLandmarkLinks } from '../html-extract/index.js';
+import { sourceAbsentStatus } from '../template-grouping/decisions.js';
 import { normalizedUrl } from '../url/route-key.js';
 import type { BrowserPassConfig } from './config.js';
 import type { EntrySource } from './entry-source.js';
@@ -169,6 +170,9 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 			assetQueue.enqueueRoute( url, documents, stored );
 			deferral?.routeCaptured( url, documents[ 0 ], interactions, profiles );
 		},
+		// Template grouping's server response already proved these routes missing (#2531),
+		// unless the adapter's document loader may serve a virtual route the server lacks.
+		...( plan.templateGrouping?.report && ! liberation?.loadDocument ? { sourceAbsentStatus: ( url: string ) => sourceAbsentStatus( plan.templateGrouping?.report, url ) } : {} ),
 		...( deferral && config.routeLimit !== 'templates' ? {
 			deferRoute: ( url: string ) => deferral.defers( url ),
 			pendingRoute: ( url: string ) => deferral.pending( url ),

@@ -70,6 +70,8 @@ export interface CaptureTally {
 	reusedRoutes: Set< string >;
 	// Asked once, at admission: a deferred route never starts in this pass.
 	deferredRoutes: Set< string >;
+	// Recorded absent at admission (`sourceAbsentStatus`): never started, never failed.
+	absentRoutes: Set< string >;
 }
 
 /** Evidence each route adds to and later routes read. */
@@ -156,7 +158,7 @@ export async function openCaptureRun( config: ScreenshotPhaseConfig, profiles: S
 			fluidMemo: new Map(), classBreakpoints: new Set(), classMemo: new Map(), absentDocumentProbes: new AbsentDocumentProbes(),
 			rootClassEvidence: new RootClassEvidence(), routeMotion: new RouteMotionEvidence(), serverLinks: new Map(), probeOverruns: new Map(),
 		},
-		tally: { captured: 0, skipped: 0, completed: 0, failedRoutes: new Set(), reusedRoutes: new Set(), deferredRoutes: new Set() },
+		tally: { captured: 0, skipped: 0, completed: 0, failedRoutes: new Set(), reusedRoutes: new Set(), deferredRoutes: new Set(), absentRoutes: new Set() },
 		entryLinks: new EntryRenderedLinks(),
 		documentAliases: { proofs: new Map(), notified: new Set() },
 	};
@@ -251,14 +253,14 @@ export async function closeCaptureRun( run: OpenCaptureRun ): Promise< void > {
 function originDiagnostics( run: CaptureRun ): void {
 	const { urls, routeDiagnostics } = run.inventory;
 	const { governors } = run.config.source;
-	const { reusedRoutes, failedRoutes } = run.tally;
+	const { reusedRoutes, failedRoutes, absentRoutes } = run.tally;
 	for (const origin of new Set(urls.map(url => new URL(url).origin))) {
 		const blocked = governors?.forOrigin(origin).blockedClient;
 		const stats = governors?.forOrigin(origin).stats();
 		if (stats?.learnedRateCeiling !== undefined) routeDiagnostics.push({ code: 'source_rate_ceiling_learned', url: origin, scope: 'origin', reason: (stats.throttleEpisodes ?? 1) > 1 ? `Source requests paced at ${stats.learnedRateCeiling} req/s for the rest of this capture after ${stats.throttleEpisodes} throttle episodes` : `Source requests paced at ${stats.learnedRateCeiling} req/s during one throttle episode${stats.rateCeilingActive ? ' (still open when browser capture ended)' : ', then recovered'}`, ...stats });
 		if (blocked) {
 			routeDiagnostics.push({ code: blocked.code, url: origin, scope: 'origin', reason: blocked.message, ...blocked.evidence, stopReason: blocked.code });
-			for (const url of urls.filter(url => new URL(url).origin === origin && !reusedRoutes.has(url) && !run.artifacts.manifest.getEntry(url)?.html && !failedRoutes.has(url))) {
+			for (const url of urls.filter(url => new URL(url).origin === origin && !reusedRoutes.has(url) && !absentRoutes.has(url) && !run.artifacts.manifest.getEntry(url)?.html && !failedRoutes.has(url))) {
 				routeDiagnostics.push({ code: 'route_capture_pending', url, reason: 'Source blocked this client; pending capture with --resume' });
 			}
 		}
@@ -267,13 +269,13 @@ function originDiagnostics( run: CaptureRun ): void {
 
 export function summarizeCaptureRun( run: CaptureRun ): ScreenshotResult {
 	const { urls, frontier, routeBudget, routeDiagnostics, entrypoint } = run.inventory;
-	const { reusedRoutes, deferredRoutes, failedRoutes } = run.tally;
+	const { reusedRoutes, deferredRoutes, failedRoutes, absentRoutes } = run.tally;
 	const { deadlines, deadlineRows, profileDeadlineRows } = run.lifecycle;
 	const { deviceMode, reflowViewports, routeDecisions, sharedChrome } = run.site;
 	// Routes the time budget left uncaptured are missing routes: counted as failed.
-	const stallDiagnostics = deadlines.diagnostics( urls.filter( url => ! reusedRoutes.has( url ) && ! deferredRoutes.has( url ) ) );
+	const stallDiagnostics = deadlines.diagnostics( urls.filter( url => ! reusedRoutes.has( url ) && ! deferredRoutes.has( url ) && ! absentRoutes.has( url ) ) );
 	const stalledUrls = new Set( stallDiagnostics.map( row => row.url ) );
-	const budgetDiagnostics = routeBudget?.diagnostics( urls.filter( url => ! stalledUrls.has( url ) && ! deferredRoutes.has( url ) ) ) ?? [];
+	const budgetDiagnostics = routeBudget?.diagnostics( urls.filter( url => ! stalledUrls.has( url ) && ! deferredRoutes.has( url ) && ! absentRoutes.has( url ) ) ) ?? [];
 	if ( budgetDiagnostics.length ) sendLog( run.config.run.server, `[budget] ${ budgetDiagnostics.length } of ${ urls.length } routes left uncaptured by the ${ run.config.inventory.timeBudget!.timeBudgetMs }ms capture time budget` );
 	originDiagnostics( run );
 	routeDiagnostics.push( ...budgetDiagnostics, ...deadlineRows, ...profileDeadlineRows, ...stallDiagnostics );
