@@ -63,8 +63,8 @@ redirect keeps that session for every route.
 specific kind of request, such as Claude's artifact frame origin, which
 redirects a top-level navigation (`Sec-Fetch-Dest: document`) back to its viewer
 and serves the document to the viewer's iframe. It is pure and is asked for
-every top-level source navigation in every source browser context (capture,
-session harvests, reference and compare), whichever platform the run detected,
+every top-level source navigation in every source browser context that carries
+the desktop Chrome identity (capture, session harvests, reference and compare), whichever platform the run detected,
 so match only the hosts the platform serves from. Chromium owns `Sec-Fetch-*`
 and ignores overrides on a continued request, so a navigation with declared
 headers is fetched Node-side through the source governor, with the context's

@@ -94,8 +94,8 @@ export interface Platform {
 	/**
 	 * Request headers a top-level browser navigation to `url` must carry, or
 	 * undefined for an ordinary document. Pure; asked for every top-level source
-	 * navigation in every source browser context, whichever platform the run
-	 * detected, so match the hosts this platform serves from. Chromium owns some
+	 * navigation in every source browser context that carries the desktop
+	 * Chrome identity, whichever platform the run detected, so match the hosts this platform serves from. Chromium owns some
 	 * request headers (`Sec-Fetch-*`) and ignores overrides on a continued
 	 * request, so a navigation with declared headers is fetched Node-side through
 	 * the source governor and fulfilled. Declare only what the origin is shown to
