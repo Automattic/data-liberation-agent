@@ -27,7 +27,7 @@
 //
 import { sourceRequestContext, type SourceRequestGovernors, type SourceRequestCategory } from '../source-request-governor.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { SOURCE_USER_AGENT } from '../browser-kit/source-identity.js';
+import { sourceUserAgent } from '../browser-kit/source-identity.js';
 
 /** The empty trust set every run starts with. Never mutated. */
 const NO_TRUSTED_ORIGINS: ReadonlySet<string> = new Set();
@@ -292,13 +292,13 @@ export async function safeFetch(rawUrl: string, opts: SafeFetchOpts = {}): Promi
     const originHeaders = opts.headersForOrigin
       ? await opts.headersForOrigin(new URL(currentUrl).origin)
       : undefined;
-    const headers = { 'User-Agent': SOURCE_USER_AGENT, ...opts.headers, ...originHeaders };
     let res: Response;
     try {
+      // The identity is read per attempt: a governed retry may switch it.
       const request = () => doFetch(currentUrl, {
         signal: requestSignal,
         redirect: 'manual',
-        headers,
+        headers: { 'User-Agent': sourceUserAgent(), ...opts.headers, ...originHeaders },
       });
       const governor = (opts.governors === null ? undefined : opts.governors ?? sourceRequestContext.getStore())?.forOrigin(currentUrl);
       res = governor ? (await governor.run(request, { category: opts.category ?? 'document', signal: requestSignal, attribution: { ...opts.attribution, url: currentUrl } })).response : await request();

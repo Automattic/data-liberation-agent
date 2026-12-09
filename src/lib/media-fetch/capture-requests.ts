@@ -1,9 +1,14 @@
 import { sourceRequestContext, type SourceRequestCategory } from '../source-request-governor.js';
+import { sourceUserAgent } from '../browser-kit/source-identity.js';
 
-/** Native HTTP callers share capture accounting without changing inspection. */
-export async function sourceFetch(input: string | URL | Request, init?: RequestInit, category: SourceRequestCategory = 'document'): Promise<Response> {
+/** Native HTTP callers share capture accounting and the origin's source identity without changing inspection. */
+export async function sourceFetch(input: string | URL, init?: RequestInit, category: SourceRequestCategory = 'document'): Promise<Response> {
+  const request = () => {
+    const headers = new Headers(init?.headers);
+    if (!headers.has('user-agent')) headers.set('user-agent', sourceUserAgent());
+    return fetch(input, { ...init, headers });
+  };
   const governors = sourceRequestContext.getStore();
-  if (!governors) return fetch(input, init);
-  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-  return (await governors.forOrigin(url).run(() => fetch(input, init), { category, signal: init?.signal ?? undefined })).response;
+  if (!governors) return request();
+  return (await governors.forOrigin(String(input)).run(request, { category, signal: init?.signal ?? undefined })).response;
 }

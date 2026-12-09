@@ -10,7 +10,7 @@ import {
   MAX_REDIRECTS,
 } from './safe-fetch.js';
 import { sourceSessionCookieHeader } from '../browser-kit/browser-kit.js';
-import { BROWSER_IMAGE_ACCEPT, SOURCE_USER_AGENT } from '../browser-kit/source-identity.js';
+import { BROWSER_IMAGE_ACCEPT, sourceUserAgent } from '../browser-kit/source-identity.js';
 import { Transform } from 'stream';
 import { isRiskySvg, rasterizeSvg } from './svg-raster.js';
 import { openExclusive } from './exclusive-file.js';
@@ -294,7 +294,7 @@ async function fetchMediaResponse(rawUrl: string, preserveOriginal = false, dead
     const request = () => fetch(currentUrl, {
       signal: AbortSignal.timeout(Math.max(1, Math.min(30000, (deadline ?? Infinity) - Date.now()))),
       redirect: 'manual',
-      headers: { 'User-Agent': SOURCE_USER_AGENT, accept: preserveOriginal ? '*/*' : BROWSER_IMAGE_ACCEPT, ...(cookie ? { cookie } : {}) },
+      headers: { 'User-Agent': sourceUserAgent(), accept: preserveOriginal ? '*/*' : BROWSER_IMAGE_ACCEPT, ...(cookie ? { cookie } : {}) },
     });
     const governor = sourceRequestContext.getStore()?.forOrigin(currentUrl);
     const res = governor ? (await governor.run(request, { category: preserveOriginal ? 'asset-original' : 'subresource', attribution: { phase: 'media', url: currentUrl } })).response : await request();

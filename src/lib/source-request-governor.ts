@@ -48,6 +48,18 @@ import type { DiagnosticCode, Registered } from './diagnostics/codes.js';
  * capture ownership here; parameterized browser/acquisition paths pass it explicitly. */
 export const sourceRequestContext = new AsyncLocalStorage<SourceRequestGovernors>();
 
+/** Whether the governed request running now must not carry the declared crawler identity. */
+const governedIdentityRefused = new AsyncLocalStorage<boolean>();
+
+/**
+ * True inside a governed request to an origin that refused the declared crawler
+ * identity (`SourceRequestGovernor.declaredIdentityRefused`), whichever Node
+ * fetch path the task takes.
+ */
+export function declaredIdentityRefused(): boolean {
+	return governedIdentityRefused.getStore() ?? false;
+}
+
 export const SOURCE_REQUEST_GOVERNOR_DEFAULTS = {
 	/** Requests in flight per origin, as in rendered inspection (#746). */
 	concurrency: 6,
@@ -110,9 +122,15 @@ export interface SourceRequestGovernorOptions {
 export function isSourceTransportThrottle(error: unknown, refusalOnly = false): boolean {
 	if (!error || typeof error !== 'object') return false;
 	const value = error as { message?: string; code?: string; cause?: unknown };
-	const match = /ECONNRESET|ECONNREFUSED|ERR_CONNECTION_(?:RESET|REFUSED)|connection (?:reset|refused)|(CONTENT_LENGTH_MISMATCH|content length mismatch|body length mismatch|socket hang up)/i.exec(`${value.code ?? ''} ${value.message ?? ''}`);
+	const match = /ECONNRESET|ECONNREFUSED|ERR_CONNECTION_(?:RESET|REFUSED)|connection (?:reset|refused)|UND_ERR_SOCKET|other side closed|(CONTENT_LENGTH_MISMATCH|content length mismatch|body length mismatch|socket hang up)/i.exec(`${value.code ?? ''} ${value.message ?? ''}`);
 	return !!(match && (!refusalOnly || !match[1]))
 		|| (value.cause !== error && isSourceTransportThrottle(value.cause, refusalOnly));
+}
+
+/** undici's close before any response: the source read the request and hung up without answering. */
+function isClosedBeforeResponse(error: unknown): boolean {
+	if (!(error instanceof TypeError) || error.message !== 'fetch failed') return false;
+	return (error.cause as { code?: unknown } | undefined)?.code === 'UND_ERR_SOCKET';
 }
 
 export type SourceReplayOutcome = 'blocked:telemetry' | 'hit' | 'not_routed' | `miss:${'type_not_replayable' | 'no_entry' | 'vary_mismatch' | 'stale' | 'uncacheable'}`;
@@ -189,6 +207,15 @@ export class SourceRequestGovernor {
 	private responseWake?: () => void;
 	private readonly probeAtMs: readonly number[];
 	blockedClient?: SourceBlockedClientError;
+	/**
+	 * The origin hung up on a Node request before any response while it carried
+	 * the declared crawler identity. Some edges refuse unknown `compatible;`
+	 * agents and serve browsers, so from then on Node requests to this origin
+	 * present the browser identity (`sourceUserAgent`). Decided once, here,
+	 * for every Node caller; an origin that hangs up on both is a transport
+	 * refusal like a reset.
+	 */
+	declaredIdentityRefused = false;
 
 	/** Persistent transport failures need navigation backoff as well as admission pacing. */
 	get hasSustainedRefusal(): boolean { return this.refusalCount >= 2; }
@@ -375,7 +402,10 @@ export class SourceRequestGovernor {
 	 * `Retry-After` until it succeeds, `maxAttempts` runs out (the last throttle
 	 * response is returned) or `signal` aborts; an abort rejects with the signal's reason. A task that throws
 	 * releases its slot and rethrows, except transport refusals, which throttle
-	 * and retry with the fallback delay under the same attempt bound.
+	 * and retry with the fallback delay under the same attempt bound. The first
+	 * close before any response retries at once with the browser identity
+	 * (`declaredIdentityRefused`), which the task's Node requests read from
+	 * `declaredIdentityRefused()`.
 	 */
 	async run< T extends { status: number; headers: Headers } >( task: ( attempt: number ) => Promise< T >, options: GovernedRequestOptions = {} ): Promise< GovernedResponse< T > > {
 		const maxAttempts = Math.max( 1, options.maxAttempts ?? SOURCE_REQUEST_GOVERNOR_DEFAULTS.maxAttempts );
@@ -389,11 +419,17 @@ export class SourceRequestGovernor {
 				throw abortReason(options.signal); // failure-class: operational
 			}
 			const refusalAdmission = this.refusalAdmission();
+			// Requests already in flight when the identity switches carried the declared one.
+			const declaredIdentity = !this.declaredIdentityRefused;
 			let response: T;
 			try {
 				this.recordRequest(attempt > 1 ? 'retry' : options.category ?? 'document', options.attribution ?? { url: options.routeUrl });
-				response = await task( attempt );
+				response = await governedIdentityRefused.run( ! declaredIdentity, () => task( attempt ) );
 			} catch (error) {
+				if (declaredIdentity && isClosedBeforeResponse(error)) {
+					this.declaredIdentityRefused = true;
+					continue;
+				}
 				if (!isSourceTransportThrottle(error)) throw error; // failure-class: operational
 				this.observeAccess(undefined, error, options.category ?? 'document', options.routeUrl, refusalAdmission);
 				throttles++;
