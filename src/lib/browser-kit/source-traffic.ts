@@ -2,6 +2,7 @@ import type { APIResponse, BrowserContext, Page, Request, Route } from 'playwrig
 import { isSourceTransportThrottle } from '../source-request-governor.js';
 import type { SourceRequestAttribution, SourceReplayOutcome, SourceRequestCategory, SourceRequestGovernors } from '../source-request-governor.js';
 import { closingConnection } from './api-request-connection.js';
+import { platformNavigationHeaders } from '../../platform/registry.js';
 
 const traffic = new WeakMap<BrowserContext, { governors: SourceRequestGovernors; origin: string; category?: SourceRequestCategory; phase?: string; device?: string }>();
 
@@ -252,11 +253,36 @@ async function governedResponse(context: BrowserContext, url: string, task: (tim
   return result.response.response;
 }
 
+function isTopLevelNavigation(request: Request): boolean {
+  if (!request.isNavigationRequest()) return false;
+  try { return request.frame().parentFrame() === null; }
+  catch { return true; /* A popup's first navigation precedes its frame. */ }
+}
+
+/**
+ * The headers a registered platform declares for this top-level navigation
+ * (`Platform.navigationRequestHeaders`), or undefined. Chromium ignores
+ * overrides of the headers it owns on a continued request, so such a request
+ * must be fetched through `fetchSourceRoute` and fulfilled.
+ */
+export function sourceNavigationHeaders(request: Request, url = request.url()): Record<string, string> | undefined {
+  const declared = platformNavigationHeaders(url);
+  return declared && isTopLevelNavigation(request) ? declared : undefined;
+}
+
+function withNavigationHeaders(request: Request, url: string, headers: Record<string, string>): Record<string, string> {
+  const declared = sourceNavigationHeaders(request, url);
+  if (!declared) return headers;
+  const merged = Object.fromEntries(Object.entries(headers).filter(([name]) => !Object.keys(declared).some(key => key.toLowerCase() === name.toLowerCase())));
+  for (const [name, value] of Object.entries(declared)) merged[name.toLowerCase()] = value;
+  return merged;
+}
+
 /** Also used by page-level document interception, which precedes context routing. */
 export async function fetchSourceRoute(route: Route, options: NonNullable<Parameters<Route['fetch']>[0]> = {}, maxAttempts = 4, context = route.request().frame().page().context()): Promise<APIResponse> {
   const state = traffic.get(context);
   const url = options.url ?? route.request().url();
-  const fetchOptions = { ...options, headers: closingConnection(options.headers ?? route.request().headers()) };
+  const fetchOptions = { ...options, headers: closingConnection(withNavigationHeaders(route.request(), url, options.headers ?? route.request().headers())) };
   if (!state || new URL(url).origin !== state.origin) return route.fetch(fetchOptions);
   return governedResponse(context, url, timeout => route.fetch({ ...fetchOptions, timeout, maxRetries: 0, maxRedirects: 0 }), maxAttempts, owningDocumentUrl(route.request()), route.request().resourceType() === 'document' ? state.category ?? 'document' : 'subresource', options.timeout, route.request());
 }

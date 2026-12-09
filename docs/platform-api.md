@@ -33,6 +33,8 @@ interface Platform {
   /** Optional: resolve a link this platform owns (an editor or share link)
    * to the URL capture fetches, before the entry fetch. */
   entry?: { claims(url: URL): boolean; resolve(url: string): Promise<string> };
+  /** Optional: request headers a top-level browser navigation to `url` needs. */
+  navigationRequestHeaders?(url: URL): Record<string, string> | undefined;
   /** Inventory a site: sitemap/routes/navigation. THE required capability. */
   discover(url: string, opts: Record<string, unknown>): Promise<unknown>;
   /** Optional optimizer/proxy unwrapping; undefined means an ordinary URL. */
@@ -56,6 +58,17 @@ a Figma Make editor link. Capture asks each registered platform whether it
 capture continues from the resolved URL as if it had been given. Detection then
 runs on the resolved URL. A resolved URL that sets a session cookie on its own
 redirect keeps that session for every route.
+
+`navigationRequestHeaders` is for an origin that serves its documents only to a
+specific kind of request, such as Claude's artifact frame origin, which
+redirects a top-level navigation (`Sec-Fetch-Dest: document`) back to its viewer
+and serves the document to the viewer's iframe. It is pure and is asked for
+every top-level source navigation in every source browser context (capture,
+session harvests, reference and compare), whichever platform the run detected,
+so match only the hosts the platform serves from. Chromium owns `Sec-Fetch-*`
+and ignores overrides on a continued request, so a navigation with declared
+headers is fetched Node-side through the source governor, with the context's
+cookies, and fulfilled. Node-side document fetches send no `Sec-Fetch-*` headers.
 
 `resolveImageOriginal` is synchronous and source-only. Capture repeatedly applies
 it (bounded to 32 steps, stopping cycles and non-HTTP(S) targets), groups aliases

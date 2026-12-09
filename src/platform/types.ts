@@ -91,6 +91,17 @@ export interface Platform {
 	/** Resolves a link this platform owns but does not serve the site from (an
 	 * editor or share link) to the URL capture fetches, before the entry fetch. */
 	entry?: PlatformEntryResolver;
+	/**
+	 * Request headers a top-level browser navigation to `url` must carry, or
+	 * undefined for an ordinary document. Pure; asked for every top-level source
+	 * navigation in every source browser context, whichever platform the run
+	 * detected, so match the hosts this platform serves from. Chromium owns some
+	 * request headers (`Sec-Fetch-*`) and ignores overrides on a continued
+	 * request, so a navigation with declared headers is fetched Node-side through
+	 * the source governor and fulfilled. Declare only what the origin is shown to
+	 * require (a host that redirects `Sec-Fetch-Dest: document` away from the site).
+	 */
+	navigationRequestHeaders?( url: URL ): Record< string, string > | undefined;
 	/** Inventory a site: sitemap/routes/navigation. Required. */
 	discover( url: string, opts: Record< string, unknown > ): Promise< unknown >;
 	/** Resolve an image optimizer/proxy URL to its underlying HTTP(S) resource.
