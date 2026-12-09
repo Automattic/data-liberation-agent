@@ -89,7 +89,7 @@ export function screenshotPhaseConfig( opts: ScreenshotOpts ): ScreenshotPhaseCo
 			onRouteAlias: opts.onRouteAlias, onProgress: opts.onProgress, onRouteCaptured: opts.onRouteCaptured,
 		},
 		pool: {
-			prioritizePendingRoutes: opts.prioritizePendingRoutes, deferRoute: opts.deferRoute, pendingRoute: opts.pendingRoute, sourceAbsentStatus: opts.sourceAbsentStatus,
+			prioritizePendingRoutes: opts.prioritizePendingRoutes, deferRoute: opts.deferRoute, deferredDocument: opts.deferredDocument, pendingRoute: opts.pendingRoute, sourceAbsentStatus: opts.sourceAbsentStatus,
 			waitForPendingRoute: opts.waitForPendingRoute, groupLinkedRoutes: opts.groupLinkedRoutes, probeLinkedRouteAliases: opts.probeLinkedRouteAliases,
 		},
 	};

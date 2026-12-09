@@ -14,7 +14,7 @@ import { slugify } from '../url/index.js';
 import { isSourceCaptureUrl } from './absent-document.js';
 import { sendLog } from './capture-log.js';
 import type { CaptureRun } from './capture-run.js';
-import { expandLinks } from './link-expansion.js';
+import { expandDeferredLinks, expandLinks } from './link-expansion.js';
 import { captureRoute } from './route-capture.js';
 import { capturedAt } from './route-plan.js';
 import type { RouteKind } from './route-admission.js';
@@ -24,6 +24,8 @@ export interface RoutePool {
 	/** Index of the next route to admit; routes before it started, were reused or were deferred. */
 	cursor: number;
 	finished: string[];
+	/** Routes `deferRoute` took out of the pass whose links are not yet expanded. */
+	deferred: string[];
 	running: Set< Promise< void > >;
 	runningKinds: Map< Promise< void >, RouteKind >;
 	waitingForDeferral?: Promise< void >;
@@ -47,6 +49,7 @@ export async function runRoutePool( run: CaptureRun ): Promise< void > {
 	const pool: RoutePool = {
 		cursor: 0,
 		finished: [ ...tally.reusedRoutes ],
+		deferred: [],
 		running: new Set(),
 		runningKinds: new Map(),
 		entrypointSettled: tally.reusedRoutes.has( inventory.urls[ 0 ]! ),
@@ -66,6 +69,7 @@ export async function runRoutePool( run: CaptureRun ): Promise< void > {
 	// Budget closure still offers completed links to the frontier so rejected
 	// targets retain diagnostics, including routes completed during drain.
 	if ( pool.finished.length ) await expandLinks( run, pool, pool.finished.splice( 0 ) );
+	if ( pool.deferred.length ) await expandDeferredLinks( run, pool, pool.deferred.splice( 0 ) );
 }
 
 const entryReleased = ( pool: RoutePool ): boolean => pool.entrypointSettled || pool.entryLinksExpanded;
@@ -74,7 +78,10 @@ const entryReleased = ( pool: RoutePool ): boolean => pool.entrypointSettled || 
 async function poolTurn( run: CaptureRun, pool: RoutePool ): Promise< boolean > {
 	const { urls, frontier, routeBudget } = run.inventory;
 	const { deadlines } = run.lifecycle;
-	while ( pool.finished.length ) await expandLinks( run, pool, pool.finished.splice( 0 ) );
+	while ( pool.finished.length || pool.deferred.length ) {
+		if ( pool.finished.length ) await expandLinks( run, pool, pool.finished.splice( 0 ) );
+		if ( pool.deferred.length ) await expandDeferredLinks( run, pool, pool.deferred.splice( 0 ) );
+	}
 	const entryDocument = run.entryLinks.document;
 	if ( pool.entryFirst && ! entryReleased( pool ) && entryDocument ) {
 		// The same expansion and grouping its serialized documents get at
@@ -94,6 +101,8 @@ async function poolTurn( run: CaptureRun, pool: RoutePool ): Promise< boolean > 
 	if ( pool.finished.length ) return true;
 	await restartIdleBrowser( run, pool );
 	await admitRoutes( run, pool );
+	// A route deferred at admission still links somewhere: expand it next turn.
+	if ( pool.deferred.length ) return true;
 	const progress = new Set( pool.running );
 	if ( pool.entryFirst && ! entryReleased( pool ) && pool.running.size ) progress.add( run.entryLinks.ready );
 	// A route admitted while memory admission ramps waits for the last one to show its memory.
@@ -121,10 +130,13 @@ async function restartIdleBrowser( run: CaptureRun, pool: RoutePool ): Promise< 
 	}
 }
 
-/** Asked once, at admission: a deferred route never starts in this pass. */
-function deferred( run: CaptureRun, url: string ): boolean {
+/** Asked once, at admission: a deferred route never starts in this pass, but its links are expanded. */
+function deferred( run: CaptureRun, pool: RoutePool, url: string ): boolean {
 	const { deferredRoutes } = run.tally;
-	if ( ! deferredRoutes.has( url ) && run.config.pool.deferRoute?.( url ) ) deferredRoutes.add( url );
+	if ( ! deferredRoutes.has( url ) && run.config.pool.deferRoute?.( url ) ) {
+		deferredRoutes.add( url );
+		pool.deferred.push( url );
+	}
 	return deferredRoutes.has( url );
 }
 
@@ -156,7 +168,7 @@ async function budgetAdmits( run: CaptureRun, pool: RoutePool ): Promise< boolea
 	let candidate = -1;
 	for ( let index = pool.cursor; index < urls.length; index++ ) {
 		const url = urls[ index ]!;
-		if ( run.tally.reusedRoutes.has( url ) || await recordedAbsent( run, url ) || deferred( run, url ) || source.governors?.forOrigin( url ).blockedClient ) {
+		if ( run.tally.reusedRoutes.has( url ) || await recordedAbsent( run, url ) || deferred( run, pool, url ) || source.governors?.forOrigin( url ).blockedClient ) {
 			urls.splice( pool.cursor++, 0, urls.splice( index, 1 )[ 0 ]! );
 			continue;
 		}

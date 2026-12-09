@@ -175,6 +175,7 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 		...( plan.templateGrouping?.report && ! liberation?.loadDocument ? { sourceAbsentStatus: ( url: string ) => sourceAbsentStatus( plan.templateGrouping?.report, url ) } : {} ),
 		...( deferral && config.routeLimit !== 'templates' ? {
 			deferRoute: ( url: string ) => deferral.defers( url ),
+			deferredDocument: ( url: string ) => deferral.deferredDocument( url ),
 			pendingRoute: ( url: string ) => deferral.pending( url ),
 			waitForPendingRoute: () => deferral.waitForCheck(),
 		} : {} ),

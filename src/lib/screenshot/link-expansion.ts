@@ -44,6 +44,20 @@ export async function expandLinks( run: CaptureRun, pool: RoutePool, completedUr
 	else if ( candidates.urls.size ) await inspectLinkCandidates( run, candidates.urls );
 }
 
+/**
+ * Routes the caller took out of the browser pass (verified template members
+ * derived after capture) still link to the rest of the site: their document,
+ * the one derivation reads, offers its links exactly as a finished route's.
+ */
+export async function expandDeferredLinks( run: CaptureRun, pool: RoutePool, deferredUrls: string[] ): Promise< void > {
+	const { deferredDocument } = run.config.pool;
+	if ( ! deferredDocument ) return;
+	for ( const url of deferredUrls ) {
+		const document = await deferredDocument( url );
+		if ( document ) await expandLinks( run, pool, [], { url, document } );
+	}
+}
+
 function collectLinkCandidates( run: CaptureRun, completedUrls: string[], rendered?: { url: string; document: RenderedDocument } ): LinkCandidates {
 	const { routeScope } = run.config.source;
 	const { frontier, urls, entryUrl } = run.inventory;
