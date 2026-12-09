@@ -217,7 +217,7 @@ export interface RoutePoolConfig {
 	prioritizePendingRoutes?: ( urls: string[] ) => string[];
 	/** Asked when a route comes up for admission: true leaves it to the caller (template-cluster derivation). */
 	deferRoute?: ( url: string ) => boolean;
-	/** A route's server response already proved missing (404/410): recorded absent at admission, with no browser work. */
+	/** A route whose server response already proved missing (404/410) and that browser capture would request from that server: recorded absent at admission, with no browser work. */
 	sourceAbsentStatus?: ( url: string ) => 404 | 410 | undefined;
 	/** Keep undecided template members outside the pool while seeds/checks run. */
 	pendingRoute?: ( url: string ) => boolean;

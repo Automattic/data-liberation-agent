@@ -170,8 +170,9 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 			assetQueue.enqueueRoute( url, documents, stored );
 			deferral?.routeCaptured( url, documents[ 0 ], interactions, profiles );
 		},
-		// Template grouping's server response already proved these routes missing (#2531).
-		...( plan.templateGrouping?.report ? { sourceAbsentStatus: ( url: string ) => sourceAbsentStatus( plan.templateGrouping?.report, url ) } : {} ),
+		// Template grouping's server response already proved these routes missing (#2531),
+		// unless the adapter's document loader may serve a virtual route the server lacks.
+		...( plan.templateGrouping?.report && ! liberation?.loadDocument ? { sourceAbsentStatus: ( url: string ) => sourceAbsentStatus( plan.templateGrouping?.report, url ) } : {} ),
 		...( deferral && config.routeLimit !== 'templates' ? {
 			deferRoute: ( url: string ) => deferral.defers( url ),
 			pendingRoute: ( url: string ) => deferral.pending( url ),
