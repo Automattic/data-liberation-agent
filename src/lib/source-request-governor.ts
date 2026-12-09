@@ -48,6 +48,18 @@ import type { DiagnosticCode, Registered } from './diagnostics/codes.js';
  * capture ownership here; parameterized browser/acquisition paths pass it explicitly. */
 export const sourceRequestContext = new AsyncLocalStorage<SourceRequestGovernors>();
 
+/** Whether the governed request running now must not carry the declared crawler identity. */
+const governedIdentityRefused = new AsyncLocalStorage<boolean>();
+
+/**
+ * True inside a governed request to an origin that refused the declared crawler
+ * identity (`SourceRequestGovernor.declaredIdentityRefused`), whichever Node
+ * fetch path the task takes.
+ */
+export function declaredIdentityRefused(): boolean {
+	return governedIdentityRefused.getStore() ?? false;
+}
+
 export const SOURCE_REQUEST_GOVERNOR_DEFAULTS = {
 	/** Requests in flight per origin, as in rendered inspection (#746). */
 	concurrency: 6,
@@ -392,7 +404,8 @@ export class SourceRequestGovernor {
 	 * releases its slot and rethrows, except transport refusals, which throttle
 	 * and retry with the fallback delay under the same attempt bound. The first
 	 * close before any response retries at once with the browser identity
-	 * (`declaredIdentityRefused`); tasks read the identity when they run.
+	 * (`declaredIdentityRefused`), which the task's Node requests read from
+	 * `declaredIdentityRefused()`.
 	 */
 	async run< T extends { status: number; headers: Headers } >( task: ( attempt: number ) => Promise< T >, options: GovernedRequestOptions = {} ): Promise< GovernedResponse< T > > {
 		const maxAttempts = Math.max( 1, options.maxAttempts ?? SOURCE_REQUEST_GOVERNOR_DEFAULTS.maxAttempts );
@@ -406,12 +419,14 @@ export class SourceRequestGovernor {
 				throw abortReason(options.signal); // failure-class: operational
 			}
 			const refusalAdmission = this.refusalAdmission();
+			// Requests already in flight when the identity switches carried the declared one.
+			const declaredIdentity = !this.declaredIdentityRefused;
 			let response: T;
 			try {
 				this.recordRequest(attempt > 1 ? 'retry' : options.category ?? 'document', options.attribution ?? { url: options.routeUrl });
-				response = await task( attempt );
+				response = await governedIdentityRefused.run( ! declaredIdentity, () => task( attempt ) );
 			} catch (error) {
-				if (!this.declaredIdentityRefused && isClosedBeforeResponse(error)) {
+				if (declaredIdentity && isClosedBeforeResponse(error)) {
 					this.declaredIdentityRefused = true;
 					continue;
 				}

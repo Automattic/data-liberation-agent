@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createServer } from 'node:http';
 import { BROWSER_USER_AGENT, SOURCE_USER_AGENT } from './browser-kit/source-identity.js';
 import { fetchEntryDocument } from './capture/entry-source.js';
-import { runWithTrustedOrigins } from './media-fetch/safe-fetch.js';
+import { runWithTrustedOrigins, safeFetch } from './media-fetch/safe-fetch.js';
 import { SourceRequestGovernors } from './source-request-governor.js';
 
 // An edge that hangs up on the declared crawler identity before any response
@@ -28,5 +28,7 @@ it( 'switches an origin that refuses the declared identity to the browser identi
 	const fetchEntry = () => runWithTrustedOrigins( [ origin ], () => fetchEntryDocument( `${ origin }/`, governors, { session: false } ) );
 	expect( ( await fetchEntry() ).body.toString() ).toBe( '<title>served</title>' );
 	await fetchEntry();
-	expect( userAgents ).toEqual( [ SOURCE_USER_AGENT, BROWSER_USER_AGENT, BROWSER_USER_AGENT ] );
+	// A caller that owns admission (template grouping) gets the origin's identity too.
+	await runWithTrustedOrigins( [ origin ], () => governors.forOrigin( origin ).run( () => safeFetch( `${ origin }/`, { governors: null } ) ) );
+	expect( userAgents ).toEqual( [ SOURCE_USER_AGENT, BROWSER_USER_AGENT, BROWSER_USER_AGENT, BROWSER_USER_AGENT ] );
 } );

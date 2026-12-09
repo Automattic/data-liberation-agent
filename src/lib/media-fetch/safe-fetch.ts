@@ -292,14 +292,15 @@ export async function safeFetch(rawUrl: string, opts: SafeFetchOpts = {}): Promi
     const originHeaders = opts.headersForOrigin
       ? await opts.headersForOrigin(new URL(currentUrl).origin)
       : undefined;
-    const governor = (opts.governors === null ? undefined : opts.governors ?? sourceRequestContext.getStore())?.forOrigin(currentUrl);
     let res: Response;
     try {
+      // The identity is read per attempt: a governed retry may switch it.
       const request = () => doFetch(currentUrl, {
         signal: requestSignal,
         redirect: 'manual',
-        headers: { 'User-Agent': sourceUserAgent(governor), ...opts.headers, ...originHeaders },
+        headers: { 'User-Agent': sourceUserAgent(), ...opts.headers, ...originHeaders },
       });
+      const governor = (opts.governors === null ? undefined : opts.governors ?? sourceRequestContext.getStore())?.forOrigin(currentUrl);
       res = governor ? (await governor.run(request, { category: opts.category ?? 'document', signal: requestSignal, attribution: { ...opts.attribution, url: currentUrl } })).response : await request();
     } catch (error) {
       throw withNetworkCause(error);

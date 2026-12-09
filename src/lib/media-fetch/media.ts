@@ -291,12 +291,12 @@ async function fetchMediaResponse(rawUrl: string, preserveOriginal = false, dead
   let currentUrl = assertPublicHttpUrl(rawUrl).toString();
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const cookie = await sourceSessionCookieHeader(new URL(currentUrl).origin);
-    const governor = sourceRequestContext.getStore()?.forOrigin(currentUrl);
     const request = () => fetch(currentUrl, {
       signal: AbortSignal.timeout(Math.max(1, Math.min(30000, (deadline ?? Infinity) - Date.now()))),
       redirect: 'manual',
-      headers: { 'User-Agent': sourceUserAgent(governor), accept: preserveOriginal ? '*/*' : BROWSER_IMAGE_ACCEPT, ...(cookie ? { cookie } : {}) },
+      headers: { 'User-Agent': sourceUserAgent(), accept: preserveOriginal ? '*/*' : BROWSER_IMAGE_ACCEPT, ...(cookie ? { cookie } : {}) },
     });
+    const governor = sourceRequestContext.getStore()?.forOrigin(currentUrl);
     const res = governor ? (await governor.run(request, { category: preserveOriginal ? 'asset-original' : 'subresource', attribution: { phase: 'media', url: currentUrl } })).response : await request();
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get('location');
