@@ -133,6 +133,21 @@ export async function resolveEntryUrl( url: string ): Promise< string > {
 	return owner?.entry ? owner.entry.resolve( url ) : url;
 }
 
+/** The request headers a registered platform declares for a top-level navigation to `url` (see `Platform.navigationRequestHeaders`). */
+export function platformNavigationHeaders( url: string ): Record< string, string > | undefined {
+	let parsed: URL;
+	try {
+		parsed = new URL( url );
+	} catch {
+		return undefined;
+	}
+	for ( const platform of platforms.values() ) {
+		const headers = platform.navigationRequestHeaders?.( parsed );
+		if ( headers ) return headers;
+	}
+	return undefined;
+}
+
 export function fallbackPlatform(): Platform | null {
 	return fallback;
 }

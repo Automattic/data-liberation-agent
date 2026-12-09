@@ -1,5 +1,5 @@
 import type { Browser, BrowserContext, BrowserContextOptions, Page, Route } from 'playwright';
-import { attributeSourceDevice, continueSourceRoute, fetchSourceRoute, governSourceContext, sourceGovernorFor } from './source-traffic.js';
+import { attributeSourceDevice, continueSourceRoute, fetchSourceRoute, governSourceContext, sourceGovernorFor, sourceNavigationHeaders } from './source-traffic.js';
 import { SourceBlockedClientError, isSourceTransportThrottle, type SourceRequestGovernors } from '../source-request-governor.js';
 import { installProbeIntrinsics } from './probe-intrinsics.js';
 
@@ -130,7 +130,9 @@ export async function installSourceIdentity(context: BrowserContext, options: Br
       headers['sec-ch-ua-platform'] = JSON.stringify(platform);
     }
     if (route.request().resourceType() === 'image') headers.accept = BROWSER_IMAGE_ACCEPT;
-    if (!page || !ownedPages.has(page)) {
+    // A platform-declared navigation needs headers Chromium owns (Sec-Fetch-*),
+    // which a continued request cannot override.
+    if (!page || !ownedPages.has(page) || sourceNavigationHeaders(route.request())) {
       // Popup main requests have no target yet. Fetch with the context's cookies
       // and explicit identity instead of allowing Chromium to add native hints.
       const response = await fetchSourceRoute(route, { headers, maxRedirects: 0 }, 4, context).catch(async error => {

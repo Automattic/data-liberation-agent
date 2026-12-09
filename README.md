@@ -99,6 +99,7 @@ Naming an unknown target lists the registered ones.
 | Ameba Ownd | Sitemap discovery; posts, static pages and categories from the platform's page state, dated in Japan time |
 | Blogger | Browser capture + feed accounting; opt-in orchestrated HTTP review capture |
 | Carrd | Section routes with shared chrome and portable navigation |
+| Claude artifacts | Share links resolve to the artifact's own site on its frame origin; private artifacts are refused |
 | Duda | Generic discovery + single-page blog pager marked inert |
 | EmDash CMS | Ready |
 | Gamma | Generic discovery + card section anchors and video embeds |
