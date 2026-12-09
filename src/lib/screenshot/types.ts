@@ -217,6 +217,8 @@ export interface RoutePoolConfig {
 	prioritizePendingRoutes?: ( urls: string[] ) => string[];
 	/** Asked when a route comes up for admission: true leaves it to the caller (template-cluster derivation). */
 	deferRoute?: ( url: string ) => boolean;
+	/** A deferred route's document: its links are expanded as a finished route's would be. */
+	deferredDocument?: ( url: string ) => Promise< import('./capture-run.js').RenderedDocument | undefined >;
 	/** A route whose server response already proved missing (404/410) and that browser capture would request from that server: recorded absent at admission, with no browser work. */
 	sourceAbsentStatus?: ( url: string ) => 404 | 410 | undefined;
 	/** Keep undecided template members outside the pool while seeds/checks run. */

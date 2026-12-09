@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import type { Browser, BrowserContext, BrowserContextOptions } from 'playwright';
 import { mapPool, withTimeout } from '../concurrency.js';
 import { interactionReportMismatch, projectInteractionReport } from '../interaction-projection.js';
+import { authoredBaseUrl } from '../document-resource-base.js';
 import { fetchTemplateDocument } from './fetch.js';
 import { pathWithin } from '../portable-assets.js';
 import { normalizedUrl } from '../url/route-key.js';
@@ -87,7 +88,8 @@ export class TemplateClusterDeferral {
 	private readonly started = new Set< string >();
 	private readonly settled = new Set< string >();
 	private readonly activeChecks = new Set< Promise< void > >();
-	private readonly deferred = new Set< string >();
+	/** Deferred members and the document source their derivation reads. */
+	private readonly deferred = new Map< string, MemberDocumentSource >();
 	private readonly documents = new Map< string, Promise< MemberDocument > >();
 	private readonly checks: Promise< void >[] = [];
 	private readonly prefetchQueue: string[] = [];
@@ -132,6 +134,17 @@ export class TemplateClusterDeferral {
 	/** Whether the browser pass skips `url` for post-capture derivation. */
 	defers( url: string ): boolean {
 		return this.deferred.has( normalizedUrl( url ) );
+	}
+
+	/**
+	 * A deferred member's document, the one post-capture derivation reads:
+	 * the browser pass never opens the member, so its links come from here.
+	 */
+	async deferredDocument( url: string ): Promise< { html: string; url: string; baseUrl: string } | undefined > {
+		const source = this.deferred.get( normalizedUrl( url ) );
+		if ( ! source ) return undefined;
+		const document = await this.document( url, source );
+		return 'html' in document ? { html: document.html, url, baseUrl: authoredBaseUrl( document.html, url ) } : undefined;
 	}
 
 	/** Tail members wait for their seeds and the resulting verification check. */
@@ -240,7 +253,7 @@ export class TemplateClusterDeferral {
 				return true;
 			};
 			if ( step( { document: 'available', desktopDerives: true, profilesDerive: await profilesDerive() } ) !== 'defer' ) return;
-			this.deferred.add( normalizedUrl( url ) );
+			this.deferred.set( normalizedUrl( url ), source );
 			// Keep the memoized results (including unavailable/declined renders):
 			// post-capture derivation must not navigate this member a second time.
 		} );
