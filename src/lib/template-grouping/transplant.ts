@@ -635,7 +635,7 @@ export function deriveMemberDocument( input: {
 	}
 	const keyDocuments = input.clusterKeyDocuments ?? { repServerHtml: input.repServerHtml, memberServerHtml: input.memberServerHtml };
 	const finish = ( html: string, stats: SlotStats, unobservedSlots: number ): MemberDerivation => {
-		const derivedHtml = withMemberFeaturedImage( html, input.featuredImages );
+		const derivedHtml = withMemberFeaturedImage( html, input.featuredImages, { representativeUrl: input.baseUrl, memberServerHtml: input.memberServerHtml } );
 		const rewritten = input.rewriteDerivedMedia ? input.rewriteDerivedMedia( { ...input, derivedHtml } ) : derivedHtml;
 		return rewritten === undefined
 			? { ok: false, gate: { code: 'runtime_media_unmapped', reason: 'member runtime media unavailable or unresolved in light render' } }
@@ -814,8 +814,11 @@ export function deriveMemberDocument( input: {
 /**
  * Every rendering of the representative's featured image, as a URL (any
  * rendition query kept) or URL-encoded in inline data, becomes the member's.
+ * A link to the representative that the member's own server document also
+ * carries (a recent-posts card in shared chrome, say) is the representative's
+ * card on every page, so its image stays.
  */
-export function withMemberFeaturedImage( html: string, images: { representative?: string; member?: string } | undefined ): string {
+export function withMemberFeaturedImage( html: string, images: { representative?: string; member?: string } | undefined, context?: { representativeUrl: string; memberServerHtml: string } ): string {
 	const from = images?.representative?.split( '?' )[ 0 ];
 	const to = images?.member?.split( '?' )[ 0 ];
 	if ( ! from || ! to || from === to ) return html;
@@ -823,7 +826,39 @@ export function withMemberFeaturedImage( html: string, images: { representative?
 	// A URL ends where its path ends: `banner.jpg` must not match `banner.jpg2`.
 	// Encoded, it ends at an escape (`%22`, `%3F`) instead of a raw delimiter.
 	const replaced = ( text: string, a: string, b: string, pathCharacters: string ) => text.replace( new RegExp( `${ escape( a ) }(?![${ pathCharacters }])`, 'g' ), b );
-	return replaced( replaced( html, from, to, '\\w.~/%-' ), encodeURIComponent( from ), encodeURIComponent( to ), '\\w.~-' );
+	const swap = ( text: string ) => replaced( replaced( text, from, to, '\\w.~/%-' ), encodeURIComponent( from ), encodeURIComponent( to ), '\\w.~-' );
+	if ( ! context ) return swap( html );
+	const representative = routeOf( context.representativeUrl, context.representativeUrl );
+	const linksToRepresentative = ( text: string ) => [ ...text.matchAll( ANCHOR ) ].filter( match => routeOf( hrefOf( match[ 1 ]! ), context.representativeUrl ) === representative );
+	if ( ! linksToRepresentative( context.memberServerHtml ).length ) return swap( html );
+	// Anchors do not nest, so each one ends at the next `</a>`.
+	let result = '';
+	let cursor = 0;
+	for ( const match of linksToRepresentative( html ) ) {
+		if ( match.index! < cursor ) continue;
+		const close = html.indexOf( '</a>', match.index! );
+		const end = close < 0 ? html.length : close + 4;
+		result += swap( html.slice( cursor, match.index ) ) + html.slice( match.index, end );
+		cursor = end;
+	}
+	return result + swap( html.slice( cursor ) );
+}
+
+const ANCHOR = /<a\b([^>]*)>/gi;
+
+function hrefOf( attributes: string ): string | undefined {
+	return /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec( attributes )?.slice( 1 ).find( value => value !== undefined );
+}
+
+/** Host and path of a link, with `index.html` and a trailing slash dropped. */
+function routeOf( href: string | undefined, baseUrl: string ): string | undefined {
+	if ( href === undefined ) return undefined;
+	try {
+		const url = new URL( href.replace( /&amp;/g, '&' ), baseUrl );
+		return url.host + url.pathname.replace( /\/index\.html?$/i, '' ).replace( /\/+$/, '' );
+	} catch {
+		return undefined;
+	}
 }
 
 /** The document with every element matching the content slot emptied. */
