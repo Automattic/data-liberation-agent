@@ -4,6 +4,7 @@ import { attributeSourceDevice, categorizeSourceContext, getSourceResponse, sour
 import { createSourceContext } from '../browser-kit/index.js';
 import { assertPublicHttpUrl } from '../media-fetch/safe-fetch.js';
 import { navigateSourceDocument, isNavigationTimeout } from '../source-navigation.js';
+import { sameDocumentPath } from '../url/route-key.js';
 import { applyCaptureRemovals } from './apply-removals.js';
 import { cleanupPolicyForResponse, applySourceCleanup, cleanupPolicy, type CleanupPolicy } from '../source-cleanup.js';
 import { captureTriggeredDialogs, type CapturedDialogInteraction, type InteractionStatesReport } from './interaction-capture.js';
@@ -190,7 +191,11 @@ export async function loadForComparison( args: DeviceComparisonArgs, options: Br
 	const fetchServerHtml = async () => {
 		if ( ! navigation.response ) return undefined;
 		const headers = replayableRequestHeaders( await navigation.response.request().allHeaders() );
-		const response = await getSourceResponse(context, target, { headers, maxRedirects: 0, maxRetries: 0, timeout: 30_000 });
+		// A query-only redirect leaves `target` as the route's key. Sample the
+		// delivered rendition directly rather than hitting that redirect again.
+		const delivered = navigation.navigationUrl;
+		const sampleUrl = delivered && sameDocumentPath( delivered, target ) ? delivered : target;
+		const response = await getSourceResponse(context, sampleUrl, { headers, maxRedirects: 0, maxRetries: 0, timeout: 30_000 });
 		try { return response.ok() ? await response.text() : undefined; }
 		finally { await response.dispose(); }
 	};

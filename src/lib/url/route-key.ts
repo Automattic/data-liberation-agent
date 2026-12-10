@@ -23,6 +23,17 @@ export function documentRequestUrl( url: string ): string {
 	return parsed.href;
 }
 
+/** Navigation rendition: require the exact origin and path, ignoring query and fragment. */
+export function sameDocumentPath( address: string, intended: string ): boolean {
+	try {
+		const target = new URL( address );
+		const current = new URL( intended );
+		return target.origin === current.origin && target.pathname === current.pathname && ! target.username && ! target.password;
+	} catch {
+		return false;
+	}
+}
+
 /** Discovery identity: path encoding and slash variants share a route; origin and document queries do not. */
 export function normalizedUrl( url: string ): string {
 	const parsed = new URL( documentRequestUrl( url ) );

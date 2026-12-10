@@ -67,6 +67,23 @@ describe('source response declarations', () => {
 });
 
 describe.skipIf(!!process.env.SKIP_BROWSER_TESTS || !existsSync(chromium.executablePath()))('bounded main-document navigation', () => {
+	it('delivers a query-only phone redirect without aliasing the scoped route', async ({ serve, newPage }) => {
+		const { origin } = await serve((request, response) => {
+			if (request.url === '/p.html' && request.headers['user-agent']?.includes('Phone')) {
+				response.writeHead(302, {location: '/p.html?m=1'}).end();
+				return;
+			}
+			response.setHeader('content-type', 'text/html');
+			response.end(request.url === '/p.html?m=1' ? '<h1>Phone post</h1>' : '<h1>Desktop post</h1>');
+		});
+		const page = await newPage({userAgent: 'Test Phone', isMobile: true, viewport: {width: 390, height: 844}});
+		const result = await navigateSourceDocument(page, `${origin}/p.html`, {routeScope: {origin, pathPrefixes: ['/'], ignoredQueryParams: []}});
+		expect(result.redirectedTo).toBeUndefined();
+		expect(result.boundary).toBeUndefined();
+		expect(result.navigationUrl).toBe(`${origin}/p.html?m=1`);
+		expect(result.response?.status()).toBe(200);
+		expect(await page.locator('h1').textContent()).toBe('Phone post');
+	});
 	it('admits full large decoded HTML and revalidates late external declarations without fetching them', async ({ serve, newPage }) => {
 		const padding = 'x'.repeat(2 * 1024 * 1024 + 128);
 		const image = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="8" height="8"%3E%3Crect width="8" height="8" fill="red"/%3E%3C/svg%3E';
