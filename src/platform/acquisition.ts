@@ -3,6 +3,8 @@ export interface HttpDocumentContext {
 	url: string;
 	finalUrl: string;
 	variant: string;
+	/** Records the rule a document failed in its receipt. `prepare` can return what it returns. */
+	refuse?: ( rule: string ) => undefined;
 }
 
 export interface RuntimeRegionRequirement {
