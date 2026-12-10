@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import type { BrowserContext, Page, Request, Response } from 'playwright';
+import type { BrowserContext, CDPSession, Page, Request, Response } from 'playwright';
 import { installProbeIntrinsics } from '../browser-kit/probe-intrinsics.js';
 import { SOURCE_CONTEXT_POLICY } from '../browser-kit/source-identity.js';
 import { PNG } from 'pngjs';
@@ -43,6 +43,83 @@ const SOURCE_MOTION_DISAGREES = 'source motion disagrees with capture';
 const REFERENCE_SOURCE_REFUSED = 'reference_source_refused' as const satisfies DiagnosticCode;
 // Inline observation shares the sandbox with the capture page and other routes.
 const SERIAL_INLINE_REFERENCE_LIMIT = 4 * 1024 ** 3;
+
+/** A font URL the browser can never load: a non-retryable 4xx, or a body it may not read cross-origin. */
+export interface SourceBrokenFont { url: string; status: number; reason?: 'cors' }
+
+const settledClientError = ( status: number ) => status >= 400 && status < 500 && status !== 408 && status !== 429;
+
+/**
+ * Cross-origin font loads require a CORS grant. Chromium fails one without it
+ * before Playwright sees a response, so only the raw CDP network events carry
+ * the status: a settled 4xx, or a 2xx body the page was not allowed to read.
+ * The map is this session's alone: page-level request events arrive on another
+ * session and could otherwise discard a failure recorded here first.
+ */
+async function watchCorsBlockedFonts( page: Page, broken: Map<string, SourceBrokenFont> ): Promise<() => void> {
+	let session: CDPSession;
+	try {
+		session = await page.context().newCDPSession( page );
+		// Status lines only: never retain bodies for this session.
+		await session.send( 'Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0 } );
+	} catch { return () => {}; /* Non-Chromium pages expose no CDP; such fonts stay pending. */ }
+	const fonts = new Map<string, string>();
+	const statuses = new Map<string, number>();
+	session.on( 'Network.requestWillBeSent', event => { if ( event.type === 'Font' ) { fonts.set( event.requestId, event.request.url ); broken.delete( event.request.url ); } } );
+	session.on( 'Network.responseReceivedExtraInfo', event => { statuses.set( event.requestId, event.statusCode ); } );
+	session.on( 'Network.loadingFailed', event => {
+		const url = fonts.get( event.requestId );
+		const status = statuses.get( event.requestId );
+		fonts.delete( event.requestId ); statuses.delete( event.requestId );
+		if ( ! url || ! event.corsErrorStatus || status === undefined ) return;
+		if ( settledClientError( status ) ) broken.set( url, { url, status } );
+		else if ( status >= 200 && status < 300 ) broken.set( url, { url, status, reason: 'cors' } );
+	} );
+	session.on( 'Network.loadingFinished', event => { fonts.delete( event.requestId ); statuses.delete( event.requestId ); } );
+	return () => { session.detach().catch( () => {} ); };
+}
+
+/**
+ * In-page: whether every unloaded run's stack is settled only by source-broken
+ * faces, i.e. `error` faces whose every url() source settled as a non-retryable
+ * 4xx or a CORS-blocked body. Loading, timed-out, network- or 5xx-failed faces
+ * leave the run unready.
+ */
+function sourceFontLimits( { families, broken }: { families: string[]; broken: SourceBrokenFont[] } ): { settled: boolean; broken: SourceBrokenFont[] } {
+	const statuses = new Map( broken.map( font => [ font.url, font ] ) );
+	const unquote = ( family: string ) => family.trim().replace( /^(["'])(.*)\1$/s, '$2' ).replace( /\\(.)/g, '$1' );
+	const brokenFaces: Array<{ family: string; weight: string; style: string; stretch: string; unicodeRange: string; urls: string[] }> = [];
+	const visit = ( rules: CSSRuleList, base: string ) => {
+		for ( const rule of rules ) {
+			if ( rule instanceof CSSFontFaceRule ) {
+				const urls = [ ...rule.style.getPropertyValue( 'src' ).matchAll( /url\(\s*(["']?)(.*?)\1\s*\)/g ) ].map( match => { try { return new URL( match[ 2 ], base ).href; } catch { return ''; } } );
+				if ( ! urls.length || ! urls.every( url => statuses.has( url ) ) ) continue;
+				// Normalize descriptors exactly as the browser serializes its faces.
+				try {
+					const descriptor = ( name: string ) => rule.style.getPropertyValue( name ) || undefined;
+					const probe = new FontFace( 'probe', 'local("probe")', { weight: descriptor( 'font-weight' ), style: descriptor( 'font-style' ), stretch: descriptor( 'font-stretch' ), unicodeRange: descriptor( 'unicode-range' ) } );
+					brokenFaces.push( { family: unquote( rule.style.getPropertyValue( 'font-family' ) ), weight: probe.weight, style: probe.style, stretch: probe.stretch, unicodeRange: probe.unicodeRange, urls } );
+				} catch { /* An invalid descriptor names no face. */ }
+			} else if ( 'cssRules' in rule ) visit( ( rule as CSSGroupingRule ).cssRules, base );
+		}
+	};
+	for ( const sheet of document.styleSheets ) {
+		try { visit( sheet.cssRules, sheet.href ?? document.baseURI ); } catch { /* Unreadable cross-origin sheet proves nothing. */ }
+	}
+	const brokenFace = ( face: FontFace ) => face.status === 'error' && brokenFaces.find( rule => rule.family === unquote( face.family ) && rule.weight === face.weight && rule.style === face.style && rule.stretch === face.stretch && rule.unicodeRange === face.unicodeRange );
+	const used = new Map<string, SourceBrokenFont>();
+	const settled = families.every( fontFamily => {
+		const stack = ( fontFamily.match( /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,])+/g ) ?? [] ).map( unquote );
+		// An `unloaded` face matched no painted text: font checks loaded every matched face.
+		const unloaded = [ ...document.fonts ].filter( face => ( face.status === 'loading' || face.status === 'error' ) && stack.includes( unquote( face.family ) ) );
+		return unloaded.length > 0 && unloaded.every( face => {
+			const rule = brokenFace( face );
+			if ( rule ) for ( const url of rule.urls ) used.set( url, statuses.get( url )! );
+			return Boolean( rule );
+		} );
+	} );
+	return { settled, broken: [ ...used.values() ] };
+}
 
 function motionMismatch( entry: ReferenceEntry ): boolean {
 	// Older captures recorded this as a diagnostic and still admitted the cell.
@@ -115,7 +192,7 @@ export interface ReferenceEntry {
 	device: string;
 	userAgent?: string;
 	state: string;
-	readiness: { ready: boolean; reasons: string[]; diagnostics?: string[]; cleanup?: CleanupReport; mediaReady?: boolean; fontsReady?: boolean; sourceBrokenImages?: Array<{ url: string; status: number }> };
+	readiness: { ready: boolean; reasons: string[]; diagnostics?: string[]; cleanup?: CleanupReport; mediaReady?: boolean; fontsReady?: boolean; sourceBrokenImages?: Array<{ url: string; status: number }>; sourceBrokenFonts?: SourceBrokenFont[] };
 	observation?: ReferenceArtifact;
 	screenshot?: ReferenceArtifact;
 	fullPageScreenshot?: ReferenceArtifact;
@@ -405,8 +482,14 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// A successful response whose body is still arriving is progress,
 						// not failure: large images on slow origins outlast the base window.
 						const streamingImages = new Set<string>();
-						const imageRequested = ( request: Request ) => { if ( request.resourceType() === 'image' ) brokenImages.delete( request.url() ); };
+						// A font face fails on its HTTP status alone (Chromium aborts the
+						// body), so a non-retryable 4xx response is settled breakage: the
+						// source paints the fallback too, a source limit rather than pending.
+						const brokenFonts = new Map<string, SourceBrokenFont>();
+						const imageRequested = ( request: Request ) => { if ( request.resourceType() === 'image' ) brokenImages.delete( request.url() ); else if ( request.resourceType() === 'font' ) brokenFonts.delete( request.url() ); };
 						const imageResponse = ( response: Response ) => {
+							const status = response.status();
+							if ( response.request().resourceType() === 'font' && settledClientError( status ) ) brokenFonts.set( response.url(), { url: response.url(), status } );
 							if ( response.request().resourceType() !== 'image' ) return;
 							imageStatuses.set( response.request(), response.status() );
 							if ( response.status() < 400 ) streamingImages.add( response.request().url() );
@@ -414,14 +497,17 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						const imageFinished = ( request: Request ) => {
 							if ( request.resourceType() === 'image' ) streamingImages.delete( request.url() );
 							const status = imageStatuses.get( request );
-							if ( status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429 ) brokenImages.set( request.url(), status );
+							if ( status !== undefined && settledClientError( status ) ) brokenImages.set( request.url(), status );
 						};
 						const imageFailed = ( request: Request ) => { if ( request.resourceType() === 'image' ) streamingImages.delete( request.url() ); };
 						referencePage.on( 'request', imageRequested );
 						referencePage.on( 'response', imageResponse );
 						referencePage.on( 'requestfinished', imageFinished );
 						referencePage.on( 'requestfailed', imageFailed );
+						const corsBlockedFonts = new Map<string, SourceBrokenFont>();
+						const stopCorsFonts = await watchCorsBlockedFonts( referencePage, corsBlockedFonts );
 						stopImageRequests = () => {
+							stopCorsFonts();
 							referencePage!.off( 'request', imageRequested );
 							referencePage!.off( 'response', imageResponse );
 							referencePage!.off( 'requestfinished', imageFinished );
@@ -514,7 +600,10 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						if ( capturedMotion ) paintedEarlier.push( await readPaintedTokens( referencePage ) );
 						const sourceBrokenImages = await referencePage.evaluate( broken => broken.filter( item => [ ...document.images ].some( image => image.complete && image.naturalWidth === 0 && ( image.currentSrc || image.src ) === item.url ) ), [ ...brokenImages ].map( ( [ url, status ] ) => ( { url, status } ) ) );
 						if ( sourceBrokenImages.length ) entry.readiness.sourceBrokenImages = sourceBrokenImages;
-						entry.readiness.fontsReady = ! observation.typography?.some( text => ! text.loaded );
+						const unloadedFamilies = [ ...new Set( observation.typography?.filter( text => ! text.loaded ).map( text => text.fontFamily ) ) ];
+						const fontLimits = unloadedFamilies.length ? await referencePage.evaluate( sourceFontLimits, { families: unloadedFamilies, broken: [ ...brokenFonts.values(), ...corsBlockedFonts.values() ] } ) : { settled: true, broken: [] };
+						if ( fontLimits.broken.length ) entry.readiness.sourceBrokenFonts = fontLimits.broken;
+						entry.readiness.fontsReady = fontLimits.settled;
 						if ( ! entry.readiness.fontsReady ) entry.readiness.reasons.push( 'source fonts pending or failed' );
 						const stem = `${ digest( url ).slice( 0, 24 ) }-${ digest( device ).slice( 0, 12 ) }-${ viewport }`;
 						entry.viewportMeta = await referencePage.evaluate( () => document.querySelector( 'meta[name="viewport"]' )?.getAttribute( 'content' ) ?? undefined );

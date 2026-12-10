@@ -883,6 +883,77 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect(await page.evaluate(() => document.fonts.check('20px sans-serif,Pending'))).toBe(false);
 		} finally { rmSync(directory, { recursive: true, force: true }); }
 	}, 30_000);
+	// Four served routes, one desktop cell each (~8s).
+	it( 'records a face whose every source 404s as a source limit and keeps a 5xx face unready', async ({ serve, newContext }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-broken-fonts-' ) );
+		// A second origin without CORS headers: Chromium reports only a CORS
+		// failure for its fonts, never a response the page can observe.
+		const { origin: fontOrigin } = await serve( ( request, response ) => {
+			if ( request.url === '/unreadable.woff2' ) { response.writeHead( 200, { 'content-type': 'font/woff2' } ); response.end( 'font' ); return; }
+			response.writeHead( request.url === '/unavailable.woff2' ? 503 : 404 ); response.end();
+		} );
+		const { origin } = await serve( ( request, response ) => {
+			const path = request.url ?? '/';
+			if ( path.startsWith( '/files/theme/fonts/' ) ) {
+				response.writeHead( path.includes( 'Unavailable' ) ? 503 : 404 ); response.end(); return;
+			}
+			if ( path === '/files/cross_origin.css' ) {
+				response.writeHead( 200, { 'content-type': 'text/css' } );
+				response.end( `@font-face{font-family:Missing;src:url(${ fontOrigin }/missing.woff2) format('woff2');font-weight:500}
+					@font-face{font-family:Unreadable;src:url(${ fontOrigin }/unreadable.woff2) format('woff2')}
+					h1{font:500 32px Missing,sans-serif}p{font:16px Unreadable,sans-serif}` );
+				return;
+			}
+			if ( path === '/files/cross_origin_unavailable.css' ) {
+				response.writeHead( 200, { 'content-type': 'text/css' } );
+				response.end( `@font-face{font-family:Unavailable;src:url(${ fontOrigin }/unavailable.woff2)}p{font:16px Unavailable,sans-serif}` );
+				return;
+			}
+			if ( path === '/files/main_style.css' || path === '/files/unavailable.css' ) {
+				response.writeHead( 200, { 'content-type': 'text/css' } );
+				response.end( path === '/files/main_style.css'
+					? `@font-face{font-family:'Unite';src:url('theme/fonts/Unite_500.otf?1') format('opentype');font-weight:500}
+						@font-face{font-family:'Unite';src:url('theme/fonts/Unite_700.otf?1') format('opentype');font-weight:700}
+						h1{font:700 32px Unite,sans-serif}p{font:500 16px Unite,sans-serif}`
+					: `@font-face{font-family:Unavailable;src:url('theme/fonts/Unavailable.otf')}p{font:16px Unavailable,sans-serif}` );
+				return;
+			}
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			const sheet = { '/unavailable': 'unavailable', '/cross-origin': 'cross_origin', '/cross-origin-unavailable': 'cross_origin_unavailable' }[ path ] ?? 'main_style';
+			response.end( `<!doctype html><link rel="stylesheet" href="/files/${ sheet }.css"><h1>Neutral heading</h1><p>Neutral body text</p>` );
+		} );
+		const [ broken, unavailable, crossOrigin, crossOriginUnavailable ] = [ `${ origin }/`, `${ origin }/unavailable`, `${ origin }/cross-origin`, `${ origin }/cross-origin-unavailable` ];
+		const routes = [ broken, unavailable, crossOrigin, crossOriginUnavailable ];
+		const context = await newContext();
+		try {
+			const collector = createReferenceCollector( directory, broken, routes );
+			for ( const url of routes ) await collector.observe( await context.newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+			const receipt = join( directory, 'receipt.json' ); writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const [ limited, failed, crossLimited, crossFailed ] = routes.map( url => ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries.find( entry => entry.sourceUrl === url )! );
+			const observation = JSON.parse( readFileSync( join( directory, limited.observation!.path ), 'utf8' ) );
+			expect( observation.typography.every( ( text: { loaded: boolean } ) => ! text.loaded ) ).toBe( true );
+			expect( limited.readiness.ready, limited.readiness.reasons.join( ', ' ) ).toBe( true );
+			expect( limited.readiness.fontsReady ).toBe( true );
+			expect( limited.readiness.sourceBrokenFonts ).toEqual( expect.arrayContaining( [ 500, 700 ].map( weight => ( { url: `${ origin }/files/theme/fonts/Unite_${ weight }.otf?1`, status: 404 } ) ) ) );
+			expect( failed.readiness.ready ).toBe( false );
+			expect( failed.readiness.fontsReady ).toBe( false );
+			expect( failed.readiness.reasons ).toContain( 'source fonts pending or failed' );
+			expect( failed.readiness.sourceBrokenFonts ).toBeUndefined();
+			expect( crossLimited.readiness.ready, crossLimited.readiness.reasons.join( ', ' ) ).toBe( true );
+			expect( crossLimited.readiness.fontsReady ).toBe( true );
+			expect( crossLimited.readiness.sourceBrokenFonts ).toEqual( expect.arrayContaining( [
+				{ url: `${ fontOrigin }/missing.woff2`, status: 404 },
+				{ url: `${ fontOrigin }/unreadable.woff2`, status: 200, reason: 'cors' },
+			] ) );
+			expect( crossFailed.readiness.ready ).toBe( false );
+			expect( crossFailed.readiness.reasons ).toContain( 'source fonts pending or failed' );
+			expect( crossFailed.readiness.sourceBrokenFonts ).toBeUndefined();
+		} finally {
+			await context.close();
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 90_000 );
 	it( 'measures the declared resting disclosure state without expanding it during frozen observation', async ({ newPage }) => {
 
 		const page = await newPage();
