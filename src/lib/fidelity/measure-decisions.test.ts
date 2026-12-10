@@ -156,6 +156,10 @@ describe( 'typography', () => {
 } );
 
 describe( 'visibleTextChars', () => {
+	it( 'ignores zero-width format characters', () => {
+		expect( visibleTextChars( 'Read more\u200b', [] ) ).toBe( visibleTextChars( 'Read more', [] ) );
+	} );
+
 	it.each( [
 		[ 'plain stream', 'Hello   world', [], 11 ],
 		[ 'clipped node removed', 'Skip Hello', [ { text: 'Skip', clipped: true } ], 5 ],
