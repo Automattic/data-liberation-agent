@@ -954,6 +954,75 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			rmSync( directory, { recursive: true, force: true } );
 		}
 	}, 90_000 );
+	it( 'proves a shared broken font URL in every cell even when its status arrives after the failure', async ({ serve, newContext }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-shared-broken-fonts-' ) );
+		// No CORS headers: Chromium reports these fonts only as CORS failures.
+		const { origin: fontOrigin } = await serve( ( _request, response ) => { response.writeHead( 404 ); response.end(); } );
+		const { origin } = await serve( ( request, response ) => {
+			const path = request.url ?? '/';
+			if ( path === '/fonts/missing.woff2' ) { response.writeHead( 404 ); response.end(); return; }
+			if ( path === '/style.css' ) {
+				response.writeHead( 200, { 'content-type': 'text/css' } );
+				response.end( `@font-face{font-family:Local;src:url(/fonts/missing.woff2) format('woff2')}
+					@font-face{font-family:Remote;src:url(${ fontOrigin }/missing.woff2) format('woff2');font-weight:500}
+					h1{font:500 32px Remote,sans-serif}p{font:16px Local,sans-serif}` );
+				return;
+			}
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			response.end( `<!doctype html><link rel="stylesheet" href="/style.css"><h1>Neutral heading</h1><p>Neutral body text</p>` );
+		} );
+		const routes = [ `${ origin }/`, `${ origin }/second/` ];
+		const context = await newContext();
+		// Chromium may deliver a request's responseReceivedExtraInfo after its
+		// loadingFailed, routinely under load. Make that order deterministic for
+		// every reference cell context.
+		type NetworkEvent = { requestId: string };
+		const contexts = Object.getPrototypeOf( context ) as BrowserContext;
+		const createSession = contexts.newCDPSession;
+		contexts.newCDPSession = async function ( this: BrowserContext, target ) {
+			const session = await createSession.call( this, target );
+			const on = session.on.bind( session ) as unknown as ( event: string, listener: ( event: NetworkEvent ) => void ) => unknown;
+			const held = new Map<string, NetworkEvent>();
+			const ended = new Set<string>();
+			const listeners: Array<( event: NetworkEvent ) => void> = [];
+			on( 'Network.responseReceivedExtraInfo', event => { if ( ended.has( event.requestId ) ) listeners.forEach( listener => listener( event ) ); else held.set( event.requestId, event ); } );
+			const release = ( event: NetworkEvent ) => {
+				ended.add( event.requestId );
+				const extra = held.get( event.requestId );
+				// After every other listener of this terminal event has run.
+				if ( extra ) { held.delete( event.requestId ); queueMicrotask( () => listeners.forEach( listener => listener( extra ) ) ); }
+			};
+			on( 'Network.loadingFailed', release );
+			on( 'Network.loadingFinished', release );
+			session.on = ( ( event: string, listener: ( event: NetworkEvent ) => void ) => {
+				if ( event === 'Network.responseReceivedExtraInfo' ) listeners.push( listener );
+				else on( event, listener );
+				return session;
+			} ) as unknown as typeof session.on;
+			return session;
+		};
+		try {
+			const collector = createReferenceCollector( directory, routes[ 0 ], routes );
+			// Both routes in sequence, sharing both URLs.
+			for ( const url of routes ) await collector.observe( await context.newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+			const receipt = join( directory, 'receipt.json' ); writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const reference = JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference;
+			for ( const url of routes ) {
+				const entry = reference.entries.find( item => item.sourceUrl === url )!;
+				expect( entry.readiness.ready, `${ url }: ${ entry.readiness.reasons.join( ', ' ) }` ).toBe( true );
+				expect( entry.readiness.fontsReady ).toBe( true );
+				expect( entry.readiness.sourceBrokenFonts ).toEqual( expect.arrayContaining( [
+					{ url: `${ origin }/fonts/missing.woff2`, status: 404 },
+					{ url: `${ fontOrigin }/missing.woff2`, status: 404 },
+				] ) );
+			}
+		} finally {
+			contexts.newCDPSession = createSession;
+			await context.close();
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 60_000 );
 	it( 'measures the declared resting disclosure state without expanding it during frozen observation', async ({ newPage }) => {
 
 		const page = await newPage();

@@ -54,7 +54,9 @@ const settledClientError = ( status: number ) => status >= 400 && status < 500 &
  * before Playwright sees a response, so only the raw CDP network events carry
  * the status: a settled 4xx, or a 2xx body the page was not allowed to read.
  * The map is this session's alone: page-level request events arrive on another
- * session and could otherwise discard a failure recorded here first.
+ * session and could otherwise discard a failure recorded here first. Chromium
+ * may deliver a request's `responseReceivedExtraInfo` after its `loadingFailed`
+ * (routinely under load), so a CORS failure waits for its status either way.
  */
 async function watchCorsBlockedFonts( page: Page, broken: Map<string, SourceBrokenFont> ): Promise<() => void> {
 	let session: CDPSession;
@@ -65,15 +67,25 @@ async function watchCorsBlockedFonts( page: Page, broken: Map<string, SourceBrok
 	} catch { return () => {}; /* Non-Chromium pages expose no CDP; such fonts stay pending. */ }
 	const fonts = new Map<string, string>();
 	const statuses = new Map<string, number>();
+	// CORS-failed font requests whose status has not arrived yet.
+	const failed = new Map<string, string>();
+	const settle = ( url: string, status: number ) => {
+		if ( settledClientError( status ) ) broken.set( url, { url, status } );
+		else if ( status >= 200 && status < 300 ) broken.set( url, { url, status, reason: 'cors' } );
+	};
 	session.on( 'Network.requestWillBeSent', event => { if ( event.type === 'Font' ) { fonts.set( event.requestId, event.request.url ); broken.delete( event.request.url ); } } );
-	session.on( 'Network.responseReceivedExtraInfo', event => { statuses.set( event.requestId, event.statusCode ); } );
+	session.on( 'Network.responseReceivedExtraInfo', event => {
+		const url = failed.get( event.requestId );
+		if ( url ) { failed.delete( event.requestId ); settle( url, event.statusCode ); }
+		else if ( fonts.has( event.requestId ) ) statuses.set( event.requestId, event.statusCode );
+	} );
 	session.on( 'Network.loadingFailed', event => {
 		const url = fonts.get( event.requestId );
 		const status = statuses.get( event.requestId );
 		fonts.delete( event.requestId ); statuses.delete( event.requestId );
-		if ( ! url || ! event.corsErrorStatus || status === undefined ) return;
-		if ( settledClientError( status ) ) broken.set( url, { url, status } );
-		else if ( status >= 200 && status < 300 ) broken.set( url, { url, status, reason: 'cors' } );
+		if ( ! url || ! event.corsErrorStatus ) return;
+		if ( status === undefined ) failed.set( event.requestId, url );
+		else settle( url, status );
 	} );
 	session.on( 'Network.loadingFinished', event => { fonts.delete( event.requestId ); statuses.delete( event.requestId ); } );
 	return () => { session.detach().catch( () => {} ); };
