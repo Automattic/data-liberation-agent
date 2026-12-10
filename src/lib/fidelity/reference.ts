@@ -44,6 +44,47 @@ const REFERENCE_SOURCE_REFUSED = 'reference_source_refused' as const satisfies D
 // Inline observation shares the sandbox with the capture page and other routes.
 const SERIAL_INLINE_REFERENCE_LIMIT = 4 * 1024 ** 3;
 
+/**
+ * In-page: whether every unloaded run's stack is settled only by source-broken
+ * faces, i.e. `error` faces whose every url() source settled as a non-retryable
+ * 4xx. Loading, timed-out, network- or 5xx-failed faces leave the run unready.
+ */
+function sourceFontLimits( { families, broken }: { families: string[]; broken: Array<[ string, number ]> } ): { settled: boolean; broken: Array<{ url: string; status: number }> } {
+	const statuses = new Map( broken );
+	const unquote = ( family: string ) => family.trim().replace( /^(["'])(.*)\1$/s, '$2' ).replace( /\\(.)/g, '$1' );
+	const brokenFaces: Array<{ family: string; weight: string; style: string; stretch: string; unicodeRange: string; urls: string[] }> = [];
+	const visit = ( rules: CSSRuleList, base: string ) => {
+		for ( const rule of rules ) {
+			if ( rule instanceof CSSFontFaceRule ) {
+				const urls = [ ...rule.style.getPropertyValue( 'src' ).matchAll( /url\(\s*(["']?)(.*?)\1\s*\)/g ) ].map( match => { try { return new URL( match[ 2 ], base ).href; } catch { return ''; } } );
+				if ( ! urls.length || ! urls.every( url => statuses.has( url ) ) ) continue;
+				// Normalize descriptors exactly as the browser serializes its faces.
+				try {
+					const descriptor = ( name: string ) => rule.style.getPropertyValue( name ) || undefined;
+					const probe = new FontFace( 'probe', 'local("probe")', { weight: descriptor( 'font-weight' ), style: descriptor( 'font-style' ), stretch: descriptor( 'font-stretch' ), unicodeRange: descriptor( 'unicode-range' ) } );
+					brokenFaces.push( { family: unquote( rule.style.getPropertyValue( 'font-family' ) ), weight: probe.weight, style: probe.style, stretch: probe.stretch, unicodeRange: probe.unicodeRange, urls } );
+				} catch { /* An invalid descriptor names no face. */ }
+			} else if ( 'cssRules' in rule ) visit( ( rule as CSSGroupingRule ).cssRules, base );
+		}
+	};
+	for ( const sheet of document.styleSheets ) {
+		try { visit( sheet.cssRules, sheet.href ?? document.baseURI ); } catch { /* Unreadable cross-origin sheet proves nothing. */ }
+	}
+	const brokenFace = ( face: FontFace ) => face.status === 'error' && brokenFaces.find( rule => rule.family === unquote( face.family ) && rule.weight === face.weight && rule.style === face.style && rule.stretch === face.stretch && rule.unicodeRange === face.unicodeRange );
+	const used = new Map<string, number>();
+	const settled = families.every( fontFamily => {
+		const stack = ( fontFamily.match( /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,])+/g ) ?? [] ).map( unquote );
+		// An `unloaded` face matched no painted text: font checks loaded every matched face.
+		const unloaded = [ ...document.fonts ].filter( face => ( face.status === 'loading' || face.status === 'error' ) && stack.includes( unquote( face.family ) ) );
+		return unloaded.length > 0 && unloaded.every( face => {
+			const rule = brokenFace( face );
+			if ( rule ) for ( const url of rule.urls ) used.set( url, statuses.get( url )! );
+			return Boolean( rule );
+		} );
+	} );
+	return { settled, broken: [ ...used ].map( ( [ url, status ] ) => ( { url, status } ) ) };
+}
+
 function motionMismatch( entry: ReferenceEntry ): boolean {
 	// Older captures recorded this as a diagnostic and still admitted the cell.
 	return entry.readiness.reasons.includes( SOURCE_MOTION_DISAGREES ) ||
@@ -115,7 +156,7 @@ export interface ReferenceEntry {
 	device: string;
 	userAgent?: string;
 	state: string;
-	readiness: { ready: boolean; reasons: string[]; diagnostics?: string[]; cleanup?: CleanupReport; mediaReady?: boolean; fontsReady?: boolean; sourceBrokenImages?: Array<{ url: string; status: number }> };
+	readiness: { ready: boolean; reasons: string[]; diagnostics?: string[]; cleanup?: CleanupReport; mediaReady?: boolean; fontsReady?: boolean; sourceBrokenImages?: Array<{ url: string; status: number }>; sourceBrokenFonts?: Array<{ url: string; status: number }> };
 	observation?: ReferenceArtifact;
 	screenshot?: ReferenceArtifact;
 	fullPageScreenshot?: ReferenceArtifact;
@@ -405,8 +446,14 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// A successful response whose body is still arriving is progress,
 						// not failure: large images on slow origins outlast the base window.
 						const streamingImages = new Set<string>();
-						const imageRequested = ( request: Request ) => { if ( request.resourceType() === 'image' ) brokenImages.delete( request.url() ); };
+						// A font face fails on its HTTP status alone (Chromium aborts the
+						// body), so a non-retryable 4xx response is settled breakage: the
+						// source paints the fallback too, a source limit rather than pending.
+						const brokenFonts = new Map<string, number>();
+						const imageRequested = ( request: Request ) => { if ( request.resourceType() === 'image' ) brokenImages.delete( request.url() ); else if ( request.resourceType() === 'font' ) brokenFonts.delete( request.url() ); };
 						const imageResponse = ( response: Response ) => {
+							const status = response.status();
+							if ( response.request().resourceType() === 'font' && status >= 400 && status < 500 && status !== 408 && status !== 429 ) brokenFonts.set( response.url(), status );
 							if ( response.request().resourceType() !== 'image' ) return;
 							imageStatuses.set( response.request(), response.status() );
 							if ( response.status() < 400 ) streamingImages.add( response.request().url() );
@@ -514,7 +561,10 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						if ( capturedMotion ) paintedEarlier.push( await readPaintedTokens( referencePage ) );
 						const sourceBrokenImages = await referencePage.evaluate( broken => broken.filter( item => [ ...document.images ].some( image => image.complete && image.naturalWidth === 0 && ( image.currentSrc || image.src ) === item.url ) ), [ ...brokenImages ].map( ( [ url, status ] ) => ( { url, status } ) ) );
 						if ( sourceBrokenImages.length ) entry.readiness.sourceBrokenImages = sourceBrokenImages;
-						entry.readiness.fontsReady = ! observation.typography?.some( text => ! text.loaded );
+						const unloadedFamilies = [ ...new Set( observation.typography?.filter( text => ! text.loaded ).map( text => text.fontFamily ) ) ];
+						const fontLimits = unloadedFamilies.length ? await referencePage.evaluate( sourceFontLimits, { families: unloadedFamilies, broken: [ ...brokenFonts ] } ) : { settled: true, broken: [] };
+						if ( fontLimits.broken.length ) entry.readiness.sourceBrokenFonts = fontLimits.broken;
+						entry.readiness.fontsReady = fontLimits.settled;
 						if ( ! entry.readiness.fontsReady ) entry.readiness.reasons.push( 'source fonts pending or failed' );
 						const stem = `${ digest( url ).slice( 0, 24 ) }-${ digest( device ).slice( 0, 12 ) }-${ viewport }`;
 						entry.viewportMeta = await referencePage.evaluate( () => document.querySelector( 'meta[name="viewport"]' )?.getAttribute( 'content' ) ?? undefined );
