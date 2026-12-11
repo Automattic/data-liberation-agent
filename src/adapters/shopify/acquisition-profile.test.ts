@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as cheerio from 'cheerio';
 import { prepareShopifyDocument } from './acquisition.js';
 
@@ -31,17 +31,19 @@ describe('Shopify server-rendered acquisition profiles', () => {
 	});
 
 	it.each([
-		['missing product element', (html: string) => html.replaceAll('product-info', 'div')],
-		['missing gallery', (html: string) => html.replaceAll('media-gallery', 'div')],
-		['missing media list', (html: string) => html.replace('product__media-list', 'unrelated-list')],
-		['missing info container', (html: string) => html.replace('product__info-container', 'unrelated-info')],
-		['empty title', (html: string) => html.replace('<h1>Woven throw</h1>', '<h1></h1>')],
-		['empty gallery', (html: string) => html.replace('<img src="/cdn/shop/files/throw.jpg" alt="Woven throw">', '')],
-		['template-only content', (html: string) => html.replace('<product-info', '<template><product-info').replace('</product-info>', '</product-info></template>')],
-		['noncanonical document', (html: string) => html.replace('rel="canonical"', 'rel="alternate"')],
-		['embedded runtime content', (html: string) => html.replace('</product-info>', '<iframe src="/viewer"></iframe></product-info>')],
-	])('refuses Dawn markup with %s', (_, mutate) => {
-		expect(prepareShopifyDocument(mutate(dawn), context)).toBeUndefined();
+		['missing product element', (html: string) => html.replaceAll('product-info', 'div'), 'theme is not Brooklyn and main does not have exactly one Dawn product-info'],
+		['missing gallery', (html: string) => html.replaceAll('media-gallery', 'div'), 'no Dawn media-gallery in main product-info'],
+		['missing media list', (html: string) => html.replace('product__media-list', 'unrelated-list'), 'no image in the Dawn media-gallery .product__media-list'],
+		['missing info container', (html: string) => html.replace('product__info-container', 'unrelated-info'), 'no Dawn .product__info-container h1 text in main product-info'],
+		['empty title', (html: string) => html.replace('<h1>Woven throw</h1>', '<h1></h1>'), 'no Dawn .product__info-container h1 text in main product-info'],
+		['empty gallery', (html: string) => html.replace('<img src="/cdn/shop/files/throw.jpg" alt="Woven throw">', ''), 'no image in the Dawn media-gallery .product__media-list'],
+		['template-only content', (html: string) => html.replace('<product-info', '<template><product-info').replace('</product-info>', '</product-info></template>'), 'theme is not Brooklyn and main does not have exactly one Dawn product-info'],
+		['noncanonical document', (html: string) => html.replace('rel="canonical"', 'rel="alternate"'), 'canonical link is missing or names another URL'],
+		['embedded runtime content', (html: string) => html.replace('</product-info>', '<iframe src="/viewer"></iframe></product-info>'), 'canvas, iframe, object or embed in main'],
+	])('refuses Dawn markup with %s and names the rule', (_, mutate, rule) => {
+		const refuse = vi.fn();
+		expect(prepareShopifyDocument(mutate(dawn), { ...context, refuse })).toBeUndefined();
+		expect(refuse.mock.calls).toEqual([[rule]]);
 	});
 
 	it('refuses a theme-name claim without structural product evidence', () => {
