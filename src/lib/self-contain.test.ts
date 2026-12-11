@@ -190,6 +190,24 @@ describe( 'self-contain', () => {
 		).toBe( '@font-face{font-family:"icon";src:url("/fonts/icon.woff") format("woff")}' );
 	} );
 
+	it( 'keeps a face whose every source is unavailable declared, so it fails as on the source', () => {
+		// Without src the browser drops the face and paints Brand 400 synthesized
+		// bold for weight 600; the source's failed 600 face paints Arial.
+		expect(
+			stripRemoteCssUrls(
+				'@font-face{font-family:Brand;font-weight:400;src:url("/media/brand-400.woff2") format("woff2")}@font-face{font-family:Brand;font-weight:600;src:url("https://fonts.example/brand-600.woff2") format("woff2")}'
+			)
+		).toBe(
+			'@font-face{font-family:Brand;font-weight:400;src:url("/media/brand-400.woff2") format("woff2")}@font-face{font-family:Brand;font-weight:600;src:url("about:blank")}'
+		);
+	} );
+
+	it( 'fails a face whose effective last src is unavailable even when an overridden src survives', () => {
+		expect(
+			stripRemoteCssUrls( '@font-face{font-family:Brand;src:url("/media/brand.woff");src:url("https://fonts.example/brand.woff2") format("woff2")}' )
+		).toBe( '@font-face{font-family:Brand;src:url("/media/brand.woff");src:url("about:blank")}' );
+	} );
+
 	it( 'drops injected empty @font-face src sentinels including #iefix fragments', () => {
 		expect(
 			stripRemoteCssUrls(

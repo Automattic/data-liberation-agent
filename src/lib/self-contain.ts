@@ -94,10 +94,21 @@ function splitTopLevel( value: string, separator: string ): string[] {
 	return parts;
 }
 
+// A face whose every source is unavailable still declares its descriptors.
+// Browsers drop an @font-face without `src`, so the family loses that weight
+// and font matching paints a neighbouring face (synthesized bold) where the
+// source, whose face failed to load, painted the next family in the stack.
+// One unfetchable source keeps the face declared and failing, as on the source.
+const UNAVAILABLE_FONT_FACE_SRC = `url("${ UNAVAILABLE_CSS_URL }")`;
+
 function omitEmptyFontFaceSrc( css: string ): string {
 	return css.replace( /(@font-face\s*\{)([^{}]*)\}/gi, ( _block, open: string, body: string ) => {
-		const declarations = splitTopLevel( body, ';' )
-			.map( ( declaration ) => {
+		const parts = splitTopLevel( body, ';' );
+		// Only the last src declaration is in effect (the cascade).
+		let lastSrc = -1;
+		parts.forEach( ( declaration, index ) => { if ( /^\s*src\s*:/i.test( declaration ) ) lastSrc = index; } );
+		const declarations = parts
+			.map( ( declaration, index ) => {
 				const prefix = /^\s*src\s*:\s*/i.exec( declaration );
 				if ( ! prefix ) return declaration;
 				const kept = splitTopLevel( declaration.slice( prefix[ 0 ].length ), ',' ).filter( ( part ) => {
@@ -116,7 +127,8 @@ function omitEmptyFontFaceSrc( css: string ): string {
 						return format ? `${ url } format("${ format }")` : match;
 					}
 				) );
-				return normalized.length === 0 ? '' : `${ prefix[ 0 ] }${ normalized.join( ',' ) }`;
+				if ( normalized.length > 0 ) return `${ prefix[ 0 ] }${ normalized.join( ',' ) }`;
+				return index === lastSrc ? `${ prefix[ 0 ] }${ UNAVAILABLE_FONT_FACE_SRC }` : '';
 			} )
 			.filter( ( declaration ) => declaration.trim() !== '' );
 		return `${ open }${ declarations.join( ';' ) }}`;
