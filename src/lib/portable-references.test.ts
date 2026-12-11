@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as cheerio from 'cheerio';
-import { dependencyReferences, localizeMetadataImageReferences, preparePortableReplacements } from './portable-references.js';
+import { dependencyReferences, localizeMetadataImageReferences, preparePortableReplacements, removeDanglingMediaSources } from './portable-references.js';
+import { TRANSPARENT_IMAGE_DATA_URL } from './portable-assets.js';
 
 describe( 'localizeMetadataImageReferences', () => {
 	it( 'localizes Squarespace lazy galleries and product variants without bypassing ordinary image rewrites', () => {
@@ -58,5 +59,30 @@ describe( 'preparePortableReplacements', () => {
 		expect( rewrite( html, 'https://example.test/news/' ) ).toBe(
 			'<img src="/assets/sprite.svg"><svg><use href="/assets/sprite.svg#a"/><use xlink:href="/assets/sprite.svg#b"/><use href="#inline"/><use href="https://other.test/icons/sprite.svg?v=1&amp;theme=dark#a"/><use href="../icons/sprite.svg?v=2#a"/></svg>'
 		);
+	} );
+} );
+
+describe( 'removeDanglingMediaSources', () => {
+	it( 'never blanks a page link, canonical, or og:url that shares a dangling video source URL', () => {
+		// A serialized `<video src="">` resolves to its own document URL. When that
+		// "media" fails, the image placeholder belongs to image references only:
+		// metadata and images split the document into spans, and no span other
+		// than the video's own may treat the page URL as a lost image.
+		const page = 'https://example.test/video-gallery.html';
+		const lost = 'https://example.test/lost.png';
+		const html = `<html><head><link rel="canonical" href="${ page }"><meta property="og:url" content="${ page }"></head>` +
+			`<body><nav><a href="${ page }" class="active">Videos</a></nav><img id="lost" src="${ lost }">` +
+			`<a id="mobile" href="${ page }">Videos</a><video src="${ page }" controls></video></body></html>`;
+		const result = removeDanglingMediaSources( html, [
+			{ reference: lost, url: lost, mediaReplacements: new Map() },
+			{ reference: page, url: page, mediaReplacements: new Map() },
+		] );
+		const $ = cheerio.load( result );
+		expect( $( 'link[rel=canonical]' ).attr( 'href' ) ).toBe( page );
+		expect( $( 'meta[property="og:url"]' ).attr( 'content' ) ).toBe( page );
+		expect( $( 'nav a' ).attr( 'href' ) ).toBe( page );
+		expect( $( '#mobile' ).attr( 'href' ) ).toBe( page );
+		expect( $( 'video' ).attr( 'src' ) ).toBe( page );
+		expect( $( '#lost' ).attr( 'src' ) ).toBe( TRANSPARENT_IMAGE_DATA_URL );
 	} );
 } );

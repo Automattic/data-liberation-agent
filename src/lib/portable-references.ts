@@ -346,12 +346,29 @@ export function removeDanglingMediaSources(
 	rejectedKeys?: Set< string >
 ): string {
 	if ( dependencies.length === 0 ) return html;
+	// The rewrite below runs once per span between metadata and images, so a
+	// span cannot see whether its reference is a video/audio source elsewhere
+	// in the document. Decide that once against the whole document: a
+	// non-image source is never an image, so its URL must not be blanked in
+	// unrelated attributes (a canonical link, og:url, or a navigation anchor
+	// naming the same page).
+	const nonImageSources = nonImageMediaSources( html );
 	return rewriteAroundMetadataImages( html, content => {
 		for ( const { reference, url, mediaReplacements } of dependencies ) {
-			content = removeDanglingVisualMediaSource( content, reference, url, mediaReplacements, rejectedKeys );
+			const nonImageSource = nonImageSources.has( reference.replace( /&amp;/g, '&' ) );
+			content = removeDanglingVisualMediaSource( content, reference, url, mediaReplacements, rejectedKeys, nonImageSource );
 		}
 		return content;
 	} );
+}
+
+function nonImageMediaSources( html: string ): Set< string > {
+	const sources = new Set< string >();
+	for ( const [ tag ] of html.matchAll( /<(?:source|video|audio)\b[^>]*>/gi ) ) {
+		const src = /\ssrc\s*=\s*(["'])([\s\S]*?)\1/i.exec( tag )?.[ 2 ].replace( /&amp;/g, '&' );
+		if ( src ) sources.add( src );
+	}
+	return sources;
 }
 
 function removeDanglingVisualMediaSource(
@@ -359,7 +376,8 @@ function removeDanglingVisualMediaSource(
 	reference: string,
 	resolvedUrl: string,
 	mediaReplacements: Map<string, string>,
-	rejectedKeys?: Set<string>
+	rejectedKeys?: Set<string>,
+	nonImageSource = false
 ): string {
 	const normalizedReference = reference.replace( /&amp;/g, '&' );
 	// A video/source/audio `src` that could not be localized must keep naming
@@ -398,7 +416,7 @@ function removeDanglingVisualMediaSource(
 	// contains `reference` as a trailing substring (a relative reference
 	// resolved against its document), and re-scanning would immediately
 	// mangle the replacement it just made.
-	if ( strippedNonImageSrc ) return withoutSources;
+	if ( strippedNonImageSrc || nonImageSource ) return withoutSources;
 	if ( ! isSubstitutableReplacementKey( normalizedReference ) ) {
 		rejectedKeys?.add( reference );
 		return withoutSources;
