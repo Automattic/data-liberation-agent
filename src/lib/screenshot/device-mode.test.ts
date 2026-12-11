@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { chromium, devices } from 'playwright';
 import { captureScreenshots } from './screenshotter.js';
-import { comparisonFailedAlike } from './device-mode-probe.js';
+import { comparisonFailedAlike, probeDeviceMode } from './device-mode-probe.js';
 import { SOURCE_NAVIGATION_LIMITS, SourceNavigationError } from '../source-navigation.js';
 import { exportWebsiteCapture } from '../capture-export.js';
 import { startStaticServer } from '../static-server.js';
@@ -420,6 +420,32 @@ function reorderFixture( path: string ): { markup: string; script: string } {
 	};
 	return { markup: '', script: '' };
 }
+
+describe.skipIf( !!process.env.SKIP_BROWSER_TESTS || !existsSync( chromium.executablePath() ) )( 'device-mode redirect probe', () => {
+	it( 'compares and re-samples the delivered phone document after a query-only redirect', async ( { serve, browser } ) => {
+		let phoneDocuments = 0;
+		const html = '<!doctype html><title>Home</title><h1>Welcome</h1>';
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url === '/' && request.headers[ 'user-agent' ]?.includes( 'Phone' ) ) {
+				response.writeHead( 302, { location: '/?m=1' } ).end();
+				return;
+			}
+			response.setHeader( 'content-type', 'text/html' );
+			// A transient first difference must be checked at the delivered URL,
+			// not at the entrypoint that answers this UA with another 302.
+			response.end( request.url === '/?m=1' && ++phoneDocuments === 1 ? html.replace( 'Welcome', 'First phone sample' ) : html );
+		} );
+		const url = `${ origin }/`;
+		const result = await probeDeviceMode( {
+			browser, url, publicUrlsOnly: false, requested: 'auto', deviceDocuments: [],
+			desktop: { viewport: { width: 1440, height: 900 } },
+			phone: { userAgent: 'Test Phone', isMobile: true, viewport: { width: 390, height: 844 } },
+			routeScope: { origin, pathPrefixes: [ '/' ] },
+		} );
+		expect( result.url ).toBe( url );
+		expect( result.decision ).toMatchObject( { mode: 'reflow-only', serverHtml: 'identical', serverHtmlFirstSample: 'different', serverHtmlResampled: true } );
+	}, 30_000 );
+} );
 
 describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'device-mode capture', () => {
 	const parent = join( process.cwd(), '.tmp-test' );

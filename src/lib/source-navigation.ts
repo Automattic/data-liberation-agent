@@ -8,7 +8,7 @@ import { assertPublicHttpUrl } from './media-fetch/safe-fetch.js';
 import { serverRedirectTarget, navigationDocumentUrl } from './screenshot/document-integrity.js';
 import { sameHttpSite } from './screenshot/same-origin.js';
 import { nonHtmlDocumentError } from './screenshot/absent-document.js';
-import { documentRequestUrl } from './url/route-key.js';
+import { documentRequestUrl, sameDocumentPath } from './url/route-key.js';
 import type { SiteRouteScope } from '../platform/types.js';
 import { routeInScope, validateRouteScope } from './url/route-scope.js';
 import { SOURCE_DOCUMENT_MAX_TOTAL_BYTES, sourceDocumentBudgetExceeded } from './source-document-policy.js';
@@ -60,10 +60,7 @@ export const SOURCE_SCRIPT_NAVIGATION = 'source_script_navigation' as const sati
  * exact reload). Path, origin and scheme changes remain unexplained.
  */
 export function sameRouteScriptNavigation(address: string, executed: string): boolean {
-	try {
-		const target = new URL(address), current = new URL(executed);
-		return target.origin === current.origin && target.pathname === current.pathname && !target.username && !target.password;
-	} catch { return false; }
+	return sameDocumentPath(address, executed);
 }
 /** Proven policy/identity failures are permanent; transport failures retain normal navigation retry. */
 export class SourceNavigationError extends Error {}
@@ -368,8 +365,9 @@ async function navigateSourceDocumentAttempt(page: Page, requestedUrl: string, o
 				if (inspected.response) {
 					// Ordinary captures retain the requested route while final URL/base
 					// remain resource facts. An adapter-owned namespace additionally
-					// dedupes exact addresses only when this response chain proves an alias.
-					redirectedTo = options.routeScope && documentRequestUrl(requestedUrl) !== documentRequestUrl(finalUrl)
+					// dedupes exact addresses when the chain proves an alias. A query-only
+					// redirect serves a rendition, not an alias even in an adapter scope.
+					redirectedTo = options.routeScope && !sameDocumentPath(finalUrl, requestedUrl)
 						? finalUrl : serverRedirectTarget(requestedUrl, finalUrl);
 				}
 			}
