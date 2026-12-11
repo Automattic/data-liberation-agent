@@ -15,6 +15,14 @@
 // `<video controls poster>` with the rendition that fits the rendered box
 // and the portable byte limit, and the rendition's intrinsic size.
 //
+// At rest the source shows the poster with the runtime's play button over
+// it and no control bar. Imported sites carry no script, so the native
+// `<video controls>` stays the control: a click on the video plays it. The
+// play button the source painted stays as decorative markup that lets clicks
+// through, and a capture stylesheet hides the native control panel while the
+// player is neither hovered nor focused, swapping it for the overlay
+// otherwise.
+//
 // A background video is a different contract: `<wix-video class="… bgVideo …">`
 // keeps its `<video muted loop autoplay playsinline>` and publishes the same
 // renditions as a flat quality list (`qualities[]`, CDN-relative URLs) with no
@@ -28,6 +36,22 @@ import { MAX_PORTABLE_MEDIA_BYTES } from '../../lib/portable-media-limits.js';
 import { closingConnection } from '../../lib/browser-kit/api-request-connection.js';
 
 const VIDEO_MARKER = 'data-blocks-engine-capture-wix-video';
+/** Class on a player root whose source play affordance was kept. */
+const PLAYER_CLASS = 'data-blocks-engine-capture-wix-video-player';
+/** Class on a kept, decorative overlay (the source's play button). */
+const OVERLAY_CLASS = 'data-blocks-engine-capture-wix-video-overlay';
+const PLAYER_CSS_ID = 'data-blocks-engine-capture-wix-video-css';
+/**
+ * At rest the player shows the source's overlay and no native control panel;
+ * on hover or focus the native controls replace the overlay. A focused video
+ * (it takes focus when clicked) keeps the overlay hidden while it plays.
+ * The overlay rule matches at rest, which serialization requires to keep a
+ * stylesheet the page added (see page-serialization.ts).
+ */
+const PLAYER_CSS =
+	`.${ PLAYER_CLASS } .${ OVERLAY_CLASS }{pointer-events:none}` +
+	`.${ PLAYER_CLASS }:not(:hover):not(:focus-within) video::-webkit-media-controls-panel{display:none}` +
+	`.${ PLAYER_CLASS }:hover .${ OVERLAY_CLASS },.${ PLAYER_CLASS }:focus-within .${ OVERLAY_CLASS }{visibility:hidden}`;
 const HEAD_TIMEOUT_MS = 10_000;
 /** A background video's `qualities[].url` is relative to Wix's video CDN. */
 const WIX_VIDEO_CDN = 'https://video.wixstatic.com/';
@@ -170,7 +194,8 @@ interface CollectedWixVideo {
 }
 
 /**
- * Replace each Wix video player with a static `<video controls poster>`.
+ * Replace each Wix video player with a static `<video controls poster>`,
+ * keeping the play button the source painted over it as a decorative overlay.
  * Returns how many players were replaced.
  */
 export async function portWixVideoPlayers( page: Page ): Promise< number > {
@@ -217,7 +242,17 @@ export async function portWixVideoPlayers( page: Page ): Promise< number > {
 		};
 	} );
 
-	return page.evaluate( ( { marker, replacements } ) => {
+	return page.evaluate( ( { marker, replacements, playerClass, overlayClass, cssId, css } ) => {
+		// Painted at capture: a leaf (graphic, image or text) with a box that
+		// is neither transparent nor hidden, itself or through an ancestor.
+		const painted = ( root: Element ) => [ root, ...root.querySelectorAll( '*' ) ].some( ( node ) => {
+			const leaf = node instanceof SVGSVGElement || node instanceof HTMLImageElement
+				|| [ ...node.childNodes ].some( ( child ) => child.nodeType === Node.TEXT_NODE && child.textContent?.trim() );
+			if ( ! leaf ) return false;
+			const box = node.getBoundingClientRect();
+			return box.width > 0 && box.height > 0
+				&& node.checkVisibility( { opacityProperty: true, visibilityProperty: true } );
+		} );
 		let replaced = 0;
 		for ( const element of document.querySelectorAll( `[${ marker }]` ) ) {
 			const replacement = replacements[ Number( element.getAttribute( marker ) ) ];
@@ -238,18 +273,49 @@ export async function portWixVideoPlayers( page: Page ): Promise< number > {
 			video.style.cssText = `display:block;width:100%;height:100%;object-fit:cover;object-position:${ replacement.focal.x }% ${ replacement.focal.y }%`;
 			// The runtime's play button, spinner and control bar sit over the
 			// video and answer to nothing once it is gone; the native controls
-			// replace them. Keep only the path from the player root to the video.
+			// replace them. Keep the path from the player root to the video, and
+			// what the source painted over it (the play button at rest) as a
+			// decorative overlay that lets clicks through to the video.
 			const root = element.closest( '[class*="wixui-video"]' );
+			let overlays = 0;
 			for ( let node: Element | null = element; node && node !== root; node = node.parentElement ) {
 				for ( const sibling of [ ...( node.parentElement?.children ?? [] ) ] ) {
-					if ( sibling !== node ) sibling.remove();
+					if ( sibling === node ) continue;
+					if ( ! painted( sibling ) ) {
+						sibling.remove();
+						continue;
+					}
+					// The button played the runtime's video; in the copy the
+					// video itself is the control, so the button is a picture.
+					let overlay = sibling;
+					for ( const button of [ ...sibling.querySelectorAll( 'button' ), ...( sibling.matches( 'button' ) ? [ sibling ] : [] ) ] ) {
+						const span = document.createElement( 'span' );
+						const className = button.getAttribute( 'class' );
+						if ( className ) span.setAttribute( 'class', className );
+						span.append( ...button.childNodes );
+						button.replaceWith( span );
+						if ( button === sibling ) overlay = span;
+					}
+					overlay.classList.add( overlayClass );
+					overlay.setAttribute( 'aria-hidden', 'true' );
+					( overlay as HTMLElement ).style.setProperty( 'pointer-events', 'none' );
+					overlays++;
 				}
 			}
 			element.replaceWith( video );
+			if ( overlays > 0 && root ) {
+				root.classList.add( playerClass );
+				if ( ! document.getElementById( cssId ) ) {
+					const style = document.createElement( 'style' );
+					style.id = cssId;
+					style.textContent = css;
+					document.head.append( style );
+				}
+			}
 			replaced++;
 		}
 		return replaced;
-	}, { marker: VIDEO_MARKER, replacements } );
+	}, { marker: VIDEO_MARKER, replacements, playerClass: PLAYER_CLASS, overlayClass: OVERLAY_CLASS, cssId: PLAYER_CSS_ID, css: PLAYER_CSS } );
 }
 
 interface CollectedBackgroundVideo {
