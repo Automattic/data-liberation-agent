@@ -259,7 +259,9 @@ function identityKeys( image: RenderedImage ): string[] {
  *   can drift while the picture stays the same.
  *
  * Exact bytes precede perceptual content, and the URL key covers
- * whatever the hashes missed. A srcset candidate is the same asset under
+ * whatever the hashes missed. Last, a perceptual hash a few bits away pairs
+ * a renamed rendition at another resolution, only when each side is the
+ * other's clearly nearest picture. A srcset candidate is the same asset under
  * another filename: the loaded file can change with viewport width while the
  * element still declares both renditions. Within a tier, unique structural
  * roles take precedence; remaining occurrences pair in document (array) order,
@@ -346,7 +348,50 @@ export function matchRenderedImages( source: RenderedImage[], copy: RenderedImag
 		pairs.push( { source: image, candidate } );
 	}
 
+	// Tier 3: perceptual proximity. A renamed file at another resolution (the
+	// original where the source loaded a rendition) shares neither bytes nor a
+	// key, and resampling it to 8x8 can flip a near-mean bit. Pair it only when
+	// the picture on each side is the other's clearly nearest one.
+	const unpairedSource = () => source.filter( image => ! pairs.some( pair => pair.source === image ) );
+	const unpairedCopy = () => copy.filter( image => ! paired.has( image ) );
+	for ( const image of unpairedSource() ) {
+		const candidate = nearestPicture( image, unpairedCopy() );
+		if ( ! candidate || nearestPicture( candidate, unpairedSource() )?.contentHash !== image.contentHash ) continue;
+		paired.add( candidate );
+		pairs.push( { source: image, candidate } );
+	}
+
 	return pairs;
+}
+
+/** Bits a perceptual hash may differ by and still name the same picture. */
+const NEAR_CONTENT_HASH_BITS = 4;
+/** How much farther the next other picture must be than the nearest one. */
+const NEAR_CONTENT_HASH_SEPARATION = 3;
+
+function contentHashDistance( left: string | null | undefined, right: string | null | undefined ): number {
+	if ( ! left || ! right || left.length !== right.length || ! /^[0-9a-f]+$/i.test( left + right ) ) return Infinity;
+	let bits = 0;
+	for ( let index = 0; index < left.length; index++ ) {
+		let difference = parseInt( left[ index ]!, 16 ) ^ parseInt( right[ index ]!, 16 );
+		for ( ; difference; difference &= difference - 1 ) bits++;
+	}
+	return bits;
+}
+
+/**
+ * The first image (document order) of the picture perceptually nearest to
+ * `image`, when it is within NEAR_CONTENT_HASH_BITS and every other picture is
+ * at least NEAR_CONTENT_HASH_SEPARATION times as far. Images with one hash are
+ * one picture; an exact hash is left to the exact tier's decision.
+ */
+function nearestPicture( image: RenderedImage, group: RenderedImage[] ): RenderedImage | null {
+	const distances = group.map( other => contentHashDistance( image.contentHash, other.contentHash ) );
+	const nearest = Math.min( ...distances );
+	if ( nearest === 0 || nearest > NEAR_CONTENT_HASH_BITS ) return null;
+	const match = group[ distances.indexOf( nearest ) ]!;
+	const rival = Math.min( ...group.map( ( other, index ) => other.contentHash === match.contentHash ? Infinity : distances[ index ]! ) );
+	return rival >= nearest * NEAR_CONTENT_HASH_SEPARATION ? match : null;
 }
 
 export function ambiguousRenderedImages( source: RenderedImage[], copy: RenderedImage[] ): RenderedImage[] {
