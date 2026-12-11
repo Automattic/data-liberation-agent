@@ -283,6 +283,37 @@ describe( 'scoreViewport', () => {
 		expect( score.failures[ 0 ] ).toMatch( /^images 2 of 3 missing/ );
 	} );
 
+	it( 'matches a renamed rendition whose perceptual hash differs by a resampling bit', () => {
+		// The destination serves the original under an alt-derived name while the
+		// source loaded a smaller rendition: no bytes or key are shared, and
+		// downscaling different resolutions to 8x8 flips a near-mean bit.
+		const source = [
+			{ ...img( 'abc_photo-mv2', 14, 992, 700, 933 ), contentHash: '84020f9fbf0f3f3d', assetHash: 'rendition-a' },
+			{ ...img( 'abc_wide-mv2', 727, 1938, 700, 467 ), contentHash: '0f07275f0f0f4303', assetHash: 'rendition-b' },
+		];
+		const copy: RenderedImage[] = [
+			{ ...img( 'look', 14, 992, 700, 933 ), contentHash: '84020d9fbf0f3f3d', assetHash: 'original-a' },
+			{ ...img( 'look', 727, 1938, 700, 467 ), contentHash: '0f07275f0f4f4303', assetHash: 'original-b' },
+		];
+		expect( matchRenderedImages( source, copy ).map( pair => copy.indexOf( pair.candidate ) ) ).toEqual( [ 0, 1 ] );
+		expect( scoreViewport( at( 1440, { images: source } ), at( 1440, { images: copy } ) ).failures ).toEqual( [] );
+	} );
+
+	it( 'does not pair perceptually near images that are far or ambiguous', () => {
+		const source = [ { ...img( 'a', 0, 0, 100, 100 ), contentHash: 'ffff0000ffff0000', assetHash: 's' } ];
+		const far = { ...img( 'b', 0, 0, 100, 100 ), contentHash: 'ffff0000ffff00ff', assetHash: 'c' };
+		expect( matchRenderedImages( source, [ far ] ) ).toEqual( [] );
+		// One bit and two bits away are different pictures too close to tell apart.
+		const near = { ...img( 'c', 0, 0, 100, 100 ), contentHash: 'ffff0000ffff0001', assetHash: 'd' };
+		const rival = { ...img( 'd', 0, 0, 100, 100 ), contentHash: 'ffff0000ffff0003', assetHash: 'e' };
+		expect( matchRenderedImages( source, [ near, rival ] ) ).toEqual( [] );
+		expect( matchRenderedImages( source, [ near ] ) ).toHaveLength( 1 );
+		// Nor is a copy image that two source pictures are about equally near.
+		const between = { ...img( 'e', 0, 0, 100, 100 ), contentHash: 'ffff0000ffff0003', assetHash: 'f' };
+		const neighbour = { ...img( 'g', 0, 0, 100, 100 ), contentHash: 'ffff0000ffff0007', assetHash: 't' };
+		expect( matchRenderedImages( [ ...source, neighbour ], [ between ] ) ).toEqual( [] );
+	} );
+
 	it( 'uses exact resource bytes to distinguish same-named images with colliding perceptual hashes', () => {
 		const source = [
 			{ ...img( 'image', 0, 100, 100, 100 ), contentHash: 'uniform', assetHash: 'first' },
