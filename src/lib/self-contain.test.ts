@@ -190,22 +190,30 @@ describe( 'self-contain', () => {
 		).toBe( '@font-face{font-family:"icon";src:url("/fonts/icon.woff") format("woff")}' );
 	} );
 
-	it( 'keeps a face whose every source is unavailable declared, so it fails as on the source', () => {
+	it( 'keeps a face whose source failed on the source declared and failing', () => {
 		// Without src the browser drops the face and paints Brand 400 synthesized
 		// bold for weight 600; the source's failed 600 face paints Arial.
 		expect(
 			stripRemoteCssUrls(
-				'@font-face{font-family:Brand;font-weight:400;src:url("/media/brand-400.woff2") format("woff2")}@font-face{font-family:Brand;font-weight:600;src:url("https://fonts.example/brand-600.woff2") format("woff2")}'
+				'@font-face{font-family:Brand;font-weight:400;src:url("/media/brand-400.woff2") format("woff2")}@font-face{font-family:Brand;font-weight:600;src:url(about:blank#source-failed) format("woff2")}'
 			)
 		).toBe(
 			'@font-face{font-family:Brand;font-weight:400;src:url("/media/brand-400.woff2") format("woff2")}@font-face{font-family:Brand;font-weight:600;src:url("about:blank")}'
 		);
 	} );
 
-	it( 'fails a face whose effective last src is unavailable even when an overridden src survives', () => {
+	it( 'fails a face whose effective last src failed even when an overridden src survives', () => {
 		expect(
-			stripRemoteCssUrls( '@font-face{font-family:Brand;src:url("/media/brand.woff");src:url("https://fonts.example/brand.woff2") format("woff2")}' )
+			stripRemoteCssUrls( '@font-face{font-family:Brand;src:url("/media/brand.woff");src:url("about:blank#source-failed") format("woff2")}' )
 		).toBe( '@font-face{font-family:Brand;src:url("/media/brand.woff");src:url("about:blank")}' );
+	} );
+
+	it( 'still drops the src of a face capture never fetched', () => {
+		// An unused weight or family is not part of the copy (#1370).
+		expect( stripRemoteCssUrls( '@font-face{font-family:Unused;src:url("about:blank") format("woff2")}' ) )
+			.toBe( '@font-face{font-family:Unused}' );
+		expect( stripRemoteCssUrls( '@font-face{font-family:Brand;src:url("about:blank#source-failed");src:url("/media/brand.woff2")}' ) )
+			.toBe( '@font-face{font-family:Brand;src:url("/media/brand.woff2")}' );
 	} );
 
 	it( 'drops injected empty @font-face src sentinels including #iefix fragments', () => {

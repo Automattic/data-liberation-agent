@@ -1,7 +1,7 @@
 import * as cheerio from 'cheerio';
 import { readDocument, releaseDocument, serializedDocument } from './parsed-documents.js';
 import { mapMetadataImages, metadataImageReferences } from './identity-resources.js';
-import { isInlineUrl } from './self-contain.js';
+import { isInlineUrl, SOURCE_FAILED_CSS_URL } from './self-contain.js';
 import { isAudioLink, isDocumentDownloadLink, svgUseDocumentReferences } from './screenshot/resource-capture.js';
 import { isSrcsetShaped, rewriteCssUrlReferences, rewriteMediaReferences, rewriteSrcset, srcsetCandidates, srcsetReferences, stripImageSetCandidates } from './srcset.js';
 import { URL_START_LOOKBEHIND, URL_TERMINATOR_LOOKAHEAD } from './streaming/media-url-rewrite.js';
@@ -453,14 +453,17 @@ function removeDanglingVisualMediaSource(
 export function replaceDanglingCssUrls(
 	html: string,
 	references: readonly string[],
-	rejectedKeys?: Set< string >
+	rejectedKeys?: Set< string >,
+	sourceFailed: ReadonlySet< string > = new Set()
 ): string {
 	if ( references.length === 0 ) return html;
 	// An empty data: URL is a valid, zero-byte resource, so the browser reports a
 	// clean load for an asset the capture never got. about:blank cannot be fetched
 	// as a subresource, keeping the loss visible instead of silently successful.
 	// One pass for the batch: each pass rescans the whole document.
-	return preparePortableReplacements( new Map( references.map( reference => [ reference, 'about:blank' ] ) ), rejectedKeys )( html );
+	// A reference the source itself failed to load is marked, so self-contain
+	// can keep a font face built on it failing instead of dropping the face.
+	return preparePortableReplacements( new Map( references.map( reference => [ reference, sourceFailed.has( reference ) ? SOURCE_FAILED_CSS_URL : 'about:blank' ] ) ), rejectedKeys )( html );
 }
 
 /** Whether a rendered reference names one of the excluded source URLs, escaped

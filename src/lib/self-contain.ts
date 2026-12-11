@@ -10,6 +10,10 @@ import { rewriteSrcset, srcsetReferences } from './srcset.js';
 // subresource, so the missing asset stays observable in devtools and in any
 // parity check that inspects failed requests.
 const UNAVAILABLE_CSS_URL = 'about:blank';
+// A dependency the source's own request failed for (resource manifest
+// failures), as opposed to one capture never fetched. It is unavailable like
+// any sentinel, but a font face built on it failed on the source too.
+export const SOURCE_FAILED_CSS_URL = `${ UNAVAILABLE_CSS_URL }#source-failed`;
 // Recognition is broader than emission. The legacy empty data: URL still arrives
 // inside source stylesheets — producers inject it themselves, and earlier
 // captures wrote it — so @font-face sentinel stripping must keep matching it
@@ -94,11 +98,12 @@ function splitTopLevel( value: string, separator: string ): string[] {
 	return parts;
 }
 
-// A face whose every source is unavailable still declares its descriptors.
-// Browsers drop an @font-face without `src`, so the family loses that weight
-// and font matching paints a neighbouring face (synthesized bold) where the
-// source, whose face failed to load, painted the next family in the stack.
-// One unfetchable source keeps the face declared and failing, as on the source.
+// A face whose effective sources all failed on the source still matched its
+// weight there: the browser tried it, it failed, and the next family in the
+// stack painted. Browsers drop an @font-face without `src`, so dropping it here
+// lets font matching paint a neighbouring face (synthesized bold) instead. One
+// unfetchable source keeps such a face declared and failing. A face capture
+// never fetched (an unused weight or family) still loses its src as before.
 const UNAVAILABLE_FONT_FACE_SRC = `url("${ UNAVAILABLE_CSS_URL }")`;
 
 function omitEmptyFontFaceSrc( css: string ): string {
@@ -111,11 +116,14 @@ function omitEmptyFontFaceSrc( css: string ): string {
 			.map( ( declaration, index ) => {
 				const prefix = /^\s*src\s*:\s*/i.exec( declaration );
 				if ( ! prefix ) return declaration;
+				let sourceFailed = false;
 				const kept = splitTopLevel( declaration.slice( prefix[ 0 ].length ), ',' ).filter( ( part ) => {
 					if ( ! part.trim() ) return false;
 					const urlMatch = /url\(\s*(?:["']([^"']*)["']|([^)]+))\s*\)/i.exec( part );
 					if ( ! urlMatch ) return true;
-					return ! isUnavailableCssAssetUrl( ( urlMatch[ 1 ] ?? urlMatch[ 2 ] ?? '' ).trim() );
+					const reference = ( urlMatch[ 1 ] ?? urlMatch[ 2 ] ?? '' ).trim();
+					if ( reference === SOURCE_FAILED_CSS_URL ) sourceFailed = true;
+					return ! isUnavailableCssAssetUrl( reference );
 				} );
 				// Local font extensions follow verified bytes, not the source's format hint.
 				const normalized = kept.map( part => part.replace(
@@ -128,7 +136,7 @@ function omitEmptyFontFaceSrc( css: string ): string {
 					}
 				) );
 				if ( normalized.length > 0 ) return `${ prefix[ 0 ] }${ normalized.join( ',' ) }`;
-				return index === lastSrc ? `${ prefix[ 0 ] }${ UNAVAILABLE_FONT_FACE_SRC }` : '';
+				return index === lastSrc && sourceFailed ? `${ prefix[ 0 ] }${ UNAVAILABLE_FONT_FACE_SRC }` : '';
 			} )
 			.filter( ( declaration ) => declaration.trim() !== '' );
 		return `${ open }${ declarations.join( ';' ) }}`;

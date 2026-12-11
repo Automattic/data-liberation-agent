@@ -157,6 +157,9 @@ export function materializePortableResources( options: PortableResourceOptions )
 	const assets: PortableResourceResult[ 'assets' ] = [];
 	const unresolvedDependencies: Array< { url: string; sourceUrl: string; error: string } > = [];
 	const rejectedReplacementKeys = new Set< string >();
+	// The source's own requests for these failed: a face built on one fails on
+	// the source too, so export keeps it declared and failing (self-contain.ts).
+	const sourceFailedUrls = new Set( ( resourceManifest.failures ?? [] ).map( failure => failure.url ) );
 	const copiedResources = new Set< string >();
 	const copyingResources = new Set< string >();
 	const resourceReplacements = new Map< string, string >();
@@ -307,6 +310,7 @@ export function materializePortableResources( options: PortableResourceOptions )
 				// would remap one sheet's relative URL to another sheet's file.
 				const stylesheetReplacements = new Map< string, string >();
 				const danglingCss: string[] = [];
+				const sourceFailedCss = new Set< string >();
 				for ( const nested of dependencyReferences( content, dependency.url, true ) ) {
 					const mediaReplacement = mediaReplacements.get( nested.url );
 					if (
@@ -324,9 +328,10 @@ export function materializePortableResources( options: PortableResourceOptions )
 						stylesheetReplacements.set( nested.reference, resourceReplacements.get( nested.url )! );
 					} else {
 						danglingCss.push( nested.reference );
+						if ( sourceFailedUrls.has( nested.url ) ) sourceFailedCss.add( nested.reference );
 					}
 				}
-				content = replaceDanglingCssUrls( content, danglingCss, rejectedReplacementKeys );
+				content = replaceDanglingCssUrls( content, danglingCss, rejectedReplacementKeys, sourceFailedCss );
 				content = preparePortableReplacements( stylesheetReplacements, rejectedReplacementKeys )( content );
 				content = rewriteInlineCssImages( content, url => localizeInlineImage( url, dependency.url ) );
 			} else {
@@ -366,9 +371,10 @@ export function materializePortableResources( options: PortableResourceOptions )
 		// order. Pending CSS always precedes pending media: CSS queues only once
 		// earlier media has flushed.
 		const danglingCss: string[] = [];
+		const sourceFailedCss = new Set< string >();
 		const danglingMedia: DanglingMediaSource[] = [];
 		const flushDangling = () => {
-			html = replaceDanglingCssUrls( html, danglingCss, rejectedReplacementKeys );
+			html = replaceDanglingCssUrls( html, danglingCss, rejectedReplacementKeys, sourceFailedCss );
 			danglingCss.length = 0;
 			html = removeDanglingMediaSources( html, danglingMedia, rejectedReplacementKeys );
 			danglingMedia.length = 0;
@@ -412,6 +418,7 @@ export function materializePortableResources( options: PortableResourceOptions )
 				} else if ( dependency.kind === 'css' ) {
 					if ( danglingMedia.length ) flushDangling();
 					danglingCss.push( dependency.reference );
+					if ( sourceFailedUrls.has( dependency.url ) ) sourceFailedCss.add( dependency.reference );
 				} else {
 					flushDangling();
 					html = removeDanglingResourceReference( html, dependency.reference );
