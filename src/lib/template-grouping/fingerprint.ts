@@ -156,6 +156,16 @@ const isElement = ( node: AnyNode ): node is Element => node.type === 'tag' || n
 const isContentContainer = ( element: Element ): boolean => element.name === 'article' || element.attribs.id === 'comments' ||
 	element.attribs.itemprop === 'articleBody' || ( element.attribs.class ?? '' ).split( /\s+/ ).some( token => CONTENT_CONTAINER_CLASS.test( token ) );
 
+/**
+ * Modernizr's feature-test residue: `<div id="modernizr…">` holding
+ * `<style id="smodernizr…">`. Some builds leave it in the DOM on some loads
+ * only, so a light render carries it or not by timing; no server document
+ * does. It is never template evidence.
+ */
+const isFeatureTestStyle = ( element: Element ): boolean => element.name === 'style' && /^smodernizr/.test( element.attribs.id ?? '' );
+export const isFeatureTestResidue = ( element: Element ): boolean => isFeatureTestStyle( element ) ||
+	( /^modernizr/.test( element.attribs.id ?? '' ) && element.children.some( child => isElement( child ) && isFeatureTestStyle( child ) ) );
+
 const PROSE_SKELETON = digest( '~prose' );
 
 /** `tag.stable.classes[role=…]`: an element's template identity, shared by grouping and member slot derivation. */
@@ -176,7 +186,7 @@ function skeletonHash( element: Element, depth: number, runtimeStateClasses?: re
 	if ( depth >= MAX_SKELETON_DEPTH || isContentContainer( element ) ) return digest( self );
 	const children = new Set< string >();
 	for ( const child of element.children ) {
-		if ( isElement( child ) && ! SKIPPED_ELEMENTS.has( child.name ) && ! INLINE_ELEMENTS.has( child.name ) ) children.add( skeletonHash( child, depth + 1, runtimeStateClasses ) );
+		if ( isElement( child ) && ! SKIPPED_ELEMENTS.has( child.name ) && ! INLINE_ELEMENTS.has( child.name ) && ! isFeatureTestResidue( child ) ) children.add( skeletonHash( child, depth + 1, runtimeStateClasses ) );
 	}
 	return digest( children.size ? `${ self }(${ [ ...children ].sort().join( ',' ) })` : self );
 }
@@ -198,11 +208,11 @@ function resolvedSet( values: Array< string | undefined >, baseUrl: string, norm
 
 /**
  * One server document's inline `<style>` blocks, as attributes and text, in
- * document order.
+ * document order, without feature-test residue.
  */
 export function styleBlocks( $: cheerio.CheerioAPI ): TemplateStyleBlock[] {
 	return $( 'style' ).toArray().flatMap( element => {
-		if ( ! isElement( element ) ) return [];
+		if ( ! isElement( element ) || isFeatureTestStyle( element ) ) return [];
 		return [ { id: element.attribs.id ?? null, attributes: { ...element.attribs }, text: $( element ).text() } ];
 	} );
 }

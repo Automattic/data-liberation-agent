@@ -695,3 +695,25 @@ describe( 'verification compares rendered text (#784)', () => {
 		expect( comparison.checks.text ).toBe( false );
 	} );
 } );
+
+describe( 'feature-detection residue in light renders', () => {
+	// A Modernizr build can leave its test styles at the end of the body on
+	// some page loads and not others: runtime timing, not template.
+	const residue = '<div id="modernizrx" style="display: none;"><style id="smodernizrx">@media (touch-enabled),(modernizr){#modernizr{top:9px;position:absolute}}</style></div>';
+	const render = ( title: string, extra = '' ) => `<html><head><title>${ title }</title><style>.post{margin:0}</style></head><body><main id="content"><article class="post"><h1>${ title }</h1><p>${ title } body.</p></article></main>${ extra }</body></html>`;
+	const base = { baseUrl: 'https://fixture.test/blog/first-post/' };
+
+	it( 'derives a member whose light render lacks the representative\'s leftover test styles', () => {
+		const result = deriveMemberDocument( { ...base, repServerHtml: render( 'First Post', residue ), repProcessedHtml: render( 'First Post' ), memberServerHtml: render( 'Second Post' ) } );
+		expect( result.ok ).toBe( true );
+		if ( result.ok ) expect( result.html ).toContain( '<h1>Second Post</h1>' );
+		const reverse = deriveMemberDocument( { ...base, repServerHtml: render( 'First Post' ), repProcessedHtml: render( 'First Post' ), memberServerHtml: render( 'Second Post', residue ) } );
+		expect( reverse.ok ).toBe( true );
+		if ( reverse.ok ) expect( reverse.html ).not.toContain( 'modernizr' );
+	} );
+
+	it( 'still splits on an authored style difference', () => {
+		const authored = '<style>.post{margin:2rem}</style>';
+		expect( deriveMemberDocument( { ...base, repServerHtml: render( 'First Post' ), repProcessedHtml: render( 'First Post' ), memberServerHtml: render( 'Second Post', authored ) } ) ).toMatchObject( { ok: false, gate: { code: 'cluster_key_mismatch' } } );
+	} );
+} );
