@@ -184,6 +184,22 @@ describe('Blogger feed accounting', () => {
 		expect(result.rejected).toContainEqual(expect.objectContaining({ code: 'feed_bounded' }));
 	});
 
+	it('decodes numeric character references without double-decoding HTML content', () => {
+		const parsed = parseBloggerFeed(atomFeed({
+			total: 1,
+			start: 1,
+			posts: [],
+			extraEntry: `<entry>
+				<title type="text">Lion&#39;s &#x2019; &amp;</title>
+				<content type="html">&lt;p&gt;Lion&amp;nbsp;story&lt;/p&gt;</content>
+				<link rel="alternate" type="text/html" href="${origin}/2026/01/lion.html"/>
+			</entry>`,
+		}), origin);
+
+		expect(parsed.entries[0].title).toBe("Lion's ’ &");
+		expect(parsed.entries[0].contentHtml).toBe('<p>Lion&nbsp;story</p>');
+	});
+
 	it('stops on a repeated page and rejects off-origin links', async () => {
 		const repeated = await enumerateBloggerPosts(origin, {
 			fetch: async () => response(atomFeed({ total: 10, start: 1, posts: [1] }), 200, 'application/atom+xml'),
