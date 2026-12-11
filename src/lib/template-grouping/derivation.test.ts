@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { deriveTemplateClusterMembers } from './derivation.js';
 import * as fetching from '../media-fetch/safe-fetch.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
-import { templateFingerprint, TEMPLATE_GROUPING_LIMITS } from './index.js';
+import { TemplateClusterDeferral, templateFingerprint, TEMPLATE_GROUPING_LIMITS } from './index.js';
 import { INTERACTION_STATES_SCHEMA, TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
 import { captureRunConfig } from '../capture/config.js';
 import type { InteractionStatesReport } from '../screenshot/interaction-capture.js';
@@ -257,6 +257,7 @@ describe( 'failed template cluster HTTP fallback', () => {
 		const renders: string[] = [];
 		const deferral = {
 			document: async ( url: string, source: string, render?: { id: string; identity?: { userAgent?: string } } ) => ( { html: source === 'rendered' ? `<!-- ${ render?.identity?.userAgent ?? 'desktop' } --> ${ page( url, render ? 'mobile' : 'desktop' ) }` : page( url, 'desktop' ) } ),
+			held: () => undefined,
 			release: () => {},
 		} as unknown as NonNullable< Parameters< typeof deriveTemplateClusterMembers >[ 0 ][ 'deferral' ] >;
 		try {
@@ -277,6 +278,52 @@ describe( 'failed template cluster HTTP fallback', () => {
 			// Verification and the member's desktop document use the desktop render; its phone document the phone render.
 			expect( new Set( renders ) ).toEqual( new Set( [ 'desktop document: desktop', `phone document: ${ phoneAgent }` ] ) );
 		} finally {
+			fetch.mockRestore();
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	} );
+
+	// A source whose server HTML varies per request can fail the browser pass's
+	// server check and pass this one. The deferral then holds only the members'
+	// light renders, and its own fetches end with the capture window.
+	it( 'fetches a server-verified member the deferral holds no server document for after the capture window', async () => {
+		const parent = join( process.cwd(), '.tmp-test' );
+		mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'cluster-deferral-closed-' ) );
+		mkdirSync( join( outputDir, 'screenshots' ) );
+		const urls = [ 'representative', 'verification', 'member' ].map( slug => `https://fixture.example/${ slug }/` );
+		const page = ( url: string ) => `<html><head><title>Fixture</title></head><body><nav></nav><article id="post"><h1>${ new URL( url ).pathname }</h1><p>Complete post content.</p></article></body></html>`;
+		const write = ( i: number ) => {
+			writeFileSync( join( outputDir, `screenshots/${ i }.html` ), page( urls[ i ]! ) );
+			return `screenshots/${ i }.html`;
+		};
+		const entries = {
+			[ urls[ 0 ]! ]: { slug: 'post-0', html: write( 0 ), capturedAt: new Date().toISOString() },
+			[ urls[ 1 ]! ]: { slug: 'post-1', html: write( 1 ), capturedAt: new Date().toISOString() },
+		};
+		writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+		// A network request answers after its signal had a chance to abort it.
+		const fetch = vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async ( url, options ) => {
+			await new Promise( resolve => setTimeout( resolve, 5 ) );
+			options?.signal?.throwIfAborted();
+			return { body: Buffer.from( page( String( url ) ) ), status: 200, finalUrl: String( url ), headers: new Headers( { 'content-type': 'text/html' } ) };
+		} );
+		const governors = new SourceRequestGovernors();
+		const group = { id: 't1', ...templateFingerprint( page( urls[ 0 ]! ), urls[ 0 ]! ), representative: urls[ 0 ]!, size: 3, members: urls };
+		const deferral = new TemplateClusterDeferral( { sourceUrl: urls[ 0 ]!, outputDir, governors, deadline: Date.now() - 1 }, () => [ group ] );
+		try {
+			const result = await deriveTemplateClusterMembers( {
+				sourceUrl: urls[ 0 ]!, outputDir, frontierUrls: [], governors, deferral,
+				report: {
+					schema: TEMPLATE_GROUPS_SCHEMA, sourceUrl: urls[ 0 ]!, fingerprint: { version: 1, maxSkeletonDepth: 8 },
+					limits: { ...TEMPLATE_GROUPING_LIMITS }, throttle: { events: 0 }, unfingerprinted: [],
+					coverage: { routes: 3, fingerprinted: 3, unfingerprinted: 0, groups: 1, singletons: 0 },
+					groups: [ group ],
+				},
+			} );
+			expect( result.summary ).toMatchObject( { derived: 1, unavailable: 0 } );
+		} finally {
+			await deferral.close();
 			fetch.mockRestore();
 			rmSync( outputDir, { recursive: true, force: true } );
 		}
