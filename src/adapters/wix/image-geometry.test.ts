@@ -161,6 +161,24 @@ describe( 'serialized Wix image sources', () => {
 		expect( canonicalize( offCentre ) ).toBe( offCentre );
 	} );
 
+	// A strip background sizes its image to the viewport (`height: max(455px,
+	// 50vw)`) rather than to the host, so its box changes aspect with the width
+	// just the same: 701x793 served at 390, 720x720 at 1440, 768x455 at 768.
+	// Either crop covered again at 768 shows a band of a band (#2526).
+	it( 'carries a viewport-sized background fill crop as the original\'s whole frame', () => {
+		const background = attr( { containerId: 'comp-s', displayMode: 'fill', isSEOBot: false, imageData: { width: 1024, height: 793, uri: media, name: '', displayMode: 'fill', quality: {}, focalPoint: { x: 50, y: 50 } } } );
+		const crop = `https://static.wixstatic.com/media/${ media }/v1/fill/w_701,h_793,fp_0.50_0.50,q_85,enc_auto/hero.jpg`;
+		const host = ( height: string ) =>
+			`<main><wow-image id="bgImg_comp-s" data-image-info="${ background }"><img alt="" style="object-fit: cover;width: 100%;height: ${ height }" src="${ crop }"></wow-image></main>`;
+		const out = canonicalize( host( 'max(455px, 50vw)' ) );
+		const frame = `https://static.wixstatic.com/media/${ media }/v1/fill/w_1024,h_793,fp_0.50_0.50,q_85/hero.avif`;
+		expect( out ).toBe( `<main><wow-image id="bgImg_comp-s" data-image-info="${ background }"><img alt="" style="object-fit: cover;width: 100%;height: max(455px, 50vw)" src="${ frame }" data-blocks-engine-capture-fallback-src="${ crop }"></wow-image></main>` );
+		expect( canonicalize( out ) ).toBe( out );
+		expect( canonicalize( host( '480px' ) ) ).toContain( `src="${ frame }"` );
+		// A height that follows the image's own aspect would change with the file: left as captured.
+		for ( const height of [ 'auto', 'fit-content', 'inherit' ] ) expect( canonicalize( host( height ) ) ).toBe( host( height ) );
+	} );
+
 	// A responsive image component declares `fill` only on its image data and
 	// takes its box from the component layout. The crop captured at 1440
 	// (`w_324,h_361` of a square original) zoomed into the 390 and 768 boxes of
