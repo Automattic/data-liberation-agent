@@ -27,6 +27,29 @@ it( 'preserves the exact dangling-media and dangling-CSS output across images, r
 	} finally { rmSync( root, { recursive: true, force: true } ); }
 } );
 
+it( 'marks a dangling font the source itself failed to load, in inline styles and stylesheets', () => {
+	// The source requested brand-600 and got 404; brand-700 was never fetched.
+	const root = mkdtempSync( join( tmpdir(), 'portable-source-failed-' ) );
+	try {
+		const websiteDir = join( root, 'website' );
+		mkdirSync( join( root, 'resources' ), { recursive: true } );
+		writeFileSync( join( root, 'resources', 'fonts.css' ), '@font-face{font-family:Brand;font-weight:600;src:url(./brand-600.woff2)}@font-face{font-family:Brand;font-weight:700;src:url(./brand-700.woff2)}' );
+		const htmlPath = join( root, 'page.html' );
+		writeFileSync( htmlPath, '<link rel="stylesheet" href="/fonts.css"><style>@font-face{font-family:Brand;font-weight:600;src:url(/brand-600.woff2)}@font-face{font-family:Brand;font-weight:700;src:url(/brand-700.woff2)}</style>' );
+		materializePortableResources( {
+			sourceRoot: root, websiteDir, entries: [ { url: 'https://example.test/', htmlPath } ],
+			resourceManifest: { version: 1, failures: [ { url: 'https://example.test/brand-600.woff2', error: 'HTTP 404' } ], resources: {
+				'https://example.test/fonts.css': { path: 'resources/fonts.css', contentType: 'text/css' },
+			} },
+			mediaReplacements: new Map(), assetPathsByHash: new Map(), assetHashesByPath: new Map(), portablePathsBySource: new Map(),
+			embeddedSources: new Set(), projectEmbeddedHtml: html => html,
+		} );
+		const expected = '@font-face{font-family:Brand;font-weight:600;src:url(about:blank#source-failed)}@font-face{font-family:Brand;font-weight:700;src:url(about:blank)}';
+		expect( readFileSync( htmlPath, 'utf8' ) ).toContain( `<style>${ expected.replace( /url\(\./g, 'url(' ) }</style>` );
+		expect( readFileSync( join( websiteDir, 'fonts.css' ), 'utf8' ) ).toBe( expected );
+	} finally { rmSync( root, { recursive: true, force: true } ); }
+} );
+
 it( 'names captured resources by served content type when the requested extension does not describe it', () => {
 	// A font served by a script path (…/google-fonts.php?url=…woff2) is portable
 	// only under its content-type extension: importers refuse script files.
