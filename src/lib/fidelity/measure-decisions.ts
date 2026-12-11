@@ -4,6 +4,7 @@
 // collectors (page-facts.ts) only read the live document; every threshold,
 // comparison, filter and aggregation that turns those facts into one
 // observation's measurements lives here, so it is testable without a browser.
+// Visible text matching and measurement ignore zero-width format characters.
 //
 import { srcsetReferences } from '../srcset.js';
 import { materializableInlineImage } from '../portable-assets.js';
@@ -263,6 +264,10 @@ export function typographyStyles( runs: TypographyFact[], rules: FontFaceRuleFac
 	} );
 }
 
+function normalizeVisibleText( text: string ): string {
+	return text.replace( /[\u200B-\u200D\u2060\uFEFF]/g, '' ).replace( /\s+/g, ' ' ).trim();
+}
+
 /**
  * Visible text length. innerText reports unpainted zero-font and clipped
  * content: map each text node in document order onto the normalized stream,
@@ -271,10 +276,10 @@ export function typographyStyles( runs: TypographyFact[], rules: FontFaceRuleFac
  * later text from being mistaken for an earlier occurrence.
  */
 export function visibleTextChars( innerText: string, textNodes: TextNodeFact[] ): number {
-	let bodyText = innerText.replace( /\s+/g, ' ' ).trim();
+	let bodyText = normalizeVisibleText( innerText );
 	let textSearchFrom = 0;
 	for ( const { text, clipped, replacement, caseless } of textNodes ) {
-		const normalizedText = text.replace( /\s+/g, ' ' ).trim();
+		const normalizedText = normalizeVisibleText( text );
 		if ( ! normalizedText ) continue;
 		const lowered = caseless ? bodyText.toLowerCase() : '';
 		const at = caseless && lowered.length === bodyText.length
@@ -282,7 +287,7 @@ export function visibleTextChars( innerText: string, textNodes: TextNodeFact[] )
 			: bodyText.indexOf( normalizedText, textSearchFrom );
 		if ( at < 0 ) continue;
 		if ( replacement !== undefined ) {
-			const label = replacement.replace( /\s+/g, ' ' ).trim();
+			const label = normalizeVisibleText( replacement );
 			bodyText = bodyText.slice( 0, at ) + label + bodyText.slice( at + normalizedText.length );
 			textSearchFrom = at + label.length;
 		} else if ( clipped ) {
