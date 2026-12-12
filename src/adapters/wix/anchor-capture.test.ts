@@ -425,4 +425,42 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix runtime ancho
 		expect( await page.locator( '#menu__more__ [data-testid="linkElement"]' ).getAttribute( 'role' ) ).toBe( 'button' );
 		expect( await page.locator( '#menu-hiddenA11ySubMenuIndication' ).count() ).toBe( 0 );
 	}, 20_000 );
+
+	// Wix's phone header (#822): the desktop navbar keeps its links in the DOM
+	// at zero size, while the hamburger (`aria-haspopup="dialog"`, no
+	// `aria-controls`) opens a dialog holding its own copy of the menu.
+	it( 'follows a link from the dialog the menu opener pops up when the hidden navbar stays collapsed', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 390, height: 768 } } );
+		await page.route( 'https://anchor.test/**', ( route ) => route.fulfill( {
+			contentType: 'text/html',
+			body: `<style>body{margin:0}header{position:fixed;top:0;z-index:5;height:40px}#navbar{display:none}#drawer{display:none;position:fixed;inset:40px 0 0;background:#fff}section{height:1000px}</style>
+				<header><nav id="navbar" aria-label="Site"><a href="https://anchor.test/#team">Team</a><a href="https://anchor.test/#contact">Contact</a></nav>
+				<button aria-haspopup="dialog" aria-label="Menu">☰</button></header>
+				<div id="drawer" role="dialog" aria-modal="true"></div>
+				<section>Top</section><section id="team-source">Team</section><section id="contact-source">Contact</section><section>End</section>
+				<script>
+					const drawer = document.getElementById('drawer');
+					// The dialog renders its menu when it opens.
+					document.querySelector('button').addEventListener('click', () => {
+						drawer.innerHTML = '<nav aria-label="Site"><a href="https://anchor.test/#team">Team</a><a href="https://anchor.test/#contact">Contact</a></nav>';
+						drawer.style.display = 'block';
+					});
+					drawer.addEventListener('click', event => {
+						const link = event.target.closest('a');
+						if (!link) return;
+						event.preventDefault();
+						if (!event.isTrusted) return;
+						drawer.style.display = 'none';
+						window.scrollTo({top:link.hash === '#team' ? 1000 : 2000,behavior:'instant'});
+					});
+				</script>`,
+		} ) );
+		await page.goto( 'https://anchor.test/' );
+		await capture.prepare!( page, { url: page.url(), viewport: 'mobile' } );
+		for ( const fragment of [ 'team', 'contact' ] ) {
+			expect( await page.locator( `#navbar a[href$="#${ fragment }"]` ).getAttribute( 'data-blocks-engine-capture-anchor-unresolved' ) ).toBeNull();
+			expect( await page.locator( `#${ fragment }-source > #${ fragment }[data-blocks-engine-capture-anchor-target="${ fragment }"]` ).count() ).toBe( 1 );
+		}
+		expect( await page.locator( '#drawer' ).evaluate( ( drawer ) => getComputedStyle( drawer ).display ) ).toBe( 'none' );
+	}, 30_000 );
 } );
