@@ -3,9 +3,9 @@
 // In-page collectors for one observation. Each function is serialized into
 // the observed page by page.evaluate, so it must stay self-contained: no
 // imported values or outer bindings. They read only what has to be read
-// from the live document — geometry, computed style, painted ranges, font
-// checks, fetched bytes, scroll and click responses — and return plain
-// facts. Every decision over those facts is in measure-decisions.ts.
+// from the live document — geometry, computed style, painted text ranges and
+// control labels, font checks, fetched bytes, scroll and click responses — and
+// return plain facts. Every decision over those facts is in measure-decisions.ts.
 //
 import type {
 	AnimationFact,
@@ -98,7 +98,8 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		}
 		return new DOMRect( left, top, Math.max( 0, right - left ), Math.max( 0, bottom - top ) );
 	};
-	// One rendered-range proof serves both text accounting and typography.
+	// One paint check serves both text accounting and typography, using the
+	// input's box when its native label has no DOM range.
 	// Rectangular clips can remove every glyph without changing innerText or
 	// its layout ranges. Unknown shapes stay conservative, and a partly
 	// intersecting run remains content rather than being trimmed by label.
@@ -144,10 +145,10 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		};
 		const isDocumentRootBox = ( element: Element ) => element === document.body || element === document.documentElement
 			|| element.hasAttribute( 'data-blocks-engine-capture-document-scope' );
-		const paintedTextRects = ( range: Range, parent: Element, collapsedWhitespace = false ) => {
+		const paintedTextRects = ( source: Range | Element, parent: Element, collapsedWhitespace = false ) => {
 			const style = paintStyle( parent );
 			if ( Number.parseFloat( style.fontSize ) === 0 || [ 'hidden', 'collapse' ].includes( style.visibility ) ) return [];
-			const ranges = [ ...range.getClientRects() ];
+			const ranges = [ ...source.getClientRects() ];
 			// Collapsed wrapping spaces can have no range box at all. Their
 			// enclosing flow still separates words, subject to the same clips.
 			if ( collapsedWhitespace && ranges.every( rect => rect.width === 0 && rect.height === 0 ) ) ranges.splice( 0, ranges.length, parent.getBoundingClientRect() );
@@ -287,6 +288,13 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 			if ( candidateText instanceof Element ) {
 				if ( closedSelect( candidateText ) && candidateText.getClientRects().length && getComputedStyle( candidateText ).visibility !== 'hidden' ) {
 					textNodes.push( { text: candidateText.innerText, clipped: false, replacement: candidateText.selectedOptions[ 0 ]?.label ?? '' } );
+				} else if ( candidateText instanceof HTMLInputElement && /^(button|submit|reset)$/.test( candidateText.type ) ) {
+					// Native labels have no DOM range or innerText span. Use the control's
+					// box as the paint proxy. Chromium uses English submit/reset defaults
+					// for missing values, but not for explicitly empty ones.
+					const defaultLabel = candidateText.type === 'submit' ? 'Submit' : candidateText.type === 'reset' ? 'Reset' : '';
+					const label = candidateText.getAttribute( 'value' ) ?? defaultLabel;
+					if ( label ) textNodes.push( { text: null, clipped: ! paintedTextRects( candidateText, candidateText ).length, replacement: label } );
 				}
 				continue;
 			}
