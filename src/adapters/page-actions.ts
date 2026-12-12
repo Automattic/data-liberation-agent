@@ -53,6 +53,16 @@ export interface LiberationHooks {
    *  removeSelectors. Best-effort: a throw is swallowed and liberation continues. */
   prepare?(page: Page, ctx: LiberationContext): Promise<void>;
   /**
+   * Read what `prepare` established on a page it already prepared, so a later
+   * load of the same document under the same profile can reuse it instead of
+   * re-deriving it. Reference observation reads the route's capture page once
+   * and hands the result to every width it freezes as
+   * `LiberationContext.preparation`. Return only results that belong to the
+   * document, never ones that depend on the viewport; undefined declines
+   * reuse. Best-effort: a throw declines reuse.
+   */
+  readPreparation?(page: Page): Promise<unknown>;
+  /**
    * Runs immediately before fluid learning, after source evidence was observed.
    * Replace runtime-written geometry whose relationship the platform declares
    * with that relationship as CSS, and stop the runtime rewriting it, so the
@@ -149,4 +159,10 @@ export interface LiberationContext {
    * what the page declares, independent of what is mounted right now.
    */
   serverHtml?: string;
+  /**
+   * What `readPreparation` read from an already-prepared page holding this
+   * document under this profile. `prepare` confirms each part against the live
+   * document before reusing it and derives whatever it cannot confirm.
+   */
+  preparation?: unknown;
 }

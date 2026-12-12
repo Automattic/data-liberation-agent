@@ -117,6 +117,36 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 30_000 );
 
+	// One reference cell (~5s): the capture page's preparation is read once and
+	// handed to every width that re-prepares the document (#822).
+	it( 'hands what the adapter prepared on the capture page to each reference cell', async ({ serve, newContext }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-preparation-' ) );
+		const { origin } = await serve( ( _request, response ) => {
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			response.end( '<!doctype html><h1>Prepared once</h1>' );
+		} );
+		const url = `${ origin }/`;
+		const context = await newContext();
+		try {
+			const capturePage = await context.newPage();
+			await capturePage.goto( url );
+			await capturePage.evaluate( () => { document.body.dataset.prepared = 'capture'; } );
+			const read: Page[] = [];
+			const handed: unknown[] = [];
+			const collector = createReferenceCollector( directory, url, [ url ], {
+				readPreparation: async page => { read.push( page ); return page.evaluate( () => document.body.dataset.prepared ); },
+				prepareCapture: async ( _cell, ctx ) => { handed.push( ctx.preparation ); },
+			} );
+			await collector.observe( capturePage, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 768, 1440 ] } );
+			expect( read ).toEqual( [ capturePage ] );
+			expect( handed ).toEqual( [ 'capture', 'capture' ] );
+		} finally {
+			await context.close();
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 60_000 );
+
 	it( 'returns within the inline reference budget and closes a stalled reference context', async ({ serve, newContext }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-budget-' ) );

@@ -9,6 +9,7 @@ import { load } from 'cheerio';
 import { observePage, routeSourceMap } from './check.js';
 import { spreadSample } from '../route-budget.js';
 import { TimeoutError, withTimeout } from '../concurrency.js';
+import { orElse } from '../failure-class.js';
 import { cleanupPolicy, cleanupPolicyForResponse, readSourceCleanup, type CleanupReport } from '../source-cleanup.js';
 import type { LayoutObservation } from './score.js';
 import { isRouteDrift, navigationDocumentUrl, matchClientErrorShell } from '../screenshot/document-integrity.js';
@@ -173,7 +174,9 @@ export interface ReferenceCollectorOptions {
 	cleanupPolicy?: CleanupPolicy;
 	removeSelectors?: string[];
 	clientErrorShellSelectors?: string[];
-	prepareCapture?: ( page: Page, ctx: { url: string; viewport: string } ) => Promise<void>;
+	prepareCapture?: ( page: Page, ctx: import('../../adapters/page-actions.js').LiberationContext ) => Promise<void>;
+	/** The adapter's `readPreparation`: read once from the prepared capture page, reused by every cell's `prepareCapture`. */
+	readPreparation?: ( page: Page ) => Promise<unknown>;
 	/** The adapter's telemetry declaration; reference cells wait on the same quiet as capture. */
 	telemetryRequest?: TelemetryRequest;
 	/**
@@ -409,6 +412,11 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 					} catch { /* Convenience-owned contexts can only use the caller's page. */ }
 				}
 				if ( stopped || ( budgetMs !== undefined && ! supportsSiblingPages ) ) return;
+				// Capture already prepared this document under this profile. Read
+				// what that established before any cell can borrow (and navigate)
+				// the capture page, so each width confirms it instead of redoing it.
+				const preparation = options.readPreparation ? await options.readPreparation( page ).catch( orElse( undefined ) ) : undefined;
+				if ( stopped ) return;
 				const observeCell = async ( cell: ReferenceCell ): Promise<ReferenceEntry> => {
 					const viewport = cell.viewport;
 					const entry: ReferenceEntry = { sourceUrl: url, viewport, viewportHeight: 900, device, profile: device, context: identity, state: 'baseline', readiness: { ready: false, reasons: [] } };
@@ -559,7 +567,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// whose request failed) would freeze the unstyled document as the source.
 						await unappliedStylesheets( referencePage, STYLESHEET_READY_TIMEOUT_MS );
 						const observation = await observePage( referencePage, url, viewport, 0, null, referencePolicy, async () => {
-							await applyCaptureRemovals( referencePage!, { removeSelectors: options.removeSelectors, prepare: options.prepareCapture, ctx: { url, viewport: device } } );
+							await applyCaptureRemovals( referencePage!, { removeSelectors: options.removeSelectors, prepare: options.prepareCapture, ctx: { url, viewport: device, preparation } } );
 							// Scrolling and adapter preparation can swap a decoded image's
 							// rendition. Settle that request before measuring the baseline;
 							// the strict check below still rejects failures/timeouts.
