@@ -250,6 +250,63 @@ function collectWixAnchorFragments( chromeSelector: string ): { fragments: strin
 	return { fragments: [ ...fragments ], needsRuntimeResolution };
 }
 
+/** A runtime fragment target `prepare` observed: the section it landed on and the landing offset it replays. */
+export interface WixAnchorTarget {
+	fragment: string;
+	sourceId: string;
+	margin: number;
+}
+
+/**
+ * In-page: the runtime fragment targets `prepare` left in this document. Only
+ * targets placed inside an identified section are reusable: which section a
+ * fragment lands on belongs to the document, while whether a trigger is
+ * clickable (and so every unresolved verdict) depends on the viewport.
+ */
+function readWixAnchorTargets(): WixAnchorTarget[] {
+	return [ ...document.querySelectorAll< HTMLElement >( 'span[data-blocks-engine-capture-anchor-target][data-blocks-engine-capture-anchor-source-id]' ) ].flatMap( ( marker ) => {
+		const fragment = marker.dataset.blocksEngineCaptureAnchorTarget ?? '';
+		const sourceId = marker.dataset.blocksEngineCaptureAnchorSourceId ?? '';
+		if ( ! fragment || marker.id !== fragment || ! sourceId || marker.parentElement?.id !== sourceId ) return [];
+		return [ { fragment, sourceId, margin: Number.parseFloat( marker.style.scrollMarginTop ) || 0 } ];
+	} );
+}
+
+/**
+ * In-page: place the fragment targets an already-prepared load of this
+ * document observed, where this load renders the same section and nothing
+ * else claims the fragment. Returns the fragments placed; the rest are left
+ * to runtime observation.
+ */
+function placeWixAnchorTargets( targets: WixAnchorTarget[] ): string[] {
+	const placed: string[] = [];
+	for ( const { fragment, sourceId, margin } of targets ) {
+		const claimed = [ ...document.querySelectorAll< HTMLElement >( '[id],a[name]' ) ].some(
+			( element ) => element.id === fragment || element.getAttribute( 'name' ) === fragment
+		);
+		const sections = [ ...document.querySelectorAll< HTMLElement >( '[id]' ) ].filter( ( element ) => element.id === sourceId );
+		if ( claimed || sections.length !== 1 || sections[ 0 ]!.getClientRects().length === 0 ) continue;
+		// The same marker runtime observation leaves (see `prepare`).
+		const marker = document.createElement( 'span' );
+		marker.id = fragment;
+		marker.dataset.blocksEngineCaptureAnchorTarget = fragment;
+		marker.dataset.blocksEngineCaptureAnchorSourceId = sourceId;
+		marker.setAttribute( 'aria-hidden', 'true' );
+		marker.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;pointer-events:none';
+		if ( margin > 0 ) marker.style.scrollMarginTop = `${ margin }px`;
+		sections[ 0 ]!.prepend( marker );
+		placed.push( fragment );
+	}
+	return placed;
+}
+
+function wixAnchorTargets( value: unknown ): WixAnchorTarget[] {
+	const targets = ( value as { anchorTargets?: unknown } | undefined )?.anchorTargets;
+	if ( ! Array.isArray( targets ) ) return [];
+	return targets.filter( ( target ): target is WixAnchorTarget => typeof target?.fragment === 'string' &&
+		typeof target.sourceId === 'string' && typeof target.margin === 'number' && Number.isFinite( target.margin ) );
+}
+
 /**
  * Wix mounts only the active slide. Replace that transient state with the
  * distinct states observed through its authored next control before serializing.
@@ -882,6 +939,15 @@ export const capture: LiberationHooks = {
 			// resolve to authored targets skips it: the sweep would only redo
 			// the visit the capture's lazy-load already made.
 			await page.evaluate( wixScrollSweep, true ).catch( () => undefined );
+			// The sweep also plays the scroll-triggered entrances, so the
+			// document observation reads has visited its layout whether or not
+			// fragment targets below are reused.
+			// Another load of this document already observed where its runtime
+			// lands each fragment: place those targets where this load renders
+			// the same section, so only fragments it cannot confirm pay a
+			// runtime click and a landing wait.
+			const reusable = wixAnchorTargets( ctx.preparation );
+			if ( reusable.length ) await page.evaluate( placeWixAnchorTargets, reusable );
 			// The sweep can lazy-load sections that carry more anchor links.
 			collected = await page.evaluate( collectWixAnchorFragments, WIX_CAPTURE_CHROME_SELECTOR );
 		}
@@ -1223,6 +1289,9 @@ export const capture: LiberationHooks = {
 			await page.evaluate( installWixGallerySlideshow, { compId: id, markup: html, stylesheet: css } );
 		}
 	},
+
+	/** The runtime fragment targets `prepare` observed, for the next load of this document to confirm instead of re-observing. */
+	readPreparation: async ( page ) => ( { anchorTargets: await page.evaluate( readWixAnchorTargets ) } ),
 
 	/**
 	 * Image boxes the runtime sizes to their container are declared on the

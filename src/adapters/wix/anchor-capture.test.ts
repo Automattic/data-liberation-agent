@@ -463,4 +463,53 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix runtime ancho
 		}
 		expect( await page.locator( '#drawer' ).evaluate( ( drawer ) => getComputedStyle( drawer ).display ) ).toBe( 'none' );
 	}, 30_000 );
+
+	// Reference observation prepares the same document once per width (#822).
+	// Where each fragment lands is a property of the document: a load that can
+	// confirm the observed section reuses it rather than paying a runtime click
+	// and landing wait per fragment again.
+	it( 'reuses fragment targets an earlier load of the document observed, and observes the ones it cannot confirm', async ({ newPage }) => {
+		const load = async ( teamId: string ) => {
+			const page = await newPage();
+			await page.route( 'https://anchor.test/**', ( route ) => route.fulfill( { contentType: 'text/html', body: `<style>body{margin:0}nav{position:fixed;top:0;z-index:5;height:20px}section{height:1000px}</style>
+				<nav><a href="#team">Team</a> <a href="#contact">Contact</a></nav>
+				<section>Top</section><section id="${ teamId }" data-section="team">Team</section><section id="contact-source" data-section="contact">Contact</section><section>End</section>
+				<script>document.querySelectorAll('nav a').forEach(link => link.addEventListener('click', event => {
+					event.preventDefault();
+					if (!event.isTrusted) return;
+					link.dataset.clicks = String(Number(link.dataset.clicks || 0) + 1);
+					// A runtime that takes a beat to move, as Wix's anchor scroll does.
+					const target = document.querySelector('[data-section="' + link.hash.slice(1) + '"]');
+					setTimeout(() => window.scrollTo({top:target.offsetTop,behavior:'instant'}), 300);
+				}));</script>` } ) );
+			await page.goto( 'https://anchor.test/' );
+			return page;
+		};
+		const prepared = await load( 'team-source' );
+		await capture.prepare!( prepared, { url: prepared.url(), viewport: 'desktop' } );
+		const preparation = await capture.readPreparation!( prepared );
+		expect( preparation ).toEqual( { anchorTargets: [
+			{ fragment: 'team', sourceId: 'team-source', margin: 0 },
+			{ fragment: 'contact', sourceId: 'contact-source', margin: 0 },
+		] } );
+
+		const page = await load( 'team-source' );
+		await capture.prepare!( page, { url: page.url(), viewport: 'desktop', preparation } );
+		for ( const fragment of [ 'team', 'contact' ] ) {
+			const link = page.locator( `nav a:has-text("${ fragment === 'team' ? 'Team' : 'Contact' }")` );
+			expect( await link.getAttribute( 'data-clicks' ) ).toBeNull();
+			expect( await link.getAttribute( 'href' ) ).toBe( `/#${ fragment }` );
+			expect( await page.locator( `[data-section="${ fragment }"] > #${ fragment }[data-blocks-engine-capture-anchor-target="${ fragment }"]` ).count() ).toBe( 1 );
+		}
+
+		// This load renders the team section under another identity: only the
+		// contact target is confirmed, and team is observed through its runtime.
+		const renamed = await load( 'team-renamed' );
+		await capture.prepare!( renamed, { url: renamed.url(), viewport: 'desktop', preparation } );
+		expect( await renamed.locator( 'nav a:has-text("Contact")' ).getAttribute( 'data-clicks' ) ).toBeNull();
+		expect( await renamed.locator( 'nav a:has-text("Team")' ).getAttribute( 'data-clicks' ) ).toBe( '1' );
+		for ( const fragment of [ 'team', 'contact' ] ) {
+			expect( await renamed.locator( `[data-section="${ fragment }"] > #${ fragment }[data-blocks-engine-capture-anchor-target="${ fragment }"]` ).count() ).toBe( 1 );
+		}
+	}, 30_000 );
 } );
