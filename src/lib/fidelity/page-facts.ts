@@ -61,6 +61,43 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		return left < right;
 	};
 	const box = ( rect: DOMRect ) => ( { x: rect.x, y: rect.y, width: rect.width, height: rect.height } );
+	// The part of a box its cropping frames let paint: the intersection with the
+	// padding box of every containing-block ancestor whose overflow hides or
+	// clips on that axis (or that contains paint). A frame crops an oversized
+	// element box to what renders. Scroll containers are not crops: their
+	// content stays reachable, as scrolled text stays content.
+	const croppedRect = ( element: Element, rect: DOMRect ): DOMRect => {
+		let left = rect.left, top = rect.top, right = rect.right, bottom = rect.bottom;
+		const root = document.documentElement;
+		const rootStyle = getComputedStyle( root );
+		// A visible root takes body's overflow for the viewport; body then crops nothing.
+		const bodyPropagates = rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible';
+		const containsFixed = ( style: CSSStyleDeclaration ) => style.transform !== 'none' || style.perspective !== 'none' || style.filter !== 'none' ||
+			/\b(paint|layout|strict|content)\b/.test( style.contain ) || /\b(transform|perspective|filter)\b/.test( style.willChange );
+		let position = getComputedStyle( element ).position;
+		for ( let parent = element.parentElement; parent && parent !== root; parent = parent.parentElement ) {
+			const style = getComputedStyle( parent );
+			// Absolute and fixed boxes escape every frame outside their containing block.
+			if ( position === 'fixed' && ! containsFixed( style ) ) continue;
+			if ( position === 'absolute' && style.position === 'static' && ! containsFixed( style ) ) continue;
+			position = style.position;
+			if ( style.display === 'contents' || style.display === 'inline' || ( parent === document.body && bodyPropagates ) ) continue;
+			const paint = /\b(paint|strict|content)\b/.test( style.contain );
+			const cropX = paint || /^(hidden|clip)$/.test( style.overflowX );
+			const cropY = paint || /^(hidden|clip)$/.test( style.overflowY );
+			if ( ! cropX && ! cropY ) continue;
+			const frame = parent.getBoundingClientRect();
+			if ( cropX ) {
+				left = Math.max( left, frame.left + parent.clientLeft );
+				right = Math.min( right, frame.left + parent.clientLeft + parent.clientWidth );
+			}
+			if ( cropY ) {
+				top = Math.max( top, frame.top + parent.clientTop );
+				bottom = Math.min( bottom, frame.top + parent.clientTop + parent.clientHeight );
+			}
+		}
+		return new DOMRect( left, top, Math.max( 0, right - left ), Math.max( 0, bottom - top ) );
+	};
 	// One rendered-range proof serves both text accounting and typography.
 	// Rectangular clips can remove every glyph without changing innerText or
 	// its layout ranges. Unknown shapes stay conservative, and a partly
@@ -283,8 +320,10 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 					first?.opacity !== undefined && last?.opacity !== undefined && Number( first.opacity ) < Number( last.opacity ) && Number( last.opacity ) === 1;
 				effect.setKeyframes( entrance ? [ { ...last, offset: 0 }, { ...last, offset: 1 } ] : [] );
 			}
-			// The painted image is the content box. Padding and borders are the
-			// element's frame, which a copy may legitimately move to a wrapper.
+			// The painted image is the content box, cropped by its frames. Padding
+			// and borders are the element's frame, which a copy may legitimately
+			// move to a wrapper; an element box larger than an overflow-hidden
+			// frame paints only the frame's part.
 			const images: ImageFact[] = [ ...document.querySelectorAll< HTMLImageElement >( 'img' ) ].map( image => {
 				const rect = image.getBoundingClientRect(), style = getComputedStyle( image );
 				const left = parseFloat( style.paddingLeft ) + parseFloat( style.borderLeftWidth );
@@ -292,7 +331,7 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 				const right = parseFloat( style.paddingRight ) + parseFloat( style.borderRightWidth );
 				const bottom = parseFloat( style.paddingBottom ) + parseFloat( style.borderBottomWidth );
 				return {
-					...box( new DOMRect( rect.x + left, rect.y + top, Math.max( 0, rect.width - left - right ), Math.max( 0, rect.height - top - bottom ) ) ),
+					...box( croppedRect( image, new DOMRect( rect.x + left, rect.y + top, Math.max( 0, rect.width - left - right ), Math.max( 0, rect.height - top - bottom ) ) ) ),
 					src: image.currentSrc || image.getAttribute( 'src' ) || '',
 					role: semanticRole( image ),
 					decoded: image.complete && image.naturalWidth > 0,

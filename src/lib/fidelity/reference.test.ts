@@ -1221,6 +1221,25 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( checkImageGeometry( source, ambiguous ).failures?.[ 0 ] ).toContain( 'image geometry differs' );
 		}
 	}, 30_000 );
+	it( 'compares the visible image box an overflow-clipping frame paints, not the oversized element box', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 390, height: 700 } } );
+		const src = 'data:image/svg+xml,' + encodeURIComponent( '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="blue"/></svg>' );
+		const frame = ( image: string, frameStyle = '' ) => `<style>body{margin:0}.frame{width:350px;height:467px;margin:20px;overflow:hidden;${ frameStyle }}img{display:block;object-fit:cover}</style>
+			<p>Lookbook</p><div class="frame"><img alt="look" src="${ src }" style="${ image }"></div>`;
+		// An element box frozen at a larger size, cropped by its frame.
+		await page.setContent( frame( 'width:350px;height:933px' ) );
+		const source = await observePage( page, 'about:blank', 390, 0, null, undefined, undefined, true );
+		// The same visible image, sized to the frame.
+		await page.setContent( frame( 'width:100%;height:100%' ) );
+		const fitted = await observePage( page, 'about:blank', 390, 0, null, undefined, undefined, true );
+		expect( matchRenderedImages( source.images, fitted.images ) ).toHaveLength( 1 );
+		expect( checkImageGeometry( source, fitted ) ).toEqual( {} );
+		// A visibly shorter image is still a geometry difference.
+		await page.setContent( frame( 'width:100%;height:100%', 'height:300px' ) );
+		const shorter = await observePage( page, 'about:blank', 390, 0, null, undefined, undefined, true );
+		expect( checkImageGeometry( source, shorter ).failures?.[ 0 ] ).toContain( 'source 350x467 at (20,' );
+		expect( checkImageGeometry( source, shorter ).failures?.[ 0 ] ).toContain( 'copy 350x300' );
+	}, 30_000 );
 	it( 'excludes overflow-clipped offstage copy while retaining repeated and below-fold text', async ({ newPage }) => {
 		 const page = await newPage( { viewport: { width: 390, height: 700 } } );
 		{
