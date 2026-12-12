@@ -1266,6 +1266,37 @@ describe( 'learnAndApplyFluidGeometry', () => {
 		}
 	}, 20_000 );
 
+	// One sweep (~4s): a debounced resize handler first leaves the previous
+	// width's matrix() in place, then writes this width's layout once. That
+	// single relayout is layout, not script motion.
+	it( 'carries debounced script-positioned items through stacked phone bands', async ({ newPage }) => {
+		const source = await newPage( { viewport: { width: 1440, height: 900 } } );
+		const copy = await newPage();
+		try {
+			await source.setContent( `<style>body{margin:0}.gallery{position:relative}.item{position:absolute;left:0;top:0;height:200px}</style>
+				<div class="gallery"><div class="item"></div><div class="item"></div><div class="item"></div></div>
+				<script>const place=()=>document.querySelectorAll('.item').forEach((item,i)=>{const row=innerWidth>=768;
+				item.style.transform='matrix(1, 0, 0, 1, '+(row?i*innerWidth/3:0)+', '+(row?0:i*220)+')';item.style.width=(row?innerWidth/3-10:innerWidth-20)+'px';
+				});let timer;addEventListener('resize',()=>{clearTimeout(timer);timer=setTimeout(place,120)});place();</script>` );
+			await learnAndApplyFluidGeometry( source, { widths: [ 390, 600, 767, 768, 1024, 1440 ], settleMs: 10 } );
+			await source.locator( 'script' ).evaluateAll( nodes => nodes.forEach( node => node.remove() ) );
+			await copy.setContent( await source.content() );
+			for ( const width of [ 390, 768, 1440 ] ) {
+				await copy.setViewportSize( { width, height: 900 } );
+				const positions = await copy.locator( '.item' ).evaluateAll( nodes => nodes.map( node => {
+					const { x, y } = node.getBoundingClientRect(); return { x, y };
+				} ) );
+				positions.forEach( ( position, index ) => {
+					expect( position.x, `item ${ index + 1 } x at ${ width }` ).toBeCloseTo( width >= 768 ? index * width / 3 : 0, 0 );
+					expect( position.y, `item ${ index + 1 } y at ${ width }` ).toBe( width >= 768 ? 0 : index * 220 );
+				} );
+			}
+		} finally {
+			await copy.close();
+			await source.close();
+		}
+	}, 20_000 );
+
 	it( 'learns a translated positioned image owner across independent widths', async ({ newPage }) => {
 		const source = await newPage( { viewport: { width: 1440, height: 900 } } );
 		await source.setContent( `
