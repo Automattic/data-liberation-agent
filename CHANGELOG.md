@@ -15,6 +15,12 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.51.9] - 2026-12-12
+
+### Fixed
+- measure image geometry as the box its cropping frames paint
+- keep an @font-face whose sources all fail declared and failing
+
 ## [0.51.8] - 2026-12-11
 
 ### Fixed
