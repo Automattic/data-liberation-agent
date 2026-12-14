@@ -20,6 +20,7 @@ function safeStateHtml(html: string): string {
 export function wireCapturedComponents(html: string, components: CapturedComponent[] = []): string {
 	const $ = cheerio.load(html);
 	let wired = false;
+	const tabPanels = new Set<string>();
 	let collections = false;
 	const carousels: Array<{ selector: string; initial: string; states: Record<string, string>; transitions: CapturedComponent['transitions'] }> = [];
 	const disclosures: Array<{ trigger: string; panel: string; initial: string; states: Record<string, { trigger: string; panel: string }>; transitions: CapturedComponent['transitions'] }> = [];
@@ -84,6 +85,7 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 			if (component.panel) anchor = anchor.next();
 		}
 		root.attr('data-blocks-engine-capture-tabs', '');
+		tabs.each((_i, tab) => { const id = $(tab).attr('aria-controls'); if (id) tabPanels.add(id); });
 		wired = true;
 	}
 	if (carousels.length) {
@@ -125,6 +127,8 @@ document.addEventListener('click',function(event){
 });
 })();</script>`);
 	}
+	// Author display rules (e.g. a `grid` class) outrank the UA [hidden] rule.
+	if (tabPanels.size) $('head').append(`<style data-blocks-engine-capture-component-visibility>${[...tabPanels].map(id => `[id="${id.replace(/[\\"<\n]/g, char => `\\${char.charCodeAt(0).toString(16)} `)}"][hidden]`).join(',')}{display:none!important}</style>`);
 	if (wired) $('head').append(`<script data-blocks-engine-capture-component-runtime>(function(){function ready(){document.querySelectorAll('[data-blocks-engine-capture-tabs]').forEach(function(root){var tabs=Array.from(root.querySelectorAll('[role="tab"]'));tabs.forEach(function(tab){tab.addEventListener('click',function(){tabs.forEach(function(other){var selected=other===tab;other.setAttribute('aria-selected',String(selected));other.tabIndex=selected?0:-1;var panel=document.getElementById(other.getAttribute('aria-controls'));if(panel)panel.hidden=!selected;});});});});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();</script>`);
 	return wired || collections || disclosures.length || carousels.length ? $.html() : html;
 }
