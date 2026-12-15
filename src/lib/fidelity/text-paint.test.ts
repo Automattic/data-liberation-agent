@@ -105,6 +105,24 @@ describe.skipIf( skipped )( 'rendered text range visibility', () => {
 		}
 	}, 30_000 );
 
+	it( 'counts painted button input labels like button text', async ({ newPage }) => {
+		const page = await newPage();
+		for ( const [ html, chars ] of [
+			[ '<input type="button" value="Send">', 4 ],
+			[ '<button>Send</button>', 4 ],
+			[ '<input type="button" value="Send" style="clip-path:inset(50%)">', 0 ],
+			[ '<input type="submit">', 'Submit'.length ],
+			[ '<input type="reset">', 'Reset'.length ],
+			[ '<input type="submit" value="">', 0 ],
+			[ '<input type="text" value="Send">', 0 ],
+			[ '<input type="button" value="Send"><span style="opacity:0">Send</span>Send', 8 ],
+		] as const ) {
+			await page.setContent( html );
+			const observation = await observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
+			expect( observation.textChars, html ).toBe( chars );
+		}
+	}, 30_000 );
+
 	it( 'removes a clipped label in the case its text-transform renders', async ({ newPage }) => {
 
 		const page = await newPage( { viewport: { width: 390, height: 900 } } );

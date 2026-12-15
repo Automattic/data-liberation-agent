@@ -4,7 +4,8 @@
 // collectors (page-facts.ts) only read the live document; every threshold,
 // comparison, filter and aggregation that turns those facts into one
 // observation's measurements lives here, so it is testable without a browser.
-// Visible text matching and measurement ignore zero-width format characters.
+// Visible text reconciles innerText with painted control labels and ignores
+// zero-width format characters.
 //
 import { srcsetReferences } from '../srcset.js';
 import { materializableInlineImage } from '../portable-assets.js';
@@ -49,8 +50,14 @@ export interface TypographyFact {
 export interface FontFaceRuleFact { family: string; src: string }
 export interface FontFaceFact { family: string; status: string }
 
-/** One DOM text node (or closed select) in document order. */
-export interface TextNodeFact { text: string; clipped: boolean; replacement?: string; caseless?: boolean }
+/** One DOM text node or form control label in document order. */
+export interface TextNodeFact {
+	/** The span to match in innerText, or null for a label absent from innerText. */
+	text: string | null;
+	clipped: boolean;
+	replacement?: string;
+	caseless?: boolean;
+}
 
 /** One named finite animation at one moment. */
 export interface AnimationFact { key: number; name: string; time: string; state: string; clock: boolean }
@@ -271,14 +278,23 @@ function normalizeVisibleText( text: string ): string {
 /**
  * Visible text length. innerText reports unpainted zero-font and clipped
  * content: map each text node in document order onto the normalized stream,
- * delete a node none of whose boxes paints, and replace a closed select's
- * options with its selected label. Advancing past visible nodes keeps identical
- * later text from being mistaken for an earlier occurrence.
+ * delete a node none of whose boxes paints, replace a closed select's options
+ * with its selected label, and insert painted button-input labels at the
+ * current cursor without matching any innerText. Advancing past visible nodes
+ * keeps identical later text from being mistaken for an earlier occurrence.
  */
 export function visibleTextChars( innerText: string, textNodes: TextNodeFact[] ): number {
 	let bodyText = normalizeVisibleText( innerText );
 	let textSearchFrom = 0;
 	for ( const { text, clipped, replacement, caseless } of textNodes ) {
+		if ( text === null ) {
+			if ( ! clipped && replacement !== undefined ) {
+				const label = normalizeVisibleText( replacement );
+				bodyText = bodyText.slice( 0, textSearchFrom ) + label + bodyText.slice( textSearchFrom );
+				textSearchFrom += label.length;
+			}
+			continue;
+		}
 		const normalizedText = normalizeVisibleText( text );
 		if ( ! normalizedText ) continue;
 		const lowered = caseless ? bodyText.toLowerCase() : '';
