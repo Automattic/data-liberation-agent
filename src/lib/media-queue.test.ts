@@ -142,6 +142,34 @@ describe( 'media queue job', () => {
 		expect( JSON.parse( readFileSync( join( outputDir, 'capture-receipt.json' ), 'utf8' ) ).exportBudget ).toEqual( receipt.exportBudget );
 	} );
 
+	it( 'leaves out linked documents before page images, and never drops sidecars for a document', async () => {
+		// 250 bytes of room under the post-export reserve; the sidecar holds 150 more.
+		writeFileSync( join( outputDir, 'website', 'index.html' ), 'x'.repeat( 1000 ) );
+		mkdirSync( join( outputDir, 'website', 'box-tree' ) );
+		writeFileSync( join( outputDir, 'website', 'box-tree', 'page.json' ), 'x'.repeat( 150 ) );
+		writeFileSync( join( outputDir, 'capture-receipt.json' ), JSON.stringify( {
+			exportBudget: { maxTotalBytes: 1500, maxFiles: 100, reservedBytes: 100, reservedFiles: 1, totalBytes: 1150, files: 2, withinBudget: true, droppedBoxTrees: 0, final: { totalBytes: 1150, files: 2, withinBudget: true } },
+		} ) );
+		const files: Record< string, [ string, number ] > = { 'notes.pdf': [ 'application/pdf', 40 ], 'photo.png': [ 'image/png', 200 ], 'slides.pdf': [ 'application/pdf', 120 ] };
+		const urls = Object.keys( files ).map( name => `https://source.example/files/${ name }` );
+		enqueueMedia( outputDir, urls );
+		vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async requested => {
+			const [ contentType, bytes ] = files[ String( requested ).split( '/' ).at( -1 )! ]!;
+			return response( String( requested ), 200, { 'content-type': contentType }, Buffer.alloc( bytes ) );
+		} );
+		const report = await runMediaQueue( outputDir );
+
+		// The image goes first; the small document fits the room left; the large one does not, and the sidecar stays.
+		const linked = ( url: string ) => existsSync( join( outputDir, 'website', readMediaQueue( outputDir ).entries.find( entry => entry.url === url )!.path ) );
+		expect( urls.map( linked ) ).toEqual( [ true, true, false ] );
+		expect( existsSync( join( outputDir, 'website', 'box-tree', 'page.json' ) ) ).toBe( true );
+		expect( report ).toMatchObject( { done: 3, dropped: 1 } );
+		const receipt = JSON.parse( readFileSync( join( outputDir, 'capture-receipt.json' ), 'utf8' ) );
+		expect( receipt.exportBudget ).toMatchObject( { droppedBoxTrees: 0, final: { totalBytes: 1390, files: 4, withinBudget: true } } );
+		expect( receipt.discoveryDiagnostics.filter( ( row: { code: string } ) => row.code === 'asset_exceeds_total_budget' ).map( ( row: { url: string } ) => row.url ) )
+			.toEqual( [ urls[ 2 ] ] );
+	} );
+
 	it( 'carries reference pins forward over the receipt and HTML it rewrites, and only those bytes', async () => {
 		const url = 'https://cdn.example/img/AVvXsE=s0';
 		enqueueMedia( outputDir, [ url, 'https://cdn.example/a/broken.png' ] );
