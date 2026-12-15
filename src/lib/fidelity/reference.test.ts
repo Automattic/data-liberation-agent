@@ -231,7 +231,12 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 	it( 'proves a settled HTTP-broken source image and reports its URL and status', async ({ serve, newContext }) => {
 		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
 		const directory = mkdtempSync( join( parent, 'reference-source-broken-' ) );
-		const html = '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><main><h1>Community notice</h1><p>Normal content alongside an unavailable photograph.</p><img src="/missing.png" style="display:block;width:200px;height:200px" alt="Unavailable photograph"></main>';
+		// A second origin answers with an HTML error page: Opaque Response Blocking
+		// drops it, so the page sees only a failed request, never the 404.
+		const { origin: photoOrigin } = await serve( ( _request, response ) => {
+			response.writeHead( 404, { 'content-type': 'text/html' } ); response.end( '<!doctype html><title>Not found</title><p>Not found</p>' );
+		} );
+		const html = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><main><h1>Community notice</h1><p>Normal content alongside an unavailable photograph.</p><img src="/missing.png" style="display:block;width:200px;height:200px" alt="Unavailable photograph"><img src="${ photoOrigin }/remote.jpg" style="display:block;width:200px;height:200px" alt="Unavailable remote photograph"></main>`;
 		const { server: source } = await serve(( request, response ) => {
 			if ( request.url === '/missing.png' ) { response.writeHead( 404 ); response.end(); return; }
 			response.writeHead( 200, { 'content-type': 'text/html' } ); response.end( html );
@@ -241,7 +246,8 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		const context = await newContext();
 		try {
 			mkdirSync( join( directory, 'website' ) );
-			writeFileSync( join( directory, 'website', 'index.html' ), html );
+			// The copy keeps both images broken without requesting the second origin.
+			writeFileSync( join( directory, 'website', 'index.html' ), html.replace( `${ photoOrigin }/remote.jpg`, 'remote.jpg' ) );
 			const collector = createReferenceCollector( directory, url, [ url ] );
 			await collector.observe( await context.newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
 			const receipt = join( directory, 'capture-receipt.json' );
@@ -250,7 +256,10 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			const report = await checkFidelity( { directory, stage: 'capture', widths: [ 1440 ] } );
 			expect( report.pending ).toEqual( [] );
 			expect( report.status ).toBe( 'proven' );
-			expect( report ).toHaveProperty( 'sourceBrokenImages', [ { sourceUrl: url, profile: 'desktop', viewport: 1440, state: 'baseline', url: `${ url }missing.png`, status: 404 } ] );
+			expect( report ).toHaveProperty( 'sourceBrokenImages', [
+				{ sourceUrl: url, profile: 'desktop', viewport: 1440, state: 'baseline', url: `${ url }missing.png`, status: 404 },
+				{ sourceUrl: url, profile: 'desktop', viewport: 1440, state: 'baseline', url: `${ photoOrigin }/remote.jpg`, status: 404 },
+			] );
 		} finally {
 			await context.close();
 
