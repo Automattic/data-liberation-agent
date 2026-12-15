@@ -167,6 +167,8 @@ describe( 'visibleTextChars', () => {
 		[ 'closed select shows its label', 'Pick One Two Three', [ { text: 'One\nTwo\nThree', clipped: false, replacement: 'Two' } ], 8 ],
 		[ 'painted input label consumes no innerText', 'Send', [ { text: null, clipped: false, replacement: 'Send' }, { text: 'Send', clipped: true } ], 4 ],
 		[ 'clipped input label is not inserted', 'Send', [ { text: null, clipped: true, replacement: 'Send' }, { text: 'Send', clipped: false } ], 4 ],
+		[ 'input label between unseparated runs', 'AB', [ { text: 'A', clipped: false }, { text: null, clipped: false, replacement: 'X' }, { text: 'B', clipped: false } ], 'A X B'.length ],
+		[ 'empty normalized input label adds no separator', 'AB', [ { text: 'A', clipped: false }, { text: null, clipped: false, replacement: ' \u200b ' }, { text: 'B', clipped: false } ], 'AB'.length ],
 		[ 'capitalized node matched caselessly', 'Hello World', [ { text: 'world', clipped: true, caseless: true } ], 5 ],
 		[ 'case-sensitive by default', 'Hello World', [ { text: 'world', clipped: true } ], 11 ],
 		[ 'whitespace-only node ignored', 'A B', [ { text: '  ', clipped: true } ], 3 ],

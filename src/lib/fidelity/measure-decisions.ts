@@ -4,8 +4,8 @@
 // collectors (page-facts.ts) only read the live document; every threshold,
 // comparison, filter and aggregation that turns those facts into one
 // observation's measurements lives here, so it is testable without a browser.
-// Visible text reconciles innerText with painted control labels and ignores
-// zero-width format characters.
+// Visible text reconciles innerText with painted control labels, inserts missing
+// input labels as separate text runs, and ignores zero-width format characters.
 //
 import { srcsetReferences } from '../srcset.js';
 import { materializableInlineImage } from '../portable-assets.js';
@@ -290,8 +290,14 @@ export function visibleTextChars( innerText: string, textNodes: TextNodeFact[] )
 		if ( text === null ) {
 			if ( ! clipped && replacement !== undefined ) {
 				const label = normalizeVisibleText( replacement );
-				bodyText = bodyText.slice( 0, textSearchFrom ) + label + bodyText.slice( textSearchFrom );
-				textSearchFrom += label.length;
+				if ( ! label ) continue;
+				const before = bodyText.slice( 0, textSearchFrom );
+				const after = bodyText.slice( textSearchFrom );
+				const leading = before && ! before.endsWith( ' ' ) ? ' ' : '';
+				const trailing = after && ! after.startsWith( ' ' ) ? ' ' : '';
+				const inserted = leading + label + trailing;
+				bodyText = before + inserted + after;
+				textSearchFrom += inserted.length;
 			}
 			continue;
 		}
