@@ -11,6 +11,7 @@ import {
 	measuredImages,
 	observedImages,
 	paintedBackgrounds,
+	paintedVectors,
 	perceptualHash,
 	responsiveAnimations,
 	typographyStyles,
@@ -115,6 +116,19 @@ describe( 'backgrounds', () => {
 		[ 'backgrounds only', [], [ { width: 80 } ], 80 ],
 	] )( 'widest image: %s', ( _label, images, backgrounds, expected ) => {
 		expect( widestImage( images, backgrounds ) ).toBe( expected );
+	} );
+
+	// An importer can save an inline SVG as an image file: the source's SVG
+	// and the copy's <img> must measure as the same widest image.
+	it( 'counts a visible inline SVG above the floor as the widest image', () => {
+		const vectors = paintedVectors( [
+			{ x: 10.4, y: 0, width: 423.2, height: 174, hidden: false },
+			{ x: 0, y: 0, width: 600, height: 300, hidden: true },
+			{ x: 0, y: 0, width: 36, height: 40, hidden: false },
+		] );
+		expect( vectors ).toEqual( [ { x: 10, y: 0, width: 423, height: 174 } ] );
+		expect( widestImage( [], [], vectors ) ).toBe( 423 );
+		expect( widestImage( [ { width: 423 } ], [] ) ).toBe( widestImage( [], [], vectors ) );
 	} );
 } );
 
@@ -227,6 +241,7 @@ describe( 'decidePageFacts → completeMeasurement', () => {
 		innerHeight: 900,
 		images: [ image() ],
 		backgrounds: [ { x: 0, y: 0, width: 640, height: 300, backgroundImage: 'url(hero.jpg)', hidden: false } ],
+		vectors: [],
 		typography: [],
 		fontFaceRules: [],
 		fontFaces: [],

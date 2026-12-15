@@ -16,6 +16,7 @@ import type {
 	PageFacts,
 	TextNodeFact,
 	TypographyFact,
+	VectorFact,
 } from './measure-decisions.js';
 
 type NameShim = typeof globalThis & { __name?: ( fn: unknown ) => unknown };
@@ -354,7 +355,12 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 				backgrounds.push( { ...box( element.getBoundingClientRect() ), backgroundImage: style.backgroundImage,
 					hidden: style.visibility === 'hidden' || ! horizontallyVisible( element ) } );
 			}
-			return { images, backgrounds, ...paintedText() };
+			// Outermost inline SVGs only: a nested <svg> draws inside its parent's box.
+			const vectors: VectorFact[] = [ ...document.querySelectorAll( 'svg' ) ].filter( svg => ! svg.parentElement?.closest( 'svg' ) ).map( svg => ( {
+				...box( croppedRect( svg, svg.getBoundingClientRect() ) ),
+				hidden: getComputedStyle( svg ).visibility === 'hidden' || ! horizontallyVisible( svg ),
+			} ) );
+			return { images, backgrounds, vectors, ...paintedText() };
 		} finally {
 			for ( const { effect, frames } of effects ) effect.setKeyframes( frames );
 		}

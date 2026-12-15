@@ -24,6 +24,11 @@ export interface ImageFact extends Box {
 	hidden: boolean;
 }
 
+/** One outermost inline `<svg>`: drawn artwork a copy may save as an image file. */
+export interface VectorFact extends Box {
+	hidden: boolean;
+}
+
 /** One element whose computed background-image is not `none`. */
 export interface BackgroundFact extends Box {
 	backgroundImage: string;
@@ -69,6 +74,7 @@ export interface PageFacts {
 	innerHeight: number;
 	images: ImageFact[];
 	backgrounds: BackgroundFact[];
+	vectors: VectorFact[];
 	typography: TypographyFact[];
 	fontFaceRules: FontFaceRuleFact[];
 	fontFaces: FontFaceFact[];
@@ -216,10 +222,21 @@ export function paintedBackgrounds( backgrounds: BackgroundFact[] ): Box[] {
 		.map( ( { x, y, width, height } ) => ( { x: Math.round( x ), y: Math.round( y ), width: Math.round( width ), height: Math.round( height ) } ) );
 }
 
-/** Widest image or url() background, or null when the page shows neither. */
-export function widestImage( images: Array< { width: number } >, backgrounds: Array< { width: number } > ): number | null {
+/**
+ * Inline SVG artwork above the image floor. An importer can save an inline
+ * SVG as an image file, so the widest-image check counts both forms; a page
+ * whose only picture is an inline SVG would otherwise read as having none.
+ */
+export function paintedVectors( vectors: VectorFact[] ): Box[] {
+	return vectors
+		.filter( ( { hidden, width, height } ) => ! hidden && width > MIN_IMAGE_SIDE && height > MIN_IMAGE_SIDE )
+		.map( ( { x, y, width, height } ) => ( { x: Math.round( x ), y: Math.round( y ), width: Math.round( width ), height: Math.round( height ) } ) );
+}
+
+/** Widest image, url() background or inline SVG, or null when the page shows none. */
+export function widestImage( images: Array< { width: number } >, backgrounds: Array< { width: number } >, vectors: Array< { width: number } > = [] ): number | null {
 	let widest: number | null = images.length ? Math.max( ...images.map( image => image.width ) ) : null;
-	for ( const background of backgrounds ) widest = Math.max( widest ?? 0, background.width );
+	for ( const other of [ ...backgrounds, ...vectors ] ) widest = Math.max( widest ?? 0, other.width );
 	return widest;
 }
 
@@ -402,7 +419,7 @@ export function decidePageFacts( facts: PageFacts ): PageDecisions {
 	return {
 		title: facts.title,
 		textChars: visibleTextChars( facts.bodyText, facts.textNodes ),
-		widestImage: widestImage( images, backgrounds ),
+		widestImage: widestImage( images, backgrounds, paintedVectors( facts.vectors ) ),
 		images,
 		backgrounds,
 		typography: typographyStyles( facts.typography, facts.fontFaceRules, facts.fontFaces ),
