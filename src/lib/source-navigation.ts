@@ -8,6 +8,7 @@ import { assertPublicHttpUrl } from './media-fetch/safe-fetch.js';
 import { serverRedirectTarget, navigationDocumentUrl } from './screenshot/document-integrity.js';
 import { sameHttpSite } from './screenshot/same-origin.js';
 import { nonHtmlDocumentError } from './screenshot/absent-document.js';
+import { inPlaceView, inPlaceViewDocument } from './screenshot/in-place-views.js';
 import { documentRequestUrl, sameDocumentPath } from './url/route-key.js';
 import type { SiteRouteScope } from '../platform/types.js';
 import { routeInScope, validateRouteScope } from './url/route-scope.js';
@@ -104,6 +105,14 @@ export function installSourceDocumentLoader(page: Page, loader: (url: string, ti
 }
 
 async function readSourceResponse(route: Route, url: string, timeout: number, reuse = true): Promise<{response: DocumentResponse; rendered: RenderedResponse}> {
+	// An observed in-place view has no server document: serve the document it
+	// is rendered in, which `selectInPlaceView` then switches to the view.
+	const view = inPlaceView(url);
+	if (view) {
+		const { rendered } = await readSourceResponse(route, view.documentUrl, timeout, reuse);
+		const body = Buffer.from(inPlaceViewDocument(rendered.body.toString('utf8'), view.documentUrl));
+		return { rendered: { ...rendered, url, body }, response: { url, status: rendered.status, headers: rendered.headers, body: body.toString('utf8') } };
+	}
 	const supplied = await documentLoaders.get(route.request().frame().page())?.(url, timeout);
 	if (supplied) {
 		const exceeded = sourceDocumentBudgetExceeded(supplied.body);
