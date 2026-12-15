@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.51.10] - 2026-12-15
+
+### Fixed
+- count painted button input labels
+
 ## [0.51.9] - 2026-12-12
 
 ### Fixed
