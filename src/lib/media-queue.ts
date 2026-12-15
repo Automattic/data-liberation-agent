@@ -155,18 +155,22 @@ function recordedExportBudget( outputDir: string ): ExportTotalBudget | undefine
 /**
  * Link completed files into the current `website/` generation (after each
  * export and after the media job). Files fill only the room the export left
- * under its budget, post-export reserve included, smallest first. When a file
- * does not fit, box-tree sidecars are removed first, largest first, as export
- * drops them; then the largest files are the ones left out, as export drops
- * assets. A file left out stays stored and is reported by `recordMediaLedger`.
+ * under its budget, post-export reserve included, smallest first. Page media
+ * (images, video, audio) goes first: when a file does not fit, box-tree
+ * sidecars are removed, largest first, as export drops them. Linked documents
+ * (PDFs and other downloads) go last and only into the room left, so they
+ * never push out page media or sidecars. Within each group the largest files
+ * are the ones left out, as export drops assets. A file left out stays stored
+ * and is reported by `recordMediaLedger`.
  */
 export function linkDeferredMedia( outputDir: string ): void {
 	const websiteDir = join( outputDir, 'website' );
 	if ( ! existsSync( websiteDir ) ) return;
-	const files = [ ...new Set( readMediaQueue( outputDir ).entries.filter( entry => entry.status === 'done' ).map( entry => entry.path ) ) ]
-		.filter( path => existsSync( join( outputDir, path ) ) && ! existsSync( join( websiteDir, path ) ) )
-		.map( path => ( { path, bytes: statSync( join( outputDir, path ) ).size } ) )
-		.sort( ( a, b ) => a.bytes - b.bytes || ( a.path < b.path ? -1 : a.path > b.path ? 1 : 0 ) );
+	const contentTypes = new Map( readMediaQueue( outputDir ).entries.filter( entry => entry.status === 'done' ).map( entry => [ entry.path, entry.contentType ?? '' ] ) );
+	const files = [ ...contentTypes ]
+		.filter( ( [ path ] ) => existsSync( join( outputDir, path ) ) && ! existsSync( join( websiteDir, path ) ) )
+		.map( ( [ path, contentType ] ) => ( { path, bytes: statSync( join( outputDir, path ) ).size, document: isLinkedDocument( path, contentType ) } ) )
+		.sort( ( a, b ) => Number( a.document ) - Number( b.document ) || a.bytes - b.bytes || ( a.path < b.path ? -1 : a.path > b.path ? 1 : 0 ) );
 	if ( ! files.length ) return;
 	const budget = recordedExportBudget( outputDir );
 	const website = budget && measureWebsite( websiteDir );
@@ -176,8 +180,9 @@ export function linkDeferredMedia( outputDir: string ): void {
 		.sort( ( a, b ) => b.bytes - a.bytes || ( a.path < b.path ? -1 : a.path > b.path ? 1 : 0 ) );
 	let sidecarBytes = sidecars.reduce( ( sum, file ) => sum + file.bytes, 0 );
 	let droppedBoxTrees = 0;
-	for ( const { path, bytes } of files ) {
-		if ( bytes > roomBytes + sidecarBytes || roomFiles + sidecars.length < 1 ) break;
+	for ( const { path, bytes, document } of files ) {
+		const evictable = document ? { bytes: 0, files: 0 } : { bytes: sidecarBytes, files: sidecars.length };
+		if ( bytes > roomBytes + evictable.bytes || roomFiles + evictable.files < 1 ) continue;
 		while ( bytes > roomBytes || roomFiles < 1 ) {
 			const sidecar = sidecars.shift()!;
 			rmSync( join( websiteDir, sidecar.path ) );
@@ -266,6 +271,11 @@ function summarize( outputDir: string, queue: MediaQueue, downloaded: number ): 
 			url: entry.url, ...( entry.httpStatus ? { status: entry.httpStatus } : {} ), reason: entry.lastError ?? 'download failed',
 		} ) ),
 	};
+}
+
+/** A stored file no page renders (PDFs and other downloads), by its content type, or its extension when the response had none. */
+function isLinkedDocument( path: string, contentType: string ): boolean {
+	return contentType ? ! /^(?:image|video|audio)\//i.test( contentType ) : /\.(?:pdf|docx?)$/i.test( path );
 }
 
 // Capture defers linked document downloads (`isDocumentDownloadLink`) with media.
