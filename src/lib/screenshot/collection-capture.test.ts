@@ -1,13 +1,51 @@
 import { resolveInteractionComponents, type ComponentPage } from '../captured-interactions.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, vi } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { probeExclusionSkip } from './probe-exclusions.js';
 import { captureCollections, collectionRegions } from './collection-capture.js';
 import { captureWebsite } from '../../index.js';
 import type { InteractionStatesReport } from './interaction-capture.js';
 import { wireCapturedComponents } from '../static-components.js';
+import type { CapturedComponent } from './component-states.js';
+
+const collectionHtml = '<header><a href="/"><span><button id="back">Back</button></span></a><button id="search">Search</button><button id="next">Next</button></header><div id="cards"><article><a href="/a">A</a></article></div>';
+
+function partialCollection(): CapturedComponent {
+	return {
+		selector: '#cards', kind: 'collection', initial: 'initial', status: 'partial',
+		states: [{ id: 'initial', html: '<div id="cards"><article><a href="/a">A</a></article></div>' }],
+		transitions: [],
+		collection: {
+			controls: ['#back', '#search', '#next'],
+			members: [{ key: 'a', text: 'A', html: '<article><a href="/a">A</a></article>' }],
+			states: [{ id: 'initial', members: ['a'] }],
+			coverage: 'partial', limits: { pages: 20, members: 200, controls: 24 }, replay: 'unsupported',
+		},
+	};
+}
+
+test('leaves HTML unchanged for a partial collection with only its initial state', () => {
+	expect(wireCapturedComponents(collectionHtml, [partialCollection()])).toBe(collectionHtml);
+});
+
+test('materializes observed members but disables only proven non-navigation controls', () => {
+	const component = partialCollection();
+	const collection = component.collection!;
+	collection.members.push({ key: 'b', text: 'B', html: '<article><a href="/b">B</a></article>' });
+	collection.states.push(
+		{ id: 'initial-page-1', trigger: { selector: '#next', action: 'click' }, members: ['b'] },
+		{ id: 'all-pages', members: ['a', 'b'] },
+		{ id: 'control-0-0', trigger: { selector: '#back', action: 'click' }, members: [] },
+		{ id: 'control-1-0', trigger: { selector: '#search', action: 'click' }, members: ['b', 'a'] },
+	);
+	const output = wireCapturedComponents(collectionHtml, [component]);
+	expect(output).toContain('<div id="cards"><article><a href="/a">A</a></article><article><a href="/b">B</a></article></div>');
+	expect(output).toContain('<a href="/"><span><button id="back">Back</button></span></a>');
+	expect(output).toContain('<button id="search">Search</button>');
+	expect(output).toContain('<button id="next" data-blocks-engine-capture-unsupported="collection" aria-disabled="true" disabled="">Next</button>');
+});
 
 // ~55 seconds including one public pipeline run. Files and HTTP parsing are real.
 it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('captures deterministic paginated membership, search, reset, empty and static filters', async ({ serve, newContext }) => {

@@ -16,7 +16,36 @@ function safeStateHtml(html: string): string {
 	return $.html();
 }
 
-/** Materialize only classified states; unknown surfaces never become hidden panels. */
+function observedCollectionControls(component: CapturedComponent, collection: NonNullable<CapturedComponent['collection']>): Set<string> {
+	const states = new Map(collection.states.map(state => [state.id, new Set(state.members)]));
+	const changed = (from: string, to: string): boolean => {
+		const before = states.get(from);
+		const after = states.get(to);
+		return !!before && !!after && (before.size !== after.size || [...after].some(key => !before.has(key)));
+	};
+	const observed = new Set<string>();
+	for (const { from, to, trigger } of component.transitions) {
+		if (changed(from, to)) observed.add(trigger.selector);
+	}
+	for (const { id, trigger } of collection.states) {
+		if (!trigger) continue;
+		// Pagination snapshots describe individual pages; other probes record a
+		// union across pages. Compare like with like so a no-op isn't credited
+		// for the changes made by a separate pagination control.
+		const page = /^(.*)-page-(\d+)$/.exec(id);
+		let before = states.has('all-pages') ? 'all-pages' : component.initial;
+		if (page) {
+			const [, run, index] = page;
+			// Only the initial run records page zero separately from its union.
+			if (index === '1' && run !== component.initial) continue;
+			before = index === '1' ? run : `${run}-page-${Number(index) - 1}`;
+		}
+		if (changed(before, id)) observed.add(trigger.selector);
+	}
+	return observed;
+}
+
+/** Materialize only classified states and collections with observed membership changes. */
 export function wireCapturedComponents(html: string, components: CapturedComponent[] = []): string {
 	const $ = cheerio.load(html);
 	let wired = false;
@@ -25,6 +54,8 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 	const disclosures: Array<{ trigger: string; panel: string; initial: string; states: Record<string, { trigger: string; panel: string }>; transitions: CapturedComponent['transitions'] }> = [];
 	for (const component of components) {
 		if (component.kind === 'collection' && component.collection) {
+			const observedControls = observedCollectionControls(component, component.collection);
+			if (!observedControls.size) continue;
 			const root = $(component.selector).first();
 			if (!root.length) continue;
 			root.empty();
@@ -34,7 +65,11 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 				item.removeAttr('hidden');
 				root.append(item.toString());
 			}
-			for (const selector of component.collection.controls) $(selector).attr('data-blocks-engine-capture-unsupported', 'collection').attr('aria-disabled', 'true').attr('disabled', '');
+			for (const selector of component.collection.controls) {
+				if (!observedControls.has(selector)) continue;
+				$(selector).filter((_index, node) => !$(node).closest('a[href]').length)
+					.attr('data-blocks-engine-capture-unsupported', 'collection').attr('aria-disabled', 'true').attr('disabled', '');
+			}
 			collections = true;
 		}
 		if (component.kind === 'carousel' && component.status === 'captured' && !component.states.some(state => state.evidence?.gallery)) {
