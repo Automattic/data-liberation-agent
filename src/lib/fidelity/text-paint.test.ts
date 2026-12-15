@@ -115,7 +115,9 @@ describe.skipIf( skipped )( 'rendered text range visibility', () => {
 			[ '<input type="reset">', 'Reset'.length ],
 			[ '<input type="submit" value="">', 0 ],
 			[ '<input type="text" value="Send">', 0 ],
-			[ '<input type="button" value="Send"><span style="opacity:0">Send</span>Send', 8 ],
+			[ '<p>Before</p><input type="submit" value="X"><p>After</p>', 'Before X After'.length ],
+			[ '<p>Before</p><button>X</button><p>After</p>', 'Before X After'.length ],
+			[ '<input type="button" value="Send"><span style="opacity:0">Send</span>Send', 'Send Send'.length ],
 		] as const ) {
 			await page.setContent( html );
 			const observation = await observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
