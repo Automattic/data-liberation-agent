@@ -16,11 +16,29 @@ const NOT_HTML_DOCUMENT = 'Not an HTML document';
  * A discovered URL whose response is not HTML (a sitemap-listed `agents.md`,
  * a feed, a PDF) has no page to capture: the browser would only render its
  * built-in text or file viewer. It is absent as a page, like a 404.
+ *
+ * A response with no content type is a page only when its body looks like
+ * markup: a download script that answers with file text (source code, TeX,
+ * a PDF) and no type is not a page. The test is lenient, so a hand-written
+ * page that opens with any tag still counts. Without a body (none read, or
+ * an empty one), a missing type is still HTML.
  */
-export function nonHtmlDocumentError( contentType: string | undefined ): string | undefined {
+export function nonHtmlDocumentError( contentType: string | undefined, body?: string | Uint8Array ): string | undefined {
 	const type = ( contentType ?? '' ).split( ';' )[ 0 ].trim().toLowerCase();
-	if ( ! type || type === 'text/html' || type === 'application/xhtml+xml' ) return undefined;
+	if ( type === 'text/html' || type === 'application/xhtml+xml' ) return undefined;
+	if ( ! type || UNKNOWN_TYPES.has( type ) ) return body === undefined || body.length === 0 || sniffsAsHtml( body ) ? undefined : `${ NOT_HTML_DOCUMENT } (no content type)`;
 	return `${ NOT_HTML_DOCUMENT } (${ type })`;
+}
+
+/** Types the MIME Sniffing Standard treats as missing. */
+const UNKNOWN_TYPES = new Set( [ 'unknown/unknown', 'application/unknown', '*/*' ] );
+/** A tag, doctype or comment opens the body, after any byte order mark and whitespace. */
+const MARKUP_START = /^(?:\ufeff|\xef\xbb\xbf)?\s*<[!a-z]/i;
+
+/** Whether a body with no declared type opens like an HTML document (a `<?php` or `<?xml` prologue does not). */
+export function sniffsAsHtml( body: string | Uint8Array ): boolean {
+	const prefix = typeof body === 'string' ? body.slice( 0, 1024 ) : new TextDecoder( 'latin1' ).decode( body.subarray( 0, 1024 ) );
+	return MARKUP_START.test( prefix );
 }
 
 /** A rendered document this thin (or thinner) is a candidate for being a

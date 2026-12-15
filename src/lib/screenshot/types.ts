@@ -48,6 +48,8 @@ export interface RouteInventoryConfig {
 	 * undefined to capture it. Refusals record `route_omitted_by_template_sampling`.
 	 */
 	templateSample?: ( url: string ) => string | undefined;
+	/** A route whose server response already proved it a file, not a page: refused as `non_document_url`, like a link with a file extension. */
+	nonDocument?: ( url: string ) => boolean;
 	/** Expand rendered same-origin links through the normal capture queue. */
 	linkedPages?: import('./linked-frontier.js').LinkedPageLimits;
 	/** Routes whose rel=canonical is another inventory route; links to them count as links to that route. */

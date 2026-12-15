@@ -124,7 +124,8 @@ export type UnfingerprintedReason =
 	| 'byte_budget' // the pass ran out of response bytes before fetching it
 	| 'low_yield' // too few completed fetches yielded fingerprints
 	| 'http_status' // non-2xx response
-	| 'not_html' // response is not text/html
+	| 'not_document' // response is no page: a non-HTML content type, or none and a body that is not markup
+	| 'not_html' // response is a page but not text/html (XHTML, or no content type and a markup body)
 	| 'redirected' // the response is another route's document
 	| 'too_large' // over `maxDocumentBytes`
 	| 'fetch_failed'; // network, SSRF or scope refusal, decode error
@@ -143,7 +144,13 @@ export interface RouteFetchFacts {
 /** Grouping: a fetch that threw. */
 export interface RouteFetchErrorFacts { stoppedBeforeStart: boolean; deadlinePassed: boolean; tooLarge: boolean }
 /** Grouping: a fetched response. */
-export interface RouteResponseFacts { status: number; contentType: string; drifted: boolean }
+export interface RouteResponseFacts {
+	status: number;
+	contentType: string;
+	/** `nonHtmlDocumentError` found no page in the response (its type, or with none its body). */
+	notDocument: boolean;
+	drifted: boolean;
+}
 
 /** Frontier grouping: may another bounded pass fingerprint late candidates? */
 export interface FrontierRoundFacts {
@@ -257,16 +264,19 @@ export const TEMPLATE_DECISION_TABLE = {
 		] as DecisionRule< RouteFetchErrorFacts, UnfingerprintedReason >[],
 		routeResponse: [
 			{ id: 'response-status', when: f => f.status < 200 || f.status >= 300, outcome: 'http_status' },
+			{ id: 'response-not-document', when: f => f.notDocument, outcome: 'not_document' },
 			{ id: 'response-not-html', when: f => ! /^text\/html(?:;|$)/i.test( f.contentType ), outcome: 'not_html' },
 			{ id: 'response-redirected', when: f => f.drifted, outcome: 'redirected' },
 			{ id: 'response-fingerprint', when: always, outcome: 'fingerprint' },
 		] as DecisionRule< RouteResponseFacts, 'fingerprint' | UnfingerprintedReason >[],
-		// A definitive missing status proves the route absent at the source, so no
-		// browser route starts for it; transient outcomes keep the browser path.
+		// A definitive missing status proves the route absent at the source, and a
+		// response with no page proves it a file, so no browser route starts for
+		// either; transient outcomes keep the browser path.
 		unfingerprintedRoute: [
 			{ id: 'route-absent', when: f => f.reason === 'http_status' && ( f.httpStatus === 404 || f.httpStatus === 410 ), outcome: 'absent', protects: '#2531' },
+			{ id: 'route-not-document', when: f => f.reason === 'not_document', outcome: 'not_document', protects: '#2598' },
 			{ id: 'route-browser', when: always, outcome: 'browser' },
-		] as DecisionRule< { reason: UnfingerprintedReason; httpStatus?: number }, 'absent' | 'browser' >[],
+		] as DecisionRule< { reason: UnfingerprintedReason; httpStatus?: number }, 'absent' | 'not_document' | 'browser' >[],
 		frontierRound: [
 			{ id: 'frontier-no-candidates', when: f => f.candidates === 0, outcome: 'stop' },
 			{ id: 'frontier-rounds', when: f => f.round >= ( f.maxRounds ?? TEMPLATE_CLUSTER_LIMITS.frontierRounds ), outcome: 'stop' },
@@ -545,6 +555,12 @@ export function templateSampleRefusal(
 		if ( ! verified && verifier && normalizedUrl( verifier ) === key ) return undefined;
 	}
 	return TEMPLATE_SAMPLE_OMISSION.member;
+}
+
+/** Whether grouping's response proved a route is a file, not a page (#2598). */
+export function sourceNonDocument( report: { unfingerprinted: readonly { url: string; reason: UnfingerprintedReason; httpStatus?: number }[] } | undefined, url: string ): boolean {
+	const row = report?.unfingerprinted.find( candidate => candidate.url === url );
+	return row !== undefined && decide( TEMPLATE_DECISION_TABLE.grouping.unfingerprintedRoute, row ).outcome === 'not_document';
 }
 
 /** The missing status grouping proved for a route (#2531); undefined keeps the browser path. */

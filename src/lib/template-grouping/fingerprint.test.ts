@@ -212,7 +212,7 @@ describe( 'buildTemplateGroups', () => {
 		const report = await buildTemplateGroups( { sourceUrl: urls[ 0 ]!, urls }, { fetch: fetch as never } );
 		expect( report.unfingerprinted ).toEqual( [
 			{ url: `${ ORIGIN }/missing/`, reason: 'http_status', httpStatus: 404 },
-			{ url: `${ ORIGIN }/feed/`, reason: 'not_html' },
+			{ url: `${ ORIGIN }/feed/`, reason: 'not_document' },
 			{ url: `${ ORIGIN }/moved/`, reason: 'redirected' },
 			{ url: `${ ORIGIN }/broken/`, reason: 'fetch_failed' },
 		] );

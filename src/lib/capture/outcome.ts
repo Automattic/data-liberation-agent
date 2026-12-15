@@ -13,6 +13,7 @@ import type { RouteDiagnostic } from '../capture-export-routes.js';
 import { budgetOmittedRoutes, missingRoutes } from '../capture-usability.js';
 import { pathWithin } from '../portable-assets.js';
 import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
+import { NON_DOCUMENT_URL } from '../screenshot/linked-frontier.js';
 import type { ManifestEntry } from '../screenshot/manifest-queue.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
 import { ROUTE_EXCLUDED_ACTION_URL } from '../url/action-url.js';
@@ -43,10 +44,10 @@ export function summarizeCapture( { outputDir }: Pick< CompletionConfig, 'output
 	const failures = existsSync( failuresPath )
 		? ( JSON.parse( readFileSync( failuresPath, 'utf8' ) ) as CaptureResult['failures'] )
 		: [];
-	// One diagnostic per budget-omitted or action-excluded route: initial
-	// inventory selection refused it, or the linked frontier did.
+	// One diagnostic per budget-omitted, action-excluded or non-document route:
+	// initial inventory selection refused it, or the linked frontier did.
 	const initialRefusals = new Set( plan.discoveryDiagnostics
-		.filter( row => row.code === ROUTE_OMITTED_BY_BUDGET || row.code === ROUTE_EXCLUDED_ACTION_URL )
+		.filter( row => row.code === ROUTE_OMITTED_BY_BUDGET || row.code === ROUTE_EXCLUDED_ACTION_URL || row.code === NON_DOCUMENT_URL )
 		.map( row => `${ row.code } ${ row.url }` ) );
 	// Template-sample refusals, by initial selection or by the linked frontier.
 	const sampledOut = new Set( [ ...plan.discoveryDiagnostics, ...screenshotResult.linkedPageCoverage?.diagnostics ?? [] ]
