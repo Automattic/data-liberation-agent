@@ -17,11 +17,42 @@ function safeStateHtml(html: string): string {
 }
 
 function observedCollectionControls(component: CapturedComponent, collection: NonNullable<CapturedComponent['collection']>): Set<string> {
-	const states = new Map(collection.states.map(state => [state.id, new Set(state.members)]));
+	const states = new Map(collection.states.map(state => [state.id, state.members]));
+	const members = new Map(collection.members.map(member => [member.key, member]));
+	const identities = new Map<string, string | undefined>();
+	const identity = (key: string): string | undefined => {
+		if (identities.has(key)) return identities.get(key);
+		const member = members.get(key);
+		let value: string | undefined;
+		if (member) {
+			const $ = cheerio.load(member.html, {}, false);
+			const root = $.root().children().first();
+			const id = root.attr('id');
+			const links = root.find('a[href]').map((_index, link) => $(link).attr('href')!).get().sort();
+			// A widget can rotate its contents, changing both its text and its first link.
+			if (id || links.length) value = JSON.stringify([root.prop('tagName'), id || null, id ? [] : links]);
+		}
+		identities.set(key, value);
+		return value;
+	};
 	const changed = (from: string, to: string): boolean => {
 		const before = states.get(from);
 		const after = states.get(to);
-		return !!before && !!after && (before.size !== after.size || [...after].some(key => !before.has(key)));
+		if (!before || !after) return false;
+		if (before.length !== after.length) return true;
+		const beforeKeys = new Set(before);
+		const afterKeys = new Set(after);
+		// Ignore order-only changes. Each missing key must pair with a new
+		// key in the same slot and retain the same member identity.
+		return before.some((key, index) => {
+			const next = after[index];
+			const removed = !afterKeys.has(key);
+			const added = !beforeKeys.has(next);
+			if (removed !== added) return true;
+			if (!removed) return false;
+			const original = identity(key);
+			return original === undefined || original !== identity(next);
+		});
 	};
 	const observed = new Set<string>();
 	for (const { from, to, trigger } of component.transitions) {

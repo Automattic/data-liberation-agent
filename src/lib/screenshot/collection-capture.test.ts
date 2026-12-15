@@ -30,6 +30,31 @@ test('leaves HTML unchanged for a partial collection with only its initial state
 	expect(wireCapturedComponents(collectionHtml, [partialCollection()])).toBe(collectionHtml);
 });
 
+test.each([
+	{ name: 'reorders items inside a member', key: 'b-reordered', links: ['c', 'b'], changed: false },
+	{ name: 'replaces a member at the same position', key: 'd', links: ['d'], changed: true },
+])('compares equal-count collection snapshots when a control $name', ({ key, links, changed }) => {
+	const component = partialCollection();
+	const collection = component.collection!;
+	const widget = (items: string[]) => `<article><ul>${items.map(item => `<li><a href="/${item}">${item.toUpperCase()}</a></li>`).join('')}</ul></article>`;
+	const initialWidget = widget(['b', 'c']);
+	const withWidget = (html: string) => html.replace('</div>', `${initialWidget}</div>`);
+	const initialHtml = withWidget(collectionHtml);
+	component.states[0].html = withWidget(component.states[0].html);
+	collection.members.push(
+		{ key: 'b', url: 'https://example.com/b', text: 'BC', html: initialWidget },
+		{ key, url: `https://example.com/${links[0]}`, text: links.join('').toUpperCase(), html: widget(links) },
+	);
+	collection.states[0].members.push('b');
+	collection.states.push(
+		{ id: 'all-pages', members: ['a', 'b'] },
+		{ id: 'control-1-0', trigger: { selector: '#search', action: 'click' }, members: ['a', key] },
+	);
+	const output = wireCapturedComponents(initialHtml, [component]);
+	if (changed) expect(output).toContain('<button id="search" data-blocks-engine-capture-unsupported="collection"');
+	else expect(output).toBe(initialHtml);
+});
+
 test('materializes observed members but disables only proven non-navigation controls', () => {
 	const component = partialCollection();
 	const collection = component.collection!;
