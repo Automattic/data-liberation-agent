@@ -11,7 +11,12 @@
  * checks and reference evidence all see the view. Nothing is inferred from a
  * label: a view exists only after its click was observed to replace the main
  * region, and its recorded content is checked again on every load.
+ *
+ * Views belong to one capture run (`withInPlaceViews`); outside a run nothing
+ * is recorded. A real route at a view's path wins: a queued route or a link on
+ * the page reserves its path, and the view takes a suffixed slug instead.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Page } from 'playwright';
 import { orElse } from '../failure-class.js';
 
@@ -39,12 +44,30 @@ interface InPlaceViewSite {
 	slugs: Set< string >;
 }
 
-/** Keyed by the document URL a view lives in; views by their synthetic URL. */
-const sites = new Map< string, InPlaceViewSite >();
-const views = new Map< string, InPlaceView >();
+interface InPlaceViewRegistry {
+	/** Keyed by the document URL a view lives in. */
+	sites: Map< string, InPlaceViewSite >;
+	/** Keyed by the view's synthetic URL. */
+	views: Map< string, InPlaceView >;
+	/** The run's queued routes; read live, since the queue grows during capture. */
+	routes: readonly string[];
+}
+
+const registry = new AsyncLocalStorage< InPlaceViewRegistry >();
+
+/** Run `fn` as one capture run with its own set of in-place views. */
+export function withInPlaceViews< T >( fn: () => Promise< T > ): Promise< T > {
+	return registry.run( { sites: new Map(), views: new Map(), routes: [] }, fn );
+}
+
+/** Name the run's queued routes, so a view never takes the path of a real route. */
+export function reserveInPlaceViewRoutes( routes: readonly string[] ): void {
+	const store = registry.getStore();
+	if ( store ) store.routes = routes;
+}
 
 export function inPlaceView( url: string ): InPlaceView | undefined {
-	return views.get( viewKey( url ) );
+	return registry.getStore()?.views.get( viewKey( url ) );
 }
 
 function viewKey( url: string ): string {
@@ -99,6 +122,9 @@ export interface InPlaceViewProbe {
  * Undefined when the page has no main region to compare.
  */
 export async function inPlaceViewProbe( page: Page, sourceUrl: string ): Promise< InPlaceViewProbe | undefined > {
+	const store = registry.getStore();
+	if ( ! store ) return undefined;
+	const { sites, views } = store;
 	const self = inPlaceView( sourceUrl );
 	// Earlier probes on a view route may have clicked its header to another
 	// view; probe from the view the route captured.
@@ -113,6 +139,12 @@ export async function inPlaceViewProbe( page: Page, sourceUrl: string ): Promise
 	const siteUrl = self ? self.documentUrl : viewKey( sourceUrl );
 	const site = sites.get( siteUrl ) ?? { text: restingText, views: new Map(), slugs: new Set() };
 	if ( ! self ) sites.set( siteUrl, site );
+	// Same-origin links on the page are real routes, discovered or not yet.
+	const links = await page.evaluate( () => Array.from( document.links, link => link.href ) ).catch( orElse( [] as string[] ) );
+	const origin = new URL( siteUrl ).origin;
+	const realRoute = ( url: string ): boolean => [ ...store.routes, ...links ].some( route => {
+		try { return new URL( route ).origin === origin && viewKey( route ) === url; } catch { return false; }
+	} );
 	const states = (): Array< [ string, string ] > => [ [ siteUrl, site.text ], ...[ ...site.views ].map( ( [ url, view ] ): [ string, string ] => [ url, view.text ] ) ];
 	let current = restingText;
 	// Only a probe that reached another view puts the resting view back.
@@ -137,10 +169,11 @@ export async function inPlaceViewProbe( page: Page, sourceUrl: string ): Promise
 			if ( similarity( text, restingText ) >= REPLACED_SIMILARITY || similarity( text, previous ) >= REPLACED_SIMILARITY ) return undefined;
 			if ( site.views.size >= MAX_IN_PLACE_VIEWS ) return undefined;
 			const base = labelSlug( label );
+			const slugUrl = ( slug: string ): string => new URL( `${ slug }/`, siteUrl ).href;
 			let slug = base;
-			for ( let index = 2; site.slugs.has( slug ); index++ ) slug = `${ base }-${ index }`;
+			for ( let index = 2; site.slugs.has( slug ) || realRoute( slugUrl( slug ) ); index++ ) slug = `${ base }-${ index }`;
 			site.slugs.add( slug );
-			const url = new URL( `${ slug }/`, siteUrl ).href;
+			const url = slugUrl( slug );
 			// Navigation buttons switch views from any view, so the path is the
 			// click from the view the probe started on.
 			const view = { documentUrl: siteUrl, path: [ ...self?.path ?? [], selector ], text };

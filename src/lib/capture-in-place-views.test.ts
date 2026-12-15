@@ -6,7 +6,7 @@ import { it } from '../../test/browser.js';
 import { captureWebsite } from '../index.js';
 import { readResolvedPage } from './site-includes.js';
 import { captureRouteNavigation, type InteractionStatesReport } from './screenshot/interaction-capture.js';
-import { selectInPlaceView } from './screenshot/in-place-views.js';
+import { inPlaceView, reserveInPlaceViewRoutes, selectInPlaceView, withInPlaceViews } from './screenshot/in-place-views.js';
 
 // Reduced single-page site: header buttons replace <main> in place and never
 // change the URL. "Menu" toggles a disclosure and "Theme" changes no content;
@@ -78,15 +78,59 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('probes a view route from its
 	const origin = 'https://in-place-views.test';
 	const page = await newPage();
 	await page.route(`${origin}/**`, route => route.fulfill({ contentType: 'text/html', body: source }));
-	await page.goto(`${origin}/`);
-	await captureRouteNavigation(page, `${origin}/`);
-	await page.goto(`${origin}/about-us/`);
-	await selectInPlaceView(page, `${origin}/about-us/`);
-	// Another header probe leaves the contact view showing.
-	await page.getByRole('button', { name: 'Contact' }).click();
-	const routes = await captureRouteNavigation(page, `${origin}/about-us/`);
-	expect(Object.fromEntries(routes.map(route => [route.label, route.url]))).toEqual({
-		Home: `${origin}/`, 'About us': `${origin}/about-us/`, Contact: `${origin}/contact/`,
+	await withInPlaceViews(async () => {
+		await page.goto(`${origin}/`);
+		await captureRouteNavigation(page, `${origin}/`);
+		await page.goto(`${origin}/about-us/`);
+		await selectInPlaceView(page, `${origin}/about-us/`);
+		// Another header probe leaves the contact view showing.
+		await page.getByRole('button', { name: 'Contact' }).click();
+		const routes = await captureRouteNavigation(page, `${origin}/about-us/`);
+		expect(Object.fromEntries(routes.map(route => [route.label, route.url]))).toEqual({
+			Home: `${origin}/`, 'About us': `${origin}/about-us/`, Contact: `${origin}/contact/`,
+		});
+		expect(await page.locator('main h1').textContent()).toBe('About the team');
 	});
-	expect(await page.locator('main h1').textContent()).toBe('About the team');
+}, 60_000);
+
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('keeps the views of one capture run out of the next', async ({ newPage }) => {
+	const origin = 'https://in-place-views.test';
+	const page = await newPage();
+	await page.route(`${origin}/**`, route => route.fulfill({ contentType: 'text/html', body: source }));
+	const probe = async () => {
+		await page.goto(`${origin}/`);
+		return Object.fromEntries((await captureRouteNavigation(page, `${origin}/`)).map(route => [route.label, route.url]));
+	};
+	const expected = { Home: `${origin}/`, 'About us': `${origin}/about-us/`, Contact: `${origin}/contact/` };
+	await withInPlaceViews(async () => {
+		expect(await probe()).toEqual(expected);
+		expect(inPlaceView(`${origin}/about-us/`)).toBeDefined();
+	});
+	// Outside a run nothing is recorded or served as a view.
+	expect(inPlaceView(`${origin}/about-us/`)).toBeUndefined();
+	expect(await probe()).toEqual({});
+	await withInPlaceViews(async () => {
+		// A second run of the same origin starts empty and names its views afresh.
+		expect(inPlaceView(`${origin}/about-us/`)).toBeUndefined();
+		expect(await probe()).toEqual(expected);
+	});
+}, 60_000);
+
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('never names a view with the path of a real route', async ({ newPage }) => {
+	const origin = 'https://in-place-views.test';
+	// The page also links to a real "/about-us" page.
+	const linked = source.replace('<main id="app">', '<p><a href="/about-us">Team page</a></p><main id="app">');
+	const page = await newPage();
+	await page.route(`${origin}/**`, route => route.fulfill({ contentType: 'text/html', body: linked }));
+	await withInPlaceViews(async () => {
+		// A sitemap or an earlier page queued a real "/contact/" route.
+		reserveInPlaceViewRoutes([`${origin}/`, `${origin}/contact/`]);
+		await page.goto(`${origin}/`);
+		const routes = await captureRouteNavigation(page, `${origin}/`);
+		expect(Object.fromEntries(routes.map(route => [route.label, route.url]))).toEqual({
+			Home: `${origin}/`, 'About us': `${origin}/about-us-2/`, Contact: `${origin}/contact-2/`,
+		});
+		expect(inPlaceView(`${origin}/about-us/`)).toBeUndefined();
+		expect(inPlaceView(`${origin}/contact/`)).toBeUndefined();
+	});
 }, 60_000);
