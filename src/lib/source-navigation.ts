@@ -62,6 +62,21 @@ export const SOURCE_SCRIPT_NAVIGATION = 'source_script_navigation' as const sati
 export function sameRouteScriptNavigation(address: string, executed: string): boolean {
 	return sameDocumentPath(address, executed);
 }
+/** Diagnostic code for a content-less delivered document whose script sent the route to another same-site page. */
+export const SOURCE_SCRIPT_REDIRECT = 'source_script_redirect' as const satisfies DiagnosticCode;
+const RENDERABLE_ELEMENTS = 'img, picture, video, audio, iframe, embed, object, svg, canvas, input, select, textarea, button';
+/**
+ * True when a delivered document renders nothing of its own: no text and no
+ * media or form control outside its head, scripts, styles, templates and
+ * `noscript`. A script navigation away from such a document (an entry or
+ * language stub) is a redirect hop; a document with content keeps the
+ * unexplained-navigation failure.
+ */
+export function contentlessDocument(html: string): boolean {
+	const $ = load(html);
+	$('head, script, style, template, noscript').remove();
+	return !$.root().text().trim() && !$(RENDERABLE_ELEMENTS).length;
+}
 /** Proven policy/identity failures are permanent; transport failures retain normal navigation retry. */
 export class SourceNavigationError extends Error {}
 
@@ -289,7 +304,7 @@ export async function inspectSourceDocument(requestedUrl: string, acquire: (url:
  * within what remains of the same budget, and `loadIncomplete` reports a
  * delivered document whose subresources were still pending when it ran out.
  */
-export async function navigateSourceDocument(page: Page, requestedUrl: string, options: {timeoutMs?: number; publicUrlsOnly?: boolean; routeScope?: SiteRouteScope; /** Cap on the best-effort `load` wait after the document is parsed. */ loadWaitMs?: number} = {}): Promise<{response: Response | null; loadIncomplete?: true; subresourceLoss?: true; navigationUrl?: string; redirectedTo?: string; boundary?: BoundaryObservation; /** Same-route query the delivered document's script navigated to, replayed as its reload. */ scriptNavigationUrl?: string; mobileRedirects?: MobileRedirect[]}> {
+export async function navigateSourceDocument(page: Page, requestedUrl: string, options: {timeoutMs?: number; publicUrlsOnly?: boolean; routeScope?: SiteRouteScope; /** Cap on the best-effort `load` wait after the document is parsed. */ loadWaitMs?: number} = {}): Promise<{response: Response | null; loadIncomplete?: true; subresourceLoss?: true; navigationUrl?: string; redirectedTo?: string; boundary?: BoundaryObservation; /** Same-route query the delivered document's script navigated to, replayed as its reload. */ scriptNavigationUrl?: string; /** Same-site address a content-less delivered document's script sent the route to; `redirectedTo` holds where that chain ended. */ scriptRedirectUrl?: string; mobileRedirects?: MobileRedirect[]}> {
 	const deadline = Date.now() + (options.timeoutMs ?? SOURCE_NAVIGATION_LIMITS.timeoutMs);
 	for (let attempt = 1; ; attempt++) {
 		const before = sourceLoadInterruptions(page);
@@ -307,7 +322,7 @@ const INTERRUPTED_NAVIGATION = /interrupted by another navigation|net::ERR_ABORT
 /** Longest wait for the guard to receive the navigation that interrupted `goto`. */
 const INTERRUPTED_NAVIGATION_GRACE_MS = 1_000;
 
-async function navigateSourceDocumentAttempt(page: Page, requestedUrl: string, options: {timeoutMs?: number; publicUrlsOnly?: boolean; routeScope?: SiteRouteScope; loadWaitMs?: number}): Promise<{response: Response | null; loadIncomplete?: true; navigationUrl?: string; redirectedTo?: string; boundary?: BoundaryObservation; scriptNavigationUrl?: string; mobileRedirects?: MobileRedirect[]}> {
+async function navigateSourceDocumentAttempt(page: Page, requestedUrl: string, options: {timeoutMs?: number; publicUrlsOnly?: boolean; routeScope?: SiteRouteScope; loadWaitMs?: number}): Promise<{response: Response | null; loadIncomplete?: true; navigationUrl?: string; redirectedTo?: string; boundary?: BoundaryObservation; scriptNavigationUrl?: string; scriptRedirectUrl?: string; mobileRedirects?: MobileRedirect[]}> {
 	const deadline = Date.now() + (options.timeoutMs ?? SOURCE_NAVIGATION_LIMITS.timeoutMs);
 	const publicOnly = options.publicUrlsOnly ?? false;
 	safeTarget(requestedUrl, publicOnly);
@@ -322,6 +337,7 @@ async function navigateSourceDocumentAttempt(page: Page, requestedUrl: string, o
 	let executedDocument: string | undefined;
 	let scriptReloads = 0;
 	let scriptNavigationUrl: string | undefined;
+	let scriptRedirectUrl: string | undefined;
 	let mobileRedirects: MobileRedirect[] = [];
 	const guard = async (route: Route) => {
 		const request = route.request();
@@ -337,14 +353,31 @@ async function navigateSourceDocumentAttempt(page: Page, requestedUrl: string, o
 				scriptNavigationUrl = address === executedDocument ? undefined : address;
 				return;
 			}
+			const acquireResponse = async (current: string, timeout: number) => {
+				const acquired = await readSourceResponse(route, current, timeout); rendered = acquired.rendered; return acquired.response;
+			};
+			if (delivered && executedDocument && !scriptRedirectUrl && request.method() === 'GET' && sameHttpSite(address, requestedUrl) && routeInScope(address, options.routeScope) && contentlessDocument(rendered!.body.toString('latin1'))) {
+				// A document with nothing of its own that sends the visitor on is a
+				// redirect hop: the destination is acquired through the same bounded
+				// chain and the route becomes its alias, as with a declared redirect.
+				// Its scripts never run under the requested URL.
+				safeTarget(address, publicOnly);
+				scriptRedirectUrl = address;
+				const inspected = await inspectSourceDocument(address, acquireResponse, publicOnly, Math.max(1, deadline - Date.now()), options.routeScope);
+				boundary = inspected.boundary;
+				finalUrl = inspected.finalUrl ?? address;
+				redirectedTo = boundary ? undefined : options.routeScope && !sameDocumentPath(finalUrl, requestedUrl) ? finalUrl : serverRedirectTarget(requestedUrl, finalUrl);
+				// failure-class: representability:route
+				if (!boundary && !redirectedTo) throw new SourceNavigationError('Unexplained source main-frame navigation');
+				if (boundary) await route.fulfill({status: 200, contentType: 'text/html', body: '<!doctype html><title>Observed external boundary</title>'});
+				else await route.fulfill({status: rendered!.status, contentType: rendered!.headers['content-type'] ?? 'text/html', body: ''});
+				return;
+			}
 			if (address !== expected || delivered) {
 				// failure-class: representability:route
 				throw new SourceNavigationError(sameHttpSite(address, requestedUrl) ? 'Unexplained source main-frame navigation' : externalNavigationMessage(address));
 			}
 			if (!acquired) {
-				const acquireResponse = async (current: string, timeout: number) => {
-					const acquired = await readSourceResponse(route, current, timeout); rendered = acquired.rendered; return acquired.response;
-				};
 				let inspected = await inspectSourceDocument(requestedUrl, acquireResponse, publicOnly, Math.max(1, deadline - Date.now()), options.routeScope);
 				// Settle imminent declared reloads before serialization. This uses
 				// the same bounded acquisition as reload recovery; it cannot turn a
@@ -424,7 +457,7 @@ async function navigateSourceDocumentAttempt(page: Page, requestedUrl: string, o
 		// through the guard, exactly as it did while navigation awaited `load`.
 		const loaded = await page.waitForLoadState('load', {timeout: Math.max(1, Math.min(deadline - Date.now(), options.loadWaitMs ?? Infinity))}).then(() => true, () => false);
 		if (failure) throw failure;
-		return {response, ...(mobileRedirects.length ? {mobileRedirects} : {}), ...(loaded ? {} : {loadIncomplete: true as const}), ...(rendered && !boundary ? {navigationUrl: navigationDocumentUrl(requestedUrl, finalUrl, finalUrl !== requestedUrl)} : {}), ...(boundary ? {boundary} : {}), ...(redirectedTo ? {redirectedTo} : {}), ...(scriptNavigationUrl ? {scriptNavigationUrl} : {})};
+		return {response, ...(mobileRedirects.length ? {mobileRedirects} : {}), ...(loaded ? {} : {loadIncomplete: true as const}), ...(rendered && !boundary ? {navigationUrl: navigationDocumentUrl(requestedUrl, finalUrl, finalUrl !== requestedUrl)} : {}), ...(boundary ? {boundary} : {}), ...(redirectedTo ? {redirectedTo} : {}), ...(scriptNavigationUrl ? {scriptNavigationUrl} : {}), ...(scriptRedirectUrl ? {scriptRedirectUrl} : {})};
 	} catch (error) {
 		// A `goto` timeout can precede the guard's own bounded outcome; report
 		// the guard's failure (policy or acquisition timeout) once it settles.
