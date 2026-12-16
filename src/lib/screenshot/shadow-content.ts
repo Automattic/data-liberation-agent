@@ -2,8 +2,9 @@
  * Source scripts are stripped by portable export; only registered open roots
  * whose shadow-authored rendering is static are eligible. Slotted light content
  * is carried as the serializer's own copy, so links and controls the source
- * page authored keep their existing contract. Never move live nodes or leak
- * shadow styles into global CSS.
+ * page authored keep their existing contract. Ported shadow nodes keep the
+ * node IDs `assignNodeIds` stamped on their live counterparts, so the box tree
+ * binds them. Never move live nodes or leak shadow styles into global CSS.
  */
 export function portStaticShadowContent(source: Document, snapshot: HTMLElement): () => void {
   // Resolve correspondence before other clone cleanups can remove wrappers.

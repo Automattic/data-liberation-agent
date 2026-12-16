@@ -129,6 +129,22 @@ it.skipIf(process.env.SKIP_BROWSER_TESTS)('exports shadow-stylesheet layout arou
     expect(await copy.locator('row-list a[href]').count()).toBe(3);
     expect(await copy.locator('row-list button').allTextContents()).toEqual(['More']);
     expect(await copy.locator('row-list [data-blocks-engine-node-id]').count()).toBeGreaterThan(0);
+    // Ported shadow nodes carry their live counterparts' identities, so the
+    // saved document still binds to the observed live tree (#2613).
+    const diagnostics = JSON.parse(readFileSync(join(outputDir, 'diagnostics.json'), 'utf8'));
+    expect(diagnostics.discoveryDiagnostics.filter((entry: { code: string }) => entry.code === 'box_tree_unproven')).toEqual([]);
+    expect(await copy.locator('row-list ul[part="list"][data-blocks-engine-node-id]').count()).toBe(1);
+    // The sidecar observes the ported list at every width, not only the capture one.
+    const listId = (await copy.locator('row-list ul[part="list"]').getAttribute('data-blocks-engine-node-id'))!;
+    const overflowId = (await copy.locator('row-list [part="overflow"]').getAttribute('data-blocks-engine-node-id'))!;
+    const hostId = (await copy.locator('row-list').getAttribute('data-blocks-engine-node-id'))!;
+    const tree = JSON.parse(readFileSync(join(outputDir, 'box-tree/homepage.json'), 'utf8'));
+    expect(tree.nodes[hostId].children).toEqual([listId, overflowId]);
+    expect(Object.keys(tree.nodes[listId].viewports).sort()).toEqual(Object.keys(tree.viewports).sort());
+    const manifest = JSON.parse(readFileSync(join(outputDir, 'screenshots/manifest.json'), 'utf8'));
+    const profileDiagnostics = Object.values(manifest.entries as Record<string, { profiles?: Record<string, { diagnostics?: Array<{ code: string }> }> }>)
+      .flatMap(entry => Object.values(entry.profiles ?? {}).flatMap(profile => profile.diagnostics ?? []));
+    expect(profileDiagnostics.filter(entry => entry.code.startsWith('box_tree'))).toEqual([]);
   } finally {
     rmSync(outputDir, { recursive: true, force: true });
   }
