@@ -233,8 +233,16 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 	const sourceRedirect = canonicalEntrypointCandidates.length === 0
 		? redirectAliases.find( ( { url } ) => documentIdentity( url ) === normalizedSourceUrl )
 		: undefined;
-	const entrypointCandidates = sourceRedirect
+	// The target may have been captured under its other spelling (a site that
+	// links `/en` where the redirect ends at `/en/`); as for any address, the
+	// exact entry wins, else the one entry with the same identity.
+	const exactRedirectCandidates = sourceRedirect
 		? capturedEntries.filter( ( { url } ) => documentRequestUrl( url ) === documentRequestUrl( sourceRedirect.target ) )
+		: [];
+	const entrypointCandidates = sourceRedirect
+		? exactRedirectCandidates.length > 0
+			? exactRedirectCandidates
+			: capturedEntries.filter( ( { url } ) => normalizedUrl( url ) === documentIdentity( sourceRedirect.target ) )
 		: canonicalEntrypointCandidates;
 	if ( entrypointCandidates.length !== 1 ) {
 		// A homepage the capture recorded as failed, absent or redirected is not
