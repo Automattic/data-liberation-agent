@@ -17,7 +17,7 @@ describe.skipIf(!!process.env.SKIP_BROWSER_TESTS || !existsSync(chromium.executa
 			response.setHeader('content-type', 'text/html; charset=utf-8');
 			if (path === '/') response.end(STUB);
 			else if (path === '/content') response.end(`<h1>Welcome</h1>${STUB}`);
-			else if (path === '/en/') response.end('<nav><a href="/en/">Home</a> <a href="/en/about/">About</a></nav><h1>Café home</h1>');
+			else if (path === '/en/') response.end('<title>Café Example</title><nav><a href="/en/">Home</a> <a href="/en/about/">About</a></nav><h1>Café home</h1>');
 			else if (path === '/en/about/') response.end('<nav><a href="/en/">Home</a> <a href="/en/about/">About</a></nav><h1>About the café</h1>');
 			else { response.statusCode = 404; response.end('<h1>Not found</h1>'); }
 		});
@@ -37,6 +37,8 @@ describe.skipIf(!!process.env.SKIP_BROWSER_TESTS || !existsSync(chromium.executa
 			const receipt = JSON.parse(readFileSync(join(directory, 'capture-receipt.json'), 'utf8'));
 			expect(receipt.routes.map((route: {url: string}) => route.url).sort()).toEqual([`${origin}/en/`, `${origin}/en/about/`]);
 			expect(readFileSync(join(directory, 'website/index.html'), 'utf8')).toContain('Café home');
+			// The site is named by the page that became the homepage, not the stub.
+			expect(receipt.title).toBe('Café Example');
 			expect(receipt.duplicateRoutes).toEqual([expect.objectContaining({url, canonicalUrl: `${origin}/en/`, path: 'website/index.html'})]);
 			const entry = JSON.parse(readFileSync(join(directory, 'screenshots/manifest.json'), 'utf8')).entries[url];
 			expect(entry.redirectedTo).toBe(`${origin}/en/`);
