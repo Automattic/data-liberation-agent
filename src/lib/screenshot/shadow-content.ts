@@ -1,18 +1,27 @@
 /** Runs in the serializer's browser task, on its existing document clone.
- * Source scripts are stripped by portable export; only registered, static open
- * roots are eligible. Never move live nodes or leak shadow styles into global CSS.
+ * Source scripts are stripped by portable export; only registered open roots
+ * whose shadow-authored rendering is static are eligible. Slotted light content
+ * is carried as the serializer's own copy, so links and controls the source
+ * page authored keep their existing contract. Never move live nodes or leak
+ * shadow styles into global CSS.
  */
 export function portStaticShadowContent(source: Document, snapshot: HTMLElement): () => void {
   // Resolve correspondence before other clone cleanups can remove wrappers.
   const originals = Array.from(source.querySelectorAll('*'));
   const copies = [snapshot, ...snapshot.querySelectorAll('*')];
   const pairs = originals.map((element, index) => [element, copies[index]!] as const);
+  const copyOf = new Map<Node, Element>(pairs);
   const interactive = 'input,select,textarea,button,form,a[href],area[href],iframe,audio,video,details,dialog,[tabindex],[contenteditable]:not([contenteditable="false"]),[role]:not([role="img"]):not([role="presentation"]):not([role="none"])';
-  const isStatic = (element: Element): boolean => {
+  const isInert = (element: Element): boolean => {
     const definition = customElements.get(element.localName);
     if (element.matches(interactive) || (definition as typeof HTMLElement & { formAssociated?: boolean } | undefined)?.formAssociated) return false;
-    if (Array.from(element.attributes).some(attribute => /^on/i.test(attribute.name))) return false;
-    return [...element.children, ...(element.shadowRoot?.children ?? [])].every(isStatic);
+    return !Array.from(element.attributes).some(attribute => /^on/i.test(attribute.name));
+  };
+  // Shadow-authored nodes the copy renders. Fallback content of a slot with
+  // assigned nodes is not rendered; assigned light nodes are the source's own.
+  const isStatic = (element: Element): boolean => {
+    if (element instanceof HTMLSlotElement && element.assignedNodes({ flatten: true }).length) return isInert(element);
+    return isInert(element) && [...element.children, ...(element.shadowRoot?.children ?? [])].every(isStatic);
   };
   // Only shadow-authored declarations need freezing. The surrounding light-DOM
   // cascade remains editable; computed values resolve units and currentColor.
@@ -63,9 +72,18 @@ export function portStaticShadowContent(source: Document, snapshot: HTMLElement)
   const renderedCopy = (node: Node): Node[] => {
     if (!(node instanceof Element)) return [node.cloneNode(true)];
     if (node.matches('style,link[rel="stylesheet"],script')) return [];
+    // Light nodes carry as the serializer's copy; cleanup removals stay removed.
+    const carried = copyOf.get(node);
+    if (carried) return snapshot.contains(carried) ? [carried] : [];
     if (node instanceof HTMLSlotElement) {
       const assigned = node.assignedNodes({ flatten: true });
-      return (assigned.length ? assigned : Array.from(node.childNodes)).flatMap(renderedCopy);
+      const content = (assigned.length ? assigned : Array.from(node.childNodes)).flatMap(renderedCopy);
+      if (getComputedStyle(node).display === 'contents') return content;
+      // A hidden or box-generating slot keeps its own box around its content.
+      const slot = node.cloneNode(false) as Element;
+      freeze(node, slot);
+      slot.append(...content);
+      return [slot];
     }
     const copy = node.cloneNode(false) as Element;
     if (node.shadowRoot) collect(node.shadowRoot);
@@ -79,7 +97,7 @@ export function portStaticShadowContent(source: Document, snapshot: HTMLElement)
       if (!snapshot.contains(copy) || !element.shadowRoot) continue;
       // Unregistered/declarative hosts and controls retain their existing
       // contract. The export carries no source custom-element definitions.
-      if (!customElements.get(element.localName) || !isStatic(element)) continue;
+      if (!customElements.get(element.localName) || !isInert(element) || !Array.from(element.shadowRoot.children).every(isStatic)) continue;
       collect(element.shadowRoot);
       freeze(element, copy);
       copy.replaceChildren(...Array.from(element.shadowRoot.childNodes).flatMap(renderedCopy));
