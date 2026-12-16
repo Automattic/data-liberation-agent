@@ -153,6 +153,7 @@ export interface ViewportScore {
 
 /** Image width may drift by a pixel of rounding; more than this is a freeze. */
 export const IMAGE_TOLERANCE_PX = 2;
+export const IMAGE_SIZE_TOLERANCE_PX = 4;
 
 /**
  * The copy may render this many fewer images than the source at a single
@@ -264,8 +265,9 @@ function identityKeys( image: RenderedImage ): string[] {
  * other's clearly nearest picture. A srcset candidate is the same asset under
  * another filename: the loaded file can change with viewport width while the
  * element still declares both renditions. Within a tier, unique structural
- * roles take precedence; remaining occurrences pair in document (array) order,
- * regardless of size. Geometry measures the result, never chooses a partner.
+ * roles take precedence. Remaining occurrences pair in document order, except
+ * when the URL key has surplus copy occurrences: then a unique size match is
+ * required to choose among candidates. Position never chooses a partner.
  * A copy image is consumed by at most one pair; surplus source images are missing.
  */
 export function matchRenderedImages( source: RenderedImage[], copy: RenderedImage[] ): ImagePair[] {
@@ -283,9 +285,20 @@ export function matchRenderedImages( source: RenderedImage[], copy: RenderedImag
 			const uniqueRole = ( role: string | undefined ) => !! role &&
 				sourceOccurrences.filter( other => other.role === role ).length === 1 &&
 				copyOccurrences.filter( other => other.role === role ).length === 1;
-			// Reserve unique-role partners before the document-order fallback so
-			// an earlier unlabelled occurrence cannot consume a later role's match.
-			const index = uniqueRole( image.role )
+			const hasUniqueRole = uniqueRole( image.role );
+			// Reserve unique-role partners so an earlier unlabelled occurrence
+			// cannot consume a later role's match.
+			if ( identity === 'key' && ! hasUniqueRole && copyOccurrences.length > sourceOccurrences.length ) {
+				const eligible = group.filter( candidate => ! uniqueRole( candidate.role ) );
+				if ( eligible.length <= 1 ) return eligible[0] ?? null;
+				// Agreement on both dimensions also checks shape within rounding.
+				// Leave ties and unrelated sizes for ambiguousRenderedImages to report.
+				const matchingSize = eligible.filter( candidate =>
+					Math.abs( candidate.width - image.width ) <= IMAGE_SIZE_TOLERANCE_PX &&
+					Math.abs( candidate.height - image.height ) <= IMAGE_SIZE_TOLERANCE_PX );
+				return matchingSize.length === 1 ? matchingSize[0]! : null;
+			}
+			const index = hasUniqueRole
 				? group.findIndex( candidate => candidate.role === image.role )
 				: group.findIndex( candidate => ! uniqueRole( candidate.role ) );
 			return index < 0 ? null : group.splice( index, 1 )[0]!;
