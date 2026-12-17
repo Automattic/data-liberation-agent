@@ -5,6 +5,7 @@ import { capturePageHtml } from './page-serialization.js';
 import type { ProfileDiagnostic } from './manifest-queue.js';
 import { INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, markInitialDocument } from './initial-document.js';
 import { sanitizeFrozenHtml } from './freeze.js';
+import { observeViewportWork } from './viewport-work.js';
 import { load } from 'cheerio';
 import { markMemberLoginControls, MEMBER_LOGIN_ATTRIBUTE, MEMBER_LOGIN_CLASS_PREFIX } from '../member-login.js';
 
@@ -65,6 +66,36 @@ describe('capturePageHtml stylesheet serialization', () => {
       expect(await page.evaluate(() => scrollY)).toBe(0);
       // Serialization restores only the clone, not the theme's one-way live state.
       expect(await page.locator('.totop').getAttribute('class')).toBe('totop');
+    } finally {
+      await page.close();
+    }
+  });
+
+  // One browser pass; expected wall time is about a second.
+  it('keeps a fixed overlay class set by a pending load timer that fires during scrolling', async ({ newPage }) => {
+    const page = await newPage();
+    try {
+      await page.addInitScript(observeViewportWork);
+      await page.route('https://load-timer.test/**', route => route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><style>
+          body { min-height: 3000px }
+          #loading { position: fixed; inset: 0 }
+          #loading.is-hidden { visibility: hidden }
+        </style><div id="loading">Please wait</div><script>
+          document.addEventListener('DOMContentLoaded', () => {
+            setTimeout(() => document.querySelector('#loading').classList.add('is-hidden'), 300);
+          });
+        </script>`,
+      }));
+      await page.goto('https://load-timer.test/');
+      // The load's own timer is still pending when the initial pose is marked.
+      expect(await page.locator('#loading').getAttribute('class')).toBeNull();
+      await markInitialDocument(page);
+      await page.evaluate(() => window.scrollTo({ top: 600, behavior: 'instant' }));
+      await page.waitForFunction(() => document.querySelector('#loading')!.classList.contains('is-hidden'));
+      const html = load(await capturePageHtml(page));
+      expect(html('#loading').attr('class')).toBe('is-hidden');
     } finally {
       await page.close();
     }
