@@ -14,6 +14,8 @@ import type { LayoutObservation } from './score.js';
 import { isRouteDrift, navigationDocumentUrl, matchClientErrorShell } from '../screenshot/document-integrity.js';
 import { applyCaptureRemovals } from '../screenshot/apply-removals.js';
 import { installImageReachability, observePageTraffic, settleDocument, waitForImages, type TelemetryRequest } from '../screenshot/page-helpers.js';
+import { closeOpenedFixedSurfaces, INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, reopenFixedSurfaces } from '../screenshot/initial-document.js';
+import { observeViewportWork } from '../screenshot/viewport-work.js';
 import type { CleanupPolicy } from '../source-cleanup.js';
 import { captureFullPageScreenshot, captureViewportScreenshot } from './viewport-screenshot.js';
 import { navigateSourceDocument, storeExternalBoundary, boundaryIdentity, type ExternalBoundary } from '../source-navigation.js';
@@ -22,7 +24,7 @@ import { publicCaptureProfile, replayBrowserIdentity, type CaptureProfile } from
 import { observeViewportEntrances, collectViewportEntranceStartup } from '../viewport-entrances.js';
 import { observeStylesheetLoadErrors, trackStylesheetLoads, unappliedStylesheets } from '../screenshot/stylesheet-load.js';
 import { watchSourceRuntimeErrors } from '../source-readiness.js';
-import { alignSourceMotion, MOTION_ALIGN_TIMEOUT_MS, observeMotionHold, readPaintedTokens, recordedSourceMotion, type SourceMotion } from '../screenshot/motion-hold.js';
+import { alignSourceMotion, MOTION_ALIGN_TIMEOUT_MS, observeMotionHold, readPaintedTokens, recordedSourceMotion, settleTransitions, type SourceMotion } from '../screenshot/motion-hold.js';
 import { FIDELITY_REFERENCE_SCHEMA, REFERENCE_STAGE_SCHEMA } from '../diagnostics/schemas.js';
 import { isSecurityServiceRejection, rejectedNavigationReason } from '../screenshot/navigation-rejection.js';
 import type { DiagnosticCode } from '../diagnostics/codes.js';
@@ -445,6 +447,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 					};
 					let releaseNavigation: (() => Promise<void>) | undefined;
 					let releaseMotion: (() => Promise<void>) | undefined;
+					let releaseSurfaces: (() => Promise<void>) | undefined;
 					let navigationUrl = url;
 					try {
 						if ( identity?.screen && ! browser ) throw new Error( 'Preset screen replay requires a source browser context' );
@@ -536,6 +539,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						referencePage.on( 'crash', rendererCrash );
 						await referencePage.addInitScript( observeViewportEntrances );
 						await referencePage.addInitScript( observeMotionHold );
+						await referencePage.addInitScript( observeViewportWork );
 						let referencePolicy = options.cleanupPolicy ?? cleanupPolicy();
 						if ( url !== 'about:blank' ) {
 							const navigation = options.routeScope || options.initializePage ? await navigateSourceDocument( referencePage, url, { publicUrlsOnly: options.publicUrlsOnly, routeScope: options.routeScope } ) : undefined;
@@ -558,13 +562,22 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// Observation measures computed styles: a sheet still loading (or one
 						// whose request failed) would freeze the unstyled document as the source.
 						await unappliedStylesheets( referencePage, STYLESHEET_READY_TIMEOUT_MS );
+						const closedSurfaces = new Set<string>();
+						const closeOpenedSurfaces = async () => { for ( const surface of await closeOpenedFixedSurfaces( referencePage! ) ) closedSurfaces.add( surface ); };
+						releaseSurfaces = () => reopenFixedSurfaces( referencePage! ).catch( () => {} );
 						const observation = await observePage( referencePage, url, viewport, 0, null, referencePolicy, async () => {
 							await applyCaptureRemovals( referencePage!, { removeSelectors: options.removeSelectors, prepare: options.prepareCapture, ctx: { url, viewport: device } } );
 							// Scrolling and adapter preparation can swap a decoded image's
 							// rendition. Settle that request before measuring the baseline;
 							// the strict check below still rejects failures/timeouts.
 							await waitForImages( referencePage! );
-						}, true, referencePage === page );
+							await closeOpenedSurfaces();
+						}, true, referencePage === page, {
+							// Mark the initial pose where capture marks it, once the document
+							// is stable, so a surface the page opens later freezes as export
+							// restores it. A borrowed capture page keeps capture's own mark.
+							onStable: () => markInitialScrollClasses( referencePage! ),
+						} );
 						// What paints now; rotation between here and the frozen moment counts too.
 						const capturedMotion = recordedSourceMotion( page );
 						const paintedEarlier: string[][] = capturedMotion ? [ await readPaintedTokens( referencePage ) ] : [];
@@ -628,6 +641,13 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// serialized: an autoplaying carousel shows the captured slide (#2007).
 						const motion = await alignSourceMotion( referencePage, capturedMotion, paintedEarlier );
 						releaseMotion = motion.release;
+						// The held page cannot reopen what closes now.
+						const surfacesBefore = closedSurfaces.size;
+						await closeOpenedSurfaces();
+						if ( closedSurfaces.size > surfacesBefore ) await settleTransitions( referencePage );
+						if ( closedSurfaces.size ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...[ ...closedSurfaces ].map( surface => `source surface opened after load closed as exported: ${ surface }` ) ];
+						// The mark's attributes are capture bookkeeping, not source markup.
+						if ( referencePage !== page ) await referencePage.evaluate( attribute => { for ( const node of document.querySelectorAll( `[${ attribute }]` ) ) node.removeAttribute( attribute ); }, INITIAL_SCROLL_CLASS_ATTRIBUTE );
 						if ( motion.disagreement.length ) {
 							entry.readiness.reasons.push( SOURCE_MOTION_DISAGREES );
 							entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], `${ SOURCE_MOTION_DISAGREES } after ${ MOTION_ALIGN_TIMEOUT_MS / 1000 }s: ${ motion.disagreement.slice( 0, 5 ).join( ', ' ) }` ];
@@ -661,6 +681,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						recordRuntimeErrors();
 						stopImageRequests?.();
 						try {
+							await releaseSurfaces?.();
 							await releaseMotion?.();
 							await releaseNavigation?.();
 						} finally {

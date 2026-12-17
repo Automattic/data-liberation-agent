@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, w
 import { join } from 'node:path';
 import { chromium, devices, type BrowserContext, type Page } from 'playwright';
 import { PNG } from 'pngjs';
+import { load } from 'cheerio';
 import { describe, expect, vi } from 'vitest';
 import { captureScreenshots } from '../screenshot/screenshotter.js';
 import { exportWebsiteCapture } from '../capture-export.js';
@@ -1292,6 +1293,49 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( manifest.entries.length ).toBeGreaterThan( 0 );
 			expect( manifest.entries.flatMap( entry => entry.readiness.reasons ).filter( reason => reason.startsWith( 'source runtime error' ) ) ).toEqual( [] );
 		} finally {   rmSync( directory, { recursive: true, force: true } ); }
+	}, 90_000 );
+	// One capture plus three reference cells; expected wall time is about 15 s.
+	it( 'freezes a first-visit prompt a load timer opens after the initial pose closed, as the export keeps it', async ({ serve }) => {
+		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
+		const directory = mkdtempSync( join( parent, 'reference-opened-surface-' ) );
+		// The timer outlasts the initial mark's settle, so capture records the prompt closed.
+		const { origin } = await serve(( _request, response ) => {
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+				body{margin:0;background:#fff}
+				.modal{position:fixed;inset:0;background:rgba(15,23,42,.6);display:flex;align-items:center;justify-content:center}.hidden{display:none}
+			</style><header><h1>Site</h1></header><main><p>Body copy.</p></main>
+			<div id="prompt" class="modal hidden"><div style="background:#fff;padding:24px">Install our app <button aria-label="Close prompt" onclick="dismiss()">&#x2715;</button></div></div>
+			<script>
+				function dismiss() { localStorage.setItem('seen', '1'); document.getElementById('prompt').classList.add('hidden'); }
+				addEventListener('load', () => setTimeout(() => { if (!localStorage.getItem('seen')) document.getElementById('prompt').classList.remove('hidden'); }, 2500));
+			</script>` );
+		});
+		const url = `${ origin }/`;
+		try {
+			// Each reference cell freezes only after its prompt has opened.
+			const collector = createReferenceCollector( directory, url, [ url ], { prepareCapture: async cellPage => {
+				await cellPage.waitForFunction( () => ! document.getElementById( 'prompt' )!.classList.contains( 'hidden' ), undefined, { timeout: 10_000 } );
+			} } );
+			const captured = await captureScreenshots( { urls: [ url ], outputDir: directory, concurrency: 1, settleMs: 0, observeSource: collector.observe } );
+			const receiptPath = exportWebsiteCapture( { outputDir: directory, sourceUrl: url, platform: 'default', summary: { routesDiscovered: 1, routesCaptured: 1, routesSkipped: 0, routesFailed: 0, durationMs: captured.durationMs }, failures: [], discoveryDiagnostics: [] } );
+			const prompt = ( html: string ) => load( html )( '#prompt' ).attr( 'class' );
+			expect( prompt( readFileSync( join( directory, 'website/index.html' ), 'utf8' ) ) ).toBe( 'modal hidden' );
+			const manifest = JSON.parse( readFileSync( collector.finalize( receiptPath ), 'utf8' ) ) as FidelityReference;
+			expect( manifest.entries.map( entry => entry.viewport ).sort( ( a, b ) => a - b ) ).toEqual( [ 390, 768, 1440 ] );
+			for ( const entry of manifest.entries ) {
+				expect( entry.readiness.ready, entry.readiness.reasons.join( ', ' ) ).toBe( true );
+				const document = readReferenceArtifact( directory, entry.document! ).toString();
+				expect( prompt( document ) ).toBe( 'modal hidden' );
+				expect( document ).not.toContain( 'data-blocks-engine-capture' );
+				expect( readFrozenObservation( directory, entry ).observation.textChars ).toBe( 'Site Body copy.'.length );
+				// No dimming backdrop over the page in either frozen screenshot.
+				for ( const artifact of [ entry.screenshot!, entry.fullPageScreenshot! ] ) {
+					const png = PNG.sync.read( readReferenceArtifact( directory, artifact ) );
+					expect( [ ...png.data.subarray( 0, 3 ) ] ).toEqual( [ 255, 255, 255 ] );
+				}
+			}
+		} finally { rmSync( directory, { recursive: true, force: true } ); }
 	}, 90_000 );
 	it( 'freezes each width from a fresh navigation instead of resize-history state', async ({ serve, newContext }) => {
 		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
