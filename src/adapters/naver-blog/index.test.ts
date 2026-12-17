@@ -40,13 +40,19 @@ function fakePage( documents: Record< string, string > ) {
 }
 
 describe( 'Naver Blog adapter', () => {
-	it( 'detects a blog frameset and scopes capture to one blog', () => {
+	it( 'detects a blog frameset and scopes capture to one blog', async () => {
 		expect( findAdapter( 'naver-blog' ) ).toBe( naverBlogAdapter );
 		expect( detectFromDocument( 'https://blog.naver.com/sampleblog/', new Headers(), homeShell ) ).toMatchObject( { platform: 'naver-blog', confidence: 'high' } );
 		expect( detectFromDocument( 'https://blog.naver.com.evil.test/sampleblog/', new Headers(), '' ).platform ).not.toBe( 'naver-blog' );
 		expect( naverBlogAdapter.routeScope!( 'https://blog.naver.com/sampleblog/220000000001' ) ).toEqual( {
 			origin: 'https://blog.naver.com', pathPrefixes: [ '/sampleblog' ], ignoredQueryParams: [ 'fromRss', 'trackingCode' ],
 		} );
+		const entry = naverBlogAdapter.entry!;
+		expect( entry.claims( new URL( 'https://blog.naver.com/sampleblog/' ) ) ).toBe( false );
+		expect( entry.claims( new URL( 'https://blog.naver.com/PostView.naver?blogId=sampleblog&logNo=220000000001' ) ) ).toBe( true );
+		await expect( entry.resolve( 'https://blog.naver.com/PostView.naver?blogId=sampleblog&logNo=220000000001&redirect=Dlog' ) ).resolves.toBe( 'https://blog.naver.com/sampleblog/220000000001' );
+		await expect( entry.resolve( 'https://blog.naver.com/PostList.naver?blogId=sampleblog&categoryNo=4' ) ).resolves.toBe( 'https://blog.naver.com/sampleblog/' );
+		expect( () => naverBlogAdapter.routeScope!( 'https://blog.naver.com/' ) ).toThrow( /one blog's address/ );
 		expect( naverBlogRoute( 'https://blog.naver.com/sampleblog' ) ).toEqual( { blogId: 'sampleblog' } );
 		expect( naverBlogRoute( 'https://blog.naver.com/PostView.naver?blogId=sampleblog&logNo=1' ) ).toBeUndefined();
 		expect( naverBlogRoute( 'https://blog.naver.com/sampleblog/not-a-post' ) ).toBeUndefined();

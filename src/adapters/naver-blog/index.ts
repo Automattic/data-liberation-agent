@@ -3,7 +3,7 @@ import { getSourceResponse } from '../../lib/browser-kit/source-traffic.js';
 import { BROWSER_USER_AGENT } from '../../lib/browser-kit/source-identity.js';
 import { detection } from './detection.js';
 import { discoverNaverBlog } from './discover.js';
-import { naverBlogRoute, naverBlogTemplateIdentity, naverFramedDocument, naverMainFrameUrl } from './document.js';
+import { naverBlogFrameLinkRoute, naverBlogRoute, naverBlogTemplateIdentity, naverFramedDocument, naverMainFrameUrl } from './document.js';
 
 /** Naver answers phones with a script redirect to its separate mobile app, for
  * the shell and the framed document alike; the desktop documents are the blog. */
@@ -16,12 +16,17 @@ async function desktopDocument( page: import('playwright').Page, url: string, ti
 export const naverBlogAdapter: PlatformAdapter = {
 	id: 'naver-blog',
 	detection,
+	// Visitors share the framed view links too; capture starts from the public route.
+	entry: {
+		claims: url => /^blog\.naver\.com$/i.test( url.hostname ) && naverBlogFrameLinkRoute( url ) !== undefined,
+		resolve: async url => naverBlogFrameLinkRoute( new URL( url ) ) ?? url,
+	},
 	// One blog is one site; the origin hosts every other Naver blog too.
 	routeScope: sourceUrl => {
 		const url = new URL( sourceUrl );
 		const route = naverBlogRoute( url.href );
-		// failure-class: programmer — detection only resolves Naver Blog for blog URLs.
-		if ( ! route ) throw new Error( 'Naver Blog capture requires a blog URL' );
+		// failure-class: operational — the Naver Blog host without a blog is not one site.
+		if ( ! route ) throw new Error( 'Naver Blog capture needs one blog\'s address, such as https://blog.naver.com/<blog id>/' );
 		return { origin: url.origin, pathPrefixes: [ `/${ route.blogId }` ], ignoredQueryParams: [ 'fromRss', 'trackingCode' ] };
 	},
 	discover: discoverNaverBlog,

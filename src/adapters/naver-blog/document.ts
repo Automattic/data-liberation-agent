@@ -24,6 +24,15 @@ export function naverBlogUrl( origin: string, route: NaverBlogRoute ): string {
 	return new URL( route.logNo ? `/${ route.blogId }/${ route.logNo }` : `/${ route.blogId }/`, origin ).href;
 }
 
+/** Naver's own framed view link (`/PostView.naver?blogId=…&logNo=…`, `/PostList.naver?blogId=…`) as the public route that shows it. */
+export function naverBlogFrameLinkRoute( url: URL ): string | undefined {
+	if ( ! /^\/Post(?:List|View)\.naver$/.test( url.pathname ) ) return undefined;
+	const blogId = url.searchParams.get( 'blogId' ) ?? '';
+	const logNo = url.searchParams.get( 'logNo' ) ?? '';
+	if ( ! BLOG_ID.test( blogId ) ) return undefined;
+	return naverBlogUrl( url.origin, url.pathname === '/PostView.naver' && LOG_NO.test( logNo ) ? { blogId, logNo } : { blogId } );
+}
+
 /** The blog's name without the platform suffix every Naver Blog title carries. */
 export function naverBlogTitle( title: string ): string {
 	return title.replace( TITLE_SUFFIX, '' ).trim();

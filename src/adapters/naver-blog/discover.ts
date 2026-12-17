@@ -66,7 +66,7 @@ export function naverBlogRoutes( origin: string, entry: NaverBlogRoute, feedPost
 export async function discoverNaverBlog( url: string, _opts: Record< string, unknown > ): Promise< DefaultInventory > {
 	const entry = new URL( url.includes( '://' ) ? url : `https://${ url }` );
 	const route = naverBlogRoute( entry.href );
-	// failure-class: programmer — routeScope rejects a URL without a blog id first.
+	// failure-class: operational — routeScope rejects a URL without a blog id first.
 	if ( ! route ) throw new Error( 'Naver Blog discovery requires a blog URL' );
 	const xml = await fetchFeed( route.blogId );
 	const feed = xml ? parseNaverBlogFeed( xml, entry.origin, route.blogId ) : undefined;
