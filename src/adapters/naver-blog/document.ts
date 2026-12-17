@@ -75,9 +75,10 @@ function publicRoute( href: string, base: string, blogId: string ): string | und
 /**
  * The framed list or post view as the page of its public route: resources keep
  * the frame's base, links to the blog's own posts and home use public routes,
- * and the title drops the platform suffix.
+ * and the title drops the platform suffix. The home passes its shell's title:
+ * the framed list's own title leads with the category it shows.
  */
-export function naverFramedDocument( html: string, frameUrl: string, blogId: string ): string {
+export function naverFramedDocument( html: string, frameUrl: string, blogId: string, shellTitle?: string ): string {
 	const $ = load( html );
 	$( 'a[href]' ).each( ( _index, element ) => {
 		const link = $( element );
@@ -85,7 +86,8 @@ export function naverFramedDocument( html: string, frameUrl: string, blogId: str
 		if ( route ) link.attr( 'href', route );
 	} );
 	const title = $( 'title' ).first();
-	if ( title.length ) title.text( naverBlogTitle( title.text() ) );
+	const name = naverBlogTitle( shellTitle ?? '' );
+	if ( title.length ) title.text( name || naverBlogTitle( title.text() ) );
 	if ( ! $( 'base[href]' ).length ) $( 'head' ).prepend( $( '<base>' ).attr( 'href', frameUrl ) );
 	return $.html();
 }

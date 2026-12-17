@@ -1,6 +1,6 @@
 import { load } from 'cheerio';
 import type { Page } from 'playwright';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { detectFromDocument } from '../../lib/detect-platform/detect-platform.js';
 import { BROWSER_USER_AGENT } from '../../lib/browser-kit/source-identity.js';
 import { findAdapter } from '../index.js';
@@ -24,12 +24,13 @@ const postList = `<!DOCTYPE html><html><head><title>전체글, 샘플 블로그 
 const postView = `<!DOCTYPE html><html><head><title>첫 글 First post : 네이버 블로그</title></head><body>
 <div class="se-main-container"><p>본문 Post body text.</p></div></body></html>`;
 
-function fakePage( documents: Record< string, string > ) {
+function fakePage( documents: Record< string, string | ( () => string ) > ) {
 	const requests: Array< { url: string; userAgent?: string } > = [];
 	const context = { request: { get: async ( url: string, options: { headers?: Record< string, string > } ) => {
 		const userAgent = options.headers?.[ 'user-agent' ];
 		requests.push( { url, userAgent } );
-		const body = userAgent === BROWSER_USER_AGENT ? documents[ url ] : phoneShell;
+		const document = documents[ url ];
+		const body = userAgent === BROWSER_USER_AGENT ? typeof document === 'function' ? document() : document : phoneShell;
 		return {
 			ok: () => body !== undefined, status: () => body === undefined ? 404 : 200,
 			headers: () => ( { 'content-type': 'text/html;charset=UTF-8' } ), headersArray: () => [],
@@ -77,7 +78,8 @@ describe( 'Naver Blog adapter', () => {
 		const $home = load( home!.html );
 		expect( $home( '#postListBody' ).text() ).toBe( '목록 본문 List body' );
 		expect( $home( 'iframe#mainFrame' ).length ).toBe( 0 );
-		expect( $home( 'title' ).text() ).toBe( '전체글, 샘플 블로그 Sample' );
+		// The list's title leads with its category; the home is named after the blog.
+		expect( $home( 'title' ).text() ).toBe( '샘플 블로그 Sample' );
 		expect( $home( 'base' ).attr( 'href' ) ).toMatch( /^https:\/\/blog\.naver\.com\/PostList\.naver\?blogId=sampleblog&/ );
 		expect( $home( '#blog-title-anchor' ).attr( 'href' ) ).toBe( 'https://blog.naver.com/sampleblog/' );
 		expect( $home( 'a.post' ).attr( 'href' ) ).toBe( 'https://blog.naver.com/sampleblog/220000000001' );
@@ -95,6 +97,25 @@ describe( 'Naver Blog adapter', () => {
 		expect( await loadDocument( page, 'https://blog.naver.com/otherblog/', 30_000 ) ).toBeUndefined();
 	} );
 
+	it( 'serves one route the same bytes on every load, though Naver renders each request anew', async () => {
+		let render = 0;
+		const frame = '/PostView.naver?blogId=stableblog&logNo=220000000001';
+		const { page, requests } = fakePage( {
+			'https://blog.naver.com/stableblog/220000000001': shell( frame ),
+			[ `https://blog.naver.com${ frame }` ]: () => postView.replace( '</body>', `<script>var pageId = "${ ++render }";</script></body>` ),
+		} );
+		const loadDocument = naverBlogAdapter.liberation!.loadDocument!;
+		// The desktop and phone profiles of one route load concurrently.
+		const [ desktop, phone ] = await Promise.all( [ 1, 2 ].map( () => loadDocument( page, 'https://blog.naver.com/stableblog/220000000001', 30_000 ) ) );
+		expect( desktop!.html ).toContain( 'var pageId = "1"' );
+		expect( phone!.html ).toBe( desktop!.html );
+		expect( requests ).toHaveLength( 2 );
+		// Later, a reload (such as a recovery) fetches the view again.
+		vi.useFakeTimers( { now: Date.now() + 61_000, toFake: [ 'Date' ] } );
+		try {
+			expect( ( await loadDocument( page, 'https://blog.naver.com/stableblog/220000000001', 30_000 ) )!.html ).toContain( 'var pageId = "2"' );
+		} finally { vi.useRealTimers(); }
+	} );
 	it( 'keeps an authored base', () => {
 		expect( naverFramedDocument( '<html><head><base href="https://blog.naver.com/"></head><body></body></html>', 'https://blog.naver.com/PostList.naver?blogId=sampleblog', 'sampleblog' ) )
 			.toBe( '<html><head><base href="https://blog.naver.com/"></head><body></body></html>' );
