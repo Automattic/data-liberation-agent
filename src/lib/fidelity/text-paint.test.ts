@@ -40,6 +40,18 @@ describe.skipIf( skipped )( 'rendered text range visibility', () => {
 		}
 	}, 60_000 );
 
+	it( 'counts details panel text and typography only when open', async ({ newPage }) => {
+		const width = 390;
+		const page = await newPage( { viewport: { width, height: 900 } } );
+		for ( const open of [ false, true ] ) {
+			await page.setContent( `<p>Visible</p><details${ open ? ' open' : '' }><summary>Share</summary><ul><li>Facebook</li><li>Email</li></ul></details>` );
+			const observation = await observePage( page, page.url(), width, 0, null, undefined, undefined, true, true );
+			const expected = open ? [ 'Visible', 'Share', 'Facebook', 'Email' ] : [ 'Visible', 'Share' ];
+			expect( observation.textChars ).toBe( expected.join( ' ' ).length );
+			expect( observation.typography?.map( run => run.key ) ).toEqual( expected );
+		}
+	}, 30_000 );
+
 	it( 'counts text below the fold inside a pinned device-document wrapper', async ({ newPage }) => {
 
 		const page = await newPage( { viewport: { width: 390, height: 900 } } );

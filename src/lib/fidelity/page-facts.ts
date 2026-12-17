@@ -5,7 +5,9 @@
 // imported values or outer bindings. They read only what has to be read
 // from the live document — geometry, computed style, painted text ranges and
 // control labels, font checks, fetched bytes, scroll and click responses — and
-// return plain facts. Every decision over those facts is in measure-decisions.ts.
+// return plain facts. Text paint checks use browser visibility as well as
+// geometry: a closed details panel can have layout rects without painting.
+// Every decision over these facts is in measure-decisions.ts.
 //
 import type {
 	AnimationFact,
@@ -146,6 +148,7 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		const isDocumentRootBox = ( element: Element ) => element === document.body || element === document.documentElement
 			|| element.hasAttribute( 'data-blocks-engine-capture-document-scope' );
 		const paintedTextRects = ( source: Range | Element, parent: Element, collapsedWhitespace = false ) => {
+			if ( ! parent.checkVisibility() ) return [];
 			const style = paintStyle( parent );
 			if ( Number.parseFloat( style.fontSize ) === 0 || [ 'hidden', 'collapse' ].includes( style.visibility ) ) return [];
 			const ranges = [ ...source.getClientRects() ];
