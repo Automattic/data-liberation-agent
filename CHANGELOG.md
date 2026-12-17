@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.51.17] - 2026-12-17
+
+### Fixed
+- freeze a surface the page opens after the initial pose closed, as export keeps it
+
 ## [0.51.16] - 2026-12-17
 
 ### Fixed
