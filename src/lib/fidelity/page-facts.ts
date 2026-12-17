@@ -7,6 +7,8 @@
 // control labels, font checks, fetched bytes, scroll and click responses — and
 // return plain facts. Text paint checks use browser visibility as well as
 // geometry: a closed details panel can have layout rects without painting.
+// Text hidden by closed details is omitted from the innerText search stream,
+// unlike text that is present in innerText but clipped by CSS.
 // Every decision over these facts is in measure-decisions.ts.
 //
 import type {
@@ -305,10 +307,12 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 			if ( select && closedSelect( select ) ) continue;
 			const value = candidateText.textContent ?? '';
 			if ( ! value.trim() || candidateText.parentElement?.closest( 'script,style,noscript,template' ) ) continue;
+			const parent = candidateText.parentElement;
+			// Closed details text can have rects but no innerText entry. Don't
+			// let it match a later visible occurrence in the ordered search.
+			if ( ! parent || ! parent.checkVisibility() || getComputedStyle( parent ).visibility === 'hidden' ) continue;
 			const range = document.createRange(); range.selectNodeContents( candidateText );
 			if ( ! range.getClientRects().length ) continue;
-			const parent = candidateText.parentElement;
-			if ( ! parent || getComputedStyle( parent ).visibility === 'hidden' ) continue;
 			const painted = paintedTextRects( range, parent ).length > 0;
 			// innerText reports the case text-transform renders, so a node must
 			// be found in that case; capitalization follows the browser's own

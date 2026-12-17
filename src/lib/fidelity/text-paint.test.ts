@@ -44,9 +44,13 @@ describe.skipIf( skipped )( 'rendered text range visibility', () => {
 		const width = 390;
 		const page = await newPage( { viewport: { width, height: 900 } } );
 		for ( const open of [ false, true ] ) {
-			await page.setContent( `<p>Visible</p><details${ open ? ' open' : '' }><summary>Share</summary><ul><li>Facebook</li><li>Email</li></ul></details>` );
+			// The closed panel's Email is absent from innerText. Matching it to the
+			// visible label would skip over the clipped Post title in the search.
+			await page.setContent( `<details${ open ? ' open' : '' }><summary>Share</summary><ul><li>Facebook</li><li>Email</li></ul></details>
+				<a>Read more<span style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)">: Post title</span></a>
+				<p><label>Email</label></p>` );
 			const observation = await observePage( page, page.url(), width, 0, null, undefined, undefined, true, true );
-			const expected = open ? [ 'Visible', 'Share', 'Facebook', 'Email' ] : [ 'Visible', 'Share' ];
+			const expected = open ? [ 'Share', 'Facebook', 'Email', 'Read more', 'Email' ] : [ 'Share', 'Read more', 'Email' ];
 			expect( observation.textChars ).toBe( expected.join( ' ' ).length );
 			expect( observation.typography?.map( run => run.key ) ).toEqual( expected );
 		}
