@@ -31,6 +31,12 @@ export interface ViewportWork {
 	pending(): number;
 	/** Sleep without being counted as viewport work. */
 	sleep( ms: number ): Promise< void >;
+	/**
+	 * Wait, at most `maxMs`, for the short timeouts the document scheduled
+	 * outside viewport work (load work such as a loader hiding itself) and the
+	 * ones they schedule in turn. Resolves whether they all ran.
+	 */
+	settleDocumentWork( maxMs: number ): Promise< boolean >;
 }
 
 export function observeViewportWork(): void {
@@ -52,9 +58,35 @@ export function observeViewportWork(): void {
 	const intervals = new Map<number, number>();
 	// 0 outside viewport work; otherwise the generation of what is running.
 	let generation = 0;
+	// Short timeouts scheduled outside viewport work: the document's own work.
+	// Only a settle waits for them, and only for those pending when it began
+	// and their descendants, so a poller started later cannot hold it.
+	const documentPending = new Set< number >();
+	let documentGeneration = 0;
+	let settling: Set< number > | null = null;
+	let runningSettled = false;
 	scope.setTimeout = function ( handler, delay, ...args ) {
-		if ( generation === 0 || typeof handler !== 'function' || ! ( ( Number( delay ) || 0 ) <= MAX_DELAY_MS ) ) {
+		if ( typeof handler !== 'function' || ! ( ( Number( delay ) || 0 ) <= MAX_DELAY_MS ) ) {
 			return nativeSet.call( window, handler, delay, ...args );
+		}
+		if ( generation === 0 ) {
+			if ( documentGeneration >= MAX_GENERATIONS ) return nativeSet.call( window, handler, delay, ...args );
+			const next = documentGeneration + 1;
+			const id: number = nativeSet.call( window, function ( this: unknown, ...callArgs: unknown[] ) {
+				documentPending.delete( id );
+				const settled = settling?.delete( id ) ?? false;
+				const previous = [ documentGeneration, runningSettled ] as const;
+				documentGeneration = next;
+				runningSettled = settled;
+				try {
+					return ( handler as ( ...values: unknown[] ) => unknown ).apply( this, callArgs );
+				} finally {
+					[ documentGeneration, runningSettled ] = previous;
+				}
+			}, delay, ...args );
+			documentPending.add( id );
+			if ( runningSettled ) settling?.add( id );
+			return id;
 		}
 		const next = generation >= MAX_GENERATIONS ? 0 : generation + 1;
 		const id: number = nativeSet.call( window, function ( this: unknown, ...callArgs: unknown[] ) {
@@ -78,12 +110,12 @@ export function observeViewportWork(): void {
 		return id;
 	};
 	scope.clearTimeout = function ( id ) {
-		if ( id !== undefined ) { pending.delete( id ); intervals.delete( id ); }
+		if ( id !== undefined ) { pending.delete( id ); intervals.delete( id ); documentPending.delete( id ); settling?.delete( id ); }
 		return nativeClear.call( window, id );
 	};
 	// Timeout and interval ids share one pool; either clear cancels a timeout.
 	scope.clearInterval = function ( id ) {
-		if ( id !== undefined ) { pending.delete( id ); intervals.delete( id ); }
+		if ( id !== undefined ) { pending.delete( id ); intervals.delete( id ); documentPending.delete( id ); settling?.delete( id ); }
 		return nativeClearInterval.call( window, id );
 	};
 	const sleep = ( ms: number ) => new Promise< void >( resolve => { nativeSet.call( window, resolve, ms ); } );
@@ -103,6 +135,13 @@ export function observeViewportWork(): void {
 			return pending.size + intervals.size;
 		},
 		sleep,
+		async settleDocumentWork( maxMs ) {
+			const waiting = settling = new Set( documentPending );
+			const deadline = performance.now() + maxMs;
+			while ( waiting.size && performance.now() < deadline ) await sleep( Math.min( 20, deadline - performance.now() ) );
+			if ( settling === waiting ) settling = null;
+			return waiting.size === 0;
+		},
 	};
 	Object.defineProperty( window, key, { configurable: true, value: work } );
 }

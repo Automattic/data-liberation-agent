@@ -6,6 +6,7 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import { isStackingArtifact } from './document-integrity.js';
 import { RUNTIME_SHEET_PRUNED_ATTRIBUTE } from './fluid-runtime-sheets.js';
 import { WIDTH_CLASSES_ATTRIBUTE, projectViewportClassRules } from './viewport-class-states.js';
+import { VIEWPORT_WORK_KEY, type ViewportWork } from './viewport-work.js';
 
 const NODE = 'data-blocks-engine-capture-initial-node';
 export const RUNTIME_STATE_CLASSES = 'data-blocks-engine-capture-runtime-state-classes';
@@ -22,10 +23,16 @@ interface InitialAnchoredChrome { width: number; elements: WeakSet<Element> }
 
 type InitialClassState = { __dlaInitialScrollBody?: HTMLElement; __dlaInitialClasses?: WeakMap<Element, string | null>; __dlaInitialAnchoredChrome?: InitialAnchoredChrome };
 
+/**
+ * Bounds the wait for load work still pending at the mark: a timeout the
+ * document scheduled while loading is no longer than viewport work's 1 s.
+ */
+const DOCUMENT_WORK_SETTLE_MS = 1_000;
+
 /** Record before any scrolling; subsequent initial-document marking must not overwrite it. */
 export async function markInitialScrollClasses(page: Page): Promise<void> {
 	await ensurePageHelpers(page);
-	await page.evaluate(attribute => {
+	await page.evaluate(async ({ attribute, workKey, settleMs }) => {
 		// The baseline and fluid passes both mark the document. Scan once per
 		// body, even when no positioned elements exist; later scroll poses are
 		// not initial evidence. Keeping this sentinel off-DOM also leaves
@@ -33,6 +40,10 @@ export async function markInitialScrollClasses(page: Page): Promise<void> {
 		const state = window as unknown as InitialClassState;
 		if (state.__dlaInitialScrollBody === document.body) return;
 		state.__dlaInitialScrollBody = document.body;
+		// A load timer still pending (a loader hiding itself) belongs to the
+		// initial pose. Left to fire during the sweep, its class change would be
+		// restored away as if scrolling had made it.
+		await (window as unknown as Record<symbol, ViewportWork | undefined>)[Symbol.for(workKey)]?.settleDocumentWork(settleMs);
 		const classes = state.__dlaInitialClasses = new WeakMap();
 		const anchored = new WeakSet<Element>();
 		const chrome = (state.__dlaInitialAnchoredChrome = { width: window.innerWidth, elements: new WeakSet() }).elements;
@@ -49,7 +60,7 @@ export async function markInitialScrollClasses(page: Page): Promise<void> {
 			}
 			if (!node.hasAttribute(attribute) && fixed) node.setAttribute(attribute, JSON.stringify(initial));
 		}
-	}, INITIAL_SCROLL_CLASS_ATTRIBUTE);
+	}, { attribute: INITIAL_SCROLL_CLASS_ATTRIBUTE, workKey: VIEWPORT_WORK_KEY, settleMs: DOCUMENT_WORK_SETTLE_MS });
 }
 
 /**

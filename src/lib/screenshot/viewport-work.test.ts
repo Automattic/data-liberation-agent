@@ -43,6 +43,24 @@ describe( 'fluid rest ends on viewport work evidence', () => {
 		await page.close();
 	} );
 
+	it( 'settles document timeouts pending at the call, not ones started later or perpetual pollers', async ({ newPage }) => {
+		const page = await newPage();
+		await page.evaluate( observeViewportWork );
+		expect( await page.evaluate( async key => {
+			const work = ( window as unknown as Record<symbol, ViewportWork> )[ Symbol.for( key ) ]!;
+			const ran: string[] = [];
+			setTimeout( () => setTimeout( () => ran.push( 'descendant' ), 50 ), 100 );
+			const poll = () => { ran.push( 'poll' ); setTimeout( poll, 20 ); };
+			setTimeout( poll, 20 );
+			const started = performance.now();
+			const settling = work.settleDocumentWork( 1000 );
+			setTimeout( () => ran.push( 'later' ), 900 );
+			const settled = await settling;
+			return { settled, descendant: ran.includes( 'descendant' ), later: ran.includes( 'later' ), fast: performance.now() - started < 500 };
+		}, VIEWPORT_WORK_KEY ) ).toEqual( { settled: true, descendant: true, later: false, fast: true } );
+		await page.close();
+	} );
+
 	it( 'waits for a 400 ms debounced resize handler before sampling', async ({ browser, newPage }) => {
 		// Like a bundled debounce utility, the source keeps its own timer reference.
 		const page = await served({ newPage },  browser, `<div id="box" style="width:720px;height:40px">Neutral text</div>
