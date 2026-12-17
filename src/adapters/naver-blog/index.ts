@@ -2,6 +2,7 @@ import { load } from 'cheerio';
 import type { PlatformAdapter } from '../../types.js';
 import { getSourceResponse } from '../../lib/browser-kit/source-traffic.js';
 import { BROWSER_USER_AGENT } from '../../lib/browser-kit/source-identity.js';
+import { naverBlogCleanupRules } from './cleanup.js';
 import { detection } from './detection.js';
 import { discoverNaverBlog } from './discover.js';
 import { naverBlogFrameLinkRoute, naverBlogRoute, naverBlogTemplateIdentity, naverFramedDocument, naverMainFrameUrl, type NaverBlogRoute } from './document.js';
@@ -68,6 +69,7 @@ export const naverBlogAdapter: PlatformAdapter = {
 	discover: discoverNaverBlog,
 	templateIdentity: naverBlogTemplateIdentity,
 	liberation: {
+		cleanupRules: naverBlogCleanupRules,
 		// The public URL serves a frameset shell; its main frame is the page
 		// visitors read. Serve that document under the public route, to every
 		// capture identity.
