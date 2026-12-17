@@ -5,6 +5,7 @@ import * as cheerio from 'cheerio';
 import type { AnyNode, Element as TagElement } from 'domhandler';
 import type { Page } from 'playwright';
 import { normalizeRetainedDocument } from './retained-document.js';
+import { portStaticShadowContent } from './shadow-content.js';
 import { BOX_TREE_SCHEMA } from '../diagnostics/schemas.js';
 import { scriptlessHash } from './scriptless-hash.js';
 import { RULE_MATCH_BUDGET, observeRuleMatches } from './rule-match-facts.js';
@@ -114,7 +115,15 @@ export function observeBoxTree(snapshot: Element, properties: readonly string[],
 		};
 	}
 	const retained = [snapshot, ...snapshot.querySelectorAll('*')].filter(element => !owned(element));
-	const live = new Map(Array.from(document.querySelectorAll('*'), element => [element.getAttribute(attribute), element]));
+	// Ported open-shadow content carries its live shadow counterparts' IDs.
+	const live = new Map<string | null, Element>();
+	const index = (root: Document | ShadowRoot) => {
+		for (const element of root.querySelectorAll('*')) {
+			live.set(element.getAttribute(attribute), element);
+			if (element.shadowRoot) index(element.shadowRoot);
+		}
+	};
+	index(document);
 	const nodes: BoxTree['nodes'] = {};
 	if (retained.length > 100_000) return { mismatch: { kind: 'oversized', path: snapshot.localName, detail: `${retained.length} elements` } };
 	for (const saved of retained) {
@@ -290,11 +299,13 @@ export async function captureBoxTree(page: Page, html: string, viewports: BoxTre
 			if (name === initial?.name) continue;
 			await page.setViewportSize(size);
 			await page.evaluate(settleResize, RESIZE_SETTLE);
-			const readObservation = () => page.evaluate(({ attribute, properties, topology, html, observerSource, normalizeDocumentSource, ruleMatcherSource, selectorPlanSource, ruleBudget }) => {
+			const readObservation = () => page.evaluate(({ attribute, properties, topology, html, observerSource, normalizeDocumentSource, shadowPortSource, ruleMatcherSource, selectorPlanSource, ruleBudget }) => {
 				// A visitor loading at this width sees the end state, not a resize transition mid-flight.
 				for (const animation of document.getAnimations()) if (animation instanceof CSSTransition) animation.finish();
 				// Compare retained topology on a clone; geometry still comes from the live source.
-				const retained = document.documentElement.cloneNode(true) as Element;
+				// Retain the same flattened shadow content the serializer saved.
+				const retained = document.documentElement.cloneNode(true) as HTMLElement;
+				(new Function(`return (${shadowPortSource})`)() as typeof portStaticShadowContent)(document, retained)();
 				(new Function(`return (${normalizeDocumentSource})`)() as typeof normalizeRetainedDocument)(retained);
 				const live = new Map([retained, ...retained.querySelectorAll('*')].map(element => [element.getAttribute(attribute), element]));
 				for (const [id, expected] of Object.entries(topology)) {
@@ -313,7 +324,7 @@ export async function captureBoxTree(page: Page, html: string, viewports: BoxTre
 				const plan = new Function(`return (${selectorPlanSource})`)() as typeof selectorMatchPlan;
 				const observed = observe(new DOMParser().parseFromString(html, 'text/html').documentElement, properties, attribute, ids => matchRules(attribute, ids, plan, ruleBudget));
 				return 'mismatch' in observed ? observed : { observations: Object.fromEntries(Object.entries(observed.nodes).map(([id, node]) => [id, node.viewports.capture])), rules: observed.rules };
-			}, { attribute: NODE_ID_ATTRIBUTE, properties: BOX_TREE_STYLES, topology, html, observerSource: observeBoxTree.toString(), normalizeDocumentSource: normalizeRetainedDocument.toString(),
+			}, { attribute: NODE_ID_ATTRIBUTE, properties: BOX_TREE_STYLES, topology, html, observerSource: observeBoxTree.toString(), normalizeDocumentSource: normalizeRetainedDocument.toString(), shadowPortSource: portStaticShadowContent.toString(),
 				ruleMatcherSource: observeRuleMatches.toString(), selectorPlanSource: selectorMatchPlan.toString(), ruleBudget: RULE_MATCH_BUDGET });
 			let reading = await readObservation();
 			if (reading && 'mismatch' in reading && reading.mismatch.kind === 'stylesheet') {
@@ -399,7 +410,16 @@ export function finalizeBoxTreeHashes(outputDir: string): void {
  * stamp is never saved without an identity.
  */
 export function assignNodeIds(root: Document, attribute: string): void {
-	const elements = Array.from(root.querySelectorAll('*'));
+	// Open shadow nodes are stamped too: static shadow content ports into the
+	// saved copy with its live counterparts' IDs (see shadow-content.ts).
+	const elements: Element[] = [];
+	const collect = (scope: Document | ShadowRoot) => {
+		for (const element of scope.querySelectorAll('*')) {
+			elements.push(element);
+			if (element.shadowRoot) collect(element.shadowRoot);
+		}
+	};
+	collect(root);
 	const used = new Set<string>();
 	let next = 0;
 	for (const element of elements) {
