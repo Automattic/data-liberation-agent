@@ -336,7 +336,12 @@ export async function observePage(
 	captureSession = false,
 	/** Skip scroll probes for frozen baseline observations; drift observations keep them enabled. */
 	skipScrollProbe = false,
-	measurement: { runtimeEmoji?: RuntimeEmojiHooks; navigate?: boolean } = {}
+	measurement: {
+		runtimeEmoji?: RuntimeEmojiHooks;
+		navigate?: boolean;
+		/** Runs once the document is stable, before cleanup and overlay dismissal: where capture marks the initial pose. */
+		onStable?: () => Promise<void>;
+	} = {}
 ): Promise< LayoutObservation > {
 	const requests: Array<{ url: string; image: boolean }> = [];
 	// A cross-origin <iframe> (a map or video embed) is the embedding page's
@@ -368,6 +373,7 @@ export async function observePage(
 			if ( cleanup && ! localOrigin ) cleanup = cleanupPolicyForResponse( cleanup, response, await Promise.resolve().then( () => response?.text() ).catch( () => undefined ) ?? '' );
 		}
 		await waitForStable( page );
+		await measurement.onStable?.();
 		// settleMs bounds readiness rather than fixing a sleep: a document whose
 		// DOM and finite animations are already quiet is observed immediately,
 		// while a source still mutating keeps the full budget.

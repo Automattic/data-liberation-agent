@@ -63,6 +63,50 @@ export async function markInitialScrollClasses(page: Page): Promise<void> {
 	}, { attribute: INITIAL_SCROLL_CLASS_ATTRIBUTE, workKey: VIEWPORT_WORK_KEY, settleMs: DOCUMENT_WORK_SETTLE_MS });
 }
 
+type OpenedSurfaceState = InitialClassState & { __dlaOpenedSurfaces?: Map<Element, string | null> };
+
+/**
+ * Show the resting pose serialization records. Serialization gives every
+ * element that was fixed at the initial mark its marked classes back, so a
+ * fixed surface the page opened by itself afterwards (a first-visit prompt on
+ * a load timer) is exported closed. Close it the same way here, on the live
+ * page, for evidence frozen from that page. Only surfaces hidden at the mark
+ * and shown now are closed: one visible at the mark keeps its current pose.
+ * Returns the closed surfaces' ids or tags; `reopenFixedSurfaces` undoes it.
+ */
+export async function closeOpenedFixedSurfaces(page: Page): Promise<string[]> {
+	await ensurePageHelpers(page);
+	return page.evaluate(attribute => {
+		const state = window as unknown as OpenedSurfaceState;
+		const anchored = state.__dlaInitialAnchoredChrome;
+		if (!anchored || anchored.width !== window.innerWidth) return [];
+		const opened = state.__dlaOpenedSurfaces ??= new Map();
+		const closed: string[] = [];
+		for (const node of document.querySelectorAll(`[${attribute}]`)) {
+			const initial = JSON.parse(node.getAttribute(attribute)!) as string | null;
+			if (initial === node.getAttribute('class') || anchored.elements.has(node)) continue;
+			if (!window.__dlaPage.visible(node, { opacity: 'ancestors', geometry: 'viewport-overlap' })) continue;
+			if (!opened.has(node)) opened.set(node, node.getAttribute('class'));
+			if (initial === null) node.removeAttribute('class');
+			else node.setAttribute('class', initial);
+			closed.push(node.id ? `#${node.id}` : node.tagName.toLowerCase());
+		}
+		return closed;
+	}, INITIAL_SCROLL_CLASS_ATTRIBUTE);
+}
+
+/** Give surfaces `closeOpenedFixedSurfaces` closed their opened classes back. */
+export async function reopenFixedSurfaces(page: Page): Promise<void> {
+	await page.evaluate(() => {
+		const state = window as unknown as OpenedSurfaceState;
+		for (const [node, classes] of state.__dlaOpenedSurfaces ?? []) {
+			if (classes === null) node.removeAttribute('class');
+			else node.setAttribute('class', classes);
+		}
+		delete state.__dlaOpenedSurfaces;
+	});
+}
+
 /**
  * Compare same-node poses before capture's temporary class writes. Classes
  * capture adds itself (`data-blocks-engine-capture-*` markers, such as a
