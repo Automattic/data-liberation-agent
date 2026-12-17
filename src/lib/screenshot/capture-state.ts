@@ -11,14 +11,17 @@ import { settleDocument } from './page-helpers.js';
  * never runs that script: a finished one that holds its end pose by fill has
  * that pose committed to inline style, the only place serialization reads it
  * (#1466). Native scroll and view timelines are not clocks and belong to the
- * native-timeline capture. Runs in the page.
+ * native-timeline capture. With `holdPerpetual` false, perpetual motion keeps
+ * running (the fidelity reference excludes it on its own terms). Runs in the
+ * page.
  */
-export function finishDocumentAnimations(): void {
+export function finishDocumentAnimations(holdPerpetual: boolean | void = true): void {
 	for (const animation of document.getAnimations()) {
 		const effect = animation.effect;
 		if (animation.timeline !== document.timeline || !effect) continue;
 		try {
 			if (Number.isFinite(Number(effect.getComputedTiming().endTime))) animation.finish();
+			else if (!holdPerpetual) continue;
 			else { animation.pause(); animation.currentTime = 0; }
 		} catch { /* an effect without a resolvable timing has no clock to set */ }
 		if (animation instanceof CSSAnimation || animation instanceof CSSTransition || !(effect instanceof KeyframeEffect)) continue;

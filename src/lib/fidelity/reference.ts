@@ -22,6 +22,7 @@ import { publicCaptureProfile, replayBrowserIdentity, type CaptureProfile } from
 import { observeViewportEntrances, collectViewportEntranceStartup } from '../viewport-entrances.js';
 import { observeStylesheetLoadErrors, trackStylesheetLoads, unappliedStylesheets } from '../screenshot/stylesheet-load.js';
 import { watchSourceRuntimeErrors } from '../source-readiness.js';
+import { finishDocumentAnimations } from '../screenshot/capture-state.js';
 import { alignSourceMotion, MOTION_ALIGN_TIMEOUT_MS, observeMotionHold, readPaintedTokens, recordedSourceMotion, type SourceMotion } from '../screenshot/motion-hold.js';
 import { FIDELITY_REFERENCE_SCHEMA, REFERENCE_STAGE_SCHEMA } from '../diagnostics/schemas.js';
 import { isSecurityServiceRejection, rejectedNavigationReason } from '../screenshot/navigation-rejection.js';
@@ -621,6 +622,9 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						entry.viewportMeta = await referencePage.evaluate( () => document.querySelector( 'meta[name="viewport"]' )?.getAttribute( 'content' ) ?? undefined );
 						if ( stopped ) return entry;
 						entry.observation = freeze( `${ stem }.json`, JSON.stringify( observation ) );
+						// A long finite entrance (a slow hero zoom) has a known end pose;
+						// hold it there rather than wait out its clock.
+						await referencePage.evaluate( finishDocumentAnimations, false );
 						const stability = await settleDocument( referencePage, 'reference-admission', { quietMs: 500, timeoutMs: 5_000, animations: true } );
 						if ( stability.reason !== 'quiet' ) entry.readiness.reasons.push( 'source document did not settle' );
 						if ( stability.excludedMotion?.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...stability.excludedMotion.map( selector => `source perpetual motion excluded: ${ selector }` ) ];
