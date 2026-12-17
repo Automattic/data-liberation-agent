@@ -93,9 +93,10 @@ export async function governSourceContext(context: BrowserContext, governors: So
       // Stateful flags must not make alternate requests escape the policy.
       return new RegExp(pattern.source, pattern.flags).test(url.pathname);
     });
-    if (!matches) return route.fallback();
+    // Closing the page or context mid-request already handled this route.
+    if (!matches) return route.fallback().catch(() => {});
     governors.forOrigin(sourceUrl).attributeRequest({ ...attribution(context, request), outcome: 'blocked:telemetry' });
-    await route.abort('blockedbyclient');
+    await route.abort('blockedbyclient').catch(() => {});
   });
 }
 
