@@ -24,7 +24,9 @@ export function scopedRouteKey( url: string, scope?: SiteRouteScope ): string {
 	// A `name=value` entry drops the parameter only when it carries that value.
 	for ( const entry of ignored ) {
 		const split = entry.indexOf( '=' );
-		if ( split > 0 ) parsed.searchParams.delete( entry.slice( 0, split ), entry.slice( split + 1 ) );
+		const name = entry.slice( 0, split ), value = entry.slice( split + 1 );
+		// Deleting re-serializes the query, so only touch URLs that carry the pair.
+		if ( split > 0 && parsed.searchParams.has( name, value ) ) parsed.searchParams.delete( name, value );
 	}
 	return parsed.href;
 }

@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { LinkedFrontier } from '../screenshot/linked-frontier.js';
 import { soloistAdapter } from '../../adapters/soloist/index.js';
+import { documentRequestUrl } from './route-key.js';
 import { routeInScope, scopedRouteKey, validateRouteScope } from './route-scope.js';
 
 it( 'uses adapter-owned segment boundaries before required frontier accounting, preserving queries and exact addresses', () => {
@@ -30,5 +31,8 @@ it( 'drops a name=value entry only for that exact value', () => {
 	expect( scopedRouteKey( 'https://source.test/a?view=0&ref=x', scope ) ).toBe( 'https://source.test/a' );
 	expect( scopedRouteKey( 'https://source.test/a?view=1', scope ) ).toBe( 'https://source.test/a?view=1' );
 	expect( scopedRouteKey( 'https://source.test/a?view=00&id=2', scope ) ).toBe( 'https://source.test/a?view=00&id=2' );
+	for ( const url of [ 'https://source.test/search?q=a%20b', 'https://source.test/feeds?flag', 'https://source.test/a?view=1&p=%7E' ] ) {
+		expect( scopedRouteKey( url, scope ) ).toBe( documentRequestUrl( url ) );
+	}
 	for ( const ignoredQueryParams of [ ['=0'], ['view='] ] ) expect( () => validateRouteScope( { ...scope, ignoredQueryParams } ) ).toThrow();
 } );
