@@ -15,6 +15,16 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.51.14] - 2026-12-17
+
+### Changed
+- Carry shadow-stylesheet layout around slotted interactive content
+
+### Fixed
+- let settleDocument ignore streamed resource-hint links
+- count only rendered close controls as overlay evidence
+- guard telemetry route abort/fallback against already-handled routes
+
 ## [0.51.13] - 2026-12-17
 
 ### Fixed
