@@ -154,6 +154,24 @@ describe('settleDocument', () => {
       } finally { await forever.close(); }
     });
 
+    it('settles while a runtime streams resource hints into the head, but not while it streams stylesheets', async ({ newPage }) => {
+      const page = await newPage();
+      try {
+        // Shopify's checkout prefetcher: one `<link rel=prefetch>` every ~40 ms, for longer than any bound.
+        await page.setContent(`<main>Settled storefront</main><script>let n = 0; setInterval(() => { const link = document.createElement('link');
+          link.rel = n % 2 ? 'prefetch' : 'dns-prefetch preconnect'; link.href = '/cdn/checkout-web/asset-' + (n++) + '.js'; document.head.append(link); }, 40);</script>`);
+        const hints = await settleDocument(page, 'hints', { quietMs: 150, timeoutMs: 2_000, animations: true });
+        expect(hints.reason).toBe('quiet');
+        expect(await page.locator('head link').count()).toBeGreaterThan(0);
+      } finally { await page.close(); }
+      const restyling = await newPage();
+      try {
+        await restyling.setContent(`<main>Restyling</main><script>let n = 0; setInterval(() => { const link = document.createElement('link');
+          link.rel = 'stylesheet'; link.href = 'data:text/css,main{order:' + (n++) + '}'; document.head.append(link); }, 40);</script>`);
+        expect((await settleDocument(restyling, 'stylesheets', { quietMs: 150, timeoutMs: 800 })).reason).toBe('deadline');
+      } finally { await restyling.close(); }
+    });
+
     it('does not excuse layout changes or hydration alongside frame-cadence decorative motion', async ({ newPage }) => {
       const page = await newPage();
       try {

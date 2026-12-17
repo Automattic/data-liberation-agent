@@ -132,10 +132,22 @@ export async function settleDocument(
               style.removeProperty('will-change');
               return style.cssText;
             };
+            // A resource hint fetches for a later navigation and paints nothing.
+            // Platform runtimes stream them for minutes (Shopify's checkout
+            // prefetcher appends one `<link rel=prefetch>` every ~40 ms, slower
+            // still behind the capture's origin limiter), which would hold
+            // the quiet window open on an otherwise settled document.
+            const RESOURCE_HINTS = new Set(['prefetch', 'preload', 'modulepreload', 'preconnect', 'dns-prefetch', 'prerender']);
+            const isResourceHint = (node: Node) => node instanceof HTMLLinkElement && node.relList.length > 0 &&
+              [...node.relList].every((rel) => RESOURCE_HINTS.has(rel.toLowerCase()));
+            const onlyResourceHints = (record: MutationRecord) => record.type === 'childList'
+              ? [...record.addedNodes, ...record.removedNodes].every(isResourceHint) && record.addedNodes.length + record.removedNodes.length > 0
+              : record.type === 'attributes' && isResourceHint(record.target);
             const observer = new MutationObserver((records) => {
               const now = performance.now();
               for (const record of records) {
                 const element = record.target;
+                if (onlyResourceHints(record)) continue;
                 if (record.type !== 'attributes' || record.attributeName !== 'style' ||
                   !(element instanceof HTMLElement) ||
                   withoutMotion(record.oldValue ?? '') !== withoutMotion(element.style.cssText)) {
