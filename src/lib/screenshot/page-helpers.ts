@@ -1330,10 +1330,14 @@ async function detectOverlays(page: Page): Promise<OverlayDetection> {
 
     const CLOSE_SEL =
       '[aria-label*="close" i],[title*="close" i],button[class*="close" i],[data-dismiss],[data-testid*="close" i]';
+    // Only a rendered control can close the layer. A close button inside a
+    // closed nested dialog (a product gallery's zoom lightbox) is not evidence
+    // that its sticky host is a dismissible overlay.
     const findClose = (el: Element): Element | null => {
-      const explicit = el.querySelector(CLOSE_SEL);
+      const rendered = (b: Element) => window.__dlaPage.visible(b);
+      const explicit = Array.from(el.querySelectorAll(CLOSE_SEL)).find(rendered);
       if (explicit) return explicit;
-      const btns = Array.from(el.querySelectorAll('button,a,[role="button"]'));
+      const btns = Array.from(el.querySelectorAll('button,a,[role="button"]')).filter(rendered);
       return btns.find((b) => {
         const t = (b.textContent || '').trim().toLowerCase();
         return t === '×' || t === '✕' || t === 'x' || t === 'close';

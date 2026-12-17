@@ -318,6 +318,31 @@ describe('dismissOverlays — Tier 1 graceful close (Playwright)', () => {
       await page.close();
     }
   });
+
+  it('preserves a sticky in-flow gallery whose only close control sits in a closed nested dialog', async ({ newPage }) => {
+    // A product media column stays sticky beside the product details and
+    // carries its zoom lightbox, closed, inside it. The lightbox close button is
+    // not rendered, so it is no evidence that the gallery is a dismissible layer.
+    const page = await newPage({ viewport: { width: 1440, height: 900 } });
+    await page.setContent(`<!doctype html><html><head><style>
+      html, body { margin: 0; overflow: hidden; }
+      .product { display: grid; grid-template-columns: 2fr 1fr; }
+      .gallery { position: sticky; top: 0; z-index: 1; display: grid; grid-template-columns: 1fr 1fr; }
+      .gallery figure { margin: 0; height: 800px; background: #c63; }
+    </style></head><body><div class="product">
+      <div class="gallery">
+        <figure>Artwork view 1</figure><figure>Artwork view 2</figure>
+        <dialog><button class="close-button" aria-label="Close">×</button></dialog>
+      </div>
+      <div class="details"><h1>Artwork</h1><p>Price</p></div>
+    </div></body></html>`);
+    try {
+      expect(await dismissOverlays(page)).toEqual([]);
+      expect(await page.locator('.gallery').evaluate((el) => getComputedStyle(el).display)).toBe('grid');
+    } finally {
+      await page.close();
+    }
+  });
 });
 
 // A cart drawer (ponte-bonita018, #2468): fixed role=alertdialog, ~60% of the
