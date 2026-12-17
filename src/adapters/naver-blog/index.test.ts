@@ -1,12 +1,16 @@
 import { load } from 'cheerio';
 import type { Page } from 'playwright';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { detectFromDocument } from '../../lib/detect-platform/detect-platform.js';
 import { BROWSER_USER_AGENT } from '../../lib/browser-kit/source-identity.js';
 import { findAdapter } from '../index.js';
 import { naverBlogAdapter } from './index.js';
 import { naverBlogRoutes, parseNaverBlogFeed } from './discover.js';
 import { naverBlogRoute, naverFramedDocument } from './document.js';
+import { naverFeedDate } from './content.js';
+import { structuredContentIndex } from '../../lib/content-index.js';
+import { SourceRequestGovernors } from '../../lib/source-request-governor.js';
+import * as fetching from '../../lib/media-fetch/safe-fetch.js';
 
 const shell = ( frame: string ) => `<!DOCTYPE html><html lang="ko"><head><title>샘플 블로그 Sample : 네이버 블로그</title></head>
 <body><iframe id="mainFrame" name="mainFrame" src="${ frame }" scrolling="auto"></iframe></body></html>`;
@@ -128,5 +132,42 @@ describe( 'Naver Blog adapter', () => {
 			home: 'https://blog.naver.com/sampleblog/',
 			posts: [ 'https://blog.naver.com/sampleblog/220000000001', 'https://blog.naver.com/sampleblog/220000000002' ],
 		} );
+	} );
+	it( 'declares the feed posts as dated posts in the content index', async () => {
+		const xml = `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title><![CDATA[샘플 블로그]]></title>
+<item><title><![CDATA[첫 글 First post]]></title><link><![CDATA[https://blog.naver.com/sampleblog/220000000001?fromRss=true&trackingCode=rss]]></link><guid>https://blog.naver.com/sampleblog/220000000001</guid><pubDate>Thu, 17 Dec 2026 16:10:00 +0900</pubDate></item>
+<item><title><![CDATA[둘째 글]]></title><guid>https://blog.naver.com/sampleblog/220000000002</guid><pubDate>Mon, 02 Mar 2026 09:05:00 +0900</pubDate></item>
+<item><title><![CDATA[Undated]]></title><guid>https://blog.naver.com/sampleblog/220000000003</guid></item>
+<item><title><![CDATA[Elsewhere]]></title><guid>https://blog.naver.com/otherblog/220000000004</guid><pubDate>Mon, 02 Mar 2026 09:05:00 +0900</pubDate></item>
+</channel></rss>`;
+		const fetch = vi.spyOn( fetching, 'safeFetch' ).mockResolvedValue( { status: 200, body: Buffer.from( xml ) } as Awaited< ReturnType< typeof fetching.safeFetch > > );
+		try {
+			const source = naverBlogAdapter.structuredContent!;
+			const { entries, diagnostics } = await source.enumerate( 'https://blog.naver.com/sampleblog/', { governors: new SourceRequestGovernors() } );
+			expect( fetch.mock.calls[ 0 ]![ 0 ] ).toBe( 'https://rss.blog.naver.com/sampleblog.xml' );
+			expect( diagnostics ).toEqual( [] );
+			expect( entries.map( entry => [ entry.permalink, entry.slug, entry.kind, entry.published ] ) ).toEqual( [
+				[ 'https://blog.naver.com/sampleblog/220000000001', '220000000001', 'post', '2026-12-17T16:10:00+09:00' ],
+				[ 'https://blog.naver.com/sampleblog/220000000002', '220000000002', 'post', '2026-03-02T09:05:00+09:00' ],
+			] );
+			// Feed descriptions are summaries: every page is still captured, never synthesized.
+			expect( source.bodyEquivalent( postView, entries[ 0 ]! ) ).toBe( false );
+			const routes = [ { url: 'https://blog.naver.com/sampleblog/', path: 'website/index.html' }, ...entries.map( entry => ( { url: entry.permalink, path: `website/${ entry.slug }/index.html` } ) ) ];
+			const index = structuredContentIndex( entries, routes, source, 'https://blog.naver.com/sampleblog/' );
+			expect( index.posts[ 0 ] ).toMatchObject( { kind: 'post', slug: '220000000001', path: '/220000000001/index.html', published: '2026-12-17T16:10:00+09:00', title: '첫 글 First post' } );
+			expect( index.terms ).toEqual( [] );
+			// Without the feed, nothing is declared and the outage is reported.
+			fetch.mockResolvedValueOnce( { status: 404, body: Buffer.from( '' ) } as Awaited< ReturnType< typeof fetching.safeFetch > > );
+			await expect( source.enumerate( 'https://blog.naver.com/sampleblog/', { governors: new SourceRequestGovernors() } ) ).resolves.toEqual( {
+				entries: [], diagnostics: [ { code: 'feed_fetch_failed', url: 'https://rss.blog.naver.com/sampleblog.xml', reason: 'Naver Blog RSS feed answered 404' } ],
+			} );
+		} finally { fetch.mockRestore(); }
+	} );
+
+	it( 'reads RSS publication dates in their own offset', () => {
+		expect( naverFeedDate( 'Thu, 17 Dec 2026 16:10:00 +0900' ) ).toBe( '2026-12-17T16:10:00+09:00' );
+		expect( naverFeedDate( '1 Jan 2025 00:00:00 -0430' ) ).toBe( '2025-01-01T00:00:00-04:30' );
+		expect( naverFeedDate( '17 Foo 2026 16:10:00 +0900' ) ).toBe( '' );
+		expect( naverFeedDate( '' ) ).toBe( '' );
 	} );
 } );

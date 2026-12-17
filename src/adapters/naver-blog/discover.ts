@@ -1,4 +1,5 @@
-import { load } from 'cheerio';
+import { load, type Cheerio } from 'cheerio';
+import type { Element } from 'domhandler';
 import { safeFetch } from '../../lib/media-fetch/safe-fetch.js';
 import type { DefaultInventory } from '../default/types.js';
 import { naverBlogRoute, naverBlogTitle, naverBlogUrl, type NaverBlogRoute } from './document.js';
@@ -15,6 +16,13 @@ export interface NaverBlogFeed {
 	posts: string[];
 }
 
+/** A feed item's post on this blog, from its guid or else its link. */
+export function naverFeedItemRoute( item: Cheerio< Element >, blogId: string ): NaverBlogRoute | undefined {
+	return [ item.children( 'guid' ).text(), item.children( 'link' ).text() ]
+		.map( candidate => naverBlogRoute( candidate.trim() ) )
+		.find( route => route?.blogId === blogId && route.logNo !== undefined );
+}
+
 /** Read the feed; post links become the blog's public post routes on `origin`. */
 export function parseNaverBlogFeed( xml: string, origin: string, blogId: string ): NaverBlogFeed {
 	const $ = load( xml, { xml: true } );
@@ -22,16 +30,12 @@ export function parseNaverBlogFeed( xml: string, origin: string, blogId: string 
 	const posts: string[] = [];
 	const seen = new Set< string >();
 	channel.children( 'item' ).each( ( _index, element ) => {
-		const item = $( element );
-		for ( const candidate of [ item.children( 'guid' ).text(), item.children( 'link' ).text() ] ) {
-			const route = naverBlogRoute( candidate.trim() );
-			if ( route?.blogId !== blogId || ! route.logNo ) continue;
-			const url = naverBlogUrl( origin, route );
-			if ( ! seen.has( url ) ) {
-				seen.add( url );
-				posts.push( url );
-			}
-			break;
+		const route = naverFeedItemRoute( $( element ), blogId );
+		if ( ! route ) return;
+		const url = naverBlogUrl( origin, route );
+		if ( ! seen.has( url ) ) {
+			seen.add( url );
+			posts.push( url );
 		}
 	} );
 	return {
