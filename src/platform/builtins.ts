@@ -33,6 +33,7 @@ import { godaddyWmAdapter } from '../adapters/godaddy-wm/index.js';
 import { hostingerAdapter } from '../adapters/hostinger/index.js';
 import { hubspotAdapter } from '../adapters/hubspot/index.js';
 import { mediumAdapter } from '../adapters/medium/index.js';
+import { naverBlogAdapter } from '../adapters/naver-blog/index.js';
 import { odooAdapter } from '../adapters/odoo/index.js';
 import { bigcommerceAdapter } from '../adapters/bigcommerce/index.js';
 import { shopifyAdapter } from '../adapters/shopify/index.js';
@@ -72,6 +73,7 @@ const builtins: Platform[] = [
 	hubspotAdapter,
 	lovableAdapter,
 	mediumAdapter,
+	naverBlogAdapter,
 	odooAdapter,
 	bigcommerceAdapter,
 	shopifyAdapter,
