@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.51.13] - 2026-12-17
+
+### Fixed
+- disambiguate surplus folded-image matches by size
+
 ## [0.51.12] - 2026-12-16
 
 ### Fixed
