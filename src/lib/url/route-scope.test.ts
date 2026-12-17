@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { LinkedFrontier } from '../screenshot/linked-frontier.js';
 import { soloistAdapter } from '../../adapters/soloist/index.js';
-import { routeInScope, validateRouteScope } from './route-scope.js';
+import { routeInScope, scopedRouteKey, validateRouteScope } from './route-scope.js';
 
 it( 'uses adapter-owned segment boundaries before required frontier accounting, preserving queries and exact addresses', () => {
 	const scope = soloistAdapter.routeScope!( 'https://soloist.ai/customer/about' );
@@ -22,4 +22,13 @@ it( 'refuses malformed excluded prefixes rather than widening ownership', () => 
 
 it( 'refuses malformed declarations rather than widening ownership', () => {
 	for ( const pathPrefixes of [ [], ['tenant'], ['/tenant/'], ['/tenant/../other'], ['/tenant?view=one'], ['//elsewhere.test/tenant'] ] ) expect( () => validateRouteScope( {origin: 'https://source.test', pathPrefixes} ) ).toThrow();
+} );
+
+it( 'drops a name=value entry only for that exact value', () => {
+	const scope = { origin: 'https://source.test', pathPrefixes: ['/'], ignoredQueryParams: [ 'view=0', 'ref' ] };
+	expect( () => validateRouteScope( scope ) ).not.toThrow();
+	expect( scopedRouteKey( 'https://source.test/a?view=0&ref=x', scope ) ).toBe( 'https://source.test/a' );
+	expect( scopedRouteKey( 'https://source.test/a?view=1', scope ) ).toBe( 'https://source.test/a?view=1' );
+	expect( scopedRouteKey( 'https://source.test/a?view=00&id=2', scope ) ).toBe( 'https://source.test/a?view=00&id=2' );
+	for ( const ignoredQueryParams of [ ['=0'], ['view='] ] ) expect( () => validateRouteScope( { ...scope, ignoredQueryParams } ) ).toThrow();
 } );

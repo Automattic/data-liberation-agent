@@ -236,7 +236,8 @@ export interface SiteRouteScope {
 	pathPrefixes: string[];
 	/** Segment-bounded document namespaces excluded from the allowed prefixes; never an asset policy. */
 	excludedPathPrefixes?: string[];
-	/** Platform query parameters that never select a different document (e.g. referral tags on every link). */
+	/** Platform query parameters that never select a different document (e.g. referral tags on every link);
+	 * a `name=value` entry ignores the parameter only with that exact value. */
 	ignoredQueryParams?: string[];
 }
 

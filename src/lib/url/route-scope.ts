@@ -11,7 +11,7 @@ export function validateRouteScope( scope: SiteRouteScope ): void {
 			const parsed = new URL( path, origin );
 			return parsed.origin !== origin.origin || parsed.pathname !== path || !!parsed.search || !!parsed.hash;
 		} ) || ( scope.ignoredQueryParams !== undefined && ( !Array.isArray( scope.ignoredQueryParams ) ||
-			scope.ignoredQueryParams.some( name => typeof name !== 'string' || !name ) ) ) ) throw new Error( 'Invalid adapter route scope' );
+			scope.ignoredQueryParams.some( entry => typeof entry !== 'string' || !/^[^=]+(=.+)?$/.test( entry ) ) ) ) ) throw new Error( 'Invalid adapter route scope' );
 }
 
 /** Route identity inside an adapter scope: the document request minus the platform's non-semantic parameters. */
@@ -21,6 +21,11 @@ export function scopedRouteKey( url: string, scope?: SiteRouteScope ): string {
 	if ( !ignored?.length ) return key;
 	const parsed = new URL( key );
 	withoutQueryParams( parsed, name => ignored.includes( name ) );
+	// A `name=value` entry drops the parameter only when it carries that value.
+	for ( const entry of ignored ) {
+		const split = entry.indexOf( '=' );
+		if ( split > 0 ) parsed.searchParams.delete( entry.slice( 0, split ), entry.slice( split + 1 ) );
+	}
 	return parsed.href;
 }
 
