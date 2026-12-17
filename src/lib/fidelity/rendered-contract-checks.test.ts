@@ -71,7 +71,7 @@ describe( 'checkImageGeometry', () => {
 		expect( result.failures?.[ 0 ] ).toContain( 'copy 1600x600 at (32,140)' );
 	} );
 
-	it.each( [ 'assetHash', 'contentHash', 'key' ] as const )( 'pairs repeated %s identities by document order, never geometry', identity => {
+	it.each( [ 'assetHash', 'contentHash', 'key' ] as const )( 'pairs repeated %s identities by document order without surplus copies', identity => {
 		const source = [ 249, 256, 256 ].map( ( size, index ) => ( {
 			...image( identity === 'key' ? 'tile' : `source-${ index }`, 0, index * 400, size, size ),
 			[ identity ]: 'tile',
@@ -98,6 +98,17 @@ describe( 'checkImageGeometry', () => {
 				expect( score.pass, test.name ).toBe( true );
 			}
 		}
+	} );
+
+	const thumbnail = image( 'image', 457, 2755, 128, 128 );
+	it.each( [
+		{ name: 'prefers the matching thumbnail over a hero', copy: [ image( 'image', 0, 0, 1440, 420 ), { ...thumbnail } ], failure: undefined },
+		{ name: 'leaves equally sized candidates unproven', copy: [ { ...thumbnail, y: 100 }, { ...thumbnail } ], failure: 'image correspondence unproven' },
+		{ name: 'leaves unrelated sizes unproven', copy: [ image( 'image', 0, 0, 1440, 420 ), image( 'image', 0, 420, 256, 256 ) ], failure: 'image correspondence unproven' },
+	] )( '$name when a folded basename has surplus copy images', ( { copy, failure } ) => {
+		const result = checkImageGeometry( observation( { images: [ thumbnail ] } ), observation( { images: copy } ) );
+		if ( failure ) expect( result.failures?.[ 0 ] ).toContain( failure );
+		else expect( result ).toEqual( {} );
 	} );
 
 	it( 'allows small browser rounding drift', () => {

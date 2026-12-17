@@ -1,9 +1,9 @@
 import type { FidelityCheckResult } from './checks.js';
-import { matchRenderedImages, ambiguousRenderedImages } from './score.js';
+import { matchRenderedImages, ambiguousRenderedImages, IMAGE_SIZE_TOLERANCE_PX } from './score.js';
 import type { LayoutObservation, RenderedImage, RenderedTextStyle } from './score.js';
 
+export { IMAGE_SIZE_TOLERANCE_PX } from './score.js';
 export const IMAGE_POSITION_TOLERANCE_PX = 8;
-export const IMAGE_SIZE_TOLERANCE_PX = 4;
 export const TYPOGRAPHY_METRIC_TOLERANCE_PX = 1;
 export const TYPOGRAPHY_COVERAGE_FLOOR = 0.8;
 export const MOTION_COVERAGE_FLOOR = 0.8;
@@ -12,7 +12,7 @@ export function checkImageGeometry(
 	source: LayoutObservation,
 	candidate: LayoutObservation
 ): FidelityCheckResult {
-	if ( ambiguousRenderedImages( source.images, candidate.images ).length ) return { failures: [ 'image correspondence unproven: repeated media lacks unique structural role/state' ] };
+	if ( ambiguousRenderedImages( source.images, candidate.images ).length ) return { failures: [ 'image correspondence unproven: repeated media has no unique match' ] };
 	const moved = matchRenderedImages( source.images, candidate.images ).filter( ( pair ) => {
 		const { source: left, candidate: right } = pair;
 		return (
