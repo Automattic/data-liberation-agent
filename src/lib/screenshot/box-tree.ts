@@ -177,8 +177,19 @@ function captureOwned(element: AnyNode): boolean {
 		&& !!parent && 'attribs' in parent && NODE_ID_ATTRIBUTE in parent.attribs;
 }
 
+/**
+ * Inert `<template>` content renders no box: the browser stamps and observes
+ * through `querySelectorAll`, which never enters a template's content fragment.
+ * The parser keeps that fragment as a nested document root, which cheerio's
+ * `$('*')` still walks; leave it out of the box tree as the browser does.
+ */
+function inTemplateContent(element: AnyNode): boolean {
+	for (let node = element.parent; node; node = node.parent) if (node.type === 'root' && node.parent) return true;
+	return false;
+}
+
 function boxElements($: cheerio.CheerioAPI): AnyNode[] {
-	return $('*').toArray().filter(element => !captureOwned(element));
+	return $('*').toArray().filter(element => !captureOwned(element) && !inTemplateContent(element));
 }
 
 function boxChildren($: cheerio.CheerioAPI, element: AnyNode): Array<string> {
