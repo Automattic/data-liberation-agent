@@ -1,8 +1,7 @@
 import { load } from 'cheerio';
-import { documentRequestUrl } from '../../lib/url/route-key.js';
 import { safeFetch } from '../../lib/media-fetch/safe-fetch.js';
 import type { DefaultInventory } from '../default/types.js';
-import { naverBlogRoute, naverBlogTitle, naverBlogUrl } from './document.js';
+import { naverBlogRoute, naverBlogTitle, naverBlogUrl, type NaverBlogRoute } from './document.js';
 
 /** Naver's public RSS feed of one blog: its name, profile description and recent posts. */
 export function naverBlogFeedUrl( blogId: string ): string {
@@ -52,6 +51,13 @@ async function fetchFeed( blogId: string ): Promise< string | undefined > {
 	}
 }
 
+/** The blog home and posts: the entry post first, then the feed's, without repeats. */
+export function naverBlogRoutes( origin: string, entry: NaverBlogRoute, feedPosts: readonly string[] ): { home: string; posts: string[] } {
+	// One spelling of the home: the one rewritten list links use.
+	const home = naverBlogUrl( origin, { blogId: entry.blogId } );
+	return { home, posts: [ ...new Set( [ ...( entry.logNo ? [ naverBlogUrl( origin, entry ) ] : [] ), ...feedPosts ] ) ] };
+}
+
 /**
  * Naver Blog has no sitemap, and every public URL is a frameset shell whose
  * links live in the framed document. The blog's RSS feed names the blog and
@@ -62,10 +68,9 @@ export async function discoverNaverBlog( url: string, _opts: Record< string, unk
 	const route = naverBlogRoute( entry.href );
 	// failure-class: programmer — routeScope rejects a URL without a blog id first.
 	if ( ! route ) throw new Error( 'Naver Blog discovery requires a blog URL' );
-	const home = route.logNo ? naverBlogUrl( entry.origin, { blogId: route.blogId } ) : documentRequestUrl( entry.href );
 	const xml = await fetchFeed( route.blogId );
 	const feed = xml ? parseNaverBlogFeed( xml, entry.origin, route.blogId ) : undefined;
-	const posts = feed?.posts ?? ( route.logNo ? [ naverBlogUrl( entry.origin, route ) ] : [] );
+	const { home, posts } = naverBlogRoutes( entry.origin, route, feed?.posts ?? [] );
 	return {
 		siteUrl: home,
 		discoveredAt: new Date().toISOString(),

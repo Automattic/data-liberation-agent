@@ -5,7 +5,7 @@ import { detectFromDocument } from '../../lib/detect-platform/detect-platform.js
 import { BROWSER_USER_AGENT } from '../../lib/browser-kit/source-identity.js';
 import { findAdapter } from '../index.js';
 import { naverBlogAdapter } from './index.js';
-import { parseNaverBlogFeed } from './discover.js';
+import { naverBlogRoutes, parseNaverBlogFeed } from './discover.js';
 import { naverBlogRoute, naverFramedDocument } from './document.js';
 
 const shell = ( frame: string ) => `<!DOCTYPE html><html lang="ko"><head><title>샘플 블로그 Sample : 네이버 블로그</title></head>
@@ -109,6 +109,17 @@ describe( 'Naver Blog adapter', () => {
 			title: '샘플 블로그 Sample',
 			description: '책과 산책을 기록합니다. Notes on books and walks.',
 			language: 'ko',
+			posts: [ 'https://blog.naver.com/sampleblog/220000000001', 'https://blog.naver.com/sampleblog/220000000002' ],
+		} );
+	} );
+
+	it( 'keeps one home spelling and the entry post beside the feed posts', () => {
+		const feed = [ 'https://blog.naver.com/sampleblog/220000000002' ];
+		expect( naverBlogRoutes( 'https://blog.naver.com', { blogId: 'sampleblog' }, feed ) ).toEqual( {
+			home: 'https://blog.naver.com/sampleblog/', posts: feed,
+		} );
+		expect( naverBlogRoutes( 'https://blog.naver.com', { blogId: 'sampleblog', logNo: '220000000001' }, [ ...feed, 'https://blog.naver.com/sampleblog/220000000001' ] ) ).toEqual( {
+			home: 'https://blog.naver.com/sampleblog/',
 			posts: [ 'https://blog.naver.com/sampleblog/220000000001', 'https://blog.naver.com/sampleblog/220000000002' ],
 		} );
 	} );
