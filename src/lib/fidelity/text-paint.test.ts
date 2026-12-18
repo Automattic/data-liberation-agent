@@ -40,6 +40,22 @@ describe.skipIf( skipped )( 'rendered text range visibility', () => {
 		}
 	}, 60_000 );
 
+	it( 'counts details panel text and typography only when open', async ({ newPage }) => {
+		const width = 390;
+		const page = await newPage( { viewport: { width, height: 900 } } );
+		for ( const open of [ false, true ] ) {
+			// The closed panel's Email is absent from innerText. Matching it to the
+			// visible label would skip over the clipped Post title in the search.
+			await page.setContent( `<details${ open ? ' open' : '' }><summary>Share</summary><ul><li>Facebook</li><li>Email</li></ul></details>
+				<a>Read more<span style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)">: Post title</span></a>
+				<p><label>Email</label></p>` );
+			const observation = await observePage( page, page.url(), width, 0, null, undefined, undefined, true, true );
+			const expected = open ? [ 'Share', 'Facebook', 'Email', 'Read more', 'Email' ] : [ 'Share', 'Read more', 'Email' ];
+			expect( observation.textChars ).toBe( expected.join( ' ' ).length );
+			expect( observation.typography?.map( run => run.key ) ).toEqual( expected );
+		}
+	}, 30_000 );
+
 	it( 'counts text below the fold inside a pinned device-document wrapper', async ({ newPage }) => {
 
 		const page = await newPage( { viewport: { width: 390, height: 900 } } );
