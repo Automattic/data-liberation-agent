@@ -23,7 +23,7 @@ import { rewriteMediaUrls } from './streaming/media-url-rewrite.js';
 import { withViewportEntrances } from './viewport-entrances.js';
 import { namespaceExportBoxTreeIds } from './export-box-trees.js';
 import { sameOriginPageAnchors } from './screenshot/unscheduled-anchors.js';
-import { CURRENT_SOURCE_ATTRIBUTE, isSrcsetShaped, srcsetCandidates } from './srcset.js';
+import { CURRENT_SOURCE_ATTRIBUTE, distinguishSharedSrcsetCandidates, isSrcsetShaped, srcsetCandidates } from './srcset.js';
 import { portableVisualIframeWidth } from './visual-iframe-geometry.js';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -352,6 +352,19 @@ function truthfulSourceTypes( html: string ): string {
 	} );
 }
 
+// Candidates the source named by distinct URLs keep distinct URLs after they
+// localize to one shared file, so the browser's cached-candidate preference
+// cannot select a descriptor the source did not (see distinguishSharedSrcsetCandidates).
+export function distinguishSharedSrcsets( html: string ): string {
+	return html.replace( /(\s(?:data-)?srcset\s*=\s*)(?:"([^"]*)"|'([^']*)')/gi, ( attribute, prefix: string, double?: string, single?: string ) => {
+		const value = double ?? single ?? '';
+		const distinct = distinguishSharedSrcsetCandidates( value );
+		if ( distinct === value ) return attribute;
+		const quote = double === undefined ? "'" : '"';
+		return `${ prefix }${ quote }${ distinct }${ quote }`;
+	} );
+}
+
 // Rendered-source evidence localizes with the image's own references. Keep it
 // only where it names a local file the same <picture> still references (its
 // <img> src/srcset or a <source> srcset), so a consumer never reads a source
@@ -630,25 +643,43 @@ export function renderRoutePages( { retainedEntries, websiteDir, resourceReplace
 			const candidates = srcsetCandidates( value.replace( /&amp;/g, '&' ) );
 			if ( ! candidates.some( candidate => mixedSrcsetReferences.has( candidate.url ) ) ||
 				candidates.some( candidate => candidate.density || candidate.size <= 1 ) ) return attribute;
-			const seen = new Set< string >();
-			const retained = candidates.flatMap( candidate => {
+			const intrinsicWidth = ( local: string ): number | undefined => {
+				if ( ! intrinsicWidths.has( local ) ) {
+					try {
+						intrinsicWidths.set( local, imageSize( readFileSync( join( websiteDir, local ) ) ).width );
+					} catch {
+						// Unsupported image formats retain their captured width evidence.
+						intrinsicWidths.set( local, undefined );
+					}
+				}
+				return intrinsicWidths.get( local );
+			};
+			const kept = candidates.flatMap( candidate => {
 				const selected = mixedSrcsetReferences.get( candidate.url );
 				if ( selected && ! selected.has( candidate.url ) ) return [];
 				const local = portableMediaReplacements.get( candidate.url );
-				const identity = local ?? candidate.url;
-				if ( seen.has( identity ) ) return [];
+				return [ { candidate, selected, local, identity: local ?? candidate.url } ];
+			} );
+			// A file narrower than every descriptor naming it is a server's cap (it
+			// will not upscale past the original). The source browser still selected
+			// by those descriptors, and an intrinsically sized image rendered at
+			// file width x viewport / descriptor, so they stay as written, one
+			// distinct URL each (#2640). Any other shared file is listed once at
+			// its intrinsic width.
+			const cappedIdentities = new Set< string >();
+			for ( const identity of new Set( kept.map( row => row.identity ) ) ) {
+				const rows = kept.filter( row => row.identity === identity );
+				const width = rows[ 0 ].local?.startsWith( '/media/' ) ? intrinsicWidth( rows[ 0 ].local ) : undefined;
+				if ( rows.length > 1 && width && rows.every( row => row.selected && row.candidate.size > width + 0.5 ) ) cappedIdentities.add( identity );
+			}
+			const seen = new Set< string >();
+			const retained = kept.flatMap( ( { candidate, selected, local, identity } ) => {
+				const capped = cappedIdentities.has( identity );
+				if ( seen.has( identity ) && ! capped ) return [];
 				seen.add( identity );
 				let descriptor = `${ candidate.size }${ candidate.density ? 'x' : 'w' }`;
-				if ( selected && local?.startsWith( '/media/' ) && ! candidate.density ) {
-					if ( ! intrinsicWidths.has( local ) ) {
-						try {
-							intrinsicWidths.set( local, imageSize( readFileSync( join( websiteDir, local ) ) ).width );
-						} catch {
-							// Unsupported image formats retain their captured width evidence.
-							intrinsicWidths.set( local, undefined );
-						}
-					}
-					const width = intrinsicWidths.get( local );
+				if ( selected && local?.startsWith( '/media/' ) && ! candidate.density && ! capped ) {
+					const width = intrinsicWidth( local );
 					if ( width && Math.abs( width - parseFloat( descriptor ) ) > 0.5 ) descriptor = `${ width }w`;
 				}
 				return [ `${ candidate.url }${ descriptor ? ` ${ descriptor }` : '' }` ];
@@ -699,7 +730,7 @@ export function renderRoutePages( { retainedEntries, websiteDir, resourceReplace
 		unresolvedAnchors.push( ...uncapturedRouteAnchors( originalHtml, url, capturedRouteKeys, absentRouteKeys, omittedRouteKeys, resourceInputKeys, routeScope, boundaryRoutes ) );
 		// Rewrite route links once, after wiring dialogs below. A portable path
 		// can also name a source route that was allocated a different filename.
-		const identityHtml = bindPictureCurrentSources( localizeMetadataImageReferences( originalHtml, url, metadataPathsBySource, content => truthfulSourceTypes( bindSrcsetShapedImageSrc(
+		const identityHtml = distinguishSharedSrcsets( bindPictureCurrentSources( localizeMetadataImageReferences( originalHtml, url, metadataPathsBySource, content => truthfulSourceTypes( bindSrcsetShapedImageSrc(
 			localizeDataAttributeMedia(
 				replaceResources(
 					rewriteMediaUrls(
@@ -710,7 +741,7 @@ export function renderRoutePages( { retainedEntries, websiteDir, resourceReplace
 				),
 				portableUrlByFamily
 			)
-		) ) ), isLocalAsset );
+		) ) ), isLocalAsset ) );
 		const normalizedHtml = routePhoneDocumentFragments(
 			rewriteCapturedRouteLinks(
 				wireCapturedRouteNavigation(

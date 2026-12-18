@@ -295,6 +295,92 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			}
 		} finally { await server?.close();  rmSync( directory, { recursive: true, force: true } ); }
 	}, 30_000 );
+	it( 'keeps width candidates that share one file distinguishable, so selection matches the source', async ({ serve, newContext }) => {
+		// Two exports and eight fresh Chromium loads, normally under five seconds.
+		// Blogger shape (#2640): no sizes, w240-w800 all serve the 224px
+		// original's bytes. Capture evidence either aliased every rendition to the
+		// original, or recorded w120's own 120px file beside the selected w480/w800.
+		const square = ( size: number, shade: number ) => {
+			const png = new PNG( { width: size, height: size } );
+			png.data.fill( shade );
+			return PNG.sync.write( png );
+		};
+		const original = square( 224, 90 );
+		const small = square( 120, 180 );
+		const widths = [ 120, 240, 480, 640, 800 ];
+		const bytesOf = ( path: string ) => path === '/img/w120/logo.png' ? small : /^\/img\/[sw]\d+\/logo\.png$/.test( path ) ? original : undefined;
+		const html = `<meta name="viewport" content="width=device-width"><style>body{margin:0}img{display:block}</style><header><img alt="Logo" src="/img/s224/logo.png" srcset="${ widths.map( width => `/img/w${ width }/logo.png ${ width }w` ).join( ', ' ) }"></header><p>After</p>`;
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url === '/' ) { response.setHeader( 'content-type', 'text/html' ); response.end( html ); return; }
+			const bytes = bytesOf( request.url! );
+			if ( ! bytes ) { response.statusCode = 404; response.end(); return; }
+			response.setHeader( 'content-type', 'image/png' );
+			response.end( bytes );
+		} );
+		const source = `${ origin }/`;
+		const urlOf = ( segment: string ) => `${ origin }/img/${ segment }/logo.png`;
+		const urls = [ 's224', ...widths.map( width => `w${ width }` ) ].map( urlOf );
+		const renderedWidths = async ( address: string ) => {
+			const rendered: number[] = [];
+			for ( const width of [ 390, 1440 ] ) {
+				const fresh = await newContext( { viewport: { width, height: 900 }, deviceScaleFactor: 1 } );
+				try {
+					const page = await fresh.newPage();
+					await page.goto( address, { waitUntil: 'load' } );
+					await page.waitForFunction( () => document.images[ 0 ]?.complete && document.images[ 0 ].naturalWidth > 0, {}, { timeout: 5000, polling: 50 } );
+					// Chromium re-runs selection once the loaded file is in its cache.
+					await page.evaluate( () => new Promise( resolve => requestAnimationFrame( () => requestAnimationFrame( resolve ) ) ) );
+					rendered.push( await page.locator( 'img' ).evaluate( image => image.getBoundingClientRect().width ) );
+				} finally { await fresh.close(); }
+			}
+			return rendered;
+		};
+		const sourceWidths = await renderedWidths( source );
+		expect( sourceWidths[ 0 ] ).toBeCloseTo( 224 * 390 / 480, 0 );
+		expect( sourceWidths[ 1 ] ).toBeCloseTo( 224 * 1440 / 800, 0 );
+		for ( const evidence of [ 'aliased', 'own-w120' ] as const ) {
+			const directory = mkdtempSync( join( tmpdir(), 'liberation-aliased-srcset-' ) );
+			let server: Awaited<ReturnType<typeof startStaticServer>> | undefined;
+			try {
+				for ( const folder of [ 'html', 'screenshots', 'media' ] ) mkdirSync( join( directory, folder ) );
+				const originalFile = join( directory, 'media/logo.png' );
+				writeFileSync( originalFile, original );
+				const recorded = evidence === 'aliased' ? [ 's224', 'w120', 'w480', 'w800' ] : [ 'w120', 'w480', 'w800' ];
+				const renditions = recorded.map( ( segment, index ) => {
+					const bytes = evidence === 'own-w120' && segment === 'w120' ? small : original;
+					const file = join( directory, `media/logo-${ index + 2 }.png` );
+					writeFileSync( file, bytes );
+					return verifiedRendition( urlOf( segment ), file, bytes );
+				} );
+				const media = MediaStubStore.load( directory );
+				for ( const url of urls ) media.markSuccess( url, originalFile );
+				media.flush();
+				writeFileSync( join( directory, 'image-assets.json' ), JSON.stringify( { version: 1, images: [ {
+					kind: 'image', source_urls: urls, resolved_original: urls[ 0 ], local_path: originalFile,
+					rendition_widths: Object.fromEntries( widths.map( ( width, index ) => [ urls[ index + 1 ], width ] ) ),
+					renditions,
+					references: urls.map( ( url, index ) => ( { kind: 'content', document_url: source, location: index ? `image:0:srcset:${ index - 1 }` : 'image:0:src', source_url: url } ) ),
+					original: { source_url: urls[ 0 ], content_type: 'image/png', width: 224, height: 224, sha256: createHash( 'sha256' ).update( original ).digest( 'hex' ) },
+				} ] } ) );
+				writeFileSync( join( directory, 'html/home.html' ), html.replace( /(["\s])\/img\//g, `$1${ origin }/img/` ) );
+				writeFileSync( join( directory, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries: { [ source ]: { slug: 'home', html: 'html/home.html' } } } ) );
+				exportWebsiteCapture( { outputDir: directory, sourceUrl: source, platform: 'generic', summary: {}, failures: [] } );
+				const $ = cheerio.load( readFileSync( join( directory, 'website/index.html' ), 'utf8' ) );
+				const candidates = $( 'img' ).attr( 'srcset' )!.split( ',' ).map( candidate => candidate.trim().split( /\s+/ ) );
+				const fileOf = ( path: string ) => readFileSync( join( directory, 'website', new URL( path, 'https://portable.invalid' ).pathname ) );
+				// Unselected aliases may drop; every kept candidate keeps its source descriptor and URL identity.
+				expect( candidates.map( ( [ , descriptor ] ) => descriptor ) ).toEqual( ( evidence === 'aliased' ? widths : [ 120, 480, 800 ] ).map( width => `${ width }w` ) );
+				expect( new Set( candidates.map( ( [ path ] ) => path ) ).size ).toBe( candidates.length );
+				// A candidate whose source bytes differ is its own file, never an alias.
+				if ( evidence === 'own-w120' ) expect( fileOf( candidates[ 0 ][ 0 ] ) ).toEqual( small );
+				for ( const [ path, descriptor ] of candidates ) if ( descriptor !== '120w' ) expect( fileOf( path ) ).toEqual( original );
+				server = await startStaticServer( join( directory, 'website' ) );
+				const portableWidths = await renderedWidths( server.url );
+				expect( portableWidths[ 0 ] ).toBeCloseTo( sourceWidths[ 0 ], 1 );
+				expect( portableWidths[ 1 ] ).toBeCloseTo( sourceWidths[ 1 ], 1 );
+			} finally { await server?.close(); rmSync( directory, { recursive: true, force: true } ); }
+		}
+	}, 30_000 );
 	it( 'exports selected small-slot renditions from a below-the-fold lazy gallery', async ({ serve, newContext }) => {
 		// One Chromium pass, normally under five seconds. Attribute dimensions
 		// and auto sizes match the gallery that exposed #1221.
