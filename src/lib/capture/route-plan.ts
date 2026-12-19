@@ -102,8 +102,8 @@ export async function discoverRoutes( config: RoutePlanConfig, source: EntrySour
 		resume: config.resume,
 	} ) ) as CaptureInventory;
 	process.stderr.write( `[timing] discovery ${ Date.now() - progress.phaseStartedAt }ms\n` );
-	// Structured content (#1701) only feeds template-cluster derivation.
-	const contentSource = config.templateClusters ? adapter.structuredContent : undefined;
+	// Route discovery and portable content export need this even without clustering.
+	const contentSource = adapter.structuredContent;
 	const structuredContent = contentSource ? await contentSource.enumerate( sourceUrl, { governors, inventory } ) : undefined;
 	const contentEntries = structuredContent?.entries ?? [];
 	if ( structuredContent ) process.stderr.write( `[timing] structured content ${ adapter.id }: ${ contentEntries.length } entries, ${ structuredContent.diagnostics.length } diagnostics, ${ Date.now() - progress.phaseStartedAt }ms\n` );
@@ -154,8 +154,10 @@ export async function selectRoutes( config: RoutePlanConfig, source: EntrySource
 	const { contentSource, contentEntries, prunedInventoryUrls } = discovered;
 	const routeSelection = config.routeSelection ?? ( routeLimit === 'templates' || templateClusters || adapter.templateIdentity ? 'template-coverage' : undefined );
 	const provenance = captureProvenance( config.provenance, { referenceSample: config.referenceSample, deferReference: config.deferReference, routeSelection, templateClusters, timeBudgetMs: config.timeBudgetMs } );
+	// Template-coverage selection can run without clusters, but feed cohorts
+	// rely on cluster verification. Fingerprint routes normally in that mode.
 	const templateGrouping = routeSelection === 'template-coverage'
-		? await groupInventoryTemplates( { contentEntries, sourceUrl, urls: prunedInventoryUrls, routeScope, styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses, outputDir, timeBudgetMs: config.timeBudgetMs, wholeInventory: config.wholeInventory, governors } )
+		? await groupInventoryTemplates( { contentEntries: templateClusters ? contentEntries : undefined, sourceUrl, urls: prunedInventoryUrls, routeScope, styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses, outputDir, timeBudgetMs: config.timeBudgetMs, wholeInventory: config.wholeInventory, governors } )
 		: undefined;
 	if ( config.acquisition !== 'http' && templateGrouping?.report?.throttle.events ) {
 		// The entry navigation probe below can be the first browser document,
@@ -165,7 +167,7 @@ export async function selectRoutes( config: RoutePlanConfig, source: EntrySource
 	}
 	const navigationTargets = new Set( extractNavigationLandmarkLinks( source.entryHtml, sourceUrl ).map( link => normalizedUrl( link.href ) ) );
 	// Shape sub-clusters (#1805) seed their own representative and verifier.
-	const clusterRankingGroups = templateGrouping?.report
+	const clusterRankingGroups = templateClusters && templateGrouping?.report
 		? templateClusterRankingGroups( templateGrouping.report.groups, structuredMemberShape( contentSource, contentEntries ) )
 		: [];
 	// Explicit sampling budgets select before capture observes the entry DOM. Only
@@ -181,7 +183,7 @@ export async function selectRoutes( config: RoutePlanConfig, source: EntrySource
 	}
 	const entryNavigationRoutes = prunedInventoryUrls.filter( url => navigationTargets.has( normalizedUrl( url ) ) );
 	const report = templateGrouping?.report;
-	const catalog = routeSelection === 'template-coverage' ? catalogSignals( sourceUrl, contentSource, discovered.structuredContent, contentEntries ) : undefined;
+	const catalog = templateClusters && routeSelection === 'template-coverage' ? catalogSignals( sourceUrl, contentSource, discovered.structuredContent, contentEntries ) : undefined;
 	const { selected: urls, omitted } = routeLimit === 'templates'
 		? selectTemplateSample( prunedInventoryUrls, report?.groups ?? [], templateClusters ? clusterRankingGroups : [], navigationTargets )
 		: selectRouteBudget( prunedInventoryUrls, routeLimit, templateClusters

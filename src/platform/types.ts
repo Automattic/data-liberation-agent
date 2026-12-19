@@ -124,8 +124,8 @@ export interface Platform {
 	nonContentAttributes?: readonly string[];
 	/** Runtime-only class token patterns ignored by template fingerprints and verification. Anchor patterns to match whole tokens. */
 	runtimeStateClasses?: readonly RegExp[];
-	/** Content the platform publishes as structured data (a feed or API). Template-cluster
-	 * capture derives members from it instead of fetching each member's page (#1701). */
+	/** Content the platform publishes as structured data (a feed or API) for route discovery
+	 * and portable export. When enabled, template clusters can also derive members from it. */
 	structuredContent?: StructuredContentSource;
 	/** Read-only selectors identifying platform-owned application surfaces. */
 	inspection?: CapabilityRule[];
