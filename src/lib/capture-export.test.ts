@@ -1970,7 +1970,7 @@ describe( 'exportWebsiteCapture', () => {
 		const html = readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' );
 		const diagnostics = JSON.parse( readFileSync( join( outputDir, 'diagnostics.json' ), 'utf8' ) );
 		expect( cheerio.load( html )( 'img' ).attr( 'srcset' ) ).toBe(
-			'/media/asset.png 1x, /media/asset.png 2x'
+			'/media/asset.png?srcset=1x 1x, /media/asset.png?srcset=2x 2x'
 		);
 		expect( html ).not.toContain( '/v1/fill/' );
 		expect( diagnostics.unresolvedDependencies ).toEqual( [] );
@@ -2599,7 +2599,7 @@ describe( 'exportWebsiteCapture', () => {
 			'/media/hero.png?w=128'
 		);
 		expect( readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' ) ).toContain(
-			'srcset="/media/wix.jpg 1x, /media/wix.jpg 2x"'
+			'srcset="/media/wix.jpg?srcset=1x 1x, /media/wix.jpg?srcset=2x 2x"'
 		);
 		expect( readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' ) ).toContain(
 			'style="object-position:center bottom"'

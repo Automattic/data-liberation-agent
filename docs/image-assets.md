@@ -86,7 +86,14 @@ remain in `website/source-findings.json` for downstream consumers.
 
 The capture receipt's exported `assets` retain `sourceUrl` for existing consumers
 and carry `source_url`, `source_urls`, `references`, `original`, `kind` and
-`destination_owner`. All aliases resolve to the same exported file.
+`destination_owner`. All aliases resolve to the same exported file. Within one
+srcset, candidates the source named by distinct URLs that localize to one file
+keep distinct URLs (`/media/logo.png?srcset=480w`, same file): Chromium picks the
+densest candidate it already holds, so one shared URL would select the largest
+descriptor and resize an intrinsically sized image (#2640). In a srcset mixing
+own renditions with aliases, a shared file narrower than every descriptor naming
+it (a server's no-upscale cap) keeps those source descriptors instead of one
+intrinsic-width entry.
 
 ## Fixtures
 

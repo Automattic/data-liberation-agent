@@ -94,6 +94,37 @@ export function rewriteSrcset( value: string, replace: ( url: string ) => string
 	return result + value.slice( offset );
 }
 
+/** Chromium satisfies srcset selection from any candidate it already holds,
+ * preferring the densest cached one. Candidates the source named by distinct
+ * URLs but that localize to one portable file are therefore all "cached" once
+ * that file loads, and the browser picks the largest descriptor where the
+ * source picked by viewport (#2640). Give each such local candidate its own
+ * URL, keyed by its descriptor, so the portable file stays shared while
+ * selection keeps the source's descriptor semantics. Remote and single-use
+ * candidates are untouched. `value` may be HTML-escaped. */
+export function distinguishSharedSrcsetCandidates( value: string ): string {
+	const tokens = parseSrcset( value );
+	const isLocal = ( url: string ) => /^\/(?!\/)/.test( url );
+	const counts = new Map< string, number >();
+	for ( const { url } of tokens ) if ( isLocal( url ) ) counts.set( url, ( counts.get( url ) ?? 0 ) + 1 );
+	if ( ! [ ...counts.values() ].some( count => count > 1 ) ) return value;
+	const descriptors = new Map( tokens.map( token => [ token.start, token.descriptors.join( '' ) || '1x' ] ) );
+	let result = '';
+	let offset = 0;
+	for ( const token of tokens ) {
+		let url = token.url;
+		if ( ( counts.get( url ) ?? 0 ) > 1 ) {
+			const hash = url.indexOf( '#' );
+			const [ path, fragment ] = hash < 0 ? [ url, '' ] : [ url.slice( 0, hash ), url.slice( hash ) ];
+			const separator = ! path.includes( '?' ) ? '?' : value.includes( '&amp;' ) ? '&amp;' : '&';
+			url = `${ path }${ separator }srcset=${ descriptors.get( token.start ) }${ fragment }`;
+		}
+		result += value.slice( offset, token.start ) + url;
+		offset = token.end;
+	}
+	return result + value.slice( offset );
+}
+
 // Some lazy image runtimes put a descriptor-bearing list in src itself.
 export function isSrcsetShaped( value: string ): boolean {
 	return /\s+\d+(?:\.\d+)?[wx](?=\s*(?:,|$))/i.test( value );

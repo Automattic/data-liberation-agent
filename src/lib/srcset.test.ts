@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { srcsetCandidates, srcsetReferences } from './srcset.js';
+import { distinguishSharedSrcsetCandidates, srcsetCandidates, srcsetReferences } from './srcset.js';
 import { preparePortableReplacements, removeDanglingMediaSources } from './portable-references.js';
 import { rewriteMediaUrls } from './streaming/media-url-rewrite.js';
 
@@ -74,5 +74,19 @@ describe( 'shared srcset tokenization', () => {
 			{ url: '/image?rs=w:1160,h:720', size: 1, density: false },
 		] );
 		expect( srcsetCandidates( ' ,\t ' ) ).toEqual( [] );
+	} );
+} );
+
+describe( 'distinguishSharedSrcsetCandidates', () => {
+	it( 'gives local candidates that share one file a URL per descriptor', () => {
+		expect( distinguishSharedSrcsetCandidates( '/media/a.png 120w, /media/a.png 480w,/media/b.png 800w, https://cdn.test/a.png 900w' ) )
+			.toBe( '/media/a.png?srcset=120w 120w, /media/a.png?srcset=480w 480w,/media/b.png 800w, https://cdn.test/a.png 900w' );
+		expect( distinguishSharedSrcsetCandidates( '/media/a.png?v=1&amp;x=2, /media/a.png?v=1&amp;x=2 2x' ) )
+			.toBe( '/media/a.png?v=1&amp;x=2&amp;srcset=1x, /media/a.png?v=1&amp;x=2&amp;srcset=2x 2x' );
+		expect( distinguishSharedSrcsetCandidates( '/media/a.png#f 1x, /media/a.png#f 2x' ) ).toBe( '/media/a.png?srcset=1x#f 1x, /media/a.png?srcset=2x#f 2x' );
+	} );
+	it( 'leaves lists without a shared local file unchanged', () => {
+		for ( const value of [ '/media/a.png 120w, /media/b.png 480w', 'https://x.test/a.png 1x, https://x.test/a.png 2x', '' ] )
+			expect( distinguishSharedSrcsetCandidates( value ) ).toBe( value );
 	} );
 } );
