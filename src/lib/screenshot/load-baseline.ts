@@ -7,7 +7,7 @@ import { lockMainFrameNavigation } from './probe-guards.js';
 import { sourceGovernorFor, sourcePacingDelayMs } from '../browser-kit/source-traffic.js';
 import { isSourceTransportThrottle } from '../source-request-governor.js';
 import { onSiteOrigin, sameHttpSite } from './same-origin.js';
-import { externalNavigationMessage, navigateSourceDocument, storeExternalBoundary, isNavigationTimeout, maxSourceNavigationBudgetMs, SOURCE_LOAD_INCOMPLETE, SOURCE_SCRIPT_NAVIGATION, SOURCE_NAVIGATION_LIMITS, SOURCE_NAVIGATION_SLOW, SOURCE_NAVIGATION_PACED, SourceNavigationError } from '../source-navigation.js';
+import { externalNavigationMessage, navigateSourceDocument, storeExternalBoundary, isNavigationTimeout, maxSourceNavigationBudgetMs, SOURCE_LOAD_INCOMPLETE, SOURCE_SCRIPT_NAVIGATION, SOURCE_SCRIPT_REDIRECT, SOURCE_NAVIGATION_LIMITS, SOURCE_NAVIGATION_SLOW, SOURCE_NAVIGATION_PACED, SourceNavigationError } from '../source-navigation.js';
 import { resolveDocumentReferences } from '../document-resource-base.js';
 import { applyCaptureRemovals } from './apply-removals.js';
 import { accessGateRemoval, cleanupPolicyForResponse, applySourceCleanup, readSourceCleanup, cleanupPolicy, type CleanupPolicy } from '../source-cleanup.js';
@@ -147,6 +147,7 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 			// The document arrived; capture's own bounded readiness takes over
 			// from here, so a pending subresource is evidence, not a failure.
 			for ( const redirect of navigation.mobileRedirects ?? [] ) args.diagnostics?.push( { code: 'source_mobile_redirect', reason: `Classified inline-script mobile redirect from ${ redirect.source } at ${ redirect.viewport.width }px to ${ redirect.target } (${ redirect.trigger.condition }); navigation held to retain source HTML and box-tree`, mobileRedirect: redirect } );
+			if ( navigation.scriptRedirectUrl ) args.diagnostics?.push( { code: SOURCE_SCRIPT_REDIRECT, reason: `content-less source document's script navigated to ${ navigation.scriptRedirectUrl }; followed as a redirect to ${ navigation.redirectedTo ?? 'an external boundary' }` } );
 			if ( navigation.scriptNavigationUrl ) args.diagnostics?.push( { code: SOURCE_SCRIPT_NAVIGATION, reason: `source script navigated the delivered document to ${ navigation.scriptNavigationUrl }; replayed as the same route's reload` } );
 			if ( navigation.loadIncomplete ) args.diagnostics?.push( { code: SOURCE_LOAD_INCOMPLETE, reason: `load event did not fire within the ${ budgetMs }ms navigation budget; subresources were still pending` } );
 			if ( navigation.subresourceLoss ) args.diagnostics?.push( { code: 'source_subresource_loss', reason: 'Reset or throttled subresource loads remained after bounded document recovery' } );

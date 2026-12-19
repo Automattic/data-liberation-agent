@@ -417,6 +417,22 @@ describe( 'entrypoint failure reporting', () => {
 		expect( routes.portableRedirects ).toEqual( [] );
 	} );
 
+	it( 'adopts a redirect target captured under its other trailing-slash spelling as the homepage', () => {
+		// The site links `/en`, which the capture keeps as that route's key,
+		// while the homepage redirect chain ends at `/en/`.
+		const dir = stage( 'data-blocks-engine-capture-entrypoint-redirect-spelling-' );
+		const home = entry( dir, 'en.html', 'https://example.com/en', '<h1>Home</h1>' );
+		const about = entry( dir, 'about.html', 'https://example.com/en/about', '<h1>About</h1>' );
+		const routes = allocateCaptureRoutes(
+			[ about, home ],
+			'https://example.com/',
+			[ { url: 'https://example.com/', target: 'https://example.com/en/' } ],
+			[]
+		);
+		expect( routes.entrypointEntry ).toBe( home );
+		expect( routes.routePathOf( home.url ) ).toBe( 'index.html' );
+	} );
+
 	it( 'reports a pre-capture canonical alias exactly like a captured-then-collapsed duplicate', () => {
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const dir = mkdtempSync( join( '.tmp-test', 'liberation-pre-capture-alias-' ) );

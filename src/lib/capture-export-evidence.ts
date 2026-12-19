@@ -30,6 +30,7 @@ import { SITE_ANALYSIS_FILES } from './screenshot/aggregator.js';
 import { sourceGenerator } from './source-generator.js';
 import { extractTitle } from './html-extract/html-extract.js';
 import { declaredSiteName, siteNameFromRouteTitles } from './site-name.js';
+import { extractSiteMetadata } from '../adapters/site-metadata.js';
 import { captureProducer, type CaptureProvenance } from './capture-provenance.js';
 import { ASSET_EVIDENCE_SCHEMA, CAPTURED_INTERACTIONS_SCHEMA, CAPTURED_SCROLL_STATES_SCHEMA, CAPTURE_DIAGNOSTICS_SCHEMA, CAPTURE_RECEIPT_SCHEMA, INDEXED_SEMANTIC_EVIDENCE_SCHEMA, LAYOUT_GEOMETRY_CAPTURE_SCHEMA, NATIVE_VIEW_TIMELINES_SCHEMA, SOURCE_INTERACTIVITY_SCHEMA, SOURCE_PROFILE_SCHEMA } from './diagnostics/schemas.js';
 import type { DiagnosticCode } from './diagnostics/codes.js';
@@ -444,7 +445,12 @@ export function writeCaptureEvidence( input: CaptureEvidenceInput ): string {
 	};
 	// The entrypoint's own declaration of its name outranks a discovered title.
 	const entrypointHtml = routeHtml( routes.find( route => route.path === 'website/index.html' ) );
-	const siteTitle = declaredSiteName( entrypointHtml ) ?? siteNameFromRouteTitles( options.title, routes.map( route => {
+	// Discovery titles the site from the source URL's own document. When that
+	// document only sent visitors on (a script stub captured as an alias), the
+	// document that became the homepage names the site instead.
+	const entrypointAliased = input.routes.duplicates.some( route => normalizedUrl( route.url ) === normalizedUrl( options.sourceUrl ) );
+	const discoveredTitle = entrypointAliased ? extractSiteMetadata( entrypointHtml ).title : options.title;
+	const siteTitle = declaredSiteName( entrypointHtml ) ?? siteNameFromRouteTitles( discoveredTitle, routes.map( route => {
 		const html = routeHtml( route );
 		return html ? extractTitle( html ) : '';
 	} ) );
