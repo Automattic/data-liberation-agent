@@ -195,6 +195,16 @@ it('derives the member\'s own images where a runtime or the server painted them 
 	expect(derived.ok && compareDerivedWithCapture({ derivedHtml: derived.html, realHtml: expected, baseUrl: 'https://fixture.example/blog/member' }).equal).toBe(true);
 });
 
+it('keeps the representative\'s featured image on a shared listing card that links to the representative', () => {
+	const cdn = 'https://images.example/content/v1';
+	const card = `<footer><div class="recent-posts"><a href="/blog/sample-post/"><img src="${cdn}/rep/banner.jpg?format=750w" alt="Sample Post"></a><a href="/blog/other-post/"><img src="${cdn}/other/banner.jpg" alt="Other Post"></a></div></footer>`;
+	const server = `<html><head></head><body><div class="banner"></div><h1>Post</h1>${card}</body></html>`;
+	const painted = (image: string) => `<html><head></head><body><div class="banner" style="background-image: url(&quot;${image}?format=1500w&quot;)"></div><h1>Post</h1>${card}</body></html>`;
+	const derived = deriveMemberDocument({ repServerHtml: server, repProcessedHtml: painted(`${cdn}/rep/banner.jpg`), memberServerHtml: server, baseUrl: 'https://fixture.example/blog/sample-post', featuredImages: { representative: `${cdn}/rep/banner.jpg`, member: `${cdn}/member/banner.jpg` } });
+	expect(derived.ok && derived.html).toContain(`<a href="/blog/sample-post/"><img src="${cdn}/rep/banner.jpg?format=750w"`);
+	expect(derived.ok && derived.html).toContain(`url(&quot;${cdn}/member/banner.jpg?format=1500w&quot;)`);
+});
+
 /**
  * The #784 phase-1 fixture, reduced from the 24-route acceptance fixture: a
  * home page and six posts sharing one template, one post with a two-column
