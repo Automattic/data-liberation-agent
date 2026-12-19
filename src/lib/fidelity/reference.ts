@@ -55,41 +55,51 @@ const settledClientError = ( status: number ) => status >= 400 && status < 500 &
  * Cross-origin font loads require a CORS grant. Chromium fails one without it
  * before Playwright sees a response, so only the raw CDP network events carry
  * the status: a settled 4xx, or a 2xx body the page was not allowed to read.
- * The map is this session's alone: page-level request events arrive on another
+ * Images are the same when Opaque Response Blocking drops a cross-origin error
+ * page (a 404 with an HTML body): the `<img>` is broken and only CDP has the
+ * status, so a settled 4xx joins `images` like any other HTTP-broken image.
+ * The maps are this session's alone: page-level request events arrive on another
  * session and could otherwise discard a failure recorded here first. Chromium
  * may deliver a request's `responseReceivedExtraInfo` after its `loadingFailed`
- * (routinely under load), so a CORS failure waits for its status either way.
+ * (routinely under load), so a blocked request waits for its status either way.
  */
-async function watchCorsBlockedFonts( page: Page, broken: Map<string, SourceBrokenFont> ): Promise<() => void> {
+async function watchBlockedResources( page: Page, broken: Map<string, SourceBrokenFont>, images: Map<string, number> ): Promise<() => void> {
 	let session: CDPSession;
 	try {
 		session = await page.context().newCDPSession( page );
 		// Status lines only: never retain bodies for this session.
 		await session.send( 'Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0 } );
-	} catch { return () => {}; /* Non-Chromium pages expose no CDP; such fonts stay pending. */ }
-	const fonts = new Map<string, string>();
+	} catch { return () => {}; /* Non-Chromium pages expose no CDP; such resources stay pending. */ }
+	const requests = new Map<string, { url: string; image: boolean }>();
 	const statuses = new Map<string, number>();
-	// CORS-failed font requests whose status has not arrived yet.
-	const failed = new Map<string, string>();
-	const settle = ( url: string, status: number ) => {
-		if ( settledClientError( status ) ) broken.set( url, { url, status } );
+	// Blocked requests whose status has not arrived yet.
+	const failed = new Map<string, { url: string; image: boolean }>();
+	const settle = ( { url, image }: { url: string; image: boolean }, status: number ) => {
+		if ( image ) { if ( settledClientError( status ) ) images.set( url, status ); }
+		else if ( settledClientError( status ) ) broken.set( url, { url, status } );
 		else if ( status >= 200 && status < 300 ) broken.set( url, { url, status, reason: 'cors' } );
 	};
-	session.on( 'Network.requestWillBeSent', event => { if ( event.type === 'Font' ) { fonts.set( event.requestId, event.request.url ); broken.delete( event.request.url ); } } );
+	session.on( 'Network.requestWillBeSent', event => {
+		if ( event.type !== 'Font' && event.type !== 'Image' ) return;
+		const image = event.type === 'Image';
+		requests.set( event.requestId, { url: event.request.url, image } );
+		( image ? images : broken ).delete( event.request.url );
+	} );
 	session.on( 'Network.responseReceivedExtraInfo', event => {
-		const url = failed.get( event.requestId );
-		if ( url ) { failed.delete( event.requestId ); settle( url, event.statusCode ); }
-		else if ( fonts.has( event.requestId ) ) statuses.set( event.requestId, event.statusCode );
+		const request = failed.get( event.requestId );
+		if ( request ) { failed.delete( event.requestId ); settle( request, event.statusCode ); }
+		// May precede the request's own `requestWillBeSent`.
+		else statuses.set( event.requestId, event.statusCode );
 	} );
 	session.on( 'Network.loadingFailed', event => {
-		const url = fonts.get( event.requestId );
+		const request = requests.get( event.requestId );
 		const status = statuses.get( event.requestId );
-		fonts.delete( event.requestId ); statuses.delete( event.requestId );
-		if ( ! url || ! event.corsErrorStatus ) return;
-		if ( status === undefined ) failed.set( event.requestId, url );
-		else settle( url, status );
+		requests.delete( event.requestId ); statuses.delete( event.requestId );
+		if ( ! request || ! ( request.image ? event.errorText === 'net::ERR_BLOCKED_BY_ORB' : event.corsErrorStatus ) ) return;
+		if ( status === undefined ) failed.set( event.requestId, request );
+		else settle( request, status );
 	} );
-	session.on( 'Network.loadingFinished', event => { fonts.delete( event.requestId ); statuses.delete( event.requestId ); } );
+	session.on( 'Network.loadingFinished', event => { requests.delete( event.requestId ); statuses.delete( event.requestId ); } );
 	return () => { session.detach().catch( () => {} ); };
 }
 
@@ -520,9 +530,10 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						referencePage.on( 'requestfinished', imageFinished );
 						referencePage.on( 'requestfailed', imageFailed );
 						const corsBlockedFonts = new Map<string, SourceBrokenFont>();
-						const stopCorsFonts = await watchCorsBlockedFonts( referencePage, corsBlockedFonts );
+						const orbBlockedImages = new Map<string, number>();
+						const stopBlockedResources = await watchBlockedResources( referencePage, corsBlockedFonts, orbBlockedImages );
 						stopImageRequests = () => {
-							stopCorsFonts();
+							stopBlockedResources();
 							referencePage!.off( 'request', imageRequested );
 							referencePage!.off( 'response', imageResponse );
 							referencePage!.off( 'requestfinished', imageFinished );
@@ -603,7 +614,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 								const rect = image.getBoundingClientRect();
 								return ! ( rect.width <= 50 || rect.height <= 50 || unreachable( image ) || ( image.complete && ( image.naturalWidth > 0 || broken.some( item => item.url === ( image.currentSrc || image.src ) ) ) ) );
 							} ).map( image => ( { url: image.currentSrc || image.getAttribute( 'src' )?.trim() || image.getAttribute( 'srcset' )?.trim() || '', alt: image.alt } ) );
-						}, { key: reachabilityKey, broken: [ ...brokenImages ].map( ( [ url, status ] ) => ( { url, status } ) ) } );
+						}, { key: reachabilityKey, broken: [ ...brokenImages, ...orbBlockedImages ].map( ( [ url, status ] ) => ( { url, status } ) ) } );
 						// Only images whose download is visibly progressing earn the
 						// longer bound; unstarted, failed and stalled ones keep the base window.
 						const mediaStart = Date.now();
@@ -623,7 +634,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						}
 						entry.readiness.mediaReady = mediaReady;
 						if ( capturedMotion ) paintedEarlier.push( await readPaintedTokens( referencePage ) );
-						const sourceBrokenImages = await referencePage.evaluate( broken => broken.filter( item => [ ...document.images ].some( image => image.complete && image.naturalWidth === 0 && ( image.currentSrc || image.src ) === item.url ) ), [ ...brokenImages ].map( ( [ url, status ] ) => ( { url, status } ) ) );
+						const sourceBrokenImages = await referencePage.evaluate( broken => broken.filter( item => [ ...document.images ].some( image => image.complete && image.naturalWidth === 0 && ( image.currentSrc || image.src ) === item.url ) ), [ ...brokenImages, ...orbBlockedImages ].map( ( [ url, status ] ) => ( { url, status } ) ) );
 						if ( sourceBrokenImages.length ) entry.readiness.sourceBrokenImages = sourceBrokenImages;
 						const unloadedFamilies = [ ...new Set( observation.typography?.filter( text => ! text.loaded ).map( text => text.fontFamily ) ) ];
 						const fontLimits = unloadedFamilies.length ? await referencePage.evaluate( sourceFontLimits, { families: unloadedFamilies, broken: [ ...brokenFonts.values(), ...corsBlockedFonts.values() ] } ) : { settled: true, broken: [] };
