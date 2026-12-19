@@ -93,7 +93,7 @@ export interface LiberateResult {
 	usable: boolean;
 	unresolvedAnchors: UnresolvedAnchor[];
 	/** Media queue totals when the media stage ran after export. */
-	media?: Pick< MediaJobReport, 'total' | 'done' | 'failed' | 'pending' >;
+	media?: Pick< MediaJobReport, 'total' | 'done' | 'failed' | 'pending' | 'dropped' >;
 	/** Running local server, or null when serving is disabled. */
 	server: StaticServer | null;
 }
@@ -142,8 +142,8 @@ export async function liberateSite( options: LiberateOptions ): Promise< Liberat
 	let media: LiberateResult['media'];
 	if ( ! capture.checkpoint && ! options.deferMedia && readMediaQueue( outputDir ).entries.length ) {
 		log( '[liberate] media' );
-		const { total, done, failed, pending } = await runMediaQueue( outputDir, { log } );
-		media = { total, done, failed, pending };
+		const { total, done, failed, pending, dropped } = await runMediaQueue( outputDir, { log } );
+		media = { total, done, failed, pending, dropped };
 	}
 	if ( options.portableMotion && capture.complete ) {
 		log( '[liberate] verifying authored portable motion against the live source' );

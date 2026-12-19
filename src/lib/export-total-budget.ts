@@ -142,6 +142,11 @@ export function measureWebsite( websiteDir: string, inventory = new WebsiteInven
 	return { files, totalBytes: files.reduce( ( sum, file ) => sum + file.bytes, 0 ) };
 }
 
+/** Optional geometry evidence (`website/box-tree/*.json`): the budget drops it before any content asset or route. */
+export function isBoxTreeSidecar( path: string ): boolean {
+	return path.startsWith( 'box-tree/' ) && path.endsWith( '.json' );
+}
+
 /** A captured asset export can leave out: its file and every source URL exported as it. */
 export interface DroppableAsset {
 	path: string;
@@ -428,7 +433,7 @@ export function planExportBudget( input: ExportBudgetPlanInput ): ExportBudgetPl
 
 	// Optional geometry evidence ranks below every unique content asset and route.
 	const droppedPaths = new Set< string >();
-	for ( const { path, bytes } of measured.files.filter( file => file.path.startsWith( 'box-tree/' ) && file.path.endsWith( '.json' ) && ! next.boxTrees.has( file.path ) )
+	for ( const { path, bytes } of measured.files.filter( file => isBoxTreeSidecar( file.path ) && ! next.boxTrees.has( file.path ) )
 		.sort( ( a, b ) => b.bytes - a.bytes || compare( a.path, b.path ) ) ) {
 		if ( satisfied() ) break;
 		next.boxTrees.set( path, bytes );
@@ -492,11 +497,16 @@ export function planExportBudget( input: ExportBudgetPlanInput ): ExportBudgetPl
 export function recordFinalWebsiteSize( outputDir: string, captureReceiptPath: string ): void {
 	const receipt = JSON.parse( readFileSync( captureReceiptPath, 'utf8' ) ) as { exportBudget?: { maxTotalBytes: number; maxFiles: number } & Record< string, unknown > };
 	if ( ! receipt.exportBudget ) return;
-	const { files, totalBytes } = measureWebsite( join( outputDir, 'website' ) );
-	const withinBudget = totalBytes <= receipt.exportBudget.maxTotalBytes && files.length <= receipt.exportBudget.maxFiles;
-	receipt.exportBudget.final = { totalBytes, files: files.length, withinBudget };
+	const final = finalWebsiteSize( join( outputDir, 'website' ), receipt.exportBudget );
+	receipt.exportBudget.final = final;
 	writeFileSync( captureReceiptPath, `${ JSON.stringify( receipt, null, 2 ) }\n` );
-	if ( ! withinBudget ) process.stderr.write( `[budget] website is ${ totalBytes } bytes in ${ files.length } files, over the ${ receipt.exportBudget.maxTotalBytes }-byte, ${ receipt.exportBudget.maxFiles }-file export budget\n` );
+	if ( ! final.withinBudget ) process.stderr.write( `[budget] website is ${ final.totalBytes } bytes in ${ final.files } files, over the ${ receipt.exportBudget.maxTotalBytes }-byte, ${ receipt.exportBudget.maxFiles }-file export budget\n` );
+}
+
+/** What `website/` weighs now, against the budget: the receipt's `exportBudget.final`. */
+export function finalWebsiteSize( websiteDir: string, budget: { maxTotalBytes: number; maxFiles: number } ): { totalBytes: number; files: number; withinBudget: boolean } {
+	const { files, totalBytes } = measureWebsite( websiteDir );
+	return { totalBytes, files: files.length, withinBudget: totalBytes <= budget.maxTotalBytes && files.length <= budget.maxFiles };
 }
 
 /** Export limits a capture caller passed, plus room for what capture writes into `website/` after export. */
