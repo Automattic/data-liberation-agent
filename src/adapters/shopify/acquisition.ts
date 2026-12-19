@@ -9,11 +9,12 @@ import type {
 /** Server HTML remains authoritative; observation supplies declared runtime surfaces. */
 export function prepareShopifyDocument(html: string, context: HttpDocumentContext): PreparedHttpDocument | undefined {
 	const $ = cheerio.load(html);
+	const refuse = (rule: string): undefined => context.refuse?.(rule);
 	const runtime = $('script:not([src])')
 		.map((_, element) => $(element).text())
 		.get()
 		.join('\n');
-	if (!/\bShopify\.shop\s*=\s*["'][^"']+\.myshopify\.com["']/.test(runtime)) return undefined;
+	if (!/\bShopify\.shop\s*=\s*["'][^"']+\.myshopify\.com["']/.test(runtime)) return refuse('no Shopify.shop in an inline script');
 	const theme = /\bShopify\.theme\s*=\s*(\{[^;]*?\})\s*;/.exec(runtime)?.[1];
 	let brooklyn = false;
 	try {
@@ -21,21 +22,23 @@ export function prepareShopifyDocument(html: string, context: HttpDocumentContex
 	} catch {
 		/* Dawn-family admission uses server markup, not theme metadata. */
 	}
-	const dawn = !brooklyn && hasDawnProductContent($);
-	if (!brooklyn && !dawn) return undefined;
+	const notDawn = brooklyn ? undefined : missingDawnProductContent($);
+	if (notDawn) return refuse(notDawn);
+	const dawn = !brooklyn;
 	const family = dawn ? 'Dawn' : 'Brooklyn';
 	const classes = ($('body').attr('class') ?? '').split(/\s+/);
 	const kind = dawn ? 'product' : ['page', 'index', 'collection', 'product'].find((kind) => classes.includes(`template-${kind}`));
-	if (!kind) return undefined;
-	if (kind === 'index' && !mainSection($, '[data-section-type="slideshow-section"]')) return undefined;
-	if (kind === 'collection' && !mainSection($, '#CollectionSection')) return undefined;
+	if (!kind) return refuse('no supported Brooklyn template class on body');
+	if (kind === 'index' && !mainSection($, '[data-section-type="slideshow-section"]')) return refuse('no Brooklyn slideshow section in main');
+	if (kind === 'collection' && !mainSection($, '#CollectionSection')) return refuse('no Brooklyn #CollectionSection in main');
 	if (brooklyn && kind === 'product' && (!mainSection($, '.product-single__photos') || !mainSection($, '.product-single__meta')))
-		return undefined;
-	if (!$('[id^="shopify-section-"]').length || $('main').length !== 1) return undefined;
+		return refuse('no Brooklyn .product-single__photos and .product-single__meta in main');
+	if (!$('[id^="shopify-section-"]').length) return refuse('no Shopify section');
+	if ($('main').length !== 1) return refuse('not exactly one main');
 	const main = $('main');
 	const content = main.clone().find('script,style,template,noscript').remove().end();
-	if (!content.text().trim() || !content.find('h1,h2').length) return undefined;
-	if (main.find('canvas,iframe,object,embed').length) return undefined;
+	if (!content.text().trim() || !content.find('h1,h2').length) return refuse('no text and h1 or h2 in main');
+	if (main.find('canvas,iframe,object,embed').length) return refuse('canvas, iframe, object or embed in main');
 	let unsupportedImage = false;
 	$('main img[data-src]').each((_, element) => {
 		const node = $(element),
@@ -74,12 +77,12 @@ export function prepareShopifyDocument(html: string, context: HttpDocumentContex
 		}
 		if (!node.attr('src')) node.attr('src', template.replace('{width}', String(Math.max(...widths))));
 	});
-	if (unsupportedImage) return undefined;
+	if (unsupportedImage) return refuse('lazy image in main without a Shopify CDN URL and usable widths');
 	const canonical = $('link[rel="canonical"]').first().attr('href');
 	try {
-		if (!canonical || new URL(canonical, context.finalUrl).href !== new URL(context.finalUrl).href) return undefined;
+		if (!canonical || new URL(canonical, context.finalUrl).href !== new URL(context.finalUrl).href) return refuse('canonical link is missing or names another URL');
 	} catch {
-		return undefined;
+		return refuse('canonical link is not a URL');
 	}
 
 	$('script').each((_, element) => {
@@ -197,13 +200,18 @@ export const shopifyAcquisition: HttpAcquisitionProfile = {
 /** Dawn's sections/main-product.liquid and snippets/product-media-gallery.liquid:
  * https://github.com/Shopify/dawn/tree/main
  * Require populated server content in the same product, not just custom-element shells.
+ * Returns the rule that failed, or undefined for a Dawn product.
  */
-function hasDawnProductContent($: cheerio.CheerioAPI): boolean {
+function missingDawnProductContent($: cheerio.CheerioAPI): string | undefined {
 	const product = $('main product-info');
-	if (product.length !== 1) return false;
+	if (product.length !== 1) return 'theme is not Brooklyn and main does not have exactly one Dawn product-info';
 	const content = product.clone().find('script,style,template,noscript').remove().end();
-	return content.find('.product__info-container h1').toArray().some((node) => $(node).text().trim()) &&
-		content.find('media-gallery .product__media-list img[src]').toArray().some((node) => $(node).attr('src')?.trim());
+	if (!content.find('.product__info-container h1').toArray().some((node) => $(node).text().trim()))
+		return 'no Dawn .product__info-container h1 text in main product-info';
+	if (!content.find('media-gallery').length) return 'no Dawn media-gallery in main product-info';
+	if (!content.find('media-gallery .product__media-list img[src]').toArray().some((node) => $(node).attr('src')?.trim()))
+		return 'no image in the Dawn media-gallery .product__media-list';
+	return undefined;
 }
 
 function mainSection($: cheerio.CheerioAPI, selector: string): boolean {

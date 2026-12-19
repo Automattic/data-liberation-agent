@@ -124,7 +124,8 @@ export async function acquireHttpDocuments( options: HttpAcquisitionOptions, dep
 				document.error = 'Source redirected to a different route';
 			} else {
 				const html = decodeHtml( response.body, contentType );
-				const prepared = await options.profile.prepare( html, { url, finalUrl: response.finalUrl, variant: variant.id } );
+				let refusal: string | undefined;
+				const prepared = await options.profile.prepare( html, { url, finalUrl: response.finalUrl, variant: variant.id, refuse: rule => { refusal = rule; } } );
 				if ( prepared && prepared.html.trim() ) {
 					const $ = cheerio.load( prepared.html );
 					let normalized = false;
@@ -140,7 +141,7 @@ export async function acquireHttpDocuments( options: HttpAcquisitionOptions, dep
 					document.status = 'acquired';
 				} else {
 					document.status = 'browser_required';
-					document.error = 'Document is outside the registered acquisition profile';
+					document.error = `Document is outside the registered acquisition profile${ refusal ? `: ${ refusal }` : '' }`;
 				}
 			}
 		} catch ( error ) { document.error = String( error ); }
