@@ -61,10 +61,22 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 			const metrics = await session.send( 'Page.getLayoutMetrics' );
 			const viewport = page.viewportSize()!;
 			const scale = viewport.width / metrics.cssVisualViewport.clientWidth;
-			const result = await session.send( 'Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: true,
-				clip: { x: 0, y: 0, width: metrics.cssVisualViewport.clientWidth, height: Math.max( metrics.cssContentSize.height, metrics.cssVisualViewport.clientHeight ), scale },
-			} );
-			const raster = PNG.sync.read( Buffer.from( result.data, 'base64' ) );
+			const clip = { x: 0, y: 0, width: metrics.cssVisualViewport.clientWidth, height: Math.max( metrics.cssContentSize.height, metrics.cssVisualViewport.clientHeight ), scale };
+			// captureBeyondViewport relayouts and repaints the whole document inside the
+			// command. On a heavy page under load Chromium can return a raster in which
+			// some tiles still carry that transient layout (viewport-relative text at a
+			// different size) although the document itself never changed. Such a raster
+			// does not reproduce; the settled one does. Accept the first raster that a
+			// consecutive capture agrees with, otherwise the most frequent one.
+			const attempts: string[] = [];
+			for ( let attempt = 0; attempt < FULL_PAGE_CAPTURE_ATTEMPTS; attempt++ ) {
+				if ( attempt ) await renderedFrame( page );
+				const result = await session.send( 'Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: true, clip } );
+				attempts.push( result.data );
+				if ( attempt && result.data === attempts[ attempt - 1 ] ) break;
+			}
+			const settled = attempts.at( -1 ) === attempts.at( -2 ) ? attempts.at( -1 )! : mostFrequent( attempts );
+			const raster = PNG.sync.read( Buffer.from( settled, 'base64' ) );
 			// CDP rounds fractional emulated screen clips to device pixels.
 			const height = Math.round( raster.height * viewport.width / raster.width );
 			const normalized = new PNG( { width: viewport.width, height } );
@@ -96,6 +108,26 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 		await hidden.evaluate( entries => { for ( const { element, visibility } of entries ) element.style.visibility = visibility; } );
 		await hidden.dispose();
 	}
+}
+
+const FULL_PAGE_CAPTURE_ATTEMPTS = 4;
+
+/** The most frequent value; ties go to the latest. */
+function mostFrequent( values: string[] ): string {
+	const counts = new Map<string, number>();
+	for ( const value of values ) counts.set( value, ( counts.get( value ) ?? 0 ) + 1 );
+	return values.reduce( ( best, value ) => counts.get( value )! >= counts.get( best )! ? value : best );
+}
+
+/** Resolve after the page renders two frames, bounded so a page that never paints cannot hang capture. */
+async function renderedFrame( page: Page, timeoutMs = 1_000 ): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race( [
+			page.evaluate( () => new Promise<void>( resolve => requestAnimationFrame( () => requestAnimationFrame( () => resolve() ) ) ) ).catch( () => undefined ),
+			new Promise<void>( resolve => { timer = setTimeout( resolve, timeoutMs ); } ),
+		] );
+	} finally { clearTimeout( timer ); }
 }
 
 /** Capture the compositor viewport without Playwright's fractional CSS clip. */

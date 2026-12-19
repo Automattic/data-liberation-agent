@@ -49,7 +49,8 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			return session;
 		};
 		const raster = PNG.sync.read( await captureFullPageScreenshot( page ) );
-		expect( atCapture ).toEqual( [ [ 'sync', 'sync', 'sync' ] ] );
+		expect( atCapture.length ).toBeGreaterThan( 0 );
+		for ( const decodings of atCapture ) expect( decodings ).toEqual( [ 'sync', 'sync', 'sync' ] );
 		expect( [ ...raster.data.subarray( ( 150 * 400 + 200 ) * 4, ( 150 * 400 + 200 ) * 4 + 4 ) ] ).toEqual( [ 200, 40, 90, 255 ] );
 		expect( await page.evaluate( () => [ ...document.images ].map( image => image.getAttribute( 'decoding' ) ) ) ).toEqual( [ 'async', 'auto', null ] );
 	}, 30_000 );
@@ -81,6 +82,33 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		const raster = PNG.sync.read( await captureFullPageScreenshot( page ) );
 		expect( [ ...raster.data.subarray( ( 150 * 390 + 195 ) * 4, ( 150 * 390 + 195 ) * 4 + 4 ) ] ).toEqual( [ 200, 40, 90, 255 ] );
 		expect( await page.evaluate( () => [ document.images[ 0 ]!.getAttribute( 'sizes' ), document.images[ 0 ]!.getAttribute( 'srcset' ) ] ) ).toEqual( [ '(width: 390px) 4px, 8px', srcset ] );
+	}, 30_000 );
+	it( 'returns the full-page raster that reproduces, not a one-off transient one', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 400, height: 300 } } );
+		await page.setContent( '<style>body{margin:0}main{height:2000px;background:rgb(20,160,60)}</style><main></main>' );
+		await page.evaluate( () => new Promise<void>( resolve => requestAnimationFrame( () => requestAnimationFrame( () => resolve() ) ) ) );
+		// Under load Chromium's beyond-viewport capture can return a raster painted
+		// from its transient relayout once, while the unchanged document captures
+		// identically every other time. Stand in for that one-off frame at the CDP
+		// boundary: the first full-page capture comes back in a different colour.
+		const context = page.context();
+		const newCDPSession = context.newCDPSession.bind( context );
+		let captures = 0;
+		context.newCDPSession = async target => {
+			const session = await newCDPSession( target );
+			const send = session.send.bind( session ) as ( method: string, params?: object ) => Promise<unknown>;
+			( session as unknown as { send: typeof send } ).send = async ( method, params ) => {
+				const result = await send( method, params );
+				if ( method !== 'Page.captureScreenshot' || captures++ ) return result;
+				const transient = PNG.sync.read( Buffer.from( ( result as { data: string } ).data, 'base64' ) );
+				for ( let i = 0; i < transient.data.length; i += 4 ) transient.data.set( [ 200, 40, 90, 255 ], i );
+				return { data: PNG.sync.write( transient ).toString( 'base64' ) };
+			};
+			return session;
+		};
+		const raster = PNG.sync.read( await captureFullPageScreenshot( page ) );
+		expect( [ raster.width, raster.height ] ).toEqual( [ 400, 2000 ] );
+		expect( [ ...raster.data.subarray( ( 1000 * 400 + 200 ) * 4, ( 1000 * 400 + 200 ) * 4 + 4 ) ] ).toEqual( [ 20, 160, 60, 255 ] );
 	}, 30_000 );
 	it( 'captures desktop CSS dimensions with the fractional capture DPR', async ({ newPage }) => {
 
