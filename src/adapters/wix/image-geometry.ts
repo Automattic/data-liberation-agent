@@ -196,6 +196,15 @@ export function restoreWixBlurredImageSources( html: string ): string {
 	} );
 }
 
+/**
+ * An explicit box height for a background image: the host's (`100%`), a
+ * length, or a viewport-relative expression such as Wix's strip backgrounds'
+ * `max(455px, 50vw)`. None depends on the image file, so the box keeps its
+ * per-width aspect whatever rendition fills it. `auto` and the intrinsic
+ * keywords follow the file's own aspect and do not match.
+ */
+const WIX_FILL_BOX_HEIGHT = /^(?:\d+(?:\.\d+)?(?:%|px|r?em|s?vh|[ld]vh|vw|vmin|vmax)|(?:max|min|clamp|calc)\([^;]*\))$/;
+
 /** Long edge of the whole-frame rendition requested for a background `fill` image. */
 const WIX_FILL_FRAME_MAX_WIDTH = 1920;
 
@@ -225,6 +234,11 @@ const WIX_FILL_RENDITION = /^https:\/\/static\.wixstatic\.com\/media\/([^/?#]+)\
  * at 390 for a square original). The crop captured at 1440 zooms into the
  * 390 and 768 boxes, so it gets the whole frame too (#2488). Its `<img>`
  * declares no height inline; the component's stylesheet stretches it.
+ *
+ * A strip background may size its `<img>` to the viewport instead of the
+ * host (`height: max(455px, 50vw)`): its box changes aspect with the width
+ * the same way, 701x793 served at 390 and 768x455 at 768, so it gets the
+ * whole frame as well (#2526).
  *
  * Only the centred cover of the whole box is that rendering, so a declared
  * crop, an off-centre focal point or alignment, a responsive candidate list
@@ -258,7 +272,7 @@ export function wixFillFrameSource( imageInfo: string, image: { src: string; sty
 	}
 	const boxHeight = declarations.get( 'height' );
 	if ( declarations.get( 'object-fit' ) !== 'cover' || declarations.get( 'width' ) !== '100%' ) return null;
-	if ( boxHeight !== '100%' && ! ( component && boxHeight === undefined ) ) return null;
+	if ( ! ( boxHeight !== undefined && WIX_FILL_BOX_HEIGHT.test( boxHeight ) ) && ! ( component && boxHeight === undefined ) ) return null;
 	if ( ! [ undefined, 'center', 'center center', '50% 50%' ].includes( declarations.get( 'object-position' ) ) ) return null;
 	const rendition = WIX_FILL_RENDITION.exec( image.src );
 	if ( ! rendition ) return null;
