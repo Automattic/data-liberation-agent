@@ -15,7 +15,9 @@ export const bloggerAdapter: PlatformAdapter = {
 	routeScope: sourceUrl => ( {
 		origin: new URL( sourceUrl ).origin,
 		pathPrefixes: [ '/' ],
-		ignoredQueryParams: [ 'updated-max', 'updated-min', 'max-results', 'start', 'by-date', 'reverse-paginate' ],
+		// `m=0` ("View web version") serves the desktop document to every client;
+		// `m=1` stays distinct because it is the phone document.
+		ignoredQueryParams: [ 'updated-max', 'updated-min', 'max-results', 'start', 'by-date', 'reverse-paginate', 'm=0' ],
 	} ),
 	acquisition: bloggerAcquisition,
 	structuredContent: bloggerStructuredContent,
