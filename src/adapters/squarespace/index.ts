@@ -27,5 +27,11 @@ export const squarespaceAdapter: PlatformAdapter = {
 	nonContentAttributes: [ 'data-block-css', 'data-block-scripts' ],
   // Scroll-animation states depend on which elements entered the viewport.
   runtimeStateClasses: [/^pre(Scale|Fade|Slide|Clip|Flex)$/, /^(scale|fade|slide|clip|flex)In$/],
-  liberation: { ...capture, cleanupRules: providerCreditRules('squarespace', ['squarespace.com'], 'Squarespace') },
+  liberation: { ...capture, cleanupRules: [
+    ...providerCreditRules('squarespace', ['squarespace.com'], 'Squarespace'),
+    // The runtime's "This service is temporarily unavailable" dialog, shown over
+    // the page when one of its own requests (post comments) fails during capture.
+    { id: 'squarespace-system-error', category: 'provider-service', selector: '.sqs-system-error,.sqs-system-error-overlay',
+      evidence: 'Squarespace runtime error dialog' },
+  ] },
 };

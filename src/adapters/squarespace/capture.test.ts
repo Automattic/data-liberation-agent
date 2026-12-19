@@ -3,9 +3,25 @@ import { chromium } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { capture, squarespaceVideoPoster } from './capture.js';
+import { squarespaceAdapter } from './index.js';
+import { applySourceCleanup, cleanupPolicy, readSourceCleanup } from '../../lib/source-cleanup.js';
 
 const TEMPLATE = 'https://video.squarespace-cdn.com/content/v1/lib-id/asset-id/{variant}';
 const THUMBNAIL = 'https://video.squarespace-cdn.com/content/v1/lib-id/asset-id/thumbnail';
+
+describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Squarespace runtime error dialog', () => {
+	it( 'removes the dialog a failed runtime request opens and records it, keeping the post and other dialogs (<1s)', async ({ newPage }) => {
+		const page = await newPage();
+		const dialog = '<div class="sqs-system-error"><p>This service is temporarily unavailable. Please try again later.</p><button>Reload Page</button></div><div class="dialog-screen-overlay sqs-system-error-overlay"></div>';
+		await page.setContent( '<article>Get out there</article><div class="dialog-screen-overlay" id="newsletter">Subscribe</div>' );
+		await applySourceCleanup( page, cleanupPolicy( squarespaceAdapter.liberation!.cleanupRules ) );
+		await page.evaluate( html => { document.body.insertAdjacentHTML( 'beforeend', html ); }, dialog );
+		const report = await readSourceCleanup( page );
+		expect( await page.locator( '.sqs-system-error,.sqs-system-error-overlay' ).count() ).toBe( 0 );
+		expect( await page.locator( 'article,#newsletter' ).allTextContents() ).toEqual( [ 'Get out there', 'Subscribe' ] );
+		expect( report.records.map( record => record.rule ) ).toEqual( [ 'squarespace-system-error', 'squarespace-system-error' ] );
+	} );
+} );
 
 describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Squarespace header capture', () => {
 	it( 'annotates runtime padding owned by the closed overlay menu', async ({ newPage }) => {
