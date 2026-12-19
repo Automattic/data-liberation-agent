@@ -1,6 +1,7 @@
 import type { Page } from 'playwright';
 import type { LiberationContext } from '../../adapters/page-actions.js';
 import { orElse } from '../failure-class.js';
+import { unwrapPreviewHarness } from './preview-harness.js';
 
 export interface ApplyRemovalsOpts {
   removeSelectors?: string[];
@@ -12,7 +13,8 @@ export interface ApplyRemovalsOpts {
  * Remove adapter-declared selectors from the live page, then run the optional
  * imperative hook. STRICTLY best-effort — mirrors dismissOverlays: a failure
  * here must never fail a screenshot. Runs in capturePerViewport after settle
- * and before any artifact (HTML/specs/screenshot) is captured.
+ * and before any artifact (HTML/specs/screenshot) is captured. A proven
+ * device-preview harness around the site is then unwrapped.
  */
 export async function applyCaptureRemovals(page: Page, opts: ApplyRemovalsOpts): Promise<void> {
   const { removeSelectors, prepare, ctx } = opts;
@@ -22,4 +24,5 @@ export async function applyCaptureRemovals(page: Page, opts: ApplyRemovalsOpts):
     }, removeSelectors).catch(orElse( undefined ));
   }
   if (prepare) await prepare(page, ctx).catch(orElse( undefined ));
+  await unwrapPreviewHarness(page);
 }
