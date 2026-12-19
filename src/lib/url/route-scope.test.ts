@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { LinkedFrontier } from '../screenshot/linked-frontier.js';
 import { soloistAdapter } from '../../adapters/soloist/index.js';
-import { routeInScope, validateRouteScope } from './route-scope.js';
+import { routeInScope, scopedRouteKey, validateRouteScope } from './route-scope.js';
 
 it( 'uses adapter-owned segment boundaries before required frontier accounting, preserving queries and exact addresses', () => {
 	const scope = soloistAdapter.routeScope!( 'https://soloist.ai/customer/about' );
@@ -22,4 +22,13 @@ it( 'refuses malformed excluded prefixes rather than widening ownership', () => 
 
 it( 'refuses malformed declarations rather than widening ownership', () => {
 	for ( const pathPrefixes of [ [], ['tenant'], ['/tenant/'], ['/tenant/../other'], ['/tenant?view=one'], ['//elsewhere.test/tenant'] ] ) expect( () => validateRouteScope( {origin: 'https://source.test', pathPrefixes} ) ).toThrow();
+} );
+
+it( 'keys %20 and + path spellings as one route only when the scope declares + as a space', () => {
+	const scope = { origin: 'https://source.test', pathPrefixes: ['/'], plusIsSpaceInPath: true };
+	expect( scopedRouteKey( 'https://source.test/blog/tag/gift%20idea?view=list#top', scope ) ).toBe( 'https://source.test/blog/tag/gift+idea?view=list' );
+	expect( scopedRouteKey( 'https://source.test/blog/tag/gift+idea', scope ) ).toBe( 'https://source.test/blog/tag/gift+idea' );
+	expect( scopedRouteKey( 'https://source.test/blog/tag/c%2B%2B', scope ) ).toBe( 'https://source.test/blog/tag/c%2B%2B' );
+	expect( scopedRouteKey( 'https://source.test/blog/tag/gift%20idea', { origin: 'https://source.test', pathPrefixes: ['/'] } ) ).toBe( 'https://source.test/blog/tag/gift%20idea' );
+	expect( () => validateRouteScope( { ...scope, plusIsSpaceInPath: 'yes' as unknown as boolean } ) ).toThrow();
 } );
