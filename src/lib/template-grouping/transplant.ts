@@ -5,7 +5,7 @@ import * as cheerio from 'cheerio';
 import type { AnyNode, Element } from 'domhandler';
 import { srcsetCandidates } from '../srcset.js';
 import { stylesheetSourceUrl } from '../screenshot/profile-stylesheet.js';
-import { elementDescriptor, styleBlocks, templateFingerprint, TEMPLATE_FINGERPRINT_VERSION, type TemplateStyleBlock, type TemplateStyleNormalization } from './fingerprint.js';
+import { elementDescriptor, isFeatureTestResidue, styleBlocks, templateFingerprint, TEMPLATE_FINGERPRINT_VERSION, type TemplateStyleBlock, type TemplateStyleNormalization } from './fingerprint.js';
 import { TEMPLATE_CLUSTERS_SCHEMA } from '../diagnostics/schemas.js';
 import type { DiagnosticCode, TemplateGateCode } from '../diagnostics/codes.js';
 
@@ -85,9 +85,10 @@ const normalizedWhitespace = ( value: string ): string => value.replace( /\s+/g,
  * and friends), so an annotated element is still the source's element and
  * keeps its position. A node capture inserted shifts the path below its
  * anchor; the anchor's tag and text check then escalates the member.
+ * Feature-test residue a light render may carry is not the source's.
  */
 const slotChildren = ( element: Element ): Element[] =>
-	element.children.filter( ( node ): node is Element => isElement( node ) && ! SKIPPED_ELEMENTS.has( node.name ) );
+	element.children.filter( ( node ): node is Element => isElement( node ) && ! SKIPPED_ELEMENTS.has( node.name ) && ! isFeatureTestResidue( node ) );
 
 /** The element's text including inline children, normalized; attributes ignored. */
 const inlineText = ( element: Element ): string => {
