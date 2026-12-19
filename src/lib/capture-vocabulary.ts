@@ -82,6 +82,7 @@ export const CAPTURE_EVIDENCE_NAMES = {
 		'capture-error': 'a', 'video-frame': 'a', 'squarespace-video': 'a', 'wix-video': 'a',
 		'unsupported': 'a', 'tabs': 'a', 'component-runtime': 'a', 'initial-node': 'a', 'initial-scroll-class': 'a', 'component-disclosure': 'a', 'component-disclosure-runtime': 'a', 'component-carousel-runtime': 'a',
 		slideshow: 'c', 'slideshow-track': 'c', 'slideshow-css': 'i', 'wix-captured-slideshow-css': 'i',
+		'wix-video-player': 'c', 'wix-video-overlay': 'c', 'wix-video-css': 'i',
 	},
 	presentation: {
 		'glyph-color': 'a', 'glyph-pending': 'a', 'glyph-probe': 'a', 'glyph-probe-candidate': 'a', 'glyph-probe-style': 'a',
