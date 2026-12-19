@@ -71,3 +71,24 @@ it('keeps initial content, selection and disclosure attributes when projecting l
 	expect(projected).not.toContain('Explored answer');
 	expect(projected).not.toContain('initial-node');
 });
+
+// Author display rules (a utility `grid` class) outrank the UA `[hidden]` rule,
+// so materialized lazy panels must stay hidden until their tab is selected.
+it('keeps materialized tab panels hidden when their class sets display', async () => {
+	const panel = (id: string, text: string) => `<div role="tabpanel" id="${id}" class="grid"><p>${text}</p></div>`;
+	const page = `<html><head><style>.grid{display:grid}</style></head><body><div id="tabs" role="tablist"><button role="tab" aria-selected="true" aria-controls="first">One</button><button role="tab" aria-selected="false" aria-controls="second">Two</button></div>${panel('first', 'First panel')}</body></html>`;
+	const html = wireCapturedComponents(page, [{
+		selector: '#tabs', kind: 'tabs', initial: 'tab-0', status: 'captured', transitions: [],
+		states: [{ id: 'tab-0', html: panel('first', 'First panel') }, { id: 'tab-1', html: panel('second', 'Second panel') }],
+	}]);
+	const browser = await chromium.launch({ headless: true });
+	try {
+		const rendered = await browser.newPage();
+		await rendered.setContent(html);
+		expect(await rendered.locator('[role="tabpanel"]:visible').allTextContents()).toEqual(['First panel']);
+		await rendered.getByRole('tab').nth(1).click();
+		expect(await rendered.locator('[role="tabpanel"]:visible').allTextContents()).toEqual(['Second panel']);
+		await rendered.getByRole('tab').nth(0).click();
+		expect(await rendered.locator('[role="tabpanel"]:visible').allTextContents()).toEqual(['First panel']);
+	} finally { await browser.close(); }
+});

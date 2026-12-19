@@ -117,7 +117,9 @@ not a claim to enumerate every possible query. Export displays the captured unio
 rather than silently leaving a live-looking inert filter.
 
 `tabs`, `component-runtime`, `component-disclosure` and
-`component-disclosure-runtime` and `component-carousel-runtime` are portable replay attributes. `initial-node` is
+`component-disclosure-runtime` and `component-carousel-runtime` are portable replay attributes.
+`component-visibility` marks the `<style>` that keeps the tab panels' `hidden`
+state winning over author `display` rules. `initial-node` is
 private correspondence used during geometry projection and removed before export.
 The old pager-slideshow expansion and post-exploration gallery initial-state
 realignment are retired. Existing v1/v2 capture-cache probe records are accepted as
