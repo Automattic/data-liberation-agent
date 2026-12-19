@@ -21,10 +21,12 @@ import { extractNavigationLandmarkLinks } from '../html-extract/index.js';
 import { probeCanonicalRouteAliases, ROUTE_ALIAS_CANONICAL, type CanonicalRouteAlias } from '../route-aliases.js';
 import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, routeBudgetReason, selectRouteBudget } from '../route-budget.js';
 import { SOURCE_REQUEST_GOVERNOR_DEFAULTS, type SourceRequestGovernors } from '../source-request-governor.js';
-import { rankTemplateClusterRoutes, selectTemplateSample, templateClusterRankingGroups, TEMPLATE_SAMPLE_OMISSION, type CatalogRouteSignals } from '../template-grouping/decisions.js';
+import { rankTemplateClusterRoutes, selectTemplateSample, sourceNonDocument, templateClusterRankingGroups, TEMPLATE_SAMPLE_OMISSION, type CatalogRouteSignals, type UnfingerprintedReason } from '../template-grouping/decisions.js';
 import { groupInventoryTemplates, recordTemplateSelection, structuredMemberShape } from '../template-grouping/derivation.js';
 import { actionUrlExclusion, platformRuntimeExclusion } from '../url/action-url.js';
 import { documentRequestUrl, normalizedUrl } from '../url/route-key.js';
+import { isSourceCaptureUrl } from '../screenshot/absent-document.js';
+import { NON_DOCUMENT_URL } from '../screenshot/linked-frontier.js';
 import { routeInScope, scopedRouteKey } from '../url/route-scope.js';
 import type { RoutePlanConfig } from './config.js';
 import type { EntrySource } from './entry-source.js';
@@ -148,15 +150,29 @@ export async function discoverRoutes( config: RoutePlanConfig, source: EntrySour
 	};
 }
 
+/**
+ * Routes whose grouping response proved them files, not pages (#2598): a
+ * non-HTML content type, or none and a body that is not markup. They start no
+ * browser work, and links to them stay links. Never the entrypoint, and not
+ * when the adapter's document loader may serve a page the server lacks.
+ */
+export function provenNonDocument( report: { unfingerprinted: readonly { url: string; reason: UnfingerprintedReason; httpStatus?: number }[] } | undefined, source: Pick< EntrySource, 'sourceUrl' | 'adapter' > ): ( ( url: string ) => boolean ) | undefined {
+	if ( ! report?.unfingerprinted.some( row => row.reason === 'not_document' ) || source.adapter.liberation?.loadDocument ) return undefined;
+	return url => ! isSourceCaptureUrl( url, source.sourceUrl ) && sourceNonDocument( report, url );
+}
+
 export async function selectRoutes( config: RoutePlanConfig, source: EntrySource, discovered: DiscoveredRoutes, governors: SourceRequestGovernors ): Promise< RoutePlan > {
 	const { sourceUrl, adapter, routeScope } = source;
 	const { routeLimit, templateClusters, outputDir } = config;
-	const { contentSource, contentEntries, prunedInventoryUrls } = discovered;
+	const { contentSource, contentEntries } = discovered;
 	const routeSelection = config.routeSelection ?? ( routeLimit === 'templates' || templateClusters || adapter.templateIdentity ? 'template-coverage' : undefined );
 	const provenance = captureProvenance( config.provenance, { referenceSample: config.referenceSample, deferReference: config.deferReference, routeSelection, templateClusters, timeBudgetMs: config.timeBudgetMs } );
 	const templateGrouping = routeSelection === 'template-coverage'
-		? await groupInventoryTemplates( { contentEntries, sourceUrl, urls: prunedInventoryUrls, routeScope, styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses, outputDir, timeBudgetMs: config.timeBudgetMs, wholeInventory: config.wholeInventory, governors } )
+		? await groupInventoryTemplates( { contentEntries, sourceUrl, urls: discovered.prunedInventoryUrls, routeScope, styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses, outputDir, timeBudgetMs: config.timeBudgetMs, wholeInventory: config.wholeInventory, governors } )
 		: undefined;
+	const nonDocument = provenNonDocument( templateGrouping?.report, source );
+	const nonDocuments = new Set( nonDocument ? discovered.prunedInventoryUrls.filter( nonDocument ) : [] );
+	const prunedInventoryUrls = discovered.prunedInventoryUrls.filter( url => ! nonDocuments.has( url ) );
 	if ( config.acquisition !== 'http' && templateGrouping?.report?.throttle.events ) {
 		// The entry navigation probe below can be the first browser document,
 		// even before the browser pass. Give a transient episode its full cooldown.
@@ -192,6 +208,7 @@ export async function selectRoutes( config: RoutePlanConfig, source: EntrySource
 		...discovered.diagnostics,
 		...( templateGrouping?.diagnostic ? [ templateGrouping.diagnostic ] : [] ),
 		...discovered.aliases.map( alias => ( { ...canonicalAliasDiagnostic( alias ), unit: 'route' as const } ) ),
+		...[ ...nonDocuments ].map( url => ( { code: NON_DOCUMENT_URL, url: documentRequestUrl( url ), reason: 'source response is not an HTML document' } ) ),
 		// Request identity, as the linked frontier records it, so a link to an
 		// omitted route is the same diagnostic rather than a second one.
 		...omitted.map( url => routeLimit === 'templates'
