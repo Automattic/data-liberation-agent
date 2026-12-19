@@ -89,9 +89,12 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 			const metrics = await session.send( 'Page.getLayoutMetrics' );
 			const viewport = page.viewportSize()!;
 			const scale = viewport.width / metrics.cssVisualViewport.clientWidth;
+			// Chromium temporarily changes the viewport to paint beyond it. Keep
+			// responsive callbacks from committing that transient layout to the DOM.
+			await session.send( 'Emulation.setScriptExecutionDisabled', { value: true } );
 			const result = await session.send( 'Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: true,
 				clip: { x: 0, y: 0, width: metrics.cssVisualViewport.clientWidth, height: Math.max( metrics.cssContentSize.height, metrics.cssVisualViewport.clientHeight ), scale },
-			} );
+			} ).finally( () => session.send( 'Emulation.setScriptExecutionDisabled', { value: false } ) );
 			const raster = PNG.sync.read( Buffer.from( result.data, 'base64' ) );
 			// CDP rounds fractional emulated screen clips to device pixels.
 			const height = Math.round( raster.height * viewport.width / raster.width );

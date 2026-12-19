@@ -222,7 +222,11 @@ frozen observations must be recaptured to use this measurement precondition.
 Viewport evidence uses Chromium's complete compositor frame and verifies its exact
 requested dimensions before readiness. This preserves fixed-width mobile viewport
 scaling without clipping a fractional bottom row or resizing the resulting raster.
-It cannot prove that arbitrary application
+Full-page evidence temporarily disables page scripts only during the
+beyond-viewport raster, so resize handlers cannot rewrite the visitor's layout
+for Chromium's transient capture viewport. Script execution is restored before
+screenshot-only DOM changes are undone.
+This does not prove that arbitrary application
 work has finished. V1 freezes **baseline only**; dialogs, zoom interactions and
 motion remain explicit unknowns. Requesting those states cannot certify a pass.
 Downstream acceptance must declare every required state via `states` (for example,
