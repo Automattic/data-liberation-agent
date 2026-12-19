@@ -92,6 +92,23 @@ describe( 'JSON-LD extractor', () => {
 		], page ) ).toEqual( [] );
 	} );
 
+	it( 'drops the declared site name a product name repeats as a title suffix', () => {
+		// Squarespace publishes `"<product> — <site title>"` as the Product name.
+		const html = `<html><head>
+			<script type="application/ld+json">${ ld( { '@context': 'http://schema.org', '@type': 'WebSite', url: 'https://shop.example', name: 'Example Gallery' } ) }</script>
+			<script type="application/ld+json">${ ld( { '@context': 'http://schema.org', '@type': 'ProductGroup', name: '“Quiet Field” — Example Gallery', brand: 'Example Gallery', url: page,
+				offers: { '@type': 'Offer', price: 3200, priceCurrency: 'USD' },
+				hasVariant: [ { '@type': 'Product', sku: 'SQ1', name: '“Quiet Field” — Example Gallery', offers: { '@type': 'Offer', price: '3200.00', priceCurrency: 'USD' } } ] } ) }</script>
+			</head><body><h1 class="product-title">“Quiet Field”</h1></body></html>`;
+		const [ product ] = productsFromJsonLd( html, page );
+		expect( product!.name ).toBe( '“Quiet Field”' );
+		expect( product!.variants.map( variant => variant.name ) ).toEqual( [ '“Quiet Field”' ] );
+		// A name that only contains the site name, or is nothing but it, is kept.
+		const own = ( name: string ) => productsFromJsonLd( html.replace( /“Quiet Field” — Example Gallery/g, name ), page )[ 0 ]!.name;
+		expect( own( 'Example Gallery Tote' ) ).toBe( 'Example Gallery Tote' );
+		expect( own( 'Example Gallery' ) ).toBe( 'Example Gallery' );
+	} );
+
 	it( 'reads scripts from captured HTML', () => {
 		const html = `<html><head><script type="application/ld+json">${ ld( { '@type': 'Product', name: 'Linen shirt', offers: { price: '9.99', priceCurrency: 'USD' } } ) }</script></head><body></body></html>`;
 		expect( productsFromJsonLd( html, page ) ).toMatchObject( [ { name: 'Linen shirt', price: '9.99', evidence: { locator: `${ page } script[type="application/ld+json"]:nth(0)` } } ] );

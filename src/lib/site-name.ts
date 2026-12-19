@@ -26,6 +26,17 @@ export function siteNameFromRouteTitles( title: string | undefined, routeTitles:
 	return title;
 }
 
+/**
+ * `title` without a trailing separator and `siteName` ("Tote — Acme" → "Tote"),
+ * the suffix sites append to document titles and some platforms to their
+ * structured data. A title that is only the site name is kept.
+ */
+export function withoutSiteName( title: string, siteName: string | undefined ): string {
+	if ( ! siteName || ! title.endsWith( siteName ) ) return title;
+	const separator = title.slice( 0, -siteName.length ).match( new RegExp( `${ TITLE_SEPARATOR.source }$` ) );
+	return separator && separator.index ? title.slice( 0, separator.index ) : title;
+}
+
 // Common schema.org Organization types; an arbitrary named Thing (such as a
 // Person or Product) is not evidence of the site's name.
 const ORGANIZATION_TYPES = new Set( [

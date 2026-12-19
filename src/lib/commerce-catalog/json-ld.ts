@@ -15,9 +15,12 @@
  *   the product on sale. An `AggregateOffer` contributes its `lowPrice`.
  * - A plain `Product` with several distinct offers (different `sku` or `name`)
  *   lists them as variants.
+ * - A product or variant name ending in a separator and the page's declared
+ *   site name (Squarespace: `"Tote — Acme"`) drops that suffix.
  */
 import * as cheerio from 'cheerio';
 import { list, object, type JsonLdNode } from '../../adapters/product-jsonld.js';
+import { declaredSiteName, withoutSiteName } from '../site-name.js';
 import type { CommerceExtractor, CommerceProduct, CommerceVariant } from './types.js';
 import { absoluteUrl, availability, currencyCode, decimalPrice, plainText, pricePair, productUrl, slugFromUrl, slugify, unique } from './normalize.js';
 
@@ -183,5 +186,15 @@ export function productsFromJsonLd( html: string, pageUrl: string ): CommercePro
 	const scripts = $( 'script[type]' ).toArray()
 		.filter( script => ( $( script ).attr( 'type' ) ?? '' ).trim().toLowerCase() === 'application/ld+json' )
 		.map( script => $( script ).text() );
-	return productsFromJsonLdScripts( scripts, pageUrl );
+	const siteName = declaredSiteName( html );
+	return productsFromJsonLdScripts( scripts, pageUrl ).map( product => {
+		const name = withoutSiteName( product.name, siteName );
+		if ( name === product.name ) return product;
+		return {
+			...product,
+			name,
+			slug: product.slug === slugify( product.name ) ? slugify( name ) : product.slug,
+			variants: product.variants.map( variant => ( { ...variant, name: variant.name && withoutSiteName( variant.name, siteName ) } ) ),
+		};
+	} );
 }
