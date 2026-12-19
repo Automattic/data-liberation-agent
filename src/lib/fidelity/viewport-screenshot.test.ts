@@ -25,6 +25,31 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( before.scale ).toBe( 1.21875 );
 		}
 	}, 30_000 );
+	it( 'keeps overflow tabs in the visitor pose during full-page capture', async ({ newContext }) => {
+		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
+		const context = await newContext( { ...iphone, viewport: { width: 390, height: 300 } } );
+		const page = await context.newPage();
+		await page.setContent( `<meta name="viewport" content="width=device-width, initial-scale=1">
+			<style>body{margin:0} header{background:navy} nav,aside{height:60px} main{height:900px;background:lime}</style>
+			<header><aside>MORE…</aside><nav><span>HOME</span> <span>ABOUT</span></nav></header><main></main>
+			<script>
+				const nav = document.querySelector('nav'), menu = document.querySelector('aside');
+				const tabs = [...nav.children];
+				document.addEventListener('arm-overflow', () => window.addEventListener('resize', () => {
+					for (const tab of tabs) menu.append(tab);
+					nav.hidden = true;
+				}));
+			</script>` );
+		const viewport = PNG.sync.read( await captureViewportScreenshot( page ) );
+		// Arm after the initial compositor frame so navigation's resize events do not collapse the fixture.
+		await page.evaluate( () => document.dispatchEvent( new Event( 'arm-overflow' ) ) );
+		const full = PNG.sync.read( await captureFullPageScreenshot( page ) );
+		expect( full.height ).toBe( 1020 );
+		expect( full.data.subarray( 0, viewport.data.length ).equals( viewport.data ) ).toBe( true );
+		expect( await page.locator( 'nav span' ).count() ).toBe( 2 );
+		await page.evaluate( () => window.dispatchEvent( new Event( 'resize' ) ) );
+		expect( await page.locator( 'aside span' ).allTextContents() ).toEqual( [ 'HOME', 'ABOUT' ] );
+	}, 30_000 );
 	it( 'paints every image synchronously in the full-page frame and restores authored decoding', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 400, height: 300 } } );
 		const pixel = new PNG( { width: 4, height: 4 } );
