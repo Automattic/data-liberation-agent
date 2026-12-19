@@ -82,6 +82,67 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		expect( [ ...raster.data.subarray( ( 150 * 390 + 195 ) * 4, ( 150 * 390 + 195 ) * 4 + 4 ) ] ).toEqual( [ 200, 40, 90, 255 ] );
 		expect( await page.evaluate( () => [ document.images[ 0 ]!.getAttribute( 'sizes' ), document.images[ 0 ]!.getAttribute( 'srcset' ) ] ) ).toEqual( [ '(width: 390px) 4px, 8px', srcset ] );
 	}, 30_000 );
+	it( 'keeps a shared-file w-descriptor image at its visitor size when a density probe cannot decode', async ({ newPage }) => {
+		const file = new PNG( { width: 224, height: 50 } );
+		for ( let i = 0; i < file.data.length; i += 4 ) file.data.set( [ 200, 40, 90, 255 ], i );
+		// Blogger's header logo: src plus w candidates that are all the same 224px
+		// file. The 800w candidate paints it at density 800/width: about 109px at
+		// 390 (DPR 3, density above 1) and 403px at 1440 (DPR 1, density below 1,
+		// where src is an implicit 1x candidate that must not win).
+		const srcset = 'http://fixture.test/logo.png?w=120 120w, http://fixture.test/logo.png?w=480 480w, http://fixture.test/logo.png?w=800 800w';
+		for ( const [ width, deviceScaleFactor ] of [ [ 390, 3 ], [ 1440, 1 ] ] as const ) {
+			const page = await newPage( { viewport: { width, height: 300 }, deviceScaleFactor } );
+			const requests: string[] = [];
+			await page.route( 'http://fixture.test/**', route => {
+				if ( new URL( route.request().url() ).pathname === '/' ) return route.fulfill( { contentType: 'text/html', body: `<style>body{margin:0;background:#fff}img{display:block}main{height:2000px}</style><img src="http://fixture.test/logo.png?s=224" srcset="${ srcset }"><main></main>` } );
+				requests.push( route.request().url() );
+				return route.fulfill( { contentType: 'image/png', body: PNG.sync.write( file ) } );
+			} );
+			await page.goto( 'http://fixture.test/' );
+			await page.evaluate( () => document.images[ 0 ]!.decode() );
+			const box = await page.evaluate( () => document.images[ 0 ]!.getBoundingClientRect().width );
+			expect( box ).toBeCloseTo( 224 * width / 800, 0 );
+			// A second image the probe would load never decodes (in reference capture
+			// its uncached re-request goes back to the source); density must not need it.
+			await page.evaluate( () => {
+				const Native = window.Image;
+				window.Image = function () {
+					const image = new Native();
+					image.decode = () => Promise.reject( new Error( 'probe blocked' ) );
+					return image;
+				} as unknown as typeof Image;
+			} );
+			requests.length = 0;
+			const raster = PNG.sync.read( await captureFullPageScreenshot( page ) );
+			const row = 10 * Math.round( raster.width / width );
+			let painted = 0;
+			for ( let x = 0; x < raster.width; x++ ) if ( raster.data[ ( row * raster.width + x ) * 4 + 1 ]! < 128 ) painted++;
+			expect( Math.abs( painted * width / raster.width - box ) ).toBeLessThanOrEqual( 2 );
+			// Routing bypasses the HTTP cache, so pinning and restoring each reload
+			// the selected candidate; the density itself costs no request.
+			expect( requests.length ).toBeLessThanOrEqual( 2 );
+			expect( await page.evaluate( () => [ document.images[ 0 ]!.getAttribute( 'src' ), document.images[ 0 ]!.getAttribute( 'srcset' ) ] ) ).toEqual( [ 'http://fixture.test/logo.png?s=224', srcset ] );
+		}
+	}, 30_000 );
+	it( 'undoes a pin whose reload fails instead of rastering a broken image', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 390, height: 300 }, deviceScaleFactor: 3 } );
+		const file = new PNG( { width: 224, height: 50 } );
+		for ( let i = 0; i < file.data.length; i += 4 ) file.data.set( [ 200, 40, 90, 255 ], i );
+		let pinnedReloads = 0;
+		await page.route( 'http://fixture.test/**', route => {
+			if ( new URL( route.request().url() ).pathname === '/' ) return route.fulfill( { contentType: 'text/html', body: '<style>body{margin:0;background:#fff}img{display:block}</style><img srcset="http://fixture.test/logo.png?w=800 800w">' } );
+			// The first reload (the pin's) fails; the restore's reload succeeds.
+			if ( pinnedReloads++ === 1 ) return route.abort( 'connectionreset' );
+			return route.fulfill( { contentType: 'image/png', body: PNG.sync.write( file ) } );
+		} );
+		await page.goto( 'http://fixture.test/' );
+		await page.evaluate( () => document.images[ 0 ]!.decode() );
+		const raster = PNG.sync.read( await captureFullPageScreenshot( page ) );
+		const row = 10 * Math.round( raster.width / 390 );
+		let painted = 0;
+		for ( let x = 0; x < raster.width; x++ ) if ( raster.data[ ( row * raster.width + x ) * 4 + 1 ]! < 128 ) painted++;
+		expect( Math.abs( painted * 390 / raster.width - 224 * 390 / 800 ) ).toBeLessThanOrEqual( 2 );
+	}, 30_000 );
 	it( 'captures desktop CSS dimensions with the fractional capture DPR', async ({ newPage }) => {
 
 		{

@@ -2,6 +2,9 @@ import type { Page } from 'playwright';
 import { PNG } from 'pngjs';
 import { holdVideoFrames } from './video-hold.js';
 
+/** Bound on a pinned responsive image's reload before the full-page raster. */
+const PIN_RELOAD_TIMEOUT_MS = 5_000;
+
 /** Full-page baseline after the caller's cleanup, lazy-load sweep and readiness. */
 export async function captureFullPageScreenshot( page: Page, excludedMotion: string[] = [] ): Promise<Buffer> {
 	await holdVideoFrames( page );
@@ -38,23 +41,48 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 	// so width media conditions in sizes/<source media> can briefly change and
 	// reselect a different responsive candidate. Whether that candidate loads
 	// before the raster is a race. Pin every image to the candidate and density
-	// the visitor sees (an unchanged selection is a no-op); authored srcset/sizes
-	// are restored below.
-	const responsive = await page.evaluateHandle( () => Promise.all( [ ...document.images ]
+	// the visitor sees; authored srcset/sizes/src are restored below.
+	//
+	// The density comes from the image already loaded in the page, never from a
+	// second request: once any route intercepts requests Chromium bypasses its
+	// HTTP cache, so a probe `new Image()` re-fetches the candidate through
+	// source routing, where it can be throttled, aborted or time out. A bitmap of
+	// the loaded image has the file's resource size; naturalWidth is that size
+	// divided by the selected density. When the density is unprovable (no
+	// decoded bitmap, an SVG without intrinsic size, a zero size) the image is
+	// left unpinned rather than pinned at 1x, which would resize it.
+	//
+	// Rewriting srcset reloads the candidate for the same reason, so the raster
+	// waits (bounded) for each pinned image to decode again. A pin whose reload
+	// fails is undone, so the authored selection paints instead of a broken image.
+	const responsive = await page.evaluateHandle( pinWaitMs => Promise.all( [ ...document.images ]
 		.filter( image => image.currentSrc && ( image.hasAttribute( 'srcset' ) || image.parentElement instanceof HTMLPictureElement ) )
 		.map( async image => {
-			const raw = new Image();
-			raw.src = image.currentSrc;
-			await raw.decode().catch( () => undefined );
-			const density = raw.naturalWidth && image.naturalWidth ? raw.naturalWidth / image.naturalWidth : 1;
+			if ( ! image.complete || ! image.naturalWidth ) return [];
+			const bitmap = await createImageBitmap( image ).catch( () => undefined );
+			const resourceWidth = bitmap?.width ?? 0;
+			bitmap?.close();
+			const density = resourceWidth / image.naturalWidth;
+			if ( ! Number.isFinite( density ) || density <= 0 ) return [];
 			const sources = image.parentElement instanceof HTMLPictureElement ? [ ...image.parentElement.querySelectorAll( 'source' ) ] : [];
-			const entries = [ image, ...sources ].map( node => ( { node, srcset: node.getAttribute( 'srcset' ), sizes: node.getAttribute( 'sizes' ) } ) );
-			for ( const { node } of entries ) {
-				node.setAttribute( 'srcset', `${ image.currentSrc } ${ density }x` );
-				node.removeAttribute( 'sizes' );
+			// src is an implicit 1x candidate that would outrank a pinned density
+			// below the device ratio, so the pin leaves srcset as the only candidate.
+			const entries = [ image, ...sources ].map( node => ( { node, attributes: [ 'srcset', 'sizes', 'src' ].map( name => [ name, node.getAttribute( name ) ] as const ) } ) );
+			const pinned = entries.map( ( { node } ) => ( { node, attributes: [ [ 'srcset', `${ image.currentSrc } ${ density }x` ], [ 'sizes', null ], [ 'src', null ] ] as const } ) );
+			// Pin, then undo the pin if its reload does not decode in time.
+			for ( const attempt of [ pinned, entries ] ) {
+				for ( const { node, attributes } of attempt ) for ( const [ name, value ] of attributes ) {
+					if ( value === null ) node.removeAttribute( name );
+					else node.setAttribute( name, value );
+				}
+				const decoded = await Promise.race( [
+					image.decode().then( () => image.naturalWidth > 0, () => false ),
+					new Promise<boolean>( resolve => setTimeout( () => resolve( image.complete && image.naturalWidth > 0 ), pinWaitMs ) ),
+				] );
+				if ( attempt === pinned && decoded ) return entries;
 			}
-			return entries;
-		} ) ).then( groups => groups.flat() ) );
+			return [];
+		} ) ).then( groups => groups.flat() ), PIN_RELOAD_TIMEOUT_MS );
 	try {
 		const session = await page.context().newCDPSession( page );
 		try {
@@ -83,11 +111,9 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 		} );
 		await decoding.dispose();
 		await responsive.evaluate( entries => {
-			for ( const { node, srcset, sizes } of entries ) {
-				if ( srcset === null ) node.removeAttribute( 'srcset' );
-				else node.setAttribute( 'srcset', srcset );
-				if ( sizes === null ) node.removeAttribute( 'sizes' );
-				else node.setAttribute( 'sizes', sizes );
+			for ( const { node, attributes } of entries ) for ( const [ name, value ] of attributes ) {
+				if ( value === null ) node.removeAttribute( name );
+				else node.setAttribute( name, value );
 			}
 		} );
 		await responsive.dispose();
