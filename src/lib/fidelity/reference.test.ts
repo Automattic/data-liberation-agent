@@ -884,7 +884,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect(await page.evaluate(() => document.fonts.check('20px sans-serif,Pending'))).toBe(false);
 		} finally { rmSync(directory, { recursive: true, force: true }); }
 	}, 30_000);
-	// Four served routes, one desktop cell each (~8s).
+	// Five served routes, one desktop cell each (~10s).
 	it( 'records a face whose every source 404s as a source limit and keeps a 5xx face unready', async ({ serve, newContext }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-broken-fonts-' ) );
@@ -892,6 +892,8 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		// failure for its fonts, never a response the page can observe.
 		const { origin: fontOrigin } = await serve( ( request, response ) => {
 			if ( request.url === '/unreadable.woff2' ) { response.writeHead( 200, { 'content-type': 'font/woff2' } ); response.end( 'font' ); return; }
+			// A sheet on the font origin: the page cannot read its rules.
+			if ( request.url === '/faces.css' ) { response.writeHead( 200, { 'content-type': 'text/css' } ); response.end( '@font-face{font-family:Remote;src:url(fonts/remote.woff2) format("woff2");font-weight:700}h1,p{font:700 20px Remote,sans-serif}' ); return; }
 			response.writeHead( request.url === '/unavailable.woff2' ? 503 : 404 ); response.end();
 		} );
 		const { origin } = await serve( ( request, response ) => {
@@ -922,16 +924,17 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			}
 			response.writeHead( 200, { 'content-type': 'text/html' } );
 			const sheet = { '/unavailable': 'unavailable', '/cross-origin': 'cross_origin', '/cross-origin-unavailable': 'cross_origin_unavailable' }[ path ] ?? 'main_style';
-			response.end( `<!doctype html><link rel="stylesheet" href="/files/${ sheet }.css"><h1>Neutral heading</h1><p>Neutral body text</p>` );
+			const href = path === '/cross-origin-sheet' ? `${ fontOrigin }/faces.css` : `/files/${ sheet }.css`;
+			response.end( `<!doctype html><link rel="stylesheet" href="${ href }"><h1>Neutral heading</h1><p>Neutral body text</p>` );
 		} );
-		const [ broken, unavailable, crossOrigin, crossOriginUnavailable ] = [ `${ origin }/`, `${ origin }/unavailable`, `${ origin }/cross-origin`, `${ origin }/cross-origin-unavailable` ];
-		const routes = [ broken, unavailable, crossOrigin, crossOriginUnavailable ];
+		const [ broken, unavailable, crossOrigin, crossOriginUnavailable, crossOriginSheet ] = [ `${ origin }/`, `${ origin }/unavailable`, `${ origin }/cross-origin`, `${ origin }/cross-origin-unavailable`, `${ origin }/cross-origin-sheet` ];
+		const routes = [ broken, unavailable, crossOrigin, crossOriginUnavailable, crossOriginSheet ];
 		const context = await newContext();
 		try {
 			const collector = createReferenceCollector( directory, broken, routes );
 			for ( const url of routes ) await collector.observe( await context.newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
 			const receipt = join( directory, 'receipt.json' ); writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
-			const [ limited, failed, crossLimited, crossFailed ] = routes.map( url => ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries.find( entry => entry.sourceUrl === url )! );
+			const [ limited, failed, crossLimited, crossFailed, sheetLimited ] = routes.map( url => ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries.find( entry => entry.sourceUrl === url )! );
 			const observation = JSON.parse( readFileSync( join( directory, limited.observation!.path ), 'utf8' ) );
 			expect( observation.typography.every( ( text: { loaded: boolean } ) => ! text.loaded ) ).toBe( true );
 			expect( limited.readiness.ready, limited.readiness.reasons.join( ', ' ) ).toBe( true );
@@ -950,6 +953,9 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( crossFailed.readiness.ready ).toBe( false );
 			expect( crossFailed.readiness.reasons ).toContain( 'source fonts pending or failed' );
 			expect( crossFailed.readiness.sourceBrokenFonts ).toBeUndefined();
+			// The face is declared in a sheet the page cannot read: its text proves the 404.
+			expect( sheetLimited.readiness.ready, sheetLimited.readiness.reasons.join( ', ' ) ).toBe( true );
+			expect( sheetLimited.readiness.sourceBrokenFonts ).toEqual( [ { url: `${ fontOrigin }/fonts/remote.woff2`, status: 404 } ] );
 		} finally {
 			await context.close();
 			rmSync( directory, { recursive: true, force: true } );

@@ -97,9 +97,11 @@ async function watchCorsBlockedFonts( page: Page, broken: Map<string, SourceBrok
  * In-page: whether every unloaded run's stack is settled only by source-broken
  * faces, i.e. `error` faces whose every url() source settled as a non-retryable
  * 4xx or a CORS-blocked body. Loading, timed-out, network- or 5xx-failed faces
- * leave the run unready.
+ * leave the run unready. A cross-origin sheet's rules are unreadable in the
+ * page; `sheets` carries the text the browser received for it, by href.
+ * `unreadable` lists such sheets that had no text.
  */
-function sourceFontLimits( { families, broken }: { families: string[]; broken: SourceBrokenFont[] } ): { settled: boolean; broken: SourceBrokenFont[] } {
+function sourceFontLimits( { families, broken, sheets }: { families: string[]; broken: SourceBrokenFont[]; sheets: Record<string, { text: string; base: string }> } ): { settled: boolean; broken: SourceBrokenFont[]; unreadable: string[] } {
 	const statuses = new Map( broken.map( font => [ font.url, font ] ) );
 	const unquote = ( family: string ) => family.trim().replace( /^(["'])(.*)\1$/s, '$2' ).replace( /\\(.)/g, '$1' );
 	const brokenFaces: Array<{ family: string; weight: string; style: string; stretch: string; unicodeRange: string; urls: string[] }> = [];
@@ -117,8 +119,15 @@ function sourceFontLimits( { families, broken }: { families: string[]; broken: S
 			} else if ( 'cssRules' in rule ) visit( ( rule as CSSGroupingRule ).cssRules, base );
 		}
 	};
+	const unreadable: string[] = [];
 	for ( const sheet of document.styleSheets ) {
-		try { visit( sheet.cssRules, sheet.href ?? document.baseURI ); } catch { /* Unreadable cross-origin sheet proves nothing. */ }
+		try { visit( sheet.cssRules, sheet.href ?? document.baseURI ); } catch {
+			// Parsed apart from the document, so its faces join no font set.
+			const source = sheet.href ? sheets[ sheet.href ] : undefined;
+			if ( ! source ) { if ( sheet.href ) unreadable.push( sheet.href ); continue; }
+			const copy = new CSSStyleSheet();
+			try { copy.replaceSync( source.text ); visit( copy.cssRules, source.base ); } catch { /* Unparsable text proves nothing. */ }
+		}
 	}
 	const brokenFace = ( face: FontFace ) => face.status === 'error' && brokenFaces.find( rule => rule.family === unquote( face.family ) && rule.weight === face.weight && rule.style === face.style && rule.stretch === face.stretch && rule.unicodeRange === face.unicodeRange );
 	const used = new Map<string, SourceBrokenFont>();
@@ -132,7 +141,7 @@ function sourceFontLimits( { families, broken }: { families: string[]; broken: S
 			return Boolean( rule );
 		} );
 	} );
-	return { settled, broken: [ ...used.values() ] };
+	return { settled, broken: [ ...used.values() ], unreadable };
 }
 
 function motionMismatch( entry: ReferenceEntry ): boolean {
@@ -502,8 +511,15 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// source paints the fallback too, a source limit rather than pending.
 						const brokenFonts = new Map<string, SourceBrokenFont>();
 						const imageRequested = ( request: Request ) => { if ( request.resourceType() === 'image' ) brokenImages.delete( request.url() ); else if ( request.resourceType() === 'font' ) brokenFonts.delete( request.url() ); };
+						// Stylesheet responses by requested URL: a cross-origin sheet's
+						// font faces are read from its text (sourceFontLimits).
+						const stylesheets = new Map<string, Response>();
 						const imageResponse = ( response: Response ) => {
 							const status = response.status();
+							if ( response.request().resourceType() === 'stylesheet' ) {
+								let request: Request | null = response.request();
+								while ( request ) { stylesheets.set( request.url(), response ); request = request.redirectedFrom(); }
+							}
 							if ( response.request().resourceType() === 'font' && settledClientError( status ) ) brokenFonts.set( response.url(), { url: response.url(), status } );
 							if ( response.request().resourceType() !== 'image' ) return;
 							imageStatuses.set( response.request(), response.status() );
@@ -626,7 +642,17 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						const sourceBrokenImages = await referencePage.evaluate( broken => broken.filter( item => [ ...document.images ].some( image => image.complete && image.naturalWidth === 0 && ( image.currentSrc || image.src ) === item.url ) ), [ ...brokenImages ].map( ( [ url, status ] ) => ( { url, status } ) ) );
 						if ( sourceBrokenImages.length ) entry.readiness.sourceBrokenImages = sourceBrokenImages;
 						const unloadedFamilies = [ ...new Set( observation.typography?.filter( text => ! text.loaded ).map( text => text.fontFamily ) ) ];
-						const fontLimits = unloadedFamilies.length ? await referencePage.evaluate( sourceFontLimits, { families: unloadedFamilies, broken: [ ...brokenFonts.values(), ...corsBlockedFonts.values() ] } ) : { settled: true, broken: [] };
+						const brokenSources = [ ...brokenFonts.values(), ...corsBlockedFonts.values() ];
+						let fontLimits = unloadedFamilies.length ? await referencePage.evaluate( sourceFontLimits, { families: unloadedFamilies, broken: brokenSources, sheets: {} } ) : { settled: true, broken: [], unreadable: [] };
+						if ( ! fontLimits.settled && fontLimits.unreadable.length ) {
+							const sheets: Record<string, { text: string; base: string }> = {};
+							for ( const href of fontLimits.unreadable ) {
+								const response = stylesheets.get( href );
+								const text = response?.ok() ? await response.text().catch( () => undefined ) : undefined;
+								if ( text !== undefined ) sheets[ href ] = { text, base: response!.url() };
+							}
+							if ( Object.keys( sheets ).length ) fontLimits = await referencePage.evaluate( sourceFontLimits, { families: unloadedFamilies, broken: brokenSources, sheets } );
+						}
 						if ( fontLimits.broken.length ) entry.readiness.sourceBrokenFonts = fontLimits.broken;
 						entry.readiness.fontsReady = fontLimits.settled;
 						if ( ! entry.readiness.fontsReady ) entry.readiness.reasons.push( 'source fonts pending or failed' );
