@@ -12,7 +12,7 @@ import { slugify } from '../url/index.js';
 import { SiteAnalysisAggregator } from './aggregator.js';
 import { captureChromeFidelity } from './capture-chrome-fidelity.js';
 import { CHROME_HYDRATION_LANDMARKS, CHROME_HYDRATION_TIMEOUT_MS, waitForChromePlaceholderLinks } from './chrome-hydration.js';
-import { normalizeCaptureState, normalizeGeneratedIds, SCRIPT_MOTION_BUDGET_MS, settleScriptMotion } from './capture-state.js';
+import { normalizeCaptureState, normalizeGeneratedIds, CSS_ENTRANCE_SETTLE_TIMEOUT_MS, SCRIPT_MOTION_BUDGET_MS, settleScriptMotion } from './capture-state.js';
 import { snapshotComponents, type ComponentBaseline } from './component-states.js';
 import {
 	countBodyTags,
@@ -314,7 +314,7 @@ export function baselineSteps(
 		{
 			id: 'baseline-reset', continuePhase: true, onFailure: 'drop-profile', partial: ( _ctx, error ) => { fail( 'evaluate', `source baseline reset unproven: ${ String( error ) }` ); }, run: async () => {
 				await sampleMotion();
-				await withEvaluateTimeout( normalizeCaptureState( page ), evaluateTimeoutMs );
+				await withEvaluateTimeout( normalizeCaptureState( page ), CSS_ENTRANCE_SETTLE_TIMEOUT_MS + evaluateTimeoutMs );
 				await withEvaluateTimeout( normalizeGeneratedIds( page ), evaluateTimeoutMs );
 			}
 		},
@@ -340,7 +340,7 @@ export function baselineSteps(
 			}
 		},
 		{
-			id: 'script-motion', bound: { evaluateMs: SCRIPT_MOTION_BUDGET_MS + evaluateTimeoutMs }, onFailure: 'best-effort', run: async () => {
+			id: 'script-motion', bound: { evaluateMs: CSS_ENTRANCE_SETTLE_TIMEOUT_MS + SCRIPT_MOTION_BUDGET_MS + evaluateTimeoutMs }, onFailure: 'best-effort', run: async () => {
 				await sampleMotion();
 				await settleScriptEntrances();
 			}
@@ -592,7 +592,7 @@ export function baselineSteps(
 			}
 		},
 		{
-			id: 'before-serialize', bound: { evaluateMs: SCRIPT_MOTION_BUDGET_MS + evaluateTimeoutMs }, onFailure: 'best-effort', run: async () => {
+			id: 'before-serialize', bound: { evaluateMs: CSS_ENTRANCE_SETTLE_TIMEOUT_MS + SCRIPT_MOTION_BUDGET_MS + evaluateTimeoutMs }, onFailure: 'best-effort', run: async () => {
 				await settleScriptEntrances();
 			}
 		},

@@ -186,7 +186,12 @@ the controlled lazy-load sweep and return to the baseline pose before observatio
 The sweep never steps farther than the layout viewport height, so a phone document
 scaled into a wide window brings every region into view. Settling awaits in-flight
 finite document-timeline effects, including effects they chain, while paused
-viewport-pending entrances remain pending. The controlled-scroll motion proof counts
+viewport-pending entrances wait for their own trigger. A bounded visit to still-pending
+CSS entrance targets covers intersection thresholds the coarse sweep can miss.
+When the frozen source still cannot reveal an entrance, the pending report names
+that element and the missing evidence once per route/profile/state, listing all
+`affectedViewports` without dropping any required cells from coverage.
+The controlled-scroll motion proof counts
 starts, pauses, seeks and scroll-timeline progress; clock progress or completion of
 an effect already running before the probe is not a scroll response.
 A reference cell's document and screenshots describe one held moment, and that

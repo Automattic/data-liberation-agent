@@ -573,6 +573,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							await waitForImages( referencePage! );
 							await closeOpenedSurfaces();
 						}, true, referencePage === page, {
+							visitCssEntrances: referencePage !== page ? 'source' : undefined,
 							// Mark the initial pose where capture marks it, once the document
 							// is stable, so a surface the page opens later freezes as export
 							// restores it. A borrowed capture page keeps capture's own mark.

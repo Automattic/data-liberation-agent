@@ -40,6 +40,14 @@ or replay proof: missing terminal switches, cancellations, ambiguous observers,
 unobserved startup contexts, changed keyframes/timing, or unsupported phases.
 Visible losses fail the motion check even when animation-name coverage passes.
 
+A coarse lazy-load sweep can skip the narrow scroll range that meets a target's
+intersection threshold. Capture and frozen comparison give still-pending CSS
+entrance targets a bounded, centered visit before restoring the baseline pose.
+The source or portable observer still owns play; capture does not advance an
+unstarted entrance's clock when normalizing other animations. Existing captures
+that recorded only a loss remain unready until they are recaptured: replay
+cannot reconstruct the missing terminal state.
+
 Custom roots, pseudo-element targets, nonzero-phase imperative resumes and
 resource-dependent keyframes remain unproven. Ordinary infinite ambience stays
 authored CSS and is outside this finite entrance contract. Inactive source-device
