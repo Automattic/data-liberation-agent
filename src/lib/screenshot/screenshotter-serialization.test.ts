@@ -3,7 +3,7 @@ import { it } from '../../../test/browser.js';
 
 import { capturePageHtml } from './page-serialization.js';
 import type { ProfileDiagnostic } from './manifest-queue.js';
-import { INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, markInitialDocument } from './initial-document.js';
+import { INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, markInitialDocument, observeAuthoredClasses } from './initial-document.js';
 import { sanitizeFrozenHtml } from './freeze.js';
 import { observeViewportWork } from './viewport-work.js';
 import { load } from 'cheerio';
@@ -30,6 +30,44 @@ describe('capturePageHtml stylesheet serialization', () => {
     expect(html('#late').attr('class')).toBe(`handle is-scrolled ${MEMBER_LOGIN_CLASS_PREFIX}acme`);
     expect(html('#early').attr(attribute)).toBeUndefined();
     expect(html('#late').attr(attribute)).toBe('is-scrolled');
+  });
+
+  // Two routes in one browser pass; expected wall time is about a second.
+  it('records a class script added after load as runtime state whether it landed before or after the initial snapshot', async ({ newPage }) => {
+    const page = await newPage();
+    try {
+      await page.addInitScript(observeAuthoredClasses);
+      await page.route('https://account.test/**', route => route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><style>
+          .account .text { opacity: 0 }
+          .account.loaded .text { opacity: 1 }
+        </style><header><div class="account"><a class="text" href="#">Login</a></div></header><script>
+          document.documentElement.classList.add('js');
+          addEventListener('account-ready', () => document.querySelector('.account').classList.add('loaded'));
+        </script>`,
+      }));
+      const attribute = 'data-blocks-engine-capture-runtime-state-classes';
+      const captured: Array<{ class?: string; state?: string; root?: string }> = [];
+      for (const route of ['before-snapshot', 'after-snapshot']) {
+        await page.goto(`https://account.test/${route}`);
+        const ready = () => page.evaluate(() => dispatchEvent(new Event('account-ready')));
+        if (route === 'before-snapshot') await ready();
+        await markInitialScrollClasses(page);
+        if (route === 'after-snapshot') await ready();
+        await markInitialDocument(page);
+        const html = load(await capturePageHtml(page));
+        captured.push({ class: html('.account').attr('class'), state: html('.account').attr(attribute), root: html('html').attr(attribute) });
+      }
+      // The same script-added token is marked on both routes; a class a parse-time
+      // script wrote before the document finished parsing stays authored.
+      expect(captured).toEqual([
+        { class: 'account loaded', state: 'loaded', root: undefined },
+        { class: 'account loaded', state: 'loaded', root: undefined },
+      ]);
+    } finally {
+      await page.close();
+    }
   });
 
   // Two routes in one browser pass; expected wall time is about a second.
