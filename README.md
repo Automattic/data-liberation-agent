@@ -270,6 +270,8 @@ When the site would exceed the budget, export drops units in this order and buil
 
 The entrypoint document and every file it references are never dropped. If they alone exceed the budget, export writes them anyway and the receipt says so. Export reserves up to 8 MiB and 16 files, never more than a quarter of the budget, for the files capture writes into `website/` after export. The receipt's `exportBudget` records the budget, the size of the export, the drop counts and, once capture has written every file, the `final` size.
 
+Files written after export are held to the same budget. [Queued media](docs/media-stage.md) fills only the room the export left. After the last writer (the homepage preview, `source-findings.json`, the media stage, portable motion), capture measures the real `website/` against the full budget. If it is still over, it removes the files that can leave without rewriting a page: box-tree sidecars first, largest first (counted in `droppedBoxTrees`), then linked queued media, documents before page media, largest first (each an `asset_exceeds_total_budget` finding; the stored copy stays in `<output>/deferred-media/`). If pages and export assets alone are still over, `final.withinBudget` is `false` and the overshoot is logged.
+
 ### Usable partial captures
 
 A capture is `complete: true` only when every route inside the [route budget](#route-budget) was captured with a document for each declared capture profile and no link points at a missing route. Links to budget-omitted routes are not missing. A partial site is still written and returned with `complete: false` (`strict: true` rejects instead). One failed route should not sink an import, so the result carries what a caller needs to decide:

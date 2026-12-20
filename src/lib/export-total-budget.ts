@@ -489,20 +489,6 @@ export function planExportBudget( input: ExportBudgetPlanInput ): ExportBudgetPl
 	return { ...result, withinBudget: false, ...( progressed ? { next } : {} ) };
 }
 
-/**
- * After every file is in `website/` (export, homepage preview, source findings,
- * motion), measure it once more and record the final size in the receipt's
- * `exportBudget`, so the receipt states what the artifact actually weighs.
- */
-export function recordFinalWebsiteSize( outputDir: string, captureReceiptPath: string ): void {
-	const receipt = JSON.parse( readFileSync( captureReceiptPath, 'utf8' ) ) as { exportBudget?: { maxTotalBytes: number; maxFiles: number } & Record< string, unknown > };
-	if ( ! receipt.exportBudget ) return;
-	const final = finalWebsiteSize( join( outputDir, 'website' ), receipt.exportBudget );
-	receipt.exportBudget.final = final;
-	writeFileSync( captureReceiptPath, `${ JSON.stringify( receipt, null, 2 ) }\n` );
-	if ( ! final.withinBudget ) process.stderr.write( `[budget] website is ${ final.totalBytes } bytes in ${ final.files } files, over the ${ receipt.exportBudget.maxTotalBytes }-byte, ${ receipt.exportBudget.maxFiles }-file export budget\n` );
-}
-
 /** What `website/` weighs now, against the budget: the receipt's `exportBudget.final`. */
 export function finalWebsiteSize( websiteDir: string, budget: { maxTotalBytes: number; maxFiles: number } ): { totalBytes: number; files: number; withinBudget: boolean } {
 	const { files, totalBytes } = measureWebsite( websiteDir );

@@ -10,7 +10,7 @@ import { captureWebsite } from '../lib/capture.js';
 import type { CaptureOptions, CaptureProgress, UnresolvedAnchor } from '../lib/capture.js';
 import { isUsableCapture, type MissingRoute } from '../lib/capture-usability.js';
 import { siteOutputDir } from '../lib/paths.js';
-import { readMediaQueue, runMediaQueue, type MediaJobReport } from '../lib/media-queue.js';
+import { enforceWebsiteBudget, readMediaQueue, runMediaQueue, type MediaJobReport } from '../lib/media-queue.js';
 import { startStaticServer } from '../lib/static-server.js';
 import type { StaticServer } from '../lib/static-server.js';
 import { authorPortableMotion, type PortableMotionRecipe } from '../lib/portable-motion.js';
@@ -149,6 +149,8 @@ export async function liberateSite( options: LiberateOptions ): Promise< Liberat
 		log( '[liberate] verifying authored portable motion against the live source' );
 		await authorPortableMotion( outputDir, options.portableMotion );
 	}
+	// Every writer into website/ has run: the artifact the importer stages stays within the export budget.
+	if ( ! capture.checkpoint ) enforceWebsiteBudget( outputDir, capture.captureReceiptPath );
 	return {
 		outputDir,
 		websiteDir,

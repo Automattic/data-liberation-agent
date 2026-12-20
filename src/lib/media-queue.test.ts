@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as fetching from './media-fetch/safe-fetch.js';
-import { enqueueMedia } from './media-queue.js';
+import { enforceWebsiteBudget, enqueueMedia } from './media-queue.js';
 import { digest, readReferenceArtifact } from './fidelity/reference.js';
 // The job runs through the package entry, as library callers of `captureWebsite` run it.
 import { readMediaQueue, runMediaQueue } from '../index.js';
@@ -197,5 +197,97 @@ describe( 'media queue job', () => {
 		await runMediaQueue( outputDir, { maxAttempts: 1 } );
 		expect( readFileSync( join( outputDir, 'reference-stage.json' ), 'utf8' ) ).toBe( tampered );
 		expect( () => readReferenceArtifact( outputDir, JSON.parse( tampered ).receipt ) ).toThrow( 'Reference digest mismatch: capture-receipt.json' );
+	} );
+} );
+
+describe( 'enforceWebsiteBudget', () => {
+	const receiptOf = () => JSON.parse( readFileSync( join( outputDir, 'capture-receipt.json' ), 'utf8' ) );
+	const write = ( path: string, bytes: number ) => {
+		mkdirSync( join( outputDir, path, '..' ), { recursive: true } );
+		writeFileSync( join( outputDir, path ), Buffer.alloc( bytes ) );
+	};
+	/** A capture whose post-export writers left `website/` over the budget: two sidecars, the preview, and two linked deferred files. */
+	function overBudgetCapture( maxTotalBytes: number ): string[] {
+		write( 'website/index.html', 1000 );
+		write( 'website/box-tree/index.json', 300 );
+		write( 'website/box-tree/about.json', 200 );
+		write( 'website/site-preview.png', 400 );
+		writeFileSync( join( outputDir, 'capture-receipt.json' ), JSON.stringify( {
+			discoveryDiagnostics: [],
+			exportBudget: { maxTotalBytes, maxFiles: 100, reservedBytes: 100, reservedFiles: 1, totalBytes: 1500, files: 3, withinBudget: true, droppedBoxTrees: 1 },
+		} ) );
+		const urls = [ 'https://source.example/photo.png', 'https://source.example/notes.pdf' ];
+		enqueueMedia( outputDir, urls );
+		const queue = readMediaQueue( outputDir );
+		const sizes = [ 250, 150 ];
+		const types = [ 'image/png', 'application/pdf' ];
+		queue.entries.forEach( ( entry, index ) => {
+			Object.assign( entry, { status: 'done', bytes: sizes[ index ], contentType: types[ index ] } );
+			write( entry.path, sizes[ index ]! );
+			write( `website/${ entry.path }`, sizes[ index ]! );
+		} );
+		writeFileSync( join( outputDir, 'media-queue.json' ), JSON.stringify( queue ) );
+		return urls;
+	}
+	const inWebsite = ( path: string ) => existsSync( join( outputDir, 'website', path ) );
+	const queuedPath = ( url: string ) => readMediaQueue( outputDir ).entries.find( entry => entry.url === url )!.path;
+
+	it( 'removes box-tree sidecars, largest first, until the final website fits', () => {
+		// 2300 bytes against 1800: the two sidecars are exactly the overshoot.
+		const urls = overBudgetCapture( 1800 );
+		const final = enforceWebsiteBudget( outputDir );
+
+		expect( final ).toEqual( { totalBytes: 1800, files: 4, withinBudget: true } );
+		expect( [ 'box-tree/index.json', 'box-tree/about.json' ].map( inWebsite ) ).toEqual( [ false, false ] );
+		expect( urls.map( url => inWebsite( queuedPath( url ) ) ) ).toEqual( [ true, true ] );
+		expect( receiptOf().exportBudget ).toMatchObject( { droppedBoxTrees: 3, final } );
+	} );
+
+	it( 'then leaves out linked deferred media, documents before page media, and reports each file', () => {
+		// 2300 bytes against 1500: sidecars (500), then the document (150), then the image (250).
+		const urls = overBudgetCapture( 1500 );
+		const final = enforceWebsiteBudget( outputDir );
+
+		expect( final ).toEqual( { totalBytes: 1400, files: 2, withinBudget: true } );
+		expect( urls.map( url => inWebsite( queuedPath( url ) ) ) ).toEqual( [ false, false ] );
+		// The stored copies stay, so a later run with more room can use them.
+		expect( urls.map( url => existsSync( join( outputDir, queuedPath( url ) ) ) ) ).toEqual( [ true, true ] );
+		const receipt = receiptOf();
+		expect( receipt.exportBudget ).toMatchObject( { droppedBoxTrees: 3, final } );
+		expect( receipt.media ).toMatchObject( { total: 2, done: 2, dropped: 2 } );
+		expect( receipt.discoveryDiagnostics.filter( ( row: { code: string } ) => row.code === 'asset_exceeds_total_budget' ).map( ( row: { url: string } ) => row.url ).sort() )
+			.toEqual( [ ...urls ].sort() );
+	} );
+
+	it( 'keeps the page image when leaving out the document is enough', () => {
+		// 2300 against 1660: sidecars (500), then the document (150) covers the remaining 140.
+		const urls = overBudgetCapture( 1660 );
+		expect( enforceWebsiteBudget( outputDir ) ).toEqual( { totalBytes: 1650, files: 3, withinBudget: true } );
+		expect( urls.map( url => inWebsite( queuedPath( url ) ) ) ).toEqual( [ true, false ] );
+	} );
+
+	it( 'counts files as well as bytes', () => {
+		const urls = overBudgetCapture( 10_000 );
+		const receipt = receiptOf();
+		receipt.exportBudget.maxFiles = 3;
+		writeFileSync( join( outputDir, 'capture-receipt.json' ), JSON.stringify( receipt ) );
+		// Six files against three: both sidecars, then the document.
+		expect( enforceWebsiteBudget( outputDir ) ).toMatchObject( { files: 3, withinBudget: true } );
+		expect( urls.map( url => inWebsite( queuedPath( url ) ) ) ).toEqual( [ true, false ] );
+	} );
+
+	it( 'records an overshoot it cannot drop instead of hiding it', () => {
+		overBudgetCapture( 900 );
+		const final = enforceWebsiteBudget( outputDir );
+		expect( final ).toEqual( { totalBytes: 1400, files: 2, withinBudget: false } );
+		expect( receiptOf().exportBudget.final ).toEqual( final );
+	} );
+
+	it( 'changes nothing within the budget', () => {
+		const urls = overBudgetCapture( 2300 );
+		const before = readFileSync( join( outputDir, 'capture-receipt.json' ), 'utf8' );
+		expect( enforceWebsiteBudget( outputDir ) ).toEqual( { totalBytes: 2300, files: 6, withinBudget: true } );
+		expect( urls.map( url => inWebsite( queuedPath( url ) ) ) ).toEqual( [ true, true ] );
+		expect( JSON.parse( readFileSync( join( outputDir, 'capture-receipt.json' ), 'utf8' ) ).exportBudget ).toEqual( { ...JSON.parse( before ).exportBudget, final: { totalBytes: 2300, files: 6, withinBudget: true } } );
 	} );
 } );
