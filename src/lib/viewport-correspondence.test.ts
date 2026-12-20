@@ -5,7 +5,7 @@ import { describe, expect } from 'vitest';
 import { it } from '../../test/browser.js';
 import { resolveDocumentReferences } from './document-resource-base.js';
 import { assembleResponsiveCapture } from './responsive-assembly.js';
-import { correspondenceMerge, RESPONSIVE_MOBILE_ONLY_CLASS } from './viewport-correspondence.js';
+import { correspondenceMerge, RESPONSIVE_DESKTOP_ONLY_CLASS, RESPONSIVE_MOBILE_ONLY_CLASS } from './viewport-correspondence.js';
 
 describe( 'viewport URL correspondence', () => {
 	it( 'projects shared chrome identically regardless of preceding content without sharing different rules', () => {
@@ -40,6 +40,44 @@ describe( 'viewport URL correspondence', () => {
 		// Only the component that differs ships per viewport; the page stays one document.
 		expect( assembly.hasMobileDocument ).toBe( false );
 		expect( assembly.evidence ).toMatchObject( { outcome: 'collapsed-identity-subset', divergedComponents: 1 } );
+	} );
+
+	it( 'ships a component once when each viewport renders its own image file and line breaks', () => {
+		// A builder that rasterizes (or crops) an image per viewport serves a
+		// different file at each width, and bakes each width's wrapping into
+		// `<br>`s, inside otherwise identical content; the phone layout adds its
+		// own menu, so the pair reconciles by identity.
+		const page = ( image: string, offset: string, copy: string, menu = '' ) => `<html><head></head><body><div id="page"><main><section><h2>About us</h2><p><span style="white-space:nowrap">${ copy }</span></p><div class="frame" style="transform: translate(${ offset })"><img class="picture" src="https://source.test/media/${ image }.png"></div></section>${ menu }</main></div></body></html>`;
+		const desktop = page( 'wide', '10px, 0px', 'Where data meets design, and strategy<br>becomes art &amp; craft.' );
+		const mobile = page( 'narrow', '0px, 4px', 'Where data meets design,<br>and strategy becomes art &amp; craft.', '<nav id="phone-menu">Menu</nav>' );
+		const assembly = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+		expect( assembly.hasMobileDocument ).toBe( false );
+		expect( assembly.evidence ).toMatchObject( { outcome: 'collapsed-identity-subset' } );
+		expect( assembly.evidence?.divergedComponents ?? 0 ).toBe( 0 );
+		const $ = cheerio.load( assembly.html );
+		// Every word ships once; the one image serves each viewport its own file.
+		expect( $( 'h2' ).length ).toBe( 1 );
+		expect( $( 'p' ).length ).toBe( 1 );
+		expect( $( '.frame' ).length ).toBe( 1 );
+		expect( $( 'nav' ).length ).toBe( 1 );
+		// Each width keeps its own line breaks in the one copy of the text.
+		expect( $( 'p span' ).html() ).toBe( `Where data meets design, <br class="${ RESPONSIVE_MOBILE_ONLY_CLASS }">and strategy <br class="${ RESPONSIVE_DESKTOP_ONLY_CLASS }">becomes art &amp; craft.` );
+		expect( $( '.frame img' ).length ).toBe( 1 );
+		expect( $( '.frame > picture > img.picture' ).attr( 'src' ) ).toBe( 'https://source.test/media/wide.png' );
+		expect( $( '.frame > picture > source' ).attr( 'srcset' ) ).toBe( 'https://source.test/media/narrow.png' );
+		expect( $( '.frame > picture > source' ).attr( 'media' ) ).toMatch( /^\(max-width:\d+px\)$/ );
+	} );
+
+	it( 'ships text once when each viewport wraps it into its own per-line wrappers', () => {
+		const line = ( content: string ) => `<span class="run">${ content }</span>`;
+		const copy = ( lines: string[] ) => lines.map( line ).join( line( '<br>' ) );
+		const page = ( lines: string[], menu = '' ) => `<html><head></head><body><div id="page"><main><p class="copy">${ copy( lines ) }</p>${ menu }</main></div></body></html>`;
+		const desktop = page( [ 'Our philosophy is simple: creativity without strategy is just', 'decoration, and data without creativity is forgettable.' ] );
+		const mobile = page( [ 'Our philosophy is simple: creativity without', 'strategy is just decoration, and data without', 'creativity is forgettable.' ], '<nav id="phone-menu">Menu</nav>' );
+		const assembly = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+		expect( assembly.evidence ).toMatchObject( { outcome: 'collapsed-identity-subset' } );
+		const $ = cheerio.load( assembly.html );
+		expect( $( 'p.copy' ).html() ).toBe( line( `Our philosophy is simple: creativity without <br class="${ RESPONSIVE_MOBILE_ONLY_CLASS }">strategy is just <br class="${ RESPONSIVE_DESKTOP_ONLY_CLASS }">decoration, and data without <br class="${ RESPONSIVE_MOBILE_ONLY_CLASS }">creativity is forgettable.` ) );
 	} );
 
 	it.each( [ '#', 'https://source.test/#' ] )( 'pairs a javascript:void(0) trigger with its %s phone spelling', ( phoneHref ) => {
