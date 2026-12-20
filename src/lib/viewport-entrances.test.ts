@@ -16,7 +16,7 @@ import { watchSourceRuntimeErrors } from './source-readiness.js';
 import { checkMotion } from './fidelity/rendered-contract-checks.js';
 import { observePage, checkFidelity } from './fidelity/check.js';
 import { createReferenceCollector } from './fidelity/reference.js';
-import { normalizeCaptureState } from './screenshot/capture-state.js';
+import { captureScreenshots } from './screenshot/screenshotter.js';
 import { capture as wixCapture } from '../adapters/wix/capture.js';
 
 const fixture = ( repeat: boolean ) => `<!doctype html><html><head><style>
@@ -223,16 +223,18 @@ addEventListener('scroll', update, { passive: true }); update();
 			expect( report.pass ).toBe( true );
 		} finally {  rmSync( directory, { recursive: true, force: true } ); }
 	}, 60_000 );
-	it( 'scores frozen replay of a Wix CSS entrance missed by the coarse sweep', async ({ newContext }) => {
+	// One capture and two comparisons (~25s).
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )( 'scores a freshly captured Wix CSS entrance below the fold that the coarse sweep skips', async ({ serve }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/liberation-wix-entrance-reference-' ) );
 		let server: Awaited<ReturnType<typeof startStaticServer>> | undefined;
 		try {
-			const sourceUrl = 'https://fixture.test/';
-			const context = await newContext( { viewport: { width: 1440, height: 900 } } );
-			await context.addInitScript( observeViewportEntrances );
-			await context.route( sourceUrl, route => route.fulfill( { contentType: 'text/html', body: `<!doctype html><html><head><style>
-				body{margin:0}.spacer{height:770px}.tail{height:1800px}
+			const { origin } = await serve( ( _request, response ) => {
+				response.setHeader( 'content-type', 'text/html' );
+				// At height 900 the 500px sweep steps show at most 630 of the
+				// target's 850 vertical pixels. Centering it meets the 98% gate.
+				response.end( `<!doctype html><html><head><style>
+				body{margin:0}.spacer{height:1270px}.tail{height:1800px}
 				#comp-entrance{height:850px;background:coral}
 				.pending{visibility:hidden;animation:enter 100ms linear both paused}
 				@keyframes enter{from{opacity:0;transform:translateX(var(--motion-left))}to{opacity:1;transform:none}}
@@ -247,29 +249,29 @@ addEventListener('scroll', update, { passive: true }); update();
 					}
 				}, {threshold:.98});
 				observer.observe(document.querySelector('#comp-entrance'));
-			</script></body></html>` } ) );
-			const source = await context.newPage();
-			await source.goto( sourceUrl );
-			await triggerLazyLoad( source );
-			const target = source.locator( '#comp-entrance' );
-			expect( await target.getAttribute( 'class' ) ).toBe( 'pending' );
+			</script></body></html>` );
+			} );
+			const sourceUrl = `${ origin }/`;
 			const reference = createReferenceCollector( directory, sourceUrl, [ sourceUrl ] );
-			await reference.observe( source, sourceUrl, 'desktop', [], { isMobile: false, hasTouch: false } );
-			await normalizeCaptureState( source );
-			await stampViewportEntrances( source );
-			for ( const path of [ 'html', 'screenshots' ] ) mkdirSync( join( directory, path ) );
-			writeFileSync( join( directory, 'html/home.html' ), await source.content() );
-			writeFileSync( join( directory, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries: { [ sourceUrl ]: { html: 'html/home.html' } } } ) );
+			const captured = await captureScreenshots( {
+				urls: [ sourceUrl ], primaryUrl: sourceUrl, outputDir: directory, concurrency: 1, settleMs: 50, learnFluid: false,
+				viewports: [ { id: 'desktop', width: 1440, height: 900 } ], referenceWidths: [ 768, 1440 ],
+				canonicalizeHtml: wixCapture.canonicalizeHtml, declareSourceProfile: reference.declare, observeSource: reference.observe,
+			} );
+			expect( captured ).toMatchObject( { captured: 1, failed: 0 } );
 			const receipt = exportWebsiteCapture( { outputDir: directory, sourceUrl, platform: 'wix', summary: {}, failures: [], canonicalizeHtml: wixCapture.canonicalizeHtml } );
 			reference.finalize( receipt );
 			server = await startStaticServer( join( directory, 'website' ) );
-			const report = await checkFidelity( { directory, candidateUrl: server.url, routes: [ '/' ], widths: [ 1440 ] } );
+			const options = { directory, candidateUrl: server.url, routes: [ '/' ], widths: [ 768, 1440 ] };
+			const report = await checkFidelity( options );
 			expect( report.pending ).toEqual( [] );
-			expect( report.scores ).toHaveLength( 1 );
-			expect( report.scores[ 0 ]?.failures ).toEqual( [] );
-			expect( report.scores[ 0 ]?.source.entranceLosses ).toEqual( [] );
-			expect( report.scores[ 0 ]?.source.textChars ).toBe( 'Entered content'.length );
-			expect( report.scores[ 0 ]?.liberated.textChars ).toBe( 'Entered content'.length );
+			expect( report.scores.map( score => score.viewport ) ).toEqual( [ 768, 1440 ] );
+			for ( const score of report.scores ) {
+				expect( score.failures ).toEqual( [] );
+				expect( score.source.entranceLosses ).toEqual( [] );
+				expect( score.source.textChars ).toBe( 'Entered content'.length );
+				expect( score.liberated.textChars ).toBe( 'Entered content'.length );
+			}
 
 			// Simulate an older frozen capture that retained the loss but never
 			// witnessed a played pose. Replay must not guess missing attributes.
@@ -280,7 +282,7 @@ addEventListener('scroll', update, { passive: true }); update();
 			portable( 'script[data-blocks-engine-capture-viewport-entrances]' ).remove();
 			writeFileSync( portablePath, portable.html() );
 			reference.finalize( receipt );
-			const unproven = await checkFidelity( { directory, candidateUrl: server.url, routes: [ '/' ], widths: [ 768, 1440 ] } );
+			const unproven = await checkFidelity( options );
 			expect( unproven.status ).toBe( 'unproven' );
 			expect( unproven.pending ).toEqual( [ expect.objectContaining( {
 				affectedViewports: [ 768, 1440 ],
