@@ -68,7 +68,9 @@ export type RouteAdmissionCode =
 	/** A linked page's capture outcome could not be established. */
 	| 'linked_page_outcome_unproven'
 	/** GitHub Pages project scope could not be resolved (`hosts/github-pages.ts`). */
-	| 'github_pages_scope_unavailable';
+	| 'github_pages_scope_unavailable'
+	/** A folder entry the origin's robots.txt closes was scoped to its folder (`capture/folder-entry-scope.ts`). */
+	| 'route_scope_folder_entry';
 
 /** Platform adapters' structured-content discovery (`adapters/<platform>/`). */
 export type AdapterCode =
