@@ -17,6 +17,8 @@
 // sweep and serialization. Entrance poses are stamped in the same task, under
 // the motion hold, because an autoplaying slide can rotate out of a pose read
 // any earlier. Runtime class additions are also read before these trial writes.
+// The snapshot keeps the original classes of scroll-relocated chrome once
+// the source has restored its parent; the live classes are left alone.
 // The trial writes (dropped runtime hooks, loaded image sources,
 // rendered ratios, lazy backgrounds, text boundaries, paragraph repair) are
 // visible to the source only inside this task and are restored before it
@@ -332,10 +334,16 @@ export function installSerializeSnapshot( probe: SerializeDocumentProbe ): void 
 		const root = document.documentElement;
 		const rootClasses = runtimeClasses.get( root );
 		if ( rootClasses ) snapshot.setAttribute( options.runtimeStateClassesAttribute, rootClasses );
+		const entrances = ( window as typeof window & { __dlaEntrances?: { restoredScrollClasses?( element: Element ): string | null | undefined } } ).__dlaEntrances;
 		const saved = snapshot.querySelectorAll( '*' );
 		root.querySelectorAll( '*' ).forEach( ( node, index ) => {
+			const copy = saved[ index ]!;
 			const classes = runtimeClasses.get( node );
-			if ( classes ) saved[ index ]!.setAttribute( options.runtimeStateClassesAttribute, classes );
+			if ( classes ) copy.setAttribute( options.runtimeStateClassesAttribute, classes );
+			const restored = entrances?.restoredScrollClasses?.( node );
+			if ( restored !== undefined && ! copy.hasAttribute( options.initialScrollClassAttribute ) ) {
+				copy.setAttribute( options.initialScrollClassAttribute, JSON.stringify( restored ) );
+			}
 		} );
 		// Keep authored reset defaults in markup and observed properties in a
 		// typed inert contract. Neither fact may be substituted for the other.

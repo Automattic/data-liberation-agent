@@ -41,6 +41,7 @@ export function observeViewportEntrances(): void {
 	named.__name ??= fn => fn;
 	const scope = window as typeof window & { __dlaEntrances?: {
 		stamp(): void;
+		restoredScrollClasses( element: Element ): string | null | undefined;
 		visitPendingCss( budgetMs: number, recordReplayLoss: boolean ): Promise<boolean>;
 		awaitsCssEntry( element: Element ): boolean;
 		classTokens( element: Element ): Set<string>;
@@ -78,6 +79,10 @@ export function observeViewportEntrances(): void {
 	// was shown before any scroll: its reveal on a later scroll is a return to
 	// that pose, not an entrance, and capture keeps its at-rest pose (#2518).
 	const concealed = new WeakSet<Element>();
+	// A fixed reveal may move the node instead of transitioning it out of its
+	// load pose. Keep the original parent and class until the source moves it back.
+	const scrollMoves = new WeakMap<Element, { parent: Node; classes: string | null; revealed: boolean }>();
+	const restoredMoves = new Map<Element, { classes: string | null }>();
 	const transitions = new Map<Element, Map<string, string>>();
 	// Scroll-scrubbed inline styles (#1158): a style written in the frame after a
 	// scroll, which later returns to a value it held before, is a function of scroll
@@ -264,6 +269,7 @@ export function observeViewportEntrances(): void {
 	new MutationObserver( mutations => {
 		const before = new Map<Element, Record<string, string>>();
 		for ( const mutation of mutations ) {
+			if ( mutation.type !== 'attributes' ) continue;
 			const element = mutation.target;
 			const name = mutation.attributeName;
 			if ( ! ( element instanceof Element ) || ! name || ! /^(class|style|data-.+)$/.test( name ) || name.startsWith( 'data-blocks-engine-capture-' ) ) continue;
@@ -290,7 +296,32 @@ export function observeViewportEntrances(): void {
 			else pose[ mutation.attributeName ] = mutation.oldValue;
 		}
 		for ( const [ element, pose ] of before ) scrollCandidates.set( element, { before: pose, at: performance.now() } );
-	} ).observe( document, { subtree: true, attributes: true, attributeOldValue: true } );
+		const moved = new Set<Element>();
+		for ( const mutation of mutations ) {
+			if ( mutation.type !== 'childList' ) continue;
+			for ( const node of mutation.removedNodes ) {
+				if ( ! ( node instanceof Element ) || ! node.isConnected || moved.has( node ) ) continue;
+				moved.add( node );
+				if ( node.parentNode === mutation.target ) continue;
+				const move = scrollMoves.get( node );
+				if ( move && node.parentNode === move.parent ) {
+					scrollMoves.delete( node );
+					if ( ! move.revealed ) continue;
+					// The source restored its own tree and ancestor state. Replaying
+					// the displaced fixed pose would undo that restore (#2660).
+					targets.delete( node );
+					transitions.delete( node );
+					concealed.add( node );
+					restoredMoves.set( node, { classes: move.classes } );
+				} else if ( ! move && performance.now() - scrolledAt <= 150 ) {
+					const pose = before.get( node );
+					const restored = restoredMoves.get( node );
+					const classes = restored ? restored.classes : pose ? pose.class ?? null : node.getAttribute( 'class' );
+					scrollMoves.set( node, { parent: mutation.target, classes, revealed: false } );
+				}
+			}
+		}
+	} ).observe( document, { subtree: true, childList: true, attributes: true, attributeOldValue: true } );
 	document.addEventListener( 'animationend', event => {
 		if ( event.target instanceof Element && ! event.pseudoElement ) queueMicrotask( () => captureState( event.target as Element ) );
 	} );
@@ -321,9 +352,11 @@ export function observeViewportEntrances(): void {
 			// Any hide once the page has scrolled counts: a busy main thread can
 			// deliver the hide outside the window that admits a reveal.
 			if ( scrolledAt > -Infinity && moves.some( ( { property, frames } ) => shows( frames[ frames.length - 1 ], frames[ 0 ], property ) ) ) concealed.add( element );
+			const reveal = moves.some( ( { property, frames } ) => shows( frames[ 0 ], frames[ frames.length - 1 ], property ) );
+			const move = scrollMoves.get( element );
+			if ( move && reveal && getComputedStyle( element ).position === 'fixed' ) move.revealed = true;
 			const candidate = scrollCandidates.get( element );
 			if ( ! candidate || performance.now() - candidate.at > 150 || performance.now() - scrolledAt > 150 ) return;
-			const reveal = moves.some( ( { property, frames } ) => shows( frames[ 0 ], frames[ frames.length - 1 ], property ) );
 			if ( ! reveal || concealed.has( element ) ) { scrollCandidates.delete( element ); return; }
 			const box = element.getBoundingClientRect();
 			if ( ! ( box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < innerHeight && box.right > 0 && box.left < innerWidth ) ) { scrollCandidates.delete( element ); return; }
@@ -411,7 +444,13 @@ export function observeViewportEntrances(): void {
 			const after = new Set( ( poses?.after ?? '' ).split( /\s+/ ).filter( Boolean ) );
 			return new Set( [ ...before, ...after ].filter( token => before.has( token ) !== after.has( token ) ) );
 		},
+		restoredScrollClasses( element ) {
+			return scrollMoves.has( element ) ? undefined : restoredMoves.get( element )?.classes;
+		},
 		stamp() {
+			for ( const element of restoredMoves.keys() ) {
+				if ( element.isConnected ) element.removeAttribute( 'data-blocks-engine-capture-viewport-entrance' );
+			}
 			// Only content below the fold at serialization: what is in view at the top
 			// pose (headers, hero) is already what a visitor sees first.
 			for ( const [ element, record ] of scrubbed ) {
