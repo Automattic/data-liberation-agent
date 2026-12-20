@@ -77,6 +77,7 @@ async function adapterPageOptions( adapter: PlatformAdapter ) {
 		telemetryRequest: liberation?.telemetryRequest?.bind( liberation ),
 		removeSelectors: liberation?.removeSelectors,
 		prepareCapture: liberation?.prepare,
+		readPreparation: liberation?.readPreparation?.bind( liberation ),
 		initializePage: sourcePageInitializer( adapter ),
 		clientErrorShellSelectors: liberation?.clientErrorShellSelectors,
 	};

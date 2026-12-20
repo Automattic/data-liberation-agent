@@ -250,6 +250,63 @@ function collectWixAnchorFragments( chromeSelector: string ): { fragments: strin
 	return { fragments: [ ...fragments ], needsRuntimeResolution };
 }
 
+/** A runtime fragment target `prepare` observed: the section it landed on and the landing offset it replays. */
+export interface WixAnchorTarget {
+	fragment: string;
+	sourceId: string;
+	margin: number;
+}
+
+/**
+ * In-page: the runtime fragment targets `prepare` left in this document. Only
+ * targets placed inside an identified section are reusable: which section a
+ * fragment lands on belongs to the document, while whether a trigger is
+ * clickable (and so every unresolved verdict) depends on the viewport.
+ */
+function readWixAnchorTargets(): WixAnchorTarget[] {
+	return [ ...document.querySelectorAll< HTMLElement >( 'span[data-blocks-engine-capture-anchor-target][data-blocks-engine-capture-anchor-source-id]' ) ].flatMap( ( marker ) => {
+		const fragment = marker.dataset.blocksEngineCaptureAnchorTarget ?? '';
+		const sourceId = marker.dataset.blocksEngineCaptureAnchorSourceId ?? '';
+		if ( ! fragment || marker.id !== fragment || ! sourceId || marker.parentElement?.id !== sourceId ) return [];
+		return [ { fragment, sourceId, margin: Number.parseFloat( marker.style.scrollMarginTop ) || 0 } ];
+	} );
+}
+
+/**
+ * In-page: place the fragment targets an already-prepared load of this
+ * document observed, where this load renders the same section and nothing
+ * else claims the fragment. Returns the fragments placed; the rest are left
+ * to runtime observation.
+ */
+function placeWixAnchorTargets( targets: WixAnchorTarget[] ): string[] {
+	const placed: string[] = [];
+	for ( const { fragment, sourceId, margin } of targets ) {
+		const claimed = [ ...document.querySelectorAll< HTMLElement >( '[id],a[name]' ) ].some(
+			( element ) => element.id === fragment || element.getAttribute( 'name' ) === fragment
+		);
+		const sections = [ ...document.querySelectorAll< HTMLElement >( '[id]' ) ].filter( ( element ) => element.id === sourceId );
+		if ( claimed || sections.length !== 1 || sections[ 0 ]!.getClientRects().length === 0 ) continue;
+		// The same marker runtime observation leaves (see `prepare`).
+		const marker = document.createElement( 'span' );
+		marker.id = fragment;
+		marker.dataset.blocksEngineCaptureAnchorTarget = fragment;
+		marker.dataset.blocksEngineCaptureAnchorSourceId = sourceId;
+		marker.setAttribute( 'aria-hidden', 'true' );
+		marker.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;pointer-events:none';
+		if ( margin > 0 ) marker.style.scrollMarginTop = `${ margin }px`;
+		sections[ 0 ]!.prepend( marker );
+		placed.push( fragment );
+	}
+	return placed;
+}
+
+function wixAnchorTargets( value: unknown ): WixAnchorTarget[] {
+	const targets = ( value as { anchorTargets?: unknown } | undefined )?.anchorTargets;
+	if ( ! Array.isArray( targets ) ) return [];
+	return targets.filter( ( target ): target is WixAnchorTarget => typeof target?.fragment === 'string' &&
+		typeof target.sourceId === 'string' && typeof target.margin === 'number' && Number.isFinite( target.margin ) );
+}
+
 /**
  * Wix mounts only the active slide. Replace that transient state with the
  * distinct states observed through its authored next control before serializing.
@@ -446,6 +503,13 @@ export async function collectWixSlideshowSlides( page: Page ): Promise< void > {
 /**
  * Open a collapsed menu through its visible disclosure with trusted input,
  * and wait until one of its links renders. Returns whether it opened.
+ *
+ * The links may render inside the navigation that holds the hidden link, or
+ * in a dialog the opener pops up with its own copy of the menu (Wix's phone
+ * hamburger: `aria-haspopup="dialog"`, no `aria-controls`, while the hidden
+ * desktop navbar stays collapsed). A dialog that only becomes visible after
+ * the click is that popup, so it is marked as the menu region too; waiting
+ * on the navigation alone would pay the whole bound for a menu that opened.
  */
 async function openCollapsedMenu( page: Page, linkIndex: number ): Promise< boolean > {
 	const buttonIndex = await page.evaluate( ( linkIndex ) => {
@@ -493,6 +557,11 @@ async function openCollapsedMenu( page: Page, linkIndex: number ): Promise< bool
 			.map( ( id ) => document.getElementById( id ) );
 		const region = controls.find( ( target ) => target?.contains( link ) ) ?? navigation;
 		region.setAttribute( 'data-blocks-engine-capture-anchor-menu', '' );
+		// Dialogs already open before the click are not the opener's popup.
+		( window as unknown as { __dlaOpenDialogs?: Set< Element > } ).__dlaOpenDialogs = new Set(
+			[ ...document.querySelectorAll< HTMLElement >( '[role="dialog"]' ) ]
+				.filter( ( dialog ) => window.__dlaPage.visible( dialog, { display: false, opacity: 'not-zero-string' } ) )
+		);
 		return buttons.indexOf( button );
 	}, linkIndex );
 	if ( buttonIndex >= 0 ) {
@@ -502,14 +571,22 @@ async function openCollapsedMenu( page: Page, linkIndex: number ): Promise< bool
 				await candidate.click( { timeout: WIX_ANCHOR_SCROLL_MAX_MILLISECONDS } );
 			}
 			await page.waitForFunction(
-				() => [ ...document.querySelectorAll< HTMLElement >( '[data-blocks-engine-capture-anchor-menu] a' ) ].some(
-					link => window.__dlaPage.visible( link, { display: false, opacity: 'not-zero-string' } )
-				),
+				() => {
+					const shown = ( element: Element ) => window.__dlaPage.visible( element, { display: false, opacity: 'not-zero-string' } );
+					const before = ( window as unknown as { __dlaOpenDialogs?: Set< Element > } ).__dlaOpenDialogs;
+					for ( const dialog of document.querySelectorAll( '[role="dialog"]' ) ) {
+						if ( before?.has( dialog ) || ! shown( dialog ) || ! [ ...dialog.querySelectorAll( 'a' ) ].some( shown ) ) continue;
+						dialog.setAttribute( 'data-blocks-engine-capture-anchor-menu', '' );
+					}
+					return [ ...document.querySelectorAll( '[data-blocks-engine-capture-anchor-menu] a' ) ].some( shown );
+				},
 				undefined,
 				{ timeout: WIX_ANCHOR_SCROLL_MAX_MILLISECONDS }
 			);
+			await page.evaluate( () => delete ( window as unknown as { __dlaOpenDialogs?: unknown } ).__dlaOpenDialogs );
 			return true;
 		} catch {
+			await page.evaluate( () => delete ( window as unknown as { __dlaOpenDialogs?: unknown } ).__dlaOpenDialogs ).catch( () => undefined );
 			await closeOpenedMenu( page );
 			return false;
 		}
@@ -862,6 +939,15 @@ export const capture: LiberationHooks = {
 			// resolve to authored targets skips it: the sweep would only redo
 			// the visit the capture's lazy-load already made.
 			await page.evaluate( wixScrollSweep, true ).catch( () => undefined );
+			// The sweep also plays the scroll-triggered entrances, so the
+			// document observation reads has visited its layout whether or not
+			// fragment targets below are reused.
+			// Another load of this document already observed where its runtime
+			// lands each fragment: place those targets where this load renders
+			// the same section, so only fragments it cannot confirm pay a
+			// runtime click and a landing wait.
+			const reusable = wixAnchorTargets( ctx.preparation );
+			if ( reusable.length ) await page.evaluate( placeWixAnchorTargets, reusable );
 			// The sweep can lazy-load sections that carry more anchor links.
 			collected = await page.evaluate( collectWixAnchorFragments, WIX_CAPTURE_CHROME_SELECTOR );
 		}
@@ -970,6 +1056,20 @@ export const capture: LiberationHooks = {
 				await page.evaluate( collectWixAnchorFragments, WIX_CAPTURE_CHROME_SELECTOR );
 				const escaped = await page.evaluate( ( fragment ) => window.__dlaPage.cssEscape( fragment ), fragment );
 				link = page.locator( `[data-blocks-engine-capture-anchor-menu] a[data-blocks-engine-capture-anchor-fragment="${ escaped }"]` ).filter( { visible: true } ).first();
+				// The opened menu has rendered its links: one without this
+				// destination has no trigger, and waiting on it would only pay
+				// the click bound.
+				if ( ! ( await link.count() ) ) {
+					await closeOpenedMenu( page );
+					await page.evaluate( ( fragment ) => {
+						for ( const anchor of document.querySelectorAll< HTMLAnchorElement >(
+							`a[data-blocks-engine-capture-anchor-fragment="${ window.__dlaPage.cssEscape( fragment ) }"]`
+						) ) {
+							anchor.dataset.blocksEngineCaptureAnchorUnresolved = 'no rendered fragment trigger';
+						}
+					}, fragment );
+					continue;
+				}
 			} else if ( trigger.menu ) {
 				await page.evaluate( ( fragment ) => {
 					for ( const anchor of document.querySelectorAll< HTMLAnchorElement >(
@@ -1189,6 +1289,9 @@ export const capture: LiberationHooks = {
 			await page.evaluate( installWixGallerySlideshow, { compId: id, markup: html, stylesheet: css } );
 		}
 	},
+
+	/** The runtime fragment targets `prepare` observed, for the next load of this document to confirm instead of re-observing. */
+	readPreparation: async ( page ) => ( { anchorTargets: await page.evaluate( readWixAnchorTargets ) } ),
 
 	/**
 	 * Image boxes the runtime sizes to their container are declared on the
