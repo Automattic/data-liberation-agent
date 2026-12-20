@@ -16,7 +16,6 @@ import { uniqueAssetPath } from '../portable-assets.js';
 import type { BrowserContext, Page, Request, Response } from 'playwright';
 import { orElse } from '../failure-class.js';
 import { profileStylesheetKey } from './profile-stylesheet.js';
-import { restoreSettledViewport } from './box-tree.js';
 
 const CAPTURED_RESOURCE_TYPES = new Set( [
 	'script',
@@ -739,7 +738,7 @@ export class CapturedResourceStore {
 		} catch ( error ) {
 			measureError = error;
 		} finally {
-			await restoreSettledViewport( page, original );
+			await page.setViewportSize( original );
 			await page.evaluate( position => window.scrollTo( { left: position.x, top: position.y, behavior: 'instant' } ), scroll );
 		}
 		const storageState = probes.length ? await page.context().storageState() : undefined;

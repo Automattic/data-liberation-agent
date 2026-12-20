@@ -17,7 +17,6 @@
  * `compare/overlay-evidence.json` records what came off each side.
  */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
-import { restoreSettledViewport } from './box-tree.js';
 import type { JSHandle, Page, Request } from 'playwright';
 import { collectConsentElementFacts, collectConsentGeometry, collectConsentText, createConsentBannerProbe, type ConsentBannerProbe } from './consent-banner-facts.js';
 import { chooseConsentControls, chooseConsentProse, consentBannerFromFacts, consentGeometryRequest } from './consent-banner-decisions.js';
@@ -1165,6 +1164,8 @@ export interface DismissOverlaysOpts {
   maxRounds?: number;
   /** Additional capture viewports to sample before a consent click removes it. */
   consentViewports?: ReadonlyArray<{ width: number; height: number }>;
+  /** Called before sampling a different viewport, even if that sample fails. */
+  onConsentResize?: () => void;
   /**
    * Which kinds to dismiss. Default: all of them, which is what capture wants.
    * A caller that measures source attribution separately narrows this so the
@@ -1745,6 +1746,7 @@ export async function dismissOverlays(
           const sampleAt = async (viewport: { width: number; height: number }) => {
             if (resizes >= 32 || Date.now() >= deadline) return undefined;
             resizes++;
+            opts.onConsentResize?.();
             await withEvaluateTimeout(page.setViewportSize(viewport), Math.max(1, deadline - Date.now()));
             const sample = await withEvaluateTimeout(readConsentBanner(page, t), Math.max(1, deadline - Date.now()));
             const layout = sample?.presentation?.layout?.[0];
@@ -1769,7 +1771,7 @@ export async function dismissOverlays(
           } catch {
             // A bounded, best-effort probe keeps the observations already made.
           } finally {
-            if (original && resizes > 0) await withEvaluateTimeout(restoreSettledViewport(page, original), EVALUATE_GRACE_MS);
+            if (original && resizes > 0) await withEvaluateTimeout(page.setViewportSize(original), 1000);
           }
         });
         if (consentBanner?.presentation?.layout) consentBanner.presentation.layout = mergeConsentLayouts(consentBanner.presentation.layout);

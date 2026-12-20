@@ -1,5 +1,4 @@
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
-import { restoreSettledViewport } from './box-tree.js';
 /**
  * Holds source motion so a serialized document and a reference screenshot
  * describe one moment (#2007).
@@ -380,34 +379,25 @@ export function motionDisagreement( captured: readonly string[], observed: reado
 }
 
 /**
- * With timers held, width alone must reproduce capture's visibility. Restoration
- * runs unheld so the return resize can finish before any snapshot. A slide at
- * the wrong moment stays wrong at capture's width, so it still needs the
- * unheld rotation-confirmation window.
+ * With timers held, width alone must reproduce capture's visibility and then
+ * restore the cell's visibility. A slide at the wrong moment stays wrong at
+ * capture's width, so it still needs the unheld rotation-confirmation window.
  * Probe readings never enter temporal motion evidence: resizing is not rotation.
  */
-async function responsiveSwaps( page: Page, captured: SourceMotion, cell: PaintReading, candidates: Iterable<string> ): Promise<{ explained: string[]; painted: string[] }> {
+async function responsiveSwaps( page: Page, captured: SourceMotion, cell: PaintReading, candidates: Iterable<string> ): Promise<string[]> {
 	const viewport = page.viewportSize();
-	if ( ! viewport || ! captured.width || viewport.width === captured.width ) return { explained: [], painted: cell.painted };
+	if ( ! viewport || ! captured.width || viewport.width === captured.width ) return [];
 	let atCapture: PaintReading;
 	try {
 		await page.setViewportSize( { ...viewport, width: captured.width } );
 		atCapture = await readPaintState( page );
 	} finally {
-		await releaseSourceMotion( page );
-		try {
-			await restoreSettledViewport( page, viewport );
-		} finally {
-			await holdSourceMotion( page );
-		}
+		await page.setViewportSize( viewport );
 	}
 	// A second cell reading proves the swap persists after restoring the width.
 	const restored = await readPaintState( page );
 	const visibility = ( reading: { painted: string[]; latent?: string[] }, token: string ) => reading.painted.includes( token ) ? 'painted' : reading.latent?.includes( token ) ? 'latent' : 'absent';
-	return {
-		explained: [ ...candidates ].filter( token => visibility( atCapture, token ) === visibility( captured, token ) && visibility( restored, token ) === visibility( cell, token ) ),
-		painted: restored.painted,
-	};
+	return [ ...candidates ].filter( token => visibility( atCapture, token ) === visibility( captured, token ) && visibility( restored, token ) === visibility( cell, token ) );
 }
 
 /** A profile's place in its route's moment: the moment to align to, or the duty to set it. */
@@ -498,7 +488,7 @@ export interface MotionAlignment {
  * them, and since the last of them, counts too. The page is left held: the caller reads its document and
  * screenshots, then releases.
  */
-export async function alignSourceMotion( page: Page, captured: SourceMotion | undefined, earlier: readonly ( readonly string[] )[] = [], timeoutMs = MOTION_ALIGN_TIMEOUT_MS, confirmMs = timeoutMs ): Promise<MotionAlignment> {
+export async function alignSourceMotion( page: Page, captured: SourceMotion | undefined, earlier: readonly ( readonly string[] )[] = [], timeoutMs = MOTION_ALIGN_TIMEOUT_MS, confirmMs = timeoutMs, { probeWidth = true } = {} ): Promise<MotionAlignment> {
 	const rotation = new PaintRotation( captured?.rotating );
 	const { rotating } = rotation;
 	for ( const painted of earlier ) rotation.observe( painted );
@@ -521,12 +511,12 @@ export async function alignSourceMotion( page: Page, captured: SourceMotion | un
 		rotation.observe( reading.painted );
 		currentSwap = captured ? swaps( captured, reading ) : [];
 		for ( const token of currentSwap ) if ( ! explained.has( token ) ) candidates.add( token );
-		if ( held && captured && unconfirmed() && ! widthProbed && captured.width !== reading.width ) {
+		if ( probeWidth && held && captured && unconfirmed() && ! widthProbed && captured.width !== reading.width ) {
 			widthProbed = true;
-			const probed = await responsiveSwaps( page, captured, reading, candidates ).catch( orElse( undefined ) );
+			const probed = await responsiveSwaps( page, captured, reading, candidates ).catch( orElse( [] ) );
 			// The probe resized the page; a remount it caused is not rotation.
 			rotation.interrupt();
-			for ( const token of probed?.explained ?? [] ) {
+			for ( const token of probed ) {
 				explained.add( token );
 				candidates.delete( token );
 			}
@@ -536,7 +526,6 @@ export async function alignSourceMotion( page: Page, captured: SourceMotion | un
 				for ( const token of leftover ) explained.add( token );
 				candidates.clear();
 			}
-			return probed?.painted ?? ( await readPaintState( page ) ).painted;
 		}
 		return reading.painted;
 	};

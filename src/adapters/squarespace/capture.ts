@@ -71,17 +71,6 @@ export const capture: LiberationHooks = {
 			for ( const gallery of galleries ) if ( gallery.get( 'currentIndex' ) !== 0 ) gallery.set( 'currentIndex', 0 );
 			await settled();
 		} );
-		// Squarespace may also have committed collapsed-header geometry into its
-		// runtime model while scrolling, which removing the presentation class
-		// alone does not recompute. A desktop-width round trip makes its own
-		// responsive controller reconcile that model with the current top pose.
-		const viewport = page.viewportSize();
-		if ( viewport && viewport.width < 1440 ) {
-			await page.setViewportSize( { width: 1440, height: viewport.height } );
-			await page.waitForTimeout( 250 );
-			await page.setViewportSize( viewport );
-			await page.waitForTimeout( 250 );
-		}
 	},
 	/**
 	 * A Squarespace-hosted video plays through an HLS player whose `blob:`

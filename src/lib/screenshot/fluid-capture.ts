@@ -98,7 +98,7 @@ import { RUNTIME_STYLE_WRITES_KEY, restoreLoadTimeSheets, type RuntimeStyleWrite
 import { VIEWPORT_WORK_KEY, observeViewportWork, type ViewportWork } from './viewport-work.js';
 import { interpolateSamples, type GeometrySample } from './fluid-model.js';
 import type { Page } from 'playwright';
-import { captureFluidBaseline, FLUID_RELEASE_ATTRIBUTE } from './fluid-baseline.js';
+import { captureFluidBaseline, FLUID_RELEASE_ATTRIBUTE, LEARNED_GEOMETRY_ATTRIBUTE } from './fluid-baseline.js';
 import { applyRuntimeSheetRules, bindRuntimeSheets, observeRuntimeSheets, runtimeSheetSeries, runtimeSheetsObserved } from './fluid-runtime-sheets.js';
 import { orElse } from '../failure-class.js';
 
@@ -488,11 +488,12 @@ export async function learnAndApplyFluidGeometry(
 	await withEvaluateTimeout( page.evaluate( observeViewportWork ), 8000 );
 	// Observe source inline lengths before width learning removes segmented ones.
 	const lifted = await liftViewportHeights( page, options.settleMs ?? 1200 ).catch( orElse( 0 ) );
-	const heightLengths = lifted > 0 ? await page.evaluateHandle( attribute => [ ...document.querySelectorAll< HTMLElement >( `[${ attribute }]` ) ].flatMap( element => {
+	const heightLengths = lifted > 0 ? await page.evaluateHandle( ( { attribute, evidence } ) => [ ...document.querySelectorAll< HTMLElement >( `[${ attribute }]` ) ].flatMap( element => {
 		const properties = element.getAttribute( attribute )!.split( ' ' );
 		element.removeAttribute( attribute );
+		element.setAttribute( evidence, properties.join( ' ' ) );
 		return properties.map( property => ( { element, property, css: element.style.getPropertyValue( property ) } ) );
-	} ), VIEWPORT_HEIGHT_LIFTED_ATTRIBUTE ) : null;
+	} ), { attribute: VIEWPORT_HEIGHT_LIFTED_ATTRIBUTE, evidence: LEARNED_GEOMETRY_ATTRIBUTE } ) : null;
 	const baseline = await captureFluidBaseline( page, ID_ATTRIBUTE );
 	let completed = false;
 	try {

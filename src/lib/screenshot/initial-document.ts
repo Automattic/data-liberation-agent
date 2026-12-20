@@ -4,6 +4,7 @@ import postcss from 'postcss';
 import type { Page } from 'playwright';
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import { isStackingArtifact } from './document-integrity.js';
+import { LEARNED_GEOMETRY_ATTRIBUTE } from './fluid-baseline.js';
 import { RUNTIME_SHEET_PRUNED_ATTRIBUTE } from './fluid-runtime-sheets.js';
 import { WIDTH_CLASSES_ATTRIBUTE, projectViewportClassRules } from './viewport-class-states.js';
 import { VIEWPORT_WORK_KEY, type ViewportWork } from './viewport-work.js';
@@ -129,17 +130,12 @@ export function observeRuntimeStateClasses(): WeakMap<Element, string> {
 	return addedClasses;
 }
 
-// Every property capture rewrites in the live DOM must be listed: an unlisted
-// one keeps its initial value, e.g. a max-height lifted to 100vh alongside its
-// height would serialize back as the capture viewport's pixels and clamp it.
-const GEOMETRY = new Set(['width', 'height', 'font-size', 'padding-top', 'transform', 'transform-origin', 'clip-path', 'inset', 'top', 'left', 'min-height', 'max-height', 'aspect-ratio']);
-
-function learnedStyle(initial: string, learned: string): string {
+function learnedStyle(initial: string, learned: string, properties: ReadonlySet<string>): string {
 	try {
 		const before = postcss.parse(`x{${initial}}`).first as postcss.Rule;
 		const after = postcss.parse(`x{${learned}}`).first as postcss.Rule;
-		before.walkDecls(declaration => { if (GEOMETRY.has(declaration.prop)) declaration.remove(); });
-		after.walkDecls(declaration => { if (GEOMETRY.has(declaration.prop)) before.append(declaration.clone()); });
+		before.walkDecls(declaration => { if (properties.has(declaration.prop)) declaration.remove(); });
+		after.walkDecls(declaration => { if (properties.has(declaration.prop)) before.append(declaration.clone()); });
 		return before.nodes.map(node => node.toString()).join(';');
 	} catch {
 		return initial;
@@ -193,12 +189,14 @@ export function projectInitialDocument(initial: string, learned: string, linkedS
 			for (const [name, value] of Object.entries(source.attr() ?? {})) {
 				// Class and media provenance describe the retained baseline class/src,
 				// not the pose or image rendition left by the width sweep.
-				if (name === RUNTIME_STATE_CLASSES || name === 'data-blocks-engine-capture-original-src') continue;
+				if (name === RUNTIME_STATE_CLASSES || name === LEARNED_GEOMETRY_ATTRIBUTE || name === 'data-blocks-engine-capture-original-src') continue;
 				if (name.startsWith('data-blocks-engine-capture-') && name !== NODE && name !== INITIAL_SCROLL_CLASS_ATTRIBUTE) target.attr(name, value);
 			}
 			applyWidthClasses(target);
-			if (source.attr('style') !== undefined || source.attr('data-blocks-engine-capture-fluid-segment')) {
-				target.attr('style', learnedStyle(target.attr('style') ?? '', source.attr('style') ?? ''));
+			// Source resize writes are not evidence of learned geometry.
+			const properties = new Set((source.attr(LEARNED_GEOMETRY_ATTRIBUTE) ?? '').split(' ').filter(Boolean));
+			if (properties.size) {
+				target.attr('style', learnedStyle(target.attr('style') ?? '', source.attr('style') ?? '', properties));
 				for (const name of ['data-blocks-engine-capture-fluid-id', 'data-blocks-engine-capture-fluid-segment']) {
 					const value = source.attr(name);
 					if (value !== undefined) target.attr(name, value);

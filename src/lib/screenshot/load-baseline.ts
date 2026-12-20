@@ -72,6 +72,28 @@ interface SourceLoadInput {
 
 /** Load and prepare the source document before baseline observation. */
 export async function loadSourceBaseline( args: SourceLoadInput ): Promise<SourceLoad | undefined> {
+	let resized = false;
+	const loaded = await loadSource( args, () => { resized = true; } );
+	if ( ! loaded || ! resized ) return loaded;
+	// Consent layout must be measured before its dismissal removes the banner.
+	// Keep those facts, but load a fresh document before taking the baseline:
+	// a source can irreversibly mutate on resize, even after the pose is restored.
+	await loaded.releaseBaselineNavigation();
+	const { width, height } = args.viewport;
+	const size = args.page.viewportSize();
+	if ( size?.width !== width || size.height !== height ) await args.page.setViewportSize( { width, height } );
+	const measured = args.entry.dismissed;
+	const fresh = await loadSource( { ...args, consentViewports: undefined } );
+	// The fresh pass still dismisses any remounted banner, but its single-width
+	// reading must not replace or be merged into an already measured ladder.
+	if ( measured && args.entry.dismissed ) {
+		args.entry.dismissed = [ ...measured, ...args.entry.dismissed.slice( measured.length ).filter( next =>
+			!measured.some( prior => prior.kind === next.kind && prior.selector === next.selector && prior.consentBanner?.text === next.consentBanner?.text ) ) ];
+	}
+	return fresh;
+}
+
+async function loadSource( args: SourceLoadInput, onConsentResize?: () => void ): Promise<SourceLoad | undefined> {
 	const { page, url, viewport, outputDir, entry, publicUrlsOnly, sourceErrors, fail, settleMs, evaluateTimeoutMs } = args;
 	const isMobile = viewport.id === 'mobile';
 	let serverHtml: string | undefined;
@@ -261,9 +283,9 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 		await releaseBaselineNavigation();
 		return undefined;
 	}
-	// The shorter phone pass must not freeze a load-delayed iframe reveal.
-	// No hidden frames means no timer or observer; permanent hides are bounded.
-	if ( isMobile ) await withEvaluateTimeout( page.evaluate( waitForHiddenEmbeds, 5_000 ), evaluateTimeoutMs ).catch( orElse( undefined ) );
+	// The pre-probe snapshot can freeze a load-delayed iframe reveal on any
+	// profile. No hidden frames means no timer or observer; waits are bounded.
+	await withEvaluateTimeout( page.evaluate( waitForHiddenEmbeds, 5_000 ), evaluateTimeoutMs ).catch( orElse( undefined ) );
 	// A provider login withholding the whole route (a members-only page) was
 	// removed by the policy, leaving nothing of the page. Capture it as a
 	// placeholder inside the site's public shell instead (see access-gate.ts).
@@ -335,7 +357,8 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 	// scroll-lock would defeat the scroll-through) and again AFTER (scrolling can
 	// trigger exit-intent / scroll-depth popups). Best-effort: never fails capture.
 	args.phases?.enter( 'lazy-load' );
-	let dismissedEarly = await dismissOverlays( page, { consentViewports: args.consentViewports } );
+	const overlayOptions = { consentViewports: args.consentViewports, onConsentResize };
+	let dismissedEarly = await dismissOverlays( page, overlayOptions );
 	await triggerLazyLoad( page, args.learnFluid === true, { expandContent: false } );
 	// A gate the runtime mounted later still (during lazy load, or over content
 	// it then unmounted) is placed now, on the same terms, before baseline.
@@ -344,11 +367,11 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 		if ( ! late ) return undefined;
 		if ( late === 'placed' ) {
 			await withEvaluateTimeout( markInitialScrollClasses( page ), evaluateTimeoutMs );
-			dismissedEarly = await dismissOverlays( page, { consentViewports: args.consentViewports } );
+			dismissedEarly = await dismissOverlays( page, overlayOptions );
 			await triggerLazyLoad( page, args.learnFluid === true, { expandContent: false } );
 		}
 	}
-	const dismissedLate = await dismissOverlays( page, { consentViewports: args.consentViewports } );
+	const dismissedLate = await dismissOverlays( page, overlayOptions );
 	args.phases?.enter( 'baseline' );
 	const dismissedHere = [ ...dismissedEarly, ...dismissedLate ];
 	if ( dismissedHere.length > 0 ) {

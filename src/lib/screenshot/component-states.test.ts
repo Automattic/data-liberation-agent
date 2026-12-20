@@ -64,7 +64,7 @@ it('projects repeated popup evidence into one node without replacing its initial
 
 it('keeps initial content, selection and disclosure attributes when projecting learned geometry', () => {
 	const initial = '<html><head></head><body><details open data-blocks-engine-capture-initial-node="0"><p>Initial answer</p></details></body></html>';
-	const later = '<html><head></head><body><details data-blocks-engine-capture-initial-node="0" style="width:80vw"><p>Explored answer</p></details></body></html>';
+	const later = '<html><head></head><body><details data-blocks-engine-capture-initial-node="0" data-blocks-engine-capture-learned-geometry="width" style="width:80vw;height:0;display:none"><p>Explored answer</p></details></body></html>';
 	const projected = projectInitialDocument(initial, later);
 	expect(projected).toContain('<details open="" style="width:80vw">');
 	expect(projected).toContain('Initial answer');

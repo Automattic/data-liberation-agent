@@ -21,6 +21,9 @@ import {
 
 export type { FluidBaselineState } from './fluid-baseline-facts.js';
 
+/** Marks inline properties owned by capture for projection onto the initial HTML. */
+export const LEARNED_GEOMETRY_ATTRIBUTE = 'data-blocks-engine-capture-learned-geometry';
+
 /**
  * Space-separated geometry properties whose learned authority an adapter
  * gives up on an element, because it has rewritten them with a relationship it
@@ -45,6 +48,6 @@ const STATE_ATTRIBUTES = [ 'class', 'hidden', 'aria-hidden', 'aria-expanded' ];
 export async function captureFluidBaseline( page: Page, attribute: string ): Promise< JSHandle< FluidBaselineState > > {
 	const baseline = await page.evaluateHandle( createFluidBaselineProbe, { attribute } );
 	await baseline.evaluate( installFluidBaselineProjection, { attribute, geometry: RESTORED_PROPERTIES } );
-	await baseline.evaluate( installFluidBaselineAuthority, { release: FLUID_RELEASE_ATTRIBUTE, cloneProperties: CLONE_PROPERTIES, stateAttributes: STATE_ATTRIBUTES } );
+	await baseline.evaluate( installFluidBaselineAuthority, { release: FLUID_RELEASE_ATTRIBUTE, evidence: LEARNED_GEOMETRY_ATTRIBUTE, cloneProperties: CLONE_PROPERTIES, stateAttributes: STATE_ATTRIBUTES } );
 	return baseline;
 }

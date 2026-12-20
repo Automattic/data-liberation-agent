@@ -50,7 +50,8 @@ export interface LiberationHooks {
   /** Register document-start instrumentation before navigation/capture scrolling. */
   initScript?(page: Page): Promise<void>;
   /** Imperative escape hatch (wait-for-app, conditional removal). Runs AFTER
-   *  removeSelectors. Best-effort: a throw is swallowed and liberation continues. */
+   *  removeSelectors, at the capture viewport; do not resize the source.
+   *  Best-effort: a throw is swallowed and liberation continues. */
   prepare?(page: Page, ctx: LiberationContext): Promise<void>;
   /**
    * Runs immediately before fluid learning, after source evidence was observed.
@@ -61,8 +62,8 @@ export interface LiberationHooks {
    */
   beforeFluid?(page: Page, ctx: LiberationContext): Promise<void>;
   /**
-   * Runs after fluid learning and immediately before HTML/screenshot serialize.
-   * Use this for runtime widgets that only exist on the DOM that will be frozen.
+   * Runs before the baseline HTML snapshot and any viewport probes.
+   * Use this to prepare the DOM that will be frozen, without resizing it.
    * Best-effort: a throw is swallowed and liberation continues.
    */
   beforeSerialize?(page: Page, ctx: LiberationContext): Promise<void>;
