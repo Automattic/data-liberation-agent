@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { WebsiteInventory } from './website-inventory.js';
 import { join } from 'node:path';
 import * as cheerio from 'cheerio';
+import { cssUrlTokens } from './css-url-escapes.js';
 import { rewriteSrcset, srcsetReferences } from './srcset.js';
 
 // An empty data: URL is a *valid, zero-byte resource*: the browser loads it
@@ -119,22 +120,20 @@ function omitEmptyFontFaceSrc( css: string ): string {
 				let sourceFailed = false;
 				const kept = splitTopLevel( declaration.slice( prefix[ 0 ].length ), ',' ).filter( ( part ) => {
 					if ( ! part.trim() ) return false;
-					const urlMatch = /url\(\s*(?:["']([^"']*)["']|([^)]+))\s*\)/i.exec( part );
-					if ( ! urlMatch ) return true;
-					const reference = ( urlMatch[ 1 ] ?? urlMatch[ 2 ] ?? '' ).trim();
+					const token = cssUrlTokens( part ).next().value;
+					if ( ! token ) return true;
+					const reference = token.url.trim();
 					if ( reference === SOURCE_FAILED_CSS_URL ) sourceFailed = true;
 					return ! isUnavailableCssAssetUrl( reference );
 				} );
 				// Local font extensions follow verified bytes, not the source's format hint.
-				const normalized = kept.map( part => part.replace(
-					/(url\(\s*(?:["']([^"']*)["']|([^\s)]+))\s*\))\s*format\([^)]*\)/gi,
-					( match, url, quoted, bare ) => {
-						const reference: string = quoted ?? bare;
-						const extension = reference.startsWith( '/' ) && /\.(woff2?|ttf|otf)(?:[?#]|$)/i.exec( reference );
-						const format = extension && { woff: 'woff', woff2: 'woff2', ttf: 'truetype', otf: 'opentype' }[ extension[ 1 ].toLowerCase() ];
-						return format ? `${ url } format("${ format }")` : match;
-					}
-				) );
+				const normalized = kept.map( part => {
+					const token = cssUrlTokens( part ).next().value;
+					if ( ! token?.url.startsWith( '/' ) ) return part;
+					const extension = /\.(woff2?|ttf|otf)(?:[?#]|$)/i.exec( token.url );
+					const format = extension && { woff: 'woff', woff2: 'woff2', ttf: 'truetype', otf: 'opentype' }[ extension[ 1 ].toLowerCase() ];
+					return format ? part.slice( 0, token.end ) + part.slice( token.end ).replace( /^\s*format\([^)]*\)/i, ` format("${ format }")` ) : part;
+				} );
 				if ( normalized.length > 0 ) return `${ prefix[ 0 ] }${ normalized.join( ',' ) }`;
 				return index === lastSrc && sourceFailed ? `${ prefix[ 0 ] }${ UNAVAILABLE_FONT_FACE_SRC }` : '';
 			} )
@@ -144,19 +143,21 @@ function omitEmptyFontFaceSrc( css: string ): string {
 }
 
 export function stripRemoteCssUrls( css: string ): string {
-	return omitEmptyFontFaceSrc(
-		css
-			.replace( SOURCE_MAPPING_COMMENT, ( match, reference ) =>
-				isRemoteAssetUrl( reference ) ? '' : match
-			)
-			.replace( /url\(\s*(?:["']([^"']+)["']|([^\s)'";]+))\s*\)/gi, ( match, quoted, bare ) => {
-				const reference = quoted ?? bare;
-				return reference && isRemoteAssetUrl( reference ) ? `url("${ UNAVAILABLE_CSS_URL }")` : match;
-			} )
-			.replace( /@import\s*(?:url\(\s*)?["']([^"']+)["'][^;]*;?/gi, ( match, reference ) =>
-				isRemoteAssetUrl( reference ) ? `@import "${ UNAVAILABLE_CSS_URL }";` : match
-			)
-	);
+	const source = css.replace( SOURCE_MAPPING_COMMENT, ( match, reference ) => isRemoteAssetUrl( reference ) ? '' : match );
+	let result = '';
+	let offset = 0;
+	for ( const token of cssUrlTokens( source ) ) {
+		if ( token.start < offset || ! isRemoteAssetUrl( token.url ) ) continue;
+		result += source.slice( offset, token.start );
+		offset = token.end;
+		if ( token.stringImport ) {
+			result += `@import "${ UNAVAILABLE_CSS_URL }";`;
+			offset += /^[^;]*;?/.exec( source.slice( offset ) )![ 0 ].length;
+		} else {
+			result += `${ token.stylesheet ? '@import ' : '' }url("${ UNAVAILABLE_CSS_URL }")`;
+		}
+	}
+	return omitEmptyFontFaceSrc( result + source.slice( offset ) );
 }
 
 function withoutRemoteSrcset( srcset: string ): string {

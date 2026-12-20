@@ -135,7 +135,7 @@ describe( 'HTTP document acquisition', () => {
 		const result = await acquireHttpDocuments( { url: source, urls: [ source ], outputDir: root, profile, collectAssets: true }, dependencies( fetchImpl ) );
 		expect( result.resources ).toMatchObject( { captured: 1, failures: 0 } );
 		expect( fetchImpl.mock.calls.filter( ( [ input ] ) => String( input ) === asset ) ).toHaveLength( 1 );
-		expect( readFileSync( join( root, result.documents[ 0 ]!.documentPath! ), 'utf8' ) ).toContain( 'https://cdn.example/photo.svg' );
+		expect( readFileSync( join( root, result.documents[ 0 ]!.documentPath! ), 'utf8' ) ).toContain( String.raw`url(https\:\/\/cdn.example\/photo.svg)` );
 	} );
 	it( 'stages shared document dependencies once without inventing a portable-site verdict', async () => {
 		const root = directory();

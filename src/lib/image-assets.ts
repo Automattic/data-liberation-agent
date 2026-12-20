@@ -4,7 +4,8 @@ import { copyExclusive, moveExclusive } from './media-fetch/exclusive-file.js';
 import { basename, extname, join, resolve as resolvePath } from 'node:path';
 import postcss from 'postcss';
 import { imageSize } from 'image-size';
-import { rewriteCssUrlReferences, srcsetCandidates } from './srcset.js';
+import { cssUrlTokens } from './css-url-escapes.js';
+import { srcsetCandidates } from './srcset.js';
 import { metadataImageReferences } from './identity-resources.js';
 import { readDocument, withParsedDocuments } from './parsed-documents.js';
 import { MAX_PORTABLE_MEDIA_BYTES, MAX_PORTABLE_MEDIA_DIMENSION, boundedResponsiveRenditions, portableSrcsetRepresentative } from './portable-media-limits.js';
@@ -256,22 +257,24 @@ export function collectAssets( documents: ImageDocuments, resolve?: ImageResolve
 						} );
 						// Browsers load only the face's last src (the cascade), and no current one loads EOT.
 						if ( sources.at( -1 ) !== declaration ) return;
-						for ( const match of declaration.value.matchAll( /url\(\s*["']?([^\s"')]+)["']?\s*\)(?:\s*format\(\s*["']?([^"')]+)["']?\s*\))?/gi ) ) {
-							if ( match[ 2 ]?.toLowerCase() === 'embedded-opentype' ) continue;
-							const refs = reference( match[ 1 ], 'CSS', location );
+						for ( const token of cssUrlTokens( declaration.value ) ) {
+							if ( ! token.url.trim() ) continue;
+							const format = /^\s*format\(\s*["']?([^"')]+)["']?\s*\)/i.exec( declaration.value.slice( token.end ) )?.[ 1 ];
+							if ( format?.toLowerCase() === 'embedded-opentype' ) continue;
+							const refs = reference( token.url, 'CSS', location );
 							// Capture keeps only observed sources, not unused formats, weights or ranges.
 							if ( ! refs.length || ! storedFont( refs[ 0 ].source_url ) ) continue;
-							for ( const ref of refs ) ref.font_face = { family: descriptors.get( 'font-family' ), weight: descriptors.get( 'font-weight' ), style: descriptors.get( 'font-style' ), unicode_range: descriptors.get( 'unicode-range' ), format: match[ 2 ] };
-							add( [ match[ 1 ] ], match[ 1 ], url, refs, 0, 'font' );
+							for ( const ref of refs ) ref.font_face = { family: descriptors.get( 'font-family' ), weight: descriptors.get( 'font-weight' ), style: descriptors.get( 'font-style' ), unicode_range: descriptors.get( 'unicode-range' ), format };
+							add( [ token.url ], token.url, url, refs, 0, 'font' );
 						}
 						return;
 					}
 					if ( ! /^(?:background(?:-image)?|(?:-webkit-)?mask(?:-image)?|border-image(?:-source)?|list-style(?:-image)?|content)$/i.test( declaration.prop ) ) return;
 					const location = `declaration:${ declarationIndex++ }:${ declaration.prop }`;
-					rewriteCssUrlReferences( declaration.value, source => {
+					for ( const token of cssUrlTokens( declaration.value ) ) {
 						// A local-document URL does not identify an image, even in a captured sheet.
-						const value = source.trim();
-						if ( ! value || value.startsWith( '#' ) ) return source;
+						const value = token.url.trim();
+						if ( ! value || value.startsWith( '#' ) ) continue;
 						const refs = reference( value, 'CSS', location ).filter( ref => {
 							const target = new URL( ref.source_url );
 							const document = new URL( documentUrl );
@@ -279,8 +282,7 @@ export function collectAssets( documents: ImageDocuments, resolve?: ImageResolve
 							return target.href !== document.href;
 						} );
 						if ( refs.length ) add( [ value ], value, url, refs );
-						return source;
-					} );
+					}
 				} );
 			} catch { /* The stylesheet owner reports malformed CSS. */ }
 		}

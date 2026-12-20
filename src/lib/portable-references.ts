@@ -3,7 +3,8 @@ import { readDocument, releaseDocument, serializedDocument } from './parsed-docu
 import { mapMetadataImages, metadataImageReferences } from './identity-resources.js';
 import { isInlineUrl, SOURCE_FAILED_CSS_URL } from './self-contain.js';
 import { isAudioLink, isDocumentDownloadLink, svgUseDocumentReferences } from './screenshot/resource-capture.js';
-import { isSrcsetShaped, rewriteCssUrlReferences, rewriteMediaReferences, rewriteSrcset, srcsetCandidates, srcsetReferences, stripImageSetCandidates } from './srcset.js';
+import { cssUrlTokens, rewriteCssUrlReferences } from './css-url-escapes.js';
+import { isSrcsetShaped, rewriteMediaReferences, rewriteSrcset, srcsetCandidates, srcsetReferences, stripImageSetCandidates } from './srcset.js';
 import { URL_START_LOOKBEHIND, URL_TERMINATOR_LOOKAHEAD } from './streaming/media-url-rewrite.js';
 import { TRANSPARENT_IMAGE_DATA_URL } from './portable-assets.js';
 export interface PortableDependency {
@@ -272,21 +273,15 @@ export function dependencyReferences(
 		}
 	}
 	for ( const match of searchableHtml.matchAll(
-		/\bimport\s+(?:[^"']*?\s+from\s+)?(["'])([\s\S]*?)\1/g
+		/(?<!@)\bimport\s+(?:[^"']*?\s+from\s+)?(["'])([\s\S]*?)\1/g
 	) ) {
 		add( match[ 2 ] );
 	}
-	rewriteCssUrlReferences( cssContent, reference => {
-		if ( reference && ! reference.startsWith( '#' ) ) {
-			cssReferences.add( reference.replace( /&amp;/g, '&' ) );
-			add( reference );
-		}
-		return reference;
-	} );
-	for ( const match of cssContent.matchAll( /@import\s*(?:url\(\s*)?(["'])([\s\S]*?)\1/gi ) ) {
-		const reference = match[ 2 ];
-		cssReferences.add( reference.replace( /&amp;/g, '&' ) );
-		stylesheetReferences.add( reference.replace( /&amp;/g, '&' ) );
+	for ( const token of cssUrlTokens( cssContent ) ) {
+		if ( ! token.url || token.url.startsWith( '#' ) ) continue;
+		const reference = token.url.replace( /&amp;/g, '&' );
+		cssReferences.add( reference );
+		if ( token.stylesheet ) stylesheetReferences.add( reference );
 		add( reference );
 	}
 

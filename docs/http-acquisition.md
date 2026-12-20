@@ -95,8 +95,8 @@ are written as UTF-8. Consumers serving them should honor
 
 - `source-documents/*.response.html`: unchanged successful HTTP response
   bytes, including source runtime where present.
-- `source-documents/*.html`: profile-prepared HTML with canonical CSS URL
-  spelling. Author CSS and route-specific structure are retained.
+- `source-documents/*.html`: profile-prepared HTML. Authored CSS URL spelling
+  is retained; dependency discovery decodes CSS escapes before resolving URLs.
 - `resources/manifest.json`: optional staged source dependencies and their
   failures. These are not yet localized into a website.
 - `http-acquisition.json`: `blocks-engine-capture/http-acquisition/v1` receipt,

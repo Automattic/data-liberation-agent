@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import postcss, { CssSyntaxError, type Rule } from 'postcss';
 import selectorParser from 'postcss-selector-parser';
+import { rewriteCssUrlReferences } from './css-url-escapes.js';
 
 export interface ScopeOpts {
   /** Wrapper selector to scope everything under, e.g. `body.lib-carry-site`. */
@@ -250,13 +251,7 @@ function scopeCssUncached(css: string, opts: ScopeOpts): string {
 
   if (opts.rewriteUrl) {
     root.walkDecls((decl) => {
-      decl.value = decl.value.replace(
-        /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi,
-        (m, q, url) => {
-          const next = opts.rewriteUrl!(url);
-          return next ? `url(${q}${next}${q})` : m;
-        },
-      );
+      decl.value = rewriteCssUrlReferences(decl.value, url => opts.rewriteUrl!(url) || url);
     });
   }
 

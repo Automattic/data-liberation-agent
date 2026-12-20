@@ -7,7 +7,7 @@ import * as cheerio from 'cheerio';
 import postcss from 'postcss';
 import { sourceSessionCookieHeader } from '../browser-kit/browser-kit.js';
 import { metadataImageReferences } from '../identity-resources.js';
-import { decodeCssUrl } from '../css-url-escapes.js';
+import { cssUrlTokens } from '../css-url-escapes.js';
 import { srcsetCandidates } from '../srcset.js';
 import { portableSrcsetRepresentative } from '../portable-media-limits.js';
 import { BROWSER_IMAGE_ACCEPT, BROWSER_USER_AGENT, createSourceContext } from '../browser-kit/source-identity.js';
@@ -911,8 +911,9 @@ export class CapturedResourceStore {
 				}
 			} );
 			if ( deferMedia && ! cssOnly ) $( '[style]' ).each( ( _, element ) => {
-				for ( const match of ( $( element ).attr( 'style' ) ?? '' ).matchAll( /url\(\s*(?:["']([^"']+)["']|([^\s)'";]+))\s*\)/gi ) ) {
-					const url = absolute( decodeCssUrl( match[ 1 ] ?? match[ 2 ] ?? '' ), baseUrl );
+				for ( const token of cssUrlTokens( $( element ).attr( 'style' ) ?? '' ) ) {
+					if ( ! token.url.trim() || token.url.startsWith( '#' ) ) continue;
+					const url = absolute( token.url, baseUrl );
 					if ( url && ! this.manifest.resources[ url ] ) deferMedia( url );
 				}
 			} );
@@ -951,12 +952,10 @@ export class CapturedResourceStore {
 				sheet.walkAtRules( rule => { if ( rule.name.toLowerCase() === 'font-face' ) rule.remove(); } );
 				dependencyCss = sheet.toString();
 			} catch { return; /* Malformed CSS has no reliable dependency inventory. */ }
-			for ( const match of dependencyCss.matchAll(
-				/(?:url\(\s*(?:["']([^"']+)["']|([^\s)'";]+))\s*\)|@import\s*(?:url\(\s*)?["']([^"']+)["'])/gi
-			) )
+			for ( const token of cssUrlTokens( dependencyCss ) )
 				// CSS images, unlike <img src>, are blockable rather than
 				// automatically upgraded mixed content; so are imports and fonts.
-				add( decodeCssUrl( match[ 1 ] ?? match[ 2 ] ?? match[ 3 ] ?? '' ), baseUrl, true );
+				add( token.url, baseUrl, true );
 		};
 
 		// Declared metadata images (JSON-LD, og:image) are few and name the
