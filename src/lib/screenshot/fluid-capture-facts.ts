@@ -497,6 +497,7 @@ export async function beginFluidRest(
 	// One serialized geometry record per tagged element, keyed by its id, so
 	// rest can be judged per element (see `perpetual` below).
 	const transforms = new Map< string, string >();
+	const relaid = new Set< string >();
 	const movingTransforms = run.movingTransforms ??= new Set< string >();
 	const snapshot = () => {
 		state.reconcile();
@@ -510,8 +511,14 @@ export async function beginFluidRest(
 			const id = element.getAttribute( attribute ) ?? '';
 			// Repeated authored transform reads at this unchanged viewport
 			// distinguish script motion from a stable width-driven translation.
+			// The first change is layout: a delayed (debounced) resize handler
+			// replaces the previous width's translation once. Only a second
+			// distinct transform at this viewport is motion.
 			const previous = transforms.get( id );
-			if ( previous !== undefined && previous !== style.transform ) movingTransforms.add( id );
+			if ( previous !== undefined && previous !== style.transform ) {
+				if ( relaid.has( id ) ) movingTransforms.add( id );
+				relaid.add( id );
+			}
 			transforms.set( id, style.transform );
 			return [ id, JSON.stringify( [ id,
 				properties.map( property => pixel( style.getPropertyValue( property ) ) ), custom,
