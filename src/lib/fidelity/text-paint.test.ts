@@ -182,6 +182,26 @@ describe.skipIf( skipped )( 'rendered text range visibility', () => {
 		}
 	}, 30_000 );
 
+	it( 'counts a finite exit animation\'s text in its rest pose, before and after the exit fills', async ({ newPage }) => {
+
+		const page = await newPage( { viewport: { width: 390, height: 900 } } );
+		{
+			// An intro overlay that hides itself with a forwards fill. Negative delays
+			// park it mid-exit and after the fill, the two phases an observation can
+			// land in depending on how long the page took to load and settle.
+			const intro = ( animation: string ) => `<style>@keyframes release{to{opacity:0;visibility:hidden}}
+				.intro{position:fixed;inset:0;animation:${ animation }}</style><div class="intro" aria-hidden="true"><div>Splash wordmark</div></div><main><p>Page content.</p></main>`;
+			await page.setContent( intro( 'none' ) );
+			const rest = await observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
+			expect( rest.textChars ).toBe( 'Splash wordmark Page content.'.length );
+			for ( const animation of [ 'release 10s ease -5s forwards', 'release 1s ease -2s forwards' ] ) {
+				await page.setContent( intro( animation ) );
+				const phase = await observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
+				expect( phase.textChars, animation ).toBe( rest.textChars );
+			}
+		}
+	}, 30_000 );
+
 	it( 'keeps visible descendants through hidden ancestors and conservative nonrectangular clips', async ({ newPage }) => {
 
 		const page = await newPage();

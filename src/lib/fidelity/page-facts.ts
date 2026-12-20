@@ -25,8 +25,8 @@ import type {
 type NameShim = typeof globalThis & { __name?: ( fn: unknown ) => unknown };
 
 /**
- * Read the page's measurable facts at rest. Geometry has a resting-layout
- * precondition, not a wall-clock phase: empty keyframes expose authored styles
+ * Read the page's measurable facts at rest. Geometry and visible text have a
+ * resting-layout precondition, not a wall-clock phase: empty keyframes expose authored styles
  * (including static transforms), while a finite fade-in is read at its terminal
  * keyframe because its authored style may be the entrance start pose.
  * Decorative infinite/view motion stays at authored rest, without changing
@@ -361,7 +361,10 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 				backgrounds.push( { ...box( element.getBoundingClientRect() ), backgroundImage: style.backgroundImage,
 					hidden: style.visibility === 'hidden' || ! horizontallyVisible( element ) } );
 			}
-			return { images, backgrounds, ...paintedText() };
+			// innerText is the stream textNodes are matched against, so it is read in
+			// the same rest pose: a finite exit (an intro overlay filling to
+			// visibility:hidden) must not count or drop text by wall-clock phase.
+			return { images, backgrounds, ...paintedText(), bodyText: document.body?.innerText ?? '' };
 		} finally {
 			for ( const { effect, frames } of effects ) effect.setKeyframes( frames );
 		}
@@ -404,7 +407,6 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		...atRest,
 		// Read what describes this page before any probe click can change it.
 		title: document.title,
-		bodyText: document.body?.innerText ?? '',
 		animationsBefore,
 		animationsAfter,
 		location: location.href,
