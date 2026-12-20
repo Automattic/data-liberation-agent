@@ -930,10 +930,50 @@ describe( 'captureWebsite route selection', () => {
 				termArchiveUrl: () => sourceUrl, termName: () => undefined,
 			} } : {} ) } ),
 		} );
-		expect( enumerate ).not.toHaveBeenCalled();
+		expect( enumerate ).toHaveBeenCalledTimes( structured ? 1 : 0 );
 		expect( buildTemplateGroupsMock ).not.toHaveBeenCalled();
 		expect( capturedUrls() ).toEqual( spreadSample( [ sourceUrl, ...inventory ], 6 ) );
 		expect( JSON.parse( readFileSync( result.captureReceiptPath, 'utf8' ) ).templateClustersDecision ).toEqual( { enabled: false, source: 'explicit' } );
+	} );
+
+	it( 'exports the same structured content index with and without template clusters', async () => {
+		serveHtml();
+		const permalink = posts[ 0 ]!;
+		const archive = `${ sourceUrl }label/news/`;
+		const entry = {
+			permalink, slug: 'first-post', kind: 'post' as const, title: 'First post', contentHtml: '<p>First post body</p>',
+			published: '2024-01-01', updated: '2024-01-01', author: 'Author', terms: [ 'News' ],
+		};
+		const platform = {
+			...adapter().findAdapter(),
+			discover: async () => ( { urls: [] } ),
+			structuredContent: {
+				enumerate: async () => ( { entries: [ entry ], diagnostics: [] } ),
+				bodyEquivalent: () => false, memberDocument: () => undefined,
+				termArchiveUrl: () => archive, termName: ( url: string ) => url === archive ? 'News' : undefined,
+			},
+		};
+		const actualExport = await vi.importActual< typeof import('./capture-export.js') >( './capture-export.js' );
+		const captureIndex = async ( templateClusters: boolean ) => {
+			const outputDir = join( root, String( templateClusters ) );
+			captureScreenshotsMock.mockImplementationOnce( async ( { urls } ) => {
+				mkdirSync( join( outputDir, 'screenshots', 'html' ), { recursive: true } );
+				const entries = Object.fromEntries( urls.map( ( url, index ) => {
+					const path = `screenshots/html/${ index }.html`;
+					writeFileSync( join( outputDir, path ), html( url ) );
+					return [ url, { slug: `route-${ index }`, html: path } ];
+				} ) );
+				writeFileSync( join( outputDir, 'screenshots', 'manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+				return { urls, captured: urls.length, skipped: 0, failed: 0, durationMs: 1 };
+			} );
+			vi.mocked( exportWebsiteCapture ).mockImplementationOnce( actualExport.exportWebsiteCapture );
+			await captureWebsite( { url: sourceUrl, outputDir, routeLimit: 'all', templateClusters }, { findAdapter: () => platform } );
+			return JSON.parse( readFileSync( join( outputDir, 'website', 'content-index.json' ), 'utf8' ) );
+		};
+		const clustered = await captureIndex( true );
+		expect( clustered.posts ).toEqual( [ expect.objectContaining( { permalink, title: entry.title, terms: entry.terms } ) ] );
+		expect( clustered.terms ).toEqual( [ expect.objectContaining( { name: 'News', sourceUrl: archive } ) ] );
+		expect( await captureIndex( false ) ).toEqual( clustered );
 	} );
 
 	it( 'uses BigCommerce template declarations for a small default route budget', async () => {
