@@ -17,6 +17,7 @@
  * `compare/overlay-evidence.json` records what came off each side.
  */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
+import { restoreSettledViewport } from './box-tree.js';
 import type { JSHandle, Page, Request } from 'playwright';
 import { collectConsentElementFacts, collectConsentGeometry, collectConsentText, createConsentBannerProbe, type ConsentBannerProbe } from './consent-banner-facts.js';
 import { chooseConsentControls, chooseConsentProse, consentBannerFromFacts, consentGeometryRequest } from './consent-banner-decisions.js';
@@ -1768,7 +1769,7 @@ export async function dismissOverlays(
           } catch {
             // A bounded, best-effort probe keeps the observations already made.
           } finally {
-            if (original) await withEvaluateTimeout(page.setViewportSize(original), 1000);
+            if (original && resizes > 0) await withEvaluateTimeout(restoreSettledViewport(page, original), EVALUATE_GRACE_MS);
           }
         });
         if (consentBanner?.presentation?.layout) consentBanner.presentation.layout = mergeConsentLayouts(consentBanner.presentation.layout);

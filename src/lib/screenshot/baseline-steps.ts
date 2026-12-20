@@ -1,6 +1,6 @@
 import { load } from 'cheerio';
 import { isEmptyDocumentRender, isSignInGateRender, SIGN_IN_GATE_FAILURE } from './absent-document.js';
-import { bindBoxTreeEvidence, captureBoxTree, describeBoxTreeMismatch, stampNodeIds, writeBoxTree, type BoxTree, type BoxTreeMismatch, type BoxTreeObservation } from './box-tree.js';
+import { bindBoxTreeEvidence, captureBoxTree, describeBoxTreeMismatch, restoreSettledViewport, stampNodeIds, writeBoxTree, type BoxTree, type BoxTreeMismatch, type BoxTreeObservation } from './box-tree.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { CHROME_AUDIT_PROPERTIES } from './chrome-audit-types.js';
@@ -485,7 +485,7 @@ export function baselineSteps(
 				const loseBlock = async ( stage: FailureEntry['stage'], loss: Omit<NonNullable<ManifestEntry['blockLosses']>[number], 'unit' | 'profile'> ): Promise<boolean> => {
 					try {
 						if ( !( await pageResponds( page, evaluateTimeoutMs ) ) ) throw new Error( `no answer to an evaluate within ${ evaluateTimeoutMs }ms` );
-						if ( captureViewport ) await withEvaluateTimeout( page.setViewportSize( captureViewport ), evaluateTimeoutMs );
+						if ( captureViewport ) await withEvaluateTimeout( restoreSettledViewport( page, captureViewport ), evaluateTimeoutMs );
 						await withEvaluateTimeout( page.evaluate( () => window.scrollTo( { top: 0, left: 0, behavior: 'instant' } ) ), evaluateTimeoutMs );
 					} catch ( error ) {
 						fail( stage, `${ loss.reason }; the page did not return to its capture pose: ${ error instanceof Error ? error.message : String( error ) }` );
