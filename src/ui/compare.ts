@@ -39,7 +39,7 @@ export async function runCompare(
 	}
 
 	// Tier two, over the sampled routes.
-	for ( const item of report.pending ?? [] ) write( `${ item.stage } ${ item.route } ${ item.profile ? `${ item.profile } ` : '' }${ item.viewport }px ${ item.state } UNPROVEN: ${ item.reason }\n` );
+	for ( const item of report.pending ?? [] ) write( `${ item.stage } ${ item.route } ${ item.profile ? `${ item.profile } ` : '' }${ ( item.affectedViewports ?? [ item.viewport ] ).join( ', ' ) }px ${ item.state } UNPROVEN: ${ item.reason }\n` );
 	for ( const score of report.scores ) {
 		const mark = score.pass ? 'ok' : 'FAIL';
 		write( `${ score.stage ?? report.stage ?? 'drift' } ${ score.route } ${ score.profile ? `${ score.profile } ` : '' }${ score.viewport }px ${ score.state ?? 'baseline' } ${ mark }` );
@@ -57,7 +57,7 @@ export async function runCompare(
 		? `, ${ report.routesCleanupUnproven.length } not compared because their capture cleanup is unproven (${ report.routesCleanupUnproven.join( ', ' ) })`
 		: '';
 	const scope = `${ consistency.routes } route(s) checked offline, ${ report.routes.length } of ${ report.routesAvailable } in ${ report.stage ?? 'drift' } scope${ unproven }`;
-	if ( report.coverage ) write( `Coverage: ${ report.coverage.measured }/${ report.coverage.required } required cells; ${( report.pending ?? [] ).length} pending; ${ report.coverage.unknowns.join( '; ' ) }\n` );
+	if ( report.coverage ) write( `Coverage: ${ report.coverage.measured }/${ report.coverage.required } required cells; ${ report.coverage.required - report.coverage.measured - ( report.coverage.observedOutcomes ?? 0 ) } pending; ${ report.coverage.unknowns.join( '; ' ) }\n` );
 	write(
 		report.pass
 			? `Passed: ${ scope }, against ${ report.sourceUrl }\n`

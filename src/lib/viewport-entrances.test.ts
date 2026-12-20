@@ -16,6 +16,8 @@ import { watchSourceRuntimeErrors } from './source-readiness.js';
 import { checkMotion } from './fidelity/rendered-contract-checks.js';
 import { observePage, checkFidelity } from './fidelity/check.js';
 import { createReferenceCollector } from './fidelity/reference.js';
+import { normalizeCaptureState } from './screenshot/capture-state.js';
+import { capture as wixCapture } from '../adapters/wix/capture.js';
 
 const fixture = ( repeat: boolean ) => `<!doctype html><html><head><style>
 body{margin:0} .spacer{height:1800px} .entrance{height:120px;opacity:0;transform:translateY(26px);transition:opacity .9s cubic-bezier(.22,1,.36,1),transform .9s cubic-bezier(.22,1,.36,1);transition-delay:180ms}
@@ -221,6 +223,73 @@ addEventListener('scroll', update, { passive: true }); update();
 			expect( report.pass ).toBe( true );
 		} finally {  rmSync( directory, { recursive: true, force: true } ); }
 	}, 60_000 );
+	it( 'scores frozen replay of a Wix CSS entrance missed by the coarse sweep', async ({ newContext }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/liberation-wix-entrance-reference-' ) );
+		let server: Awaited<ReturnType<typeof startStaticServer>> | undefined;
+		try {
+			const sourceUrl = 'https://fixture.test/';
+			const context = await newContext( { viewport: { width: 1440, height: 900 } } );
+			await context.addInitScript( observeViewportEntrances );
+			await context.route( sourceUrl, route => route.fulfill( { contentType: 'text/html', body: `<!doctype html><html><head><style>
+				body{margin:0}.spacer{height:770px}.tail{height:1800px}
+				#comp-entrance{height:850px;background:coral}
+				.pending{visibility:hidden;animation:enter 100ms linear both paused}
+				@keyframes enter{from{opacity:0;transform:translateX(var(--motion-left))}to{opacity:1;transform:none}}
+			</style></head><body><div class="spacer"></div>
+			<section id="comp-entrance" class="pending" style="--motion-left:8px">Entered content</section><div class="tail"></div>
+			<script>
+				const observer = new IntersectionObserver(entries => {
+					for (const entry of entries) if (entry.intersectionRatio >= .98) {
+						const effect = entry.target.getAnimations()[0];
+						effect.play();
+						effect.finished.then(() => { entry.target.classList.remove('pending'); observer.unobserve(entry.target); });
+					}
+				}, {threshold:.98});
+				observer.observe(document.querySelector('#comp-entrance'));
+			</script></body></html>` } ) );
+			const source = await context.newPage();
+			await source.goto( sourceUrl );
+			await triggerLazyLoad( source );
+			const target = source.locator( '#comp-entrance' );
+			expect( await target.getAttribute( 'class' ) ).toBe( 'pending' );
+			const reference = createReferenceCollector( directory, sourceUrl, [ sourceUrl ] );
+			await reference.observe( source, sourceUrl, 'desktop', [], { isMobile: false, hasTouch: false } );
+			await normalizeCaptureState( source );
+			await stampViewportEntrances( source );
+			for ( const path of [ 'html', 'screenshots' ] ) mkdirSync( join( directory, path ) );
+			writeFileSync( join( directory, 'html/home.html' ), await source.content() );
+			writeFileSync( join( directory, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries: { [ sourceUrl ]: { html: 'html/home.html' } } } ) );
+			const receipt = exportWebsiteCapture( { outputDir: directory, sourceUrl, platform: 'wix', summary: {}, failures: [], canonicalizeHtml: wixCapture.canonicalizeHtml } );
+			reference.finalize( receipt );
+			server = await startStaticServer( join( directory, 'website' ) );
+			const report = await checkFidelity( { directory, candidateUrl: server.url, routes: [ '/' ], widths: [ 1440 ] } );
+			expect( report.pending ).toEqual( [] );
+			expect( report.scores ).toHaveLength( 1 );
+			expect( report.scores[ 0 ]?.failures ).toEqual( [] );
+			expect( report.scores[ 0 ]?.source.entranceLosses ).toEqual( [] );
+			expect( report.scores[ 0 ]?.source.textChars ).toBe( 'Entered content'.length );
+			expect( report.scores[ 0 ]?.liberated.textChars ).toBe( 'Entered content'.length );
+
+			// Simulate an older frozen capture that retained the loss but never
+			// witnessed a played pose. Replay must not guess missing attributes.
+			const portablePath = join( directory, 'website/index.html' );
+			const portable = cheerio.load( readFileSync( portablePath, 'utf8' ) );
+			portable( '#comp-entrance' ).removeAttr( 'data-blocks-engine-capture-viewport-entrance' )
+				.attr( 'class', 'pending' ).attr( 'data-blocks-engine-capture-viewport-entrance-loss', 'CSS viewport lifecycle was not observed' );
+			portable( 'script[data-blocks-engine-capture-viewport-entrances]' ).remove();
+			writeFileSync( portablePath, portable.html() );
+			reference.finalize( receipt );
+			const unproven = await checkFidelity( { directory, candidateUrl: server.url, routes: [ '/' ], widths: [ 768, 1440 ] } );
+			expect( unproven.status ).toBe( 'unproven' );
+			expect( unproven.pending ).toEqual( [ expect.objectContaining( {
+				affectedViewports: [ 768, 1440 ],
+				reason: 'Source evidence unready: frozen viewport entrance never played: comp-entrance: CSS viewport lifecycle was not observed',
+			} ) ] );
+			expect( unproven.coverage?.profiles?.desktop ).toEqual( { required: 2, measured: 0, pending: 2 } );
+		} finally { await server?.close(); rmSync( directory, { recursive: true, force: true } ); }
+	}, 60_000 );
+
 	// Sub-second: one page. Capture dispatches bare scroll events (restoreTopScrollState).
 	it.skipIf( process.env.SKIP_BROWSER_TESTS )( 'does not promote a slide that fades in next to a scroll event that moved nothing (#2073)', async ( { newPage } ) => {
 		const page = await newPage( { viewport: { width: 1024, height: 700 } } );

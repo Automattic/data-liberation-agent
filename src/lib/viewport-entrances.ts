@@ -41,6 +41,8 @@ export function observeViewportEntrances(): void {
 	named.__name ??= fn => fn;
 	const scope = window as typeof window & { __dlaEntrances?: {
 		stamp(): void;
+		visitPendingCss( budgetMs: number, recordReplayLoss: boolean ): Promise<boolean>;
+		awaitsCssEntry( element: Element ): boolean;
 		classTokens( element: Element ): Set<string>;
 		transitions: string[];
 		startup: Array<{ id: string; started: boolean }>;
@@ -352,6 +354,49 @@ export function observeViewportEntrances(): void {
 		}
 	} );
 	scope.__dlaEntrances = {
+		// A fixed-step lazy-load sweep can pass a target without ever satisfying
+		// its observer's threshold. Visit the remaining native CSS candidates
+		// directly while their owner is still present. A frozen loss marker alone
+		// is not a binding and cannot authorize playing or finishing an effect.
+		async visitPendingCss( budgetMs, recordReplayLoss ) {
+			const deadline = performance.now() + budgetMs;
+			const pending = Array.from( targets ).filter( ([ element, target ]) =>
+				target.cssCandidate && target.supported && ! target.cssStarted && ! target.loss && element.isConnected && element.getClientRects().length );
+			if ( ! pending.length ) return false;
+			const origin = { left: scrollX, top: scrollY };
+			const scrollers = new Map<Element, { left: number; top: number }>();
+			try {
+				for ( const [ element, target ] of pending ) {
+					if ( performance.now() >= deadline ) break;
+					if ( target.cssStarted || ! element.isConnected ) continue;
+					for ( let parent = element.parentElement; parent; parent = parent.parentElement ) {
+						if ( parent !== document.scrollingElement && ! scrollers.has( parent ) &&
+							( parent.scrollHeight > parent.clientHeight || parent.scrollWidth > parent.clientWidth ) ) {
+							scrollers.set( parent, { left: parent.scrollLeft, top: parent.scrollTop } );
+						}
+					}
+					element.scrollIntoView( { block: 'center', inline: 'center', behavior: 'instant' } );
+					const visitDeadline = Math.min( deadline, performance.now() + 500 );
+					while ( ! target.cssStarted && element.isConnected && performance.now() < visitDeadline ) {
+						await new Promise( resolve => setTimeout( resolve, 16 ) );
+					}
+				}
+				if ( recordReplayLoss ) for ( const [ element, target ] of pending ) {
+					if ( ! target.cssStarted && element.isConnected && element.hasAttribute( 'data-blocks-engine-capture-viewport-entrance' ) &&
+						! element.hasAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) ) {
+						element.setAttribute( 'data-blocks-engine-capture-viewport-entrance-loss', 'CSS entrance did not start within the viewport visit budget' );
+					}
+				}
+			} finally {
+				for ( const [ scroller, offset ] of scrollers ) scroller.scrollTo( { ...offset, behavior: 'instant' } );
+				window.scrollTo( { ...origin, behavior: 'instant' } );
+			}
+			return true;
+		},
+		awaitsCssEntry( element ) {
+			const target = targets.get( element );
+			return !! target?.cssCandidate && ! target.cssStarted;
+		},
 		get motion() { return { at: motion.at, quietMs: performance.now() - motion.at, scrollTriggered: motion.scrollTriggered, resizes: motion.resizes }; },
 		get transitions() { return Array.from( transitions.values() ).flatMap( observed => Array.from( observed.values() ) ).sort(); },
 		get startup() { return Array.from( targets ).filter( ([ element, target ]) => element.isConnected && element.id && target.cssCandidate &&
@@ -389,6 +434,17 @@ export function observeViewportEntrances(): void {
 			}
 		},
 	};
+}
+
+const CSS_ENTRANCE_VISIT_BUDGET_MS = 3_000;
+export const CSS_ENTRANCE_VISIT_TIMEOUT_MS = CSS_ENTRANCE_VISIT_BUDGET_MS + 2_000;
+
+/** Recover candidates that the coarse scroll sweep missed. Returns whether to settle the restored pose. */
+export async function visitPendingCssEntrances( page: Page, recordReplayLoss = false ): Promise<boolean> {
+	return withEvaluateTimeout( page.evaluate( ( { budget, recordReplayLoss } ) => {
+		const observer = ( window as typeof window & { __dlaEntrances?: { visitPendingCss( ms: number, report: boolean ): Promise<boolean> } } ).__dlaEntrances;
+		return observer?.visitPendingCss( budget, recordReplayLoss ) ?? false;
+	}, { budget: CSS_ENTRANCE_VISIT_BUDGET_MS, recordReplayLoss } ), CSS_ENTRANCE_VISIT_TIMEOUT_MS );
 }
 
 export async function stampViewportEntrances( page: Page, evaluateTimeoutMs = 5_000 ): Promise<void> {
