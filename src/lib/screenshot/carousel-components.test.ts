@@ -40,3 +40,19 @@ for (const count of [14, 20]) it(`captures ${count} logical frames from the init
 		expect(await page.locator('#counter').textContent()).toBe(`1 / ${count}`);
 	} finally { await page.close(); }
 }, 45_000);
+
+it('does not promote a header theme toggle that swaps two stacked footer images to a page-wide slideshow', async ({ newPage }) => {
+	const image = (fill: string) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="${fill}"/></svg>`);
+	const filename = resolve(directory, 'theme-toggle.html');
+	// A binary switch whose icons are positioned with left-*/right-* utilities, a
+	// content button aligned with text-left, and a footer logo stacked in a grid.
+	writeFileSync(filename, `<style>.logo{display:grid;width:80px;height:80px}.logo img{grid-area:1/1;width:80px;height:80px}.night .day,.day-mode .night{opacity:0}</style><main><div id="app" class="day-mode"><header><nav><a href="/">Home</a><div><button id="toggle" type="button" role="switch" aria-checked="false" aria-label="Switch to night mode"><span><svg class="icon-sun left-[5px]"></svg><svg class="icon-moon right-[5px]"></svg></span></button></div></nav></header><section><h1>Questions</h1><button type="button" class="text-left">How are hats shipped?</button></section><footer><a href="/"><span class="logo"><img class="day" src="${image('orange')}" alt="Logo"><img class="night" src="${image('green')}" alt=""></span></a></footer></div></main><script>document.querySelector('#toggle').onclick=()=>{const app=document.querySelector('#app');app.classList.toggle('night');app.classList.toggle('day-mode')}</script>`);
+	const page = await newPage({ viewport: { width: 768, height: 900 } });
+	try {
+		await page.goto('file://' + filename);
+		const baseline = await snapshotComponents(page);
+		const nodes = await exploreComponents(page, baseline);
+		expect(nodes.filter(node => node.function === 'slideshow')).toEqual([]);
+		expect(await page.locator('#app > section').count()).toBe(1);
+	} finally { await page.close(); }
+}, 30_000);

@@ -21,10 +21,14 @@ export async function snapshotCarousels(page: Page): Promise<CapturedComponent[]
 		const path = (element: Element) => window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ', id: 'target' });
 		const direction = (element: Element, name: string) => new RegExp(`(^|[^a-z])${name}([^a-z]|$)`, 'i').test([element.id, element.className, element.getAttribute('aria-label'), ...Array.from(element.querySelectorAll('svg,[data-direction]')).map(icon => `${icon.getAttribute('class')} ${icon.getAttribute('data-direction')}`)].join(' '));
 		const roots = new Set<Element>(document.querySelectorAll('[aria-roledescription="carousel"]'));
+		// A slideshow lives inside one page region; inferred roots never climb past a landmark.
+		const landmark = 'body,main,header,footer,nav,aside,[role="main"],[role="banner"],[role="contentinfo"],[role="navigation"],[role="complementary"]';
 		for (const next of document.querySelectorAll('button,[role="button"]')) {
 			if (!direction(next, 'next|forward|right')) continue;
 			for (let root = next.parentElement, depth = 0; root && depth < 5; root = root.parentElement, depth++) {
-				if (root.querySelectorAll('img').length >= 2 && Array.from(root.querySelectorAll('button,[role="button"]')).some(control => direction(control, 'prev|previous|back|left'))) { roots.add(root); break; }
+				// Previous must be a distinct control: one button reading as both directions is a toggle.
+				if (root.querySelectorAll('img').length >= 2 && Array.from(root.querySelectorAll('button,[role="button"]')).some(control => control !== next && direction(control, 'prev|previous|back|left'))) { roots.add(root); break; }
+				if (root.matches(landmark)) break;
 			}
 		}
 		const result: CapturedComponent[] = [];
