@@ -10,7 +10,7 @@ import { captureWebsite } from '../lib/capture.js';
 import type { CaptureOptions, CaptureProgress, UnresolvedAnchor } from '../lib/capture.js';
 import { isUsableCapture, type MissingRoute } from '../lib/capture-usability.js';
 import { siteOutputDir } from '../lib/paths.js';
-import { readMediaQueue, runMediaQueue, type MediaJobReport } from '../lib/media-queue.js';
+import { enforceWebsiteBudget, readMediaQueue, runMediaQueue, type MediaJobReport } from '../lib/media-queue.js';
 import { startStaticServer } from '../lib/static-server.js';
 import type { StaticServer } from '../lib/static-server.js';
 import { authorPortableMotion, type PortableMotionRecipe } from '../lib/portable-motion.js';
@@ -93,7 +93,7 @@ export interface LiberateResult {
 	usable: boolean;
 	unresolvedAnchors: UnresolvedAnchor[];
 	/** Media queue totals when the media stage ran after export. */
-	media?: Pick< MediaJobReport, 'total' | 'done' | 'failed' | 'pending' >;
+	media?: Pick< MediaJobReport, 'total' | 'done' | 'failed' | 'pending' | 'dropped' >;
 	/** Running local server, or null when serving is disabled. */
 	server: StaticServer | null;
 }
@@ -142,13 +142,15 @@ export async function liberateSite( options: LiberateOptions ): Promise< Liberat
 	let media: LiberateResult['media'];
 	if ( ! capture.checkpoint && ! options.deferMedia && readMediaQueue( outputDir ).entries.length ) {
 		log( '[liberate] media' );
-		const { total, done, failed, pending } = await runMediaQueue( outputDir, { log } );
-		media = { total, done, failed, pending };
+		const { total, done, failed, pending, dropped } = await runMediaQueue( outputDir, { log } );
+		media = { total, done, failed, pending, dropped };
 	}
 	if ( options.portableMotion && capture.complete ) {
 		log( '[liberate] verifying authored portable motion against the live source' );
 		await authorPortableMotion( outputDir, options.portableMotion );
 	}
+	// Every writer into website/ has run: the artifact the importer stages stays within the export budget.
+	if ( ! capture.checkpoint ) enforceWebsiteBudget( outputDir, capture.captureReceiptPath );
 	return {
 		outputDir,
 		websiteDir,

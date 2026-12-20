@@ -2,14 +2,14 @@
  * Finalize phase: the run's result, after export.
  *
  * Reads unresolved anchors, runs behavior discovery while the time budget
- * allows, decides `complete`, writes `source-findings.json` and the final
- * website size, and finalizes the frozen fidelity reference.
+ * allows, decides `complete`, writes `source-findings.json`, holds `website/` to
+ * the export budget and records its final size, and finalizes the frozen fidelity reference.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CaptureResult, UnresolvedAnchor } from '../capture.js';
 import { hasUncapturedProfiles, missingRoutes, withExportDroppedRoutes } from '../capture-usability.js';
-import { recordFinalWebsiteSize } from '../export-total-budget.js';
+import { enforceWebsiteBudget } from '../media-queue.js';
 import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
 import { NON_DOCUMENT_URL } from '../screenshot/linked-frontier.js';
 import { writeSourceFindings } from '../source-findings.js';
@@ -86,7 +86,8 @@ export async function finalizeCapture( config: CompletionConfig, source: EntrySo
 	// Inside website/, so the findings travel with the artifact and the
 	// fidelity reference hashes them with the rest of the capture.
 	writeSourceFindings( outputDir, { ...result, discoveryDiagnostics: receipt.discoveryDiagnostics ?? [] } );
-	recordFinalWebsiteSize( outputDir, captureReceiptPath );
+	// Last writer before the reference pins the website: hold the budget on what ships.
+	enforceWebsiteBudget( outputDir, captureReceiptPath );
 	const referenceStartedAt = Date.now();
 	reference.requireUrls( screenshotResult.linkedPageCoverage?.requiredUrls ?? screenshotResult.urls );
 	reference.finalize( captureReceiptPath );

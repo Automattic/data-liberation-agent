@@ -18,7 +18,9 @@ Media already captured with the representative stays on the existing resource pa
 
 ## Export
 
-The export rewrites queued references to `/<path>` whether the file has landed or not, so files that land later need no re-export. Downloaded files live in `<output>/deferred-media/`, outside the export generation, and are hard-linked (or copied) into `website/` after each export. Queued media is not counted against the export byte and file budgets.
+The export rewrites queued references to `/<path>` whether the file has landed or not, so files that land later need no re-export. Downloaded files live in `<output>/deferred-media/`, outside the export generation, and are hard-linked (or copied) into `website/` after each export and after the job.
+
+Queued media counts against the [total export budget](../README.md#total-export-budget). It fills only the room the export left, post-export reserve included: page media (images, video, audio) first, smallest first, removing box-tree sidecars (largest first) when a file needs room; linked documents (PDFs and other downloads) last, into the room left. A file that does not fit stays in `<output>/deferred-media/` and is reported as `asset_exceeds_total_budget`; the importer resolves its references to the source URL. After the last writer, capture checks the real `website/` once more and removes sidecars, then linked queued media, until it fits.
 
 ## Job
 
@@ -30,4 +32,4 @@ The export rewrites queued references to `/<path>` whether the file has landed o
 
 ## Ledger
 
-The job writes `media` (`total`, `done`, `failed`, `pending`, `failures[]` with `url`, `status`, `reason`) into `capture-receipt.json`, and one `media_download_failed` row per failed file into `discoveryDiagnostics` (see the [loss ledger](contracts/loss-ledger.md)). The CLI exits non-zero while any file is failed or pending.
+The job writes `media` (`total`, `done`, `failed`, `pending`, `dropped`, `failures[]` with `url`, `status`, `reason`) into `capture-receipt.json`, one `media_download_failed` row per failed file and one `asset_exceeds_total_budget` row per stored file left out of `website/` by the budget into `discoveryDiagnostics` (see the [loss ledger](contracts/loss-ledger.md)). The CLI exits non-zero while any file is failed or pending.

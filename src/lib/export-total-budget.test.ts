@@ -8,8 +8,9 @@ import { buildSourceFindings, writeSourceFindings } from './source-findings.js';
 import { isUsableCapture, missingRoutes } from './capture-usability.js';
 import {
 	DEFAULT_MAX_FILES, DEFAULT_MAX_TOTAL_BYTES, emptyExportBudgetExclusions, measureWebsite, planExportBudget,
-	recordFinalWebsiteSize, resolveExportTotalBudget, validateMaxFiles, validateMaxTotalBytes,
+	resolveExportTotalBudget, validateMaxFiles, validateMaxTotalBytes,
 } from './export-total-budget.js';
+import { enforceWebsiteBudget } from './media-queue.js';
 import { MediaStubStore } from './resume-state/index.js';
 import { TRANSPARENT_IMAGE_DATA_URL } from './portable-assets.js';
 import { BOX_TREE_SCHEMA } from './diagnostics/schemas.js';
@@ -261,7 +262,7 @@ describe( 'export total budget (maxTotalBytes, maxFiles)', () => {
 		expect( findings.usable ).toBe( isUsableCapture( { complete: false, entrypointCaptured: true, missingRoutes: missing, summary: input.summary } ) );
 
 		writeSourceFindings( outputDir, input );
-		recordFinalWebsiteSize( outputDir, join( outputDir, 'capture-receipt.json' ) );
+		enforceWebsiteBudget( outputDir, join( outputDir, 'capture-receipt.json' ) );
 		const final = receiptOf( outputDir ).exportBudget.final!;
 		const measured = measureWebsite( join( outputDir, 'website' ) );
 		expect( measured.files.map( file => file.path ) ).toContain( 'source-findings.json' );
