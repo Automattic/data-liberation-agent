@@ -532,7 +532,9 @@ export async function deriveTemplateClusterMembers( input: {
 					lap( 'memberDocument' );
 					// The browser pass's deferral check already holds most member documents.
 					const memberSource = rendered ? 'rendered' : 'server';
-					const response = feedHtml ? { html: feedHtml } : input.deferral ? await input.deferral.document( url, memberSource ) : await sourceDocument( url );
+					// The deferral may have verified from the other source (a source whose
+					// server HTML varies per request), so it need not hold this one.
+					const response = feedHtml ? { html: feedHtml } : rendered ? await input.deferral!.document( url, 'rendered' ) : await ( input.deferral?.held( url, 'server' ) ?? sourceDocument( url ) );
 					const media = input.rewriteDerivedMedia ? await input.deferral?.document( url, 'rendered' ) : undefined;
 					const mediaContext = { rewriteDerivedMedia: input.rewriteDerivedMedia, memberRenderedHtml: media && 'html' in media ? media.html : undefined };
 					input.deferral?.release( url, memberSource );
