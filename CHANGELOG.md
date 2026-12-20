@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.51.27] - 2026-12-20
+
+### Fixed
+- mark script-added classes as runtime state whether they land before or after the initial snapshot
+
 ## [0.51.26] - 2026-12-20
 
 ### Fixed
