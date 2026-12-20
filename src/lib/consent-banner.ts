@@ -11,7 +11,7 @@ export interface ConsentBannerLayout {
   /** Panel span at these widths; an inset panel records the edge it hugs. */
   span?: 'full' | 'inset';
   inline?: 'start' | 'end' | 'center';
-  /** Inset panel border-box width and distance from its inline edge, in CSS pixels. */
+  /** Inset panel border-box width and distance from its inline edge (each edge when centred), in CSS pixels. */
   width?: number;
   inline_offset?: number;
   /** Distance from the anchored viewport edge at these widths. */
