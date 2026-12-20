@@ -30,6 +30,7 @@ import { createPhaseLedger, type PhaseLedger } from './phase-ledger.js';
 import { capturePerViewport } from './profile-pass.js';
 import { capturedAt, type RouteCapture } from './route-plan.js';
 import { observeRuntimeStyleWrites } from './runtime-style-writes.js';
+import { observeAuthoredClasses } from './initial-document.js';
 import { installRuntimeWidgetAttribution } from './runtime-widgets.js';
 import { STYLESHEET_LOAD_FAILURE, observeStylesheetLoadErrors, stylesheetLoadFailure, trackStylesheetLoads } from './stylesheet-load.js';
 import type { Viewport } from './types.js';
@@ -165,6 +166,7 @@ async function openProfilePage( run: CaptureRun, url: string, state: ProfileStat
 	await installRuntimeWidgetAttribution( context );
 	await context.addInitScript( observeViewportEntrances );
 	await context.addInitScript( observeRuntimeStyleWrites );
+	await context.addInitScript( observeAuthoredClasses );
 	await context.addInitScript( observeViewportWork );
 	await context.addInitScript( observeMotionHold );
 	await context.addInitScript( observeStylesheetLoadErrors );

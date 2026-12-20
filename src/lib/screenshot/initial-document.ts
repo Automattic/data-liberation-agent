@@ -22,13 +22,64 @@ export const INITIAL_SCROLL_CLASS_ATTRIBUTE = 'data-blocks-engine-capture-initia
  */
 interface InitialAnchoredChrome { width: number; elements: WeakSet<Element> }
 
-type InitialClassState = { __dlaInitialScrollBody?: HTMLElement; __dlaInitialClasses?: WeakMap<Element, string | null>; __dlaInitialAnchoredChrome?: InitialAnchoredChrome };
+type InitialClassState = {
+	__dlaInitialScrollBody?: HTMLElement;
+	/** Runtime-state baseline: each element's classes before script changed them after load. */
+	__dlaInitialClasses?: WeakMap<Element, string | null>;
+	__dlaInitialAnchoredChrome?: InitialAnchoredChrome;
+	__dlaAuthoredClasses?: { get( element: Element ): string | null | undefined; stop(): void };
+};
 
 /**
  * Bounds the wait for load work still pending at the mark: a timeout the
  * document scheduled while loading is no longer than viewport work's 1 s.
  */
 const DOCUMENT_WORK_SETTLE_MS = 1_000;
+
+/**
+ * Record each element's classes as the parsed document left them, so a class
+ * script adds after load is runtime state whether it lands before or after
+ * the initial snapshot. A route that runs its load scripts (a header fade-in,
+ * an account control's `loaded`) before the snapshot must record the same
+ * runtime-state classes as one whose scripts run after it.
+ *
+ * The baseline is taken at DOMContentLoaded, before any page handler for it:
+ * classes parse-time scripts write (`js` on `<html>`, a device class) are
+ * deterministic per route and stay authored. An element attached later keeps
+ * its classes as attached. Install with `addInitScript` before the source
+ * runs; without it, the initial snapshot is the baseline.
+ */
+export function observeAuthoredClasses(): void {
+	const named = globalThis as typeof globalThis & { __name?: ( fn: unknown ) => unknown };
+	named.__name ??= fn => fn;
+	const state = window as unknown as InitialClassState;
+	if ( state.__dlaAuthoredClasses || document.readyState !== 'loading' ) return;
+	const authored = new WeakMap<Element, string | null>();
+	const observer = new MutationObserver( mutations => record( mutations ) );
+	const record = ( mutations: MutationRecord[] ) => {
+		// A node attached and then reclassed in one task reports its attachment
+		// first: its oldest class oldValue is its attached class.
+		for ( let index = 0; index < mutations.length; index++ ) {
+			const mutation = mutations[ index ];
+			if ( mutation.type === 'attributes' && mutation.target instanceof Element && ! authored.has( mutation.target ) ) authored.set( mutation.target, mutation.oldValue );
+		}
+		for ( let index = 0; index < mutations.length; index++ ) {
+			mutations[ index ].addedNodes.forEach( node => {
+				if ( ! ( node instanceof Element ) ) return;
+				if ( ! authored.has( node ) ) authored.set( node, node.getAttribute( 'class' ) );
+				for ( const child of node.querySelectorAll( '*' ) ) if ( ! authored.has( child ) ) authored.set( child, child.getAttribute( 'class' ) );
+			} );
+		}
+	};
+	state.__dlaAuthoredClasses = {
+		get: element => authored.get( element ),
+		stop: () => { record( observer.takeRecords() ); observer.disconnect(); },
+	};
+	document.addEventListener( 'DOMContentLoaded', () => {
+		for ( const node of document.querySelectorAll( '*' ) ) authored.set( node, node.getAttribute( 'class' ) );
+		observer.observe( document, { subtree: true, childList: true, attributes: true, attributeFilter: [ 'class' ], attributeOldValue: true } );
+	}, { once: true } );
+}
 
 /** Record before any scrolling; subsequent initial-document marking must not overwrite it. */
 export async function markInitialScrollClasses(page: Page): Promise<void> {
@@ -46,11 +97,17 @@ export async function markInitialScrollClasses(page: Page): Promise<void> {
 		// restored away as if scrolling had made it.
 		await (window as unknown as Record<symbol, ViewportWork | undefined>)[Symbol.for(workKey)]?.settleDocumentWork(settleMs);
 		const classes = state.__dlaInitialClasses = new WeakMap();
+		// Later class changes are read against the snapshot; the authored record is no longer needed.
+		const authored = state.__dlaAuthoredClasses;
+		authored?.stop();
 		const anchored = new WeakSet<Element>();
 		const chrome = (state.__dlaInitialAnchoredChrome = { width: window.innerWidth, elements: new WeakSet() }).elements;
 		for (const node of document.querySelectorAll('html,body,body *')) {
 			const initial = node.getAttribute('class');
-			classes.set(node, initial);
+			// Fixed chrome keeps its snapshot classes below; only the runtime-state
+			// diff reads against what the parsed document authored.
+			const baseline = authored?.get(node);
+			classes.set(node, baseline === undefined ? initial : baseline);
 			if (node === document.documentElement) continue;
 			const position = getComputedStyle(node).position;
 			const fixed = position === 'fixed' || position === 'sticky';
