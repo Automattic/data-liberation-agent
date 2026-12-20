@@ -34,7 +34,7 @@ import {
 import { applySourceCleanup, cleanupPolicyForResponse, readSourceCleanup, validateCleanupPolicy, type CleanupPolicy, type CleanupReport } from '../source-cleanup.js';
 import { runFidelityChecks } from './checks.js';
 import { readPortableMotion } from '../portable-motion.js';
-import { observeViewportEntrances } from '../viewport-entrances.js';
+import { observeViewportEntrances, visitPendingCssEntrances } from '../viewport-entrances.js';
 import { validateMotionContract, verifyCandidateMotion, type MotionContract, type MotionEvidence } from './candidate-motion.js';
 import { probeDialogs } from './dialog-probe.js';
 import { collectDocumentFacts, collectPageFacts, followFragments, hashImageSources } from './page-facts.js';
@@ -170,7 +170,7 @@ export interface FidelityReport {
 	sourceBrokenImages?: Array<{ sourceUrl: string; profile?: string; viewport: number; state: string; url: string; status: number }>;
 	stage?: FidelityStage;
 	status?: 'proven' | 'failed' | 'unproven';
-	pending?: Array<{ stage: FidelityStage; route: string; viewport: number; state: string; profile?: string; reason: string }>;
+	pending?: Array<{ stage: FidelityStage; route: string; viewport: number; state: string; profile?: string; reason: string; affectedViewports?: number[] }>;
 	coverage?: { required: number; measured: number; observedOutcomes?: number; unknowns: string[]; profiles?: Record<string, { required: number; measured: number; pending: number }> };
 	/** Boundary proof is distinct from local document geometry/raster scores. */
 	outcomes?: Array<{ sourceUrl: string; viewport: number; state: string; profile?: string; kind: 'external-redirect' }>;
@@ -339,6 +339,7 @@ export async function observePage(
 	measurement: {
 		runtimeEmoji?: RuntimeEmojiHooks;
 		navigate?: boolean;
+		visitCssEntrances?: 'source' | 'replay';
 		/** Runs once the document is stable, before cleanup and overlay dismissal: where capture marks the initial pose. */
 		onStable?: () => Promise<void>;
 	} = {}
@@ -396,6 +397,7 @@ export async function observePage(
 		// candidate baseline observation likewise preserves the visitor's pose.
 		// Drift observations keep the controlled sweep for lazy content/motion.
 		const sweepInterruption = skipScrollProbe ? null : await triggerLazyLoad( page, false, { expandContent: !captureSession } );
+		if ( measurement.visitCssEntrances && await visitPendingCssEntrances( page, measurement.visitCssEntrances === 'replay' ) ) await restoreTopScrollState( page );
 		dismissedOverlays.push( ...( await dismissOverlays( page, { kinds: COMPARED_OVERLAY_KINDS } ) ) );
 		// Capture serializes runtime emoji replacements as text. Measure the same
 		// canonical DOM here or a faithful emoji runtime loses textChars and
@@ -996,6 +998,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	const selfConsistency = checkSelfConsistency( websiteDir, routeFiles( receipt ) );
 	const scores: RouteScore[] = [];
 	const pending: NonNullable<FidelityReport['pending']> = [];
+	const blockedEntranceCells: Array<{ profile?: string }> = [];
 	const outcomes: NonNullable<FidelityReport['outcomes']> = [];
 	let manifest: FidelityReference | undefined;
 	let invalid: string | undefined;
@@ -1157,13 +1160,13 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					const readViewport = () => page.evaluate( () => document.querySelector( 'meta[name="viewport"]' )?.getAttribute( 'content' ) ?? undefined );
 					const excludedMotion = ( entry.readiness.diagnostics ?? [] ).filter( diagnostic => diagnostic.startsWith( 'source perpetual motion excluded: ' ) ).map( diagnostic => diagnostic.slice( 'source perpetual motion excluded: '.length ) );
 					const measure = async ( url: string ): Promise<LayoutObservation> => {
-						return observePage( page, url, viewport, options.settleMs ?? 800, new URL( url ).origin, undefined, undefined, true, false, { runtimeEmoji, navigate: true } );
+						return observePage( page, url, viewport, options.settleMs ?? 800, new URL( url ).origin, undefined, undefined, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay' } );
 					};
 					if ( stage === 'materialization' ) {
 						source = await measure( local );
 						// The frozen replay is the source here. If it left an entrance in its
 						// pending pose, the copy would be scored against content no visitor sees.
-						if ( source.entranceUnrevealed?.length ) throw new Error( `Source evidence unready: frozen viewport entrance never played: ${ source.entranceUnrevealed.join( '; ' ) }` );
+						if ( source.entranceUnrevealed?.length ) return { entranceLosses: source.entranceUnrevealed };
 						sourceViewport = await readViewport();
 					}
 					const liberated = await measure( candidate );
@@ -1208,19 +1211,35 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 		} );
 		// Publication is input-ordered, never completion-ordered. Every cell catches
 		// its own failure, so the pool drains before shared resources are closed.
-		for ( const result of cellResults ) {
+		const entrances = new Map<string, NonNullable<FidelityReport['pending']>[number]>();
+		for ( const [ index, result ] of cellResults.entries() ) {
 			if ( result.score ) scores.push( result.score );
 			if ( result.pending ) pending.push( result.pending );
+			if ( ! result.entranceLosses ) continue;
+			const cell = required[ index ]!;
+			blockedEntranceCells.push( cell );
+			for ( const loss of result.entranceLosses ) {
+				const key = JSON.stringify( [ cell.route, cell.profile, cell.state, loss ] );
+				const previous = entrances.get( key );
+				if ( previous ) {
+					if ( ! previous.affectedViewports!.includes( cell.viewport ) ) previous.affectedViewports!.push( cell.viewport );
+				} else {
+					const diagnostic = { stage, ...cell, reason: `Source evidence unready: frozen viewport entrance never played: ${ loss }`, affectedViewports: [ cell.viewport ] };
+					entrances.set( key, diagnostic );
+					pending.push( diagnostic );
+				}
+			}
 		}
 	} finally { try { await browser?.close(); } finally { await server?.close(); } }
 	if ( ! routes.length || ! widths.length || ! states.length ) pending.push( { stage, route: '/', viewport: 0, state: 'baseline', reason: 'Empty required scope' } );
 	const summary = scoreReport( scores );
 	const pass = summary.pass && selfConsistency.pass && pending.length === 0;
-	const profileCoverage = Object.fromEntries( [ ...new Set( [ ...required, ...pending, ...outcomes ].flatMap( cell => cell.profile ? [ cell.profile ] : [] ) ) ].map( profile => [ profile, {
-		required: scores.filter( cell => cell.profile === profile ).length + pending.filter( cell => cell.profile === profile ).length + outcomes.filter( cell => cell.profile === profile ).length,
-		measured: scores.filter( cell => cell.profile === profile ).length,
-		pending: pending.filter( cell => cell.profile === profile ).length,
-	} ] ) );
+	const profileCoverage = Object.fromEntries( [ ...new Set( [ ...required, ...pending, ...outcomes ].flatMap( cell => cell.profile ? [ cell.profile ] : [] ) ) ].map( profile => {
+		const unmeasured = pending.filter( cell => cell.profile === profile && ! cell.affectedViewports ).length +
+			blockedEntranceCells.filter( cell => cell.profile === profile ).length;
+		const measured = scores.filter( cell => cell.profile === profile ).length;
+		return [ profile, { required: measured + unmeasured + outcomes.filter( cell => cell.profile === profile ).length, measured, pending: unmeasured } ];
+	} ) );
 	const report: FidelityReport = { ...summary, pass, stage, status: pending.length ? 'unproven' : pass ? 'proven' : 'failed', pending,
 		sourceBrokenImages: required.flatMap( cell => manifest?.entries.filter( entry => entry.sourceUrl === sources.get( cell.route ) && entry.viewport === cell.viewport && entry.state === cell.state && ( ! cell.profile || entry.profile === cell.profile ) ).flatMap( entry => ( entry.readiness.sourceBrokenImages ?? [] ).map( image => ( { sourceUrl: entry.sourceUrl, profile: entry.profile, viewport: entry.viewport, state: entry.state, ...image } ) ) ) ?? [] ),
 		coverage: { required: required.length + missingRequired, measured: scores.length, observedOutcomes: outcomes.length, unknowns, profiles: profileCoverage }, outcomes,

@@ -1,7 +1,7 @@
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
-import type { ScriptMotion } from '../viewport-entrances.js';
-import { settleDocument } from './page-helpers.js';
+import { CSS_ENTRANCE_VISIT_TIMEOUT_MS, visitPendingCssEntrances, type ScriptMotion } from '../viewport-entrances.js';
+import { restoreTopScrollState, settleDocument } from './page-helpers.js';
 
 /** Read document-clock animations at a fixed point, not at whatever progress
  * the wall clock reached: finite motion at its end, perpetual motion at time
@@ -14,9 +14,14 @@ import { settleDocument } from './page-helpers.js';
  * native-timeline capture. Runs in the page.
  */
 export function finishDocumentAnimations(): void {
+	const observer = (window as typeof window & { __dlaEntrances?: { awaitsCssEntry(element: Element): boolean } }).__dlaEntrances;
 	for (const animation of document.getAnimations()) {
 		const effect = animation.effect;
 		if (animation.timeline !== document.timeline || !effect) continue;
+		// Advancing a pending entrance here destroys its paused-at-zero start
+		// pose before the source's viewport observer can play it.
+		if (animation instanceof CSSAnimation && effect instanceof KeyframeEffect && effect.target &&
+			animation.playState === 'paused' && animation.currentTime === 0 && observer?.awaitsCssEntry(effect.target)) continue;
 		try {
 			if (Number.isFinite(Number(effect.getComputedTiming().endTime))) animation.finish();
 			else { animation.pause(); animation.currentTime = 0; }
@@ -29,8 +34,12 @@ export function finishDocumentAnimations(): void {
 	}
 }
 
+/** Reserve time for the targeted visit and its scroll, animation and font restore. */
+export const CSS_ENTRANCE_SETTLE_TIMEOUT_MS = CSS_ENTRANCE_VISIT_TIMEOUT_MS + 11_000;
+
 /** Restore the baseline before reading initial components, geometry or chrome. */
 export async function normalizeCaptureState(page: Page): Promise<void> {
+	if ( await visitPendingCssEntrances( page ) ) await restoreTopScrollState( page );
 	await page.evaluate(async () => {
 		window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
 		await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -54,9 +63,11 @@ const SCRIPT_MOTION_QUIET_MS = 150;
  * settle, scroll the document once so its own observers fire again, return to
  * the top, and wait — bounded — until inline motion writes stop and finite
  * script animations end. Finished script animations are then committed like
- * the baseline's. A page with no script motion pays only one evaluate.
+ * the baseline's. Before the script-motion wait, visit pending CSS entrances
+ * that were missed by the sweep or mounted again after a resize.
  */
 export async function settleScriptMotion(page: Page, budgetMs = SCRIPT_MOTION_BUDGET_MS): Promise<{ swept: boolean; quiet: boolean }> {
+	if ( await visitPendingCssEntrances( page ) ) await restoreTopScrollState( page );
 	const outcome = await page.evaluate(async ({ budgetMs, quietMs }) => {
 		const scope = window as typeof window & { __dlaEntrances?: { motion?: ScriptMotion }; __dlaScriptMotionSettledResizes?: number };
 		const motion = () => scope.__dlaEntrances?.motion;
