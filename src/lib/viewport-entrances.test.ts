@@ -327,24 +327,50 @@ addEventListener('scroll', update, { passive: true }); update();
 			expect( await page.locator( '#bar' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance' ) ).toBeNull();
 		} finally { runtimeErrors.dispose(); }
 	}, 20_000 );
-	// #2518. One browser pass, two routes; about three seconds. A hide-on-scroll header is
-	// visible at load: the capture sweep hides it on the way down and reveals it
-	// on the way back up. That reveal is a return, not an entrance, so a scrolled
-	// route must serialize the header exactly as a route that never scrolled it.
-	it.skipIf( process.env.SKIP_BROWSER_TESTS )( 'serializes a hide-on-scroll header at rest on every route, not as a viewport entrance', async ( { newPage } ) => {
+	// #2518, #2660. Compare the swept route to a fresh load: an upward reveal
+	// must not be replayed over the load pose, even if the compact bar moved.
+	it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) ).for( [
+		{ variant: 'same element', reparent: false },
+		{ variant: 'reparent to body', reparent: true },
+	] )( 'serializes a hide-on-scroll header at rest on every route ($variant), not as a viewport entrance', { timeout: 20_000 }, async ( { reparent }, { newPage } ) => {
 		const page = await newPage( { viewport: { width: 1024, height: 700 } } );
 		await page.addInitScript( observeViewportEntrances );
+		const header = '<header class="bar"><a href="/">Home</a></header>';
 		await page.route( 'https://chrome.test/**', route => route.fulfill( { contentType: 'text/html', body: `<!doctype html><html><head><style>
-body{margin:0} header{position:sticky;top:0;height:80px;background:#222;color:#fff;transition:transform .2s}
+body{margin:0} header{height:80px;background:#222;color:#fff;transition:transform .2s}
+${ reparent ? 'body.compact > header{position:fixed;inset:0 0 auto;height:60px}' : 'header{position:sticky;top:0}' }
 header.away{transform:translateY(-60px)} header.back{transform:translateY(0)} .page{height:3000px}
-</style></head><body><header class="bar"><a href="/">Home</a></header><main class="page">Content</main><script>
+</style></head><body>${ reparent ? `<div id="home">${ header }</div>` : header }<main class="page">Content</main><script>
+const bar = document.querySelector( 'header' );
 let last = 0;
+${ reparent ? `
+window.compactRevealed = false;
+bar.addEventListener( 'transitionrun', () => {
+	if ( bar.parentNode === document.body && bar.classList.contains( 'back' ) ) window.compactRevealed = true;
+} );
+bar.addEventListener( 'transitionend', () => {
+	if ( bar.parentNode === document.body && bar.classList.contains( 'away' ) && scrollY === 0 ) {
+		document.getElementById( 'home' ).append( bar );
+		document.body.classList.remove( 'compact' );
+		// Removing the compact pose need not remove its transition token.
+		bar.className = 'bar animating';
+	}
+} );
 addEventListener( 'scroll', () => {
-	const bar = document.querySelector( 'header' );
+	if ( scrollY > 80 && scrollY < last && bar.parentNode !== document.body ) {
+		document.body.classList.add( 'compact' );
+		bar.className = 'bar sticky away';
+		document.body.append( bar );
+		getComputedStyle( bar ).transform;
+		setTimeout( () => { bar.className = 'bar sticky back'; }, 0 );
+	} else if ( scrollY === 0 && bar.parentNode === document.body ) bar.className = 'bar sticky away';
+	last = scrollY;
+}, { passive: true } );` : `
+addEventListener( 'scroll', () => {
 	if ( scrollY > last && scrollY > 80 ) { bar.classList.remove( 'back' ); bar.classList.add( 'away' ); }
 	else if ( scrollY < last && bar.classList.contains( 'away' ) ) { bar.classList.remove( 'away' ); bar.classList.add( 'back' ); }
 	last = scrollY;
-}, { passive: true } );
+}, { passive: true } );` }
 </script></body></html>` } ) );
 		const headers: string[] = [];
 		for ( const route of [ 'at-rest', 'swept' ] ) {
@@ -352,12 +378,16 @@ addEventListener( 'scroll', () => {
 			await markInitialDocument( page );
 			if ( route === 'swept' ) {
 				await triggerLazyLoad( page );
-				await expect.poll( () => page.locator( 'header' ).getAttribute( 'class' ) ).toBe( 'bar back' );
+				if ( reparent ) expect( await page.evaluate( 'window.compactRevealed' ) ).toBe( true );
+				else await expect.poll( () => page.locator( 'header' ).getAttribute( 'class' ) ).toBe( 'bar back' );
 			}
 			const $ = cheerio.load( withViewportEntrances( await capturePageHtml( page ) ) );
+			expect( $( 'header' ) ).toHaveLength( 1 );
+			expect( $( reparent ? '#home > header' : 'body > header' ) ).toHaveLength( 1 );
+			expect( $( 'body' ).hasClass( 'compact' ) ).toBe( false );
 			headers.push( $.html( $( 'header' ).removeAttr( 'data-blocks-engine-node-id' ) ) );
 		}
 		expect( headers[ 1 ] ).not.toContain( 'data-blocks-engine-capture-viewport-entrance' );
 		expect( headers[ 1 ] ).toBe( headers[ 0 ] );
-	}, 20_000 );
+	} );
 } );
