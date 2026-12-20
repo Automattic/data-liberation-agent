@@ -27,6 +27,7 @@ import { isGoogleMapHost, portRenderedGoogleMaps } from './rendered-google-maps.
 import { normalizeRetainedDocument } from './retained-document.js';
 import { createSerializeDocumentProbe, installSerializeSnapshot, installSerializeTrials, serializeDocument as serializeDocumentTask, type SerializedDocumentFacts } from './serialize-document-facts.js';
 import { SERIALIZE_DOCUMENT_DECISION_SOURCES } from './serialize-document-decisions.js';
+import { SESSION_IMAGE_ATTRIBUTE } from './session-images.js';
 
 interface IframeEvidenceAttributes { src: string; width: string; height: string }
 
@@ -265,6 +266,7 @@ async function serializeDocument( page: Page, captureBoxes: boolean, serverHtml:
 			initialScrollClassAttribute: INITIAL_SCROLL_CLASS_ATTRIBUTE,
 			runtimeStateClassesAttribute: RUNTIME_STATE_CLASSES,
 			currentSourceAttribute: CURRENT_SOURCE_ATTRIBUTE,
+			sessionImageAttribute: SESSION_IMAGE_ATTRIBUTE,
 			iframeEvidenceAttributes: IFRAME_EVIDENCE_ATTRIBUTES,
 			serverHtml: serverHtml ?? '',
 		} );

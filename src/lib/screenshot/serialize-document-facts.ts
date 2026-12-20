@@ -64,6 +64,8 @@ export interface SerializeDocumentOptions {
 	initialScrollClassAttribute: string;
 	runtimeStateClassesAttribute: string;
 	currentSourceAttribute: string;
+	/** The durable URL of a `blob:` image's stored bytes (session-images.ts). */
+	sessionImageAttribute: string;
 	iframeEvidenceAttributes: { src: string; width: string; height: string };
 	/** The server-delivered document, or '' when unavailable. */
 	serverHtml: string;
@@ -358,6 +360,12 @@ export function installSerializeSnapshot( probe: SerializeDocumentProbe ): void 
 			const kept = ( node.getAttribute( options.runtimeStateClassesAttribute ) ?? '' ).split( ' ' ).filter( token => token && node.classList.contains( token ) );
 			if ( kept.length ) node.setAttribute( options.runtimeStateClassesAttribute, kept.join( ' ' ) );
 			else node.removeAttribute( options.runtimeStateClassesAttribute );
+		}
+		// A `blob:` image's bytes were stored before serialization; the copy
+		// references that file, never the session-only object URL.
+		for ( const image of snapshot.querySelectorAll( `img[${ options.sessionImageAttribute }]` ) ) {
+			image.setAttribute( 'src', image.getAttribute( options.sessionImageAttribute )! );
+			image.removeAttribute( options.sessionImageAttribute );
 		}
 		// The copy is always serialized in standards mode; record a quirks-mode source.
 		if ( document.compatMode === 'BackCompat' ) snapshot.setAttribute( 'data-blocks-engine-capture-compat-mode', 'BackCompat' );
