@@ -134,6 +134,7 @@ function makeGoodPage(gotoStatus: number | ((url: string) => number) = 200) {
       const s = String(fn);
       // DOM-free fixture: no runtime viewport writes.
       if (s.includes('viewportReactive')) return false;
+      if (s.includes('baseUrl: document.baseURI')) return { url: page.url(), baseUrl: page.url() };
       // DOM-free fixture: there are no icon glyphs.
       if (s.includes('glyphs.push')) return [];
       if (s.includes('document.documentElement.classList')) return { width: 1440, html: [], body: [] };
@@ -592,7 +593,7 @@ describe('captureScreenshots', () => {
     }
   });
 
-  it('snapshots the initial document before learning and captures the prepared visual reference before final serialization', async () => {
+  it('snapshots the initial document before learning and projects the learned evidence before the full-page raster', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ss-'));
     const pages: ReturnType<typeof makeGoodPage>[] = [];
     try {
@@ -624,7 +625,7 @@ describe('captureScreenshots', () => {
       const finalSerialization = pages[0].evaluate.mock.invocationCallOrder.filter(
         (_: number, index: number) => String(pages[0].evaluate.mock.calls[index][0]).includes('DOCTYPE'),
       ).at(-1);
-      expect(pages[0].screenshot.mock.invocationCallOrder[0]).toBeLessThan(finalSerialization!);
+      expect(finalSerialization!).toBeLessThan(pages[0].screenshot.mock.invocationCallOrder[0]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -780,6 +781,7 @@ describe('captureScreenshots', () => {
           if (s.includes('DOCTYPE')) return { html: '<html><body>hello</body></html>', findings: [] };
           if (s.includes('__dlaCleanup')) return { url: 'https://example.com/short', viewport: 1440, removed: 0, records: [], truncated: false, failures: [], residual: 0 };
           if (s.includes('document.documentElement.classList')) return { width: 1440, html: [], body: [] };
+          if (s.includes('baseUrl: document.baseURI')) return { url: p.url(), baseUrl: p.url() };
           if (s.includes('scrollHeight')) return 500;
           // site-analysis evaluate
           if (s.includes('tokenRules')) return { backgrounds: [], typography: {}, components: {}, document: { title: '', metaDescription: '', openGraph: {}, jsonLd: [], htmlBytes: 0 }, media: [], tokenRules: [] };

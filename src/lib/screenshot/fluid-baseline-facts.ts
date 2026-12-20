@@ -238,7 +238,7 @@ export function installFluidBaselineProjection( state: FluidBaselineState, { att
  * each role while it is in its returned state, and `retain` holds lifted
  * viewport-height lengths. Both enforce from MutationObserver callbacks.
  */
-export function installFluidBaselineAuthority( state: FluidBaselineState, { release, cloneProperties, stateAttributes }: { release: string; cloneProperties: string[]; stateAttributes: string[] } ): void {
+export function installFluidBaselineAuthority( state: FluidBaselineState, { release, evidence, cloneProperties, stateAttributes }: { release: string; evidence: string; cloneProperties: string[]; stateAttributes: string[] } ): void {
 	const roles = state.roles;
 	state.activate = ( entries, segmentAttribute, captureWidth ) => {
 		roles.project!( false );
@@ -297,6 +297,8 @@ export function installFluidBaselineAuthority( state: FluidBaselineState, { rele
 					// do not revoke a fitted leaf's typography. Its own state still
 					// gates authority; layout geometry retains ancestor gating.
 					if ( ! role.stateMatches && ( entry.property !== 'font-size' || entry.segmented ) ) continue;
+					const marked = ( element.getAttribute( evidence ) ?? '' ).split( ' ' ).filter( Boolean );
+					if ( !marked.includes( entry.property ) ) element.setAttribute( evidence, [ ...marked, entry.property ].join( ' ' ) );
 					const value = element.style.getPropertyValue( entry.property );
 					if ( entry.segmented ) {
 						if ( role.identity && element.getAttribute( segmentAttribute ) !== role.identity ) element.setAttribute( segmentAttribute, role.identity );

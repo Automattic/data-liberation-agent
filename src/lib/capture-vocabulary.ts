@@ -66,7 +66,7 @@ export const CAPTURE_EVIDENCE_NAMES = {
 		/** Captured `[content height, line height]` of a truncated text leaf; assembly clamps matching viewport truncations to that line count. */
 		'text-lines': 'a',
 		'fluid-id': 'a', 'fluid-segment': 'a', 'fluid-rules': 'a', 'fluid-sheet-rules': 'a', 'fluid-sheet-pruned': 'a', 'fluid-ignore-padding': 'a', 'fluid-release': 'a', 'fluid-specificity': 'i', 'viewport-height': 'a', 'viewport-height-lifted': 'a', 'width-classes': 'a', 'width-class-contracts': 'a', 'width-class-rules': 'a', 'width-class-source': 'a',
-		'geometry-id': 'a', 'current-src': 'a', 'visual-iframe-src': 'a', 'visual-iframe-width': 'a', 'visual-iframe-height': 'a',
+		'learned-geometry': 'a', 'geometry-id': 'a', 'current-src': 'a', 'visual-iframe-src': 'a', 'visual-iframe-width': 'a', 'visual-iframe-height': 'a',
 	},
 	collections: {
 		collection: 'a', 'collection-item': 'a', 'collection-members': 'a', 'collection-category': 'a', 'collection-category-control': 'a',

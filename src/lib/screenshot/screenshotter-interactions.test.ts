@@ -86,6 +86,7 @@ function makePage() {
 		waitForLoadState: vi.fn().mockResolvedValue( undefined ),
 		evaluate: vi.fn().mockImplementation( async ( fn: unknown ) => {
 			const source = String( fn );
+			if ( source.includes( 'baseUrl: document.baseURI' ) ) return { url: currentUrl, baseUrl: currentUrl };
 			if ( source.includes( 'glyphs.push' ) ) return [];
 			if ( source.includes( 'ViewTimeline' ) ) return [];
 			// The serializer sweeps source cleanup in its own task, so match it first.

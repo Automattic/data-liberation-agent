@@ -146,7 +146,7 @@ export interface SourcePageConfig {
 		page: import('playwright').Page,
 		ctx: import('../../adapters/page-actions.js').LiberationContext
 	) => Promise< void >;
-	/** Adapter hook run after fluid learning, immediately before serialize. Best-effort. */
+	/** Adapter hook run before the baseline snapshot, without resizing. Best-effort. */
 	beforeSerialize?: (
 		page: import('playwright').Page,
 		ctx: import('../../adapters/page-actions.js').LiberationContext

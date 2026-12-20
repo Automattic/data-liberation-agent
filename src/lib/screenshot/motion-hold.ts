@@ -488,7 +488,7 @@ export interface MotionAlignment {
  * them, and since the last of them, counts too. The page is left held: the caller reads its document and
  * screenshots, then releases.
  */
-export async function alignSourceMotion( page: Page, captured: SourceMotion | undefined, earlier: readonly ( readonly string[] )[] = [], timeoutMs = MOTION_ALIGN_TIMEOUT_MS, confirmMs = timeoutMs ): Promise<MotionAlignment> {
+export async function alignSourceMotion( page: Page, captured: SourceMotion | undefined, earlier: readonly ( readonly string[] )[] = [], timeoutMs = MOTION_ALIGN_TIMEOUT_MS, confirmMs = timeoutMs, { probeWidth = true } = {} ): Promise<MotionAlignment> {
 	const rotation = new PaintRotation( captured?.rotating );
 	const { rotating } = rotation;
 	for ( const painted of earlier ) rotation.observe( painted );
@@ -511,7 +511,7 @@ export async function alignSourceMotion( page: Page, captured: SourceMotion | un
 		rotation.observe( reading.painted );
 		currentSwap = captured ? swaps( captured, reading ) : [];
 		for ( const token of currentSwap ) if ( ! explained.has( token ) ) candidates.add( token );
-		if ( held && captured && unconfirmed() && ! widthProbed && captured.width !== reading.width ) {
+		if ( probeWidth && held && captured && unconfirmed() && ! widthProbed && captured.width !== reading.width ) {
 			widthProbed = true;
 			const probed = await responsiveSwaps( page, captured, reading, candidates ).catch( orElse( [] ) );
 			// The probe resized the page; a remount it caused is not rotation.

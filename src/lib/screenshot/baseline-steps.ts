@@ -35,7 +35,6 @@ import { dismissOverlays, pageResponds, settleDocument, withEvaluateTimeout } fr
 import { type PhaseLedger } from './phase-ledger.js';
 import { CapturedResourceStore } from './resource-capture.js';
 import { projectRootClassContracts, rootClassContracts, RootClassEvidence, sampleRootClassLadder, type RootClassContract } from './root-class-contracts.js';
-import { restoreLoadTimeSheets } from './runtime-style-writes.js';
 import { removeRuntimeWidgets } from './runtime-widgets.js';
 import { alignSourceMotion, PaintRotation, type PaintReading, readPaintedTokens, recordSourceMotion, type RouteMotionEvidence } from './motion-hold.js';
 import { analyzePage } from './site-analysis.js';
@@ -183,6 +182,8 @@ export interface BaselineState {
 	/** Why the baseline observation produced no tree, when it did not. */
 	boxTreeMismatch?: BoxTreeMismatch;
 	initialTitle?: string;
+	documentUrl?: { url: string; baseUrl: string };
+	documentHeight?: number;
 	rootClassWidths: RootClassContract[];
 	rawDocument?: string;
 	scriptedLinkSignatures: Awaited<ReturnType<typeof stampScriptedLinkCandidates>>;
@@ -233,7 +234,7 @@ export function baselineSteps(
 	};
 
 	const waitForMountedMedia = async () => {
-		// Resizes and scroll probes can unmount an already-ready component.
+		// Lazy-load scrolling can unmount an already-ready component.
 		// No animation frames: occluded browser pages must finish at the bound.
 		const outcome = await settleDocument( page, 'serialize-media', { quietMs: 0, timeoutMs: 1_000, media: true, timerOnly: true } );
 		for ( const selector of outcome.pendingMedia ?? [] ) {
@@ -243,38 +244,9 @@ export function baselineSteps(
 	};
 
 	const serializeDocument = async ( frozen: boolean ): Promise<{ html: string; documentUrl: { url: string; baseUrl: string } }> => {
-		args.diagnostics?.push( ...await removeRuntimeWidgets( page ) );
-		await sweepSourceCleanup( page, sourcePolicy );
-		// A gated route ships its placeholder note or nothing (see access-gate.ts).
-		if ( args.entry.accessGate && ! ( await reassertAccessGatePlaceholder( page ) ) ) {
-			throw new Error( `Access-gate placeholder for ${ url } is missing at serialization; refusing to ship the shell's own content under the route` ); // failure-class: representability:route
-		}
-		await preserveStreamedVideoPosters( page, resourceStore, url ).catch ( orElse( undefined ) );
-		// Source width changes can rerender emoji replacement images (#954).
-		args.diagnostics?.push( ...await restoreRuntimeEmoji() );
-		// Consent managers can mount (or remount) after the load-time checks.
-		// Keep route-local facts even when their copy differs from the entrypoint.
-		await recordLateConsent();
-		await waitForMountedMedia();
-		await stampNodeIds( page );
-		const sourceDeadFragments = await page.evaluate( () => {
-			const dead = new Set< string >();
-			const documentUrl = new URL( document.URL );
-			documentUrl.hash = '';
-			for ( const link of document.querySelectorAll< HTMLAnchorElement >( 'a[href]' ) ) {
-				try {
-					const target = new URL( link.href );
-					const fragment = decodeURIComponent( target.hash.slice( 1 ) );
-					target.hash = '';
-					if ( ! fragment || target.href !== documentUrl.href ) continue;
-					if ( ! document.getElementById( fragment ) && ! Array.from( document.querySelectorAll( 'a[name]' ) ).some( anchor => anchor.getAttribute( 'name' ) === fragment ) ) dead.add( fragment );
-				} catch {
-					// Invalid URLs/fragments cannot supply evidence.
-				}
-			}
-			return [ ...dead ];
-		} );
-		entry.sourceDeadFragments = { ...entry.sourceDeadFragments, [ viewport.id ]: sourceDeadFragments };
+		// The live page has been probed. Use it only for capture-owned evidence;
+		// projectInitialDocument keeps the pre-probe content and visibility.
+		const documentUrl = state.documentUrl!;
 		let laterNodes: BoxTree['nodes'] | undefined;
 		const learned = await capturePageHtml( page, args.diagnostics, undefined, observation => { laterNodes = observation && 'nodes' in observation ? observation.nodes : undefined; } );
 		if (state.boxTree && laterNodes) {
@@ -292,7 +264,7 @@ export function baselineSteps(
 				state.boxTree.nodes[parent].children.push(id);
 			}
 		}
-		const baseUrl = await page.evaluate( () => document.baseURI );
+		const { baseUrl } = documentUrl;
 		const linkedSheet = ( href: string ) => {
 			const absolute = new URL( href, baseUrl ).href;
 			const resource = resourceStore.getReplayableResponse( absolute, 'stylesheet' );
@@ -302,12 +274,12 @@ export function baselineSteps(
 		const captured = typeof state.initialTitle === 'string' ? withDocumentTitle( projected, state.initialTitle ) : projected;
 		state.rawDocument = frozen ? sanitizeFrozenHtml( captured ) : captured;
 		const html = canonicalize( state.rawDocument );
-		const documentUrl = await page.evaluate( () => ( { url: document.URL, baseUrl: document.baseURI } ) );
 		await resourceStore.captureDomDependencies( html, documentUrl.baseUrl );
 		return { html, documentUrl };
 	};
 	// Painted readings of this page before the baseline serialization: tokens
 	// that rotate between readings are what the reference must agree on (#2007).
+	let boxNodes: BoxTreeObservation | undefined;
 	let paintedLast: string[] | undefined;
 	const rotation = new PaintRotation();
 	const samplePainted = ( painted: string[] ) => {
@@ -368,29 +340,6 @@ export function baselineSteps(
 			}
 		},
 		{
-			id: 'root-class', when: () => isDesktop && plan.captureHtml, onFailure: 'drop-profile', partial: ( _ctx, error ) => { fail( 'evaluate', `root class source probe unproven: evaluate timeout or failure: ${ String( error ) }` ); }, run: async () => {
-				const startedAt = Date.now();
-				// The width ladder can remount the runtime: not source motion.
-				rotation.interrupt();
-				const onUnproven = ( reason: string ) => args.diagnostics?.push( {
-					code: 'root_class_source_probe_unproven', reason: `${ url }: ${ reason }`,
-				} );
-				const initial = await withEvaluateTimeout( page.evaluate( () => ( {
-					width: innerWidth,
-					html: [...document.documentElement.classList].sort(),
-					body: [...document.body.classList].sort(),
-				} ) ), evaluateTimeoutMs );
-				// Only the server document separates authored root classes from
-				// runtime-added ones; without it, sample this route and prove nothing.
-				const ladder = () => sampleRootClassLadder( page, undefined, onUnproven );
-				const result = serverHtml
-					? await args.rootClassEvidence.contracts( url, serverHtml, initial, ladder )
-					: { contracts: rootClassContracts( await ladder() ?? [] ), inheritedFrom: undefined };
-				state.rootClassWidths = result.contracts;
-				process.stderr.write( `[timing] root-class ${JSON.stringify( { url, durationMs: Date.now() - startedAt, inheritedFrom: result.inheritedFrom } )}\n` );
-			}
-		},
-		{
 			id: 'script-motion', bound: { evaluateMs: CSS_ENTRANCE_SETTLE_TIMEOUT_MS + SCRIPT_MOTION_BUDGET_MS + evaluateTimeoutMs }, onFailure: 'best-effort', run: async () => {
 				await sampleMotion();
 				await settleScriptEntrances();
@@ -412,12 +361,22 @@ export function baselineSteps(
 		},
 		{
 			id: 'baseline-snapshot', onFailure: 'throw', run: async () => {
-				// Initial component states are immutable evidence, read before exploration.
+				// Take document bytes and capture-width geometry before any width or
+				// height probe. A restored viewport cannot undo a one-way DOM change.
 				await sampleMotion();
 				args.diagnostics?.push( ...await removeRuntimeWidgets( page ) );
+				await sweepSourceCleanup( page, sourcePolicy );
+				// A gated route ships its placeholder note or nothing (see access-gate.ts).
+				if ( args.entry.accessGate && ! ( await reassertAccessGatePlaceholder( page ) ) ) {
+					throw new Error( `Access-gate placeholder for ${ url } is missing at serialization; refusing to ship the shell's own content under the route` ); // failure-class: representability:route
+				}
+				await preserveStreamedVideoPosters( page, resourceStore, url ).catch ( orElse( undefined ) );
 				args.diagnostics?.push( ...await restoreRuntimeEmoji() );
-				if ( args.beforeSerialize ) await args.beforeSerialize( page, { url, viewport: viewport.id, serverHtml } ).catch ( orElse( undefined ) );
+				if ( args.beforeSerialize ) await args.beforeSerialize( page, { url, viewport: viewport.id, serverHtml } ).catch( orElse( undefined ) );
+				// Consent managers can mount (or remount) after the load-time checks.
+				// Keep route-local facts even when their copy differs from the entrypoint.
 				await recordLateConsent();
+				await waitForMountedMedia();
 				const snapshot = await snapshotComponents( page ).catch ( orElse( undefined ) );
 				state.componentBaseline = snapshot && Array.isArray( snapshot.components ) ? snapshot : { components: [], controls: [] };
 				await markGalleryRoots( page ).catch ( orElse( undefined ) );
@@ -425,18 +384,14 @@ export function baselineSteps(
 				// are observed after the baseline, with the other interaction probes.
 				state.scriptedLinkSignatures = plan.captureHtml || plan.captureMobileHtml ? await stampScriptedLinkCandidates( page, evaluateTimeoutMs ) : [];
 				await markInitialDocument( page );
-				// Probes above resized the page; serialize source sheets as loaded at this width.
-				await restoreLoadTimeSheets( page ).catch ( orElse( 0 ) );
-				await waitForMountedMedia();
 				await stampNodeIds( page );
 				// Another profile of this route owns its moment: wait for it, then wait
 				// (held) for the source to show it, so every document of the route agrees.
 				const route = args.observeSource ? await args.routeMotion?.enter( url ) : undefined;
 				const routeMoment = route?.moment;
 				let aligned: Awaited<ReturnType<typeof alignSourceMotion>> | undefined;
-				let boxNodes: BoxTreeObservation | undefined;
 				try {
-					aligned = routeMoment ? await alignSourceMotion( page, routeMoment, paintedLast ? [ paintedLast ] : [] ) : undefined;
+					aligned = routeMoment ? await alignSourceMotion( page, routeMoment, paintedLast ? [ paintedLast ] : [], undefined, undefined, { probeWidth: false } ) : undefined;
 					state.initialDocument = await capturePageHtml( page, args.diagnostics, serverHtml,
 						(isDesktop || isMobile) && (plan.captureHtml || plan.captureMobileHtml) ? observation => { boxNodes = observation; } : undefined,
 						args.observeSource ? ( { painted, latent, width } ) => {
@@ -449,11 +404,6 @@ export function baselineSteps(
 					route?.leave();
 					await aligned?.release();
 				}
-				const observed: BoxTreeObservation | undefined = boxNodes;
-				if (observed && 'mismatch' in observed) state.boxTreeMismatch = observed.mismatch;
-				else if (observed) state.boxTree = await captureBoxTree(page, state.initialDocument, boxViewports(), { name: viewport.id, nodes: observed.nodes, rules: observed.rules }, mismatch => { state.boxTreeMismatch = mismatch; }, (name, mismatch) => {
-					args.diagnostics?.push({ code: 'box_tree_viewport_dropped', reason: `${name}: ${describeBoxTreeMismatch(mismatch)}` });
-				});
 				if ( await args.absentDocument?.( state.initialDocument ) ) {
 					fail( 'goto', 'HTTP 404 (render matches absent nonce sibling)' );
 					state.stopped = true;
@@ -462,7 +412,56 @@ export function baselineSteps(
 				// The serialized head is the initial one, so it is named by the title the
 				// browser reported for it, before exploration could retitle the page.
 				state.initialTitle = await page.evaluate( () => document.title ).catch ( orElse( undefined ) );
-
+				state.documentUrl = await page.evaluate( () => ( { url: document.URL, baseUrl: document.baseURI } ) );
+				if ( plan.captureMobileHtml ) state.documentHeight = await page.evaluate( () => document.documentElement.scrollHeight );
+				const sourceDeadFragments = await page.evaluate( () => {
+					const dead = new Set< string >();
+					const documentUrl = new URL( document.URL );
+					documentUrl.hash = '';
+					for ( const link of document.querySelectorAll< HTMLAnchorElement >( 'a[href]' ) ) {
+						try {
+							const target = new URL( link.href );
+							const fragment = decodeURIComponent( target.hash.slice( 1 ) );
+							target.hash = '';
+							if ( ! fragment || target.href !== documentUrl.href ) continue;
+							if ( ! document.getElementById( fragment ) && ! Array.from( document.querySelectorAll( 'a[name]' ) ).some( anchor => anchor.getAttribute( 'name' ) === fragment ) ) dead.add( fragment );
+						} catch {
+							// Invalid URLs/fragments cannot supply evidence.
+						}
+					}
+					return [ ...dead ];
+				} );
+				entry.sourceDeadFragments = { ...entry.sourceDeadFragments, [ viewport.id ]: sourceDeadFragments };
+			}
+		},
+		{
+			id: 'root-class', when: () => isDesktop && plan.captureHtml, onFailure: 'drop-profile', partial: ( _ctx, error ) => { fail( 'evaluate', `root class source probe unproven: evaluate timeout or failure: ${ String( error ) }` ); }, run: async () => {
+				const startedAt = Date.now();
+				const onUnproven = ( reason: string ) => args.diagnostics?.push( {
+					code: 'root_class_source_probe_unproven', reason: `${ url }: ${ reason }`,
+				} );
+				const initial = await withEvaluateTimeout( page.evaluate( () => ( {
+					width: innerWidth,
+					html: [...document.documentElement.classList].sort(),
+					body: [...document.body.classList].sort(),
+				} ) ), evaluateTimeoutMs );
+				// Only the server document separates authored root classes from
+				// runtime-added ones; without it, sample this route and prove nothing.
+				const ladder = () => sampleRootClassLadder( page, undefined, onUnproven );
+				const result = serverHtml
+					? await args.rootClassEvidence.contracts( url, serverHtml, initial, ladder )
+					: { contracts: rootClassContracts( await ladder() ?? [] ), inheritedFrom: undefined };
+				state.rootClassWidths = result.contracts;
+				process.stderr.write( `[timing] root-class ${JSON.stringify( { url, durationMs: Date.now() - startedAt, inheritedFrom: result.inheritedFrom } )}\n` );
+			}
+		},
+		{
+			id: 'box-tree', when: () => Boolean( boxNodes ), onFailure: 'throw', run: async () => {
+				const observed: BoxTreeObservation | undefined = boxNodes;
+				if (observed && 'mismatch' in observed) state.boxTreeMismatch = observed.mismatch;
+				else if (observed) state.boxTree = await captureBoxTree(page, state.initialDocument, boxViewports(), { name: viewport.id, nodes: observed.nodes, rules: observed.rules }, mismatch => { state.boxTreeMismatch = mismatch; }, (name, mismatch) => {
+					args.diagnostics?.push({ code: 'box_tree_viewport_dropped', reason: `${name}: ${describeBoxTreeMismatch(mismatch)}` });
+				});
 			}
 		},
 		{
@@ -472,8 +471,7 @@ export function baselineSteps(
 				await args.observeSource?.( page, url, viewport.id, sourceErrors(), args.browserProfile, viewport, undefined,
 					referenceObservationBudgetMs( Math.min( args.routeDeadlineMs || 600_000, args.routeRemainingMs() ), args.routeProfilesLeft?.() ?? 1 ) );
 				if ( args.publishRenderedLinks && state.initialDocument ) {
-					// Evidence only: an unreadable location leaves admission to route completion.
-					const location = await withEvaluateTimeout( page.evaluate( () => ( { url: document.URL, baseUrl: document.baseURI } ) ), evaluateTimeoutMs ).catch( orElse( undefined ) );
+					const location = state.documentUrl;
 					if ( location && ! sourceLoad.externalNavigation && ! isRouteDrift( location.url, navigationUrl ) ) args.publishRenderedLinks( { html: state.initialDocument, ...location } );
 				}
 			}
@@ -599,20 +597,6 @@ export function baselineSteps(
 			}
 		},
 		{
-			id: 'screenshot', when: () => plan.captureFullpage, onFailure: 'best-effort', partial: ( _ctx, error ) => { const msg = error instanceof Error ? error.message : String( error ); fail( /screenshot timeout/.test( msg ) ? 'screenshot-timeout' : 'screenshot-fullpage', msg ); }, run: async () => {
-
-				const buf = await withScreenshotTimeout(
-					page.screenshot( { fullPage: true, type: 'png' } ),
-					screenshotTimeoutMs
-				);
-				mkdirSync( dirname( plan.paths.fullpage ), { recursive: true } );
-				writeFileSync( plan.paths.fullpage, buf );
-				const rel = `screenshots/${ viewport.id }/${ slug }.png`;
-				if ( isDesktop ) entry.desktop = rel;
-				else if ( isMobile ) entry.mobile = rel;
-			}
-		},
-		{
 			id: 'glyph-colors', when: () => plan.captureHtml || plan.captureMobileHtml, onFailure: 'best-effort', run: async () => {
 				await recordGlyphColors( page, {}, args.glyphColors );
 			}
@@ -621,19 +605,9 @@ export function baselineSteps(
 			id: 'serialize', when: () => plan.captureHtml, onFailure: 'best-effort', partial: ( _ctx, error ) => { fail( 'content', error ); }, run: async () => {
 				const { html, documentUrl } = await serializeDocument( false );
 				const shellSelector = matchClientErrorShell( html, args.clientErrorShellSelectors );
-				// Refuse to persist a capture whose page navigated away from the route we
-				// were asked to capture: every DOM-mutating step above (lazy-load probing,
-				// disclosure hydration, dialog probing…) runs on a live, script-controlled
-				// page, and this is the first point the actual document is compared against
-				// the intended one. A drifted document is a real, successfully-rendered
-				// page — just the WRONG one — so there is no corrupted markup to detect the
-				// way isStackingArtifact does; only comparing identities catches it.
-				// Recovering (re-navigating and re-running the capture) is not attempted:
-				// the fullpage screenshot above already ran on the drifted page too, so a
-				// re-fetched HTML would still be paired with the wrong screenshot. Refusing
-				// and recording it — the same discipline as isStackingArtifact below — keeps
-				// the receipt honest instead of shipping a mismatched pair silently.
-				const capturedUrl = page.url();
+				// Even though the HTML comes from the baseline, do not publish it
+				// alongside evidence gathered from a different route.
+				const capturedUrl = isRouteDrift( documentUrl.url, navigationUrl ) ? documentUrl.url : page.url();
 				if ( sourceLoad.externalNavigation ) {
 					// A blocked external request leaves the loader DOM intact, not a public
 					// route; the failure was recorded when the lock blocked it.
@@ -668,7 +642,7 @@ export function baselineSteps(
 				// here too (this carry already silently skips on any other failure), so a
 				// drifted mobile capture just leaves the page desktop-only rather than
 				// recording a failure of its own.
-				if ( !sourceLoad.externalNavigation && !isRouteDrift( page.url(), navigationUrl ) && !isStackingArtifact( mhtml ) && matchClientErrorShell( mhtml, args.clientErrorShellSelectors ) === undefined ) {
+				if ( !sourceLoad.externalNavigation && !isRouteDrift( documentUrl.url, navigationUrl ) && !isRouteDrift( page.url(), navigationUrl ) && !isStackingArtifact( mhtml ) && matchClientErrorShell( mhtml, args.clientErrorShellSelectors ) === undefined ) {
 					mkdirSync( dirname( plan.paths.htmlMobile ), { recursive: true } );
 					const tree = bindSavedBoxTree( mhtml, 'Saved mobile document', true );
 					writeFileSync( plan.paths.htmlMobile, mhtml );
@@ -676,8 +650,22 @@ export function baselineSteps(
 					args.glyphColors?.defer( plan.paths.htmlMobile, mhtml );
 					entry.mobileHtml = relative( outputDir, plan.paths.htmlMobile );
 					entry.documents = { ...entry.documents, mobile: documentUrl };
-					mobileHeights[slug] = await page.evaluate( () => document.documentElement.scrollHeight );
+					if ( state.documentHeight !== undefined ) mobileHeights[slug] = state.documentHeight;
 				}
+			}
+		},
+		{
+			id: 'screenshot', when: () => plan.captureFullpage, onFailure: 'best-effort', partial: ( _ctx, error ) => { const msg = error instanceof Error ? error.message : String( error ); fail( /screenshot timeout/.test( msg ) ? 'screenshot-timeout' : 'screenshot-fullpage', msg ); }, run: async () => {
+
+				const buf = await withScreenshotTimeout(
+					page.screenshot( { fullPage: true, type: 'png' } ),
+					screenshotTimeoutMs
+				);
+				mkdirSync( dirname( plan.paths.fullpage ), { recursive: true } );
+				writeFileSync( plan.paths.fullpage, buf );
+				const rel = `screenshots/${ viewport.id }/${ slug }.png`;
+				if ( isDesktop ) entry.desktop = rel;
+				else if ( isMobile ) entry.mobile = rel;
 			}
 		},
 		{

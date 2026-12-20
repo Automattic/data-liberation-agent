@@ -279,6 +279,13 @@ export function settleResize({ quietMs, budgetMs }: typeof RESIZE_SETTLE): Promi
 	});
 }
 
+/** Restore the capture size and let resize-driven DOM writes land before the next probe or snapshot. */
+export async function restoreSettledViewport(page: Page, size: { width: number; height: number }): Promise<void> {
+	await page.setViewportSize(size);
+	// Even if the last probe already set this size, its debounce may still be pending.
+	await page.evaluate(settleResize, RESIZE_SETTLE);
+}
+
 /** Observe extra widths immediately after serialization, keeping only stable ones. */
 export async function captureBoxTree(page: Page, html: string, viewports: BoxTree['viewports'], initial?: { name: string; nodes: BoxTree['nodes']; rules?: RuleMatchObservation }, onUnproven?: (mismatch: BoxTreeMismatch) => void, onDroppedViewport?: (name: string, mismatch: BoxTreeMismatch) => void): Promise<Omit<BoxTree, 'source_path' | 'source_hash' | 'scriptless_source_hash'> | undefined> {
 	const $ = cheerio.load(html);
@@ -357,12 +364,7 @@ export async function captureBoxTree(page: Page, html: string, viewports: BoxTre
 			if (reading && 'rules' in reading && reading.rules) ruleMatches = addRuleMatchViewport(ruleMatches, name, reading.rules);
 		}
 	} finally {
-		if (original) {
-			await page.setViewportSize(original);
-			// setViewportSize resolves before the source's resize handlers run.
-			// Do not let the next learner record the previous width's classes.
-			await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-		}
+		if (original) await restoreSettledViewport(page, original);
 	}
 	if (!Object.keys(stable).length) return undefined;
 	// Every declared viewport needs its matches; a partial table would read as rules that matched nothing.

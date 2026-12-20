@@ -126,8 +126,8 @@ it('accepts authored picture sources and bounds readiness without animation fram
 	expect(pending.pendingMedia).toEqual(['#pending']);
 });
 
-// One capture, roughly 10 s: exercise both the immutable snapshot and final read.
-it('remounts iframe hosts after capture resizes before serializing', async ({ serve }) => {
+// One capture, roughly 10 s: exercise media readiness in the immutable snapshot.
+it('keeps the loaded embed despite later resize remounts and reports pending media', async ({ serve }) => {
 	const { origin } = await serve((_request, response) => {
 		response.setHeader('content-type', 'text/html');
 		response.end(`<!doctype html><title>Resizable embed</title>
@@ -153,10 +153,6 @@ it('remounts iframe hosts after capture resizes before serializing', async ({ se
 			learnFluid: true, fluidWidths: [800],
 			beforeSerialize: async page => {
 				expect(await page.locator('#map iframe').count()).toBe(1);
-				await page.setViewportSize({ width: 801, height: 600 });
-				await page.evaluate(() => dispatchEvent(new Event('resize')));
-			},
-			beforeFluid: async page => {
 				await page.evaluate(() => {
 					const pending = document.createElement('sample-iframe');
 					pending.id = 'never-remounted';

@@ -3,6 +3,7 @@ import { bloggerAcquisition } from './acquisition.js';
 import { detection } from './detection.js';
 import { discover } from './discover.js';
 import { bloggerImageOriginal } from './media.js';
+import { rememberLoadedTabs, restoreLoadedTabs } from './overflow-tabs.js';
 import { bloggerStructuredContent } from './template-content.js';
 import { providerCreditRules } from '../../lib/source-cleanup.js';
 
@@ -21,6 +22,8 @@ export const bloggerAdapter: PlatformAdapter = {
 	structuredContent: bloggerStructuredContent,
 	resolveImageOriginal: bloggerImageOriginal,
 	liberation: {
+		initScript: async page => { await page.addInitScript( rememberLoadedTabs ); },
+		beforeSerialize: restoreLoadedTabs,
 		cleanupRules: [
 			// These hosted services require Blogger's runtime; surrounding comments stay.
 			{

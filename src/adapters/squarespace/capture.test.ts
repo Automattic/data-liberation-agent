@@ -34,7 +34,7 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Squarespace heade
 		}
 	}, 20_000 );
 
-	it( 'normalizes the scroll-latched shrink class before recording the top pose', async ({ newPage }) => {
+	it( 'normalizes the scroll-latched shrink class without resizing the capture viewport', async ({ newPage }) => {
 
 		{
 			const page = await newPage( { viewport: { width: 768, height: 900 } } );
@@ -43,7 +43,7 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Squarespace heade
 			</script>` );
 			await capture.prepare!( page, { url: page.url(), viewport: 'desktop' } );
 			expect( await page.locator( 'header' ).getAttribute( 'class' ) ).toBe( 'bright-inverse header' );
-			expect( ( await page.locator( '#hero' ).boundingBox() )?.height ).toBe( 333 );
+			expect( ( await page.locator( '#hero' ).boundingBox() )?.height ).toBe( 297 );
 		}
 	}, 20_000 );
 } );
