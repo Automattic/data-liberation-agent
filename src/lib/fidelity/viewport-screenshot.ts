@@ -83,12 +83,19 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 			}
 			return [];
 		} ) ).then( groups => groups.flat() ), PIN_RELOAD_TIMEOUT_MS );
+	const unrenderedNoscript = await page.evaluateHandle( () => [ ...document.querySelectorAll<HTMLElement>( 'noscript' ) ]
+		.filter( element => ! element.getClientRects().length )
+		.map( element => ( { element, display: element.style.getPropertyValue( 'display' ), priority: element.style.getPropertyPriority( 'display' ) } ) ) );
 	try {
 		const session = await page.context().newCDPSession( page );
 		try {
 			const metrics = await session.send( 'Page.getLayoutMetrics' );
 			const viewport = page.viewportSize()!;
 			const scale = viewport.width / metrics.cssVisualViewport.clientWidth;
+			// Disabling scripting also makes Chromium lay out <noscript>, so a
+			// fallback the visitor never sees would paint in this raster only.
+			// Keep every <noscript> that rendered nothing before the toggle unrendered.
+			await unrenderedNoscript.evaluate( entries => { for ( const { element } of entries ) element.style.setProperty( 'display', 'none', 'important' ); } );
 			// Chromium temporarily changes the viewport to paint beyond it. Keep
 			// responsive callbacks from committing that transient layout to the DOM.
 			await session.send( 'Emulation.setScriptExecutionDisabled', { value: true } );
@@ -106,6 +113,10 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 			return PNG.sync.write( normalized );
 		} finally { await session.detach(); }
 	} finally {
+		await unrenderedNoscript.evaluate( entries => {
+			for ( const { element, display, priority } of entries ) element.style.setProperty( 'display', display, priority );
+		} );
+		await unrenderedNoscript.dispose();
 		await decoding.evaluate( entries => {
 			for ( const { image, attribute } of entries ) {
 				if ( attribute === null ) image.removeAttribute( 'decoding' );

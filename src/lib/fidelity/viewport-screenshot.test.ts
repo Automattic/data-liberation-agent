@@ -50,6 +50,22 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		await page.evaluate( () => window.dispatchEvent( new Event( 'resize' ) ) );
 		expect( await page.locator( 'aside span' ).allTextContents() ).toEqual( [ 'HOME', 'ABOUT' ] );
 	}, 30_000 );
+	it( 'paints <noscript> in the full-page frame only when the page itself runs without scripts', async ({ newPage }) => {
+		// A width query re-evaluated while CDP lays the page out beyond the viewport
+		// restyles the document with scripting disabled for the frame.
+		const html = `<style>@media (min-width:300px){.wide{max-width:300px}}
+			body{margin:0;background:rgb(11,22,33)}noscript{display:block;height:100px;background:rgb(200,40,90)}main{height:2000px}</style>
+			<body><noscript>Enable scripting to continue.</noscript><main class="wide">Neutral content</main></body>`;
+		const topPixel = ( raster: PNG ) => [ ...raster.data.subarray( ( 50 * 400 + 200 ) * 4, ( 50 * 400 + 200 ) * 4 + 4 ) ];
+		const scripted = await newPage( { viewport: { width: 400, height: 300 } } );
+		await scripted.setContent( html );
+		expect( topPixel( PNG.sync.read( await captureFullPageScreenshot( scripted ) ) ) ).toEqual( [ 11, 22, 33, 255 ] );
+		// The live page keeps its scripted rendering after the raster.
+		expect( await scripted.evaluate( () => [ document.querySelector( 'noscript' )!.style.cssText, document.querySelector( 'noscript' )!.getClientRects().length ] ) ).toEqual( [ '', 0 ] );
+		const scriptless = await newPage( { viewport: { width: 400, height: 300 }, javaScriptEnabled: false } );
+		await scriptless.setContent( html );
+		expect( topPixel( PNG.sync.read( await captureFullPageScreenshot( scriptless ) ) ) ).toEqual( [ 200, 40, 90, 255 ] );
+	}, 30_000 );
 	it( 'paints every image synchronously in the full-page frame and restores authored decoding', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 400, height: 300 } } );
 		const pixel = new PNG( { width: 4, height: 4 } );
