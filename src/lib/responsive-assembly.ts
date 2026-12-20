@@ -28,6 +28,7 @@ import {
 	isStableIdentityId,
 	isUnstableResponsiveId,
 	learnedTransformSelectors,
+	mergeViewportLineBreaks,
 	placeholderLinkSide,
 	reconcileTruncatedText,
 	RESPONSIVE_DESKTOP_ONLY_CLASS,
@@ -900,9 +901,20 @@ function identityProjection( options: IdentityProjectionOptions ) {
 	return { pairChildren, projectPair, state };
 }
 
+/**
+ * A plain image (no id, not already art-directed by a `<picture>`): two
+ * captures that render it from different files are one image whose file
+ * depends on the viewport, which `<picture>` expresses on its own.
+ */
+function isPlainImage( node: cheerio.Cheerio< Element > ): boolean {
+	const element = node.get( 0 );
+	return element?.tagName === 'img' && ! node.attr( 'id' ) && node.parent().get( 0 )?.tagName !== 'picture' &&
+		Boolean( ( node.attr( 'srcset' ) ?? node.attr( 'src' ) ?? '' ).trim() );
+}
+
 function identityPairProjector( options: IdentityProjectionOptions, state: IdentityProjectionState, pairChildren: IdentityWalk ): IdentityWalk {
 	const { indexed, switchWidth, deviceKey, defaultKey, learnedTransforms, aliases } = options;
-	const { identityOf, isIdentityId } = indexed;
+	const { identityOf, isIdentityId, desktop: { $: $d } } = indexed;
 	const { classAliases, desktopClassTokens, retainedClassTokens, desktopClassAliases, desktopStyledClasses } = aliases;
 	const { divergedRoots, deviceInlineRestores, desktopRules, mobileRules } = state;
 	// Hook names derive from where an element sits below its nearest shared
@@ -935,9 +947,24 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 			return;
 		}
 		if ( deviceKey && ! projectDeviceAttributes( d, m, path, deviceKey, defaultKey, divergedRoots, deviceInlineRestores ) ) return;
+		let artDirected = false;
 		if ( referenceOf( d.get( 0 )! ) !== referenceOf( m.get( 0 )! ) ) {
-			divergedRoots.add( path.split( '/' )[ 0 ] as string );
-			return;
+			// An image each viewport renders from its own file (a builder that
+			// rasterizes or crops it per viewport) is one image, not a
+			// re-parented component: the phone file becomes a width-scoped
+			// `<picture>` source and the pair projects like any other. Splitting
+			// its component instead would ship every word of it twice.
+			if ( ! deviceKey && isPlainImage( d ) && isPlainImage( m ) ) {
+				const source = $d( '<source>' ).attr( 'media', `(max-width:${ switchWidth }px)` )
+					.attr( 'srcset', ( m.attr( 'srcset' ) ?? '' ).trim() || ( m.attr( 'src' ) ?? '' ).trim() );
+				const sizes = m.attr( 'sizes' );
+				if ( sizes && m.attr( 'srcset' ) ) source.attr( 'sizes', sizes );
+				d.wrap( '<picture></picture>' ).before( source );
+				artDirected = true;
+			} else {
+				divergedRoots.add( path.split( '/' )[ 0 ] as string );
+				return;
+			}
 		}
 		if ( deviceKey && ( d.attr( VIEWPORT_ENTRANCE_ATTRIBUTE ) !== undefined || m.attr( VIEWPORT_ENTRANCE_ATTRIBUTE ) !== undefined ) ) {
 			const scope = defaultKey ? { left: [ defaultKey ], right: [ deviceKey ], all: [ defaultKey, deviceKey ] } : undefined;
@@ -946,8 +973,12 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 			else d.attr( VIEWPORT_ENTRANCE_ATTRIBUTE, entrance );
 		}
 		let projected = false;
+		// A text run merged across per-viewport line breaks holds only text and
+		// breaks, which the walk below must not pair again.
+		let mergedBreaks = false;
 		if ( ! deviceKey ) {
 			reconcileTruncatedText( d.get( 0 )!, m.get( 0 )! );
+			mergedBreaks = mergeViewportLineBreaks( d.get( 0 )!, m.get( 0 )! );
 			adoptAuthoredInlineStyle( d, m );
 		}
 		const desktopStyle = d.attr( 'style' ) ?? '';
@@ -1026,8 +1057,8 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 			d.attr( 'sizes', `(max-width:${ switchWidth }px) ${ mobileSizes }, ${ desktopSizes }` );
 			projected = true;
 		}
-		if ( projected ) state.projectedElements++;
-		pairChildren( d, m, path );
+		if ( projected || mergedBreaks || artDirected ) state.projectedElements++;
+		if ( ! mergedBreaks ) pairChildren( d, m, path );
 	};
 }
 

@@ -244,6 +244,89 @@ export function reconcileTruncatedText( desktop: Element, mobile: Element ): boo
 	return true;
 }
 
+/**
+ * One text run both captures render with the same words but different hard
+ * line breaks (a builder that bakes each viewport's wrapping into `<br>`s,
+ * bare or one line per inline wrapper) becomes one run: a break both captures
+ * place stays, and a break only one places renders only on that side of the
+ * switch (a hidden `<br>` breaks nothing, and the space beside it keeps the
+ * words apart). Applies only when every word sits in an identically
+ * attributed inline wrapper on both sides (or in none), each holding nothing
+ * but single-spaced text and `<br>`s, so neither formatting nor authored
+ * whitespace changes meaning. Mutates `desktop`, the copy that ships.
+ */
+export function mergeViewportLineBreaks( desktop: Element, mobile: Element ): boolean {
+	type Token = { word?: string; br?: Element; key: string; wrapper?: Element };
+	const wrapperKey = ( element: Element ) => JSON.stringify( [ element.tagName, Object.entries( element.attribs ).filter( ( [ name ] ) => ! name.startsWith( 'data-blocks-engine-' ) ).sort() ] );
+	const tokens = ( element: Element ): Token[] | undefined => {
+		const out: Token[] = [];
+		const read = ( node: AnyNode, wrapper: Element | undefined ): boolean => {
+			const key = wrapper ? wrapperKey( wrapper ) : '';
+			if ( node.type === 'text' ) {
+				const data = node.data ?? '';
+				if ( /[^\S ]| {2}/.test( data ) ) return false;
+				for ( const word of data.split( ' ' ) ) if ( word ) out.push( { word, key, wrapper } );
+				return true;
+			}
+			if ( ! isElementNode( node ) ) return false;
+			if ( node.tagName === 'br' ) {
+				out.push( { br: node, key, wrapper } );
+				return true;
+			}
+			// One level of inline wrapper; nested formatting is not modelled.
+			return ! wrapper && childNodes( node ).every( child => read( child, node ) );
+		};
+		if ( ! childNodes( element ).every( child => read( child, undefined ) ) ) return undefined;
+		// Leading/trailing whitespace and blank lines are layout this run does not model.
+		const edges = childNodes( element ).map( child => child.type === 'text' ? child.data ?? '' : isElementNode( child ) ? 'x' : '' ).join( '' );
+		if ( /^ | $/.test( edges ) || ! out[ 0 ]?.word || ! out.at( -1 )?.word || out.some( ( token, index ) => token.br && out[ index + 1 ]?.br ) ) return undefined;
+		return out;
+	};
+	// Words, and the break (if any) after each one.
+	const lines = ( list: Token[] ) => {
+		const words: Token[] = [], breaks: Array< Token | undefined > = [];
+		for ( const token of list ) {
+			if ( token.br ) breaks[ words.length - 1 ] = token;
+			else words.push( token );
+		}
+		return { words, breaks };
+	};
+	if ( desktop.tagName !== mobile.tagName ) return false;
+	const left = tokens( desktop ), right = tokens( mobile );
+	if ( ! left || ! right || ! left.some( token => token.br ) && ! right.some( token => token.br ) ) return false;
+	const d = lines( left ), m = lines( right );
+	if ( d.words.length !== m.words.length || d.words.some( ( token, index ) => token.word !== m.words[ index ]!.word || token.key !== m.words[ index ]!.key ) ) return false;
+	if ( d.words.every( ( _token, index ) => Boolean( d.breaks[ index ] ) === Boolean( m.breaks[ index ] ) ) ) return false;
+	const $ = cheerio.load( '', null, false );
+	// Consecutive tokens with one wrapper key share one wrapper: the desktop's
+	// own wrappers in order, then copies that observed no capture box.
+	const merged: Array< { key: string; wrapper?: Element; html: string } > = [];
+	const push = ( key: string, wrapper: Element | undefined, html: string ) => {
+		const last = merged.at( -1 );
+		if ( last && last.key === key ) last.html += html;
+		else merged.push( { key, wrapper, html } );
+	};
+	const escape = ( text: string ) => $( '<i>' ).text( text ).html() ?? '';
+	d.words.forEach( ( token, index ) => {
+		push( token.key, token.wrapper, escape( token.word! ) );
+		if ( index === d.words.length - 1 ) return;
+		const desktopBreak = d.breaks[ index ], mobileBreak = m.breaks[ index ];
+		if ( desktopBreak && mobileBreak ) { push( desktopBreak.key, desktopBreak.wrapper, $.html( desktopBreak.br! ) ); return; }
+		push( token.key, token.wrapper, ' ' );
+		const only = desktopBreak ?? mobileBreak;
+		if ( only ) push( only.key, only.wrapper, $.html( $( only.br! ).clone().addClass( desktopBreak ? RESPONSIVE_DESKTOP_ONLY_CLASS : RESPONSIVE_MOBILE_ONLY_CLASS ) ) );
+	} );
+	const reused = new Set< Element >();
+	$( desktop ).html( merged.map( ( { wrapper, html } ) => {
+		if ( ! wrapper ) return html;
+		const copy = $( wrapper ).clone().html( html );
+		if ( reused.has( wrapper ) || ! $( desktop ).children().toArray().includes( wrapper ) ) copy.removeAttr( 'data-blocks-engine-node-id' );
+		reused.add( wrapper );
+		return $.html( copy );
+	} ).join( '' ) );
+	return true;
+}
+
 /** Absolute spellings compare canonically; relative references stay literal. */
 /**
  * A script-owned trigger: an empty fragment (`#`, or `…#` once a document base
