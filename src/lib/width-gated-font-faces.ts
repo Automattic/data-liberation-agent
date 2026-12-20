@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { cssUrlTokens, rewriteCssUrlReferences } from './css-url-escapes.js';
 import { pathWithin } from './portable-assets.js';
 
 /**
@@ -63,9 +64,9 @@ export function projectWidthGatedFontFaces( websiteDir: string, htmlPaths: reado
 	};
 	for ( const htmlPath of htmlPaths ) {
 		const html = readFileSync( htmlPath, 'utf8' );
-		const projected = html.replace( GATED_IMPORT_STYLE, ( match, open: string, rule: string, quoted: string, media: string, close: string ) => {
-			let href: string;
-			try { href = JSON.parse( quoted ); } catch { return match; }
+		const projected = html.replace( GATED_IMPORT_STYLE, ( match, open: string, rule: string, _quoted: string, media: string, close: string ) => {
+			const href = cssUrlTokens( rule ).next().value?.url;
+			if ( ! href ) return match;
 			const stretch = stretchFor( href );
 			if ( stretch === undefined ) return match;
 			return `${ open }${ rule }@media ${ media.trim() }{:root{font-stretch:${ stretch }%}${ GATED_CONTROLS }{font-stretch:inherit}}${ close }`;
@@ -94,12 +95,12 @@ export function withGatedFaceStretch( css: string, stretch: number ): string | u
 		if ( /(?:^|[;\s])font-stretch\s*:/i.test( body ) ) return rule;
 		let qualified = false;
 		const declarations = body.replace( /(^|[;\s])(src\s*:)([^;]*)/i, ( _match, prefix: string, name: string, value: string ) =>
-			prefix + name + value.replace( /url\(\s*(["']?)([^"')]+)\1\s*\)/gi, ( url, quote: string, target: string ) => {
-				if ( /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test( target ) ) return url;
+			prefix + name + rewriteCssUrlReferences( value, target => {
+				if ( ! target || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test( target ) ) return target;
 				qualified = true;
 				const [ path, fragment ] = target.split( '#', 2 );
 				const query = `${ path.includes( '?' ) ? '&' : '?' }${ WIDTH_GATED_FACE_QUERY }`;
-				return `url(${ quote }${ path }${ query }${ fragment === undefined ? '' : `#${ fragment }` }${ quote })`;
+				return `${ path }${ query }${ fragment === undefined ? '' : `#${ fragment }` }`;
 			} )
 		);
 		if ( ! qualified ) return rule;

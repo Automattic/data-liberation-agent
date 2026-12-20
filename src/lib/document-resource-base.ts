@@ -1,5 +1,5 @@
 import * as cheerio from 'cheerio';
-import { decodeCssUrl } from './css-url-escapes.js';
+import { rewriteCssUrlReferences } from './css-url-escapes.js';
 import { srcsetReferences } from './srcset.js';
 
 export interface RenderedDocumentUrl {
@@ -71,18 +71,8 @@ export function resolveDocumentReferences( html: string, documentUrl: string, br
 			return /^https?:$/.test( url.protocol ) ? url.href : reference;
 		} catch { return reference; }
 	};
-	const css = ( value: string ) => value.replace(
-		/url\(\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|((?:\\.|[^\s)'";])+))\s*\)|@import\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')/gis,
-		( match, ...groups: Array<string | undefined> ) => {
-			const reference = groups.slice( 0, 5 ).find( value => value !== undefined )!;
-			// Local SVG paint servers do not become document downloads.
-			if ( reference.startsWith( '#' ) ) return match;
-			const resolved = resolve( decodeCssUrl( reference ) );
-			if ( resolved === reference ) return match;
-			const quoted = JSON.stringify( resolved );
-			return /^@import/i.test( match ) ? `@import ${ quoted }` : `url(${ quoted })`;
-		}
-	);
+	// Local SVG paint servers do not become document downloads.
+	const css = ( value: string ) => rewriteCssUrlReferences( value, reference => reference.startsWith( '#' ) ? reference : resolve( reference ), undefined, true );
 	$( '[href],[src],[poster],[xlink\\:href],[srcset],[style]' ).each( ( _, element ) => {
 		const node = $( element );
 		for ( const attribute of [ 'href', 'src', 'poster', 'xlink:href' ] ) {

@@ -6,7 +6,7 @@ import type { Element } from 'domhandler';
 import { NODE_ID_ATTRIBUTE, type BoxTree } from './screenshot/box-tree.js';
 import { scriptlessHash } from './screenshot/scriptless-hash.js';
 import { resolvePage } from './site-includes.js';
-import { rewriteCssUrlReferences } from './srcset.js';
+import { rewriteCssUrlReferences } from './css-url-escapes.js';
 import type { WebsiteInventory } from './website-inventory.js';
 import { BOX_TREE_SCHEMA, EXPORT_BOX_TREE_SCHEMA } from './diagnostics/schemas.js';
 import { addRuleMatchViewport, graftRuleMatches, projectRuleMatches, ruleMatchViewport } from './screenshot/rule-matches.js';

@@ -6,8 +6,6 @@ import { mapPool } from './concurrency.js';
 import { safeFetch, assertPublicHttpUrl, SsrfBlockedError, BodyTooLargeError } from './media-fetch/safe-fetch.js';
 import { isRouteDrift } from './screenshot/document-integrity.js';
 import { validateOutputDir } from './screenshot/output-layout.js';
-import * as cheerio from 'cheerio';
-import { normalizeCssUrlEscapes } from './css-url-escapes.js';
 import { routeInScope, validateRouteScope } from './url/route-scope.js';
 import { SOURCE_DOCUMENT_MAX_TOTAL_BYTES, sourceDocumentBudgetExceeded } from './source-document-policy.js';
 import { SourceRequestGovernor, type SourceRequestGovernors } from './source-request-governor.js';
@@ -126,17 +124,12 @@ export async function acquireHttpDocuments( options: HttpAcquisitionOptions, dep
 				const html = decodeHtml( response.body, contentType );
 				const prepared = await options.profile.prepare( html, { url, finalUrl: response.finalUrl, variant: variant.id } );
 				if ( prepared && prepared.html.trim() ) {
-					const $ = cheerio.load( prepared.html );
-					let normalized = false;
-					$( 'style' ).each( ( _index, element ) => { const node = $( element ); const old = node.html() ?? ''; const css = normalizeCssUrlEscapes( old ); if ( css !== old ) { node.html( css ); normalized = true; } } );
-					$( '[style]' ).each( ( _index, element ) => { const node = $( element ); const old = node.attr( 'style' ) ?? ''; const css = normalizeCssUrlEscapes( old ); if ( css !== old ) { node.attr( 'style', css ); normalized = true; } } );
-					const html = normalized ? $.html() : prepared.html;
 					document.documentPath = `source-documents/${ key }.html`;
-					document.documentSha256 = digest( html );
+					document.documentSha256 = digest( prepared.html );
 					document.documentContentType = 'text/html; charset=utf-8';
 					document.metadata = prepared.metadata;
 					document.browserRegions = prepared.browserRegions;
-					writeFileSync( join( options.outputDir, document.documentPath ), html );
+					writeFileSync( join( options.outputDir, document.documentPath ), prepared.html );
 					document.status = 'acquired';
 				} else {
 					document.status = 'browser_required';
@@ -151,17 +144,9 @@ export async function acquireHttpDocuments( options: HttpAcquisitionOptions, dep
 	let resources: { manifestPath: string; captured: number; failures: number } | undefined;
 	if ( options.collectAssets ) {
 		const { CapturedResourceStore, resourceRequestHeaders } = await import( './screenshot/resource-capture.js' );
-		const store = new CapturedResourceStore( options.outputDir, options.url, async ( url, maxBytes, timeoutMs ) => {
-			const response = await dependencies.fetch( url, { maxBytes, timeoutMs, headers: resourceRequestHeaders( url ), headersForOrigin: requestOrigin => requestOrigin === origin ? variants[ 0 ]!.headers : undefined } );
-			const contentType = response.headers.get( 'content-type' ) ?? '';
-			if ( ! /^text\/css(?:;|$)/i.test( contentType ) ) return response;
-			const charset = /charset\s*=\s*["']?([^;\s"']+)/i.exec( contentType )?.[ 1 ] ?? 'utf-8';
-			const css = new TextDecoder( charset, { fatal: true } ).decode( response.body );
-			const normalized = normalizeCssUrlEscapes( css );
-			if ( css === normalized ) return response;
-			const headers = new Headers( response.headers ); headers.set( 'content-type', 'text/css; charset=utf-8' ); headers.delete( 'content-length' );
-			return { ...response, headers, body: Buffer.from( normalized ) };
-		} );
+		const store = new CapturedResourceStore( options.outputDir, options.url, ( url, maxBytes, timeoutMs ) =>
+			dependencies.fetch( url, { maxBytes, timeoutMs, headers: resourceRequestHeaders( url ), headersForOrigin: requestOrigin => requestOrigin === origin ? variants[ 0 ]!.headers : undefined } )
+		);
 		await mapPool( documents.filter( document => document.status === 'acquired' ), 2, async document => {
 			await store.captureDomDependencies( readFileSync( join( options.outputDir, document.documentPath! ), 'utf8' ), document.finalUrl! );
 		} );

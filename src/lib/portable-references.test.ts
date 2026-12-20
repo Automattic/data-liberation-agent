@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as cheerio from 'cheerio';
+import { collectAssets } from './image-assets.js';
 import { dependencyReferences, localizeMetadataImageReferences, preparePortableReplacements, removeDanglingMediaSources } from './portable-references.js';
 import { TRANSPARENT_IMAGE_DATA_URL } from './portable-assets.js';
 
@@ -41,6 +42,16 @@ describe( 'localizeMetadataImageReferences', () => {
 } );
 
 describe( 'dependencyReferences', () => {
+	it( 'resolves and localizes an unquoted CSS-escaped stylesheet URL', () => {
+		const css = String.raw`.hero{background:url(https\:\/\/example.test\/a.png)}`;
+		const url = 'https://example.test/a.png';
+		const stylesheet = 'https://example.test/theme/style.css';
+		expect( collectAssets( [ { url: stylesheet, html: `<style>${ css }</style>` } ] ).map( asset => asset.source_urls ) ).toEqual( [ [ url ] ] );
+		expect( dependencyReferences( css, stylesheet, true ) ).toEqual( [ { reference: url, url, kind: 'css' } ] );
+		const rewrite = preparePortableReplacements( new Map( [ [ url, '/media/a.png' ] ] ) );
+		expect( rewrite( css ) ).toBe( '.hero{background:url(/media/a.png)}' );
+	} );
+
 	it( 'extracts whole quoted CSS URLs and unescaped identities from serialized capture styles', () => {
 		const url = 'https://cdn.test/banner.png?format=300w)';
 		const css = `a{background:url("${ url }")} b{background:url(\\"${ url }\\")}`;

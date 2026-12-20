@@ -1,3 +1,5 @@
+import { cssUrlTokens, decodeCssUrl, rewriteCssUrlReferences } from './css-url-escapes.js';
+
 /**
  * Rendered-source evidence on an `<img>` inside an art-directed `<picture>`:
  * the file the browser rendered (`currentSrc`) at the viewport this document
@@ -143,7 +145,12 @@ function splitImageSetLayers( value: string ): string[] {
 	let layer = '';
 	let open = 0;
 	let quote = '';
-	for ( const character of value ) {
+	for ( let offset = 0; offset < value.length; offset++ ) {
+		const character = value[ offset ];
+		if ( character === '\\' && offset + 1 < value.length ) {
+			layer += character + value[ ++offset ];
+			continue;
+		}
 		if ( quote ) {
 			layer += character;
 			if ( character === quote ) quote = '';
@@ -165,8 +172,10 @@ function splitImageSetLayers( value: string ): string[] {
 
 /** A URL token (quoted, url()-wrapped, or bare) out of one image-set layer. */
 function imageSetLayerUrl( layer: string ): string | undefined {
-	const layerMatch = /^\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]+))\s*\)|([^\s,('"]+))/i.exec( layer );
-	const url = layerMatch?.[ 1 ] ?? layerMatch?.[ 2 ] ?? layerMatch?.[ 3 ] ?? layerMatch?.[ 4 ] ?? layerMatch?.[ 5 ] ?? layerMatch?.[ 6 ];
+	const value = layer.trimStart();
+	const layerMatch = /^(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^\s,('"]+))/.exec( value );
+	const raw = layerMatch?.[ 1 ] ?? layerMatch?.[ 2 ] ?? layerMatch?.[ 3 ];
+	const url = /^url\(/i.test( value ) ? cssUrlTokens( value ).next().value?.url : raw && decodeCssUrl( raw );
 	return url && ! /^(?:blob|data):/i.test( url ) ? url : undefined;
 }
 
@@ -179,6 +188,7 @@ export function imageSetSites( content: string ): ImageSetSite[] {
 		let end = openParen;
 		for ( let offset = openParen; offset < content.length; offset++ ) {
 			const character = content[ offset ];
+			if ( character === '\\' ) { offset++; continue; }
 			if ( quote ) {
 				if ( character === quote ) quote = '';
 			} else if ( character === '"' || character === "'" ) quote = character;
@@ -221,26 +231,6 @@ export function stripImageSetCandidates( content: string, drop: ( url: string ) 
 		offset = site.end;
 	}
 	return result + content.slice( offset );
-}
-
-/** CSS URLs use their own delimiters. In quoted values parentheses belong to
- * the URL; capture-state JSON may backslash-escape and HTML-encode the quotes. */
-export function rewriteCssUrlReferences(
-	content: string,
-	replaceUrl: ( url: string ) => string,
-	replaceOther: ( content: string ) => string = text => text
-): string {
-	const urls = /\burl\(\s*(?:(\\?(?:&quot;|&#34;|&#x22;|&apos;|&#39;|&#x27;|["']))([\s\S]*?)\1|([^\s)'"]+))\s*\)/gi;
-	let result = '';
-	let offset = 0;
-	for ( const match of content.matchAll( urls ) ) {
-		result += replaceOther( content.slice( offset, match.index ) );
-		const value = match[ 2 ] ?? match[ 3 ];
-		const start = match[ 0 ].length - match[ 0 ].match( /\s*\)$/ )![ 0 ].length - ( match[ 1 ]?.length ?? 0 ) - value.length;
-		result += match[ 0 ].slice( 0, start ) + replaceUrl( value ) + match[ 0 ].slice( start + value.length );
-		offset = match.index! + match[ 0 ].length;
-	}
-	return result + replaceOther( content.slice( offset ) );
 }
 
 /** Protect resource attribute URL tokens from a general HTML/CSS/script replacement
