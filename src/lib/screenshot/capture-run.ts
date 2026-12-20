@@ -34,6 +34,7 @@ import type { ScreenshotResult } from './types.js';
 import type { ViewportClassMemo } from './viewport-class-states.js';
 import { summarizeRouteDecisions } from './device-mode.js';
 import { summarizeSharedChrome } from './chrome-reuse.js';
+import { reserveInPlaceViewRoutes } from './in-place-views.js';
 
 /** The entrypoint's rendered desktop document, as successor ordering reads it. */
 export type RenderedDocument = { html: string; url: string; baseUrl: string };
@@ -151,6 +152,7 @@ export async function openCaptureRun( config: ScreenshotPhaseConfig, profiles: S
 	const lifecycle = new RouteLifecycle( routeDeadlineMs, inventory.routeBudget, run.server, inventory.entrypoint );
 	const artifacts = await openCaptureArtifacts( config, inventory );
 	const browser = await CaptureBrowser.launch( run.server, () => lifecycle.stopping() );
+	reserveInPlaceViewRoutes( inventory.urls );
 	return {
 		config, startTime, profiles, inventory, lifecycle, browser, admission, referenceRoutes, artifacts,
 		queue: new RouteQueue( inventory.urls, inventory.frontier, source.routeScope ),

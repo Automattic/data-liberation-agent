@@ -32,6 +32,7 @@ import type { MissingRoute } from './capture-usability.js';
 import type { RouteDiagnostic } from './capture-export-routes.js';
 import type { RouteLimit } from './route-budget.js';
 import { sourceRequestContext, SourceRequestGovernors } from './source-request-governor.js';
+import { withInPlaceViews } from './screenshot/in-place-views.js';
 import { assertEntrypointHasContent } from './source-content.js';
 import { runBrowserPass } from './capture/browser-pass.js';
 import { captureRunConfig, type CaptureRunConfig } from './capture/config.js';
@@ -324,7 +325,7 @@ export async function captureWebsite(
 	normalizeTrustedOrigins( options.trustedOrigins );
 	const governors = new SourceRequestGovernors();
 	return sourceRequestContext.run(governors, async () => {
-		try { return await runWithTrustedOrigins( options.trustedOrigins, () => runCaptureWebsite( options, dependencies, governors ) ); }
+		try { return await runWithTrustedOrigins( options.trustedOrigins, () => withInPlaceViews( () => runCaptureWebsite( options, dependencies, governors ) ) ); }
 		finally {
 			const attribution = governors.attribution();
 			process.stderr.write(`[source-requests] ${JSON.stringify(governors.stats())} attribution=${JSON.stringify(attribution.origins.map(({ origin, totals }) => ({ origin, totals })))}\n`);

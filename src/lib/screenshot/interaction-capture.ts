@@ -18,6 +18,7 @@ import { randomUUID } from 'node:crypto';
 import { PORTABLE_WIDGET_OWNERSHIP_SOURCE } from './portable-widget-ownership.js';
 import type { CapturedGallery } from './gallery-capture.js';
 import { settleDocument } from './page-helpers.js';
+import { inPlaceViewProbe, MAIN_REGION_SELECTOR } from './in-place-views.js';
 import { DIALOG_CONTENT_MOUNT_MS, waitForDialogContent } from './chrome-hydration.js';
 import { sweepSourceCleanup } from '../source-cleanup.js';
 import { rootClasses, rootClassDelta, rootClassesRestored, type CapturedRootClassState } from './root-class-state.js';
@@ -51,7 +52,7 @@ export interface CapturedRouteNavigation {
 /** Observe the result of clicking visible navigation buttons, never infer a route from a label. */
 export async function captureRouteNavigation( page: Page, sourceUrl: string, options: { skip?: string } = {} ): Promise< CapturedRouteNavigation[] > {
 	await ensurePageHelpers(page);
-	const candidates = await page.evaluate( ( { limit, skip, runtimeRoots }: { limit: number; skip?: string; runtimeRoots: string } ) => {
+	const candidates = await page.evaluate( ( { limit, skip, runtimeRoots, mainSelector }: { limit: number; skip?: string; runtimeRoots: string; mainSelector: string } ) => {
 		const runtimeOwned = new Function( 'return (' + runtimeRoots + ')' )() as (element: Element) => boolean;
 		return Array.from( document.querySelectorAll< HTMLButtonElement >( 'header button,[role="banner"] button,nav button,[role="navigation"] button' ) )
 			.filter( button => {
@@ -66,19 +67,25 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 			} ).slice( 0, limit ).map( button => {
 				return {
 					selector: window.__dlaPage.selectorPath(button, { stop: document.body, prefix: 'body > ' }),
+					inMain: Boolean( button.closest( mainSelector ) ),
 					...( button.id ? { id: button.id } : {} ),
 					label: ( button.getAttribute( 'aria-label' ) || button.textContent || '' ).replace( /\s+/g, ' ' ).trim(),
 					siblings: Array.from( button.parentElement?.children ?? [] ).filter( child => child.tagName === 'BUTTON' )
 						.map( child => ( child.getAttribute( 'aria-label' ) || child.textContent || '' ).replace( /\s+/g, ' ' ).trim() ),
 				};
 			} );
-	}, { limit: MAX_ROUTE_CONTROLS, skip: options.skip, runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE } );
+	}, { limit: MAX_ROUTE_CONTROLS, skip: options.skip, runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE, mainSelector: MAIN_REGION_SELECTOR } );
 	const original = new URL( sourceUrl );
 	const routes: CapturedRouteNavigation[] = [];
+	// Same-URL clicks that replace the main region reach in-place views.
+	const views = candidates.some( candidate => ! candidate.inMain ) ? await inPlaceViewProbe( page, sourceUrl ) : undefined;
+	const unmoved: typeof candidates = [];
+	const observed = ( { inMain: _inMain, ...candidate }: typeof candidates[ number ], url: string ) => routes.push( { ...candidate, url } );
 	for ( const candidate of candidates ) {
 		if ( ! candidate.label || page.url() !== sourceUrl ) break;
 		try {
 			await markRestingSurfaces( page );
+			await views?.mark();
 			await page.locator( candidate.selector ).click( { timeout: 1_000 } );
 			await page.waitForFunction( ( before: string ) => location.href !== before, sourceUrl, { timeout: 500 } ).catch( orElse( undefined ) );
 			const after = new URL( page.url() );
@@ -87,9 +94,14 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 				// it for the next candidate (or for initial-dialog capture); stop
 				// probing a page it cannot restore.
 				if ( ! await closeOpenedSurfaces( page, candidate.selector ) ) break;
+				if ( after.origin !== original.origin || ! views || candidate.inMain ) continue;
+				await settleDocument( page, 'in-place-view', { quietMs: 200, timeoutMs: 1_000 } ).catch( orElse( undefined ) );
+				const view = await views.observe( candidate.label, candidate.selector );
+				if ( view ) observed( candidate, view );
+				else unmoved.push( candidate );
 				continue;
 			}
-			routes.push( { ...candidate, url: after.href } );
+			observed( candidate, after.href );
 			await page.evaluate( () => history.back() );
 			await page.waitForURL( sourceUrl, { timeout: 1_000 } );
 			// A router may replace its navigation nodes on back; do not apply stale selectors.
@@ -97,6 +109,18 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 		} catch {
 			if ( page.url() !== sourceUrl ) break;
 		}
+	}
+	if ( views && ! views.resting() ) {
+		// A button that did nothing from the resting view may lead back to it.
+		for ( const candidate of unmoved ) {
+			await views.mark();
+			await page.locator( candidate.selector ).click( { timeout: 1_000 } ).catch( orElse( undefined ) );
+			await settleDocument( page, 'in-place-view', { quietMs: 200, timeoutMs: 1_000 } ).catch( orElse( undefined ) );
+			const view = await views.observe( candidate.label, candidate.selector );
+			if ( view ) observed( candidate, view );
+			if ( views.resting() ) break;
+		}
+		if ( ! views.resting() ) await views.restoreMarkup();
 	}
 	return routes;
 }
