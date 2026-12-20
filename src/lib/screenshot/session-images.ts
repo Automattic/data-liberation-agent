@@ -38,10 +38,10 @@ export async function preserveSessionImages(
 	const images = await page.evaluate(
 		async ( { marker, maxBytes } ) => {
 			const isSessionUrl = ( value: string | null | undefined ) => /^blob:/i.test( value?.trim() ?? '' );
-			const asDataUrl = ( blob: Blob ) => new Promise< string >( ( done, fail ) => {
+			const asDataUrl = ( blob: Blob ) => new Promise< string >( ( done ) => {
 				const reader = new FileReader();
 				reader.onload = () => done( String( reader.result ) );
-				reader.onerror = () => fail( reader.error );
+				reader.onerror = () => done( '' );
 				reader.readAsDataURL( blob );
 			} );
 			const read = async ( image: HTMLImageElement, url: string ): Promise< string > => {
