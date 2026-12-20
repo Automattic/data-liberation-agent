@@ -39,6 +39,7 @@ import { removeRuntimeWidgets } from './runtime-widgets.js';
 import { alignSourceMotion, PaintRotation, type PaintReading, readPaintedTokens, recordSourceMotion, type RouteMotionEvidence } from './motion-hold.js';
 import { analyzePage } from './site-analysis.js';
 import { preserveStreamedVideoPosters } from './streamed-video.js';
+import { preserveSessionImages } from './session-images.js';
 import { captureViewportClassStates, viewportClassSweepBudgetMs, type ViewportClassMemo } from './viewport-class-states.js';
 import { collectImageRenditionFacts } from './image-rendition-facts.js';
 import { loadingSlotPaths } from '../loading-region-recovery.js';
@@ -371,6 +372,7 @@ export function baselineSteps(
 					throw new Error( `Access-gate placeholder for ${ url } is missing at serialization; refusing to ship the shell's own content under the route` ); // failure-class: representability:route
 				}
 				await preserveStreamedVideoPosters( page, resourceStore, url ).catch ( orElse( undefined ) );
+				await preserveSessionImages( page, resourceStore, url ).catch ( orElse( undefined ) );
 				args.diagnostics?.push( ...await restoreRuntimeEmoji() );
 				if ( args.beforeSerialize ) await args.beforeSerialize( page, { url, viewport: viewport.id, serverHtml } ).catch( orElse( undefined ) );
 				// Consent managers can mount (or remount) after the load-time checks.
