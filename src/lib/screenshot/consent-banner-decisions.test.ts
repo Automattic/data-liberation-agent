@@ -9,6 +9,7 @@ import {
 	consentSurface,
 	paintsConsentBox,
 } from './consent-banner-decisions.js';
+import { mergeConsentLayouts } from '../consent-banner-layout.js';
 
 const TRANSPARENT = { backgroundColor: 'rgba(0, 0, 0, 0)', borderStyle: 'none', borderWidth: '0px', boxShadow: 'none' };
 
@@ -191,7 +192,7 @@ describe( 'consentBannerFromFacts', () => {
 				prose: box( 544, 330, 352, 100 ),
 			} ),
 			expected: { position: 'center', presentation: expect.objectContaining( { span: 'inset', gap: '12px', box_shadow: 'rgb(0, 0, 0) 0px 2px 8px 0px' } ) },
-			layout: { direction: 'column', button_align: 'stretch', border_radius: '9px', span: 'inset', inline: 'center', width: 400 },
+			layout: { direction: 'column', button_align: 'stretch', border_radius: '9px', span: 'inset', inline: 'center', width: 400, inline_offset: 520 },
 		},
 	] )( '$name', ( { geometry, expected, layout } ) => {
 		const elements = [ root(), prose( 50 ), button( 'Accept all' ) ];
@@ -201,5 +202,34 @@ describe( 'consentBannerFromFacts', () => {
 		expect( banner ).toMatchObject( { schema: 'static-site-importer/consent-banner/v1', text: 'We use cookies.', accept_label: 'Accept all', source_selector: 'div#cookie', ...expected } );
 		expect( banner.presentation!.layout![ 0 ] ).toMatchObject( layout );
 		expect( consentGeometryRequest( elements, controls, chosen ) ).toMatchObject( { surface: 0, accept: 2, typography: 1, content: 0, prose: 1, title: null, policy: null } );
+	} );
+	// Observations at several viewports, merged the way capture merges them.
+	const mergedLayouts = ( panels: Array< { viewport: number; left: number; width: number } > ) => {
+		const elements = [ root(), prose( 50 ), button( 'Accept all' ) ];
+		const controls = chooseConsentControls( elements, PAGE )!;
+		const chosen = chooseConsentProse( elements, controls );
+		return mergeConsentLayouts( panels.flatMap( ( { viewport, left, width } ) => consentBannerFromFacts( {
+			elements, controls, prose: chosen, text: 'We use cookies.', viewportWidth: viewport, selector: 'div#cookie',
+			geometry: geometry( {
+				viewport,
+				surface: { ...geometry().surface, box: box( left, 800, width, 80 ) },
+				content: { ...geometry().content, box: box( left, 800, width, 80 ) },
+				button: { ...geometry().button, box: box( left + width - 140, 820, 100, 40 ) },
+				prose: box( left + 24, 820, width - 200, 40 ),
+			} ),
+		} ).presentation!.layout! ) );
+	};
+	it( 'keeps the side gap of a centred inset panel whose width follows the viewport', () => {
+		// `position:fixed; left:20px; right:20px`.
+		const layouts = mergedLayouts( [ 768, 1024, 1440 ].map( viewport => ( { viewport, left: 20, width: viewport - 40 } ) ) );
+		expect( layouts ).toHaveLength( 1 );
+		expect( layouts[ 0 ] ).toMatchObject( { span: 'inset', inline: 'center', inline_offset: 20 } );
+		expect( layouts[ 0 ] ).not.toHaveProperty( 'width' );
+	} );
+	it( 'keeps the width of a fixed-width centred panel but not its growing side gap', () => {
+		const layouts = mergedLayouts( [ 768, 1024, 1440 ].map( viewport => ( { viewport, left: ( viewport - 400 ) / 2, width: 400 } ) ) );
+		expect( layouts ).toHaveLength( 1 );
+		expect( layouts[ 0 ] ).toMatchObject( { span: 'inset', inline: 'center', width: 400 } );
+		expect( layouts[ 0 ] ).not.toHaveProperty( 'inline_offset' );
 	} );
 } );

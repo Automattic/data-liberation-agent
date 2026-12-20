@@ -252,7 +252,8 @@ export function consentBannerFromFacts( input: ConsentBannerInput ): ConsentBann
 				...edgeOffset,
 				...( /[1-9]/.test( style.borderRadius! ) ? { border_radius: roundedPadding( style.borderRadius! ) } : {} ),
 				...( full ? { span: 'full' as const } : { span: 'inset' as const, inline, width: Math.round( bounds.width ),
-					...( inline === 'center' ? {} : { inline_offset: Math.max( 0, Math.round( inline === 'start' ? startGap : endGap ) ) } ) } ),
+					// A centred panel records its (equal) side gap: a fluid panel keeps it once the merge drops its width.
+					inline_offset: Math.max( 0, Math.round( inline === 'center' ? ( startGap + endGap ) / 2 : inline === 'start' ? startGap : endGap ) ) } ),
 			} ],
 			...( Object.keys( buttonPresentation ).length ? { button: buttonPresentation } : {} ),
 		},
