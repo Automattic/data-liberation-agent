@@ -47,7 +47,8 @@ import {
  * analysis when that pair is rendered, or one analysis of the portable pair
  * when that different pair is what ships. A pair neither the structural
  * signature nor stable ids reconcile is reconciled by node correspondence on
- * the portable pair that ships (#1034 point 5).
+ * the portable pair that ships (#1034 point 5). Inline cascade conflicts
+ * force dual output only for styles with surplus occurrences in a capture.
  *
  * A raw collapse is rendered from that same raw analysis. A raw structural dual
  * is assembled from the already-normalized portable pair, and that emitted
@@ -331,10 +332,26 @@ function requiresNativeInlineCascade( desktopHtml: string, mobileHtml: string ):
 	const desktop = ownDocument( desktopHtml );
 	const mobile = ownDocument( mobileHtml );
 	for ( const $ of [ desktop, mobile ] ) $( RUNTIME_OWNER_SELECTOR ).empty();
-	const inlineStyles = ( $: cheerio.CheerioAPI ) => $( 'body [style],body[style]' )
-		.map( ( _, element ) => $( element ).attr( 'style' ) ?? '' ).get();
-	if ( JSON.stringify( inlineStyles( desktop ) ) === JSON.stringify( inlineStyles( mobile ) ) ) return false;
-	for ( const [ html, $ ] of [ [ desktopHtml, desktop ], [ mobileHtml, mobile ] ] as const ) {
+	const inlineStyles = ( $: cheerio.CheerioAPI ) => {
+		const byStyle = new Map< string, Element[] >();
+		for ( const element of $( 'body [style],body[style]' ).toArray() ) {
+			const style = element.attribs.style;
+			const group = byStyle.get( style );
+			if ( group ) group.push( element );
+			else byStyle.set( style, [ element ] );
+		}
+		return byStyle;
+	};
+	const desktopStyles = inlineStyles( desktop );
+	const mobileStyles = inlineStyles( mobile );
+	for ( const [ html, $, styles, otherStyles ] of [
+		[ desktopHtml, desktop, desktopStyles, mobileStyles ],
+		[ mobileHtml, mobile, mobileStyles, desktopStyles ],
+	] as const ) {
+		// A surplus style may be relocated. Check all its occurrences because
+		// the counts alone cannot tell which one lacks a counterpart.
+		const candidates = [ ...styles ].filter( ( [ style, elements ] ) => elements.length > ( otherStyles.get( style )?.length ?? 0 ) );
+		if ( ! candidates.length ) continue;
 		const rules: Array<{ selector: string; properties: Set<string> }> = [];
 		for ( const block of styleBlocks( html ) ) {
 			try {
@@ -345,14 +362,13 @@ function requiresNativeInlineCascade( desktopHtml: string, mobileHtml: string ):
 				} );
 			} catch { /* Invalid CSS cannot establish a matching cascade rule. */ }
 		}
-		for ( const element of $( 'body [style],body[style]' ).toArray() ) {
-			const node = $( element );
-			const normalProperties = inlineDeclarations( node.attr( 'style' ) ?? '' )
+		for ( const [ style, elements ] of candidates ) {
+			const normalProperties = inlineDeclarations( style )
 				.filter( declaration => ! /!\s*important\s*$/i.test( declaration ) )
 				.map( declaration => declaration.slice( 0, declaration.indexOf( ':' ) ).trim().toLowerCase() );
 			for ( const rule of rules ) {
 				if ( ! normalProperties.some( property => [ ...rule.properties ].some( important => cascadePropertiesOverlap( property, important ) ) ) ) continue;
-				try { if ( node.is( rule.selector ) ) return true; } catch { /* Pseudo-elements do not style the element's inline box. */ }
+				try { if ( elements.some( element => $( element ).is( rule.selector ) ) ) return true; } catch { /* Pseudo-elements do not style the element's inline box. */ }
 			}
 		}
 	}

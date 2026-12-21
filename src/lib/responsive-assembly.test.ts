@@ -721,6 +721,15 @@ describe( 'assembleResponsiveCapture', () => {
 		} );
 	} );
 
+	it( 'collapses when an unchanged inline style conflicts with authored important CSS', () => {
+		const css = '<style>.post a[imageanchor="1"]{margin-left:0!important}</style>';
+		const post = '<main class="post"><a imageanchor="1" style="margin-left:1em">Post image</a></main>';
+		const desktop = page( `${ post }<iframe style="display:none"></iframe>`, css );
+		const mobile = page( post, css );
+		const result = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+		expect( result.hasMobileDocument ).toBe( false );
+	} );
+
 	it.each( [
 		{ name: 'padding shorthand', important: 'padding:6px!important', desktop: 'padding-top:40px', mobile: 'padding-top:80px', padding: '6px', display: 'block' },
 		{ name: 'all reset', important: 'all:initial!important', desktop: 'display:block;width:220px;padding:40px', mobile: 'display:block;width:160px;padding:80px', padding: '0px', display: 'inline' },
