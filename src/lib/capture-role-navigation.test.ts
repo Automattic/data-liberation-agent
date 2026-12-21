@@ -2,6 +2,7 @@ import { resolveInteractionComponents, type ComponentPage } from './captured-int
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
+import * as cheerio from 'cheerio';
 import { expect } from 'vitest';
 import { it } from '../../test/browser.js';
 import { captureWebsite } from '../index.js';
@@ -91,6 +92,52 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('exports owned listbox semant
 		expect(await page.locator('#region-popper').count()).toBe(1);
 	} finally {
 
+		rmSync(root, { recursive: true, force: true });
+	}
+}, 180_000);
+
+// Reduced Canva nav (#2673): router-driven menu anchors carry an empty href,
+// so /about is reachable only by observing the click, like a header button.
+const emptyHrefNav = `<!doctype html><title>Shop</title>
+<nav><ul><li><a role="menuitem" href="">Home</a></li><li><a role="menuitem" href="">About us</a></li></ul></nav>
+<main></main>
+<script>
+document.querySelectorAll('nav a').forEach(a => a.addEventListener('click', e => { e.preventDefault(); history.pushState(null, '', a.textContent === 'About us' ? '/about' : '/'); render(); }));
+function render(){ document.querySelector('main').innerHTML = location.pathname === '/about' ? '<h1>About us</h1><p>Our story</p>' : '<h1>Products</h1>'; }
+render();
+</script>`;
+
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('captures and links the destination of a router-driven nav anchor with an empty href', async ({ serve }) => {
+	const parent = join(process.cwd(), '.tmp-test');
+	mkdirSync(parent, { recursive: true });
+	const root = mkdtempSync(join(parent, 'empty-href-navigation-'));
+	const { server } = await serve((request, response) => {
+		if (request.url?.includes('liberation-absent-')) {response.writeHead(404); response.end(); return;}
+		if (request.url === '/robots.txt') { response.end(''); return; }
+		if (request.url?.includes('sitemap')) { response.statusCode = 404; response.end(); return; }
+		response.setHeader('Content-Type', 'text/html');
+		response.end(emptyHrefNav);
+	});
+	const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
+	try {
+		const result = await captureWebsite({ url, outputDir: root, captureImages: false, trustedOrigins: [url], learnFluid: false }, {
+			findAdapter: () => ({ id: 'neutral-surfaces', detect: () => true, discover: async () => ({ urls: [{ url }] }) }),
+		});
+		expect(result.summary.routesFailed).toBe(0);
+		const receipt = JSON.parse(readFileSync(result.captureReceiptPath, 'utf8')) as { routes: Array<{ url: string }> };
+		expect(receipt.routes.map(route => route.url)).toContain(`${url}about`);
+		const evidence = JSON.parse(readFileSync(join(root, 'interaction-states.json'), 'utf8')) as { pages: Array<{ sourceUrl: string; routeNavigation?: Array<{ label: string; url: string }> }> };
+		expect(evidence.pages.find(page => page.sourceUrl === url)?.routeNavigation?.find(route => route.label === 'About us')?.url).toBe(`${url}about`);
+		const copyRoot = join(root, 'website');
+		expect(existsSync(join(copyRoot, 'about', 'index.html'))).toBe(true);
+		const $ = cheerio.load(readResolvedPage(copyRoot, join(copyRoot, 'index.html')));
+		const about = $('nav a').filter((_, element) => $(element).text().trim() === 'About us');
+		expect(about.length).toBeGreaterThan(0);
+		about.each((_, element) => {
+			expect($(element).attr('role')).toBe('menuitem');
+			expect(new URL($(element).attr('href') ?? '', url).pathname).toBe('/about/index.html');
+		});
+	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
 }, 180_000);

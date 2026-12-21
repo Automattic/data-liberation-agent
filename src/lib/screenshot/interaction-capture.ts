@@ -49,44 +49,76 @@ export interface CapturedRouteNavigation {
 	url: string;
 }
 
-/** Observe the result of clicking visible navigation buttons, never infer a route from a label. */
+/**
+ * Observe the result of clicking visible navigation controls, never infer a route from a label.
+ * Header/nav buttons are probed first; header/nav anchors whose href names no
+ * other document (missing, empty, or the current document without a fragment)
+ * are router-driven controls too (#2673) and fill the remaining budget under
+ * the same exclusions. A button's sibling group is the button labels in its
+ * parent; an anchor's is every anchor label in its nearest list or navigation
+ * container (`ROUTE_ANCHOR_GROUP`), since menu anchors sit in separate `<li>`s.
+ * An anchor click's default action can only reload this document, so it is
+ * prevented after the page's own handlers ran (`clickRouteControl`).
+ */
 export async function captureRouteNavigation( page: Page, sourceUrl: string, options: { skip?: string } = {} ): Promise< CapturedRouteNavigation[] > {
 	await ensurePageHelpers(page);
-	const candidates = await page.evaluate( ( { limit, skip, runtimeRoots, mainSelector }: { limit: number; skip?: string; runtimeRoots: string; mainSelector: string } ) => {
+	const candidates = await page.evaluate( ( { limit, skip, runtimeRoots, mainSelector, group }: { limit: number; skip?: string; runtimeRoots: string; mainSelector: string; group: string } ) => {
 		const runtimeOwned = new Function( 'return (' + runtimeRoots + ')' )() as (element: Element) => boolean;
-		return Array.from( document.querySelectorAll< HTMLButtonElement >( 'header button,[role="banner"] button,nav button,[role="navigation"] button' ) )
-			.filter( button => {
-				if ( runtimeOwned( button ) || skip && button.matches( skip ) ) return false;
-				const rect = button.getBoundingClientRect();
-				const style = getComputedStyle( button );
-				return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight &&
-					style.display !== 'none' && style.visibility !== 'hidden' && ! button.disabled &&
-					! button.closest( 'form,a,[hidden],[inert]' ) &&
-					! button.matches( '[aria-haspopup],[aria-expanded],[aria-controls],[role="tab"],[aria-pressed]' ) &&
-					! button.querySelector( 'a' );
-			} ).slice( 0, limit ).map( button => {
+		const name = ( element: Element ) => ( element.getAttribute( 'aria-label' ) || element.textContent || '' ).replace( /\s+/g, ' ' ).trim();
+		const probeable = ( control: HTMLElement ) => {
+			if ( runtimeOwned( control ) || skip && control.matches( skip ) ) return false;
+			const rect = control.getBoundingClientRect();
+			const style = getComputedStyle( control );
+			return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < innerHeight &&
+				style.display !== 'none' && style.visibility !== 'hidden' &&
+				! control.matches( '[aria-haspopup],[aria-expanded],[aria-controls],[role="tab"],[aria-pressed]' );
+		};
+		const buttons = Array.from( document.querySelectorAll< HTMLButtonElement >( 'header button,[role="banner"] button,nav button,[role="navigation"] button' ) )
+			.filter( button => probeable( button ) && ! button.disabled && ! button.closest( 'form,a,[hidden],[inert]' ) && ! button.querySelector( 'a' ) )
+			.slice( 0, limit ).map( button => {
 				return {
 					selector: window.__dlaPage.selectorPath(button, { stop: document.body, prefix: 'body > ' }),
 					inMain: Boolean( button.closest( mainSelector ) ),
 					...( button.id ? { id: button.id } : {} ),
-					label: ( button.getAttribute( 'aria-label' ) || button.textContent || '' ).replace( /\s+/g, ' ' ).trim(),
-					siblings: Array.from( button.parentElement?.children ?? [] ).filter( child => child.tagName === 'BUTTON' )
-						.map( child => ( child.getAttribute( 'aria-label' ) || child.textContent || '' ).replace( /\s+/g, ' ' ).trim() ),
+					label: name( button ),
+					siblings: Array.from( button.parentElement?.children ?? [] ).filter( child => child.tagName === 'BUTTON' ).map( name ),
 				};
 			} );
-	}, { limit: MAX_ROUTE_CONTROLS, skip: options.skip, runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE, mainSelector: MAIN_REGION_SELECTOR } );
+		const current = location.href.replace( /#.*$/, '' );
+		const namesNoOtherDocument = ( href: string | null ) => {
+			if ( href === null || ! href.trim() ) return true;
+			try {
+				const target = new URL( href, document.baseURI );
+				return ! target.hash && ! href.includes( '#' ) && target.href === current;
+			} catch {
+				return false;
+			}
+		};
+		const anchors = Array.from( document.querySelectorAll< HTMLAnchorElement >( 'header a,[role="banner"] a,nav a,[role="navigation"] a' ) )
+			.filter( anchor => namesNoOtherDocument( anchor.getAttribute( 'href' ) ) && probeable( anchor ) && name( anchor ) &&
+				! anchor.closest( '[hidden],[inert]' ) && ! anchor.parentElement?.closest( 'form,a' ) && ! anchor.querySelector( 'a,button' ) )
+			.slice( 0, Math.max( 0, limit - buttons.length ) ).map( anchor => ( {
+				selector: window.__dlaPage.selectorPath(anchor, { stop: document.body, prefix: 'body > ' }),
+				inMain: Boolean( anchor.closest( mainSelector ) ),
+				...( anchor.id ? { id: anchor.id } : {} ),
+				label: name( anchor ),
+				siblings: Array.from( anchor.parentElement?.closest( group )?.querySelectorAll( 'a' ) ?? [] ).map( name ),
+				anchor: true as const,
+			} ) );
+		return [ ...buttons, ...anchors ] as Array< typeof buttons[ number ] & { anchor?: true } >;
+	}, { limit: MAX_ROUTE_CONTROLS, skip: options.skip, runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE, mainSelector: MAIN_REGION_SELECTOR, group: ROUTE_ANCHOR_GROUP } );
 	const original = new URL( sourceUrl );
 	const routes: CapturedRouteNavigation[] = [];
 	// Same-URL clicks that replace the main region reach in-place views.
 	const views = candidates.some( candidate => ! candidate.inMain ) ? await inPlaceViewProbe( page, sourceUrl ) : undefined;
 	const unmoved: typeof candidates = [];
-	const observed = ( { inMain: _inMain, ...candidate }: typeof candidates[ number ], url: string ) => routes.push( { ...candidate, url } );
+	const observed = ( { inMain: _inMain, anchor: _anchor, ...candidate }: typeof candidates[ number ], url: string ) => routes.push( { ...candidate, url } );
 	for ( const candidate of candidates ) {
 		if ( ! candidate.label || page.url() !== sourceUrl ) break;
 		try {
 			await markRestingSurfaces( page );
 			await views?.mark();
-			await page.locator( candidate.selector ).click( { timeout: 1_000 } );
+			await clickRouteControl( page, candidate.selector, candidate.anchor );
 			await page.waitForFunction( ( before: string ) => location.href !== before, sourceUrl, { timeout: 500 } ).catch( orElse( undefined ) );
 			const after = new URL( page.url() );
 			if ( after.origin !== original.origin || after.href === original.href || after.pathname === original.pathname && after.search === original.search ) {
@@ -114,7 +146,7 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 		// A button that did nothing from the resting view may lead back to it.
 		for ( const candidate of unmoved ) {
 			await views.mark();
-			await page.locator( candidate.selector ).click( { timeout: 1_000 } ).catch( orElse( undefined ) );
+			await clickRouteControl( page, candidate.selector, candidate.anchor ).catch( orElse( undefined ) );
 			await settleDocument( page, 'in-place-view', { quietMs: 200, timeoutMs: 1_000 } ).catch( orElse( undefined ) );
 			const view = await views.observe( candidate.label, candidate.selector );
 			if ( view ) observed( candidate, view );
@@ -123,6 +155,33 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 		if ( ! views.resting() ) await views.restoreMarkup();
 	}
 	return routes;
+}
+
+/** The container whose anchor labels identify a route anchor's sibling group, at capture and at export. */
+export const ROUTE_ANCHOR_GROUP = 'ul,ol,[role="menu"],[role="menubar"],nav,[role="navigation"],header,[role="banner"]';
+
+/**
+ * Click a route candidate. For an anchor, a window bubble-phase click listener
+ * prevents the default action meanwhile: by then the router's own handlers have
+ * run, and the default could only reload the current document and discard the
+ * prepared page.
+ */
+async function clickRouteControl( page: Page, selector: string, anchor: true | undefined ): Promise< void > {
+	if ( ! anchor ) return page.locator( selector ).click( { timeout: 1_000 } );
+	const guard = ( on: boolean ) => page.evaluate( install => {
+		const holder = globalThis as typeof globalThis & { __dlaRouteProbeGuard?: ( event: Event ) => void };
+		if ( holder.__dlaRouteProbeGuard ) removeEventListener( 'click', holder.__dlaRouteProbeGuard );
+		holder.__dlaRouteProbeGuard = undefined;
+		if ( ! install ) return;
+		holder.__dlaRouteProbeGuard = event => event.preventDefault();
+		addEventListener( 'click', holder.__dlaRouteProbeGuard );
+	}, on ).catch( orElse( undefined ) );
+	await guard( true );
+	try {
+		await page.locator( selector ).click( { timeout: 1_000 } );
+	} finally {
+		await guard( false );
+	}
 }
 
 const OPENED_SURFACE_SELECTOR = 'dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]';

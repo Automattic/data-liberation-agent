@@ -8,7 +8,8 @@
  * inspected so export can name absent or external links. Same-site router
  * destinations the route-navigation probe observed (`interactions.routeNavigation`)
  * are candidates like anchors, so a page reached only through a header button
- * is admitted under the same scope, budget and template-sampling rules.
+ * or a router-driven nav anchor with an empty href is admitted under the same
+ * scope, budget and template-sampling rules.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -96,7 +97,8 @@ function collectLinkCandidates( run: CaptureRun, completedUrls: string[], render
 	for ( const url of completedUrls ) {
 		addServerLinks( url );
 		// A router destination the route-navigation probe observed is a link the
-		// page offers through a button: discovered exactly like an anchor.
+		// page offers through a button or an empty-href anchor: discovered exactly
+		// like an anchor.
 		const origin = new URL( url ).origin;
 		addAnchors( url, ( run.artifacts.manifest.getEntry( url )?.interactions?.routeNavigation ?? [] ).map( route => new URL( route.url ) ).filter( link => link.origin === origin ).map( link => ( link.hash = '', link.href ) ) );
 		for ( const html of savedDocuments( run, url ) ) {
