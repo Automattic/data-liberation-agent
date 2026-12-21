@@ -447,6 +447,37 @@ describe.skipIf( !!process.env.SKIP_BROWSER_TESTS || !existsSync( chromium.execu
 	}, 30_000 );
 } );
 
+it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'ships one document when the server rotates identity-matched siblings between device requests', async ( { serve } ) => {
+	const items = [ 'Amber', 'Birch', 'Cedar', 'Dogwood' ];
+	let requests = 0;
+	const { origin } = await serve( ( request, response ) => {
+		if ( request.url !== '/' ) { response.writeHead( 404 ).end(); return; }
+		const offset = requests++ % items.length;
+		const list = [ ...items.slice( offset ), ...items.slice( 0, offset ) ];
+		response.writeHead( 200, { 'content-type': 'text/html; charset=utf-8' } ).end( `<!doctype html><html><head><title>Field notes</title><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><main><h1>Field notes</h1><ul>${ list.map( item => `<li id="note-${ item.toLowerCase() }"><h2>${ item }</h2></li>` ).join( '' ) }</ul></main></body></html>` );
+	} );
+	mkdirSync( '.tmp-test', { recursive: true } );
+	const outputDir = mkdtempSync( join( '.tmp-test', 'device-list-order-' ) );
+	const url = `${ origin }/`;
+	try {
+		await captureScreenshots( { urls: [ url ], primaryUrl: url, outputDir, concurrency: 1, settleMs: 50, learnFluid: false, deviceMode: 'dual', captureImages: false } );
+		const manifest = JSON.parse( readFileSync( join( outputDir, 'screenshots', 'manifest.json' ), 'utf8' ) ) as { entries: Record< string, ManifestEntry > };
+		const entry = manifest.entries[ url ]!;
+		const itemOrder = ( html: string ) => [ ...html.matchAll( /<h2\b[^>]*>([^<]+)<\/h2>/g ) ].map( match => match[ 1 ] );
+		const desktop = itemOrder( readFileSync( join( outputDir, entry.html! ), 'utf8' ) );
+		const phone = itemOrder( readFileSync( join( outputDir, entry.mobileHtml! ), 'utf8' ) );
+		expect( desktop ).not.toEqual( phone );
+		expect( [ ...desktop ].sort() ).toEqual( items );
+		expect( [ ...phone ].sort() ).toEqual( items );
+		const receiptPath = exportWebsiteCapture( { outputDir, sourceUrl: url, platform: 'generic', summary: {}, failures: [] } );
+		const receipt = JSON.parse( readFileSync( receiptPath, 'utf8' ) );
+		expect( receipt.routes[ 0 ].responsiveVariants ).toMatchObject( { variants: 1, outcome: 'collapsed-identity-subset' } );
+		expect( itemOrder( readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' ) ) ).toEqual( desktop );
+	} finally {
+		rmSync( outputDir, { recursive: true, force: true } );
+	}
+}, 60_000 );
+
 describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'device-mode capture', () => {
 	const parent = join( process.cwd(), '.tmp-test' );
 	const directories: string[] = [];
