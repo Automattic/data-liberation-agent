@@ -4,6 +4,7 @@ import { detection } from './detection.js';
 import { discover } from './discover.js';
 import { bloggerImageOriginal } from './media.js';
 import { rememberLoadedTabs, restoreLoadedTabs } from './overflow-tabs.js';
+import { dropLivePhoneRenditionLinks } from './phone-rendition.js';
 import { bloggerStructuredContent } from './template-content.js';
 import { providerCreditRules } from '../../lib/source-cleanup.js';
 
@@ -17,7 +18,8 @@ export const bloggerAdapter: PlatformAdapter = {
 		origin: new URL( sourceUrl ).origin,
 		pathPrefixes: [ '/' ],
 		// `m=0` ("View web version") serves the desktop document to every client;
-		// `m=1` stays distinct because it is the phone document.
+		// `m=1` stays distinct because it is the phone document. Its links are
+		// normalized before serialization (phone-rendition.ts).
 		ignoredQueryParams: [ 'updated-max', 'updated-min', 'max-results', 'start', 'by-date', 'reverse-paginate', 'm=0' ],
 	} ),
 	acquisition: bloggerAcquisition,
@@ -25,7 +27,12 @@ export const bloggerAdapter: PlatformAdapter = {
 	resolveImageOriginal: bloggerImageOriginal,
 	liberation: {
 		initScript: async page => { await page.addInitScript( rememberLoadedTabs ); },
-		beforeSerialize: restoreLoadedTabs,
+		beforeSerialize: async page => {
+			await restoreLoadedTabs( page );
+			// One tree serves both widths in the copy, so the phone document's
+			// links name the same pages as the desktop document's (#1095).
+			await dropLivePhoneRenditionLinks( page );
+		},
 		cleanupRules: [
 			// These hosted services require Blogger's runtime; surrounding comments stay.
 			{
