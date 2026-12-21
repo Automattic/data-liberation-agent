@@ -42,3 +42,17 @@ it('removes the Website Builder badge from an absolutely positioned footer canva
   expect(await page.locator('#wsb-element-text').boundingBox()).toEqual(before);
   expect(await page.locator('.footer').evaluate((element) => element.getBoundingClientRect().height)).toBe(102);
 });
+
+it('removes the "Powered by GoDaddy Airo" footer badge, keeping the owner copyright', async ({ newPage }) => {
+  const page = await newPage({ viewport: { width: 1280, height: 600 } });
+  await page.setContent(`<!doctype html><html><body><footer>
+    <p data-ux="FooterText" id="copyright">Copyright © 2025 Quadz Photo - All Rights Reserved.</p>
+    <p data-ux="FooterDetails" data-aid="FOOTER_POWERED_BY_AIRO_RENDERED"><span>Powered by </span></p>
+    <a rel="nofollow noopener" aria-label="GoDaddy Airo" data-ux="Link" target="_blank" data-aid="FOOTER_POWERED_BY_AIRO_RENDERED_LINK" href="https://www.null/websites/website-builder?isc=pwugc&amp;utm_source=wsb&amp;utm_medium=applications&amp;utm_campaign=en-us_corp_applications_base"><svg width="60" height="20"><rect width="60" height="20"></rect></svg></a>
+  </footer></body></html>`);
+  await applySourceCleanup(page, cleanupPolicy(godaddyWmAdapter.liberation?.cleanupRules));
+  expect(await page.locator('[data-aid^="FOOTER_POWERED_BY_AIRO"]').count()).toBe(0);
+  expect(await page.locator('a[aria-label="GoDaddy Airo"]').count()).toBe(0);
+  expect(await page.locator('footer').innerText()).not.toContain('Powered by');
+  expect(await page.locator('#copyright').innerText()).toBe('Copyright © 2025 Quadz Photo - All Rights Reserved.');
+});
