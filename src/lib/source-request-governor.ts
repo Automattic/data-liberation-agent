@@ -43,6 +43,7 @@
 import './source-network.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { DiagnosticCode, Registered } from './diagnostics/codes.js';
+import { SourceDocumentLoads } from './source-document-loads.js';
 
 /** Discovery adapters include URL-only helpers without capture options. Keep their
  * capture ownership here; parameterized browser/acquisition paths pass it explicitly. */
@@ -134,7 +135,15 @@ function isClosedBeforeResponse(error: unknown): boolean {
 }
 
 export type SourceReplayOutcome = 'blocked:telemetry' | 'hit' | 'not_routed' | `miss:${'type_not_replayable' | 'no_entry' | 'vary_mismatch' | 'stale' | 'uncacheable'}`;
-export interface SourceRequestAttribution { phase?: string; device?: string; outcome?: SourceReplayOutcome; url?: string }
+export interface SourceRequestAttribution {
+	phase?: string; device?: string; outcome?: SourceReplayOutcome; url?: string;
+	/**
+	 * The page document this request loads and the step that needs it; `false` for
+	 * a browser request that is not one. Node requests leave it unset: a
+	 * document request is then counted under its `phase`, or as `discovery`.
+	 */
+	document?: { purpose: string; route?: string } | false;
+}
 
 export interface GovernedRequestOptions {
 	attribution?: SourceRequestAttribution;
@@ -361,8 +370,11 @@ export class SourceRequestGovernor {
 		};
 	}
 
-	private recordRequest(category: SourceRequestCategory, attribution?: SourceRequestAttribution): void {
+	private recordRequest(category: SourceRequestCategory, attribution?: SourceRequestAttribution, retry = false): void {
 		this.attributeRequest(attribution);
+		const document = attribution?.document ?? (DOCUMENT_CATEGORIES.has(category) && { purpose: attribution?.phase ?? 'discovery', route: attribution?.url });
+		if (document) this.documentLoads.record('loads', retry ? 'retry' : document.purpose, document.route ?? attribution?.url);
+		if (retry) category = 'retry';
 		this.requests++;
 		this.requestCounts[category]++;
 		this.firstRequestAt ??= Date.now();
@@ -371,7 +383,7 @@ export class SourceRequestGovernor {
 	private firstRequestAt: number | undefined;
 	private readonly waiters: Array< () => void > = [];
 
-	constructor( origin: string, options: SourceRequestGovernorOptions = {} ) {
+	constructor( origin: string, options: SourceRequestGovernorOptions = {}, private readonly documentLoads = new SourceDocumentLoads() ) {
 		this.origin = origin;
 		this.maxConcurrency = Math.max( 1, Math.floor( options.concurrency ?? SOURCE_REQUEST_GOVERNOR_DEFAULTS.concurrency ) || 1 );
 		this.maxRetryAfterMs = options.maxRetryAfterMs ?? SOURCE_REQUEST_GOVERNOR_DEFAULTS.maxRetryAfterMs;
@@ -423,7 +435,7 @@ export class SourceRequestGovernor {
 			const declaredIdentity = !this.declaredIdentityRefused;
 			let response: T;
 			try {
-				this.recordRequest(attempt > 1 ? 'retry' : options.category ?? 'document', options.attribution ?? { url: options.routeUrl });
+				this.recordRequest(options.category ?? 'document', options.attribution ?? { url: options.routeUrl }, attempt > 1);
 				response = await governedIdentityRefused.run( ! declaredIdentity, () => task( attempt ) );
 			} catch (error) {
 				if (declaredIdentity && isClosedBeforeResponse(error)) {
@@ -603,6 +615,8 @@ export class SourceRequestGovernor {
 export class SourceRequestGovernors {
 	/** Capture-local file reuse, including concurrent originals; no byte cache. */
 	readonly originals = new Map<string, Promise<import('./media-fetch/media.js').DownloadResult>>();
+	/** Page documents this capture loaded, by route and the step that loaded them. */
+	readonly documentLoads = new SourceDocumentLoads();
 	private readonly byOrigin = new Map< string, SourceRequestGovernor >();
 
 	constructor( private readonly defaults: SourceRequestGovernorOptions = {} ) {}
@@ -620,7 +634,7 @@ export class SourceRequestGovernors {
 		const origin = new URL( url ).origin;
 		let governor = this.byOrigin.get( origin );
 		if ( ! governor ) {
-			governor = new SourceRequestGovernor( origin, { ...this.defaults, ...options } );
+			governor = new SourceRequestGovernor( origin, { ...this.defaults, ...options }, this.documentLoads );
 			this.byOrigin.set( origin, governor );
 		}
 		return governor;

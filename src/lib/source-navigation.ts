@@ -1,4 +1,4 @@
-import { fetchSourceRoute, sourceLoadInterruptions, takeSourceDocument, rememberSourceDocument } from './browser-kit/source-traffic.js';
+import { continueSourceRoute, fetchSourceRoute, hasSourceTraffic, recordSourceDocumentReuse, sourceGovernorFor, sourceLoadInterruptions, takeSourceDocument, rememberSourceDocument } from './browser-kit/source-traffic.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -119,6 +119,59 @@ export function installSourceDocumentLoader(page: Page, loader: (url: string, ti
 	documentLoaders.set(page, loader);
 }
 
+/** The responses each page's current document was rendered from, by URL, redirect hops included. */
+const pageResponses = new WeakMap<Page, Map<string, RenderedResponse>>();
+/** Responses handed to a page for its next navigation; each serves once. */
+const handedResponses = new WeakMap<Page, Map<string, RenderedResponse>>();
+/** Hints that let a source answer each viewport of one identity differently. */
+const VIEWPORT_VARIANCE = /\b(?:sec-ch-)?(?:viewport-width|viewport-height|width|dpr)\b|\*/i;
+
+/**
+ * Let `target`'s next navigation render the source responses `source` was
+ * rendered from, instead of asking the source for the same route again. Both
+ * pages must have one browser identity and session (the same page, a sibling,
+ * or a context opened from its storage state). Only the next load is served:
+ * any retry asks the source. Nothing is handed on when the responses do not
+ * stand for the document `source` shows: a script reload replaced it, or the
+ * source declares it varies by viewport.
+ */
+export function reuseSourceDocument(source: Page, target: Page): void {
+	const responses = [...pageResponses.get(source) ?? []];
+	if (!responses.length || responses.some(([, response]) => VIEWPORT_VARIANCE.test(response.headers.vary ?? ''))) return;
+	// The session already moved on from the cookies these responses set.
+	handedResponses.set(target, new Map(responses.map(([url, response]) => [url, { ...response, headers: Object.fromEntries(Object.entries(response.headers).filter(([name]) => name !== 'set-cookie')) }])));
+}
+
+function takeHandedResponse(route: Route, url: string): RenderedResponse | undefined {
+	const handed = handedResponses.get(route.request().frame().page());
+	const response = handed?.get(url);
+	if (!response) return undefined;
+	handed!.delete(url);
+	recordSourceDocumentReuse(route.request());
+	return response;
+}
+
+/**
+ * Serve or account for the document navigations of a page that navigates with
+ * a plain `goto`: a handed response renders, anything else goes to the source
+ * through its origin governor. Returns the release.
+ */
+export async function routeSourceDocuments(page: Page): Promise<() => Promise<void>> {
+	// Turning interception on and off mid-load costs a page the statuses of its
+	// failed fonts, so a page with nothing to serve or govern is left alone.
+	if (!handedResponses.has(page) && !hasSourceTraffic(page.context())) return async () => {};
+	const handler = async (route: Route) => {
+		const request = route.request();
+		if (!request.isNavigationRequest() || request.frame() !== page.mainFrame()) return route.fallback();
+		// A plain `goto` cannot be handed a redirect hop: Chromium does not route its target.
+		const handed = request.method() === 'GET' && handedResponses.get(page)?.get(request.url())?.status === 200 ? takeHandedResponse(route, request.url()) : undefined;
+		if (handed) return route.fulfill({ status: handed.status, headers: decodedHeaders(handed.headers), body: handed.body });
+		return sourceGovernorFor(page.context(), request.url()) ? continueSourceRoute(route, page.context(), {}) : route.fallback();
+	};
+	await page.route('**/*', handler);
+	return () => page.unroute('**/*', handler);
+}
+
 async function readSourceResponse(route: Route, url: string, timeout: number, reuse = true): Promise<{response: DocumentResponse; rendered: RenderedResponse}> {
 	// An observed in-place view has no server document: serve the document it
 	// is rendered in, which `selectInPlaceView` then switches to the view.
@@ -128,6 +181,16 @@ async function readSourceResponse(route: Route, url: string, timeout: number, re
 		const body = Buffer.from(inPlaceViewDocument(rendered.body.toString('utf8'), view.documentUrl));
 		return { rendered: { ...rendered, url, body }, response: { url, status: rendered.status, headers: rendered.headers, body: body.toString('utf8') } };
 	}
+	const page = route.request().frame().page();
+	const handed = reuse ? takeHandedResponse(route, url) : undefined;
+	const acquired = handed ? { rendered: handed, response: { ...handed, body: handed.body.toString('utf8') } } : await acquireSourceResponse(route, url, timeout, reuse);
+	let responses = pageResponses.get(page);
+	if (!responses) pageResponses.set(page, responses = new Map());
+	if (acquired.rendered.status < 400) responses.set(url, acquired.rendered);
+	return acquired;
+}
+
+async function acquireSourceResponse(route: Route, url: string, timeout: number, reuse: boolean): Promise<{response: DocumentResponse; rendered: RenderedResponse}> {
 	const supplied = await documentLoaders.get(route.request().frame().page())?.(url, timeout);
 	if (supplied) {
 		const exceeded = sourceDocumentBudgetExceeded(supplied.body);
@@ -135,6 +198,7 @@ async function readSourceResponse(route: Route, url: string, timeout: number, re
 		return { rendered: supplied, response: { ...supplied, body: supplied.body.toString('utf8') } };
 	}
 	const cached = reuse && await takeSourceDocument(route.request().frame().page().context(), url, await route.request().allHeaders());
+	if (cached) recordSourceDocumentReuse(route.request());
 	if (cached) return { rendered: cached, response: { ...cached, body: cached.body.toString('utf8') } };
 	const acquired = await fetchSourceRoute(route, {url, maxRedirects: 0, maxRetries: 0, timeout}, 1);
 	try {
@@ -175,6 +239,8 @@ export async function replaySourceReload(route: Route, url: string, timeoutMs: n
 	}, false, timeoutMs);
 	if (inspected.boundary || inspected.finalUrl !== url || inspected.status >= 400 || nonHtmlDocumentError(inspected.response?.headers['content-type'], inspected.response?.body)) throw new Error('Source reload changed its document identity or response outcome');
 	await route.fulfill({status: rendered!.status, headers: decodedHeaders(rendered!.headers), body: rendered!.body});
+	// What the page shows now came from its reload, which a fresh page may not repeat.
+	pageResponses.delete(route.request().frame().page());
 }
 
 /** Interpret only explicit response declarations. A script changing location is not an alias. */
@@ -359,6 +425,7 @@ async function navigateSourceDocumentAttempt(page: Page, requestedUrl: string, o
 	const deadline = Date.now() + (options.timeoutMs ?? SOURCE_NAVIGATION_LIMITS.timeoutMs);
 	const publicOnly = options.publicUrlsOnly ?? false;
 	safeTarget(requestedUrl, publicOnly);
+	pageResponses.delete(page);
 	let expected = documentRequestUrl(requestedUrl);
 	let boundary: BoundaryObservation | undefined;
 	let redirectedTo: string | undefined;

@@ -7,7 +7,7 @@ import { lockMainFrameNavigation } from './probe-guards.js';
 import { sourceGovernorFor, sourcePacingDelayMs } from '../browser-kit/source-traffic.js';
 import { isSourceTransportThrottle } from '../source-request-governor.js';
 import { onSiteOrigin, sameHttpSite } from './same-origin.js';
-import { externalNavigationMessage, navigateSourceDocument, storeExternalBoundary, isNavigationTimeout, maxSourceNavigationBudgetMs, SOURCE_LOAD_INCOMPLETE, SOURCE_SCRIPT_NAVIGATION, SOURCE_SCRIPT_REDIRECT, SOURCE_NAVIGATION_LIMITS, SOURCE_NAVIGATION_SLOW, SOURCE_NAVIGATION_PACED, SourceNavigationError } from '../source-navigation.js';
+import { externalNavigationMessage, navigateSourceDocument, reuseSourceDocument, storeExternalBoundary, isNavigationTimeout, maxSourceNavigationBudgetMs, SOURCE_LOAD_INCOMPLETE, SOURCE_SCRIPT_NAVIGATION, SOURCE_SCRIPT_REDIRECT, SOURCE_NAVIGATION_LIMITS, SOURCE_NAVIGATION_SLOW, SOURCE_NAVIGATION_PACED, SourceNavigationError } from '../source-navigation.js';
 import { resolveDocumentReferences } from '../document-resource-base.js';
 import { applyCaptureRemovals } from './apply-removals.js';
 import { accessGateRemoval, cleanupPolicyForResponse, applySourceCleanup, readSourceCleanup, cleanupPolicy, type CleanupPolicy } from '../source-cleanup.js';
@@ -78,11 +78,13 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 	// Consent layout must be measured before its dismissal removes the banner.
 	// Keep those facts, but load a fresh document before taking the baseline:
 	// a source can irreversibly mutate on resize, even after the pose is restored.
+	// The fresh document renders from the response this page already received.
 	await loaded.releaseBaselineNavigation();
 	const { width, height } = args.viewport;
 	const size = args.page.viewportSize();
 	if ( size?.width !== width || size.height !== height ) await args.page.setViewportSize( { width, height } );
 	const measured = args.entry.dismissed;
+	reuseSourceDocument( args.page, args.page );
 	const fresh = await loadSource( { ...args, consentViewports: undefined } );
 	// The fresh pass still dismisses any remounted banner, but its single-width
 	// reading must not replace or be merged into an already measured ladder.

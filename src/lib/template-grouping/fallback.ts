@@ -233,7 +233,7 @@ async function renderRuntimeMembers(
 	const members = input.members.filter( member => decide( TEMPLATE_DECISION_TABLE.fallback.runtimeRender, { gate: member.gate, acquired: Boolean( sourcePath( member.url ) ) } ).outcome );
 	const rendered = new Map< string, string >();
 	if ( ! members.length ) return rendered;
-	const { connectBrowser, createSourceContext, sourceContextOptions } = await import( '../browser-kit/index.js' );
+	const { attributeSourceDocuments, connectBrowser, createSourceContext, sourceContextOptions } = await import( '../browser-kit/index.js' );
 	const { runtimeMountObserved, runtimeMountSelector, transplantRuntimeMount } = await import( './transplant.js' );
 	const stageDeadline = Date.now() + ( input.runtimeRenderBudgetMs ?? RUNTIME_RENDER_LIMITS.budgetMs );
 	let browser: Promise< import('playwright').Browser > | undefined;
@@ -253,6 +253,7 @@ async function renderRuntimeMembers(
 				const shared = await withTimeout( browser, left(), 'runtime render browser startup' );
 				const options = await withTimeout( sourceContextOptions( shared, input.sourceUrl, { governors: input.governors } ), left(), 'runtime render source identity' );
 				context = await withTimeout( createSourceContext( shared, { ...options, viewport: { width: 1440, height: 900 } }, { governors: input.governors, sourceUrl: input.sourceUrl } ), left(), 'runtime render context', late => late.close() );
+				attributeSourceDocuments( context, 'runtime-render', member.url );
 				timer = setTimeout( () => { void context?.close().catch( () => {} ); }, left() );
 				const page = await context.newPage();
 				await page.goto( member.url, { waitUntil: 'domcontentloaded', timeout: left() } );

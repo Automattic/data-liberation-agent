@@ -1,4 +1,5 @@
 export { createSourceContext, createSourcePage } from './source-identity.js';
+export { attributeSourceDocuments } from './source-traffic.js';
 export {
   getPlaywright,
   connectBrowser,

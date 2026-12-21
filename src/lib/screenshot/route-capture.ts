@@ -309,7 +309,7 @@ function reportRoute( run: CaptureRun, route: RouteCapture ): void {
 	tally.completed++;
 	const routeMs = Date.now() - route.claim.startedAt;
 	const routePhases = routePhaseBreakdown( Object.values( entry.profiles ?? {} ).map( profile => profile.phases ), routeMs );
-	process.stderr.write( `[timing] route-phases ${ JSON.stringify( { url, ...routePhases } ) }\n` );
+	process.stderr.write( `[timing] route-phases ${ JSON.stringify( { url, ...routePhases, documents: run.config.source.governors?.documentLoads.route( url ) } ) }\n` );
 	process.stderr.write( `[timing] route ${ routeMs }ms ${ url }\n` );
 	run.config.evidence.onProgress?.( tally.completed, run.inventory.urls.length, url );
 }

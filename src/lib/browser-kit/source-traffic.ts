@@ -4,7 +4,10 @@ import type { SourceRequestAttribution, SourceReplayOutcome, SourceRequestCatego
 import { closingConnection } from './api-request-connection.js';
 import { platformNavigationHeaders } from '../../platform/registry.js';
 
-const traffic = new WeakMap<BrowserContext, { governors: SourceRequestGovernors; origin: string; category?: SourceRequestCategory; phase?: string; device?: string }>();
+/** The step that needs a document, and the route it needs it for (default: the document's own URL). */
+interface SourceDocumentPurpose { purpose: string; route?: string }
+
+const traffic = new WeakMap<BrowserContext, { governors: SourceRequestGovernors; origin: string; category?: SourceRequestCategory; phase?: string; device?: string; documents?: SourceDocumentPurpose }>();
 
 /** Device checks precede capture. Keep a bounded response handoff for this capture. */
 const documents = new WeakMap<SourceRequestGovernors, Map<string, { url: string; status: number; headers: Record<string, string>; body: Buffer }>>();
@@ -16,6 +19,55 @@ export function categorizeSourceContext(context: BrowserContext, category: Sourc
 
 const pagePhases = new WeakMap<Page, string>();
 const replayOutcomes = new WeakMap<Request, SourceReplayOutcome>();
+const pageDocuments = new WeakMap<Page, SourceDocumentPurpose>();
+const loadedDocuments = new WeakMap<Page, Set<string>>();
+
+/** Name the step every page document `target` loads belongs to; a page's own name wins over its context's. */
+export function attributeSourceDocuments(target: BrowserContext | Page, purpose: string, route?: string): void {
+  if ('context' in target) pageDocuments.set(target as Page, { purpose, route });
+  else { const state = traffic.get(target); if (state) state.documents = { purpose, route }; }
+}
+
+function requestPage(request: Request): Page | undefined {
+  try { return request.frame().page(); } catch { return undefined; /* No page for service workers. */ }
+}
+
+/** `false` for a browser request that is not a page document; undefined leaves a Node request to its category. */
+function documentLoad(context: BrowserContext, request?: Request): SourceRequestAttribution['document'] {
+  if (request && !isTopLevelNavigation(request)) return false;
+  const state = traffic.get(context);
+  const page = request && requestPage(request);
+  const owner = page && pageDocuments.get(page) || state?.documents;
+  if (!request) return owner && { purpose: owner.purpose, route: owner.route };
+  return { purpose: owner?.purpose ?? state?.phase ?? 'unattributed', route: owner?.route ?? request.url() };
+}
+
+/** A page asking the source again for a document it already loaded is retrying, whatever step it serves. */
+function countedDocumentLoad(context: BrowserContext, request?: Request, url = request?.url()): SourceRequestAttribution['document'] {
+  const load = documentLoad(context, request);
+  const page = request && requestPage(request);
+  if (!load || !page || !url) return load;
+  let loaded = loadedDocuments.get(page);
+  if (!loaded) loadedDocuments.set(page, loaded = new Set());
+  if (loaded.has(url)) return { ...load, purpose: 'retry' };
+  loaded.add(url);
+  return load;
+}
+
+/** Count a page document served from a response this capture already holds. */
+export function recordSourceDocumentReuse(request: Request): void {
+  const context = requestPage(request)?.context();
+  const load = context && documentLoad(context, request);
+  if (load) traffic.get(context!)?.governors.documentLoads.record('reused', load.purpose, load.route);
+}
+
+/** Give `context` the governor, origin and device of the capture context it observes alongside. */
+export async function shareSourceTraffic(from: BrowserContext, context: BrowserContext): Promise<void> {
+  const state = traffic.get(from);
+  if (!state || from === context) return;
+  await governSourceContext(context, state.governors, state.origin);
+  Object.assign(traffic.get(context)!, { device: state.device, phase: state.phase });
+}
 
 export function attributeSourcePhase(target: BrowserContext | Page, phase: string): void {
   if ('context' in target) pagePhases.set(target as Page, phase);
@@ -62,6 +114,11 @@ export async function takeSourceDocument(context: BrowserContext, url: string, h
   return cache?.get(key);
 }
 
+/** Make `context`'s next load of `url` ask the source rather than a response this capture kept. */
+export function requireFreshSourceDocument(context: BrowserContext, url: string): void {
+  forgetSourceDocument(traffic.get(context)?.governors, url);
+}
+
 /** Capture-owned state; contexts outside capture and third-party origins stay unchanged. */
 export async function governSourceContext(context: BrowserContext, governors: SourceRequestGovernors, sourceUrl: string, sourceTelemetry?: import('../../platform/types.js').Platform['sourceTelemetry']): Promise<void> {
   traffic.set(context, { governors, origin: new URL(sourceUrl).origin });
@@ -98,6 +155,11 @@ export async function governSourceContext(context: BrowserContext, governors: So
     governors.forOrigin(sourceUrl).attributeRequest({ ...attribution(context, request), outcome: 'blocked:telemetry' });
     await route.abort('blockedbyclient').catch(() => {});
   });
+}
+
+/** Whether `context` is governed, and so already routes its requests. */
+export function hasSourceTraffic(context: BrowserContext): boolean {
+  return traffic.has(context);
 }
 
 export function sourceGovernorFor(context: BrowserContext, url: string) {
@@ -177,7 +239,7 @@ export async function continueSourceRoute(route: Route, context: BrowserContext,
   const request = route.request();
   const governor = sourceGovernorFor(context, request.url());
   if (!governor) return route.continue(options);
-  const requestAttribution = attribution(context, request);
+  const requestAttribution = { ...attribution(context, request), document: countedDocumentLoad(context, request) };
   heldRequests.add(request);
   const abort = new AbortController();
   const close = () => abort.abort();
@@ -240,7 +302,7 @@ export async function getSourceResponse(context: BrowserContext, url: string, op
 async function governedResponse(context: BrowserContext, url: string, task: (timeout: number | undefined) => Promise<APIResponse>, maxAttempts: number, routeUrl: string | undefined = url, category: SourceRequestCategory = traffic.get(context)?.category ?? 'document', timeout?: number, request?: Request): Promise<APIResponse> {
   const governor = sourceGovernorFor(context, url);
   if (!governor) return task(timeout);
-  const requestAttribution = { ...attribution(context, request), url };
+  const requestAttribution = { ...attribution(context, request), url, document: countedDocumentLoad(context, request, url) };
   const bounded = timeout !== undefined && timeout > 0;
   const deadline = bounded ? Date.now() + timeout : undefined;
   const signal = bounded ? AbortSignal.timeout(timeout) : undefined;

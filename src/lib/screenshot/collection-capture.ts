@@ -1,4 +1,6 @@
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
+import { attributeSourceDocuments } from '../browser-kit/source-traffic.js';
+import { reuseSourceDocument, routeSourceDocuments } from '../source-navigation.js';
 import { installResourceReplay, type CapturedResourceStore } from './resource-capture.js';
 import type { Page } from 'playwright';
 import type { CapturedComponent } from './component-states.js';
@@ -88,12 +90,19 @@ export async function captureCollections(page: Page, skip?: string, record?: (di
 		record?.({ code: 'interaction_request_blocked', reason: `${request.method()} ${new URL(request.url()).pathname} blocked during collection probing` });
 		await route.fulfill({ status: 204, body: '' });
 	});
+	// Each probe starts from a fresh render of the document the route capture loaded.
+	attributeSourceDocuments(probe, 'collection-probe', page.url());
+	await routeSourceDocuments(probe);
+	const open = () => {
+		reuseSourceDocument(page, probe);
+		return probe.goto(page.url(), { waitUntil: 'load', timeout: 15_000 });
+	};
 	const result: CapturedComponent[] = [];
 	const limits = { pages: 20, members: 200, controls: 24 };
 	const deadline = Date.now() + 60_000;
 	try {
 		for (const region of regions) {
-			await probe.goto(page.url(), { waitUntil: 'load', timeout: 15_000 });
+			await open();
 			// A region the fresh document does not render (e.g. a consent dialog gone once consent is stored) cannot be probed.
 			if (!await probe.locator(region.selector).count()) continue;
 			const evidence: CollectionEvidence = { members: [], states: [], controls: [], coverage: 'complete', limits, replay: 'unsupported' };
@@ -155,7 +164,7 @@ export async function captureCollections(page: Page, skip?: string, record?: (di
 					let failed = false;
 					for (let attempt = 0; attempt < 2; attempt++) {
 						if (Date.now() > deadline) { evidence.coverage = 'partial'; break; }
-						if (reset || attempt > 0) await probe.goto(page.url(), { waitUntil: 'load', timeout: 15_000 });
+						if (reset || attempt > 0) await open();
 						reset = false;
 						const target = probe.locator(control.selector);
 						const action = control.tag === 'INPUT' ? 'fill' : control.tag === 'SELECT' ? 'select' : 'click';

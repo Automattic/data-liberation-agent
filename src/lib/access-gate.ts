@@ -1,4 +1,5 @@
 import type { Page } from 'playwright';
+import { attributeSourceDocuments } from './browser-kit/source-traffic.js';
 import type { CleanupPolicy } from './source-cleanup.js';
 
 /**
@@ -83,6 +84,7 @@ export async function awaitAccessGateOrContent( page: Page, policy: CleanupPolic
 export async function openAccessGateShell( page: Page, route: string ): Promise< string | undefined > {
 	const shell = new URL( '/', route ).href;
 	if ( shell === new URL( route ).href ) return undefined;
+	attributeSourceDocuments( page, 'access-gate-shell', route );
 	const response = await page.goto( shell, { waitUntil: 'load', timeout: 30_000 } ).catch( () => null );
 	return response && response.status() < 400 ? shell : undefined;
 }

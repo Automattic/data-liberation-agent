@@ -3,12 +3,12 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../test/browser.js';
-import { documentRedirect, isNavigationTimeout, sameRouteScriptNavigation, navigateSourceDocument, navigateSlowSourceDocument, SLOW_SOURCE_BUDGET_FACTOR, inspectSourceDocument, SOURCE_NAVIGATION_LIMITS, SourceNavigationError, storeExternalBoundary, validateExternalBoundary } from './source-navigation.js';
+import { documentRedirect, isNavigationTimeout, sameRouteScriptNavigation, navigateSourceDocument, navigateSlowSourceDocument, reuseSourceDocument, SLOW_SOURCE_BUDGET_FACTOR, inspectSourceDocument, SOURCE_NAVIGATION_LIMITS, SourceNavigationError, storeExternalBoundary, validateExternalBoundary } from './source-navigation.js';
 import { join } from 'node:path';
 import { SOURCE_DOCUMENT_MAX_BYTES, SOURCE_DOCUMENT_MAX_TOTAL_BYTES } from './source-document-policy.js';
 import { isRouteDrift, navigationDocumentUrl } from './screenshot/document-integrity.js';
 import { SourceRequestGovernors } from './source-request-governor.js';
-import { governSourceContext } from './browser-kit/source-traffic.js';
+import { attributeSourceDocuments, governSourceContext, shareSourceTraffic } from './browser-kit/source-traffic.js';
 
 describe('source response declarations', () => {
 	it('uses the canonical same-site protocol/www boundary without admitting other hosts or ports', async () => {
@@ -158,6 +158,45 @@ describe.skipIf(!!process.env.SKIP_BROWSER_TESTS || !existsSync(chromium.executa
 
 		}
 	}, 60_000);
+	it('renders a second page from the first page\'s response once, unless the source varies by viewport', async ({ serve, newContext }) => {
+		const requests: string[] = [];
+		const { origin } = await serve((request, response) => {
+			if (request.url === '/favicon.ico') { response.end(); return; }
+			requests.push(request.url!);
+			response.setHeader('content-type', 'text/html');
+			// Keeps these out of the device-check handoff, as hosted builders do.
+			response.setHeader('set-cookie', 'edge=seen; Path=/');
+			if (request.url === '/varies') response.setHeader('vary', 'Accept-Encoding, Sec-CH-Viewport-Width');
+			if (request.url === '/moved') { response.writeHead(302, {location: '/moved?full=1'}); response.end(); return; }
+			response.end(`<h1>Response ${requests.length}</h1>`);
+		});
+		const governors = new SourceRequestGovernors();
+		const context = await newContext();
+		await governSourceContext(context, governors, origin);
+		attributeSourceDocuments(context, 'capture-desktop');
+		const source = await context.newPage();
+		const observerContext = await newContext({viewport: {width: 1440, height: 900}});
+		await shareSourceTraffic(context, observerContext);
+		const observer = await observerContext.newPage();
+		attributeSourceDocuments(observer, 'reference-1440', `${origin}/moved`);
+
+		await navigateSourceDocument(source, `${origin}/moved`);
+		reuseSourceDocument(source, observer);
+		await navigateSourceDocument(observer, `${origin}/moved`);
+		expect(requests).toEqual(['/moved', '/moved?full=1']);
+		expect(await observer.locator('h1').textContent()).toBe('Response 2');
+		expect(governors.documentLoads.route(`${origin}/moved`).reused).toEqual({'reference-1440': 2});
+		// The handoff serves one navigation; a later one asks the source.
+		await navigateSourceDocument(observer, `${origin}/moved`);
+		expect(requests).toHaveLength(4);
+		expect(governors.documentLoads.route(`${origin}/moved`).loads['reference-1440']).toBe(2);
+
+		requests.length = 0;
+		await navigateSourceDocument(source, `${origin}/varies`);
+		reuseSourceDocument(source, observer);
+		await navigateSourceDocument(observer, `${origin}/varies`);
+		expect(requests).toEqual(['/varies', '/varies']);
+	});
 	it('uses real HTTP/meta/Refresh evidence without fetching foreign documents and retains same-origin browser identity', async ({ serve, newContext, newPage }) => {
 		let outbound = 0;
 		const { server: foreign } = await serve((_request, response) => { outbound++; response.end('foreign'); });

@@ -27,6 +27,7 @@ import {
 	MAX_CAPTURED_VIDEO_RESOURCE_BYTES,
 	resourceTimeoutMs,
 	installResourceReplay,
+	shareResourceReplay,
 } from './resource-capture.js';
 
 const dirs: string[] = [];
@@ -1921,6 +1922,8 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			const page = await newPage();
 			await installResourceReplay( page, store );
 			store.observe( page );
+			const observer = await newPage();
+			await shareResourceReplay( page, observer );
 			const lookup = vi.spyOn( store, 'getReplayableResponse' );
 			try {
 				await page.goto( origin );
@@ -1938,6 +1941,9 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 				const outcomes: string[] = [];
 				store.getReplayableResponse( `${ origin }/image.svg#icon`, 'image', {}, outcome => outcomes.push( outcome ) );
 				expect( outcomes ).toEqual( [ 'hit' ] );
+				// A sharing page replays scripts, styles and fonts, but proves images itself.
+				await observer.goto( origin );
+				expect( imageRequests ).toBe( 2 );
 			} finally {
 				await store.settle( page );
 				await store.flush();

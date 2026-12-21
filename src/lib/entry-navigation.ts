@@ -1,5 +1,6 @@
 import { connectBrowser, sourceContextOptions } from './browser-kit/browser-kit.js';
 import { createSourceContext } from './browser-kit/source-identity.js';
+import { attributeSourceDocuments } from './browser-kit/source-traffic.js';
 import { assertPublicHttpUrl } from './media-fetch/safe-fetch.js';
 import { extractNavigationLandmarkLinks } from './html-extract/index.js';
 import { settleDocument } from './screenshot/page-helpers.js';
@@ -12,6 +13,7 @@ export async function renderedEntryNavigation(url: string, governors: SourceRequ
 	try {
 		browser = await connectBrowser({});
 		const context = await createSourceContext(browser, await sourceContextOptions(browser, url, { publicUrlsOnly: true }), { governors, sourceUrl: url, sourceTelemetry });
+		attributeSourceDocuments(context, 'entry-navigation');
 		const page = await context.newPage();
 		await page.route('**/*', async route => {
 			try { assertPublicHttpUrl(route.request().url()); }
