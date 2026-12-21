@@ -11,23 +11,28 @@ export function validateRouteScope( scope: SiteRouteScope ): void {
 			const parsed = new URL( path, origin );
 			return parsed.origin !== origin.origin || parsed.pathname !== path || !!parsed.search || !!parsed.hash;
 		} ) || ( scope.ignoredQueryParams !== undefined && ( !Array.isArray( scope.ignoredQueryParams ) ||
-			scope.ignoredQueryParams.some( entry => typeof entry !== 'string' || !/^[^=]+(=.+)?$/.test( entry ) ) ) ) ) throw new Error( 'Invalid adapter route scope' );
+			scope.ignoredQueryParams.some( entry => typeof entry !== 'string' || !/^[^=]+(=.+)?$/.test( entry ) ) ) ) ||
+		( scope.plusIsSpaceInPath !== undefined && typeof scope.plusIsSpaceInPath !== 'boolean' ) ) throw new Error( 'Invalid adapter route scope' );
 }
 
-/** Route identity inside an adapter scope: the document request minus the platform's non-semantic parameters. */
+/** Route identity inside an adapter scope: the document request with platform-specific parameters and spellings normalized. */
 export function scopedRouteKey( url: string, scope?: SiteRouteScope ): string {
 	const key = documentRequestUrl( url );
 	const ignored = scope?.ignoredQueryParams;
-	if ( !ignored?.length ) return key;
+	const plusSpaces = scope?.plusIsSpaceInPath === true;
+	if ( !ignored?.length && !plusSpaces ) return key;
 	const parsed = new URL( key );
-	withoutQueryParams( parsed, name => ignored.includes( name ) );
-	// A `name=value` entry drops the parameter only when it carries that value.
-	for ( const entry of ignored ) {
-		const split = entry.indexOf( '=' );
-		const name = entry.slice( 0, split ), value = entry.slice( split + 1 );
-		// Deleting re-serializes the query, so only touch URLs that carry the pair.
-		if ( split > 0 && parsed.searchParams.has( name, value ) ) parsed.searchParams.delete( name, value );
+	if ( ignored?.length ) {
+		withoutQueryParams( parsed, name => ignored.includes( name ) );
+		// A `name=value` entry drops the parameter only when it carries that value.
+		for ( const entry of ignored ) {
+			const split = entry.indexOf( '=' );
+			const name = entry.slice( 0, split ), value = entry.slice( split + 1 );
+			// Deleting re-serializes the query, so only touch URLs that carry the pair.
+			if ( split > 0 && parsed.searchParams.has( name, value ) ) parsed.searchParams.delete( name, value );
+		}
 	}
+	if ( plusSpaces ) parsed.pathname = parsed.pathname.replace( /%20/g, '+' );
 	return parsed.href;
 }
 

@@ -36,3 +36,14 @@ it( 'drops a name=value entry only for that exact value', () => {
 	}
 	for ( const ignoredQueryParams of [ ['=0'], ['view='] ] ) expect( () => validateRouteScope( { ...scope, ignoredQueryParams } ) ).toThrow();
 } );
+
+it( 'keys %20 and + path spellings as one route only when the scope declares + as a space', () => {
+	const scope = { origin: 'https://source.test', pathPrefixes: [ '/' ], plusIsSpaceInPath: true };
+	expect( scopedRouteKey( 'https://source.test/blog/tag/gift%20idea?view=list#top', scope ) ).toBe( 'https://source.test/blog/tag/gift+idea?view=list' );
+	expect( scopedRouteKey( 'https://source.test/blog/tag/gift+idea', scope ) ).toBe( 'https://source.test/blog/tag/gift+idea' );
+	expect( scopedRouteKey( 'https://source.test/blog/tag/c%2B%2B', scope ) ).toBe( 'https://source.test/blog/tag/c%2B%2B' );
+	expect( scopedRouteKey( 'https://source.test/blog/tag/gift%20idea', { origin: 'https://source.test', pathPrefixes: [ '/' ] } ) ).toBe( 'https://source.test/blog/tag/gift%20idea' );
+	expect( scopedRouteKey( 'https://source.test/blog/tag/gift%20idea?q=a%20b', scope ) ).toBe( 'https://source.test/blog/tag/gift+idea?q=a%20b' );
+	expect( scopedRouteKey( 'https://source.test/blog/tag/gift%20idea?view=0&ref=x', { ...scope, ignoredQueryParams: [ 'view=0', 'ref' ] } ) ).toBe( 'https://source.test/blog/tag/gift+idea' );
+	expect( () => validateRouteScope( { ...scope, plusIsSpaceInPath: 'yes' as unknown as boolean } ) ).toThrow();
+} );
