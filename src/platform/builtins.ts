@@ -40,6 +40,7 @@ import { shopifyAdapter } from '../adapters/shopify/index.js';
 import { soloistAdapter } from '../adapters/soloist/index.js';
 import { squarespaceAdapter } from '../adapters/squarespace/index.js';
 import { substackAdapter } from '../adapters/substack/index.js';
+import { tildaAdapter } from '../adapters/tilda/index.js';
 import { lovableAdapter } from '../adapters/lovable/index.js';
 import { webflowAdapter } from '../adapters/webflow/index.js';
 import { weeblyAdapter } from '../adapters/weebly/index.js';
@@ -80,6 +81,7 @@ const builtins: Platform[] = [
 	soloistAdapter,
 	squarespaceAdapter,
 	substackAdapter,
+	tildaAdapter,
 	webflowAdapter,
 	weeblyAdapter,
 	wixAdapter,
