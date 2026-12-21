@@ -5,7 +5,7 @@ import * as cheerio from 'cheerio';
 import type { AnyNode, Element } from 'domhandler';
 import { srcsetCandidates } from '../srcset.js';
 import { stylesheetSourceUrl } from '../screenshot/profile-stylesheet.js';
-import { elementDescriptor, isFeatureTestResidue, styleBlocks, templateFingerprint, TEMPLATE_FINGERPRINT_VERSION, type TemplateStyleBlock, type TemplateStyleNormalization } from './fingerprint.js';
+import { elementDescriptor, isFeatureTestResidue, scriptDependencies, styleBlocks, templateFingerprint, TEMPLATE_FINGERPRINT_VERSION, type ScriptDependency, type TemplateStyleBlock, type TemplateStyleNormalization } from './fingerprint.js';
 import { TEMPLATE_CLUSTERS_SCHEMA } from '../diagnostics/schemas.js';
 import type { DiagnosticCode, TemplateGateCode } from '../diagnostics/codes.js';
 
@@ -573,6 +573,26 @@ function headSlots( $: cheerio.CheerioAPI ): Map< string, Element[] > {
 }
 
 /**
+ * The cluster key admits a member whose script URLs differ from the
+ * representative's only in per-load tokens. Those tokens were issued to the
+ * representative's page load, so the derived document takes the member's own:
+ * same script, paired by order when a document loads it more than once.
+ */
+function withMemberScriptTokens( html: string, representative: readonly ScriptDependency[], member: readonly ScriptDependency[] ): string {
+	const own = new Map< string, string >();
+	const remaining = [ ...member ];
+	for ( const { identity, tokens } of representative ) {
+		if ( ! tokens.length ) continue;
+		const index = remaining.findIndex( script => script.identity === identity );
+		const [ counterpart ] = index < 0 ? [] : remaining.splice( index, 1 );
+		tokens.forEach( ( token, position ) => { if ( counterpart && ! own.has( token ) ) own.set( token, counterpart.tokens[ position ]! ); } );
+	}
+	if ( ! own.size ) return html;
+	// One pass, so swaps never chain. A JWT holds no pattern character but its dots.
+	return html.replace( new RegExp( [ ...own.keys() ].map( token => token.replaceAll( '.', '\\.' ) ).join( '|' ), 'g' ), token => own.get( token )! );
+}
+
+/**
  * Derive one member's processed document from the representative's.
  *
  * Gates run in order; the first failure names the gate and escalates the
@@ -589,6 +609,8 @@ export function deriveMemberDocument( input: {
 	repProcessedHtml: string;
 	/** The member's server HTML (`H_M`), of the same cluster key. */
 	memberServerHtml: string;
+	/** What the slot pair is, for the gate's reason: server documents (default) or light renders. */
+	documents?: 'server' | 'rendered';
 	/**
 	 * The server pair the cluster was grouped by, when the slot pair is another
 	 * identity's documents (a source serving the phone its own server document).
@@ -634,9 +656,10 @@ export function deriveMemberDocument( input: {
 			} } : {} ),
 		};
 	}
+	const documents = input.documents ?? 'server';
 	const keyDocuments = input.clusterKeyDocuments ?? { repServerHtml: input.repServerHtml, memberServerHtml: input.memberServerHtml };
 	const finish = ( html: string, stats: SlotStats, unobservedSlots: number ): MemberDerivation => {
-		const derivedHtml = withMemberFeaturedImage( html, input.featuredImages, { representativeUrl: input.baseUrl, memberServerHtml: input.memberServerHtml } );
+		const derivedHtml = withMemberFeaturedImage( withMemberScriptTokens( html, repScripts, memberScripts ), input.featuredImages, { representativeUrl: input.baseUrl, memberServerHtml: input.memberServerHtml } );
 		const rewritten = input.rewriteDerivedMedia ? input.rewriteDerivedMedia( { ...input, derivedHtml } ) : derivedHtml;
 		return rewritten === undefined
 			? { ok: false, gate: { code: 'runtime_media_unmapped', reason: 'member runtime media unavailable or unresolved in light render' } }
@@ -662,11 +685,13 @@ export function deriveMemberDocument( input: {
 	// the representative's server document: an A/B variant or a rotating hash in
 	// a head asset diverges exactly here.
 	if ( clusterKey !== repKey ) {
-		return { ok: false, gate: { code: 'cluster_key_mismatch', reason: 'the member server document no longer matches its cluster fingerprint' } };
+		return { ok: false, gate: { code: 'cluster_key_mismatch', reason: `the member ${ documents } document no longer matches its cluster fingerprint` } };
 	}
 	const repServer = cheerio.load( input.repServerHtml );
 	const repProcessed = cheerio.load( input.repProcessedHtml );
 	const member = cheerio.load( input.memberServerHtml );
+	const repScripts = scriptDependencies( repProcessed, input.baseUrl, input.styleNormalization );
+	const memberScripts = scriptDependencies( member, input.baseUrl, input.styleNormalization );
 	const repBody = repServer( 'body' ).get( 0 ) as Element | undefined;
 	const memberBody = member( 'body' ).get( 0 ) as Element | undefined;
 	const processedBody = repProcessed( 'body' ).get( 0 ) as Element | undefined;
@@ -752,7 +777,7 @@ export function deriveMemberDocument( input: {
 			return { ok: false, gate: { code: 'slot_anchor_unmapped', reason: `slot at ${ describeAnchor( anchor ) } has no matching anchor in the representative's captured document` } };
 		}
 		if ( ! matchesText( node ) ) {
-			return { ok: false, gate: { code: 'slot_anchor_unmapped', reason: `slot at ${ describeAnchor( anchor ) } carries different text in the representative's captured document than in its server document` } };
+			return { ok: false, gate: { code: 'slot_anchor_unmapped', reason: `slot at ${ describeAnchor( anchor ) } carries different text in the representative's captured document than in its ${ documents } document` } };
 		}
 		if ( slot.kind === 'subtree' || slot.kind === 'element' ) {
 			subtreeSlots++;

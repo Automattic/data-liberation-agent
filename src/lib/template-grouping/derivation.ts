@@ -474,7 +474,7 @@ export async function deriveTemplateClusterMembers( input: {
 					if ( ! verified ) {
 						const [ repRender, memberRender ] = input.deferral ? await Promise.all( [ input.deferral.document( group.representative, 'rendered' ), input.deferral.document( verificationUrl, 'rendered' ) ] ) : [];
 						if ( repRender && memberRender && 'html' in repRender && 'html' in memberRender ) {
-							const renderedDerivation = deriveMemberDocument( { ...mediaContext, repServerHtml: repRender.html, repProcessedHtml, memberServerHtml: memberRender.html, baseUrl: group.representative, templateIdentity: input.templateIdentity, styleNormalization: input.styleNormalization } );
+							const renderedDerivation = deriveMemberDocument( { ...mediaContext, documents: 'rendered', repServerHtml: repRender.html, repProcessedHtml, memberServerHtml: memberRender.html, baseUrl: group.representative, templateIdentity: input.templateIdentity, styleNormalization: input.styleNormalization } );
 							const comparison = renderedDerivation.ok ? compareDerivedWithCapture( { derivedHtml: renderedDerivation.html, realHtml, repServerHtml: repRender.html, memberServerHtml: memberRender.html, styleNormalization: input.styleNormalization, baseUrl: group.representative } ) : undefined;
 							if ( comparison?.equal && renderedDerivation.ok ) {
 								verified = rendered = renderedEqual = true;
@@ -553,7 +553,7 @@ export async function deriveTemplateClusterMembers( input: {
 					// A synthesized member is the representative's template by
 					// construction: its key is compared outside the content slot.
 					const slotSelector = feedHtml ? { contentSlotSelector, memberHeadSlotSelector: contentSource?.memberHeadSlotSelector } : {};
-					const desktopDerivation = deriveMemberDocument( { ...mediaContext, repServerHtml, repProcessedHtml, memberServerHtml, baseUrl: group.representative, templateIdentity: input.templateIdentity, styleNormalization: input.styleNormalization, featuredImages: { representative: repFeed?.image, member: memberFeed?.image }, ...slotSelector } );
+					const desktopDerivation = deriveMemberDocument( { ...mediaContext, documents: memberSource, repServerHtml, repProcessedHtml, memberServerHtml, baseUrl: group.representative, templateIdentity: input.templateIdentity, styleNormalization: input.styleNormalization, featuredImages: { representative: repFeed?.image, member: memberFeed?.image }, ...slotSelector } );
 					// Profile server pairs apply to server-sourced members only:
 					// synthesized and light-rendered documents are desktop documents.
 					const memberProfileServers = new Map< string, { repServerHtml: string; memberServerHtml: string; clusterKeyDocuments: { repServerHtml: string; memberServerHtml: string } } >();
@@ -583,10 +583,10 @@ export async function deriveTemplateClusterMembers( input: {
 						return pair ? { ...pair, ...( profileMedia.has( key ) ? { memberRenderedHtml: profileMedia.get( key ) } : {} ) } : { repServerHtml, memberServerHtml };
 					};
 					const mobileDerivation = desktopDerivation.ok && repProcessedMobileHtml !== undefined
-						? deriveMemberDocument( { ...mediaContext, ...serverPair( 'mobile' ), repProcessedHtml: repProcessedMobileHtml, baseUrl: group.representative, templateIdentity: input.templateIdentity, styleNormalization: input.styleNormalization, featuredImages: { representative: repFeed?.image, member: memberFeed?.image }, ...slotSelector } )
+						? deriveMemberDocument( { ...mediaContext, documents: memberSource, ...serverPair( 'mobile' ), repProcessedHtml: repProcessedMobileHtml, baseUrl: group.representative, templateIdentity: input.templateIdentity, styleNormalization: input.styleNormalization, featuredImages: { representative: repFeed?.image, member: memberFeed?.image }, ...slotSelector } )
 						: undefined;
 					const widthDerivations = mobileDerivation?.ok
-						? repWidthDocuments.map( document => ( { ...document, derivation: deriveMemberDocument( { ...mediaContext, ...serverPair( document.key ), repProcessedHtml: document.html, baseUrl: group.representative, templateIdentity: input.templateIdentity, styleNormalization: input.styleNormalization, featuredImages: { representative: repFeed?.image, member: memberFeed?.image }, ...slotSelector } ) } ) )
+						? repWidthDocuments.map( document => ( { ...document, derivation: deriveMemberDocument( { ...mediaContext, documents: memberSource, ...serverPair( document.key ), repProcessedHtml: document.html, baseUrl: group.representative, templateIdentity: input.templateIdentity, styleNormalization: input.styleNormalization, featuredImages: { representative: repFeed?.image, member: memberFeed?.image }, ...slotSelector } ) } ) )
 						: [];
 					const derivation = [ mobileDerivation, ...widthDerivations.map( width => width.derivation ) ].find( candidate => candidate && ! candidate.ok ) ?? desktopDerivation;
 					lap( 'derive' );
