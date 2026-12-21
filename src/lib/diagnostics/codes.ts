@@ -181,6 +181,8 @@ export type SourceCode =
 	| 'source_navigation_slow'
 	/** A source script navigated the delivered document; replayed as a reload. */
 	| 'source_script_navigation'
+	/** A content-less source document's script sent the route to another same-site page; captured as its alias. */
+	| 'source_script_redirect'
 	/** A source sub-frame raised a runtime error. */
 	| 'source_subframe_runtime_error'
 	/** Reset or throttled subresource loads remained after recovery. */
