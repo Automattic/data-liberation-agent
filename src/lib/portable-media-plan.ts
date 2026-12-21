@@ -142,13 +142,25 @@ function withinDimensionLimit( candidate: PortableMediaCandidate ): boolean {
 	return candidate.dimension <= MAX_PORTABLE_MEDIA_DIMENSION || isVectorMediaCandidate( candidate );
 }
 
+/**
+ * Verified non-image resources (video, fonts, documents) have no raster decode
+ * cost, so the per-file raster byte ceilings do not apply to them. They stay
+ * bounded by the per-file export limit (`maxFileBytes`, applied when candidates
+ * are collected) and by the aggregate portable media budget. Excluding one here
+ * would leave its reference pointing at the source host.
+ */
+function isVerifiedNonImageCandidate( candidate: PortableMediaCandidate ): boolean {
+	const kind = candidate.imageAsset?.kind;
+	return !! kind && kind !== 'image' && !! candidate.imageAsset?.original;
+}
+
 function selectMediaCandidate(
 	candidates: PortableMediaCandidate[],
 	maxBytes: number,
 ): PortableMediaCandidate | undefined {
 	const bounded = candidates.filter(
 		( candidate ) =>
-			candidate.bytes <= maxBytes &&
+			( candidate.bytes <= maxBytes || isVerifiedNonImageCandidate( candidate ) ) &&
 			withinDimensionLimit( candidate )
 	);
 	return [ ...bounded ].sort(
@@ -162,7 +174,9 @@ function selectMediaCandidates( candidates: PortableMediaCandidate[], allEligibl
 	const responsiveFamily =
 		dimensionBounded.filter( ( candidate ) => candidate.exactReferences.length > 0 ).length > 1;
 	const familyByteCap = ( candidate: PortableMediaCandidate ): number =>
-		candidate.galleryFrame || responsiveFamily ? MAX_PORTABLE_RESPONSIVE_MEDIA_BYTES : MAX_PORTABLE_MEDIA_BYTES;
+		isVerifiedNonImageCandidate( candidate )
+			? Number.POSITIVE_INFINITY
+			: candidate.galleryFrame || responsiveFamily ? MAX_PORTABLE_RESPONSIVE_MEDIA_BYTES : MAX_PORTABLE_MEDIA_BYTES;
 	const bounded = dimensionBounded.filter(
 		( candidate ) => candidate.bytes <= familyByteCap( candidate )
 	);
