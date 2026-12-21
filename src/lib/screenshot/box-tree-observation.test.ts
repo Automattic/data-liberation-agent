@@ -1,6 +1,7 @@
 import { chromium } from 'playwright';
 import { expect, it } from 'vitest';
 import { bindBoxTree, bindBoxTreeEvidence, BOX_TREE_STYLES, captureBoxTree, describeBoxTreeMismatch, stampNodeIds, type BoxTree, type BoxTreeMismatch, type BoxTreeObservation } from './box-tree.js';
+import { projectInitialDocument } from './initial-document.js';
 import { capturePageHtml } from './page-serialization.js';
 import { observeStylesheetLoadErrors } from './stylesheet-load.js';
 
@@ -158,7 +159,7 @@ it.skipIf(process.env.SKIP_BROWSER_TESTS)('binds a page whose stateful checkbox 
 // One Chromium pass (~1 second). Wix inserted a head <script> during the
 // serializer's settle waits, after the caller's stamp (#1924): the snapshot held
 // an unstamped node, so the route shipped without a sidecar.
-it.skipIf(process.env.SKIP_BROWSER_TESTS)('binds a node the source runtime inserted after the stamp', async () => {
+it.skipIf(process.env.SKIP_BROWSER_TESTS)('binds a node the source runtime inserted after the stamp, and never reissues an unmounted node\'s ID', async () => {
 	const browser = await chromium.launch({ headless: true });
 	try {
 		const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -173,6 +174,30 @@ it.skipIf(process.env.SKIP_BROWSER_TESTS)('binds a node the source runtime inser
 		const tree = await captureBoxTree(page, html, { mobile: { width: 390, height: 844 } }, { name: 'mobile', nodes }, mismatch => { unproven = mismatch; });
 		expect(unproven).toBeUndefined();
 		expect(bindBoxTree(html, tree)).toEqual(tree);
+		// A runtime can unmount the document's last stamped node (a transient
+		// tooltip) between the initial snapshot and the learned one. The later stamp
+		// must not reissue its ID to the capture's fluid-rules sheet: projection keeps
+		// the initial node and appends the sheet, so the saved bytes would hold one ID twice.
+		await page.setContent('<html><head><title>Route</title></head><body><main><p>Copy</p></main><div id="tip" aria-hidden="true">Tip</div></body></html>');
+		await stampNodeIds(page);
+		const initial = await capturePageHtml(page, [], undefined, observed => { observation = observed; });
+		expect(observation).toHaveProperty('nodes');
+		await page.evaluate(() => {
+			document.getElementById('tip')!.remove();
+			const sheet = document.createElement('style');
+			sheet.setAttribute('data-blocks-engine-capture-fluid-rules', '');
+			sheet.textContent = 'main{width:50vw}';
+			document.head.append(sheet);
+		});
+		const learned = await capturePageHtml(page, [], undefined, () => {});
+		const tipId = /<div id="tip"[^>]*data-blocks-engine-node-id="(n\d+)"/.exec(initial)?.[1];
+		const sheetId = /<style data-blocks-engine-capture-fluid-rules=""[^>]*data-blocks-engine-node-id="(n\d+)"/.exec(learned)?.[1];
+		expect(tipId).toBeDefined();
+		expect(sheetId).toBeDefined();
+		expect(sheetId).not.toBe(tipId);
+		const projected = projectInitialDocument(initial, learned);
+		const ids = [...projected.matchAll(/data-blocks-engine-node-id="([^"]+)"/g)].map(match => match[1]);
+		expect(ids.length).toBe(new Set(ids).size);
 		// A fetched-but-disabled preferred sheet is not a resource failure.
 		// It must not turn browser defaults into exportable layout evidence.
 		await page.setContent('<!doctype html><link rel="stylesheet" title="theme" href="data:text/css,header{position:fixed}"><header>Fixed</header>');
