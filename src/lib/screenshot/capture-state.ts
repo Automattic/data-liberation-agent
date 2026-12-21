@@ -11,9 +11,10 @@ import { restoreTopScrollState, settleDocument } from './page-helpers.js';
  * never runs that script: a finished one that holds its end pose by fill has
  * that pose committed to inline style, the only place serialization reads it
  * (#1466). Native scroll and view timelines are not clocks and belong to the
- * native-timeline capture. Runs in the page.
+ * native-timeline capture. With `holdPerpetual` false, perpetual motion keeps
+ * running so reference admission can detect and exclude it. Runs in the page.
  */
-export function finishDocumentAnimations(): void {
+export function finishDocumentAnimations(holdPerpetual: boolean | void = true): void {
 	const observer = (window as typeof window & { __dlaEntrances?: { awaitsCssEntry(element: Element): boolean } }).__dlaEntrances;
 	for (const animation of document.getAnimations()) {
 		const effect = animation.effect;
@@ -24,6 +25,7 @@ export function finishDocumentAnimations(): void {
 			animation.playState === 'paused' && animation.currentTime === 0 && observer?.awaitsCssEntry(effect.target)) continue;
 		try {
 			if (Number.isFinite(Number(effect.getComputedTiming().endTime))) animation.finish();
+			else if (!holdPerpetual) continue;
 			else { animation.pause(); animation.currentTime = 0; }
 		} catch { /* an effect without a resolvable timing has no clock to set */ }
 		if (animation instanceof CSSAnimation || animation instanceof CSSTransition || !(effect instanceof KeyframeEffect)) continue;
