@@ -20,9 +20,9 @@ import { decide, frontierGroupingLimits as templateFrontierLimits, frontierRound
 import { structuredMemberShape } from '../template-grouping/derivation.js';
 import type { BrowserPassConfig } from './config.js';
 import type { EntrySource } from './entry-source.js';
-import { canonicalAliasDiagnostic, type RoutePlan } from './route-plan.js';
+import { canonicalAliasDiagnostic, provenNonDocument, type RoutePlan } from './route-plan.js';
 
-type LinkedRouteHooks = Pick< ScreenshotOpts, 'probeLinkedRouteAliases' | 'linkedCanonicalAliases' | 'limit' | 'templateSample' | 'groupLinkedRoutes' | 'prioritizePendingRoutes' >;
+type LinkedRouteHooks = Pick< ScreenshotOpts, 'probeLinkedRouteAliases' | 'linkedCanonicalAliases' | 'limit' | 'templateSample' | 'nonDocument' | 'groupLinkedRoutes' | 'prioritizePendingRoutes' >;
 
 export function linkedRouteHooks( config: BrowserPassConfig, source: EntrySource, plan: RoutePlan, governors: SourceRequestGovernors ): LinkedRouteHooks {
 	const { sourceUrl, adapter, routeScope } = source;
@@ -47,6 +47,8 @@ export function linkedRouteHooks( config: BrowserPassConfig, source: EntrySource
 		...( config.routeLimit === 'templates' ? { templateSample: templateSampleAdmission( plan, config.templateClusters ) }
 			: config.routeLimit !== undefined ? { limit: config.routeLimit } : {} ),
 		...frontierGrouping( config, source, plan, governors ),
+		// Grouping (inventory or frontier) proved these files, not pages (#2598).
+		...( plan.templateGrouping?.report ? { nonDocument: ( url: string ) => provenNonDocument( plan.templateGrouping?.report, source )?.( url ) ?? false } : {} ),
 		...( config.timeBudget?.projectAdmission || config.templateClusters ? {
 			prioritizePendingRoutes: ( pending: string[] ) => {
 				if ( config.templateClusters ) return rankTemplateClusterRoutes( pending, sourceUrl, plan.clusterRankingGroups, plan.navigationTargets, plan.contentSource?.termName.bind( plan.contentSource ), plan.catalog );

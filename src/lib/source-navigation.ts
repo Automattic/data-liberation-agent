@@ -158,7 +158,7 @@ export async function replaySourceReload(route: Route, url: string, timeoutMs: n
 	const inspected = await inspectSourceDocument(url, async (current, timeout) => {
 		const acquired = await readSourceResponse(route, current, timeout, false); rendered = acquired.rendered; return acquired.response;
 	}, false, timeoutMs);
-	if (inspected.boundary || inspected.finalUrl !== url || inspected.status >= 400 || nonHtmlDocumentError(inspected.response?.headers['content-type'])) throw new Error('Source reload changed its document identity or response outcome');
+	if (inspected.boundary || inspected.finalUrl !== url || inspected.status >= 400 || nonHtmlDocumentError(inspected.response?.headers['content-type'], inspected.response?.body)) throw new Error('Source reload changed its document identity or response outcome');
 	await route.fulfill({status: rendered!.status, headers: decodedHeaders(rendered!.headers), body: rendered!.body});
 }
 
@@ -369,7 +369,7 @@ async function navigateSourceDocumentAttempt(page: Page, requestedUrl: string, o
 				acquired = true;
 				boundary = inspected.boundary;
 				finalUrl = inspected.finalUrl ?? requestedUrl;
-				const notHtml = inspected.response && inspected.status < 400 ? nonHtmlDocumentError(inspected.response.headers['content-type']) : undefined;
+				const notHtml = inspected.response && inspected.status < 400 ? nonHtmlDocumentError(inspected.response.headers['content-type'], inspected.response.body) : undefined;
 				if (notHtml) throw new SourceNavigationError(notHtml);
 				if (inspected.response) {
 					// Ordinary captures retain the requested route while final URL/base

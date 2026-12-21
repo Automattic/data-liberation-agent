@@ -126,6 +126,19 @@ describe( 'nonHtmlDocumentError', () => {
 		expect( nonHtmlDocumentError( 'application/xhtml+xml' ) ).toBeUndefined();
 		expect( nonHtmlDocumentError( undefined ) ).toBeUndefined();
 	} );
+
+	it( 'sniffs a body with no declared type: markup is a page, file text is not (#2598)', () => {
+		for ( const body of [ '<!doctype html><title>x</title>', '\n  <html>', '<meta charset="utf-8"><p>Hand-made page', '<!-- note --><body>', '﻿<p>x' ] ) {
+			expect( nonHtmlDocumentError( undefined, body ) ).toBeUndefined();
+			expect( nonHtmlDocumentError( '', new TextEncoder().encode( body ) ) ).toBeUndefined();
+		}
+		for ( const body of [ '<?php\n// sends the named file\n', '\\documentclass{article}', '%PDF-1.4', 'plain text notes' ] ) {
+			expect( nonHtmlDocumentError( undefined, body ) ).toBe( 'Not an HTML document (no content type)' );
+		}
+		// An empty body proves nothing either way.
+		expect( nonHtmlDocumentError( undefined, '' ) ).toBeUndefined();
+		expect( nonHtmlDocumentError( 'unknown/unknown', '<?xml version="1.0"?><rss/>' ) ).toBe( 'Not an HTML document (no content type)' );
+	} );
 } );
 
 describe( 'isSignInGateRender', () => {
