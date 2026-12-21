@@ -127,6 +127,40 @@ describe( 'learnFluidDeclarations', () => {
 		expect( Object.keys( decision.byKind ).filter( kind => decision.byKind[ kind ]! > 0 ) ).toEqual( kinds );
 	} );
 
+	// The value the learned rules resolve to at a width; every custom-property rule is media-scoped.
+	const ruleValue = ( css: string, width: number ): number => {
+		const matching = [ ...css.matchAll( /@media ([^{]+)\{[^{]*\{ --bar: ([^;]+) !important; \}/g ) ].filter( ( [ , media ] ) => {
+			const bound = ( side: string ) => new RegExp( `\\(${ side }-width:(\\d+)px\\)` ).exec( media! )?.[ 1 ];
+			return width >= Number( bound( 'min' ) ?? 0 ) && width <= Number( bound( 'max' ) ?? Infinity );
+		} );
+		expect( matching, `rules at ${ width }` ).toHaveLength( 1 );
+		const js = matching[ 0 ]![ 2 ]!.replace( /([\d.]+)vw/g, ( _, share ) => `(${ share } * ${ width } / 100)` )
+			.replace( /([\d.]+)px/g, '$1' ).replace( /\b(min|max)\(/g, 'Math.$1(' ).replace( /calc\(/g, '(' );
+		return Number( new Function( `return ${ js }` )() );
+	};
+	const steppedBar: Array< [ number, number ] > = [ [ 320, 260 ], [ 390, 260 ], [ 414, 260 ], [ 600, 207 ], [ 768, 198 ], [ 900, 199 ], [ 1024, 154 ], [ 1200, 114.4 ], [ 1280, 120 ], [ 1440, 121 ], [ 1536, 121 ], [ 1840, 121 ], [ 1920, 121 ] ];
+
+	it.each< { name: string; bar: Array< [ number, number ] > } >( [
+		{ name: 'stepped, non-monotone pixels', bar: steppedBar },
+		{ name: 'the same pixels below a non-pixel regime', bar: [ ...steppedBar, [ 2400, Number.NaN ] ] },
+		{ name: 'three unrelated pixels', bar: [ [ 390, 260 ], [ 768, 198 ], [ 1440, 121 ] ] },
+	] )( 'reproduces a custom property at every sampled width: $name', ( { bar } ) => {
+		const samples = bar.map( ( [ viewport, value ] ) => ( { viewport, value, ...( Number.isNaN( value ) ? { cssValue: '100%' } : {} ) } ) );
+		const decision = learnFluidDeclarations( input( { 'a:--bar': samples } ) );
+		const css = decision.learned[ 0 ]?.segmentedCss ?? '';
+		for ( const [ width, value ] of bar ) if ( ! Number.isNaN( value ) ) {
+			expect( Math.abs( ruleValue( css, width ) - value ), `--bar at ${ width }` ).toBeLessThanOrEqual( 2 );
+		}
+		expect( decision.unmodelled ).toBe( 0 );
+		expect( decision.byKind ).toEqual( { segmented: 1 } );
+	} );
+
+	it( 'keeps one rule for a custom property a single relationship reproduces', () => {
+		const decision = learnFluidDeclarations( input( { 'a:--bar': series( width => width * 0.12 + 37.5 ) } ) );
+		expect( decision.byKind ).toEqual( { affine: 1 } );
+		expect( decision.learned[ 0 ]!.segmentedCss!.match( /@media/g ) ).toHaveLength( 1 );
+	} );
+
 	it( 'carries a uniform scale with its single observed origin', () => {
 		const scale = WIDTHS.map( viewport => ( { viewport, value: viewport, transformOrigin: '0px 0px' } ) );
 		const decision = learnFluidDeclarations( input( { 'a:transform-scale': scale } ) );
