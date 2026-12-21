@@ -20,7 +20,7 @@ import { observeViewportWork } from '../screenshot/viewport-work.js';
 import type { CleanupPolicy } from '../source-cleanup.js';
 import { captureFullPageScreenshot, captureViewportScreenshot } from './viewport-screenshot.js';
 import { holdVideoFrames } from './video-hold.js';
-import { navigateSourceDocument, storeExternalBoundary, boundaryIdentity, type ExternalBoundary } from '../source-navigation.js';
+import { navigateSlowSourceDocument, storeExternalBoundary, SOURCE_NAVIGATION_SLOW, boundaryIdentity, type ExternalBoundary } from '../source-navigation.js';
 import { lockMainFrameNavigation } from '../screenshot/probe-guards.js';
 import { publicCaptureProfile, replayBrowserIdentity, type CaptureProfile } from '../screenshot/capture-profiles.js';
 import { observeViewportEntrances, collectViewportEntranceStartup } from '../viewport-entrances.js';
@@ -160,6 +160,15 @@ function motionMismatch( entry: ReferenceEntry ): boolean {
 	// Older captures recorded this as a diagnostic and still admitted the cell.
 	return entry.readiness.reasons.includes( SOURCE_MOTION_DISAGREES ) ||
 		Boolean( entry.readiness.diagnostics?.some( diagnostic => diagnostic.startsWith( `${ SOURCE_MOTION_DISAGREES } after ` ) ) );
+}
+
+/**
+ * A cell whose source document never arrived within the navigation budget
+ * holds no source evidence at all: the timeout says nothing about the source
+ * document. A resumed capture re-observes it rather than keep it frozen.
+ */
+function navigationTimedOut( entry: ReferenceEntry ): boolean {
+	return ! entry.readiness.ready && entry.readiness.reasons.some( reason => /\bTimeout \d+ms exceeded\b|Source navigation time budget exhausted/.test( reason ) );
 }
 
 export interface ReferenceHandoff {
@@ -508,7 +517,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						}
 						referencePage.on( 'response', documentResponse );
 						if (expectedBoundary) {
-							const navigation = await navigateSourceDocument(referencePage, url, {publicUrlsOnly: options.publicUrlsOnly, routeScope: options.routeScope ?? expectedBoundary.routeScope});
+							const navigation = await navigateSlowSourceDocument(referencePage, url, {publicUrlsOnly: options.publicUrlsOnly, routeScope: options.routeScope ?? expectedBoundary.routeScope});
 							if ( stopped ) return entry;
 							if (!navigation.boundary || !browserProfile) throw new Error('Reference external boundary or browser profile unproven');
 							entry.outcome = storeExternalBoundary(directory, navigation.boundary, viewport, browserProfile);
@@ -578,7 +587,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						await referencePage.addInitScript( observeViewportWork );
 						let referencePolicy = options.cleanupPolicy ?? cleanupPolicy();
 						if ( url !== 'about:blank' ) {
-							const navigation = options.routeScope || options.initializePage ? await navigateSourceDocument( referencePage, url, { publicUrlsOnly: options.publicUrlsOnly, routeScope: options.routeScope } ) : undefined;
+							const navigation = options.routeScope || options.initializePage ? await navigateSlowSourceDocument( referencePage, url, { publicUrlsOnly: options.publicUrlsOnly, routeScope: options.routeScope } ) : undefined;
+							if ( navigation?.slow ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], `${ SOURCE_NAVIGATION_SLOW }: document did not arrive within the ${ navigation.slow.budgetMs }ms navigation budget (${ navigation.slow.error }); delivered on the single slow-source retry with a ${ navigation.slow.retryBudgetMs }ms budget` ];
 							if ( navigation?.boundary || navigation?.redirectedTo ) throw new Error( 'Reference document changed its route ownership or identity' );
 							// Match capture navigation: bounded layout, media and font checks
 							// below own readiness, not the load event of every resource.
@@ -798,7 +808,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			// profile would carry the gap into every later resume, since a reused
 			// profile is never observed again; recapture it so the cell is measured.
 			if ( options.resume?.entries.some( entry => entry.sourceUrl === url && entry.profile === profile.id &&
-				( motionMismatch( entry ) || ( ! entry.readiness.ready && entry.readiness.reasons.includes( REFERENCE_BUDGET_EXCEEDED ) ) ) ) ) return true;
+				( motionMismatch( entry ) || navigationTimedOut( entry ) || ( ! entry.readiness.ready && entry.readiness.reasons.includes( REFERENCE_BUDGET_EXCEEDED ) ) ) ) ) return true;
 			// Compare at the snapshot's own width, not a different responsive
 			// layout. Keep the frozen evidence; recapture the incomplete input.
 			const entry = options.resume?.entries.find( candidate => candidate.sourceUrl === url &&
