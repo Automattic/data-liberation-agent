@@ -26,6 +26,7 @@ import { publicCaptureProfile, replayBrowserIdentity, type CaptureProfile } from
 import { observeViewportEntrances, collectViewportEntranceStartup } from '../viewport-entrances.js';
 import { observeStylesheetLoadErrors, trackStylesheetLoads, unappliedStylesheets } from '../screenshot/stylesheet-load.js';
 import { watchSourceRuntimeErrors } from '../source-readiness.js';
+import { finishDocumentAnimations } from '../screenshot/capture-state.js';
 import { alignSourceMotion, MOTION_ALIGN_TIMEOUT_MS, observeMotionHold, readPaintedTokens, recordedSourceMotion, settleTransitions, type SourceMotion } from '../screenshot/motion-hold.js';
 import { FIDELITY_REFERENCE_SCHEMA, REFERENCE_STAGE_SCHEMA } from '../diagnostics/schemas.js';
 import { isSecurityServiceRejection, rejectedNavigationReason } from '../screenshot/navigation-rejection.js';
@@ -686,6 +687,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// would otherwise keep the document changing for the whole clip, and
 						// the frozen document would describe a moment the screenshots never show.
 						await holdVideoFrames( referencePage );
+						// Match capture's finite end pose without masking perpetual motion.
+						await referencePage.evaluate( finishDocumentAnimations, false );
 						const stability = await settleDocument( referencePage, 'reference-admission', { quietMs: 500, timeoutMs: 5_000, animations: true } );
 						if ( stability.reason !== 'quiet' ) entry.readiness.reasons.push( 'source document did not settle' );
 						if ( stability.excludedMotion?.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...stability.excludedMotion.map( selector => `source perpetual motion excluded: ${ selector }` ) ];
