@@ -922,6 +922,31 @@ describe( 'assembleResponsiveCapture', () => {
 		}
 	} );
 
+	it( 'pairs components whose ids each render names afresh instead of shipping them twice', () => {
+		// A client-rendered design names its tiles with ids generated per load:
+		// the desktop and the phone load of one tile carry different ids that
+		// nothing references. The phone-only menu keeps the pair an identity
+		// subset; the tiles must ship once, with per-width geometry.
+		const tile = ( id: string, src: string, x: number, y: number ) =>
+			`<div id="${ id }" class="tile" style="transform: translate(${ x }px, ${ y }px)"><div class="frame"><img class="pic" src="${ src }" alt=""></div></div>`;
+		const rawDesktop = page( `<main id="site"><section id="gallery"><h2>Gallery</h2>${ tile( 'rA1xK9', '/a.jpg', 10, 0 ) }${ tile( 'rB2yL8', '/b.jpg', 300, 0 ) }</section></main>` );
+		const rawMobile = page( `<main id="site"><button id="menu">Menu</button><section id="gallery"><h2>Gallery</h2>${ tile( 'qZ9kM7', '/a.jpg', 0, 10 ) }${ tile( 'qW8jN6', '/b.jpg', 0, 200 ) }</section></main>` );
+		const assembly = assembleResponsiveCapture( { rawDesktopHtml: rawDesktop, rawMobileHtml: rawMobile, portableDesktopHtml: rawDesktop, portableMobileHtml: rawMobile } );
+		evidenceMatchesTree( assembly );
+		expect( assembly.evidence ).toMatchObject( { outcome: 'collapsed-identity-subset', desktopOnlyElements: 0, mobileOnlyElements: 1 } );
+		const $ = cheerio.load( assembly.html );
+		expect( $( 'img[src="/a.jpg"]' ) ).toHaveLength( 1 );
+		expect( $( 'img[src="/b.jpg"]' ) ).toHaveLength( 1 );
+		expect( $( '.tile.data-blocks-engine-capture-desktop-only, .tile.data-blocks-engine-capture-mobile-only' ) ).toHaveLength( 0 );
+		expect( $( '#menu.data-blocks-engine-capture-mobile-only' ) ).toHaveLength( 1 );
+		expect( assembly.html ).toContain( 'translate(0px, 200px)' );
+
+		// A device-only tile with no counterpart keeps its identity.
+		const extra = rawMobile.replace( '</section>', `${ tile( 'qV7hP5', '/c.jpg', 0, 400 ) }</section>` );
+		const deviceOnly = assembleResponsiveCapture( { rawDesktopHtml: rawDesktop, rawMobileHtml: extra, portableDesktopHtml: rawDesktop, portableMobileHtml: extra } );
+		expect( cheerio.load( deviceOnly.html )( '#qV7hP5.data-blocks-engine-capture-mobile-only' ) ).toHaveLength( 1 );
+	} );
+
 	it( 'swaps id-less chrome per device and pairs components by attribute when an id is one-sided', () => {
 		const card = ( id: string, text: string, own = '' ) =>
 			`<section data-card-id="${ id }"${ own }><div class="frame"><p data-pos="${ id }">${ text }</p></div></section>`;
