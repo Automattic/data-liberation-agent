@@ -38,7 +38,7 @@ export const CAPTURE_EVIDENCE_NAMES = {
 		dialog: 'c', dropdown: 'c', 'initial-dialog': 'c', 'generated-close': 'c',
 	},
 	disclosures: {
-		disclosure: 'a', 'disclosure-base': 'a', 'disclosure-label': 'a', 'disclosure-runtime': 'a',
+		disclosure: 'a', 'disclosure-base': 'a', 'disclosure-label': 'a', 'disclosure-runtime': 'a', 'shared-panel-runtime': 'a',
 		'disclosure-open-class': 'a', 'disclosure-closed-class': 'a', 'disclosure-open-style': 'a', 'disclosure-closed-style': 'a',
 		'local-disclosure': 'a', 'local-disclosure-runtime': 'a', 'exclusive-disclosures': 'a', 'hydrated-disclosure': 'a', 'inert-control': 'a',
 	},
