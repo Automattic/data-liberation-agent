@@ -689,7 +689,7 @@ export function renderRoutePages( { retainedEntries, websiteDir, resourceReplace
 	);
 	const localizeInteractionMedia = ( text: string, documentUrl: string ): string =>
 		localizeFamilyMediaUrls(
-			withoutCaptureBookkeeping( replaceResources( replaceMedia( text ), documentUrl ) ),
+			withoutCaptureBookkeeping( replaceResources( replaceMedia( text, documentUrl ), documentUrl ) ),
 			portableUrlByFamily
 		);
 	for ( const entry of retainedEntries ) {

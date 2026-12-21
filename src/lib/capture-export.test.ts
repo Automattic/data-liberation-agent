@@ -2056,6 +2056,30 @@ describe( 'exportWebsiteCapture', () => {
 		expect( website ).toContain( 'src="/media/size-chart.jpg"' );
 	} );
 
+	it( 'localizes root- and document-relative images inside captured interaction states', () => {
+		const capture = exportFixture( { directories: [ 'html', 'media', 'screenshots' ] } );
+		const outputDir = capture.build();
+		const pageUrl = 'https://example.com/page/';
+		// The route document names the images by resolved URL, while the
+		// interaction-state HTML keeps the source's authored relative URLs.
+		const panel = '<div id="panel" role="dialog"><img src="/photos/a.jpg" alt="A"><img src="photos/b.jpg" alt="B"></div>';
+		capture.file( join( 'html', 'page.html' ), '<html><body><img src="https://example.com/photos/a.jpg" alt=""><img src="https://example.com/page/photos/b.jpg" alt=""><button id="open" aria-haspopup="dialog">Open</button></body></html>' );
+		capture.manifest( {  version: 1,  entries: {  [ pageUrl ]: {  html: 'html/page.html',  interactions: {  schema: 'blocks-engine-capture/interaction-states/v2',  sourceUrl: pageUrl,  viewport: { width: 1440, height: 900 },  capturedAt: '2026-10-22T00:00:00.000Z',  states: [  {  status: 'captured',  trigger: { selector: '#open', tag: 'button', id: 'open', ariaHaspopup: 'dialog', dataBindings: {} },  dialog: { selector: '#panel', tag: 'div', id: 'panel', role: 'dialog', ariaModal: true, html: panel, htmlBytes: panel.length, htmlTruncated: false },  },  ],  initialDialogs: [],  },  },  },  } );
+		const media = MediaStubStore.load( outputDir );
+		capture.media( 'https://example.com/photos/a.jpg', 'media/a.jpg', 'a', media );
+		capture.media( 'https://example.com/page/photos/b.jpg', 'media/b.jpg', 'b', media );
+		media.flush();
+		exportWebsiteCapture( { outputDir, sourceUrl: pageUrl, platform: 'generic', summary: {}, failures: [] } );
+		const states = readFileSync( join( outputDir, 'interaction-states.json' ), 'utf8' );
+		expect( states ).not.toContain( '/photos/a.jpg' );
+		expect( states ).not.toContain( 'photos/b.jpg' );
+		expect( states ).toContain( 'src=\\"/media/a.jpg\\"' );
+		expect( states ).toContain( 'src=\\"/media/b.jpg\\"' );
+		const website = readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' );
+		expect( website ).toContain( 'src="/media/a.jpg"' );
+		expect( website ).toContain( 'src="/media/b.jpg"' );
+	} );
+
 	it( 'localizes large media referenced only by gallery frames', () => {
 		const capture = exportFixture( { directories: [ 'html', 'media', 'screenshots' ] } );
 		const outputDir = capture.build();

@@ -711,14 +711,17 @@ export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failure
 		if ( route.collapsedProjection ) collapsedBodyClassProjections.set( ...route.collapsedProjection );
 		if ( ! route.entry ) continue;
 		capturedEntries.push( ready ? { ...route.entry, htmlPath: stageHtml( readFileSync( route.entry.htmlPath, 'utf8' ) ) } : route.entry );
+		// Report the collected entry's evidence objects: a worker-collected route
+		// carries copies, and export localizes and renames the copies in place.
+		const { interactions, scrollStates } = route.entry;
 		if (
-			entry.interactions?.schema === INTERACTION_STATES_SCHEMA ||
-			entry.interactions?.schema === LEGACY_INTERACTION_STATES_SCHEMA
+			interactions?.schema === INTERACTION_STATES_SCHEMA ||
+			interactions?.schema === LEGACY_INTERACTION_STATES_SCHEMA
 		) {
-			interactionPages.push( entry.interactions );
+			interactionPages.push( interactions );
 		}
-		if ( entry.scrollStates?.schema === SCROLL_STATES_SCHEMA && entry.scrollStates.toggles.length > 0 ) {
-			scrollStatesPages.push( entry.scrollStates );
+		if ( scrollStates?.schema === SCROLL_STATES_SCHEMA && scrollStates.toggles.length > 0 ) {
+			scrollStatesPages.push( scrollStates );
 		}
 	}
 
