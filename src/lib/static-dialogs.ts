@@ -6,11 +6,12 @@ import { DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN, type CapturedDropdownAncestorState
 import { wireCapturedCollections } from './static-collections.js';
 import { hasPhrasingContent } from './html-content-model.js';
 import { wireCapturedGalleries, wireGalleryDialog } from './static-galleries.js';
-import type {
-	CapturedDialogInteraction,
-	CapturedInitialDialog,
-	CapturedRouteNavigation,
-	InteractionStatesReport,
+import {
+	ROUTE_ANCHOR_GROUP,
+	type CapturedDialogInteraction,
+	type CapturedInitialDialog,
+	type CapturedRouteNavigation,
+	type InteractionStatesReport,
 } from './screenshot/interaction-capture.js';
 import type { DiagnosticCode } from './diagnostics/codes.js';
 
@@ -532,13 +533,15 @@ export function wireCapturedDialogs(
 }
 
 /**
- * Replace only the exact navigation button whose source click changed routes.
- * A lone button (its sibling group is itself) is identified the same way: its
- * label and a parent holding no other button or link. Buttons with popup or
+ * Replace only the exact navigation button whose source click changed routes,
+ * or point the exact router-driven anchor (href missing, empty, or naming
+ * `documentUrl` without a fragment) at it in place (#2673). A lone button (its
+ * sibling group is itself) is identified the same way: its label and a parent
+ * holding no other button or link. Buttons with popup or
  * toggle semantics are never route candidates at the source, so a same-label
  * popup trigger stays a button.
  */
-export function wireCapturedRouteNavigation( html: string, routes: CapturedRouteNavigation[] ): string {
+export function wireCapturedRouteNavigation( html: string, routes: CapturedRouteNavigation[], documentUrl?: string ): string {
 	if ( routes.length === 0 ) return html;
 	const $ = cheerio.load( html );
 	let changed = false;
@@ -562,6 +565,23 @@ export function wireCapturedRouteNavigation( html: string, routes: CapturedRoute
 			}
 			link.attr( 'href', route.url ).html( button.html() ?? '' );
 			button.replaceWith( link );
+			changed = true;
+		} );
+		// A router-driven anchor whose href names no other document (#2673) keeps
+		// its element and attributes; only the href becomes the destination. Its
+		// group is every anchor label in the nearest list or navigation container,
+		// the same identity the probe recorded, so device copies match too.
+		$( 'header a,[role="banner"] a,nav a,[role="navigation"] a' ).each( ( _, element ) => {
+			const anchor = $( element );
+			if ( ! hrefNamesNoOtherDocument( anchor.attr( 'href' ), documentUrl ) ) return;
+			if ( anchor.parent().closest( 'form,a,details' ).length ) return;
+			if ( anchor.is( '[aria-haspopup],[aria-expanded],[aria-controls],[role="tab"],[aria-pressed]' ) ) return;
+			if ( normalizedText( anchor.attr( 'aria-label' ) || anchor.text() ) !== route.label ) return;
+			const siblings = anchor.parent().closest( ROUTE_ANCHOR_GROUP ).find( 'a' ).map( ( __, sibling ) =>
+				normalizedText( $( sibling ).attr( 'aria-label' ) || $( sibling ).text() )
+			).get();
+			if ( siblings.join( '\u0000' ) !== route.siblings.join( '\u0000' ) ) return;
+			anchor.attr( 'href', route.url );
 			changed = true;
 		} );
 	}
@@ -854,6 +874,17 @@ function isNavigatingAnchor( $: cheerio.CheerioAPI, element: Element ): boolean 
 	if ( ! href || href === '#' || href.startsWith( '#' ) ) return false;
 	const scheme = href.split( ':', 1 )[ 0 ]!.toLowerCase();
 	return scheme !== 'javascript';
+}
+
+/** Missing, empty, or the current document without a fragment: the probe's anchor candidate rule. */
+function hrefNamesNoOtherDocument( href: string | undefined, documentUrl: string | undefined ): boolean {
+	if ( href === undefined || ! href.trim() ) return true;
+	if ( ! documentUrl || href.includes( '#' ) ) return false;
+	try {
+		return new URL( href, documentUrl ).href === new URL( documentUrl ).href.replace( /#.*$/, '' );
+	} catch {
+		return false;
+	}
 }
 
 function normalizedText( value: string ): string {

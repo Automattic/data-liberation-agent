@@ -750,7 +750,8 @@ export function renderRoutePages( { retainedEntries, websiteDir, resourceReplace
 						entry.interactions ? componentReplayStates( routeComponents( entry.interactions ) ) : [],
 						entry.interactions?.initialDialogs ?? []
 					),
-					verifiedRouteObservations
+					verifiedRouteObservations,
+					url
 				),
 				url,
 				sourceRouteLinks,

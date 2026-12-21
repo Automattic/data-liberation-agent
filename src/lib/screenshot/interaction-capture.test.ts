@@ -114,6 +114,24 @@ it.skipIf( skipBrowserTests )( 'turns observed mobile client-routed tabs into na
 	}
 }, 30_000 );
 
+it.skipIf( skipBrowserTests )( 'probes router-driven nav anchors that name no other document without reloading the page', async ({ newPage }) => {
+	const origin = 'https://route-anchors.test';
+	const page = await newPage( { viewport: { width: 1200, height: 800 } } );
+	await page.route( `${ origin }/**`, route => route.fulfill( { contentType: 'text/html', body: '<nav><ul><li><a href="">Home</a></li></ul></nav>' } ) );
+	await page.goto( `${ origin }/` );
+	await page.evaluate( () => { ( window as typeof window & { prepared?: boolean } ).prepared = true; } );
+	await page.setContent( `<nav><ul><li><a id="home" href="">Home</a></li><li><a id="contact">Contact</a></li><li><a id="self" href="/">Shop</a></li>
+		<li><a id="real" href="/real">Real</a></li><li><a id="toggle" href="" aria-expanded="false">Menu</a></li><li><a id="jump" href="#top">Top</a></li></ul></nav>
+		<script>for (const id of ['contact','self','real','toggle','jump']) document.getElementById(id).addEventListener('click', e => { e.preventDefault(); history.pushState({}, '', '/' + id); });</script>` );
+	const routes = await captureRouteNavigation( page, `${ origin }/` );
+	expect( routes.map( route => [ route.id, route.url, route.siblings ] ) ).toEqual( [
+		[ 'contact', `${ origin }/contact`, [ 'Home', 'Contact', 'Shop', 'Real', 'Menu', 'Top' ] ],
+		[ 'self', `${ origin }/self`, [ 'Home', 'Contact', 'Shop', 'Real', 'Menu', 'Top' ] ],
+	] );
+	expect( page.url() ).toBe( `${ origin }/` );
+	expect( await page.evaluate( () => ( window as typeof window & { prepared?: boolean } ).prepared ) ).toBe( true );
+}, 30_000 );
+
 describe( 'captureTriggeredDialogs', () => {
 	it.skipIf( skipBrowserTests )( 'captures an opening dialog once its entrance animation has finished', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 1200, height: 800 } } );

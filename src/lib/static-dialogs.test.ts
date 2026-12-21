@@ -919,4 +919,30 @@ describe( 'wireCapturedRouteNavigation', () => {
 		expect( $( 'button[aria-expanded]' ).length ).toBe( 1 );
 		expect( $( 'header a' ).length ).toBe( 1 );
 	} );
+	it( 'points a router-driven nav anchor with an empty href at its observed destination in place', () => {
+		// Reduced Canva nav (#2673): each menu anchor sits in its own <li>, so the
+		// sibling group is the anchor labels of the nearest list, in both device copies.
+		const nav = '<nav><ul><li><a role="menuitem" class="item" href="">Home</a></li><li><a role="menuitem" class="item" href="">About us</a></li>' +
+			'<li><a href="https://shop.test/blog">About us</a></li></ul></nav>';
+		const html = `<header>${ nav }</header><div class="drawer">${ nav }</div>` +
+			'<nav><ul><li><a href="">About us</a></li><li><a href="">Cart</a></li></ul></nav>' +
+			'<nav><a href="" aria-expanded="false">About us</a><a href="">Home</a></nav>';
+		const routes = [ { selector: 'body > header > nav > ul > li:nth-child(2) > a', label: 'About us', siblings: [ 'Home', 'About us', 'About us' ], url: 'https://shop.test/about' } ];
+		const $ = cheerio.load( wireCapturedRouteNavigation( html, routes, 'https://shop.test/' ) );
+		const wired = $( 'a[href="https://shop.test/about"]' );
+		expect( wired.length ).toBe( 2 );
+		wired.each( ( _, element ) => {
+			expect( $( element ).attr( 'role' ) ).toBe( 'menuitem' );
+			expect( $( element ).attr( 'class' ) ).toBe( 'item' );
+		} );
+		expect( $( 'a[href="https://shop.test/blog"]' ).length ).toBe( 2 );
+		expect( $( 'a[href=""]' ).length ).toBe( 6 );
+		// An anchor naming the current document is a candidate; one naming another is not.
+		const self = cheerio.load( wireCapturedRouteNavigation( '<nav><ul><li><a href="/">Home</a></li><li><a href="/">About us</a></li></ul></nav>',
+			[ { ...routes[ 0 ], siblings: [ 'Home', 'About us' ] } ], 'https://shop.test/' ) );
+		expect( self( 'a' ).last().attr( 'href' ) ).toBe( 'https://shop.test/about' );
+		const other = wireCapturedRouteNavigation( '<nav><ul><li><a href="/">Home</a></li><li><a href="/">About us</a></li></ul></nav>',
+			[ { ...routes[ 0 ], siblings: [ 'Home', 'About us' ] } ], 'https://shop.test/contact' );
+		expect( other ).not.toContain( 'https://shop.test/about' );
+	} );
 } );

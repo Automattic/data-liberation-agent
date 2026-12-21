@@ -1,6 +1,7 @@
 /**
- * In-place views: header or navigation buttons that replace the page's main
- * content without changing the URL (`navigateTo('about')` rewriting `<main>`).
+ * In-place views: header or navigation buttons (or route-probe anchors that
+ * name no other document) that replace the page's main content without
+ * changing the URL (`navigateTo('about')` rewriting `<main>`).
  *
  * The route-navigation probe observes such a click and names the view it
  * reached with a stable same-origin path under the page it was reached from
@@ -158,7 +159,10 @@ export async function inPlaceViewProbe( page: Page, sourceUrl: string ): Promise
 			if ( text === undefined || similarity( text, current ) >= SAME_SIMILARITY ) return undefined;
 			const previous = current;
 			current = text;
-			if ( similarity( text, restingText ) >= SAME_SIMILARITY ) return self ? sourceUrl : siteUrl;
+			// Back at the resting view: the page itself, as its URL was observed
+			// (`/about`, not the `/about/` registry key), so the destination
+			// agrees with a router click to the same page from elsewhere.
+			if ( similarity( text, restingText ) >= SAME_SIMILARITY ) return sourceUrl;
 			const known = states().find( ( [ , state ] ) => similarity( text, state ) >= SAME_SIMILARITY );
 			if ( known ) {
 				moved = true;
@@ -203,8 +207,18 @@ export async function selectInPlaceView( page: Page, url: string ): Promise< voi
 	const view = inPlaceView( url );
 	if ( ! view ) return;
 	// The recorded button may be hidden at this width (a desktop-only nav at
-	// phone width); its click handler still switches the view.
-	for ( const selector of view.path ) await page.locator( selector ).first().evaluate( element => ( element as HTMLElement ).click(), undefined, { timeout: VIEW_SELECT_MS } );
+	// phone width); its click handler still switches the view. A recorded nav
+	// anchor names no other document, so its default action (a reload) is
+	// prevented after the page's handlers ran, as the route probe does.
+	for ( const selector of view.path ) await page.locator( selector ).first().evaluate( element => {
+		const guard = ( event: Event ) => event.preventDefault();
+		if ( element.tagName === 'A' ) addEventListener( 'click', guard );
+		try {
+			( element as HTMLElement ).click();
+		} finally {
+			removeEventListener( 'click', guard );
+		}
+	}, undefined, { timeout: VIEW_SELECT_MS } );
 	const deadline = Date.now() + VIEW_SELECT_MS;
 	for ( ;; ) {
 		const text = await mainRegionText( page );
