@@ -433,14 +433,21 @@ export function assignNodeIds(root: Document, attribute: string): void {
 		}
 	};
 	collect(root);
+	// IDs are never reissued within one document. An earlier snapshot may still
+	// hold a node the runtime has since unmounted; restarting from the live
+	// maximum would give its ID to a later node, and projecting that later node
+	// into the earlier snapshot would bind one ID twice.
+	const issued = Symbol.for('data-blocks-engine-node-id-issued');
+	const ledger = root as unknown as Record<symbol, number | undefined>;
 	const used = new Set<string>();
-	let next = 0;
+	let next = ledger[issued] ?? 0;
 	for (const element of elements) {
 		const id = element.getAttribute(attribute);
 		if (id && /^n\d+$/.test(id) && !used.has(id)) { used.add(id); next = Math.max(next, Number(id.slice(1)) + 1); }
 		else element.removeAttribute(attribute);
 	}
 	for (const element of elements) if (!element.hasAttribute(attribute)) element.setAttribute(attribute, `n${next++}`);
+	ledger[issued] = next;
 }
 
 /** Stamp before the initial document is serialized, not during interaction probes. */
