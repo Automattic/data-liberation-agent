@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.51.36] - 2026-12-21
+
+### Fixed
+- collapse responsive documents with reordered siblings
+
 ## [0.51.35] - 2026-12-21
 
 ### Fixed
