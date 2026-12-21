@@ -19,6 +19,7 @@ import { closeOpenedFixedSurfaces, INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialSc
 import { observeViewportWork } from '../screenshot/viewport-work.js';
 import type { CleanupPolicy } from '../source-cleanup.js';
 import { captureFullPageScreenshot, captureViewportScreenshot } from './viewport-screenshot.js';
+import { holdVideoFrames } from './video-hold.js';
 import { navigateSourceDocument, storeExternalBoundary, boundaryIdentity, type ExternalBoundary } from '../source-navigation.js';
 import { lockMainFrameNavigation } from '../screenshot/probe-guards.js';
 import { publicCaptureProfile, replayBrowserIdentity, type CaptureProfile } from '../screenshot/capture-profiles.js';
@@ -680,6 +681,11 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						entry.viewportMeta = await referencePage.evaluate( () => document.querySelector( 'meta[name="viewport"]' )?.getAttribute( 'content' ) ?? undefined );
 						if ( stopped ) return entry;
 						entry.observation = freeze( `${ stem }.json`, JSON.stringify( observation ) );
+						// The screenshots hold every video at its first frame. Hold it before
+						// admission too: a player redrawing its progress UI from playback
+						// would otherwise keep the document changing for the whole clip, and
+						// the frozen document would describe a moment the screenshots never show.
+						await holdVideoFrames( referencePage );
 						const stability = await settleDocument( referencePage, 'reference-admission', { quietMs: 500, timeoutMs: 5_000, animations: true } );
 						if ( stability.reason !== 'quiet' ) entry.readiness.reasons.push( 'source document did not settle' );
 						if ( stability.excludedMotion?.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...stability.excludedMotion.map( selector => `source perpetual motion excluded: ${ selector }` ) ];
