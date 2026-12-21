@@ -62,8 +62,13 @@ instead of blanking an over-budget family. A raster original above the portable
 dimension ceiling (2048px) still exports as real media when its family has no
 smaller rendition and its verified bytes fit the byte cap: a placeholder would
 erase a picture the source shows, and WordPress scales oversized originals on
-upload. Non-images keep the dimension limit. SVGs (`image/svg+xml`) are exempt
-from it, because a vector's declared size is a layout hint rather than a decode
+upload. Non-images keep the dimension limit. Verified non-image resources
+(video, fonts, documents) are not held to the raster per-file byte ceilings
+(5 MiB, 8 MiB for responsive families): they have no decode cost, and an
+excluded one would keep its source URL and hotlink the source host. The
+per-file export limit (`maxFileBytes`) and the aggregate budget still bound
+them. SVGs (`image/svg+xml`) are exempt from the dimension limit,
+because a vector's declared size is a layout hint rather than a decode
 cost; the byte limits still apply to them. The receipt's `original`
 describes whichever verified bytes were actually published, including its
 rendition URL and digest, not the full-size file it replaced. Budget blanks are
