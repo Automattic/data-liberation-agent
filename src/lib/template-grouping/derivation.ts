@@ -189,6 +189,8 @@ export async function deriveTemplateClusterMembers( input: {
 	acquireRemaining?: ( members: readonly EscalatedMember[], lateSampled: readonly RouteDiagnostic[] ) => Promise< EscalationFallback >;
 	/** The adapter's HTTP acquisition profile: escalated members fall back to it instead of being omitted. */
 	acquisition?: HttpAcquisitionProfile;
+	/** The adapter's source cleanup policy, applied to every HTTP-acquired member document. */
+	cleanupPolicy?: import('../source-cleanup.js').CleanupPolicy;
 	rewriteDerivedMedia?: LiberationHooks['rewriteDerivedMedia'];
 	/** The browser pass's deferral: its light renders verify and supply clusters whose runtime rewrites server content. */
 	deferral?: TemplateClusterDeferral;
@@ -717,6 +719,7 @@ export async function deriveTemplateClusterMembers( input: {
 				outputDir: input.outputDir, sourceUrl: input.sourceUrl, routeScope: input.routeScope, profile: input.acquisition,
 				governors: input.governors, members: escalations, queue: fallbackQueue, maxTotalBytes: input.maxTotalBytes,
 				runtimeRenderBudgetMs: input.runtimeRenderBudgetMs ?? runtimeRenderBudgetMs( input.timeBudgetMs ),
+				cleanupPolicy: input.cleanupPolicy,
 			} );
 			httpAcquiredUrls.push( ...fallback.acquired );
 			for ( const [ url, result ] of fallback.runtime ) runtimeResults.set( url, result );

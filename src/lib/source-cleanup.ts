@@ -1,5 +1,5 @@
 import { ensurePageHelpers } from './browser-kit/page-helpers.js';
-import type { Page } from 'playwright';
+import type { Browser, Page } from 'playwright';
 import { documentRequestUrl } from './url/route-key.js';
 import { detectHosts, hostResidue } from '../platform/host.js';
 import { CLEANUP_SCHEMA } from './diagnostics/schemas.js';
@@ -587,6 +587,53 @@ export async function sweepSourceCleanup(page: Page, policy?: CleanupPolicy): Pr
     return Boolean(state);
   });
   if (!present && policy) await applySourceCleanup(page, policy, { recovered: true });
+}
+
+/** Per-document bound for cleaning a document acquired without a browser render. */
+export const ACQUIRED_DOCUMENT_CLEANUP_TIMEOUT_MS = 30_000;
+
+/**
+ * Apply the policy to a document the capture acquired without rendering it
+ * (governed HTTP acquisition), through the same in-page mechanics browser
+ * capture installs, so every document written to `website/` is cleaned by one
+ * implementation and carries the same evidence. The document is served at its
+ * own URL (host and credit rules resolve links against it) with scripts
+ * disabled: it is never executed, only matched. Stylesheets the capture already
+ * stored are served so layout-dependent rules see the source's styles; every
+ * other request is refused. The original markup is returned untouched when
+ * nothing was removed.
+ */
+export async function cleanAcquiredDocument(browser: Browser, input: {
+  url: string;
+  html: string;
+  policy: CleanupPolicy;
+  stylesheet?: (url: string) => string | undefined;
+  timeoutMs?: number;
+}): Promise<{ html: string; report: CleanupReport }> {
+  validateCleanupPolicy(input.policy);
+  const context = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 1440, height: 900 } });
+  try {
+    context.setDefaultTimeout(input.timeoutMs ?? ACQUIRED_DOCUMENT_CLEANUP_TIMEOUT_MS);
+    context.setDefaultNavigationTimeout(input.timeoutMs ?? ACQUIRED_DOCUMENT_CLEANUP_TIMEOUT_MS);
+    const page = await context.newPage();
+    let served = false;
+    await page.route('**/*', async (route) => {
+      const request = route.request();
+      if (!served && request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+        served = true;
+        return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: input.html });
+      }
+      const css = request.resourceType() === 'stylesheet' ? input.stylesheet?.(request.url()) : undefined;
+      return css === undefined ? route.abort() : route.fulfill({ status: 200, contentType: 'text/css; charset=utf-8', body: css });
+    });
+    await page.goto(input.url, { waitUntil: 'load' });
+    await applySourceCleanup(page, input.policy);
+    const report = await readSourceCleanup(page, input.policy);
+    const changed = report.removed > 0 || Boolean(report.strippedCssRules);
+    return { html: changed ? await page.content() : input.html, report };
+  } finally {
+    await context.close().catch(() => {});
+  }
 }
 
 /** The access-gate rule (see `CleanupRule.accessGate`) this report recorded a removal for. */
