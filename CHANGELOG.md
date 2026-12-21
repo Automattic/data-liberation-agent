@@ -15,6 +15,13 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.51.32] - 2026-12-21
+
+### Fixed
+- keep the video player's resting play button instead of the native control bar
+- carry viewport-sized background fill crops as the original's whole frame
+- read innerText in the rest pose so exit animations cannot flip textChars
+
 ## [0.51.31] - 2026-12-20
 
 ### Fixed
