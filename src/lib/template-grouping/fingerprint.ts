@@ -14,6 +14,7 @@ import { probeCanonicalRouteAliases, type CanonicalRouteAlias } from '../route-a
 import { routeInScope } from '../url/route-scope.js';
 import { decide, progressiveOrder, TEMPLATE_DECISION_TABLE, TEMPLATE_GROUPING_LIMITS, type TemplateGroupingLimits, type TemplateGroupsSelection, type UnfingerprintedReason } from './decisions.js';
 import { TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
+import { nonHtmlDocumentError } from '../screenshot/absent-document.js';
 
 /**
  * Template grouping (#784, slice 0).
@@ -399,7 +400,7 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 		const contentType = response.headers.get( 'content-type' ) ?? '';
 		// Keyed on the requested origin, so a scheme-only redirect is neither drift nor another template.
 		const documentUrl = onSiteOrigin( response.finalUrl, url )?.href ?? response.finalUrl;
-		const verdict = decide( TEMPLATE_DECISION_TABLE.grouping.routeResponse, { status: response.status, contentType, drifted: isRouteDrift( documentUrl, url ) } ).outcome;
+		const verdict = decide( TEMPLATE_DECISION_TABLE.grouping.routeResponse, { status: response.status, contentType, notDocument: nonHtmlDocumentError( contentType, response.body ) !== undefined, drifted: isRouteDrift( documentUrl, url ) } ).outcome;
 		if ( verdict !== 'fingerprint' ) return { reason: verdict, ...( verdict === 'http_status' ? { httpStatus: response.status } : {} ) };
 		try {
 			const charset = /charset\s*=\s*["']?([^;\s"']+)/i.exec( contentType )?.[ 1 ] ?? 'utf-8';

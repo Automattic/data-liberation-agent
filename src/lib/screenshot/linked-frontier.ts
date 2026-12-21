@@ -44,14 +44,16 @@ export class LinkedFrontier {
 	private readonly routeIdentities = new Map<string, string>();
 	private readonly capturePageLimit?: number;
 	private readonly templateSample?: (url: string) => string | undefined;
+	private readonly nonDocument?: (url: string) => boolean;
 
-	constructor(limits: LinkedPageLimits & {capturePageLimit?: number; templateSample?: (url: string) => string | undefined} = {}, now = Date.now(), private readonly routeScope?: SiteRouteScope,
+	constructor(limits: LinkedPageLimits & {capturePageLimit?: number; templateSample?: (url: string) => string | undefined; nonDocument?: (url: string) => boolean} = {}, now = Date.now(), private readonly routeScope?: SiteRouteScope,
 		/** Routes dropped before capture because their rel=canonical is another inventory route. */
 		private aliases: ReadonlyMap<string, string> = new Map(),
 		private aliasRecords: readonly CanonicalRouteAlias[] = [],
 		private readonly runtime?: { sourceUrl: string; runtimePaths?: readonly string[] }) {
 		this.capturePageLimit = limits.capturePageLimit;
 		this.templateSample = limits.templateSample;
+		this.nonDocument = limits.nonDocument;
 		if (routeScope) validateRouteScope(routeScope);
 		this.limits = {
 			maxPages: limits.maxPages ?? 256,
@@ -96,6 +98,10 @@ export class LinkedFrontier {
 		}
 		if (isNonDocumentUrl(url)) {
 			this.omit(url, NON_DOCUMENT_URL, 'URL identifies a non-document resource');
+			return false;
+		}
+		if (this.nonDocument?.(url)) {
+			this.omit(url, NON_DOCUMENT_URL, 'source response is not an HTML document');
 			return false;
 		}
 		const owner = this.routeIdentities.get(normalizedUrl(url));

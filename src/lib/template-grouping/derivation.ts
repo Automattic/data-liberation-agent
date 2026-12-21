@@ -13,7 +13,7 @@ import { routeInScope, scopedRouteKey } from '../url/route-scope.js';
 import { onSiteOrigin } from '../screenshot/same-origin.js';
 import {
 	decide, feedCohort, feedPostSamples, frontierGroupingLimits, frontierRoundLimits, maxDerivedMembers, postCaptureFrontierBounds,
-	TEMPLATE_DECISION_TABLE, TEMPLATE_DEFERRAL_LIMITS, TEMPLATE_CLUSTER_LIMITS, templateGroupingLimits, templateVerificationMember, clusterRepresentative, runtimeRenderBudgetMs, templateClusterUnits, templateRepresentatives, templateSelectionCoverage, TEMPLATE_SAMPLE_OMISSION,
+	TEMPLATE_DECISION_TABLE, TEMPLATE_DEFERRAL_LIMITS, TEMPLATE_CLUSTER_LIMITS, templateGroupingLimits, templateVerificationMember, clusterRepresentative, runtimeRenderBudgetMs, sourceNonDocument, templateClusterUnits, templateRepresentatives, templateSelectionCoverage, TEMPLATE_SAMPLE_OMISSION,
 } from './decisions.js';
 import type { TemplateGroupsReport, TemplateIdentity, TemplateStyleNormalization } from './fingerprint.js';
 import type { EscalatedMember, EscalationFallback } from './fallback.js';
@@ -689,7 +689,8 @@ export async function deriveTemplateClusterMembers( input: {
 	const sampleMembers = new Set( input.browserSample ? input.report.groups.flatMap( group => group.members.map( normalizedUrl ) ) : [] );
 	const lateSampled: RouteDiagnostic[] = [];
 	for ( const [ identity, url ] of linkedTargets ) {
-		if ( ! capturedEntry( url ) && ! input.aliasUrls?.has( identity ) ) {
+		// A route grouping proved a file is a link to a resource, never a page (#2598).
+		if ( ! capturedEntry( url ) && ! input.aliasUrls?.has( identity ) && ! sourceNonDocument( input.report, url ) ) {
 			if ( sampleMembers.has( identity ) ) lateSampled.push( { code: ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, url: documentRequestUrl( url ), reason: TEMPLATE_SAMPLE_OMISSION.member } );
 			else diagnostics.push( { code: ROUTE_OMITTED_BY_BUDGET, url: documentRequestUrl( url ), reason: input.browserSample
 				? 'post-capture linked route was not grouped within the frontier grouping limits'
