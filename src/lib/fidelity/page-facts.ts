@@ -20,6 +20,7 @@ import type {
 	PageFacts,
 	TextNodeFact,
 	TypographyFact,
+	VectorFact,
 } from './measure-decisions.js';
 
 type NameShim = typeof globalThis & { __name?: ( fn: unknown ) => unknown };
@@ -361,10 +362,15 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 				backgrounds.push( { ...box( element.getBoundingClientRect() ), backgroundImage: style.backgroundImage,
 					hidden: style.visibility === 'hidden' || ! horizontallyVisible( element ) } );
 			}
+			// Outermost inline SVGs only: a nested <svg> draws inside its parent's box.
+			const vectors: VectorFact[] = [ ...document.querySelectorAll( 'svg' ) ].filter( svg => ! svg.parentElement?.closest( 'svg' ) ).map( svg => ( {
+				...box( croppedRect( svg, svg.getBoundingClientRect() ) ),
+				hidden: getComputedStyle( svg ).visibility === 'hidden' || ! horizontallyVisible( svg ),
+			} ) );
 			// innerText is the stream textNodes are matched against, so it is read in
 			// the same rest pose: a finite exit (an intro overlay filling to
 			// visibility:hidden) must not count or drop text by wall-clock phase.
-			return { images, backgrounds, ...paintedText(), bodyText: document.body?.innerText ?? '' };
+			return { images, backgrounds, vectors, ...paintedText(), bodyText: document.body?.innerText ?? '' };
 		} finally {
 			for ( const { effect, frames } of effects ) effect.setKeyframes( frames );
 		}
