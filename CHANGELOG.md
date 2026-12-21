@@ -15,6 +15,17 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.52.0] - 2026-12-21
+
+### Added
+- add Tilda adapter: strip free-plan label, drop default favicon, repair stale-alias menu links
+
+### Changed
+- follow a script redirect from a content-less entry page
+
+### Fixed
+- remove "Powered by GoDaddy Airo" footer attribution
+
 ## [0.51.43] - 2026-12-21
 
 ### Fixed
