@@ -539,13 +539,30 @@ export function wireCapturedDialogs(
  * sibling group is itself) is identified the same way: its label and a parent
  * holding no other button or link. Buttons with popup or
  * toggle semantics are never route candidates at the source, so a same-label
- * popup trigger stays a button.
+ * popup trigger stays a button. A route observed from a target-less fragment
+ * anchor (`href`, #2679) rewires every anchor with that exact href.
  */
 export function wireCapturedRouteNavigation( html: string, routes: CapturedRouteNavigation[], documentUrl?: string ): string {
 	if ( routes.length === 0 ) return html;
 	const $ = cheerio.load( html );
 	let changed = false;
+	let rewired = false;
 	for ( const route of routes ) {
+		// A target-less fragment anchor (#2679): every anchor carrying the exact
+		// observed href (or its base-resolved spelling, which export writes when
+		// an authored <base> names another document) is pointed at the
+		// destination, wherever it sits, unless this document has an element the
+		// fragment names (then it scrolls there).
+		if ( route.href ) {
+			if ( fragmentNamesElement( $, route.href ) ) continue;
+			$( 'a[href]' ).each( ( _, element ) => {
+				const href = $( element ).attr( 'href' );
+				if ( href !== route.href && ( ! route.resolvedHref || href !== route.resolvedHref ) ) return;
+				$( element ).attr( 'href', route.url );
+				rewired = true;
+			} );
+			continue;
+		}
 		if ( route.siblings.length === 0 ) continue;
 		// Responsive document merging may add wrappers or retain two device copies.
 		// The observed sibling group, not a bare label, identifies those copies.
@@ -595,7 +612,21 @@ export function wireCapturedRouteNavigation( html: string, routes: CapturedRoute
 			if ( /(?:^|\s)fixed(?:\s|$)/.test( classes ) && /(?:^|\s)z-\S+/.test( classes ) ) shell.remove();
 		} );
 	}
-	return changed ? $.html() : html;
+	return changed || rewired ? $.html() : html;
+}
+
+/** Whether `#fragment` names an element of the document (an id or an `a[name]`), raw or decoded. */
+function fragmentNamesElement( $: cheerio.CheerioAPI, href: string ): boolean {
+	const raw = href.replace( /^#/, '' );
+	let decoded = raw;
+	try {
+		decoded = decodeURIComponent( raw );
+	} catch { /* The raw fragment is still looked up. */ }
+	return $( '[id],a[name]' ).toArray().some( element => {
+		const id = $( element ).attr( 'id' );
+		const name = element.tagName === 'a' ? $( element ).attr( 'name' ) : undefined;
+		return [ raw, decoded ].some( fragment => fragment === id || fragment === name );
+	} );
 }
 
 /** Open snapshots are replay evidence; the authoring tree keeps the source root. */

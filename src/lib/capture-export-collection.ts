@@ -1016,17 +1016,19 @@ export function collectRouteLinks( { retainedEntries, routePathOf, structuredCon
 	// A tab for the current route cannot demonstrate a URL change on that page.
 	// Reuse only an unambiguous observation of the same navigation group on
 	// another captured route (for example Home observed from Services).
+	// A target-less fragment anchor (#2679) is identified by its href alone.
 	const routeObservations = retainedEntries.flatMap( entry => entry.interactions?.routeNavigation ?? [] );
+	const routeIdentity = ( route: typeof routeObservations[ number ] ) => JSON.stringify( route.href ? [ route.href ] : [ route.siblings, route.label ] );
 	const routeDestinations = new Map< string, Set< string > >();
 	for ( const route of routeObservations ) {
-		const key = JSON.stringify( [ route.siblings, route.label ] );
+		const key = routeIdentity( route );
 		const destinations = routeDestinations.get( key ) ?? new Set< string >();
 		destinations.add( route.url );
 		routeDestinations.set( key, destinations );
 	}
 	const verifiedRouteObservations = routeObservations.filter( route =>
 		portableRouteLinks.has( documentRequestUrl( route.url ) ) &&
-		routeDestinations.get( JSON.stringify( [ route.siblings, route.label ] ) )?.size === 1
+		routeDestinations.get( routeIdentity( route ) )?.size === 1
 	);
 	return { routes, sourceRouteLinks, portableServedPaths, unresolvedAnchors, boundaryRoutes, capturedRouteKeys, absentRoutes, absentRouteKeys, omittedRouteKeys, resourceInputKeys, verifiedRouteObservations };
 }
