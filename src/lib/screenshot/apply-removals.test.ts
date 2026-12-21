@@ -9,13 +9,15 @@ describe('applyCaptureRemovals', () => {
     await applyCaptureRemovals(page as never, {
       removeSelectors: ['#upCart', '.kl-teaser'], ctx: { url: 'https://x.test/', viewport: 'desktop' },
     });
-    expect(page.evaluate).toHaveBeenCalledTimes(1);
+    // The selector removal, then the preview-harness probe.
+    expect(page.evaluate).toHaveBeenCalledTimes(2);
     expect(page.evaluate.mock.calls[0][1]).toEqual(['#upCart', '.kl-teaser']);
   });
-  it('does nothing with no selectors and no prepare hook', async () => {
+  it('only probes for a preview harness with no selectors and no prepare hook', async () => {
     const page = fakePage();
     await applyCaptureRemovals(page as never, { ctx: { url: 'https://x.test/', viewport: 'desktop' } });
-    expect(page.evaluate).not.toHaveBeenCalled();
+    expect(page.evaluate).toHaveBeenCalledOnce();
+    expect(page.evaluate.mock.calls[0][1]).toBeUndefined();
   });
   it('swallows a page.evaluate failure (best-effort)', async () => {
     const page = { evaluate: vi.fn(async () => { throw new Error('detached'); }) };
