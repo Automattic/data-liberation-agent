@@ -497,7 +497,7 @@ export function identitySubsetMerge(
 	const learnedTransforms = learnedTransformSelectors( desktopHtml );
 	const mobileBody = responsiveBodyContent( mobileHtml );
 	if ( desktopBody === undefined || mobileBody === undefined ) return undefined;
-	const indexed = indexResponsiveIdentities( desktopBody, mobileBody );
+	const indexed = indexResponsiveIdentities( desktopBody, mobileBody, { desktop: desktopHtml, mobile: mobileHtml } );
 	const { desktop: { $: $d, ids: desktopIds }, mobile: { $: $m, ids: mobileIds }, identityOf } = indexed;
 	const aliases = responsiveClassAliases( $d, desktopHtml, mobileHtml, deviceKey );
 	const ancestry = reconcileIdentityAncestry( indexed, deviceKey, cannotMerge );
@@ -546,7 +546,7 @@ export function identitySubsetMerge(
 	};
 }
 
-function indexResponsiveIdentities( desktopBody: string, mobileBody: string ) {
+function indexResponsiveIdentities( desktopBody: string, mobileBody: string, documents?: { desktop: string; mobile: string } ) {
 	// An id a document repeats (a builder's per-instance icon id) names a
 	// component template, not one element, so like a runtime id it carries no
 	// identity: those elements pair by position under their identified parent.
@@ -563,9 +563,10 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string ) {
 		}
 		return { $, ids };
 	};
-	const isIdentityId = ( id: string ): boolean => isStableIdentityId( id ) && ! repeated.has( id );
 	const desktop = load( desktopBody );
 	const mobile = load( mobileBody );
+	const renamed = perRenderIds( desktop, mobile, documents );
+	const isIdentityId = ( id: string ): boolean => isStableIdentityId( id ) && ! repeated.has( id ) && ! renamed.has( id );
 	const { names: attributes, repeated: repeatedAttributes } = discoverIdentityAttributes( desktop.$, mobile.$ );
 	const identities = new WeakMap<Element, string>();
 	// An id only one capture renders (a runtime marking its active component)
@@ -608,6 +609,58 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string ) {
 		return chain;
 	};
 	return { desktop, mobile, identityOf, isIdentityId, nearestIdentityId, identityChain };
+}
+
+/**
+ * Ids a runtime names afresh on every render (a client-rendered design whose
+ * element ids are generated per load) differ between the desktop and the phone
+ * load of one component, though the grammar looks stable. Such a pair keeps one
+ * component as a desktop-only and a phone-only copy, and the export ships its
+ * text and images twice. An id only one capture renders is a per-render name
+ * when the other capture renders a one-sided id at the same place: under the
+ * same nearest shared id, through the same tag and class chain, with the same
+ * text, at the same ordinal among such elements. Neither id may be referenced
+ * by its document (a `#id` selector, a fragment link, an ARIA or label
+ * reference), so dropping the identity loses nothing an author pointed at. The
+ * pair then carries no identity, like a runtime id, and pairs by position under
+ * its identified parent. A device-only component with its own id has no such
+ * counterpart and stays one-sided.
+ */
+function perRenderIds(
+	desktop: { $: cheerio.CheerioAPI; ids: Map< string, Element > },
+	mobile: { $: cheerio.CheerioAPI; ids: Map< string, Element > },
+	documents?: { desktop: string; mobile: string }
+): Set< string > {
+	const renamed = new Set< string >();
+	const shared = ( id: string ) => desktop.ids.has( id ) && mobile.ids.has( id );
+	const unreferenced = ( id: string, html: string | undefined ) => html === undefined || html.split( id ).length - 1 <= 1;
+	const slots = ( side: typeof desktop, other: typeof desktop, html: string | undefined ) => {
+		const found = new Map< string, string[] >();
+		for ( const [ id, node ] of side.ids ) {
+			if ( other.ids.has( id ) || ! unreferenced( id, html ) ) continue;
+			const chain: string[] = [];
+			let anchor = 'body';
+			for ( let current: AnyNode | null = node; current; current = current.parent ) {
+				if ( ! isElementNode( current ) || current.name === 'body' ) break;
+				const ownId = current.attribs.id;
+				if ( current !== node && ownId && shared( ownId ) ) { anchor = ownId; break; }
+				chain.unshift( `${ current.name }.${ ( current.attribs.class ?? '' ).split( /\s+/ ).filter( Boolean ).sort().join( '.' ) }` );
+			}
+			const key = JSON.stringify( [ anchor, chain, side.$( node ).text().replace( /\s+/g, ' ' ).trim() ] );
+			found.set( key, [ ...( found.get( key ) ?? [] ), id ] );
+		}
+		return found;
+	};
+	const desktopSlots = slots( desktop, mobile, documents?.desktop );
+	const mobileSlots = slots( mobile, desktop, documents?.mobile );
+	for ( const [ key, desktopIds ] of desktopSlots ) {
+		const mobileIds = mobileSlots.get( key );
+		// Equal counts only: an extra one-sided element on either side could be
+		// a device-only component, and ordinal pairing would then guess.
+		if ( ! mobileIds || mobileIds.length !== desktopIds.length ) continue;
+		for ( const id of [ ...desktopIds, ...mobileIds ] ) renamed.add( id );
+	}
+	return renamed;
 }
 
 /** Check whether the stable identities anchor a safe merge and locate the unmatched roots. */
