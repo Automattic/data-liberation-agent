@@ -11,6 +11,7 @@ import * as fetching from './media-fetch/safe-fetch.js';
 import { acquireEscalatedMembers } from './template-grouping/index.js';
 import { ManifestQueue } from './screenshot/manifest-queue.js';
 import { normalizedUrl } from './url/route-key.js';
+import { cleanupPolicy } from './source-cleanup.js';
 
 const directories: string[] = [];
 const source = 'https://acquisition.example/';
@@ -57,6 +58,47 @@ describe( 'HTTP document acquisition', () => {
 			expect( result.acquired ).toEqual( [ nav, singleton ] );
 			expect( result.failed.size ).toBe( clusters.length );
 			expect( queue.getEntry( nav )?.html ).toMatch( /^screenshots\/http\// );
+		} finally {
+			fetch.mockRestore();
+		}
+	} );
+	it( 'cleans escalated members with the adapter cleanup policy browser routes receive', async () => {
+		const outputDir = directory();
+		const queue = new ManifestQueue( join( outputDir, 'screenshots/manifest.json' ) );
+		await queue.init();
+		const member = `${ source }search/label/Payhip`;
+		const html = '<!DOCTYPE html><html><head><style>#Attribution1{color:red}.owner{color:blue}</style></head><body>'
+			+ '<article>Owner post</article>'
+			+ '<footer><div class="widget ReportAbuse" id="ReportAbuse1"><a href="https://www.blogger.com/go/report-abuse">Report Abuse</a></div>'
+			+ '<div class="widget Attribution" id="Attribution1">Powered by <a href="https://www.blogger.com">Blogger</a>. Theme images by Michael Elkan</div>'
+			+ '<p class="owner">© Owner footer</p></footer></body></html>';
+		const fetch = vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async url => (
+			{ body: Buffer.from( html ), status: 200, finalUrl: url, headers: new Headers( { 'content-type': 'text/html' } ) }
+		) );
+		const policy = cleanupPolicy( [
+			{ id: 'source-report-abuse', category: 'provider-service', selector: '.widget.ReportAbuse' },
+			{ id: 'source-attribution-widget', category: 'source-attribution', selector: '.widget.Attribution' },
+		] );
+		try {
+			const result = await acquireEscalatedMembers( {
+				outputDir, sourceUrl: source, queue, governors: new SourceRequestGovernors(),
+				profile: { ...profile, variants: [ { id: 'desktop' } ] }, cleanupPolicy: policy,
+				members: [ { url: member, gate: 'runtime_slot_content', reason: 'member slot carries an embed' } ],
+			} );
+			expect( result.acquired ).toEqual( [ member ] );
+			const entry = queue.getEntry( member )!;
+			const written = readFileSync( join( outputDir, entry.html! ), 'utf8' );
+			expect( written ).toContain( 'Owner post' );
+			expect( written ).toContain( '© Owner footer' );
+			expect( written ).not.toContain( 'Report Abuse' );
+			expect( written ).not.toContain( 'Theme images by Michael Elkan' );
+			// Orphaned widget styles go with the widget, as in browser capture.
+			expect( written ).not.toContain( '#Attribution1' );
+			// Same per-route evidence shape browser capture records into cleanup-evidence.json.
+			expect( entry.cleanup?.policy.rules.map( rule => rule.id ) ).toEqual( expect.arrayContaining( [ 'source-report-abuse', 'source-attribution-widget' ] ) );
+			expect( entry.cleanup?.reports ).toHaveLength( 1 );
+			expect( entry.cleanup!.reports[ 0 ]!.records.map( record => record.rule ) ).toEqual( [ 'source-report-abuse', 'source-attribution-widget' ] );
+			expect( entry.cleanup!.reports[ 0 ] ).toMatchObject( { url: member, failures: [], residual: 0 } );
 		} finally {
 			fetch.mockRestore();
 		}

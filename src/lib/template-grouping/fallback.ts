@@ -11,6 +11,7 @@ import { decide, fallbackDesktopVariant, HTTP_FALLBACK_BUDGET_MS, RUNTIME_RENDER
 import type { DiagnosticCode } from '../diagnostics/codes.js';
 import * as cheerio from 'cheerio';
 import { applyHydrationClassRules, hiddenMainContent, hidingSelectors, learnHydrationClassRules, type HydrationClassRule } from '../hydration-classes.js';
+import type { CleanupPolicy } from '../source-cleanup.js';
 
 /** Where the fallback's acquisition receipt and source documents live, next to `website/`. */
 export const TEMPLATE_FALLBACK_DIR = 'template-fallback';
@@ -57,6 +58,12 @@ export async function acquireEscalatedMembers( input: {
 	deadline?: number;
 	/** Budget for runtime renders, measured from the start of that stage. */
 	runtimeRenderBudgetMs?: number;
+	/**
+	 * The adapter's source cleanup policy, the one browser capture installs.
+	 * Every acquired document is cleaned with it before it is written, and
+	 * records the same per-route cleanup evidence. Defaults to the generic policy.
+	 */
+	cleanupPolicy?: CleanupPolicy;
 } ): Promise< EscalationFallback > {
 	const priority = ( member: EscalatedMember ) => decide( TEMPLATE_DECISION_TABLE.fallback.priority, {
 		navigationTarget: Boolean( input.navigationTargets?.has( normalizedUrl( member.url ) ) ),
@@ -67,6 +74,7 @@ export async function acquireEscalatedMembers( input: {
 	const { acquireHttpDocuments } = await import( '../http-acquisition.js' );
 	const { CapturedResourceStore, resourceRequestHeaders } = await import( '../screenshot/resource-capture.js' );
 	const { slugify } = await import( '../url/index.js' );
+	const { cleanAcquiredDocument, cleanupPolicy, cleanupPolicyForResponse } = await import( '../source-cleanup.js' );
 	const result: EscalationFallback = { acquired: [], failed: new Map(), diagnostics: [], runtime: new Map() };
 	const failAll = ( reason: string ) => {
 		for ( const member of input.members ) result.failed.set( member.url, reason );
@@ -112,6 +120,18 @@ export async function acquireEscalatedMembers( input: {
 		if ( ! sheetSelectors.has( url ) ) sheetSelectors.set( url, hidingSelectors( store.storedText( url ) ?? '' ) );
 		return sheetSelectors.get( url )!;
 	} );
+	// Documents written to website/ are cleaned like browser-captured routes;
+	// one scripts-disabled browser serves every member, launched on first use.
+	let cleanupBrowser: Promise< import('playwright').Browser > | undefined;
+	const clean = async ( html: string, url: string ) => {
+		const { connectBrowser } = await import( '../browser-kit/index.js' );
+		cleanupBrowser ??= connectBrowser( {} );
+		// Per-document host evidence, as load-baseline derives it for each response.
+		const policy = cleanupPolicyForResponse( input.cleanupPolicy ?? cleanupPolicy(), undefined, html );
+		const cleaned = await cleanAcquiredDocument( await cleanupBrowser, { url, html, policy, stylesheet: sheet => store.storedText( sheet ) } );
+		if ( cleaned.report.failures.length || cleaned.report.residual ) throw new Error( 'Source cleanup incomplete; see cleanup evidence' ); // failure-class: operational
+		return { html: cleaned.html, cleanup: { policy, reports: [ cleaned.report ] } };
+	};
 	try {
 		for ( const member of input.members ) {
 			// Keep documents already acquired before the deadline, even when later
@@ -129,9 +149,10 @@ export async function acquireEscalatedMembers( input: {
 				continue;
 			}
 			try {
-				const { html } = applyHydrationClassRules( rendered.get( member.url ) ?? readFileSync( sourcePath( member.url )!, 'utf8' ), hydrationRules );
+				const hydrated = applyHydrationClassRules( rendered.get( member.url ) ?? readFileSync( sourcePath( member.url )!, 'utf8' ), hydrationRules ).html;
 				const baseUrl = document.finalUrl ?? member.url;
-				await store.captureDomDependencies( html, baseUrl );
+				await store.captureDomDependencies( hydrated, baseUrl );
+				const { html, cleanup } = await clean( hydrated, baseUrl );
 				const hidden = hiddenMainContent( html, linkedHidingSelectors( html, baseUrl ) );
 				if ( hidden ) {
 					result.diagnostics.push( { code: HTTP_ROUTE_CONTENT_HIDDEN, url: member.url, reason: `main content matches the source's hiding rule \`${ hidden }\`; no class removal learned from a browser-captured route reveals it`, unit: 'route', severity: 'warning' } );
@@ -141,7 +162,7 @@ export async function acquireEscalatedMembers( input: {
 				const target = resolve( input.outputDir, htmlPath );
 				mkdirSync( dirname( target ), { recursive: true } );
 				writeFileSync( target, html );
-				await input.queue.updateEntry( member.url, { slug, html: htmlPath, capturedAt: new Date().toISOString() } as ManifestEntry );
+				await input.queue.updateEntry( member.url, { slug, html: htmlPath, capturedAt: new Date().toISOString(), cleanup } as ManifestEntry );
 				result.acquired.push( member.url );
 				for ( const region of document.browserRegions ?? [] ) {
 					result.diagnostics.push( { code: 'http_browser_region_unobserved', url: member.url, reason: `${ document.variant }: ${ region.selector }: ${ region.reason }` } );
@@ -152,6 +173,7 @@ export async function acquireEscalatedMembers( input: {
 		}
 	} finally {
 		await store.flush();
+		await cleanupBrowser?.then( shared => shared.close() ).catch( () => {} );
 	}
 	return result;
 }

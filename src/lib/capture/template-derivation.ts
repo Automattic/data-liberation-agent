@@ -60,6 +60,7 @@ async function acquireRemaining( { config, source, plan, pass, governors, budget
 	const { adapter } = source;
 	const { ManifestQueue } = await import( '../screenshot/manifest-queue.js' );
 	const { acquireEscalatedMembers } = await import( '../template-grouping/fallback.js' );
+	const { cleanupPolicy } = await import( '../source-cleanup.js' );
 	const queue = new ManifestQueue( join( outputDir, 'screenshots', 'manifest.json' ) );
 	await queue.init();
 	const escalationIdentities = new Set( escalations.map( member => normalizedUrl( member.url ) ) );
@@ -81,6 +82,8 @@ async function acquireRemaining( { config, source, plan, pass, governors, budget
 			clusterMemberUrls: new Set( plan.clusterRankingGroups.filter( group => group.size > 2 ).flatMap( group => group.members.map( normalizedUrl ) ) ),
 			maxTotalBytes: config.maxTotalBytes,
 			runtimeRenderBudgetMs: runtimeRenderBudgetMs( config.requestedTimeBudgetMs ),
+			// The same policy the browser pass installs on every rendered route.
+			cleanupPolicy: cleanupPolicy( adapter.liberation?.cleanupRules ),
 		} );
 		budgetHttp.acquired.push( ...fallback.acquired.filter( url => ! escalationIdentities.has( normalizedUrl( url ) ) ) );
 		budgetHttp.diagnostics.push( ...budgetHttp.acquired.map( url => ( {
