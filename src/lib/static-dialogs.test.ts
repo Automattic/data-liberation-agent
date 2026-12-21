@@ -945,4 +945,19 @@ describe( 'wireCapturedRouteNavigation', () => {
 			[ { ...routes[ 0 ], siblings: [ 'Home', 'About us' ] } ], 'https://shop.test/contact' );
 		expect( other ).not.toContain( 'https://shop.test/about' );
 	} );
+	it( 'points every anchor carrying an observed target-less fragment href at its destination', () => {
+		// Reduced Canva page links (#2679): desktop and mobile copies share one href.
+		const routes = [ { selector: 'body > main > a', label: 'Murals', siblings: [], href: '#page-murals', url: 'https://art.test/murals' } ];
+		const html = '<main><a href="#page-murals" class="d">Murals</a><a href="#page-murals" class="m"><img alt=""></a><a href="#page-other">Other</a><a href="#content">Skip</a></main>';
+		const $ = cheerio.load( wireCapturedRouteNavigation( html, routes, 'https://art.test/studio' ) );
+		expect( $( 'a[href="https://art.test/murals"]' ).map( ( _, element ) => $( element ).attr( 'class' ) ).get() ).toEqual( [ 'd', 'm' ] );
+		expect( $( 'a[href="#page-other"]' ).length ).toBe( 1 );
+		expect( $( 'a[href="#content"]' ).length ).toBe( 1 );
+		// The base-resolved spelling export writes off the entrypoint is the same anchor.
+		const resolved = wireCapturedRouteNavigation( '<main><a href="https://art.test/#page-murals">Murals</a></main>', [ { ...routes[ 0 ], resolvedHref: 'https://art.test/#page-murals' } ], 'https://art.test/studio' );
+		expect( cheerio.load( resolved )( 'a' ).attr( 'href' ) ).toBe( 'https://art.test/murals' );
+		// In a document where the fragment names an element, the anchor scrolls there.
+		const named = '<main><a href="#page-murals">Murals</a><section id="page-murals"></section></main>';
+		expect( wireCapturedRouteNavigation( named, routes, 'https://art.test/studio' ) ).toBe( named );
+	} );
 } );

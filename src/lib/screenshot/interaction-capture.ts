@@ -40,12 +40,26 @@ const DIALOG_WAIT_MS = 2_000;
 const SCROLL_REVEAL_SETTLE_MS = 1_500;
 const POPUP_HASPOPUP = [ 'dialog', 'listbox', 'menu', 'tree', 'grid' ];
 const MAX_ROUTE_CONTROLS = 12;
+/** Distinct target-less fragment hrefs probed as router controls, apart from the nav budget. */
+const MAX_FRAGMENT_ROUTE_ANCHORS = 12;
 
 export interface CapturedRouteNavigation {
 	selector: string;
 	id?: string;
 	label: string;
 	siblings: string[];
+	/**
+	 * The raw fragment href (`#page-abc`) of a router-driven anchor whose
+	 * fragment names no element. Its identity is the href, not a label group:
+	 * every anchor carrying it is pointed at `url`, on every page.
+	 */
+	href?: string;
+	/**
+	 * `href` as the browser resolved it (against an authored `<base>`, if any).
+	 * Export resolves references against the base before removing it, so a
+	 * copy of the anchor may carry this absolute spelling instead.
+	 */
+	resolvedHref?: string;
 	url: string;
 }
 
@@ -59,10 +73,23 @@ export interface CapturedRouteNavigation {
  * container (`ROUTE_ANCHOR_GROUP`), since menu anchors sit in separate `<li>`s.
  * An anchor click's default action can only reload this document, so it is
  * prevented after the page's own handlers ran (`clickRouteControl`).
+ *
+ * Anywhere in the document, an anchor whose href is a fragment naming no
+ * element (no `id`, no `a[name]`, not the `#top` keyword) cannot scroll
+ * anywhere, so it is a router control candidate too (#2679): routers write
+ * page links as `#page-<id>` and push the page's route on click. Skip links
+ * and in-page jumps name an element and are never probed. Copies of one href
+ * (desktop and mobile documents) are probed once, by the first rendered copy,
+ * under their own budget (`MAX_FRAGMENT_ROUTE_ANCHORS`). When every copy sits
+ * in a closed menu (a `visibility:hidden`, `[hidden]` or `[inert]` panel), the
+ * first copy's own click handlers are activated in place (`HTMLElement.click()`),
+ * as `selectInPlaceView` activates a recorded control hidden at its width. A
+ * click that does not change the document path records nothing. The recorded
+ * `href` is the identity export rewires on every page.
  */
 export async function captureRouteNavigation( page: Page, sourceUrl: string, options: { skip?: string } = {} ): Promise< CapturedRouteNavigation[] > {
 	await ensurePageHelpers(page);
-	const candidates = await page.evaluate( ( { limit, skip, runtimeRoots, mainSelector, group }: { limit: number; skip?: string; runtimeRoots: string; mainSelector: string; group: string } ) => {
+	const candidates = await page.evaluate( ( { limit, fragmentLimit, skip, runtimeRoots, mainSelector, group }: { limit: number; fragmentLimit: number; skip?: string; runtimeRoots: string; mainSelector: string; group: string } ) => {
 		const runtimeOwned = new Function( 'return (' + runtimeRoots + ')' )() as (element: Element) => boolean;
 		const name = ( element: Element ) => ( element.getAttribute( 'aria-label' ) || element.textContent || '' ).replace( /\s+/g, ' ' ).trim();
 		const probeable = ( control: HTMLElement ) => {
@@ -105,20 +132,58 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 				siblings: Array.from( anchor.parentElement?.closest( group )?.querySelectorAll( 'a' ) ?? [] ).map( name ),
 				anchor: true as const,
 			} ) );
-		return [ ...buttons, ...anchors ] as Array< typeof buttons[ number ] & { anchor?: true } >;
-	}, { limit: MAX_ROUTE_CONTROLS, skip: options.skip, runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE, mainSelector: MAIN_REGION_SELECTOR, group: ROUTE_ANCHOR_GROUP } );
+		const targetlessFragment = ( href: string | null ) => {
+			if ( ! href || href[ 0 ] !== '#' || href.length < 2 ) return undefined;
+			const raw = href.slice( 1 );
+			let decoded = raw;
+			try {
+				decoded = decodeURIComponent( raw );
+			} catch { /* The raw fragment is still looked up. */ }
+			if ( decoded.toLowerCase() === 'top' ) return undefined;
+			for ( const fragment of new Set( [ raw, decoded ] ) )
+				if ( document.getElementById( fragment ) || document.querySelector( `a[name="${ CSS.escape( fragment ) }"]` ) ) return undefined;
+			return href;
+		};
+		// One copy per href: the first rendered one, else the first in a closed menu.
+		const fragmentCopies = new Map< string, { anchor: HTMLAnchorElement; rendered: boolean } >();
+		for ( const anchor of Array.from( document.querySelectorAll< HTMLAnchorElement >( 'a[href^="#"]' ) ) ) {
+			const href = targetlessFragment( anchor.getAttribute( 'href' ) );
+			if ( ! href || fragmentCopies.get( href )?.rendered || runtimeOwned( anchor ) || skip && anchor.matches( skip ) ) continue;
+			if ( anchor.matches( '[aria-haspopup],[aria-expanded],[aria-controls],[role="tab"],[aria-pressed],[role="button"]' ) ) continue;
+			if ( anchor.parentElement?.closest( 'form,a' ) || anchor.querySelector( 'a,button' ) ) continue;
+			const rect = anchor.getBoundingClientRect();
+			const style = getComputedStyle( anchor );
+			const rendered = rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden' && ! anchor.closest( '[hidden],[inert]' );
+			if ( rendered || ! fragmentCopies.has( href ) ) fragmentCopies.set( href, { anchor, rendered } );
+		}
+		const fragments = [ ...fragmentCopies ].slice( 0, fragmentLimit ).map( ( [ href, { anchor, rendered } ] ) => ( {
+			selector: window.__dlaPage.selectorPath(anchor, { stop: document.body, prefix: 'body > ' }),
+			inMain: Boolean( anchor.closest( mainSelector ) ),
+			...( anchor.id ? { id: anchor.id } : {} ),
+			label: name( anchor ),
+			siblings: [] as string[],
+			href,
+			resolvedHref: anchor.href,
+			anchor: true as const,
+			...( rendered ? {} : { dispatch: true as const } ),
+		} ) );
+		return [ ...buttons, ...anchors, ...fragments ] as Array< typeof buttons[ number ] & { anchor?: true; href?: string; resolvedHref?: string; dispatch?: true } >;
+	}, { limit: MAX_ROUTE_CONTROLS, fragmentLimit: MAX_FRAGMENT_ROUTE_ANCHORS, skip: options.skip, runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE, mainSelector: MAIN_REGION_SELECTOR, group: ROUTE_ANCHOR_GROUP } );
 	const original = new URL( sourceUrl );
 	const routes: CapturedRouteNavigation[] = [];
 	// Same-URL clicks that replace the main region reach in-place views.
-	const views = candidates.some( candidate => ! candidate.inMain ) ? await inPlaceViewProbe( page, sourceUrl ) : undefined;
+	// A target-less fragment anchor is only recorded when it changes the path.
+	const views = candidates.some( candidate => ! candidate.inMain && ! candidate.href ) ? await inPlaceViewProbe( page, sourceUrl ) : undefined;
+	// Clicking a body anchor scrolls it into view; the page is returned where it rested.
+	const scroll = candidates.some( candidate => candidate.href ) ? await page.evaluate( () => [ scrollX, scrollY ] ).catch( orElse( undefined ) ) : undefined;
 	const unmoved: typeof candidates = [];
-	const observed = ( { inMain: _inMain, anchor: _anchor, ...candidate }: typeof candidates[ number ], url: string ) => routes.push( { ...candidate, url } );
+	const observed = ( { inMain: _inMain, anchor: _anchor, dispatch: _dispatch, ...candidate }: typeof candidates[ number ], url: string ) => routes.push( { ...candidate, url } );
 	for ( const candidate of candidates ) {
-		if ( ! candidate.label || page.url() !== sourceUrl ) break;
+		if ( ! candidate.label && ! candidate.href || page.url() !== sourceUrl ) break;
 		try {
 			await markRestingSurfaces( page );
 			await views?.mark();
-			await clickRouteControl( page, candidate.selector, candidate.anchor );
+			await clickRouteControl( page, candidate.selector, candidate.anchor, candidate.dispatch );
 			await page.waitForFunction( ( before: string ) => location.href !== before, sourceUrl, { timeout: 500 } ).catch( orElse( undefined ) );
 			const after = new URL( page.url() );
 			if ( after.origin !== original.origin || after.href === original.href || after.pathname === original.pathname && after.search === original.search ) {
@@ -126,7 +191,7 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 				// it for the next candidate (or for initial-dialog capture); stop
 				// probing a page it cannot restore.
 				if ( ! await closeOpenedSurfaces( page, candidate.selector ) ) break;
-				if ( after.origin !== original.origin || ! views || candidate.inMain ) continue;
+				if ( after.origin !== original.origin || ! views || candidate.inMain || candidate.href ) continue;
 				await settleDocument( page, 'in-place-view', { quietMs: 200, timeoutMs: 1_000 } ).catch( orElse( undefined ) );
 				const view = await views.observe( candidate.label, candidate.selector );
 				if ( view ) observed( candidate, view );
@@ -154,6 +219,7 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 		}
 		if ( ! views.resting() ) await views.restoreMarkup();
 	}
+	if ( scroll && page.url() === sourceUrl ) await page.evaluate( ( [ x, y ] ) => scrollTo( x, y ), scroll ).catch( orElse( undefined ) );
 	return routes;
 }
 
@@ -164,9 +230,10 @@ export const ROUTE_ANCHOR_GROUP = 'ul,ol,[role="menu"],[role="menubar"],nav,[rol
  * Click a route candidate. For an anchor, a window bubble-phase click listener
  * prevents the default action meanwhile: by then the router's own handlers have
  * run, and the default could only reload the current document and discard the
- * prepared page.
+ * prepared page. A `dispatch` candidate (no copy is rendered at this width) is
+ * activated through `HTMLElement.click()`, which runs the same handlers.
  */
-async function clickRouteControl( page: Page, selector: string, anchor: true | undefined ): Promise< void > {
+async function clickRouteControl( page: Page, selector: string, anchor: true | undefined, dispatch?: true ): Promise< void > {
 	if ( ! anchor ) return page.locator( selector ).click( { timeout: 1_000 } );
 	const guard = ( on: boolean ) => page.evaluate( install => {
 		const holder = globalThis as typeof globalThis & { __dlaRouteProbeGuard?: ( event: Event ) => void };
@@ -178,7 +245,8 @@ async function clickRouteControl( page: Page, selector: string, anchor: true | u
 	}, on ).catch( orElse( undefined ) );
 	await guard( true );
 	try {
-		await page.locator( selector ).click( { timeout: 1_000 } );
+		if ( dispatch ) await page.locator( selector ).first().evaluate( element => ( element as HTMLElement ).click(), undefined, { timeout: 1_000 } );
+		else await page.locator( selector ).click( { timeout: 1_000 } );
 	} finally {
 		await guard( false );
 	}

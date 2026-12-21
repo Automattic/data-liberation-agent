@@ -141,3 +141,58 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('captures and links the desti
 		rmSync(root, { recursive: true, force: true });
 	}
 }, 180_000);
+
+// Reduced Canva page links (#2679): body anchors carry a fragment no element
+// names (each twice, desktop and mobile copies) and the router pushes the page
+// route on click. Studio is linked only from a closed (inert, hidden) menu.
+// The site root is the authored <base>, so off the entrypoint the browser
+// resolves each fragment against the root document. A skip link naming a
+// real element stays an in-page jump.
+const fragmentRouteLinks = `<!doctype html><base href="/"><title>Gallery</title>
+<a class="skip" href="#content">Skip to content</a>
+<div class="menu" inert aria-hidden="true" style="visibility:hidden"><a href="#page-studio" target="_self">Studio</a></div>
+<main id="content"><h1></h1>
+<div class="desktop"><a href="#page-home" target="_self">Home</a> <a href="#page-murals" target="_self">Murals</a></div>
+<div class="mobile"><a href="#page-home" target="_self">Home</a> <a href="#page-murals" target="_self">Murals</a></div>
+</main>
+<script>
+const routes = { '#page-home': '/', '#page-murals': '/murals', '#page-studio': '/studio' };
+document.querySelectorAll('a[href^="#page-"]').forEach(a => a.addEventListener('click', e => { e.preventDefault(); history.pushState(null, '', routes[a.getAttribute('href')]); render(); }));
+function render(){ document.querySelector('h1').textContent = location.pathname === '/murals' ? 'Murals' : 'Gallery'; }
+render();
+</script>`;
+
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('links router-driven fragment anchors that name no element to their captured routes on every page', async ({ serve }) => {
+	const parent = join(process.cwd(), '.tmp-test');
+	mkdirSync(parent, { recursive: true });
+	const root = mkdtempSync(join(parent, 'fragment-route-links-'));
+	const { server } = await serve((request, response) => {
+		if (request.url?.includes('liberation-absent-')) {response.writeHead(404); response.end(); return;}
+		if (request.url === '/robots.txt') { response.end(''); return; }
+		if (request.url?.includes('sitemap')) { response.statusCode = 404; response.end(); return; }
+		response.setHeader('Content-Type', 'text/html');
+		response.end(fragmentRouteLinks);
+	});
+	const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
+	try {
+		// Both routes are discovered up front, as a sitemap lists them.
+		const result = await captureWebsite({ url, outputDir: root, captureImages: false, trustedOrigins: [url], learnFluid: false }, {
+			findAdapter: () => ({ id: 'neutral-surfaces', detect: () => true, discover: async () => ({ urls: [{ url }, { url: `${url}murals` }, { url: `${url}studio` }] }) }),
+		});
+		expect(result.summary.routesFailed).toBe(0);
+		const evidence = JSON.parse(readFileSync(join(root, 'interaction-states.json'), 'utf8')) as { pages: Array<{ sourceUrl: string; routeNavigation?: Array<{ href?: string; url: string }> }> };
+		expect(evidence.pages.find(page => page.sourceUrl === url)?.routeNavigation?.filter(route => route.href).map(route => [route.href, route.url])).toEqual([['#page-studio', `${url}studio`], ['#page-murals', `${url}murals`]]);
+		const copyRoot = join(root, 'website');
+		for (const [page, documentPath] of [['index.html', '/index.html'], [join('murals', 'index.html'), '/murals/index.html']]) {
+			const $ = cheerio.load(readResolvedPage(copyRoot, join(copyRoot, page)));
+			const destinations = (label: string) => $('main a').filter((_, element) => $(element).text().trim() === label)
+				.map((_, element) => new URL($(element).attr('href') ?? '', new URL(documentPath, url)).pathname).get();
+			expect(destinations('Murals')).toEqual(['/murals/index.html', '/murals/index.html']);
+			expect(destinations('Home')).toEqual(['/index.html', '/index.html']);
+			expect(new URL($('.menu a').attr('href') ?? '', new URL(documentPath, url)).pathname).toBe('/studio/index.html');
+			expect(new URL($('a.skip').attr('href') ?? '', new URL(documentPath, url)).hash).toBe('#content');
+		}
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+}, 180_000);
