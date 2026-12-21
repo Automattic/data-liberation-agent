@@ -15,6 +15,13 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.51.40] - 2026-12-21
+
+### Fixed
+- pair components whose ids are generated afresh per render
+- never reissue a node ID within one document
+- hold videos before reference admission settles
+
 ## [0.51.39] - 2026-12-21
 
 ### Changed
