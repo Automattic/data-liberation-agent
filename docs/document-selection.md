@@ -132,6 +132,17 @@ The strategy table supplies the existing receipt reasons (`deviceMode` and
 ID is internal to the table, not a new receipt field. Each rule has a case in
 the browser-free decision test.
 
+### Reordered siblings
+
+The desktop and phone profiles normally send different user agents. Each must
+keep its own main-document response because the origin can use that identity to
+select different markup or a different URL. To avoid duplicating the whole page
+when those requests merely return a different list order, export accepts a
+permutation only when every sibling on both sides already has a one-to-one
+content match under the same matched parent. The single exported tree keeps
+desktop order; an unmatched or reparented sibling does not qualify for this
+exception.
+
 ### Middle width ranges
 
 Width selection is not limited to two documents. When a dual route's phone

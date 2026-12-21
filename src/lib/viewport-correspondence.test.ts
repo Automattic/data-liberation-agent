@@ -224,6 +224,15 @@ describe( 'viewport URL correspondence', () => {
 		expect( cheerio.load( merged!.body )( '#Image3_img' ).length ).toBe( 1 );
 	} );
 
+	it.each( [
+		[ 'unmatched', '<ul><li>Birch</li><li>Amber</li><li>Phone only</li></ul>' ],
+		[ 'reparented', '<ul><li>Birch</li><li>Amber</li></ul><ul><li>Cedar</li></ul>' ],
+	] )( 'declines a permutation involving a sibling that is %s', ( _, mobileList ) => {
+		const page = ( list: string ) => `<html><body><main><h1>Shared</h1>${ list }</main></body></html>`;
+		const desktop = page( '<ul><li>Amber</li><li>Birch</li><li>Cedar</li></ul>' );
+		expect( correspondenceMerge( desktop, page( mobileList ), 767 ) ).toBeUndefined();
+	} );
+
 	it( 'refuses a mobile-only insertion that introduces a unique source id conflict', () => {
 		const desktop = '<body><h1>Home</h1><div id="unique">Desktop</div></body>';
 		const mobile = '<body><h1>Home</h1><nav id="unique">Phone</nav></body>';

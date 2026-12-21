@@ -12,9 +12,9 @@ import { documentElementTags } from './screenshot/document-integrity.js';
  *
  * A structural signature and shared stable ids answer "are these two captures
  * the same document?" for many sources, but a builder whose phone rendering
- * adds a menu toggle, re-orders a list or wraps a section differently keeps
- * two full page copies today. This module reconciles the remaining pairs by
- * node correspondence: elements pair through their text and media identity —
+ * adds a menu toggle, reorders a list or wraps a section differently may need
+ * two full copies. This module reconciles the remaining pairs by node
+ * correspondence: elements pair through their text and media identity —
  * what they say and which images and references they carry — never through
  * structural equality, and never through position alone. Matched nodes carry
  * their per-viewport presentation as width-scoped style; nodes one capture
@@ -443,7 +443,8 @@ function collectKeys( body: Element ): ContentKeys {
  * the merged header. Under each matched pair, remaining children pair in
  * document order when their identity agrees, and otherwise ship for one width
  * only: desktop-only elements stay with width-scoped visibility, mobile-only
- * elements are inserted under their matched parent with it. Matched nodes
+ * elements are inserted under their matched parent with it. A permutation of
+ * fully identity-matched siblings keeps desktop order. Matched nodes
  * carry their per-viewport presentation as width-scoped rules — inline styles,
  * mobile-only class tokens (aliased so they cannot meet desktop rules) and
  * image `sizes`. Any disagreement correspondence cannot settle — nesting that
@@ -544,18 +545,30 @@ export function correspondenceMerge(
 	const reconcileChildren = ( pd: Element, pm: Element ): void => {
 		const dKids = childElements( pd );
 		const mKids = childElements( pm );
-		// Every matched child must hang from this same pair, in the same order,
-		// or the captures nest their components differently.
+		// Keep desktop order for a pure permutation. Require a complete
+		// same-parent match established by content anchors (or their ancestry),
+		// before positional fill can pair any of these siblings.
+		let reordered = false;
 		let cursor = -1;
 		for ( const dKid of dKids ) {
 			const mKid = desktopToMobile.get( dKid );
 			if ( mKid === undefined ) continue;
 			const index = mKids.indexOf( mKid );
-			if ( index < 0 || index <= cursor ) {
+			if ( index < 0 ) {
 				declined = true;
 				return;
 			}
+			if ( index <= cursor ) reordered = true;
 			cursor = index;
+		}
+		if ( reordered ) {
+			// Matches are one-to-one and each matched child was found under pm.
+			// Equal counts and a match for every desktop child prove a bijection.
+			declined = dKids.length !== mKids.length || dKids.some( dKid => {
+				const mKid = desktopToMobile.get( dKid );
+				return ! mKid || ! sameIdentity( dKid, mKid );
+			} );
+			return;
 		}
 		let i = 0;
 		let j = 0;
