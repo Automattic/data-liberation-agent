@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.51.43] - 2026-12-21
+
+### Fixed
+- retry frozen source evidence once when a cold source document times out
+
 ## [0.51.42] - 2026-12-21
 
 ### Fixed
