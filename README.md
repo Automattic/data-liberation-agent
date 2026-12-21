@@ -118,6 +118,7 @@ Naming an unknown target lists the registered ones.
 | Squarespace | Ready |
 | Substack | Ready |
 | Google Sites | Ready |
+| Tilda | Generic discovery; free-plan label removed, stale-alias menu links repaired |
 | Webflow | Ready |
 | Weebly | Ready |
 | Wix | Ready |
