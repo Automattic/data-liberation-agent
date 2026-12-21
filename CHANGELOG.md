@@ -15,6 +15,17 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.52.1] - 2026-12-21
+
+### Changed
+- Canva adapter: remove viewer footer chrome and report/privacy dialogs
+- localize verified non-image media over the raster byte ceilings
+
+### Fixed
+- apply source cleanup policy to HTTP-acquired fallback documents
+- drop the ?m=1 phone-rendition marker from the phone document's own links
+- resolve relative media in interaction-state HTML against the route URL
+
 ## [0.52.0] - 2026-12-21
 
 ### Added
