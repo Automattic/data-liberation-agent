@@ -40,8 +40,11 @@ export const BROWSER_IMAGE_ACCEPT =
  * source CSP such as `require-trusted-types-for 'script'` would block those
  * sinks. Bypassing CSP keeps the page's policy from blocking capture-side
  * evaluation; the page still loads the markup and resources it authored.
+ * Service workers are blocked so every source pass (capture, reference,
+ * inspection) loads the same network-served document: a registration that
+ * fails (for example a 404 `/sw.js`) must not reject in only one of them.
  */
-export const SOURCE_CONTEXT_POLICY = { bypassCSP: true } as const satisfies BrowserContextOptions;
+export const SOURCE_CONTEXT_POLICY = { bypassCSP: true, serviceWorkers: 'block' } as const satisfies BrowserContextOptions;
 
 /** Configure Chromium itself, not just context headers (Chromium adds hints later).
  * Every page is configured before its first request, including popups. Routing is
@@ -162,7 +165,7 @@ export async function installSourceIdentity(context: BrowserContext, options: Br
 
 /** Source contexts must use this factory, not just spread identity options. */
 export async function createSourceContext(browser: Browser, options: BrowserContextOptions = {}, traffic?: { governors?: SourceRequestGovernors; sourceUrl: string; sourceTelemetry?: import('../../platform/types.js').Platform['sourceTelemetry'] }): Promise<BrowserContext> {
-  const context = await browser.newContext({ ...options, ...SOURCE_CONTEXT_POLICY, serviceWorkers: 'block' });
+  const context = await browser.newContext({ ...options, ...SOURCE_CONTEXT_POLICY });
   try {
     const governors = traffic?.governors;
     const sourceUrl = traffic?.sourceUrl ?? options.baseURL;

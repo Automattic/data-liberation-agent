@@ -138,7 +138,6 @@ export async function createRenderedInspector(signal: AbortSignal, requestTimeou
       assertPublicHttpUrl(url);
       const context = await createSourceContext(browser!, {
         ...(await desktopContextOptions(browser!)),
-        serviceWorkers: 'block',
         viewport: { width: 1440, height: 900 },
       });
       const page: Page = await context.newPage();
