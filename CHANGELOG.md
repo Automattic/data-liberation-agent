@@ -15,6 +15,28 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.51.33] - 2026-12-21
+
+### Changed
+- Template clusters: ignore leftover Modernizr test styles in cluster keys
+- Naver Blog: capture each page's framed document, not the frameset shell
+- treat ?m=0 (desktop form) as the bare route
+- Treat ORB-blocked 4xx images as settled source breakage
+- Google Sites: keep interaction selectors unescaped
+- Scope a folder entry that robots.txt closes to its own folder
+- Record the side gap of a centred inset consent panel
+- reuse observed anchor targets across reference cells
+
+### Fixed
+- probe router-driven nav anchors with an empty href as route navigation
+- declare feed posts as dated posts in the content index
+- read font faces from cross-origin sheets
+- capture header views that replace the main content in place
+- keep the representative's image on its shared listing card in derived members
+- fetch server-verified members the deferral does not hold
+- keep <noscript> unrendered in the full-page raster of a scripted page
+- treat a debounced resize relayout as layout, not script motion
+
 ## [0.51.32] - 2026-12-21
 
 ### Fixed
