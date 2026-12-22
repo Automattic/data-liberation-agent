@@ -6,7 +6,8 @@
  * (`templateClusters`), bounded by TEMPLATE_CLUSTER_LIMITS, and recorded in
  * `template-clusters.json` next to `website/`. Derived entries become
  * ordinary manifest entries before export, so export needs no second input
- * kind. Any failure degrades to the pre-derivation state: the member keeps
+ * kind. Late canonical aliases join the route plan before export.
+ * Any failure degrades to the pre-derivation state: the member keeps
  * its budget or template-sampling omission diagnostic.
  *
  * Escalated members and browser-budget omissions go through the governed HTTP
@@ -25,7 +26,7 @@ import { normalizedUrl } from '../url/route-key.js';
 import type { BrowserPass } from './browser-pass.js';
 import type { DerivationConfig } from './config.js';
 import type { EntrySource } from './entry-source.js';
-import type { RoutePlan } from './route-plan.js';
+import { canonicalAliasDiagnostic, type RoutePlan } from './route-plan.js';
 
 /** Budget-omitted routes the HTTP fallback acquired outside any cluster. */
 export interface BudgetHttpAcquisition {
@@ -145,6 +146,10 @@ export async function deriveTemplateRoutes( config: DerivationConfig, source: En
 		: undefined;
 	await deferral?.close();
 	if ( derived ) {
+		for ( const alias of derived.canonicalAliases ) {
+			plan.aliases.push( alias );
+			plan.discoveryDiagnostics.push( canonicalAliasDiagnostic( alias ) );
+		}
 		process.stderr.write(
 			`[template-clusters] ${ derived.summary.derived } derived, ${ derived.summary.escalated } escalated (${ derived.summary.httpAcquired } HTTP-acquired), ${ derived.summary.unavailable } unavailable, ${ Date.now() - mediaStartedAt }ms\n`
 		);

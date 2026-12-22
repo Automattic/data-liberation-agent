@@ -3,6 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import type { StructuredContentEntry, StructuredContentSource, SiteRouteScope, Platform } from '../../platform/types.js';
 import type { HttpAcquisitionProfile } from '../../platform/acquisition.js';
 import type { LiberationHooks } from '../../adapters/page-actions.js';
+import type { CanonicalRouteAlias } from '../route-aliases.js';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
 import { fetchTemplateDocument } from './fetch.js';
 import { pathWithin } from '../portable-assets.js';
@@ -128,6 +129,7 @@ export const ROUTE_TEMPLATE_ESCALATED = 'route_template_escalated' as const sati
 export const TEMPLATE_SLOT_RUNTIME_UNOBSERVED = 'template_slot_runtime_unobserved' as const satisfies DiagnosticCode;
 
 export interface TemplateClusterDerivation {
+	canonicalAliases: CanonicalRouteAlias[];
 	summary: { derived: number; derivedUrls: string[]; escalated: number; unavailable: number; httpAcquired: number; httpAcquiredUrls: string[] };
 	/** Findings projected into `capture-findings.json` and the receipt. */
 	diagnostics: RouteDiagnostic[];
@@ -258,6 +260,7 @@ export async function deriveTemplateClusterMembers( input: {
 	const { resolveDocumentReferences, authoredBaseUrl } = await import( '../document-resource-base.js' );
 	const offered = new Set< string >();
 	// Every in-scope linked route the rounds saw; omissions are decided once they end.
+	const frontierAliases = new Map< string, CanonicalRouteAlias >();
 	const linkedTargets = new Map< string, string >();
 	const lateLimits = frontierGroupingLimits( input.timeBudgetMs );
 	const lateDeadline = Date.now() + lateLimits.timeBudgetMs;
@@ -300,6 +303,8 @@ export async function deriveTemplateClusterMembers( input: {
 				// retain the default route/byte caps and the capture-budget fraction.
 				limits: frontierRoundLimits( lateLimits, candidates.length, lateDeadline, Date.now() ),
 			} );
+			// Each round replaces report.frontier. Keep its proofs for export.
+			for ( const alias of input.report.frontier?.canonicalAliases ?? [] ) frontierAliases.set( normalizedUrl( alias.url ), alias );
 		}
 	} catch ( error ) {
 		process.stderr.write( `[template-groups] frontier grouping unavailable: ${ error instanceof Error ? error.message : String( error ) }\n` );
@@ -699,7 +704,13 @@ export async function deriveTemplateClusterMembers( input: {
 	// Under a template sample, a grouped member is a sampling omission, not a budget one.
 	const sampleMembers = new Set( input.browserSample ? input.report.groups.flatMap( group => group.members.map( normalizedUrl ) ) : [] );
 	const lateSampled: RouteDiagnostic[] = [];
+	const canonicalAliases: CanonicalRouteAlias[] = [];
 	for ( const [ identity, url ] of linkedTargets ) {
+		const alias = frontierAliases.get( identity );
+		if ( alias && isCaptured( alias.canonicalUrl ) && ! capturedEntry( url ) ) {
+			canonicalAliases.push( alias );
+			continue;
+		}
 		// A route grouping proved a file is a link to a resource, never a page (#2598).
 		if ( ! capturedEntry( url ) && ! input.aliasUrls?.has( identity ) && ! sourceNonDocument( input.report, url ) ) {
 			if ( sampleMembers.has( identity ) ) lateSampled.push( { code: ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, url: documentRequestUrl( url ), reason: TEMPLATE_SAMPLE_OMISSION.member } );
@@ -770,6 +781,7 @@ export async function deriveTemplateClusterMembers( input: {
 	writeTemplateClusters( input.outputDir, receipt );
 	return {
 		summary: { derived: derivedUrls.length, derivedUrls, escalated, unavailable: unavailableCount, httpAcquired: httpAcquiredUrls.length, httpAcquiredUrls },
+		canonicalAliases,
 		diagnostics,
 		receipt,
 		receiptSummary: { report: TEMPLATE_CLUSTERS_FILE, derived: derivedUrls.length, escalated, httpAcquired: httpAcquiredUrls.length, unavailable: unavailableCount, clusters: clusters.length },
