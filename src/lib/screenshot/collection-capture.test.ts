@@ -157,6 +157,27 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('does not treat a probe-exclu
 	}
 });
 
+// ~1 second: one page, static markup; only discovery runs.
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('claims a list toolbar but not site navigation', async ({ newPage }) => {
+	const page = await newPage();
+	const list = '<section id="services"><div><h2><a href="/a">Service A</a></h2><p>Copy</p></div><div><h2><a href="/b">Service B</a></h2><p>Copy</p></div></section>';
+	const menu = '<button type="button" aria-label="Toggle navigation" aria-expanded="false">Menu</button>';
+	const links = '<a href="/">Brand</a><ul><li><a href="/x">X</a></li><li><a href="/y">Y</a></li></ul>';
+	const filters = '<button>All</button><button>News</button>';
+	const rows: Array<[name: string, html: string, claimed: boolean]> = [
+		['site nav menu toggle', `<div id="page"><nav>${links}${menu}</nav><div class="content">${list}</div></div>`, false],
+		['nav inside a linked site header', `<div id="page"><header><a href="/">Brand</a><nav><button>Menu</button></nav></header><main>${list}</main></div>`, false],
+		['site header with only a menu toggle', `<div id="page"><header>${menu}</header><div>${list}</div></div>`, false],
+		['section header toolbar', `<main><section><header><h2><a href="/all">Services</a></h2>${filters}</header>${list}</section></main>`, true],
+		['unsectioned nav of filter buttons', `<div id="page"><nav>${filters}</nav>${list}</div>`, true],
+		['explicit aria-controls from site nav', `<div id="page"><nav>${links}<button aria-controls="services" aria-expanded="true">News</button></nav><div>${list}</div></div>`, true],
+	];
+	for (const [name, html, claimed] of rows) {
+		await page.setContent(html);
+		expect((await collectionRegions(page)).map(region => region.selector), name).toEqual(claimed ? ['#services'] : []);
+	}
+});
+
 // ~1 second: an unrelated booking form must not open a disposable probe document.
 it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('ignores an unrelated booking form beside a static grid', async ({ serve, newContext }) => {
 	const source = '<main><div class="grid"><article><a href="/a">A</a></article><article><a href="/b">B</a></article></div><section class="booking"><form><select><option>1</option><option>2</option><option>3</option></select><button type="submit">Send</button></form></section></main>';

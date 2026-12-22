@@ -66,6 +66,16 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		await scriptless.setContent( html );
 		expect( topPixel( PNG.sync.read( await captureFullPageScreenshot( scriptless ) ) ) ).toEqual( [ 200, 40, 90, 255 ] );
 	}, 30_000 );
+	it( 'keeps a transitioned header at rest while the full-page frame crosses a width query', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		await page.setContent( `<style>body{margin:0}header{height:20px;background:rgb(200,40,90)}
+			@media (min-width:992px){header{height:60px;transition:height 10s}}main{height:4000px}</style><header></header><main></main>` );
+		const raster = PNG.sync.read( await captureFullPageScreenshot( page ) );
+		expect( [ ...raster.data.subarray( 50 * 1440 * 4, 50 * 1440 * 4 + 4 ) ] ).toEqual( [ 200, 40, 90, 255 ] );
+		expect( await page.evaluate( () => ( { height: document.querySelector( 'header' )!.offsetHeight,
+			duration: getComputedStyle( document.querySelector( 'header' )! ).transitionDuration, sheets: document.adoptedStyleSheets.length } ) ) )
+			.toEqual( { height: 60, duration: '10s', sheets: 0 } );
+	}, 30_000 );
 	it( 'paints every image synchronously in the full-page frame and restores authored decoding', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 400, height: 300 } } );
 		const pixel = new PNG( { width: 4, height: 4 } );

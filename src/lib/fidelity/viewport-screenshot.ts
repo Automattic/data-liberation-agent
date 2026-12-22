@@ -83,6 +83,19 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 			}
 			return [];
 		} ) ).then( groups => groups.flat() ), PIN_RELOAD_TIMEOUT_MS );
+	// The same transient layout can flip a width media query and back, which
+	// starts every transition the flipped rules declare: the raster would catch
+	// a header partway between its two sizes. Hold transitions off for this frame.
+	const transitions = await page.evaluateHandle( () => {
+		const sheet = new CSSStyleSheet();
+		sheet.replaceSync( '*,*::before,*::after,*::backdrop{transition:none!important}' );
+		const roots: ( Document | ShadowRoot )[] = [ document ];
+		for ( const root of roots ) {
+			for ( const element of root.querySelectorAll( '*' ) ) if ( element.shadowRoot ) roots.push( element.shadowRoot );
+			root.adoptedStyleSheets = [ ...root.adoptedStyleSheets, sheet ];
+		}
+		return { roots, sheet };
+	} );
 	const unrenderedNoscript = await page.evaluateHandle( () => [ ...document.querySelectorAll<HTMLElement>( 'noscript' ) ]
 		.filter( element => ! element.getClientRects().length )
 		.map( element => ( { element, display: element.style.getPropertyValue( 'display' ), priority: element.style.getPropertyPriority( 'display' ) } ) ) );
@@ -117,6 +130,10 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 			for ( const { element, display, priority } of entries ) element.style.setProperty( 'display', display, priority );
 		} );
 		await unrenderedNoscript.dispose();
+		await transitions.evaluate( ( { roots, sheet } ) => {
+			for ( const root of roots ) root.adoptedStyleSheets = root.adoptedStyleSheets.filter( adopted => adopted !== sheet );
+		} );
+		await transitions.dispose();
 		await decoding.evaluate( entries => {
 			for ( const { image, attribute } of entries ) {
 				if ( attribute === null ) image.removeAttribute( 'decoding' );

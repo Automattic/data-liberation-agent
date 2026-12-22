@@ -21,6 +21,10 @@ export const bloggerAdapter: PlatformAdapter = {
 		// `m=1` stays distinct because it is the phone document. Its links are
 		// normalized before serialization (phone-rendition.ts).
 		ignoredQueryParams: [ 'updated-max', 'updated-min', 'max-results', 'start', 'by-date', 'reverse-paginate', 'm=0' ],
+		// Bare /search lists the same post index as the homepage, only with a
+		// different page length; Blogger's own "Newer Posts" link there is `/`.
+		// `/search?q=` and `/search/label/<label>` stay routes of their own.
+		pathAliases: { '/search': '/' },
 	} ),
 	acquisition: bloggerAcquisition,
 	structuredContent: bloggerStructuredContent,

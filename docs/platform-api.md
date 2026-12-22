@@ -245,6 +245,9 @@ those prefixes. Odoo uses `pathPrefixes: ['/']` with `excludedPathPrefixes: ['/w
 to exclude application pages without changing resource acquisition.
 Optional `plusIsSpaceInPath` declares that the platform reads `+` in a path as a
 space, so `/tag/a%20b` and `/tag/a+b` are one route keyed and captured as `+`.
+Optional `pathAliases` maps a path to the route it is another view of. Blogger uses
+`{ '/search': '/' }`: a pager link whose query is all `ignoredQueryParams` resolves
+to the homepage, while `/search?q=…` and `/search/label/…` remain routes.
 
 The pipeline carries this declaration through seeds, rendered link expansion,
 navigation redirects, HTTP document acquisition, export links and required-route

@@ -56,3 +56,33 @@ export async function checkInternalRoute(
 		}
 	}
 }
+
+/** The internal routes one comparison has already reached. Its pages link to
+ * mostly the same routes (menus, footers), and each check is a full page render
+ * on the candidate, so a route is requested once per browser identity rather
+ * than once per compared cell. Only a reachable outcome is shared: a route that
+ * failed for one page is requested again for the next. */
+export class InternalRouteChecks {
+	private readonly outcomes = new Map<string, Promise<InternalRouteOutcome>>();
+
+	async check( scope: string, path: string, run: () => Promise<InternalRouteOutcome> ): Promise<InternalRouteOutcome> {
+		const key = JSON.stringify( [ scope, path ] );
+		const known = this.outcomes.get( key );
+		if ( known ) {
+			const outcome = await known.catch( () => null );
+			if ( outcome?.outcome === 'reachable' ) return { ...outcome };
+			// Another page's failed check is not this page's evidence.
+			return run();
+		}
+		const pending = run();
+		this.outcomes.set( key, pending );
+		try {
+			const outcome = await pending;
+			if ( outcome.outcome !== 'reachable' ) this.outcomes.delete( key );
+			return { ...outcome };
+		} catch ( error ) {
+			this.outcomes.delete( key );
+			throw error;
+		}
+	}
+}

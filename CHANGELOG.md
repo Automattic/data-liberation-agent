@@ -15,6 +15,33 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.53.2] - 2026-12-22
+
+### Fixed
+- hold CSS transitions off during the full-page raster
+- keep the visible pose of an entrance the source cancelled before it started
+
+## [0.53.1] - 2026-12-22
+
+### Fixed
+- derive from the documents the deferral already verified
+
+## [0.53.0] - 2026-12-22
+
+### Added
+- report external origins named in page scripts
+
+### Changed
+- request each internal route once per comparison
+
+### Fixed
+- do not claim site navigation controls as list filters
+
+## [0.52.10] - 2026-12-22
+
+### Fixed
+- resolve the paging-only /search listing to the blog index
+
 ## [0.52.9] - 2026-12-22
 
 ### Fixed

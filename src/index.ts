@@ -91,6 +91,7 @@ export type { PublishCliOptions as PublishSiteOptions } from './ui/publish.js';
 export type { InspectOptions, InspectionIssue, SourceInspection } from './lib/inspect.js';
 export { SOURCE_CAPABILITIES } from './lib/inspect-rendered.js';
 export type { CapabilityRule, SourceCapability, RenderedInspection, SourceComplexity, ExcludedSurface } from './lib/inspect-rendered.js';
+export type { ScriptDestinations } from './lib/script-destinations.js';
 export { materializeHttpDocuments, type HttpMaterializationOptions } from './lib/http-materialization.js';
 export { observeRuntimeRegions } from './lib/runtime-regions.js';
 export type { RuntimeRegionNode, RuntimeRegionObservation } from './lib/runtime-regions.js';

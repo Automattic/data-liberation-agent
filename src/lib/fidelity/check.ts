@@ -39,7 +39,7 @@ import { validateMotionContract, verifyCandidateMotion, type MotionContract, typ
 import { probeDialogs } from './dialog-probe.js';
 import { collectDocumentFacts, collectPageFacts, followFragments, hashImageSources } from './page-facts.js';
 import { completeMeasurement, decidePageFacts, imageHashSources, MAX_FRAGMENT_CLICKS, observedImages, unresolvedFragments } from './measure-decisions.js';
-import { checkInternalRoute, type InternalRouteOutcome } from './internal-route.js';
+import { checkInternalRoute, InternalRouteChecks, type InternalRouteOutcome } from './internal-route.js';
 import { attributedPixelRegionFailures, writePixelEvidence } from './evidence.js';
 import { captureFullPageScreenshot, captureViewportScreenshot } from './viewport-screenshot.js';
 import { holdVideoFrames } from './video-hold.js';
@@ -340,6 +340,8 @@ export async function observePage(
 		runtimeEmoji?: RuntimeEmojiHooks;
 		navigate?: boolean;
 		visitCssEntrances?: 'source' | 'replay';
+		/** Route checks shared by the comparison's pages. Absent, every link is requested. */
+		routeChecks?: { checks: InternalRouteChecks; identity: string };
 		/** Runs once the document is stable, before cleanup and overlay dismissal: where capture marks the initial pose. */
 		onStable?: () => Promise<void>;
 	} = {}
@@ -449,7 +451,9 @@ export async function observePage(
 		const internalRoutes: InternalRouteOutcome[] = [];
 		if ( localOrigin ) {
 			for ( const path of measured.internalPaths.slice( 0, MAX_ROUTE_CHECKS ) ) {
-				internalRoutes.push( await checkInternalRoute( page.request, localOrigin, path ) );
+				const check = () => checkInternalRoute( page.request, localOrigin, path );
+				const shared = measurement.routeChecks;
+				internalRoutes.push( await ( shared ? shared.checks.check( `${ shared.identity } ${ localOrigin }`, path, check ) : check() ) );
 			}
 		}
 
@@ -1097,6 +1101,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	// Cache the promise before yielding: parallel cells must not launch competing
 	// servers/browsers. Keep startup lazy so wholly unproven scope needs neither.
 	let resources: Promise<void> | undefined;
+	const routeChecks = new InternalRouteChecks();
 	const startResources = () => resources ??= ( async () => {
 		server = await startStaticServer( websiteDir );
 		browser = await launchChromium();
@@ -1160,7 +1165,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					const readViewport = () => page.evaluate( () => document.querySelector( 'meta[name="viewport"]' )?.getAttribute( 'content' ) ?? undefined );
 					const excludedMotion = ( entry.readiness.diagnostics ?? [] ).filter( diagnostic => diagnostic.startsWith( 'source perpetual motion excluded: ' ) ).map( diagnostic => diagnostic.slice( 'source perpetual motion excluded: '.length ) );
 					const measure = async ( url: string ): Promise<LayoutObservation> => {
-						return observePage( page, url, viewport, options.settleMs ?? 800, new URL( url ).origin, undefined, undefined, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay' } );
+						return observePage( page, url, viewport, options.settleMs ?? 800, new URL( url ).origin, undefined, undefined, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay', routeChecks: { checks: routeChecks, identity: JSON.stringify( [ entry.context, entry.userAgent, entry.browserProfile ] ) } } );
 					};
 					if ( stage === 'materialization' ) {
 						source = await measure( local );

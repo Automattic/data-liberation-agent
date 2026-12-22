@@ -47,3 +47,7 @@ it( 'keys %20 and + path spellings as one route only when the scope declares + a
 	expect( scopedRouteKey( 'https://source.test/blog/tag/gift%20idea?view=0&ref=x', { ...scope, ignoredQueryParams: [ 'view=0', 'ref' ] } ) ).toBe( 'https://source.test/blog/tag/gift+idea' );
 	expect( () => validateRouteScope( { ...scope, plusIsSpaceInPath: 'yes' as unknown as boolean } ) ).toThrow();
 } );
+
+it( 'rejects a path alias that is not a plain path', () => {
+	for ( const [ from, to ] of [ [ 'search', '/' ], [ '/search', 'https://elsewhere.test/' ] ] ) expect( () => validateRouteScope( { origin: 'https://source.test', pathPrefixes: [ '/' ], pathAliases: { [ from! ]: to! } } ) ).toThrow();
+} );
