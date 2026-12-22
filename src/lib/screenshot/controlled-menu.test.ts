@@ -25,12 +25,14 @@ it.skipIf( skipBrowser )( 'reuses a header launcher with a menu outside the head
 		.replace( 'Contact</button>', `Contact</button>
 			<button id="phone" aria-controls="choices" aria-expanded="false">Help</button>
 			<button id="account" aria-label="Account" aria-controls="links" aria-expanded="false"></button>
-			</header><div role="menu" id="links" aria-hidden="true"><a href="/">Home</a></div>` )
+			</header><div role="menu" id="links" aria-hidden="true"><button type="button" role="menuitem" id="open-app">App</button><a href="/">Home</a></div>` )
 		.replace( 'hub.onclick=', `account.onclick=()=>{
 			const open=account.getAttribute('aria-expanded')==='false';
 			account.setAttribute('aria-expanded',open);
 			links.setAttribute('aria-hidden',!open)
-		};phone.onclick=hub.onclick=` )
+		};
+		document.getElementById('open-app').onclick=account.onclick;
+		phone.onclick=hub.onclick=` )
 		.replace( 'hub.setAttribute', "phone.setAttribute('aria-expanded',open);hub.setAttribute" );
 	await page.setContent( source );
 	const probe = await probeChromeOnPage( page, 'https://example.test/', {} );
@@ -41,7 +43,7 @@ it.skipIf( skipBrowser )( 'reuses a header launcher with a menu outside the head
 	const phoneFirst = [ ...report.states ].sort( ( a, b ) => Number( b.trigger.id === 'phone' ) - Number( a.trigger.id === 'phone' ) );
 	const portable = wireCapturedDialogs( source.split( '<script>' )[ 0 ]!, phoneFirst );
 	await page.setContent( portable.replace( 'id="account"', 'id="account" hidden' ).replace( 'id="phone"', 'id="phone" hidden' ) );
-	expect( await page.locator( '#links' ).evaluate( el => getComputedStyle( el ).opacity ) ).toBe( '0' );
+	expect( await page.locator( '#links' ).evaluate( el => el.checkVisibility( { checkOpacity: true } ) ) ).toBe( false );
 	const menu = page.locator( '#choices' );
 	const item = page.locator( '#open-help' );
 	const field = page.locator( '#question' );

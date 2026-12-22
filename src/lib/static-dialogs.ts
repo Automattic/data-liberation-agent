@@ -303,9 +303,6 @@ export function wireCapturedDialogs(
 		} ) );
 	} );
 	// Bind launchers before their items, including alternate launchers of the same menu.
-	const menuLaunchers = new Set( captured.map( item => item.trigger.menuTriggerSelector ).filter( Boolean ) );
-	const menusWithItems = new Set( captured.flatMap( state =>
-		state.dialog?.role === 'menu' && state.dialog.selector && menuLaunchers.has( state.trigger.selector ) ? [ state.dialog.selector ] : [] ) );
 	const ordered = [ ...captured.entries() ].sort( ( [ , a ], [ , b ] ) =>
 		Number( Boolean( a.trigger.menuTriggerSelector ) ) - Number( Boolean( b.trigger.menuTriggerSelector ) ) );
 	for ( const [ index, state ] of ordered ) {
@@ -452,10 +449,9 @@ export function wireCapturedDialogs(
 				panel.attr( 'style', ( panel.attr( 'style' ) ?? '' ).replace( /(display\s*:[^;!]+)\s*!important/gi, '$1' ) );
 				// A shared responsive document can show this same panel without its
 				// phone toggle. In that state, authored CSS and inline styles own it.
-				// A hidden alternate launcher restores the resting state on resize.
-				// The open snapshot no longer carries the menu's aria-hidden CSS hook.
-				const closedMenu = state.dialog?.role === 'menu' && restingPanel.attr( 'aria-hidden' ) === 'true' &&
-					menusWithItems.has( state.dialog.selector );
+				// The open snapshot loses the menu's aria-hidden CSS hook. Restore
+				// its closed state even when no child item opened a dialog.
+				const closedMenu = state.dialog?.role === 'menu' && restingPanel.attr( 'aria-hidden' ) === 'true';
 				if ( reusePanel ) panel.attr( 'data-blocks-engine-capture-existing-panel', JSON.stringify( {
 					resting: {
 						style: closedMenu ? 'display:none!important' : restingPanel.attr( 'style' ) ?? null,
