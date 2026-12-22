@@ -60,7 +60,7 @@ Every extractor fills the same record; a new platform is a new extractor.
 | `microdata` | `itemscope itemtype="…schema.org/Product"` items of captured pages | Each top-level item is read into the JSON-LD shape and given the same product, offer and variant rules. A `content` attribute wins over text (`<span itemprop="price" content="19.00">$19</span>`); `link`/`a` give `href`, `img` gives `src`. `itemref` is not followed. Up to 200 items per page. |
 | `shopify-json` | `/products.json?limit=250&page=N`, `/collections.json`, `/collections/<handle>/products.json` | Runs when detection says Shopify, the platform is unknown (page 1 is the probe), or captured pages carry Shopify storefront markers. Up to 40 pages, 15 s per request, through the capture's source governor; currency from `/cart.js`, then `/meta.json`. Categories: see below. |
 | `woocommerce-store-api` | `/wp-json/wc/store/v1/products?per_page=100&page=N` (or `/?rest_route=/wc/store/v1/products`) | Runs when detection says WooCommerce or captured pages carry WooCommerce markers (`woocommerce` body/class tokens, `/wp-content/plugins/woocommerce/` assets) and Shopify was not found. Up to 100 pages. Minor-unit prices are converted (`"4800"` at 2 places → `48.00`); `sale_price` only when `on_sale`. Variations become variants with their attribute options (term names); the listing carries no per-variation price, SKU or stock, so those are null. Category names are decoded from HTML. |
-| `cards` | Visible product cards of captured pages | Conservative: the smallest element around a currency amount that also holds an image, a title and a commerce signal (add-to-cart control, product-path link, or `product` in its class/`data-testid`/`itemtype`). An unlinked card keeps the listing URL and slugifies its title. |
+| `cards` | Visible product cards of captured pages | Conservative: the smallest element around a currency amount that also holds an image, a title and a commerce signal (add-to-cart control, product-path link, or `product` in its class/`data-testid`/`itemtype`). A title-classed wrapper that opens with the product's link and holds separate text after it (a SKU line) is named by the link. An unlinked card keeps the listing URL and slugifies its title. |
 
 ### Shopify categories
 
@@ -80,6 +80,10 @@ complete, any collection holding every product ("All products"). A product in
 no remaining collection keeps its `product_type`.
 
 ### Merging
+
+A product's slug is its URL's last path segment. When a slash in the name splits
+the URL (`Ribbon 5000/Roll` at `/ribbon-5000/roll`), the slug is the joined
+segments (`ribbon-5000-roll`), so two `…/roll` products stay apart.
 
 Duplicates merge by slug or product URL (and by title for an unlinked card).
 The richer source leads (`shopify-json` / `woocommerce-store-api` > `json-ld` /

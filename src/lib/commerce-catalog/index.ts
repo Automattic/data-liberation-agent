@@ -32,7 +32,7 @@ import { safeFetch } from '../media-fetch/safe-fetch.js';
 import { productsFromCards } from './cards.js';
 import { productsFromJsonLd } from './json-ld.js';
 import { productsFromMicrodata } from './microdata.js';
-import { slugify } from './normalize.js';
+import { productSlug, slugify } from './normalize.js';
 import { enumerateShopifyCatalog, type CatalogFetchJson } from './shopify.js';
 import { enumerateWooCommerceCatalog } from './woocommerce.js';
 import {
@@ -88,7 +88,8 @@ function score( product: CommerceProduct ): number {
 
 function namesProduct( product: CommerceProduct ): boolean {
 	try {
-		return decodeURIComponent( new URL( product.source_url ).pathname ).replace( /\/$/, '' ).toLowerCase().endsWith( `/${ product.slug.toLowerCase() }` );
+		return decodeURIComponent( new URL( product.source_url ).pathname ).replace( /\/$/, '' ).toLowerCase().endsWith( `/${ product.slug.toLowerCase() }` ) ||
+			productSlug( product.source_url, product.name ) === product.slug;
 	} catch { return false; }
 }
 

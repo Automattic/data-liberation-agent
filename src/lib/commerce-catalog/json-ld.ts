@@ -22,7 +22,7 @@ import * as cheerio from 'cheerio';
 import { list, object, type JsonLdNode } from '../../adapters/product-jsonld.js';
 import { declaredSiteName, withoutSiteName } from '../site-name.js';
 import type { CommerceExtractor, CommerceProduct, CommerceVariant } from './types.js';
-import { absoluteUrl, availability, currencyCode, decimalPrice, plainText, pricePair, productUrl, slugFromUrl, slugify, unique } from './normalize.js';
+import { absoluteUrl, availability, currencyCode, decimalPrice, plainText, pricePair, productSlug, productUrl, slugify, unique } from './normalize.js';
 
 const MAX_SCRIPTS = 32;
 const MAX_SCRIPT_BYTES = 1024 * 1024;
@@ -130,7 +130,7 @@ function productRecord( node: JsonLdNode, pageUrl: string, locator: string, extr
 	return {
 		source_url: sourceUrl,
 		name,
-		slug: slugFromUrl( sourceUrl ) && new URL( sourceUrl ).pathname !== '/' ? slugFromUrl( sourceUrl )! : slugify( name ),
+		slug: productSlug( sourceUrl, name ) ?? slugify( name ),
 		...prices,
 		currency: best?.currency ?? [ ...offers, ...variantOffers ].map( offer => offer.currency ).find( Boolean ) ?? null,
 		sku: ownSku ?? ( variants.length ? null : best?.sku ?? null ),
@@ -193,7 +193,7 @@ export function productsFromJsonLd( html: string, pageUrl: string ): CommercePro
 		return {
 			...product,
 			name,
-			slug: product.slug === slugify( product.name ) ? slugify( name ) : product.slug,
+			slug: product.slug === slugify( product.name ) ? slugify( name ) : productSlug( product.source_url, name ) ?? product.slug,
 			variants: product.variants.map( variant => ( { ...variant, name: variant.name && withoutSiteName( variant.name, siteName ) } ) ),
 		};
 	} );
