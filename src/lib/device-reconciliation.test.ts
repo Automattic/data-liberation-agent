@@ -27,6 +27,17 @@ const documentWithEntrance = ( evidence: unknown ) => {
 describe( 'device component reconciliation', () => {
 	const document = ( content: string ) => `<!doctype html><html><head><link rel="stylesheet" href="/layout.css"></head><body><main id="content"><p id="intro">Shared content</p>${ content }</main></body></html>`;
 
+	it( 'keeps a wrapped input labelled when a tablet adds a field before it', () => {
+		const phone = ( id: string ) => `<div><span><input id="${ id }"></span><label for="${ id }">Phone</label></div>`;
+		const result = reconcileDeviceDocuments( {
+			desktop: document( `<form>${ phone( 'input5' ) }</form>` ),
+			tablet: document( `<form><div><input id="input3"><label for="input3">Topic</label></div>${ phone( 'input4' ) }</form>` ),
+		}, selection, () => '.field{padding:1em}' );
+		const $ = cheerio.load( result.body );
+		$( '[data-blocks-engine-capture-device-hide="tablet"]' ).remove();
+		expect( $( 'form input' ).map( ( _, node ) => $( `label[for="${ node.attribs.id }"]` ).text() ).get() ).toEqual( [ 'Topic', 'Phone' ] );
+	} );
+
 	it.each( [
 		{ kind: 'inputs', names: [ 'Name', 'Email', 'Phone', 'Company' ], tags: [ 'input', 'input', 'input', 'input' ] },
 		{ kind: 'selects', names: [ 'Title', 'Email', 'Country' ], tags: [ 'select', 'input', 'select' ] },

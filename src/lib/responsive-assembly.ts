@@ -657,6 +657,7 @@ function reconcileLabelledInputIds(
 	const candidates = ( side: typeof desktop, other: typeof desktop, html: string, otherHtml: string ) => {
 		const { $, ids } = side;
 		const fields = new Map< string, { id: string; input: Element; label: Element; safe: boolean; positions: number[] }[] >();
+		const pairs = new Map< string, Element[] >();
 		for ( const input of $( 'form input[id]' ).toArray() ) {
 			const id = input.attribs.id!;
 			if ( ! id || repeated.has( id ) || other.ids.has( id ) ) continue;
@@ -675,17 +676,18 @@ function reconcileLabelledInputIds(
 				path.push( { tag: node.tagName, id: ancestorId, index: $( node ).index() } );
 			}
 			if ( ! anchor ) continue;
-			if ( ids.get( id ) === input ) {
-				// A shared attribute must not collapse only one half of a pair.
-				pairedNodes.add( input );
-				pairedNodes.add( label );
-			}
 			const attributes = ( node: Element, excluded: string ) => Object.entries( node.attribs )
 				.filter( ( [ name ] ) => name !== excluded && name !== NODE_ID_ATTRIBUTE && name !== RECONCILE_NODE_ATTRIBUTE && name !== 'class' )
 				.sort( ( [ left ], [ right ] ) => left.localeCompare( right ) );
 			const form = $( input ).closest( 'form' );
 			const owner = [ 'id', 'name', 'action', 'method', 'enctype' ].map( name => form.attr( name ) );
 			const key = JSON.stringify( [ anchor, owner, path.map( ( { tag, id } ) => [ tag, id ] ), children.indexOf( label ), attributes( input, 'id' ), attributes( label, 'for' ), $( label ).text() ] );
+			if ( ids.get( id ) === input ) {
+				const caption = JSON.stringify( [ anchor, $( label ).text() ] );
+				const nodes = pairs.get( caption ) ?? [];
+				nodes.push( input, label );
+				pairs.set( caption, nodes );
+			}
 			// The only occurrences allowed are the input ID and its own label.
 			const safe = ids.get( id ) === input && ! otherHtml.includes( id ) &&
 				html.split( id ).length === 3;
@@ -693,11 +695,17 @@ function reconcileLabelledInputIds(
 			matches.push( { id, input, label, safe, positions: path.map( entry => entry.index ) } );
 			fields.set( key, matches );
 		}
-		return fields;
+		return { fields, pairs };
 	};
 
-	const desktopFields = candidates( desktop, mobile, documents.desktop, documents.mobile );
-	const mobileFields = candidates( mobile, desktop, documents.mobile, documents.desktop );
+	const { fields: desktopFields, pairs: desktopPairs } = candidates( desktop, mobile, documents.desktop, documents.mobile );
+	const { fields: mobileFields, pairs: mobilePairs } = candidates( mobile, desktop, documents.mobile, documents.desktop );
+	// A shared attribute must not collapse only one half of a pair. Leave
+	// fields unique to one capture to ordinary component reconciliation.
+	for ( const [ caption, nodes ] of desktopPairs ) {
+		const other = mobilePairs.get( caption );
+		if ( other ) for ( const node of [ ...nodes, ...other ] ) pairedNodes.add( node );
+	}
 	const renames: { id: string; mobileId: string; input: Element; label: Element }[] = [];
 	for ( const [ key, left ] of desktopFields ) {
 		const right = mobileFields.get( key );
