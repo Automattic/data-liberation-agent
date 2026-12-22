@@ -41,7 +41,7 @@ describe( 'device component reconciliation', () => {
 		}, selection, () => '.field{padding:1em}' );
 		const $ = cheerio.load( result.body );
 		$( '[data-blocks-engine-capture-device-hide="tablet"]' ).remove();
-		expect( $( 'form input' ).map( ( _, node ) => $( `label[for="${ node.attribs.id }"]` ).text() ).get().sort() ).toEqual( [ first, last ].sort() );
+		expect( $( 'form input' ).map( ( _, node ) => $( `label[for="${ node.attribs.id }"]` ).text() ).get() ).toEqual( [ first, last ] );
 	} );
 
 	it.each( [
