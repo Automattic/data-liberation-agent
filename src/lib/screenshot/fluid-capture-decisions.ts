@@ -296,12 +296,20 @@ export function translationSegments( x: GeometrySample[], y: GeometrySample[], c
 				css = `translate(${ xRun.css }, ${ yRun.css })${ suffix }`;
 				break;
 			}
-			const { horizontal, vertical } = pairs[ start ]!;
-			result.push( {
-				minWidth: start === 0 ? minWidth : horizontal.viewport,
-				maxWidth: end === pairs.length ? maxWidth : pairs[ end ]!.horizontal.viewport - 1,
-				model: { kind: 'constant', value: 0, css: css ?? `translate(${ horizontal.value }px, ${ vertical.value }px)${ suffix }` },
-			} );
+			const until = end === pairs.length ? maxWidth : pairs[ end ]!.horizontal.viewport - 1;
+			const from = start === 0 ? minWidth : pairs[ start ]!.horizontal.viewport;
+			// A line says nothing about the unsampled widths before the next
+			// regime: hold its last sample there.
+			const { horizontal, vertical } = pairs[ css ? end - 1 : start ]!;
+			const bounded = css !== undefined && until !== null && until > horizontal.viewport;
+			if ( css ) result.push( { minWidth: from, maxWidth: bounded ? horizontal.viewport : until, model: { kind: 'constant', value: 0, css } } );
+			if ( ! css || bounded ) {
+				result.push( {
+					minWidth: css ? horizontal.viewport + 1 : from,
+					maxWidth: until,
+					model: { kind: 'constant', value: 0, css: `translate(${ horizontal.value }px, ${ vertical.value }px)${ suffix }` },
+				} );
+			}
 		}
 	}
 	return result;
@@ -385,7 +393,7 @@ export function positionedIds( positions: readonly FluidPositionFacts[] ): strin
  *
  * A wrap observed on one item also bounds the fits of items whose X alone
  * looks linear there, so every sibling receives the group's cuts. A boundary
- * inside a stretch one line explains is only a held sample, not a wrap.
+ * inside a stretch one model explains is only a held sample, not a wrap.
  */
 export function translationCuts( groups: readonly string[][], observations: ReadonlyMap< string, GeometrySample[] > ): Map< string, number[] > {
 	const result = new Map< string, number[] >();
@@ -398,8 +406,7 @@ export function translationCuts( groups: readonly string[][], observations: Read
 			const ordered = [ ...samples ].sort( ( a, b ) => a.viewport - b.viewport );
 			const straight = ordered.flatMap( ( first, index ) => {
 				const window = ordered.slice( index, index + 3 );
-				const kind = learnOffsetModel( window )?.kind;
-				return kind === 'affine' || kind === 'proportional' || kind === 'constant' ? [ [ first.viewport, window[ 2 ]!.viewport ] as const ] : [];
+				return learnOffsetModel( window ) ? [ [ first.viewport, window[ 2 ]!.viewport ] as const ] : [];
 			} );
 			for ( const { minWidth } of segmented?.segments ?? [] ) {
 				if ( minWidth !== null && ! straight.some( ( [ from, to ] ) => minWidth > from && minWidth <= to ) ) cuts.add( minWidth );
