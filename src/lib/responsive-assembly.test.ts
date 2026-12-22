@@ -1358,7 +1358,7 @@ describe( 'phone stylesheet order in a collapsed document', () => {
 		expect( result.evidence?.variants ).toBe( 1 );
 		expect( result.html.indexOf( 'color:blue' ) ).toBeGreaterThan( result.html.indexOf( 'color:red' ) );
 		expect( result.html.indexOf( 'color:blue' ) ).toBeLessThan( result.html.indexOf( 'padding-top:40px' ) );
-		expect( result.html ).not.toContain( 'phone-replay' );
+		expect( result.html ).not.toContain( 'phone replay' );
 	} );
 
 	it( 'keeps the order around a shared linked stylesheet, and replays a later phone sheet last', () => {
