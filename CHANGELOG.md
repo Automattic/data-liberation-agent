@@ -15,6 +15,12 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.53.8] - 2026-12-22
+
+### Fixed
+- serve a CSS reference to an over-limit original from its largest rendition
+- ship only the component a device moves to another parent twice
+
 ## [0.53.7] - 2026-12-22
 
 ### Fixed
