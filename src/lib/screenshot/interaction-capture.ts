@@ -10,7 +10,9 @@
  * new popup surface, revealed interactive element, slid-in drawer) and owns its
  * area and motion thresholds, role and presentation, covered by a browser-free
  * table test; `dialog-surface-realm.test.ts` runs every path through the probe
- * realm.
+ * realm. A native picker counts only for a single chooser observed during
+ * activation, with the same input present before and after it. A revealed
+ * panel takes precedence and follows the ordinary dismissal path.
  */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { FileChooser, Page, Request } from 'playwright';
@@ -352,11 +354,12 @@ export interface CapturedDialogInteraction {
 	 * onto the authored trigger), from a selectable set whose
 	 * members drive one shared region (`selectable-set`), and from a choice group
 	 * whose members change their own attributes or styles (`choice-group`), and
-	 * a finite image cycle with an observed image-opened lightbox (`gallery`). Omitted/`'dialog'`
+	 * a finite image cycle with an observed image-opened lightbox (`gallery`), or
+	 * a trigger that opened a native file picker (`file-chooser`). Omitted/`'dialog'`
 	 * preserves the pre-existing shape for callers that predate this field.
 	 */
 	kind?: 'dialog' | 'disclosure' | 'selectable-set' | 'choice-group' | 'typed-search' | 'gallery' | 'file-chooser';
-	fileChooser?: { selector: string; multiple: boolean; accept: string; name: string; hidden: boolean };
+	fileChooser?: { selector: string; multiple: boolean; accept: string; name: string };
 	/** Directional replay requires a complete cycle, inverse edges and source restoration. */
 	gallery?: { inline: CapturedGallery; lightbox?: CapturedGallery; closed?: boolean; selection?: number[]; viewportRestoration?: 'verified' | 'unverified' };
 	collectionFilter?: import('./typed-search-capture.js').CapturedCollectionFilter;
@@ -492,6 +495,7 @@ interface TriggerDescriptor {
 	index: number;
 	selector: string;
 	probeSelector: string;
+	componentSelector: string;
 	tag: string;
 	id?: string;
 	role?: string;
@@ -604,8 +608,7 @@ async function observedFileChooser( page: Page, picker: FileChooser ): Promise< 
 		const selector = window.__dlaPage.selectorPath( input, { stop: document.body, prefix: 'body > ', id: 'unique-target', index: 'if-repeated', escape: 'punctuation' } );
 		const original = ( globalThis as typeof globalThis & { __dlaProbeTriggers?: Map< string, Element > } ).__dlaProbeTriggers?.get( 'file:' + selector );
 		if ( original !== input ) return;
-		const style = getComputedStyle( input );
-		return { selector, multiple: input.multiple, accept: input.accept, name: input.name, hidden: style.display === 'none' || style.visibility === 'hidden' };
+		return { selector, multiple: input.multiple, accept: input.accept, name: input.name };
 	}, index );
 	if ( evidence && await handle.evaluate( ( input, selector ) => input instanceof HTMLInputElement && input.isConnected && input.matches( selector ), evidence.selector ).catch( orElse( false ) ) ) return evidence;
 }
@@ -656,7 +659,7 @@ export async function captureTriggeredDialogs(
 			// Controls that declare any state or relationship are probed (or captured) elsewhere.
 			if ( element.matches( '[aria-haspopup],[aria-expanded],[aria-controls],[aria-pressed],[aria-selected],[aria-checked]' ) ) return false;
 			const type = ( element.getAttribute( 'type' ) ?? '' ).toLowerCase();
-			if ( type === 'submit' || type === 'reset' ) return false;
+			if ( type === 'reset' || ( type === 'submit' && element instanceof HTMLButtonElement && element.form ) ) return false;
 			if ( element.closest( 'form,nav,li,[role="navigation"],[role="tablist"],[role="menu"],[role="listbox"],[role="dialog"],dialog,header' ) ) return false;
 			// A list item or a row of sibling buttons is a selectable set, not a single opener.
 			const siblingButtons = Array.from( element.parentElement?.children ?? [] ).filter(
@@ -678,7 +681,7 @@ export async function captureTriggeredDialogs(
 			if ( ! element.closest( 'header,nav,[role="navigation"]' ) ) return false;
 			if ( element.closest( 'form,[role="dialog"],dialog,[role="menu"]' ) ) return false;
 			const type = ( element.getAttribute( 'type' ) ?? '' ).toLowerCase();
-			if ( type === 'submit' || type === 'reset' ) return false;
+			if ( type === 'reset' || ( type === 'submit' && element instanceof HTMLButtonElement && element.form ) ) return false;
 			const text = ( element.textContent ?? '' ).replace( /\s+/g, ' ' ).trim();
 			if ( text.length === 0 || text.length > 30 ) return false;
 			return visible( element );
@@ -761,6 +764,7 @@ export async function captureTriggeredDialogs(
 			return {
 				index,
 				selector: sourceSelector( element ),
+				componentSelector: window.__dlaPage.selectorPath( element, { stop: document.body, prefix: 'body > ', id: 'unique-target' } ),
 				probeSelector: probeSelector( element, index ),
 				tag: element.tagName.toLowerCase(),
 				...( element.id ? { id: element.id } : {} ),
@@ -792,8 +796,15 @@ export async function captureTriggeredDialogs(
 	// still run; ordinary navigation probes happen outside this scope.
 	await page.evaluate( () => {
 		const preventNavigation = ( event: Event ) => {
-			if ( event.composedPath().some( target => target instanceof Element && target.matches( 'a[href]' ) ) ) {
-				event.preventDefault();
+			for ( const target of event.composedPath() ) {
+				if ( target instanceof Element && target.matches( 'a[href]' ) ) event.preventDefault();
+				if ( ( target instanceof HTMLButtonElement || target instanceof HTMLInputElement ) && target.form &&
+					[ 'submit', 'image', 'reset' ].includes( target.type ) ) {
+					// A menu button can implicitly be a submitter. Cancel its default
+					// before validation, including when replaying a close click.
+					event.preventDefault();
+					if ( target.type !== 'submit' || target.hasAttribute( 'type' ) ) event.stopImmediatePropagation();
+				}
 			}
 		};
 		document.addEventListener( 'click', preventNavigation, true );
@@ -806,11 +817,29 @@ export async function captureTriggeredDialogs(
 			const triggerState = await page.evaluate( selector => {
 				const original = ( globalThis as typeof globalThis & { __dlaProbeTriggers?: Map< string, Element > } ).__dlaProbeTriggers?.get( selector );
 				if ( ! original?.isConnected || document.querySelector( selector ) !== original ) return 'removed';
-				// Preventing submit cannot undo a click handler, or a native form reset.
+				// A submit type without a form owner has no submission behavior.
+				// With an owner, require positive evidence before driving even a
+				// scripted button. A popup hint alone can belong to a Send action.
 				const control = original.closest( 'button,input' );
-				if ( ( control instanceof HTMLButtonElement || control instanceof HTMLInputElement ) &&
-					( control.matches( ':disabled' ) || control.type === 'reset' || control.type === 'image' ||
-						( control.type === 'submit' && ( control.form || control.hasAttribute( 'type' ) ) ) ) ) return 'form-action';
+				const native = control instanceof HTMLButtonElement || control instanceof HTMLInputElement ? control : null;
+				if ( native?.matches( ':disabled' ) ) return 'form-action';
+				const form = native ? native.form : original.closest( 'form' );
+				if ( ! form ) return 'ready';
+				if ( native && ( native.type === 'reset' || native.type === 'image' ||
+					( native.type === 'submit' && native.hasAttribute( 'type' ) ) ) ) return 'form-action';
+				const name = ( original.getAttribute( 'aria-label' ) || original.textContent || '' ).trim();
+				if ( /^(send|submit|reset|pay|buy|order|delete|save)\b/i.test( name ) ) return 'form-action';
+				const panel = document.getElementById( original.getAttribute( 'aria-controls' ) || '' );
+				const popup = original.matches( '[role=combobox],[role=listbox],[aria-haspopup][aria-expanded]' ) ||
+					/\bmenu\b/i.test( name ) ||
+					panel?.matches( 'dialog,[role=dialog],[role=menu],[role=listbox]' ) ||
+					panel?.querySelector( '[role=dialog],[role=menu],[role=listbox]' );
+				const upload = form.querySelector( 'input[type=file]:enabled' ) && (
+					/^(attach|upload|browse)\b/i.test( name ) ||
+					/^(choose|select|add)\s+(an? |your )?(files?|documents?|photos?|images?|attachments?|resume|cv)\b/i.test( name ) ||
+					name === '+' || ( ! name && original.querySelector( 'svg' ) )
+				);
+				if ( ! popup && ! upload ) return 'form-action';
 				return 'ready';
 			}, trigger.probeSelector );
 			if ( triggerState === 'form-action' ) {
@@ -867,16 +896,6 @@ export async function captureTriggeredDialogs(
 				page.off( 'filechooser', observePicker );
 			}
 
-			if ( pickers.length === 1 ) {
-				const fileChooser = await observedFileChooser( page, pickers[ 0 ]! );
-				if ( fileChooser ) {
-					codeLoads.dispose();
-					states.push( { status: 'captured', kind: 'file-chooser', trigger: triggerRecord( trigger ), fileChooser } );
-					if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
-					continue;
-				}
-			}
-
 			let dialog: DialogDescriptor | undefined;
 			const deadline = Date.now() + DIALOG_WAIT_MS;
 			// A runtime can fetch a panel's code on its first activation and mount
@@ -896,7 +915,10 @@ export async function captureTriggeredDialogs(
 			codeLoads.dispose();
 
 			if ( ! dialog ) {
-				states.push( { status: 'no-dialog', trigger: triggerRecord( trigger ) } );
+				const fileChooser = pickers.length === 1 ? await observedFileChooser( page, pickers[ 0 ]! ) : undefined;
+				states.push( fileChooser
+					? { status: 'captured', kind: 'file-chooser', trigger: triggerRecord( { ...trigger, selector: trigger.componentSelector } ), fileChooser }
+					: { status: 'no-dialog', trigger: triggerRecord( trigger ) } );
 				await page.keyboard.press( 'Escape' ).catch( orElse( undefined ) );
 				await restoreToggledPageState( page, trigger.probeSelector, pageBefore );
 				if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
@@ -1058,7 +1080,7 @@ async function restoreToggledPageState( page: Page, probeSelector: string, befor
 		const trigger = ( globalThis as typeof globalThis & { __dlaProbeTriggers?: Map< string, Element > } ).__dlaProbeTriggers?.get( selector ) ?? document.querySelector( selector );
 		for ( const element of document.querySelectorAll( '[data-lib-restore-sibling]' ) ) element.removeAttribute( 'data-lib-restore-sibling' );
 		const siblings = Array.from( trigger?.parentElement?.children ?? [] ).filter(
-			sibling => sibling !== trigger && ( sibling.tagName === 'BUTTON' || sibling.getAttribute( 'role' ) === 'button' )
+			sibling => sibling !== trigger && ! sibling.closest( 'form' ) && ! ( sibling instanceof HTMLButtonElement && sibling.form ) && ( sibling.tagName === 'BUTTON' || sibling.getAttribute( 'role' ) === 'button' )
 		);
 		siblings.forEach( ( sibling, index ) => sibling.setAttribute( 'data-lib-restore-sibling', String( index ) ) );
 		return siblings.length;

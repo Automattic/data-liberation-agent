@@ -178,44 +178,77 @@ export function choiceGroupInteractionLosses(
 	return losses;
 }
 
+// Only the observed input id crosses into the fixed interpreter. Native
+// buttons already dispatch a click for both Enter and Space.
+const UPLOAD_RUNTIME = `(function(){
+function activate(event){
+	var trigger=event.target.closest&&event.target.closest('[data-blocks-engine-capture-upload]');
+	if(!trigger||event.defaultPrevented)return;
+	if(event.type==='keydown'&&(trigger.tagName==='BUTTON'||event.repeat||(event.key!=='Enter'&&event.key!==' ')))return;
+	var input=document.getElementById(trigger.getAttribute('data-blocks-engine-capture-upload'));
+	if(!input||input.tagName!=='INPUT'||input.type!=='file'||input.matches(':disabled')||input.form!==trigger.closest('form'))return;
+	event.preventDefault();
+	input.click();
+}
+document.addEventListener('click',activate);
+document.addEventListener('keydown',activate);
+})();`;
+
+function uploadCaption( element: cheerio.Cheerio< AnyNode > ): string {
+	const content = element.clone();
+	content.find( 'svg,[hidden],[aria-hidden=true],script,style,template' ).remove();
+	const text = normalizedText( content.text() );
+	return /[\p{L}\p{N}]/u.test( text ) ? text : normalizedText( element.attr( 'aria-label' ) || '' );
+}
+
 function wireFileChoosers( $: cheerio.CheerioAPI, uploads: CapturedDialogInteraction[] ): void {
-	// Resolve sibling positions before changing any trigger's tag.
-	const pickers = uploads.map( state => ( {
-		trigger: selectByCapturedSelector( $, state.trigger.selector, state.trigger.tag ),
-		input: selectByCapturedSelector( $, state.fileChooser!.selector, 'input' ),
-		evidence: state.fileChooser!,
-		label: state.trigger.label,
-	} ) );
-	const focusRules = new Set< string >();
-	for ( const { trigger, input, evidence, label } of pickers ) {
-		if ( trigger.length !== 1 || input.length !== 1 || ! input.is( 'input[type=file]:enabled' ) ) continue;
-		if ( ! trigger.is( 'span,div,button[type=button]' ) || trigger.closest( 'label,a,[inert],[disabled],[aria-disabled=true]' ).length ||
+	if ( ! uploads.length ) return;
+	// Discard source lookalikes before installing our own bindings.
+	$( 'script[data-blocks-engine-capture-upload-runtime]' ).remove();
+	$( '[data-blocks-engine-capture-upload]' ).removeAttr( 'data-blocks-engine-capture-upload' );
+	const groups = new Map< Element, Array< { trigger: cheerio.Cheerio< AnyNode >; caption: string } > >();
+	for ( const state of uploads ) {
+		const evidence = state.fileChooser!;
+		const trigger = selectByCapturedSelector( $, state.trigger.selector, state.trigger.tag );
+		const input = selectByCapturedSelector( $, evidence.selector, 'input' );
+		if ( trigger.length !== 1 || input.length !== 1 || input[ 0 ]?.type !== 'tag' || ! input.is( 'input[type=file]:enabled' ) ) continue;
+		if ( ! trigger.is( 'span,div,button' ) || trigger.closest( 'label,a,[inert],[disabled],[aria-disabled=true]' ).length ||
 			trigger.parents( 'button' ).length || trigger.find( 'input,button,a,select,textarea,label,[role=button]' ).length ) continue;
-		const text = ( trigger.attr( 'aria-label' ) || trigger.text() ).replace( /\s+/g, ' ' ).trim().slice( 0, 40 );
-		if ( text !== ( label ?? '' ) || input.is( '[multiple]' ) !== evidence.multiple ||
+		const text = normalizedText( trigger.attr( 'aria-label' ) || trigger.text() );
+		if ( text.slice( 0, 40 ) !== ( state.trigger.label ?? '' ) || input.is( '[multiple]' ) !== evidence.multiple ||
 			( input.attr( 'name' ) ?? '' ) !== evidence.name || ( input.attr( 'accept' ) ?? '' ) !== evidence.accept ) continue;
 		const form = trigger.closest( 'form' );
 		if ( form[ 0 ] !== input.closest( 'form' )[ 0 ] || ( input.is( '[form]' ) && input.attr( 'form' ) !== form.attr( 'id' ) ) ) continue;
-		const token = createHash( 'sha256' ).update( evidence.selector ).digest( 'hex' ).slice( 0, 12 );
-		const id = input.attr( 'id' ) || 'upload-' + token;
+		if ( trigger.is( 'button[form],button[type=reset]' ) || ( form.length && trigger.is( 'button[type=submit]' ) ) ) continue;
+		const id = input.attr( 'id' ) || 'upload-' + createHash( 'sha256' ).update( evidence.selector ).digest( 'hex' ).slice( 0, 12 );
 		if ( $( '[id]' ).toArray().some( node => node !== input[ 0 ] && node.attribs.id === id ) ) continue;
-		const element = trigger[ 0 ];
-		if ( element?.type !== 'tag' ) continue;
-		element.name = 'label';
-		trigger.removeAttr( 'type role aria-haspopup aria-expanded aria-controls tabindex' ).attr( 'for', id );
 		input.attr( 'id', id );
-		if ( evidence.hidden ) {
-			// Keep the native input in the tab order and show its focus on the visible label.
-			const marker = 'data-blocks-engine-capture-upload';
-			input.removeAttr( 'hidden aria-hidden tabindex' ).attr( marker, token );
-			trigger.attr( marker, token );
-			focusRules.add( `body:has(input[${ marker }="${ token }"]:focus-visible) label[${ marker }="${ token }"]{outline:2px solid currentColor!important;outline-offset:2px}` );
+		const group = groups.get( input[ 0 ] ) ?? [];
+		group.push( { trigger, caption: uploadCaption( trigger ) } );
+		groups.set( input[ 0 ], group );
+	}
+	for ( const [ input, group ] of groups ) {
+		// The caption and a decorative icon can both open the same input. Keep
+		// one accessible label outside any hidden input wrapper, out of flow.
+		const id = input.attribs.id!;
+		const caption = group.find( item => item.caption )?.caption || input.attribs[ 'aria-label' ] || 'Choose file';
+		const form = $( input ).closest( 'form' );
+		const owner = form.length ? form : $( 'body' );
+		if ( ! owner.find( 'label[for]' ).toArray().some( label => label.attribs.for === id && ! $( label ).closest( '[hidden],[aria-hidden=true]' ).length && uploadCaption( $( label ) ) ) ) {
+			owner.append( $( '<label></label>' ).attr( 'for', id ).text( caption )
+				.attr( 'style', 'position:absolute!important;width:1px!important;height:1px!important;overflow:hidden!important;clip-path:inset(50%)!important;white-space:nowrap!important' ) );
+		}
+		for ( const item of group ) {
+			const trigger = item.trigger;
+			trigger.removeAttr( 'aria-haspopup aria-expanded aria-controls' ).attr( 'data-blocks-engine-capture-upload', id );
+			if ( trigger.is( 'button' ) ) {
+				if ( form.length ) trigger.attr( 'type', 'button' );
+			} else trigger.attr( 'role', 'button' );
+			if ( ! trigger.is( 'button' ) || trigger.attr( 'tabindex' ) === '-1' ) trigger.attr( 'tabindex', '0' );
+			if ( ! item.caption ) trigger.attr( 'aria-label', caption );
 		}
 	}
-	if ( focusRules.size ) {
-		$( 'head' ).append( '<style>input[data-blocks-engine-capture-upload]{display:block!important;visibility:visible!important;position:absolute!important;width:1px!important;height:1px!important;clip-path:inset(50%)!important}' +
-			[ ...focusRules ].join( '' ) + '</style>' );
-	}
+	if ( groups.size ) $( 'head' ).append( `<script data-blocks-engine-capture-upload-runtime="true">${ UPLOAD_RUNTIME }</script>` );
 }
 
 export function wireCapturedDialogs(
@@ -247,7 +280,6 @@ export function wireCapturedDialogs(
 	const localDisclosures = html.includes('data-blocks-engine-capture-local-disclosure');
 	if ( uploads.length === 0 && captured.length === 0 && choiceStates.length === 0 && initialDialogs.length === 0 && !localDisclosures && !html.includes( 'data-blocks-engine-capture-source-selector' ) ) return html;
 	const $ = cheerio.load( html );
-	wireFileChoosers( $, uploads );
 	let wired = 0;
 	let listboxes = 0;
 	const reusedPanels = new Map< AnyNode, string >();
@@ -301,6 +333,7 @@ export function wireCapturedDialogs(
 			return [ element, resting ];
 		} ) );
 	} );
+	wireFileChoosers( $, uploads );
 	for ( const [ index, state ] of captured.entries() ) {
 		const existingPanel = capturedPanels[ index ]!;
 		const restingPanels = capturedRestingPanels[ index ]!;

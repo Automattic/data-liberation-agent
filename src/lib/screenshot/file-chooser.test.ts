@@ -2,40 +2,106 @@ import { existsSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import { installProbeIntrinsics } from '../browser-kit/probe-intrinsics.js';
-import { componentReplayStates, routeComponents } from './component-states.js';
+import { componentReplayStates, routeComponents, snapshotComponents } from './component-states.js';
 import { mergeInteractionReports } from './interaction-report-merge.js';
 import { captureTriggeredDialogs } from './interaction-capture.js';
 import { wireCapturedDialogs } from '../static-dialogs.js';
 
-it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'links a scripted upload trigger to the observed file input without the source script', async ( { context } ) => {
+const browserTest = it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) );
+
+browserTest( 'keeps the styled picker triggers focusable and wires the right sibling menu', async ( { context } ) => {
 	await installProbeIntrinsics( context );
 	const page = await context.newPage();
-	const html = '<form><span role="button" aria-haspopup="menu">+</span><span role="button" aria-haspopup="menu">Add document</span><input type="file"><input type="file" style="display:none" multiple><button aria-haspopup="menu">Send</button><button type="reset" aria-haspopup="menu">Reset</button></form>';
-	await page.setContent( html + '<script>document.querySelectorAll("button").forEach(el => el.onclick = () => el.dataset.clicked = "true");document.querySelectorAll("span").forEach(el => el.onclick = () => document.querySelector("[multiple]").click())</script>' );
+	const html = `<style>form > span[role=button]{display:inline-block;width:165px;height:42px}</style>
+		<form><input type="text"><span role="button" aria-haspopup="menu">+</span>
+		<span role="button" aria-haspopup="menu">Add document</span>
+		<span role="button" aria-haspopup="menu">Menu</span><span>Other</span><span>Last</span>
+		<input type="file"><div hidden><input type="file" multiple></div>
+		<div role="menu" hidden><a href="#item">Item</a></div></form>`;
+	await page.setContent( html + `<script>
+		const [icon, add, menu] = document.querySelectorAll('span');
+		icon.onclick = add.onclick = () => document.querySelector('[multiple]').click();
+		const panel = document.querySelector('[role=menu]');
+		menu.onclick = () => panel.hidden = false;
+		document.onkeydown = e => { if (e.key === 'Escape') panel.hidden = true; };
+	</script>` );
+	await ensurePageHelpers( page );
+	const baseline = await snapshotComponents( page );
 	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
-	expect.soft( await page.locator( '[data-clicked]' ).allTextContents() ).toEqual( [] );
-	await page.setContent( wireCapturedDialogs( html, componentReplayStates( routeComponents( mergeInteractionReports( report, { ...report, states: [] } ) ) ) ) );
-	const [ chooser ] = await Promise.all( [
-		page.waitForEvent( 'filechooser', { timeout: 2000 } ),
-		page.getByText( 'Add document' ).click(),
-	] );
-	expect( chooser.isMultiple() ).toBe( true );
-	await page.locator( 'input:not([multiple])' ).focus();
+	const components = routeComponents( mergeInteractionReports( { ...report, components: baseline.components }, { ...report, states: [] } ) );
+	expect( components.slice( 0, 2 ).map( component => component.kind ) ).toEqual( [ 'file-chooser', 'file-chooser' ] );
+	const add = page.locator( 'form > span[role=button]' ).filter( { hasText: 'Add document' } );
+	const box = await add.boundingBox();
+	await page.setContent( wireCapturedDialogs( html, componentReplayStates( components ) ) );
+	expect( await add.boundingBox( { timeout: 1000 } ) ).toEqual( box );
+	expect.soft( await page.locator( '[data-blocks-engine-capture-dialog-trigger]' ).allTextContents() ).toEqual( [ 'Menu' ] );
+	expect.soft( await page.locator( 'input[multiple]' ).evaluate( input => Array.from( ( input as HTMLInputElement ).labels!, label => label.textContent ) ) ).toEqual( [ 'Add document' ] );
+	await page.locator( 'input[type=text]' ).focus();
 	await page.keyboard.press( 'Tab' );
-	expect( await page.locator( ':focus' ).evaluate( element => element.matches( 'input[multiple]' ) ) ).toBe( true );
-	const [ keyboardChooser ] = await Promise.all( [
-		page.waitForEvent( 'filechooser', { timeout: 2000 } ),
-		page.keyboard.press( 'Enter' ),
-	] );
-	expect( keyboardChooser.isMultiple() ).toBe( true );
+	await page.keyboard.press( 'Tab' );
+	expect( await page.evaluate( () => document.activeElement?.textContent ) ).toBe( 'Add document' );
+	for ( const activate of [ () => add.press( 'Enter' ), () => add.press( 'Space' ), () => page.getByText( '+', { exact: true } ).click() ] ) {
+		const [ chooser ] = await Promise.all( [ page.waitForEvent( 'filechooser', { timeout: 2000 } ), activate() ] );
+		expect( chooser.isMultiple() ).toBe( true );
+	}
+}, 30_000 );
+
+browserTest( 'keeps a native button operable when the transparent picker is outside the tab order', async ( { newPage } ) => {
+	const page = await newPage();
+	const html = '<form><button type="button" aria-haspopup="menu">Attach file</button><input type="file" tabindex="-1" style="opacity:0"></form>';
+	await page.setContent( html + '<script>document.querySelector("button").onclick = () => document.querySelector("input").click()</script>' );
+	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
+	await page.setContent( wireCapturedDialogs( html, report.states ) );
+	await page.keyboard.press( 'Tab' );
+	expect( await page.evaluate( () => document.activeElement?.tagName ) ).toBe( 'BUTTON' );
+	const [ chooser ] = await Promise.all( [ page.waitForEvent( 'filechooser', { timeout: 2000 } ), page.keyboard.press( 'Space' ) ] );
+	expect( await chooser.element().getAttribute( 'type' ) ).toBe( 'file' );
+} );
+
+browserTest( 'probes menu controls without activating native or scripted form actions', async ( { newPage } ) => {
+	const page = await newPage();
+	await page.setContent( `<button type="submit" aria-haspopup="menu">Outside</button>
+		<form id="contact"><button aria-haspopup="menu" aria-controls="options">Menu</button>
+		<button aria-haspopup="menu">Send</button><button type="reset" aria-haspopup="menu">Reset</button>
+		<span role="button" aria-haspopup="menu">Send</span><input type="file" hidden>
+		<span role="button" aria-haspopup="dialog">Add to cart</span></form>
+		<button form="contact" type="submit" aria-haspopup="menu">External</button>
+		<div id="options" role="menu" hidden><a href="#info">Information</a></div>
+		<script>
+			document.querySelectorAll('button,[role=button]').forEach(el => el.onclick = () => {
+				el.dataset.clicked = 'true';
+				if (['Outside', 'Menu'].includes(el.textContent)) options.hidden = false;
+			});
+			document.onkeydown = e => { if (e.key === 'Escape') options.hidden = true; };
+			document.onsubmit = document.onreset = e => { e.preventDefault(); document.body.dataset.action = e.type; };
+		</script>` );
+	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
+	expect.soft( await page.locator( '[data-clicked]' ).allTextContents() ).toEqual( [ 'Outside', 'Menu' ] );
+	expect.soft( await page.locator( 'body' ).getAttribute( 'data-action' ) ).toBeNull();
+	expect( report.states.filter( state => state.dialog ).map( state => state.trigger.label ) ).toEqual( [ 'Outside', 'Menu' ] );
+}, 30_000 );
+
+browserTest( 'captures and closes a panel even when activation also opens a picker', async ( { newPage } ) => {
+	const page = await newPage();
+	await page.setContent( `<button aria-haspopup="dialog">Choose</button><input type="file" hidden>
+		<div role="dialog" hidden>Choose a file</div>
+		<script>
+			const panel = document.querySelector('[role=dialog]');
+			document.querySelector('button').onclick = () => { panel.hidden = false; document.querySelector('input').click(); };
+			document.onkeydown = e => { if (e.key === 'Escape') panel.hidden = true; };
+		</script>` );
+	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
+	expect.soft( await page.locator( '[role=dialog]' ).isVisible() ).toBe( false );
+	expect( report.states.map( state => state.dialog?.role ) ).toEqual( [ 'dialog' ] );
 } );
 
 it( 'leaves an unrelated upload at a reused selector alone', () => {
 	const result = wireCapturedDialogs( '<form><span role="button">Attach</span><input type="file" name="photo"></form>', [ {
 		kind: 'file-chooser', status: 'captured',
 		trigger: { selector: 'body > form > span', tag: 'span', label: 'Attach', ariaHaspopup: 'menu', dataBindings: {} },
-		fileChooser: { selector: 'body > form > input', multiple: false, name: 'resume', accept: '', hidden: true },
+		fileChooser: { selector: 'body > form > input', multiple: false, name: 'resume', accept: '' },
 	} ] );
 	expect( result ).toContain( '<span role="button">Attach</span>' );
 } );

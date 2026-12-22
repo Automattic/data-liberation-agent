@@ -273,6 +273,13 @@ export function routeComponents(report: InteractionStatesReport): CapturedCompon
 			component = { selector, kind, initial, states: [{ id: initial, html: '' }], transitions: [], status: kind === 'unsupported' ? 'unsupported' : evidence.status === 'captured' ? 'captured' : 'partial' };
 			result.push(component);
 		}
+		// The resting inventory inferred a popup from aria-haspopup. An observed
+		// native chooser supersedes that hint, never an actual panel transition.
+		if (evidence.kind === 'file-chooser' && evidence.fileChooser && !component.transitions.length) {
+			component.kind = 'file-chooser';
+			component.status = 'captured';
+			delete component.reason;
+		}
 		if (component.status === 'unsupported') { component.reason = 'shape has no classified component role'; continue; }
 		if (evidence.gallery && component.slideshow) continue;
 		if (evidence.gallery) {
