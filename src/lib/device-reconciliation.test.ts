@@ -27,21 +27,19 @@ const documentWithEntrance = ( evidence: unknown ) => {
 describe( 'device component reconciliation', () => {
 	const document = ( content: string ) => `<!doctype html><html><head><link rel="stylesheet" href="/layout.css"></head><body><main id="content"><p id="intro">Shared content</p>${ content }</main></body></html>`;
 
+	const city = ( id: string ) => `<div><input id="${ id }"><label for="${ id }">City</label></div>`;
+	const country = ( id: string ) => `<div><select id="${ id }"></select><label for="${ id }">Country</label></div>`;
 	it.each( [
-		{ kind: 'wrapped', first: 'Topic', last: 'Phone', desktop: 'input5', tablet: 'input4', extra: 'input3' },
-		{ kind: 'plain', first: 'Name', last: 'City', desktop: 'input3', tablet: 'input5', extra: 'input4' },
-	] )( 'keeps both labels when a tablet adds a field before a $kind input', ( { kind, first, last, desktop, tablet, extra } ) => {
-		const field = ( id: string ) => {
-			const input = `<input id="${ id }">`;
-			return `<div>${ kind === 'wrapped' ? `<span>${ input }</span>` : input }<label for="${ id }">${ last }</label></div>`;
-		};
+		{ kind: 'adds a field', desktop: city( 'input3' ), tablet: '<div><input id="input4"><label for="input4">Name</label></div>' + city( 'input5' ), expected: [ 'Name', 'City' ] },
+		{ kind: 'reorders a select', desktop: city( 'input3' ) + country( 'input4' ), tablet: country( 'input5' ) + city( 'input6' ), expected: [ 'Country', 'City' ] },
+	] )( 'keeps labels in order when a tablet $kind', ( { desktop, tablet, expected } ) => {
 		const result = reconcileDeviceDocuments( {
-			desktop: document( `<form>${ field( desktop ) }</form>` ),
-			tablet: document( `<form><div><input id="${ extra }"><label for="${ extra }">${ first }</label></div>${ field( tablet ) }</form>` ),
+			desktop: document( `<form>${ desktop }</form>` ),
+			tablet: document( `<form>${ tablet }</form>` ),
 		}, selection, () => '.field{padding:1em}' );
 		const $ = cheerio.load( result.body );
 		$( '[data-blocks-engine-capture-device-hide="tablet"]' ).remove();
-		expect( $( 'form input' ).map( ( _, node ) => $( `label[for="${ node.attribs.id }"]` ).text() ).get() ).toEqual( [ first, last ] );
+		expect( $( 'form input,form select' ).map( ( _, node ) => $( `label[for="${ node.attribs.id }"]` ).text() ).get() ).toEqual( expected );
 	} );
 
 	it.each( [

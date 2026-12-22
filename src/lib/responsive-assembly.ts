@@ -654,6 +654,11 @@ function reconcileLabelledInputIds(
 	};
 	const wide = controls( desktop ), narrow = controls( mobile );
 	if ( ! wide || ! narrow || wide.size !== narrow.size ) return { labelledInputs, pairedNodes, preserveFieldIds: undefined };
+	// Compare the fields in document order, independent of generated ids.
+	const narrowFields = narrow.values();
+	for ( const field of wide.values() ) {
+		if ( field !== narrowFields.next().value ) return { labelledInputs, pairedNodes, preserveFieldIds: undefined };
+	}
 	for ( const id of new Set( [ ...wide.keys(), ...narrow.keys() ] ) ) {
 		if ( desktop.ids.has( id ) && mobile.ids.has( id ) && ( repeated.has( id ) || wide.get( id ) !== narrow.get( id ) ) ) {
 			return { labelledInputs, pairedNodes, preserveFieldIds: undefined };
