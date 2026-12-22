@@ -92,9 +92,10 @@ const iconMenuPage = ( opener: string, panel = '<a href="/one">One</a><a href="/
 	</style><div id="page" tabindex="-1"><div class="shell"><header class="bar" role="banner"><div class="panel"><nav>${ panel }</nav></div>${ opener }</header></div><main>Body</main></div>
 	<script>document.querySelector('.opener').addEventListener('click',()=>{window.probed=true;document.querySelector('.shell').classList.toggle('is-open');});</script>`;
 
-for ( const width of [ 390, 1440 ] ) it.skipIf( skipBrowserTests )( `captures a menu opened by an icon-only plain element at ${ width }px`, async ({ newPage }) => {
+for ( const [ width, wrappers ] of [ [ 390, 0 ], [ 1440, 0 ], [ 390, 12 ] ] as const ) it.skipIf( skipBrowserTests )( `captures a menu opened by an icon-only plain element at ${ width }px below ${ wrappers } wrappers`, async ({ newPage }) => {
 	const page = await newPage( { viewport: { width, height: 844 } } );
-	await page.setContent( iconMenuPage( '<div class="opener"><i class="bars"></i><i class="shut"></i></div>' ) );
+	const source = iconMenuPage( '<div class="opener"><i class="bars"></i><i class="shut"></i></div>' );
+	await page.setContent( source.replace( '<div id="page"', '<div>'.repeat( wrappers ) + '<div id="page"' ).replace( '\n\t<script>', '</div>'.repeat( wrappers ) + '\n\t<script>' ) );
 	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
 	expect( report.states ).toHaveLength( 1 );
 	expect( report.states[ 0 ] ).toMatchObject( { status: 'captured', dialog: { role: 'menu', ancestorState: { status: 'verified' } } } );

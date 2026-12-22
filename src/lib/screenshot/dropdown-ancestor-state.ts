@@ -4,6 +4,12 @@ import { orElse } from '../failure-class.js';
 
 export const DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN = /^(?:class|style|hidden|aria-[a-z0-9-]+|data-(?!lib-|dla-)[a-z0-9_.:-]+)$/;
 
+/**
+ * Farthest ancestor inspected above a trigger. Only changed ancestors are
+ * recorded, so a deeply nested page costs no evidence; this bounds the walk.
+ */
+export const MAX_DROPDOWN_ANCESTOR_DEPTH = 64;
+
 export interface CapturedDropdownAncestorState {
 	status: 'verified' | 'unverified';
 	reason?: string;
@@ -47,7 +53,7 @@ type CaptureGlobals = typeof globalThis & {
 /** Reuse identities recorded before source actions can mount or reorder nodes. */
 export async function rememberDropdownAncestors( page: Page, triggerSelector: string ): Promise< void > {
 	await ensurePageHelpers(page);
-	await page.locator( triggerSelector ).first().evaluate( ( trigger, pattern ) => {
+	await page.locator( triggerSelector ).first().evaluate( ( trigger, { pattern, maxDepth } ) => {
 		const globals = globalThis as CaptureGlobals;
 		const allowed = new RegExp( pattern );
 		const snapshot: AncestorSnapshot = { rows: [] };
@@ -63,7 +69,7 @@ export async function rememberDropdownAncestors( page: Page, triggerSelector: st
 		}
 		let depth = 0;
 		for ( let node = trigger.parentElement; node; node = node.parentElement ) {
-			if ( ++depth > 8 ) { snapshot.reason = 'ancestor-limit'; break; }
+			if ( ++depth > maxDepth ) { snapshot.reason = 'ancestor-limit'; break; }
 			const selector = globals.__dlaPanelSelectors?.get( node );
 			if ( !selector ) { snapshot.reason = 'source-identity-unavailable'; break; }
 			const closed: Record< string, string | null > = {};
@@ -74,7 +80,7 @@ export async function rememberDropdownAncestors( page: Page, triggerSelector: st
 			snapshot.rows.push( { node, selector, tag: node.tagName.toLowerCase(), depth, closed } );
 			if ( node === document.body ) break;
 		}
-	}, DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN.source, { timeout: 1000 } ).catch( async () => {
+	}, { pattern: DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN.source, maxDepth: MAX_DROPDOWN_ANCESTOR_DEPTH }, { timeout: 1000 } ).catch( async () => {
 		await page.evaluate( () => { ( globalThis as CaptureGlobals ).__dlaDropdownAncestors = { rows: [], reason: 'trigger-snapshot-unavailable' }; } ).catch( orElse( undefined ) );
 	} );
 }

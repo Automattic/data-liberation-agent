@@ -2,7 +2,7 @@ import * as cheerio from 'cheerio';
 import { createHash } from 'node:crypto';
 import type { AnyNode, Element } from 'domhandler';
 import { nodePageHelpers } from './browser-kit/page-helpers.js';
-import { DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN, type CapturedDropdownAncestorState } from './screenshot/dropdown-ancestor-state.js';
+import { DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN, MAX_DROPDOWN_ANCESTOR_DEPTH, type CapturedDropdownAncestorState } from './screenshot/dropdown-ancestor-state.js';
 import { wireCapturedCollections } from './static-collections.js';
 import { hasPhrasingContent } from './html-content-model.js';
 import { wireCapturedGalleries, wireGalleryDialog } from './static-galleries.js';
@@ -806,7 +806,7 @@ function resolveObservedAncestors(
 	const parents = trigger.parents().toArray();
 	for ( const row of state.ancestors ) {
 		if ( !row || !row.closed || !row.opened ) return undefined;
-		if ( !Number.isInteger( row.depth ) || row.depth < 1 || row.depth > 8 ) return undefined;
+		if ( !Number.isInteger( row.depth ) || row.depth < 1 || row.depth > MAX_DROPDOWN_ANCESTOR_DEPTH ) return undefined;
 		const node = parents[ row.depth - 1 ];
 		if ( !node || node.tagName !== row.tag || !selectByCapturedSelector( $, row.selector, row.tag ).toArray().includes( node ) ) return undefined;
 		const names = Object.keys( row.closed );
