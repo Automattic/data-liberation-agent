@@ -451,7 +451,7 @@ export function wireCapturedDialogs(
 				// phone toggle. In that state, authored CSS and inline styles own it.
 				// The open snapshot loses the menu's aria-hidden CSS hook. Restore
 				// its closed state even when no child item opened a dialog.
-				const closedMenu = state.dialog?.role === 'menu' && !state.dialog.restingInline && restingPanel.attr( 'aria-hidden' ) === 'true';
+				const closedMenu = state.dialog?.role === 'menu' && state.dialog.restingConcealed && restingPanel.attr( 'aria-hidden' ) === 'true';
 				if ( reusePanel ) panel.attr( 'data-blocks-engine-capture-existing-panel', JSON.stringify( {
 					resting: {
 						style: closedMenu ? 'display:none!important' : restingPanel.attr( 'style' ) ?? null,

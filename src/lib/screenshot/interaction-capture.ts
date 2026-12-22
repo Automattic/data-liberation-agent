@@ -383,6 +383,8 @@ export interface CapturedDialogInteraction {
 		presentation?: 'modal' | 'dropdown' | 'overlay' | 'in-place';
 		/** Source panel rests in normal flow at a width where its trigger is concealed. */
 		restingInline?: boolean;
+		/** Menu and launcher were both hidden at a sampled width, with no inline observation. */
+		restingConcealed?: boolean;
 		html: string;
 		htmlBytes: number;
 		htmlTruncated: boolean;
@@ -786,7 +788,7 @@ export async function captureTriggeredDialogs(
 	// Autoplay and other independent changes are not evidence of a popup opening.
 	if ( triggers.length ) await observeSpontaneousPanelChanges( page );
 	const states: CapturedDialogInteraction[] = options.states ?? [];
-	const restingPanels: Array< { candidate: number; settle: ( inline: boolean ) => void } > = [];
+	const restingPanels: Array< { candidate: number; dialog: NonNullable< CapturedDialogInteraction[ 'dialog' ] > } > = [];
 	// Keep navigation defaults suppressed for the complete popup probe transaction,
 	// including Escape/close-trigger restoration clicks. Source click handlers
 	// still run; ordinary navigation probes happen outside this scope.
@@ -949,18 +951,16 @@ export async function captureTriggeredDialogs(
 			}
 			const restoredAncestorState = ancestorState ? await verifyDropdownRestoration( page, ancestorState, dialog.selector ) : undefined;
 			const restingCandidate = await rememberRestingPanel( page, trigger.probeSelector, dialog.selector );
-			const capturedDialog = ( restingInline: boolean ): NonNullable< CapturedDialogInteraction[ 'dialog' ] > => ( {
+			const capturedDialog: NonNullable< CapturedDialogInteraction[ 'dialog' ] > = {
 				...surface,
-				...( restingInline ? { restingInline: true } : {} ),
 				...( addedCss ? { css: addedCss } : {} ),
 				...( baselineRules.length ? { baselineRules } : {} ),
 				...( closeControl ? { closeControl } : {} ),
 				...( restoredAncestorState ? { ancestorState: restoredAncestorState } : {} ),
 				...( rootsRestored && rootClassState.length ? { rootClassState } : {} ),
-			} );
-			const state: CapturedDialogInteraction = { status: 'captured', trigger: triggerRecord( trigger ), dialog: capturedDialog( false ) };
-			states.push( state );
-			if ( restingCandidate !== undefined ) restingPanels.push( { candidate: restingCandidate, settle: inline => { state.dialog = capturedDialog( inline ); } } );
+			};
+			states.push( { status: 'captured', trigger: triggerRecord( trigger ), dialog: capturedDialog } );
+			if ( restingCandidate !== undefined ) restingPanels.push( { candidate: restingCandidate, dialog: capturedDialog } );
 			if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
 		};
 		for ( const trigger of triggers ) {
@@ -992,8 +992,11 @@ export async function captureTriggeredDialogs(
 			}
 		}
 		// One width sweep observes every captured panel's closed resting CSS.
-		const inline = await observeInlineRestingPanels( page, restingPanels.map( panel => panel.candidate ) );
-		for ( const panel of restingPanels ) if ( inline.has( panel.candidate ) ) panel.settle( true );
+		const resting = await observeInlineRestingPanels( page, restingPanels.map( panel => panel.candidate ) );
+		for ( const panel of restingPanels ) {
+			if ( resting.inline.has( panel.candidate ) ) panel.dialog.restingInline = true;
+			else if ( resting.hidden.has( panel.candidate ) ) panel.dialog.restingConcealed = true;
+		}
 	} finally {
 		await page.evaluate( () => { delete ( globalThis as unknown as { __dlaRestingPanels?: unknown } ).__dlaRestingPanels; } ).catch( orElse( undefined ) );
 		await page.evaluate( () => {
@@ -1633,12 +1636,13 @@ async function rememberRestingPanel( page: Page, trigger: string, panel: string 
  * Observe closed source CSS at the fidelity widths, before discarding its
  * runtime: which remembered panels rest inline (visible while their trigger is
  * concealed) at some width. One sweep serves every panel the probe captured,
- * stopping once each is found inline.
+ * stopping once each is found inline. Distinguish an observed hidden menu
+ * from a launcher that stayed visible throughout the sweep.
  */
-async function observeInlineRestingPanels( page: Page, candidates: readonly number[] ): Promise< Set< number > > {
-	const inline = new Set< number >();
+async function observeInlineRestingPanels( page: Page, candidates: readonly number[] ) {
+	const inline = new Set< number >(), hidden = new Set< number >();
 	const viewport = page.viewportSize();
-	if ( ! viewport || ! candidates.length ) return inline;
+	if ( ! viewport || ! candidates.length ) return { inline, hidden };
 	try {
 		// Widest first: a sidebar pinned at desktop is the common resting panel.
 		for ( const width of new Set( [ viewport.width, 1440, 768, 390 ] ) ) {
@@ -1651,7 +1655,8 @@ async function observeInlineRestingPanels( page: Page, candidates: readonly numb
 			}
 			const found = await page.evaluate( pending => {
 				const store = globalThis as unknown as { __dlaRestingPanels?: Array< { trigger: string; selector: string; panel: Element } > };
-				return pending.filter( candidate => {
+				const hidden: number[] = [];
+				const inline = pending.filter( candidate => {
 					const remembered = store.__dlaRestingPanels?.[ candidate ];
 					if ( !remembered ) return false;
 					// An authored id still names a panel its runtime re-rendered; the
@@ -1668,14 +1673,20 @@ async function observeInlineRestingPanels( page: Page, candidates: readonly numb
 					const overlay = positioned && ( rect.right <= 0 || rect.left >= innerWidth ||
 						rect.width >= innerWidth * 0.9 && rect.height >= innerHeight * 0.9 );
 					// A closed menu can retain a full layout box behind opacity:0.
-					if ( surface.getAttribute( 'role' ) === 'menu' && !surface.checkVisibility( { checkOpacity: true } ) ) return false;
+					if ( concealed && surface.getAttribute( 'role' ) === 'menu' &&
+						!surface.checkVisibility( { checkOpacity: true, checkVisibilityCSS: true } ) ) {
+						hidden.push( candidate );
+						return false;
+					}
 					return concealed && style.display !== 'none' && style.visibility !== 'hidden' &&
 						!overlay && rect.width > 0 && rect.height > 0;
 				} );
+				return { inline, hidden };
 			}, pending );
-			for ( const candidate of found ) inline.add( candidate );
+			for ( const candidate of found.inline ) inline.add( candidate );
+			for ( const candidate of found.hidden ) hidden.add( candidate );
 		}
-		return inline;
+		return { inline, hidden };
 	} finally {
 		if ( page.viewportSize()?.width !== viewport.width ) {
 			await page.setViewportSize( viewport );
