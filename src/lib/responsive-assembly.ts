@@ -2511,12 +2511,14 @@ function collapsedEquivalentHtml( { desktopHtml, mobileHtml, switchWidth }: Rend
 	// the desktop copy that already carries it.
 	const shared = sharedStyleContents( desktopHtml, mobileHtml );
 	return withProjectionStyle(
-		insertBeforeHeadClose(
+		withMobileStyleReplay(
 			withMobileViewport(
 				scopedStyles( withProjectedBody( desktopHtml ), `(min-width:${ switchWidth + 1 }px)`, shared ),
 				mobileHtml
 			),
-			responsiveMobileStyles( mobileHtml, undefined, switchWidth, shared )
+			mobileHtml,
+			mobileStyleSheets( mobileHtml, undefined, switchWidth, shared ),
+			shared
 		)
 	);
 }
@@ -2545,8 +2547,14 @@ function identitySubsetHtml( pair: RenderPair, identitySubset: ViewportTreeRecon
 			`${ withBodyClasses( open.replace( /class=(['"])(.*?)\1/i, ( _, quote, tokens ) => `class=${ quote }${ tokens.split( /\s+/ ).map( ( token: string ) => desktopBodyAliases.get( token ) ?? token ).join( ' ' ) }${ quote }` ), pair.mobile.attributes, identitySubset.classAliases ) }${ scopedStyles( mergedBody, `(min-width:${ switchWidth + 1 }px)`, shared ) }${ close }`
 	);
 	return insertBeforeHeadClose(
-		projectDesktopClassAliases( withBody, identitySubset.desktopClassAliases ?? new Map(), switchWidth, onUnparseable ),
-		`${ responsiveMobileStyles( mobileHtml, undefined, switchWidth, shared, identitySubset.classAliases, onUnparseable, identitySubset.retainedClassTokens ) }${ identitySubsetVisibilityCss( switchWidth ) }${
+		withMobileStyleReplay(
+			withBody,
+			mobileHtml,
+			mobileStyleSheets( mobileHtml, undefined, switchWidth, shared, identitySubset.classAliases, onUnparseable, identitySubset.retainedClassTokens ),
+			shared,
+			html => projectDesktopClassAliases( html, identitySubset.desktopClassAliases ?? new Map(), switchWidth, onUnparseable )
+		),
+		`${ identitySubsetVisibilityCss( switchWidth ) }${
 			identitySubset.css ? `<style>${ identitySubset.css }</style>` : ''
 		}`
 	);
@@ -3076,6 +3084,32 @@ function responsiveMobileStyles(
 	/** A middle range's own media, and every emitted document class. Default: the phone side of the switch. */
 	range: { media?: string; documentClasses?: readonly string[] } = {}
 ): string {
+	return learnedStyles( mobileHtml ) +
+		mobileStyleSheets( mobileHtml, scope, switchWidth, skip, classAliases, onUnparseable, retainedClassTokens, range ).join( '' );
+}
+
+/**
+ * Learned rules already carry their width conditions and document-specific
+ * identities. Keep them intact alongside the scoped source styles.
+ */
+function learnedStyles( mobileHtml: string ): string {
+	return [ ...mobileHtml.matchAll( /<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi ) ]
+		.filter( match => isWidthConditionedCaptureStyle( match[ 1 ] ?? '' ) )
+		.map( match => match[ 0 ] )
+		.join( '' );
+}
+
+/** The phone replay of each of the document's `styleBlocks`, in order; empty where the shipped copy already serves the phone. */
+function mobileStyleSheets(
+	mobileHtml: string,
+	scope: string | undefined,
+	switchWidth: number,
+	skip: ReadonlySet< string >,
+	classAliases: ReadonlyMap<string, string> = new Map(),
+	onUnparseable?: UnparseableStylesheetSink,
+	retainedClassTokens: ReadonlySet<string> = new Set(),
+	range: { media?: string; documentClasses?: readonly string[] } = {}
+): string[] {
 	const media = range.media ?? `(max-width:${ switchWidth }px)`;
 	const documentClasses = range.documentClasses ?? [ DESKTOP_DOCUMENT_CLASS, MOBILE_DOCUMENT_CLASS ];
 	const mobileBodyAttributes = bodyAttributes( mobileHtml );
@@ -3084,16 +3118,10 @@ function responsiveMobileStyles(
 	)
 		.split( /\s+/ )
 		.filter( Boolean );
-	// Learned rules already carry their width conditions and document-specific
-	// identities. Keep them intact alongside the scoped source styles.
-	const learnedRules = [ ...mobileHtml.matchAll( /<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi ) ]
-		.filter( match => isWidthConditionedCaptureStyle( match[ 1 ] ?? '' ) )
-		.map( match => match[ 0 ] )
-		.join( '' );
-	return learnedRules + styleBlocks( mobileHtml )
-		.filter( ( style ) => style !== '' && ( ! skip.has( style ) || classAliases.size > 0 ) )
+	return styleBlocks( mobileHtml )
 		.map(
 			( original ) => {
+				if ( original === '' || ( skip.has( original ) && classAliases.size === 0 ) ) return '';
 				// Byte-identical counterparts have no raw delta, but aliasing can
 				// still change individual selectors in their phone replay.
 				const delta = ( skip instanceof SharedStyles ? skip.mobile.get( original ) : undefined ) ??
@@ -3120,8 +3148,57 @@ function responsiveMobileStyles(
 				const projected = scope ? projectStylesheet( () => scopeCss( style, { scope, rootClasses: [ ...rootClasses, ...documentClasses ] } ), onUnparseable ) : style;
 				return projected === undefined ? '' : `<style media="${ media }">${ projected }</style>`;
 			}
-		)
-		.join( '' );
+		);
+}
+
+/**
+ * Put each phone replay where the phone document had it. A stylesheet both
+ * captures share ships once, in place, so a replay appended after it would beat
+ * shared rules that follow it in the source cascade. Each replay goes before
+ * the next shared head stylesheet instead, and the rest close the head.
+ * `project` rewrites the shipped document without reaching the replays.
+ */
+function withMobileStyleReplay(
+	html: string,
+	mobileHtml: string,
+	replays: readonly string[],
+	shared: ReadonlySet< string >,
+	project: ( html: string ) => string = ( document ) => document
+): string {
+	const SHEET = /<style\b([^>]*)>([\s\S]*?)<\/style\s*>|<link\b[^>]*>/gi;
+	const linkKey = ( tag: string ): string | undefined => {
+		const link = cheerio.load( tag )( 'link[rel~="stylesheet" i]' );
+		const href = link.attr( 'href' );
+		return href === undefined ? undefined : `link:${ link.attr( 'media' ) ?? '' }:${ href }`;
+	};
+	const key = ( match: RegExpMatchArray ): string | undefined =>
+		match[ 2 ] === undefined ? linkKey( match[ 0 ] ) : shared.has( match[ 2 ].trim() ) ? `style:${ match[ 2 ].trim() }` : undefined;
+	const head = documentElement( html, 'head' );
+	const anchors = [ ...( head?.content ?? '' ).matchAll( SHEET ) ].map( match => ( { key: key( match ), at: match.index } ) );
+	const placed: Array< { at: number; css: string } > = [];
+	let pending = '';
+	let cursor = 0;
+	let sheet = 0;
+	for ( const match of mobileHtml.matchAll( SHEET ) ) {
+		const identity = key( match );
+		const next = identity === undefined ? -1 : anchors.findIndex( ( anchor, index ) => index >= cursor && anchor.key === identity );
+		if ( next >= 0 ) {
+			if ( pending ) placed.push( { at: anchors[ next ].at, css: pending } );
+			pending = '';
+			cursor = next + 1;
+		}
+		if ( match[ 2 ] !== undefined && ! isWidthConditionedCaptureStyle( match[ 1 ] ) ) pending += replays[ sheet++ ] ?? '';
+	}
+	const marker = ( index: number ): string => `<!--data-blocks-engine-capture-phone-replay-${ index }-->`;
+	let content = head?.content ?? '';
+	for ( let index = placed.length - 1; index >= 0; index-- ) {
+		content = content.slice( 0, placed[ index ].at ) + marker( index ) + content.slice( placed[ index ].at );
+	}
+	let result = project( placed.length ? replaceDocumentElement( html, 'head', ( { open, close } ) => `${ open }${ content }${ close }` ) : html );
+	placed.forEach( ( { css }, index ) => {
+		result = result.replace( marker( index ), () => css );
+	} );
+	return insertBeforeHeadClose( result, learnedStyles( mobileHtml ) + pending );
 }
 
 function scopedStyles(

@@ -1345,6 +1345,31 @@ describe( 'middle width ranges (#1379)', () => {
 	} );
 } );
 
+describe( 'phone stylesheet order in a collapsed document', () => {
+	// The phone base sheet differs from desktop's; the narrow sheet after it is
+	// shared and overrides the base at equal specificity.
+	const page = ( base: string, extra = '' ) => `<!DOCTYPE html><html><head><style data-sheet="base">${ base }</style><style data-sheet="narrow">@media (max-width:767px){.pad{padding-top:40px}}</style>${ extra }</head><body><section id="band" class="pad"><p id="copy">Text</p></section></body></html>`;
+	const collapse = ( desktop: string, mobile: string ) => assembleResponsiveCapture( {
+		rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile, switchWidth: 767,
+	} );
+
+	it( 'replays a differing phone stylesheet before the shared one that overrides it', () => {
+		const result = collapse( page( '.pad{padding-top:0;color:red}' ), page( '.pad{padding-top:0;color:blue}' ) );
+		expect( result.evidence?.variants ).toBe( 1 );
+		expect( result.html.indexOf( 'color:blue' ) ).toBeGreaterThan( result.html.indexOf( 'color:red' ) );
+		expect( result.html.indexOf( 'color:blue' ) ).toBeLessThan( result.html.indexOf( 'padding-top:40px' ) );
+		expect( result.html ).not.toContain( 'phone-replay' );
+	} );
+
+	it( 'keeps the order around a shared linked stylesheet, and replays a later phone sheet last', () => {
+		const tail = ( color: string ) => `<link rel="stylesheet" href="/shared.css"><style>#copy{color:${ color }}</style>`;
+		const { html } = collapse( page( '.pad{padding-top:0;color:red}', tail( 'black' ) ), page( '.pad{padding-top:0;color:blue}', tail( 'green' ) ) );
+		const at = [ 'color:blue', 'padding-top:40px', '/shared.css', 'color:green' ].map( text => html.indexOf( text ) );
+		expect( at ).not.toContain( -1 );
+		expect( at ).toEqual( [ ...at ].sort( ( a, b ) => a - b ) );
+	} );
+} );
+
 describe( 'one route, two builds of a component', () => {
 	const doc = ( body: string, css: string ) => `<!DOCTYPE html><html><head><style>body{margin:0}</style><style>${ css }</style></head><body>${ body }</body></html>`;
 	// A rolling deploy served the phone document another build of the avatar's
