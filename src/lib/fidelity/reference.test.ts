@@ -1215,12 +1215,11 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( captured.failed ).toBe( 0 );
 			// Unsampled routes receive exactly their capture navigations (one per
 			// capture profile: desktop + mobile) and zero reference navigations.
-			// The sampled homepage additionally navigates once per fresh reference
-			// cell (desktop 768/1440, mobile 390) plus one representative-analysis
-			// document load.
+			// The sampled homepage adds only the session harvest: its reference
+			// cells (desktop 768/1440, mobile 390) render capture's own responses.
 			expect( documentRequests.get( '/about' ) ).toBe( 2 );
 			expect( documentRequests.get( '/contact' ) ).toBe( 2 );
-			expect( documentRequests.get( '/' ) ).toBeGreaterThanOrEqual( 5 );
+			expect( documentRequests.get( '/' ) ).toBe( 3 );
 			expect( collector.sampledSourceUrls ).toEqual( [ home ] );
 			const receiptPath = exportWebsiteCapture( { outputDir: directory, sourceUrl: home, platform: 'default', summary: { routesDiscovered: 3, routesCaptured: 3, routesSkipped: 0, routesFailed: 0, durationMs: captured.durationMs }, failures: [], discoveryDiagnostics: [] } );
 			collector.finalize( receiptPath );

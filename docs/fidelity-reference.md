@@ -4,8 +4,14 @@ By default `captureWebsite` defers the reference (see
 [deferred reference stage](#deferred-reference-stage)); `compare` freezes it on
 demand. Passing `referenceSample` (`--reference-sample <n|all>`) is the opt-in
 to freeze it inline: capture then writes `fidelity-reference.json` alongside the
-receipt, observing independent source navigations before fluid geometry
-rewriting and HTML serialization. Each captured route has reference cells at 390 (mobile context),
+receipt, observing each cell in its own page before fluid geometry
+rewriting and HTML serialization. A cell renders the document response, and the
+still-fresh scripts, styles and fonts, that capture's own load of the same route
+and device received, so it costs the source no second document load. Images still
+load from the source, because whether each one loads is part of the evidence. A
+cell asks the source for the document again when it is a retry, when the outcome
+is an external boundary, when a page script reloaded the captured document, or
+when the response declares it varies by viewport. Each captured route has reference cells at 390 (mobile context),
 768 and 1440 CSS pixels, height 900, in `baseline` state. Ready cells include
 reference PNGs even when optional capture screenshots are disabled.
 

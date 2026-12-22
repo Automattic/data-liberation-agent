@@ -1,6 +1,6 @@
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import { installResourceReplay, type CapturedResourceStore } from './resource-capture.js';
-import { attributeSourceDevice, categorizeSourceContext, getSourceResponse, sourceDocumentHtml } from '../browser-kit/source-traffic.js';
+import { attributeSourceDevice, attributeSourceDocuments, categorizeSourceContext, getSourceResponse, sourceDocumentHtml } from '../browser-kit/source-traffic.js';
 import { createSourceContext } from '../browser-kit/index.js';
 import { assertPublicHttpUrl } from '../media-fetch/safe-fetch.js';
 import { navigateSourceDocument, isNavigationTimeout } from '../source-navigation.js';
@@ -134,6 +134,7 @@ export async function loadForComparison( args: DeviceComparisonArgs, options: Br
 	const context = await createSourceContext( args.browser, options, { governors: args.governors, sourceUrl: args.url, sourceTelemetry: args.sourceTelemetry } );
 	contexts.push( context );
 	categorizeSourceContext(context, 'device-check');
+	attributeSourceDocuments( context, `device-${ mode }-${ viewport }`, args.url );
 	if ( args.resourceStore ) await installResourceReplay( context, args.resourceStore, args.publicUrlsOnly );
 	await context.addInitScript( "if(typeof globalThis.__name==='undefined')globalThis.__name=function(fn){return fn;};" );
 	const page = await context.newPage();
@@ -260,6 +261,7 @@ export async function checkRouteDeviceMode( args: DeviceComparisonArgs ): Promis
 				const context = await createSourceContext( args.browser, identity === 'desktop' ? args.desktop : args.phone, { governors: args.governors, sourceUrl: args.url, sourceTelemetry: args.sourceTelemetry } );
 				attributeSourceDevice(context, identity === 'desktop' ? 'desktop' : 'mobile');
 				categorizeSourceContext(context, 'device-check');
+				attributeSourceDocuments( context, `device-check-${ identity }`, args.url );
 				contexts.push( context );
 				const headers = args.identityHeaders?.[ identity ];
 				if ( ! headers ) return undefined;

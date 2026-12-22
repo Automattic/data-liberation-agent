@@ -98,6 +98,7 @@ function captureSummary( { screenshotResult }: BrowserPass, { derived, budgetHtt
 		routesSkipped: screenshotResult.skipped,
 		routesPending: captureDiagnostics.filter(row => row.code === 'route_capture_pending').length,
 		sourceRequests: governors.stats(),
+		documentLoads: governors.documentLoads.summary( screenshotResult.urls ),
 		...(blockedClient ? { resumable: true, stopReason: blockedClient.code } : {}),
 		routesFailed: screenshotResult.failed,
 		routesOmitted: budgetOmittedRoutes( captureDiagnostics ).length,

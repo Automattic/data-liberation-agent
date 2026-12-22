@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { createSourcePage, launchChromium, sourceContextOptions } from './browser-kit/browser-kit.js';
 import { captureSourceBehavior } from './screenshot/behavior-capture.js';
 import { modelSourceBehavior, timeDependentTargets } from './behavior-model.js';
+import { sourceRequestContext } from './source-request-governor.js';
 import { learnMotion, type LearnedMotion } from './learned-motion.js';
 import { promoteLearnedMotion, type LearnedPromotion } from './learned-motion-promotion.js';
 import { SOURCE_BEHAVIOR_REPORT_SCHEMA } from './diagnostics/schemas.js';
@@ -31,6 +32,8 @@ export async function discoverCapturedBehavior( directory: string ): Promise< vo
 			const open = async ( timezoneId: string ) => createSourcePage( browser, { ...await sourceContextOptions( browser, url ), timezoneId, viewport: { width: 1440, height: 900 } } );
 			const page = await open( FIRST_TIME.timezone );
 			const counterfactualPage = await open( SECOND_TIME.timezone );
+			const loads = sourceRequestContext.getStore()?.documentLoads;
+			for ( const purpose of [ 'behavior', 'behavior-counterfactual' ] ) loads?.record( 'loads', purpose, url );
 			try {
 				// A second controlled date and timezone separates time-derived text from editorial text.
 				// Each page owns its context and clock, so the two observations run together.

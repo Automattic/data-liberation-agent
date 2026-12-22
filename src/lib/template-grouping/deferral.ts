@@ -367,13 +367,14 @@ export class TemplateClusterDeferral {
 		const left = () => Math.max( 1, deadline - Date.now() );
 		let context: BrowserContext | undefined;
 		try {
-			const { connectBrowser, createSourceContext, sourceContextOptions } = await import( '../browser-kit/index.js' );
+			const { attributeSourceDocuments, connectBrowser, createSourceContext, sourceContextOptions } = await import( '../browser-kit/index.js' );
 			const { navigateSourceDocument } = await import( '../source-navigation.js' );
 			this.browser ??= connectBrowser( {} );
 			const browser = await withTimeout( this.browser, left(), 'light render browser startup' );
 			this.identity ??= sourceContextOptions( browser, this.input.sourceUrl, { publicUrlsOnly: true, governors: this.input.governors } );
 			const options = await withTimeout( this.identity, left(), 'light render source identity' );
 			context = await withTimeout( createSourceContext( browser, { ...options, ...profile?.identity, viewport: profile?.viewport ?? { width: 1440, height: 900 } }, { governors: this.input.governors, sourceUrl: this.input.sourceUrl } ), left(), 'light render context', late => late.close() );
+			attributeSourceDocuments( context, 'light-render', url );
 			const page = await context.newPage();
 			const navigation = await navigateSourceDocument( page, url, { timeoutMs: left(), publicUrlsOnly: true, routeScope: this.input.routeScope } );
 			if ( navigation.boundary || navigation.redirectedTo ) return { unavailable: `navigation left the route (${ navigation.redirectedTo ?? 'external boundary' })` };

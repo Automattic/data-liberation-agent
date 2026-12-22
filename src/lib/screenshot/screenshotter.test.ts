@@ -227,8 +227,9 @@ describe('captureScreenshots', () => {
 			const breakdowns = lines.filter( line => line.startsWith( '[timing] route-phases ' ) );
 			expect( breakdowns ).toHaveLength( 2 );
 			for ( const line of breakdowns ) {
-				const { url, ...phases } = JSON.parse( line.slice( '[timing] route-phases '.length ) );
+				const { url, documents, ...phases } = JSON.parse( line.slice( '[timing] route-phases '.length ) );
 				expect( url ).toMatch( /^https:\/\/example\.com\/[ab]$/ );
+				expect( documents ).toEqual( { loads: {}, reused: {} } );
 				expect( phases ).toHaveProperty( 'other' );
 				const total = Object.values( phases ).reduce( ( sum: number, ms ) => sum + Number( ms ), 0 );
 				const routeLine = lines.find( item => item.startsWith( '[timing] route ' ) && item.endsWith( url ) );

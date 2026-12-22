@@ -9,7 +9,7 @@
 import { rmSync } from 'node:fs';
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright';
 import { createSourceContext, sourceContextOptions } from '../browser-kit/index.js';
-import { attributeSourcePhase, forgetSourceDocument } from '../browser-kit/source-traffic.js';
+import { attributeSourceDocuments, attributeSourcePhase, forgetSourceDocument } from '../browser-kit/source-traffic.js';
 import { isIntegrityError, orElse } from '../failure-class.js';
 import { navigateSourceDocument, SOURCE_NAVIGATION_LIMITS } from '../source-navigation.js';
 import { documentRequestUrl } from '../url/route-key.js';
@@ -153,6 +153,7 @@ async function openProfilePage( run: CaptureRun, url: string, state: ProfileStat
 	state.contextOptions = run.profiles.contextOptions( viewport, await sourceContextOptions( attempt.browser, entryUrl, { publicUrlsOnly: source.publicUrlsOnly, governors: source.governors } ) );
 	state.identity = replayBrowserIdentity( state.contextOptions );
 	const context = attempt.context = await createSourceContext( attempt.browser, state.contextOptions, { governors: source.governors, sourceUrl: entryUrl, sourceTelemetry: source.sourceTelemetry } );
+	attributeSourceDocuments( context, attempt.retry || state.recovery ? 'retry' : `capture-${ viewport.id }`, url );
 	run.lifecycle.track( url, context );
 	// tsx/esbuild's keepNames transform wraps named const arrows with
 	// `__name(fn, 'name')` calls; that helper doesn't exist in the browser
@@ -192,6 +193,7 @@ function absentDocumentProbe( run: CaptureRun, url: string, attempt: ProfileAtte
 		let probe: Page | undefined;
 		try {
 			probe = await attempt.context!.newPage();
+			attributeSourceDocuments( probe, 'absent-probe', url );
 			const navigation = await navigateSourceDocument( probe, sibling, { publicUrlsOnly: source.publicUrlsOnly, routeScope: source.routeScope, timeoutMs: SOURCE_NAVIGATION_LIMITS.timeoutMs } );
 			const status = navigation.response?.status() ?? 0;
 			if ( status !== 200 || navigation.boundary || navigation.redirectedTo || navigation.scriptNavigationUrl ) return undefined;

@@ -1,4 +1,5 @@
 import { createSourceContext } from './source-identity.js';
+import { attributeSourceDocuments } from './source-traffic.js';
 export { createSourceContext, createSourcePage } from './source-identity.js';
 import { withTimeout } from '../concurrency.js';
 import { trackCaptureBrowser } from '../capture-memory.js';
@@ -194,6 +195,7 @@ function harvestSourceSession(
       try {
         if (publicUrlsOnly) assertPublicHttpUrl(entryUrl);
         context = await createSourceContext(browser as unknown as import('playwright').Browser, await desktopContextOptions(browser), { governors, sourceUrl: entryUrl });
+        attributeSourceDocuments(context as import('playwright').BrowserContext, 'session');
         const page = await context.newPage();
         if (publicUrlsOnly) {
           if (!page.route) throw new Error('Public source harvest requires request routing');

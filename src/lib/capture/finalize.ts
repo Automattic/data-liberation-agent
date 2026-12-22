@@ -13,6 +13,7 @@ import { enforceWebsiteBudget } from '../media-queue.js';
 import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
 import { NON_DOCUMENT_URL } from '../screenshot/linked-frontier.js';
 import { writeSourceFindings } from '../source-findings.js';
+import { sourceRequestContext } from '../source-request-governor.js';
 import { ROUTE_EXCLUDED_ACTION_URL } from '../url/action-url.js';
 import type { BrowserPass } from './browser-pass.js';
 import type { CompletionConfig } from './config.js';
@@ -56,7 +57,10 @@ export async function finalizeCapture( config: CompletionConfig, source: EntrySo
 	const { blockedClient, linkedDiagnostics } = outcome;
 	const unresolvedAnchors = readUnresolvedAnchors( outputDir );
 	await discoverBehavior( config );
-	const finalSummary = withExportDroppedRoutes( outcome.summary, receipt.discoveryDiagnostics );
+	const loads = sourceRequestContext.getStore()?.documentLoads;
+	// Behavior discovery loaded documents after the receipt's summary was taken.
+	const summary = loads ? { ...outcome.summary, documentLoads: loads.summary( screenshotResult.urls ) } : outcome.summary;
+	const finalSummary = withExportDroppedRoutes( summary, receipt.discoveryDiagnostics );
 	const complete =
 		! blockedClient &&
 		finalSummary.routesFailed === 0 &&

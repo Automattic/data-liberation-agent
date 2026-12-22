@@ -15,7 +15,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrowserContext } from 'playwright';
 import { createSourceContext, sourceContextOptions } from '../browser-kit/index.js';
-import { getSourceResponse } from '../browser-kit/source-traffic.js';
+import { attributeSourceDocuments, getSourceResponse } from '../browser-kit/source-traffic.js';
 import { resolveDocumentReferences } from '../document-resource-base.js';
 import { orElse } from '../failure-class.js';
 import { inspectSourceDocument, SOURCE_LINK_PROBE_REQUEST_MS, SOURCE_NAVIGATION_LIMITS } from '../source-navigation.js';
@@ -149,6 +149,7 @@ async function inspectLinkCandidates( run: CaptureRun, candidates: Set< string >
 	try {
 		const browser = run.browser.current;
 		context = await createSourceContext( browser, await sourceContextOptions( browser, entryUrl, { publicUrlsOnly: source.publicUrlsOnly, governors: source.governors } ), { governors: source.governors, sourceUrl: entryUrl, sourceTelemetry: source.sourceTelemetry } );
+		attributeSourceDocuments( context, 'link-probe' );
 		// Inspecting an action URL performs the action; export names it instead.
 		for ( const url of [ ...candidates ].filter( url => ! stateChangingAction( url ) ).slice(0, 32) ) {
 			try {

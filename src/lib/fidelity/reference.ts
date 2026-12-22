@@ -17,10 +17,12 @@ import { applyCaptureRemovals } from '../screenshot/apply-removals.js';
 import { installImageReachability, observePageTraffic, settleDocument, waitForImages, type TelemetryRequest } from '../screenshot/page-helpers.js';
 import { closeOpenedFixedSurfaces, INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, reopenFixedSurfaces } from '../screenshot/initial-document.js';
 import { observeViewportWork } from '../screenshot/viewport-work.js';
+import { shareResourceReplay } from '../screenshot/resource-capture.js';
 import type { CleanupPolicy } from '../source-cleanup.js';
 import { captureFullPageScreenshot, captureViewportScreenshot } from './viewport-screenshot.js';
 import { holdVideoFrames } from './video-hold.js';
-import { navigateSlowSourceDocument, storeExternalBoundary, SOURCE_NAVIGATION_SLOW, boundaryIdentity, type ExternalBoundary } from '../source-navigation.js';
+import { attributeSourceDocuments, requireFreshSourceDocument, shareSourceTraffic } from '../browser-kit/source-traffic.js';
+import { navigateSlowSourceDocument, reuseSourceDocument, routeSourceDocuments, storeExternalBoundary, SOURCE_NAVIGATION_SLOW, boundaryIdentity, type ExternalBoundary } from '../source-navigation.js';
 import { lockMainFrameNavigation } from '../screenshot/probe-guards.js';
 import { publicCaptureProfile, replayBrowserIdentity, type CaptureProfile } from '../screenshot/capture-profiles.js';
 import { observeViewportEntrances, collectViewportEntranceStartup } from '../viewport-entrances.js';
@@ -449,7 +451,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 				// the capture page, so each width confirms it instead of redoing it.
 				const preparation = options.readPreparation ? await options.readPreparation( page ).catch( orElse( undefined ) ) : undefined;
 				if ( stopped ) return;
-				const observeCell = async ( cell: ReferenceCell ): Promise<ReferenceEntry> => {
+				const observeCell = async ( cell: ReferenceCell, retry = false ): Promise<ReferenceEntry> => {
 					const viewport = cell.viewport;
 					const entry: ReferenceEntry = { sourceUrl: url, viewport, viewportHeight: 900, device, profile: device, context: identity, state: 'baseline', readiness: { ready: false, reasons: [] } };
 					let referencePage: Page | undefined;
@@ -501,6 +503,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							ownedResource = referenceContext;
 							if ( stopped ) return entry;
 							await installProbeIntrinsics( referenceContext );
+							await shareSourceTraffic( sourceContext, referenceContext );
 							await referenceContext.addInitScript( "if(typeof globalThis.__name==='undefined')globalThis.__name=function(fn){return fn;};" );
 							referencePage = await referenceContext.newPage();
 							observePageTraffic( referencePage, options.telemetryRequest );
@@ -516,7 +519,9 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							}
 							await referencePage.setViewportSize( { width: viewport, height: 900 } );
 						}
+						attributeSourceDocuments( referencePage, retry ? 'retry' : `reference-${ viewport }`, url );
 						referencePage.on( 'response', documentResponse );
+						if ( retry || expectedBoundary ) requireFreshSourceDocument( referencePage.context(), url );
 						if (expectedBoundary) {
 							const navigation = await navigateSlowSourceDocument(referencePage, url, {publicUrlsOnly: options.publicUrlsOnly, routeScope: options.routeScope ?? expectedBoundary.routeScope});
 							if ( stopped ) return entry;
@@ -588,12 +593,21 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						await referencePage.addInitScript( observeViewportWork );
 						let referencePolicy = options.cleanupPolicy ?? cleanupPolicy();
 						if ( url !== 'about:blank' ) {
+							// Capture's own load of this route already carries the document
+							// this cell observes, and the still-fresh scripts, styles and
+							// fonts it renders from. A retry, and an external boundary (above), exist to
+							// question that load, so they ask the source.
+							if ( ! retry ) {
+								reuseSourceDocument( page, referencePage );
+								await shareResourceReplay( page, referencePage );
+							}
 							const navigation = options.routeScope || options.initializePage ? await navigateSlowSourceDocument( referencePage, url, { publicUrlsOnly: options.publicUrlsOnly, routeScope: options.routeScope } ) : undefined;
 							if ( navigation?.slow ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], `${ SOURCE_NAVIGATION_SLOW }: document did not arrive within the ${ navigation.slow.budgetMs }ms navigation budget (${ navigation.slow.error }); delivered on the single slow-source retry with a ${ navigation.slow.retryBudgetMs }ms budget` ];
 							if ( navigation?.boundary || navigation?.redirectedTo ) throw new Error( 'Reference document changed its route ownership or identity' );
 							// Match capture navigation: bounded layout, media and font checks
 							// below own readiness, not the load event of every resource.
-							const response = navigation ? navigation.response : await referencePage.goto( url, { waitUntil: 'domcontentloaded', timeout: 60_000 } );
+							const releaseDocuments = navigation ? undefined : await routeSourceDocuments( referencePage );
+							const response = navigation ? navigation.response : await referencePage.goto( url, { waitUntil: 'domcontentloaded', timeout: 60_000 } ).finally( releaseDocuments );
 							if ( response && ! response.ok() ) throw new Error( `Reference navigation ${ rejectedNavigationReason( response.status(), response.headers() ) }` );
 							navigationUrl = navigationDocumentUrl( url, response?.url() ?? url, Boolean( response?.request().redirectedFrom() ) );
 							// Same host residue capture removed from this response, so the
@@ -763,8 +777,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 				const observeWithRetries = async ( cell: ReferenceCell ): Promise<void> => {
 					let stylesheetRetries = STYLESHEET_CELL_RETRIES;
 					let motionRetry = true;
-					while ( ! stopped ) {
-						const entry = await observeCell( cell );
+					for ( let retry = false; ! stopped; retry = true ) {
+						const entry = await observeCell( cell, retry );
 						if ( stopped ) return;
 						const { reasons } = entry.readiness;
 						if ( reasons.includes( SOURCE_STYLESHEETS_UNAPPLIED ) && stylesheetRetries > 0 ) {

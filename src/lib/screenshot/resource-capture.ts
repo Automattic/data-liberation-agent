@@ -1438,9 +1438,22 @@ export class CapturedResourceStore {
 	}
 }
 
+const replayInstallations = new WeakMap< Page | BrowserContext, { store: CapturedResourceStore; publicUrlsOnly: boolean } >();
+
+/**
+ * Let `target` render from the scripts, stylesheets and fonts `source` replays.
+ * Images still come from the source: whether each one loads is evidence the
+ * observing page must establish itself. Install before `target`'s navigation.
+ */
+export async function shareResourceReplay( source: Page, target: Page ): Promise< void > {
+	const installed = replayInstallations.get( source );
+	if ( installed && source !== target ) await installResourceReplay( target, installed.store, installed.publicUrlsOnly, false );
+}
+
 /** Install before blocking routes: later page routes must get first refusal. */
-export async function installResourceReplay( target: Page | BrowserContext, store: CapturedResourceStore, publicUrlsOnly = false ): Promise< void > {
+export async function installResourceReplay( target: Page | BrowserContext, store: CapturedResourceStore, publicUrlsOnly = false, images = true ): Promise< void > {
 	const context = 'context' in target ? target.context() : target;
+	replayInstallations.set( target, { store, publicUrlsOnly } );
 	await target.route( '**/*', async ( route ) => {
 		const request = route.request();
 		try {
@@ -1449,6 +1462,7 @@ export async function installResourceReplay( target: Page | BrowserContext, stor
 			await route.abort( 'blockedbyclient' );
 			return;
 		}
+		if ( ! images && request.resourceType() === 'image' ) return route.fallback();
 		const requestHeaders = request.headers();
 		if ( request.resourceType() === 'image' ) requestHeaders.accept = BROWSER_IMAGE_ACCEPT;
 		// No cookie guard: a cookie-dependent response must declare `Vary: Cookie`, which the store already refuses.
