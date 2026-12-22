@@ -136,6 +136,14 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 			const initial = panels.find(({ state }) => state.id === component.initial)?.panel;
 			if (!region.length || !initial?.attr('id') || region.is(root.parents())) continue;
 			for (const { state, panel } of panels) if (panel.attr('id')) tabs.eq(Number(state.id.slice(4))).attr('aria-controls', panel.attr('id')!);
+			if (component.existingPanels) {
+				// Replay the observed content in its authored slot, even if it mounted lazily.
+				for (const { state, panel } of panels) {
+					if (state.id === component.initial) continue;
+					const sibling = region.siblings('[id]').filter((_i, node) => $(node).attr('id') === panel.attr('id'));
+					sibling.replaceWith(panel.attr('hidden', '').toString());
+				}
+			}
 			region.replaceWith(initial.toString());
 			anchor = $('[id]').filter((_i, node) => $(node).attr('id') === initial.attr('id')).first();
 		}
