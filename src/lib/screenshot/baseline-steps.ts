@@ -26,7 +26,9 @@ import { fluidSweepLogLine, learnAndApplyFluidGeometry, visitWidths, type FluidS
 import { sanitizeFrozenHtml } from './freeze.js';
 import { markGalleryRoots } from './gallery-capture.js';
 import { GlyphColorCache, recordGlyphColors } from './glyph-color.js';
-import { markInitialDocument, projectInitialDocument } from './initial-document.js';
+import { markInitialDocument, projectInitialDocument, releaseCopiedInitialMarks } from './initial-document.js';
+import { releasableBreakRuns, releaseLineBreaks } from './line-break-decisions.js';
+import { collectLineBreakRuns, verifyReleasedBreaks, type LineBreakRunFacts, type ReleasedBreakRun } from './line-break-facts.js';
 import { loadSourceBaseline } from './load-baseline.js';
 import { type FailureEntry, type ManifestEntry, type ProfileDiagnostic } from './manifest-queue.js';
 import { captureNativeViewTimelines } from './native-view-timelines.js';
@@ -186,6 +188,8 @@ export interface BaselineState {
 	documentUrl?: { url: string; baseUrl: string };
 	documentHeight?: number;
 	rootClassWidths: RootClassContract[];
+	/** Text runs whose width-dependent breaks export as ordinary wrapping. */
+	releasedBreaks: ReleasedBreakRun[];
 	rawDocument?: string;
 	scriptedLinkSignatures: Awaited<ReturnType<typeof stampScriptedLinkCandidates>>;
 	/** The route's chrome before any width probe, for shared-chrome reuse. */
@@ -194,7 +198,7 @@ export interface BaselineState {
 	scrolledReady: boolean;
 }
 export function createBaselineState(): BaselineState {
-	return { componentBaseline: { components: [], controls: [] }, initialDocument: '', rootClassWidths: [], scriptedLinkSignatures: [], stopped: false, scrolledReady: false };
+	return { componentBaseline: { components: [], controls: [] }, initialDocument: '', rootClassWidths: [], releasedBreaks: [], scriptedLinkSignatures: [], stopped: false, scrolledReady: false };
 }
 
 export function baselineSteps(
@@ -251,6 +255,8 @@ export function baselineSteps(
 		// projectInitialDocument keeps the pre-probe content and visibility.
 		const documentUrl = state.documentUrl!;
 		let laterNodes: BoxTree['nodes'] | undefined;
+		// Runtimes that re-clone elements during the sweep copy correspondence marks.
+		await releaseCopiedInitialMarks( page );
 		const learned = await capturePageHtml( page, args.diagnostics, undefined, observation => { laterNodes = observation && 'nodes' in observation ? observation.nodes : undefined; } );
 		if (state.boxTree && laterNodes) {
 			// Learning adds inert evidence sheets after the initial snapshot. Observe
@@ -273,7 +279,7 @@ export function baselineSteps(
 			const resource = resourceStore.getReplayableResponse( absolute, 'stylesheet' );
 			return resource ? { css: readFileSync( resource.path, 'utf8' ), url: absolute } : undefined;
 		};
-		const projected = await resourceStore.withProfileStylesheets( page, projectRootClassContracts( projectInitialDocument( state.initialDocument, learned, linkedSheet ), state.rootClassWidths, linkedSheet ), baseUrl );
+		const projected = await resourceStore.withProfileStylesheets( page, projectRootClassContracts( releaseLineBreaks( projectInitialDocument( state.initialDocument, learned, linkedSheet ), state.releasedBreaks ), state.rootClassWidths, linkedSheet ), baseUrl );
 		const captured = typeof state.initialTitle === 'string' ? withDocumentTitle( projected, state.initialTitle ) : projected;
 		state.rawDocument = frozen ? sanitizeFrozenHtml( captured ) : captured;
 		const html = canonicalize( state.rawDocument );
@@ -299,6 +305,13 @@ export function baselineSteps(
 		loaderSlotPaths ??= loadingSlotPaths( state.initialDocument );
 		const facts = await withEvaluateTimeout( page.evaluate( collectImageRenditionFacts, { slotPaths: loaderSlotPaths } ), evaluateTimeoutMs );
 		renditions.set( width, { viewport: width, ...facts } );
+	};
+	// Text runs at each of those widths: a script that wraps text itself
+	// rewrites its `<br>`s there (see line-break-decisions.ts).
+	const lineBreaks = new Map< number, LineBreakRunFacts[] >();
+	const observeWidth = async ( width: number ) => {
+		lineBreaks.set( width, await withEvaluateTimeout( page.evaluate( collectLineBreakRuns, {} ), evaluateTimeoutMs ).catch( orElse( [] ) ) );
+		await observeRenditions( width );
 	};
 	const bindSavedBoxTree = ( html: string, document: string, report: boolean ) => {
 		const bound = bindBoxTreeEvidence( html, state.boxTree );
@@ -529,7 +542,7 @@ export function baselineSteps(
 					// An optional optimization: never more than a quarter of this
 					// profile's share of the route, so later profiles still fit.
 					budgetMs: viewportClassSweepBudgetMs( Math.min( args.routeDeadlineMs || 600_000, args.routeRemainingMs() ), args.routeProfilesLeft?.() ?? 1 ),
-					onWidth: observeRenditions,
+					onWidth: observeWidth,
 				} ).catch ( orElse( undefined ) ) : undefined;
 				if ( classes?.budgetExhausted ) args.diagnostics?.push( { code: 'viewport_class_sweep_budget_exhausted', reason: `viewport class sweep stopped at its probe or time budget after ${ classes.sampledWidths.length } widths; unproven class toggles stay at the capture width` } );
 				const documentId = isDesktop ? 'desktop' : viewport.id === MIDDLE_PROFILE_ID ? 'middle' : 'mobile';
@@ -544,7 +557,7 @@ export function baselineSteps(
 						settleMs: Math.max( args.settleMs, 800 ),
 						...( args.fluidMemo ? { memo: args.fluidMemo } : {} ),
 						onSweep: stats => { sweep = stats; },
-						onWidth: observeRenditions,
+						onWidth: observeWidth,
 					} );
 					sweep ??= { sampled: learned.sampledWidths.length, reused: 0, waitedMs: 0 };
 					entry[isDesktop ? 'fluid' : 'fluidMobile'] = {
@@ -576,6 +589,11 @@ export function baselineSteps(
 					const recoverable = loadingSlotPaths( state.initialDocument ).length > 0 || ( state.initialDocument.match( /<img\b[^>]*>/gi ) ?? [] ).some( tag => /\ssrcset=["'][^"']*\d(?:\.\d+)?x\b/i.test( tag ) && ! /\ssizes=/i.test( tag ) );
 					const missing = recoverable ? ( viewport.referenceWidths ?? [] ).filter( width => width !== pose.width && ! renditions.has( width ) ) : [];
 					await visitWidths( page, missing, pose, Math.max( args.settleMs, 800 ), observeRenditions ).catch ( orElse( undefined ) );
+				}
+				const releasable = releasableBreakRuns( lineBreaks.values() );
+				if ( releasable.length > 0 ) {
+					state.releasedBreaks = await withEvaluateTimeout( page.evaluate( verifyReleasedBreaks, releasable ), evaluateTimeoutMs ).catch( orElse( [] ) );
+					process.stderr.write( `[fluid] ${ url } line-breaks=${ state.releasedBreaks.length }/${ releasable.length } document=${ documentId }\n` );
 				}
 				if ( renditions.size ) entry.imageRenditions = { ...entry.imageRenditions, [ viewport.id ]: [ ...renditions.values() ] };
 			}

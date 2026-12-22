@@ -881,6 +881,30 @@ describe( 'assembleResponsiveCapture', () => {
 		expect( assembly.portableNormalization ).toBe( 'pending' );
 	} );
 
+	it( 'keeps the phone size of a box that holds only a picture when the documents are otherwise equivalent', () => {
+		const box = ( width: string, pictures = 1 ) => page( `<main><h1>About</h1><div class="frame"><div class="crop" style="width:${ width }">${ '<img src="/a.jpg">'.repeat( pictures ) }</div></div></main>` );
+		const assemble = ( rawDesktopHtml: string, rawMobileHtml: string ) =>
+			assembleResponsiveCapture( { rawDesktopHtml, rawMobileHtml, portableDesktopHtml: rawDesktopHtml, portableMobileHtml: rawMobileHtml } );
+		const assembly = assemble( box( '100%' ), box( '1517px' ) );
+		evidenceMatchesTree( assembly );
+		expect( assembly.evidence ).toMatchObject( { outcome: 'collapsed-equivalent', projectedInlineStyles: 1 } );
+		expect( assembly.html ).toContain( 'width:1517px!important' );
+		expect( assembly.html ).toContain( 'style="width:100%"' );
+		// A picture one capture never mounted leaves nothing to pair, and does not undo the collapse.
+		const unmounted = assemble( box( '100%' ), box( '1517px', 0 ) );
+		expect( unmounted.evidence ).toMatchObject( { variants: 1, outcome: 'collapsed-equivalent' } );
+		expect( unmounted.html ).not.toContain( '1517px' );
+	} );
+
+	it( 'keeps the desktop size of a picture box under a learned scale, which was fitted to it', () => {
+		const head = '<style data-blocks-engine-capture-fluid-rules="">@media (max-width:767px){[data-blocks-engine-capture-fluid-segment="desktop-0"]{transform:scale(.5)!important}}</style>';
+		const box = ( size: number, device: string ) => page( `<main><h1>About</h1><div data-blocks-engine-capture-fluid-segment="${ device }-0" style="transform:scale(1)"><div style="width:${ size }px"><img src="/a.jpg"></div></div></main>`, head );
+		const desktop = box( 500, 'desktop' ), mobile = box( 256, 'mobile' );
+		const { html } = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+		expect( html ).toContain( 'style="width:500px"' );
+		expect( html ).not.toContain( '256px' );
+	} );
+
 	it( 'collapses an identity subset and records the inserted mobile-only element', () => {
 		const rawDesktop = page( '<div id="comp-root"><p id="comp-copy">Desktop</p></div>' );
 		const rawMobile = page( '<div id="comp-root"><p id="comp-copy">Desktop</p><span id="comp-phone">Phone</span></div>' );
