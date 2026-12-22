@@ -1976,8 +1976,8 @@ export interface ResponsiveAssemblyInput {
 	/**
 	 * Portable documents of the source's middle width ranges (#1379), ordered,
 	 * contiguous from `switchWidth + 1`, after the same portable normalization.
-	 * Present only on a route whose source selects a third layout by width; the
-	 * route then always ships every document.
+	 * Present only on a route whose source selects a third layout by width. The
+	 * route ships one document when every range reconciles, otherwise all of them.
 	 */
 	portableMiddleHtml?: readonly ResponsiveWidthDocument[];
 	/** Told when a mobile stylesheet could not be parsed and was left out of the assembly. */
@@ -2011,6 +2011,7 @@ export function assembleResponsiveCapture( input: ResponsiveAssemblyInput ): Res
 	const middles = input.portableMiddleHtml ?? [];
 	let incompleteDevice: 'mobile' | 'desktop' | undefined;
 	let prepared: ReturnType< typeof prepareResponsivePair > | undefined;
+	let folded: ReturnType< typeof foldedWidthRanges >;
 	const sourcePair = () => prepared ??= prepareResponsivePair( rawDesktopHtml, rawMobileHtml!, portableMobileHtml, switchWidth );
 	const decision = decideResponsiveStrategy( 'assembly', {
 		mobileCaptured: rawMobileHtml !== undefined,
@@ -2018,6 +2019,10 @@ export function assembleResponsiveCapture( input: ResponsiveAssemblyInput ): Res
 		get sourceGate() { return sourcePair().source.gate; },
 		get sourceDual() { return sourcePair().source.dual; },
 		middleRanges: middles.length,
+		get rangesReconcile() {
+			folded = foldedWidthRanges( portableDesktopHtml, sourcePair().portablePhone, switchWidth, middles, onUnparseableStylesheet );
+			return folded !== undefined;
+		},
 	} );
 	if ( decision.strategy === 'desktop-only' || decision.strategy === 'substantive-document' ) {
 		return {
@@ -2031,6 +2036,8 @@ export function assembleResponsiveCapture( input: ResponsiveAssemblyInput ): Res
 	switch ( decision.strategy ) {
 		case 'binding-gate-dual':
 			return emittedAssembly( responsiveHtml( portableDesktopHtml, portablePhone, switchWidth, source, source.gate, onUnparseableStylesheet, middles ), 'applied' );
+		case 'width-range-collapse':
+			return emittedAssembly( folded!, 'applied' );
 		case 'middle-document':
 		case 'structural-dual': {
 			const emitted = resolveResponsivePair( portableDesktopHtml, portablePhone, switchWidth, 'emitted' );
@@ -2039,6 +2046,35 @@ export function assembleResponsiveCapture( input: ResponsiveAssemblyInput ): Res
 		case 'raw-collapse':
 			return emittedAssembly( responsiveHtml( rawDesktopHtml, rawPhone, switchWidth, source, undefined, onUnparseableStylesheet ), 'pending' );
 	}
+}
+
+/**
+ * Every width range of a source reconciled into one document. Ranges fold from
+ * the widest down: each fold is the ordinary two-document collapse at that
+ * range's upper bound, so the wider side's styles are scoped above it and the
+ * next fold narrows only what is left below. One range that does not reconcile
+ * leaves no single document that renders them all, and every layout ships.
+ */
+function foldedWidthRanges(
+	desktopHtml: string,
+	phoneHtml: string,
+	switchWidth: number,
+	middles: readonly ResponsiveWidthDocument[],
+	onUnparseable?: UnparseableStylesheetSink
+): { html: string; evidence: ResponsiveVariantEvidence } | undefined {
+	// Linked CSS is projected for the desktop and phone body classes alone.
+	const rootClasses = ( html: string ) => bodyClassTokens( bodyAttributes( html ) ).sort().join( ' ' );
+	if ( middles.some( middle => rootClasses( middle.html ) !== rootClasses( desktopHtml ) ) ) return undefined;
+	let html = desktopHtml;
+	let evidence: ResponsiveVariantEvidence | undefined;
+	const narrower = [ ...middles.map( middle => ( { html: middle.html, boundary: middle.maxWidth } ) ).reverse(), { html: phoneHtml, boundary: switchWidth } ];
+	for ( const range of narrower ) {
+		if ( ! documentElement( html, 'body' ) || ! documentElement( range.html, 'body' ) ) return undefined;
+		const resolved = resolveResponsivePair( html, range.html, range.boundary, 'emitted' );
+		if ( resolved.dual ) return undefined;
+		( { html, evidence } = responsiveHtml( html, range.html, range.boundary, resolved, undefined, onUnparseable ) );
+	}
+	return evidence && { html, evidence: { ...evidence, reason: `the source selects ${ 1 + narrower.length } layouts by width and all reconcile; ${ evidence.reason }` } };
 }
 
 /** Align build-equivalent class names before analyzing the raw pair. */

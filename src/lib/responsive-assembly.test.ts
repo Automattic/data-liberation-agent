@@ -1338,6 +1338,38 @@ describe( 'middle width ranges (#1379)', () => {
 		expect( result.html ).toMatch( /<style media="\(min-width:800px\) and \(max-width:1279px\)">[^<]*:where\(\.data-blocks-engine-capture-middle-document\) \.grid\{display:grid\}/ );
 	} );
 
+	const title = ( css: string, body = '<header><h1 id="title">Title</h1></header><main id="content"><p>Text</p></main>' ) => doc( body, css );
+	const ranges = ( desktop: string, middle: string, mobile: string ) => assembleResponsiveCapture( {
+		rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile, switchWidth: 767,
+		portableMiddleHtml: [ { html: middle, minWidth: 768, maxWidth: 1023 } ],
+	} );
+
+	it( 'ships one document when every width range has the same structure, with each style in its own range (#2755)', () => {
+		const result = ranges( title( '#title{font-size:62px}' ), title( '#title{font-size:48px}' ), title( '#title{font-size:24px}' ) );
+		expect( result.hasMobileDocument ).toBe( false );
+		expect( result.evidence ).toMatchObject( { variants: 1, outcome: 'collapsed-equivalent' } );
+		expect( result.evidence?.reason ).toMatch( /^the source selects 3 layouts by width and all reconcile; / );
+		const $ = cheerio.load( result.html );
+		expect( $( 'h1' ) ).toHaveLength( 1 );
+		expect( $( `.${ MIDDLE_DOCUMENT_CLASS }` ) ).toHaveLength( 0 );
+		const media = ( size: string ) => $( 'style' ).toArray().filter( node => $( node ).text().includes( `font-size:${ size }` ) ).map( node => $( node ).attr( 'media' ) );
+		expect( media( '62px' ) ).toEqual( [ '(min-width:768px) and (min-width:1024px)' ] );
+		expect( media( '48px' ) ).toEqual( [ '(min-width:768px) and (max-width:1023px)' ] );
+		expect( media( '24px' ) ).toEqual( [ '(max-width:767px)' ] );
+	} );
+
+	it( 'ships every document when one width range does not reconcile', () => {
+		const desktop = title( '#title{font-size:62px}' );
+		const result = ranges( desktop, title( '#title{font-size:48px}' ), doc( '<section class="stack"><ul><li>Phone only</li></ul></section>' ) );
+		expect( result.evidence ).toMatchObject( { variants: 3, outcome: 'dual-structural' } );
+	} );
+
+	it( 'ships every document when the middle layout has its own body classes', () => {
+		const desktop = title( '#title{font-size:62px}' );
+		const middle = title( '#title{font-size:48px}' ).replace( '<body>', '<body class="tablet">' );
+		expect( ranges( desktop, middle, title( '#title{font-size:24px}' ) ).evidence ).toMatchObject( { variants: 3, outcome: 'dual-structural' } );
+	} );
+
 	it( 'samples a common tablet width inside the range, else its midpoint', () => {
 		expect( middleLayoutSampleWidth( { minWidth: 800, maxWidth: 1279 } ) ).toBe( 1024 );
 		expect( middleLayoutSampleWidth( { minWidth: 1100, maxWidth: 1199 } ) ).toBe( 1149 );

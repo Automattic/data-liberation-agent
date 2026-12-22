@@ -125,7 +125,7 @@ promise about how many documents export will ship.
 | Width and middle capture | For dual routes served matching HTML, probe above stylesheet boundaries. The first non-phone rendering sets the switch; if it is not the desktop rendering, probe for where that middle rendering ends. Capture a middle profile only when the range is bounded and the desktop/phone pair is being captured. |
 | Fluid learning | Learn only when capturing new HTML with learning enabled. Desktop runs the viewport-class sweep before geometry; other profiles learn geometry alone. Explicit ladders are sampled as given. Adaptive sweeps use the phone or bounded middle band when known, and the full ladder for desktop, which may ship at every width. |
 | Export width and middle | Device selection bypasses width selection. Otherwise use the observed adapter width, then the probed switch, then the phone width for identity-specific server HTML, then the measured canvas floor, then the phone/stylesheet fallback. A matching, bounded middle range with a captured document ships in its own wrapper; an observed range that cannot ship records `responsive_layout_uncaptured`. |
-| Export assembly | No phone capture or a deficient shell ships only the substantive document. For a pair, a source phone-only class gate binds the portable render. Otherwise a raw collapse reuses the raw analysis before normalization; a source dual or middle range uses the portable pair. Missing bodies cannot form a dual render, and valid middle documents never collapse. Native effects, root-state interactions and native cascade constraints keep a pair structural; equivalence and identity reconciliation can collapse it. Node correspondence is attempted only on the portable pair. |
+| Export assembly | No phone capture or a deficient shell ships only the substantive document. For a pair, a source phone-only class gate binds the portable render. Otherwise a raw collapse reuses the raw analysis before normalization; a source dual or middle range uses the portable pair. With a middle range, the middle and then the phone document reconcile into the desktop one; if either pair stays structural, or the middle document has its own body classes, every document ships. Missing bodies cannot form a dual render. Native effects, root-state interactions and native cascade constraints keep a pair structural; equivalence and identity reconciliation can collapse it. Node correspondence is attempted only on the portable pair. |
 
 The strategy table supplies the existing receipt reasons (`deviceMode` and
 `responsiveVariants`) and the middle-layout diagnostic reason and code. A rule
@@ -161,8 +161,14 @@ under `<body>`: they are runtime mount points that one identity or width gains
 without rendering anything. Capture
 samples one desktop-identity viewport inside that range — a common tablet width
 (1024, then 768) when the range contains one, otherwise its midpoint — as the
-`middle` capture profile. The export assembles the documents as ordered width
-ranges, each selected at the source's own boundaries:
+`middle` capture profile.
+
+The export first folds the ranges into one document, widest first: the middle
+document into the desktop one at the middle `maxWidth`, then the phone document
+into that result at `switchWidth` (#2755). Each fold is the ordinary two-document
+collapse, so styles stay scoped to the range that served them, and the route
+records `variants: 1`. If any fold stays structural, or the middle body classes differ from desktop's, the export assembles every
+document as ordered width ranges, each selected at the source's own boundaries:
 
 | Width | Document wrapper |
 |---|---|
