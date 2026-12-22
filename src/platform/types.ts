@@ -241,6 +241,9 @@ export interface SiteRouteScope {
 	ignoredQueryParams?: string[];
 	/** The platform reads `+` in a path as a space, so `%20` and `+` spell one route; keys use `+`. */
 	plusIsSpaceInPath?: boolean;
+	/** Paths that, with no query left after `ignoredQueryParams`, are another view of the given path's
+	 * route: links to them resolve to that route, and they are never captured on their own. */
+	pathAliases?: Record< string, string >;
 }
 
 /** Options accepted by {@link registerPlatform}. */

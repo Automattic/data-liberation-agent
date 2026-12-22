@@ -6,7 +6,7 @@ export function validateRouteScope( scope: SiteRouteScope ): void {
 	const origin = new URL( scope.origin );
 	if ( ![ 'http:', 'https:' ].includes( origin.protocol ) || origin.origin !== scope.origin ||
 		!Array.isArray( scope.pathPrefixes ) || !scope.pathPrefixes.length || ( scope.excludedPathPrefixes !== undefined && !Array.isArray( scope.excludedPathPrefixes ) ) ||
-		[ ...scope.pathPrefixes, ...( scope.excludedPathPrefixes ?? [] ) ].some( path => {
+		[ ...scope.pathPrefixes, ...( scope.excludedPathPrefixes ?? [] ), ...Object.entries( scope.pathAliases ?? {} ).flat() ].some( path => {
 			if ( typeof path !== 'string' || !path.startsWith('/') || (path !== '/' && path.endsWith('/')) ) return true;
 			const parsed = new URL( path, origin );
 			return parsed.origin !== origin.origin || parsed.pathname !== path || !!parsed.search || !!parsed.hash;
@@ -20,7 +20,8 @@ export function scopedRouteKey( url: string, scope?: SiteRouteScope ): string {
 	const key = documentRequestUrl( url );
 	const ignored = scope?.ignoredQueryParams;
 	const plusSpaces = scope?.plusIsSpaceInPath === true;
-	if ( !ignored?.length && !plusSpaces ) return key;
+	const aliases = scope?.pathAliases;
+	if ( !ignored?.length && !plusSpaces && !aliases ) return key;
 	const parsed = new URL( key );
 	if ( ignored?.length ) {
 		withoutQueryParams( parsed, name => ignored.includes( name ) );
@@ -33,6 +34,10 @@ export function scopedRouteKey( url: string, scope?: SiteRouteScope ): string {
 		}
 	}
 	if ( plusSpaces ) parsed.pathname = parsed.pathname.replace( /%20/g, '+' );
+	if ( aliases && !parsed.search ) {
+		const path = parsed.pathname.replace( /\/$/, '' );
+		if ( Object.hasOwn( aliases, path ) ) parsed.pathname = aliases[ path ]!;
+	}
 	return parsed.href;
 }
 
