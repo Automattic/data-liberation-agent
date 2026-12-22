@@ -283,6 +283,50 @@ describe( 'failed template cluster HTTP fallback', () => {
 		}
 	} );
 
+	it( 'derives rendered members whose tracker URL carries its own per-load token (#2712)', async () => {
+		const parent = join( process.cwd(), '.tmp-test' );
+		mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'cluster-script-token-' ) );
+		mkdirSync( join( outputDir, 'screenshots' ) );
+		const urls = [ 'representative', 'verification', 'member', 'other-script' ].map( slug => `https://fixture.example/${ slug }/` );
+		const part = ( value: unknown ) => Buffer.from( JSON.stringify( value ) ).toString( 'base64url' );
+		const token = ( load: string ) => `${ part( { alg: 'HS256' } ) }.${ part( { load } ) }.${ part( 'synthetic signature' ) }`;
+		// Every route serves one shell; the runtime fills it and adds the tracker.
+		const shell = '<html><head><title>Fixture</title></head><body><main id="app"></main></body></html>';
+		const page = ( url: string, load: string ) => `<html><head><title>Fixture</title></head><body><main id="app"><h1>${ new URL( url ).pathname }</h1><p>Post content.</p></main><script src="/${ url === urls[ 3 ] ? 'other' : 'tracker' }.js?session=${ token( `${ load } ${ url }` ) }"></script></body></html>`;
+		const entries = Object.fromEntries( urls.slice( 0, 2 ).map( ( url, i ) => {
+			writeFileSync( join( outputDir, `screenshots/${ i }.html` ), page( url, 'capture' ) );
+			return [ url, { slug: `post-${ i }`, html: `screenshots/${ i }.html`, capturedAt: new Date().toISOString() } ];
+		} ) );
+		writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+		const fetch = vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async url => ( { body: Buffer.from( shell ), status: 200, finalUrl: String( url ), headers: new Headers( { 'content-type': 'text/html' } ) } ) );
+		const deferral = {
+			document: async ( url: string ) => ( { html: page( url, 'light render' ) } ),
+			held: () => undefined,
+			release: () => {},
+		} as unknown as NonNullable< Parameters< typeof deriveTemplateClusterMembers >[ 0 ][ 'deferral' ] >;
+		try {
+			const result = await deriveTemplateClusterMembers( {
+				sourceUrl: urls[ 0 ]!, outputDir, frontierUrls: [], governors: new SourceRequestGovernors(), deferral,
+				report: {
+					schema: TEMPLATE_GROUPS_SCHEMA, sourceUrl: urls[ 0 ]!, fingerprint: { version: 1, maxSkeletonDepth: 8 },
+					limits: { ...TEMPLATE_GROUPING_LIMITS }, throttle: { events: 0 }, unfingerprinted: [],
+					coverage: { routes: 4, fingerprinted: 4, unfingerprinted: 0, groups: 1, singletons: 0 },
+					groups: [ { id: 't1', ...templateFingerprint( shell, urls[ 0 ]! ), representative: urls[ 0 ]!, size: 4, members: urls } ],
+				},
+			} );
+			const [ cluster ] = result.receipt.clusters;
+			expect( cluster!.verification ).toMatchObject( { documents: 'rendered', equal: true } );
+			expect( result.summary.derivedUrls ).toEqual( [ urls[ 2 ] ] );
+			const member = JSON.parse( readFileSync( join( outputDir, 'screenshots/manifest.json' ), 'utf8' ) ).entries[ urls[ 2 ]! ];
+			expect( readFileSync( join( outputDir, member.html ), 'utf8' ) ).toBe( page( urls[ 2 ]!, 'light render' ) );
+			expect( cluster!.escalated ).toEqual( [ { url: urls[ 3 ], gate: 'cluster_key_mismatch', reason: 'the member rendered document no longer matches its cluster fingerprint' } ] );
+		} finally {
+			fetch.mockRestore();
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	} );
+
 	// A source whose server HTML varies per request can fail the browser pass's
 	// server check and pass this one. The deferral then holds only the members'
 	// light renders, and its own fetches end with the capture window.

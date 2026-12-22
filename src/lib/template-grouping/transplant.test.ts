@@ -727,3 +727,54 @@ describe( 'feature-detection residue in light renders', () => {
 		expect( deriveMemberDocument( { ...base, repServerHtml: render( 'First Post' ), repProcessedHtml: render( 'First Post' ), memberServerHtml: render( 'Second Post', authored ) } ) ).toMatchObject( { ok: false, gate: { code: 'cluster_key_mismatch' } } );
 	} );
 } );
+
+describe( 'per-load tokens in script URLs (#2712)', () => {
+	const part = ( value: unknown ) => Buffer.from( JSON.stringify( value ) ).toString( 'base64url' );
+	/** A synthetic JWT: real shape, neutral claims, no real signature. */
+	const token = ( issued: number ) => `${ part( { alg: 'HS256', typ: 'JWT' } ) }.${ part( { sub: 'fixture', exp: issued } ) }.${ part( `signature ${ issued }` ) }`;
+	const render = ( title: string, src: string ) => `<html><head><title>${ title }</title></head><body><main><h1>${ title }</h1><p>${ title } body</p></main><script src="${ src }"></script></body></html>`;
+	const tracker = ( issued: number, path = '/tracker.js', mode = 'live' ) => `${ path }?mode=${ mode }&amp;session=${ token( issued ) }`;
+	const derive = ( memberSrc: string, options: Partial< Parameters< typeof deriveMemberDocument >[ 0 ] > = {} ) => deriveMemberDocument( {
+		repServerHtml: render( 'One', tracker( 1001 ) ),
+		// The capture is another page load than the light render, so it holds a third token.
+		repProcessedHtml: render( 'One', `https://fixture.test${ tracker( 1000 ) }` ),
+		memberServerHtml: render( 'Two', memberSrc ),
+		baseUrl: 'https://fixture.test/one/',
+		...options,
+	} );
+
+	it( 'derives a member whose script URL carries its own token, and ships that token', () => {
+		const result = derive( tracker( 1002 ) );
+		expect( result ).toMatchObject( { ok: true } );
+		if ( ! result.ok ) return;
+		expect( result.html ).toContain( '<h1>Two</h1>' );
+		expect( result.html ).toContain( `https://fixture.test${ tracker( 1002 ) }` );
+		expect( result.html ).not.toContain( token( 1000 ) );
+		expect( result.html ).not.toContain( token( 1001 ) );
+	} );
+
+	it.each( [
+		[ 'path', tracker( 1002, '/other.js' ) ],
+		[ 'host', tracker( 1002, 'https://other.test/tracker.js' ) ],
+		[ 'ordinary parameter', tracker( 1002, '/tracker.js', 'test' ) ],
+		[ 'token parameter name', tracker( 1002 ).replace( 'session=', 'visitor=' ) ],
+		[ 'missing token parameter', '/tracker.js?mode=live' ],
+		[ 'token replaced by an ordinary value', '/tracker.js?mode=live&amp;session=abc' ],
+		[ 'dotted value that is not a token', '/tracker.js?mode=live&amp;session=1.22.333' ],
+	] )( 'still rejects a different %s', ( _name, src ) => {
+		expect( derive( src ) ).toMatchObject( { ok: false, gate: { code: 'cluster_key_mismatch' } } );
+	} );
+
+	it( 'still rejects dotted ordinary values that differ', () => {
+		const versioned = ( version: string ) => `/tracker.js?v=${ version }`;
+		expect( derive( versioned( '1.2.4' ), { repServerHtml: render( 'One', versioned( '1.2.3' ) ) } ) ).toMatchObject( { ok: false, gate: { code: 'cluster_key_mismatch' } } );
+	} );
+
+	it( 'names the documents the gate compared', () => {
+		const other = '/other.js';
+		expect( derive( other ) ).toMatchObject( { gate: { reason: 'the member server document no longer matches its cluster fingerprint' } } );
+		expect( derive( other, { documents: 'rendered' } ) ).toMatchObject( { gate: { reason: 'the member rendered document no longer matches its cluster fingerprint' } } );
+		const rewritten = { repProcessedHtml: render( 'Rewritten', tracker( 1000 ) ), documents: 'rendered' as const };
+		expect( derive( tracker( 1001 ), rewritten ) ).toMatchObject( { gate: { code: 'slot_anchor_unmapped', reason: expect.stringMatching( /than in its rendered document$/ ) } } );
+	} );
+} );

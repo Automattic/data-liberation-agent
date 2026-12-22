@@ -34,7 +34,7 @@ import { nonHtmlDocumentError } from '../screenshot/absent-document.js';
 export const TEMPLATE_GROUPS_FILE = 'template-groups.json';
 
 /** Version of the fingerprint rules below; bump when they change. */
-export const TEMPLATE_FINGERPRINT_VERSION = 4;
+export const TEMPLATE_FINGERPRINT_VERSION = 5;
 
 /** Elements that carry no template structure. */
 const SKIPPED_ELEMENTS = new Set( [ 'script', 'style', 'noscript', 'template', 'svg', 'link', 'meta', 'br', 'wbr' ] );
@@ -123,7 +123,7 @@ export interface TemplateDivergence {
 	pageStyles: string | null;
 	/** Hash of the sorted, resolved `<link rel=stylesheet>` URLs. */
 	stylesheets: string;
-	/** Hash of the sorted, resolved `<script src>` URLs after adapter normalization, if declared. */
+	/** Hash of the sorted, resolved `<script src>` URLs after adapter normalization, if declared, with JWT query values left out. */
 	scripts: string;
 	/** The page has an executable inline `<script>`. */
 	inlineScripts: boolean;
@@ -192,19 +192,66 @@ function skeletonHash( element: Element, depth: number, runtimeStateClasses?: re
 	return digest( children.size ? `${ self }(${ [ ...children ].sort().join( ',' ) })` : self );
 }
 
-function resolvedSet( values: Array< string | undefined >, baseUrl: string, normalize?: ( url: string ) => string ): string {
-	const resolved = new Set< string >();
-	for ( const value of values ) {
-		if ( ! value?.trim() ) continue;
-		let url = value.trim();
-		try {
-			url = new URL( url, baseUrl ).href;
-		} catch {
-			// Preserve unresolved dependencies as evidence too.
-		}
-		resolved.add( normalize ? normalize( url ) : url );
+/** `value` resolved against `baseUrl`; an unresolvable dependency stays as written, as evidence too. */
+function resolvedUrl( value: string, baseUrl: string ): string {
+	try {
+		return new URL( value.trim(), baseUrl ).href;
+	} catch {
+		return value.trim();
 	}
-	return digest( [ ...resolved ].sort().join( '\n' ) );
+}
+
+const digestSet = ( values: Iterable< string > ): string => digest( [ ...new Set( values ) ].sort().join( '\n' ) );
+
+/** Dependencies resolve against an authored `<base href>`: under `<base href="/">`, `href="site.css"` names one file on every route depth. */
+function dependencyBaseUrl( $: cheerio.CheerioAPI, documentUrl: string ): string {
+	try {
+		return new URL( $( 'base[href]' ).first().attr( 'href' ) ?? documentUrl, documentUrl ).href;
+	} catch {
+		return documentUrl;
+	}
+}
+
+/** A signed JWT by shape alone: three base64url segments whose first two decode to a JSON header naming its `alg` and a JSON claims object. */
+function isJwt( value: string ): boolean {
+	if ( ! /^[\w-]+\.[\w-]+\.[\w-]*$/.test( value ) ) return false;
+	try {
+		const [ header, claims ] = value.split( '.', 2 ).map( segment => JSON.parse( Buffer.from( segment, 'base64url' ).toString( 'utf8' ) ) );
+		return typeof header?.alg === 'string' && typeof claims === 'object' && claims !== null;
+	} catch {
+		return false;
+	}
+}
+
+/** One external script of a document, as template evidence. */
+export interface ScriptDependency {
+	/** Resolved, adapter-normalized URL with every JWT query value replaced by a placeholder. */
+	identity: string;
+	/** The JWT values themselves, in query order: this page load's, never template evidence. */
+	tokens: string[];
+}
+
+/**
+ * A document's external scripts, in document order. A source can issue a JWT
+ * per page load and put it in a script URL (#2712), so two loads of one
+ * template never share that value. Host, path, every other parameter and the
+ * token parameter's own name and presence still identify the script.
+ */
+export function scriptDependencies( $: cheerio.CheerioAPI, documentUrl: string, normalization?: TemplateStyleNormalization ): ScriptDependency[] {
+	const baseUrl = dependencyBaseUrl( $, documentUrl );
+	return $( 'script[src]' ).toArray().flatMap( element => {
+		const src = $( element ).attr( 'src' );
+		if ( ! src?.trim() ) return [];
+		const resolved = resolvedUrl( src, baseUrl );
+		const url = normalization?.scriptUrl ? normalization.scriptUrl( resolved ) : resolved;
+		const tokens: string[] = [];
+		const identity = url.replace( /\?[^#]*/, query => query.replace( /=([^&]*)/g, ( parameter, value: string ) => {
+			if ( ! isJwt( value ) ) return parameter;
+			tokens.push( value );
+			return '=<jwt>';
+		} ) );
+		return [ { identity, tokens } ];
+	} );
 }
 
 /**
@@ -231,10 +278,7 @@ function pageStyleText( styles: readonly TemplateStyleBlock[], normalization?: T
 /** Fingerprint one server HTML document. Pure and deterministic. */
 export function templateFingerprint( html: string, documentUrl: string, normalization?: TemplateStyleNormalization, identity?: TemplateIdentity, runtimeStateClasses?: readonly RegExp[] ): TemplateFingerprint {
 	const $ = cheerio.load( html );
-	// Dependencies resolve against an authored `<base href>`: under `<base href="/">`,
-	// `href="site.css"` names one file on every route depth.
-	let baseUrl = documentUrl;
-	try { baseUrl = new URL( $( 'base[href]' ).first().attr( 'href' ) ?? documentUrl, documentUrl ).href; } catch { /* invalid base: the document URL */ }
+	const baseUrl = dependencyBaseUrl( $, documentUrl );
 	const body = $( 'body' ).get( 0 );
 	const declaredIdentity = identity?.( html, documentUrl );
 	const skeleton = declaredIdentity ? digest( `adapter:${ declaredIdentity }` ) : body ? skeletonHash( body, 0, runtimeStateClasses ) : digest( '' );
@@ -249,8 +293,8 @@ export function templateFingerprint( html: string, documentUrl: string, normaliz
 	const embeds = [ 'audio', 'canvas', 'embed', 'iframe', 'object', 'video' ].filter( tag => $( tag ).length > 0 );
 	const divergence: TemplateDivergence = {
 		pageStyles: styleText ? digest( styleText.replace( /\s+/g, ' ' ).trim() ) : null,
-		stylesheets: resolvedSet( $( 'link[rel~="stylesheet" i]' ).map( ( _index, element ) => $( element ).attr( 'href' ) ).get(), baseUrl ),
-		scripts: resolvedSet( $( 'script[src]' ).map( ( _index, element ) => $( element ).attr( 'src' ) ).get(), baseUrl, normalization?.scriptUrl?.bind( normalization ) ),
+		stylesheets: digestSet( $( 'link[rel~="stylesheet" i]' ).map( ( _index, element ) => $( element ).attr( 'href' ) ).get().filter( href => href.trim() ).map( href => resolvedUrl( href, baseUrl ) ) ),
+		scripts: digestSet( scriptDependencies( $, documentUrl, normalization ).map( script => script.identity ) ),
 		inlineScripts: $( 'script:not([src])' ).toArray().some( element => JAVASCRIPT_TYPES.has( ( element.attribs.type ?? '' ).trim().toLowerCase() ) && $( element ).text().trim() !== '' ),
 		forms: [ ...new Set( describe( 'form' ) ) ].sort(),
 		controls: [ ...new Set( controls ) ].sort(),
