@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { connectBrowser, createSourceContext } from '../browser-kit/index.js';
 import { describe, expect, it, vi } from 'vitest';
-import { deriveTemplateClusterMembers } from './derivation.js';
+import { deriveTemplateClusterMembers, groupInventoryTemplates } from './derivation.js';
 import * as fetching from '../media-fetch/safe-fetch.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
 import { TemplateClusterDeferral, templateFingerprint, TEMPLATE_GROUPING_LIMITS } from './index.js';
@@ -375,6 +375,41 @@ describe( 'failed template cluster HTTP fallback', () => {
 } );
 
 describe( 'post-capture linked route derivation', () => {
+	it( 'keeps a post-capture canonical alias without spending another request or hiding an ungrouped link', async () => {
+		const parent = join( process.cwd(), '.tmp-test' );
+		mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'late-alias-' ) );
+		const html = '<main><a href="/?view=list">List</a><a href="/other">Other</a></main>';
+		const requests: string[] = [];
+		const server = createServer( ( req, res ) => {
+			requests.push( req.url! );
+			res.setHeader( 'content-type', 'text/html' );
+			res.end( req.url === '/?view=list' ? '<link rel="canonical" href="/">' + html : req.url === '/other' ? '<aside>Other</aside>' : html );
+		} );
+		await new Promise< void >( done => server.listen( 0, '127.0.0.1', done ) );
+		const origin = `http://127.0.0.1:${ ( server.address() as import('node:net').AddressInfo ).port }`;
+		const sourceUrl = origin + '/';
+		const urls = [ sourceUrl, origin + '/second' ];
+		const governors = new SourceRequestGovernors();
+		try {
+			await fetching.runWithTrustedOrigins( [ origin ], async () => {
+				const { report } = await groupInventoryTemplates( { sourceUrl, urls, governors, outputDir, wholeInventory: true } );
+				mkdirSync( join( outputDir, 'screenshots' ) );
+				writeFileSync( join( outputDir, 'screenshots/page.html' ), html );
+				const entries = Object.fromEntries( urls.map( ( url, i ) => [ url, { slug: `page-${ i }`, html: 'screenshots/page.html', capturedAt: new Date().toISOString() } ] ) );
+				writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+				const result = await deriveTemplateClusterMembers( { sourceUrl, outputDir, report: report!, governors, frontierUrls: [], browserSample: new Set( urls ) } );
+				expect( result.diagnostics.filter( row => row.code === 'route_omitted_by_budget' ).map( row => row.url ) ).toEqual( [ origin + '/other' ] );
+				expect( result.canonicalAliases ).toEqual( [ { url: sourceUrl + '?view=list', canonicalUrl: sourceUrl } ] );
+				expect( requests.filter( path => path === '/?view=list' ) ).toHaveLength( 1 );
+			} );
+		} finally {
+			server.closeAllConnections();
+			await new Promise< void >( done => server.close( () => done() ) );
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	} );
+
 	// A paginated listing past the browser frontier: each page links only to the
 	// next, so every derived page discovers one more uncaptured route. A route the
 	// browser already settled (a failure, a redirect) is never a budget omission.
