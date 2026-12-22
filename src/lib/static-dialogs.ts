@@ -283,6 +283,7 @@ export function wireCapturedDialogs(
 	// Resolve every trigger against the same pre-mutation tree. Inserting a
 	// panel and its close button can shift positional selectors used by later
 	// states in the same chrome landmark.
+	const uploadTargets = resolveUploadTargets( $, uploads );
 	const capturedTriggers = captured.map( state => state.trigger.menuTriggerSelector
 		? selectByCapturedSelector( $, state.trigger.menuTriggerSelector, undefined )
 		: findTriggers( $, state.trigger ) );
@@ -612,29 +613,32 @@ export function wireCapturedDialogs(
 		}
 		$('head').append(`<script data-blocks-engine-capture-local-disclosure-runtime="true">${LOCAL_DISCLOSURE_RUNTIME}</script>`);
 	}
-	applyUploadEvidence( $, uploads );
+	applyUploadEvidence( $, uploadTargets );
 	// Correspondence addresses are only needed while resolving captured wiring.
 	$( '[data-blocks-engine-capture-source-selector]' ).removeAttr( 'data-blocks-engine-capture-source-selector' );
 	return $.html();
 }
 
-function applyUploadEvidence( $: cheerio.CheerioAPI, uploads: NonNullable< InteractionStatesReport[ 'uploads' ] > ) {
+function resolveUploadTargets( $: cheerio.CheerioAPI, uploads: NonNullable< InteractionStatesReport[ 'uploads' ] > ) {
+	return uploads.flatMap( field => {
+		if ( uploads.some( other => other.trigger === field.trigger && other.selector !== field.selector ) ) return [];
+		try {
+			return [ { field, button: $.root().find( field.trigger ), input: $.root().find( field.selector ) } ];
+		} catch {
+			return [];
+		}
+	} );
+}
+
+function applyUploadEvidence( $: cheerio.CheerioAPI, targets: ReturnType< typeof resolveUploadTargets > ) {
 	const marker = 'data-blocks-engine-capture-upload';
 	$( '[' + marker + ']' ).removeAttr( marker );
 	const groups = new Map< Element, { selector: string; buttons: Element[] } >();
-	for ( const field of uploads ) {
-		if ( uploads.some( other => other.trigger === field.trigger && other.selector !== field.selector ) ) continue;
-		let button, input;
-		try {
-			button = $.root().find( field.trigger );
-			input = $.root().find( field.selector );
-		} catch {
-			continue;
-		}
+	for ( const { field, button, input } of targets ) {
 		if ( button.length !== 1 || ! button.is( 'span[role=button]' ) || button.closest( '[role=menu],[data-blocks-engine-capture-dialog-trigger]' ).length ||
 			( button.attr( 'aria-label' ) || button.text() ).trim() !== field.label ) continue;
 		const form = button.closest( 'form' );
-		if ( ! form.length || input.length !== 1 || ! input.is( 'input[type=file]' ) || input.closest( 'form' )[ 0 ] !== form[ 0 ] ||
+		if ( ! form.closest( 'body' ).length || input.length !== 1 || ! input.is( 'input[type=file]' ) || input.closest( 'form' )[ 0 ] !== form[ 0 ] ||
 			input.is( '[disabled],[form]' ) || input.closest( 'fieldset[disabled]' ).length || input.is( '[multiple]' ) !== field.multiple ||
 			( input.attr( 'accept' ) ?? '' ) !== field.accept || ( input.attr( 'name' ) ?? '' ) !== field.name || ( input.attr( 'id' ) ?? '' ) !== field.id ) continue;
 		const node = input[ 0 ] as Element;
