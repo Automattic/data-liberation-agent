@@ -88,3 +88,18 @@ browserTest( 'ignores canceled file clicks and choosers outside the triggering c
 	expect( opened ).toBe( 1 );
 	expect( report.uploads ?? [] ).toEqual( [] );
 }, 30_000 );
+
+it( 'keeps upload rows aligned when a lazy tab panel is inserted', () => {
+	const row = '<div><span role="button">+</span><input type="file" hidden></div>';
+	const html = `<form><div role="tablist" id="tabs"><button role="tab" aria-controls="first">One</button><button role="tab" aria-controls="second">Two</button></div><div id="first" role="tabpanel">One</div>${ row }${ row }</form>`;
+	const uploads = [ 3, 4 ].map( index => ( {
+		trigger: `form > div:nth-of-type(${ index }) > span`, selector: `form > div:nth-of-type(${ index }) > input`,
+		label: '+', id: '', name: '', accept: '', multiple: false,
+	} ) );
+	const $ = load( wireCapturedDialogs( html, [], [], uploads, [ {
+		selector: '#tabs', kind: 'tabs', initial: 'tab-0', status: 'captured', transitions: [],
+		states: [ { id: 'tab-0', html: '<div role="tabpanel" id="first">One</div>' }, { id: 'tab-1', html: '<div role="tabpanel" id="second">Two</div>' } ],
+	} ] ) );
+	expect( $( '#second' ) ).toHaveLength( 1 );
+	expect( $( 'form [data-blocks-engine-capture-upload]' ) ).toHaveLength( 2 );
+} );
