@@ -3225,7 +3225,7 @@ function withMobileStyleReplay(
 		}
 		if ( match[ 2 ] !== undefined && ! isWidthConditionedCaptureStyle( match[ 1 ] ) ) pending += replays[ sheet++ ] ?? '';
 	}
-	const marker = ( index: number ): string => `<!--data-blocks-engine-capture-phone-replay-${ index }-->`;
+	const marker = ( index: number ): string => `<!--phone replay ${ index }-->`;
 	let content = head?.content ?? '';
 	for ( let index = placed.length - 1; index >= 0; index-- ) {
 		content = content.slice( 0, placed[ index ].at ) + marker( index ) + content.slice( placed[ index ].at );
