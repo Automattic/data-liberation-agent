@@ -300,6 +300,9 @@ export function wireCapturedDialogs(
 		} ) );
 	} );
 	// Bind launchers before their items, including alternate launchers of the same menu.
+	const menuLaunchers = new Set( captured.map( item => item.trigger.menuTriggerSelector ).filter( Boolean ) );
+	const menusWithItems = new Set( captured.flatMap( state =>
+		state.dialog?.role === 'menu' && state.dialog.selector && menuLaunchers.has( state.trigger.selector ) ? [ state.dialog.selector ] : [] ) );
 	const ordered = [ ...captured.entries() ].sort( ( [ , a ], [ , b ] ) =>
 		Number( Boolean( a.trigger.menuTriggerSelector ) ) - Number( Boolean( b.trigger.menuTriggerSelector ) ) );
 	for ( const [ index, state ] of ordered ) {
@@ -329,7 +332,8 @@ export function wireCapturedDialogs(
 				if ( ! menus.length ) return;
 				// The shared interpreter uses a nonzero box to identify the active
 				// responsive document. This control never receives pointer or tab input.
-				const control = $( '<span aria-hidden="true" style="position:fixed;width:1px;height:1px;opacity:0;pointer-events:none"></span>' );
+				// Site-wide aria-hidden rules must not collapse its box.
+				const control = $( '<span aria-hidden="true" style="display:block!important;visibility:visible!important;position:fixed;width:1px;height:1px;opacity:0;pointer-events:none"></span>' );
 				control.attr( 'data-blocks-engine-capture-menu-item', JSON.stringify( { item: state.trigger.id, menus } ) );
 				// Alternate launchers can be in mutually hidden containers.
 				( scope ? $( scope ) : $( 'body' ) ).append( control );
@@ -448,7 +452,7 @@ export function wireCapturedDialogs(
 				// A hidden alternate launcher restores the resting state on resize.
 				// The open snapshot no longer carries the menu's aria-hidden CSS hook.
 				const closedMenu = state.dialog?.role === 'menu' && restingPanel.attr( 'aria-hidden' ) === 'true' &&
-					captured.some( item => item.trigger.menuTriggerSelector === state.trigger.selector );
+					menusWithItems.has( state.dialog.selector );
 				if ( reusePanel ) panel.attr( 'data-blocks-engine-capture-existing-panel', JSON.stringify( {
 					resting: {
 						style: closedMenu ? 'display:none!important' : restingPanel.attr( 'style' ) ?? null,

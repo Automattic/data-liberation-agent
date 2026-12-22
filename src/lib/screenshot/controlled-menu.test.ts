@@ -30,7 +30,9 @@ it.skipIf( skipBrowser )( 'reuses a header launcher with a menu outside the head
 	await page.setContent( source );
 	const report = await reuseSharedChrome( page, { ...probe, durationMs: 0 } );
 	expect( report.states.some( state => state.trigger.id === 'open-help' ) ).toBe( true );
-	const portable = wireCapturedDialogs( source.split( '<script>' )[ 0 ]!, report.states );
+	// Phone evidence may precede the desktop launcher that captured the item.
+	const phoneFirst = [ ...report.states ].sort( ( a, b ) => Number( b.trigger.id === 'phone' ) - Number( a.trigger.id === 'phone' ) );
+	const portable = wireCapturedDialogs( source.split( '<script>' )[ 0 ]!, phoneFirst );
 	await page.setContent( portable.replace( 'id="phone"', 'id="phone" hidden' ) );
 	const menu = page.locator( '#choices' );
 	const item = page.locator( '#open-help' );
@@ -51,6 +53,7 @@ it.skipIf( skipBrowser )( 'reuses a header launcher with a menu outside the head
 it.skipIf( skipBrowser )( 'keeps a full-screen menu clickable and its dialog open across resize', async ({ newPage }) => {
 	const page = await newPage();
 	const source = fixture.replace( 'id="hub"', 'id="hub" aria-haspopup="menu"' )
+		.replace( 'opacity:0', 'display:none;visibility:hidden' )
 		.replace( '</style>', '[role=menu]{inset:0}</style>' );
 	await page.setContent( source );
 	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
