@@ -3,7 +3,7 @@ import { chromium } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { observePage } from './check.js';
-import { checkImageGeometry } from './rendered-contract-checks.js';
+import { checkImageGeometry, checkLayoutGeometry } from './rendered-contract-checks.js';
 import { scoreViewport } from './score.js';
 
 const skipped = Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() );
@@ -15,7 +15,7 @@ describe.skipIf( skipped )( 'image visibility', () => {
 		await page.setContent( `<div style="height:198px;overflow:hidden"><img src="${ asset }"></div>` );
 		const source = await observe();
 		await page.setContent( `<img src="${ asset }" width="288" height="212" style="position:absolute;opacity:0">
-			<img src="${ asset }" style="opacity:.5">
+			<div style="display:contents;opacity:0"><img src="${ asset }" style="opacity:.5"></div>
 			<div style="opacity:0"><img src="${ asset }" width="300"></div>` );
 		const copy = await observe();
 		expect( copy.images.map( image => image.width ) ).toEqual( [ 288, 274, 300 ] );
@@ -37,9 +37,11 @@ describe.skipIf( skipped )( 'image visibility', () => {
 			<svg width="320" height="90" style="opacity:0"><rect width="320" height="90"/></svg>
 			<div style="width:280px;height:90px;opacity:0;background:url(data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=)"></div>` );
 		const copy = await observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
-		const legacy = { ...copy, widestImage: 320, layoutWidestImage: undefined };
+		const legacy = { ...copy, widestImage: 320, layoutWidestImage: undefined,
+			backgrounds: copy.backgrounds?.map( ( { x, y, width, height } ) => ( { x, y, width, height } ) ) };
 		expect( copy.widestImage ).toBe( 160 );
 		expect( scoreViewport( legacy, copy ).failures ).toEqual( [] );
+		expect( checkLayoutGeometry( legacy, copy ).failures ?? [] ).toEqual( [] );
 	} );
 	it( 'compares CSS hero backgrounds with native cover images and detects a dropped or shrunken hero', async ({ newPage }) => {
 

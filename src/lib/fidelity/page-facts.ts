@@ -342,9 +342,16 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 			// and borders are the element's frame, which a copy may legitimately
 			// move to a wrapper; an element box larger than an overflow-hidden
 			// frame paints only the frame's part.
-			// Require opacity to make the difference. Closed details and other
-			// layout suppression have their own visibility rules.
-			const transparent = ( element: Element ) => ! element.checkVisibility( { opacityProperty: true } ) && element.checkVisibility();
+			// Chromium includes display:contents ancestors in checkVisibility,
+			// but they have no box on which opacity can act.
+			const transparent = ( element: Element ): boolean => {
+				if ( element.checkVisibility( { opacityProperty: true } ) ) return false;
+				for ( let current: Element | null = element; current; current = current.parentElement ) {
+					const style = getComputedStyle( current );
+					if ( style.display !== 'contents' && Number( style.opacity ) === 0 ) return true;
+				}
+				return false;
+			};
 			const images: ImageFact[] = [ ...document.querySelectorAll< HTMLImageElement >( 'img' ) ].map( image => {
 				const rect = image.getBoundingClientRect(), style = getComputedStyle( image );
 				const left = parseFloat( style.paddingLeft ) + parseFloat( style.borderLeftWidth );
