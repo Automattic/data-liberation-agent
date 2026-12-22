@@ -221,7 +221,8 @@ export function choiceGroupInteractionLosses(
 export function wireCapturedDialogs(
 	html: string,
 	states: CapturedDialogInteraction[],
-	initialDialogs: CapturedInitialDialog[] = []
+	initialDialogs: CapturedInitialDialog[] = [],
+	uploads: NonNullable< InteractionStatesReport[ 'uploads' ] > = []
 ): string {
 	html = wireCapturedCollections( html, states );
 	html = wireCapturedGalleries( html, states );
@@ -244,7 +245,7 @@ export function wireCapturedDialogs(
 	);
 	const choiceStates = states.filter( isReplayableChoiceGroup );
 	const localDisclosures = html.includes('data-blocks-engine-capture-local-disclosure');
-	if ( captured.length === 0 && choiceStates.length === 0 && initialDialogs.length === 0 && !localDisclosures && !html.includes( 'data-blocks-engine-capture-source-selector' ) ) return html;
+	if ( ! uploads.length && ! /data-blocks-engine-capture-upload/i.test( html ) && captured.length === 0 && choiceStates.length === 0 && initialDialogs.length === 0 && !localDisclosures && !html.includes( 'data-blocks-engine-capture-source-selector' ) ) return html;
 	const $ = cheerio.load( html );
 	let wired = 0;
 	let hasMenuDialog = false;
@@ -611,9 +612,52 @@ export function wireCapturedDialogs(
 		}
 		$('head').append(`<script data-blocks-engine-capture-local-disclosure-runtime="true">${LOCAL_DISCLOSURE_RUNTIME}</script>`);
 	}
+	applyUploadEvidence( $, uploads );
 	// Correspondence addresses are only needed while resolving captured wiring.
 	$( '[data-blocks-engine-capture-source-selector]' ).removeAttr( 'data-blocks-engine-capture-source-selector' );
 	return $.html();
+}
+
+function applyUploadEvidence( $: cheerio.CheerioAPI, uploads: NonNullable< InteractionStatesReport[ 'uploads' ] > ) {
+	const marker = 'data-blocks-engine-capture-upload';
+	$( '[' + marker + ']' ).removeAttr( marker );
+	const groups = new Map< Element, { selector: string; buttons: Element[] } >();
+	for ( const field of uploads ) {
+		if ( uploads.some( other => other.trigger === field.trigger && other.selector !== field.selector ) ) continue;
+		let button, input;
+		try {
+			button = $.root().find( field.trigger );
+			input = $.root().find( field.selector );
+		} catch {
+			continue;
+		}
+		if ( button.length !== 1 || ! button.is( 'span[role=button]' ) || button.closest( '[role=menu],[data-blocks-engine-capture-dialog-trigger]' ).length ||
+			( button.attr( 'aria-label' ) || button.text() ).trim() !== field.label ) continue;
+		const form = button.closest( 'form' );
+		if ( ! form.length || input.length !== 1 || ! input.is( 'input[type=file]' ) || input.closest( 'form' )[ 0 ] !== form[ 0 ] ||
+			input.is( '[disabled],[form]' ) || input.closest( 'fieldset[disabled]' ).length || input.is( '[multiple]' ) !== field.multiple ||
+			( input.attr( 'accept' ) ?? '' ) !== field.accept || ( input.attr( 'name' ) ?? '' ) !== field.name || ( input.attr( 'id' ) ?? '' ) !== field.id ) continue;
+		const node = input[ 0 ] as Element;
+		groups.set( node, { selector: field.selector, buttons: [ ...groups.get( node )?.buttons ?? [], button[ 0 ] as Element ] } );
+	}
+	for ( const [ node, { selector, buttons } ] of groups ) {
+		const input = $( node );
+		const original = input.attr( 'id' );
+		const id = original || 'upload-' + createHash( 'sha256' ).update( selector ).digest( 'hex' ).slice( 0, 12 );
+		if ( /\s/.test( id ) || $( '[id]' ).filter( ( _, el ) => el !== node && el.attribs.id === id ).length ) continue;
+		const meaningful = ( text: string ) => /[\p{L}\p{N}]/u.test( text );
+		const caption = buttons.map( el => $( el ).text().trim() ).find( meaningful ) ||
+			buttons.map( el => $( el ).attr( 'aria-label' ) ?? '' ).find( meaningful ) || 'Choose file';
+		input.attr( 'id', id );
+		if ( ! input.is( '[aria-label],[aria-labelledby]' ) && ! input.closest( 'label' ).length &&
+			! $( 'label[for]' ).filter( ( _, el ) => el.attribs.for === id ).length ) {
+			input.before( $( '<label>' ).attr( 'for', id ).attr( 'style', 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)' ).text( caption ) );
+		}
+		for ( const el of buttons ) {
+			const button = $( el ).attr( marker, id ).removeAttr( 'aria-haspopup' );
+			if ( ! button.is( '[aria-labelledby]' ) && ! meaningful( button.attr( 'aria-label' ) || button.text() ) ) button.attr( 'aria-label', caption );
+		}
+	}
 }
 
 const DEVICE_DOCUMENT = '.data-blocks-engine-capture-desktop-document,.data-blocks-engine-capture-mobile-document,.data-blocks-engine-capture-middle-document';
