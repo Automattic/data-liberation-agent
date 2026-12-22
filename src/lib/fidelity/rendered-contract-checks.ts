@@ -1,5 +1,5 @@
 import type { FidelityCheckResult } from './checks.js';
-import { matchRenderedImages, ambiguousRenderedImages, IMAGE_SIZE_TOLERANCE_PX } from './score.js';
+import { imageGeometry, matchRenderedImages, ambiguousRenderedImages, IMAGE_SIZE_TOLERANCE_PX } from './score.js';
 import type { LayoutObservation, RenderedImage, RenderedTextStyle } from './score.js';
 
 export { IMAGE_SIZE_TOLERANCE_PX } from './score.js';
@@ -12,8 +12,10 @@ export function checkImageGeometry(
 	source: LayoutObservation,
 	candidate: LayoutObservation
 ): FidelityCheckResult {
-	if ( ambiguousRenderedImages( source.images, candidate.images ).length ) return { failures: [ 'image correspondence unproven: repeated media has no unique match' ] };
-	const moved = matchRenderedImages( source.images, candidate.images ).filter( ( pair ) => {
+	const leftImages = imageGeometry( source, candidate ).images;
+	const rightImages = imageGeometry( candidate, source ).images;
+	if ( ambiguousRenderedImages( leftImages, rightImages ).length ) return { failures: [ 'image correspondence unproven: repeated media has no unique match' ] };
+	const moved = matchRenderedImages( leftImages, rightImages ).filter( ( pair ) => {
 		const { source: left, candidate: right } = pair;
 		return (
 			Math.abs( left.x - right.x ) > IMAGE_POSITION_TOLERANCE_PX ||
@@ -68,9 +70,10 @@ export function checkLayoutGeometry(
 			.join( '; ' ) }` );
 	}
 
-	if ( candidate.backgrounds ) {
-		const painted = [ ...candidate.backgrounds, ...candidate.images ];
-		const lost = ( source.backgrounds ?? [] ).filter( box => ! painted.some( other =>
+	const copy = imageGeometry( candidate, source );
+	if ( copy.backgrounds ) {
+		const painted = [ ...copy.backgrounds, ...copy.images ];
+		const lost = ( imageGeometry( source, candidate ).backgrounds ?? [] ).filter( box => ! painted.some( other =>
 			Math.abs( box.x - other.x ) <= IMAGE_POSITION_TOLERANCE_PX &&
 			Math.abs( box.y - other.y ) <= IMAGE_POSITION_TOLERANCE_PX &&
 			Math.abs( box.width - other.width ) <= IMAGE_SIZE_TOLERANCE_PX &&
