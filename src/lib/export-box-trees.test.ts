@@ -375,3 +375,15 @@ it('observes a phone rendering adopted in place of a desktop placeholder with th
 	expect(tree.nodes).not.toHaveProperty('n3');
 	expect(tree.nodes).not.toHaveProperty('n4');
 });
+
+it('drops rule matches whose class the collapsed document renamed', () => {
+	const hash = (token: string) => createHash('sha256').update(token).digest('hex').slice(0, 12);
+	const alias = `data-blocks-engine-capture-responsive-desktop-class-${hash('c12')}-1023`;
+	const html = `<html><body><main data-blocks-engine-node-id="n1"><h4 class="${alias} lit" data-blocks-engine-node-id="n2">A</h4><p class="c12" data-blocks-engine-node-id="n3">B</p></main></body></html>`;
+	const rules = ['.c12', '.lit', 'main .c12', '[data-open]'].map((text, index) => ({ sheet: 0, path: [index], selector: text, selectors: [{ text }] }));
+	const tree = { schema: BOX_TREE_SCHEMA, viewports: { desktop: { width: 1440, height: 900 } },
+		nodes: Object.fromEntries(['n1', 'n2', 'n3'].map(id => [id, { children: [], viewports: { desktop: observation(100) } }])),
+		rule_matches: { schema: RULE_MATCH_SCHEMA, sheets: [{ inline: 0 }], rules, viewports: { desktop: [[['n2', 'n3']], [['n2']], [['n2', 'n3']], [['n2']]] } } } as unknown as BoxTree;
+	// `[data-open]` was script state the capture browser saw; no class was renamed, so it stands.
+	expect(projectExportBoxTree(html, tree, 'index.html', Buffer.from(html)).rule_matches?.viewports.desktop).toEqual([[['n3']], [['n2']], [['n3']], [['n2']]]);
+});

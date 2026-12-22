@@ -1404,10 +1404,105 @@ describe( 'middle width ranges (#1379)', () => {
 		expect( result.html ).toMatch( /<style media="\(min-width:800px\) and \(max-width:1279px\)">[^<]*:where\(\.data-blocks-engine-capture-middle-document\) \.grid\{display:grid\}/ );
 	} );
 
+	const title = ( css: string, body = '<header><h1 id="title">Title</h1></header><main id="content"><p>Text</p></main>' ) => doc( body, css );
+	const ranges = ( desktop: string, middle: string, mobile: string ) => assembleResponsiveCapture( {
+		rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile, switchWidth: 767,
+		portableMiddleHtml: [ { html: middle, minWidth: 768, maxWidth: 1023 } ],
+	} );
+
+	it( 'keeps one labelled field across three ranges with a captured class stylesheet', () => {
+		const form = ( id: string ) => page( `<main id="page"><form><input class="field" id="${ id }"><label for="${ id }">Name</label></form></main>`, '<link rel="stylesheet" href="/layout.css">' );
+		const css = new Map( [ [ '/layout.css', '.field{color:red}' ] ] );
+		const desktop = form( 'input3' ), phone = form( 'input9' );
+		const result = assembleResponsiveCapture( {
+			rawDesktopHtml: desktop, rawMobileHtml: phone, portableDesktopHtml: desktop, portableMobileHtml: phone, switchWidth: 767,
+			portableMiddleHtml: [ { html: form( 'input6' ), minWidth: 768, maxWidth: 1023 } ],
+			readLinkedStylesheet: href => css.get( href ),
+		} );
+		const $ = cheerio.load( result.html );
+		expect( $( 'form input' ).map( ( _, node ) => node.attribs.id ).get() ).toEqual( [ 'input3' ] );
+		expect( $( 'form label' ).map( ( _, node ) => node.attribs.for ).get() ).toEqual( [ 'input3' ] );
+	} );
+
+	it( 'ships one document when every width range has the same structure, with each style in its own range (#2755)', () => {
+		const result = ranges( title( '#title{font-size:62px}' ), title( '#title{font-size:48px}' ), title( '#title{font-size:24px}' ) );
+		expect( result.hasMobileDocument ).toBe( false );
+		expect( result.evidence ).toMatchObject( { variants: 1, outcome: 'collapsed-equivalent' } );
+		expect( result.evidence?.reason ).toMatch( /^the source selects 3 layouts by width and all reconcile; / );
+		const $ = cheerio.load( result.html );
+		expect( $( 'h1' ) ).toHaveLength( 1 );
+		expect( $( `.${ MIDDLE_DOCUMENT_CLASS }` ) ).toHaveLength( 0 );
+		const media = ( size: string ) => $( 'style' ).toArray().filter( node => $( node ).text().includes( `font-size:${ size }` ) ).map( node => $( node ).attr( 'media' ) );
+		expect( media( '62px' ) ).toEqual( [ '(min-width:768px) and (min-width:1024px)' ] );
+		expect( media( '48px' ) ).toEqual( [ '(min-width:768px) and (max-width:1023px)' ] );
+		expect( media( '24px' ) ).toEqual( [ '(max-width:767px)' ] );
+	} );
+
+	it( 'ships every document when one width range does not reconcile', () => {
+		const desktop = title( '#title{font-size:62px}' );
+		const result = ranges( desktop, title( '#title{font-size:48px}' ), doc( '<section class="stack"><ul><li>Phone only</li></ul></section>' ) );
+		expect( result.evidence ).toMatchObject( { variants: 3, outcome: 'dual-structural' } );
+	} );
+
+	it( 'keeps one runtime class number apart in each width range', () => {
+		// A CSS-in-JS runtime numbers classes per render: `.r1` is a different rule at every width.
+		const page = ( css: string, a: string, b: string ) => title( css, `<main id="content"><p id="a" class="${ a }">A</p><p id="b" class="${ b }">B</p></main>` );
+		const result = ranges(
+			page( '.r1{color:red}.r2{color:orange}', 'r1', 'r2' ),
+			page( '.r3{color:green}.r1{color:lime}', 'r3', 'r1' ),
+			page( '.r3{color:blue}.r1{color:navy}', 'r1', 'r3' )
+		);
+		expect( result.evidence?.variants ).toBe( 1 );
+		const $ = cheerio.load( result.html );
+		// Every generated class on #b that a phone-only stylesheet styles must be the phone's own (.r3, blue).
+		const phoneCss = $( 'style' ).toArray().filter( node => $( node ).attr( 'media' ) === '(max-width:767px)' ).map( node => $( node ).text() ).join( '' );
+		const reached = ( id: string ) => ( $( id ).attr( 'class' ) ?? '' ).split( ' ' )
+			.flatMap( token => [ ...phoneCss.matchAll( /([^{}]+)\{color:(\w+)\}/g ) ].filter( rule => new RegExp( `\\.${ token }(?![\\w-])` ).test( rule[ 1 ] ) ).map( rule => rule[ 2 ] ) );
+		expect( new Set( reached( '#a' ) ) ).toEqual( new Set( [ 'navy' ] ) );
+		expect( new Set( reached( '#b' ) ) ).toEqual( new Set( [ 'blue' ] ) );
+	} );
+
+	it( 'ships every document when only part of the middle layout matches desktop', () => {
+		const desktop = title( '', '<main id="content"><p id="shared">Text</p><aside>Wide</aside></main>' );
+		const middle = title( '', '<main id="content"><p id="shared">Text</p><ul><li>Middle only</li></ul></main>' );
+		expect( ranges( desktop, middle, desktop ).evidence ).toMatchObject( { variants: 3, outcome: 'dual-structural' } );
+	} );
+
+	it( 'ships every document when the middle layout has its own body classes', () => {
+		const desktop = title( '#title{font-size:62px}' );
+		const middle = title( '#title{font-size:48px}' ).replace( '<body>', '<body class="tablet">' );
+		expect( ranges( desktop, middle, title( '#title{font-size:24px}' ) ).evidence ).toMatchObject( { variants: 3, outcome: 'dual-structural' } );
+	} );
+
 	it( 'samples a common tablet width inside the range, else its midpoint', () => {
 		expect( middleLayoutSampleWidth( { minWidth: 800, maxWidth: 1279 } ) ).toBe( 1024 );
 		expect( middleLayoutSampleWidth( { minWidth: 1100, maxWidth: 1199 } ) ).toBe( 1149 );
 		expect( middleLayoutSampleWidth( { minWidth: 800 } ) ).toBeUndefined();
+	} );
+} );
+
+describe( 'phone stylesheet order in a collapsed document', () => {
+	// The phone base sheet differs from desktop's; the narrow sheet after it is
+	// shared and overrides the base at equal specificity.
+	const page = ( base: string, extra = '' ) => `<!DOCTYPE html><html><head><style data-sheet="base">${ base }</style><style data-sheet="narrow">@media (max-width:767px){.pad{padding-top:40px}}</style>${ extra }</head><body><section id="band" class="pad"><p id="copy">Text</p></section></body></html>`;
+	const collapse = ( desktop: string, mobile: string ) => assembleResponsiveCapture( {
+		rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile, switchWidth: 767,
+	} );
+
+	it( 'replays a differing phone stylesheet before the shared one that overrides it', () => {
+		const result = collapse( page( '.pad{padding-top:0;color:red}' ), page( '.pad{padding-top:0;color:blue}' ) );
+		expect( result.evidence?.variants ).toBe( 1 );
+		expect( result.html.indexOf( 'color:blue' ) ).toBeGreaterThan( result.html.indexOf( 'color:red' ) );
+		expect( result.html.indexOf( 'color:blue' ) ).toBeLessThan( result.html.indexOf( 'padding-top:40px' ) );
+		expect( result.html ).not.toContain( 'phone replay' );
+	} );
+
+	it( 'keeps the order around a shared linked stylesheet, and replays a later phone sheet last', () => {
+		const tail = ( color: string ) => `<link rel="stylesheet" href="/shared.css"><style>#copy{color:${ color }}</style>`;
+		const { html } = collapse( page( '.pad{padding-top:0;color:red}', tail( 'black' ) ), page( '.pad{padding-top:0;color:blue}', tail( 'green' ) ) );
+		const at = [ 'color:blue', 'padding-top:40px', '/shared.css', 'color:green' ].map( text => html.indexOf( text ) );
+		expect( at ).not.toContain( -1 );
+		expect( at ).toEqual( [ ...at ].sort( ( a, b ) => a - b ) );
 	} );
 } );
 

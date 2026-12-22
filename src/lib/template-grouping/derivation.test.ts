@@ -3,6 +3,9 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { connectBrowser, createSourceContext } from '../browser-kit/index.js';
 import { describe, expect, it, vi } from 'vitest';
+import { defaultAdapter } from '../../adapters/default/index.js';
+import { selectRoutes } from '../capture/route-plan.js';
+import { deriveTemplateRoutes } from '../capture/template-derivation.js';
 import { deriveTemplateClusterMembers } from './derivation.js';
 import * as fetching from '../media-fetch/safe-fetch.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
@@ -375,6 +378,62 @@ describe( 'failed template cluster HTTP fallback', () => {
 } );
 
 describe( 'post-capture linked route derivation', () => {
+	it( 'keeps post-capture aliases through HTTP fallback and hands them to export once', async () => {
+		const parent = join( process.cwd(), '.tmp-test' );
+		mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'late-alias-' ) );
+		const html = '<main><a href="/?view=list">List</a><a href="/later">Later</a><a href="/later?view=list">Later list</a><a href="/other">Other</a><a href="/other?view=list">Other list</a><a href="/gone">Gone</a><a href="/gone?view=list">Working list</a></main>';
+		const requests: string[] = [];
+		const server = createServer( ( req, res ) => {
+			requests.push( req.url! );
+			res.setHeader( 'content-type', 'text/html' );
+			const { pathname, search } = new URL( req.url!, 'http://localhost' );
+			if ( req.url === '/gone' ) res.statusCode = 404;
+			const canonical = search ? `<link rel="canonical" href="${ pathname }">` : '';
+			res.end( canonical + ( pathname === '/other' || pathname === '/later' ? '<aside>Other</aside>' : html ) );
+		} );
+		await new Promise< void >( done => server.listen( 0, '127.0.0.1', done ) );
+		const origin = `http://127.0.0.1:${ ( server.address() as import('node:net').AddressInfo ).port }`;
+		const sourceUrl = origin + '/';
+		const urls = [ sourceUrl, origin + '/second' ];
+		const governors = new SourceRequestGovernors();
+		try {
+			await fetching.runWithTrustedOrigins( [ origin ], async () => {
+				const config = await captureRunConfig( { url: sourceUrl, outputDir, routeLimit: 'templates' } );
+				const source = {
+					sourceUrl, entryHtml: '<nav><a href="/second">Second</a></nav>', scopeDiagnostics: [],
+					detection: { platform: 'unknown', confidence: 'low' as const, signals: [] },
+					adapter: { ...defaultAdapter, acquisition: { id: 'fixture', variants: [ { id: 'desktop' } ], prepare: ( html: string ) => ( { html } ) } },
+				};
+				const plan = await selectRoutes( config.routes, source, {
+					inventoryUrls: urls, prunedInventoryUrls: urls, aliases: [], contentEntries: [], diagnostics: [],
+				}, governors );
+				const later = origin + '/later';
+				const gone = origin + '/gone';
+				const working = gone + '?view=list';
+				for ( const url of [ sourceUrl + '?view=list', later, gone, working ] ) {
+					plan.discoveryDiagnostics.push( { code: 'route_omitted_by_template_sampling', url, reason: 'sampled out' } );
+				}
+				mkdirSync( join( outputDir, 'screenshots' ) );
+				writeFileSync( join( outputDir, 'screenshots/page.html' ), html );
+				const entries = Object.fromEntries( urls.map( ( url, i ) => [ url, { slug: `page-${ i }`, html: 'screenshots/page.html', capturedAt: new Date().toISOString() } ] ) );
+				writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+				const result = await deriveTemplateRoutes( config.derivation, source, plan, {
+					screenshotResult: { urls }, derivationContract: {},
+				}, governors, Date.now() );
+				expect( result.budgetHttp.acquired ).toEqual( [ later, working ] );
+				expect( requests.filter( path => path === '/?view=list' ) ).toHaveLength( 1 );
+				expect( plan.aliases ).toEqual( [ sourceUrl, later ].map( canonicalUrl => ( { url: canonicalUrl + '?view=list', canonicalUrl } ) ) );
+				expect( plan.discoveryDiagnostics.filter( row => row.code === 'route_alias_canonical' ).map( row => row.url ) ).toEqual( plan.aliases.map( alias => alias.url ) );
+				expect( result.derived?.diagnostics.filter( row => row.code === 'route_omitted_by_budget' ).map( row => row.url ) ).toEqual( [ origin + '/other', origin + '/other?view=list', gone ] );
+			} );
+		} finally {
+			server.closeAllConnections();
+			await new Promise< void >( done => server.close( () => done() ) );
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	} );
+
 	// A paginated listing past the browser frontier: each page links only to the
 	// next, so every derived page discovers one more uncaptured route. A route the
 	// browser already settled (a failure, a redirect) is never a budget omission.
