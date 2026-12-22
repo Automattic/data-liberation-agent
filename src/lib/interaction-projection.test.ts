@@ -73,10 +73,10 @@ it( 'keeps each derived page’s own content when tabs swap sibling panes', () =
 	] );
 } );
 
-it( 'keeps dialog projection when only a file input id changes between loads', () => {
+it( 'keeps dialog projection when upload and trigger ids change between loads', () => {
 	const capture = ( id: string ) => ( {
 		...report( 'share', 'faq' ),
-		uploads: [ { trigger: 'form > span', selector: 'form > input', label: 'Add document', id, name: 'attachment', multiple: false, accept: '' } ],
+		uploads: [ { trigger: `#button-${ id }`, selector: 'form > input', label: 'Add document', id, name: 'attachment', multiple: false, accept: '' } ],
 	} );
 	expect( interactionReportMismatch( capture( 'upload-1' ), capture( 'upload-2' ) ) ).toBeUndefined();
 } );
