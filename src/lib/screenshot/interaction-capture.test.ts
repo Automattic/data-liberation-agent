@@ -89,7 +89,7 @@ const iconMenuPage = ( opener: string, panel = '<a href="/one">One</a><a href="/
 	.opener .shut{opacity:0}.shell.is-open .shut{opacity:1}.shell.is-open .bars{opacity:0}
 	.panel{position:absolute;top:0;left:0;width:100%;height:100vh;transform:scale(0);opacity:0;z-index:5}
 	.shell.is-open .panel{transform:scale(1);opacity:1;background:#fff}.panel a{display:block;height:40px}
-	</style><div class="shell"><header class="bar"><div class="panel"><nav>${ panel }</nav></div>${ opener }</header></div><main>Body</main>
+	</style><div id="page" tabindex="-1"><div class="shell"><header class="bar" role="banner"><div class="panel"><nav>${ panel }</nav></div>${ opener }</header></div><main>Body</main></div>
 	<script>document.querySelector('.opener').addEventListener('click',()=>{window.probed=true;document.querySelector('.shell').classList.toggle('is-open');});</script>`;
 
 for ( const width of [ 390, 1440 ] ) it.skipIf( skipBrowserTests )( `captures a menu opened by an icon-only plain element at ${ width }px`, async ({ newPage }) => {

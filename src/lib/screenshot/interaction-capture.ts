@@ -724,9 +724,14 @@ export async function captureTriggeredDialogs(
 		// Site builders also render a menu control as a plain element their
 		// runtime binds a click to. Its pointer cursor and menu label are the
 		// authored affordance; the observed revealed panel still decides capture.
+		// Landmarks and script-only focus targets (a skip link's page shell)
+		// contain a control; they do not own its click.
+		const landmarks = [ 'banner', 'navigation', 'main', 'region', 'complementary', 'contentinfo', 'presentation', 'none' ];
+		const interactiveOwner = 'a,button,label,form,dialog,select,summary,[tabindex]:not([tabindex="-1"]),' +
+			`[role]${ landmarks.map( role => `:not([role="${ role }"])` ).join( '' ) }`;
 		const pointerMenus = Array.from( document.querySelectorAll( 'div,span,p,li,img,svg' ) ).filter( element => {
 			if ( owned( element ) || ! visible( element ) ) return false;
-			if ( element.closest( 'a,button,label,form,[role],[tabindex],dialog,select,summary' ) ) return false;
+			if ( element.closest( interactiveOwner ) ) return false;
 			if ( element.querySelector( 'a,button,input,select,textarea,[role="button"]' ) ) return false;
 			if ( getComputedStyle( element ).cursor !== 'pointer' ) return false;
 			const parent = element.parentElement;
