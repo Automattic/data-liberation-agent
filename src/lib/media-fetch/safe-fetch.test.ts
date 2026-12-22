@@ -228,13 +228,13 @@ describe('safeFetch', () => {
       .rejects.toBeInstanceOf(BodyTooLargeError);
   });
 
-  it('caps the number of redirects', async () => {
+  it('caps the number of redirects and names the hosts, never their query', async () => {
     const fakeFetch = (async (url: string) => mockResponse({
       status: 302,
-      headers: { location: `https://example.com/${encodeURIComponent(url)}` },
+      headers: { location: url.startsWith('https://example.com') ? 'https://wall.example.net/?token=secret' : 'https://example.com/start' },
     })) as unknown as typeof fetch;
     await expect(safeFetch('https://example.com/start', { fetchImpl: fakeFetch, maxRedirects: 3 }))
-      .rejects.toThrow(/too many redirects/);
+      .rejects.toThrow(/^too many redirects \(> 3\), to wall\.example\.net, example\.com$/);
   });
 });
 

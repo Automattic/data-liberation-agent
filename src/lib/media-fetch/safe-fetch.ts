@@ -286,6 +286,8 @@ export async function safeFetch(rawUrl: string, opts: SafeFetchOpts = {}): Promi
     : AbortSignal.timeout(timeoutMs);
 
   let currentUrl = assertPublicHttpUrl(rawUrl).toString();
+  // Hosts only: a redirect target's query can carry tokens.
+  const redirectHosts = new Set<string>();
 
   for (let hop = 0; hop <= maxRedirects; hop++) {
     opts.authorizeUrl?.(currentUrl);
@@ -325,10 +327,12 @@ export async function safeFetch(rawUrl: string, opts: SafeFetchOpts = {}): Promi
       if (!location) {
         throw new Error(`redirect ${res.status} with no Location header`);
       }
-      if (hop === maxRedirects) {
-        throw new Error(`too many redirects (> ${maxRedirects})`);
-      }
       const next = new URL(location, currentUrl).toString();
+      redirectHosts.add(new URL(next).host);
+      if (hop === maxRedirects) {
+        // failure-class: operational
+        throw new Error(`too many redirects (> ${maxRedirects}), to ${[...redirectHosts].join(', ')}`);
+      }
       currentUrl = assertPublicHttpUrl(next).toString();
       continue;
     }
