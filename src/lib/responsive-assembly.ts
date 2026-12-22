@@ -629,25 +629,35 @@ function reconcileLabelledInputIds(
 ) {
 	const labelledInputs = new Set< string >();
 	const pairedNodes = new WeakSet< Element >();
+	// A generated id can shift between controls, even across forms. Leave
+	// the original component identities intact if the captures disagree.
+	const controls = ( { $, ids }: typeof desktop ) => {
+		const fields = new Map< string, string >();
+		const elements = [ ...ids.values() ].filter( node => [ 'input', 'select', 'textarea' ].includes( node.tagName ) );
+		if ( ! elements.length ) return fields;
+		const labels = new Map< string, string[] >();
+		for ( const label of $( 'label[for]' ).toArray() ) {
+			const id = label.attribs.for!;
+			const texts = labels.get( id ) ?? [];
+			texts.push( $( label ).text() );
+			labels.set( id, texts );
+		}
+		for ( const [ index, field ] of elements.entries() ) {
+			const { id, name, type } = field.attribs;
+			if ( id ) fields.set( id, JSON.stringify( [ index, field.tagName, name, type, labels.get( id ) ] ) );
+		}
+		return fields;
+	};
+	const wide = controls( desktop ), narrow = controls( mobile );
+	for ( const id of new Set( [ ...wide.keys(), ...narrow.keys() ] ) ) {
+		if ( desktop.ids.has( id ) && mobile.ids.has( id ) && ( repeated.has( id ) || wide.get( id ) !== narrow.get( id ) ) ) {
+			return { labelledInputs, pairedNodes, preserveFieldIds: undefined };
+		}
+	}
 	const candidates = ( side: typeof desktop, other: typeof desktop, html: string, otherHtml: string ) => {
 		const { $, ids } = side;
 		const fields = new Map< string, { id: string; input: Element; label: Element; safe: boolean; positions: number[] }[] >();
-		// A generated id can shift to a different field on another device.
-		// Preserve ordinary component splitting throughout that form.
-		const caption = ( field: Element, root: cheerio.CheerioAPI ) =>
-			root( field ).siblings( 'label' ).filter( ( _, label ) => label.attribs.for === field.attribs.id ).text();
-		const ambiguous = new Set< AnyNode >();
-		const inputs = $( 'form input[id]' ).toArray();
-		for ( const input of inputs ) {
-			const counterpart = other.ids.get( input.attribs.id! );
-			if ( ! counterpart ) continue;
-			if ( counterpart.tagName === 'input' && input.attribs.name === counterpart.attribs.name &&
-				input.attribs.type === counterpart.attribs.type &&
-				caption( input, $ ) === caption( counterpart, other.$ ) ) continue;
-			ambiguous.add( $( input ).closest( 'form' ).get( 0 )! );
-		}
-		for ( const input of inputs ) {
-			if ( ambiguous.size && ambiguous.has( $( input ).closest( 'form' ).get( 0 )! ) ) continue;
+		for ( const input of $( 'form input[id]' ).toArray() ) {
 			const id = input.attribs.id!;
 			if ( ! id || repeated.has( id ) || other.ids.has( id ) ) continue;
 			const parent = $( input ).parent();

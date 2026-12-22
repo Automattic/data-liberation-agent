@@ -27,15 +27,25 @@ const documentWithEntrance = ( evidence: unknown ) => {
 describe( 'device component reconciliation', () => {
 	const document = ( content: string ) => `<!doctype html><html><head><link rel="stylesheet" href="/layout.css"></head><body><main id="content"><p id="intro">Shared content</p>${ content }</main></body></html>`;
 
-	it( 'keeps all fields when overlapping generated ids identify different inputs', () => {
-		const names = [ 'Name', 'Email', 'Phone', 'Company' ];
-		const form = ( start: number ) => document( `<form>${ names.map( ( name, index ) =>
-			`<div><input id="input${ start + index }" name="${ name }"><label for="input${ start + index }">${ name }</label></div>`
-		).join( '' ) }</form>` );
-		const result = reconcileDeviceDocuments( { desktop: form( 3 ), tablet: form( 6 ) }, selection, () => '.field{padding:1em}' );
+	it.each( [
+		{ kind: 'inputs', names: [ 'Name', 'Email', 'Phone', 'Company' ], tags: [ 'input', 'input', 'input', 'input' ] },
+		{ kind: 'selects', names: [ 'Title', 'Email', 'Country' ], tags: [ 'select', 'input', 'select' ] },
+		{ kind: 'separate labels', names: [ 'Name', 'Email', 'Phone' ], tags: [ 'input', 'input', 'input' ] },
+		{ kind: 'a textarea', names: [ 'Topic', 'Name', 'Email', 'Message' ], tags: [ 'select', 'input', 'input', 'textarea' ] },
+	] )( 'keeps all fields when overlapping generated ids affect $kind', ( { kind, names, tags } ) => {
+		const form = ( start: number ) => document( `<form>${ names.map( ( name, index ) => {
+			const id = `input${ start + index }`;
+			const separate = kind === 'separate labels' && index !== 1;
+			const field = `<${ tags[ index ] } id="${ id }"${ separate ? '' : ` name="${ name }"` }>${ tags[ index ] === 'input' ? '' : `</${ tags[ index ] }>` }`;
+			return `<div>${ separate ? `<span>${ field }</span>` : field }<label for="${ id }">${ name }</label></div>`;
+		} ).join( '' ) }</form>` );
+		const result = reconcileDeviceDocuments( { desktop: form( 3 ), tablet: form( 2 + names.length ) }, selection, () => '.field{padding:1em}' );
+		expect( result.reconciled.has( 'tablet' ) ).toBe( true );
 		const $ = cheerio.load( result.body );
 		$( '[data-blocks-engine-capture-device-hide="tablet"]' ).remove();
-		expect( $( 'form input' ).map( ( _, node ) => node.attribs.name ).get() ).toEqual( names );
+		expect( $( 'form input,form textarea,form select' ).map( ( _, node ) =>
+			node.attribs.name ?? $( `label[for="${ node.attribs.id }"]` ).text()
+		).get() ).toEqual( names );
 	} );
 
 	it.each( [
