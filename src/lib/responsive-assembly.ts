@@ -1778,7 +1778,7 @@ function projectDesktopClassAliases( html: string, aliases: ReadonlyMap<string, 
 }
 
 /** Attributes that name other elements by id, so a renamed subtree keeps its own references. */
-const ID_REFERENCE_ATTRIBUTES = [ 'for', 'aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-activedescendant', 'aria-details', 'aria-errormessage', 'list', 'form', 'headers' ];
+const ID_REFERENCE_ATTRIBUTES = [ 'for', 'aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-activedescendant', 'aria-details', 'aria-errormessage', 'list', 'form', 'headers', 'data-blocks-engine-capture-upload' ];
 
 /**
  * Ship each re-parented shared component once per viewport: the desktop

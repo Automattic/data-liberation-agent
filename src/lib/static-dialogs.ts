@@ -228,7 +228,10 @@ function wireFileChoosers( $: cheerio.CheerioAPI, uploads: CapturedDialogInterac
 			if ( form[ 0 ] !== input.closest( 'form' )[ 0 ] || ( input.is( '[form]' ) && input.attr( 'form' ) !== form.attr( 'id' ) ) ) continue;
 			if ( trigger.is( 'button[form],button[type=reset]' ) || ( form.length && trigger.is( 'button[type=submit]' ) ) ) continue;
 			const id = input.attr( 'id' ) || 'upload-' + createHash( 'sha256' ).update( evidence.selector + suffix ).digest( 'hex' ).slice( 0, 12 );
-			if ( $( '[id]' ).toArray().some( node => node !== input[ 0 ] && node.attribs.id === id ) ) continue;
+			// Responsive fragment routing namespaces the id and its references
+			// together after wiring. Duplicates in one document remain ambiguous.
+			if ( $( '[id]' ).toArray().some( node => node !== input[ 0 ] && node.attribs.id === id &&
+				( ! scope || ! $( node ).closest( DEVICE_DOCUMENT ).length || $( node ).closest( DEVICE_DOCUMENT ).get( 0 ) === scope ) ) ) continue;
 			input.attr( 'id', id );
 			const group = groups.get( input[ 0 ] ) ?? [];
 			group.push( { trigger, caption: uploadCaption( trigger ) } );
@@ -241,11 +244,13 @@ function wireFileChoosers( $: cheerio.CheerioAPI, uploads: CapturedDialogInterac
 		const id = input.attribs.id!;
 		const caption = group.find( item => item.caption )?.caption || input.attribs[ 'aria-label' ] || 'Choose file';
 		const form = $( input ).closest( 'form' );
-		// Avoid displacing the form's last child and its spacing rules. Keep
-		// the caption outside any hidden wrapper around the file input.
-		const owner = form.length ? form : $( 'body' );
+		// Keep the caption next to its field, outside any hidden wrapper,
+		// without splitting unrelated siblings elsewhere in the form.
+		const owner = $( input ).closest( 'form,body,' + DEVICE_DOCUMENT );
 		if ( ! $( input ).closest( 'label' ).length && ! owner.find( 'label[for]' ).toArray().some( label => label.attribs.for === id && ! $( label ).closest( '[hidden],[aria-hidden=true]' ).length && uploadCaption( $( label ) ) ) ) {
-			owner.children().last().before( $( '<label></label>' ).attr( 'for', id ).text( caption )
+			const hidden = $( input ).parentsUntil( 'form,body,' + DEVICE_DOCUMENT, '[hidden],[aria-hidden=true]' ).last();
+			const anchor = hidden.length ? hidden : $( input );
+			anchor.before( $( '<label></label>' ).attr( 'for', id ).text( caption )
 				.attr( 'style', 'position:absolute!important;width:1px!important;height:1px!important;overflow:hidden!important;clip-path:inset(50%)!important;white-space:nowrap!important' ) );
 		}
 		for ( const item of group ) {

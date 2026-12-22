@@ -804,7 +804,7 @@ export async function captureTriggeredDialogs(
 					// A menu button can implicitly be a submitter. Cancel its default
 					// before validation, including when replaying a close click.
 					const closing = target.type === 'submit' && target.closest( 'dialog,[role=dialog],[role=alertdialog]' ) &&
-						event.composedPath().some( node => node instanceof Element && node.matches( closeControl ) && target.contains( node ) );
+						event.composedPath().some( node => node instanceof Element && node.matches( closeControl + ',[data-lib-authored-close]' ) && target.contains( node ) );
 					const method = target.hasAttribute( 'formmethod' ) ? target.formMethod : target.form.method;
 					if ( closing && method === 'dialog' ) continue;
 					event.preventDefault();
@@ -837,6 +837,7 @@ export async function captureTriggeredDialogs(
 				if ( native?.type === 'button' && original.matches( '[aria-haspopup="menu"],[aria-haspopup="dialog"],[aria-haspopup="listbox"]' ) &&
 					( original.hasAttribute( 'aria-expanded' ) || ! action ) ) return 'ready';
 				if ( action ) return 'form-action';
+				if ( original.matches( 'a[href="#"][aria-haspopup="menu"]' ) ) return 'ready';
 				const panel = document.getElementById( original.getAttribute( 'aria-controls' ) || '' );
 				const popup = original.matches( '[role=combobox],[role=listbox],[aria-haspopup][aria-expanded]' ) ||
 					/\bmenu\b/i.test( name ) ||
@@ -1244,7 +1245,8 @@ async function clickAuthoredCloseControl( page: Page, dialogSelector: string ): 
 		const pointer = ( element: Element ) => getComputedStyle( element ).cursor === 'pointer';
 		const control = Array.from( dialog.querySelectorAll( '*' ) ).find( element => shown( element ) && (
 			element.matches( named ) ||
-			pointer( element ) && ! ( element.parentElement && pointer( element.parentElement ) ) && /^(close|[×✕✖x])$/i.test( label( element ) )
+			( element instanceof HTMLButtonElement || ( pointer( element ) && ! ( element.parentElement && pointer( element.parentElement ) ) ) ) &&
+				/^(close|[×✕✖x])$/i.test( label( element ) )
 		) );
 		if ( ! control ) return undefined;
 		const kept = ( element: Element ) => ! [ 'SCRIPT', 'STYLE', 'NOSCRIPT', 'IFRAME' ].includes( element.tagName );
