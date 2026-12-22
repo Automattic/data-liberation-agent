@@ -566,6 +566,7 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string, doc
 	const desktop = load( desktopBody );
 	const mobile = load( mobileBody );
 	const renamed = perRenderIds( desktop, mobile, documents );
+	if ( documents ) reconcileLabelledInputIds( desktop, mobile, documents, repeated, renamed );
 	const isIdentityId = ( id: string ): boolean => isStableIdentityId( id ) && ! repeated.has( id ) && ! renamed.has( id );
 	const { names: attributes, repeated: repeatedAttributes } = discoverIdentityAttributes( desktop.$, mobile.$ );
 	const identities = new WeakMap<Element, string>();
@@ -609,6 +610,63 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string, doc
 		return chain;
 	};
 	return { desktop, mobile, identityOf, isIdentityId, nearestIdentityId, identityChain };
+}
+
+function reconcileLabelledInputIds(
+	desktop: { $: cheerio.CheerioAPI; ids: Map< string, Element > },
+	mobile: { $: cheerio.CheerioAPI; ids: Map< string, Element > },
+	documents: { desktop: string; mobile: string },
+	repeated: ReadonlySet< string >,
+	renamed: Set< string >
+): void {
+	const candidates = ( side: typeof desktop, other: typeof desktop, html: string, otherHtml: string ) => {
+		const { $, ids } = side;
+		const fields = new Map< string, { id: string; input: Element; label: Element; safe: boolean; positions: number[] }[] >();
+		for ( const input of $( 'form input[id]' ).toArray() ) {
+			const id = input.attribs.id!;
+			if ( ! id || repeated.has( id ) || other.ids.has( id ) ) continue;
+			const parent = $( input ).parent();
+			const children = parent.children().toArray();
+			const label = children.find( node => node.tagName === 'label' && node.attribs.for === id );
+			if ( children.length !== 2 || ! label || ! $( label ).text().trim() || $( label ).children().length ) continue;
+			const path: { tag: string; id?: string; index: number }[] = [];
+			let anchor: string | undefined;
+			for ( let node = parent.get( 0 ); node && node.tagName !== 'body'; node = $( node ).parent().get( 0 ) ) {
+				const { id: ancestorId } = node.attribs;
+				if ( ancestorId && ! repeated.has( ancestorId ) && ids.get( ancestorId ) === node && other.ids.has( ancestorId ) ) {
+					anchor = ancestorId;
+					break;
+				}
+				path.push( { tag: node.tagName, id: ancestorId, index: $( node ).index() } );
+			}
+			if ( ! anchor ) continue;
+			const attributes = ( node: Element, excluded: string ) => Object.entries( node.attribs )
+				.filter( ( [ name ] ) => name !== excluded && name !== NODE_ID_ATTRIBUTE && name !== 'class' )
+				.sort( ( [ left ], [ right ] ) => left.localeCompare( right ) );
+			const key = JSON.stringify( [ anchor, path.map( ( { tag, id } ) => [ tag, id ] ), children.indexOf( label ), attributes( input, 'id' ), attributes( label, 'for' ), $( label ).text() ] );
+			// The only occurrences allowed are the input ID and its own label.
+			const safe = ids.get( id ) === input && ! otherHtml.includes( id ) &&
+				html.split( id ).length === 3;
+			const matches = fields.get( key ) ?? [];
+			matches.push( { id, input, label, safe, positions: path.map( entry => entry.index ) } );
+			fields.set( key, matches );
+		}
+		return fields;
+	};
+
+	const desktopFields = candidates( desktop, mobile, documents.desktop, documents.mobile );
+	const mobileFields = candidates( mobile, desktop, documents.mobile, documents.desktop );
+	for ( const [ key, left ] of desktopFields ) {
+		const right = mobileFields.get( key );
+		if ( left.length !== 1 || right?.length !== 1 || ! left[ 0 ]!.safe || ! right[ 0 ]!.safe ) continue;
+		if ( left[ 0 ]!.positions.some( ( index, depth ) => index !== right[ 0 ]!.positions[ depth ] ) ) continue;
+		const { id } = left[ 0 ]!;
+		const { input, label } = right[ 0 ]!;
+		input.attribs.id = id;
+		label.attribs.for = id;
+		// Pair by position so device-specific wrapper classes do not split the field.
+		renamed.add( id );
+	}
 }
 
 /**

@@ -12,6 +12,7 @@ import {
 	combineMediaQueries,
 	DESKTOP_DOCUMENT_CLASS,
 	documentsDiffer,
+	identitySubsetMerge,
 	MIDDLE_DOCUMENT_CLASS,
 	MOBILE_DOCUMENT_CLASS,
 	projectResponsiveIdentityCss,
@@ -23,6 +24,14 @@ import { middleLayoutSampleWidth } from './screenshot/device-mode.js';
 import { projectViewportClassRules, VIEWPORT_CLASS_RULES_ATTRIBUTE } from './screenshot/viewport-class-states.js';
 
 const dirs: string[] = [];
+
+it( 'retains one explicitly labelled input when capture IDs differ', () => {
+	const document = ( id: string, style: string ) => `<html><body><main id="application"><form><div><input class="${ style }" type="text" id="${ id }"><label for="${ id }">Name</label></div></form></main></body></html>`;
+	const result = identitySubsetMerge( document( 'input3', 'wide' ), document( 'input6', 'narrow' ), 1023, 'mobile' );
+	const $ = cheerio.load( result?.body ?? '' );
+	expect( $( 'form input' ).map( ( _index, node ) => $( node ).attr( 'id' ) ).get() ).toEqual( [ 'input3' ] );
+	expect( $( 'form label[for="input3"]' ).text() ).toBe( 'Name' );
+} );
 
 it.each( [
 	{ name: 'truncated prefixes', desktop: 'The same excerpt continues with more words…', mobile: 'The same excerpt…', clamped: true },
