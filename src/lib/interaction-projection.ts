@@ -255,8 +255,8 @@ export function interactionReportMismatch( projected: InteractionStatesReport | 
 	const evidence = ( report: InteractionStatesReport | undefined ): Record< string, string[] > => ( {
 		states: ( report?.states ?? [] ).filter( state => state.status === 'captured' ).map( canonical ).sort(),
 		components: ( report?.components ?? [] ).filter( component => component.status === 'captured' ).map( component => canonical( { ...component, states: component.states.map( state => ( { id: state.id, html: state.html } ) ) } ) ).sort(),
-		// Compare the field by position. Export still checks the exact trigger and input IDs.
-		uploads: ( report?.uploads ?? [] ).map( field => canonical( { ...field, id: undefined, trigger: field.trigger.startsWith( '#' ) ? undefined : field.trigger } ) ).sort(),
+		// Compare both ends of the association by position. Export still checks the exact trigger and input IDs.
+		uploads: ( report?.uploads ?? [] ).map( field => canonical( { ...field, id: undefined, triggerId: undefined } ) ).sort(),
 		'initial dialogs': ( report?.initialDialogs ?? [] ).map( canonical ).sort(),
 		'route navigation': ( report?.routeNavigation ?? [] ).map( canonical ).sort(),
 	} );

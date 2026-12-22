@@ -660,7 +660,7 @@ function applyUploadEvidence( $: cheerio.CheerioAPI, targets: ReturnType< typeof
 	$( '[' + marker + ']' ).removeAttr( marker );
 	const groups = new Map< Element, { selector: string; buttons: Element[] } >();
 	for ( const { field, button, input } of targets ) {
-		if ( button.length !== 1 || ! button.is( 'span[role=button]' ) || button.closest( '[role=menu],[data-blocks-engine-capture-dialog-trigger]' ).length ||
+		if ( button.length !== 1 || ( button.attr( 'id' ) ?? '' ) !== ( field.triggerId ?? '' ) || ! button.is( 'span[role=button]' ) || button.closest( '[role=menu],[data-blocks-engine-capture-dialog-trigger]' ).length ||
 			( button.attr( 'aria-label' ) || button.text() ).trim() !== field.label ) continue;
 		const form = button.closest( 'form' );
 		if ( ! form.closest( 'body' ).length || input.length !== 1 || ! input.is( 'input[type=file]' ) || input.closest( 'form' )[ 0 ] !== form[ 0 ] ||

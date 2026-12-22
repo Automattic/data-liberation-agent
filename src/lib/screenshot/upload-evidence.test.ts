@@ -4,6 +4,7 @@ import { load } from 'cheerio';
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { installProbeIntrinsics } from '../browser-kit/probe-intrinsics.js';
+import { interactionReportMismatch } from '../interaction-projection.js';
 import { wireCapturedDialogs } from '../static-dialogs.js';
 import { captureTriggeredDialogs } from './interaction-capture.js';
 import { mergeInteractionReports } from './interaction-report-merge.js';
@@ -47,8 +48,8 @@ browserTest( 'links only observed form triggers to the original file field', asy
 browserTest( 'keeps each upload with its own field when a dialog is inserted before it', async ( { context } ) => {
 	await installProbeIntrinsics( context );
 	const page = await context.newPage();
-	const field = '<div><span role="button" aria-haspopup="menu">+</span><input type="file" hidden></div>';
-	const html = `<form><span role="button" aria-haspopup="dialog">Help</span>${ field }${ field }</form>`;
+	const field = ( id: string ) => `<div><span id="${ id }" role="button" aria-haspopup="menu">+</span><input type="file" hidden></div>`;
+	const html = `<form><span role="button" aria-haspopup="dialog">Help</span>${ field( 'front' ) }${ field( 'back' ) }</form>`;
 	await page.setContent( html + `<script>
 		document.querySelector('span').onclick = () => {
 			const panel = document.createElement('div');
@@ -60,6 +61,8 @@ browserTest( 'keeps each upload with its own field when a dialog is inserted bef
 		for (const button of document.querySelectorAll('div span')) button.onclick = () => button.nextElementSibling.click();
 	</script>` );
 	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
+	const swapped = report.uploads!.map( ( field, index, fields ) => ( { ...field, selector: fields[ 1 - index ]!.selector } ) );
+	expect( interactionReportMismatch( report, { ...report, uploads: swapped } ) ).toMatch( /^uploads:/ );
 	const $ = load( wireCapturedDialogs( html, report.states, [], report.uploads ) );
 	expect( $( 'form [data-blocks-engine-capture-dialog-trigger]' ) ).toHaveLength( 1 );
 	expect( $( 'form [data-blocks-engine-capture-upload]' ) ).toHaveLength( 2 );

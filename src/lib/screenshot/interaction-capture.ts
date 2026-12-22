@@ -482,6 +482,7 @@ export interface CapturedInitialDialog {
 
 export interface CapturedUpload {
 	trigger: string;
+	triggerId?: string;
 	label: string;
 	selector: string;
 	id: string;
@@ -619,7 +620,8 @@ async function watchUpload( page: Page, trigger: TriggerDescriptor ) {
 		if ( ! button || ! form || button.closest( '[role=menu]' ) ) return;
 		const matches = ( node: Element, path: string ) => node.isConnected && document.querySelectorAll( path ).length === 1 && node.matches( path );
 		const describe = ( input: HTMLInputElement ) => ( {
-			trigger: selector, label: ( button.getAttribute( 'aria-label' ) || button.textContent || '' ).trim(),
+			trigger: window.__dlaPage.selectorPath( button, { stop: document.body, prefix: 'body > ' } ),
+			triggerId: button.id, label: ( button.getAttribute( 'aria-label' ) || button.textContent || '' ).trim(),
 			selector: window.__dlaPage.selectorPath( input, { stop: document.body, prefix: 'body > ' } ),
 			id: input.id, name: input.name, accept: input.accept, multiple: input.multiple,
 		} );
