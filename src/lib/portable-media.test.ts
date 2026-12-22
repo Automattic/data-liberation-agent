@@ -160,7 +160,7 @@ it( 'serves a reference to an over-limit original from the largest admitted rend
 		const sameCrop = replacements( 'same-crop', [ small, large ] );
 		expect( sameCrop.get( cssUrl ) ).toBe( '/media/photo-1600x1834.jpg' );
 		expect( sameCrop.get( small.sourceUrl ) ).toBe( '/media/photo-500x573.jpg' );
-		// A different crop never stands in for the original.
-		expect( replacements( 'other-crop', [ square ] ).has( cssUrl ) ).toBe( false );
+		// A different crop never stands in: without a same-crop rendition the original ships.
+		expect( replacements( 'other-crop', [ square ] ).get( cssUrl ) ).toBe( '/media/photo-2000x2292.jpg' );
 	} finally { rmSync( root, { recursive: true, force: true } ); }
 } );
