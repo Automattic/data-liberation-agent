@@ -28,6 +28,38 @@ describe( 'device component reconciliation', () => {
 	const document = ( content: string ) => `<!doctype html><html><head><link rel="stylesheet" href="/layout.css"></head><body><main id="content"><p id="intro">Shared content</p>${ content }</main></body></html>`;
 
 	it.each( [
+		{ name: 'distinct label ids', count: 1, labelled: true },
+		{ name: 'repeated fields', count: 2, labelled: false },
+	] )( 'keeps each label attached to its original input for $name', ( { count, labelled } ) => {
+		const form = ( prefix: string ) => document( `<form>${ Array.from( { length: count }, ( _, i ) =>
+			`<div><input id="${ prefix }${ i }"><label ${ labelled ? `id="${ prefix }-label"` : '' } for="${ prefix }${ i }">Name</label></div>`
+		).join( '' ) }</form>` );
+		const result = reconcileDeviceDocuments( { desktop: form( 'wide' ), tablet: form( 'small' ) }, selection, () => '.field{padding:1em}' );
+		const $ = cheerio.load( result.body );
+		const fields = labelled ? [ 'small0', 'wide0' ] : [ 'small0', 'small1', 'wide0', 'wide1' ];
+		expect( $( 'input' ).map( ( _, node ) => node.attribs.id ).get().sort() ).toEqual( fields );
+		expect( $( 'label' ).map( ( _, node ) => node.attribs.for ).get().sort() ).toEqual( fields );
+		if ( labelled ) expect( $( 'label' ).map( ( _, node ) => node.attribs.id ).get().sort() ).toEqual( [ 'small-label', 'wide-label' ] );
+	} );
+
+	it.each( [
+		{ name: 'class styling', css: '.narrow{padding:1em}', merged: true },
+		{ name: 'a label selector', css: 'label[for="input6"]{color:red}', merged: false },
+	] )( 'preserves the labelled field across devices with $name', ( { css, merged } ) => {
+		const form = ( id: string, style: string ) => document( `<form><div class="${ style }"><input class="${ style }" id="${ id }"><label class="label-${ style }" for="${ id }">Name</label></div></form>` );
+		const result = reconcileDeviceDocuments( {
+			desktop: form( 'input3', 'wide' ), tablet: form( 'input6', 'narrow' ),
+		}, selection, href => href === '/layout.css' ? css : undefined );
+		expect( result.reconciled.has( 'tablet' ) ).toBe( merged );
+		if ( ! merged ) return;
+		const $ = cheerio.load( result.body );
+		expect( $( 'form input' ).map( ( _, node ) => node.attribs.id ).get() ).toEqual( [ 'input3' ] );
+		expect( $( 'label[for="input3"]' ).text() ).toBe( 'Name' );
+		expect( $( 'input' ).attr( 'data-blocks-engine-capture-device-class' ) ).toBe( JSON.stringify( { desktop: 'wide', tablet: 'narrow' } ) );
+		expect( $( 'label' ).attr( 'data-blocks-engine-capture-device-class' ) ).toBe( JSON.stringify( { desktop: 'label-wide', tablet: 'label-narrow' } ) );
+	} );
+
+	it.each( [
 		[ 'text-align:right', 'text-align: right', false ],
 		[ 'text-align: right', 'text-align: left', true ],
 		// An empty style attribute declares nothing, exactly like an absent one.

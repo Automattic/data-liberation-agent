@@ -1,3 +1,4 @@
+import { stylesheetsReferenceIds, type LinkedStylesheetReader } from './responsive-stylesheets.js';
 import { decideResponsiveStrategy } from './responsive-strategy/decisions.js';
 import { createHash } from 'node:crypto';
 import { buildEquivalentClassRenames, renameClassTokensInDocument } from './build-equivalent-classes.js';
@@ -58,7 +59,8 @@ import {
  * body ships the desktop document alone and records that, even when the source
  * pair had a binding gate. Middle width-range documents (`portableMiddleHtml`)
  * always take the structural dual path and ship as further wrappers between the
- * mobile and desktop documents, never collapsed.
+ * mobile and desktop documents, never collapsed. A labelled input can share
+ * one id only when both captures' stylesheets leave both ids unreferenced.
  */
 
 /**
@@ -484,13 +486,16 @@ function adoptAuthoredInlineStyle( d: cheerio.Cheerio< Element >, m: cheerio.Che
 	m.attr( 'style', authored );
 }
 
+export const RECONCILE_NODE_ATTRIBUTE = 'data-blocks-engine-capture-reconcile-node';
+
 export function identitySubsetMerge(
 	desktopHtml: string,
 	mobileHtml: string,
 	switchWidth: number = DEFAULT_SWITCH_WIDTH,
 	deviceKey?: string,
-	onUnreconciled?: ( reason: string ) => void,
-	defaultKey?: string
+	onUnreconciled?: ( reason: string, preserveDocuments?: boolean ) => void,
+	defaultKey?: string,
+	readLinkedStylesheet?: LinkedStylesheetReader
 ): ViewportTreeReconciliation | undefined {
 	const cannotMerge = ( reason: string ): undefined => { onUnreconciled?.( reason ); return undefined; };
 	const desktopBody = responsiveBodyContent( desktopHtml );
@@ -498,6 +503,10 @@ export function identitySubsetMerge(
 	const mobileBody = responsiveBodyContent( mobileHtml );
 	if ( desktopBody === undefined || mobileBody === undefined ) return undefined;
 	const indexed = indexResponsiveIdentities( desktopBody, mobileBody, { desktop: desktopHtml, mobile: mobileHtml } );
+	if ( indexed.labelledInputs.size && stylesheetsReferenceIds( [ desktopHtml, mobileHtml ], indexed.labelledInputs, readLinkedStylesheet, 'all' ) ) {
+		onUnreconciled?.( 'Labelled input ids may be referenced by a stylesheet', true );
+		return undefined;
+	}
 	const { desktop: { $: $d, ids: desktopIds }, mobile: { $: $m, ids: mobileIds }, identityOf } = indexed;
 	const aliases = responsiveClassAliases( $d, desktopHtml, mobileHtml, deviceKey );
 	const ancestry = reconcileIdentityAncestry( indexed, deviceKey, cannotMerge );
@@ -546,7 +555,7 @@ export function identitySubsetMerge(
 	};
 }
 
-function indexResponsiveIdentities( desktopBody: string, mobileBody: string, documents?: { desktop: string; mobile: string } ) {
+function indexResponsiveIdentities( desktopBody: string, mobileBody: string, documents: { desktop: string; mobile: string } ) {
 	// An id a document repeats (a builder's per-instance icon id) names a
 	// component template, not one element, so like a runtime id it carries no
 	// identity: those elements pair by position under their identified parent.
@@ -567,7 +576,7 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string, doc
 	const mobile = load( mobileBody );
 	const renamed = perRenderIds( desktop, mobile, documents );
 	const { names: attributes, repeated: repeatedAttributes } = discoverIdentityAttributes( desktop.$, mobile.$ );
-	const labelledInputs = documents && reconcileLabelledInputIds( desktop, mobile, documents, repeated );
+	const { labelledInputs, labels } = reconcileLabelledInputIds( desktop, mobile, documents, repeated );
 	const isIdentityId = ( id: string ): boolean => isStableIdentityId( id ) && ! repeated.has( id ) && ! renamed.has( id );
 	const identities = new WeakMap<Element, string>();
 	// An id only one capture renders (a runtime marking its active component)
@@ -583,8 +592,11 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string, doc
 			if ( isUnrenderedElement( node ) ) continue;
 			const id = node.attribs.id;
 			const attribute = attributes.find( name => Boolean( node.attribs[ name ]?.trim() ) && ! repeatedAttributes.has( JSON.stringify( [ name, node.attribs[ name ] ] ) ) );
+			// The label travels with its input, whether shared or device-only.
+			// Its internal key never replaces an authored id in the output.
 			const ownId = id && isIdentityId( id ) ? id : undefined;
-			const identity = ownId && ( otherIds.has( ownId ) || ! attribute ) ? ownId : attribute
+			const identity = labels.has( node ) ? ownId ?? `label:${ node.attribs.for }` :
+				ownId && ( otherIds.has( ownId ) || ! attribute ) ? ownId : attribute
 				? `attribute-${ createHash( 'sha256' ).update( JSON.stringify( [ attribute, node.attribs[ attribute ] ] ) ).digest( 'hex' ) }` : undefined;
 			if ( ! identity ) continue;
 			identities.set( node, identity );
@@ -617,8 +629,9 @@ function reconcileLabelledInputIds(
 	mobile: { $: cheerio.CheerioAPI; ids: Map< string, Element > },
 	documents: { desktop: string; mobile: string },
 	repeated: ReadonlySet< string >
-): Set< string > {
-	const paired = new Set< string >();
+) {
+	const labelledInputs = new Set< string >();
+	const labels = new WeakSet< Element >();
 	const candidates = ( side: typeof desktop, other: typeof desktop, html: string, otherHtml: string ) => {
 		const { $, ids } = side;
 		const fields = new Map< string, { id: string; input: Element; label: Element; safe: boolean; positions: number[] }[] >();
@@ -640,8 +653,9 @@ function reconcileLabelledInputIds(
 				path.push( { tag: node.tagName, id: ancestorId, index: $( node ).index() } );
 			}
 			if ( ! anchor ) continue;
+			if ( ids.get( id ) === input ) labels.add( label );
 			const attributes = ( node: Element, excluded: string ) => Object.entries( node.attribs )
-				.filter( ( [ name ] ) => name !== excluded && name !== NODE_ID_ATTRIBUTE && name !== 'class' )
+				.filter( ( [ name ] ) => name !== excluded && name !== NODE_ID_ATTRIBUTE && name !== RECONCILE_NODE_ATTRIBUTE && name !== 'class' )
 				.sort( ( [ left ], [ right ] ) => left.localeCompare( right ) );
 			const form = $( input ).closest( 'form' );
 			const owner = [ 'id', 'name', 'action', 'method', 'enctype' ].map( name => form.attr( name ) );
@@ -669,9 +683,10 @@ function reconcileLabelledInputIds(
 		// Let normal shared-identity projection retain the field's device classes.
 		mobile.ids.delete( mobileId );
 		mobile.ids.set( id, input );
-		paired.add( id );
+		labelledInputs.add( id );
+		labelledInputs.add( mobileId );
 	}
-	return paired;
+	return { labelledInputs, labels };
 }
 
 /**
@@ -1022,7 +1037,8 @@ function identityProjection( options: IdentityProjectionOptions ) {
 		for ( const [ id, node ] of desktopIds ) {
 			const other = mobileIds.get( id );
 			// A reconciled field already matched every wrapper tag and sibling position.
-			if ( other && ! indexed.labelledInputs?.has( id ) && placement( $d, node ) !== placement( $m, other ) ) divergedRoots.add( id );
+			const field = node.tagName === 'label' ? node.attribs.for : id;
+			if ( other && ! indexed.labelledInputs.has( field ) && placement( $d, node ) !== placement( $m, other ) ) divergedRoots.add( id );
 		}
 	}
 	const state: IdentityProjectionState = {
@@ -2066,6 +2082,7 @@ export interface ResponsiveAssemblyInput {
 	 * route then always ships every document.
 	 */
 	portableMiddleHtml?: readonly ResponsiveWidthDocument[];
+	readLinkedStylesheet?: LinkedStylesheetReader;
 	/** Told when a mobile stylesheet could not be parsed and was left out of the assembly. */
 	onUnparseableStylesheet?: UnparseableStylesheetSink;
 }
@@ -2097,7 +2114,7 @@ export function assembleResponsiveCapture( input: ResponsiveAssemblyInput ): Res
 	const middles = input.portableMiddleHtml ?? [];
 	let incompleteDevice: 'mobile' | 'desktop' | undefined;
 	let prepared: ReturnType< typeof prepareResponsivePair > | undefined;
-	const sourcePair = () => prepared ??= prepareResponsivePair( rawDesktopHtml, rawMobileHtml!, portableMobileHtml, switchWidth );
+	const sourcePair = () => prepared ??= prepareResponsivePair( rawDesktopHtml, rawMobileHtml!, portableMobileHtml, switchWidth, input.readLinkedStylesheet );
 	const decision = decideResponsiveStrategy( 'assembly', {
 		mobileCaptured: rawMobileHtml !== undefined,
 		get incompleteDevice() { return incompleteDevice = incompleteDeviceDocument( rawDesktopHtml, rawMobileHtml! )?.device; },
@@ -2119,7 +2136,7 @@ export function assembleResponsiveCapture( input: ResponsiveAssemblyInput ): Res
 			return emittedAssembly( responsiveHtml( portableDesktopHtml, portablePhone, switchWidth, source, source.gate, onUnparseableStylesheet, middles ), 'applied' );
 		case 'middle-document':
 		case 'structural-dual': {
-			const emitted = resolveResponsivePair( portableDesktopHtml, portablePhone, switchWidth, 'emitted' );
+			const emitted = resolveResponsivePair( portableDesktopHtml, portablePhone, switchWidth, 'emitted', input.readLinkedStylesheet );
 			return emittedAssembly( responsiveHtml( portableDesktopHtml, portablePhone, switchWidth, emitted, undefined, onUnparseableStylesheet, middles ), 'applied' );
 		}
 		case 'raw-collapse':
@@ -2128,13 +2145,13 @@ export function assembleResponsiveCapture( input: ResponsiveAssemblyInput ): Res
 }
 
 /** Align build-equivalent class names before analyzing the raw pair. */
-function prepareResponsivePair( desktopHtml: string, rawPhone: string, portablePhone: string | undefined, switchWidth: number ) {
+function prepareResponsivePair( desktopHtml: string, rawPhone: string, portablePhone: string | undefined, switchWidth: number, readLinkedStylesheet?: LinkedStylesheetReader ) {
 	const buildRenames = buildEquivalentClassRenames( desktopHtml, rawPhone );
 	if ( buildRenames.size ) {
 		rawPhone = renameClassTokensInDocument( rawPhone, buildRenames );
 		if ( portablePhone !== undefined ) portablePhone = renameClassTokensInDocument( portablePhone, buildRenames );
 	}
-	return { rawPhone, portablePhone: portablePhone ?? rawPhone, source: resolveResponsivePair( desktopHtml, rawPhone, switchWidth, 'source' ) };
+	return { rawPhone, portablePhone: portablePhone ?? rawPhone, source: resolveResponsivePair( desktopHtml, rawPhone, switchWidth, 'source', readLinkedStylesheet ) };
 }
 
 function emittedAssembly(
@@ -3009,7 +3026,8 @@ function resolveResponsivePair(
 	desktopHtml: string,
 	mobileHtml: string,
 	switchWidth: number,
-	role: ResponsivePairRole
+	role: ResponsivePairRole,
+	readLinkedStylesheet?: LinkedStylesheetReader
 ): ResolvedResponsivePair {
 	const gate = mobileBodyClassGatesDesktopCss(
 		desktopHtml,
@@ -3035,8 +3053,11 @@ function resolveResponsivePair(
 		get equivalent() { return responsiveBodySignature( desktopBody!, pairHtml ) === responsiveBodySignature( mobileBody!, pairHtml ); },
 		get reconciled() {
 			// Correspondence is evidence about the pair that ships, not the raw tree.
-			return merge ??= identitySubsetMerge( desktopHtml, mobileHtml, switchWidth ) ??
-				( role === 'emitted' ? correspondenceMerge( desktopHtml, mobileHtml, switchWidth ) : undefined );
+			// Content correspondence would also discard the phone id and its label.
+			let preserveDocuments = false;
+			return merge ??= identitySubsetMerge( desktopHtml, mobileHtml, switchWidth, undefined,
+				( _reason, preserve ) => { preserveDocuments = !! preserve; }, undefined, readLinkedStylesheet ) ??
+				( role === 'emitted' && ! preserveDocuments ? correspondenceMerge( desktopHtml, mobileHtml, switchWidth ) : undefined );
 		},
 	} );
 	switch ( decision.strategy ) {

@@ -1,14 +1,14 @@
 import * as cheerio from 'cheerio';
 import { ownDocument, readDocument, releaseDocument } from './parsed-documents.js';
 import type { Element } from 'domhandler';
-import postcss from 'postcss';
-import selectorParser from 'postcss-selector-parser';
 import { mergeViewportEntranceStates, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
-import { identitySubsetMerge } from './responsive-assembly.js';
+import { identitySubsetMerge, RECONCILE_NODE_ATTRIBUTE as NODE } from './responsive-assembly.js';
+import { stylesheetsReferenceIds, type LinkedStylesheetReader } from './responsive-stylesheets.js';
 import type { DeviceDocumentSelection } from './document-selection.js';
 import { RESPONSIVE_DESKTOP_ONLY_CLASS, RESPONSIVE_MOBILE_ONLY_CLASS } from './viewport-correspondence.js';
 
-const NODE = 'data-blocks-engine-capture-reconcile-node';
+export type { LinkedStylesheetReader } from './responsive-stylesheets.js';
+
 const ONLY = 'data-blocks-engine-capture-device-only';
 const HIDE = 'data-blocks-engine-capture-device-hide';
 const INLINE = 'data-blocks-engine-capture-device-inline';
@@ -19,40 +19,6 @@ export interface DeviceReconciliationEvidence {
 	outcome: 'collapsed-identity-subset' | 'dual-structural';
 	reason: string;
 	devices: Record<string, { outcome: 'collapsed-identity-subset' | 'dual-structural'; reason?: string; matchedNodes?: number; desktopOnlyElements?: number; mobileOnlyElements?: number; projectedElements?: number; divergedComponents?: number }>;
-}
-
-/** Reads a linked stylesheet's captured text by its href; undefined when it was not captured. */
-export type LinkedStylesheetReader = ( href: string ) => string | undefined;
-
-/**
- * Whether linked stylesheets can address a device copy of a divergent
- * component. Linked sheets stay references, so the ids the copy is renamed
- * to cannot be added to their selectors. The copy keeps the source cascade
- * only when every linked sheet was captured and none selects a renamed id.
- */
-function linkedStylesheetsSelectRenamedIds( html: string, renamed: ReadonlySet<string>, read: LinkedStylesheetReader | undefined ): boolean {
-	const $ = readDocument( html );
-	return $( 'link[rel~="stylesheet"]' ).toArray().some( link => {
-		const css = read?.( $( link ).attr( 'href' ) ?? '' );
-		if ( css === undefined ) return true;
-		let selects = false;
-		try {
-			postcss.parse( css ).walk( node => {
-				if ( node.type === 'atrule' && node.name.toLowerCase() === 'import' ) selects = true;
-				if ( node.type !== 'rule' ) return;
-				selectorParser( selectors => {
-					selectors.walkIds( id => { if ( renamed.has( id.value ) ) selects = true; } );
-					// Only an exact id match is proven not to reach the renamed copy.
-					selectors.walkAttributes( attribute => {
-						if ( attribute.attribute.toLowerCase() === 'id' && ( attribute.operator !== '=' || renamed.has( attribute.value ?? '' ) ) ) selects = true;
-					} );
-				} ).processSync( node.selector );
-			} );
-		} catch {
-			return true;
-		}
-		return selects;
-	} );
 }
 
 const ANCHOR_MARKER = '[data-blocks-engine-capture-anchor-target][data-blocks-engine-capture-anchor-source-id]';
@@ -95,14 +61,14 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 		} );
 		if ( relocated.length ) releaseDocument( documents[ key ], device );
 		for ( const [ , marker ] of relocated ) device( marker.node ).remove();
-		const pair = identitySubsetMerge( original, relocated.length ? device.html() : documents[ key ], undefined, key, failure => { reason = failure; }, selection.defaultDocument );
+		const pair = identitySubsetMerge( original, relocated.length ? device.html() : documents[ key ], undefined, key, failure => { reason = failure; }, selection.defaultDocument, readLinkedStylesheet );
 		if ( ! pair ) {
 			devices[ key ] = { outcome: 'dual-structural', reason };
 			continue;
 		}
 		const suffix = `--data-blocks-engine-capture-${ key }`;
 		const renamed = new Set( cheerio.load( `<body>${ pair.body }</body>` )( `[id$="${ suffix }"]` ).toArray().map( node => node.attribs.id.slice( 0, -suffix.length ) ) );
-		if ( pair.divergedComponents && [ documents[ selection.defaultDocument ], documents[ key ] ].some( html => linkedStylesheetsSelectRenamedIds( html, renamed, readLinkedStylesheet ) ) ) {
+		if ( pair.divergedComponents && stylesheetsReferenceIds( [ documents[ selection.defaultDocument ], documents[ key ] ], renamed, readLinkedStylesheet, 'linked' ) ) {
 			devices[ key ] = { outcome: 'dual-structural', reason: 'Divergent component ids require rewriting a linked stylesheet; native selector cascade retained as a separate document' };
 			continue;
 		}

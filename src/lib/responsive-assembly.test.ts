@@ -1193,6 +1193,22 @@ describe( 'exportWebsiteCapture responsive assembly', () => {
 		expect( profile.documentsPerRoute ).toBe( dual ? 2 : 1 );
 	}
 
+	it.each( [
+		{ name: 'class styling', css: '.field{color:red}', merged: true },
+		{ name: 'a phone selector', css: '#input6{color:red}', merged: false },
+		{ name: 'a desktop selector', css: '#input3{color:red}', merged: false },
+		{ name: 'a scoped rule', css: '@scope (#input6) { :scope{color:red} }', merged: false },
+		{ name: 'a missing sheet', css: undefined, merged: false },
+		{ name: 'an unknown import', css: '@import "other.css";', merged: false },
+	] )( 'preserves labelled inputs across widths with $name in the phone stylesheet', ( { css, merged } ) => {
+		const form = ( id: string ) => `<main id="page"><form><input class="field" id="${ id }"><label for="${ id }">Email</label></form></main>`;
+		const exported = exportPair( page( form( 'input3' ) ), page( form( 'input6' ), '<link rel="stylesheet" href="/layout.css">' ), css );
+		const $ = cheerio.load( exported.html );
+		const expected = merged ? [ 'input3' ] : [ 'input3', 'input6' ];
+		expect( $( 'form input' ).map( ( _, node ) => node.attribs.id ).get().sort() ).toEqual( expected );
+		expect( $( 'form label' ).map( ( _, node ) => node.attribs.for ).get().sort() ).toEqual( expected );
+	} );
+
 	it( 'resolves inline and linked phone clips outside the hidden desktop document', async () => {
 		const head = '<link rel="stylesheet" href="https://example.com/layout.css"><style>body:not(.phone){color:black}</style>';
 		const content = '<svg width="0" height="0"><defs><clipPath id="c"><rect width="20" height="40"/></clipPath></defs></svg>' +
