@@ -306,6 +306,33 @@ function wireFileChoosers( $: cheerio.CheerioAPI, uploads: CapturedDialogInterac
 	if ( groups.size ) $( 'head' ).append( `<script data-blocks-engine-capture-upload-runtime="true">${ UPLOAD_RUNTIME }</script>` );
 }
 
+/** Both the exported menu and its open-state HTML replace the original item. */
+function openedMenuHtml( $: cheerio.CheerioAPI, resting: cheerio.Cheerio< AnyNode >, html: string, onLoss?: ( reason: string ) => void ): string {
+	const marker = 'data-blocks-engine-capture-upload';
+	const items = resting.find( '[data-blocks-engine-capture-upload]' );
+	if ( ! items.length && ! html.includes( marker ) ) return html;
+	const opened = $( html ).first();
+	opened.removeAttr( marker ).find( '[data-blocks-engine-capture-upload]' ).removeAttr( marker );
+	items.each( ( _, item ) => {
+		const id = item.attribs.id;
+		const target = item.attribs[ marker ]!;
+		const matches = opened.find( '[id]' ).filter( ( _, node ) => node.attribs.id === id );
+		// A replaced input would lose its identity too. A duplicated id can
+		// be renamed per device after this snapshot has been serialized.
+		const inputs = $( 'input[type=file]' ).filter( ( _, node ) => node.attribs.id === target );
+		if ( ! id || matches.length !== 1 || ! matches.is( 'button[role=menuitem][type=button]:enabled' ) ||
+			matches.is( '[form]' ) || matches.closest( 'label,a,form,[inert],[disabled],[aria-disabled=true]' ).length ||
+			matches.find( 'input,button,a,select,textarea,label,[role=button]' ).length ||
+			uploadCaption( matches ) !== uploadCaption( $( item ) ) || inputs.length !== 1 ||
+			resting.find( inputs ).length || opened.find( 'input[type=file]' ).length ) {
+			onLoss?.( `File chooser in menu item ${ id ?? '' } could not be matched in the opened menu.` );
+			return;
+		}
+		matches.attr( marker, target );
+	} );
+	return $.html( opened );
+}
+
 export function wireCapturedDialogs(
 	html: string,
 	states: CapturedDialogInteraction[],
@@ -509,13 +536,16 @@ export function wireCapturedDialogs(
 				applyClosedState( owner, binding.closed, binding.opened );
 			}
 			const restingPanel = restingPanels.get( element ) ?? $( [] );
+			const openedHtml = uploads.length && state.dialog?.role === 'menu'
+				? openedMenuHtml( $, restingPanel, state.dialog.html, onLoss )
+				: state.dialog!.html;
 			const reusePanel = canReuse && restingPanel.length === 1;
 			const reusedPanelId = restingPanel.length === 1 ? reusedPanels.get( restingPanel.get( 0 )! ) : undefined;
 			// A source can reuse one responsive panel root for different trigger contents.
 			// Retain its single DOM identity while replaying each observed state,
 			// rather than binding every trigger to the first captured contents.
 			if ( reusePanel || reusedPanelId ) {
-				const snapshot = $( state.dialog!.html ).first();
+				const snapshot = $( openedHtml ).first();
 				trigger.attr( 'data-blocks-engine-capture-dialog-panel-state', JSON.stringify( {
 					html: snapshot.html() ?? '',
 					style: ( snapshot.attr( 'style' ) ?? '' ).replace( /(display\s*:[^;!]+)\s*!important/gi, '$1' ),
@@ -532,7 +562,7 @@ export function wireCapturedDialogs(
 			const sourcePlaced = Boolean( observed?.parent );
 			// Modality follows the observed source presentation: a dropdown leaves
 			// the page interactive, so it does not claim aria-modal.
-			const panel = reusePanel || sourcePlaced ? $( state.dialog!.html ).first() : $( `<div class="data-blocks-engine-capture-dialog" role="dialog"${ dropdown ? '' : ' aria-modal="true"' } hidden></div>` );
+			const panel = reusePanel || sourcePlaced ? $( openedHtml ).first() : $( `<div class="data-blocks-engine-capture-dialog" role="dialog"${ dropdown ? '' : ' aria-modal="true"' } hidden></div>` );
 			if ( sourcePlaced ) panel.addClass( 'data-blocks-engine-capture-dialog' );
 			if ( reusePanel || sourcePlaced ) {
 				// Snapshot display overrides the source's closed-state rule, but must
@@ -574,8 +604,8 @@ export function wireCapturedDialogs(
 			if ( state.dialog?.ariaLabel ) panel.attr( 'aria-label', state.dialog.ariaLabel );
 			if ( !reusePanel && !sourcePlaced ) {
 				panel.html( state.gallery?.lightbox
-					? wireGalleryDialog( state.dialog!.html, state.gallery.lightbox, panelId )
-					: state.dialog!.html );
+					? wireGalleryDialog( openedHtml, state.gallery.lightbox, panelId )
+					: openedHtml );
 				if ( !dropdown && !state.gallery && restingPanel.length === 1 ) {
 					// A failed inline-resting observation chooses a wrapper, not a
 					// different authoring state. Replay swaps its entire child root.

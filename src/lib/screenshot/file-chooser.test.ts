@@ -113,6 +113,40 @@ browserTest( 'captures and closes a panel even when activation also opens a pick
 	expect( report.states.map( state => state.dialog?.role ) ).toEqual( [ 'dialog' ] );
 } );
 
+browserTest( 'keeps the observed file picker when a controlled menu replaces its contents', async ( { newPage } ) => {
+	const page = await newPage();
+	const html = `<style>[aria-hidden=true]{display:none}</style>
+		<button id="hub" aria-controls="choices" aria-haspopup="menu" aria-expanded="false">Options</button>
+		<div role="menu" id="choices" aria-hidden="true"><button type="button" role="menuitem" id="open-file">Attach</button></div>
+		<input type="file" id="document-file" accept=".pdf" hidden>`;
+	await page.setContent( html + `<script>
+		hub.onclick = () => {
+			const open = hub.getAttribute('aria-expanded') === 'false';
+			hub.setAttribute('aria-expanded', open);
+			choices.setAttribute('aria-hidden', !open);
+		};
+		document.getElementById('open-file').onclick = () => document.getElementById('document-file').click();
+	</script>` );
+	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
+	expect( report.states.find( state => state.fileChooser )?.trigger.menuTriggerSelector ).toBe( '#hub' );
+	const changed = structuredClone( report.states );
+	const panel = changed.find( state => state.dialog?.role === 'menu' )!.dialog!;
+	panel.html = panel.html.replace( 'open-file', 'other-item' );
+	const losses: string[] = [];
+	wireCapturedDialogs( html, changed, [], reason => losses.push( reason ) );
+	expect.soft( losses ).toHaveLength( 1 );
+	await page.setContent( wireCapturedDialogs( html, report.states ) );
+	for ( let attempt = 0; attempt < 2; attempt++ ) {
+		await page.click( '#hub', { timeout: 2000 } );
+		const [ chooser ] = await Promise.all( [
+			page.waitForEvent( 'filechooser', { timeout: 2000 } ),
+			page.click( '#open-file', { timeout: 2000 } ),
+		] );
+		expect( await chooser.element().getAttribute( 'id' ) ).toBe( 'document-file' );
+		await page.keyboard.press( 'Escape' );
+	}
+}, 30_000 );
+
 browserTest( 'restores dialogs with native or scripted submit closers', async ( { newPage } ) => {
 	const page = await newPage();
 	for ( const attrs of [ 'method="dialog"', `onclick="this.closest('dialog').close()"` ] ) {
