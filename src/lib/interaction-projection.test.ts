@@ -54,3 +54,21 @@ it( 'replays a content accordion on every member item', () => {
 		[ selector.replace( 'div:nth-of-type(1) > div', 'div:nth-of-type(2) > div' ), selector.replace( 'div:nth-of-type(1) > div', 'div:nth-of-type(2) > div' ), '<div role="button" aria-expanded="true" aria-controls="i0v2">Second member question?</div><div id="i0v2" class="body">Answer</div>' ],
 	] );
 } );
+
+it( 'keeps each derived page’s own content when tabs swap sibling panes', () => {
+	const page = ( label: string ) => `<div role="tablist" id="tabs" data-blocks-engine-node-id="t"></div><div id="a">${ label } A</div><div id="b" hidden>${ label } B</div>`;
+	const projected = projectInteractionReport( page( 'Source' ), page( 'Member' ), {
+		...report( 'post', 'faq', [] ),
+		components: [ {
+			selector: '#tabs', kind: 'tabs', status: 'captured', initial: 'tab-0', panel: '#a', existingPanels: true, transitions: [],
+			states: [
+				{ id: 'tab-0', html: '<div id="a" role="tabpanel">Source A</div>' },
+				{ id: 'tab-1', html: '<div id="b" role="tabpanel">Source B</div>' },
+			],
+		} ],
+	} );
+	expect( projected?.components?.[ 0 ]?.states.map( state => state.html ) ).toEqual( [
+		'<div id="a" role="tabpanel">Member A</div>',
+		'<div id="b" role="tabpanel">Member B</div>',
+	] );
+} );
