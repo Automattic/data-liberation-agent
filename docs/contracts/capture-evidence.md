@@ -32,7 +32,7 @@ Emitters spell the full names, because many of them sit inside runtime script an
 
 | Family | Names (after `data-blocks-engine-capture-`) |
 |---|---|
-| Dialogs | attributes `dialog-trigger`, `dialog-panel`, `dialog-close`, `dialog-panel-state`, `dialog-ancestor-state`, `dialog-trigger-state`, `dialog-ancestor-unverified`, `dialog-css`, `existing-panel`, `observed-placement`, `resting-panel`; classes `dialog`, `dropdown`, `initial-dialog`; ids `dialog-<n>` |
+| Dialogs | attributes `menu-item` (the item ID and the menu panel IDs that can open its dialog), `dialog-trigger`, `dialog-panel`, `dialog-close`, `dialog-panel-state`, `dialog-ancestor-state`, `dialog-trigger-state`, `dialog-ancestor-unverified`, `dialog-css`, `existing-panel`, `observed-placement`, `resting-panel`; classes `dialog`, `dropdown`, `initial-dialog`; ids `dialog-<n>` |
 | Disclosures | `disclosure`, `disclosure-base` (attribute and cascade layer), `disclosure-label`, `disclosure-runtime`, `shared-panel-runtime`, `disclosure-open-<svg attribute>`, `disclosure-closed-<svg attribute>`, `local-disclosure`, `local-disclosure-runtime`, `exclusive-disclosures`, `hydrated-disclosure`, `inert-control`; class `disclosure`; ids `disclosure-panel-<n>` |
 | File choosers | `upload` (the id of the observed file input on its original trigger), `upload-runtime` (fixed click and keyboard handler). The native `label[for]` supplies the caption independently of the script. A nearby button alone provides no association. |
 | Listbox, choice groups | `listbox-trigger`, `listbox-panel`, `listbox-runtime`, `choice-group`, `choice-index`, `choice-runtime` |

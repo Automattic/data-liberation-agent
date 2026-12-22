@@ -14,8 +14,10 @@ export interface CapturedComponent {
 	collection?: import('./collection-capture.js').CollectionEvidence;
 	kind: 'collection' | 'tabs' | 'disclosure' | 'dialog' | 'listbox' | 'carousel' | 'menu' | 'filter' | 'choice-group' | 'file-chooser' | 'unsupported';
 	initial: string;
-	/** Tabs without `aria-controls`: route region whose content each tab re-renders. */
+	/** Tabs without `aria-controls`: initial region, either re-rendered or hidden on activation. */
 	panel?: string;
+	/** The panes already exist and exchange the hidden attribute. */
+	existingPanels?: boolean;
 	states: Array<{ id: string; html: string; evidence?: CapturedDialogInteraction }>;
 	transitions: Array<{ from: string; to: string; trigger: { selector: string; action: 'click' | 'keyboard' | 'swipe' } }>;
 	status: 'captured' | 'unsupported' | 'partial';
@@ -70,6 +72,7 @@ export async function snapshotComponents(page: Page): Promise<ComponentBaseline>
 /**
  * Page-side: bind a tablist without `aria-controls` to the nearest region outside
  * it (siblings, then up to two ancestor levels) whose markup activation changed.
+ * If two panes exchange hidden, record the newly revealed sibling instead.
  * Without `before`, it returns those regions' markup for the next comparison.
  */
 const siblingPanel = ({ selector, panel, before, initial, state, index }: { selector: string; panel?: string; before?: string[]; initial: string; state: string; index: number }) => {
@@ -87,7 +90,7 @@ const siblingPanel = ({ selector, panel, before, initial, state, index }: { sele
 		}
 		return clone.outerHTML;
 	};
-	if (!panel && !before) return { regions: regions.map(region => region.outerHTML) };
+	if (!before && !panel) return { regions: regions.map(region => region.outerHTML) };
 	const changed = panel ? -1 : regions.findIndex((region, position) => {
 		const previous = document.createElement('template');
 		previous.innerHTML = before![position] ?? '';
@@ -98,14 +101,37 @@ const siblingPanel = ({ selector, panel, before, initial, state, index }: { sele
 	const path = (element: Element) => window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ', id: 'unique-target' });
 	// The initial panel keeps the region's id so route styling still applies.
 	const base = region.id || `capture-tabpanel-${index}`;
-	const asPanel = (element: Element, id: string) => {
+	const asPanel = (element: Element, id: string, existingId?: string) => {
 		const clone = element.cloneNode(true) as Element;
 		clone.setAttribute('role', 'tabpanel');
-		clone.id = id === initial && region.id ? region.id : `${base}-${id}`;
+		clone.id = existingId ?? (id === initial && region.id ? region.id : `${base}-${id}`);
 		return clone.outerHTML.slice(0, 512 * 1024);
 	};
 	const previous = document.createElement('template');
 	if (!panel) previous.innerHTML = before![changed]!;
+	const tabs = root.querySelectorAll('[role="tab"]');
+	const selected = tabs[Number(state.slice(4))];
+	if (before && selected?.getAttribute('aria-selected') === 'true' && !root.querySelector('[role="tab"][aria-controls]')) {
+		const swapped = regions.filter((element, position) => {
+			if (!element.id) return false;
+			const template = document.createElement('template');
+			template.innerHTML = before[position] ?? '';
+			const prior = template.content.firstElementChild;
+			return prior?.id === element.id && prior.hasAttribute('hidden') !== element.hasAttribute('hidden')
+				&& document.querySelectorAll(`#${CSS.escape(element.id)}`).length === 1;
+		});
+		const outgoing = swapped.find(element => element.hasAttribute('hidden'));
+		const incoming = swapped.find(element => !element.hasAttribute('hidden'));
+		if (swapped.length === 2 && outgoing && incoming && outgoing.parentElement === incoming.parentElement && (!panel || outgoing.parentElement === region.parentElement)) {
+			previous.innerHTML = before[regions.indexOf(outgoing)]!;
+			return {
+				panel: panel ?? path(outgoing), existingPanels: true,
+				html: asPanel(incoming, state, incoming.id),
+				initialHtml: panel ? undefined : asPanel(previous.content.firstElementChild!, initial, outgoing.id),
+			};
+		}
+	}
+	if (panel && before) return null;
 	return { panel: panel ?? path(region), html: asPanel(region, state), ...(previous.content.firstElementChild ? { initialHtml: asPanel(previous.content.firstElementChild, initial) } : {}) };
 };
 
@@ -177,7 +203,8 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 			if (component.kind === 'tabs' && control.state === current) continue;
 			try {
 				const probe = { selector: component.selector, panel: component.panel, initial: component.initial, state: control.state, index };
-				const regions = component.kind === 'tabs' && !component.panel && current === component.initial && !await page.locator(control.selector).getAttribute('aria-controls') ? await page.evaluate(siblingPanel, probe) : null;
+				const compareSiblings = component.existingPanels || (component.kind === 'tabs' && !component.panel && current === component.initial && !await page.locator(control.selector).getAttribute('aria-controls'));
+				const regions = compareSiblings ? await page.evaluate(siblingPanel, { ...probe, panel: undefined }) : null;
 				const unbound = regions && 'regions' in regions ? regions.regions : undefined;
 				await activateTrigger(page, control.selector);
 				await page.waitForTimeout(150);
@@ -203,9 +230,10 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 				}, { selector: component.selector, kind: component.kind, state: control.state });
 				if (!observed && component.kind === 'tabs' && (component.panel || unbound)) {
 					const bound = await page.evaluate(siblingPanel, { ...probe, ...(unbound ? { before: unbound } : {}) });
-					if (bound && 'panel' in bound) {
+					if (bound?.panel && bound.html) {
 						if (bound.initialHtml) component.states[0] = { id: component.initial, html: bound.initialHtml };
 						component.panel = bound.panel;
+						if (bound.existingPanels) component.existingPanels = true;
 						observed = { id: control.state, html: bound.html };
 					}
 				}

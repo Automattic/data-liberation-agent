@@ -31,8 +31,8 @@ const DESKTOP_CONTROL_ATTRIBUTE = 'data-lib-desktop-control';
  * dropdown would ship without the dropdown/dialog evidence that keeps it
  * closed and toggleable. The same document reflows to phone width, so the
  * page is resized there, the unmatched roots' controls not visible at desktop
- * are probed — as the entrypoint's phone-only probe does — and the desktop
- * size is restored. Nothing is resized when those roots hold no such control.
+ * are probed along with their controlled menu items, then the desktop size
+ * is restored. Nothing is resized when those roots hold no such control.
  */
 export async function probePhoneOnlyChrome(
 	page: Page,
@@ -73,7 +73,7 @@ export async function probePhoneOnlyChrome(
 		await page.setViewportSize( phone );
 		await settle();
 		await restoreTopScrollState( page );
-		const report = await captureTriggeredDialogs( page, url, { skip: `${ OUTSIDE_CHROME },[${ DESKTOP_CONTROL_ATTRIBUTE }],[${ CHROME_REUSED_ATTRIBUTE }]` } );
+		const report = await captureTriggeredDialogs( page, url, { launcherSkip: OUTSIDE_CHROME, skip: `[${ DESKTOP_CONTROL_ATTRIBUTE }],[${ CHROME_REUSED_ATTRIBUTE }]` } );
 		const marker = new RegExp( `\\s(?:${ marks.join( '|' ) })(?:="")?`, 'g' );
 		return canonicalizeInteractionReport( report, html => html.replace( marker, '' ) ).states;
 	} finally {
