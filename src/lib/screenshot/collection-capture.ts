@@ -35,11 +35,19 @@ async function collectionCandidates(page: Page, skip?: string) {
 				return node;
 			};
 			const regionBranch = branch(root);
+			// Site chrome: an unsectioned header/footer/nav that navigates, by its links or by this control's
+			// disclosure. A section's own toolbar, or a nav holding only filter buttons, can still own a list.
+			const siteChrome = (control: Element): boolean => {
+				let landmark: Element | null = null;
+				for (let node = control.closest('header,footer,nav'); node; node = node.parentElement?.closest('header,footer,nav') ?? null) landmark = node;
+				return !!landmark && !landmark.closest(boundary) && (control.hasAttribute('aria-expanded') || !!landmark.querySelector('a[href]'));
+			};
 			return Array.from(owner.querySelectorAll('button,input[type="search"],select')).filter(control => {
 				if (Array.from(root.children).some(member => member.contains(control)) || excluded && control.matches(excluded)) return false;
 				// Explicit ownership is stronger than layout proximity, including for forms.
 				const targets = (control.getAttribute('aria-controls') ?? '').split(/\s+/).filter(Boolean);
 				if (targets.length) return targets.some(id => document.getElementById(id) === root);
+				if (siteChrome(control)) return false;
 				const controlBranch = branch(control);
 				// Never borrow controls from an independent section or a nested form.
 				for (let node: Element | null = control; node && node !== owner; node = node.parentElement) {
