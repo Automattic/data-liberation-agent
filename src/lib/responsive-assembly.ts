@@ -2048,12 +2048,18 @@ export function assembleResponsiveCapture( input: ResponsiveAssemblyInput ): Res
 	}
 }
 
+/** A projection hook or class alias this assembly generated, without a fold suffix. */
+const GENERATED_CLASS = new RegExp( `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }(?:(?:desktop-)?class-)?[0-9a-f]{12}(?![\\w-])`, 'g' );
+
 /**
  * Every width range of a source reconciled into one document. Ranges fold from
  * the widest down: each fold is the ordinary two-document collapse at that
  * range's upper bound, so the wider side's styles are scoped above it and the
- * next fold narrows only what is left below. One range that does not reconcile
- * leaves no single document that renders them all, and every layout ships.
+ * next fold narrows only what is left below. Device-only islands name one side
+ * of one switch, so only the phone fold may add them; a middle document that
+ * needs them, or a pair that stays structural, ships every layout. Generated
+ * class names hash the source token or style alone, so each middle fold's names
+ * take its boundary: the phone's rules for the same token must not reach them.
  */
 function foldedWidthRanges(
 	desktopHtml: string,
@@ -2067,12 +2073,15 @@ function foldedWidthRanges(
 	if ( middles.some( middle => rootClasses( middle.html ) !== rootClasses( desktopHtml ) ) ) return undefined;
 	let html = desktopHtml;
 	let evidence: ResponsiveVariantEvidence | undefined;
-	const narrower = [ ...middles.map( middle => ( { html: middle.html, boundary: middle.maxWidth } ) ).reverse(), { html: phoneHtml, boundary: switchWidth } ];
+	const narrower = [ ...middles.map( middle => ( { html: middle.html, boundary: middle.maxWidth, middle: true } ) ).reverse(), { html: phoneHtml, boundary: switchWidth, middle: false } ];
 	for ( const range of narrower ) {
 		if ( ! documentElement( html, 'body' ) || ! documentElement( range.html, 'body' ) ) return undefined;
 		const resolved = resolveResponsivePair( html, range.html, range.boundary, 'emitted' );
 		if ( resolved.dual ) return undefined;
+		const { merge } = resolved;
+		if ( range.middle && merge && merge.desktopOnlyElements + merge.mobileOnlyElements + merge.divergedComponents > 0 ) return undefined;
 		( { html, evidence } = responsiveHtml( html, range.html, range.boundary, resolved, undefined, onUnparseable ) );
+		if ( range.middle ) html = html.replace( GENERATED_CLASS, `$&-${ range.boundary }` );
 	}
 	return evidence && { html, evidence: { ...evidence, reason: `the source selects ${ 1 + narrower.length } layouts by width and all reconcile; ${ evidence.reason }` } };
 }

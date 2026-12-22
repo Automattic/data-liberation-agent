@@ -1364,6 +1364,30 @@ describe( 'middle width ranges (#1379)', () => {
 		expect( result.evidence ).toMatchObject( { variants: 3, outcome: 'dual-structural' } );
 	} );
 
+	it( 'keeps one runtime class number apart in each width range', () => {
+		// A CSS-in-JS runtime numbers classes per render: `.r1` is a different rule at every width.
+		const page = ( css: string, a: string, b: string ) => title( css, `<main id="content"><p id="a" class="${ a }">A</p><p id="b" class="${ b }">B</p></main>` );
+		const result = ranges(
+			page( '.r1{color:red}.r2{color:orange}', 'r1', 'r2' ),
+			page( '.r3{color:green}.r1{color:lime}', 'r3', 'r1' ),
+			page( '.r3{color:blue}.r1{color:navy}', 'r1', 'r3' )
+		);
+		expect( result.evidence?.variants ).toBe( 1 );
+		const $ = cheerio.load( result.html );
+		// Every generated class on #b that a phone-only stylesheet styles must be the phone's own (.r3, blue).
+		const phoneCss = $( 'style' ).toArray().filter( node => $( node ).attr( 'media' ) === '(max-width:767px)' ).map( node => $( node ).text() ).join( '' );
+		const reached = ( id: string ) => ( $( id ).attr( 'class' ) ?? '' ).split( ' ' )
+			.flatMap( token => [ ...phoneCss.matchAll( /([^{}]+)\{color:(\w+)\}/g ) ].filter( rule => new RegExp( `\\.${ token }(?![\\w-])` ).test( rule[ 1 ] ) ).map( rule => rule[ 2 ] ) );
+		expect( new Set( reached( '#a' ) ) ).toEqual( new Set( [ 'navy' ] ) );
+		expect( new Set( reached( '#b' ) ) ).toEqual( new Set( [ 'blue' ] ) );
+	} );
+
+	it( 'ships every document when only part of the middle layout matches desktop', () => {
+		const desktop = title( '', '<main id="content"><p id="shared">Text</p><aside>Wide</aside></main>' );
+		const middle = title( '', '<main id="content"><p id="shared">Text</p><ul><li>Middle only</li></ul></main>' );
+		expect( ranges( desktop, middle, desktop ).evidence ).toMatchObject( { variants: 3, outcome: 'dual-structural' } );
+	} );
+
 	it( 'ships every document when the middle layout has its own body classes', () => {
 		const desktop = title( '#title{font-size:62px}' );
 		const middle = title( '#title{font-size:48px}' ).replace( '<body>', '<body class="tablet">' );
