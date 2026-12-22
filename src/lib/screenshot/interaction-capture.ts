@@ -1667,6 +1667,8 @@ async function observeInlineRestingPanels( page: Page, candidates: readonly numb
 					const positioned = style.position === 'fixed' || style.position === 'absolute';
 					const overlay = positioned && ( rect.right <= 0 || rect.left >= innerWidth ||
 						rect.width >= innerWidth * 0.9 && rect.height >= innerHeight * 0.9 );
+					// A closed menu can retain a full layout box behind opacity:0.
+					if ( surface.getAttribute( 'role' ) === 'menu' && !surface.checkVisibility( { checkOpacity: true } ) ) return false;
 					return concealed && style.display !== 'none' && style.visibility !== 'hidden' &&
 						!overlay && rect.width > 0 && rect.height > 0;
 				} );

@@ -137,3 +137,28 @@ it.skipIf( skipBrowser )( 'shares one item probe across launchers and binds each
 		}
 	}
 }, 45_000 );
+
+it.skipIf( skipBrowser )( 'keeps only the visibly inline menu when the phone launchers disappear', async ({ newPage }) => {
+	const page = await newPage();
+	await page.setViewportSize( { width: 390, height: 800 } );
+	const source = `<!doctype html><style>
+		[aria-hidden=true]{opacity:0;pointer-events:none}
+		@media(min-width:768px){button{display:none} #nav{opacity:1;pointer-events:auto}}
+	</style>` + [ 'nav', 'account' ].map( id => `
+		<button id="toggle-${ id }" aria-haspopup="menu" aria-controls="${ id }" aria-expanded="false">Toggle ${ id }</button>
+		<div id="${ id }" role="menu" aria-hidden="true"><a role="menuitem" href="/">Home</a></div>
+	` ).join( '' );
+	await page.setContent( source + `<script>
+		for(const button of document.querySelectorAll('button'))button.onclick=()=>{
+			const open=button.getAttribute('aria-expanded')==='false';
+			button.setAttribute('aria-expanded',open);
+			document.getElementById(button.getAttribute('aria-controls')).setAttribute('aria-hidden',!open);
+		}
+	</script>` );
+	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
+	expect( report.states.filter( state => state.status === 'captured' ) ).toHaveLength( 2 );
+	await page.setViewportSize( { width: 1440, height: 800 } );
+	await page.setContent( wireCapturedDialogs( source, report.states ) );
+	expect( await page.locator( '[role=menu]' ).evaluateAll( menus =>
+		menus.map( menu => menu.checkVisibility( { checkOpacity: true } ) ) ) ).toEqual( [ true, false ] );
+}, 45_000 );
