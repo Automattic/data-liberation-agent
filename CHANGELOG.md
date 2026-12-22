@@ -15,6 +15,17 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.53.0] - 2026-12-22
+
+### Added
+- report external origins named in page scripts
+
+### Changed
+- request each internal route once per comparison
+
+### Fixed
+- do not claim site navigation controls as list filters
+
 ## [0.52.10] - 2026-12-22
 
 ### Fixed
