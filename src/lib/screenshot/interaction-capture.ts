@@ -361,7 +361,7 @@ export interface CapturedDialogInteraction {
 	gallery?: { inline: CapturedGallery; lightbox?: CapturedGallery; closed?: boolean; selection?: number[]; viewportRestoration?: 'verified' | 'unverified' };
 	collectionFilter?: import('./typed-search-capture.js').CapturedCollectionFilter;
 	trigger: {
-		menuTrigger?: string;
+		menuTriggerSelector?: string;
 		selector: string;
 		tag: string;
 		id?: string;
@@ -490,7 +490,7 @@ export interface InteractionStatesReport {
 }
 
 interface TriggerDescriptor {
-	menuTrigger?: string;
+	menuTriggerSelector?: string;
 	index: number;
 	selector: string;
 	probeSelector: string;
@@ -730,7 +730,7 @@ export async function captureTriggeredDialogs(
 			if ( ! candidate.id || ! menu?.matches( '[role="menu"][aria-hidden="true"]' ) || candidate.getAttribute( 'aria-expanded' ) !== 'false' ) continue;
 			const items = menu.querySelectorAll( 'button[role="menuitem"]' );
 			const item = items[ 0 ];
-			if ( items.length !== 1 || ! item?.id || ! item.matches( 'button[type="button"][id]:enabled' ) ||
+			if ( items.length !== 1 || ! item?.id || menuTriggers.has( item ) || ! item.matches( 'button[type="button"][id]:enabled' ) ||
 				item.closest( 'form,a,[aria-disabled="true"]' ) || item.hasAttribute( 'form' ) || owned( item ) || candidates.includes( item ) ||
 				( ! item.matches( '[aria-haspopup="dialog"]' ) && ! /(?:^|[-_])open(?:[-_]|$)/i.test( item.id ) ) ) continue;
 			menuTriggers.set( item, candidate );
@@ -751,7 +751,7 @@ export async function captureTriggeredDialogs(
 			}
 			return {
 				index,
-				...( menuTriggers.has( element ) ? { menuTrigger: sourceSelector( menuTriggers.get( element )! ) } : {} ),
+				...( menuTriggers.has( element ) ? { menuTriggerSelector: sourceSelector( menuTriggers.get( element )! ) } : {} ),
 				selector: sourceSelector( element ),
 				probeSelector: probeSelector( element, index ),
 				tag: element.tagName.toLowerCase(),
@@ -956,20 +956,20 @@ export async function captureTriggeredDialogs(
 			if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
 		};
 		for ( const trigger of triggers ) {
-			if ( ! trigger.menuTrigger ) {
+			if ( ! trigger.menuTriggerSelector ) {
 				await probeTrigger( trigger );
 				continue;
 			}
 			const parent = states.at( -1 );
-			if ( parent?.status !== 'captured' || parent.trigger.selector !== trigger.menuTrigger || parent.dialog?.role !== 'menu' ) continue;
+			if ( parent?.status !== 'captured' || parent.trigger.selector !== trigger.menuTriggerSelector || parent.dialog?.role !== 'menu' ) continue;
 			const menu = parent.dialog.selector;
 			let activated = false;
 			try {
 				if ( ! await page.evaluate( selector => {
 					const original = ( globalThis as typeof globalThis & { __dlaProbeTriggers?: Map< string, Element > } ).__dlaProbeTriggers?.get( selector );
 					return original && original === document.querySelector( selector ) && original.getAttribute( 'aria-expanded' ) === 'false';
-				}, trigger.menuTrigger ) ) continue;
-				await activateTrigger( page, trigger.menuTrigger );
+				}, trigger.menuTriggerSelector ) ) continue;
+				await activateTrigger( page, trigger.menuTriggerSelector );
 				activated = true;
 				await waitForDialogContentStable( page, menu );
 				if ( await page.evaluate( ( { menu, item } ) => {
@@ -980,7 +980,7 @@ export async function captureTriggeredDialogs(
 			} catch ( error ) {
 				states.push( { status: 'click-failed', trigger: triggerRecord( trigger ), error: String( error ) } );
 			} finally {
-				if ( activated && await panelIntersectsViewport( page, menu ) ) await closeCapturedDialog( page, menu, trigger.menuTrigger );
+				if ( activated && await panelIntersectsViewport( page, menu ) ) await closeCapturedDialog( page, menu, trigger.menuTriggerSelector );
 			}
 		}
 		// One width sweep observes every captured panel's closed resting CSS.
@@ -1126,7 +1126,7 @@ async function captureInitiallyVisibleDialogs( page: Page ): Promise< CapturedIn
 
 function triggerRecord( trigger: TriggerDescriptor ): CapturedDialogInteraction[ 'trigger' ] {
 	return {
-		...( trigger.menuTrigger ? { menuTrigger: trigger.menuTrigger } : {} ),
+		...( trigger.menuTriggerSelector ? { menuTriggerSelector: trigger.menuTriggerSelector } : {} ),
 		selector: trigger.selector,
 		tag: trigger.tag,
 		...( trigger.id ? { id: trigger.id } : {} ),

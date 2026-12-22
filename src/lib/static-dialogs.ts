@@ -129,30 +129,33 @@ document.addEventListener('click',activate);document.addEventListener('keydown',
 // of it. A click on an open trigger closes its panel and restores its focus.
 const SHARED_PANEL_RUNTIME = `(function(){document.addEventListener('click',function(event){var close=event.target.closest&&event.target.closest('[data-blocks-engine-capture-dialog-close]');if(!close)return;var id=close.getAttribute('data-blocks-engine-capture-dialog-close');var trigger=Array.prototype.find.call(document.querySelectorAll('[data-blocks-engine-capture-dialog-trigger][aria-expanded="true"]'),function(item){return item.getAttribute('aria-controls')===id;});if(!trigger)return;event.preventDefault();event.stopImmediatePropagation();trigger.click();},true);})();`;
 
-// The disclosure interpreter owns both toggles. A menu item disappears
-// when its menu closes, so Escape and focus return need the outer launcher.
+// The menu can replace its children when it closes. Keep the disclosure
+// binding outside that subtree, so resize and dismissal see a stable owner.
 const MENU_DIALOG_RUNTIME = `(function(){
 var active;
 function expanded(button){return button.getAttribute('aria-expanded')==='true';}
-function finish(){
-  var pair=active;active=null;
-  if(expanded(pair.item))pair.item.click();
-  pair.owner.focus();
+function restoreFocus(){
+  if(active&&!expanded(active.control)){
+    var owner=active.owner;active=null;owner.focus();
+  }
 }
+window.addEventListener('keydown',restoreFocus);
 window.addEventListener('click',function(event){
-  if(active&&!expanded(active.item)){finish();return;}
-  var item=event.target.closest&&event.target.closest('button[role="menuitem"][data-blocks-engine-capture-dialog-trigger]');
-  if(!item||!expanded(item))return;
-  var menu=item.closest('[data-blocks-engine-capture-dialog-panel]');
-  if(!menu)return;
+  restoreFocus();
+  var item=event.target.closest&&event.target.closest('button[role="menuitem"]');
+  var menu=item&&item.closest('[data-blocks-engine-capture-dialog-panel]');
+  if(!menu||!item.id)return;
   var owner=Array.prototype.find.call(document.querySelectorAll('[data-blocks-engine-capture-dialog-trigger]'),function(button){return button.getAttribute('aria-controls')===menu.id&&expanded(button);});
   if(!owner)return;
-  active={item:item,owner:owner};
+  var control=Array.prototype.find.call(document.querySelectorAll('span[data-blocks-engine-capture-menu-item][data-blocks-engine-capture-dialog-trigger]'),function(node){
+    var binding;try{binding=JSON.parse(node.getAttribute('data-blocks-engine-capture-menu-item'));}catch(error){return false;}
+    return binding&&binding.item===item.id&&Array.isArray(binding.menus)&&binding.menus.indexOf(menu.id)!==-1;
+  });
+  if(!control)return;
   owner.click();
+  active={owner:owner,control:control};
+  control.click();
 });
-document.addEventListener('keydown',function(event){
-  if(active&&event.key==='Escape'){event.preventDefault();event.stopImmediatePropagation();finish();}
-},true);
 })();`;
 
 /** A captured choice-group state the export can replay without a source runtime. */
@@ -268,7 +271,9 @@ export function wireCapturedDialogs(
 	// Resolve every trigger against the same pre-mutation tree. Inserting a
 	// panel and its close button can shift positional selectors used by later
 	// states in the same chrome landmark.
-	const capturedTriggers = captured.map( state => findTriggers( $, state.trigger ) );
+	const capturedTriggers = captured.map( state => state.trigger.menuTriggerSelector
+		? selectByCapturedSelector( $, state.trigger.menuTriggerSelector, undefined )
+		: findTriggers( $, state.trigger ) );
 	const capturedPanels = captured.map( state => selectByCapturedSelector( $, state.dialog?.selector, state.dialog?.tag )
 		.not( '[data-blocks-engine-capture-dialog-panel], [data-blocks-engine-capture-dialog-panel] *' ) );
 	const capturedRestingPanels = captured.map( ( _, index ) => {
@@ -286,22 +291,42 @@ export function wireCapturedDialogs(
 			return [ element, resting ];
 		} ) );
 	} );
-	for ( const [ index, state ] of captured.entries() ) {
+	// Bind launchers before their items, including alternate launchers of the same menu.
+	const ordered = [ ...captured.entries() ].sort( ( [ , a ], [ , b ] ) =>
+		Number( Boolean( a.trigger.menuTriggerSelector ) ) - Number( Boolean( b.trigger.menuTriggerSelector ) ) );
+	for ( const [ index, state ] of ordered ) {
 		const existingPanel = capturedPanels[ index ]!;
 		const restingPanels = capturedRestingPanels[ index ]!;
 		const canReuse = state.dialog?.presentation === 'dropdown' || state.dialog?.restingInline === true;
 		// An earlier exported panel contains a captured snapshot, not another
 		// instance of the observed source control whose ID it happens to copy.
-		// Only an observed menu transition can bind a control inside a snapshot.
-		const menuOwner = state.trigger.menuTrigger ? $( state.trigger.menuTrigger ) : $( [] );
-		const menuId = menuOwner.length === 1 && menuOwner.attr( 'data-blocks-engine-capture-dialog-trigger' );
-		const menu = menuId ? $( '[data-blocks-engine-capture-dialog-panel]' ).filter( ( _, node ) => node.attribs.id === menuId ) : $( [] );
-		const triggers = state.trigger.menuTrigger ? menu.find( state.trigger.selector ) : capturedTriggers[ index ]!
+		const triggers = capturedTriggers[ index ]!
 			.not( '[data-blocks-engine-capture-dialog-panel], [data-blocks-engine-capture-dialog-panel] *' );
-		if ( state.trigger.menuTrigger && ( menu.length !== 1 || triggers.length !== 1 ) ) continue;
+		const parent = state.trigger.menuTriggerSelector && captured.find( candidate =>
+			candidate.trigger.selector === state.trigger.menuTriggerSelector && candidate.dialog?.role === 'menu' );
+		if ( state.trigger.menuTriggerSelector && ( ! parent || ! triggers.length ) ) continue;
 		if ( !canReuse || ![ ...restingPanels.values() ].some( panel => panel.length === 1 ) ) removeCapturedDialog( $, state.dialog?.selector );
 		triggers.each( ( _, element ) => {
-			const trigger = $( element );
+			let trigger = $( element );
+			if ( parent ) {
+				const scope = trigger.closest( DEVICE_DOCUMENT ).get( 0 );
+				const menus = captured.flatMap( ( candidate, i ) => {
+					if ( candidate.dialog?.selector !== parent.dialog?.selector || candidate.dialog?.role !== 'menu' ) return [];
+					return capturedTriggers[ i ]!.toArray().flatMap( node => {
+						const owner = $( node );
+						const id = owner.attr( 'data-blocks-engine-capture-dialog-trigger' );
+						return id && owner.closest( DEVICE_DOCUMENT ).get( 0 ) === scope ? [ id ] : [];
+					} );
+				} );
+				if ( ! menus.length ) return;
+				// The shared interpreter uses a nonzero box to identify the active
+				// responsive document. This control never receives pointer or tab input.
+				const control = $( '<span aria-hidden="true" style="position:fixed;width:1px;height:1px;opacity:0;pointer-events:none"></span>' );
+				control.attr( 'data-blocks-engine-capture-menu-item', JSON.stringify( { item: state.trigger.id, menus } ) );
+				trigger.before( control );
+				trigger = control;
+				hasMenuDialog = true;
+			}
 			if (state.gallery) {
 				const width = trigger.closest('[data-blocks-engine-capture-gallery-capture-width]').attr('data-blocks-engine-capture-gallery-capture-width');
 				if (width && Number(width) !== state.gallery.inline.viewport?.width) return;
@@ -334,7 +359,7 @@ export function wireCapturedDialogs(
 				trigger.attr( 'aria-expanded', 'false' );
 				return;
 			}
-			const label = trigger.attr( 'aria-label' ) || normalizedText( trigger.text() );
+			const label = ( parent && state.trigger.label ) || trigger.attr( 'aria-label' ) || normalizedText( trigger.text() );
 			const dropdown = state.dialog?.presentation === 'dropdown';
 			const observed = resolveObservedAncestors( $, trigger, state.dialog?.ancestorState, dropdown );
 			if ( state.dialog?.ancestorState && !observed ) trigger.attr( 'data-blocks-engine-capture-dialog-ancestor-unverified', state.dialog.ancestorState.reason ?? 'portable-owner-mismatch' );
@@ -470,10 +495,6 @@ export function wireCapturedDialogs(
 			// A captured image lightbox is a viewport surface. Keeping it below a
 			// transformed slide would make fixed positioning and hit ownership local.
 			if (state.gallery) gallerySurface($, trigger).append(panel);
-			else if ( state.trigger.menuTrigger ) {
-				hasMenuDialog = true;
-				menu.after( panel );
-			}
 			else if ( reusePanel ) {
 				restingPanel.replaceWith( panel );
 				reusedPanels.set( restingPanel.get( 0 )!, panelId );
@@ -493,7 +514,7 @@ export function wireCapturedDialogs(
 			}
 			// The panel's own observed close control closes it here too. Opening
 			// replays the panel state, so that markup carries the binding as well.
-			const authoredClose = state.dialog?.closeControl && ! dropdown && ! state.gallery
+			const authoredClose = state.dialog?.closeControl && ( parent || ! dropdown ) && ! state.gallery
 				? markAuthoredClose( $, reusePanel || sourcePlaced ? panel : panel.children().first(), state.dialog.closeControl, panelId )
 				: false;
 			if ( authoredClose ) {
@@ -507,7 +528,7 @@ export function wireCapturedDialogs(
 					trigger.attr( 'data-blocks-engine-capture-dialog-panel-state', JSON.stringify( { ...replayState, html: container.html() ?? '' } ) );
 				}
 			}
-			if ( ! dropdown && !state.gallery && ! authoredClose ) {
+			if ( ( parent || ! dropdown ) && !state.gallery && ! authoredClose ) {
 				const close = $( '<button type="button" class="data-blocks-engine-capture-generated-close" hidden>Close</button>' );
 				close.attr( 'data-blocks-engine-capture-dialog-close', panelId );
 				close.attr( 'aria-label', label ? `Close ${ label }` : 'Close' );
@@ -515,13 +536,9 @@ export function wireCapturedDialogs(
 			}
 			wired++;
 		} );
-		const replay = menuOwner.attr( 'data-blocks-engine-capture-dialog-panel-state' );
-		if ( replay && menu.length === 1 ) {
-			menuOwner.attr( 'data-blocks-engine-capture-dialog-panel-state', JSON.stringify( { ...JSON.parse( replay ), html: menu.html() } ) );
-		}
 	}
 	let fragmentLinks = 0;
-	for ( const [ index, state ] of captured.entries() ) fragmentLinks += wireDialogFragmentLinks( $, state, capturedTriggers[ index ]! );
+	for ( const [ index, state ] of captured.entries() ) if ( ! state.trigger.menuTriggerSelector ) fragmentLinks += wireDialogFragmentLinks( $, state, capturedTriggers[ index ]! );
 	if ( ( fragmentLinks > 0 || hasMenuDialog ) && $( 'script[data-blocks-engine-capture-shared-panel-runtime]' ).length === 0 )
 		$( 'head' ).append( `<script data-blocks-engine-capture-shared-panel-runtime="true">${ fragmentLinks ? SHARED_PANEL_RUNTIME : '' }${ hasMenuDialog ? MENU_DIALOG_RUNTIME : '' }</script>` );
 	if ( listboxes > 0 && $( 'script[data-blocks-engine-capture-listbox-runtime]' ).length === 0 )
