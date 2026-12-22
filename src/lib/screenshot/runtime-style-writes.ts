@@ -29,7 +29,7 @@ export interface RuntimeStyleWrites {
 	written( element: Element ): boolean;
 	/** Script registered something that can react to a viewport change. */
 	viewportReactive(): boolean;
-	/** Distinct inline transforms written without an intervening viewport resize or scroll. */
+	/** Distinct inline transforms written after layout settled, without an intervening viewport resize or scroll. */
 	movingTransform( element: Element ): boolean;
 	/** Drain and begin/end style-mutation evidence for a height-only probe. */
 	heightProbe( active: boolean ): Element[];
@@ -46,7 +46,13 @@ export function observeRuntimeStyleWrites(): void {
 	const styled = new WeakSet< Node >();
 	const inserted = new WeakSet< Node >();
 	const movingTransforms = new WeakSet< Element >();
-	let transforms = new WeakMap< Element, string >();
+	let transforms = new WeakMap< Element, { value: string; settled: boolean } >();
+	// First writes whose layout has not settled yet, awaiting a timer.
+	let settling: Array< { settled: boolean } > = [];
+	// Native timer: sources and later capture trackers may replace the global.
+	const later = window.setTimeout.bind( window );
+	/** How long a relayout may keep correcting an element after its first write. */
+	const layoutSettleMs = 100;
 	let transformWidth = innerWidth;
 	let transformHeight = innerHeight;
 	let transformScrollX = scrollX;
@@ -62,13 +68,26 @@ export function observeRuntimeStyleWrites(): void {
 	window.addEventListener( 'resize', () => {
 		loadSheets ??= [ ...document.querySelectorAll( 'style' ) ].map( style => [ style, style.textContent ?? '' ] );
 	}, { once: true } );
+	// A timer, not a timestamp: passes in one task or frame stay one layout
+	// however long a busy main thread takes to run them.
+	const settle = () => {
+		if ( ! settling.length ) return;
+		const written = settling;
+		settling = [];
+		later( () => {
+			record( observer.takeRecords() );
+			for ( let index = 0; index < written.length; index++ ) written[ index ]!.settled = true;
+		}, layoutSettleMs );
+	};
 	const record = ( mutations: MutationRecord[] ) => {
 		// Start a new observation window on resize, before its delayed handlers
-		// write geometry. The first write is layout; another distinct transform
-		// at this same viewport is motion, not a width sample. A scroll-linked
-		// transform (parallax) is a function of the scroll offset, so capture's
-		// own lazy-load sweep starts a new window too: only a rewrite at the same
-		// viewport and offset is time-driven motion.
+		// write geometry. The first write is layout, and so are the corrections
+		// a multi-pass layout makes right after it (place, measure, place again);
+		// a distinct transform at this same viewport once that has settled is
+		// motion, not a width sample. A scroll-linked transform (parallax) is a
+		// function of the scroll offset, so capture's own lazy-load sweep starts a
+		// new window too: only a rewrite at the same viewport and offset is
+		// time-driven motion.
 		if ( innerWidth !== transformWidth || innerHeight !== transformHeight ||
 			scrollX !== transformScrollX || scrollY !== transformScrollY ) {
 			transforms = new WeakMap();
@@ -93,14 +112,21 @@ export function observeRuntimeStyleWrites(): void {
 					declaration.cssText = mutation.oldValue ?? '';
 					if ( declaration.transform !== value ) {
 						const previous = transforms.get( mutation.target );
-						if ( previous !== undefined && previous !== value ) movingTransforms.add( mutation.target );
-						transforms.set( mutation.target, value );
+						if ( previous ) {
+							if ( previous.settled && previous.value !== value ) movingTransforms.add( mutation.target );
+							previous.value = value;
+						} else {
+							const written = { value, settled: false };
+							transforms.set( mutation.target, written );
+							settling.push( written );
+						}
 					}
 				}
 				if ( mutation.target instanceof Element ) heightProbe?.add( mutation.target );
 			}
 			else if ( ready ) mutation.addedNodes.forEach( node => inserted.add( node ) );
 		}
+		settle();
 	};
 	const observer = new MutationObserver( record );
 	observer.observe( document, { subtree: true, childList: true, attributes: true, attributeFilter: [ 'style' ], attributeOldValue: true } );
