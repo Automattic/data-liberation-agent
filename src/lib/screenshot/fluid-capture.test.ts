@@ -310,7 +310,7 @@ describe( 'learnAndApplyFluidGeometry', () => {
 			// later round bisects the intervals some series leaves unexplained:
 			// the tablet-band switches and the font-size clamp past 1440. Only
 			// 1280 sits inside straight runs of every series and is skipped.
-			const LADDER_ORDER = [ 390, 768, 1920, 600, 1024, 1440, 320, 360, 414, 767, 900, 1536, 801, 1200, 1840, 783, 775, 791, 769, 799, 800 ];
+			const LADDER_ORDER = [ 390, 768, 1920, 600, 1024, 1440, 320, 360, 414, 500, 900, 1536, 801, 1200, 1840, 783, 775, 791, 769, 799, 800 ];
 			expect( widths ).toEqual( LADDER_ORDER );
 			expect( result.sampledWidths ).toEqual( [ ...LADDER_ORDER ].sort( ( a, b ) => a - b ) );
 			expect( measurements ).toHaveLength( LADDER_ORDER.length );
@@ -1595,7 +1595,7 @@ describe( 'learnAndApplyFluidGeometry', () => {
 	describe( 'width band', () => {
 		it( 'clamps the ladder to a band that holds the capture width, adding its edges', () => {
 			expect( bandedWidths( DEFAULT_SWEEP_WIDTHS, sweepBand( { max: 479 }, 390 ) ) ).toEqual( [ 320, 360, 390, 414, 479 ] );
-			expect( bandedWidths( DEFAULT_SWEEP_WIDTHS, sweepBand( { min: 480, max: 529 }, 504 ) ) ).toEqual( [ 480, 529 ] );
+			expect( bandedWidths( DEFAULT_SWEEP_WIDTHS, sweepBand( { min: 480, max: 529 }, 504 ) ) ).toEqual( [ 480, 500, 529 ] );
 			expect( bandedWidths( DEFAULT_SWEEP_WIDTHS, sweepBand( { min: 1280 }, 1440 ) ) ).toEqual( [ 1280, 1366, 1440, 1536, 1840, 1920 ] );
 		} );
 		it( 'keeps the full ladder without a usable band', () => {
@@ -1635,8 +1635,8 @@ describe( 'learnAndApplyFluidGeometry', () => {
 			expect( refinementWidths( [ sampled( width => Math.min( 1000, width * 0.6 ) ) ], coarse ) ).toEqual( [ 1536 ] );
 			// Separate changes refine in the same round; an interval beside one being
 			// refined waits, since that sample may give it a straight window.
-			expect( refinementWidths( [ sampled( width => width < 768 ? width : width >= 1440 ? 500 : 400 ) ], coarse ) ).toEqual( [ 414, 900, 1536 ] );
-			expect( refinementWidths( [ sampled( width => width < 768 ? width : width >= 1440 ? 500 : 400 ), sampled( width => width >= 900 ? 600 : 300 ) ], coarse ) ).toEqual( [ 414, 900, 1536 ] );
+			expect( refinementWidths( [ sampled( width => width < 768 ? width : width >= 1440 ? 500 : 400 ) ], coarse ) ).toEqual( [ 500, 900, 1536 ] );
+			expect( refinementWidths( [ sampled( width => width < 768 ? width : width >= 1440 ? 500 : 400 ), sampled( width => width >= 900 ? 600 : 300 ) ], coarse ) ).toEqual( [ 500, 900, 1536 ] );
 		} );
 		it( 'samples between large phones and 600 only when a series changes course there', () => {
 			const widths = [ 320, 360, 390, 414, 600, 768, 1024, 1440, 1920 ];
@@ -1670,8 +1670,8 @@ describe( 'learnAndApplyFluidGeometry', () => {
 				'no relationship': sweep( width => Math.round( 400000 / width ) ),
 			} ).toEqual( {
 				proportional: 6, affine: 6, 'mobile switch': 8, 'tablet-only regime': 15, 'desktop switch': 7,
-				'capped in the tablet gap': 7, 'capped on the desktop': 7, 'floored and capped': 8,
-				'switch inside the tablet band': 10, 'no relationship': 16,
+				'capped in the tablet gap': 7, 'capped on the desktop': 7, 'floored and capped': 9,
+				'switch inside the tablet band': 10, 'no relationship': 17,
 			} );
 		} );
 		it( 'explains a varying value\'s container too, never a perpetual mover', () => {
