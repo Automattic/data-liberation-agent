@@ -120,6 +120,12 @@ const CHECK_BLOCKED_RESOURCES = new Set( [ 'image', 'media', 'font' ] );
 const CHECK_LOAD_WAIT_MS = 2_000;
 /** Extra wait before a differing route is read a second time. */
 const CHECK_RECHECK_MS = 1_500;
+/**
+ * Bounds for reading a rendering the switch probe classifies. Widgets a runtime
+ * mounts after `load` arrive seconds apart, so a rendering counts as finished
+ * once it held still for `quietMs`; one that keeps changing is read at `timeoutMs`.
+ */
+const SWITCH_SETTLE = { pollMs: 500, quietMs: 4_000, timeoutMs: 10_000 };
 
 /**
  * Load one identity of a route for a desktop/phone comparison and read its
@@ -298,6 +304,25 @@ export async function checkRouteDeviceMode( args: DeviceComparisonArgs ): Promis
 }
 
 
+/**
+ * What a loaded page renders once late widgets have mounted. `done` ends the
+ * wait early: a rendering already recognised needs no more time.
+ */
+async function finishedRendering( page: Page, done: ( rendering: SwitchRendering ) => boolean = () => false ): Promise< SwitchRendering > {
+	const read = async (): Promise< SwitchRendering > => {
+		const { paths, classTokens } = await withEvaluateTimeout( renderedElementStructure( page ), 10_000 );
+		return { paths, classTokens, bodyClasses: await withEvaluateTimeout( renderedBodyClasses( page ), 10_000 ) };
+	};
+	const startedAt = Date.now();
+	let rendering = await read(), changedAt = Date.now();
+	while ( ! done( rendering ) && Date.now() - changedAt < SWITCH_SETTLE.quietMs && Date.now() - startedAt < SWITCH_SETTLE.timeoutMs ) {
+		await new Promise( resolve => setTimeout( resolve, SWITCH_SETTLE.pollMs ) );
+		const next = await read();
+		if ( JSON.stringify( next ) !== JSON.stringify( rendering ) ) { rendering = next; changedAt = Date.now(); }
+	}
+	return rendering;
+}
+
 /** Stylesheet switch boundaries plus both capture-width renderings they are classified against. */
 interface SwitchCandidates { widths: number[]; desktop: SwitchRendering; phone: SwitchRendering }
 
@@ -358,7 +383,14 @@ async function renderedRouteDeviceMode( args: DeviceComparisonArgs, onSwitchCand
 		}
 		const decided = decideRouteMode( { serverHtml: compared.serverHtml, structure, renderedDocuments, runtimeStyles, bodyClasses: differs() ? bodyClasses : undefined } );
 		checkTimings.equivalence += Date.now() - finalEquivalenceStartedAt;
-		if ( decided.mode === 'dual' && compared.serverHtml !== 'different' ) onSwitchCandidates?.( { widths: await withEvaluateTimeout( stylesheetSwitchBoundaries( compared.desktop.page ), 10_000 ).catch( orElse( [] ) ), desktop: desktopRendered, phone: phoneRendered } );
+		if ( onSwitchCandidates && decided.mode === 'dual' && compared.serverHtml !== 'different' ) {
+			const widths = await withEvaluateTimeout( stylesheetSwitchBoundaries( compared.desktop.page ), 10_000 ).catch( orElse( [] ) );
+			// The probe compares every width with these two, so they are read finished.
+			const [ desktop, phone ] = widths.length
+				? await Promise.all( [ finishedRendering( compared.desktop.page ).catch( orElse( desktopRendered ) ), finishedRendering( compared.phone.page ).catch( orElse( phoneRendered ) ) ] )
+				: [ desktopRendered, phoneRendered ];
+			onSwitchCandidates( { widths, desktop, phone } );
+		}
 		const identityConfirmed = rechecked && decided.mode === 'dual' && ( bodyClasses.desktopOnly.length > 0 || bodyClasses.phoneOnly.length > 0 );
 		return { ...decided, inlineRuntimeHash: compared.desktop.html === undefined ? undefined : inlineRuntimeHash( compared.desktop.html, compared.url ), serverHtml: compared.serverHtml, externalScripts: compared.desktop.html === undefined ? undefined : externalScriptSources( compared.desktop.html, compared.url ), structure, ...( rechecked ? { rechecked } : {} ), ...( identityConfirmed ? { identityConfirmed } : {} ), checkMs: Date.now() - startedAt, checkTimings };
 	} catch ( error ) {
@@ -388,7 +420,9 @@ async function probeSwitchWidth( args: DeviceComparisonArgs, serverHtml: 'identi
 		try {
 			// Probe loads must not replace the capture-width identity headers.
 			const loaded = await loadForComparison( { ...args, identityHeaders: undefined }, { ...args.phone, viewport: { ...phone, width } }, 'mobile', 'check', contexts );
-			const rendering: SwitchRendering = { paths: loaded.paths, bodyClasses: loaded.bodyClasses, classTokens: loaded.classTokens };
+			// Half-mounted widgets match neither document; only a finished
+			// rendering that matches neither is a middle layout.
+			const rendering = await finishedRendering( loaded.page, read => identity.classify( read ) !== 'other' );
 			return { rendered: identity.classify( rendering ), rendering };
 		} finally {
 			await Promise.all( contexts.map( context => context.close().catch( orElse( undefined ) ) ) );
