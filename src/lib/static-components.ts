@@ -5,6 +5,11 @@ import { applyWidthClasses } from './screenshot/initial-document.js';
 
 function safeStateHtml(html: string): string {
 	const $ = cheerio.load(html);
+	sanitizeState($);
+	return $.html();
+}
+
+function sanitizeState($: cheerio.CheerioAPI): void {
 	$('script,iframe,object,embed,base').remove();
 	$<Element, string>('*').each((_index, node) => {
 		// Captured states come from the live DOM, before initial-document projection.
@@ -13,7 +18,6 @@ function safeStateHtml(html: string): string {
 			if (/^on/i.test(name) || name === 'srcdoc' || /^(?:href|src|action|formaction)$/i.test(name) && /^\s*(?:javascript|vbscript|data:text\/html):/i.test(value)) $(node).removeAttr(name);
 		}
 	});
-	return $.html();
 }
 
 function observedCollectionControls(component: CapturedComponent, collection: NonNullable<CapturedComponent['collection']>): Set<string> {
@@ -92,10 +96,12 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 			if (!root.length) continue;
 			root.empty();
 			for (const member of component.collection.members) {
-				const parsed = cheerio.load(safeStateHtml(member.html));
-				const item = parsed('body').children().first();
+				// Document parsing discards standalone table rows and cells.
+				const parsed = cheerio.load(member.html, {}, false);
+				sanitizeState(parsed);
+				const item = parsed.root().children().first();
 				item.removeAttr('hidden');
-				root.append(item.toString());
+				root.append(item);
 			}
 			for (const selector of component.collection.controls) {
 				if (!observedControls.has(selector)) continue;
