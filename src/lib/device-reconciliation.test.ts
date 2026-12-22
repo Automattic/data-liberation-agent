@@ -140,6 +140,26 @@ describe( 'device component reconciliation', () => {
 		expect( $( '#content' ) ).toHaveLength( 1 );
 	} );
 
+	it( 'ships only the component a device moves to another shared column twice', () => {
+		const row = ( left: string, right: string ) => document( `<div id="left"><p id="question">Question</p>${ left }</div><div id="right">${ right }<img id="photo" alt="Photo"></div>` );
+		const heading = '<h2 id="heading">Discover</h2>';
+		const result = reconcileDeviceDocuments( { desktop: row( '', heading ), tablet: row( heading, '' ) }, selection, () => 'h2{margin:0}' );
+		expect( result.evidence.devices.tablet ).toMatchObject( { outcome: 'collapsed-identity-subset', divergedComponents: 1 } );
+		const $ = cheerio.load( result.body );
+		expect( $( '#content, #question, #photo' ) ).toHaveLength( 3 );
+		expect( $( 'h2' ).toArray().map( node => [ $( node ).parent().attr( 'id' ), $( node ).attr( 'data-blocks-engine-capture-device-only' ) ?? 'hidden:' + $( node ).attr( 'data-blocks-engine-capture-device-hide' ) ] ) )
+			.toEqual( [ [ 'left', 'tablet' ], [ 'right', 'hidden:tablet' ] ] );
+	} );
+
+	it.each( [
+		[ 'leaves', '<div id="a"><p id="b">B</p></div><div id="c"></div><div id="d"></div>', '<div id="c"><div id="a"></div></div><div id="d"><p id="b">B</p></div>' ],
+		[ 'enters', '<div id="a"></div><div id="c"></div><p id="b">B</p>', '<div id="c"><div id="a"><p id="b">B</p></div></div>' ],
+		[ 'swaps with', '<div id="a"><p>A</p><div id="b"><p>B</p></div></div>', '<div id="b"><p>B</p><div id="a"><p>A</p></div></div>' ],
+	] )( 'keeps both documents when a component %s another moved component', ( _case, desktop, tablet ) => {
+		const result = reconcileDeviceDocuments( { desktop: document( desktop ), tablet: document( tablet ) }, selection, () => 'p{margin:0}' );
+		expect( result.evidence.devices.tablet ).toEqual( { outcome: 'dual-structural', reason: 'Divergent component anchor identity or placement cannot be preserved' } );
+	} );
+
 	it.each( [ 'style', 'link', 'meta', 'noscript', 'template' ] )( 'keeps the default %s subtree without splitting a component', tag => {
 		const subtree = ( device: string ) => tag === 'link' || tag === 'meta'
 			? `<${ tag } id="metadata" class="${ device }">`

@@ -43,6 +43,9 @@ export function offsetSegments( samples: readonly GeometrySample[] ): FluidModel
 	return learnSegmentedFluidModel( samples, { holdUnfitted: true, holdNarrowForBoundedAffine: true } )?.segments ?? null;
 }
 
+/** One fitted declaration as a runtime wrote it at a sampled width; `authored` when the source's own rules give the same value. */
+interface FittedValue { value: string; authored: boolean }
+
 /** Remember every source stylesheet's text at the capture width, before any resize. */
 export async function bindRuntimeSheets( page: Page ): Promise< void > {
 	await page.evaluate( ( { key } ) => {
@@ -52,7 +55,7 @@ export async function bindRuntimeSheets( page: Page ): Promise< void > {
 			const style = styles[ index ]!;
 			if ( ! style.getAttributeNames().some( name => name.startsWith( 'data-blocks-engine-capture-' ) ) ) baselines.set( style, style.textContent ?? '' );
 		}
-		( window as unknown as Record< string, unknown > )[ key ] = { baselines, widths: [] as Array< Map< Element, Record< string, string[] > > > };
+		( window as unknown as Record< string, unknown > )[ key ] = { baselines, widths: [] as Array< Map< Element, Record< string, string[] > > >, fitted: [] as Array< Map< Element, Record< string, FittedValue[] > > >, captureWidth: innerWidth, shrunk: new Map< Element, Record< string, FittedValue[] > >() };
 	}, { key: STATE_KEY } );
 }
 
@@ -66,9 +69,29 @@ export async function runtimeSheetsObserved( page: Page ): Promise< boolean > {
 }
 
 export async function observeRuntimeSheets( page: Page ): Promise< void > {
-	await page.evaluate( ( { key, properties } ) => {
-		const state = ( window as unknown as Record< string, { baselines: Map< Element, string >; widths: Array< Map< Element, Record< string, string[] > > > } | undefined > )[ key ];
+	await page.evaluate( ( { key, properties, fittedProperties } ) => {
+		const state = ( window as unknown as Record< string, { baselines: Map< Element, string >; widths: Array< Map< Element, Record< string, string[] > > >; fitted: Array< Map< Element, Record< string, FittedValue[] > > >; captureWidth: number; shrunk: Map< Element, Record< string, FittedValue[] > > } | undefined > )[ key ];
 		if ( ! state ) return;
+		const fittedValues = ( style: HTMLStyleElement ) => {
+			const values: Record< string, FittedValue[] > = {};
+			for ( const rule of style.sheet?.cssRules ?? [] ) {
+				if ( ! ( rule instanceof CSSStyleRule ) ) continue;
+				for ( const property of fittedProperties ) {
+					const value = rule.style.getPropertyValue( property );
+					if ( ! value ) continue;
+					let targets: Element[];
+					try { targets = [ ...document.querySelectorAll( rule.selectorText ) ]; } catch { continue; }
+					const text = rule.style.cssText;
+					const before = targets.map( target => getComputedStyle( target ).getPropertyValue( property ) );
+					rule.style.removeProperty( property );
+					const authored = targets.every( ( target, at ) => getComputedStyle( target ).getPropertyValue( property ) === before[ at ] );
+					rule.style.cssText = text;
+					( values[ `${ rule.selectorText }\n${ property }` ] ??= [] ).push( { value, authored } );
+				}
+			}
+			return values;
+		};
+		const fitted = new Map< Element, Record< string, FittedValue[] > >();
 		const changed = new Map< Element, Record< string, string[] > >();
 		for ( const [ style, baseline ] of state.baselines ) {
 			if ( ! style.isConnected || style.textContent === baseline ) continue;
@@ -85,19 +108,27 @@ export async function observeRuntimeSheets( page: Page ): Promise< void > {
 				}
 			}
 			changed.set( style, values );
+			fitted.set( style, fittedValues( style as HTMLStyleElement ) );
 		}
 		state.widths.push( changed );
-	}, { key: STATE_KEY, properties: OFFSET_PROPERTIES } );
+		state.fitted.push( fitted );
+		// Back at the capture width with its capture-width text: what each
+		// rewritten sheet's size is there follows from the width alone.
+		if ( innerWidth === state.captureWidth ) {
+			for ( const style of new Set( state.widths.flatMap( width => [ ...width.keys() ] ) ) ) {
+				if ( style.isConnected && ! changed.has( style ) ) state.shrunk.set( style, fittedValues( style as HTMLStyleElement ) );
+			}
+		}
+	}, { key: STATE_KEY, properties: OFFSET_PROPERTIES, fittedProperties: FITTED_PROPERTIES } );
 }
 
 /** Per volatile source sheet, its declared offsets at each sampled width (in sample order). */
 type RecordedSheets = Array< { owner: number; values: Array< Record< string, string[] > | null > } >;
 
-/** Read the recorded sweep; `consume` also releases the page-side state. */
-function recordedSheets( page: Page, consume: boolean ): Promise< RecordedSheets > {
-	return page.evaluate( ( { key, properties, consume } ) => {
+/** Read the recorded sweep. */
+function recordedSheets( page: Page ): Promise< RecordedSheets > {
+	return page.evaluate( ( { key, properties } ) => {
 		const state = ( window as unknown as Record< string, { baselines: Map< Element, string >; widths: Array< Map< Element, Record< string, string[] > > > } | undefined > )[ key ];
-		if ( consume ) delete ( window as unknown as Record< string, unknown > )[ key ];
 		if ( ! state ) return [];
 		const owners: Array< { owner: number; values: Array< Record< string, string[] > | null > } > = [];
 		const volatile = new Set< Element >();
@@ -125,7 +156,7 @@ function recordedSheets( page: Page, consume: boolean ): Promise< RecordedSheets
 			owners.push( { owner, values: state.widths.map( width => width.get( style ) ?? baseline ) } );
 		}
 		return owners;
-	}, { key: STATE_KEY, properties: OFFSET_PROPERTIES, consume } );
+	}, { key: STATE_KEY, properties: OFFSET_PROPERTIES } );
 }
 
 /** Every learnable offset of a recorded sheet, with the widths where it held one pixel declaration. */
@@ -153,7 +184,30 @@ function* sheetSeries( recorded: RecordedSheets, widths: readonly number[] ): Ge
  * the offset held no single pixel declaration is absent from its series.
  */
 export async function runtimeSheetSeries( page: Page, widths: readonly number[] ): Promise< GeometrySample[][] > {
-	return [ ...sheetSeries( await recordedSheets( page, false ), widths ) ].map( series => series.samples );
+	return [ ...[ ...sheetSeries( await recordedSheets( page ), widths ) ].map( series => series.samples ), ...await fittedSeries( page, widths ) ];
+}
+
+/**
+ * Each fitted size that shrank the text at the capture width, per sampled
+ * width: the size where the runtime shrank the text, 0 where it wrote the
+ * authored one, so sampling locates where shrinking starts and ends.
+ */
+function fittedSeries( page: Page, widths: readonly number[] ): Promise< GeometrySample[][] > {
+	return page.evaluate( ( { key, widths } ) => {
+		const state = ( window as unknown as Record< string, { fitted: Array< Map< Element, Record< string, FittedValue[] > > >; shrunk: Map< Element, Record< string, FittedValue[] > > } | undefined > )[ key ];
+		const series: Array< Array< { viewport: number; value: number } > > = [];
+		for ( const [ style, values ] of state?.shrunk ?? [] ) {
+			for ( const [ id, declared ] of Object.entries( values ) ) {
+				if ( declared.length !== 1 || declared[ 0 ]!.authored ) continue;
+				series.push( widths.map( ( viewport, index ) => {
+					const sheet = state!.fitted[ index ]?.get( style );
+					const held = sheet ? sheet[ id ]?.[ 0 ] : declared[ 0 ];
+					return { viewport, value: ! held || held.authored ? 0 : Number.parseFloat( held.value ) || 0 };
+				} ) );
+			}
+		}
+		return series;
+	}, { key: STATE_KEY, widths: [ ...widths ] } );
 }
 
 /**
@@ -165,8 +219,9 @@ export async function runtimeSheetSeries( page: Page, widths: readonly number[] 
 export async function applyRuntimeSheetRules( page: Page, widths: readonly number[], ladder: readonly number[] = widths ): Promise< { applied: number; unmodelled: number; pruned: number } > {
 	const byOwner = new Map< number, RuntimeSheetRule[] >();
 	let unmodelled = 0;
-	const recorded = await recordedSheets( page, true );
-	const pruned = await pruneFittedDeclarations( page, recorded.map( sheet => sheet.owner ) );
+	const recorded = await recordedSheets( page );
+	const pruned = await pruneFittedDeclarations( page, recorded.map( sheet => sheet.owner ), widths );
+	await page.evaluate( key => { delete ( window as unknown as Record< string, unknown > )[ key ]; }, STATE_KEY );
 	for ( const { owner, selector, property, samples: observed } of sheetSeries( recorded, widths ) ) {
 		// Every width must observe exactly one pixel declaration; anything
 		// else is not one relationship the copy can reproduce.
@@ -221,16 +276,47 @@ export async function applyRuntimeSheetRules( page: Page, widths: readonly numbe
  * sheet, often `!important`. Frozen, that declaration overrides the source's own
  * responsive rules at every other width. When removing it leaves every target's
  * computed value unchanged at the capture width, it carries nothing the copy
- * needs; a declaration that differs (text actually shrunk to fit) stays frozen.
+ * needs. One that differs (text actually shrunk to fit) is kept at the sampled
+ * widths where the runtime shrank the text, each run of equal values reaching
+ * to the next sampled width; where the runtime wrote the authored value, the
+ * source's own rules apply. A runtime that does not return to its capture-width
+ * text when the sweep revisits that width depends on the widths before it (it
+ * only ever shrinks), so its other sizes prove nothing and the one it had at
+ * the capture width stays.
  *
  * The live page is left as the runtime drew it. Each pruned sheet is recorded
  * as a marker the initial-document projection uses to replace that sheet's
  * capture-width text.
  */
-async function pruneFittedDeclarations( page: Page, owners: readonly number[] ): Promise< number > {
+async function pruneFittedDeclarations( page: Page, owners: readonly number[], widths: readonly number[] ): Promise< number > {
 	if ( ! owners.length ) return 0;
-	return page.evaluate( ( { owners, properties, attribute } ) => {
+	return page.evaluate( ( { owners, properties, attribute, key, widths } ) => {
 		const styles = [ ...document.querySelectorAll( 'style' ) ];
+		const state = ( window as unknown as Record< string, { fitted: Array< Map< Element, Record< string, FittedValue[] > > >; shrunk: Map< Element, Record< string, FittedValue[] > > } | undefined > )[ key ];
+		const ascending = widths.map( ( width, index ) => ( { width, sheets: state?.fitted[ index ] } ) ).sort( ( a, b ) => a.width - b.width );
+		/** The rule's value in width-scoped rules, or null when the sweep gives no reason to scope it. */
+		const scoped = ( style: Element, selector: string, property: string, value: string, priority: string ): string[] | null => {
+			if ( state?.shrunk.get( style )?.[ `${ selector }\n${ property }` ]?.length !== 1 ) return null;
+			const values: Array< string | null > = [];
+			for ( const { sheets } of ascending ) {
+				const sheet = sheets?.get( style );
+				// An unchanged sheet still holds the capture-width value.
+				if ( ! sheet ) { values.push( value ); continue; }
+				const declared = sheet[ `${ selector }\n${ property }` ] ?? [];
+				if ( declared.length > 1 ) return null;
+				values.push( declared[ 0 ] && ! declared[ 0 ].authored ? declared[ 0 ].value : null );
+			}
+			if ( values.every( held => held === value ) ) return null;
+			const rules: string[] = [];
+			for ( let start = 0; start < values.length; ) {
+				let end = start + 1;
+				while ( end < values.length && values[ end ] === values[ start ] ) end++;
+				const bounds = [ ...( start > 0 ? [ `(min-width:${ ascending[ start ]!.width }px)` ] : [] ), ...( end < values.length ? [ `(max-width:${ ascending[ end ]!.width - 0.02 }px)` ] : [] ) ];
+				if ( values[ start ] !== null ) rules.push( `@media ${ bounds.join( ' and ' ) }{${ selector }{${ property }:${ values[ start ] }${ priority ? ' !important' : '' }}}` );
+				start = end;
+			}
+			return rules;
+		};
 		let count = 0;
 		for ( const owner of owners ) {
 			const style = styles[ owner ];
@@ -240,6 +326,7 @@ async function pruneFittedDeclarations( page: Page, owners: readonly number[] ):
 			for ( const rule of style.sheet.cssRules ) {
 				if ( ! ( rule instanceof CSSStyleRule ) ) { pruned.push( rule.cssText ); continue; }
 				const copy = rule.style.cssText;
+				const kept: string[] = [];
 				for ( const property of properties ) {
 					const value = rule.style.getPropertyValue( property );
 					if ( ! value ) continue;
@@ -249,10 +336,12 @@ async function pruneFittedDeclarations( page: Page, owners: readonly number[] ):
 					const priority = rule.style.getPropertyPriority( property );
 					const before = targets.map( target => getComputedStyle( target ).getPropertyValue( property ) );
 					rule.style.removeProperty( property );
-					if ( targets.every( ( target, index ) => getComputedStyle( target ).getPropertyValue( property ) === before[ index ] ) ) removed++;
+					if ( targets.every( ( target, index ) => getComputedStyle( target ).getPropertyValue( property ) === before[ index ] ) ) { removed++; continue; }
+					const rules = scoped( style, rule.selectorText, property, value, priority );
+					if ( rules ) { removed++; kept.push( ...rules ); }
 					else rule.style.setProperty( property, value, priority );
 				}
-				pruned.push( rule.cssText );
+				pruned.push( rule.cssText, ...kept );
 				rule.style.cssText = copy;
 			}
 			if ( ! removed ) continue;
@@ -264,5 +353,5 @@ async function pruneFittedDeclarations( page: Page, owners: readonly number[] ):
 			document.head.appendChild( marker );
 		}
 		return count;
-	}, { owners, properties: FITTED_PROPERTIES, attribute: RUNTIME_SHEET_PRUNED_ATTRIBUTE } );
+	}, { owners, properties: FITTED_PROPERTIES, attribute: RUNTIME_SHEET_PRUNED_ATTRIBUTE, key: STATE_KEY, widths: [ ...widths ] } );
 }

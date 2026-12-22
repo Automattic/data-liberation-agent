@@ -3,10 +3,46 @@ import { chromium } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { observePage } from './check.js';
+import { checkImageGeometry, checkLayoutGeometry } from './rendered-contract-checks.js';
 import { scoreViewport } from './score.js';
 
 const skipped = Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() );
 describe.skipIf( skipped )( 'image visibility', () => {
+	it( 'ignores transparent copies but still reports a changed crop on the painted image', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 390, height: 900 } } );
+		const asset = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='274' height='212'%3E%3Crect width='274' height='212'/%3E%3C/svg%3E";
+		const observe = () => observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
+		await page.setContent( `<div style="height:198px;overflow:hidden"><img src="${ asset }"></div>` );
+		const source = await observe();
+		await page.setContent( `<img src="${ asset }" width="288" height="212" style="position:absolute;opacity:0">
+			<div style="display:contents;opacity:0"><img src="${ asset }" style="opacity:.5"></div>
+			<div style="opacity:0"><img src="${ asset }" width="300"></div>` );
+		const copy = await observe();
+		expect( copy.images.map( image => image.width ) ).toEqual( [ 288, 274, 300 ] );
+		expect( copy.widestImage ).toBe( 274 );
+		expect( checkImageGeometry( source, copy ).failures?.[ 0 ] ).toContain( 'source 274x198 at (8,8), copy 274x212 at (8,8)' );
+	} );
+	it( 'counts parked slides as missing even when the visible slide survives', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 390, height: 900 } } );
+		const slide = ( color: string ) => `<img width="240" height="120" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='240' height='120' fill='${ color }'/%3E%3C/svg%3E">`;
+		const observe = () => observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
+		await page.setContent( `${ slide( 'red' ) }<div style="opacity:0">${ slide( 'blue' ) }${ slide( 'green' ) }</div>` );
+		const source = await observe();
+		await page.setContent( slide( 'red' ) );
+		expect( scoreViewport( source, await observe() ).failures[ 0 ] ).toContain( 'images 2 of 3 missing' );
+	} );
+	it( 'compares an older frozen width against the same layout including transparent artwork', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 390, height: 900 } } );
+		await page.setContent( `<svg width="160" height="90"><rect width="160" height="90"/></svg>
+			<svg width="320" height="90" style="opacity:0"><rect width="320" height="90"/></svg>
+			<div style="width:280px;height:90px;opacity:0;background:url(data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=)"></div>` );
+		const copy = await observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
+		const legacy = { ...copy, widestImage: 320, layoutWidestImage: undefined,
+			backgrounds: copy.backgrounds?.map( ( { x, y, width, height } ) => ( { x, y, width, height } ) ) };
+		expect( copy.widestImage ).toBe( 160 );
+		expect( scoreViewport( legacy, copy ).failures ).toEqual( [] );
+		expect( checkLayoutGeometry( legacy, copy ).failures ?? [] ).toEqual( [] );
+	} );
 	it( 'compares CSS hero backgrounds with native cover images and detects a dropped or shrunken hero', async ({ newPage }) => {
 
 		const page = await newPage();

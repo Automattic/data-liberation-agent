@@ -9,6 +9,7 @@ import { SourceRequestGovernors } from '../source-request-governor.js';
 import { TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
 import { TEMPLATE_GROUPING_LIMITS, TEMPLATE_SAMPLE_OMISSION, templateClusterRankingGroups } from '../template-grouping/decisions.js';
 import { groupInventoryTemplates } from '../template-grouping/derivation.js';
+import { extendTemplateGroups } from '../template-grouping/fingerprint.js';
 import { captureRunConfig } from './config.js';
 import { linkedRouteHooks } from './linked-routes.js';
 import { selectRoutes } from './route-plan.js';
@@ -16,6 +17,10 @@ import { selectRoutes } from './route-plan.js';
 vi.mock( '../template-grouping/derivation.js', async importOriginal => ( {
 	...await importOriginal< typeof import('../template-grouping/derivation.js') >(),
 	groupInventoryTemplates: vi.fn(),
+} ) );
+vi.mock( '../template-grouping/fingerprint.js', async importOriginal => ( {
+	...await importOriginal< typeof import('../template-grouping/fingerprint.js') >(),
+	extendTemplateGroups: vi.fn(),
 } ) );
 
 const sourceUrl = 'https://example.com/';
@@ -25,7 +30,7 @@ const group = ( members: string[], index: number ) => ( {
 	divergence: { pageStyles: null, stylesheets: '', scripts: '', inlineScripts: false, forms: [], controls: [], embeds: [] },
 } );
 
-async function templatePlan( run: ( plan: Awaited< ReturnType< typeof selectRoutes > >, config: Awaited< ReturnType< typeof captureRunConfig > > ) => void ) {
+async function templatePlan( run: ( plan: Awaited< ReturnType< typeof selectRoutes > >, config: Awaited< ReturnType< typeof captureRunConfig > > ) => void | Promise< void > ) {
 	const inventory = urls( '', 'nav', 'a1', 'a2', 'a3', 'b1', 'b2', 'b3', 'single', 'unknown' );
 	vi.mocked( groupInventoryTemplates ).mockResolvedValue( {
 		report: {
@@ -46,7 +51,7 @@ async function templatePlan( run: ( plan: Awaited< ReturnType< typeof selectRout
 			inventoryUrls: inventory, prunedInventoryUrls: inventory, aliases: [], contentEntries: [], diagnostics: [],
 		}, new SourceRequestGovernors() );
 		expect( groupInventoryTemplates ).toHaveBeenCalledWith( expect.objectContaining( { urls: inventory, wholeInventory: true } ) );
-		run( plan, config );
+		await run( plan, config );
 	} finally {
 		rmSync( outputDir, { recursive: true, force: true } );
 	}
@@ -91,5 +96,30 @@ it( 'admits linked routes only as new template seeds, collapsing scheme-only dup
 			[ ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, sourceUrl + 'b3', TEMPLATE_SAMPLE_OMISSION.member ],
 		] );
 		expect( diagnostics.some( row => row.code === ROUTE_OMITTED_BY_BUDGET ) ).toBe( false );
+	} );
+} );
+
+it( 'groups links found late in a slow capture, and stops once grouping itself used its time', async () => {
+	await templatePlan( async ( plan, config ) => {
+		const hooks = linkedRouteHooks( { ...config.browser, templateClusters: true }, {
+			sourceUrl, adapter: defaultAdapter, entryHtml: '', detection: { platform: 'unknown', confidence: 'low', signals: [] }, scopeDiagnostics: [],
+		}, plan, new SourceRequestGovernors() );
+		let now = 0;
+		const clock = vi.spyOn( Date, 'now' ).mockImplementation( () => now );
+		// Each round takes just over half of the grouping time.
+		vi.mocked( extendTemplateGroups ).mockImplementation( async ( report, { urls } ) => {
+			now += TEMPLATE_GROUPING_LIMITS.timeBudgetMs / 2 + 1;
+			report.groups.push( group( [ ...urls ], report.groups.length ) );
+		} );
+		try {
+			const [ early, late, spent ] = urls( 'early', 'late', 'spent' ) as [ string, string, string ];
+			await hooks.groupLinkedRoutes!( [ early ] );
+			now += 10 * TEMPLATE_GROUPING_LIMITS.timeBudgetMs; // Pages render; nothing is grouped.
+			await hooks.groupLinkedRoutes!( [ late ] );
+			await hooks.groupLinkedRoutes!( [ spent ] );
+			expect( [ early, late, spent ].map( url => hooks.templateSample!( url ) ) ).toEqual( [ undefined, undefined, TEMPLATE_SAMPLE_OMISSION.ungrouped ] );
+		} finally {
+			clock.mockRestore();
+		}
 	} );
 } );

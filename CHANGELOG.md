@@ -15,6 +15,32 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.53.7] - 2026-12-22
+
+### Fixed
+- keep a script-fitted text size only at the widths where the script shrank the text
+
+## [0.53.6] - 2026-12-22
+
+### Changed
+- Keep the correct product ID on Buy buttons when reusing page layouts
+
+### Fixed
+- capture menus opened by an icon-only element, on deeply nested pages too
+- spend the frontier grouping budget on grouping, not on page renders
+- retain member Product JSON-LD
+- ignore fully transparent images
+- replay a dialog opened from a controlled menu
+- ship one document when every width range reconciles
+
+## [0.53.5] - 2026-12-22
+
+### Changed
+- Keep canonical aliases found after browser capture
+
+### Fixed
+- keep phone stylesheets in source order when documents collapse
+
 ## [0.53.4] - 2026-12-22
 
 ### Changed

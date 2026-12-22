@@ -13,8 +13,13 @@ import { normalizeImageKey, type HashTarget, type RenderedImage, type RenderedTe
 
 export interface Box { x: number; y: number; width: number; height: number }
 
+interface ImageBox extends Box {
+	/** Zero opacity on this box or an ancestor at rest. */
+	transparent?: boolean;
+}
+
 /** One <img>: its painted content box and the identity it declared. */
-export interface ImageFact extends Box {
+export interface ImageFact extends ImageBox {
 	src: string;
 	role: string;
 	decoded: boolean;
@@ -25,12 +30,12 @@ export interface ImageFact extends Box {
 }
 
 /** One outermost inline `<svg>`: drawn artwork a copy may save as an image file. */
-export interface VectorFact extends Box {
+export interface VectorFact extends ImageBox {
 	hidden: boolean;
 }
 
 /** One element whose computed background-image is not `none`. */
-export interface BackgroundFact extends Box {
+export interface BackgroundFact extends ImageBox {
 	backgroundImage: string;
 	hidden: boolean;
 }
@@ -106,7 +111,7 @@ export interface DocumentFacts {
 	innerWidth: number;
 }
 
-export interface MeasuredImage extends Box {
+export interface MeasuredImage extends ImageBox {
 	key: string;
 	role: string;
 	decoded: boolean;
@@ -122,7 +127,7 @@ export interface PageDecisions {
 	widestImage: number | null;
 	/** Images kept for measurement, before their identity hashes are known. */
 	images: Array< Omit< MeasuredImage, 'contentHash' | 'assetHash' > >;
-	backgrounds: Box[];
+	backgrounds: ImageBox[];
 	typography: RenderedTextStyle[];
 	animations: string[];
 	responsiveAnimations: string[];
@@ -156,16 +161,13 @@ export const MAX_FRAGMENT_CLICKS = 8;
 export function measuredImages( images: ImageFact[], innerHeight: number ): PageDecisions[ 'images' ] {
 	return images
 		.filter( ( { hidden, width, height } ) => ! hidden && width > MIN_IMAGE_SIDE && height > MIN_IMAGE_SIDE )
-		.map( ( { src, role, decoded, srcsets, x, y, width, height } ) => ( {
+		.map( ( { src, role, decoded, srcsets, ...box } ) => ( {
 			key: src,
 			role,
 			decoded,
-			inViewport: y + height > 0 && y < innerHeight,
+			inViewport: box.y + box.height > 0 && box.y < innerHeight,
 			srcsets,
-			x: Math.round( x ),
-			y: Math.round( y ),
-			width: Math.round( width ),
-			height: Math.round( height ),
+			...roundedImageBox( box ),
 		} ) );
 }
 
@@ -212,14 +214,18 @@ export function identifiedImages( images: PageDecisions[ 'images' ], sources: st
 	return images.map( image => ( { ...image, ...imageIdentity( hashableSource( image.key ) ? bySource.get( image.key ) : null ) } ) );
 }
 
+function roundedImageBox( { x, y, width, height, transparent }: ImageBox ): ImageBox {
+	return { x: Math.round( x ), y: Math.round( y ), width: Math.round( width ), height: Math.round( height ), ...( transparent && { transparent } ) };
+}
+
 /**
- * Painted boxes of elements with a CSS url() background. Gradients alone are
+ * Layout boxes of elements with a CSS url() background. Gradients alone are
  * decoration, not image candidates.
  */
-export function paintedBackgrounds( backgrounds: BackgroundFact[] ): Box[] {
+export function paintedBackgrounds( backgrounds: BackgroundFact[] ): ImageBox[] {
 	return backgrounds
 		.filter( fact => fact.width > MIN_IMAGE_SIDE && fact.height > MIN_IMAGE_SIDE && ! fact.hidden && /url\(\s*["']?[^\s"')]/i.test( fact.backgroundImage ) )
-		.map( ( { x, y, width, height } ) => ( { x: Math.round( x ), y: Math.round( y ), width: Math.round( width ), height: Math.round( height ) } ) );
+		.map( roundedImageBox );
 }
 
 /**
@@ -227,10 +233,10 @@ export function paintedBackgrounds( backgrounds: BackgroundFact[] ): Box[] {
  * SVG as an image file, so the widest-image check counts both forms; a page
  * whose only picture is an inline SVG would otherwise read as having none.
  */
-export function paintedVectors( vectors: VectorFact[] ): Box[] {
+export function paintedVectors( vectors: VectorFact[] ): ImageBox[] {
 	return vectors
 		.filter( ( { hidden, width, height } ) => ! hidden && width > MIN_IMAGE_SIDE && height > MIN_IMAGE_SIDE )
-		.map( ( { x, y, width, height } ) => ( { x: Math.round( x ), y: Math.round( y ), width: Math.round( width ), height: Math.round( height ) } ) );
+		.map( roundedImageBox );
 }
 
 /** Widest image, url() background or inline SVG, or null when the page shows none. */
@@ -413,13 +419,16 @@ export function unresolvedFragments( hashTargets: HashTarget[] ): string[] {
 	return hashTargets.filter( target => ! target.resolved ).map( target => target.fragment );
 }
 
-export function decidePageFacts( facts: PageFacts ): PageDecisions {
+export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWidestImage: number | null } {
 	const images = measuredImages( facts.images, facts.innerHeight );
 	const backgrounds = paintedBackgrounds( facts.backgrounds );
+	const vectors = paintedVectors( facts.vectors );
+	const painted = ( box: ImageBox ) => ! box.transparent;
 	return {
 		title: facts.title,
 		textChars: visibleTextChars( facts.bodyText, facts.textNodes ),
-		widestImage: widestImage( images, backgrounds, paintedVectors( facts.vectors ) ),
+		widestImage: widestImage( images.filter( painted ), backgrounds.filter( painted ), vectors.filter( painted ) ),
+		layoutWidestImage: widestImage( images, backgrounds, vectors ),
 		images,
 		backgrounds,
 		typography: typographyStyles( facts.typography, facts.fontFaceRules, facts.fontFaces ),
