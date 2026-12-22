@@ -101,3 +101,46 @@ drawer.querySelector('.close').addEventListener('click', () => { drawer.hidden =
 		rmSync( outputDir, { recursive: true, force: true } );
 	}
 }, 180_000 );
+
+// One phone pipeline pass, two local pages; approximately 20 seconds.
+// The menu script parks its panel with inline styles and tears itself down,
+// once, at desktop width. Capture's width probes cross that width, so by the
+// time a route's controls are probed its menu is dead: only the untouched
+// entrypoint page can record it, and the route must still recognize its header.
+it.skipIf( ! existsSync( chromium.executablePath() ) )( 'reuses a phone menu whose script capture widths tore down on the route', async () => {
+	const server = createServer( ( request, response ) => {
+		if ( request.url?.includes( 'liberation-absent-' ) ) { response.writeHead( 404 ); response.end(); return; }
+		const url = new URL( request.url!, 'http://fixture' );
+		response.setHeader( 'content-type', 'text/html' );
+		response.end( `<!doctype html><meta name="viewport" content="width=device-width"><style>body{margin:0;font:16px Arial}.panel{position:fixed;top:0;left:100%;width:300px;height:100vh;display:flex;background:#eee;z-index:10;transition:transform 100ms}@media(min-width:768px){.panel,.opener{display:none!important}}</style>
+<header><button class="opener"><span data-target="menu"><svg width="24" height="24"><title>Open menu</title></svg></span></button><nav id="menu" class="panel"><ul><li><a href="/">Home</a></li><li><a href="/two">Two</a></li></ul></nav></header>
+<main><h1>Page ${ url.pathname }</h1><p>Content of ${ url.pathname }</p></main>
+<script>const panel = document.getElementById('menu'), control = document.querySelector('[data-target]');
+const park = () => { panel.style.transform = 'translateX(-100%)'; };
+const toggle = () => { panel.style.transform = panel.style.transform === 'translateX(0px)' ? 'translateX(-100%)' : 'translateX(0px)'; };
+if (innerWidth < 768) { panel.style.left = '0px'; park(); control.addEventListener('click', toggle); document.addEventListener('keydown', e => { if (e.key === 'Escape' && panel.style.left) park(); });
+addEventListener('resize', () => { if (innerWidth >= 768) { control.removeEventListener('click', toggle); panel.removeAttribute('style'); } }); }</script>` );
+	} );
+	await new Promise<void>( resolve => server.listen( 0, '127.0.0.1', resolve ) );
+	const origin = `http://127.0.0.1:${ ( server.address() as { port: number } ).port }`;
+	const parent = join( process.cwd(), '.tmp-test' );
+	mkdirSync( parent, { recursive: true } );
+	const outputDir = mkdtempSync( join( parent, 'torn-down-menu-' ) );
+	try {
+		const urls = [ '/', '/two' ].map( path => origin + path );
+		await captureScreenshots( {
+			urls, primaryUrl: urls[ 0 ], outputDir, concurrency: 1, settleMs: 50,
+			learnFluid: false, force: true, sharedChrome: true,
+			viewports: [ { id: 'mobile', width: 390, height: 844 } ],
+		} );
+		const { entries } = JSON.parse( readFileSync( join( outputDir, 'screenshots/manifest.json' ), 'utf8' ) ) as { entries: Record<string, ManifestEntry> };
+		for ( const url of urls ) {
+			const menu = entries[ url ]!.interactions?.states.find( state => state.dialog?.id === 'menu' );
+			expect( menu, url ).toMatchObject( { status: 'captured', trigger: { tag: 'button' } } );
+			expect( entries[ url ]!.profiles?.mobile?.sharedChrome ).toMatchObject( { chromeReused: true, reusedStates: 1 } );
+		}
+	} finally {
+		await new Promise<void>( resolve => server.close( () => resolve() ) );
+		rmSync( outputDir, { recursive: true, force: true } );
+	}
+}, 180_000 );

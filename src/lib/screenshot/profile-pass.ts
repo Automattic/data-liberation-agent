@@ -124,7 +124,7 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 		};
 		const context = {
 			page, url, navigationUrl, viewport, isDesktop, entry, resourceStore, componentBaseline: baseline.componentBaseline,
-			sharedChrome: args.sharedChrome, probeExclusions: args.probeExclusions,
+			sharedChrome: args.sharedChrome, restingChrome: baseline.restingChrome, probeExclusions: args.probeExclusions,
 			consentViewports: args.consentViewports, reflowPhoneViewport: args.reflowPhoneViewport,
 			diagnostics: args.diagnostics, scriptedLinkSignatures: baseline.scriptedLinkSignatures, routeRemainingMs: args.routeRemainingMs,
 			state, promote,
