@@ -36,8 +36,8 @@ export function stylesheetsReferenceIds(
 				if ( linked || ! token?.stylesheet ) selects = true;
 				else if ( token.url ) links.add( token.url );
 			}
-			// @scope and other at-rule preludes can contain selectors too.
-			if ( node.type === 'atrule' && /[#\[\\]/.test( node.params ) ) selects = true;
+			// A scope boundary selects elements, unlike a media or feature query.
+			if ( node.type === 'atrule' && decodeCssUrl( node.name ).toLowerCase() === 'scope' && /[#\[\\]/.test( node.params ) ) selects = true;
 			if ( node.type === 'decl' && /url/i.test( node.value ) ) {
 				for ( const { url } of cssUrlTokens( node.value ) ) {
 					if ( url.startsWith( '#' ) && ids.has( url.slice( 1 ) ) ) selects = true;

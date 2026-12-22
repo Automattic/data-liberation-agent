@@ -497,16 +497,12 @@ export function identitySubsetMerge(
 	defaultKey?: string,
 	readLinkedStylesheet?: LinkedStylesheetReader
 ): ViewportTreeReconciliation | undefined {
-	const cannotMerge = ( reason: string ): undefined => { onUnreconciled?.( reason ); return undefined; };
 	const desktopBody = responsiveBodyContent( desktopHtml );
 	const learnedTransforms = learnedTransformSelectors( desktopHtml );
 	const mobileBody = responsiveBodyContent( mobileHtml );
 	if ( desktopBody === undefined || mobileBody === undefined ) return undefined;
-	const indexed = indexResponsiveIdentities( desktopBody, mobileBody, { desktop: desktopHtml, mobile: mobileHtml } );
-	if ( indexed.labelledInputs.size && stylesheetsReferenceIds( [ desktopHtml, mobileHtml ], indexed.labelledInputs, readLinkedStylesheet, 'all' ) ) {
-		onUnreconciled?.( 'Labelled input ids may be referenced by a stylesheet', true );
-		return undefined;
-	}
+	const indexed = indexResponsiveIdentities( desktopBody, mobileBody, { desktop: desktopHtml, mobile: mobileHtml }, readLinkedStylesheet );
+	const cannotMerge = ( reason: string ): undefined => { onUnreconciled?.( reason, indexed.preserveFieldIds ); return undefined; };
 	const { desktop: { $: $d, ids: desktopIds }, mobile: { $: $m, ids: mobileIds }, identityOf } = indexed;
 	const aliases = responsiveClassAliases( $d, desktopHtml, mobileHtml, deviceKey );
 	const ancestry = reconcileIdentityAncestry( indexed, deviceKey, cannotMerge );
@@ -555,7 +551,7 @@ export function identitySubsetMerge(
 	};
 }
 
-function indexResponsiveIdentities( desktopBody: string, mobileBody: string, documents: { desktop: string; mobile: string } ) {
+function indexResponsiveIdentities( desktopBody: string, mobileBody: string, documents: { desktop: string; mobile: string }, readLinkedStylesheet?: LinkedStylesheetReader ) {
 	// An id a document repeats (a builder's per-instance icon id) names a
 	// component template, not one element, so like a runtime id it carries no
 	// identity: those elements pair by position under their identified parent.
@@ -576,7 +572,7 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string, doc
 	const mobile = load( mobileBody );
 	const renamed = perRenderIds( desktop, mobile, documents );
 	const { names: attributes, repeated: repeatedAttributes } = discoverIdentityAttributes( desktop.$, mobile.$ );
-	const { labelledInputs, labels } = reconcileLabelledInputIds( desktop, mobile, documents, repeated );
+	const { labelledInputs, pairedNodes, preserveFieldIds } = reconcileLabelledInputIds( desktop, mobile, documents, repeated, readLinkedStylesheet );
 	const isIdentityId = ( id: string ): boolean => isStableIdentityId( id ) && ! repeated.has( id ) && ! renamed.has( id );
 	const identities = new WeakMap<Element, string>();
 	// An id only one capture renders (a runtime marking its active component)
@@ -595,7 +591,7 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string, doc
 			// The label travels with its input, whether shared or device-only.
 			// Its internal key never replaces an authored id in the output.
 			const ownId = id && isIdentityId( id ) ? id : undefined;
-			const identity = labels.has( node ) ? ownId ?? `label:${ node.attribs.for }` :
+			const identity = pairedNodes.has( node ) ? ownId ?? `label:${ node.attribs.for }` :
 				ownId && ( otherIds.has( ownId ) || ! attribute ) ? ownId : attribute
 				? `attribute-${ createHash( 'sha256' ).update( JSON.stringify( [ attribute, node.attribs[ attribute ] ] ) ).digest( 'hex' ) }` : undefined;
 			if ( ! identity ) continue;
@@ -621,17 +617,18 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string, doc
 		}
 		return chain;
 	};
-	return { desktop, mobile, identityOf, isIdentityId, nearestIdentityId, identityChain, labelledInputs };
+	return { desktop, mobile, identityOf, isIdentityId, nearestIdentityId, identityChain, labelledInputs, preserveFieldIds };
 }
 
 function reconcileLabelledInputIds(
 	desktop: { $: cheerio.CheerioAPI; ids: Map< string, Element > },
 	mobile: { $: cheerio.CheerioAPI; ids: Map< string, Element > },
 	documents: { desktop: string; mobile: string },
-	repeated: ReadonlySet< string >
+	repeated: ReadonlySet< string >,
+	readLinkedStylesheet?: LinkedStylesheetReader
 ) {
 	const labelledInputs = new Set< string >();
-	const labels = new WeakSet< Element >();
+	const pairedNodes = new WeakSet< Element >();
 	const candidates = ( side: typeof desktop, other: typeof desktop, html: string, otherHtml: string ) => {
 		const { $, ids } = side;
 		const fields = new Map< string, { id: string; input: Element; label: Element; safe: boolean; positions: number[] }[] >();
@@ -653,7 +650,11 @@ function reconcileLabelledInputIds(
 				path.push( { tag: node.tagName, id: ancestorId, index: $( node ).index() } );
 			}
 			if ( ! anchor ) continue;
-			if ( ids.get( id ) === input ) labels.add( label );
+			if ( ids.get( id ) === input ) {
+				// A shared attribute must not collapse only one half of a pair.
+				pairedNodes.add( input );
+				pairedNodes.add( label );
+			}
 			const attributes = ( node: Element, excluded: string ) => Object.entries( node.attribs )
 				.filter( ( [ name ] ) => name !== excluded && name !== NODE_ID_ATTRIBUTE && name !== RECONCILE_NODE_ATTRIBUTE && name !== 'class' )
 				.sort( ( [ left ], [ right ] ) => left.localeCompare( right ) );
@@ -672,21 +673,28 @@ function reconcileLabelledInputIds(
 
 	const desktopFields = candidates( desktop, mobile, documents.desktop, documents.mobile );
 	const mobileFields = candidates( mobile, desktop, documents.mobile, documents.desktop );
+	const renames: { id: string; mobileId: string; input: Element; label: Element }[] = [];
 	for ( const [ key, left ] of desktopFields ) {
 		const right = mobileFields.get( key );
 		if ( left.length !== 1 || right?.length !== 1 || ! left[ 0 ]!.safe || ! right[ 0 ]!.safe ) continue;
 		if ( left[ 0 ]!.positions.some( ( index, depth ) => index !== right[ 0 ]!.positions[ depth ] ) ) continue;
 		const { id } = left[ 0 ]!;
 		const { id: mobileId, input, label } = right[ 0 ]!;
+		renames.push( { id, mobileId, input, label } );
+		labelledInputs.add( id );
+		labelledInputs.add( mobileId );
+	}
+	// A stylesheet can prevent renaming without preventing page reconciliation.
+	const preserveFieldIds = labelledInputs.size > 0 && stylesheetsReferenceIds( [ documents.desktop, documents.mobile ], labelledInputs, readLinkedStylesheet, 'all' );
+	if ( preserveFieldIds ) labelledInputs.clear();
+	else for ( const { id, mobileId, input, label } of renames ) {
 		input.attribs.id = id;
 		label.attribs.for = id;
 		// Let normal shared-identity projection retain the field's device classes.
 		mobile.ids.delete( mobileId );
 		mobile.ids.set( id, input );
-		labelledInputs.add( id );
-		labelledInputs.add( mobileId );
 	}
-	return { labelledInputs, labels };
+	return { labelledInputs, pairedNodes, preserveFieldIds };
 }
 
 /**

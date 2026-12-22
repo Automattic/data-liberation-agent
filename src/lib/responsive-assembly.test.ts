@@ -34,6 +34,14 @@ it( 'retains one explicitly labelled input when capture IDs differ', () => {
 	expect( $( 'form input' ).attr( 'data-blocks-engine-capture-device-class' ) ).toBe( JSON.stringify( { mobile: 'narrow' } ) );
 } );
 
+it( 'keeps different labelled inputs attached despite a shared attribute', () => {
+	const document = ( id: string, placeholder: string ) => `<html><body><main id="application" data-testid="page"><form><input data-testid="email" id="${ id }" placeholder="${ placeholder }"><label for="${ id }">Email</label></form></main></body></html>`;
+	const result = identitySubsetMerge( document( 'input3', 'Full address' ), document( 'input6', 'Address' ) );
+	const $ = cheerio.load( result?.body ?? '' );
+	expect( $( 'input' ).map( ( _, node ) => node.attribs.id ).get().sort() ).toEqual( [ 'input3', 'input6' ] );
+	expect( $( 'label' ).map( ( _, node ) => node.attribs.for ).get().sort() ).toEqual( [ 'input3', 'input6' ] );
+} );
+
 it( 'keeps matching fields distinct when the form destinations differ', () => {
 	const document = ( id: string, action: string ) => `<html><body><main id="page"><form action="${ action }"><input id="${ id }"><label for="${ id }">Email</label></form></main></body></html>`;
 	const result = identitySubsetMerge( document( 'field1', '/subscribe' ), document( 'field2', '/contact' ), 1023, 'mobile' );
@@ -1204,6 +1212,7 @@ describe( 'exportWebsiteCapture responsive assembly', () => {
 		const form = ( id: string ) => `<main id="page"><form><input class="field" id="${ id }"><label for="${ id }">Email</label></form></main>`;
 		const exported = exportPair( page( form( 'input3' ) ), page( form( 'input6' ), '<link rel="stylesheet" href="/layout.css">' ), css );
 		const $ = cheerio.load( exported.html );
+		expect( wrappers( exported.html ) ).toEqual( { desktop: 0, mobile: 0 } );
 		const expected = merged ? [ 'input3' ] : [ 'input3', 'input6' ];
 		expect( $( 'form input' ).map( ( _, node ) => node.attribs.id ).get().sort() ).toEqual( expected );
 		expect( $( 'form label' ).map( ( _, node ) => node.attribs.for ).get().sort() ).toEqual( expected );

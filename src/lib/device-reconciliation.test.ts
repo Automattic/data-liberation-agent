@@ -44,16 +44,19 @@ describe( 'device component reconciliation', () => {
 
 	it.each( [
 		{ name: 'class styling', css: '.narrow{padding:1em}', merged: true },
+		{ name: 'a color condition', css: '@supports (color:#fff){.narrow{padding:1em}}', merged: true },
 		{ name: 'a label selector', css: 'label[for="input6"]{color:red}', merged: false },
 	] )( 'preserves the labelled field across devices with $name', ( { css, merged } ) => {
 		const form = ( id: string, style: string ) => document( `<form><div class="${ style }"><input class="${ style }" id="${ id }"><label class="label-${ style }" for="${ id }">Name</label></div></form>` );
 		const result = reconcileDeviceDocuments( {
 			desktop: form( 'input3', 'wide' ), tablet: form( 'input6', 'narrow' ),
 		}, selection, href => href === '/layout.css' ? css : undefined );
-		expect( result.reconciled.has( 'tablet' ) ).toBe( merged );
-		if ( ! merged ) return;
+		expect( result.reconciled.has( 'tablet' ) ).toBe( true );
 		const $ = cheerio.load( result.body );
-		expect( $( 'form input' ).map( ( _, node ) => node.attribs.id ).get() ).toEqual( [ 'input3' ] );
+		const expected = merged ? [ 'input3' ] : [ 'input3', 'input6' ];
+		expect( $( 'form input' ).map( ( _, node ) => node.attribs.id ).get().sort() ).toEqual( expected );
+		expect( $( 'label' ).map( ( _, node ) => node.attribs.for ).get().sort() ).toEqual( expected );
+		if ( ! merged ) return;
 		expect( $( 'label[for="input3"]' ).text() ).toBe( 'Name' );
 		expect( $( 'input' ).attr( 'data-blocks-engine-capture-device-class' ) ).toBe( JSON.stringify( { desktop: 'wide', tablet: 'narrow' } ) );
 		expect( $( 'label' ).attr( 'data-blocks-engine-capture-device-class' ) ).toBe( JSON.stringify( { desktop: 'label-wide', tablet: 'label-narrow' } ) );
