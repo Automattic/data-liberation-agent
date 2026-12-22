@@ -3,10 +3,25 @@ import { chromium } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { observePage } from './check.js';
+import { checkImageGeometry } from './rendered-contract-checks.js';
 import { scoreViewport } from './score.js';
 
 const skipped = Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() );
 describe.skipIf( skipped )( 'image visibility', () => {
+	it( 'ignores transparent copies but still reports a changed crop on the painted image', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 390, height: 900 } } );
+		const asset = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='274' height='212'%3E%3Crect width='274' height='212'/%3E%3C/svg%3E";
+		const observe = () => observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
+		await page.setContent( `<div style="height:198px;overflow:hidden"><img src="${ asset }"></div>` );
+		const source = await observe();
+		await page.setContent( `<img src="${ asset }" style="opacity:.5">
+			<img src="${ asset }" width="288" height="212" style="opacity:0">
+			<div style="opacity:0"><img src="${ asset }" width="300"></div>` );
+		const copy = await observe();
+		expect( copy.images.map( ( { width, height } ) => [ width, height ] ) ).toEqual( [ [ 274, 212 ] ] );
+		expect( copy.widestImage ).toBe( 274 );
+		expect( checkImageGeometry( source, copy ).failures?.[ 0 ] ).toContain( 'source 274x198' );
+	} );
 	it( 'compares CSS hero backgrounds with native cover images and detects a dropped or shrunken hero', async ({ newPage }) => {
 
 		const page = await newPage();

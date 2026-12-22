@@ -336,7 +336,8 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 					first?.opacity !== undefined && last?.opacity !== undefined && Number( first.opacity ) < Number( last.opacity ) && Number( last.opacity ) === 1;
 				effect.setKeyframes( entrance ? [ { ...last, offset: 0 }, { ...last, offset: 1 } ] : [] );
 			}
-			// The painted image is the content box, cropped by its frames. Padding
+			// The painted image is the content box, cropped by its frames. Fully transparent
+			// images and images inside transparent groups paint nothing. Padding
 			// and borders are the element's frame, which a copy may legitimately
 			// move to a wrapper; an element box larger than an overflow-hidden
 			// frame paints only the frame's part.
@@ -352,7 +353,7 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 					role: semanticRole( image ),
 					decoded: image.complete && image.naturalWidth > 0,
 					srcsets: renditionSrcsets( image ),
-					hidden: style.visibility === 'hidden' || ! horizontallyVisible( image ),
+					hidden: style.visibility === 'hidden' || ! image.checkVisibility( { opacityProperty: true } ) || ! horizontallyVisible( image ),
 				};
 			} );
 			const backgrounds: BackgroundFact[] = [];
