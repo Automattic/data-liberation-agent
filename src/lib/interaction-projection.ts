@@ -255,7 +255,8 @@ export function interactionReportMismatch( projected: InteractionStatesReport | 
 	const evidence = ( report: InteractionStatesReport | undefined ): Record< string, string[] > => ( {
 		states: ( report?.states ?? [] ).filter( state => state.status === 'captured' ).map( canonical ).sort(),
 		components: ( report?.components ?? [] ).filter( component => component.status === 'captured' ).map( component => canonical( { ...component, states: component.states.map( state => ( { id: state.id, html: state.html } ) ) } ) ).sort(),
-		uploads: ( report?.uploads ?? [] ).map( canonical ).sort(),
+		// The positional selector identifies the field. Its runtime id is checked at export.
+		uploads: ( report?.uploads ?? [] ).map( field => canonical( { ...field, id: undefined } ) ).sort(),
 		'initial dialogs': ( report?.initialDialogs ?? [] ).map( canonical ).sort(),
 		'route navigation': ( report?.routeNavigation ?? [] ).map( canonical ).sort(),
 	} );
