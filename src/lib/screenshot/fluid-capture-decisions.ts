@@ -8,6 +8,7 @@ import { learnClipPath, parseClipPath } from './fluid-clip-path.js';
 import {
 	breakpointsFrom,
 	learnFluidModel,
+	learnOffsetModel,
 	learnSegmentedFluidModel,
 	learnWidestFluidModel,
 	segmentedCss,
@@ -278,16 +279,28 @@ export function translationSegments( x: GeometrySample[], y: GeometrySample[], c
 			result.push( { minWidth, maxWidth, model: { kind: 'constant', value: 0, css: `translate(${ xm.css }, ${ ym.css })${ suffix }` } } );
 			continue;
 		}
-		// No credible fit: hold each band's own measured pair, not desktop inline
-		// geometry. Even a single observation must have a complete declaration.
-		for ( let sample = 0; sample < xs.length; sample++ ) {
-			const current = xs[ sample ]!;
-			const vertical = ys.find( entry => entry.viewport === current.viewport );
-			if ( ! vertical ) continue;
+		// No single fit: follow each stretch whose samples share a line, and hold
+		// the other bands' own measured pair, not desktop inline geometry. Even a
+		// single observation must have a complete declaration.
+		const pairs = xs.flatMap( horizontal => {
+			const vertical = ys.find( entry => entry.viewport === horizontal.viewport );
+			return vertical ? [ { horizontal, vertical } ] : [];
+		} );
+		for ( let start = 0, end = 0; start < pairs.length; start = end ) {
+			let css: string | undefined;
+			for ( end = pairs.length; end > start + 1; end-- ) {
+				const run = pairs.slice( start, end );
+				const xRun = learnOffsetModel( run.map( pair => pair.horizontal ) );
+				const yRun = xRun && learnOffsetModel( run.map( pair => pair.vertical ) );
+				if ( ! xRun || ! yRun ) continue;
+				css = `translate(${ xRun.css }, ${ yRun.css })${ suffix }`;
+				break;
+			}
+			const { horizontal, vertical } = pairs[ start ]!;
 			result.push( {
-				minWidth: sample === 0 ? minWidth : current.viewport,
-				maxWidth: sample === xs.length - 1 ? maxWidth : xs[ sample + 1 ]!.viewport - 1,
-				model: { kind: 'constant', value: 0, css: `translate(${ current.value }px, ${ vertical.value }px)${ suffix }` },
+				minWidth: start === 0 ? minWidth : horizontal.viewport,
+				maxWidth: end === pairs.length ? maxWidth : pairs[ end ]!.horizontal.viewport - 1,
+				model: { kind: 'constant', value: 0, css: css ?? `translate(${ horizontal.value }px, ${ vertical.value }px)${ suffix }` },
 			} );
 		}
 	}

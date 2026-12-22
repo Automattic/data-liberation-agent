@@ -469,6 +469,15 @@ function viewportModelForRun( run: readonly GeometrySample[], allowBoundedAffine
 }
 
 /**
+ * Fit one run of offsets. An offset, unlike a size, may be negative or shrink
+ * as the viewport grows, so any line the samples lie on describes it. Two
+ * samples always lie on a line and so cannot tell a slope from a breakpoint.
+ */
+export function learnOffsetModel( run: readonly GeometrySample[] ): ViewportFluidModel | null {
+	return run.length < MIN_SAMPLES ? null : viewportModelForRun( run, false, true );
+}
+
+/**
  * Recover the source's behavior as one rule per regime.
  *
  * Sources routinely obey one rule above their mobile breakpoint and another

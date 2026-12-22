@@ -72,6 +72,20 @@ it('keeps initial content, selection and disclosure attributes when projecting l
 	expect(projected).not.toContain('initial-node');
 });
 
+it('carries learned geometry onto a remounted subtree only in the same place and role', () => {
+	const mark = 'data-blocks-engine-capture-initial-node', segment = 'data-blocks-engine-capture-fluid-segment';
+	const page = (children: string) => `<html><head></head><body ${mark}="0"><div ${mark}="1">${children}</div></body></html>`;
+	const initial = page(`<div id="title" ${mark}="2" style="width:400px;color:red"><p ${mark}="3" style="width:300px">Title</p></div>`);
+	const learned = (id: string, text: string) => page(`<div id="${id}" ${segment}="a" data-blocks-engine-capture-learned-geometry="width" style="color:blue"><p ${segment}="b" data-blocks-engine-capture-learned-geometry="width">${text}</p></div>`);
+	const projected = projectInitialDocument(initial, learned('title', 'Title'));
+	expect(projected).toContain(`<div id="title" style="color:red" ${segment}="a"><p style="" ${segment}="b">Title</p></div>`);
+	for (const other of [learned('other', 'Title'), learned('title', 'Other')]) {
+		const kept = projectInitialDocument(initial, other);
+		expect(kept).not.toContain(segment);
+		expect(kept).toContain('width:300px');
+	}
+});
+
 // Author display rules (a utility `grid` class) outrank the UA `[hidden]` rule,
 // so materialized lazy panels must stay hidden until their tab is selected.
 it('keeps materialized tab panels hidden when their class sets display', async () => {

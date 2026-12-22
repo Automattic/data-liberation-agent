@@ -10,6 +10,7 @@ import { exportWebsiteCapture } from '../capture-export.js';
 // centres its layers and scales with the viewport; the wide one sits side by
 // side. Every resize lays out more than once in the same task and the next
 // frame: a rough placement, a measuring pass at a wrong size, then the result.
+// The wide composition is centred, so its offsets shrink to a negative intercept.
 const fixture = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
 	<style>body{margin:0}#stage{position:relative;overflow:hidden}.layer{position:absolute;left:0;top:0}</style></head><body>
 	<div id="stage"><div id="title" class="layer">Title</div><div id="note" class="layer">Note</div><div id="tilted" class="layer">Tilted</div></div>
@@ -21,7 +22,7 @@ const fixture = `<!doctype html><html><head><meta name="viewport" content="width
 			style.width = w + 'px'; style.height = '80px';
 			style.transform = 'translate(' + x + 'px, ' + y + 'px)' + turn;
 		};
-		if ( wide ) { set( 'title', width * .1, 120, width * .3 ); set( 'note', width * .6, 40, width * .25 ); set( 'tilted', width * .6, 300, 200, ' rotate(4deg)' ); }
+		if ( wide ) { set( 'title', width * .1, 120, width * .3 ); set( 'note', width * .5 - 450, 240, width * .25 ); set( 'tilted', width * .6, 300, 200, ' rotate(4deg)' ); }
 		else { set( 'title', width * .25, width * .2, width * .5 ); set( 'note', width * .35, width * .2 + 200, width * .3 ); set( 'tilted', width * .3, width * .2 + 400, 200, ' rotate(4deg)' ); }
 		document.getElementById( 'stage' ).style.height = '1200px';
 	};
