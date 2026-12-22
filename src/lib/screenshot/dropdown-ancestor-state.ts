@@ -2,7 +2,13 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { orElse } from '../failure-class.js';
 
-export const DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN = /^(?:class|style|hidden|aria-[a-z0-9-]+|data-(?!lib-|dla-)[a-z0-9_.:-]+)$/;
+export const DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN = /^(?:class|style|hidden|aria-[a-z0-9-]+|data-(?!lib-|dla-|blocks-engine-capture-)[a-z0-9_.:-]+)$/;
+
+/**
+ * Farthest ancestor inspected above a trigger. Only changed ancestors are
+ * recorded, so a deeply nested page costs no evidence; this bounds the walk.
+ */
+export const MAX_DROPDOWN_ANCESTOR_DEPTH = 64;
 
 export interface CapturedDropdownAncestorState {
 	status: 'verified' | 'unverified';
@@ -47,7 +53,7 @@ type CaptureGlobals = typeof globalThis & {
 /** Reuse identities recorded before source actions can mount or reorder nodes. */
 export async function rememberDropdownAncestors( page: Page, triggerSelector: string ): Promise< void > {
 	await ensurePageHelpers(page);
-	await page.locator( triggerSelector ).first().evaluate( ( trigger, pattern ) => {
+	await page.locator( triggerSelector ).first().evaluate( ( trigger, { pattern, maxDepth } ) => {
 		const globals = globalThis as CaptureGlobals;
 		const allowed = new RegExp( pattern );
 		const snapshot: AncestorSnapshot = { rows: [] };
@@ -63,7 +69,7 @@ export async function rememberDropdownAncestors( page: Page, triggerSelector: st
 		}
 		let depth = 0;
 		for ( let node = trigger.parentElement; node; node = node.parentElement ) {
-			if ( ++depth > 8 ) { snapshot.reason = 'ancestor-limit'; break; }
+			if ( ++depth > maxDepth ) { snapshot.reason = 'ancestor-limit'; break; }
 			const selector = globals.__dlaPanelSelectors?.get( node );
 			if ( !selector ) { snapshot.reason = 'source-identity-unavailable'; break; }
 			const closed: Record< string, string | null > = {};
@@ -74,7 +80,7 @@ export async function rememberDropdownAncestors( page: Page, triggerSelector: st
 			snapshot.rows.push( { node, selector, tag: node.tagName.toLowerCase(), depth, closed } );
 			if ( node === document.body ) break;
 		}
-	}, DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN.source, { timeout: 1000 } ).catch( async () => {
+	}, { pattern: DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN.source, maxDepth: MAX_DROPDOWN_ANCESTOR_DEPTH }, { timeout: 1000 } ).catch( async () => {
 		await page.evaluate( () => { ( globalThis as CaptureGlobals ).__dlaDropdownAncestors = { rows: [], reason: 'trigger-snapshot-unavailable' }; } ).catch( orElse( undefined ) );
 	} );
 }
@@ -152,27 +158,62 @@ export async function observeDropdownAncestors( page: Page, panelSelector: strin
 	}, { pattern: DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN.source, requirePlacement }, { timeout: 1000 } ).catch( orElse( ( { status: 'unverified' as const, ancestors: [], reason: 'panel-snapshot-unavailable' } ) ) );
 }
 
-/** A captured transition is replayable only when source actions restore its owner. */
+/**
+ * A captured transition is replayable only when source actions restore its owner.
+ * An ancestor change that outlives the closed panel (an input-modality class, a
+ * measured height) is not what opens it, so it is left out of the evidence; a
+ * class is judged token by token, and a token only closing adds is ignored. At
+ * least one ancestor change must be restored, and every trigger change must be.
+ */
 export async function verifyDropdownRestoration( page: Page, state: CapturedDropdownAncestorState, panelSelector: string ): Promise< CapturedDropdownAncestorState > {
 	if ( state.reason ) return state;
+	const probe = ( { selector, settled }: { selector: string; settled: boolean } ) => {
+		const snapshot = ( globalThis as CaptureGlobals ).__dlaDropdownAncestors;
+		const tokens = ( value: string | null ) => ( value ?? '' ).split( /\s+/ ).filter( Boolean ).sort().join( ' ' );
+		const restored = ( node: Element, name: string, closed: string | null ) => {
+			const current = node.getAttribute( name );
+			return current === closed || name === 'class' && tokens( current ) === tokens( closed );
+		};
+		const panelVisible = Array.from( document.querySelectorAll( selector ) ).some( panel =>
+			window.__dlaPage.visible( panel, { geometry: 'viewport-overlap', minSize: 8, opacity: 'all-ancestors' } ) );
+		if ( !snapshot || panelVisible || snapshot.placement?.before && !( snapshot.placement.before.isConnected && snapshot.placement.before.parentElement === snapshot.placement.parent ) ) return false;
+		const persisted: Array< { depth: number; name: string; current: string | null } > = [];
+		for ( const row of snapshot.rows ) {
+			if ( !row.node.isConnected || document.querySelectorAll( row.selector ).length !== 1 || document.querySelector( row.selector ) !== row.node ) return false;
+			for ( const name of new Set( [ ...Object.keys( row.closed ), ...Object.keys( row.opened ?? {} ) ] ) ) {
+				if ( restored( row.node, name, row.closed[ name ] ?? null ) ) continue;
+				if ( settled || row.depth === 0 ) return false;
+				persisted.push( { depth: row.depth, name, current: row.node.getAttribute( name ) } );
+			}
+		}
+		return { persisted };
+	};
 	try {
-		await page.waitForFunction( selector => {
-			const snapshot = ( globalThis as CaptureGlobals ).__dlaDropdownAncestors;
-			const tokens = ( value: string | null ) => ( value ?? '' ).split( /\s+/ ).filter( Boolean ).sort().join( ' ' );
-			const restored = ( node: Element, name: string, closed: string | null ) => {
-				const current = node.getAttribute( name );
-				return current === closed || name === 'class' && tokens( current ) === tokens( closed );
-			};
-			const panelVisible = Array.from( document.querySelectorAll( selector ) ).some( panel =>
-				window.__dlaPage.visible( panel, { geometry: 'viewport-overlap', minSize: 8, opacity: 'all-ancestors' } ) );
-			return Boolean( snapshot && snapshot.rows.every( row =>
-				row.node.isConnected && document.querySelectorAll( row.selector ).length === 1 &&
-				document.querySelector( row.selector ) === row.node &&
-				[ ...new Set( [ ...Object.keys( row.closed ), ...Object.keys( row.opened ?? {} ) ] ) ].every( name => restored( row.node, name, row.closed[ name ] ?? null ) )
-			) && !panelVisible && ( !snapshot.placement?.before || snapshot.placement.before.isConnected && snapshot.placement.before.parentElement === snapshot.placement.parent ) );
-		}, panelSelector, { timeout: 1000 } );
+		await page.waitForFunction( probe, { selector: panelSelector, settled: true }, { timeout: 1000 } );
 		return { ...state, status: 'verified' };
 	} catch {
+		const outcome = await page.evaluate( probe, { selector: panelSelector, settled: false } ).catch( orElse( false as const ) );
+		const persisted = new Map( outcome ? outcome.persisted.map( ( { depth, name, current } ) => [ `${ depth } ${ name }`, current ] ) : [] );
+		const ancestors = state.ancestors.flatMap( row => {
+			const closed: Record< string, string | null > = {}, opened: Record< string, string | null > = {};
+			for ( const name of Object.keys( row.closed ) ) {
+				const key = `${ row.depth } ${ name }`, open = row.opened[ name ] ?? null;
+				const value = ! persisted.has( key ) ? open : name === 'class' ? restoredOpenClass( row.closed[ name ] ?? null, open, persisted.get( key ) ?? null ) : undefined;
+				if ( value === undefined ) continue;
+				closed[ name ] = row.closed[ name ] ?? null;
+				opened[ name ] = value;
+			}
+			return Object.keys( closed ).length > 0 ? [ { ...row, closed, opened } ] : [];
+		} );
+		if ( outcome && ancestors.length > 0 ) return { ...state, status: 'verified', ancestors };
 		return { ...state, reason: 'ancestor-restoration-unverified' };
 	}
+}
+
+/** The open class list limited to the changes closing undid; undefined when it undid none. */
+function restoredOpenClass( closed: string | null, opened: string | null, current: string | null ): string | undefined {
+	const [ before, during, after ] = [ closed, opened, current ].map( value => ( value ?? '' ).split( /\s+/ ).filter( Boolean ) ) as [ string[], string[], string[] ];
+	const added = during.filter( token => ! before.includes( token ) && ! after.includes( token ) );
+	const removed = before.filter( token => ! during.includes( token ) && after.includes( token ) );
+	return added.length + removed.length > 0 ? [ ...before.filter( token => ! removed.includes( token ) ), ...added ].join( ' ' ) : undefined;
 }

@@ -2,7 +2,7 @@ import * as cheerio from 'cheerio';
 import { createHash } from 'node:crypto';
 import type { AnyNode, Element } from 'domhandler';
 import { nodePageHelpers } from './browser-kit/page-helpers.js';
-import { DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN, type CapturedDropdownAncestorState } from './screenshot/dropdown-ancestor-state.js';
+import { DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN, MAX_DROPDOWN_ANCESTOR_DEPTH, type CapturedDropdownAncestorState } from './screenshot/dropdown-ancestor-state.js';
 import { wireCapturedCollections } from './static-collections.js';
 import { hasPhrasingContent } from './html-content-model.js';
 import { wireCapturedGalleries, wireGalleryDialog } from './static-galleries.js';
@@ -372,6 +372,7 @@ export function wireCapturedDialogs(
 				trigger.attr( 'aria-expanded', 'false' );
 				return;
 			}
+			if ( state.dialog?.role === 'menu' && ! state.gallery ) nameMenuControl( trigger );
 			const label = ( parent && state.trigger.label ) || trigger.attr( 'aria-label' ) || normalizedText( trigger.text() );
 			const dropdown = state.dialog?.presentation === 'dropdown';
 			const observed = resolveObservedAncestors( $, trigger, state.dialog?.ancestorState, dropdown );
@@ -819,6 +820,18 @@ function stableDialogId(
 	return id;
 }
 
+/**
+ * A source script can bind a click to a plain element. As a menu opener it must
+ * be reachable by keyboard, and an icon alone gives it no name to announce.
+ */
+function nameMenuControl( trigger: cheerio.Cheerio<AnyNode> ): void {
+	if ( ! trigger.is( 'a,button,input,select,textarea,summary,[role]' ) ) trigger.attr( 'role', 'button' );
+	if ( ! trigger.is( 'a[href],button,input,select,textarea,summary,[tabindex]' ) ) trigger.attr( 'tabindex', '0' );
+	const named = trigger.attr( 'aria-label' ) || trigger.attr( 'aria-labelledby' ) || trigger.attr( 'title' ) || trigger.attr( 'alt' ) ||
+		normalizedText( trigger.text() ) || trigger.find( '[aria-label],[alt]:not([alt=""]),title' ).length;
+	if ( ! named ) trigger.attr( 'aria-label', 'Menu' );
+}
+
 function gallerySurface($: cheerio.CheerioAPI, trigger: cheerio.Cheerio<AnyNode>) {
 	const document = trigger.closest('.data-blocks-engine-capture-desktop-document,.data-blocks-engine-capture-mobile-document,.data-blocks-engine-capture-middle-document,[class*="site-document-variant-"]');
 	return document.length ? document : $('body');
@@ -866,7 +879,7 @@ function resolveObservedAncestors(
 	const parents = trigger.parents().toArray();
 	for ( const row of state.ancestors ) {
 		if ( !row || !row.closed || !row.opened ) return undefined;
-		if ( !Number.isInteger( row.depth ) || row.depth < 1 || row.depth > 8 ) return undefined;
+		if ( !Number.isInteger( row.depth ) || row.depth < 1 || row.depth > MAX_DROPDOWN_ANCESTOR_DEPTH ) return undefined;
 		const node = parents[ row.depth - 1 ];
 		if ( !node || node.tagName !== row.tag || !selectByCapturedSelector( $, row.selector, row.tag ).toArray().includes( node ) ) return undefined;
 		const names = Object.keys( row.closed );

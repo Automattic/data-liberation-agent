@@ -35,6 +35,8 @@ const MAX_TRIGGERS = 8;
 const MAX_PLAIN_BUTTON_PROBES = 4;
 /** Labelled header/nav buttons that may reveal a link panel on activation; probed after declared popups. */
 const MAX_NAV_DROPDOWN_PROBES = 6;
+/** Largest side of an unlabelled icon control considered as a menu opener. */
+const MAX_ICON_OPENER_PX = 96;
 const MAX_INITIAL_DIALOGS = 8;
 const MAX_DIALOG_HTML_BYTES = 512 * 1024;
 const DIALOG_WAIT_MS = 2_000;
@@ -619,7 +621,7 @@ export async function captureTriggeredDialogs(
 	const routeNavigation = await captureRouteNavigation( page, sourceUrl, { skip: options.navigationSkip ?? launcherSkip } ).catch( orElse( [] ) );
 	const skip = [ options.skip, ...routeNavigation.map( route => route.selector ) ].filter( Boolean ).join( ',' ) || undefined;
 	await rememberBaselinePanels( page );
-	const triggers = ( await page.evaluate( ( { limit, popupTypes, plainLimit, navLimit, skip, launcherSkip, runtimeRoots }: { limit: number; popupTypes: string[]; plainLimit: number; navLimit: number; skip?: string; launcherSkip?: string; runtimeRoots: string } ) => {
+	const triggers = ( await page.evaluate( ( { limit, popupTypes, plainLimit, navLimit, iconMax, skip, launcherSkip, runtimeRoots }: { limit: number; popupTypes: string[]; plainLimit: number; navLimit: number; iconMax: number; skip?: string; launcherSkip?: string; runtimeRoots: string } ) => {
 		const runtimeOwned = new Function( 'return (' + runtimeRoots + ')' )() as (element: Element) => boolean;
 		const excluded = ( element: Element ): boolean => runtimeOwned( element ) || skip !== undefined && element.matches( skip );
 		const owned = ( element: Element ): boolean => excluded( element ) || launcherSkip !== undefined && element.matches( launcherSkip );
@@ -724,18 +726,37 @@ export async function captureTriggeredDialogs(
 				( isButton && ( element.getAttribute( 'role' ) === 'listbox' || /\bmenu\b/i.test( name ) ) );
 		} );
 
+		// An icon-only opener has no label to read. It counts when it draws one
+		// small icon in site chrome while a group of links there is concealed.
+		const chromeSelector = 'header,nav,[role="banner"],[role="navigation"]';
+		const isIconOnlyMenuOpener = ( element: Element ): boolean => {
+			const rect = element.getBoundingClientRect();
+			if ( rect.width > iconMax || rect.height > iconMax ) return false;
+			if ( ! element.matches( 'img,svg' ) && ! element.querySelector( 'i,span,img,svg,div' ) ) return false;
+			for ( let chrome = element.closest( chromeSelector ); chrome; chrome = chrome.parentElement?.closest( chromeSelector ) ?? null ) {
+				const links = Array.from( chrome.querySelectorAll( 'a[href]' ) );
+				if ( links.filter( link => ! window.__dlaPage.visible( link, { opacity: 'ancestors' } ) ).length > 1 ) return true;
+			}
+			return false;
+		};
 		// Site builders also render a menu control as a plain element their
 		// runtime binds a click to. Its pointer cursor and menu label are the
 		// authored affordance; the observed revealed panel still decides capture.
+		// Landmarks and script-only focus targets (a skip link's page shell)
+		// contain a control; they do not own its click.
+		const landmarks = [ 'banner', 'navigation', 'main', 'region', 'complementary', 'contentinfo', 'presentation', 'none' ];
+		const interactiveOwner = 'a,button,label,form,dialog,select,summary,[tabindex]:not([tabindex="-1"]),' +
+			`[role]${ landmarks.map( role => `:not([role="${ role }"])` ).join( '' ) }`;
 		const pointerMenus = Array.from( document.querySelectorAll( 'div,span,p,li,img,svg' ) ).filter( element => {
 			if ( owned( element ) || ! visible( element ) ) return false;
-			if ( element.closest( 'a,button,label,form,[role],[tabindex],dialog,select,summary' ) ) return false;
+			if ( element.closest( interactiveOwner ) ) return false;
 			if ( element.querySelector( 'a,button,input,select,textarea,[role="button"]' ) ) return false;
 			if ( getComputedStyle( element ).cursor !== 'pointer' ) return false;
 			const parent = element.parentElement;
 			if ( parent && getComputedStyle( parent ).cursor === 'pointer' ) return false;
 			const name = ( element.getAttribute( 'aria-label' ) || element.textContent || '' ).replace( /\s+/g, ' ' ).trim();
-			return name.length > 0 && name.length <= 30 && /\bmenu\b/i.test( name );
+			if ( name.length === 0 ) return isIconOnlyMenuOpener( element );
+			return name.length <= 30 && /\bmenu\b/i.test( name );
 		} );
 		const ordered: Element[] = [];
 		const menuTriggers = new Map< Element, Element >();
@@ -782,7 +803,7 @@ export async function captureTriggeredDialogs(
 				dataBindings,
 			};
 		} );
-	}, { limit: MAX_TRIGGERS, popupTypes: POPUP_HASPOPUP, plainLimit: MAX_PLAIN_BUTTON_PROBES, navLimit: MAX_NAV_DROPDOWN_PROBES, skip, launcherSkip: options.launcherSkip, runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE } ) ) as TriggerDescriptor[];
+	}, { limit: MAX_TRIGGERS, popupTypes: POPUP_HASPOPUP, plainLimit: MAX_PLAIN_BUTTON_PROBES, navLimit: MAX_NAV_DROPDOWN_PROBES, iconMax: MAX_ICON_OPENER_PX, skip, launcherSkip: options.launcherSkip, runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE } ) ) as TriggerDescriptor[];
 
 	// Observe one equivalent wait window without activation, not once per button.
 	// Autoplay and other independent changes are not evidence of a popup opening.
