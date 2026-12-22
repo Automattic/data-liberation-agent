@@ -304,6 +304,17 @@ fit();addEventListener('resize',fit);
 </body></html>`;
 
 /**
+ * Two runtime-rendered layouts switching at 768, plus a widget that mounts at
+ * every width, but later at some than at others: late network work, not layout.
+ */
+const LATE_WIDGET_FIXTURE = `<!doctype html><html><head><title>Late widget</title><style>
+@media(min-width:768px){main{padding:24px}}@media(min-width:1024px){main{padding:32px}}</style></head><body><main id="root"></main><script>
+var wide=matchMedia('(min-width:768px)').matches;
+document.getElementById('root').innerHTML=wide?'<section class="desk"><h1>Desk</h1><p>Body</p></section>':'<div class="hand"><h1>Hand</h1></div>';
+setTimeout(function(){var w=document.createElement('aside');w.className='widget';w.innerHTML='<div class="widget-grid"><a class="widget-card" href="#a">A</a></div>';document.body.appendChild(w);},innerWidth===768?4500:innerWidth===1024?1500:3000);
+</script></body></html>`;
+
+/**
  * Three runtime-rendered layouts selected by `min-width` queries at 1 / 800 /
  * 1280 (#1379): each renders a structurally different tree for its range.
  */
@@ -335,6 +346,7 @@ function page( fixture: string, userAgent: string, path: string ): string {
 	if ( fixture === 'counter-dual' ) return counterPage( userAgent.includes( 'iPhone' ) ? '<p>Get the app</p>' : '' );
 	if ( fixture === 'switch' ) return SWITCH_FIXTURE;
 	if ( fixture === 'layouts' ) return LAYOUTS_FIXTURE;
+	if ( fixture === 'late-widget' ) return LATE_WIDGET_FIXTURE;
 	const phoneHtml = fixture === 'by-agent' && userAgent.includes( 'iPhone' ) ? '<p class="phone-only">Download our app</p>' : '';
 	const script = fixture === 'mixed' && path === 'runtime' ? '<script>if(innerWidth<600){const node=document.createElement("div");node.id="yui_3_17_2_1_123_45";node.innerHTML="<span>Widget</span>";document.body.prepend(node)}</script>' : fixture === 'mixed' && path === 'promo' ? '<script>if(innerWidth<600){const aside=document.createElement("aside");aside.textContent="Phone promo";document.body.append(aside)}</script>' : '';
 	const reorder = reorderFixture( path );
@@ -593,6 +605,17 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'device-mode captu
 		expect( report.scores.map( score => ( { viewport: score.viewport, pass: score.pass } ) ).sort( ( a, b ) => a.viewport - b.viewport ) )
 			.toEqual( [ 390, 768, 1024, 1440 ].map( viewport => ( { viewport, pass: true } ) ) );
 		expect( report.pass ).toBe( true );
+	}, 180_000 );
+
+	it( 'does not take a widget that mounts at a different moment per load for a middle layout', async () => {
+		mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'device-mode-late-' ) );
+		directories.push( outputDir );
+		const url = `${ origin }/late-widget/`;
+		await captureScreenshots( { urls: [ url ], primaryUrl: url, outputDir, concurrency: 1, settleMs: 50, learnFluid: false, force: true, deviceMode: 'auto' } );
+		const manifest = JSON.parse( readFileSync( join( outputDir, 'screenshots', 'manifest.json' ), 'utf8' ) ) as { entries: Record< string, ManifestEntry > };
+		expect( manifest.entries[ url ]!.deviceMode ).toMatchObject( { mode: 'dual', switchWidth: 767 } );
+		expect( manifest.entries[ url ]!.deviceMode ).not.toHaveProperty( 'middleLayout' );
 	}, 180_000 );
 
 	// A dual route with a middle layout whose slash form the server redirects:
