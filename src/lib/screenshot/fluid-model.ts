@@ -25,6 +25,8 @@ export interface GeometrySample {
 	container?: number | null;
 	/** Computed origin for an observed uniform scale (not interpolated). */
 	transformOrigin?: string;
+	/** Rotation following an observed translation, empty when none (not interpolated). */
+	rotation?: string;
 	/**
 	 * Declared inline value of a custom property whose value is not pixels
 	 * (`100%`, `auto`, a `calc()`), recorded alongside a `NaN` value.

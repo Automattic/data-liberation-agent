@@ -9,7 +9,7 @@
 // the same task) and return plain facts. `fluid-capture-decisions.ts` turns
 // those facts into observations and verdicts in Node.
 //
-import type { FluidBaselineState } from './fluid-baseline-facts.js';
+import type { FluidBaselineState, FluidTranslation } from './fluid-baseline-facts.js';
 import type { FluidLearnedDeclaration, FluidRestStartFacts, FluidRestTiming } from './fluid-capture-decisions.js';
 import type { RuntimeStyleWrites } from './runtime-style-writes.js';
 import type { ViewportWork } from './viewport-work.js';
@@ -24,7 +24,7 @@ export interface FluidMeasurementFacts {
 	literal: string;
 	relative: boolean;
 	inset: { top: number; left: number } | null;
-	translation: { x: number; y: number } | null;
+	translation: FluidTranslation | null;
 	/** A uniform 2D scale factor, or null when the transform is anything else. */
 	scale: number | null;
 	/** The parent's client box, or null without a parent element. */
@@ -81,8 +81,10 @@ export interface FluidFinalGeometryFacts {
 	relative: boolean;
 	/** The element exists and carries a uniform 2D scale. */
 	scaled: boolean;
-	/** The element exists and its literal transform is a pure translation. */
+	/** The element exists and its literal transform is a translation, with at most a rotation after it. */
 	translated: boolean;
+	/** That rotation, when there is one. */
+	rotation?: string;
 }
 
 /** Read the capture-width transform and position of each learned owner. */
@@ -98,6 +100,7 @@ export function collectFluidFinalGeometryFacts( state: FluidBaselineState, ids: 
 			relative: element !== null && state.readGeometry( element ).position === 'relative',
 			scaled: element !== null && state.uniformScale( element ) !== null,
 			translated: state.translation( id ) !== null,
+			rotation: state.translation( id )?.rotation,
 		} );
 	}
 	return facts;
@@ -204,10 +207,10 @@ export function collectFluidMovingTransforms( state: FluidBaselineState, { attri
 	return [ ...moving ];
 }
 
-/** The capture-width pure translation of each id, or null when gone or not a translation. */
-export function collectFluidTranslations( state: FluidBaselineState, ids: string[] ): Array< { id: string; translation: { x: number; y: number } | null } > {
+/** The capture-width translation of each id, or null when gone or not a translation. */
+export function collectFluidTranslations( state: FluidBaselineState, ids: string[] ): Array< { id: string; translation: FluidTranslation | null } > {
 	// Index the array: a legacy library can replace Array.prototype methods.
-	const facts: Array< { id: string; translation: { x: number; y: number } | null } > = [];
+	const facts: Array< { id: string; translation: FluidTranslation | null } > = [];
 	for ( let index = 0; index < ids.length; index++ ) facts.push( { id: ids[ index ]!, translation: state.translation( ids[ index ]! ) } );
 	return facts;
 }
