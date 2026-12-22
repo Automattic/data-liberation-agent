@@ -32,6 +32,7 @@ describe( 'device component reconciliation', () => {
 	it.each( [
 		{ kind: 'adds a field', desktop: city( 'input3' ), tablet: '<div><input id="input4"><label for="input4">Name</label></div>' + city( 'input5' ), expected: [ 'Name', 'City' ] },
 		{ kind: 'adds a select without an id', desktop: city( 'input3' ), tablet: '<div><label>Country<select name="Country"></select></label></div>' + city( 'input4' ), expected: [ 'Country', 'City' ] },
+		{ kind: 'formats a label', desktop: city( 'input3' ), tablet: city( 'input4' ).replace( 'City', '<b>City</b>' ), expected: [ 'City' ] },
 		{ kind: 'reorders a select', desktop: city( 'input3' ) + country( 'input4' ), tablet: country( 'input5' ) + city( 'input6' ), expected: [ 'Country', 'City' ] },
 	] )( 'keeps labels in order when a tablet $kind', ( { desktop, tablet, expected } ) => {
 		const result = reconcileDeviceDocuments( {
