@@ -493,7 +493,7 @@ export function identitySubsetMerge(
 	mobileHtml: string,
 	switchWidth: number = DEFAULT_SWITCH_WIDTH,
 	deviceKey?: string,
-	onUnreconciled?: ( reason: string, preserveDocuments?: boolean ) => void,
+	onUnreconciled?: ( reason: string, preserveFieldIds?: ReadonlySet< string > ) => void,
 	defaultKey?: string,
 	readLinkedStylesheet?: LinkedStylesheetReader
 ): ViewportTreeReconciliation | undefined {
@@ -632,7 +632,22 @@ function reconcileLabelledInputIds(
 	const candidates = ( side: typeof desktop, other: typeof desktop, html: string, otherHtml: string ) => {
 		const { $, ids } = side;
 		const fields = new Map< string, { id: string; input: Element; label: Element; safe: boolean; positions: number[] }[] >();
-		for ( const input of $( 'form input[id]' ).toArray() ) {
+		// A generated id can shift to a different field on another device.
+		// Preserve ordinary component splitting throughout that form.
+		const caption = ( field: Element, root: cheerio.CheerioAPI ) =>
+			root( field ).siblings( 'label' ).filter( ( _, label ) => label.attribs.for === field.attribs.id ).text();
+		const ambiguous = new Set< AnyNode >();
+		const inputs = $( 'form input[id]' ).toArray();
+		for ( const input of inputs ) {
+			const counterpart = other.ids.get( input.attribs.id! );
+			if ( ! counterpart ) continue;
+			if ( counterpart.tagName === 'input' && input.attribs.name === counterpart.attribs.name &&
+				input.attribs.type === counterpart.attribs.type &&
+				caption( input, $ ) === caption( counterpart, other.$ ) ) continue;
+			ambiguous.add( $( input ).closest( 'form' ).get( 0 )! );
+		}
+		for ( const input of inputs ) {
+			if ( ambiguous.size && ambiguous.has( $( input ).closest( 'form' ).get( 0 )! ) ) continue;
 			const id = input.attribs.id!;
 			if ( ! id || repeated.has( id ) || other.ids.has( id ) ) continue;
 			const parent = $( input ).parent();
@@ -685,16 +700,17 @@ function reconcileLabelledInputIds(
 		labelledInputs.add( mobileId );
 	}
 	// A stylesheet can prevent renaming without preventing page reconciliation.
-	const preserveFieldIds = labelledInputs.size > 0 && stylesheetsReferenceIds( [ documents.desktop, documents.mobile ], labelledInputs, readLinkedStylesheet, 'all' );
-	if ( preserveFieldIds ) labelledInputs.clear();
-	else for ( const { id, mobileId, input, label } of renames ) {
+	if ( labelledInputs.size && stylesheetsReferenceIds( [ documents.desktop, documents.mobile ], labelledInputs, readLinkedStylesheet, 'all' ) ) {
+		return { labelledInputs: new Set< string >(), pairedNodes, preserveFieldIds: labelledInputs };
+	}
+	for ( const { id, mobileId, input, label } of renames ) {
 		input.attribs.id = id;
 		label.attribs.for = id;
 		// Let normal shared-identity projection retain the field's device classes.
 		mobile.ids.delete( mobileId );
 		mobile.ids.set( id, input );
 	}
-	return { labelledInputs, pairedNodes, preserveFieldIds };
+	return { labelledInputs, pairedNodes, preserveFieldIds: undefined };
 }
 
 /**
@@ -3062,10 +3078,10 @@ function resolveResponsivePair(
 		get reconciled() {
 			// Correspondence is evidence about the pair that ships, not the raw tree.
 			// Content correspondence would also discard the phone id and its label.
-			let preserveDocuments = false;
+			let preserveFieldIds: ReadonlySet< string > | undefined;
 			return merge ??= identitySubsetMerge( desktopHtml, mobileHtml, switchWidth, undefined,
-				( _reason, preserve ) => { preserveDocuments = !! preserve; }, undefined, readLinkedStylesheet ) ??
-				( role === 'emitted' && ! preserveDocuments ? correspondenceMerge( desktopHtml, mobileHtml, switchWidth ) : undefined );
+				( _reason, preserve ) => { preserveFieldIds = preserve; }, undefined, readLinkedStylesheet ) ??
+				( role === 'emitted' ? correspondenceMerge( desktopHtml, mobileHtml, switchWidth, preserveFieldIds ) : undefined );
 		},
 	} );
 	switch ( decision.strategy ) {

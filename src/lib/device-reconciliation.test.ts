@@ -27,6 +27,17 @@ const documentWithEntrance = ( evidence: unknown ) => {
 describe( 'device component reconciliation', () => {
 	const document = ( content: string ) => `<!doctype html><html><head><link rel="stylesheet" href="/layout.css"></head><body><main id="content"><p id="intro">Shared content</p>${ content }</main></body></html>`;
 
+	it( 'keeps all fields when overlapping generated ids identify different inputs', () => {
+		const names = [ 'Name', 'Email', 'Phone', 'Company' ];
+		const form = ( start: number ) => document( `<form>${ names.map( ( name, index ) =>
+			`<div><input id="input${ start + index }" name="${ name }"><label for="input${ start + index }">${ name }</label></div>`
+		).join( '' ) }</form>` );
+		const result = reconcileDeviceDocuments( { desktop: form( 3 ), tablet: form( 6 ) }, selection, () => '.field{padding:1em}' );
+		const $ = cheerio.load( result.body );
+		$( '[data-blocks-engine-capture-device-hide="tablet"]' ).remove();
+		expect( $( 'form input' ).map( ( _, node ) => node.attribs.name ).get() ).toEqual( names );
+	} );
+
 	it.each( [
 		{ name: 'distinct label ids', count: 1, labelled: true },
 		{ name: 'repeated fields', count: 2, labelled: false },
@@ -47,18 +58,18 @@ describe( 'device component reconciliation', () => {
 		{ name: 'a color condition', css: '@supports (color:#fff){.narrow{padding:1em}}', merged: true },
 		{ name: 'a label selector', css: 'label[for="input6"]{color:red}', merged: false },
 	] )( 'preserves the labelled field across devices with $name', ( { css, merged } ) => {
-		const form = ( id: string, style: string ) => document( `<form><div class="${ style }"><input class="${ style }" id="${ id }"><label class="label-${ style }" for="${ id }">Name</label></div></form>` );
+		const form = ( id: string, style: string ) => document( `<form><input type="hidden" id="token"><div class="${ style }"><input class="${ style }" id="${ id }"><label class="label-${ style }" for="${ id }">Name</label></div></form>` );
 		const result = reconcileDeviceDocuments( {
 			desktop: form( 'input3', 'wide' ), tablet: form( 'input6', 'narrow' ),
 		}, selection, href => href === '/layout.css' ? css : undefined );
 		expect( result.reconciled.has( 'tablet' ) ).toBe( true );
 		const $ = cheerio.load( result.body );
 		const expected = merged ? [ 'input3' ] : [ 'input3', 'input6' ];
-		expect( $( 'form input' ).map( ( _, node ) => node.attribs.id ).get().sort() ).toEqual( expected );
+		expect( $( 'form input:not([type=hidden])' ).map( ( _, node ) => node.attribs.id ).get().sort() ).toEqual( expected );
 		expect( $( 'label' ).map( ( _, node ) => node.attribs.for ).get().sort() ).toEqual( expected );
 		if ( ! merged ) return;
 		expect( $( 'label[for="input3"]' ).text() ).toBe( 'Name' );
-		expect( $( 'input' ).attr( 'data-blocks-engine-capture-device-class' ) ).toBe( JSON.stringify( { desktop: 'wide', tablet: 'narrow' } ) );
+		expect( $( '#input3' ).attr( 'data-blocks-engine-capture-device-class' ) ).toBe( JSON.stringify( { desktop: 'wide', tablet: 'narrow' } ) );
 		expect( $( 'label' ).attr( 'data-blocks-engine-capture-device-class' ) ).toBe( JSON.stringify( { desktop: 'label-wide', tablet: 'label-narrow' } ) );
 	} );
 

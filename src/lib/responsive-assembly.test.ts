@@ -25,15 +25,6 @@ import { projectViewportClassRules, VIEWPORT_CLASS_RULES_ATTRIBUTE } from './scr
 
 const dirs: string[] = [];
 
-it( 'retains one explicitly labelled input when capture IDs differ', () => {
-	const document = ( id: string, style: string ) => `<html><body><main id="application"><form><div class="${ style }"><input class="${ style }" type="text" id="${ id }"><label for="${ id }">Name</label></div></form></main></body></html>`;
-	const result = identitySubsetMerge( document( 'input3', 'wide' ), document( 'input6', 'narrow' ), 1023, 'mobile' );
-	const $ = cheerio.load( result?.body ?? '' );
-	expect( $( 'form input' ).map( ( _index, node ) => $( node ).attr( 'id' ) ).get() ).toEqual( [ 'input3' ] );
-	expect( $( 'form label[for="input3"]' ).text() ).toBe( 'Name' );
-	expect( $( 'form input' ).attr( 'data-blocks-engine-capture-device-class' ) ).toBe( JSON.stringify( { mobile: 'narrow' } ) );
-} );
-
 it( 'keeps different labelled inputs attached despite a shared attribute', () => {
 	const document = ( id: string, placeholder: string ) => `<html><body><main id="application" data-testid="page"><form><input data-testid="email" id="${ id }" placeholder="${ placeholder }"><label for="${ id }">Email</label></form></main></body></html>`;
 	const result = identitySubsetMerge( document( 'input3', 'Full address' ), document( 'input6', 'Address' ) );
@@ -1216,6 +1207,15 @@ describe( 'exportWebsiteCapture responsive assembly', () => {
 		const expected = merged ? [ 'input3' ] : [ 'input3', 'input6' ];
 		expect( $( 'form input' ).map( ( _, node ) => node.attribs.id ).get().sort() ).toEqual( expected );
 		expect( $( 'form label' ).map( ( _, node ) => node.attribs.for ).get().sort() ).toEqual( expected );
+	} );
+
+	it( 'keeps CSS-sensitive input IDs in the content fallback', () => {
+		const form = ( id: string ) => `<main id="page"><h1>Application</h1><form><input id="${ id }"><label for="${ id }">Email</label></form></main>`;
+		const exported = exportPair( page( form( 'input3' ) ), page( form( 'input6' ) + '<p>Phone only</p>', '<link rel="stylesheet" href="/layout.css">' ) );
+		const $ = cheerio.load( exported.html );
+		expect( $( 'h1' ).text() ).toBe( 'Application' );
+		expect( $( 'input' ).map( ( _, node ) => node.attribs.id ).get().sort() ).toEqual( [ 'input3', 'input6' ] );
+		expect( $( 'label' ).map( ( _, node ) => node.attribs.for ).get().sort() ).toEqual( [ 'input3', 'input6' ] );
 	} );
 
 	it( 'resolves inline and linked phone clips outside the hidden desktop document', async () => {
