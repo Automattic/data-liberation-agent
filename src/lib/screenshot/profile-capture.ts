@@ -2,16 +2,17 @@
  * Profile phase: capture one route profile in its own browser context.
  *
  *   attempt: open context → profile pass (profile-pass.ts) → record profile → settle and close context
- *   retry:   a crashed renderer, client error shell, failed stylesheet or empty
- *            linked render gets one fresh context (after a browser relaunch when
- *            the browser itself disconnected)
+ *   retry:   a crashed renderer, client error shell, failed stylesheet, empty
+ *            linked render or pass cut short by the page reloading itself gets
+ *            one fresh context (after a browser relaunch when the browser itself
+ *            disconnected)
  */
 import { rmSync } from 'node:fs';
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright';
 import { createSourceContext, sourceContextOptions } from '../browser-kit/index.js';
 import { attributeSourceDocuments, attributeSourcePhase, forgetSourceDocument } from '../browser-kit/source-traffic.js';
 import { isIntegrityError, orElse } from '../failure-class.js';
-import { navigateSourceDocument, SOURCE_NAVIGATION_LIMITS } from '../source-navigation.js';
+import { navigateSourceDocument, reuseReloadedDocument, SOURCE_NAVIGATION_LIMITS, sourceReloaded, trackCaptureResizes } from '../source-navigation.js';
 import { documentRequestUrl } from '../url/route-key.js';
 import { observeViewportEntrances } from '../viewport-entrances.js';
 import { isSourceCaptureUrl } from './absent-document.js';
@@ -51,6 +52,8 @@ interface ProfileState {
 	additional: boolean;
 	profileEntry: ManifestEntry;
 	failures: FailureEntry[];
+	/** The page whose own reload cut the previous attempt short. */
+	reloadedPage?: Page;
 	identity?: ReturnType< typeof replayBrowserIdentity >;
 	contextOptions?: BrowserContextOptions;
 }
@@ -91,6 +94,8 @@ export async function captureProfile( run: CaptureRun, route: RouteCapture, view
 		if ( lifecycle.retired( url ) ) return undefined;
 		if ( attemptFailures( state, attempt ).some( failure => failure.error.startsWith( STYLESHEET_LOAD_FAILURE ) ) ) discardProfileArtifacts( state, slug );
 		if ( ! await retryProfile( run, route, state, attempt ) ) break;
+		// What the first pass recorded describes the document the reload replaced.
+		if ( state.reloadedPage ) resetProfileEntry( state, slug );
 		state.failures.length = attempt.failuresBefore;
 		state.profileEntry.blockLosses = undefined;
 	}
@@ -120,7 +125,11 @@ async function runAttempt( run: CaptureRun, route: RouteCapture, state: ProfileS
 	try {
 		const page = await openProfilePage( run, url, state, attempt );
 		try {
-			await capturePerViewport( profilePassArgs( run, route, state, attempt, page ) );
+			try {
+				await capturePerViewport( profilePassArgs( run, route, state, attempt, page ) );
+			} finally {
+				state.reloadedPage = sourceReloaded( page ) ? page : undefined;
+			}
 			const stylesheetFailure = await stylesheetLoadFailure( page );
 			if ( stylesheetFailure && ! state.failures.some( failure => failure.error === stylesheetFailure ) ) {
 				state.failures.push( { url, viewport: viewport.id, stage: 'content', error: stylesheetFailure, timestamp: capturedAt(), attempt: 1 } );
@@ -173,6 +182,8 @@ async function openProfilePage( run: CaptureRun, url: string, state: ProfileStat
 	await context.addInitScript( observeStylesheetLoadErrors );
 	const page = await context.newPage();
 	trackStylesheetLoads( page );
+	trackCaptureResizes( page );
+	if ( state.reloadedPage ) reuseReloadedDocument( state.reloadedPage, page );
 	await pageConfig.initScript?.( page ).catch( orElse( undefined ) );
 	attempt.errorGuard = guardPageErrors( page, reason => {
 		attempt.diagnostics.push( { code: PAGE_ERROR_STORM, reason } );
@@ -370,6 +381,11 @@ function markAttemptFailures( url: string, state: ProfileState, attempt: Profile
 /** A stylesheet failure leaves nothing of this attempt behind: no artifact and no partial entry. */
 function discardProfileArtifacts( state: ProfileState, slug: string ): void {
 	for ( const path of Object.values( state.plan.paths ) ) rmSync( path, { force: true } );
+	resetProfileEntry( state, slug );
+}
+
+/** Forget what a replaced document recorded. Its files stay: the retry overwrites its own, and the route's other profile writes beside them. */
+function resetProfileEntry( state: ProfileState, slug: string ): void {
 	for ( const key of Object.keys( state.profileEntry ) ) delete ( state.profileEntry as unknown as Record<string, unknown> )[ key ];
 	Object.assign( state.profileEntry, { slug, capturedAt: capturedAt() } );
 }
@@ -383,10 +399,10 @@ async function retryProfile( run: CaptureRun, route: RouteCapture, state: Profil
 	const shellCrashed = failures.some( failure => failure.error.startsWith( CLIENT_ERROR_SHELL_FAILURE ) );
 	const stylesheetFailed = failures.some( failure => failure.error.startsWith( STYLESHEET_LOAD_FAILURE ) );
 	const emptyRender = failures.some( failure => failure.error === 'rendered document is empty' );
-	if ( ! attempt.rendererCrashed && ! shellCrashed && ! stylesheetFailed && ! emptyRender ) return false;
+	if ( ! attempt.rendererCrashed && ! shellCrashed && ! stylesheetFailed && ! emptyRender && ! state.reloadedPage ) return false;
 	// The source governor retains Retry-After admission deadlines. Add
 	// the normal first-attempt backoff for failures it does not pace.
 	if ( stylesheetFailed || emptyRender ) await new Promise( resolve => setTimeout( resolve, 1000 ) );
-	sendLog( run.config.run.server, `[retry] ${ emptyRender ? 'rendered document is empty' : stylesheetFailed ? STYLESHEET_LOAD_FAILURE : attempt.rendererCrashed ? 'renderer crashed' : CLIENT_ERROR_SHELL_FAILURE } for ${ route.claim.url } (${ state.viewport.id }); using a fresh context` );
+	sendLog( run.config.run.server, `[retry] ${ emptyRender ? 'rendered document is empty' : stylesheetFailed ? STYLESHEET_LOAD_FAILURE : attempt.rendererCrashed ? 'renderer crashed' : shellCrashed ? CLIENT_ERROR_SHELL_FAILURE : 'source reloaded its document' } for ${ route.claim.url } (${ state.viewport.id }); using a fresh context` );
 	return true;
 }

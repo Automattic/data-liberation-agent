@@ -1,4 +1,4 @@
-import { replaySourceReload, SOURCE_NAVIGATION_LIMITS } from '../source-navigation.js';
+import { captureResized, replaySourceReload, SOURCE_NAVIGATION_LIMITS } from '../source-navigation.js';
 import { type ProfileDiagnostic } from './manifest-queue.js';
 import type { Page, Route } from 'playwright';
 import { orElse } from '../failure-class.js';
@@ -37,6 +37,9 @@ export async function withReadOnlyProbes< T >( page: Page, probe: () => Promise<
  * route whose baseline was already captured would fail. Aborting main-frame
  * document requests leaves the current document in place; every other request
  * falls through to the capture's existing routing.
+ *
+ * `allowReload` replays a reload the source starts by itself; one that follows
+ * capture resizing the page is held like any other navigation, without drift.
  */
 export async function lockMainFrameNavigation( page: Page, onAttempt?: ( destination: string ) => void, allowReload = false ): Promise< () => Promise< void > > {
 	if ( ! page.route ) return async () => {};
@@ -50,6 +53,9 @@ export async function lockMainFrameNavigation( page: Page, onAttempt?: ( destina
 			if (allowReload && request.method() === 'GET' && reloads < SOURCE_NAVIGATION_LIMITS.hops && Date.now() < deadline) {
 				const current = new URL(page.url()); current.hash = '';
 				if (request.url() === current.href) {
+					// A page that reloads itself at a breakpoint answers capture's own
+					// resize: its replacement would be the document of another width.
+					if ( captureResized( page ) ) { await route.abort( 'aborted' ); return; }
 					reloads++;
 					try { await replaySourceReload(route, current.href, deadline - Date.now()); return; }
 					catch { /* A reload changing identity/outcome remains unexplained drift. */ }
