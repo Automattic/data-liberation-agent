@@ -201,16 +201,6 @@ describe( 'translationSegments', () => {
 		] );
 	} );
 
-	it( 'holds a line at its last sample until the next regime is observed', () => {
-		const x = series( { 360: 10, 390: 40, 414: 64, 600: 90, 768: 31 } );
-		expect( translationSegments( x, flat( x ), [] ).map( ( { minWidth, maxWidth, model } ) => [ minWidth, maxWidth, model.css ] ) ).toEqual( [
-			[ null, 414, 'translate(calc(100vw - 350px), 20px)' ],
-			[ 415, 599, 'translate(64px, 20px)' ],
-			[ 600, 767, 'translate(90px, 20px)' ],
-			[ 768, null, 'translate(31px, 20px)' ],
-		] );
-	} );
-
 	it( 'never draws a line between two samples a breakpoint may separate', () => {
 		const x = series( { 390: 200, 768: 10, 1024: 400 } );
 		expect( translationSegments( x, flat( x ), [] ).map( segment => segment.model.css ) ).toEqual( [ 'translate(200px, 20px)', 'translate(10px, 20px)', 'translate(400px, 20px)' ] );

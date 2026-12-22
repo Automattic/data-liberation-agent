@@ -296,20 +296,12 @@ export function translationSegments( x: GeometrySample[], y: GeometrySample[], c
 				css = `translate(${ xRun.css }, ${ yRun.css })${ suffix }`;
 				break;
 			}
-			const until = end === pairs.length ? maxWidth : pairs[ end ]!.horizontal.viewport - 1;
-			const from = start === 0 ? minWidth : pairs[ start ]!.horizontal.viewport;
-			// A line says nothing about the unsampled widths before the next
-			// regime: hold its last sample there.
-			const { horizontal, vertical } = pairs[ css ? end - 1 : start ]!;
-			const bounded = css !== undefined && until !== null && until > horizontal.viewport;
-			if ( css ) result.push( { minWidth: from, maxWidth: bounded ? horizontal.viewport : until, model: { kind: 'constant', value: 0, css } } );
-			if ( ! css || bounded ) {
-				result.push( {
-					minWidth: css ? horizontal.viewport + 1 : from,
-					maxWidth: until,
-					model: { kind: 'constant', value: 0, css: `translate(${ horizontal.value }px, ${ vertical.value }px)${ suffix }` },
-				} );
-			}
+			const { horizontal, vertical } = pairs[ start ]!;
+			result.push( {
+				minWidth: start === 0 ? minWidth : horizontal.viewport,
+				maxWidth: end === pairs.length ? maxWidth : pairs[ end ]!.horizontal.viewport - 1,
+				model: { kind: 'constant', value: 0, css: css ?? `translate(${ horizontal.value }px, ${ vertical.value }px)${ suffix }` },
+			} );
 		}
 	}
 	return result;

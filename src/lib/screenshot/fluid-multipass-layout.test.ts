@@ -34,6 +34,7 @@ const fixture = `<!doctype html><html><head><meta name="viewport" content="width
 		style.transform = 'translate(' + innerWidth * .1 + 'px, ' + ( to - 80 + step * 8 ) + 'px)';
 		style.opacity = step < 10 ? String( step / 10 ) : '';
 		if ( step < 10 ) setTimeout( rise, 40, id, step + 1 );
+		else document.title = 'risen';
 	};
 	if ( innerWidth >= 1100 ) setTimeout( rise, 60, 'title', 0 );
 	</script></body></html>`;
@@ -55,11 +56,12 @@ it( 'carries each composition of a multi-pass script layout across widths', { ti
 		exportWebsiteCapture( { outputDir, sourceUrl, platform: 'generic', summary: {}, failures: [] } );
 		portable = readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' );
 		const live = await newPage();
-		const copy = await newPage();
 		await live.goto( sourceUrl );
+		// The entrance must end before the live page is resized, or covered by
+		// another page, which throttles its timers.
+		await live.waitForFunction( () => document.title === 'risen' );
+		const copy = await newPage();
 		await copy.goto( `${ sourceUrl }copy/` );
-		// Let the live entrance end before resizing under it.
-		await live.waitForTimeout( 1000 );
 		const rects = () => [ 'title', 'note', 'tilted' ].map( id => {
 			const rect = document.getElementById( id )!.getBoundingClientRect();
 			return { id, left: rect.left, top: rect.top, width: rect.width };
