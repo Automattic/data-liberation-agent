@@ -28,10 +28,12 @@ describe( 'device component reconciliation', () => {
 	const document = ( content: string ) => `<!doctype html><html><head><link rel="stylesheet" href="/layout.css"></head><body><main id="content"><p id="intro">Shared content</p>${ content }</main></body></html>`;
 
 	const city = ( id: string ) => `<div><input id="${ id }"><label for="${ id }">City</label></div>`;
+	const email = '<div><input id="email"><label for="email">Email <span>*</span></label></div>';
 	const country = ( id: string ) => `<div><select id="${ id }"></select><label for="${ id }">Country</label></div>`;
 	it.each( [
 		{ kind: 'adds a field', desktop: city( 'input3' ), tablet: '<div><input id="input4"><label for="input4">Name</label></div>' + city( 'input5' ), expected: [ 'Name', 'City' ] },
 		{ kind: 'adds a select without an id', desktop: city( 'input3' ), tablet: '<div><label>Country<select name="Country"></select></label></div>' + city( 'input4' ), expected: [ 'Country', 'City' ] },
+		{ kind: 'keeps a required marker', desktop: city( 'input3' ) + email, tablet: city( 'input5' ) + email, expected: [ 'City', 'Email *' ] },
 		{ kind: 'formats a label', desktop: city( 'input3' ), tablet: city( 'input4' ).replace( 'City', '<b>City</b>' ), expected: [ 'City' ] },
 		{ kind: 'reorders a select', desktop: city( 'input3' ) + country( 'input4' ), tablet: country( 'input5' ) + city( 'input6' ), expected: [ 'Country', 'City' ] },
 	] )( 'keeps labels in order when a tablet $kind', ( { desktop, tablet, expected } ) => {

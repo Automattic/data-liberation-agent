@@ -643,7 +643,9 @@ function reconcileLabelledInputIds(
 			const field = ids.get( id );
 			if ( field?.tagName === 'input' && field.parent !== label.parent ) return undefined;
 			const texts = labels.get( id ) ?? [];
-			texts.push( $( label ).html() ?? '' );
+			const markup = $( label ).clone();
+			markup.find( '*' ).removeAttr( NODE_ID_ATTRIBUTE ).removeAttr( RECONCILE_NODE_ATTRIBUTE );
+			texts.push( markup.html() ?? '' );
 			labels.set( id, texts );
 		}
 		for ( const [ index, field ] of elements.entries() ) {
