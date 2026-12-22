@@ -182,7 +182,10 @@ export function materializePortableMedia( input: PortableMediaMaterializationInp
 				if ( canClaimReference( candidate, reference ) ) mediaReplacements.set( reference, portableAssetUrl( assetPath ) );
 			}
 		}
-		for ( const reference of retainedReferences.get( family ) ?? [] ) {
+		// An unadmitted candidate's own references count too: a stylesheet can name
+		// an over-limit original that no retained page reference covers.
+		const familyReferences = [ ...( retainedReferences.get( family ) ?? [] ), ...candidates.flatMap( candidate => candidate.references ) ];
+		for ( const reference of familyReferences ) {
 			if ( ! mediaReplacements.has( reference ) && canClaimReference( admitted[ 0 ].candidate, reference ) )
 				mediaReplacements.set( reference, portableAssetUrl( fallbackAssetPath ) );
 		}

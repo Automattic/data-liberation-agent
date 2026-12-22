@@ -127,3 +127,40 @@ it( 'partitions original and rendition identities by their final rewrite, includ
 		expect( result.assets.find( asset => asset.sourceUrl === smallUrl ) ).toMatchObject( { source_urls: [ smallUrl ], references: [] } );
 	} finally { rmSync( root, { recursive: true, force: true } ); }
 } );
+
+it( 'serves a reference to an over-limit original from the largest admitted rendition of the same crop', () => {
+	const tempRoot = join( process.cwd(), '.tmp-test' );
+	mkdirSync( tempRoot, { recursive: true } );
+	const root = mkdtempSync( join( tempRoot, 'over-limit-original-' ) );
+	try {
+		const candidate = ( sourceUrl: string, width: number, height: number, urls: string[] ): PortableMediaCandidate => {
+			const bytes = `${ width }x${ height }`;
+			const localPath = join( root, `photo-${ bytes }.jpg` );
+			writeFileSync( localPath, bytes );
+			return { sourceUrl, localPath, bytes: bytes.length, dimension: Math.max( width, height ), references: urls, exactReferences: urls,
+				imageAsset: { kind: 'image', source_urls: urls, references: [], resolved_original: sourceUrl, local_path: localPath,
+					original: { source_url: sourceUrl, content_type: 'image/jpeg', width, height, sha256: createHash( 'sha256' ).update( bytes ).digest( 'hex' ) } },
+			};
+		};
+		// Only a stylesheet names the original, whose verified file is taller
+		// than the portable dimension limit.
+		const cssUrl = 'https://cdn.example/photo.jpg';
+		const originalUrl = 'https://cdn.example/photo-p-2000.jpg';
+		const original = candidate( originalUrl, 2000, 2292, [ originalUrl, cssUrl ] );
+		const small = candidate( 'https://cdn.example/photo-p-500.jpg', 500, 573, [ 'https://cdn.example/photo-p-500.jpg' ] );
+		const large = candidate( 'https://cdn.example/photo-p-1600.jpg', 1600, 1834, [ 'https://cdn.example/photo-p-1600.jpg' ] );
+		const square = candidate( 'https://cdn.example/photo-square.jpg', 400, 400, [ 'https://cdn.example/photo-square.jpg' ] );
+		const htmlPath = join( root, 'index.html' );
+		writeFileSync( htmlPath, '' );
+		const replacements = ( name: string, renditions: PortableMediaCandidate[] ) => materializePortableMedia( {
+			websiteDir: join( root, name ), maxBytes: 10_000, retainedReferences: new Map(), failedMedia: [],
+			plan: planPortableMediaFamilies( [ { family: originalUrl, candidates: [ original, ...renditions ] } ], 10_000, htmlPath ),
+		} ).mediaReplacements;
+
+		const sameCrop = replacements( 'same-crop', [ small, large ] );
+		expect( sameCrop.get( cssUrl ) ).toBe( '/media/photo-1600x1834.jpg' );
+		expect( sameCrop.get( small.sourceUrl ) ).toBe( '/media/photo-500x573.jpg' );
+		// A different crop never stands in for the original.
+		expect( replacements( 'other-crop', [ square ] ).has( cssUrl ) ).toBe( false );
+	} finally { rmSync( root, { recursive: true, force: true } ); }
+} );
