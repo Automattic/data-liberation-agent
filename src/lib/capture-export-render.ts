@@ -748,7 +748,8 @@ export function renderRoutePages( { retainedEntries, websiteDir, resourceReplace
 					wireCapturedDialogs(
 						wireCapturedComponents( withoutCaptureBookkeeping( identityHtml ), entry.interactions ? routeComponents( entry.interactions ) : [] ),
 						entry.interactions ? componentReplayStates( routeComponents( entry.interactions ) ) : [],
-						entry.interactions?.initialDialogs ?? []
+						entry.interactions?.initialDialogs ?? [],
+						reason => diagnostics.push( { code: 'interaction_unreplayable', url, reason, unit: 'block', severity: 'warning', path: `website/${ routePath }` } )
 					),
 					verifiedRouteObservations,
 					url

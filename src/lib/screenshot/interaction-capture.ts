@@ -38,6 +38,7 @@ const MAX_NAV_DROPDOWN_PROBES = 6;
 const MAX_INITIAL_DIALOGS = 8;
 const MAX_DIALOG_HTML_BYTES = 512 * 1024;
 const DIALOG_WAIT_MS = 2_000;
+const CLOSE_CONTROL = '[aria-label*="close" i],[title*="close" i],button[class*="close" i],[class*="-close" i],[data-dismiss],[data-close],[data-testid*="close" i]';
 // Scroll-reveal transitions on real sites run well under a second.
 const SCROLL_REVEAL_SETTLE_MS = 1_500;
 const POPUP_HASPOPUP = [ 'dialog', 'listbox', 'menu', 'tree', 'grid' ];
@@ -659,7 +660,7 @@ export async function captureTriggeredDialogs(
 			// Controls that declare any state or relationship are probed (or captured) elsewhere.
 			if ( element.matches( '[aria-haspopup],[aria-expanded],[aria-controls],[aria-pressed],[aria-selected],[aria-checked]' ) ) return false;
 			const type = ( element.getAttribute( 'type' ) ?? '' ).toLowerCase();
-			if ( type === 'reset' || ( type === 'submit' && element instanceof HTMLButtonElement && element.form ) ) return false;
+			if ( type === 'reset' || type === 'submit' ) return false;
 			if ( element.closest( 'form,nav,li,[role="navigation"],[role="tablist"],[role="menu"],[role="listbox"],[role="dialog"],dialog,header' ) ) return false;
 			// A list item or a row of sibling buttons is a selectable set, not a single opener.
 			const siblingButtons = Array.from( element.parentElement?.children ?? [] ).filter(
@@ -681,7 +682,7 @@ export async function captureTriggeredDialogs(
 			if ( ! element.closest( 'header,nav,[role="navigation"]' ) ) return false;
 			if ( element.closest( 'form,[role="dialog"],dialog,[role="menu"]' ) ) return false;
 			const type = ( element.getAttribute( 'type' ) ?? '' ).toLowerCase();
-			if ( type === 'reset' || ( type === 'submit' && element instanceof HTMLButtonElement && element.form ) ) return false;
+			if ( type === 'reset' || type === 'submit' ) return false;
 			const text = ( element.textContent ?? '' ).replace( /\s+/g, ' ' ).trim();
 			if ( text.length === 0 || text.length > 30 ) return false;
 			return visible( element );
@@ -794,7 +795,7 @@ export async function captureTriggeredDialogs(
 	// Keep navigation defaults suppressed for the complete popup probe transaction,
 	// including Escape/close-trigger restoration clicks. Source click handlers
 	// still run; ordinary navigation probes happen outside this scope.
-	await page.evaluate( () => {
+	await page.evaluate( closeControl => {
 		const preventNavigation = ( event: Event ) => {
 			for ( const target of event.composedPath() ) {
 				if ( target instanceof Element && target.matches( 'a[href]' ) ) event.preventDefault();
@@ -802,14 +803,18 @@ export async function captureTriggeredDialogs(
 					[ 'submit', 'image', 'reset' ].includes( target.type ) ) {
 					// A menu button can implicitly be a submitter. Cancel its default
 					// before validation, including when replaying a close click.
+					const closing = target.type === 'submit' && target.closest( 'dialog,[role=dialog],[role=alertdialog]' ) &&
+						event.composedPath().some( node => node instanceof Element && node.matches( closeControl ) && target.contains( node ) );
+					const method = target.hasAttribute( 'formmethod' ) ? target.formMethod : target.form.method;
+					if ( closing && method === 'dialog' ) continue;
 					event.preventDefault();
-					if ( target.type !== 'submit' || target.hasAttribute( 'type' ) ) event.stopImmediatePropagation();
+					if ( ! closing && ( target.type !== 'submit' || target.hasAttribute( 'type' ) ) ) event.stopImmediatePropagation();
 				}
 			}
 		};
 		document.addEventListener( 'click', preventNavigation, true );
 		( document as Document & { __dlaPreventPopupNavigation?: EventListener } ).__dlaPreventPopupNavigation = preventNavigation;
-	} );
+	}, CLOSE_CONTROL );
 	try {
 		for ( const trigger of triggers ) {
 			// Earlier source handlers can remove or replace a later control. A matching
@@ -828,7 +833,10 @@ export async function captureTriggeredDialogs(
 				if ( native && ( native.type === 'reset' || native.type === 'image' ||
 					( native.type === 'submit' && native.hasAttribute( 'type' ) ) ) ) return 'form-action';
 				const name = ( original.getAttribute( 'aria-label' ) || original.textContent || '' ).trim();
-				if ( /^(send|submit|reset|pay|buy|order|delete|save)\b/i.test( name ) ) return 'form-action';
+				const action = /^(send|submit|reset|pay|buy|order|delete|save)\b/i.test( name );
+				if ( native?.type === 'button' && original.matches( '[aria-haspopup="menu"],[aria-haspopup="dialog"],[aria-haspopup="listbox"]' ) &&
+					( original.hasAttribute( 'aria-expanded' ) || ! action ) ) return 'ready';
+				if ( action ) return 'form-action';
 				const panel = document.getElementById( original.getAttribute( 'aria-controls' ) || '' );
 				const popup = original.matches( '[role=combobox],[role=listbox],[aria-haspopup][aria-expanded]' ) ||
 					/\bmenu\b/i.test( name ) ||
@@ -1568,9 +1576,7 @@ async function closeCapturedDialog( page: Page, selector: string, triggerSelecto
 	const close = page
 		.locator( selector )
 		.first()
-		.locator(
-			'[aria-label*="close" i],[title*="close" i],button[class*="close" i],[class*="-close" i],[data-dismiss],[data-close],[data-testid*="close" i]'
-		)
+		.locator( CLOSE_CONTROL )
 		.first();
 	if ( await close.isVisible().catch( orElse( false ) ) ) {
 		const closeSelector = await close.evaluate( element => {

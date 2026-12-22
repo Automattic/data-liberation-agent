@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { chromium } from 'playwright';
+import { load } from 'cheerio';
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
@@ -19,7 +20,7 @@ browserTest( 'keeps the styled picker triggers focusable and wires the right sib
 		<span role="button" aria-haspopup="menu">Add document</span>
 		<span role="button" aria-haspopup="menu">Menu</span><span>Other</span><span>Last</span>
 		<input type="file"><div hidden><input type="file" multiple></div>
-		<div role="menu" hidden><a href="#item">Item</a></div></form>`;
+		<div role="menu" hidden><a href="#item">Item</a></div><p>Footer</p></form>`;
 	await page.setContent( html + `<script>
 		const [icon, add, menu] = document.querySelectorAll('span');
 		icon.onclick = add.onclick = () => document.querySelector('[multiple]').click();
@@ -37,6 +38,7 @@ browserTest( 'keeps the styled picker triggers focusable and wires the right sib
 	await page.setContent( wireCapturedDialogs( html, componentReplayStates( components ) ) );
 	expect( await add.boundingBox( { timeout: 1000 } ) ).toEqual( box );
 	expect.soft( await page.locator( '[data-blocks-engine-capture-dialog-trigger]' ).allTextContents() ).toEqual( [ 'Menu' ] );
+	expect.soft( await page.locator( 'form > :last-child' ).textContent() ).toBe( 'Footer' );
 	expect.soft( await page.locator( 'input[multiple]' ).evaluate( input => Array.from( ( input as HTMLInputElement ).labels!, label => label.textContent ) ) ).toEqual( [ 'Add document' ] );
 	await page.locator( 'input[type=text]' ).focus();
 	await page.keyboard.press( 'Tab' );
@@ -60,10 +62,18 @@ browserTest( 'keeps a native button operable when the transparent picker is outs
 	expect( await chooser.element().getAttribute( 'type' ) ).toBe( 'file' );
 } );
 
+browserTest( 'does not probe a scripted submit button outside a form', async ( { newPage } ) => {
+	const page = await newPage();
+	await page.setContent( `<div><input type="email"><p><button type="submit" onclick="this.textContent='Sent'">Subscribe</button></p></div>` );
+	await captureTriggeredDialogs( page, 'https://example.test/' );
+	expect( await page.locator( 'button' ).textContent() ).toBe( 'Subscribe' );
+} );
+
 browserTest( 'probes menu controls without activating native or scripted form actions', async ( { newPage } ) => {
 	const page = await newPage();
 	await page.setContent( `<button type="submit" aria-haspopup="menu">Outside</button>
-		<form id="contact"><button aria-haspopup="menu" aria-controls="options">Menu</button>
+		<form id="contact"><button type="button" aria-haspopup="menu">Solutions</button>
+		<button type="button" aria-haspopup="menu" aria-expanded="false">Order online</button><button aria-haspopup="menu" aria-controls="options">Menu</button>
 		<button aria-haspopup="menu">Send</button><button type="reset" aria-haspopup="menu">Reset</button>
 		<span role="button" aria-haspopup="menu">Send</span><input type="file" hidden>
 		<span role="button" aria-haspopup="dialog">Add to cart</span></form>
@@ -72,15 +82,19 @@ browserTest( 'probes menu controls without activating native or scripted form ac
 		<script>
 			document.querySelectorAll('button,[role=button]').forEach(el => el.onclick = () => {
 				el.dataset.clicked = 'true';
-				if (['Outside', 'Menu'].includes(el.textContent)) options.hidden = false;
+				if (el.hasAttribute('aria-expanded')) el.ariaExpanded = 'true';
+				if (['Outside', 'Solutions', 'Order online', 'Menu'].includes(el.textContent)) options.hidden = false;
 			});
-			document.onkeydown = e => { if (e.key === 'Escape') options.hidden = true; };
+			document.onkeydown = e => { if (e.key === 'Escape') {
+				options.hidden = true;
+				document.querySelector('[aria-expanded]').ariaExpanded = 'false';
+			} };
 			document.onsubmit = document.onreset = e => { e.preventDefault(); document.body.dataset.action = e.type; };
 		</script>` );
 	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
-	expect.soft( await page.locator( '[data-clicked]' ).allTextContents() ).toEqual( [ 'Outside', 'Menu' ] );
+	expect.soft( await page.locator( '[data-clicked]' ).allTextContents() ).toEqual( [ 'Outside', 'Solutions', 'Order online', 'Menu' ] );
 	expect.soft( await page.locator( 'body' ).getAttribute( 'data-action' ) ).toBeNull();
-	expect( report.states.filter( state => state.dialog ).map( state => state.trigger.label ) ).toEqual( [ 'Outside', 'Menu' ] );
+	expect( report.states.filter( state => state.dialog ).map( state => state.trigger.label ) ).toEqual( [ 'Outside', 'Solutions', 'Order online', 'Menu' ] );
 }, 30_000 );
 
 browserTest( 'captures and closes a panel even when activation also opens a picker', async ( { newPage } ) => {
@@ -97,11 +111,37 @@ browserTest( 'captures and closes a panel even when activation also opens a pick
 	expect( report.states.map( state => state.dialog?.role ) ).toEqual( [ 'dialog' ] );
 } );
 
+browserTest( 'restores dialogs with native or scripted submit closers', async ( { newPage } ) => {
+	const page = await newPage();
+	for ( const attrs of [ 'method="dialog"', `onclick="this.closest('dialog').close()"` ] ) {
+		await page.setContent( `<button aria-haspopup="dialog" onclick="document.querySelector('dialog').show()">Open</button>
+			<dialog>Details<form ${ attrs }><button type="submit" aria-label="Close">Close</button></form></dialog>` );
+		const report = await captureTriggeredDialogs( page, 'https://example.test/' );
+		expect.soft( report.states[ 0 ]?.dialog?.tag ).toBe( 'dialog' );
+		expect.soft( await page.locator( 'dialog' ).isVisible() ).toBe( false );
+	}
+}, 30_000 );
+
+it( 'binds the chooser in each responsive document to its own input', () => {
+	const html = [ 'desktop', 'mobile' ].map( profile => `<div class="data-blocks-engine-capture-${ profile }-document">
+		<form><span role="button">Attach</span><input type="file" name="resume"></form></div>` ).join( '' );
+	const $ = load( wireCapturedDialogs( html, [ {
+		kind: 'file-chooser', status: 'captured',
+		trigger: { selector: 'body > form > span', tag: 'span', label: 'Attach', ariaHaspopup: 'menu', dataBindings: {} },
+		fileChooser: { selector: 'body > form > input', multiple: false, name: 'resume', accept: '' },
+	} ] ) );
+	const ids = $( 'input' ).map( ( _, input ) => input.attribs.id ).get();
+	expect( new Set( ids ).size ).toBe( 2 );
+	expect( $( 'span' ).map( ( _, span ) => span.attribs[ 'data-blocks-engine-capture-upload' ] ).get() ).toEqual( ids );
+} );
+
 it( 'leaves an unrelated upload at a reused selector alone', () => {
+	const losses: string[] = [];
 	const result = wireCapturedDialogs( '<form><span role="button">Attach</span><input type="file" name="photo"></form>', [ {
 		kind: 'file-chooser', status: 'captured',
 		trigger: { selector: 'body > form > span', tag: 'span', label: 'Attach', ariaHaspopup: 'menu', dataBindings: {} },
 		fileChooser: { selector: 'body > form > input', multiple: false, name: 'resume', accept: '' },
-	} ] );
+	} ], [], reason => losses.push( reason ) );
+	expect( losses ).toHaveLength( 1 );
 	expect( result ).toContain( '<span role="button">Attach</span>' );
 } );
