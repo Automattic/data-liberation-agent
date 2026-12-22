@@ -26,11 +26,19 @@ import { projectViewportClassRules, VIEWPORT_CLASS_RULES_ATTRIBUTE } from './scr
 const dirs: string[] = [];
 
 it( 'retains one explicitly labelled input when capture IDs differ', () => {
-	const document = ( id: string, style: string ) => `<html><body><main id="application"><form><div><input class="${ style }" type="text" id="${ id }"><label for="${ id }">Name</label></div></form></main></body></html>`;
+	const document = ( id: string, style: string ) => `<html><body><main id="application"><form><div class="${ style }"><input class="${ style }" type="text" id="${ id }"><label for="${ id }">Name</label></div></form></main></body></html>`;
 	const result = identitySubsetMerge( document( 'input3', 'wide' ), document( 'input6', 'narrow' ), 1023, 'mobile' );
 	const $ = cheerio.load( result?.body ?? '' );
 	expect( $( 'form input' ).map( ( _index, node ) => $( node ).attr( 'id' ) ).get() ).toEqual( [ 'input3' ] );
 	expect( $( 'form label[for="input3"]' ).text() ).toBe( 'Name' );
+	expect( $( 'form input' ).attr( 'data-blocks-engine-capture-device-class' ) ).toBe( JSON.stringify( { mobile: 'narrow' } ) );
+} );
+
+it( 'keeps matching fields distinct when the form destinations differ', () => {
+	const document = ( id: string, action: string ) => `<html><body><main id="page"><form action="${ action }"><input id="${ id }"><label for="${ id }">Email</label></form></main></body></html>`;
+	const result = identitySubsetMerge( document( 'field1', '/subscribe' ), document( 'field2', '/contact' ), 1023, 'mobile' );
+	const $ = cheerio.load( result?.body ?? '' );
+	expect( $( 'form input' ).map( ( _index, node ) => $( node ).attr( 'id' ) ).get().sort() ).toEqual( [ 'field1', 'field2' ] );
 } );
 
 it.each( [

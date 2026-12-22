@@ -566,9 +566,9 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string, doc
 	const desktop = load( desktopBody );
 	const mobile = load( mobileBody );
 	const renamed = perRenderIds( desktop, mobile, documents );
-	if ( documents ) reconcileLabelledInputIds( desktop, mobile, documents, repeated, renamed );
-	const isIdentityId = ( id: string ): boolean => isStableIdentityId( id ) && ! repeated.has( id ) && ! renamed.has( id );
 	const { names: attributes, repeated: repeatedAttributes } = discoverIdentityAttributes( desktop.$, mobile.$ );
+	const labelledInputs = documents && reconcileLabelledInputIds( desktop, mobile, documents, repeated );
+	const isIdentityId = ( id: string ): boolean => isStableIdentityId( id ) && ! repeated.has( id ) && ! renamed.has( id );
 	const identities = new WeakMap<Element, string>();
 	// An id only one capture renders (a runtime marking its active component)
 	// proves nothing about the counterpart; a discovered attribute both
@@ -609,16 +609,16 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string, doc
 		}
 		return chain;
 	};
-	return { desktop, mobile, identityOf, isIdentityId, nearestIdentityId, identityChain };
+	return { desktop, mobile, identityOf, isIdentityId, nearestIdentityId, identityChain, labelledInputs };
 }
 
 function reconcileLabelledInputIds(
 	desktop: { $: cheerio.CheerioAPI; ids: Map< string, Element > },
 	mobile: { $: cheerio.CheerioAPI; ids: Map< string, Element > },
 	documents: { desktop: string; mobile: string },
-	repeated: ReadonlySet< string >,
-	renamed: Set< string >
-): void {
+	repeated: ReadonlySet< string >
+): Set< string > {
+	const paired = new Set< string >();
 	const candidates = ( side: typeof desktop, other: typeof desktop, html: string, otherHtml: string ) => {
 		const { $, ids } = side;
 		const fields = new Map< string, { id: string; input: Element; label: Element; safe: boolean; positions: number[] }[] >();
@@ -643,7 +643,9 @@ function reconcileLabelledInputIds(
 			const attributes = ( node: Element, excluded: string ) => Object.entries( node.attribs )
 				.filter( ( [ name ] ) => name !== excluded && name !== NODE_ID_ATTRIBUTE && name !== 'class' )
 				.sort( ( [ left ], [ right ] ) => left.localeCompare( right ) );
-			const key = JSON.stringify( [ anchor, path.map( ( { tag, id } ) => [ tag, id ] ), children.indexOf( label ), attributes( input, 'id' ), attributes( label, 'for' ), $( label ).text() ] );
+			const form = $( input ).closest( 'form' );
+			const owner = [ 'id', 'name', 'action', 'method', 'enctype' ].map( name => form.attr( name ) );
+			const key = JSON.stringify( [ anchor, owner, path.map( ( { tag, id } ) => [ tag, id ] ), children.indexOf( label ), attributes( input, 'id' ), attributes( label, 'for' ), $( label ).text() ] );
 			// The only occurrences allowed are the input ID and its own label.
 			const safe = ids.get( id ) === input && ! otherHtml.includes( id ) &&
 				html.split( id ).length === 3;
@@ -661,12 +663,15 @@ function reconcileLabelledInputIds(
 		if ( left.length !== 1 || right?.length !== 1 || ! left[ 0 ]!.safe || ! right[ 0 ]!.safe ) continue;
 		if ( left[ 0 ]!.positions.some( ( index, depth ) => index !== right[ 0 ]!.positions[ depth ] ) ) continue;
 		const { id } = left[ 0 ]!;
-		const { input, label } = right[ 0 ]!;
+		const { id: mobileId, input, label } = right[ 0 ]!;
 		input.attribs.id = id;
 		label.attribs.for = id;
-		// Pair by position so device-specific wrapper classes do not split the field.
-		renamed.add( id );
+		// Let normal shared-identity projection retain the field's device classes.
+		mobile.ids.delete( mobileId );
+		mobile.ids.set( id, input );
+		paired.add( id );
 	}
+	return paired;
 }
 
 /**
@@ -1016,7 +1021,8 @@ function identityProjection( options: IdentityProjectionOptions ) {
 		};
 		for ( const [ id, node ] of desktopIds ) {
 			const other = mobileIds.get( id );
-			if ( other && placement( $d, node ) !== placement( $m, other ) ) divergedRoots.add( id );
+			// A reconciled field already matched every wrapper tag and sibling position.
+			if ( other && ! indexed.labelledInputs?.has( id ) && placement( $d, node ) !== placement( $m, other ) ) divergedRoots.add( id );
 		}
 	}
 	const state: IdentityProjectionState = {
