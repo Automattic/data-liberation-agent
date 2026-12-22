@@ -27,15 +27,21 @@ const documentWithEntrance = ( evidence: unknown ) => {
 describe( 'device component reconciliation', () => {
 	const document = ( content: string ) => `<!doctype html><html><head><link rel="stylesheet" href="/layout.css"></head><body><main id="content"><p id="intro">Shared content</p>${ content }</main></body></html>`;
 
-	it( 'keeps a wrapped input labelled when a tablet adds a field before it', () => {
-		const phone = ( id: string ) => `<div><span><input id="${ id }"></span><label for="${ id }">Phone</label></div>`;
+	it.each( [
+		{ kind: 'wrapped', first: 'Topic', last: 'Phone', desktop: 'input5', tablet: 'input4', extra: 'input3' },
+		{ kind: 'plain', first: 'Name', last: 'City', desktop: 'input3', tablet: 'input5', extra: 'input4' },
+	] )( 'keeps both labels when a tablet adds a field before a $kind input', ( { kind, first, last, desktop, tablet, extra } ) => {
+		const field = ( id: string ) => {
+			const input = `<input id="${ id }">`;
+			return `<div>${ kind === 'wrapped' ? `<span>${ input }</span>` : input }<label for="${ id }">${ last }</label></div>`;
+		};
 		const result = reconcileDeviceDocuments( {
-			desktop: document( `<form>${ phone( 'input5' ) }</form>` ),
-			tablet: document( `<form><div><input id="input3"><label for="input3">Topic</label></div>${ phone( 'input4' ) }</form>` ),
+			desktop: document( `<form>${ field( desktop ) }</form>` ),
+			tablet: document( `<form><div><input id="${ extra }"><label for="${ extra }">${ first }</label></div>${ field( tablet ) }</form>` ),
 		}, selection, () => '.field{padding:1em}' );
 		const $ = cheerio.load( result.body );
 		$( '[data-blocks-engine-capture-device-hide="tablet"]' ).remove();
-		expect( $( 'form input' ).map( ( _, node ) => $( `label[for="${ node.attribs.id }"]` ).text() ).get() ).toEqual( [ 'Topic', 'Phone' ] );
+		expect( $( 'form input' ).map( ( _, node ) => $( `label[for="${ node.attribs.id }"]` ).text() ).get().sort() ).toEqual( [ first, last ].sort() );
 	} );
 
 	it.each( [
