@@ -398,6 +398,14 @@ describe( 'breakpointsFrom', () => {
 } );
 
 describe( 'learnSegmentedFluidModel', () => {
+	it( 'recovers both regimes of a box that is a share of its parent, whatever the number of samples', () => {
+		const widths = [ 320, 360, 390, 414, 500, 600, 767, 768, 900, 1024, 1200, 1440, 1920 ];
+		for ( const ladder of [ widths, widths.filter( width => width !== 500 ) ] ) {
+			const segmented = learnSegmentedFluidModel( ladder.map( viewport => ( { viewport, value: viewport * ( viewport < 768 ? 0.8 : 0.5 ), container: viewport } ) ) );
+			expect( segmented?.segments.map( ( { model, minWidth, maxWidth } ) => [ model.css, minWidth, maxWidth ] ) ).toEqual( [ [ '80vw', null, 767 ], [ '50vw', 768, null ] ] );
+		}
+	} );
+
 	it( 'keeps a measured narrow regime while fitting a bounded desktop gallery image', () => {
 		const samples = at( [
 			[ 390, 294 ], [ 600, 287 ], [ 768, 281 ], [ 1024, 287 ],
