@@ -134,12 +134,15 @@ const SHARED_PANEL_RUNTIME = `(function(){document.addEventListener('click',func
 const MENU_DIALOG_RUNTIME = `(function(){
 var active;
 function expanded(button){return button.getAttribute('aria-expanded')==='true';}
+function visibleLauncher(button){
+  return button.getClientRects().length&&getComputedStyle(button).visibility==='visible';
+}
 function restoreFocus(){
   if(active&&!expanded(active.control)){
     var owner=active.owner;
-    if(!owner.getClientRects().length){
+    if(!visibleLauncher(owner)){
       owner=Array.prototype.find.call(document.querySelectorAll('[data-blocks-engine-capture-dialog-trigger]'),function(button){
-        return active.menus.indexOf(button.getAttribute('aria-controls'))!==-1&&button.getClientRects().length;
+        return active.menus.indexOf(button.getAttribute('aria-controls'))!==-1&&visibleLauncher(button);
       });
     }
     active=null;if(owner)owner.focus();
@@ -162,7 +165,7 @@ window.addEventListener('click',function(event){
   if(!control)return;
   owner.click();
   active={owner:owner,control:control,menus:menus};
-  control.click();
+  if(!expanded(control))control.click();
 });
 })();`;
 

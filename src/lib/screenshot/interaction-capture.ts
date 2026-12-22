@@ -671,6 +671,16 @@ export async function captureTriggeredDialogs(
 		const plain = Array.from( document.querySelectorAll( 'button,[role="button"]' ) )
 			.filter( element => ! owned( element ) && isPlainActionButton( element ) )
 			.slice( 0, plainLimit );
+		const dialogMenuItem = ( candidate: Element ) => {
+			const menu = document.getElementById( candidate.getAttribute( 'aria-controls' ) ?? '' );
+			if ( ! candidate.id || ! menu?.matches( '[role="menu"][aria-hidden="true"]' ) || candidate.getAttribute( 'aria-expanded' ) !== 'false' ) return;
+			const items = menu.querySelectorAll( 'button[role="menuitem"]' );
+			const item = items[ 0 ];
+			if ( items.length !== 1 || ! item?.id || ! item.matches( 'button[type="button"][id]:enabled' ) ||
+				item.closest( 'form,a,[aria-disabled="true"]' ) || item.hasAttribute( 'form' ) || excluded( item ) ||
+				( ! item.matches( '[aria-haspopup="dialog"]' ) && ! /(?:^|[-_])open(?:[-_]|$)/i.test( item.id ) ) ) return;
+			return item;
+		};
 		const candidates = Array.from(
 			document.querySelectorAll(
 				'button[aria-haspopup],a[aria-haspopup],[role="button"][aria-haspopup],[role="combobox"],button,[role="button"]'
@@ -702,9 +712,9 @@ export async function captureTriggeredDialogs(
 			}
 			const controlsSurface = ( element.getAttribute( 'aria-controls' ) ?? '' ).split( /\s+/ ).some( id => {
 				const target = document.getElementById( id );
-				return target?.matches( '[role="menu"],[role="listbox"],[role="dialog"]' ) || target?.querySelector( '[role="menu"],[role="listbox"],[role="dialog"]' );
+				return target?.matches( '[role="listbox"],[role="dialog"]' ) || target?.querySelector( '[role="listbox"],[role="dialog"]' );
 			} );
-			if ( controlsSurface ) return true;
+			if ( controlsSurface || dialogMenuItem( element ) ) return true;
 			// A menu control is a menu control whether authored as <button> or as
 			// role="button" (site builders often render the latter).
 			const isButton = element.tagName === 'BUTTON' || element.getAttribute( 'role' ) === 'button';
@@ -729,13 +739,8 @@ export async function captureTriggeredDialogs(
 		const menuTriggers = new Map< Element, Element >();
 		for ( const candidate of candidates ) {
 			ordered.push( candidate );
-			const menu = document.getElementById( candidate.getAttribute( 'aria-controls' ) ?? '' );
-			if ( ! candidate.id || ! menu?.matches( '[role="menu"][aria-hidden="true"]' ) || candidate.getAttribute( 'aria-expanded' ) !== 'false' ) continue;
-			const items = menu.querySelectorAll( 'button[role="menuitem"]' );
-			const item = items[ 0 ];
-			if ( items.length !== 1 || ! item?.id || menuTriggers.has( item ) || ! item.matches( 'button[type="button"][id]:enabled' ) ||
-				item.closest( 'form,a,[aria-disabled="true"]' ) || item.hasAttribute( 'form' ) || excluded( item ) || candidates.includes( item ) ||
-				( ! item.matches( '[aria-haspopup="dialog"]' ) && ! /(?:^|[-_])open(?:[-_]|$)/i.test( item.id ) ) ) continue;
+			const item = dialogMenuItem( candidate );
+			if ( ! item || menuTriggers.has( item ) || candidates.includes( item ) ) continue;
 			menuTriggers.set( item, candidate );
 			ordered.push( item );
 		}

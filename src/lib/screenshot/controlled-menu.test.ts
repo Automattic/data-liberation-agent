@@ -22,8 +22,15 @@ dismiss.onclick=()=>panel.setAttribute('aria-hidden',true)
 it.skipIf( skipBrowser )( 'reuses a header launcher with a menu outside the header and returns focus on close', async ({ newPage }) => {
 	const page = await newPage();
 	const source = fixture.replace( '<button id="hub"', '<header><button id="hub"' )
-		.replace( 'Contact</button>', 'Contact</button><button id="phone" aria-controls="choices" aria-expanded="false">Help</button></header>' )
-		.replace( 'hub.onclick=', 'phone.onclick=hub.onclick=' )
+		.replace( 'Contact</button>', `Contact</button>
+			<button id="phone" aria-controls="choices" aria-expanded="false">Help</button>
+			<button id="account" aria-label="Account" aria-controls="links" aria-expanded="false"></button>
+			</header><div role="menu" id="links" aria-hidden="true"><a href="/">Home</a></div>` )
+		.replace( 'hub.onclick=', `account.onclick=()=>{
+			const open=account.getAttribute('aria-expanded')==='false';
+			account.setAttribute('aria-expanded',open);
+			links.setAttribute('aria-hidden',!open)
+		};phone.onclick=hub.onclick=` )
 		.replace( 'hub.setAttribute', "phone.setAttribute('aria-expanded',open);hub.setAttribute" );
 	await page.setContent( source );
 	const probe = await probeChromeOnPage( page, 'https://example.test/', {} );
@@ -33,7 +40,8 @@ it.skipIf( skipBrowser )( 'reuses a header launcher with a menu outside the head
 	// Phone evidence may precede the desktop launcher that captured the item.
 	const phoneFirst = [ ...report.states ].sort( ( a, b ) => Number( b.trigger.id === 'phone' ) - Number( a.trigger.id === 'phone' ) );
 	const portable = wireCapturedDialogs( source.split( '<script>' )[ 0 ]!, phoneFirst );
-	await page.setContent( portable.replace( 'id="phone"', 'id="phone" hidden' ) );
+	await page.setContent( portable.replace( 'id="account"', 'id="account" hidden' ).replace( 'id="phone"', 'id="phone" hidden' ) );
+	expect( await page.locator( '#links' ).evaluate( el => getComputedStyle( el ).opacity ) ).toBe( '0' );
 	const menu = page.locator( '#choices' );
 	const item = page.locator( '#open-help' );
 	const field = page.locator( '#question' );
@@ -112,11 +120,16 @@ it.skipIf( skipBrowser )( 'shares one item probe across launchers and binds each
 			expect( await scope.locator( '#question' ).evaluate( el => getComputedStyle( el.closest( '[role="dialog"]' )! ).opacity ) ).toBe( '1' );
 			if ( id === 'hub' ) {
 				await scope.evaluate( node => {
-					node.querySelector( '#hub' )!.parentElement!.hidden = true;
+					node.querySelector( '#hub' )!.parentElement!.style.visibility = 'hidden';
 					node.querySelector( '#second' )!.parentElement!.hidden = false;
 				} );
 				await page.keyboard.press( 'Escape' );
-			} else await scope.locator( '#dismiss' ).click( { timeout: 2_000 } );
+			} else {
+				await launcher.press( 'Enter' );
+				await scope.locator( '#open-help:visible' ).press( 'Enter', { timeout: 2_000 } );
+				expect( await scope.locator( '#question' ).isVisible() ).toBe( true );
+				await scope.locator( '#dismiss' ).click( { timeout: 2_000 } );
+			}
 			expect( await scope.locator( '#question' ).isVisible() ).toBe( false );
 			expect( await page.evaluate( () => document.activeElement?.id ) ).toBe( 'second' );
 		}
