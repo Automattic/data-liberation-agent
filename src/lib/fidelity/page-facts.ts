@@ -9,6 +9,7 @@
 // geometry: a closed details panel can have layout rects without painting.
 // Text hidden by closed details is omitted from the innerText search stream,
 // unlike text that is present in innerText but clipped by CSS.
+// Image opacity is separate from layout visibility so parked slides remain countable.
 // Every decision over these facts is in measure-decisions.ts.
 //
 import type {
@@ -341,6 +342,9 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 			// and borders are the element's frame, which a copy may legitimately
 			// move to a wrapper; an element box larger than an overflow-hidden
 			// frame paints only the frame's part.
+			// Require opacity to make the difference. Closed details and other
+			// layout suppression have their own visibility rules.
+			const transparent = ( element: Element ) => ! element.checkVisibility( { opacityProperty: true } ) && element.checkVisibility();
 			const images: ImageFact[] = [ ...document.querySelectorAll< HTMLImageElement >( 'img' ) ].map( image => {
 				const rect = image.getBoundingClientRect(), style = getComputedStyle( image );
 				const left = parseFloat( style.paddingLeft ) + parseFloat( style.borderLeftWidth );
@@ -353,7 +357,8 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 					role: semanticRole( image ),
 					decoded: image.complete && image.naturalWidth > 0,
 					srcsets: renditionSrcsets( image ),
-					hidden: style.visibility === 'hidden' || ! image.checkVisibility( { opacityProperty: true } ) || ! horizontallyVisible( image ),
+					transparent: transparent( image ),
+					hidden: style.visibility === 'hidden' || ! horizontallyVisible( image ),
 				};
 			} );
 			const backgrounds: BackgroundFact[] = [];
@@ -361,11 +366,13 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 				const style = getComputedStyle( element );
 				if ( style.backgroundImage === 'none' ) continue;
 				backgrounds.push( { ...box( element.getBoundingClientRect() ), backgroundImage: style.backgroundImage,
+					transparent: transparent( element ),
 					hidden: style.visibility === 'hidden' || ! horizontallyVisible( element ) } );
 			}
 			// Outermost inline SVGs only: a nested <svg> draws inside its parent's box.
 			const vectors: VectorFact[] = [ ...document.querySelectorAll( 'svg' ) ].filter( svg => ! svg.parentElement?.closest( 'svg' ) ).map( svg => ( {
 				...box( croppedRect( svg, svg.getBoundingClientRect() ) ),
+				transparent: transparent( svg ),
 				hidden: getComputedStyle( svg ).visibility === 'hidden' || ! horizontallyVisible( svg ),
 			} ) );
 			// innerText is the stream textNodes are matched against, so it is read in

@@ -250,6 +250,12 @@ motion remain explicit unknowns. Requesting those states cannot certify a pass.
 Downstream acceptance must declare every required state via `states` (for example,
 `['baseline', 'dialog', 'zoom', 'motion']`) or keep those requirements pending in
 its own policy. A default baseline pass does not satisfy interaction acceptance.
+
+Image counts include transparent slides that still occupy layout space. Width
+and geometry use only artwork that paints at rest, including partially opaque
+images. When either observation predates opacity evidence, both sides use
+layout boxes and widths, including transparent artwork, for compatibility.
+
 Repeated filename/content media requires unique semantic ancestor role/label and
 image-label correspondence. DOM sibling indices and nearest geometry do not
 establish correspondence; lost/duplicate roles become ambiguous/unproven.
