@@ -22,6 +22,7 @@ import type { DiagnosticCode, TemplateGateCode } from '../diagnostics/codes.js';
  * a short path below it, and that anchor is resolved in `D_R` by identity —
  * builder runtimes rebuild the DOM around ids, so server positions never
  * survive. A canonical-matched Product can change independently of body slots.
+ * Its explicit cart key follows only a single aligned, unchanged Buy control.
  * Each member is admitted only through cheap per-member gates. A member that fails a gate never ships as derived: it
  * escalates to the browser pipeline or is omitted by budget with a reason.
  */
@@ -550,6 +551,18 @@ function applySlot( $: cheerio.CheerioAPI, node: Element, slot: Slot ): boolean 
 	return true;
 }
 
+const CART_BUTTONS = 'button[data-add-cart], button[data-add-to-cart]';
+
+/** Only the page's sole standalone Buy control can identify its Product. */
+function cartButton( $: cheerio.CheerioAPI ): Element | undefined {
+	const records = $( 'script[type]' ).filter( ( _, node ) => /^application\/ld\+json(?:\s*;|\s*$)/i.test( node.attribs.type.trim() ) );
+	if ( records.length !== 1 ) return;
+	const buttons = $( CART_BUTTONS );
+	if ( buttons.length !== 1 || ! buttons.is( 'main button[type="button"][data-add-cart]:not([data-add-to-cart])' ) ) return;
+	if ( buttons.closest( 'form, nav, header, footer, aside, article, template' ).length || buttons.is( '[form], [disabled]' ) ) return;
+	return buttons.attr( 'data-add-cart' )?.trim() ? buttons.get( 0 ) as Element : undefined;
+}
+
 /** The identity a head-slot element is paired by, or null outside the transplant scope. */
 const headSlotKey = ( element: Element ): string | null => {
 	if ( element.name === 'link' ) {
@@ -743,6 +756,26 @@ export function deriveMemberDocument( input: {
 	const slots: Slot[] = [];
 	findServerSlots( repBody, memberBody, slots );
 	const productChanged = transplantProduct( repServer, repProcessed, member, input.baseUrl );
+	if ( productChanged ) {
+		const original = cartButton( repServer );
+		const captured = cartButton( repProcessed );
+		// An extra member button can replace the entire parent as a subtree,
+		// bypassing attribute mapping and introducing competing purchase keys.
+		if ( original && captured && member( CART_BUTTONS ).length > 1 ) {
+			return { ok: false, gate: { code: 'slot_anchor_unmapped', reason: 'one captured cart button has multiple member candidates' } };
+		}
+		const source = cartButton( member );
+		if ( original && captured && source && original.attribs[ 'data-add-cart' ] === captured.attribs[ 'data-add-cart' ] ) {
+			// IDs are themselves member content. Pair the two server buttons by
+			// their structural path, reserving representative IDs for capture.
+			const anchor = slotAnchor( original, repBody, new Map() );
+			const processedAnchor = capturedAnchor( original, repBody, anchorCounts, unwrapped );
+			if ( processedAnchor && resolveAnchor( processedBody, processedAnchor, node => node === captured ) === captured &&
+				resolveAnchor( memberBody, anchor, node => node === source ) === source ) {
+				captured.attribs[ 'data-add-cart' ] = source.attribs[ 'data-add-cart' ];
+			}
+		}
+	}
 	if ( ! slots.length && ! productChanged ) {
 		// Nothing to transplant: the member is the representative byte for byte
 		// in content. That is a legitimate derived member with zero slots.
