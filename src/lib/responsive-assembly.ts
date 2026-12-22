@@ -1537,6 +1537,10 @@ function equivalentInlineProjection(
 		childNodes( element ).filter(
 			( child ): child is Element => isElementNode( child ) && ! transparent( $, child )
 		);
+	// A learned scale is calibrated to the desktop sizes of everything inside it.
+	const learnedScales = learnedTransformSelectors( desktopHtml, /\bscale/i );
+	const scaled = ( element: Element ): boolean =>
+		$d( element ).parents().addBack().toArray().some( node => hasLearnedTransform( learnedScales, $d( node ).attr( 'data-blocks-engine-capture-fluid-segment' ) ) );
 	/** Boxes the signature drops because a picture is all they hold. */
 	const pictureChildren = ( $: cheerio.CheerioAPI, element: Element ): Element[] =>
 		childNodes( element ).filter(
@@ -1611,11 +1615,14 @@ function equivalentInlineProjection(
 		// alignment, but the box a runtime sizes around one still differs by
 		// viewport. Pair those boxes only where both captures mounted the same
 		// ones: with nothing visible inside, the walk below cannot misalign.
+		// Phone sizes under a learned scale would be scaled twice.
 		const desktopPictures = pictureChildren( $d, d.get( 0 ) as Element );
 		const mobilePictures = pictureChildren( $m, m.get( 0 ) as Element );
 		if ( desktopPictures.length !== mobilePictures.length ||
 			desktopPictures.some( ( child, index ) => child.tagName !== mobilePictures[ index ].tagName ) ) return;
-		desktopPictures.forEach( ( child, index ) => project( $d( child ), $m( mobilePictures[ index ] ), `${ path }/picture-${ index }` ) );
+		desktopPictures.forEach( ( child, index ) => {
+			if ( ! scaled( child ) ) project( $d( child ), $m( mobilePictures[ index ] ), `${ path }/picture-${ index }` );
+		} );
 	};
 	const desktopTop = visibleChildren( $d, $d( 'body' ).get( 0 ) as Element );
 	const mobileTop = visibleChildren( $m, $m( 'body' ).get( 0 ) as Element );

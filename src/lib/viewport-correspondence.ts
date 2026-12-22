@@ -53,13 +53,13 @@ export function isStableIdentityId( id: string ): boolean {
 	return RESPONSIVE_SOURCE_ID.test( id ) && ! isUnstableResponsiveId( id );
 }
 
-export function learnedTransformSelectors( html: string ): string[] {
+export function learnedTransformSelectors( html: string, value = /(?:)/ ): string[] {
 	const selectors: string[] = [];
 	for ( const match of html.matchAll( /<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi ) ) {
 		if ( ! FLUID_RULES_STYLE_ATTRIBUTE.test( match[ 1 ] ?? '' ) ) continue;
 		try {
 			postcss.parse( match[ 2 ] ?? '' ).walkRules( ( rule ) => {
-				if ( rule.nodes?.some( ( node ) => node.type === 'decl' && node.prop.toLowerCase() === 'transform' ) ) selectors.push( rule.selector );
+				if ( rule.nodes?.some( ( node ) => node.type === 'decl' && node.prop.toLowerCase() === 'transform' && value.test( node.value ) ) ) selectors.push( rule.selector );
 			} );
 		} catch {
 			// Malformed capture-owned CSS is not evidence of a usable model.

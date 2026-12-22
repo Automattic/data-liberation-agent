@@ -896,6 +896,15 @@ describe( 'assembleResponsiveCapture', () => {
 		expect( unmounted.html ).not.toContain( '1517px' );
 	} );
 
+	it( 'keeps the desktop size of a picture box under a learned scale, which was fitted to it', () => {
+		const head = '<style data-blocks-engine-capture-fluid-rules="">@media (max-width:767px){[data-blocks-engine-capture-fluid-segment="desktop-0"]{transform:scale(.5)!important}}</style>';
+		const box = ( size: number, device: string ) => page( `<main><h1>About</h1><div data-blocks-engine-capture-fluid-segment="${ device }-0" style="transform:scale(1)"><div style="width:${ size }px"><img src="/a.jpg"></div></div></main>`, head );
+		const desktop = box( 500, 'desktop' ), mobile = box( 256, 'mobile' );
+		const { html } = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+		expect( html ).toContain( 'style="width:500px"' );
+		expect( html ).not.toContain( '256px' );
+	} );
+
 	it( 'collapses an identity subset and records the inserted mobile-only element', () => {
 		const rawDesktop = page( '<div id="comp-root"><p id="comp-copy">Desktop</p></div>' );
 		const rawMobile = page( '<div id="comp-root"><p id="comp-copy">Desktop</p><span id="comp-phone">Phone</span></div>' );
