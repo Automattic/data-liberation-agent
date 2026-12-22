@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.52.5] - 2026-12-22
+
+### Changed
+- attribute source document loads and reuse them for reference observation
+
 ## [0.52.4] - 2026-12-22
 
 ### Changed
