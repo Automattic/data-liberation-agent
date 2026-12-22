@@ -121,13 +121,14 @@ it.skipIf( skipBrowser )( 'leaves out ancestor changes that outlive the closed m
 	await page.setContent( `<!doctype html><style>nav{display:none;position:absolute;top:60px;width:300px;height:200px}.menu-open nav{display:block}</style>
 	<div id="shell" class="site"><header id="header" class="bar"><button id="burger">Open Menu</button><nav><a href="/about">About</a><a href="/blog">Blog</a></nav></header></div><script>
 	document.addEventListener('click',()=>document.getElementById('shell').classList.add('using-mouse'));
-	document.getElementById('burger').addEventListener('click',()=>document.getElementById('header').classList.toggle('menu-open'));
+	document.getElementById('burger').addEventListener('click',()=>{const bar=document.getElementById('header').classList;bar.toggle('menu-close',!bar.toggle('menu-open'));});
 	</script>` );
 	const baseline = ( await page.content() ).replace( /<script>[\s\S]*?<\/script>/g, '' );
 	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
 	const state = report.states[ 0 ]?.dialog?.ancestorState;
 	expect( state?.status ).toBe( 'verified' );
-	expect( state?.ancestors.map( row => row.selector ) ).toEqual( [ '#header' ] );
+	expect( state?.ancestors ).toMatchObject( [ { selector: '#header', closed: { class: 'bar' }, opened: { class: 'bar menu-open' } } ] );
+	expect( state?.ancestors ).toHaveLength( 1 );
 	await page.setContent( wireCapturedDialogs( baseline, report.states ) );
 	await page.locator( '#burger' ).click();
 	expect( await page.getByRole( 'link', { name: 'About' } ).isVisible() ).toBe( true );
