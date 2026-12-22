@@ -12,7 +12,7 @@ export interface CapturedComponent {
 	function?: 'slideshow';
 	slideshow?: Slideshow;
 	collection?: import('./collection-capture.js').CollectionEvidence;
-	kind: 'collection' | 'tabs' | 'disclosure' | 'dialog' | 'listbox' | 'carousel' | 'menu' | 'filter' | 'choice-group' | 'unsupported';
+	kind: 'collection' | 'tabs' | 'disclosure' | 'dialog' | 'listbox' | 'carousel' | 'menu' | 'filter' | 'choice-group' | 'file-chooser' | 'unsupported';
 	initial: string;
 	/** Tabs without `aria-controls`: route region whose content each tab re-renders. */
 	panel?: string;
@@ -268,7 +268,7 @@ export function routeComponents(report: InteractionStatesReport): CapturedCompon
 			state.evidence?.gallery && state.evidence.gallery.inline.viewport.width !== evidence.gallery!.inline.viewport.width
 		)));
 		if (!component) {
-			const kind = evidence.kind === 'gallery' ? 'carousel' : evidence.kind === 'disclosure' ? 'disclosure' : evidence.kind === 'selectable-set' && evidence.trigger.role === 'tab' ? 'tabs' : evidence.kind === 'typed-search' ? 'filter' : evidence.kind === 'choice-group' ? 'choice-group' : 'unsupported';
+			const kind = evidence.kind === 'file-chooser' ? 'file-chooser' : evidence.kind === 'gallery' ? 'carousel' : evidence.kind === 'disclosure' ? 'disclosure' : evidence.kind === 'selectable-set' && evidence.trigger.role === 'tab' ? 'tabs' : evidence.kind === 'typed-search' ? 'filter' : evidence.kind === 'choice-group' ? 'choice-group' : 'unsupported';
 			const initial = evidence.gallery ? `slide-${evidence.gallery.inline.initial}` : 'initial';
 			component = { selector, kind, initial, states: [{ id: initial, html: '' }], transitions: [], status: kind === 'unsupported' ? 'unsupported' : evidence.status === 'captured' ? 'captured' : 'partial' };
 			result.push(component);

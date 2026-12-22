@@ -13,7 +13,7 @@
  * realm.
  */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
-import type { Page, Request } from 'playwright';
+import type { FileChooser, Page, Request } from 'playwright';
 import { randomUUID } from 'node:crypto';
 import { PORTABLE_WIDGET_OWNERSHIP_SOURCE } from './portable-widget-ownership.js';
 import type { CapturedGallery } from './gallery-capture.js';
@@ -355,7 +355,8 @@ export interface CapturedDialogInteraction {
 	 * a finite image cycle with an observed image-opened lightbox (`gallery`). Omitted/`'dialog'`
 	 * preserves the pre-existing shape for callers that predate this field.
 	 */
-	kind?: 'dialog' | 'disclosure' | 'selectable-set' | 'choice-group' | 'typed-search' | 'gallery';
+	kind?: 'dialog' | 'disclosure' | 'selectable-set' | 'choice-group' | 'typed-search' | 'gallery' | 'file-chooser';
+	fileChooser?: { selector: string };
 	/** Directional replay requires a complete cycle, inverse edges and source restoration. */
 	gallery?: { inline: CapturedGallery; lightbox?: CapturedGallery; closed?: boolean; selection?: number[]; viewportRestoration?: 'verified' | 'unverified' };
 	collectionFilter?: import('./typed-search-capture.js').CapturedCollectionFilter;
@@ -802,6 +803,8 @@ export async function captureTriggeredDialogs(
 			let closedRoots = await rootClasses( page );
 			let before: string[] = [];
 			const codeLoads = watchCodeLoads( page );
+			const pickers: FileChooser[] = [];
+			const observePicker = ( event: FileChooser ) => { pickers.push( event ); };
 			try {
 				await activateTrigger( page, trigger.probeSelector, async () => {
 					before = await visibleDialogSelectors( page );
@@ -814,6 +817,7 @@ export async function captureTriggeredDialogs(
 					if ( restingRoots ) restingRoots = await restoreRestingRoots( page, restingRoots );
 					closedRoots = await rootClasses( page );
 					codeLoads.arm();
+					page.on( 'filechooser', observePicker );
 				} );
 			} catch ( error ) {
 				codeLoads.dispose();
@@ -825,6 +829,25 @@ export async function captureTriggeredDialogs(
 				} );
 				if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
 				continue;
+			} finally {
+				page.off( 'filechooser', observePicker );
+			}
+
+			if ( pickers.length === 1 ) {
+				// Playwright's chooser handle lives in a different realm from the page helpers.
+				const index = await pickers[ 0 ]!.element().evaluate( input =>
+					window === window.top ? Array.from( document.querySelectorAll( 'input[type=file]' ) ).findIndex( node => node === input ) : -1
+				).catch( orElse( -1 ) );
+				const selector = index < 0 ? undefined : await page.evaluate( index => {
+					const input = document.querySelectorAll( 'input[type=file]' )[ index ];
+					if ( input ) return window.__dlaPage.selectorPath( input, { stop: document.body, prefix: 'body > ', id: 'unique-target', index: 'if-repeated', escape: 'punctuation' } );
+				}, index );
+				if ( selector ) {
+					codeLoads.dispose();
+					states.push( { status: 'captured', kind: 'file-chooser', trigger: triggerRecord( trigger ), fileChooser: { selector } } );
+					if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
+					continue;
+				}
 			}
 
 			let dialog: DialogDescriptor | undefined;

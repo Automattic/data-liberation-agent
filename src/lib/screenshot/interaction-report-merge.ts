@@ -50,6 +50,12 @@ export function mergeInteractionReports(
 			( state.kind ?? 'dialog' ) === kind;
 	const states = [
 		...mergeCapturedEvidence(
+			previous.states.filter( ofKind( 'file-chooser' ) ),
+			latest.states.filter( ofKind( 'file-chooser' ) ),
+			identity,
+			Number.POSITIVE_INFINITY
+		),
+		...mergeCapturedEvidence(
 			previous.states.filter( ofKind( 'gallery' ) ),
 			latest.states.filter( ofKind( 'gallery' ) ),
 			identity,
