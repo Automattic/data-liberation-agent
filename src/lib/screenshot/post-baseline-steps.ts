@@ -2,7 +2,7 @@ import type { Page } from 'playwright';
 import { isIntegrityError } from '../failure-class.js';
 import { choiceGroupInteractionLosses } from '../static-dialogs.js';
 import { SkipSet, type CaptureStep } from './capture-steps.js';
-import { clearChromeMarks, learnSharedChrome, probeUnmatchedChrome, reuseSharedChrome, SHARED_CHROME_PROBE_MS, withoutChromeMarks, type ChromeReuse, type SharedChromeProbe } from './chrome-reuse.js';
+import { clearChromeMarks, learnSharedChrome, probeUnmatchedChrome, reuseSharedChrome, SHARED_CHROME_PROBE_MS, withoutChromeMarks, type ChromeReuse, type ChromeLandmark, type SharedChromeProbe } from './chrome-reuse.js';
 import { captureCollections } from './collection-capture.js';
 import { exploreComponents, popupComponents, type ComponentBaseline, type CapturedComponent } from './component-states.js';
 import { probePhoneOnlyChrome } from './device-mode-probe.js';
@@ -49,6 +49,8 @@ export interface PostBaselineContext {
 	resourceStore: CapturedResourceStore;
 	componentBaseline: ComponentBaseline;
 	sharedChrome?: SharedChromeProbe;
+	/** This route's chrome read before any width probe (`readRestingChrome`). */
+	restingChrome?: readonly ChromeLandmark[];
 	probeExclusions?: readonly ProbeExclusion[];
 	consentViewports?: ReadonlyArray<{ id?: string; width: number; height: number }>;
 	reflowPhoneViewport?: { width: number; height: number };
@@ -95,7 +97,7 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 	step( { id: 'shared-chrome', bound: 'probe-budget', when: c => Boolean( c.sharedChrome ), run: async c => {
 		// The baseline can end on its scrolled screenshot pose.
 		await restoreTopScrollState( c.page );
-		c.state.chrome = await reuseSharedChrome( c.page, c.sharedChrome!, { learn: true } );
+		c.state.chrome = await reuseSharedChrome( c.page, c.sharedChrome!, { learn: true, resting: c.restingChrome } );
 		c.entry.sharedChrome = c.state.chrome?.decision;
 	}, partial: ( c, error ) => {
 		if ( error !== undefined ) {

@@ -246,18 +246,39 @@ async function withRouteMissingRules< T extends CapturedDialogInteraction >( pag
 }
 
 /**
+ * The route's chrome before any width probe. A page that crosses its own
+ * breakpoint while capture sweeps widths can change chrome one way (a script
+ * that tears its phone menu down at desktop width and never rebuilds it), and
+ * a restored viewport does not undo that. The entrypoint's evidence was read
+ * on a page nothing resized, so that is the state to compare it with.
+ */
+export async function readRestingChrome( page: Page, probe: SharedChromeProbe | undefined ): Promise< ChromeLandmark[] | undefined > {
+	if ( probe?.status !== 'captured' || ! probe.evidence?.landmarks.length ) return undefined;
+	const sources = [ probe.evidence, ...( probe.learned ?? [] ) ];
+	return readChromeLandmarks( page, false, chromeBuilderIdentities( sources ), sources.flatMap( source => source.landmarks ) );
+}
+
+/**
  * Match this route's chrome to the entrypoint's (or a learned variant's),
  * rebase and validate that evidence's states, and mark the reused triggers on
  * the page. With `learn`, chrome no evidence matches is read in full for
- * `learnSharedChrome`.
+ * `learnSharedChrome`. `resting` is the route's chrome read before capture
+ * resized the page (`readRestingChrome`); it is matched instead when it
+ * identifies more of the evidence. The states' own nodes are still verified
+ * on the current page.
  */
-export async function reuseSharedChrome( page: Page, probe: SharedChromeProbe, { learn: learning = false }: { learn?: boolean } = {} ): Promise< ChromeReuse > {
+export async function reuseSharedChrome( page: Page, probe: SharedChromeProbe, { learn: learning = false, resting }: { learn?: boolean; resting?: readonly ChromeLandmark[] } = {} ): Promise< ChromeReuse > {
 	const entrypoint = probe.evidence;
 	if ( probe.status !== 'captured' || ! entrypoint || ! entrypoint.landmarks.length ) return { decision: unreusedChromeDecision( probe ), states: [] };
 	const sources = [ entrypoint, ...( probe.learned ?? [] ) ];
 	const builderRoots = chromeBuilderIdentities( sources );
-	const landmarks = await readChromeLandmarks( page, false, builderRoots, sources.flatMap( source => source.landmarks ) );
-	const best = bestChromeMatch( sources, landmarks );
+	let landmarks: readonly ChromeLandmark[] = await readChromeLandmarks( page, false, builderRoots, sources.flatMap( source => source.landmarks ) );
+	let best = bestChromeMatch( sources, landmarks );
+	const restingBest = resting?.length ? bestChromeMatch( sources, resting ) : undefined;
+	if ( restingBest && restingBest.matched.size > best.matched.size ) {
+		landmarks = resting!;
+		best = restingBest;
+	}
 	const evidence = sources[ best.index ]!, { matched, used } = best;
 	if ( ! landmarks.length ) return { decision: unreusedChromeDecision( probe, landmarks ), states: [] };
 	const unmatchedRoots = unmatchedChromeRoots( landmarks, used );

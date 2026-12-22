@@ -47,7 +47,7 @@ import type { ObservedImageRendition } from '../observed-image-renditions.js';
 import { referenceObservationBudgetMs } from '../route-budget.js';
 
 import type { Page } from 'playwright';
-import { type SharedChromeProbe } from './chrome-reuse.js';
+import { readRestingChrome, type ChromeLandmark, type SharedChromeProbe } from './chrome-reuse.js';
 import { MIDDLE_PROFILE_ID } from './device-mode.js';
 import type { GeometryCapture } from './layout-geometry-proof.js';
 import { captureLayoutGeometry } from './layout-geometry-capture.js';
@@ -188,6 +188,8 @@ export interface BaselineState {
 	rootClassWidths: RootClassContract[];
 	rawDocument?: string;
 	scriptedLinkSignatures: Awaited<ReturnType<typeof stampScriptedLinkCandidates>>;
+	/** The route's chrome before any width probe, for shared-chrome reuse. */
+	restingChrome?: ChromeLandmark[];
 	stopped: boolean;
 	scrolledReady: boolean;
 }
@@ -434,6 +436,7 @@ export function baselineSteps(
 					return [ ...dead ];
 				} );
 				entry.sourceDeadFragments = { ...entry.sourceDeadFragments, [ viewport.id ]: sourceDeadFragments };
+				state.restingChrome = await withEvaluateTimeout( readRestingChrome( page, args.sharedChrome ), CSS_ENTRANCE_SETTLE_TIMEOUT_MS + evaluateTimeoutMs ).catch( orElse( undefined ) );
 			}
 		},
 		{

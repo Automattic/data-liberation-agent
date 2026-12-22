@@ -54,6 +54,34 @@ it.skipIf( skipBrowserTests )( 'replays a dropdown in its observed flow slot wit
 	}
 }, 30_000 );
 
+// The header button is also a route candidate, and the open drawer covers it.
+it.skipIf( skipBrowserTests )( 'captures an off-canvas menu whose opener was first probed as a route control', async ({ newPage }) => {
+	const page = await newPage( { viewport: { width: 390, height: 844 } } );
+	await page.setContent( `<!doctype html><style>
+		body{margin:0}header{height:60px}header button{width:48px;height:48px;padding:0}header span{display:block;height:48px}
+		#site-menu{position:fixed;top:0;left:0;width:340px;height:100%;background:#fff;z-index:10;transition:transform 200ms;transform:translateX(-100%)}
+		</style><header><button class="opener"><span data-action="toggle" data-target="site-menu"><svg width="22" height="14"><title>open navigation</title></svg></span></button>
+		<nav id="site-menu"><ul><li><a href="/about">About</a></li><li><a href="/contact">Contact</a></li></ul></nav></header><main>Body</main>
+		<script>document.addEventListener('click',event=>{const control=event.target.closest('[data-action="toggle"]');if(!control)return;
+		const menu=document.getElementById(control.dataset.target);menu.style.transform=menu.style.transform==='translateX(0%)'?'translateX(-100%)':'translateX(0%)';});</script>` );
+	const report = await captureTriggeredDialogs( page, page.url() );
+	const state = report.states.find( item => item.trigger.label === 'open navigation' );
+	expect( state ).toMatchObject( { status: 'captured', dialog: { id: 'site-menu', role: 'menu', presentation: 'modal' } } );
+	// The probes leave the drawer closed.
+	expect( await page.locator( '#site-menu' ).evaluate( element => element.getBoundingClientRect().right ) ).toBe( 0 );
+
+	const baseline = ( await page.content() ).replace( /<script>[\s\S]*?<\/script>/g, '' );
+	await page.setContent( wireCapturedDialogs( baseline, report.states ) );
+	const opener = page.locator( '.opener' ), link = page.getByRole( 'link', { name: 'About' } );
+	expect( await link.isVisible() ).toBe( false );
+	await opener.click();
+	expect( await opener.getAttribute( 'aria-expanded' ) ).toBe( 'true' );
+	expect( await link.isVisible() ).toBe( true );
+	await page.keyboard.press( 'Escape' );
+	expect( await opener.getAttribute( 'aria-expanded' ) ).toBe( 'false' );
+	expect( await link.isVisible() ).toBe( false );
+}, 30_000 );
+
 it.skipIf( skipBrowserTests )( 'turns observed mobile client-routed tabs into native, keyboard-accessible routes without converting actions', async ({ newPage }) => {
 
 	const origin = 'https://route-tabs.test';

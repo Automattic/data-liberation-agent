@@ -25,7 +25,7 @@ import { rootClasses, rootClassDelta, rootClassesRestored, type CapturedRootClas
 import { rememberDropdownAncestors, observeDropdownAncestors, verifyDropdownRestoration, type CapturedDropdownAncestorState } from './dropdown-ancestor-state.js';
 import { orElse } from '../failure-class.js';
 import { captureDialogSurface, collectDialogSurfaceFacts, createDialogSurfaceProbe } from './dialog-surface-facts.js';
-import { chooseDialogSurface, dialogDescriptor } from './dialog-surface-decisions.js';
+import { chooseDialogSurface, dialogDescriptor, slidIntoView } from './dialog-surface-decisions.js';
 import { INTERACTION_STATES_SCHEMA, LEGACY_INTERACTION_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
 const MAX_TRIGGERS = 8;
@@ -191,6 +191,7 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 				// it for the next candidate (or for initial-dialog capture); stop
 				// probing a page it cannot restore.
 				if ( ! await closeOpenedSurfaces( page, candidate.selector ) ) break;
+				if ( await closeOpenedDrawer( page, candidate.selector ) ) continue;
 				if ( after.origin !== original.origin || ! views || candidate.inMain || candidate.href ) continue;
 				await settleDocument( page, 'in-place-view', { quietMs: 200, timeoutMs: 1_000 } ).catch( orElse( undefined ) );
 				const view = await views.observe( candidate.label, candidate.selector );
@@ -254,13 +255,62 @@ async function clickRouteControl( page: Page, selector: string, anchor: true | u
 
 const OPENED_SURFACE_SELECTOR = 'dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
 
-/** Remember which semantic dialog surfaces are visible before a route-probe click. */
+/** Remember which semantic dialog surfaces are visible, and which drawers rest off screen, before a route-probe click. */
 async function markRestingSurfaces( page: Page ): Promise< void > {
-	await page.evaluate( surfaceSelector => {
+	await page.evaluate( ( { surfaceSelector, mainSelector } ) => {
 		const resting = new WeakSet< Element >( Array.from( document.querySelectorAll( surfaceSelector ) )
 			.filter( element => window.__dlaPage.visible( element, { opacity: 'own' } ) ) );
 		( globalThis as typeof globalThis & { __dlaRouteProbeResting?: WeakSet< Element > } ).__dlaRouteProbeResting = resting;
-	}, OPENED_SURFACE_SELECTOR ).catch( orElse( undefined ) );
+		const drawers = new Map< Element, string >();
+		for ( const element of Array.from( document.body.querySelectorAll( '*' ) ) ) {
+			const style = getComputedStyle( element );
+			if ( style.position !== 'fixed' && style.position !== 'absolute' ) continue;
+			const rect = element.getBoundingClientRect();
+			if ( rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight && rect.left < innerWidth ) continue;
+			// Views and slides move inside the main region; a drawer is page chrome.
+			if ( element.closest( mainSelector ) || element.querySelector( mainSelector ) || ! window.__dlaPage.visible( element, { opacity: 'own' }, { rect, style } ) ) continue;
+			drawers.set( element, `${ Math.round( rect.left + scrollX ) },${ Math.round( rect.top + scrollY ) }` );
+		}
+		( globalThis as typeof globalThis & { __dlaRouteProbeDrawers?: Map< Element, string > } ).__dlaRouteProbeDrawers = drawers;
+	}, { surfaceSelector: OPENED_SURFACE_SELECTOR, mainSelector: MAIN_REGION_SELECTOR } ).catch( orElse( undefined ) );
+}
+
+/**
+ * Close a drawer a route-probe click slid into view; true when one was found.
+ * An off-canvas menu is often a plain positioned element with no dialog
+ * semantics. Left open it covers its own trigger, so the popup probe that
+ * follows could neither open nor record it.
+ */
+async function closeOpenedDrawer( page: Page, triggerSelector: string ): Promise< boolean > {
+	const facts = await page.evaluate( triggerSelector => {
+		const drawers = [ ...( globalThis as typeof globalThis & { __dlaRouteProbeDrawers?: Map< Element, string > } ).__dlaRouteProbeDrawers ?? [] ];
+		const trigger = document.querySelector( triggerSelector );
+		return drawers.map( ( [ element, pos ], ref ) => {
+			const rect = element.getBoundingClientRect();
+			const style = getComputedStyle( element );
+			const width = Math.min( rect.right, innerWidth ) - Math.max( rect.left, 0 );
+			const height = Math.min( rect.bottom, innerHeight ) - Math.max( rect.top, 0 );
+			element.setAttribute( 'data-lib-route-probe-drawer', String( ref ) );
+			return {
+				ref, parent: -1, controlled: false, semantic: false, pos, inTrigger: trigger?.contains( element ) ?? false,
+				visible: window.__dlaPage.visible( element, { opacity: 'ancestors' }, { rect } ), viewportArea: Math.max( 0, width ) * Math.max( 0, height ),
+				position: style.position, transformed: style.transform !== 'none', left: rect.left + scrollX, top: rect.top + scrollY,
+				interactive: element.querySelector( 'a[href],button,[role="button"]' ) !== null,
+				spontaneous: false, slideSet: false, restingChrome: false, containsTrigger: trigger !== null && element.contains( trigger ),
+			};
+		} );
+	}, triggerSelector ).catch( orElse( [] ) );
+	try {
+		const drawer = facts.find( fact => ! fact.containsTrigger && slidIntoView( fact ) );
+		if ( ! drawer ) return false;
+		await closeCapturedDialog( page, `[data-lib-route-probe-drawer="${ drawer.ref }"]`, triggerSelector );
+		return true;
+	} finally {
+		await page.evaluate( () => {
+			for ( const element of document.querySelectorAll( '[data-lib-route-probe-drawer]' ) ) element.removeAttribute( 'data-lib-route-probe-drawer' );
+			delete ( globalThis as typeof globalThis & { __dlaRouteProbeDrawers?: Map< Element, string > } ).__dlaRouteProbeDrawers;
+		} ).catch( orElse( undefined ) );
+	}
 }
 
 /** Close semantic dialog surfaces a route-probe click revealed; false when one stays open. */
@@ -1460,10 +1510,27 @@ async function closeCapturedDialog( page: Page, selector: string, triggerSelecto
 		if ( await closed() ) return { selector: closeSelector, action: 'click' };
 	}
 	if ( triggerSelector && ! await closed() ) {
-		await page.locator( triggerSelector ).first().click( { timeout: 1_000 } ).catch( orElse( undefined ) );
+		const clicked = await page.locator( triggerSelector ).first().click( { timeout: 1_000 } ).then( () => true, () => false );
+		if ( ! clicked ) await clickCoveredTrigger( page, triggerSelector );
 		await page.waitForTimeout( 350 );
 		if ( await closed() ) return { selector: triggerSelector, action: 'click' };
 	}
+}
+
+/**
+ * Toggle a trigger its own open panel covers. The click goes to the node a
+ * pointer would hit without the cover, because a source script may listen on an
+ * element inside the button; the click's default action is not wanted.
+ */
+async function clickCoveredTrigger( page: Page, triggerSelector: string ): Promise< void > {
+	await page.locator( triggerSelector ).first().evaluate( trigger => {
+		const rect = trigger.getBoundingClientRect();
+		const target = document.elementsFromPoint( rect.left + rect.width / 2, rect.top + rect.height / 2 ).find( node => trigger.contains( node ) ) ?? trigger;
+		const preventDefault = ( event: Event ) => event.preventDefault();
+		addEventListener( 'click', preventDefault );
+		target.dispatchEvent( new MouseEvent( 'click', { bubbles: true, cancelable: true, composed: true } ) );
+		removeEventListener( 'click', preventDefault );
+	}, undefined, { timeout: 1_000 } ).catch( orElse( undefined ) );
 }
 
 /** Compare rendered node identities, not the absolute visibility of an in-flow wrapper. */
