@@ -288,14 +288,16 @@ export function translationSegments( x: GeometrySample[], y: GeometrySample[], c
 
 
 /**
- * Bounded rules for a custom property that switches between pixel runs and
- * declared non-pixel values (`100%`) with width.
+ * Bounded rules for a custom property that no single relationship describes:
+ * one that switches between pixel runs and declared non-pixel values (`100%`)
+ * with width, or whose pixels are stepped or non-monotone.
  *
  * Each contiguous run of the width-sorted series is one regime, governing from
  * its first sampled width up to the width before the next regime begins (the
- * outermost regimes extend indefinitely). A pixel run is fitted alone; a
- * non-pixel run carries its declared literal when every sample agrees on it,
- * and is otherwise left unmodelled.
+ * outermost regimes extend indefinitely). A pixel run is fitted alone, by one
+ * model only when that model reproduces every sample in the run, and piecewise
+ * otherwise; a non-pixel run carries its declared literal when every sample
+ * agrees on it, and is otherwise left unmodelled.
  */
 export function customPropertyRegimes( samples: readonly GeometrySample[] ): { segments: FluidModelSegment[]; unmodelled: number } {
 	const regimes: GeometrySample[][] = [];
@@ -325,7 +327,13 @@ export function customPropertyRegimes( samples: readonly GeometrySample[] ): { s
 			} else unmodelled++;
 			return;
 		}
-		if ( run.length < 3 ) {
+		const model = learnFluidModel( run.map( ( { viewport, value } ) => ( { viewport, value } ) ) );
+		if ( model.kind !== 'breakpoint' ) {
+			segments.push( { model, minWidth, maxWidth } );
+			return;
+		}
+		const segmented = learnSegmentedFluidModel( run, { holdUnfitted: true, holdNarrowForBoundedAffine: true } );
+		if ( segmented === null ) {
 			// Too few observations for a relationship: hold each one from its width.
 			const sub = run.map( ( sample, at ) => ( {
 				model: constantPx( sample.value ),
@@ -335,16 +343,6 @@ export function customPropertyRegimes( samples: readonly GeometrySample[] ): { s
 			segments.push( ...sub.map( clip ) );
 			return;
 		}
-		const fitted = learnWidestFluidModel( run );
-		const model = fitted.kind === 'container'
-			? learnWidestFluidModel( run.map( ( { viewport, value } ) => ( { viewport, value } ) ) )
-			: fitted;
-		if ( model.kind !== 'breakpoint' && model.kind !== 'container' ) {
-			segments.push( { model, minWidth, maxWidth } );
-			return;
-		}
-		const segmented = learnSegmentedFluidModel( run, { holdUnfitted: true, holdNarrowForBoundedAffine: true } );
-		if ( segmented === null ) { unmodelled++; return; }
 		segments.push( ...segmented.segments.map( clip ).filter( segment =>
 			segment.minWidth === null || segment.maxWidth === null || segment.minWidth <= segment.maxWidth ) );
 	} );
@@ -542,7 +540,11 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 		// A runtime can switch a custom property between pixels and a declared
 		// non-pixel value (`100%`) with width. Each contiguous regime gets its
 		// own bounded rule so no fit leaks into a width range it never observed.
-		if ( customProperty && samples.some( sample => ! Number.isFinite( sample.value ) ) ) {
+		// Pixels no single relationship reproduces (a measured header that wraps
+		// at some widths) are regimes too: the widest-segment fit below describes
+		// only its own segment, never the narrower samples it was not fitted to.
+		if ( customProperty && ( samples.some( sample => ! Number.isFinite( sample.value ) ) ||
+			( samples.length >= 3 && learnFluidModel( samples ).kind === 'breakpoint' ) ) ) {
 			const regimes = customPropertyRegimes( samples );
 			unmodelled += regimes.unmodelled;
 			if ( regimes.segments.length === 0 ) continue;
@@ -589,32 +591,24 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 		const segmented =
 			( wholeRangeModel.kind === 'breakpoint' || ( property === 'min-height' && samples.some( sample => ! Number.isFinite( sample.value ) ) ) )
 				? learnSegmentedFluidModel( property === 'left'
-					? modelSamples.map( ( { viewport, value } ) => ( { viewport, value } ) ) : modelSamples, customProperty
-					? { holdUnfitted: true, holdNarrowForBoundedAffine: true }
-					: { holdUnfitted: transformX || varyingDimension || property === 'min-height', holdNarrowForBoundedAffine: true, preserveAbsence: property === 'min-height' } )
+					? modelSamples.map( ( { viewport, value } ) => ( { viewport, value } ) ) : modelSamples,
+					{ holdUnfitted: transformX || varyingDimension || property === 'min-height', holdNarrowForBoundedAffine: true, preserveAbsence: property === 'min-height' } )
 				: null;
-		if ( customProperty && model.kind !== 'breakpoint' && modelSamples.length >= 3 ) {
-			const customModel =
-				model.kind === 'container'
-					? learnWidestFluidModel( modelSamples.map( ( sample ) => ( { viewport: sample.viewport, value: sample.value } ) ) )
-					: model;
-			if ( customModel.kind === 'breakpoint' || customModel.kind === 'container' ) {
-				unmodelled++;
-				continue;
-			}
+		// Only a whole-range fit reaches here; anything else took the regimes above.
+		if ( customProperty && model.kind !== 'breakpoint' ) {
 			learned.push( {
 				id,
 				property,
-				css: customModel.kind === 'constant' ? customModel.css : '',
+				css: model.kind === 'constant' ? model.css : '',
 				fallbackCss: null,
 				containerRelative: false,
 				sampledCss: null,
 				segmentedCss:
-					customModel.kind === 'constant'
+					model.kind === 'constant'
 						? null
 						: segmentedCss( `[${ SEGMENT_ATTRIBUTE }="${ id }"]`, property, [
 								{
-									model: customModel,
+									model,
 									minWidth: modelSamples[ 0 ]!.viewport,
 									maxWidth: null,
 								},
