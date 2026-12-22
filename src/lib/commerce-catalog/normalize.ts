@@ -81,6 +81,26 @@ export function slugFromUrl( value: string ): string | null {
 	}
 }
 
+/**
+ * The slug a product URL and name give a product: the last path segment,
+ * unless the name's own slashes split it. `Ribbon 5000/Roll` at
+ * `/ribbons/ribbon-5000/roll` is `ribbon-5000-roll`, because `roll` alone names
+ * no product. The trailing segments must spell the name's slash-separated
+ * parts exactly. Null when the URL has no path.
+ */
+export function productSlug( url: string, name: string ): string | null {
+	const last = slugFromUrl( url );
+	const parts = name.split( '/' );
+	if ( ! last || parts.length < 2 ) return last;
+	try {
+		const tail = new URL( url ).pathname.split( '/' ).filter( Boolean ).slice( -parts.length ).map( segment => decodeURIComponent( segment ) );
+		const spelling = ( value: string ) => value.normalize( 'NFKD' ).toLowerCase().replace( /[^\p{L}\p{N}]+/gu, '' );
+		return tail.length === parts.length && parts.every( ( part, index ) => spelling( part ) !== '' && spelling( part ) === spelling( tail[ index ]! ) ) ? tail.join( '-' ) : last;
+	} catch {
+		return last;
+	}
+}
+
 /** A name as a URL slug. */
 export function slugify( value: string ): string {
 	return value.normalize( 'NFKD' ).replace( /[\u0300-\u036f]/g, '' ).toLowerCase().replace( /[^a-z0-9]+/g, '-' ).replace( /^-|-$/g, '' );

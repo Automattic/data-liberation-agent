@@ -185,6 +185,37 @@ describe( 'card extractor', () => {
 		] );
 	} );
 
+	describe( 'title wrappers', () => {
+		const item = ( title: string, href = '/lamps/oak' ) => `<div class="item"><div class="img"><a href="${ href }"><img src="/photo.jpg"></a></div><div class="info list-title">${ title }</div><p><span class="current-price">$16.00</span></p><a href="#" class="btn">Add to cart</a></div>`;
+		const link = ( name: string, href: string ) => `<a class="link" href="${ href }">${ name }</a>`;
+
+		it.each( [
+			[ 'a SKU line repeating the name', '<a href="/lamps/oak">Oak Lamp</a><p class="text-uppercase">Oak Lamp</p><table></table>', 'Oak Lamp' ],
+			[ 'a SKU line that differs', '<a href="/lamps/oak">Oak Lamp (2 pack)</a><p>OAK-2</p>', 'Oak Lamp (2 pack)' ],
+			[ 'a title split across spans in one link', '<a href="/lamps/oak"><span>Oak</span> <span>Lamp</span></a>', 'Oak Lamp' ],
+			[ 'no link', '<span>Oak</span> <span>Lamp</span>', 'Oak Lamp' ],
+			[ 'loose text continuing the link', '<a href="/lamps/oak">Oak Lamp</a> in walnut', 'Oak Lamp in walnut' ],
+			[ 'a category link that is not the product link', '<a href="/lamps">Lamps</a> <span>Oak Lamp</span>', 'Lamps Oak Lamp' ],
+			[ 'a link after the title', '<span>Oak Lamp</span> <a href="/lamps/oak">Details</a>', 'Oak Lamp Details' ],
+			[ 'a title split across two product links', '<a href="/lamps/oak">Oak</a> <a href="/lamps/oak"><b>Lamp</b></a>', 'Oak Lamp' ],
+		] )( 'with %s', ( _, title, name ) => {
+			expect( productsFromCards( item( title ), 'https://store.example/supplies' ).map( product => product.name ) ).toEqual( [ name ] );
+		} );
+
+		it( 'keeps products apart when a slash in the name splits the URL, and merges them across listings', () => {
+			const names = { 'Label White 5000/Roll': 'label-white-5000/roll', 'Label Pink 5000/Roll': 'label-pink-5000/roll', 'Ribbon 110mm (W/R)': 'ribbon-110mm-w/r' };
+			const listing = ( prefix: string ) => productsFromCards( Object.entries( names ).map( ( [ name, path ] ) => item( `${ link( name, prefix + path ) }<p>${ name }</p>`, prefix + path ) ).join( '' ), 'https://store.example/supplies' );
+			const { products } = mergeProducts( [ ...listing( '/supplies/' ), ...listing( '/supplies/rolls/' ) ] );
+			expect( products.map( ( { name, slug } ) => [ name, slug ] ) ).toEqual( [
+				[ 'Label White 5000/Roll', 'label-white-5000-roll' ], [ 'Label Pink 5000/Roll', 'label-pink-5000-roll' ], [ 'Ribbon 110mm (W/R)', 'ribbon-110mm-w-r' ],
+			] );
+		} );
+
+		it( 'never joins a parent directory to a name without a slash', () => {
+			expect( productsFromCards( item( link( 'Oak Lamp', '/oak/lamp' ), '/oak/lamp' ), 'https://store.example/supplies' )[ 0 ]!.slug ).toBe( 'lamp' );
+		} );
+	} );
+
 	it( 'ignores pricing tables and priced text without a commerce signal', () => {
 		const html = `<section><div class="plan"><img src="/p.png"><h3>Pro</h3><span>$29</span><a href="/signup">Start</a></div></section>`;
 		expect( productsFromCards( html, 'https://saas.example/pricing' ) ).toEqual( [] );
