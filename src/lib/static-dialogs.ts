@@ -644,7 +644,7 @@ export function wireCapturedDialogs(
 
 function resolveUploadTargets( $: cheerio.CheerioAPI, uploads: NonNullable< InteractionStatesReport[ 'uploads' ] > ) {
 	return uploads.flatMap( field => {
-		if ( uploads.some( other => other.trigger === field.trigger && other.selector !== field.selector ) ) return [];
+		if ( uploads.some( other => other.trigger === field.trigger && other.triggerId === field.triggerId && other.selector !== field.selector ) ) return [];
 		try {
 			const button = $.root().find( field.trigger );
 			const input = $.root().find( field.selector );

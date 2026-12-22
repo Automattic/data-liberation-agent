@@ -507,7 +507,7 @@ export interface InteractionStatesReport {
 }
 
 interface TriggerDescriptor {
-	uploadCandidate?: boolean;
+	uploadTriggerPath?: string;
 	menuTriggerSelector?: string;
 	index: number;
 	selector: string;
@@ -613,14 +613,14 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 // Keep node identities in the probe realm. Only a file click nested in this
 // trigger's click can corroborate a page-wide Playwright chooser event.
 async function watchUpload( page: Page, trigger: TriggerDescriptor ) {
-	return page.evaluateHandle( ( { probeSelector, selector } ) => {
+	return page.evaluateHandle( ( { probeSelector, selector, uploadTriggerPath } ) => {
 		const originals = ( globalThis as typeof globalThis & { __dlaProbeTriggers?: Map< string, Element > } ).__dlaProbeTriggers;
 		const button = originals?.get( probeSelector );
 		const form = button?.closest( 'form' );
-		if ( ! button || ! form || button.closest( '[role=menu]' ) ) return;
+		if ( ! uploadTriggerPath || ! button || ! form || button.closest( '[role=menu]' ) ) return;
 		const matches = ( node: Element, path: string ) => node.isConnected && document.querySelectorAll( path ).length === 1 && node.matches( path );
 		const describe = ( input: HTMLInputElement ) => ( {
-			trigger: window.__dlaPage.selectorPath( button, { stop: document.body, prefix: 'body > ' } ),
+			trigger: uploadTriggerPath,
 			triggerId: button.id, label: ( button.getAttribute( 'aria-label' ) || button.textContent || '' ).trim(),
 			selector: window.__dlaPage.selectorPath( input, { stop: document.body, prefix: 'body > ' } ),
 			id: input.id, name: input.name, accept: input.accept, multiple: input.multiple,
@@ -835,7 +835,8 @@ export async function captureTriggeredDialogs(
 			}
 			return {
 				index,
-				uploadCandidate: element.matches( 'form span[role=button]' ) && ! menuTriggers.has( element ),
+				uploadTriggerPath: element.matches( 'form span[role=button]' ) && ! menuTriggers.has( element )
+					? window.__dlaPage.selectorPath( element, { stop: document.body, prefix: 'body > ' } ) : undefined,
 				...( menuTriggers.has( element ) ? { menuTriggerSelector: sourceSelector( menuTriggers.get( element )! ) } : {} ),
 				selector: sourceSelector( element ),
 				probeSelector: probeSelector( element, index ),
@@ -920,7 +921,7 @@ export async function captureTriggeredDialogs(
 					if ( restingRoots ) restingRoots = await restoreRestingRoots( page, restingRoots );
 					closedRoots = await rootClasses( page );
 					codeLoads.arm();
-					if ( trigger.uploadCandidate ) {
+					if ( trigger.uploadTriggerPath ) {
 						watcher = await watchUpload( page, trigger ).catch( orElse( undefined ) );
 						if ( watcher ) page.on( 'filechooser', observe );
 					}

@@ -58,12 +58,19 @@ browserTest( 'keeps each upload with its own field when a dialog is inserted bef
 			document.querySelector("span").after(panel);
 			document.onkeydown = e => { if (e.key === 'Escape') panel.remove(); };
 		};
-		for (const button of document.querySelectorAll('div span')) button.onclick = () => button.nextElementSibling.click();
+		for (const button of document.querySelectorAll('div span')) button.onclick = () => {
+			button.before(document.createElement('span'));
+			button.nextElementSibling.click();
+		};
 	</script>` );
 	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
+	expect( report.uploads ).toHaveLength( 2 );
 	const swapped = report.uploads!.map( ( field, index, fields ) => ( { ...field, selector: fields[ 1 - index ]!.selector } ) );
 	expect( interactionReportMismatch( report, { ...report, uploads: swapped } ) ).toMatch( /^uploads:/ );
-	const $ = load( wireCapturedDialogs( html, report.states, [], report.uploads ) );
+	const renamed = load( wireCapturedDialogs( html.replace( 'front', 'renamed' ), report.states, [], report.uploads ) );
+	expect( renamed( '[data-blocks-engine-capture-upload]' ) ).toHaveLength( 1 );
+	const alternate = { ...swapped[ 0 ]!, triggerId: 'mobile' };
+	const $ = load( wireCapturedDialogs( html, report.states, [], [ ...report.uploads!, alternate ] ) );
 	expect( $( 'form [data-blocks-engine-capture-dialog-trigger]' ) ).toHaveLength( 1 );
 	expect( $( 'form [data-blocks-engine-capture-upload]' ) ).toHaveLength( 2 );
 	$( 'form input' ).each( ( _, input ) => {
