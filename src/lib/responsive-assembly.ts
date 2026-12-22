@@ -715,9 +715,12 @@ function reconcileIdentityAncestry( indexed: ReturnType< typeof indexResponsiveI
 		if ( ! mobileIds.has( id ) ) continue;
 		const desktopChain = identityChain( desktopElement ).filter( shared );
 		const mobileChain = identityChain( mobileIds.get( id ) as Element ).filter( shared );
+		// A device document may hold a component under another shared parent; the
+		// device projection ships that one component per device.
 		if (
-			desktopChain.length !== mobileChain.length ||
-			desktopChain.some( ( value, index ) => value !== mobileChain[ index ] )
+			! deviceKey &&
+			( desktopChain.length !== mobileChain.length ||
+				desktopChain.some( ( value, index ) => value !== mobileChain[ index ] ) )
 		)
 			return cannotMerge( 'Shared component ancestry differs' );
 		if ( ! deviceKey ) {
@@ -915,6 +918,8 @@ interface IdentityProjectionOptions {
 
 interface IdentityProjectionState {
 	divergedRoots: Set< string >;
+	/** Components a device holds under other shared parents; those parents still match. */
+	reparented: ReadonlySet< string >;
 	deviceInlineRestores: Array< () => void >;
 	desktopRules: string[];
 	mobileRules: string[];
@@ -929,7 +934,7 @@ type IdentityWalk = ( desktop: cheerio.Cheerio< Element >, mobile: cheerio.Cheer
 /** Build the mutually recursive presentation and child-placement walks for one merge. */
 function identityProjection( options: IdentityProjectionOptions ) {
 	const { indexed, shared, deviceKey } = options;
-	const { desktop: { $: $d, ids: desktopIds }, mobile: { $: $m, ids: mobileIds }, identityOf } = indexed;
+	const { desktop: { $: $d, ids: desktopIds }, mobile: { $: $m, ids: mobileIds }, identityOf, identityChain } = indexed;
 	// One element now serves both viewports, but each capture rendered it with
 	// its own presentation: a builder rescales text for phones through inline
 	// styles on id-less descendants, too. Walk each shared component's subtree
@@ -943,6 +948,7 @@ function identityProjection( options: IdentityProjectionOptions ) {
 	// walk records the shared component it started from, and only that
 	// component ships once per viewport.
 	const divergedRoots = new Set< string >();
+	const reparented = new Set< string >();
 	if ( deviceKey ) {
 		// A wrapper with an identity only one device renders (a desktop page
 		// transition layer) stays in the tree and keeps rendering around the
@@ -958,11 +964,14 @@ function identityProjection( options: IdentityProjectionOptions ) {
 		};
 		for ( const [ id, node ] of desktopIds ) {
 			const other = mobileIds.get( id );
-			if ( other && placement( $d, node ) !== placement( $m, other ) ) divergedRoots.add( id );
+			if ( ! other ) continue;
+			if ( placement( $d, node ) !== placement( $m, other ) ) divergedRoots.add( id );
+			const parents = ( element: Element ) => identityChain( element ).filter( shared ).join( ' ' );
+			if ( parents( node ) !== parents( other ) ) reparented.add( id );
 		}
 	}
 	const state: IdentityProjectionState = {
-		divergedRoots, deviceInlineRestores: [], desktopRules: [], mobileRules: [],
+		divergedRoots, reparented, deviceInlineRestores: [], desktopRules: [], mobileRules: [],
 		incompatibleEntrance: false, projectedElements: 0, anonymousMobileOnly: 0, hiddenDesktopOnly: 0,
 	};
 	const projectPair = identityPairProjector( options, state, ( d, m, path ) => pairChildren( d, m, path ) );
@@ -1134,13 +1143,13 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 function identityChildWalker( options: IdentityProjectionOptions, state: IdentityProjectionState, projectPair: IdentityWalk ): IdentityWalk {
 	const { indexed, shared, deviceKey } = options;
 	const { desktop: { $: $d }, mobile: { $: $m }, identityOf } = indexed;
-	const { divergedRoots } = state;
+	const { divergedRoots, reparented } = state;
 	const sharedIdsIn = ( $: cheerio.CheerioAPI, node: Element ): string =>
 		$( node )
 			.find( '*' )
 			.toArray()
 			.map( ( child ) => identityOf( child ) ?? '' )
-			.filter( ( id ) => shared( id ) )
+			.filter( ( id ) => shared( id ) && ! reparented.has( id ) )
 			.sort()
 			.join( ' ' );
 	// A wrapper only one viewport renders loses its box on the other side.
@@ -1342,7 +1351,7 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 		const paired = ( $: cheerio.CheerioAPI ) => ( child: Element ): boolean => {
 			if ( UNRENDERED_TAGS.has( child.tagName ) ) return false;
 			const childId = identityOf( child );
-			return ! childId || shared( childId );
+			return ! childId || ( shared( childId ) && ! reparented.has( childId ) );
 		};
 		// Mobile-only elements already placed in the desktop tree are islands, not counterparts.
 		const children = () => [
@@ -1796,10 +1805,15 @@ function splitDivergedComponents(
 	identityOf: ( node: Element ) => string | undefined = node => node.attribs.id
 ): number | undefined {
 	if ( roots.size === 0 ) return 0;
-	const outermost = [ ...roots ].filter( ( id ) => {
-		const element = desktopIds.get( id );
-		return element !== undefined && ! [ ...roots ].some( ( other ) => other !== id && $d( desktopIds.get( other ) as Element ).find( element ).length > 0 );
+	const outermostIn = ( $: cheerio.CheerioAPI, ids: Map< string, Element > ) => [ ...roots ].filter( ( id ) => {
+		const element = ids.get( id );
+		return element !== undefined && ! [ ...roots ].some( ( other ) => other !== id && $( ids.get( other ) as Element ).find( element ).length > 0 );
 	} );
+	const outermost = outermostIn( $d, desktopIds );
+	// A component that enters or leaves another split component on one side would
+	// be hidden with it, or ship twice.
+	const mobileOutermost = new Set( outermostIn( $m, mobileIds ) );
+	if ( mobileOutermost.size !== outermost.length || outermost.some( ( id ) => ! mobileOutermost.has( id ) ) ) return undefined;
 	const linkedFragments = new Set< string >();
 	for ( const $ of [ $d, $m ] ) {
 		$( 'a[href*="#"]' ).each( ( _index, link ) => {
