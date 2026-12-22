@@ -123,6 +123,12 @@ function activate(event){
 document.addEventListener('click',activate);document.addEventListener('keydown',activate);
 })();`;
 
+// The disclosure runtime resolves a close control to the first trigger of its
+// panel, so a panel opened from a later one stays open. Its body is matched by
+// digest in Blocks Engine, so shared panels resolve the open trigger here, ahead
+// of it. A click on an open trigger closes its panel and restores its focus.
+const SHARED_PANEL_RUNTIME = `(function(){document.addEventListener('click',function(event){var close=event.target.closest&&event.target.closest('[data-blocks-engine-capture-dialog-close]');if(!close)return;var id=close.getAttribute('data-blocks-engine-capture-dialog-close');var trigger=Array.prototype.find.call(document.querySelectorAll('[data-blocks-engine-capture-dialog-trigger][aria-expanded="true"]'),function(item){return item.getAttribute('aria-controls')===id;});if(!trigger)return;event.preventDefault();event.stopImmediatePropagation();trigger.click();},true);})();`;
+
 /** A captured choice-group state the export can replay without a source runtime. */
 export function isReplayableChoiceGroup( state: CapturedDialogInteraction ): boolean {
 	return (
@@ -474,6 +480,10 @@ export function wireCapturedDialogs(
 			wired++;
 		} );
 	}
+	let fragmentLinks = 0;
+	for ( const [ index, state ] of captured.entries() ) fragmentLinks += wireDialogFragmentLinks( $, state, capturedTriggers[ index ]! );
+	if ( fragmentLinks > 0 && $( 'script[data-blocks-engine-capture-shared-panel-runtime]' ).length === 0 )
+		$( 'head' ).append( `<script data-blocks-engine-capture-shared-panel-runtime="true">${ SHARED_PANEL_RUNTIME }</script>` );
 	if ( listboxes > 0 && $( 'script[data-blocks-engine-capture-listbox-runtime]' ).length === 0 )
 		$( 'head' ).append( `<script data-blocks-engine-capture-listbox-runtime="true">${ LISTBOX_RUNTIME }</script>` );
 	if ( choiceConfigs.length > 0 && $( 'script[data-blocks-engine-capture-choice-runtime]' ).length === 0 ) {
@@ -530,6 +540,60 @@ export function wireCapturedDialogs(
 	// Correspondence addresses are only needed while resolving captured wiring.
 	$( '[data-blocks-engine-capture-source-selector]' ).removeAttr( 'data-blocks-engine-capture-source-selector' );
 	return $.html();
+}
+
+const DEVICE_DOCUMENT = '.data-blocks-engine-capture-desktop-document,.data-blocks-engine-capture-mobile-document,.data-blocks-engine-capture-middle-document';
+/** Blocks Engine adopts at most this many triggers for one panel, and drops the whole group beyond it. */
+const MAX_PANEL_TRIGGERS = 8;
+
+/**
+ * Same-page links naming a captured modal by its id (`<a href="#dialog-id">`)
+ * open the panel its observed trigger opens. The modal rests hidden, so the
+ * browser has nothing to scroll to: such a link only works through a source
+ * script, and export has moved the modal into its panel. The links share that
+ * panel; each carries the opened snapshot the runtime replays from its trigger.
+ *
+ * A dropdown, a listbox or a panel that rests in the page's flow is left alone,
+ * because a link to it can be an ordinary jump. So is a link whose document has
+ * no panel for the dialog, or that sits outside an ancestor the panel's open
+ * state changes.
+ */
+function wireDialogFragmentLinks(
+	$: cheerio.CheerioAPI,
+	state: CapturedDialogInteraction,
+	observedTriggers: cheerio.Cheerio< AnyNode >
+): number {
+	const dialog = state.dialog;
+	if ( ! dialog?.id || state.gallery || dialog.presentation !== 'modal' || dialog.restingInline ) return 0;
+	const documentOf = ( node: cheerio.Cheerio< AnyNode > ) => node.closest( DEVICE_DOCUMENT ).get( 0 );
+	const owners = observedTriggers.filter( '[data-blocks-engine-capture-dialog-trigger]' );
+	if ( ! owners.length ) return 0;
+	let wired = 0;
+	const links = $( 'a[href^="#"]' )
+		.not( '[data-blocks-engine-capture-dialog-trigger],[data-blocks-engine-capture-dialog-panel] *' )
+		.filter( ( _, element ) => fragmentNames( $( element ).attr( 'href' )!, dialog.id! ) );
+	links.each( ( _, element ) => {
+		const link = $( element );
+		const owner = owners.filter( ( _, candidate ) => documentOf( $( candidate ) ) === documentOf( link ) ).first();
+		const panelId = owner.attr( 'data-blocks-engine-capture-dialog-trigger' );
+		if ( ! panelId || $( `[data-blocks-engine-capture-dialog-trigger="${ panelId }"]` ).length >= MAX_PANEL_TRIGGERS ) return;
+		// Ancestor bindings are addressed by depth from the trigger, so each one
+		// is re-addressed to the same node from the link.
+		const ownerParents = owner.parents().toArray();
+		const linkParents = link.parents().toArray();
+		const bindings = ( JSON.parse( owner.attr( 'data-blocks-engine-capture-dialog-ancestor-state' ) ?? '[]' ) as Array< { depth: number } > )
+			.map( binding => ( { ...binding, depth: linkParents.indexOf( ownerParents[ binding.depth - 1 ]! ) + 1 } ) );
+		if ( bindings.some( binding => binding.depth === 0 ) ) return;
+		if ( bindings.length ) link.attr( 'data-blocks-engine-capture-dialog-ancestor-state', JSON.stringify( bindings ) );
+		const panelState = owner.attr( 'data-blocks-engine-capture-dialog-panel-state' );
+		if ( panelState ) link.attr( 'data-blocks-engine-capture-dialog-panel-state', panelState );
+		const label = link.attr( 'aria-label' ) || normalizedText( link.text() );
+		if ( label ) link.attr( 'data-blocks-engine-capture-disclosure-label', label );
+		link.attr( 'data-blocks-engine-capture-dialog-trigger', panelId ).attr( 'aria-controls', panelId ).attr( 'aria-expanded', 'false' );
+		if ( ! link.attr( 'aria-haspopup' ) ) link.attr( 'aria-haspopup', 'dialog' );
+		wired++;
+	} );
+	return wired;
 }
 
 /**
@@ -617,16 +681,22 @@ export function wireCapturedRouteNavigation( html: string, routes: CapturedRoute
 
 /** Whether `#fragment` names an element of the document (an id or an `a[name]`), raw or decoded. */
 function fragmentNamesElement( $: cheerio.CheerioAPI, href: string ): boolean {
-	const raw = href.replace( /^#/, '' );
-	let decoded = raw;
-	try {
-		decoded = decodeURIComponent( raw );
-	} catch { /* The raw fragment is still looked up. */ }
 	return $( '[id],a[name]' ).toArray().some( element => {
 		const id = $( element ).attr( 'id' );
 		const name = element.tagName === 'a' ? $( element ).attr( 'name' ) : undefined;
-		return [ raw, decoded ].some( fragment => fragment === id || fragment === name );
+		return fragmentNames( href, id ) || fragmentNames( href, name );
 	} );
+}
+
+/** Whether `#fragment` is this id or name, raw or decoded. */
+function fragmentNames( href: string, name: string | undefined ): boolean {
+	const raw = href.replace( /^#/, '' );
+	if ( raw === name ) return true;
+	try {
+		return decodeURIComponent( raw ) === name;
+	} catch {
+		return false;
+	}
 }
 
 /** Open snapshots are replay evidence; the authoring tree keeps the source root. */
