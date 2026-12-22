@@ -57,6 +57,17 @@ describe( 'translation decisions', () => {
 		expect( translationReadIds( observations, new Set( [ 'b' ] ) ) ).toEqual( [ 'a' ] );
 	} );
 
+	it( 'cuts a sibling group where one wraps, not along a line that starts at zero', () => {
+		const line = ( from: number ) => [ 1366, 1440, 1536, 1840, 1920 ].map( viewport => ( { viewport, value: viewport / 2 - from } ) );
+		const series = ( wrapped: number[] ) => new Map( [
+			[ 'a:transform-x', [ { viewport: 390, value: 200 }, { viewport: 768, value: 20 }, ...line( 683 ) ] ],
+			[ 'a:transform-y', [ 390, 768, 1366, 1440, 1536, 1840, 1920 ].map( viewport => ( { viewport, value: wrapped.includes( viewport ) ? 400 : 100 } ) ) ],
+		] );
+		const along = ( cuts: number[] ) => cuts.filter( cut => cut > 1366 );
+		expect( along( translationCuts( [ [ 'a' ] ], series( [] ) ).get( 'a' )! ) ).toEqual( [] );
+		expect( along( translationCuts( [ [ 'a' ] ], series( [ 1840, 1920 ] ) ).get( 'a' )! ) ).toEqual( [ 1840 ] );
+	} );
+
 	it( 'shares a sibling wrap as a cut across the group', () => {
 		const wrap = WIDTHS.map( viewport => ( { viewport, value: viewport < 768 ? 0 : 300 } ) );
 		const observations = new Map( Object.entries( { 'a:transform-x': wrap, 'b:transform-x': series( width => width / 10 ) } ) );

@@ -28,6 +28,14 @@ const fixture = `<!doctype html><html><head><meta name="viewport" content="width
 	};
 	const layout = () => { place( 1 ); void document.body.offsetWidth; queueMicrotask( () => { place( .4 ); requestAnimationFrame( () => place( 1 ) ); } ); };
 	addEventListener( 'resize', layout ); layout();
+	// A load entrance ends in place; it is not motion.
+	const rise = ( id, step ) => {
+		const style = document.getElementById( id ).style, to = 120;
+		style.transform = 'translate(' + innerWidth * .1 + 'px, ' + ( to - 80 + step * 8 ) + 'px)';
+		style.opacity = step < 10 ? String( step / 10 ) : '';
+		if ( step < 10 ) setTimeout( rise, 40, id, step + 1 );
+	};
+	if ( innerWidth >= 1100 ) setTimeout( rise, 60, 'title', 0 );
 	</script></body></html>`;
 
 // Real capture and export (~15s), including the production adaptive sweep.
@@ -50,6 +58,8 @@ it( 'carries each composition of a multi-pass script layout across widths', { ti
 		const copy = await newPage();
 		await live.goto( sourceUrl );
 		await copy.goto( `${ sourceUrl }copy/` );
+		// Let the live entrance end before resizing under it.
+		await live.waitForTimeout( 1000 );
 		const rects = () => [ 'title', 'note', 'tilted' ].map( id => {
 			const rect = document.getElementById( id )!.getBoundingClientRect();
 			return { id, left: rect.left, top: rect.top, width: rect.width };

@@ -29,7 +29,7 @@ export interface RuntimeStyleWrites {
 	written( element: Element ): boolean;
 	/** Script registered something that can react to a viewport change. */
 	viewportReactive(): boolean;
-	/** Distinct inline transforms written after layout settled, without an intervening viewport resize or scroll. */
+	/** Distinct inline transforms written after layout settled, without an intervening viewport resize or scroll. A finished fade-in entrance is not motion. */
 	movingTransform( element: Element ): boolean;
 	/** Drain and begin/end style-mutation evidence for a height-only probe. */
 	heightProbe( active: boolean ): Element[];
@@ -46,6 +46,9 @@ export function observeRuntimeStyleWrites(): void {
 	const styled = new WeakSet< Node >();
 	const inserted = new WeakSet< Node >();
 	const movingTransforms = new WeakSet< Element >();
+	// Moved only while partly transparent: an entrance, once it is fully opaque.
+	const fadingTransforms = new WeakSet< Element >();
+	const translucent = ( style: CSSStyleDeclaration ) => style.opacity !== '' && Number( style.opacity ) < 1;
 	let transforms = new WeakMap< Element, { value: string; settled: boolean } >();
 	// First writes whose layout has not settled yet, awaiting a timer.
 	let settling: Array< { settled: boolean } > = [];
@@ -109,11 +112,12 @@ export function observeRuntimeStyleWrites(): void {
 					const next = mutations.slice( index + 1 ).find( entry => entry.type === 'attributes' && entry.target === mutation.target );
 					declaration.cssText = next ? next.oldValue ?? '' : mutation.target.getAttribute( 'style' ) ?? '';
 					const value = declaration.transform;
+					const fading = translucent( declaration );
 					declaration.cssText = mutation.oldValue ?? '';
 					if ( declaration.transform !== value ) {
 						const previous = transforms.get( mutation.target );
 						if ( previous ) {
-							if ( previous.settled && previous.value !== value ) movingTransforms.add( mutation.target );
+							if ( previous.settled && previous.value !== value ) ( fading ? fadingTransforms : movingTransforms ).add( mutation.target );
 							previous.value = value;
 						} else {
 							const written = { value, settled: false };
@@ -171,7 +175,8 @@ export function observeRuntimeStyleWrites(): void {
 		},
 		movingTransform( element ) {
 			record( observer.takeRecords() );
-			return movingTransforms.has( element );
+			return movingTransforms.has( element ) ||
+				( fadingTransforms.has( element ) && translucent( ( element as HTMLElement ).style ) );
 		},
 		viewportReactive() {
 			// Handler properties read as null (or undefined where unsupported) until set.

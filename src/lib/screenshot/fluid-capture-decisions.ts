@@ -384,7 +384,8 @@ export function positionedIds( positions: readonly FluidPositionFacts[] ): strin
  * Regime boundaries shared by sibling translations.
  *
  * A wrap observed on one item also bounds the fits of items whose X alone
- * looks linear there, so every sibling receives the group's cuts.
+ * looks linear there, so every sibling receives the group's cuts. A boundary
+ * inside a stretch one line explains is only a held sample, not a wrap.
  */
 export function translationCuts( groups: readonly string[][], observations: ReadonlyMap< string, GeometrySample[] > ): Map< string, number[] > {
 	const result = new Map< string, number[] >();
@@ -394,7 +395,15 @@ export function translationCuts( groups: readonly string[][], observations: Read
 			const samples = observations.get( `${ id }:transform-${ axis }` ) ?? [];
 			if ( learnFluidModel( samples ).kind !== 'breakpoint' ) continue;
 			const segmented = learnSegmentedFluidModel( samples, { holdUnfitted: true, holdNarrowForBoundedAffine: true } );
-			for ( const segment of segmented?.segments ?? [] ) if ( segment.minWidth !== null ) cuts.add( segment.minWidth );
+			const ordered = [ ...samples ].sort( ( a, b ) => a.viewport - b.viewport );
+			const straight = ordered.flatMap( ( first, index ) => {
+				const window = ordered.slice( index, index + 3 );
+				const kind = learnOffsetModel( window )?.kind;
+				return kind === 'affine' || kind === 'proportional' || kind === 'constant' ? [ [ first.viewport, window[ 2 ]!.viewport ] as const ] : [];
+			} );
+			for ( const { minWidth } of segmented?.segments ?? [] ) {
+				if ( minWidth !== null && ! straight.some( ( [ from, to ] ) => minWidth > from && minWidth <= to ) ) cuts.add( minWidth );
+			}
 		}
 		for ( const id of ids ) result.set( id, [ ...cuts ].sort( ( a, b ) => a - b ) );
 	}
