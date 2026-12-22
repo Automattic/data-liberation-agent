@@ -2,7 +2,7 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { orElse } from '../failure-class.js';
 
-export const DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN = /^(?:class|style|hidden|aria-[a-z0-9-]+|data-(?!lib-|dla-)[a-z0-9_.:-]+)$/;
+export const DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN = /^(?:class|style|hidden|aria-[a-z0-9-]+|data-(?!lib-|dla-|blocks-engine-capture-)[a-z0-9_.:-]+)$/;
 
 /**
  * Farthest ancestor inspected above a trigger. Only changed ancestors are
@@ -158,27 +158,47 @@ export async function observeDropdownAncestors( page: Page, panelSelector: strin
 	}, { pattern: DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN.source, requirePlacement }, { timeout: 1000 } ).catch( orElse( ( { status: 'unverified' as const, ancestors: [], reason: 'panel-snapshot-unavailable' } ) ) );
 }
 
-/** A captured transition is replayable only when source actions restore its owner. */
+/**
+ * A captured transition is replayable only when source actions restore its owner.
+ * An ancestor change that outlives the closed panel (an input-modality class, a
+ * measured height) is not what opens it, so it is left out of the evidence. At
+ * least one ancestor change must be restored, and every trigger change must be.
+ */
 export async function verifyDropdownRestoration( page: Page, state: CapturedDropdownAncestorState, panelSelector: string ): Promise< CapturedDropdownAncestorState > {
 	if ( state.reason ) return state;
+	const probe = ( { selector, settled }: { selector: string; settled: boolean } ) => {
+		const snapshot = ( globalThis as CaptureGlobals ).__dlaDropdownAncestors;
+		const tokens = ( value: string | null ) => ( value ?? '' ).split( /\s+/ ).filter( Boolean ).sort().join( ' ' );
+		const restored = ( node: Element, name: string, closed: string | null ) => {
+			const current = node.getAttribute( name );
+			return current === closed || name === 'class' && tokens( current ) === tokens( closed );
+		};
+		const panelVisible = Array.from( document.querySelectorAll( selector ) ).some( panel =>
+			window.__dlaPage.visible( panel, { geometry: 'viewport-overlap', minSize: 8, opacity: 'all-ancestors' } ) );
+		if ( !snapshot || panelVisible || snapshot.placement?.before && !( snapshot.placement.before.isConnected && snapshot.placement.before.parentElement === snapshot.placement.parent ) ) return false;
+		const persisted: Array< { depth: number; name: string } > = [];
+		for ( const row of snapshot.rows ) {
+			if ( !row.node.isConnected || document.querySelectorAll( row.selector ).length !== 1 || document.querySelector( row.selector ) !== row.node ) return false;
+			for ( const name of new Set( [ ...Object.keys( row.closed ), ...Object.keys( row.opened ?? {} ) ] ) ) {
+				if ( restored( row.node, name, row.closed[ name ] ?? null ) ) continue;
+				if ( settled || row.depth === 0 ) return false;
+				persisted.push( { depth: row.depth, name } );
+			}
+		}
+		return { persisted };
+	};
 	try {
-		await page.waitForFunction( selector => {
-			const snapshot = ( globalThis as CaptureGlobals ).__dlaDropdownAncestors;
-			const tokens = ( value: string | null ) => ( value ?? '' ).split( /\s+/ ).filter( Boolean ).sort().join( ' ' );
-			const restored = ( node: Element, name: string, closed: string | null ) => {
-				const current = node.getAttribute( name );
-				return current === closed || name === 'class' && tokens( current ) === tokens( closed );
-			};
-			const panelVisible = Array.from( document.querySelectorAll( selector ) ).some( panel =>
-				window.__dlaPage.visible( panel, { geometry: 'viewport-overlap', minSize: 8, opacity: 'all-ancestors' } ) );
-			return Boolean( snapshot && snapshot.rows.every( row =>
-				row.node.isConnected && document.querySelectorAll( row.selector ).length === 1 &&
-				document.querySelector( row.selector ) === row.node &&
-				[ ...new Set( [ ...Object.keys( row.closed ), ...Object.keys( row.opened ?? {} ) ] ) ].every( name => restored( row.node, name, row.closed[ name ] ?? null ) )
-			) && !panelVisible && ( !snapshot.placement?.before || snapshot.placement.before.isConnected && snapshot.placement.before.parentElement === snapshot.placement.parent ) );
-		}, panelSelector, { timeout: 1000 } );
+		await page.waitForFunction( probe, { selector: panelSelector, settled: true }, { timeout: 1000 } );
 		return { ...state, status: 'verified' };
 	} catch {
+		const outcome = await page.evaluate( probe, { selector: panelSelector, settled: false } ).catch( orElse( false as const ) );
+		const persisted = new Set( outcome ? outcome.persisted.map( ( { depth, name } ) => `${ depth } ${ name }` ) : [] );
+		const ancestors = state.ancestors.flatMap( row => {
+			const kept = ( values: Record< string, string | null > ) => Object.fromEntries( Object.entries( values ).filter( ( [ name ] ) => !persisted.has( `${ row.depth } ${ name }` ) ) );
+			const closed = kept( row.closed );
+			return Object.keys( closed ).length > 0 ? [ { ...row, closed, opened: kept( row.opened ) } ] : [];
+		} );
+		if ( outcome && ancestors.length > 0 ) return { ...state, status: 'verified', ancestors };
 		return { ...state, reason: 'ancestor-restoration-unverified' };
 	}
 }
