@@ -73,7 +73,8 @@ browserTest( 'does not probe a scripted submit button outside a form', async ( {
 browserTest( 'probes menu controls without activating native or scripted form actions', async ( { newPage } ) => {
 	const page = await newPage();
 	await page.setContent( `<button type="submit" aria-haspopup="menu">Outside</button>
-		<form id="contact"><a href="#" aria-haspopup="menu">Product</a><a href="#" aria-haspopup="menu">Send</a><button type="button" aria-haspopup="menu">Solutions</button>
+		<form id="contact"><a href="#products" aria-haspopup="menu">Product</a>
+		<a href="#" aria-haspopup="dialog">Newsletter</a><a tabindex="0" aria-haspopup="listbox">Options</a><a href="#" aria-haspopup="menu">Send</a><button type="button" aria-haspopup="menu">Solutions</button>
 		<button type="button" aria-haspopup="menu" aria-expanded="false">Order online</button><button aria-haspopup="menu" aria-controls="options">Menu</button>
 		<button aria-haspopup="menu">Send</button><button type="reset" aria-haspopup="menu">Reset</button>
 		<span role="button" aria-haspopup="menu">Send</span><input type="file" hidden>
@@ -84,7 +85,7 @@ browserTest( 'probes menu controls without activating native or scripted form ac
 			document.querySelectorAll('button,[role=button],a[aria-haspopup]').forEach(el => el.onclick = () => {
 				el.dataset.clicked = 'true';
 				if (el.hasAttribute('aria-expanded')) el.ariaExpanded = 'true';
-				if (['Outside', 'Product', 'Solutions', 'Order online', 'Menu'].includes(el.textContent)) options.hidden = false;
+				if (['Outside', 'Product', 'Newsletter', 'Options', 'Solutions', 'Order online', 'Menu'].includes(el.textContent)) options.hidden = false;
 			});
 			document.onkeydown = e => { if (e.key === 'Escape') {
 				options.hidden = true;
@@ -93,9 +94,9 @@ browserTest( 'probes menu controls without activating native or scripted form ac
 			document.onsubmit = document.onreset = e => { e.preventDefault(); document.body.dataset.action = e.type; };
 		</script>` );
 	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
-	expect.soft( await page.locator( '[data-clicked]' ).allTextContents() ).toEqual( [ 'Outside', 'Product', 'Solutions', 'Order online', 'Menu' ] );
+	expect.soft( await page.locator( '[data-clicked]' ).allTextContents() ).toEqual( [ 'Outside', 'Product', 'Newsletter', 'Options', 'Solutions', 'Order online', 'Menu' ] );
 	expect.soft( await page.locator( 'body' ).getAttribute( 'data-action' ) ).toBeNull();
-	expect( report.states.filter( state => state.dialog ).map( state => state.trigger.label ) ).toEqual( [ 'Outside', 'Product', 'Solutions', 'Order online', 'Menu' ] );
+	expect( report.states.filter( state => state.dialog ).map( state => state.trigger.label ) ).toEqual( [ 'Outside', 'Product', 'Newsletter', 'Options', 'Solutions', 'Order online', 'Menu' ] );
 }, 30_000 );
 
 browserTest( 'captures and closes a panel even when activation also opens a picker', async ( { newPage } ) => {
@@ -116,7 +117,7 @@ browserTest( 'restores dialogs with native or scripted submit closers', async ( 
 	const page = await newPage();
 	for ( const attrs of [ 'method="dialog"', `onclick="this.closest('dialog').close()"` ] ) {
 		await page.setContent( `<button aria-haspopup="dialog" onclick="document.querySelector('dialog').show()">Open</button>
-			<dialog>Details<form ${ attrs }><button type="submit" style="cursor:pointer">Close</button></form></dialog>` );
+			<dialog>Details<form ${ attrs }><button type="submit">Close</button></form></dialog>` );
 		const report = await captureTriggeredDialogs( page, 'https://example.test/' );
 		expect.soft( report.states[ 0 ]?.dialog?.tag ).toBe( 'dialog' );
 		expect.soft( await page.locator( 'dialog' ).isVisible() ).toBe( false );

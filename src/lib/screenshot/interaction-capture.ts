@@ -834,10 +834,11 @@ export async function captureTriggeredDialogs(
 					( native.type === 'submit' && native.hasAttribute( 'type' ) ) ) ) return 'form-action';
 				const name = ( original.getAttribute( 'aria-label' ) || original.textContent || '' ).trim();
 				const action = /^(send|submit|reset|pay|buy|order|delete|save)\b/i.test( name );
-				if ( native?.type === 'button' && original.matches( '[aria-haspopup="menu"],[aria-haspopup="dialog"],[aria-haspopup="listbox"]' ) &&
+				const explicitPopup = original.matches( '[aria-haspopup="menu"],[aria-haspopup="dialog"],[aria-haspopup="listbox"]' );
+				if ( native?.type === 'button' && explicitPopup &&
 					( original.hasAttribute( 'aria-expanded' ) || ! action ) ) return 'ready';
 				if ( action ) return 'form-action';
-				if ( original.matches( 'a[href="#"][aria-haspopup="menu"]' ) ) return 'ready';
+				if ( explicitPopup && original.matches( 'a:not([href]),a[href^="#"]' ) ) return 'ready';
 				const panel = document.getElementById( original.getAttribute( 'aria-controls' ) || '' );
 				const popup = original.matches( '[role=combobox],[role=listbox],[aria-haspopup][aria-expanded]' ) ||
 					/\bmenu\b/i.test( name ) ||
