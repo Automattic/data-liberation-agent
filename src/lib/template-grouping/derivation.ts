@@ -215,6 +215,12 @@ export async function deriveTemplateClusterMembers( input: {
 			return { unavailable: error instanceof Error ? error.message : String( error ) };
 		}
 	};
+	// The deferral's check already read most cluster documents. Those are the ones
+	// it verified, so they are used before asking the source for them again.
+	const serverDocument = async ( url: string, userAgent?: string ) => {
+		const held = await input.deferral?.held( url, 'server', userAgent );
+		return held && 'html' in held ? held : sourceDocument( url, userAgent );
+	};
 	const { CapturedResourceStore } = await import( '../screenshot/resource-capture.js' );
 	const { ManifestQueue } = await import( '../screenshot/manifest-queue.js' );
 	const { slugify } = await import( '../url/index.js' );
@@ -353,12 +359,11 @@ export async function deriveTemplateClusterMembers( input: {
 					unavailableCount += members.length;
 					diagnostics.push( { code: ROUTE_TEMPLATE_ESCALATED, url, reason: `cluster ${ group.id } derivation ${ why }`, metrics: { clusterSize: group.size } } );
 				};
-				const repFetch = await sourceDocument( group.representative );
-				if ( 'unavailable' in repFetch ) {
-					sourceUnavailable( group.representative, `representative ${ repFetch.unavailable }` );
-					continue;
-				}
-				let repServerHtml = repFetch.html;
+				const repFetch = await serverDocument( group.representative );
+				// A missing server document ends the cluster unless light renders the
+				// run already holds verify it below.
+				let missing = 'unavailable' in repFetch ? { url: group.representative, reason: `representative ${ repFetch.unavailable }` } : undefined;
+				let repServerHtml = 'html' in repFetch ? repFetch.html : '';
 				// Where members' documents come from: server HTML, or light renders
 				// once the cluster verified only from rendered documents.
 				let rendered = false;
@@ -384,11 +389,11 @@ export async function deriveTemplateClusterMembers( input: {
 				// agent; the desktop pair still decides cluster identity.
 				const profileServers = new Map< string, { userAgent: string; html: string; render: RenderProfile } >();
 				const byUserAgent = new Map< string, string | undefined >();
-				for ( const key of repProcessedMobileHtml === undefined ? [] : [ 'mobile', ...repWidthDocuments.map( document => document.key ) ] ) {
+				for ( const key of missing || repProcessedMobileHtml === undefined ? [] : [ 'mobile', ...repWidthDocuments.map( document => document.key ) ] ) {
 					const userAgent = repEntry.profiles?.[ key ]?.userAgent;
 					if ( ! userAgent ) continue;
 					if ( ! byUserAgent.has( userAgent ) ) {
-						const fetched = await sourceDocument( group.representative, userAgent );
+						const fetched = await serverDocument( group.representative, userAgent );
 						byUserAgent.set( userAgent, 'html' in fetched && compareServerHtml( repServerHtml, fetched.html ) === 'different' ? fetched.html : undefined );
 					}
 					const html = byUserAgent.get( userAgent );
@@ -427,21 +432,18 @@ export async function deriveTemplateClusterMembers( input: {
 					let verifiedHtml = '';
 					const realHtml = readFileSync( resolve( input.outputDir, realEntry.html! ), 'utf8' );
 					const verificationFeed = feedEntries.get( normalizedUrl( verificationUrl ) );
-					feedVerified = feedVerified && Boolean( verificationFeed && feedBodyEquivalent( realHtml, verificationFeed ) );
+					feedVerified = feedVerified && ! missing && Boolean( verificationFeed && feedBodyEquivalent( realHtml, verificationFeed ) );
 					const feedHtml = feedVerified && repFeed && verificationFeed ? await feedMemberDocument( repServerHtml, repFeed, verificationFeed ) : undefined;
-					const verificationFetch = feedHtml === undefined ? await sourceDocument( verificationUrl ) : { html: feedHtml };
-					if ( 'unavailable' in verificationFetch ) {
-						sourceUnavailable( verificationUrl, `verification member ${ verificationFetch.unavailable }` );
-						continue;
-					}
-					const media = input.rewriteDerivedMedia ? await input.deferral?.document( verificationUrl, 'rendered' ) : undefined;
+					const verificationFetch = feedHtml !== undefined ? { html: feedHtml } : missing ? undefined : await serverDocument( verificationUrl );
+					if ( verificationFetch && 'unavailable' in verificationFetch ) missing = { url: verificationUrl, reason: `verification member ${ verificationFetch.unavailable }` };
+					const media = input.rewriteDerivedMedia && ! missing ? await input.deferral?.document( verificationUrl, 'rendered' ) : undefined;
 					const mediaContext = { rewriteDerivedMedia: input.rewriteDerivedMedia, memberRenderedHtml: media && 'html' in media ? media.html : undefined };
-					let memberHtml = verificationFetch.html;
-					let derivation = deriveMemberDocument( { ...mediaContext, repServerHtml, repProcessedHtml, memberServerHtml: memberHtml, baseUrl: group.representative, templateIdentity: input.templateIdentity, styleNormalization: input.styleNormalization, featuredImages: { representative: repFeed?.image, member: verificationFeed?.image }, ...( feedHtml ? { contentSlotSelector, memberHeadSlotSelector: contentSource?.memberHeadSlotSelector } : {} ) } );
-					if ( feedHtml && ( ! derivation.ok || ! compareDerivedWithCapture( { derivedHtml: derivation.html, realHtml, repServerHtml, memberServerHtml: memberHtml, styleNormalization: input.styleNormalization, runtimeStateClasses: input.runtimeStateClasses, baseUrl: group.representative } ).equal ) ) {
+					let memberHtml = verificationFetch && 'html' in verificationFetch ? verificationFetch.html : '';
+					let derivation = missing ? undefined : deriveMemberDocument( { ...mediaContext, repServerHtml, repProcessedHtml, memberServerHtml: memberHtml, baseUrl: group.representative, templateIdentity: input.templateIdentity, styleNormalization: input.styleNormalization, featuredImages: { representative: repFeed?.image, member: verificationFeed?.image }, ...( feedHtml ? { contentSlotSelector, memberHeadSlotSelector: contentSource?.memberHeadSlotSelector } : {} ) } );
+					if ( feedHtml && derivation && ( ! derivation.ok || ! compareDerivedWithCapture( { derivedHtml: derivation.html, realHtml, repServerHtml, memberServerHtml: memberHtml, styleNormalization: input.styleNormalization, runtimeStateClasses: input.runtimeStateClasses, baseUrl: group.representative } ).equal ) ) {
 						feedVerified = false;
 						diagnostics.push( { code: ROUTE_TEMPLATE_ESCALATED, url: verificationUrl, reason: 'feed template verification mismatch; using governed page acquisition for this cluster' } );
-						const fallback = await sourceDocument( verificationUrl );
+						const fallback = await serverDocument( verificationUrl );
 						if ( 'unavailable' in fallback ) {
 							sourceUnavailable( verificationUrl, `verification member ${ fallback.unavailable }` );
 							continue;
@@ -449,7 +451,7 @@ export async function deriveTemplateClusterMembers( input: {
 						memberHtml = fallback.html;
 						derivation = deriveMemberDocument( { ...mediaContext, repServerHtml, repProcessedHtml, memberServerHtml: memberHtml, baseUrl: group.representative, templateIdentity: input.templateIdentity, styleNormalization: input.styleNormalization, featuredImages: { representative: repFeed?.image, member: verificationFeed?.image } } );
 					}
-					if ( derivation.ok ) {
+					if ( derivation?.ok ) {
 						const comparison = compareDerivedWithCapture( { derivedHtml: derivation.html, realHtml, repServerHtml, memberServerHtml: memberHtml, styleNormalization: input.styleNormalization, runtimeStateClasses: input.runtimeStateClasses, baseUrl: group.representative } );
 						verificationRecord = { url: verificationUrl, captured: true, checks: { ...comparison.checks, ...( repFeed ? { feedBody: feedVerified } : {} ) }, equal: comparison.equal };
 						serverCheck = { equal: comparison.equal, failing: Object.entries( comparison.checks ).filter( ( [ , ok ] ) => ! ok ).map( ( [ name ] ) => name ) };
@@ -460,7 +462,7 @@ export async function deriveTemplateClusterMembers( input: {
 							clusterFailure = { code: 'cluster_verification_mismatch', reason: `derived-vs-real comparison failed (${ failing })` };
 							failureReason = `cluster verification failed its derived-vs-real comparison (${ failing })`;
 						}
-					} else {
+					} else if ( derivation ) {
 						verificationRecord = { url: verificationUrl, captured: true };
 						serverCheck = { gate: derivation.gate.code };
 						clusterFailure = derivation.gate;
@@ -472,7 +474,9 @@ export async function deriveTemplateClusterMembers( input: {
 					// derived from them equals its real capture, every member derives
 					// from its own light render.
 					if ( ! verified ) {
-						const [ repRender, memberRender ] = input.deferral ? await Promise.all( [ input.deferral.document( group.representative, 'rendered' ), input.deferral.document( verificationUrl, 'rendered' ) ] ) : [];
+						// A source that stopped answering gets no new renders.
+						const render = ( url: string ) => missing ? input.deferral?.held( url, 'rendered' ) : input.deferral?.document( url, 'rendered' );
+						const [ repRender, memberRender ] = await Promise.all( [ render( group.representative ), render( verificationUrl ) ] );
 						if ( repRender && memberRender && 'html' in repRender && 'html' in memberRender ) {
 							const renderedDerivation = deriveMemberDocument( { ...mediaContext, documents: 'rendered', repServerHtml: repRender.html, repProcessedHtml, memberServerHtml: memberRender.html, baseUrl: group.representative, templateIdentity: input.templateIdentity, styleNormalization: input.styleNormalization } );
 							const comparison = renderedDerivation.ok ? compareDerivedWithCapture( { derivedHtml: renderedDerivation.html, realHtml, repServerHtml: repRender.html, memberServerHtml: memberRender.html, styleNormalization: input.styleNormalization, baseUrl: group.representative } ) : undefined;
@@ -490,6 +494,10 @@ export async function deriveTemplateClusterMembers( input: {
 						interactionsVerified = mismatch === undefined;
 						if ( mismatch ) process.stderr.write( `[template-clusters] ${ group.representative } interaction states did not verify (${ mismatch }); derived members keep site-chrome states only\n` );
 					}
+				}
+				if ( missing && ! verified ) {
+					sourceUnavailable( missing.url, missing.reason );
+					continue;
 				}
 				// The verdict is final here: record it so a failed cluster is visible
 				// in the receipt, not only in the diagnostics.
@@ -536,7 +544,7 @@ export async function deriveTemplateClusterMembers( input: {
 					const memberSource = rendered ? 'rendered' : 'server';
 					// The deferral may have verified from the other source (a source whose
 					// server HTML varies per request), so it need not hold this one.
-					const response = feedHtml ? { html: feedHtml } : rendered ? await input.deferral!.document( url, 'rendered' ) : await ( input.deferral?.held( url, 'server' ) ?? sourceDocument( url ) );
+					const response = feedHtml ? { html: feedHtml } : rendered ? await input.deferral!.document( url, 'rendered' ) : await serverDocument( url );
 					const media = input.rewriteDerivedMedia ? await input.deferral?.document( url, 'rendered' ) : undefined;
 					const mediaContext = { rewriteDerivedMedia: input.rewriteDerivedMedia, memberRenderedHtml: media && 'html' in media ? media.html : undefined };
 					input.deferral?.release( url, memberSource );
@@ -562,7 +570,7 @@ export async function deriveTemplateClusterMembers( input: {
 					if ( desktopDerivation.ok && ! feedHtml && ! rendered ) {
 						const fetched = new Map< string, Promise< { html: string } | { unavailable: string } > >();
 						for ( const [ key, server ] of profileServers ) {
-							if ( ! fetched.has( server.userAgent ) ) fetched.set( server.userAgent, sourceDocument( url, server.userAgent ) );
+							if ( ! fetched.has( server.userAgent ) ) fetched.set( server.userAgent, serverDocument( url, server.userAgent ) );
 							const document = await fetched.get( server.userAgent )!;
 							if ( 'unavailable' in document ) { profileUnavailable = `${ key } server document ${ document.unavailable }`; break; }
 							memberProfileServers.set( key, { repServerHtml: server.html, memberServerHtml: document.html, clusterKeyDocuments: { repServerHtml, memberServerHtml } } );
@@ -572,7 +580,8 @@ export async function deriveTemplateClusterMembers( input: {
 							}
 						}
 					}
-					for ( const render of profileRenders( url ) ) input.deferral?.release( url, 'rendered', render );
+					for ( const render of profileRenders( url ) ) input.deferral?.release( url, 'rendered', render.id );
+					for ( const { userAgent } of profileServers.values() ) input.deferral?.release( url, 'server', userAgent );
 					if ( profileUnavailable ) {
 						record.unavailable.push( { url, reason: profileUnavailable } );
 						unavailableCount++;

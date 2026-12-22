@@ -158,7 +158,7 @@
 		},
 		"src/lib/media-fetch/safe-fetch.ts": {
 			"throw new Error(`redirect ${res.status} with no Location header`)": 1,
-			"throw new Error(`too many redirects (> ${maxRedirects})`)": 2,
+			"throw new Error(`too many redirects (> ${maxRedirects})`)": 1,
 			"throw new SsrfBlockedError('URL has no host')": 1,
 			"throw new SsrfBlockedError(`bare single-label hostname not allowed: ${host}`)": 1,
 			"throw new SsrfBlockedError(`disallowed URL scheme \"${url.protocol}\" (only http/https)`)": 1,
