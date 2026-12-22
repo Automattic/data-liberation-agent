@@ -163,6 +163,7 @@ export function reuseReloadedDocument(source: Page, target: Page): void {
 const resizedDocuments = new WeakSet<Page>();
 /** Record capture's own resizes of `page`; a new navigation starts unresized. */
 export function trackCaptureResizes(page: Page): void {
+	if (!page.setViewportSize) return;
 	const setViewportSize = page.setViewportSize.bind(page);
 	page.setViewportSize = async size => {
 		const current = page.viewportSize();
