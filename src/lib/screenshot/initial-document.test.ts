@@ -1,5 +1,6 @@
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
+import { LEARNED_GEOMETRY_ATTRIBUTE } from './fluid-baseline.js';
 import { markInitialDocument, projectInitialDocument, releaseCopiedInitialMarks } from './initial-document.js';
 
 const NODE = 'data-blocks-engine-capture-initial-node';
@@ -9,7 +10,7 @@ describe( 'projectInitialDocument', () => {
 	it( 'transfers no learned geometry through a correspondence mark that several later elements share', () => {
 		const initial = `<html><head></head><body><ul><li class="slide" ${ NODE }="0" style="transform: translateX(0px)">A</li><li class="slide clone" ${ NODE }="1" style="transform: translateX(300px)">A</li></ul></body></html>`;
 		// The runtime rebuilt its clone from the original with cloneNode(), which copied the mark.
-		const later = `<html><head></head><body><ul><li class="slide" ${ NODE }="0" style="transform: translateX(0px)">A</li><li class="slide clone" ${ NODE }="0" style="transform: translateX(300px)">A</li></ul></body></html>`;
+		const later = `<html><head></head><body><ul><li class="slide" ${ NODE }="0" ${ LEARNED_GEOMETRY_ATTRIBUTE }="transform" style="transform: translateX(0px)">A</li><li class="slide clone" ${ NODE }="0" ${ LEARNED_GEOMETRY_ATTRIBUTE }="transform" style="transform: translateX(300px)">A</li></ul></body></html>`;
 		expect( transforms( projectInitialDocument( initial, later ) ) ).toEqual( [ 'o0', 'c300' ] );
 	} );
 
@@ -40,6 +41,8 @@ describe( 'projectInitialDocument', () => {
 		const initial = await page.content();
 		await page.setViewportSize( { width: 1199, height: 600 } );
 		await page.waitForFunction( () => document.querySelectorAll( '.clone' ).length === 3 );
+		// The sweep records which properties it learned on every slide it fitted.
+		await page.evaluate( name => document.querySelectorAll( '.slide' ).forEach( slide => slide.setAttribute( name, 'transform' ) ), LEARNED_GEOMETRY_ATTRIBUTE );
 		await releaseCopiedInitialMarks( page );
 		const learned = await page.content();
 		expect( transforms( projectInitialDocument( initial, learned ) ) ).toEqual( [ 'o0', 'o100', 'o200', 'c300', 'c400', 'c500' ] );
