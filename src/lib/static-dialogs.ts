@@ -323,7 +323,8 @@ export function wireCapturedDialogs(
 				// responsive document. This control never receives pointer or tab input.
 				const control = $( '<span aria-hidden="true" style="position:fixed;width:1px;height:1px;opacity:0;pointer-events:none"></span>' );
 				control.attr( 'data-blocks-engine-capture-menu-item', JSON.stringify( { item: state.trigger.id, menus } ) );
-				trigger.before( control );
+				// Alternate launchers can be in mutually hidden containers.
+				( scope ? $( scope ) : $( 'body' ) ).append( control );
 				trigger = control;
 				hasMenuDialog = true;
 			}
@@ -436,11 +437,15 @@ export function wireCapturedDialogs(
 				panel.attr( 'style', ( panel.attr( 'style' ) ?? '' ).replace( /(display\s*:[^;!]+)\s*!important/gi, '$1' ) );
 				// A shared responsive document can show this same panel without its
 				// phone toggle. In that state, authored CSS and inline styles own it.
+				// A hidden alternate launcher restores the resting state on resize.
+				// The open snapshot no longer carries the menu's aria-hidden CSS hook.
+				const closedMenu = state.dialog?.role === 'menu' && restingPanel.attr( 'aria-hidden' ) === 'true' &&
+					captured.some( item => item.trigger.menuTriggerSelector === state.trigger.selector );
 				if ( reusePanel ) panel.attr( 'data-blocks-engine-capture-existing-panel', JSON.stringify( {
 					resting: {
-						style: restingPanel.attr( 'style' ) ?? null,
+						style: closedMenu ? 'display:none!important' : restingPanel.attr( 'style' ) ?? null,
 						class: `${ restingPanel.attr( 'class' ) ?? '' }${ dropdown ? ' data-blocks-engine-capture-dropdown' : '' }`.trim(),
-						hidden: restingPanel.attr( 'hidden' ) !== undefined,
+						hidden: closedMenu || restingPanel.attr( 'hidden' ) !== undefined,
 						...( state.dialog?.restingInline && !dropdown ? { html: restingPanel.html() ?? '' } : {} ),
 					},
 					opened: {

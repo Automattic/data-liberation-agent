@@ -3,6 +3,7 @@ import { chromium } from 'playwright';
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { wireCapturedDialogs } from '../static-dialogs.js';
+import { probeChromeOnPage, reuseSharedChrome } from './chrome-reuse.js';
 import { selectorFields } from './chrome-reuse-decisions.js';
 import { captureTriggeredDialogs } from './interaction-capture.js';
 
@@ -18,15 +19,23 @@ document.getElementById('open-help').onclick=()=>{menu(false);panel.setAttribute
 dismiss.onclick=()=>panel.setAttribute('aria-hidden',true)
 </script>`;
 
-it.skipIf( skipBrowser )( 'opens a dialog from a controlled menu and returns focus on close', async ({ newPage }) => {
+it.skipIf( skipBrowser )( 'reuses a header launcher with a menu outside the header and returns focus on close', async ({ newPage }) => {
 	const page = await newPage();
-	await page.setContent( fixture );
-	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
-	const portable = wireCapturedDialogs( fixture.split( '<script>' )[ 0 ]!, report.states );
-	await page.setContent( portable );
+	const source = fixture.replace( '<button id="hub"', '<header><button id="hub"' )
+		.replace( 'Contact</button>', 'Contact</button><button id="phone" aria-controls="choices" aria-expanded="false">Help</button></header>' )
+		.replace( 'hub.onclick=', 'phone.onclick=hub.onclick=' )
+		.replace( 'hub.setAttribute', "phone.setAttribute('aria-expanded',open);hub.setAttribute" );
+	await page.setContent( source );
+	const probe = await probeChromeOnPage( page, 'https://example.test/', {} );
+	await page.setContent( source );
+	const report = await reuseSharedChrome( page, { ...probe, durationMs: 0 } );
+	expect( report.states.some( state => state.trigger.id === 'open-help' ) ).toBe( true );
+	const portable = wireCapturedDialogs( source.split( '<script>' )[ 0 ]!, report.states );
+	await page.setContent( portable.replace( 'id="phone"', 'id="phone" hidden' ) );
 	const menu = page.locator( '#choices' );
 	const item = page.locator( '#open-help' );
 	const field = page.locator( '#question' );
+	expect( await menu.isVisible() ).toBe( false );
 	await page.click( '#hub' );
 	expect( await menu.evaluate( el => getComputedStyle( el ).opacity ) ).toBe( '1' );
 	expect( await menu.locator( 'a' ).getAttribute( 'href' ) ).toBe( 'https://example.org/' );
@@ -65,7 +74,9 @@ it.skipIf( skipBrowser )( 'keeps a full-screen menu clickable and its dialog ope
 it.skipIf( skipBrowser )( 'shares one item probe across launchers and binds each device copy once', async ({ newPage }) => {
 	const page = await newPage();
 	const source = fixture.replace( 'aria-modal="true"', '' )
-		.replace( '<div role="menu"', '<button id="second" aria-controls="choices" aria-expanded="false">Help</button><div role="menu"' )
+		.replace( '</style>', '[role=menu]{inset:0}.bar>:not(:first-child){margin-left:40px}</style>' )
+		.replace( '<button id="hub"', '<div class="bar"><button id="hub" aria-haspopup="menu"' )
+		.replace( '<div role="menu"', '</div><div><button id="second" aria-haspopup="menu" aria-controls="choices" aria-expanded="false">Help</button></div><div role="menu"' )
 		.replace( 'hub.onclick=', 'second.onclick=hub.onclick=' )
 		.replace( 'hub.setAttribute', "second.setAttribute('aria-expanded',open);hub.setAttribute" );
 	await page.setContent( source );
@@ -86,8 +97,14 @@ it.skipIf( skipBrowser )( 'shares one item probe across launchers and binds each
 		} );
 		expect( await scope.locator( '#question' ).count() ).toBe( 1 );
 		for ( const id of [ 'hub', 'second' ] ) {
-			await scope.locator( '#' + id ).click( { timeout: 2_000 } );
-			await scope.locator( '#open-help' ).click( { timeout: 2_000 } );
+			const launcher = scope.locator( '#' + id );
+			await launcher.evaluate( button => {
+				const bar = button.closest( '[class$="-document"]' )!;
+				for ( const control of bar.querySelectorAll( '#hub,#second' ) ) control.parentElement!.hidden = control !== button;
+			} );
+			if ( id === 'hub' ) expect( await launcher.evaluate( el => getComputedStyle( el ).marginLeft ) ).toBe( '0px' );
+			await launcher.click( { timeout: 2_000 } );
+			await scope.locator( '#open-help:visible' ).click( { timeout: 2_000 } );
 			expect( await scope.locator( '#question' ).isVisible() ).toBe( true );
 			expect( await scope.locator( '#question' ).evaluate( el => getComputedStyle( el.closest( '[role="dialog"]' )! ).opacity ) ).toBe( '1' );
 			if ( id === 'hub' ) await page.keyboard.press( 'Escape' );

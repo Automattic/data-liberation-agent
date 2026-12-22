@@ -12,6 +12,7 @@
  * table test; `dialog-surface-realm.test.ts` runs every path through the probe
  * realm. A controlled menu may contribute one explicit button menu item
  * within the existing probe limit. Only follow it after observing its menu.
+ * A landmark constrains the launcher, not the controlled menu's placement.
  */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page, Request } from 'playwright';
@@ -600,7 +601,7 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 export async function captureTriggeredDialogs(
 	page: Page,
 	sourceUrl: string,
-	options: { skip?: string; navigationSkip?: string; states?: CapturedDialogInteraction[] } = {}
+	options: { skip?: string; launcherSkip?: string; navigationSkip?: string; states?: CapturedDialogInteraction[] } = {}
 ): Promise< InteractionStatesReport > {
 	await ensurePageHelpers(page);
 	const viewport = page.viewportSize() ?? { width: 0, height: 0 };
@@ -612,12 +613,14 @@ export async function captureTriggeredDialogs(
 	const initialDialogs = await captureInitiallyVisibleDialogs( page );
 	// Route transitions and popup transitions share controls. Observe routes
 	// first, restore them, then exclude proven destinations from popup clicks.
-	const routeNavigation = await captureRouteNavigation( page, sourceUrl, { skip: options.navigationSkip ?? options.skip } ).catch( orElse( [] ) );
+	const launcherSkip = [ options.launcherSkip, options.skip ].filter( Boolean ).join( ',' ) || undefined;
+	const routeNavigation = await captureRouteNavigation( page, sourceUrl, { skip: options.navigationSkip ?? launcherSkip } ).catch( orElse( [] ) );
 	const skip = [ options.skip, ...routeNavigation.map( route => route.selector ) ].filter( Boolean ).join( ',' ) || undefined;
 	await rememberBaselinePanels( page );
-	const triggers = ( await page.evaluate( ( { limit, popupTypes, plainLimit, navLimit, skip, runtimeRoots }: { limit: number; popupTypes: string[]; plainLimit: number; navLimit: number; skip?: string; runtimeRoots: string } ) => {
+	const triggers = ( await page.evaluate( ( { limit, popupTypes, plainLimit, navLimit, skip, launcherSkip, runtimeRoots }: { limit: number; popupTypes: string[]; plainLimit: number; navLimit: number; skip?: string; launcherSkip?: string; runtimeRoots: string } ) => {
 		const runtimeOwned = new Function( 'return (' + runtimeRoots + ')' )() as (element: Element) => boolean;
-		const owned = ( element: Element ): boolean => runtimeOwned( element ) || skip !== undefined && element.matches( skip );
+		const excluded = ( element: Element ): boolean => runtimeOwned( element ) || skip !== undefined && element.matches( skip );
+		const owned = ( element: Element ): boolean => excluded( element ) || launcherSkip !== undefined && element.matches( launcherSkip );
 		const visible = (element: Element) => window.__dlaPage.visible(element, { opacity: 'own' });
 		const sourceSelector = (element: Element) => window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ', id: 'target', index: 'if-repeated', escape: 'punctuation' });
 		const probeTriggers = new Map< string, Element >();
@@ -731,7 +734,7 @@ export async function captureTriggeredDialogs(
 			const items = menu.querySelectorAll( 'button[role="menuitem"]' );
 			const item = items[ 0 ];
 			if ( items.length !== 1 || ! item?.id || menuTriggers.has( item ) || ! item.matches( 'button[type="button"][id]:enabled' ) ||
-				item.closest( 'form,a,[aria-disabled="true"]' ) || item.hasAttribute( 'form' ) || owned( item ) || candidates.includes( item ) ||
+				item.closest( 'form,a,[aria-disabled="true"]' ) || item.hasAttribute( 'form' ) || excluded( item ) || candidates.includes( item ) ||
 				( ! item.matches( '[aria-haspopup="dialog"]' ) && ! /(?:^|[-_])open(?:[-_]|$)/i.test( item.id ) ) ) continue;
 			menuTriggers.set( item, candidate );
 			ordered.push( item );
@@ -772,7 +775,7 @@ export async function captureTriggeredDialogs(
 				dataBindings,
 			};
 		} );
-	}, { limit: MAX_TRIGGERS, popupTypes: POPUP_HASPOPUP, plainLimit: MAX_PLAIN_BUTTON_PROBES, navLimit: MAX_NAV_DROPDOWN_PROBES, skip, runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE } ) ) as TriggerDescriptor[];
+	}, { limit: MAX_TRIGGERS, popupTypes: POPUP_HASPOPUP, plainLimit: MAX_PLAIN_BUTTON_PROBES, navLimit: MAX_NAV_DROPDOWN_PROBES, skip, launcherSkip: options.launcherSkip, runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE } ) ) as TriggerDescriptor[];
 
 	// Observe one equivalent wait window without activation, not once per button.
 	// Autoplay and other independent changes are not evidence of a popup opening.
