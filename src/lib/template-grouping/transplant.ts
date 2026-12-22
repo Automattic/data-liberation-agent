@@ -5,6 +5,7 @@ import * as cheerio from 'cheerio';
 import type { AnyNode, Element } from 'domhandler';
 import { srcsetCandidates } from '../srcset.js';
 import { stylesheetSourceUrl } from '../screenshot/profile-stylesheet.js';
+import { transplantProduct } from './product-jsonld.js';
 import { elementDescriptor, isFeatureTestResidue, scriptDependencies, styleBlocks, templateFingerprint, TEMPLATE_FINGERPRINT_VERSION, type ScriptDependency, type TemplateStyleBlock, type TemplateStyleNormalization } from './fingerprint.js';
 import { TEMPLATE_CLUSTERS_SCHEMA } from '../diagnostics/schemas.js';
 import type { DiagnosticCode, TemplateGateCode } from '../diagnostics/codes.js';
@@ -20,7 +21,8 @@ import type { DiagnosticCode, TemplateGateCode } from '../diagnostics/codes.js';
  * anchored on its nearest identified ancestor (`id`, then `data-testid`) plus
  * a short path below it, and that anchor is resolved in `D_R` by identity —
  * builder runtimes rebuild the DOM around ids, so server positions never
- * survive. Each member is admitted only through cheap per-member gates. A member that fails a gate never ships as derived: it
+ * survive. A canonical-matched Product can change independently of body slots.
+ * Each member is admitted only through cheap per-member gates. A member that fails a gate never ships as derived: it
  * escalates to the browser pipeline or is omitted by budget with a reason.
  */
 
@@ -740,7 +742,8 @@ export function deriveMemberDocument( input: {
 	if ( mountGate ) return { ok: false, gate: mountGate };
 	const slots: Slot[] = [];
 	findServerSlots( repBody, memberBody, slots );
-	if ( ! slots.length ) {
+	const productChanged = transplantProduct( repServer, repProcessed, member, input.baseUrl );
+	if ( ! slots.length && ! productChanged ) {
 		// Nothing to transplant: the member is the representative byte for byte
 		// in content. That is a legitimate derived member with zero slots.
 		return finish( islands.length ? restoreIslands() : input.repProcessedHtml, { slots: 0, subtreeSlots: 0 }, 0 );
