@@ -124,6 +124,23 @@ function replayComponent( component: CapturedComponent, rep: cheerio.CheerioAPI,
 	return { ...readdressed, states: component.states.map( ( state, index ) => ( { id: state.id, html: states[ index ]! } ) ) };
 }
 
+/** A tablist can match verbatim while each page supplies different pane content. */
+function projectTabPanes( component: CapturedComponent, rep: cheerio.CheerioAPI, member: cheerio.CheerioAPI ): CapturedComponent | undefined {
+	const states: CapturedComponent[ 'states' ] = [];
+	for ( const state of component.states ) {
+		const id = cheerio.load( state.html, null, false )( '[role="tabpanel"]' ).first().attr( 'id' );
+		const target = byId( member, id );
+		const node = target?.attribs[ NODE_ID ];
+		const source = node ? rep( `[${ NODE_ID }="${ node }"]` ).get( 0 ) as Element | undefined : byId( rep, id );
+		if ( ! source || ! target ) return undefined;
+		const html = pageMarkup( rep, source ) === pageMarkup( member, target )
+			? state.html : replayState( state.html, rep, source, member, target );
+		if ( ! html ) return undefined;
+		states.push( { id: state.id, html } );
+	}
+	return { ...component, states };
+}
+
 /** An element and the region it controls, without capture bookkeeping. */
 function pageMarkup( $: cheerio.CheerioAPI, root: Element ): string {
 	return [ root, byId( $, root.attribs[ 'aria-controls' ] ) ].map( element => element ? $.html( element ).replace( CAPTURE_ATTRIBUTE_MARKUP, '' ) : '' ).join( '' );
@@ -143,6 +160,11 @@ function projectComponents( components: readonly CapturedComponent[], rep: cheer
 	const projected: CapturedComponent[] = [];
 	const widgets = new Map< string, Array< { component: CapturedComponent; root: Element } > >();
 	for ( const component of components ) {
+		if ( component.existingPanels && component.status === 'captured' ) {
+			const projectedTabs = projectTabPanes( component, rep, member );
+			if ( projectedTabs ) projected.push( projectedTabs );
+			continue;
+		}
 		let root: Element | undefined;
 		try {
 			root = component.status === 'captured' ? rep( component.selector ).get( 0 ) as Element | undefined : undefined;
