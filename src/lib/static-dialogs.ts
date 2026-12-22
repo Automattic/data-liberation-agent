@@ -302,6 +302,7 @@ export function wireCapturedDialogs(
 				trigger.attr( 'aria-expanded', 'false' );
 				return;
 			}
+			if ( state.dialog?.role === 'menu' && ! state.gallery ) nameMenuControl( trigger );
 			const label = trigger.attr( 'aria-label' ) || normalizedText( trigger.text() );
 			const dropdown = state.dialog?.presentation === 'dropdown';
 			const observed = resolveObservedAncestors( $, trigger, state.dialog?.ancestorState, dropdown );
@@ -744,6 +745,18 @@ function stableDialogId(
 	let id = base;
 	for ( let index = 2; $( `#${ id }` ).length || $( `[data-blocks-engine-capture-dialog-trigger="${ id }"]` ).length; index++ ) id = `${ base }-${ index }`;
 	return id;
+}
+
+/**
+ * A source script can bind a click to a plain element. As a menu opener it must
+ * be reachable by keyboard, and an icon alone gives it no name to announce.
+ */
+function nameMenuControl( trigger: cheerio.Cheerio<AnyNode> ): void {
+	if ( ! trigger.is( 'a,button,input,select,textarea,summary,[role]' ) ) trigger.attr( 'role', 'button' );
+	if ( ! trigger.is( 'a[href],button,input,select,textarea,summary,[tabindex]' ) ) trigger.attr( 'tabindex', '0' );
+	const named = trigger.attr( 'aria-label' ) || trigger.attr( 'aria-labelledby' ) || trigger.attr( 'title' ) || trigger.attr( 'alt' ) ||
+		normalizedText( trigger.text() ) || trigger.find( '[aria-label],[alt]:not([alt=""]),title' ).length;
+	if ( ! named ) trigger.attr( 'aria-label', 'Menu' );
 }
 
 function gallerySurface($: cheerio.CheerioAPI, trigger: cheerio.Cheerio<AnyNode>) {

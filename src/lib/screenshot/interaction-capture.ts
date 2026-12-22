@@ -33,6 +33,8 @@ const MAX_TRIGGERS = 8;
 const MAX_PLAIN_BUTTON_PROBES = 4;
 /** Labelled header/nav buttons that may reveal a link panel on activation; probed after declared popups. */
 const MAX_NAV_DROPDOWN_PROBES = 6;
+/** Largest side of an unlabelled icon control considered as a menu opener. */
+const MAX_ICON_OPENER_PX = 96;
 const MAX_INITIAL_DIALOGS = 8;
 const MAX_DIALOG_HTML_BYTES = 512 * 1024;
 const DIALOG_WAIT_MS = 2_000;
@@ -612,7 +614,7 @@ export async function captureTriggeredDialogs(
 	const routeNavigation = await captureRouteNavigation( page, sourceUrl, { skip: options.navigationSkip ?? options.skip } ).catch( orElse( [] ) );
 	const skip = [ options.skip, ...routeNavigation.map( route => route.selector ) ].filter( Boolean ).join( ',' ) || undefined;
 	await rememberBaselinePanels( page );
-	const triggers = ( await page.evaluate( ( { limit, popupTypes, plainLimit, navLimit, skip, runtimeRoots }: { limit: number; popupTypes: string[]; plainLimit: number; navLimit: number; skip?: string; runtimeRoots: string } ) => {
+	const triggers = ( await page.evaluate( ( { limit, popupTypes, plainLimit, navLimit, iconMax, skip, runtimeRoots }: { limit: number; popupTypes: string[]; plainLimit: number; navLimit: number; iconMax: number; skip?: string; runtimeRoots: string } ) => {
 		const runtimeOwned = new Function( 'return (' + runtimeRoots + ')' )() as (element: Element) => boolean;
 		const owned = ( element: Element ): boolean => runtimeOwned( element ) || skip !== undefined && element.matches( skip );
 		const visible = (element: Element) => window.__dlaPage.visible(element, { opacity: 'own' });
@@ -706,6 +708,19 @@ export async function captureTriggeredDialogs(
 				( isButton && ( element.getAttribute( 'role' ) === 'listbox' || /\bmenu\b/i.test( name ) ) );
 		} );
 
+		// An icon-only opener has no label to read. It counts when it draws one
+		// small icon in site chrome while a group of links there is concealed.
+		const chromeSelector = 'header,nav,[role="banner"],[role="navigation"]';
+		const isIconOnlyMenuOpener = ( element: Element ): boolean => {
+			const rect = element.getBoundingClientRect();
+			if ( rect.width > iconMax || rect.height > iconMax ) return false;
+			if ( ! element.matches( 'img,svg' ) && ! element.querySelector( 'i,span,img,svg,div' ) ) return false;
+			for ( let chrome = element.closest( chromeSelector ); chrome; chrome = chrome.parentElement?.closest( chromeSelector ) ?? null ) {
+				const links = Array.from( chrome.querySelectorAll( 'a[href]' ) );
+				if ( links.filter( link => ! window.__dlaPage.visible( link, { opacity: 'ancestors' } ) ).length > 1 ) return true;
+			}
+			return false;
+		};
 		// Site builders also render a menu control as a plain element their
 		// runtime binds a click to. Its pointer cursor and menu label are the
 		// authored affordance; the observed revealed panel still decides capture.
@@ -717,7 +732,8 @@ export async function captureTriggeredDialogs(
 			const parent = element.parentElement;
 			if ( parent && getComputedStyle( parent ).cursor === 'pointer' ) return false;
 			const name = ( element.getAttribute( 'aria-label' ) || element.textContent || '' ).replace( /\s+/g, ' ' ).trim();
-			return name.length > 0 && name.length <= 30 && /\bmenu\b/i.test( name );
+			if ( name.length === 0 ) return isIconOnlyMenuOpener( element );
+			return name.length <= 30 && /\bmenu\b/i.test( name );
 		} );
 		const ordered = [ ...candidates ];
 		for ( const element of [ ...pointerMenus, ...navDropdowns, ...plain ] ) {
@@ -755,7 +771,7 @@ export async function captureTriggeredDialogs(
 				dataBindings,
 			};
 		} );
-	}, { limit: MAX_TRIGGERS, popupTypes: POPUP_HASPOPUP, plainLimit: MAX_PLAIN_BUTTON_PROBES, navLimit: MAX_NAV_DROPDOWN_PROBES, skip, runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE } ) ) as TriggerDescriptor[];
+	}, { limit: MAX_TRIGGERS, popupTypes: POPUP_HASPOPUP, plainLimit: MAX_PLAIN_BUTTON_PROBES, navLimit: MAX_NAV_DROPDOWN_PROBES, iconMax: MAX_ICON_OPENER_PX, skip, runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE } ) ) as TriggerDescriptor[];
 
 	// Observe one equivalent wait window without activation, not once per button.
 	// Autoplay and other independent changes are not evidence of a popup opening.

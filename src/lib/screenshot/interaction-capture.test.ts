@@ -82,6 +82,48 @@ it.skipIf( skipBrowserTests )( 'captures an off-canvas menu whose opener was fir
 	expect( await link.isVisible() ).toBe( false );
 }, 30_000 );
 
+/** A header whose icon-only plain element opens a scaled-away link panel through a class on their ancestor. */
+const iconMenuPage = ( opener: string, panel = '<a href="/one">One</a><a href="/two">Two</a><a href="/three">Three</a>' ) => `<!doctype html><style>
+	body{margin:0}.bar{position:relative;height:80px;display:flex;justify-content:flex-end}
+	.opener{position:relative;z-index:5;width:48px;height:48px;cursor:pointer}.opener i{position:absolute;inset:12px;background:#111}
+	.opener .shut{opacity:0}.shell.is-open .shut{opacity:1}.shell.is-open .bars{opacity:0}
+	.panel{position:absolute;top:0;left:0;width:100%;height:100vh;transform:scale(0);opacity:0;z-index:5}
+	.shell.is-open .panel{transform:scale(1);opacity:1;background:#fff}.panel a{display:block;height:40px}
+	</style><div class="shell"><header class="bar"><div class="panel"><nav>${ panel }</nav></div>${ opener }</header></div><main>Body</main>
+	<script>document.querySelector('.opener').addEventListener('click',()=>{window.probed=true;document.querySelector('.shell').classList.toggle('is-open');});</script>`;
+
+for ( const width of [ 390, 1440 ] ) it.skipIf( skipBrowserTests )( `captures a menu opened by an icon-only plain element at ${ width }px`, async ({ newPage }) => {
+	const page = await newPage( { viewport: { width, height: 844 } } );
+	await page.setContent( iconMenuPage( '<div class="opener"><i class="bars"></i><i class="shut"></i></div>' ) );
+	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
+	expect( report.states ).toHaveLength( 1 );
+	expect( report.states[ 0 ] ).toMatchObject( { status: 'captured', dialog: { role: 'menu', ancestorState: { status: 'verified' } } } );
+	expect( await page.locator( '.shell' ).getAttribute( 'class' ) ).toBe( 'shell' );
+
+	const baseline = ( await page.content() ).replace( /<script>[\s\S]*?<\/script>/g, '' );
+	await page.setContent( wireCapturedDialogs( baseline, report.states ) );
+	const link = page.getByRole( 'link', { name: 'One' } ), opener = page.locator( '.opener' );
+	const box = () => page.locator( '.panel' ).evaluate( element => { const rect = element.getBoundingClientRect(); return [ rect.x, rect.y, rect.width, rect.height ]; } );
+	expect( await link.isVisible() ).toBe( false );
+	await page.keyboard.press( 'Tab' );
+	expect( await page.getByRole( 'button', { name: 'Menu' } ).evaluate( element => element === document.activeElement ) ).toBe( true );
+	await page.keyboard.press( 'Enter' );
+	expect( await opener.getAttribute( 'aria-expanded' ) ).toBe( 'true' );
+	expect( await link.isVisible() ).toBe( true );
+	expect( await box() ).toEqual( [ 0, 0, width, 844 ] );
+	await page.keyboard.press( 'Escape' );
+	expect( await link.isVisible() ).toBe( false );
+	await opener.click();
+	expect( await link.isVisible() ).toBe( true );
+}, 30_000 );
+
+it.skipIf( skipBrowserTests )( 'leaves an icon-only header element alone when no group of links is concealed', async ({ newPage }) => {
+	const page = await newPage( { viewport: { width: 390, height: 844 } } );
+	await page.setContent( iconMenuPage( '<div class="opener"><i class="bars"></i></div>', '<p>Notice</p>' ) );
+	expect( ( await captureTriggeredDialogs( page, 'https://example.test/' ) ).states ).toEqual( [] );
+	expect( await page.evaluate( () => 'probed' in window ) ).toBe( false );
+}, 30_000 );
+
 it.skipIf( skipBrowserTests )( 'turns observed mobile client-routed tabs into native, keyboard-accessible routes without converting actions', async ({ newPage }) => {
 
 	const origin = 'https://route-tabs.test';
