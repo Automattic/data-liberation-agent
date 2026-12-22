@@ -881,6 +881,21 @@ describe( 'assembleResponsiveCapture', () => {
 		expect( assembly.portableNormalization ).toBe( 'pending' );
 	} );
 
+	it( 'keeps the phone size of a box that holds only a picture when the documents are otherwise equivalent', () => {
+		const box = ( width: string, pictures = 1 ) => page( `<main><h1>About</h1><div class="frame"><div class="crop" style="width:${ width }">${ '<img src="/a.jpg">'.repeat( pictures ) }</div></div></main>` );
+		const assemble = ( rawDesktopHtml: string, rawMobileHtml: string ) =>
+			assembleResponsiveCapture( { rawDesktopHtml, rawMobileHtml, portableDesktopHtml: rawDesktopHtml, portableMobileHtml: rawMobileHtml } );
+		const assembly = assemble( box( '100%' ), box( '1517px' ) );
+		evidenceMatchesTree( assembly );
+		expect( assembly.evidence ).toMatchObject( { outcome: 'collapsed-equivalent', projectedInlineStyles: 1 } );
+		expect( assembly.html ).toContain( 'width:1517px!important' );
+		expect( assembly.html ).toContain( 'style="width:100%"' );
+		// A picture one capture never mounted leaves nothing to pair, and does not undo the collapse.
+		const unmounted = assemble( box( '100%' ), box( '1517px', 0 ) );
+		expect( unmounted.evidence ).toMatchObject( { variants: 1, outcome: 'collapsed-equivalent' } );
+		expect( unmounted.html ).not.toContain( '1517px' );
+	} );
+
 	it( 'collapses an identity subset and records the inserted mobile-only element', () => {
 		const rawDesktop = page( '<div id="comp-root"><p id="comp-copy">Desktop</p></div>' );
 		const rawMobile = page( '<div id="comp-root"><p id="comp-copy">Desktop</p><span id="comp-phone">Phone</span></div>' );

@@ -1537,6 +1537,12 @@ function equivalentInlineProjection(
 		childNodes( element ).filter(
 			( child ): child is Element => isElementNode( child ) && ! transparent( $, child )
 		);
+	/** Boxes the signature drops because a picture is all they hold. */
+	const pictureChildren = ( $: cheerio.CheerioAPI, element: Element ): Element[] =>
+		childNodes( element ).filter(
+			( child ): child is Element => isElementNode( child ) && ( child.tagName === 'div' || child.tagName === 'span' ) &&
+				transparent( $, child ) && $( child ).find( 'img' ).length > 0
+		);
 	const project = (
 		d: cheerio.Cheerio< Element >,
 		m: cheerio.Cheerio< Element >,
@@ -1601,6 +1607,15 @@ function equivalentInlineProjection(
 			project( $d( desktopChild ), $m( mobileChild ), childPath );
 			if ( ! aligned ) return;
 		}
+		// The signature says nothing about pictures, so they never decide the
+		// alignment, but the box a runtime sizes around one still differs by
+		// viewport. Pair those boxes only where both captures mounted the same
+		// ones: with nothing visible inside, the walk below cannot misalign.
+		const desktopPictures = pictureChildren( $d, d.get( 0 ) as Element );
+		const mobilePictures = pictureChildren( $m, m.get( 0 ) as Element );
+		if ( desktopPictures.length !== mobilePictures.length ||
+			desktopPictures.some( ( child, index ) => child.tagName !== mobilePictures[ index ].tagName ) ) return;
+		desktopPictures.forEach( ( child, index ) => project( $d( child ), $m( mobilePictures[ index ] ), `${ path }/picture-${ index }` ) );
 	};
 	const desktopTop = visibleChildren( $d, $d( 'body' ).get( 0 ) as Element );
 	const mobileTop = visibleChildren( $m, $m( 'body' ).get( 0 ) as Element );

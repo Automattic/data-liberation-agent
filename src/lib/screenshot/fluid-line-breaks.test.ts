@@ -86,8 +86,8 @@ it( 'exports script-wrapped text so it wraps as the source does at every width',
 			after: Math.round( document.getElementById( 'after' )!.getBoundingClientRect().top ),
 			copies: document.querySelectorAll( '#story p' ).length,
 		} );
-		// 440, 500, 560, 700, 950 and 1100 are not sweep widths.
-		for ( const width of [ 390, 414, 440, 500, 560, 600, 700, 767, 768, 950, 1024, 1100, 1440 ] ) {
+		// 440, 470, 530, 560, 640, 700, 950 and 1100 are not sweep widths.
+		for ( const width of [ 390, 414, 440, 470, 500, 530, 560, 600, 640, 700, 767, 768, 950, 1024, 1100, 1440 ] ) {
 			for ( const page of [ live, copy ] ) await page.setViewportSize( { width, height: 900 } );
 			await live.waitForTimeout( 50 );
 			// The phone document serves up to its own switch, so a phone-only break is compared at the two capture classes.

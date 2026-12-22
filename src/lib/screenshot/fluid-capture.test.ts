@@ -1638,6 +1638,11 @@ describe( 'learnAndApplyFluidGeometry', () => {
 			expect( refinementWidths( [ sampled( width => width < 768 ? width : width >= 1440 ? 500 : 400 ) ], coarse ) ).toEqual( [ 414, 900, 1536 ] );
 			expect( refinementWidths( [ sampled( width => width < 768 ? width : width >= 1440 ? 500 : 400 ), sampled( width => width >= 900 ? 600 : 300 ) ], coarse ) ).toEqual( [ 414, 900, 1536 ] );
 		} );
+		it( 'samples between large phones and 600 only when a series changes course there', () => {
+			const widths = [ 320, 360, 390, 414, 600, 768, 1024, 1440, 1920 ];
+			expect( refinementWidths( [ sampled( width => width / 2, widths ) ], widths ) ).toEqual( [] );
+			expect( refinementWidths( [ sampled( width => width < 600 ? width * 2 : width / 2, widths ) ], widths ) ).toContain( 500 );
+		} );
 		it( 'refines a series that appears, vanishes or stops being pixels inside an interval', () => {
 			expect( refinementWidths( [ series( { 390: 1, 600: 1, 768: 1, 1024: 1, 1440: 1 } ) ], coarse ) ).toEqual( [ 1536 ] );
 			expect( refinementWidths( [ series( { 390: Number.NaN, 600: Number.NaN, 768: Number.NaN, 1024: 4, 1440: 4, 1920: 4 } ) ], coarse ) ).toEqual( [ 900 ] );
