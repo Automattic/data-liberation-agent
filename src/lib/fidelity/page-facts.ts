@@ -9,6 +9,7 @@
 // geometry: a closed details panel can have layout rects without painting.
 // Text hidden by closed details is omitted from the innerText search stream,
 // unlike text that is present in innerText but clipped by CSS.
+// Image opacity is separate from layout visibility so parked slides remain countable.
 // Every decision over these facts is in measure-decisions.ts.
 //
 import type {
@@ -336,10 +337,21 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 					first?.opacity !== undefined && last?.opacity !== undefined && Number( first.opacity ) < Number( last.opacity ) && Number( last.opacity ) === 1;
 				effect.setKeyframes( entrance ? [ { ...last, offset: 0 }, { ...last, offset: 1 } ] : [] );
 			}
-			// The painted image is the content box, cropped by its frames. Padding
+			// The painted image is the content box, cropped by its frames. Fully transparent
+			// images and images inside transparent groups paint nothing. Padding
 			// and borders are the element's frame, which a copy may legitimately
 			// move to a wrapper; an element box larger than an overflow-hidden
 			// frame paints only the frame's part.
+			// Chromium includes display:contents ancestors in checkVisibility,
+			// but they have no box on which opacity can act.
+			const transparent = ( element: Element ): boolean => {
+				if ( element.checkVisibility( { opacityProperty: true } ) ) return false;
+				for ( let current: Element | null = element; current; current = current.parentElement ) {
+					const style = getComputedStyle( current );
+					if ( style.display !== 'contents' && Number( style.opacity ) === 0 ) return true;
+				}
+				return false;
+			};
 			const images: ImageFact[] = [ ...document.querySelectorAll< HTMLImageElement >( 'img' ) ].map( image => {
 				const rect = image.getBoundingClientRect(), style = getComputedStyle( image );
 				const left = parseFloat( style.paddingLeft ) + parseFloat( style.borderLeftWidth );
@@ -352,6 +364,7 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 					role: semanticRole( image ),
 					decoded: image.complete && image.naturalWidth > 0,
 					srcsets: renditionSrcsets( image ),
+					transparent: transparent( image ),
 					hidden: style.visibility === 'hidden' || ! horizontallyVisible( image ),
 				};
 			} );
@@ -360,11 +373,13 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 				const style = getComputedStyle( element );
 				if ( style.backgroundImage === 'none' ) continue;
 				backgrounds.push( { ...box( element.getBoundingClientRect() ), backgroundImage: style.backgroundImage,
+					transparent: transparent( element ),
 					hidden: style.visibility === 'hidden' || ! horizontallyVisible( element ) } );
 			}
 			// Outermost inline SVGs only: a nested <svg> draws inside its parent's box.
 			const vectors: VectorFact[] = [ ...document.querySelectorAll( 'svg' ) ].filter( svg => ! svg.parentElement?.closest( 'svg' ) ).map( svg => ( {
 				...box( croppedRect( svg, svg.getBoundingClientRect() ) ),
+				transparent: transparent( svg ),
 				hidden: getComputedStyle( svg ).visibility === 'hidden' || ! horizontallyVisible( svg ),
 			} ) );
 			// innerText is the stream textNodes are matched against, so it is read in

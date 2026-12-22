@@ -49,6 +49,7 @@ import {
 	scoreReport,
 	scoreViewport,
 	ambiguousRenderedImages,
+	imageGeometry,
 	type LayoutObservation,
 	type ViewportScore,
 } from './score.js';
@@ -464,6 +465,7 @@ export async function observePage(
 			title: measured.title,
 			textChars: measured.textChars,
 			widestImage: measured.widestImage,
+			layoutWidestImage: decisions.layoutWidestImage,
 			images: observedImages( measured.images ),
 			backgrounds: measured.backgrounds,
 			typography: measured.typography,
@@ -878,6 +880,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 					title: 'x',
 					textChars: 0,
 					widestImage: null,
+					layoutWidestImage: null,
 					images: [],
 					overflow: false,
 					docWidth: 390,
@@ -1175,7 +1178,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 						sourceViewport = await readViewport();
 					}
 					const liberated = await measure( candidate );
-					if ( ambiguousRenderedImages( source.images, liberated.images ).length ) throw new Error( 'Repeated image correspondence ambiguous: structural role/state does not uniquely identify occurrences' );
+					if ( ambiguousRenderedImages( imageGeometry( source, liberated ).images, imageGeometry( liberated, source ).images ).length ) throw new Error( 'Repeated image correspondence ambiguous: structural role/state does not uniquely identify occurrences' );
 					const evidenceDir = join( directory, 'compare', stage, evidenceSlug( route ), ...( profile ? [ evidenceSlug( profile ) ] : [] ), String( viewport ), state );
 					const regionEvidence = !! frozen.fullPagePng;
 					const candidatePng = regionEvidence ? await captureFullPageScreenshot( page, excludedMotion ) : options.screenshots ? await captureViewportScreenshot( page ) : undefined;

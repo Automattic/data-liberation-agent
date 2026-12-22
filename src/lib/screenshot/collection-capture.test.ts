@@ -1,3 +1,4 @@
+import { load } from 'cheerio';
 import { resolveInteractionComponents, type ComponentPage } from '../captured-interactions.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -25,6 +26,22 @@ function partialCollection(): CapturedComponent {
 		},
 	};
 }
+
+test('keeps collection links inside their table cells after export is parsed', () => {
+	const row = (key: string) => `<tr><td><strong><a href="/${key}">${key}</a></strong></td></tr>`;
+	const body = `<tbody>${row('a')}</tbody>`;
+	const page = `<div><a href="/help">Help</a><table>${body}</table></div><button>More</button>`;
+	const component = partialCollection();
+	component.selector = 'tbody';
+	component.states[0].html = body;
+	const collection = component.collection!;
+	collection.controls = ['button'];
+	collection.members = ['a', 'b'].map(key => ({ key, text: key, html: row(key) }));
+	collection.states.push({ id: 'more', members: ['a', 'b'], trigger: { selector: 'button', action: 'click' } });
+
+	const $ = load(wireCapturedComponents(page, [component]));
+	expect($('div > table > tbody > tr > td > strong > a').map((_, link) => $(link).attr('href')).get()).toEqual(['/a', '/b']);
+});
 
 test('leaves HTML unchanged for a partial collection with only its initial state', () => {
 	expect(wireCapturedComponents(collectionHtml, [partialCollection()])).toBe(collectionHtml);
