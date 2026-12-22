@@ -10,7 +10,8 @@
  * new popup surface, revealed interactive element, slid-in drawer) and owns its
  * area and motion thresholds, role and presentation, covered by a browser-free
  * table test; `dialog-surface-realm.test.ts` runs every path through the probe
- * realm.
+ * realm. A controlled menu may contribute one explicit button menu item
+ * within the existing probe limit. Only follow it after observing its menu.
  */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page, Request } from 'playwright';
@@ -360,6 +361,7 @@ export interface CapturedDialogInteraction {
 	gallery?: { inline: CapturedGallery; lightbox?: CapturedGallery; closed?: boolean; selection?: number[]; viewportRestoration?: 'verified' | 'unverified' };
 	collectionFilter?: import('./typed-search-capture.js').CapturedCollectionFilter;
 	trigger: {
+		menuTrigger?: string;
 		selector: string;
 		tag: string;
 		id?: string;
@@ -488,6 +490,7 @@ export interface InteractionStatesReport {
 }
 
 interface TriggerDescriptor {
+	menuTrigger?: string;
 	index: number;
 	selector: string;
 	probeSelector: string;
@@ -696,7 +699,7 @@ export async function captureTriggeredDialogs(
 			}
 			const controlsSurface = ( element.getAttribute( 'aria-controls' ) ?? '' ).split( /\s+/ ).some( id => {
 				const target = document.getElementById( id );
-				return target?.matches( '[role="listbox"],[role="dialog"]' ) || target?.querySelector( '[role="listbox"],[role="dialog"]' );
+				return target?.matches( '[role="menu"],[role="listbox"],[role="dialog"]' ) || target?.querySelector( '[role="menu"],[role="listbox"],[role="dialog"]' );
 			} );
 			if ( controlsSurface ) return true;
 			// A menu control is a menu control whether authored as <button> or as
@@ -719,7 +722,20 @@ export async function captureTriggeredDialogs(
 			const name = ( element.getAttribute( 'aria-label' ) || element.textContent || '' ).replace( /\s+/g, ' ' ).trim();
 			return name.length > 0 && name.length <= 30 && /\bmenu\b/i.test( name );
 		} );
-		const ordered = [ ...candidates ];
+		const ordered: Element[] = [];
+		const menuTriggers = new Map< Element, Element >();
+		for ( const candidate of candidates ) {
+			ordered.push( candidate );
+			const menu = document.getElementById( candidate.getAttribute( 'aria-controls' ) ?? '' );
+			if ( ! candidate.id || ! menu?.matches( '[role="menu"][aria-hidden="true"]' ) || candidate.getAttribute( 'aria-expanded' ) !== 'false' ) continue;
+			const items = menu.querySelectorAll( 'button[role="menuitem"]' );
+			const item = items[ 0 ];
+			if ( items.length !== 1 || ! item?.id || ! item.matches( 'button[type="button"][id]:enabled' ) ||
+				item.closest( 'form,a,[aria-disabled="true"]' ) || item.hasAttribute( 'form' ) || owned( item ) || candidates.includes( item ) ||
+				( ! item.matches( '[aria-haspopup="dialog"]' ) && ! /(?:^|[-_])open(?:[-_]|$)/i.test( item.id ) ) ) continue;
+			menuTriggers.set( item, candidate );
+			ordered.push( item );
+		}
 		for ( const element of [ ...pointerMenus, ...navDropdowns, ...plain ] ) {
 			if ( ! ordered.includes( element ) ) ordered.push( element );
 		}
@@ -735,6 +751,7 @@ export async function captureTriggeredDialogs(
 			}
 			return {
 				index,
+				...( menuTriggers.has( element ) ? { menuTrigger: sourceSelector( menuTriggers.get( element )! ) } : {} ),
 				selector: sourceSelector( element ),
 				probeSelector: probeSelector( element, index ),
 				tag: element.tagName.toLowerCase(),
@@ -775,7 +792,7 @@ export async function captureTriggeredDialogs(
 		( document as Document & { __dlaPreventPopupNavigation?: EventListener } ).__dlaPreventPopupNavigation = preventNavigation;
 	} );
 	try {
-		for ( const trigger of triggers ) {
+		const probeTrigger = async ( trigger: TriggerDescriptor ) => {
 			// Earlier source handlers can remove or replace a later control. A matching
 			// selector alone cannot prove it is still the source node we observed.
 			const sameTrigger = await page.evaluate( selector => {
@@ -784,7 +801,7 @@ export async function captureTriggeredDialogs(
 			}, trigger.probeSelector );
 			if ( ! sameTrigger ) {
 				states.push( { status: 'click-failed', trigger: triggerRecord( trigger ), error: 'Source trigger was removed or replaced by an earlier interaction.' } );
-				continue;
+				return;
 			}
 			// Probe an opening transition even when the source rests expanded. Restore
 			// that resting state afterwards; closing a tall in-flow menu reveals body
@@ -795,7 +812,7 @@ export async function captureTriggeredDialogs(
 				await page.waitForTimeout( 100 );
 				if ( await page.locator( trigger.probeSelector ).first().getAttribute( 'aria-expanded', { timeout: DIALOG_WAIT_MS } ).catch( orElse( null ) ) === 'true' ) {
 					states.push( { status: 'no-dialog', trigger: triggerRecord( trigger ) } );
-					continue;
+					return;
 				}
 			}
 			const pageBefore = await pageStateFingerprint( page );
@@ -824,7 +841,7 @@ export async function captureTriggeredDialogs(
 					error: formatClickFailure( error, intercepting ),
 				} );
 				if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
-				continue;
+				return;
 			}
 
 			let dialog: DialogDescriptor | undefined;
@@ -850,7 +867,7 @@ export async function captureTriggeredDialogs(
 				await page.keyboard.press( 'Escape' ).catch( orElse( undefined ) );
 				await restoreToggledPageState( page, trigger.probeSelector, pageBefore );
 				if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
-				continue;
+				return;
 			}
 			await waitForDialogContentStable( page, dialog.selector );
 			const presentation = dialog.presentation;
@@ -867,7 +884,7 @@ export async function captureTriggeredDialogs(
 				states.push( { status: 'no-dialog', trigger: triggerRecord( trigger ) } );
 				await page.keyboard.press( 'Escape' ).catch( orElse( undefined ) );
 				if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
-				continue;
+				return;
 			}
 			// Re-snapshotting the serialization box must not erase the role
 			// resolved through the trigger's ownership relationship.
@@ -895,7 +912,7 @@ export async function captureTriggeredDialogs(
 				states.push( { status: 'unsupported', error: 'Surface has no supported semantic role', trigger: triggerRecord( trigger ), dialog: surface } );
 				await closeCapturedDialog( page, dialog.selector, trigger.probeSelector );
 				if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
-				continue;
+				return;
 			}
 			const addedCss = await rulesAddedSinceActivation( page );
 			const baselineRules = await baselineRulesStyling( page, dialog.selector );
@@ -937,6 +954,34 @@ export async function captureTriggeredDialogs(
 			states.push( state );
 			if ( restingCandidate !== undefined ) restingPanels.push( { candidate: restingCandidate, settle: inline => { state.dialog = capturedDialog( inline ); } } );
 			if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
+		};
+		for ( const trigger of triggers ) {
+			if ( ! trigger.menuTrigger ) {
+				await probeTrigger( trigger );
+				continue;
+			}
+			const parent = states.at( -1 );
+			if ( parent?.status !== 'captured' || parent.trigger.selector !== trigger.menuTrigger || parent.dialog?.role !== 'menu' ) continue;
+			const menu = parent.dialog.selector;
+			let activated = false;
+			try {
+				if ( ! await page.evaluate( selector => {
+					const original = ( globalThis as typeof globalThis & { __dlaProbeTriggers?: Map< string, Element > } ).__dlaProbeTriggers?.get( selector );
+					return original && original === document.querySelector( selector ) && original.getAttribute( 'aria-expanded' ) === 'false';
+				}, trigger.menuTrigger ) ) continue;
+				await activateTrigger( page, trigger.menuTrigger );
+				activated = true;
+				await waitForDialogContentStable( page, menu );
+				if ( await page.evaluate( ( { menu, item } ) => {
+					const button = document.querySelector( item );
+					return button && document.querySelector( menu )?.contains( button ) &&
+						window.__dlaPage.visible( button, { opacity: 'ancestors' } );
+				}, { menu, item: trigger.probeSelector } ) ) await probeTrigger( trigger );
+			} catch ( error ) {
+				states.push( { status: 'click-failed', trigger: triggerRecord( trigger ), error: String( error ) } );
+			} finally {
+				if ( activated && await panelIntersectsViewport( page, menu ) ) await closeCapturedDialog( page, menu, trigger.menuTrigger );
+			}
 		}
 		// One width sweep observes every captured panel's closed resting CSS.
 		const inline = await observeInlineRestingPanels( page, restingPanels.map( panel => panel.candidate ) );
@@ -1081,6 +1126,7 @@ async function captureInitiallyVisibleDialogs( page: Page ): Promise< CapturedIn
 
 function triggerRecord( trigger: TriggerDescriptor ): CapturedDialogInteraction[ 'trigger' ] {
 	return {
+		...( trigger.menuTrigger ? { menuTrigger: trigger.menuTrigger } : {} ),
 		selector: trigger.selector,
 		tag: trigger.tag,
 		...( trigger.id ? { id: trigger.id } : {} ),
@@ -1551,6 +1597,7 @@ async function panelIntersectsViewport( page: Page, selector: string ): Promise<
 		.locator( selector )
 		.first()
 		.evaluate( ( element ) => {
+			if ( element.getAttribute( 'aria-hidden' ) === 'true' && getComputedStyle( element ).opacity === '0' ) return false;
 			return [ element, ...element.querySelectorAll( '*' ) ].some( node => {
 				const style = getComputedStyle( node );
 				return ( node === element || style.position === 'fixed' ) &&

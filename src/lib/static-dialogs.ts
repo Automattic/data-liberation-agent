@@ -51,7 +51,8 @@ const DISCLOSURE_RUNTIME = `(function(){
 function triggers(){return document.querySelectorAll('[data-blocks-engine-capture-dialog-trigger]');}
 function panel(trigger){var id=trigger.getAttribute('aria-controls');return id?document.getElementById(id):null;}
 function closeFor(trigger){var id=trigger.getAttribute('aria-controls');return id?document.querySelector('[data-blocks-engine-capture-dialog-close="'+id+'"]'):null;}
-function concealed(trigger){var style=getComputedStyle(trigger);if(style.display==='none'||style.visibility==='hidden')return true;var rect=trigger.getBoundingClientRect();return rect.width===0||rect.height===0;}
+function menuOwner(trigger){if(!trigger.hasAttribute('data-blocks-engine-capture-menu-item'))return null;var menu=trigger.closest('[data-blocks-engine-capture-dialog-panel]');return menu&&Array.prototype.find.call(triggers(),function(item){return panel(item)===menu;});}
+function concealed(trigger){trigger=menuOwner(trigger)||trigger;var style=getComputedStyle(trigger);if(style.display==='none'||style.visibility==='hidden')return true;var rect=trigger.getBoundingClientRect();return rect.width===0||rect.height===0;}
 function ancestorBindings(trigger){try{return JSON.parse(trigger.getAttribute('data-blocks-engine-capture-dialog-ancestor-state')||'[]');}catch(error){return [];}}
 function classTokens(value){return (value||'').split(/\\s+/).filter(Boolean);}
 function ancestorAt(trigger,depth){var node=trigger;while(depth--&&node)node=node.parentElement;return node;}
@@ -93,9 +94,9 @@ function apply(trigger){
   var close=closeFor(trigger);if(close)close.hidden=!open;
 }
 function set(trigger,open){if(open&&concealed(trigger))open=false;if(open)triggers().forEach(function(other){if(other!==trigger&&panel(other)===panel(trigger)&&other.getAttribute('aria-expanded')==='true')set(other,false);});trigger.setAttribute('aria-expanded',open?'true':'false');var label=trigger.getAttribute('data-blocks-engine-capture-disclosure-label');if(label)trigger.setAttribute('aria-label',open?'Close '+label:label);apply(trigger);}
-function toggle(trigger){set(trigger,trigger.getAttribute('aria-expanded')!=='true');}
-function onClick(event){var close=event.target.closest&&event.target.closest('[data-blocks-engine-capture-dialog-close]');if(close){event.preventDefault();var id=close.getAttribute('data-blocks-engine-capture-dialog-close');var owner=id&&document.querySelector('[data-blocks-engine-capture-dialog-trigger][aria-controls="'+id+'"]');if(owner){set(owner,false);owner.focus();}return;}var trigger=event.target.closest&&event.target.closest('[data-blocks-engine-capture-dialog-trigger]');if(!trigger||!panel(trigger))return;var nested=event.target.closest('a,button');if(nested&&nested!==trigger)return;event.preventDefault();var was=trigger.getAttribute('aria-expanded')==='true';toggle(trigger);if(was)trigger.focus();}
-function onKey(event){if(event.key==='Escape'){var open=Array.prototype.slice.call(triggers()).filter(function(item){var target=panel(item);return !concealed(item)&&item.getAttribute('aria-expanded')==='true'&&target&&!target.hidden;}).pop();if(open){event.preventDefault();set(open,false);open.focus();return;}var details=Array.prototype.slice.call(document.querySelectorAll('details.data-blocks-engine-capture-initial-dialog[open]')).pop();if(!details)return;event.preventDefault();details.open=false;var summary=details.querySelector(':scope > summary');if(summary)summary.focus();return;}if(event.key!=='Enter'&&event.key!==' ')return;var trigger=event.target.closest&&event.target.closest('[data-blocks-engine-capture-dialog-trigger]');if(!trigger||!panel(trigger))return;if(trigger.tagName==='BUTTON'||(trigger.tagName==='A'&&event.key==='Enter'))return;event.preventDefault();toggle(trigger);}
+function toggle(trigger){var owner=menuOwner(trigger);if(owner)set(owner,false);set(trigger,trigger.getAttribute('aria-expanded')!=='true');}
+function onClick(event){var close=event.target.closest&&event.target.closest('[data-blocks-engine-capture-dialog-close]');if(close){event.preventDefault();var id=close.getAttribute('data-blocks-engine-capture-dialog-close');var owner=id&&document.querySelector('[data-blocks-engine-capture-dialog-trigger][aria-controls="'+id+'"]');if(owner){set(owner,false);(menuOwner(owner)||owner).focus();}return;}var trigger=event.target.closest&&event.target.closest('[data-blocks-engine-capture-dialog-trigger]');if(!trigger||!panel(trigger))return;var nested=event.target.closest('a,button');if(nested&&nested!==trigger)return;event.preventDefault();var was=trigger.getAttribute('aria-expanded')==='true';toggle(trigger);if(was)trigger.focus();}
+function onKey(event){if(event.key==='Escape'){var open=Array.prototype.slice.call(triggers()).filter(function(item){var target=panel(item);return !concealed(item)&&item.getAttribute('aria-expanded')==='true'&&target&&!target.hidden;}).pop();if(open){event.preventDefault();set(open,false);(menuOwner(open)||open).focus();return;}var details=Array.prototype.slice.call(document.querySelectorAll('details.data-blocks-engine-capture-initial-dialog[open]')).pop();if(!details)return;event.preventDefault();details.open=false;var summary=details.querySelector(':scope > summary');if(summary)summary.focus();return;}if(event.key!=='Enter'&&event.key!==' ')return;var trigger=event.target.closest&&event.target.closest('[data-blocks-engine-capture-dialog-trigger]');if(!trigger||!panel(trigger))return;if(trigger.tagName==='BUTTON'||(trigger.tagName==='A'&&event.key==='Enter'))return;event.preventDefault();toggle(trigger);}
 function ready(){document.addEventListener('click',onClick);document.addEventListener('keydown',onKey);window.addEventListener('resize',function(){triggers().forEach(apply);});triggers().forEach(apply);}
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();
 })();`;
@@ -263,11 +264,16 @@ export function wireCapturedDialogs(
 		const existingPanel = capturedPanels[ index ]!;
 		const restingPanels = capturedRestingPanels[ index ]!;
 		const canReuse = state.dialog?.presentation === 'dropdown' || state.dialog?.restingInline === true;
-		if ( !canReuse || ![ ...restingPanels.values() ].some( panel => panel.length === 1 ) ) removeCapturedDialog( $, state.dialog?.selector );
 		// An earlier exported panel contains a captured snapshot, not another
 		// instance of the observed source control whose ID it happens to copy.
-		const triggers = capturedTriggers[ index ]!
+		// Only an observed menu transition can bind a control inside a snapshot.
+		const menuOwner = state.trigger.menuTrigger ? $( state.trigger.menuTrigger ) : $( [] );
+		const menuId = menuOwner.length === 1 && menuOwner.attr( 'data-blocks-engine-capture-dialog-trigger' );
+		const menu = menuId ? $( '[data-blocks-engine-capture-dialog-panel]' ).filter( ( _, node ) => node.attribs.id === menuId ) : $( [] );
+		const triggers = state.trigger.menuTrigger ? menu.find( state.trigger.selector ) : capturedTriggers[ index ]!
 			.not( '[data-blocks-engine-capture-dialog-panel], [data-blocks-engine-capture-dialog-panel] *' );
+		if ( state.trigger.menuTrigger && ( menu.length !== 1 || triggers.length !== 1 ) ) continue;
+		if ( !canReuse || ![ ...restingPanels.values() ].some( panel => panel.length === 1 ) ) removeCapturedDialog( $, state.dialog?.selector );
 		triggers.each( ( _, element ) => {
 			const trigger = $( element );
 			if (state.gallery) {
@@ -347,7 +353,7 @@ export function wireCapturedDialogs(
 				const owner = binding.selector ? trigger.find( binding.selector.replace( /^:scope > /, '> ' ) ) : trigger;
 				applyClosedState( owner, binding.closed, binding.opened );
 			}
-			const restingPanel = restingPanels.get( element )!;
+			const restingPanel = restingPanels.get( element ) ?? $( [] );
 			const reusePanel = canReuse && restingPanel.length === 1;
 			const reusedPanelId = restingPanel.length === 1 ? reusedPanels.get( restingPanel.get( 0 )! ) : undefined;
 			// A source can reuse one responsive panel root for different trigger contents.
@@ -438,6 +444,10 @@ export function wireCapturedDialogs(
 			// A captured image lightbox is a viewport surface. Keeping it below a
 			// transformed slide would make fixed positioning and hit ownership local.
 			if (state.gallery) gallerySurface($, trigger).append(panel);
+			else if ( state.trigger.menuTrigger ) {
+				trigger.attr( 'data-blocks-engine-capture-menu-item', '' );
+				menu.after( panel );
+			}
 			else if ( reusePanel ) {
 				restingPanel.replaceWith( panel );
 				reusedPanels.set( restingPanel.get( 0 )!, panelId );
@@ -479,6 +489,10 @@ export function wireCapturedDialogs(
 			}
 			wired++;
 		} );
+		const replay = menuOwner.attr( 'data-blocks-engine-capture-dialog-panel-state' );
+		if ( replay && menu.length === 1 ) {
+			menuOwner.attr( 'data-blocks-engine-capture-dialog-panel-state', JSON.stringify( { ...JSON.parse( replay ), html: menu.html() } ) );
+		}
 	}
 	let fragmentLinks = 0;
 	for ( const [ index, state ] of captured.entries() ) fragmentLinks += wireDialogFragmentLinks( $, state, capturedTriggers[ index ]! );
