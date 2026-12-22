@@ -3,7 +3,10 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { connectBrowser, createSourceContext } from '../browser-kit/index.js';
 import { describe, expect, it, vi } from 'vitest';
-import { deriveTemplateClusterMembers, groupInventoryTemplates } from './derivation.js';
+import { defaultAdapter } from '../../adapters/default/index.js';
+import { selectRoutes } from '../capture/route-plan.js';
+import { deriveTemplateRoutes } from '../capture/template-derivation.js';
+import { deriveTemplateClusterMembers } from './derivation.js';
 import * as fetching from '../media-fetch/safe-fetch.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
 import { TemplateClusterDeferral, templateFingerprint, TEMPLATE_GROUPING_LIMITS } from './index.js';
@@ -375,16 +378,18 @@ describe( 'failed template cluster HTTP fallback', () => {
 } );
 
 describe( 'post-capture linked route derivation', () => {
-	it( 'keeps a post-capture canonical alias without spending another request or hiding an ungrouped link', async () => {
+	it( 'keeps post-capture aliases through HTTP fallback and hands them to export once', async () => {
 		const parent = join( process.cwd(), '.tmp-test' );
 		mkdirSync( parent, { recursive: true } );
 		const outputDir = mkdtempSync( join( parent, 'late-alias-' ) );
-		const html = '<main><a href="/?view=list">List</a><a href="/other">Other</a></main>';
+		const html = '<main><a href="/?view=list">List</a><a href="/later">Later</a><a href="/later?view=list">Later list</a><a href="/other">Other</a><a href="/other?view=list">Other list</a></main>';
 		const requests: string[] = [];
 		const server = createServer( ( req, res ) => {
 			requests.push( req.url! );
 			res.setHeader( 'content-type', 'text/html' );
-			res.end( req.url === '/?view=list' ? '<link rel="canonical" href="/">' + html : req.url === '/other' ? '<aside>Other</aside>' : html );
+			const { pathname, search } = new URL( req.url!, 'http://localhost' );
+			const canonical = search ? `<link rel="canonical" href="${ pathname }">` : '';
+			res.end( canonical + ( pathname === '/other' || pathname === '/later' ? '<aside>Other</aside>' : html ) );
 		} );
 		await new Promise< void >( done => server.listen( 0, '127.0.0.1', done ) );
 		const origin = `http://127.0.0.1:${ ( server.address() as import('node:net').AddressInfo ).port }`;
@@ -393,15 +398,31 @@ describe( 'post-capture linked route derivation', () => {
 		const governors = new SourceRequestGovernors();
 		try {
 			await fetching.runWithTrustedOrigins( [ origin ], async () => {
-				const { report } = await groupInventoryTemplates( { sourceUrl, urls, governors, outputDir, wholeInventory: true } );
+				const config = await captureRunConfig( { url: sourceUrl, outputDir, routeLimit: 'templates' } );
+				const source = {
+					sourceUrl, entryHtml: '<nav><a href="/second">Second</a></nav>', scopeDiagnostics: [],
+					detection: { platform: 'unknown', confidence: 'low' as const, signals: [] },
+					adapter: { ...defaultAdapter, acquisition: { id: 'fixture', variants: [ { id: 'desktop' } ], prepare: ( html: string ) => ( { html } ) } },
+				};
+				const plan = await selectRoutes( config.routes, source, {
+					inventoryUrls: urls, prunedInventoryUrls: urls, aliases: [], contentEntries: [], diagnostics: [],
+				}, governors );
+				const later = origin + '/later';
+				for ( const url of [ sourceUrl + '?view=list', later ] ) {
+					plan.discoveryDiagnostics.push( { code: 'route_omitted_by_template_sampling', url, reason: 'sampled out' } );
+				}
 				mkdirSync( join( outputDir, 'screenshots' ) );
 				writeFileSync( join( outputDir, 'screenshots/page.html' ), html );
 				const entries = Object.fromEntries( urls.map( ( url, i ) => [ url, { slug: `page-${ i }`, html: 'screenshots/page.html', capturedAt: new Date().toISOString() } ] ) );
 				writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
-				const result = await deriveTemplateClusterMembers( { sourceUrl, outputDir, report: report!, governors, frontierUrls: [], browserSample: new Set( urls ) } );
-				expect( result.diagnostics.filter( row => row.code === 'route_omitted_by_budget' ).map( row => row.url ) ).toEqual( [ origin + '/other' ] );
-				expect( result.canonicalAliases ).toEqual( [ { url: sourceUrl + '?view=list', canonicalUrl: sourceUrl } ] );
+				const result = await deriveTemplateRoutes( config.derivation, source, plan, {
+					screenshotResult: { urls }, derivationContract: {},
+				}, governors, Date.now() );
+				expect( result.budgetHttp.acquired ).toEqual( [ later ] );
 				expect( requests.filter( path => path === '/?view=list' ) ).toHaveLength( 1 );
+				expect( plan.aliases ).toEqual( [ sourceUrl, later ].map( canonicalUrl => ( { url: canonicalUrl + '?view=list', canonicalUrl } ) ) );
+				expect( plan.discoveryDiagnostics.filter( row => row.code === 'route_alias_canonical' ).map( row => row.url ) ).toEqual( plan.aliases.map( alias => alias.url ) );
+				expect( result.derived?.diagnostics.filter( row => row.code === 'route_omitted_by_budget' ).map( row => row.url ) ).toEqual( [ origin + '/other', origin + '/other?view=list' ] );
 			} );
 		} finally {
 			server.closeAllConnections();

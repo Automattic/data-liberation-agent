@@ -6,7 +6,8 @@
  * (`templateClusters`), bounded by TEMPLATE_CLUSTER_LIMITS, and recorded in
  * `template-clusters.json` next to `website/`. Derived entries become
  * ordinary manifest entries before export, so export needs no second input
- * kind. Late canonical aliases join the route plan before export.
+ * kind. HTTP fallback skips proven aliases. Those whose targets are held
+ * after fallback join the route plan before export.
  * Any failure degrades to the pre-derivation state: the member keeps
  * its budget or template-sampling omission diagnostic.
  *
@@ -41,21 +42,27 @@ export interface TemplateDerivation {
 	templateGroups: RoutePlan['templateGroups'];
 }
 
+interface DerivationPass {
+	screenshotResult: Pick< BrowserPass['screenshotResult'], 'urls' | 'linkedPageCoverage' | 'routeDiagnostics' >;
+	derivationContract: Partial< BrowserPass['derivationContract'] >;
+	deferral?: BrowserPass['deferral'];
+}
+
 interface FallbackInput {
 	config: DerivationConfig;
 	source: EntrySource;
 	plan: RoutePlan;
-	pass: BrowserPass;
+	pass: DerivationPass;
 	governors: SourceRequestGovernors;
 	budgetHttp: BudgetHttpAcquisition;
 }
 
 /**
  * Acquire escalated cluster members plus browser-budget omissions over HTTP.
- * Budget omissions land in `budgetHttp`; the returned result carries only the
- * escalations, so cluster receipts count only escalations.
+ * Return all acquired documents for alias resolution. Budget omissions also
+ * land in `budgetHttp` so cluster receipts can count escalations separately.
  */
-async function acquireRemaining( { config, source, plan, pass, governors, budgetHttp }: FallbackInput, escalations: readonly EscalatedMember[], lateSampled: readonly RouteDiagnostic[] = [] ) {
+async function acquireRemaining( { config, source, plan, pass, governors, budgetHttp }: FallbackInput, escalations: readonly EscalatedMember[], lateSampled: readonly RouteDiagnostic[] = [], aliasUrls?: ReadonlySet< string > ) {
 	const { outputDir, timeBudget } = config;
 	const { screenshotResult } = pass;
 	const { adapter } = source;
@@ -73,7 +80,7 @@ async function acquireRemaining( { config, source, plan, pass, governors, budget
 	].filter( row => row.code === ROUTE_OMITTED_BY_BUDGET || row.code === 'linked_page_budget_exhausted' ).map( row => row.url ) : [];
 	const documents = new Set( queue.urls().filter( url => queue.getEntry( url )?.html ).map( normalizedUrl ) );
 	const omissions = dedupeRouteInventory( [ ...sampled, ...timed ] )
-		.filter( url => ! escalationIdentities.has( normalizedUrl( url ) ) && ! documents.has( normalizedUrl( url ) ) );
+		.filter( url => ! escalationIdentities.has( normalizedUrl( url ) ) && ! documents.has( normalizedUrl( url ) ) && ! aliasUrls?.has( normalizedUrl( url ) ) );
 	const omissionReason = config.routeLimit === 'templates' ? 'not selected by template sampling' : 'browser admission closed';
 	try {
 		const fallback = await acquireEscalatedMembers( {
@@ -92,8 +99,7 @@ async function acquireRemaining( { config, source, plan, pass, governors, budget
 			unit: 'route' as const, severity: 'warning' as const,
 		} ) ) );
 		budgetHttp.diagnostics.push( ...fallback.diagnostics );
-		// Cluster receipts count only escalations, not unrelated budget omissions.
-		return { ...fallback, diagnostics: [], acquired: fallback.acquired.filter( url => escalationIdentities.has( normalizedUrl( url ) ) ) };
+		return { ...fallback, diagnostics: [] };
 	} finally {
 		await queue.flush();
 	}
@@ -112,7 +118,7 @@ function heldRoutes( outputDir: string, plan: RoutePlan, members: readonly strin
 		.map( url => spelling.get( normalizedUrl( url ) ) ?? url );
 }
 
-export async function deriveTemplateRoutes( config: DerivationConfig, source: EntrySource, plan: RoutePlan, pass: BrowserPass, governors: SourceRequestGovernors, mediaStartedAt: number ): Promise< TemplateDerivation > {
+export async function deriveTemplateRoutes( config: DerivationConfig, source: EntrySource, plan: RoutePlan, pass: DerivationPass, governors: SourceRequestGovernors, mediaStartedAt: number ): Promise< TemplateDerivation > {
 	const { outputDir } = config;
 	const { sourceUrl, adapter } = source;
 	const { screenshotResult, deferral } = pass;
@@ -141,7 +147,7 @@ export async function deriveTemplateRoutes( config: DerivationConfig, source: En
 				resolveImageOriginal: adapter.resolveImageOriginal?.bind( adapter ),
 				acquisition: adapter.acquisition,
 				deferral,
-				acquireRemaining: ( escalations, lateSampled ) => acquireRemaining( fallback, escalations, lateSampled ),
+				acquireRemaining: ( escalations, lateSampled, aliases ) => acquireRemaining( fallback, escalations, lateSampled, aliases ),
 			} )
 		: undefined;
 	await deferral?.close();

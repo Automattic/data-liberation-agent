@@ -188,7 +188,7 @@ export async function deriveTemplateClusterMembers( input: {
 	resolveImageOriginal?: Platform['resolveImageOriginal'];
 	/** Capture supplies one shared pass for escalations and browser-budget omissions. */
 	/** `lateSampled`: template-sample omissions the post-capture frontier found and did not derive. */
-	acquireRemaining?: ( members: readonly EscalatedMember[], lateSampled: readonly RouteDiagnostic[] ) => Promise< EscalationFallback >;
+	acquireRemaining?: ( members: readonly EscalatedMember[], lateSampled: readonly RouteDiagnostic[], aliasUrls: ReadonlySet< string > ) => Promise< EscalationFallback >;
 	/** The adapter's HTTP acquisition profile: escalated members fall back to it instead of being omitted. */
 	acquisition?: HttpAcquisitionProfile;
 	/** The adapter's source cleanup policy, applied to every HTTP-acquired member document. */
@@ -259,8 +259,8 @@ export async function deriveTemplateClusterMembers( input: {
 	const { isNonDocumentUrl } = await import( '../extraction/sitemap.js' );
 	const { resolveDocumentReferences, authoredBaseUrl } = await import( '../document-resource-base.js' );
 	const offered = new Set< string >();
-	// Every in-scope linked route the rounds saw; omissions are decided once they end.
 	const frontierAliases = new Map< string, CanonicalRouteAlias >();
+	// Every in-scope linked route the rounds saw; omissions are decided once they end.
 	const linkedTargets = new Map< string, string >();
 	const lateLimits = frontierGroupingLimits( input.timeBudgetMs );
 	const lateDeadline = Date.now() + lateLimits.timeBudgetMs;
@@ -704,19 +704,12 @@ export async function deriveTemplateClusterMembers( input: {
 	// Under a template sample, a grouped member is a sampling omission, not a budget one.
 	const sampleMembers = new Set( input.browserSample ? input.report.groups.flatMap( group => group.members.map( normalizedUrl ) ) : [] );
 	const lateSampled: RouteDiagnostic[] = [];
-	const canonicalAliases: CanonicalRouteAlias[] = [];
+	const budgetOmissions = new Map< string, string >();
 	for ( const [ identity, url ] of linkedTargets ) {
-		const alias = frontierAliases.get( identity );
-		if ( alias && isCaptured( alias.canonicalUrl ) && ! capturedEntry( url ) ) {
-			canonicalAliases.push( alias );
-			continue;
-		}
 		// A route grouping proved a file is a link to a resource, never a page (#2598).
 		if ( ! capturedEntry( url ) && ! input.aliasUrls?.has( identity ) && ! sourceNonDocument( input.report, url ) ) {
 			if ( sampleMembers.has( identity ) ) lateSampled.push( { code: ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, url: documentRequestUrl( url ), reason: TEMPLATE_SAMPLE_OMISSION.member } );
-			else diagnostics.push( { code: ROUTE_OMITTED_BY_BUDGET, url: documentRequestUrl( url ), reason: input.browserSample
-				? 'post-capture linked route was not grouped within the frontier grouping limits'
-				: 'post-capture linked route exceeds the browser capture budget' } );
+			else budgetOmissions.set( identity, url );
 		}
 	}
 	diagnostics.push( ...lateSampled );
@@ -724,7 +717,7 @@ export async function deriveTemplateClusterMembers( input: {
 
 	// Escalated members fall back to the adapter's governed HTTP acquisition
 	// and ship as HTTP-captured routes; only a failed fallback stays omitted.
-	const httpAcquiredUrls: string[] = [];
+	const acquiredSet = new Set< string >();
 	const fallbackFailures = new Map< string, string >();
 	const runtimeResults = new Map< string, { observed: boolean; reason?: string } >();
 	const fallbackStage = decide( TEMPLATE_DECISION_TABLE.fallback.stage, {
@@ -736,13 +729,13 @@ export async function deriveTemplateClusterMembers( input: {
 		const fallbackQueue = new ManifestQueue( manifestPath );
 		await fallbackQueue.init();
 		try {
-			const fallback = input.acquireRemaining ? await input.acquireRemaining( escalations, lateSampled ) : await acquireEscalatedMembers( {
+			const fallback = input.acquireRemaining ? await input.acquireRemaining( escalations, lateSampled, new Set( frontierAliases.keys() ) ) : await acquireEscalatedMembers( {
 				outputDir: input.outputDir, sourceUrl: input.sourceUrl, routeScope: input.routeScope, profile: input.acquisition,
 				governors: input.governors, members: escalations, queue: fallbackQueue, maxTotalBytes: input.maxTotalBytes,
 				runtimeRenderBudgetMs: input.runtimeRenderBudgetMs ?? runtimeRenderBudgetMs( input.timeBudgetMs ),
 				cleanupPolicy: input.cleanupPolicy,
 			} );
-			httpAcquiredUrls.push( ...fallback.acquired );
+			for ( const url of fallback.acquired ) acquiredSet.add( url );
 			for ( const [ url, result ] of fallback.runtime ) runtimeResults.set( url, result );
 			for ( const [ url, reason ] of fallback.failed ) fallbackFailures.set( url, reason );
 			diagnostics.push( ...fallback.diagnostics );
@@ -752,13 +745,29 @@ export async function deriveTemplateClusterMembers( input: {
 			if ( ! input.acquireRemaining ) await fallbackQueue.flush().catch( () => {} );
 		}
 	}
-	const acquiredSet = new Set( httpAcquiredUrls );
+	// HTTP fallback writes to a separate manifest queue. Its successful writes
+	// can supply a canonical target or settle a link in their own right.
+	const acquiredIdentities = new Set( [ ...acquiredSet ].map( normalizedUrl ) );
+	const canonicalAliases: CanonicalRouteAlias[] = [];
+	for ( const [ identity, url ] of budgetOmissions ) {
+		if ( acquiredIdentities.has( identity ) ) continue;
+		const alias = frontierAliases.get( identity );
+		if ( alias && ( isCaptured( alias.canonicalUrl ) || acquiredIdentities.has( normalizedUrl( alias.canonicalUrl ) ) ) ) {
+			canonicalAliases.push( alias );
+			continue;
+		}
+		diagnostics.push( { code: ROUTE_OMITTED_BY_BUDGET, url: documentRequestUrl( url ), reason: input.browserSample
+			? 'post-capture linked route was not grouped within the frontier grouping limits'
+			: 'post-capture linked route exceeds the browser capture budget' } );
+	}
+	const httpAcquiredUrls: string[] = [];
 	for ( const member of escalations ) {
 		const isRuntimeGate = member.gate === 'runtime_mount_member_keyed';
 		const runtime = runtimeResults.get( member.url ) ?? ( isRuntimeGate ? { observed: false, reason: `unobserved runtime mount: ${ member.reason }; runtime render unavailable` } : undefined );
 		const gate = `failed the ${ member.gate } gate: ${ member.reason }${ runtime && ! runtime.observed ? `; ${ runtime.reason }` : '' }`;
 		const entry = member.record.escalated.find( row => row.url === member.url );
 		if ( acquiredSet.has( member.url ) ) {
+			httpAcquiredUrls.push( member.url );
 			if ( entry ) entry.fallback = { acquired: true, ...( runtime ? { reason: runtime.observed ? 'runtime mount observed through bounded browser render' : runtime.reason } : {} ) };
 			diagnostics.push( { code: ROUTE_TEMPLATE_ESCALATED, url: member.url, reason: `${ gate }; ${ runtime ? runtime.observed ? 'runtime mount observed through bounded browser render' : runtime.reason : `captured through governed HTTP acquisition (${ input.acquisition!.id })` }`, unit: 'route', severity: 'warning', metrics: { clusterSize: member.clusterSize } } );
 			continue;
