@@ -15,6 +15,14 @@
 // callbacks, before the source's next paint.
 //
 
+/** An inline translation, and the constant rotation applied after it, if any. */
+export interface FluidTranslation {
+	x: number;
+	y: number;
+	/** The rotation as a translation-free `matrix()`; absent when there is none. */
+	rotation?: string;
+}
+
 /** One element's inline geometry, as both the literal attribute and CSSOM. */
 export interface FluidBaselineGeometry {
 	literal: string;
@@ -22,7 +30,7 @@ export interface FluidBaselineGeometry {
 	position: string;
 	parent: HTMLElement | null;
 	inset: { top: number; left: number } | null;
-	translation: { x: number; y: number } | null;
+	translation: FluidTranslation | null;
 }
 
 /** One learned declaration an activated role enforces. */
@@ -67,7 +75,7 @@ export interface FluidBaselineState {
 	elements(): HTMLElement[];
 	element( id: string ): HTMLElement | null;
 	readGeometry( node: HTMLElement ): FluidBaselineGeometry;
-	translation( id: string ): { x: number; y: number } | null;
+	translation( id: string ): FluidTranslation | null;
 	uniformScale( node: HTMLElement ): number | null;
 	roles: FluidBaselineRoles;
 	bind(): void;
@@ -91,15 +99,22 @@ export function createFluidBaselineProbe( { attribute }: { attribute: string } )
 	const pixel = ( value: string ) => /^-?\d+(?:\.\d+)?px$/.test( value.trim() ) ? Number.parseFloat( value ) : null;
 	const elements = () => [ ...document.querySelectorAll< HTMLElement >( `[${ attribute }]` ) ];
 	const element = ( id: string ) => document.querySelector< HTMLElement >( `[${ attribute }="${ id }"]` );
-	const pureTranslation = ( transform: string ) => {
+	const rigidTranslation = ( transform: string ) => {
 		// DOMMatrix handles translate/translate3d and matrix serialization alike.
 		try {
 			const matrix = new DOMMatrix( transform );
 			if ( matrix.m13 === 0 && matrix.m14 === 0 && matrix.m23 === 0 && matrix.m24 === 0 &&
 				matrix.m31 === 0 && matrix.m32 === 0 && matrix.m33 === 1 && matrix.m34 === 0 && matrix.m43 === 0 && matrix.m44 === 1 &&
-				[ matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f ].every( Number.isFinite ) &&
-				Math.abs( matrix.a - 1 ) <= 0.01 && Math.abs( matrix.b ) <= 0.01 &&
-				Math.abs( matrix.c ) <= 0.01 && Math.abs( matrix.d - 1 ) <= 0.01 ) return { x: matrix.e, y: matrix.f };
+				[ matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f ].every( Number.isFinite ) ) {
+				if ( Math.abs( matrix.a - 1 ) <= 0.01 && Math.abs( matrix.b ) <= 0.01 &&
+					Math.abs( matrix.c ) <= 0.01 && Math.abs( matrix.d - 1 ) <= 0.01 ) return { x: matrix.e, y: matrix.f };
+				// A rigid 2D matrix is this translation followed by a rotation.
+				if ( Math.abs( matrix.a - matrix.d ) <= 0.0001 && Math.abs( matrix.b + matrix.c ) <= 0.0001 &&
+					Math.abs( Math.hypot( matrix.a, matrix.b ) - 1 ) <= 0.0001 ) {
+					const linear = [ matrix.a, matrix.b, matrix.c, matrix.d ].map( value => value.toFixed( 6 ) ).join( ', ' );
+					return { x: matrix.e, y: matrix.f, rotation: `matrix(${ linear }, 0, 0)` };
+				}
+			}
 		} catch { /* Unsupported transforms stay authored. */ }
 		return null;
 	};
@@ -123,7 +138,7 @@ export function createFluidBaselineProbe( { attribute }: { attribute: string } )
 		const inset = position === 'absolute' ? /(?:^|;)\s*inset\s*:\s*(-?\d+(?:\.\d+)?)px\s+auto\s+auto\s+(-?\d+(?:\.\d+)?)px\s*(?:;|$)/.exec( literal ) : null;
 		return { literal, style: node.style, position, parent: node.parentElement,
 			inset: inset ? { top: Number( inset[ 1 ] ), left: Number( inset[ 2 ] ) } : null,
-			translation: transform ? pureTranslation( transform ) : null };
+			translation: transform ? rigidTranslation( transform ) : null };
 	};
 	const translation = ( id: string ) => {
 		const node = element( id );

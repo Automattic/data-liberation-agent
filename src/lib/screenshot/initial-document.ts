@@ -236,6 +236,24 @@ export function projectInitialDocument(initial: string, learned: string, linkedS
 	const $ = cheerio.load(initial);
 	const later = cheerio.load(learned);
 	const learnedById = new Map(later(`[${NODE}]`).toArray().map(node => [later(node).attr(NODE)!, node]));
+	// A runtime may remount a subtree at some width before the sweep learns it.
+	// The remounted nodes carry no mark; the same role in the same place under a
+	// matched parent is still the element whose geometry was learned.
+	const remounted = new Set<CheerioElement>();
+	for (const node of $(`[${NODE}]`).toArray()) {
+		const target = $(node);
+		if (learnedById.has(target.attr(NODE)!)) continue;
+		const parent = learnedById.get(target.parent().attr(NODE) ?? '');
+		if (!parent) continue;
+		const siblings = later(parent).children();
+		const candidate = siblings.get(target.index());
+		if (!candidate || siblings.length !== target.siblings().length + 1) continue;
+		const source = later(candidate);
+		if (source.attr(NODE) !== undefined || candidate.tagName !== node.tagName ||
+			['id', 'role'].some(name => source.attr(name) !== target.attr(name)) || source.text() !== target.text()) continue;
+		learnedById.set(target.attr(NODE)!, candidate);
+		remounted.add(candidate);
+	}
 	$(`[${NODE}]`).each((_index, node) => {
 		const target = $(node);
 		const matched = learnedById.get(target.attr(NODE)!);
@@ -244,6 +262,8 @@ export function projectInitialDocument(initial: string, learned: string, linkedS
 			// A width sweep may have caused a framework render. Geometry is only
 			// transferable to the same element, not its replacement or new content.
 			for (const [name, value] of Object.entries(source.attr() ?? {})) {
+				// Only geometry transfers from a remount; other evidence describes that node.
+				if (remounted.has(matched)) break;
 				// Class and media provenance describe the retained baseline class/src,
 				// not the pose or image rendition left by the width sweep.
 				if (name === RUNTIME_STATE_CLASSES || name === LEARNED_GEOMETRY_ATTRIBUTE || name === 'data-blocks-engine-capture-original-src') continue;

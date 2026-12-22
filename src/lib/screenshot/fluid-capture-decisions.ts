@@ -8,6 +8,7 @@ import { learnClipPath, parseClipPath } from './fluid-clip-path.js';
 import {
 	breakpointsFrom,
 	learnFluidModel,
+	learnOffsetModel,
 	learnSegmentedFluidModel,
 	learnWidestFluidModel,
 	segmentedCss,
@@ -16,6 +17,7 @@ import {
 	type GeometrySample,
 	type ViewportFluidModel,
 } from './fluid-model.js';
+import type { FluidTranslation } from './fluid-baseline-facts.js';
 import { offsetSegments } from './fluid-runtime-sheets.js';
 import type {
 	FluidFinalGeometryFacts,
@@ -37,6 +39,8 @@ export interface FluidMeasurement {
 	containers: Record< string, number | null >;
 	relative: boolean;
 	transformOrigin: string;
+	/** Rotation following the element's translation. */
+	rotation?: string;
 	redundantMinHeight: boolean;
 	clip: string;
 	clipWidth: number;
@@ -119,6 +123,7 @@ export function fluidMeasurement( facts: FluidMeasurementFacts, properties: read
 	}
 	return {
 		id: facts.id, values, declared, containers, relative: facts.relative, transformOrigin: facts.transformOrigin,
+		...( facts.translation?.rotation ? { rotation: facts.translation.rotation } : {} ),
 		redundantMinHeight: facts.redundantMinHeight, clip: facts.clip, clipWidth: facts.clipWidth, clipHeight: facts.clipHeight,
 	};
 }
@@ -172,6 +177,7 @@ export function foldFluidMeasurements( state: FluidObservationState, measured: r
 			}
 			list.push( { viewport: width, value, container: entry.containers?.[ property ] ?? null,
 				...( property === 'transform-scale' ? { transformOrigin: entry.transformOrigin } : {} ),
+				...( property === 'transform-x' ? { rotation: entry.rotation ?? '' } : {} ),
 			} );
 			observations.set( key, list );
 		}
@@ -183,6 +189,8 @@ export interface FluidLearnedOwner {
 	id: string;
 	property: string;
 	css: string;
+	/** Rotation a learned translation carries. */
+	rotation?: string;
 }
 
 /** Owner ids whose capture-width state final validation must read. */
@@ -215,7 +223,7 @@ export function retainFinalGeometry< Entry extends FluidLearnedOwner >(
 			return false;
 		}
 		if ( entry.property !== 'transform' ) return true;
-		if ( entry.css.startsWith( 'scale(' ) ? fact?.scaled : fact?.translated ) return true;
+		if ( entry.css.startsWith( 'scale(' ) ? fact?.scaled : fact?.translated && fact.rotation === entry.rotation ) return true;
 		rejected++;
 		return false;
 	} );
@@ -255,7 +263,8 @@ export function constantAcross( observations: ReadonlyMap< string, readonly Geom
 }
 
 /** Fit paired translations only inside shared regimes, never across a wrap. */
-export function translationSegments( x: GeometrySample[], y: GeometrySample[], cuts: number[] ): FluidModelSegment[] {
+export function translationSegments( x: GeometrySample[], y: GeometrySample[], cuts: number[], rotation?: string ): FluidModelSegment[] {
+	const suffix = rotation ? ` ${ rotation }` : '';
 	const result: FluidModelSegment[] = [];
 	const bounds = [ null, ...cuts, null ];
 	for ( let index = 0; index < bounds.length - 1; index++ ) {
@@ -267,19 +276,31 @@ export function translationSegments( x: GeometrySample[], y: GeometrySample[], c
 		const fit = ( samples: GeometrySample[] ) => learnFluidModel( samples.map( ( { viewport, value } ) => ( { viewport, value } ) ) );
 		const xm = fit( xs ), ym = fit( ys );
 		if ( xm.kind !== 'breakpoint' && ym.kind !== 'breakpoint' ) {
-			result.push( { minWidth, maxWidth, model: { kind: 'constant', value: 0, css: `translate(${ xm.css }, ${ ym.css })` } } );
+			result.push( { minWidth, maxWidth, model: { kind: 'constant', value: 0, css: `translate(${ xm.css }, ${ ym.css })${ suffix }` } } );
 			continue;
 		}
-		// No credible fit: hold each band's own measured pair, not desktop inline
-		// geometry. Even a single observation must have a complete declaration.
-		for ( let sample = 0; sample < xs.length; sample++ ) {
-			const current = xs[ sample ]!;
-			const vertical = ys.find( entry => entry.viewport === current.viewport );
-			if ( ! vertical ) continue;
+		// No single fit: follow each stretch whose samples share a line, and hold
+		// the other bands' own measured pair, not desktop inline geometry. Even a
+		// single observation must have a complete declaration.
+		const pairs = xs.flatMap( horizontal => {
+			const vertical = ys.find( entry => entry.viewport === horizontal.viewport );
+			return vertical ? [ { horizontal, vertical } ] : [];
+		} );
+		for ( let start = 0, end = 0; start < pairs.length; start = end ) {
+			let css: string | undefined;
+			for ( end = pairs.length; end > start + 1; end-- ) {
+				const run = pairs.slice( start, end );
+				const xRun = learnOffsetModel( run.map( pair => pair.horizontal ) );
+				const yRun = xRun && learnOffsetModel( run.map( pair => pair.vertical ) );
+				if ( ! xRun || ! yRun ) continue;
+				css = `translate(${ xRun.css }, ${ yRun.css })${ suffix }`;
+				break;
+			}
+			const { horizontal, vertical } = pairs[ start ]!;
 			result.push( {
-				minWidth: sample === 0 ? minWidth : current.viewport,
-				maxWidth: sample === xs.length - 1 ? maxWidth : xs[ sample + 1 ]!.viewport - 1,
-				model: { kind: 'constant', value: 0, css: `translate(${ current.value }px, ${ vertical.value }px)` },
+				minWidth: start === 0 ? minWidth : horizontal.viewport,
+				maxWidth: end === pairs.length ? maxWidth : pairs[ end ]!.horizontal.viewport - 1,
+				model: { kind: 'constant', value: 0, css: css ?? `translate(${ horizontal.value }px, ${ vertical.value }px)${ suffix }` },
 			} );
 		}
 	}
@@ -363,7 +384,8 @@ export function positionedIds( positions: readonly FluidPositionFacts[] ): strin
  * Regime boundaries shared by sibling translations.
  *
  * A wrap observed on one item also bounds the fits of items whose X alone
- * looks linear there, so every sibling receives the group's cuts.
+ * looks linear there, so every sibling receives the group's cuts. A boundary
+ * inside a stretch one model explains is only a held sample, not a wrap.
  */
 export function translationCuts( groups: readonly string[][], observations: ReadonlyMap< string, GeometrySample[] > ): Map< string, number[] > {
 	const result = new Map< string, number[] >();
@@ -373,7 +395,14 @@ export function translationCuts( groups: readonly string[][], observations: Read
 			const samples = observations.get( `${ id }:transform-${ axis }` ) ?? [];
 			if ( learnFluidModel( samples ).kind !== 'breakpoint' ) continue;
 			const segmented = learnSegmentedFluidModel( samples, { holdUnfitted: true, holdNarrowForBoundedAffine: true } );
-			for ( const segment of segmented?.segments ?? [] ) if ( segment.minWidth !== null ) cuts.add( segment.minWidth );
+			const ordered = [ ...samples ].sort( ( a, b ) => a.viewport - b.viewport );
+			const straight = ordered.flatMap( ( first, index ) => {
+				const window = ordered.slice( index, index + 3 );
+				return learnOffsetModel( window ) ? [ [ first.viewport, window[ 2 ]!.viewport ] as const ] : [];
+			} );
+			for ( const { minWidth } of segmented?.segments ?? [] ) {
+				if ( minWidth !== null && ! straight.some( ( [ from, to ] ) => minWidth > from && minWidth <= to ) ) cuts.add( minWidth );
+			}
 		}
 		for ( const id of ids ) result.set( id, [ ...cuts ].sort( ( a, b ) => a - b ) );
 	}
@@ -398,6 +427,8 @@ export interface FluidLearnedDeclaration {
 	id: string;
 	property: string;
 	css: string;
+	/** Rotation a learned translation carries. */
+	rotation?: string;
 	fallbackCss: string | null;
 	/** The declaration is a percentage of the parent, which must be verified. */
 	containerRelative: boolean;
@@ -421,8 +452,8 @@ export interface FluidLearningInput {
 	perpetual: ReadonlySet< string >;
 	/** Sibling translation regime boundaries (see translationCuts). */
 	translationCuts: ReadonlyMap< string, number[] >;
-	/** Capture-width translation per id from translationReadIds; null when gone or no longer a pure translation. */
-	translations: ReadonlyMap< string, { x: number; y: number } | null >;
+	/** Capture-width translation per id from translationReadIds; null when gone or no longer a translation. */
+	translations: ReadonlyMap< string, FluidTranslation | null >;
 }
 
 export interface FluidLearningDecision {
@@ -621,15 +652,19 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 			if ( wholeRangeModel.kind === 'constant' && learnFluidModel( vertical ).kind === 'constant' && ! translationCuts.get( id )?.length ) continue;
 			// Source resize handlers can remove measured nodes; absence is final,
 			// not a reason to auto-wait for the old identity to reappear.
-			if ( ( translations.get( id ) ?? null ) === null ) {
+			const current = translations.get( id ) ?? null;
+			const rotation = current?.rotation;
+			if ( current === null || samples.some( sample => sample.rotation !== undefined && sample.rotation !== ( rotation ?? '' ) ) ) {
 				// The runtime may have switched this transform after the sweep; do not
-				// replace a newly rotated, scaled, or skewed matrix.
+				// replace a newly rotated, scaled, or skewed matrix. A rotation that
+				// varies with width has no single value to carry either.
 				unmodelled++;
 				continue;
 			}
-			const transformSegments = translationSegments( samples, vertical, translationCuts.get( id ) ?? [] );
+			const transformSegments = translationSegments( samples, vertical, translationCuts.get( id ) ?? [], rotation );
 			learned.push( {
 				id,
+				...( rotation ? { rotation } : {} ),
 				property: 'transform',
 				css: '',
 				fallbackCss: null,

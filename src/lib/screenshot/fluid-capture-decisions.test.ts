@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FluidMeasurementFacts } from './fluid-capture-facts.js';
-import { finalGeometryIds, fluidMeasurement, fluidRestOutcome, foldFluidMeasurements, retainFinalGeometry, reuseFluidSweep, type FluidMeasurement, type FluidObservationState, type FluidRestStartFacts } from './fluid-capture-decisions.js';
+import { finalGeometryIds, fluidMeasurement, fluidRestOutcome, foldFluidMeasurements, retainFinalGeometry, reuseFluidSweep, translationSegments, type FluidMeasurement, type FluidObservationState, type FluidRestStartFacts } from './fluid-capture-decisions.js';
 
 const PROPERTIES = [ 'width', 'height', 'font-size', 'padding-top', 'transform-x', 'transform-y', 'transform-scale', 'inset-top', 'inset-left', 'min-height' ];
 
@@ -183,5 +183,26 @@ describe( 'fluidRestOutcome', () => {
 		{ name: 'a non-lazy wait reports none', swept: false, reuse: false, ended: 'deadline', sweep: 'none' },
 	] )( '$name', ( { swept, reuse, ended, sweep } ) => {
 		expect( fluidRestOutcome( { swept, ended }, reuse ) ).toEqual( { sweep, ended } );
+	} );
+} );
+
+describe( 'translationSegments', () => {
+	const series = ( values: Record< number, number > ) => Object.entries( values ).map( ( [ viewport, value ] ) => ( { viewport: Number( viewport ), value } ) );
+	const flat = ( samples: { viewport: number }[] ) => samples.map( ( { viewport } ) => ( { viewport, value: 20 } ) );
+
+	it( 'follows a centred offset with a negative intercept', () => {
+		const x = series( { 390: 12, 600: 90, 768: 31, 1366: 33, 1440: 70, 1920: 310 } );
+		const segments = translationSegments( x, flat( x ), [] );
+		expect( segments.map( ( { minWidth, maxWidth, model } ) => [ minWidth, maxWidth, model.css ] ) ).toEqual( [
+			[ null, 599, 'translate(12px, 20px)' ],
+			[ 600, 767, 'translate(90px, 20px)' ],
+			[ 768, 1365, 'translate(31px, 20px)' ],
+			[ 1366, null, 'translate(calc(50vw - 650px), 20px)' ],
+		] );
+	} );
+
+	it( 'never draws a line between two samples a breakpoint may separate', () => {
+		const x = series( { 390: 200, 768: 10, 1024: 400 } );
+		expect( translationSegments( x, flat( x ), [] ).map( segment => segment.model.css ) ).toEqual( [ 'translate(200px, 20px)', 'translate(10px, 20px)', 'translate(400px, 20px)' ] );
 	} );
 } );
