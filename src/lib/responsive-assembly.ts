@@ -633,7 +633,7 @@ function reconcileLabelledInputIds(
 	// the original component identities intact if the captures disagree.
 	const controls = ( { $, ids }: typeof desktop ) => {
 		const fields = new Map< string, string >();
-		const elements = [ ...ids.values() ].filter( node => [ 'input', 'select', 'textarea' ].includes( node.tagName ) );
+		const elements = $( 'input,select,textarea' ).toArray().filter( node => ! isUnrenderedElement( node ) );
 		if ( ! elements.length ) return fields;
 		const labels = new Map< string, string[] >();
 		for ( const label of $( 'label[for]' ).toArray() ) {
@@ -648,7 +648,10 @@ function reconcileLabelledInputIds(
 		}
 		for ( const [ index, field ] of elements.entries() ) {
 			const { id, name, type } = field.attribs;
-			if ( id ) fields.set( id, JSON.stringify( [ index, field.tagName, name, type, labels.get( id ) ] ) );
+			// Positional keys cannot collide with stable ids and never enter the DOM.
+			const key = id && ids.get( id ) === field ? id : `:${ index }`;
+			const caption = ( id && labels.get( id ) ) || $( field ).closest( 'label' ).text();
+			fields.set( key, JSON.stringify( [ index, field.tagName, name, type, caption ] ) );
 		}
 		return fields;
 	};

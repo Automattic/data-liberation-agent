@@ -31,6 +31,7 @@ describe( 'device component reconciliation', () => {
 	const country = ( id: string ) => `<div><select id="${ id }"></select><label for="${ id }">Country</label></div>`;
 	it.each( [
 		{ kind: 'adds a field', desktop: city( 'input3' ), tablet: '<div><input id="input4"><label for="input4">Name</label></div>' + city( 'input5' ), expected: [ 'Name', 'City' ] },
+		{ kind: 'adds a select without an id', desktop: city( 'input3' ), tablet: '<div><label>Country<select name="Country"></select></label></div>' + city( 'input4' ), expected: [ 'Country', 'City' ] },
 		{ kind: 'reorders a select', desktop: city( 'input3' ) + country( 'input4' ), tablet: country( 'input5' ) + city( 'input6' ), expected: [ 'Country', 'City' ] },
 	] )( 'keeps labels in order when a tablet $kind', ( { desktop, tablet, expected } ) => {
 		const result = reconcileDeviceDocuments( {
@@ -39,7 +40,9 @@ describe( 'device component reconciliation', () => {
 		}, selection, () => '.field{padding:1em}' );
 		const $ = cheerio.load( result.body );
 		$( '[data-blocks-engine-capture-device-hide="tablet"]' ).remove();
-		expect( $( 'form input,form select' ).map( ( _, node ) => $( `label[for="${ node.attribs.id }"]` ).text() ).get() ).toEqual( expected );
+		expect( $( 'form input,form select' ).map( ( _, node ) =>
+			node.attribs.id ? $( `label[for="${ node.attribs.id }"]` ).text() : $( node ).closest( 'label' ).text()
+		).get() ).toEqual( expected );
 	} );
 
 	it.each( [
