@@ -84,6 +84,10 @@ export function observeViewportEntrances(): void {
 	const scrollMoves = new WeakMap<Element, { parent: Node; classes: string | null; revealed: boolean }>();
 	const restoredMoves = new Map<Element, { classes: string | null }>();
 	const transitions = new Map<Element, Map<string, string>>();
+	// Entrances the source cancelled before they started. Runtimes that play an
+	// entrance once per session do this on a later page load: the element stays
+	// in its resting pose and no entrance ever comes.
+	const withdrawn = new Set<Element>();
 	// Scroll-scrubbed inline styles (#1158): a style written in the frame after a
 	// scroll, which later returns to a value it held before, is a function of scroll
 	// position. Its settled pose is the last one written while its centre was in view.
@@ -196,6 +200,7 @@ export function observeViewportEntrances(): void {
 			if ( existing && ( existing.state.rootMargin !== this.rootMargin || JSON.stringify( existing.state.threshold ) !== JSON.stringify( this.thresholds ) || existing.supported !== ( this.root === null ) ) ) {
 				existing.loss = 'Multiple viewport observers have ambiguous lifecycle ownership';
 			}
+			if ( cssPending ) withdrawn.delete( element );
 			// An initially transparent target with finite authored transitions is an
 			// entrance candidate; only an actual viewport-triggered transition confirms it.
 			if ( ! targets.has( element ) && ( cssPending || Number( style.opacity ) === 0 && style.transitionDuration.split( ',' ).some( value => parseFloat( value ) > 0 ) ) ) {
@@ -238,6 +243,19 @@ export function observeViewportEntrances(): void {
 			}
 		} catch { /* Observing never changes the source operation. */ }
 		return play.call( this );
+	};
+	const cancel = Animation.prototype.cancel;
+	Animation.prototype.cancel = function(): void {
+		const effect = this.effect;
+		const element = effect instanceof KeyframeEffect && ! effect.pseudoElement ? effect.target : null;
+		const target = element ? targets.get( element ) : undefined;
+		const pending = this instanceof CSSAnimation && target?.cssCandidate && ! target.cssStarted && ! target.loss &&
+			this.playState === 'paused' && this.currentTime === 0;
+		cancel.call( this );
+		if ( pending && ! element!.getAnimations().some( animation => animation instanceof CSSAnimation ) ) {
+			targets.delete( element! );
+			withdrawn.add( element! );
+		}
 	};
 	const captureState = ( element: Element ) => {
 		const target = targets.get( element );
@@ -456,6 +474,18 @@ export function observeViewportEntrances(): void {
 			for ( const [ element, record ] of scrubbed ) {
 				if ( ! element.isConnected || ! record.reverted || record.timeDriven || record.settled === undefined || element.getBoundingClientRect().top < innerHeight ) continue;
 				if ( element.getAttribute( 'style' ) !== record.settled ) element.setAttribute( 'style', record.settled );
+			}
+			for ( const element of withdrawn ) {
+				if ( ! element.isConnected || ! ( element instanceof HTMLElement || element instanceof SVGElement ) || getComputedStyle( element ).animationName === 'none' ) continue;
+				if ( element.getAnimations().some( animation => animation instanceof CSSAnimation ) ) {
+					// Authored CSS started over after the cancel: pending again, unwitnessed.
+					element.setAttribute( 'data-blocks-engine-capture-viewport-entrance-loss', 'CSS viewport lifecycle was not observed' );
+					continue;
+				}
+				// Cancelling left the authored rule in place, so a copy would restart
+				// it, paused on its hidden first frame. Keep the pose the source shows.
+				element.style.setProperty( 'animation-name', 'none', 'important' );
+				if ( element.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) === 'CSS viewport lifecycle was not observed' ) element.removeAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' );
 			}
 			for ( const [ element, target ] of targets ) {
 				if ( ! element.isConnected || target.timeDriven ) continue;

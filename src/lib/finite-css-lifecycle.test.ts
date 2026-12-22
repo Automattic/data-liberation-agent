@@ -269,6 +269,30 @@ it( 'keeps cancelled source motion and unwitnessed pending lifecycles explicitly
 	}
 },15_000 );
 
+it( 'exports an entrance the source cancelled before it started as its visible resting pose', async ({ newPage }) => {
+	mkdirSync( '.tmp-test', { recursive: true } );
+	const directory = mkdtempSync( join( process.cwd(), '.tmp-test/finite-withdrawn-' ) );
+	try {
+		// A play-once-per-session runtime: on a later load the observer cancels the
+		// pending animations instead of playing them, and marks nothing.
+		const once = fixture( false, true ).replace( /const effects=.*?\}\);\},30\);/, 'entry.target.getAnimations().forEach(effect=>effect.cancel());observer.unobserve(entry.target);},30);' );
+		expect( once ).toContain( 'effect.cancel()' );
+		const source = await newPage( { viewport: { width: 1000, height: 700 } } ); await source.addInitScript( observeViewportEntrances );
+		await source.goto( `data:text/html,${ encodeURIComponent( once ) }` ); await source.waitForTimeout( 500 );
+		expect( await source.locator( '#entrance' ).evaluate( element => getComputedStyle( element ).opacity ) ).toBe( '1' );
+		const portable = await exportSource( source, directory );
+		const page = await newPage( { viewport: { width: 1000, height: 700 } } );
+		const measured = await observePage( page, `data:text/html,${ encodeURIComponent( portable ) }`, 1000, 500, null, undefined, undefined, false, true );
+		expect( measured.entranceLosses ).toEqual( [] );
+		expect( measured.entranceUnrevealed ).toEqual( [] );
+		expect( await page.locator( '#entrance' ).evaluate( element => [ getComputedStyle( element ).opacity, element.getAnimations().length ] ) ).toEqual( [ '1', 0 ] );
+		// The authored animation starting over is a new pending entrance, not a settled one.
+		await source.locator( '#entrance' ).evaluate( element => { element.style.removeProperty( 'animation-name' ); element.style.display = 'none'; void element.offsetWidth; element.style.display = ''; void element.offsetWidth; } );
+		await stampViewportEntrances( source );
+		expect( await source.locator( '#entrance' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) ).toBe( 'CSS viewport lifecycle was not observed' );
+	} finally { rmSync( directory, { recursive: true, force: true } ); }
+}, 30_000 );
+
 it( 'exposes missing terminal lifecycle evidence without manufacturing completion', async ({ newPage }) => {
 
 	{
