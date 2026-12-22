@@ -610,8 +610,7 @@ describe.skipIf(!!process.env.SKIP_BROWSER_TESTS || !existsSync(chromium.executa
 	it('captures a canonical-less page once across tracking and platform referral variants, and links every variant to it', async () => {
 		const requests: string[] = [];
 		const docs: Partial<Record<string, string>> = {
-			'/': '<h1>Home</h1><a href="/following?utm_source=mail">A</a><a href="/following?fbclid=x">B</a><a href="/following?source=sidebar">C</a><a href="/following?source=byline&amp;utm_medium=web">D</a><a href="/list?page=2">Next</a><a href="/search?max-results=7">Search</a><a href="/search/label/Blog?updated-max=2023-12-12T13:55:00-08:00&amp;max-results=20&amp;start=3&amp;by-date=false">Blog</a>',
-			'/search': '<h1>Search</h1>',
+			'/': '<h1>Home</h1><a href="/following?utm_source=mail">A</a><a href="/following?fbclid=x">B</a><a href="/following?source=sidebar">C</a><a href="/following?source=byline&amp;utm_medium=web">D</a><a href="/list?page=2">Next</a><a class="blog-pager-older-link" href="/search?updated-max=2026-08-05T12:52:00Z&amp;max-results=1">Older Posts</a><a href="/search/label/Blog?updated-max=2023-12-12T13:55:00-08:00&amp;max-results=20&amp;start=3&amp;by-date=false">Blog</a>',
 			'/search/label/Blog': '<h1>Blog</h1>',
 			'/following': '<h1>Following</h1><a href="/?source=tab">Home</a>',
 			'/list': '<h1>Page two</h1>',
@@ -632,17 +631,20 @@ describe.skipIf(!!process.env.SKIP_BROWSER_TESTS || !existsSync(chromium.executa
 			const url = `${origin}/`;
 			const capture = await captureScreenshots({urls: [url, `${origin}/search?max-results=7`], primaryUrl: url, outputDir: directory, routeScope, linkedPages: {maxPages: 20, maxDepth: 3, timeoutMs: 120_000}, concurrency: 1, settleMs: 0, learnFluid: false, viewports: [{id: 'desktop', width: 390, height: 844}]});
 			expect(capture.failed).toBe(0);
-			expect(capture.captured).toBe(5);
+			expect(capture.captured).toBe(4);
+			expect(capture.linkedPageCoverage!.requiredUrls).not.toContain(`${origin}/search`);
 			expect(requests.filter(path => path.startsWith('/following')).every(path => path === '/following')).toBe(true);
-			expect(requests.filter(path => path.startsWith('/search')).every(path => !path.includes('?'))).toBe(true);
+			expect(requests.filter(path => path.startsWith('/search')).every(path => path.startsWith('/search/label/') && !path.includes('?'))).toBe(true);
 			const receipt = JSON.parse(readFileSync(exportWebsiteCapture({outputDir: directory, sourceUrl: url, platform: 'default', routeScope, summary: {routesFailed: capture.failed}, failures: [], discoveryDiagnostics: capture.linkedPageCoverage!.diagnostics}), 'utf8'));
-			expect(receipt.routes.map((route: {url: string}) => route.url).sort()).toEqual([`${origin}/`, `${origin}/following`, `${origin}/list?page=2`, `${origin}/search`, `${origin}/search/label/Blog`]);
+			expect(receipt.routes.map((route: {url: string}) => route.url).sort()).toEqual([`${origin}/`, `${origin}/following`, `${origin}/list?page=2`, `${origin}/search/label/Blog`]);
 			// Every variant link points at the one captured document, not at the source.
 			const home = readFileSync(join(directory, 'website', 'index.html'), 'utf8');
 			const followingLinks = [...home.matchAll(/href="([^"]*following[^"]*)"/g)].map(match => match[1]);
 			expect(followingLinks).toHaveLength(4);
 			expect(new Set(followingLinks).size).toBe(1);
 			expect(followingLinks[0]).not.toMatch(/[?]|127\.0\.0\.1/);
+			// The post-index pager opens the copy's index instead of an uncaptured listing.
+			expect(home).toMatch(/blog-pager-older-link" href="(?:\/|index\.html|\/index\.html)"/);
 		} finally {
 			source.closeAllConnections(); await new Promise<void>(resolve => source.close(() => resolve()));
 			if (!process.env.KEEP_FRONTIER_EVIDENCE) rmSync(directory, {recursive: true, force: true});
