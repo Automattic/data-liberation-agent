@@ -107,10 +107,15 @@ it.skipIf( skipBrowser )( 'shares one item probe across launchers and binds each
 			await scope.locator( '#open-help:visible' ).click( { timeout: 2_000 } );
 			expect( await scope.locator( '#question' ).isVisible() ).toBe( true );
 			expect( await scope.locator( '#question' ).evaluate( el => getComputedStyle( el.closest( '[role="dialog"]' )! ).opacity ) ).toBe( '1' );
-			if ( id === 'hub' ) await page.keyboard.press( 'Escape' );
-			else await scope.locator( '#dismiss' ).click( { timeout: 2_000 } );
+			if ( id === 'hub' ) {
+				await scope.evaluate( node => {
+					node.querySelector( '#hub' )!.parentElement!.hidden = true;
+					node.querySelector( '#second' )!.parentElement!.hidden = false;
+				} );
+				await page.keyboard.press( 'Escape' );
+			} else await scope.locator( '#dismiss' ).click( { timeout: 2_000 } );
 			expect( await scope.locator( '#question' ).isVisible() ).toBe( false );
-			expect( await page.evaluate( () => document.activeElement?.id ) ).toBe( id );
+			expect( await page.evaluate( () => document.activeElement?.id ) ).toBe( 'second' );
 		}
 	}
 }, 45_000 );

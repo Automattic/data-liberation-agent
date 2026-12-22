@@ -136,7 +136,13 @@ var active;
 function expanded(button){return button.getAttribute('aria-expanded')==='true';}
 function restoreFocus(){
   if(active&&!expanded(active.control)){
-    var owner=active.owner;active=null;owner.focus();
+    var owner=active.owner;
+    if(!owner.getClientRects().length){
+      owner=Array.prototype.find.call(document.querySelectorAll('[data-blocks-engine-capture-dialog-trigger]'),function(button){
+        return active.menus.indexOf(button.getAttribute('aria-controls'))!==-1&&button.getClientRects().length;
+      });
+    }
+    active=null;if(owner)owner.focus();
   }
 }
 window.addEventListener('keydown',restoreFocus);
@@ -147,13 +153,15 @@ window.addEventListener('click',function(event){
   if(!menu||!item.id)return;
   var owner=Array.prototype.find.call(document.querySelectorAll('[data-blocks-engine-capture-dialog-trigger]'),function(button){return button.getAttribute('aria-controls')===menu.id&&expanded(button);});
   if(!owner)return;
+  var menus;
   var control=Array.prototype.find.call(document.querySelectorAll('span[data-blocks-engine-capture-menu-item][data-blocks-engine-capture-dialog-trigger]'),function(node){
     var binding;try{binding=JSON.parse(node.getAttribute('data-blocks-engine-capture-menu-item'));}catch(error){return false;}
-    return binding&&binding.item===item.id&&Array.isArray(binding.menus)&&binding.menus.indexOf(menu.id)!==-1;
+    if(!binding||binding.item!==item.id||!Array.isArray(binding.menus)||binding.menus.indexOf(menu.id)===-1)return false;
+    menus=binding.menus;return true;
   });
   if(!control)return;
   owner.click();
-  active={owner:owner,control:control};
+  active={owner:owner,control:control,menus:menus};
   control.click();
 });
 })();`;
