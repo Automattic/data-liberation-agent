@@ -101,7 +101,7 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 				! control.matches( '[aria-haspopup],[aria-expanded],[aria-controls],[role="tab"],[aria-pressed]' );
 		};
 		const buttons = Array.from( document.querySelectorAll< HTMLButtonElement >( 'header button,[role="banner"] button,nav button,[role="navigation"] button' ) )
-			.filter( button => probeable( button ) && ! button.disabled && ! button.closest( 'form,a,[hidden],[inert]' ) && ! button.querySelector( 'a' ) )
+			.filter( button => probeable( button ) && ! button.disabled && ! button.form && ! button.closest( 'form,a,[hidden],[inert]' ) && ! button.querySelector( 'a' ) )
 			.slice( 0, limit ).map( button => {
 				return {
 					selector: window.__dlaPage.selectorPath(button, { stop: document.body, prefix: 'body > ' }),
@@ -356,7 +356,7 @@ export interface CapturedDialogInteraction {
 	 * preserves the pre-existing shape for callers that predate this field.
 	 */
 	kind?: 'dialog' | 'disclosure' | 'selectable-set' | 'choice-group' | 'typed-search' | 'gallery' | 'file-chooser';
-	fileChooser?: { selector: string };
+	fileChooser?: { selector: string; multiple: boolean; accept: string; name: string; hidden: boolean };
 	/** Directional replay requires a complete cycle, inverse edges and source restoration. */
 	gallery?: { inline: CapturedGallery; lightbox?: CapturedGallery; closed?: boolean; selection?: number[]; viewportRestoration?: 'verified' | 'unverified' };
 	collectionFilter?: import('./typed-search-capture.js').CapturedCollectionFilter;
@@ -590,6 +590,26 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 	} };
 }
 
+async function observedFileChooser( page: Page, picker: FileChooser ): Promise< CapturedDialogInteraction[ 'fileChooser' ] > {
+	// The chooser handle lives in a different realm from the page helpers.
+	// Verify the same node occupied this address before and after activation.
+	const handle = picker.element();
+	const index = await handle.evaluate( input =>
+		window === window.top ? Array.from( document.querySelectorAll( 'input[type=file]' ) ).findIndex( node => node === input ) : -1
+	).catch( orElse( -1 ) );
+	if ( index < 0 ) return;
+	const evidence = await page.evaluate( index => {
+		const input = document.querySelectorAll< HTMLInputElement >( 'input[type=file]' )[ index ];
+		if ( ! input || input.matches( ':disabled' ) ) return;
+		const selector = window.__dlaPage.selectorPath( input, { stop: document.body, prefix: 'body > ', id: 'unique-target', index: 'if-repeated', escape: 'punctuation' } );
+		const original = ( globalThis as typeof globalThis & { __dlaProbeTriggers?: Map< string, Element > } ).__dlaProbeTriggers?.get( 'file:' + selector );
+		if ( original !== input ) return;
+		const style = getComputedStyle( input );
+		return { selector, multiple: input.multiple, accept: input.accept, name: input.name, hidden: style.display === 'none' || style.visibility === 'hidden' };
+	}, index );
+	if ( evidence && await handle.evaluate( ( input, selector ) => input instanceof HTMLInputElement && input.isConnected && input.matches( selector ), evidence.selector ).catch( orElse( false ) ) ) return evidence;
+}
+
 /**
  * Probe the page's popup triggers. Each completed outcome is appended to
  * `options.states` as soon as it is recorded, so a caller whose probe budget
@@ -620,6 +640,10 @@ export async function captureTriggeredDialogs(
 		const sourceSelector = (element: Element) => window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ', id: 'target', index: 'if-repeated', escape: 'punctuation' });
 		const probeTriggers = new Map< string, Element >();
 		( globalThis as typeof globalThis & { __dlaProbeTriggers?: Map< string, Element > } ).__dlaProbeTriggers = probeTriggers;
+		for ( const input of document.querySelectorAll( 'input[type=file]' ) ) {
+			const selector = window.__dlaPage.selectorPath( input, { stop: document.body, prefix: 'body > ', id: 'unique-target', index: 'if-repeated', escape: 'punctuation' } );
+			probeTriggers.set( 'file:' + selector, input );
+		}
 		const probeSelector = ( element: Element, index: number ): string => {
 			if ( ! element.id ) element.setAttribute( 'data-lib-interaction-trigger', String( index ) );
 			const selector = element.id ? `#${ window.__dlaPage.cssEscape(element.id, 'punctuation') }` : `[data-lib-interaction-trigger="${ index }"]`;
@@ -779,11 +803,21 @@ export async function captureTriggeredDialogs(
 		for ( const trigger of triggers ) {
 			// Earlier source handlers can remove or replace a later control. A matching
 			// selector alone cannot prove it is still the source node we observed.
-			const sameTrigger = await page.evaluate( selector => {
+			const triggerState = await page.evaluate( selector => {
 				const original = ( globalThis as typeof globalThis & { __dlaProbeTriggers?: Map< string, Element > } ).__dlaProbeTriggers?.get( selector );
-				return original?.isConnected === true && document.querySelector( selector ) === original;
+				if ( ! original?.isConnected || document.querySelector( selector ) !== original ) return 'removed';
+				// Preventing submit cannot undo a click handler, or a native form reset.
+				const control = original.closest( 'button,input' );
+				if ( ( control instanceof HTMLButtonElement || control instanceof HTMLInputElement ) &&
+					( control.matches( ':disabled' ) || control.type === 'reset' || control.type === 'image' ||
+						( control.type === 'submit' && ( control.form || control.hasAttribute( 'type' ) ) ) ) ) return 'form-action';
+				return 'ready';
 			}, trigger.probeSelector );
-			if ( ! sameTrigger ) {
+			if ( triggerState === 'form-action' ) {
+				states.push( { status: 'no-dialog', trigger: triggerRecord( trigger ), error: 'Skipped form action.' } );
+				continue;
+			}
+			if ( triggerState === 'removed' ) {
 				states.push( { status: 'click-failed', trigger: triggerRecord( trigger ), error: 'Source trigger was removed or replaced by an earlier interaction.' } );
 				continue;
 			}
@@ -834,17 +868,10 @@ export async function captureTriggeredDialogs(
 			}
 
 			if ( pickers.length === 1 ) {
-				// Playwright's chooser handle lives in a different realm from the page helpers.
-				const index = await pickers[ 0 ]!.element().evaluate( input =>
-					window === window.top ? Array.from( document.querySelectorAll( 'input[type=file]' ) ).findIndex( node => node === input ) : -1
-				).catch( orElse( -1 ) );
-				const selector = index < 0 ? undefined : await page.evaluate( index => {
-					const input = document.querySelectorAll( 'input[type=file]' )[ index ];
-					if ( input ) return window.__dlaPage.selectorPath( input, { stop: document.body, prefix: 'body > ', id: 'unique-target', index: 'if-repeated', escape: 'punctuation' } );
-				}, index );
-				if ( selector ) {
+				const fileChooser = await observedFileChooser( page, pickers[ 0 ]! );
+				if ( fileChooser ) {
 					codeLoads.dispose();
-					states.push( { status: 'captured', kind: 'file-chooser', trigger: triggerRecord( trigger ), fileChooser: { selector } } );
+					states.push( { status: 'captured', kind: 'file-chooser', trigger: triggerRecord( trigger ), fileChooser } );
 					if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
 					continue;
 				}
