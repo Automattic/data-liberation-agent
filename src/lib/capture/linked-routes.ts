@@ -85,13 +85,16 @@ function frontierGrouping( config: BrowserPassConfig, source: EntrySource, plan:
 	const offered = new Set< string >();
 	let rounds = 0;
 	let remaining = frontierRouteAllowance( limits );
-	let deadline: number | undefined;
+	// Time spent grouping. Pages render between rounds, so elapsed time would
+	// refuse a link only because the capture was slow to reach it.
+	let spentMs = 0;
 	return {
 		groupLinkedRoutes: async ( candidates: string[] ) => {
 			const grouped = new Set( report.groups.flatMap( group => group.members ) );
 			const urls = candidates.filter( url => ! plan.aliases.some( alias => alias.url === url ) && ! grouped.has( url ) && ! offered.has( url ) && ! actionUrlExclusion( url ) && ! platformRuntimeExclusion( url, sourceUrl, adapter.runtimePaths ) ).slice( 0, remaining );
-			deadline ??= Date.now() + limits.timeBudgetMs;
-			if ( decide( TEMPLATE_DECISION_TABLE.grouping.frontierRound, { candidates: urls.length, round: rounds, now: Date.now(), deadline, requiresCluster: false, hasCluster: true } ).outcome !== 'extend' ) return;
+			const startedAt = Date.now();
+			const deadline = startedAt + limits.timeBudgetMs - spentMs;
+			if ( decide( TEMPLATE_DECISION_TABLE.grouping.frontierRound, { candidates: urls.length, round: rounds, now: startedAt, deadline, requiresCluster: false, hasCluster: true } ).outcome !== 'extend' ) return;
 			rounds++;
 			remaining -= urls.length;
 			for ( const url of urls ) offered.add( url );
@@ -110,6 +113,8 @@ function frontierGrouping( config: BrowserPassConfig, source: EntrySource, plan:
 				return aliases;
 			} catch ( error ) {
 				process.stderr.write( `[template-groups] frontier grouping unavailable: ${ error instanceof Error ? error.message : String( error ) }\n` );
+			} finally {
+				spentMs += Date.now() - startedAt;
 			}
 		},
 	};

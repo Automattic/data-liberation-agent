@@ -132,6 +132,8 @@ schema strings are unchanged.
   from the live document at each width, the same DOM the geometry was read from.
 - Export projects the table with its tree: IDs the exported sidecar does not keep are
   dropped, the phone capture's `mobile` matches are renamed to their desktop
-  counterparts, and grafted phone fragments take the phone capture's matches. A
+  counterparts, and grafted phone fragments take the phone capture's matches. When one
+  document replaces several width layouts, a match is dropped if the published element
+  no longer makes it because a class the selector names was renamed. A
   sidecar over the per-file limit with the table is written without it, so the table
   never costs the geometry its evidence.

@@ -10,7 +10,9 @@
  * new popup surface, revealed interactive element, slid-in drawer) and owns its
  * area and motion thresholds, role and presentation, covered by a browser-free
  * table test; `dialog-surface-realm.test.ts` runs every path through the probe
- * realm.
+ * realm. A controlled menu may contribute one explicit button menu item
+ * within the existing probe limit. Only follow it after observing its menu.
+ * A landmark constrains the launcher, not the controlled menu's placement.
  */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page, Request } from 'playwright';
@@ -33,6 +35,8 @@ const MAX_TRIGGERS = 8;
 const MAX_PLAIN_BUTTON_PROBES = 4;
 /** Labelled header/nav buttons that may reveal a link panel on activation; probed after declared popups. */
 const MAX_NAV_DROPDOWN_PROBES = 6;
+/** Largest side of an unlabelled icon control considered as a menu opener. */
+const MAX_ICON_OPENER_PX = 96;
 const MAX_INITIAL_DIALOGS = 8;
 const MAX_DIALOG_HTML_BYTES = 512 * 1024;
 const DIALOG_WAIT_MS = 2_000;
@@ -360,6 +364,7 @@ export interface CapturedDialogInteraction {
 	gallery?: { inline: CapturedGallery; lightbox?: CapturedGallery; closed?: boolean; selection?: number[]; viewportRestoration?: 'verified' | 'unverified' };
 	collectionFilter?: import('./typed-search-capture.js').CapturedCollectionFilter;
 	trigger: {
+		menuTriggerSelector?: string;
 		selector: string;
 		tag: string;
 		id?: string;
@@ -380,6 +385,8 @@ export interface CapturedDialogInteraction {
 		presentation?: 'modal' | 'dropdown' | 'overlay' | 'in-place';
 		/** Source panel rests in normal flow at a width where its trigger is concealed. */
 		restingInline?: boolean;
+		/** Menu and launcher were both hidden at a sampled width, with no inline observation. */
+		restingConcealed?: boolean;
 		html: string;
 		htmlBytes: number;
 		htmlTruncated: boolean;
@@ -488,6 +495,7 @@ export interface InteractionStatesReport {
 }
 
 interface TriggerDescriptor {
+	menuTriggerSelector?: string;
 	index: number;
 	selector: string;
 	probeSelector: string;
@@ -597,7 +605,7 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 export async function captureTriggeredDialogs(
 	page: Page,
 	sourceUrl: string,
-	options: { skip?: string; navigationSkip?: string; states?: CapturedDialogInteraction[] } = {}
+	options: { skip?: string; launcherSkip?: string; navigationSkip?: string; states?: CapturedDialogInteraction[] } = {}
 ): Promise< InteractionStatesReport > {
 	await ensurePageHelpers(page);
 	const viewport = page.viewportSize() ?? { width: 0, height: 0 };
@@ -609,12 +617,14 @@ export async function captureTriggeredDialogs(
 	const initialDialogs = await captureInitiallyVisibleDialogs( page );
 	// Route transitions and popup transitions share controls. Observe routes
 	// first, restore them, then exclude proven destinations from popup clicks.
-	const routeNavigation = await captureRouteNavigation( page, sourceUrl, { skip: options.navigationSkip ?? options.skip } ).catch( orElse( [] ) );
+	const launcherSkip = [ options.launcherSkip, options.skip ].filter( Boolean ).join( ',' ) || undefined;
+	const routeNavigation = await captureRouteNavigation( page, sourceUrl, { skip: options.navigationSkip ?? launcherSkip } ).catch( orElse( [] ) );
 	const skip = [ options.skip, ...routeNavigation.map( route => route.selector ) ].filter( Boolean ).join( ',' ) || undefined;
 	await rememberBaselinePanels( page );
-	const triggers = ( await page.evaluate( ( { limit, popupTypes, plainLimit, navLimit, skip, runtimeRoots }: { limit: number; popupTypes: string[]; plainLimit: number; navLimit: number; skip?: string; runtimeRoots: string } ) => {
+	const triggers = ( await page.evaluate( ( { limit, popupTypes, plainLimit, navLimit, iconMax, skip, launcherSkip, runtimeRoots }: { limit: number; popupTypes: string[]; plainLimit: number; navLimit: number; iconMax: number; skip?: string; launcherSkip?: string; runtimeRoots: string } ) => {
 		const runtimeOwned = new Function( 'return (' + runtimeRoots + ')' )() as (element: Element) => boolean;
-		const owned = ( element: Element ): boolean => runtimeOwned( element ) || skip !== undefined && element.matches( skip );
+		const excluded = ( element: Element ): boolean => runtimeOwned( element ) || skip !== undefined && element.matches( skip );
+		const owned = ( element: Element ): boolean => excluded( element ) || launcherSkip !== undefined && element.matches( launcherSkip );
 		const visible = (element: Element) => window.__dlaPage.visible(element, { opacity: 'own' });
 		const sourceSelector = (element: Element) => window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ', id: 'target', index: 'if-repeated', escape: 'punctuation' });
 		const probeTriggers = new Map< string, Element >();
@@ -665,6 +675,16 @@ export async function captureTriggeredDialogs(
 		const plain = Array.from( document.querySelectorAll( 'button,[role="button"]' ) )
 			.filter( element => ! owned( element ) && isPlainActionButton( element ) )
 			.slice( 0, plainLimit );
+		const dialogMenuItem = ( candidate: Element ) => {
+			const menu = document.getElementById( candidate.getAttribute( 'aria-controls' ) ?? '' );
+			if ( ! candidate.id || ! menu?.matches( '[role="menu"][aria-hidden="true"]' ) || candidate.getAttribute( 'aria-expanded' ) !== 'false' ) return;
+			const items = menu.querySelectorAll( 'button[role="menuitem"]' );
+			const item = items[ 0 ];
+			if ( items.length !== 1 || ! item?.id || ! item.matches( 'button[type="button"][id]:enabled' ) ||
+				item.closest( 'form,a,[aria-disabled="true"]' ) || item.hasAttribute( 'form' ) || excluded( item ) ||
+				( ! item.matches( '[aria-haspopup="dialog"]' ) && ! /(?:^|[-_])open(?:[-_]|$)/i.test( item.id ) ) ) return;
+			return item;
+		};
 		const candidates = Array.from(
 			document.querySelectorAll(
 				'button[aria-haspopup],a[aria-haspopup],[role="button"][aria-haspopup],[role="combobox"],button,[role="button"]'
@@ -698,7 +718,7 @@ export async function captureTriggeredDialogs(
 				const target = document.getElementById( id );
 				return target?.matches( '[role="listbox"],[role="dialog"]' ) || target?.querySelector( '[role="listbox"],[role="dialog"]' );
 			} );
-			if ( controlsSurface ) return true;
+			if ( controlsSurface || dialogMenuItem( element ) ) return true;
 			// A menu control is a menu control whether authored as <button> or as
 			// role="button" (site builders often render the latter).
 			const isButton = element.tagName === 'BUTTON' || element.getAttribute( 'role' ) === 'button';
@@ -706,20 +726,47 @@ export async function captureTriggeredDialogs(
 				( isButton && ( element.getAttribute( 'role' ) === 'listbox' || /\bmenu\b/i.test( name ) ) );
 		} );
 
+		// An icon-only opener has no label to read. It counts when it draws one
+		// small icon in site chrome while a group of links there is concealed.
+		const chromeSelector = 'header,nav,[role="banner"],[role="navigation"]';
+		const isIconOnlyMenuOpener = ( element: Element ): boolean => {
+			const rect = element.getBoundingClientRect();
+			if ( rect.width > iconMax || rect.height > iconMax ) return false;
+			if ( ! element.matches( 'img,svg' ) && ! element.querySelector( 'i,span,img,svg,div' ) ) return false;
+			for ( let chrome = element.closest( chromeSelector ); chrome; chrome = chrome.parentElement?.closest( chromeSelector ) ?? null ) {
+				const links = Array.from( chrome.querySelectorAll( 'a[href]' ) );
+				if ( links.filter( link => ! window.__dlaPage.visible( link, { opacity: 'ancestors' } ) ).length > 1 ) return true;
+			}
+			return false;
+		};
 		// Site builders also render a menu control as a plain element their
 		// runtime binds a click to. Its pointer cursor and menu label are the
 		// authored affordance; the observed revealed panel still decides capture.
+		// Landmarks and script-only focus targets (a skip link's page shell)
+		// contain a control; they do not own its click.
+		const landmarks = [ 'banner', 'navigation', 'main', 'region', 'complementary', 'contentinfo', 'presentation', 'none' ];
+		const interactiveOwner = 'a,button,label,form,dialog,select,summary,[tabindex]:not([tabindex="-1"]),' +
+			`[role]${ landmarks.map( role => `:not([role="${ role }"])` ).join( '' ) }`;
 		const pointerMenus = Array.from( document.querySelectorAll( 'div,span,p,li,img,svg' ) ).filter( element => {
 			if ( owned( element ) || ! visible( element ) ) return false;
-			if ( element.closest( 'a,button,label,form,[role],[tabindex],dialog,select,summary' ) ) return false;
+			if ( element.closest( interactiveOwner ) ) return false;
 			if ( element.querySelector( 'a,button,input,select,textarea,[role="button"]' ) ) return false;
 			if ( getComputedStyle( element ).cursor !== 'pointer' ) return false;
 			const parent = element.parentElement;
 			if ( parent && getComputedStyle( parent ).cursor === 'pointer' ) return false;
 			const name = ( element.getAttribute( 'aria-label' ) || element.textContent || '' ).replace( /\s+/g, ' ' ).trim();
-			return name.length > 0 && name.length <= 30 && /\bmenu\b/i.test( name );
+			if ( name.length === 0 ) return isIconOnlyMenuOpener( element );
+			return name.length <= 30 && /\bmenu\b/i.test( name );
 		} );
-		const ordered = [ ...candidates ];
+		const ordered: Element[] = [];
+		const menuTriggers = new Map< Element, Element >();
+		for ( const candidate of candidates ) {
+			ordered.push( candidate );
+			const item = dialogMenuItem( candidate );
+			if ( ! item || menuTriggers.has( item ) || candidates.includes( item ) ) continue;
+			menuTriggers.set( item, candidate );
+			ordered.push( item );
+		}
 		for ( const element of [ ...pointerMenus, ...navDropdowns, ...plain ] ) {
 			if ( ! ordered.includes( element ) ) ordered.push( element );
 		}
@@ -735,6 +782,7 @@ export async function captureTriggeredDialogs(
 			}
 			return {
 				index,
+				...( menuTriggers.has( element ) ? { menuTriggerSelector: sourceSelector( menuTriggers.get( element )! ) } : {} ),
 				selector: sourceSelector( element ),
 				probeSelector: probeSelector( element, index ),
 				tag: element.tagName.toLowerCase(),
@@ -755,13 +803,13 @@ export async function captureTriggeredDialogs(
 				dataBindings,
 			};
 		} );
-	}, { limit: MAX_TRIGGERS, popupTypes: POPUP_HASPOPUP, plainLimit: MAX_PLAIN_BUTTON_PROBES, navLimit: MAX_NAV_DROPDOWN_PROBES, skip, runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE } ) ) as TriggerDescriptor[];
+	}, { limit: MAX_TRIGGERS, popupTypes: POPUP_HASPOPUP, plainLimit: MAX_PLAIN_BUTTON_PROBES, navLimit: MAX_NAV_DROPDOWN_PROBES, iconMax: MAX_ICON_OPENER_PX, skip, launcherSkip: options.launcherSkip, runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE } ) ) as TriggerDescriptor[];
 
 	// Observe one equivalent wait window without activation, not once per button.
 	// Autoplay and other independent changes are not evidence of a popup opening.
 	if ( triggers.length ) await observeSpontaneousPanelChanges( page );
 	const states: CapturedDialogInteraction[] = options.states ?? [];
-	const restingPanels: Array< { candidate: number; settle: ( inline: boolean ) => void } > = [];
+	const restingPanels: Array< { candidate: number; dialog: NonNullable< CapturedDialogInteraction[ 'dialog' ] > } > = [];
 	// Keep navigation defaults suppressed for the complete popup probe transaction,
 	// including Escape/close-trigger restoration clicks. Source click handlers
 	// still run; ordinary navigation probes happen outside this scope.
@@ -775,7 +823,7 @@ export async function captureTriggeredDialogs(
 		( document as Document & { __dlaPreventPopupNavigation?: EventListener } ).__dlaPreventPopupNavigation = preventNavigation;
 	} );
 	try {
-		for ( const trigger of triggers ) {
+		const probeTrigger = async ( trigger: TriggerDescriptor ) => {
 			// Earlier source handlers can remove or replace a later control. A matching
 			// selector alone cannot prove it is still the source node we observed.
 			const sameTrigger = await page.evaluate( selector => {
@@ -784,7 +832,7 @@ export async function captureTriggeredDialogs(
 			}, trigger.probeSelector );
 			if ( ! sameTrigger ) {
 				states.push( { status: 'click-failed', trigger: triggerRecord( trigger ), error: 'Source trigger was removed or replaced by an earlier interaction.' } );
-				continue;
+				return;
 			}
 			// Probe an opening transition even when the source rests expanded. Restore
 			// that resting state afterwards; closing a tall in-flow menu reveals body
@@ -795,7 +843,7 @@ export async function captureTriggeredDialogs(
 				await page.waitForTimeout( 100 );
 				if ( await page.locator( trigger.probeSelector ).first().getAttribute( 'aria-expanded', { timeout: DIALOG_WAIT_MS } ).catch( orElse( null ) ) === 'true' ) {
 					states.push( { status: 'no-dialog', trigger: triggerRecord( trigger ) } );
-					continue;
+					return;
 				}
 			}
 			const pageBefore = await pageStateFingerprint( page );
@@ -824,7 +872,7 @@ export async function captureTriggeredDialogs(
 					error: formatClickFailure( error, intercepting ),
 				} );
 				if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
-				continue;
+				return;
 			}
 
 			let dialog: DialogDescriptor | undefined;
@@ -850,7 +898,7 @@ export async function captureTriggeredDialogs(
 				await page.keyboard.press( 'Escape' ).catch( orElse( undefined ) );
 				await restoreToggledPageState( page, trigger.probeSelector, pageBefore );
 				if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
-				continue;
+				return;
 			}
 			await waitForDialogContentStable( page, dialog.selector );
 			const presentation = dialog.presentation;
@@ -867,7 +915,7 @@ export async function captureTriggeredDialogs(
 				states.push( { status: 'no-dialog', trigger: triggerRecord( trigger ) } );
 				await page.keyboard.press( 'Escape' ).catch( orElse( undefined ) );
 				if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
-				continue;
+				return;
 			}
 			// Re-snapshotting the serialization box must not erase the role
 			// resolved through the trigger's ownership relationship.
@@ -895,7 +943,7 @@ export async function captureTriggeredDialogs(
 				states.push( { status: 'unsupported', error: 'Surface has no supported semantic role', trigger: triggerRecord( trigger ), dialog: surface } );
 				await closeCapturedDialog( page, dialog.selector, trigger.probeSelector );
 				if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
-				continue;
+				return;
 			}
 			const addedCss = await rulesAddedSinceActivation( page );
 			const baselineRules = await baselineRulesStyling( page, dialog.selector );
@@ -924,23 +972,52 @@ export async function captureTriggeredDialogs(
 			}
 			const restoredAncestorState = ancestorState ? await verifyDropdownRestoration( page, ancestorState, dialog.selector ) : undefined;
 			const restingCandidate = await rememberRestingPanel( page, trigger.probeSelector, dialog.selector );
-			const capturedDialog = ( restingInline: boolean ): NonNullable< CapturedDialogInteraction[ 'dialog' ] > => ( {
+			const capturedDialog: NonNullable< CapturedDialogInteraction[ 'dialog' ] > = {
 				...surface,
-				...( restingInline ? { restingInline: true } : {} ),
 				...( addedCss ? { css: addedCss } : {} ),
 				...( baselineRules.length ? { baselineRules } : {} ),
 				...( closeControl ? { closeControl } : {} ),
 				...( restoredAncestorState ? { ancestorState: restoredAncestorState } : {} ),
 				...( rootsRestored && rootClassState.length ? { rootClassState } : {} ),
-			} );
-			const state: CapturedDialogInteraction = { status: 'captured', trigger: triggerRecord( trigger ), dialog: capturedDialog( false ) };
-			states.push( state );
-			if ( restingCandidate !== undefined ) restingPanels.push( { candidate: restingCandidate, settle: inline => { state.dialog = capturedDialog( inline ); } } );
+			};
+			states.push( { status: 'captured', trigger: triggerRecord( trigger ), dialog: capturedDialog } );
+			if ( restingCandidate !== undefined ) restingPanels.push( { candidate: restingCandidate, dialog: capturedDialog } );
 			if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
+		};
+		for ( const trigger of triggers ) {
+			if ( ! trigger.menuTriggerSelector ) {
+				await probeTrigger( trigger );
+				continue;
+			}
+			const parent = states.at( -1 );
+			if ( parent?.status !== 'captured' || parent.trigger.selector !== trigger.menuTriggerSelector || parent.dialog?.role !== 'menu' ) continue;
+			const menu = parent.dialog.selector;
+			let activated = false;
+			try {
+				if ( ! await page.evaluate( selector => {
+					const original = ( globalThis as typeof globalThis & { __dlaProbeTriggers?: Map< string, Element > } ).__dlaProbeTriggers?.get( selector );
+					return original && original === document.querySelector( selector ) && original.getAttribute( 'aria-expanded' ) === 'false';
+				}, trigger.menuTriggerSelector ) ) continue;
+				await activateTrigger( page, trigger.menuTriggerSelector );
+				activated = true;
+				await waitForDialogContentStable( page, menu );
+				if ( await page.evaluate( ( { menu, item } ) => {
+					const button = document.querySelector( item );
+					return button && document.querySelector( menu )?.contains( button ) &&
+						window.__dlaPage.visible( button, { opacity: 'ancestors' } );
+				}, { menu, item: trigger.probeSelector } ) ) await probeTrigger( trigger );
+			} catch ( error ) {
+				states.push( { status: 'click-failed', trigger: triggerRecord( trigger ), error: String( error ) } );
+			} finally {
+				if ( activated && await panelIntersectsViewport( page, menu ) ) await closeCapturedDialog( page, menu, trigger.menuTriggerSelector );
+			}
 		}
 		// One width sweep observes every captured panel's closed resting CSS.
-		const inline = await observeInlineRestingPanels( page, restingPanels.map( panel => panel.candidate ) );
-		for ( const panel of restingPanels ) if ( inline.has( panel.candidate ) ) panel.settle( true );
+		const resting = await observeInlineRestingPanels( page, restingPanels.map( panel => panel.candidate ) );
+		for ( const panel of restingPanels ) {
+			if ( resting.inline.has( panel.candidate ) ) panel.dialog.restingInline = true;
+			else if ( resting.hidden.has( panel.candidate ) ) panel.dialog.restingConcealed = true;
+		}
 	} finally {
 		await page.evaluate( () => { delete ( globalThis as unknown as { __dlaRestingPanels?: unknown } ).__dlaRestingPanels; } ).catch( orElse( undefined ) );
 		await page.evaluate( () => {
@@ -1081,6 +1158,7 @@ async function captureInitiallyVisibleDialogs( page: Page ): Promise< CapturedIn
 
 function triggerRecord( trigger: TriggerDescriptor ): CapturedDialogInteraction[ 'trigger' ] {
 	return {
+		...( trigger.menuTriggerSelector ? { menuTriggerSelector: trigger.menuTriggerSelector } : {} ),
 		selector: trigger.selector,
 		tag: trigger.tag,
 		...( trigger.id ? { id: trigger.id } : {} ),
@@ -1551,6 +1629,7 @@ async function panelIntersectsViewport( page: Page, selector: string ): Promise<
 		.locator( selector )
 		.first()
 		.evaluate( ( element ) => {
+			if ( element.getAttribute( 'aria-hidden' ) === 'true' && getComputedStyle( element ).opacity === '0' ) return false;
 			return [ element, ...element.querySelectorAll( '*' ) ].some( node => {
 				const style = getComputedStyle( node );
 				return ( node === element || style.position === 'fixed' ) &&
@@ -1578,12 +1657,13 @@ async function rememberRestingPanel( page: Page, trigger: string, panel: string 
  * Observe closed source CSS at the fidelity widths, before discarding its
  * runtime: which remembered panels rest inline (visible while their trigger is
  * concealed) at some width. One sweep serves every panel the probe captured,
- * stopping once each is found inline.
+ * stopping once each is found inline. Distinguish an observed hidden menu
+ * from a launcher that stayed visible throughout the sweep.
  */
-async function observeInlineRestingPanels( page: Page, candidates: readonly number[] ): Promise< Set< number > > {
-	const inline = new Set< number >();
+async function observeInlineRestingPanels( page: Page, candidates: readonly number[] ) {
+	const inline = new Set< number >(), hidden = new Set< number >();
 	const viewport = page.viewportSize();
-	if ( ! viewport || ! candidates.length ) return inline;
+	if ( ! viewport || ! candidates.length ) return { inline, hidden };
 	try {
 		// Widest first: a sidebar pinned at desktop is the common resting panel.
 		for ( const width of new Set( [ viewport.width, 1440, 768, 390 ] ) ) {
@@ -1596,7 +1676,8 @@ async function observeInlineRestingPanels( page: Page, candidates: readonly numb
 			}
 			const found = await page.evaluate( pending => {
 				const store = globalThis as unknown as { __dlaRestingPanels?: Array< { trigger: string; selector: string; panel: Element } > };
-				return pending.filter( candidate => {
+				const hidden: number[] = [];
+				const inline = pending.filter( candidate => {
 					const remembered = store.__dlaRestingPanels?.[ candidate ];
 					if ( !remembered ) return false;
 					// An authored id still names a panel its runtime re-rendered; the
@@ -1612,13 +1693,21 @@ async function observeInlineRestingPanels( page: Page, candidates: readonly numb
 					const positioned = style.position === 'fixed' || style.position === 'absolute';
 					const overlay = positioned && ( rect.right <= 0 || rect.left >= innerWidth ||
 						rect.width >= innerWidth * 0.9 && rect.height >= innerHeight * 0.9 );
+					// A closed menu can retain a full layout box behind opacity:0.
+					if ( concealed && surface.getAttribute( 'role' ) === 'menu' &&
+						!surface.checkVisibility( { checkOpacity: true, checkVisibilityCSS: true } ) ) {
+						hidden.push( candidate );
+						return false;
+					}
 					return concealed && style.display !== 'none' && style.visibility !== 'hidden' &&
 						!overlay && rect.width > 0 && rect.height > 0;
 				} );
+				return { inline, hidden };
 			}, pending );
-			for ( const candidate of found ) inline.add( candidate );
+			for ( const candidate of found.inline ) inline.add( candidate );
+			for ( const candidate of found.hidden ) hidden.add( candidate );
 		}
-		return inline;
+		return { inline, hidden };
 	} finally {
 		if ( page.viewportSize()?.width !== viewport.width ) {
 			await page.setViewportSize( viewport );

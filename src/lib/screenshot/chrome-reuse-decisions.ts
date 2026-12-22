@@ -510,12 +510,13 @@ export function retargetChromeState< T >( state: T, from: string, to: string ): 
  * Keep the states whose trigger resolved inside a chrome root and whose every
  * selector resolved to a valid position. Reuse verifies every selector again
  * on the route, so only a state this page could not even name (an invalid
- * selector, or a trigger outside chrome) is dropped.
+ * selector, or a launcher outside chrome) is dropped.
  */
 export function anchoredChromeStates( states: readonly CapturedDialogInteraction[], fields: ReadonlyArray< ReadonlyArray< { path: string } > >, anchors: readonly ChromeAnchor[][] ): { states: ChromeState[]; unanchored: number } {
 	const anchored: ChromeState[] = [];
 	states.forEach( ( state, index ) => {
-		const trigger = anchors[ index ]![ fields[ index ]!.findIndex( field => field.path === 'trigger.selector' ) ];
+		const launcher = state.trigger.menuTriggerSelector ? 'trigger.menuTriggerSelector' : 'trigger.selector';
+		const trigger = anchors[ index ]![ fields[ index ]!.findIndex( field => field.path === launcher ) ];
 		if ( ! trigger || typeof trigger !== 'object' ) return;
 		if ( anchors[ index ]!.every( item => item !== 'invalid' ) && 'root' in trigger ) {
 			anchored.push( { root: trigger.root, state, anchors: anchors[ index ]! } );

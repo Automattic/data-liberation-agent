@@ -200,7 +200,7 @@ describe( 'wireCapturedDialogs', () => {
 	it( 'wires observed source controls rather than matching IDs copied into earlier popup snapshots', async ({ newPage }) => {
 		const controls = '<button id="first" aria-haspopup="dialog">First gallery</button><button id="second" aria-haspopup="dialog">Second gallery</button>';
 		let nested = controls;
-		for ( let depth = 0; depth < 16; ++depth ) nested = `<div>${ nested }</div>`;
+		for ( let depth = 0; depth < 72; ++depth ) nested = `<div>${ nested }</div>`;
 		const source = `<!doctype html><html><head><style>body{margin:0}.panel{position:absolute;top:50px;left:0;width:260px;height:180px;background:white;z-index:100}button{min-height:30px}</style></head><body><main><h1>Unrelated heading</h1>${ nested }</main><footer>Unrelated footer</footer><script>
 		for(const id of ['first','second'])document.getElementById(id).addEventListener('click',()=>{
 			const old=document.getElementById('panel-'+id);if(old){old.remove();return;}

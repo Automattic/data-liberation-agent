@@ -19,6 +19,7 @@ import type { InternalRouteOutcome } from './internal-route.js';
  * missing somewhere").
  */
 export interface RenderedImage {
+	transparent?: boolean;
 	key: string;
 	/** Semantic ancestor role/label and image label; never a sibling index or geometry. */
 	role?: string;
@@ -79,12 +80,14 @@ export interface LayoutObservation {
 	textChars: number;
 	/** Widest visible image, in CSS pixels. Null when none. */
 	widestImage: number | null;
+	/** Width including parked artwork. Absent before opacity was recorded. */
+	layoutWidestImage?: number | null;
 	/** Images rendering with real layout space at this viewport. Tracking
 	 *  pixels and hidden decorations are excluded by the observer. */
 	images: RenderedImage[];
 	/** Painted boxes of elements with CSS background images. Absent in older
 	 *  frozen evidence. */
-	backgrounds?: Array< { x: number; y: number; width: number; height: number } >;
+	backgrounds?: Array< { x: number; y: number; width: number; height: number; transparent?: boolean } >;
 	/** Representative visible text runs and their computed rendering. */
 	typography?: RenderedTextStyle[];
 	/** Finite CSS animation names currently attached to rendered elements. */
@@ -417,6 +420,21 @@ export function ambiguousRenderedImages( source: RenderedImage[], copy: Rendered
 		( !! image.contentHash && image.contentHash === candidate.contentHash ) || identityKeys( image ).some( key => identityKeys( candidate ).includes( key ) ) ) ) );
 }
 
+/**
+ * Older references cannot distinguish parked artwork from painted boxes.
+ * Compare like with like, keeping the full inventory for content loss.
+ */
+export function imageGeometry( observation: LayoutObservation, other: LayoutObservation ) {
+	if ( observation.layoutWidestImage === undefined || other.layoutWidestImage === undefined ) {
+		return { widestImage: observation.layoutWidestImage ?? observation.widestImage, images: observation.images, backgrounds: observation.backgrounds };
+	}
+	return {
+		widestImage: observation.widestImage,
+		images: observation.images.filter( image => ! image.transparent ),
+		backgrounds: observation.backgrounds?.filter( box => ! box.transparent ),
+	};
+}
+
 export function scoreViewport(
 	source: LayoutObservation,
 	liberated: LayoutObservation
@@ -444,16 +462,18 @@ export function scoreViewport(
 		failures.push( `text ${ liberated.textChars } chars !== source ${ source.textChars }` );
 	}
 
-	if ( source.widestImage === null && liberated.widestImage === null ) {
+	const sourceWidth = imageGeometry( source, liberated ).widestImage;
+	const copyWidth = imageGeometry( liberated, source ).widestImage;
+	if ( sourceWidth === null && copyWidth === null ) {
 		notes.push( 'no images' );
-	} else if ( source.widestImage === null || liberated.widestImage === null ) {
+	} else if ( sourceWidth === null || copyWidth === null ) {
 		failures.push(
-			`widest image ${ liberated.widestImage ?? 'none' } !== source ${ source.widestImage ?? 'none' }`
+			`widest image ${ copyWidth ?? 'none' } !== source ${ sourceWidth ?? 'none' }`
 		);
-	} else if ( Math.abs( liberated.widestImage - source.widestImage ) > IMAGE_TOLERANCE_PX ) {
+	} else if ( Math.abs( copyWidth - sourceWidth ) > IMAGE_TOLERANCE_PX ) {
 		failures.push(
-			`widest image ${ liberated.widestImage }px !== source ${ source.widestImage }px (Δ${
-				liberated.widestImage - source.widestImage
+			`widest image ${ copyWidth }px !== source ${ sourceWidth }px (Δ${
+				copyWidth - sourceWidth
 			})`
 		);
 	}

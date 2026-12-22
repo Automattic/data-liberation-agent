@@ -2,8 +2,8 @@
  * Shared chrome is probed once per capture. Before any route, the entrypoint's
  * outermost landmarks (`header`, `nav`, `footer` and the banner, navigation and
  * contentinfo roles) are probed for popup controls, on the device-mode probe's
- * pages when it loaded them. Each state is anchored to its landmark. On a
- * route, a landmark whose signature (relative element paths, identity
+ * pages when it loaded them. A menu mounted outside the landmark follows
+ * its launcher. On a route, a landmark whose signature (relative paths, identity
  * attributes, text) matches the entrypoint's reuses those states: selectors are
  * rebased from the entrypoint root's prefix to the route's, kept only when
  * every one names the corresponding node, recorded with `reusedFrom`, and their
@@ -349,7 +349,7 @@ export async function probeUnmatchedChrome( page: Page, url: string, chrome: Chr
 	if ( ! roots.length ) return chrome;
 	await page.evaluate( markReusedChrome, { roots, rejected: [], attribute: CHROME_ROOT_ATTRIBUTE } );
 	try {
-		await captureTriggeredDialogs( page, url, { skip: [ OUTSIDE_CHROME, chrome.skip ].filter( Boolean ).join( ', ' ), navigationSkip: '*', states } );
+		await captureTriggeredDialogs( page, url, { launcherSkip: OUTSIDE_CHROME, skip: chrome.skip, navigationSkip: '*', states } );
 	} finally {
 		await page.evaluate( clearChromeAttributes, [ CHROME_ROOT_ATTRIBUTE ] ).catch( orElse( undefined ) );
 	}
@@ -385,7 +385,7 @@ export async function probeChromeOnPage(
 	if ( landmarks.length ) {
 		const release = await lockMainFrameNavigation( page );
 		try {
-			states = ( await withReadOnlyProbes( page, () => captureTriggeredDialogs( page, url, { skip: OUTSIDE_CHROME } ) ) ).states;
+			states = ( await withReadOnlyProbes( page, () => captureTriggeredDialogs( page, url, { launcherSkip: OUTSIDE_CHROME } ) ) ).states;
 			states.push( ...await withReadOnlyProbes( page, () => captureSelectableSetStates( page, { skip: OUTSIDE_CHROME } ) ) );
 		} finally {
 			await release();

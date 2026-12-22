@@ -7,9 +7,10 @@ import { NODE_ID_ATTRIBUTE, type BoxTree } from './screenshot/box-tree.js';
 import { scriptlessHash } from './screenshot/scriptless-hash.js';
 import { resolvePage } from './site-includes.js';
 import { rewriteCssUrlReferences } from './css-url-escapes.js';
+import { RESPONSIVE_PROJECTION_CLASS_PREFIX } from './viewport-correspondence.js';
 import type { WebsiteInventory } from './website-inventory.js';
 import { BOX_TREE_SCHEMA, EXPORT_BOX_TREE_SCHEMA } from './diagnostics/schemas.js';
-import { addRuleMatchViewport, graftRuleMatches, projectRuleMatches, ruleMatchViewport } from './screenshot/rule-matches.js';
+import { addRuleMatchViewport, graftRuleMatches, projectRuleMatches, ruleMatchViewport, type RuleMatchTable } from './screenshot/rule-matches.js';
 
 const ALTERNATE_DEVICE_DOCUMENTS = ['mobile', 'middle', 'tablet'].map(profile => ({
 	profile,
@@ -153,6 +154,45 @@ export function localizeBoxTreeUrls<T extends BoxTree>(tree: T, documentUrl: str
 const sha256 = (bytes: Buffer | string): string => createHash('sha256').update(bytes).digest('hex');
 
 /**
+ * Collapsing width layouts into one document renames a class that means a
+ * different rule at each width (`.c12` becomes `…-class-<hash>`), and the
+ * capture's matches predate the rename. Drop a match the published element no
+ * longer makes because it, or an ancestor the selector may name, had a class of
+ * the selector renamed. Every other match stands: the capture browser saw it.
+ */
+function withoutRenamedMatches(table: RuleMatchTable, $: cheerio.CheerioAPI): RuleMatchTable {
+	const alias = new RegExp(`^${RESPONSIVE_PROJECTION_CLASS_PREFIX}(?:desktop-)?class-([0-9a-f]{12})(?:-\\d+)?$`);
+	const elements = new Map($(`[${NODE_ID_ATTRIBUTE}]`).toArray().map(element => [$(element).attr(NODE_ID_ATTRIBUTE)!, element]));
+	const renamedOf = new Map<unknown, Set<string>>();
+	const renamed = (element: Element): Set<string> => {
+		let found = renamedOf.get(element);
+		if (!found) {
+			const own = ($(element).attr('class') ?? '').split(/\s+/).flatMap(token => alias.exec(token)?.[1] ?? []);
+			const inherited = element.parent && element.parent.type !== 'root' ? renamed(element.parent as Element) : new Set<string>();
+			renamedOf.set(element, found = own.length ? new Set([...inherited, ...own]) : inherited);
+		}
+		return found;
+	};
+	if (![...elements.values()].some(element => renamed(element).size)) return table;
+	const hashes = new Map<string, string[]>();
+	const classHashes = (selector: string): string[] => {
+		let found = hashes.get(selector);
+		if (!found) hashes.set(selector, found = [...selector.matchAll(/\.((?:\\.|[\w-]|[^\x00-\x7f])+)/g)].map(match => sha256(match[1].replace(/\\(.)/g, '$1')).slice(0, 12)));
+		return found;
+	};
+	const stands = (id: string, selector: string): boolean => {
+		const element = elements.get(id);
+		if (!element || !classHashes(selector).some(hash => renamed(element).has(hash))) return true;
+		try { return $(element).is(selector); } catch { return false; }
+	};
+	return { ...table, viewports: Object.fromEntries(Object.entries(table.viewports).map(([name, rules]) => [name,
+		rules.map((matches, rule) => matches && matches.map((ids, position) => {
+			const { text, matched_as } = table.rules[rule].selectors[position];
+			return ids.filter(id => stands(id, matched_as ?? text));
+		}))])) };
+}
+
+/**
  * Project captured observations onto the include-resolved document. An element is
  * observed only when its node ID occurs exactly once there, was captured for this
  * route and carries an observation for every declared viewport; duplicated, foreign,
@@ -187,7 +227,7 @@ export function projectExportBoxTree(html: string, source: BoxTree, sourcePath: 
 			parent = parent.parent;
 		}
 	}
-	const rule_matches = source.rule_matches && projectRuleMatches(source.rule_matches, new Set(Object.keys(nodes)), declared);
+	const rule_matches = source.rule_matches && withoutRenamedMatches(projectRuleMatches(source.rule_matches, new Set(Object.keys(nodes)), declared), $);
 	return { schema: source.schema, viewports: source.viewports, source_path: sourcePath,
 		source_hash: sha256(bytes), scriptless_source_hash: scriptlessHash(bytes), ...(Object.keys(includes).length ? { includes } : {}), nodes,
 		...(rule_matches && declared.every(viewport => Object.hasOwn(rule_matches.viewports, viewport)) ? { rule_matches } : {}) };
