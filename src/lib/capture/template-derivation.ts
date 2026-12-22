@@ -6,8 +6,8 @@
  * (`templateClusters`), bounded by TEMPLATE_CLUSTER_LIMITS, and recorded in
  * `template-clusters.json` next to `website/`. Derived entries become
  * ordinary manifest entries before export, so export needs no second input
- * kind. HTTP fallback skips proven aliases. Those whose targets are held
- * after fallback join the route plan before export.
+ * kind. HTTP fallback skips aliases of already held pages. Remaining aliases
+ * are resolved against successful acquisitions before export.
  * Any failure degrades to the pre-derivation state: the member keeps
  * its budget or template-sampling omission diagnostic.
  *

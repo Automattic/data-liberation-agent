@@ -382,12 +382,13 @@ describe( 'post-capture linked route derivation', () => {
 		const parent = join( process.cwd(), '.tmp-test' );
 		mkdirSync( parent, { recursive: true } );
 		const outputDir = mkdtempSync( join( parent, 'late-alias-' ) );
-		const html = '<main><a href="/?view=list">List</a><a href="/later">Later</a><a href="/later?view=list">Later list</a><a href="/other">Other</a><a href="/other?view=list">Other list</a></main>';
+		const html = '<main><a href="/?view=list">List</a><a href="/later">Later</a><a href="/later?view=list">Later list</a><a href="/other">Other</a><a href="/other?view=list">Other list</a><a href="/gone">Gone</a><a href="/gone?view=list">Working list</a></main>';
 		const requests: string[] = [];
 		const server = createServer( ( req, res ) => {
 			requests.push( req.url! );
 			res.setHeader( 'content-type', 'text/html' );
 			const { pathname, search } = new URL( req.url!, 'http://localhost' );
+			if ( req.url === '/gone' ) res.statusCode = 404;
 			const canonical = search ? `<link rel="canonical" href="${ pathname }">` : '';
 			res.end( canonical + ( pathname === '/other' || pathname === '/later' ? '<aside>Other</aside>' : html ) );
 		} );
@@ -408,7 +409,9 @@ describe( 'post-capture linked route derivation', () => {
 					inventoryUrls: urls, prunedInventoryUrls: urls, aliases: [], contentEntries: [], diagnostics: [],
 				}, governors );
 				const later = origin + '/later';
-				for ( const url of [ sourceUrl + '?view=list', later ] ) {
+				const gone = origin + '/gone';
+				const working = gone + '?view=list';
+				for ( const url of [ sourceUrl + '?view=list', later, gone, working ] ) {
 					plan.discoveryDiagnostics.push( { code: 'route_omitted_by_template_sampling', url, reason: 'sampled out' } );
 				}
 				mkdirSync( join( outputDir, 'screenshots' ) );
@@ -418,11 +421,11 @@ describe( 'post-capture linked route derivation', () => {
 				const result = await deriveTemplateRoutes( config.derivation, source, plan, {
 					screenshotResult: { urls }, derivationContract: {},
 				}, governors, Date.now() );
-				expect( result.budgetHttp.acquired ).toEqual( [ later ] );
+				expect( result.budgetHttp.acquired ).toEqual( [ later, working ] );
 				expect( requests.filter( path => path === '/?view=list' ) ).toHaveLength( 1 );
 				expect( plan.aliases ).toEqual( [ sourceUrl, later ].map( canonicalUrl => ( { url: canonicalUrl + '?view=list', canonicalUrl } ) ) );
 				expect( plan.discoveryDiagnostics.filter( row => row.code === 'route_alias_canonical' ).map( row => row.url ) ).toEqual( plan.aliases.map( alias => alias.url ) );
-				expect( result.derived?.diagnostics.filter( row => row.code === 'route_omitted_by_budget' ).map( row => row.url ) ).toEqual( [ origin + '/other', origin + '/other?view=list' ] );
+				expect( result.derived?.diagnostics.filter( row => row.code === 'route_omitted_by_budget' ).map( row => row.url ) ).toEqual( [ origin + '/other', origin + '/other?view=list', gone ] );
 			} );
 		} finally {
 			server.closeAllConnections();

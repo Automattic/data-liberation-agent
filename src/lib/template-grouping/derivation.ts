@@ -729,7 +729,13 @@ export async function deriveTemplateClusterMembers( input: {
 		const fallbackQueue = new ManifestQueue( manifestPath );
 		await fallbackQueue.init();
 		try {
-			const fallback = input.acquireRemaining ? await input.acquireRemaining( escalations, lateSampled, new Set( frontierAliases.keys() ) ) : await acquireEscalatedMembers( {
+			// A canonical target queued for this same HTTP pass can still fail.
+			// Only skip a fallback request when its destination is already held.
+			const heldAliases = new Set< string >();
+			for ( const [ identity, alias ] of frontierAliases ) {
+				if ( isCaptured( alias.canonicalUrl ) ) heldAliases.add( identity );
+			}
+			const fallback = input.acquireRemaining ? await input.acquireRemaining( escalations, lateSampled, heldAliases ) : await acquireEscalatedMembers( {
 				outputDir: input.outputDir, sourceUrl: input.sourceUrl, routeScope: input.routeScope, profile: input.acquisition,
 				governors: input.governors, members: escalations, queue: fallbackQueue, maxTotalBytes: input.maxTotalBytes,
 				runtimeRenderBudgetMs: input.runtimeRenderBudgetMs ?? runtimeRenderBudgetMs( input.timeBudgetMs ),
