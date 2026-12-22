@@ -215,13 +215,14 @@ export interface FluidLearningResult {
  * The mobile widths matter: a source that obeys one rule above its mobile
  * breakpoint and another below it (container share changes, different clamp)
  * is unmodelled — or worse, mis-modelled — when every sample sits above the
- * switch. The dense 767–801 run locates a narrow tablet transition.
+ * switch. Between large phones and 600, 500 keeps a changing page from
+ * following its phone line across nearly two hundred unobserved pixels. The dense 767–801 run locates a narrow tablet transition.
  *
  * This is the resolution the default sweep can reach, not what it samples:
  * see COARSE_SWEEP_WIDTHS and refinementWidths. */
 // Desktop scale regimes can drop below the reference before returning to
 // identity (rather than simply clamping). Keep samples inside that regime.
-export const DEFAULT_SWEEP_WIDTHS = [ 320, 360, 390, 414, 600, 767, 768, 769, 775, 783, 791, 799, 800, 801, 900, 1024, 1200, 1280, 1366, 1440, 1536, 1840, 1920 ];
+export const DEFAULT_SWEEP_WIDTHS = [ 320, 360, 390, 414, 500, 600, 767, 768, 769, 775, 783, 791, 799, 800, 801, 900, 1024, 1200, 1280, 1366, 1440, 1536, 1840, 1920 ];
 
 /**
  * Widths every varying default sweep samples; the ladder refines between them.
