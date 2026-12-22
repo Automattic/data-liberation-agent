@@ -16,7 +16,7 @@ export interface CapturedComponent {
 	initial: string;
 	/** Tabs without `aria-controls`: initial region, either re-rendered or hidden on activation. */
 	panel?: string;
-	/** Both panes already exist and exchange the hidden attribute. */
+	/** The panes already exist and exchange the hidden attribute. */
 	existingPanels?: boolean;
 	states: Array<{ id: string; html: string; evidence?: CapturedDialogInteraction }>;
 	transitions: Array<{ from: string; to: string; trigger: { selector: string; action: 'click' | 'keyboard' | 'swipe' } }>;
@@ -90,7 +90,7 @@ const siblingPanel = ({ selector, panel, before, initial, state, index }: { sele
 		}
 		return clone.outerHTML;
 	};
-	if (!panel && !before) return { regions: regions.map(region => region.outerHTML) };
+	if (!before && !panel) return { regions: regions.map(region => region.outerHTML) };
 	const changed = panel ? -1 : regions.findIndex((region, position) => {
 		const previous = document.createElement('template');
 		previous.innerHTML = before![position] ?? '';
@@ -111,9 +111,9 @@ const siblingPanel = ({ selector, panel, before, initial, state, index }: { sele
 	if (!panel) previous.innerHTML = before![changed]!;
 	const tabs = root.querySelectorAll('[role="tab"]');
 	const selected = tabs[Number(state.slice(4))];
-	if (before && tabs.length === 2 && selected?.getAttribute('aria-selected') === 'true' && !root.querySelector('[role="tab"][aria-controls]')) {
+	if (before && selected?.getAttribute('aria-selected') === 'true' && !root.querySelector('[role="tab"][aria-controls]')) {
 		const swapped = regions.filter((element, position) => {
-			if (element.parentElement !== root.parentElement || !element.id) return false;
+			if (!element.id) return false;
 			const template = document.createElement('template');
 			template.innerHTML = before[position] ?? '';
 			const prior = template.content.firstElementChild;
@@ -122,15 +122,16 @@ const siblingPanel = ({ selector, panel, before, initial, state, index }: { sele
 		});
 		const outgoing = swapped.find(element => element.hasAttribute('hidden'));
 		const incoming = swapped.find(element => !element.hasAttribute('hidden'));
-		if (swapped.length === 2 && outgoing && incoming) {
+		if (swapped.length === 2 && outgoing && incoming && outgoing.parentElement === incoming.parentElement && (!panel || outgoing.parentElement === region.parentElement)) {
 			previous.innerHTML = before[regions.indexOf(outgoing)]!;
 			return {
-				panel: path(outgoing), existingPanels: true,
+				panel: panel ?? path(outgoing), existingPanels: true,
 				html: asPanel(incoming, state, incoming.id),
-				initialHtml: asPanel(previous.content.firstElementChild!, initial, outgoing.id),
+				initialHtml: panel ? undefined : asPanel(previous.content.firstElementChild!, initial, outgoing.id),
 			};
 		}
 	}
+	if (panel && before) return null;
 	return { panel: panel ?? path(region), html: asPanel(region, state), ...(previous.content.firstElementChild ? { initialHtml: asPanel(previous.content.firstElementChild, initial) } : {}) };
 };
 
@@ -202,7 +203,8 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 			if (component.kind === 'tabs' && control.state === current) continue;
 			try {
 				const probe = { selector: component.selector, panel: component.panel, initial: component.initial, state: control.state, index };
-				const regions = component.kind === 'tabs' && !component.panel && current === component.initial && !await page.locator(control.selector).getAttribute('aria-controls') ? await page.evaluate(siblingPanel, probe) : null;
+				const compareSiblings = component.existingPanels || (component.kind === 'tabs' && !component.panel && current === component.initial && !await page.locator(control.selector).getAttribute('aria-controls'));
+				const regions = compareSiblings ? await page.evaluate(siblingPanel, { ...probe, panel: undefined }) : null;
 				const unbound = regions && 'regions' in regions ? regions.regions : undefined;
 				await activateTrigger(page, control.selector);
 				await page.waitForTimeout(150);
