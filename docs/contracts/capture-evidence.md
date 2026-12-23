@@ -21,6 +21,7 @@ Classes use the attribute prefix on purpose. Blocks Engine treats `blocks-engine
 - `CAPTURE_EVIDENCE_PREFIX`, `CAPTURE_EVIDENCE_ID_SUFFIX` and `CAPTURE_SCHEMA_NAMESPACE`.
 - `CAPTURE_EVIDENCE_NAMES`: every name, grouped by family and marked attribute, class, id or token.
 - `CAPTURE_EVIDENCE_FAMILIES`: the names whose tail is generated.
+- `STATE_BOX_TREE_NAMES`: the names that bind an opened state's box-tree evidence (below).
 - `CAPTURE_SCHEMAS`: every sidecar schema.
 - `CAPTURE_RUNTIME_SHA256`: the runtime digests below.
 
@@ -103,6 +104,40 @@ claim of complete coverage. A menu, dialog or listbox whose trigger was activate
 opened nothing has `status: partial` and a `reason`, and `component_partial_count`
 includes it. Probe-specific replay evidence belongs to a component
 state, not a second exported trigger inventory.
+
+### Box-tree evidence of an opened state
+
+When an interaction opens a panel (dialog, menu, disclosure, or a dialog already
+open on load), capture records the panel's boxes and used styles in the same page
+task that takes its markup. The evidence ships in `interaction-states.json`. All
+of it is additive and optional; the report schema stays v3.
+
+- **Where.** A component state with evidence carries `boxTree: { "ref": "sha256:<hash>" }`,
+  a key of the report's top-level `stateBoxTrees`. Resolve `sharedComponents` first;
+  the reference is the same on every page. Identical evidence is stored once.
+- **Value.** A `stateBoxTrees` entry has the shape of an exported page sidecar,
+  `blocks-engine/box-tree/v3`: `viewports` (name to `{width, height}`), a `styles` table,
+  and `nodes` by id, each with `children` and per-viewport border box and `used_styles`
+  index. The ref is the SHA-256 of the entry's compact JSON. `source_path` is
+  `interaction-states.json`, because the document is a string inside that file. Entries
+  carry no author-rule matches.
+- **What it describes.** The state's `evidence.dialog.html`, or the state's own `html`
+  when it has no `evidence.dialog` (a panel open on load). A disclosure's state `html`
+  is its trigger followed by the same stamped panel markup.
+- **Binding.** `source_hash` is the SHA-256 of that exact markup string as parsed from
+  the report, `data-blocks-engine-node-id` attributes included; `scriptless_source_hash`
+  is the page sidecars' scriptless digest of it. Ignore the entry when neither matches.
+- **Node ids.** `state-<hash>:n<index>`, in document order, derived from the state's markup
+  and observations. They never equal a page document's id (`n<number>`, optionally behind a
+  device name) or another state's.
+- **Viewports.** One entry per capture viewport whose pass opened the panel with the same
+  markup. A viewport whose panel had different markup is absent, not approximated.
+
+Replay markup inside the exported pages (`dialog-panel-state` and wired panels) is not
+stamped, so page sidecars are unaffected. A state without `boxTree` has unstamped markup
+and no evidence. Evidence that is not proven, or that would take the report past the
+10 MiB per-file limit (largest left out first), is reported as
+`interaction_box_tree_unproven`; the state itself still ships.
 
 The settled, cleaned route document is snapshotted before component exploration.
 Only learned geometry and capture annotations may be projected back onto that

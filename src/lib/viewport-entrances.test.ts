@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Page } from 'playwright';
@@ -282,7 +282,10 @@ addEventListener('scroll', update, { passive: true }); update();
 			portable( 'script[data-blocks-engine-capture-viewport-entrances]' ).remove();
 			writeFileSync( portablePath, portable.html() );
 			reference.finalize( receipt );
-			const unproven = await checkFidelity( options );
+			const sourceObservations = join( directory, 'source-observations' );
+			const unproven = await checkFidelity( { ...options, sourceObservations } );
+			// An unready source is rendered again next time: nothing is stored.
+			expect( existsSync( sourceObservations ) ).toBe( false );
 			expect( unproven.status ).toBe( 'unproven' );
 			expect( unproven.pending ).toEqual( [ expect.objectContaining( {
 				affectedViewports: [ 768, 1440 ],

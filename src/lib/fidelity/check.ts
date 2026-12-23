@@ -40,6 +40,7 @@ import { validateMotionContract, verifyCandidateMotion, type MotionContract, typ
 import { probeDialogs } from './dialog-probe.js';
 import { collectDocumentFacts, collectPageFacts, followFragments, hashImageSources } from './page-facts.js';
 import { completeMeasurement, decidePageFacts, imageHashSources, MAX_FRAGMENT_CLICKS, observedImages, unresolvedFragments } from './measure-decisions.js';
+import { openSourceObservations, type SourceObservations } from './source-observations.js';
 import { checkInternalRoute, InternalRouteChecks, type InternalRouteOutcome } from './internal-route.js';
 import { attributedPixelRegionFailures, writePixelEvidence } from './evidence.js';
 import { captureFullPageScreenshot, captureViewportScreenshot } from './viewport-screenshot.js';
@@ -152,6 +153,12 @@ export interface FidelityCheckOptions {
 	 * candidate cannot serve at `candidateUrl` + route. Unmapped routes keep that default.
 	 */
 	candidateRoutes?: Record< string, string >;
+	/**
+	 * Directory of source observations shared by materialization comparisons of the
+	 * same frozen capture. A stored cell is reused instead of rendering the
+	 * portable capture; a missing one is rendered and stored. See `source-observations.ts`.
+	 */
+	sourceObservations?: string;
 	/** Explicit observable source/candidate interactions; never changes the static capture's diagnosis. */
 	motionContract?: MotionContract;
 }
@@ -649,6 +656,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 	if ( options.profiles && ( ! options.profiles.length || options.profiles.some( profile => ! /^[a-z][a-z0-9-]*$/.test( profile ) ) ) ) throw new Error( 'profiles requires valid source document identities' );
 	if ( stage === 'drift' && options.profiles ) throw new Error( 'Named source profile replay requires frozen evidence' );
 	if ( ! [ 'capture', 'materialization', 'drift' ].includes( stage ) ) throw new Error( 'Unknown fidelity stage' );
+	if ( options.sourceObservations && stage !== 'materialization' ) throw new Error( 'sourceObservations requires a materialization comparison (candidateUrl)' );
 	if ( stage !== 'drift' ) return checkFrozenFidelity( options, stage );
 	const log = options.log ?? ( () => {} );
 	const { websiteDir, receiptPath } = resolveCheckDirectory( options.directory );
@@ -1146,10 +1154,12 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	// Cache the promise before yielding: parallel cells must not launch competing
 	// servers/browsers. Keep startup lazy so wholly unproven scope needs neither.
 	let resources: Promise<void> | undefined;
+	let observations: SourceObservations | undefined;
 	const routeChecks = new InternalRouteChecks();
 	const startResources = () => resources ??= ( async () => {
 		server = await startStaticServer( websiteDir );
 		browser = await launchChromium();
+		if ( options.sourceObservations ) observations = await openSourceObservations( options.sourceObservations, { websiteDir, serverUrl: server.url, browserVersion: browser.version(), log: options.log } );
 	} )();
 	// Keep legacy evidence paths, including their last-writer semantics. Duplicate
 	// caller selections or slug aliases are not independent evidence writers.
@@ -1175,26 +1185,33 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 				await startResources();
 				const entry = entries[ 0 ]!;
 				if ( typeof entry.browserProfile?.isMobile !== 'boolean' || typeof entry.browserProfile?.hasTouch !== 'boolean' ) throw new Error( 'Source browser profile unproven' );
-				const page = await browser!.newPage( {
+				const contextOptions = {
 					...replayBrowserIdentity( entry.context ?? {} ),
 					viewport: { width: viewport, height: entry.viewportHeight },
 					deviceScaleFactor: entry.deviceScaleFactor ?? 1,
 					...( entry.userAgent ? { userAgent: entry.userAgent } : {} ),
 					isMobile: entry.browserProfile.isMobile,
 					hasTouch: entry.browserProfile.hasTouch,
-					serviceWorkers: 'block',
-				} );
+					serviceWorkers: 'block' as const,
+				};
+				const openPage = async (): Promise<Page> => {
+					const page = await browser!.newPage( contextOptions );
+					try {
+						await page.addInitScript( observeViewportEntrances );
+						await page.addInitScript( observeMotionHold );
+						// Portable replay cannot reach the origin, including redirects and media requests.
+						await page.context().route( '**/*', async request => {
+							const origin = new URL( request.request().url() ).origin;
+							if ( origin === new URL( server!.url ).origin || ( stage === 'materialization' && origin !== new URL( manifest!.sourceUrl ).origin ) ) await request.continue();
+							else await request.abort();
+						} );
+						return page;
+					} catch ( error ) { await page.context().close(); throw error; }
+				};
+				const page = await openPage();
 				try {
-					await page.addInitScript( observeViewportEntrances );
-					await page.addInitScript( observeMotionHold );
-					// Portable replay cannot reach the origin, including redirects and media requests.
 					const local = `${ server!.url }${ route }`;
 					const candidate = stage === 'materialization' ? candidateRoutes.get( route ) ?? `${ candidateBase( options.candidateUrl! ) }${ route }` : local;
-					await page.context().route( '**/*', async request => {
-						const origin = new URL( request.request().url() ).origin;
-						if ( origin === new URL( server!.url ).origin || ( stage === 'materialization' && origin !== new URL( manifest!.sourceUrl ).origin ) ) await request.continue();
-						else await request.abort();
-					} );
 					let source = frozen.observation;
 					const sourcePng = frozen.fullPagePng ?? frozen.png;
 					const deviceSelected = receipt.routes?.some( row => row.url === sources.get( route ) && row.documentSelection?.kind === 'device' );
@@ -1208,17 +1225,30 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					const capturedDocument = cheerio.load( readFileSync( resolve( websiteDir, capturedPath ), 'utf8' ) );
 					const runtimeEmoji = declaredRuntimeEmoji( capturedDocument( 'html' ).attr( 'data-blocks-engine-capture-runtime-emoji' ) );
 					let sourceViewport = entry.viewportMeta ?? sourceDocument?.( 'meta[name="viewport"]' ).attr( 'content' );
-					const readViewport = () => page.evaluate( () => document.querySelector( 'meta[name="viewport"]' )?.getAttribute( 'content' ) ?? undefined );
+					const readViewport = ( target = page ) => target.evaluate( () => document.querySelector( 'meta[name="viewport"]' )?.getAttribute( 'content' ) ?? undefined );
+					const settleMs = options.settleMs ?? 800;
 					const excludedMotion = ( entry.readiness.diagnostics ?? [] ).filter( diagnostic => diagnostic.startsWith( 'source perpetual motion excluded: ' ) ).map( diagnostic => diagnostic.slice( 'source perpetual motion excluded: '.length ) );
-					const measure = async ( url: string ): Promise<LayoutObservation> => {
-						return observePage( page, url, viewport, options.settleMs ?? 800, new URL( url ).origin, undefined, undefined, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay', routeChecks: { checks: routeChecks, identity: JSON.stringify( [ entry.context, entry.userAgent, entry.browserProfile ] ) } } );
+					const measure = async ( url: string, target = page ): Promise<LayoutObservation> => {
+						return observePage( target, url, viewport, settleMs, new URL( url ).origin, undefined, undefined, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay', routeChecks: { checks: routeChecks, identity: JSON.stringify( [ entry.context, entry.userAgent, entry.browserProfile ] ) } } );
 					};
 					if ( stage === 'materialization' ) {
-						source = await measure( local );
+						const cellKey = observations?.key( { route, sourceUrl: entry.sourceUrl, profile: entry.profile ?? entry.device, state, viewport, contextOptions, settleMs, runtimeEmoji } );
+						const stored = cellKey && observations!.read( cellKey );
+						if ( stored ) ( { source, sourceViewport } = stored );
+						else {
+							// The candidate is measured in a page that never loaded the source, so
+							// a cell that stores its source and one that reuses it measure alike:
+							// cookies, storage and unload requests of the source stay behind.
+							const sourcePage = cellKey ? await openPage() : page;
+							try {
+								source = await measure( local, sourcePage );
+								if ( ! source.entranceUnrevealed?.length ) sourceViewport = await readViewport( sourcePage );
+							} finally { if ( sourcePage !== page ) await sourcePage.context().close(); }
+							if ( cellKey ) observations!.write( cellKey, { source, sourceViewport } );
+						}
 						// The frozen replay is the source here. If it left an entrance in its
 						// pending pose, the copy would be scored against content no visitor sees.
 						if ( source.entranceUnrevealed?.length ) return { entranceLosses: source.entranceUnrevealed };
-						sourceViewport = await readViewport();
 					}
 					const liberated = await measure( candidate );
 					if ( ambiguousRenderedImages( imageGeometry( source, liberated ).images, imageGeometry( liberated, source ).images ).length ) throw new Error( 'Repeated image correspondence ambiguous: structural role/state does not uniquely identify occurrences' );
@@ -1284,6 +1314,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 			}
 		}
 	} finally { try { await browser?.close(); } finally { await server?.close(); } }
+	observations?.summarize();
 	if ( ! routes.length || ! widths.length || ! states.length ) pending.push( { stage, route: '/', viewport: 0, state: 'baseline', reason: 'Empty required scope' } );
 	const summary = scoreReport( scores );
 	const pass = summary.pass && selfConsistency.pass && pending.length === 0;

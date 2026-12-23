@@ -18,6 +18,7 @@ import { incompleteDeviceDocument } from '../responsive-assembly.js';
 import { forbiddenDocumentStatus, isAbsentDocumentError, isSourceCaptureUrl } from './absent-document.js';
 import { sendLog } from './capture-log.js';
 import type { CaptureRun } from './capture-run.js';
+import { storePanelBoxTrees } from './panel-box-trees.js';
 import { mergeInteractionReports } from './interaction-report-merge.js';
 import type { FailureEntry, ManifestEntry, ProfileDiagnostic } from './manifest-queue.js';
 import { routePhaseBreakdown } from './phase-ledger.js';
@@ -266,6 +267,7 @@ function joinPhoneOnlyStates( run: CaptureRun, route: RouteCapture ): void {
 	const { entry } = route;
 	const { phoneInteractions } = run.site;
 	if ( phoneInteractions && route.device.decision?.mode !== 'dual' && entry.html && ! entry.redirectedTo && documentRequestUrl( route.claim.url ) === documentRequestUrl( phoneInteractions.url ) ) {
+		storePanelBoxTrees( run.config.run.outputDir, phoneInteractions.report, run.profiles.viewports );
 		entry.interactions = mergeInteractionReports( entry.interactions, phoneInteractions.report );
 		run.site.phoneInteractions = undefined;
 	}
