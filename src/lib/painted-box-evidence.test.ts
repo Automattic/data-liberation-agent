@@ -40,7 +40,7 @@ describe( 'a measured, painted background layer', () => {
 	const page = '<!doctype html><html><head><title>News</title><style>#SITE_FOOTER{--bg-overlay-color:rgb(0, 158, 160)}.underlay{background-color:var(--bg-overlay-color)}</style></head><body>' +
 		`<header id="SITE_HEADER">${ layer( 'SITE_HEADER', [ 'n1', 'n2', 'n3' ] ) }<a href="/">Home</a></header>` +
 		'<main><h1>News</h1><p>Latest stories.</p></main>' +
-		`<footer id="SITE_FOOTER">${ layer( 'SITE_FOOTER', [ 'n4', 'n5', 'n6' ] ) }<p>Join the reader list!</p></footer>` +
+		`<div id="SITE_FOOTER">${ layer( 'SITE_FOOTER', [ 'n4', 'n5', 'n6' ] ) }<p>Join the reader list!</p></div>` +
 		'</body></html>';
 	// As the box tree records it: the underlay paints teal, its wrappers do not.
 	const boxTree = ( html: string, hash = createHash( 'sha256' ).update( html ).digest( 'hex' ) ) => ( {
