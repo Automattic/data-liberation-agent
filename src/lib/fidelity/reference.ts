@@ -14,7 +14,7 @@ import { cleanupPolicy, cleanupPolicyForResponse, readSourceCleanup, type Cleanu
 import type { LayoutObservation } from './score.js';
 import { isRouteDrift, navigationDocumentUrl, matchClientErrorShell } from '../screenshot/document-integrity.js';
 import { applyCaptureRemovals } from '../screenshot/apply-removals.js';
-import { installImageReachability, observePageTraffic, settleDocument, waitForImages, type TelemetryRequest } from '../screenshot/page-helpers.js';
+import { installImageReachability, observePageTraffic, settleDocument, waitForFonts, waitForImages, type TelemetryRequest } from '../screenshot/page-helpers.js';
 import { closeOpenedFixedSurfaces, INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, reopenFixedSurfaces } from '../screenshot/initial-document.js';
 import { observeViewportWork } from '../screenshot/viewport-work.js';
 import { shareResourceReplay } from '../screenshot/resource-capture.js';
@@ -44,6 +44,12 @@ const STYLESHEET_READY_TIMEOUT_MS = 15_000;
 const SOURCE_STYLESHEETS_UNAPPLIED = 'source stylesheets pending or failed';
 /** Fresh attempts a cell gets after its frozen render lost a linked stylesheet. */
 const STYLESHEET_CELL_RETRIES = 2;
+/** Upper bound for faces painted text uses to finish loading; loaded or failed faces end the wait at once. */
+const FONT_READY_TIMEOUT_MS = 10_000;
+/** Readiness reason for a cell whose painted text is missing a web font the source can serve. */
+const SOURCE_FONTS_UNREADY = 'source fonts pending or failed';
+/** Fresh attempts a cell gets when a face its text uses did not load. */
+const FONT_CELL_RETRIES = 2;
 const REFERENCE_BUDGET_EXCEEDED = 'reference observation exceeded its budget';
 const SOURCE_MOTION_DISAGREES = 'source motion disagrees with capture';
 /** A reference cell whose navigation the source's security service refused; diagnostics.json names it. */
@@ -108,55 +114,79 @@ async function watchBlockedResources( page: Page, broken: Map<string, SourceBrok
 	return () => { session.detach().catch( () => {} ); };
 }
 
+/** A painted face that did not load. `key` names its declaration (stylesheet and descriptors), whatever file it points at. */
+interface FailedFace { key?: string; label: string; urls: string[]; broken: boolean }
+interface FontLimits { settled: boolean; broken: SourceBrokenFont[]; failed: FailedFace[]; loaded: string[]; unattributed: boolean; unreadable: string[] }
+
 /**
  * In-page: whether every unloaded run's stack is settled only by source-broken
  * faces, i.e. `error` faces whose every url() source settled as a non-retryable
  * 4xx or a CORS-blocked body. Loading, timed-out, network- or 5xx-failed faces
  * leave the run unready. A cross-origin sheet's rules are unreadable in the
  * page; `sheets` carries the text the browser received for it, by href.
- * `unreadable` lists such sheets that had no text.
+ * `unreadable` lists such sheets that had no text, and `unattributed` says a
+ * requested face matched no readable rule. `loaded` names the declarations
+ * whose face loaded: evidence for the capture's other cells. A face no text
+ * uses stays `unloaded` and is never considered.
  */
-function sourceFontLimits( { families, broken, sheets }: { families: string[]; broken: SourceBrokenFont[]; sheets: Record<string, { text: string; base: string }> } ): { settled: boolean; broken: SourceBrokenFont[]; unreadable: string[] } {
+function sourceFontLimits( { families, broken, sheets }: { families: string[]; broken: SourceBrokenFont[]; sheets: Record<string, { text: string; base: string }> } ): FontLimits {
 	const statuses = new Map( broken.map( font => [ font.url, font ] ) );
 	const unquote = ( family: string ) => family.trim().replace( /^(["'])(.*)\1$/s, '$2' ).replace( /\\(.)/g, '$1' );
-	const brokenFaces: Array<{ family: string; weight: string; style: string; stretch: string; unicodeRange: string; urls: string[] }> = [];
-	const visit = ( rules: CSSRuleList, base: string ) => {
-		for ( const rule of rules ) {
+	const describe = ( face: FontFace ) => JSON.stringify( [ unquote( face.family ), face.weight, face.style, face.stretch, face.unicodeRange ] );
+	const requested = [ ...document.fonts ].filter( face => face.status !== 'unloaded' );
+	const requestedFamilies = new Set( requested.map( face => unquote( face.family ) ) );
+	const rules = new Map<string, Array<{ key: string; urls: string[] }>>();
+	const visit = ( list: CSSRuleList, base: string, sheet: string ) => {
+		for ( const rule of list ) {
 			if ( rule instanceof CSSFontFaceRule ) {
+				const family = rule.style.getPropertyValue( 'font-family' );
+				if ( ! requestedFamilies.has( unquote( family ) ) ) continue;
 				const urls = [ ...rule.style.getPropertyValue( 'src' ).matchAll( /url\(\s*(["']?)(.*?)\1\s*\)/g ) ].map( match => { try { return new URL( match[ 2 ], base ).href; } catch { return ''; } } );
-				if ( ! urls.length || ! urls.every( url => statuses.has( url ) ) ) continue;
 				// Normalize descriptors exactly as the browser serializes its faces.
 				try {
 					const descriptor = ( name: string ) => rule.style.getPropertyValue( name ) || undefined;
-					const probe = new FontFace( 'probe', 'local("probe")', { weight: descriptor( 'font-weight' ), style: descriptor( 'font-style' ), stretch: descriptor( 'font-stretch' ), unicodeRange: descriptor( 'unicode-range' ) } );
-					brokenFaces.push( { family: unquote( rule.style.getPropertyValue( 'font-family' ) ), weight: probe.weight, style: probe.style, stretch: probe.stretch, unicodeRange: probe.unicodeRange, urls } );
+					const description = describe( new FontFace( family, 'local("probe")', { weight: descriptor( 'font-weight' ), style: descriptor( 'font-style' ), stretch: descriptor( 'font-stretch' ), unicodeRange: descriptor( 'unicode-range' ) } ) );
+					rules.set( description, [ ...rules.get( description ) ?? [], { key: `${ sheet } ${ description }`, urls } ] );
 				} catch { /* An invalid descriptor names no face. */ }
-			} else if ( 'cssRules' in rule ) visit( ( rule as CSSGroupingRule ).cssRules, base );
+			} else if ( 'cssRules' in rule ) visit( ( rule as CSSGroupingRule ).cssRules, base, sheet );
 		}
 	};
 	const unreadable: string[] = [];
-	for ( const sheet of document.styleSheets ) {
-		try { visit( sheet.cssRules, sheet.href ?? document.baseURI ); } catch {
+	if ( requested.length ) for ( const sheet of document.styleSheets ) {
+		const name = sheet.href ?? document.URL;
+		try { visit( sheet.cssRules, sheet.href ?? document.baseURI, name ); } catch {
 			// Parsed apart from the document, so its faces join no font set.
 			const source = sheet.href ? sheets[ sheet.href ] : undefined;
 			if ( ! source ) { if ( sheet.href ) unreadable.push( sheet.href ); continue; }
 			const copy = new CSSStyleSheet();
-			try { copy.replaceSync( source.text ); visit( copy.cssRules, source.base ); } catch { /* Unparsable text proves nothing. */ }
+			try { copy.replaceSync( source.text ); visit( copy.cssRules, source.base, name ); } catch { /* Unparsable text proves nothing. */ }
 		}
 	}
-	const brokenFace = ( face: FontFace ) => face.status === 'error' && brokenFaces.find( rule => rule.family === unquote( face.family ) && rule.weight === face.weight && rule.style === face.style && rule.stretch === face.stretch && rule.unicodeRange === face.unicodeRange );
+	const rulesOf = ( face: FontFace ) => rules.get( describe( face ) ) ?? [];
+	const brokenRule = ( face: FontFace ) => face.status === 'error' ? rulesOf( face ).find( rule => rule.urls.length && rule.urls.every( url => statuses.has( url ) ) ) : undefined;
 	const used = new Map<string, SourceBrokenFont>();
-	const settled = families.every( fontFamily => {
+	const failed = new Map<FontFace, FailedFace>();
+	let settled = true;
+	for ( const fontFamily of families ) {
 		const stack = ( fontFamily.match( /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,])+/g ) ?? [] ).map( unquote );
 		// An `unloaded` face matched no painted text: font checks loaded every matched face.
-		const unloaded = [ ...document.fonts ].filter( face => ( face.status === 'loading' || face.status === 'error' ) && stack.includes( unquote( face.family ) ) );
-		return unloaded.length > 0 && unloaded.every( face => {
-			const rule = brokenFace( face );
-			if ( rule ) for ( const url of rule.urls ) used.set( url, statuses.get( url )! );
-			return Boolean( rule );
-		} );
-	} );
-	return { settled, broken: [ ...used.values() ], unreadable };
+		const unloaded = requested.filter( face => face.status !== 'loaded' && stack.includes( unquote( face.family ) ) );
+		if ( ! unloaded.length ) settled = false;
+		for ( const face of unloaded ) {
+			const limit = brokenRule( face );
+			const rule = limit ?? rulesOf( face )[ 0 ];
+			if ( limit ) for ( const url of limit.urls ) used.set( url, statuses.get( url )! );
+			else settled = false;
+			failed.set( face, { key: rule?.key, label: `${ unquote( face.family ) } ${ face.weight } ${ face.style }`, urls: rule?.urls ?? [], broken: Boolean( limit ) } );
+		}
+	}
+	// Two declarations can share descriptors: a face proves its own only when no twin failed.
+	const unfinished = new Set( requested.filter( face => face.status !== 'loaded' ).map( describe ) );
+	return {
+		settled, broken: [ ...used.values() ], failed: [ ...failed.values() ],
+		loaded: requested.filter( face => ! unfinished.has( describe( face ) ) ).flatMap( face => rulesOf( face ).map( rule => rule.key ) ),
+		unattributed: requested.some( face => ! rulesOf( face ).length ), unreadable,
+	};
 }
 
 function motionMismatch( entry: ReferenceEntry ): boolean {
@@ -172,6 +202,11 @@ function motionMismatch( entry: ReferenceEntry ): boolean {
  */
 function navigationTimedOut( entry: ReferenceEntry ): boolean {
 	return ! entry.readiness.ready && entry.readiness.reasons.some( reason => /\bTimeout \d+ms exceeded\b|Source navigation time budget exhausted/.test( reason ) );
+}
+
+/** The page answered too late, usually on a loaded machine: a fresh load may answer in time. */
+function evaluateTimedOut( entry: ReferenceEntry ): boolean {
+	return entry.readiness.reasons.some( reason => /^Error: evaluate timeout after \d+ms/.test( reason ) );
 }
 
 export interface ReferenceHandoff {
@@ -350,6 +385,40 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 		for ( const viewport of profile.referenceWidths ?? ( profile.id === 'mobile' ? [ 390 ] : profile.id === 'desktop' ? [ 768, 1440 ] : [ profile.width ] ) ) {
 			const cell = { sourceUrl: url, profile: profile.id, viewport, state: 'baseline' };
 			cells.set( JSON.stringify( cell ), cell );
+		}
+	};
+	// A source can answer one stylesheet URL with different font files, only some
+	// of which exist, or refuse a font once. A 4xx is therefore the source's own
+	// limit only while no other page load of this capture rendered that face.
+	const loadedFaces = new Set<string>();
+	const servedFonts = new Set<string>();
+	const loadsElsewhere = ( face: FailedFace ): boolean => ( face.key !== undefined && loadedFaces.has( face.key ) ) || face.urls.some( url => servedFonts.has( url ) );
+	const faceId = ( face: FailedFace ): string => JSON.stringify( [ face.key ?? face.label, face.urls ] );
+	/** Broken faces one page load has shown; a second load showing them too confirms the limit. */
+	const suspectedFaces = new Set<string>();
+	/** Faces that stayed unloaded through every retry; later cells do not repeat them. */
+	const exhaustedFaces = new Set<string>();
+	/** Unloaded faces of each cell, including cells accepted with a source limit. */
+	const failedFaces = new WeakMap<ReferenceEntry, FailedFace[]>();
+	const describeFailedFace = ( face: FailedFace ): string =>
+		`source font did not load${ loadsElsewhere( face ) ? ' although this capture loaded it elsewhere' : '' }: ${ face.label }${ face.urls.length ? ` (${ face.urls.join( ', ' ) })` : '' }`;
+	const rejectFonts = ( entry: ReferenceEntry, faces: FailedFace[] ): void => {
+		entry.readiness.ready = false;
+		entry.readiness.fontsReady = false;
+		delete entry.readiness.sourceBrokenFonts;
+		entry.readiness.reasons.push( SOURCE_FONTS_UNREADY );
+		entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...new Set( faces.slice( 0, 10 ).map( describeFailedFace ) ) ];
+	};
+	/** A cell accepted a broken face before another cell loaded it: withdraw its fallback-font evidence. */
+	const withdrawContradictedFonts = (): void => {
+		for ( const entry of entries ) {
+			const faces = entry.readiness.fontsReady ? ( failedFaces.get( entry ) ?? [] ).filter( loadsElsewhere ) : [];
+			if ( ! faces.length ) continue;
+			rejectFonts( entry, faces );
+			for ( const name of [ 'observation', 'screenshot', 'fullPageScreenshot', 'document' ] as const ) {
+				if ( entry[ name ] ) rmSync( join( directory, entry[ name ].path ), { force: true } );
+				delete entry[ name ];
+			}
 		}
 	};
 	const store = ( name: string, bytes: string | Buffer ): ReferenceArtifact => {
@@ -544,6 +613,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// body), so a non-retryable 4xx response is settled breakage: the
 						// source paints the fallback too, a source limit rather than pending.
 						const brokenFonts = new Map<string, SourceBrokenFont>();
+						const fontResponses = new WeakMap<Request, string>();
 						const imageRequested = ( request: Request ) => { if ( request.resourceType() === 'image' ) brokenImages.delete( request.url() ); else if ( request.resourceType() === 'font' ) brokenFonts.delete( request.url() ); };
 						// Stylesheet responses by requested URL: a cross-origin sheet's
 						// font faces are read from its text (sourceFontLimits).
@@ -555,11 +625,14 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 								while ( request ) { stylesheets.set( request.url(), response ); request = request.redirectedFrom(); }
 							}
 							if ( response.request().resourceType() === 'font' && settledClientError( status ) ) brokenFonts.set( response.url(), { url: response.url(), status } );
+							if ( response.request().resourceType() === 'font' && response.ok() ) fontResponses.set( response.request(), response.url() );
 							if ( response.request().resourceType() !== 'image' ) return;
 							imageStatuses.set( response.request(), response.status() );
 							if ( response.status() < 400 ) streamingImages.add( response.request().url() );
 						};
 						const imageFinished = ( request: Request ) => {
+							const font = fontResponses.get( request );
+							if ( font ) servedFonts.add( font );
 							if ( request.resourceType() === 'image' ) streamingImages.delete( request.url() );
 							const status = imageStatuses.get( request );
 							if ( status !== undefined && settledClientError( status ) ) brokenImages.set( request.url(), status );
@@ -632,6 +705,9 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							// rendition. Settle that request before measuring the baseline;
 							// the strict check below still rejects failures/timeouts.
 							await waitForImages( referencePage! );
+							// Stability bounds its font wait tightly; a face still in
+							// flight for painted text gets longer before it is measured.
+							await waitForFonts( referencePage!, FONT_READY_TIMEOUT_MS );
 							await closeOpenedSurfaces();
 						}, true, referencePage === page, {
 							visitCssEntrances: referencePage !== page ? 'source' : undefined,
@@ -689,8 +765,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						if ( sourceBrokenImages.length ) entry.readiness.sourceBrokenImages = sourceBrokenImages;
 						const unloadedFamilies = [ ...new Set( observation.typography?.filter( text => ! text.loaded ).map( text => text.fontFamily ) ) ];
 						const brokenSources = [ ...brokenFonts.values(), ...corsBlockedFonts.values() ];
-						let fontLimits = unloadedFamilies.length ? await referencePage.evaluate( sourceFontLimits, { families: unloadedFamilies, broken: brokenSources, sheets: {} } ) : { settled: true, broken: [], unreadable: [] };
-						if ( ! fontLimits.settled && fontLimits.unreadable.length ) {
+						let fontLimits = await referencePage.evaluate( sourceFontLimits, { families: unloadedFamilies, broken: brokenSources, sheets: {} } );
+						if ( ( ! fontLimits.settled || fontLimits.unattributed ) && fontLimits.unreadable.length ) {
 							const sheets: Record<string, { text: string; base: string }> = {};
 							for ( const href of fontLimits.unreadable ) {
 								const response = stylesheets.get( href );
@@ -699,9 +775,17 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							}
 							if ( Object.keys( sheets ).length ) fontLimits = await referencePage.evaluate( sourceFontLimits, { families: unloadedFamilies, broken: brokenSources, sheets } );
 						}
+						for ( const key of fontLimits.loaded ) loadedFaces.add( key );
+						failedFaces.set( entry, fontLimits.failed );
+						const unconfirmed = fontLimits.failed.filter( face => face.broken && ( loadsElsewhere( face ) || ! suspectedFaces.has( faceId( face ) ) ) );
+						for ( const face of unconfirmed ) suspectedFaces.add( faceId( face ) );
+						if ( ! fontLimits.settled || unconfirmed.length ) {
+							// Fallback-font pixels are not the source: freeze none of them.
+							rejectFonts( entry, fontLimits.settled ? unconfirmed : fontLimits.failed );
+							return entry;
+						}
 						if ( fontLimits.broken.length ) entry.readiness.sourceBrokenFonts = fontLimits.broken;
-						entry.readiness.fontsReady = fontLimits.settled;
-						if ( ! entry.readiness.fontsReady ) entry.readiness.reasons.push( 'source fonts pending or failed' );
+						entry.readiness.fontsReady = true;
 						const stem = `${ digest( url ).slice( 0, 24 ) }-${ digest( device ).slice( 0, 12 ) }-${ viewport }`;
 						entry.viewportMeta = await referencePage.evaluate( () => document.querySelector( 'meta[name="viewport"]' )?.getAttribute( 'content' ) ?? undefined );
 						if ( stopped ) return entry;
@@ -771,11 +855,15 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 					}
 					return entry;
 				};
-				// A transient stylesheet failure or stalled autoplay can be specific to
-				// one page load. Retry in a fresh document against the same capture
+				// A transient stylesheet or font failure, a late answer or stalled
+				// autoplay can be specific to one page load. Retry in a fresh document against the same capture
 				// moment, within the existing observation budget.
+				// A local()-only face names a font this host lacks: no load provides it.
+				const retryableFace = ( face: FailedFace ): boolean => loadsElsewhere( face ) || ( ( face.key === undefined || face.urls.length > 0 ) && ! exhaustedFaces.has( faceId( face ) ) );
 				const observeWithRetries = async ( cell: ReferenceCell ): Promise<void> => {
 					let stylesheetRetries = STYLESHEET_CELL_RETRIES;
+					let fontRetries = FONT_CELL_RETRIES;
+					let evaluateRetry = true;
 					let motionRetry = true;
 					for ( let retry = false; ! stopped; retry = true ) {
 						const entry = await observeCell( cell, retry );
@@ -783,12 +871,17 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						const { reasons } = entry.readiness;
 						if ( reasons.includes( SOURCE_STYLESHEETS_UNAPPLIED ) && stylesheetRetries > 0 ) {
 							stylesheetRetries--;
+						} else if ( reasons.includes( SOURCE_FONTS_UNREADY ) && fontRetries > 0 && ( failedFaces.get( entry ) ?? [] ).some( retryableFace ) ) {
+							fontRetries--;
+						} else if ( evaluateRetry && evaluateTimedOut( entry ) ) {
+							evaluateRetry = false;
 						} else if ( motionRetry && reasons.length === 1 && reasons[ 0 ] === SOURCE_MOTION_DISAGREES ) {
 							motionRetry = false;
 							// If the retry exhausts the budget, preserve the reason for
 							// resume without linking artifacts the retry can overwrite.
 							finished.set( cell, { ...cell, device, viewportHeight: entry.viewportHeight, readiness: entry.readiness } );
 						} else {
+							if ( reasons.includes( SOURCE_FONTS_UNREADY ) ) for ( const face of failedFaces.get( entry ) ?? [] ) exhaustedFaces.add( faceId( face ) );
 							finished.set( cell, entry );
 							return;
 						}
@@ -818,7 +911,10 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			}
 			publish( unfinishedReason );
 		},
-		checkpoint,
+		checkpoint(): void {
+			withdrawContradictedFonts();
+			checkpoint();
+		},
 		incompleteSavedProfile( url: string, profile: CaptureProfile, htmlPath: string ): boolean {
 			// A cell the earlier run stopped observing when its budget ran out says
 			// nothing about the source, only about that run. Reusing the saved
@@ -841,6 +937,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			}
 		},
 		finalize( receiptPath: string ): string {
+			withdrawContradictedFonts();
 			if ( options.defer ) {
 				checkpoint( { path: relative( directory, receiptPath ), sha256: digest( readFileSync( receiptPath ) ) } );
 				rmSync( join( directory, 'fidelity-reference.json' ), { force: true } );
