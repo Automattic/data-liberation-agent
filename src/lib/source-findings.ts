@@ -62,6 +62,7 @@ export const SOURCE_FINDING_LOSS_CLASSES = {
 	native_timeline_unproven: { loss_class: 'degraded_unit', unit: 'block' },
 	disclosure_unrestored: { loss_class: 'degraded_unit', unit: 'block' },
 	interaction_unreplayable: { loss_class: 'degraded_unit', unit: 'block' },
+	source_hosted_content_frame: { loss_class: 'omitted_unit', unit: 'page' },
 } as const satisfies Partial< Record< DiagnosticCode, { loss_class: SourceFindingLossClass; unit: SourceFindingUnit } > >;
 
 /**
