@@ -12,7 +12,7 @@ import { slugify } from '../url/index.js';
 import { SiteAnalysisAggregator } from './aggregator.js';
 import { captureChromeFidelity } from './capture-chrome-fidelity.js';
 import { CHROME_HYDRATION_LANDMARKS, CHROME_HYDRATION_TIMEOUT_MS, waitForChromePlaceholderLinks } from './chrome-hydration.js';
-import { normalizeCaptureState, normalizeGeneratedIds, CSS_ENTRANCE_SETTLE_TIMEOUT_MS, SCRIPT_MOTION_BUDGET_MS, settleScriptMotion } from './capture-state.js';
+import { normalizeCaptureState, normalizeGeneratedIds, CSS_ENTRANCE_SETTLE_TIMEOUT_MS, SCRIPT_FADE_EXTENSION_MS, SCRIPT_MOTION_BUDGET_MS, settleScriptMotion } from './capture-state.js';
 import { snapshotComponents, type ComponentBaseline } from './component-states.js';
 import { captureContentFrames, inlineContentFrames } from './content-frames.js';
 import {
@@ -234,7 +234,11 @@ export function baselineSteps(
 	let contentFrames: ReadonlyMap<string, string> | undefined;
 	const settleScriptEntrances = async () => {
 		const outcome = await settleScriptMotion( page );
-		if ( outcome?.swept ) process.stderr.write( `[timing] script-motion ${JSON.stringify( { url, viewport: viewport.id, ...outcome } )}\n` );
+		if ( outcome?.swept || outcome?.fading ) process.stderr.write( `[timing] script-motion ${JSON.stringify( { url, viewport: viewport.id, ...outcome } )}\n` );
+		if ( outcome?.fading ) args.diagnostics?.push( {
+			code: 'script_entrance_pending',
+			reason: `${ url } (${ viewport.id }): ${ outcome.fading.length } element(s) were still fading in when the script-motion wait ended, so the document may hold them near-invisible: ${ outcome.fading.slice( 0, 5 ).join( ', ' ) }`,
+		} );
 	};
 
 	// The source adapter owns which runtime replaces emoji text with images.
@@ -375,7 +379,7 @@ export function baselineSteps(
 			}
 		},
 		{
-			id: 'script-motion', bound: { evaluateMs: CSS_ENTRANCE_SETTLE_TIMEOUT_MS + SCRIPT_MOTION_BUDGET_MS + evaluateTimeoutMs }, onFailure: 'best-effort', run: async () => {
+			id: 'script-motion', bound: { evaluateMs: CSS_ENTRANCE_SETTLE_TIMEOUT_MS + SCRIPT_MOTION_BUDGET_MS + SCRIPT_FADE_EXTENSION_MS + evaluateTimeoutMs }, onFailure: 'best-effort', run: async () => {
 				await sampleMotion();
 				await settleScriptEntrances();
 			}
@@ -637,7 +641,7 @@ export function baselineSteps(
 			}
 		},
 		{
-			id: 'before-serialize', bound: { evaluateMs: CSS_ENTRANCE_SETTLE_TIMEOUT_MS + SCRIPT_MOTION_BUDGET_MS + evaluateTimeoutMs }, onFailure: 'best-effort', run: async () => {
+			id: 'before-serialize', bound: { evaluateMs: CSS_ENTRANCE_SETTLE_TIMEOUT_MS + SCRIPT_MOTION_BUDGET_MS + SCRIPT_FADE_EXTENSION_MS + evaluateTimeoutMs }, onFailure: 'best-effort', run: async () => {
 				await settleScriptEntrances();
 			}
 		},

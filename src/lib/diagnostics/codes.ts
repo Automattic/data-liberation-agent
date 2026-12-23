@@ -222,6 +222,8 @@ export type CaptureCode =
 	| 'content_frame_unproven'
 	/** Shared chrome had not finished hydrating when serialized. */
 	| 'chrome_hydration_pending'
+	/** A script entrance was still fading in when the bounded script-motion wait ended. */
+	| 'script_entrance_pending'
 	/** The box tree could not be proven for the route. */
 	| 'box_tree_unproven'
 	/** A box-tree viewport was dropped as inconsistent with the capture. */

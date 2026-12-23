@@ -135,10 +135,18 @@ export function observeViewportEntrances(): void {
 	};
 	new MutationObserver( mutations => {
 		const batch = ++batches;
+		const read = new Set<Element>();
 		for ( const mutation of mutations ) {
 			const element = mutation.target;
 			if ( ! ( element instanceof HTMLElement ) ) continue;
 			if ( movesInline( mutation.oldValue ?? '', element.getAttribute( 'style' ) ?? '' ) ) noteMotion();
+			// One tick that writes opacity and then transform delivers two records,
+			// and both read the final style. The batch is one pose change, from the
+			// first record's old value: reading the second record too would find that
+			// style already seen and take an entrance's every frame for a return to
+			// an earlier pose.
+			if ( read.has( element ) ) continue;
+			read.add( element );
 			let record = scrubbed.get( element );
 			if ( ! record ) {
 				if ( performance.now() - scrolledAt > 100 ) continue;
