@@ -15,6 +15,18 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.55.0] - 2026-12-23
+
+### Added
+- time the steps of each source reference view
+- record videos the page plays by itself as evidence
+
+### Fixed
+- rest sliders that mark the current slide with a class
+- sweep pages whose resize work outlasts the constant-geometry probe
+- ship one document when only carousel clones differ
+- accept a tab control in place of a source tab link
+
 ## [0.54.12] - 2026-12-23
 
 ### Fixed
