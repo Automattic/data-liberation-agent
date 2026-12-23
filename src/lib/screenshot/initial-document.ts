@@ -9,7 +9,11 @@ import { RUNTIME_SHEET_PRUNED_ATTRIBUTE } from './fluid-runtime-sheets.js';
 import { WIDTH_CLASSES_ATTRIBUTE, projectViewportClassRules } from './viewport-class-states.js';
 import { VIEWPORT_WORK_KEY, type ViewportWork } from './viewport-work.js';
 
-const NODE = 'data-blocks-engine-capture-initial-node';
+/** Capture's mark on each element of the initial document; removed when the document is saved. */
+export const INITIAL_NODE_ATTRIBUTE = 'data-blocks-engine-capture-initial-node';
+const NODE = INITIAL_NODE_ATTRIBUTE;
+/** Properties whose inline value moved into load-width rules (`load-geometry.ts`), so learning's copy stays out; removed when the document is saved. */
+export const RELEASED_GEOMETRY_ATTRIBUTE = 'data-blocks-engine-capture-released-geometry';
 export const RUNTIME_STATE_CLASSES = 'data-blocks-engine-capture-runtime-state-classes';
 /** A video seen playing without an `autoplay` attribute: JSON `{muted, loop}`. */
 export const SELF_PLAYING_ATTRIBUTE = 'data-blocks-engine-capture-self-playing';
@@ -310,6 +314,7 @@ export function projectInitialDocument(initial: string, learned: string, linkedS
 			applyWidthClasses(target);
 			// Source resize writes are not evidence of learned geometry.
 			const properties = new Set((source.attr(LEARNED_GEOMETRY_ATTRIBUTE) ?? '').split(' ').filter(Boolean));
+			for (const property of (target.attr(RELEASED_GEOMETRY_ATTRIBUTE) ?? '').split(' ')) properties.delete(property);
 			if (properties.size) {
 				target.attr('style', learnedStyle(target.attr('style') ?? '', source.attr('style') ?? '', properties));
 				for (const name of ['data-blocks-engine-capture-fluid-id', 'data-blocks-engine-capture-fluid-segment']) {
@@ -319,6 +324,7 @@ export function projectInitialDocument(initial: string, learned: string, linkedS
 			}
 		}
 		target.removeAttr(NODE);
+		target.removeAttr(RELEASED_GEOMETRY_ATTRIBUTE);
 		target.removeAttr(INITIAL_SCROLL_CLASS_ATTRIBUTE);
 	});
 	for (const node of later('style[data-blocks-engine-capture-fluid-rules],style[data-blocks-engine-capture-fluid-sheet-rules]').toArray()) $('head').append(later(node).toString());

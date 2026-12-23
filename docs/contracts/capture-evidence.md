@@ -169,6 +169,7 @@ rather than silently leaving a live-looking inert filter.
 `component-visibility` marks the stylesheet that keeps `hidden` effective on panels
 controlled by captured tabs, even when author classes set `display`. `initial-node`
 is private correspondence used during geometry projection and removed before export.
+`released-geometry` is equally private: it names inline declarations that moved into load-width rules.
 The old pager-slideshow expansion and post-exploration gallery initial-state
 realignment are retired. Existing v1/v2 capture-cache probe records are accepted as
 inputs, but the published sidecar has one component inventory.

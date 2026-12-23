@@ -198,6 +198,40 @@ range with no upper bound (no later probed boundary changed the middle rendering
 without a captured middle document, keeps the two-document assembly and reports
 `responsive_layout_uncaptured`.
 
+### Geometry written at load
+
+A source script can read the width once, at load, and write inline geometry it
+never revisits: a header offset only below 1024px, or a wrapper height that
+differs with the load width. The desktop document serves narrower widths than
+it is captured at, and a resize cannot show such a value, so capture learns it
+from fresh loads (`src/lib/screenshot/load-geometry.ts`).
+
+- **Signal.** The device check already loads each route at desktop and phone
+  widths. A box-geometry declaration that the phone load wrote differently from
+  the desktop page resized to that width starts a measurement. A route without
+  one loads nothing more. A site captured `dual` has no per-route checks, so
+  the entrypoint's probe pages give the signal; an explicit `dual` request or
+  adapter-declared device documents run no probe and learn nothing here.
+- **Measurement.** Complete loads at the capture width and at a tablet width the
+  desktop document serves are compared. The difference counts when the wide page
+  keeps its value across a resize and a second narrow load repeats the first, so
+  rotating and random values are dropped. Up to six more loads, at stylesheet and
+  common device boundaries, locate where each value changes. A document that also
+  serves phones is sampled as a phone too.
+- **Reuse.** A route that shows only known signals, or runs the same scripts as a
+  measured route and had no rendered check, reuses the measured rules for
+  matching elements. After three measurements that found nothing, new signals
+  are no longer followed.
+- **Copy.** Differences become width-scoped rules on the element's
+  `fluid-segment`. An inline value a narrower load did not write moves from the
+  style attribute into a rule starting where the source writes it. The capture
+  width renders as before.
+
+The decision's `deviceMode.loadGeometry` records the loaded widths, time, and
+sampled values; the route's `loadGeometry.carried` lists the rules in its
+document. The time is part of the `device-check` phase. A write confined to
+widths between the phone and capture widths gives no signal and is not carried.
+
 ## Classic Wix coverage
 
 The Wix hook activates only for a captured `wixDesktopViewport` and a classic

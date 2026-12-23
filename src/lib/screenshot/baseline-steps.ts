@@ -30,6 +30,8 @@ import { GlyphColorCache, recordGlyphColors } from './glyph-color.js';
 import { markInitialDocument, projectInitialDocument, releaseCopiedInitialMarks } from './initial-document.js';
 import { releasableBreakRuns, releaseLineBreaks } from './line-break-decisions.js';
 import { collectLineBreakRuns, verifyReleasedBreaks, type LineBreakRunFacts, type ReleasedBreakRun } from './line-break-facts.js';
+import { projectLoadGeometry, type LoadGeometryRules } from './load-geometry.js';
+import type { LoadGeometryRule } from './load-geometry-decisions.js';
 import { loadSourceBaseline } from './load-baseline.js';
 import { type FailureEntry, type ManifestEntry, type ProfileDiagnostic } from './manifest-queue.js';
 import { captureNativeViewTimelines } from './native-view-timelines.js';
@@ -53,7 +55,7 @@ import { referenceObservationBudgetMs } from '../route-budget.js';
 
 import type { Page } from 'playwright';
 import { readRestingChrome, type ChromeLandmark, type SharedChromeProbe } from './chrome-reuse.js';
-import { MIDDLE_PROFILE_ID } from './device-mode.js';
+import { externalScriptSources, inlineRuntimeHash, MIDDLE_PROFILE_ID } from './device-mode.js';
 import type { GeometryCapture } from './layout-geometry-proof.js';
 import { captureLayoutGeometry } from './layout-geometry-capture.js';
 import { stampScriptedLinkCandidates } from './scripted-links.js';
@@ -100,6 +102,8 @@ export interface CapturePerViewportArgs {
 	classBreakpoints?: Set<number>;
 	classMemo?: ViewportClassMemo;
 	fluidWidths?: number[];
+	/** Measured load-width geometry this desktop document may carry, and the first width it is served at. */
+	loadGeometry?: { rules?: readonly LoadGeometryRule[]; checked: boolean; covering: LoadGeometryRules; from: number | null };
 	/** Widths to observe image renditions at when the fluid sweep learned nothing (`capture-profiles.ts`). */
 	renditionWidths?: readonly number[];
 	/** Widths where export serves this profile's document; bounds its fluid sweep. */
@@ -677,6 +681,18 @@ export function baselineSteps(
 		{
 			id: 'glyph-colors', when: () => plan.captureHtml || plan.captureMobileHtml, onFailure: 'best-effort', run: async () => {
 				await recordGlyphColors( page, {}, args.glyphColors );
+			}
+		},
+		{
+			// After every sweep, so only what fluid learning left alone is carried.
+			id: 'load-geometry', when: () => isDesktop && plan.captureHtml && Boolean( args.loadGeometry ), onFailure: 'best-effort', run: async () => {
+				const { rules: own, checked, covering, from } = args.loadGeometry!;
+				const rules = own ?? ( serverHtml ? await covering.covering( { scripts: externalScriptSources( serverHtml, url ), inlineHash: inlineRuntimeHash( serverHtml, url ) } ) : [] );
+				const { html, evidence } = await projectLoadGeometry( page, state.initialDocument, { rules, checked: Boolean( own ) && checked, from } );
+				if ( ! evidence ) return;
+				state.initialDocument = html;
+				entry.loadGeometry = evidence;
+				process.stderr.write( `[load-geometry] ${ url } carried=${ evidence.carried.length }\n` );
 			}
 		},
 		{

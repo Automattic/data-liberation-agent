@@ -20,7 +20,7 @@ import { isRouteDrift } from './document-integrity.js';
 import { sendLog } from './capture-log.js';
 import { renditionWidths, replayBrowserIdentity } from './capture-profiles.js';
 import type { CaptureRun } from './capture-run.js';
-import { servedWidthRange } from './device-mode.js';
+import { desktopDocumentFrom, servedWidthRange } from './device-mode.js';
 import type { FailureEntry, ManifestEntry, ProfileDiagnostic } from './manifest-queue.js';
 import { observeMotionHold } from './motion-hold.js';
 import { planArtifacts, type ArtifactPlan } from './output-layout.js';
@@ -282,6 +282,10 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		...( profile.fluidWidths ? { fluidWidths: profile.fluidWidths } : {} ),
 		// #2210: each dual document sweeps only the widths export serves it at.
 		fluidWidthRange: servedWidthRange( routeDevice ?? {}, viewport.id ),
+		// Without a per-route check, a route can only repeat what the entrypoint showed.
+		...( viewport.id === 'desktop' && ( routeDevice?.loadGeometry?.rules.length || run.site.deviceMode?.loadGeometry?.rules.length )
+			? { loadGeometry: { rules: routeDevice?.loadGeometry?.rules, checked: ! routeDevice?.inheritedFrom, covering: evidence.loadGeometry, from: desktopDocumentFrom( routeDevice ?? run.site.deviceMode ?? { mode: 'dual' }, phoneProfile?.width ) } }
+			: {} ),
 		prepareCapture: pageConfig.prepareCapture,
 		sharedChrome: run.site.sharedChrome.for( viewport ),
 		consentViewports: run.profiles.viewports,
@@ -320,6 +324,7 @@ function recordProfile( run: CaptureRun, route: RouteCapture, state: ProfileStat
 			...( documentUrl ? { documentUrl } : {} ),
 			fluid: viewport.id === 'desktop' ? profileEntry.fluid : profileEntry.fluidMobile,
 			nativeViewTimelines: profileEntry.nativeViewTimelines,
+			...( profileEntry.loadGeometry ? { loadGeometry: profileEntry.loadGeometry } : {} ),
 			interactions: profileEntry.interactions, scrollStates: profileEntry.scrollStates,
 			...( profileEntry.sharedChrome ? { sharedChrome: profileEntry.sharedChrome } : {} ),
 			...( attempt.diagnostics.length ? { diagnostics: attempt.diagnostics } : {} ),

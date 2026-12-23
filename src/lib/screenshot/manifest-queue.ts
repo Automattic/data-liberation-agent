@@ -29,6 +29,8 @@ export interface ManifestEntry {
     html?: string;
     documentUrl?: import('../document-resource-base.js').RenderedDocumentUrl;
     fluid?: ManifestEntry['fluid'];
+    /** Load-width geometry this document carries as width-scoped rules. */
+    loadGeometry?: ManifestEntry['loadGeometry'];
     nativeViewTimelines?: ManifestEntry['nativeViewTimelines'];
     interactions?: InteractionStatesReport;
     scrollStates?: ScrollStatesReport;
@@ -76,6 +78,8 @@ export interface ManifestEntry {
     /** Learning threw; the document stayed frozen. Not a capture failure. */
     diagnostic?: string;
   };
+  /** Geometry the source writes once at load, carried where a narrower load writes it differently (`load-geometry.ts`). */
+  loadGeometry?: import('./load-geometry.js').LoadGeometryEvidence;
   /** Phone-document learning, whose canvas floor does not select the desktop document. */
   fluidMobile?: ManifestEntry['fluid'];
   /**
