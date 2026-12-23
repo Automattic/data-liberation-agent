@@ -237,6 +237,20 @@ it( 'replays a binding whose lengths serialize at a different precision and sett
 	expect( await entered( '#moved' ) ).toEqual( { visibility: 'visible', enter: 'done', loss: 'authored paused CSS animation binding changed' } );
 }, 15_000 );
 
+it( 'does not spend the visit budget waiting on replays that already lost their binding', async ({ newPage }) => {
+	const timing = { delay: 0, direction: 'normal', duration: 50, easing: 'linear', endDelay: 0, fill: 'backwards', iterationStart: 0, iterations: 1 };
+	const evidence = ( from: string ) => JSON.stringify( { attributes: { 'data-enter': { before: null, after: 'done' } }, threshold: [ 0.15 ], rootMargin: '0px', repeat: false, cssAnimations: [ { name: 'glide', timing, frames: [ { offset: 0, easing: 'linear', composite: 'auto', transform: from, computedOffset: 0 }, { offset: 1, easing: 'linear', composite: 'auto', transform: 'translate(0px)', computedOffset: 1 } ] } ] } );
+	// Seven 500ms waits outlast the 3s budget, so the last entrance would never be visited.
+	const lost = Array.from( { length: 7 }, ( _, index ) => `<p id="lost${ index }" data-blocks-engine-capture-viewport-entrance='${ evidence( 'translate(9px)' ) }'>Lost</p>` ).join( '' );
+	const page = await newPage( { viewport: { width: 1000, height: 700 } } );
+	await page.addInitScript( observeViewportEntrances );
+	await page.goto( `data:text/html,${ encodeURIComponent( withViewportEntrances( `<!doctype html><html><head><style>@keyframes glide{from{transform:translate(5px)}to{transform:translate(0px)}}
+p{height:80px;margin:1500px 0}p:not([data-enter=done]){animation:glide 50ms linear backwards paused}</style></head><body>${ lost }<p id="last" data-blocks-engine-capture-viewport-entrance='${ evidence( 'translate(5px)' ) }'>Last</p></body></html>` ) ) }` );
+	await visitPendingCssEntrances( page, true );
+	await expect.poll( () => page.locator( '#last' ).evaluate( node => [ node.getAttribute( 'data-enter' ), node.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) ] ) ).toEqual( [ 'done', null ] );
+	expect( await page.locator( '#lost6' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) ).toBe( 'authored paused CSS animation binding changed' );
+}, 15_000 );
+
 it( 'settles an in-view entrance whose lost binding never played and still reports the loss', async ({ newPage }) => {
 	 mkdirSync( '.tmp-test', { recursive: true } );
 	const directory = mkdtempSync( join( process.cwd(), '.tmp-test/finite-unrevealed-' ) );
