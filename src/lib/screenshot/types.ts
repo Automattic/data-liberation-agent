@@ -111,7 +111,7 @@ export interface SiteProbeConfig {
 	 */
 	sharedChrome?: boolean;
 	additionalProfiles?: import('../../adapters/page-actions.js').LiberationHooks['additionalProfiles'];
-	referenceWidths?: number[];
+	referenceWidths?: import('./capture-profiles.js').ReferenceWidths;
 }
 
 /** Source-page hooks: adapter behaviour run on every source page the capture opens. */

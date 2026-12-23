@@ -18,7 +18,7 @@ import { isSourceCaptureUrl } from './absent-document.js';
 import { CLIENT_ERROR_SHELL_FAILURE, type CapturePerViewportArgs } from './baseline-steps.js';
 import { isRouteDrift } from './document-integrity.js';
 import { sendLog } from './capture-log.js';
-import { replayBrowserIdentity } from './capture-profiles.js';
+import { renditionWidths, replayBrowserIdentity } from './capture-profiles.js';
 import type { CaptureRun } from './capture-run.js';
 import { servedWidthRange } from './device-mode.js';
 import type { FailureEntry, ManifestEntry, ProfileDiagnostic } from './manifest-queue.js';
@@ -244,6 +244,7 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		rendererCrashed: () => attempt.rendererCrashed || Boolean( attempt.errorGuard?.stopped() ),
 		browserProfile: { isMobile: contextOptions!.isMobile ?? false, hasTouch: contextOptions!.hasTouch ?? false },
 		viewport: { ...viewport, context: identity },
+		renditionWidths: renditionWidths( viewport, run.config.site.referenceWidths ),
 		plan: state.plan,
 		url,
 		slug,

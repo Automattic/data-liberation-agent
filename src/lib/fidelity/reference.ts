@@ -24,7 +24,7 @@ import { holdVideoFrames } from './video-hold.js';
 import { attributeSourceDocuments, requireFreshSourceDocument, shareSourceTraffic } from '../browser-kit/source-traffic.js';
 import { navigateSlowSourceDocument, reuseSourceDocument, routeSourceDocuments, storeExternalBoundary, SOURCE_NAVIGATION_SLOW, boundaryIdentity, type ExternalBoundary } from '../source-navigation.js';
 import { lockMainFrameNavigation } from '../screenshot/probe-guards.js';
-import { publicCaptureProfile, replayBrowserIdentity, type CaptureProfile } from '../screenshot/capture-profiles.js';
+import { publicCaptureProfile, REFERENCE_WIDTHS, replayBrowserIdentity, resolveReferenceWidths, type CaptureProfile } from '../screenshot/capture-profiles.js';
 import { observeViewportEntrances, collectViewportEntranceStartup } from '../viewport-entrances.js';
 import { observeStylesheetLoadErrors, trackStylesheetLoads, unappliedStylesheets } from '../screenshot/stylesheet-load.js';
 import { watchSourceRuntimeErrors } from '../source-readiness.js';
@@ -269,7 +269,6 @@ export interface ReferenceCollectorOptions {
 	referenceSample?: number;
 }
 
-export const REFERENCE_WIDTHS = [ 390, 768, 1440 ];
 export type FidelityStage = 'capture' | 'materialization' | 'drift';
 export interface ReferenceArtifact { path: string; sha256: string }
 export interface ReferenceEntry {
@@ -416,7 +415,15 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 	const inSample = ( url: string ): boolean => sampleLimit === undefined || sampledUrls.has( url );
 	const declare = ( url: string, profile: CaptureProfile ): void => {
 		if ( ! inSample( url ) ) return;
-		for ( const viewport of profile.referenceWidths ?? ( profile.id === 'mobile' ? [ 390 ] : profile.id === 'desktop' ? [ 768, 1440 ] : [ profile.width ] ) ) {
+		const widths = resolveReferenceWidths( profile );
+		// An earlier run may have declared widths this profile no longer freezes.
+		// Left in place, an unready one would stay pending on every resume.
+		if ( options.resume ) {
+			const dropped = ( item: { sourceUrl: string; profile?: string; viewport: number } ) => item.sourceUrl === url && item.profile === profile.id && ! widths.includes( item.viewport );
+			for ( const [ key, cell ] of cells ) if ( dropped( cell ) ) cells.delete( key );
+			for ( let index = entries.length - 1; index >= 0; index-- ) if ( dropped( entries[ index ]! ) ) entries.splice( index, 1 );
+		}
+		for ( const viewport of widths ) {
 			const cell = { sourceUrl: url, profile: profile.id, viewport, state: 'baseline' };
 			cells.set( JSON.stringify( cell ), cell );
 		}
@@ -954,7 +961,9 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			// nothing about the source, only about that run. Reusing the saved
 			// profile would carry the gap into every later resume, since a reused
 			// profile is never observed again; recapture it so the cell is measured.
+			// A width the profile no longer declares is not measured again.
 			if ( options.resume?.entries.some( entry => entry.sourceUrl === url && entry.profile === profile.id &&
+				( ! profile.referenceWidths || profile.referenceWidths.includes( entry.viewport ) ) &&
 				( motionMismatch( entry ) || navigationTimedOut( entry ) || ( ! entry.readiness.ready && entry.readiness.reasons.includes( REFERENCE_BUDGET_EXCEEDED ) ) ) ) ) return true;
 			// Compare at the snapshot's own width, not a different responsive
 			// layout. Keep the frozen evidence; recapture the incomplete input.

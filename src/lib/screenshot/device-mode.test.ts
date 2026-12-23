@@ -662,8 +662,6 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'device-mode captu
 			for ( const entry of Object.values( run.entries ) ) {
 				expect( Object.keys( entry.profiles ?? {} ) ).toEqual( [ 'desktop' ] );
 				expect( entry.mobileHtml ).toBeUndefined();
-				// The desktop document also freezes the phone-width reference cell.
-				expect( entry.profiles!.desktop!.recipe.referenceWidths ).toEqual( [ 390, 768, 1440 ] );
 				expect( entry.deviceMode ).toMatchObject( { mode: 'reflow-only' } );
 				if ( entry.deviceMode!.inheritedFrom ) expect( entry.deviceMode!.serverHtml ).toMatch( /^identical/ );
 				else expect( entry.deviceMode!.structure ).toMatchObject( { differingPaths: 0 } );
@@ -856,8 +854,6 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'device-mode captu
 		expect( Object.keys( run.entries[ home ]!.profiles ?? {} ) ).toEqual( [ 'desktop' ] );
 		expect( run.entries[ home ]!.mobileHtml ).toBeUndefined();
 		expect( Object.keys( run.entries[ promo ]!.profiles ?? {} ).sort() ).toEqual( [ 'desktop', 'mobile' ] );
-		// The dual route keeps the main-branch phone reference cell; the reflow route freezes it at desktop.
-		expect( run.entries[ promo ]!.profiles!.desktop!.recipe.referenceWidths ).toEqual( [ 768, 1440 ] );
 		expect( readFileSync( join( run.outputDir, run.entries[ promo ]!.mobileHtml! ), 'utf8' ) ).toContain( 'Phone promo' );
 		// Export reads the phone document of the dual route only.
 		const receipt = JSON.parse( readFileSync( exportWebsiteCapture( { outputDir: run.outputDir, sourceUrl: home, platform: 'neutral', summary: {}, failures: [], deviceMode: 'reflow-only' } ), 'utf8' ) );
