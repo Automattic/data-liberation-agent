@@ -1453,6 +1453,29 @@ describe( 'middle width ranges (#1379)', () => {
 		portableMiddleHtml: [ { html: middle, minWidth: 768, maxWidth: 1023 } ],
 	} );
 
+	it( 'keeps phone labels attached when a tablet fold would reuse another field’s id', () => {
+		const form = ( start: number ) => page( `<main id="page"><form>${ [ 'Email', 'City' ].map( ( caption, index ) => {
+			const id = `input${ start + index }`;
+			return `<div><label for="${ id }">${ caption }</label><input id="${ id }"></div>`;
+		} ).join( '' ) }</form></main>` );
+		const $ = cheerio.load( routePhoneDocumentFragments( ranges( form( 1 ), form( 3 ), form( 2 ) ).html, '/index.html' ) );
+		const phone = $( `.${ MOBILE_DOCUMENT_CLASS }` );
+		expect( phone.find( 'input' ).toArray().map( input =>
+			$( input ).siblings( 'label' ).filter( ( _, label ) => label.attribs.for === input.attribs.id ).text()
+		) ).toEqual( [ 'Email', 'City' ] );
+	} );
+
+	it.each( [
+		[ '', 'Required|', 'Required|' ],
+		[ '|Required', '', '' ],
+		[ 'Required|', '|Required', 'Required|' ],
+	] )( 'preserves plain field hints across widths (%s, %s, %s)', ( wide, middle, phone ) => {
+		const form = ( id: string, hint: string ) => page( `<main id="page"><form><div>${ ( hint || '|' ).replace( '|', `<label for="${ id }">Email</label><input id="${ id }">` ) }</div></form></main>` );
+		const $ = cheerio.load( ranges( form( 'wide1', wide ), form( 'medium1', middle ), form( 'small1', phone ) ).html );
+		const text = [ DESKTOP_DOCUMENT_CLASS, MIDDLE_DOCUMENT_CLASS, MOBILE_DOCUMENT_CLASS ].map( name => $( `.${ name } form` ).text() );
+		expect( text ).toEqual( [ wide, middle, phone ].map( hint => ( hint || '|' ).replace( '|', 'Email' ) ) );
+	} );
+
 	it( 'keeps one labelled field across three ranges with a captured class stylesheet', () => {
 		const form = ( id: string ) => page( `<main id="page"><form><input class="field" id="${ id }"><label for="${ id }">Name</label></form></main>`, '<link rel="stylesheet" href="/layout.css">' );
 		const css = new Map( [ [ '/layout.css', '.field{color:red}' ] ] );

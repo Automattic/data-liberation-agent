@@ -2358,6 +2358,41 @@ function assembleDocuments( input: ResponsiveAssemblyInput ): ResponsiveAssembly
 const GENERATED_CLASS = new RegExp( `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }(?:(?:desktop-)?class-)?[0-9a-f]{12}(?![\\w-])`, 'g' );
 
 /**
+ * Check the original ranges together before a fold discards generated ids.
+ * An id cannot change field positions. Direct text beside a control has no
+ * element to carry width-specific visibility, so its position must agree too.
+ */
+function compatibleRangeFields( documents: string[] ): boolean {
+	if ( ! documents.some( html => /<(?:input|textarea|select)\b/i.test( html ) ) ) return true;
+	const positions = new Map< string, number >();
+	let baseline: string | undefined;
+	for ( const html of documents ) {
+		const $ = readDocument( html );
+		const hints: [ number, number, string ][] = [];
+		const parents = new Set< Element >();
+		for ( const [ index, field ] of $( 'input,textarea,select' ).toArray().entries() ) {
+			const id = field.attribs.id;
+			if ( id ) {
+				if ( positions.has( id ) && positions.get( id ) !== index ) return false;
+				positions.set( id, index );
+			}
+			const parent = field.parent;
+			if ( ! parent || ! isElementNode( parent ) || parents.has( parent ) ) continue;
+			parents.add( parent );
+			let slot = 0;
+			for ( const child of parent.children ) {
+				if ( isElementNode( child ) ) slot++;
+				if ( child.type === 'text' && child.data.trim() ) hints.push( [ index, slot, child.data ] );
+			}
+		}
+		const signature = JSON.stringify( hints );
+		baseline ??= signature;
+		if ( signature !== baseline ) return false;
+	}
+	return true;
+}
+
+/**
  * Every width range of a source reconciled into one document. Ranges fold from
  * the widest down: each fold is the ordinary two-document collapse at that
  * range's upper bound, so the wider side's styles are scoped above it and the
@@ -2378,6 +2413,7 @@ function foldedWidthRanges(
 	// Linked CSS is projected for the desktop and phone body classes alone.
 	const rootClasses = ( html: string ) => bodyClassTokens( bodyAttributes( html ) ).sort().join( ' ' );
 	if ( middles.some( middle => rootClasses( middle.html ) !== rootClasses( desktopHtml ) ) ) return undefined;
+	if ( ! compatibleRangeFields( [ desktopHtml, ...middles.map( middle => middle.html ), phoneHtml ] ) ) return undefined;
 	let html = desktopHtml;
 	let evidence: ResponsiveVariantEvidence | undefined;
 	const narrower = [ ...middles.map( middle => ( { html: middle.html, boundary: middle.maxWidth, middle: true } ) ).reverse(), { html: phoneHtml, boundary: switchWidth, middle: false } ];
