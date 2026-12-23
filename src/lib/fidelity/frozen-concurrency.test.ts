@@ -246,4 +246,44 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			rmSync( directory, { recursive: true, force: true } );
 		}
 	} );
+
+	// About 20 seconds: one frozen cell compared with four copies that play by themselves.
+	it( 'compares a copy whose slider plays by itself on the first slide', { timeout: 120_000 }, async ( { serve, newPage } ) => {
+		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
+		const directory = mkdtempSync( join( parent, 'frozen-autoplay-' ) );
+		const slider = ( colors: string[], { width = 480, script = '' } = {} ) => `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0}h1{font:20px Arial}.view{width:960px;overflow:hidden}.track{display:flex}.track>*{flex:0 0 ${ width }px;height:288px}</style>
+			<h1>Hotel rooms</h1><div role="region" aria-roledescription="carousel"><div class="view"><div class="track">${ colors.map( color => `<div style="background:${ color }"></div>` ).join( '' ) }</div></div></div><script>${ script }</script>`;
+		const colors = [ '#a00', '#0a0', '#00a', '#aa0', '#0aa', '#a0a' ];
+		const autoplay = 'let at = 0; setInterval(() => { at = (at + 1) % 5; document.querySelector(".view").scrollTo({ left: at * document.querySelector(".track > *").offsetWidth, behavior: "smooth" }); }, 1300);';
+		const { origin } = await serve( ( _req, res ) => { res.setHeader( 'content-type', 'text/html' ); res.end( slider( colors ) ); } );
+		let copy = '';
+		const { origin: candidateUrl } = await serve( ( _req, res ) => { res.setHeader( 'content-type', 'text/html' ); res.end( copy ); } );
+		try {
+			const url = `${ origin }/`;
+			const collector = createReferenceCollector( directory, url, [ url ] );
+			for ( const device of [ 'mobile', 'desktop' ] ) {
+				const mobile = device === 'mobile';
+				const page = await newPage( { isMobile: mobile, hasTouch: mobile } );
+				await collector.observe( page, url, device, [], { isMobile: mobile, hasTouch: mobile } );
+				await page.context().close();
+			}
+			mkdirSync( join( directory, 'website' ), { recursive: true } );
+			writeFileSync( join( directory, 'website/index.html' ), slider( colors ) );
+			const receipt = join( directory, 'capture-receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { source: { url }, websiteRoot: 'website', routes: [ { url, path: 'website/index.html' } ] } ) );
+			collector.finalize( receipt );
+			const failures = async ( html: string ) => {
+				copy = html;
+				const report = await checkFidelity( { directory, stage: 'materialization', candidateUrl, widths: [ 1440 ], settleMs: 2_000 } );
+				expect( report.pending ).toEqual( [] );
+				return report.scores.flatMap( score => score.failures );
+			};
+			expect( await failures( slider( colors, { script: autoplay } ) ) ).toEqual( [] );
+			const region = expect.arrayContaining( [ expect.stringContaining( 'pixel region' ) ] );
+			// The slides start one further, are the wrong size, or the copy opens on another one.
+			expect( await failures( slider( [ ...colors.slice( 1 ), colors[ 0 ] ], { script: autoplay } ) ) ).toEqual( region );
+			expect( await failures( slider( colors, { width: 384, script: autoplay } ) ) ).toEqual( region );
+			expect( await failures( slider( colors, { script: `document.querySelector(".view").scrollTo({ left: 480, behavior: "instant" }); ${ autoplay.replace( 'at = 0', 'at = 1' ) }` } ) ) ).toEqual( region );
+		} finally { rmSync( directory, { recursive: true, force: true } ); }
+	} );
 } );

@@ -240,6 +240,38 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		expect( await page.evaluate( shown ) ).toEqual( { text: [ 'Two' ], exposed: [ 'Two', 'Two' ], pager: [ '2' ] } );
 	}, 30_000 );
 
+	// About ten seconds: a slider that scrolls its slides, as an imported copy does.
+	it( 'rests a carousel that scrolls by itself on its first slide', async ( { newPage, serve } ) => {
+		const slider = ( script: string, behavior = 'smooth' ) => `<!doctype html><style>.view{width:200px;overflow:hidden}.track{display:flex}.track>*{flex:0 0 200px}</style>
+			<div role="region" aria-roledescription="carousel"><div class="view"><div class="track">${ [ 'One', 'Two', 'Three', 'Four' ].map( text => `<p>${ text }</p>` ).join( '' ) }</div></div>
+			<ol>${ '<li></li>'.repeat( 4 ).replace( '<li>', '<li class="is-active">' ) }</ol></div><script>
+			let at = 0; const show = (index, behavior = '${ behavior }') => { at = index; document.querySelector('.view').scrollTo({ left: 200 * at, behavior }); document.querySelectorAll('li').forEach((dot, i) => dot.classList.toggle('is-active', i === at)); };
+			${ script }</script>`;
+		const state = () => [ document.querySelector( '.view' )!.scrollLeft / 200, [ ...document.querySelectorAll( 'li' ) ].findIndex( dot => dot.matches( '.is-active' ) ) ];
+		let html = '';
+		const { origin } = await serve( ( _request, response ) => { response.setHeader( 'content-type', 'text/html' ); response.end( html ); } );
+		const page = await newPage();
+		await page.addInitScript( observeMotionHold );
+		const autoplay = 'setInterval(() => show((at + 1) % 4), 1300);';
+		const moved = ( slide: number ) => page.waitForFunction( least => document.querySelector( '.view' )!.scrollLeft > 200 * least, slide );
+		for ( const behavior of [ 'smooth', 'instant' ] ) {
+			html = slider( autoplay, behavior );
+			await page.goto( `${ origin }/` );
+			// On the way to a slide, or arrived on it.
+			await moved( behavior === 'smooth' ? 0 : 1 );
+			expect( await holdSourceMotion( page ) ).toBe( true );
+			expect( await page.evaluate( state ), behavior ).toEqual( [ 0, 0 ] );
+		}
+		// A carousel that opens elsewhere, or is sent to a slide later, stays there.
+		for ( const [ script, index ] of [ [ `show(1, 'instant'); ${ autoplay }`, 2 ], [ 'setTimeout(() => show(2), 1300);', 2 ] ] as const ) {
+			html = slider( script );
+			await page.goto( `${ origin }/` );
+			await page.waitForFunction( left => document.querySelector( '.view' )!.scrollLeft === left, 200 * index );
+			await holdSourceMotion( page );
+			expect( await page.evaluate( state ), script ).toEqual( [ index, index ] );
+		}
+	}, 30_000 );
+
 	it( 'aligns the held slide even when an unrelated entrance finished during rotation', async ( { newPage, serve } ) => {
 		const html = carousel( 800, 1 ).replace( 'transition:opacity .7s', '' ).replace( '<main>', '<main><p>Late entrance</p>' );
 		const { origin } = await serve( ( _request, response ) => {

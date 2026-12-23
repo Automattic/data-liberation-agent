@@ -20,6 +20,7 @@ import { documentRequestUrl } from '../url/route-key.js';
 import { spreadSample } from '../route-budget.js';
 import { boundaryIdentity, validateExternalBoundary, type ExternalBoundary } from '../source-navigation.js';
 import type { CapturedRouteNavigation } from '../screenshot/interaction-capture.js';
+import { alignSourceMotion, observeMotionHold } from '../screenshot/motion-hold.js';
 import { startStaticServer } from '../static-server.js';
 import {
 	dismissOverlays,
@@ -1197,6 +1198,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					const page = await browser!.newPage( contextOptions );
 					try {
 						await page.addInitScript( observeViewportEntrances );
+						await page.addInitScript( observeMotionHold );
 						// Portable replay cannot reach the origin, including redirects and media requests.
 						await page.context().route( '**/*', async request => {
 							const origin = new URL( request.request().url() ).origin;
@@ -1250,6 +1252,8 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					}
 					const liberated = await measure( candidate );
 					if ( ambiguousRenderedImages( imageGeometry( source, liberated ).images, imageGeometry( liberated, source ).images ).length ) throw new Error( 'Repeated image correspondence ambiguous: structural role/state does not uniquely identify occurrences' );
+					// The reference rests a slider that plays by itself on its first slide.
+					await alignSourceMotion( page, undefined );
 					const evidenceDir = join( directory, 'compare', stage, evidenceSlug( route ), ...( profile ? [ evidenceSlug( profile ) ] : [] ), String( viewport ), state );
 					const regionEvidence = !! frozen.fullPagePng;
 					const candidatePng = regionEvidence ? await captureFullPageScreenshot( page, excludedMotion ) : options.screenshots ? await captureViewportScreenshot( page ) : undefined;

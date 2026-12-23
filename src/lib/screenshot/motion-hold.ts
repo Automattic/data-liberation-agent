@@ -24,7 +24,8 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
  * one slide every visitor is shown first. A slider qualifies when it was seen to open
  * on its first slide and has since moved without input; a slider configured to open
  * elsewhere, or led by loop clones, is left alone. The slide on view is known by
- * `aria-hidden`, or by a class while the other slides are not displayed. Taking the hold drains work the source queued just
+ * `aria-hidden`, by a class while the other slides are not displayed, or by how
+ * far a carousel has scrolled. Taking the hold drains work the source queued just
  * before it (a timer that already posted its render message): message and
  * timer round trips run until one changes no DOM, so the held document is the
  * one that stays held. In-flight CSS transitions are settled before a held
@@ -194,6 +195,48 @@ export function observeMotionHold(): void {
 			advancing.set( list, only( was, 0 ) && only( is, 1 ) && performance.now() - loadedAt >= 1_000 );
 		}
 	} ).observe( document, { subtree: true, attributes: true, attributeFilter: [ 'class' ], attributeOldValue: true } );
+	// Carousels that scroll their slides, with the slide each one stopped on last.
+	const scrolling = new Map<Element, { at: number; stepsFromFirst: boolean; advances: boolean }>();
+	const underWay = new Set<Element>();
+	let readyAt = Infinity;
+	document.addEventListener( 'DOMContentLoaded', () => { readyAt = performance.now(); }, { once: true } );
+	const carouselScroller = ( event: Event ) => event.target instanceof Element && event.target.closest( '[aria-roledescription="carousel"]' ) ? event.target : undefined;
+	const scrolledSlides = ( scroller: Element ) => {
+		let list = scroller;
+		while ( list.childElementCount === 1 ) list = list.children[ 0 ];
+		return { list, slides: slidesIn( list ) };
+	};
+	window.addEventListener( 'scroll', event => {
+		const scroller = carouselScroller( event );
+		if ( scroller ) underWay.add( scroller );
+	}, { capture: true, passive: true } );
+	window.addEventListener( 'scrollend', event => {
+		const scroller = carouselScroller( event );
+		if ( ! scroller ) return;
+		underWay.delete( scroller );
+		const now = performance.now();
+		const { slides } = scrolledSlides( scroller );
+		const track = scrolling.get( scroller ) ?? { at: 0, stepsFromFirst: now - readyAt >= 1_000, advances: false };
+		const start = ( slides[ 0 ]?.getBoundingClientRect().left ?? 0 ) + scroller.scrollLeft;
+		const at = slides.findIndex( slide => Math.abs( slide.getBoundingClientRect().left - start ) <= 2 );
+		if ( at === track.at ) return;
+		// It opens on its first slide and goes to the next one, or back to the first.
+		track.stepsFromFirst &&= at === track.at + 1 || at === 0;
+		track.advances ||= now - loadedAt >= 1_000;
+		track.at = at;
+		scrolling.set( scroller, track );
+	}, { capture: true, passive: true } );
+	const scrollsSettled = async () => {
+		for ( let waited = 0; underWay.size && waited < 1_000; waited += 50 ) await new Promise( resolve => nativeSet.call( window, resolve, 50 ) );
+	};
+	const restScrolledSliders = () => {
+		for ( const [ scroller, { at, stepsFromFirst, advances } ] of scrolling ) {
+			if ( at < 1 || ! stepsFromFirst || ! advances || ! scroller.isConnected ) continue;
+			const { list, slides } = scrolledSlides( scroller );
+			scroller.scrollTo( { left: 0, behavior: 'instant' } );
+			rotatePager( list, slides.length, at );
+		}
+	};
 	/** Give every member the state of the one `by` places after it. */
 	const rotateState = ( members: Element[], by: number ) => {
 		const states = members.map( member => ( {
@@ -292,7 +335,7 @@ export function observeMotionHold(): void {
 					channel.port1.close();
 					nativeClear.call( window, bound );
 					try { restSliders(); } catch { /* the slide on view stays */ }
-					slidesSettled().then( restMarkedSliders ).then( () => resolve( true ), () => resolve( true ) );
+					slidesSettled().then( restMarkedSliders ).then( scrollsSettled ).then( restScrolledSliders ).then( () => resolve( true ), () => resolve( true ) );
 				};
 				const bound: number = nativeSet.call( window, done, 500 );
 				channel.port1.onmessage = () => nativeSet.call( window, () => {
