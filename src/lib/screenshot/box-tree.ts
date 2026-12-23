@@ -55,6 +55,11 @@ export type BoxTree = {
 	nodes: Record<string, { children: string[]; viewports: Record<string, Observation> }>;
 	/** Each author style rule's matched node IDs per viewport (`RULE_MATCH_SCHEMA`). */
 	rule_matches?: RuleMatchTable;
+	/**
+	 * Capture-root only: widths left out because the live page's script rearranged its elements there.
+	 * `measureRearrangedWidths` observes the saved document at them.
+	 */
+	rearranged_viewports?: Record<string, { width: number; height: number }>;
 };
 
 /** The first node at which saved bytes and observed topology disagree. */
@@ -304,6 +309,7 @@ export async function captureBoxTree(page: Page, html: string, viewports: BoxTre
 	if (mismatch) { onUnproven?.(mismatch); return; }
 	const original = page.viewportSize();
 	const stable: BoxTree['viewports'] = {};
+	const rearranged: BoxTree['viewports'] = {};
 	let ruleMatches: RuleMatchTable | undefined;
 	if (initial) {
 		const bound = bindBoxTreeEvidence(html, { schema: BOX_TREE_SCHEMA, viewports: {}, nodes: initial.nodes });
@@ -353,7 +359,10 @@ export async function captureBoxTree(page: Page, html: string, viewports: BoxTre
 				await page.waitForTimeout(250);
 				reading = await readObservation();
 			}
-			if (reading && 'mismatch' in reading) onDroppedViewport?.(name, reading.mismatch);
+			if (reading && 'mismatch' in reading) {
+				onDroppedViewport?.(name, reading.mismatch);
+				if (reading.mismatch.kind === 'moved' || reading.mismatch.kind === 'missing') rearranged[name] = size;
+			}
 			if (reading && 'mismatch' in reading && reading.mismatch.kind === 'stylesheet') {
 				onUnproven?.(reading.mismatch);
 				return;
@@ -373,7 +382,7 @@ export async function captureBoxTree(page: Page, html: string, viewports: BoxTre
 	if (!Object.keys(stable).length) return undefined;
 	// Every declared viewport needs its matches; a partial table would read as rules that matched nothing.
 	const rule_matches = ruleMatches && Object.keys(stable).every(name => Object.hasOwn(ruleMatches!.viewports, name)) ? ruleMatches : undefined;
-	return { schema: BOX_TREE_SCHEMA, viewports: stable, nodes, ...(rule_matches ? { rule_matches } : {}) };
+	return { schema: BOX_TREE_SCHEMA, viewports: stable, nodes, ...(rule_matches ? { rule_matches } : {}), ...(Object.keys(rearranged).length ? { rearranged_viewports: rearranged } : {}) };
 }
 
 /** Where a captured document's box tree is written, from its capture-relative path: `html-<device>/a.html` is `a.<device>.json`. */
@@ -471,6 +480,9 @@ export function stampSavedNodeIds($: cheerio.CheerioAPI): void {
 /** The box tree of an unscripted page showing exactly its saved, stamped document, at the size it is open at. */
 export async function observeSavedBoxTree(page: Page, name: string): Promise<{ tree: Omit<BoxTree, 'source_path' | 'source_hash' | 'scriptless_source_hash'> } | { mismatch: BoxTreeMismatch }> {
 	const observed = await page.evaluate(({ attribute, properties, observerSource, ruleMatcherSource, selectorPlanSource, ruleBudget }) => {
+		// tsx instruments nested functions with __name(); the built bundle does not, and no earlier probe defined it here.
+		const named = globalThis as typeof globalThis & { __name?: (fn: unknown) => unknown };
+		named.__name ??= fn => fn;
 		const observe = new Function(`return (${observerSource})`)() as typeof observeBoxTree;
 		const matchRules = new Function(`return (${ruleMatcherSource})`)() as typeof observeRuleMatches;
 		const plan = new Function(`return (${selectorPlanSource})`)() as typeof selectorMatchPlan;
