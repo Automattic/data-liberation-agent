@@ -6,6 +6,7 @@ import { isElementNode, isYuiRuntimeId } from './html-nodes.js';
 import { positionalSelectorPath } from './positional-selector.js';
 import { FLUID_RULES_STYLE_ATTRIBUTE } from './screenshot/fluid-capture.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
+import { entrancePosesDiffer, entranceWithClass, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
 import { documentElementTags } from './screenshot/document-integrity.js';
 
 /**
@@ -717,6 +718,29 @@ export function correspondenceMerge(
 	}
 	if ( declined ) return undefined;
 
+	// One element replays one scroll entrance. When the captures switch it
+	// between different classes, it ships once per viewport, each with its own.
+	for ( const [ desktopElement, mobileElement ] of [ ...desktopToMobile ] ) {
+		if ( ! desktopToMobile.has( desktopElement ) || ! entrancePosesDiffer( desktopElement.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ], mobileElement.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ] ) ) continue;
+		const parent = mobileToDesktop.get( parentOf( mobileElement )! );
+		if ( ! parent ) return undefined;
+		for ( const node of [ desktopElement, ...$d( desktopElement ).find( '*' ).toArray().filter( isElementNode ) ] ) {
+			const counterpart = desktopToMobile.get( node );
+			if ( counterpart ) mobileToDesktop.delete( counterpart );
+			desktopToMobile.delete( node );
+			desktopWraps.delete( node );
+			// Phone-only content placed inside it already lives in the phone copy.
+			for ( let index = mobileOnlyInsertions.length - 1; index >= 0; index-- ) if ( mobileOnlyInsertions[ index ].parent === node ) mobileOnlyInsertions.splice( index, 1 );
+		}
+		mobileOnlyInsertions.push( { parent, element: mobileElement } );
+	}
+	/** Shows an element at one viewport only, also while its entrance replays. */
+	const showOnly = ( node: cheerio.Cheerio< Element >, token: string ): void => {
+		node.addClass( token );
+		const entrance = node.attr( VIEWPORT_ENTRANCE_ATTRIBUTE );
+		if ( entrance !== undefined ) node.attr( VIEWPORT_ENTRANCE_ATTRIBUTE, entranceWithClass( entrance, token ) );
+	};
+
 	// Class aliases: a class token only the mobile capture rendered must not
 	// meet desktop rules in the merged DOM, so it travels under an alias the
 	// mobile stylesheet is rewritten to.
@@ -747,7 +771,7 @@ export function correspondenceMerge(
 		if ( ! isElementNode( node ) ) continue;
 		if ( RECONCILE_SKIP.has( node.tagName ) ) continue;
 		if ( desktopToMobile.has( node ) || desktopWraps.has( node ) ) continue;
-		$d( node ).addClass( RESPONSIVE_DESKTOP_ONLY_CLASS );
+		showOnly( $d( node ), RESPONSIVE_DESKTOP_ONLY_CLASS );
 		desktopOnlyElements++;
 	}
 
@@ -779,7 +803,7 @@ export function correspondenceMerge(
 			if ( node.attribs.id ) continue;
 			$m( node ).attr( SOURCE_SELECTOR_ATTRIBUTE, positionalSelectorPath( node, { stop: bodyM, prefix: 'body > ', index: 'if-repeated', unindexedTags: RECONCILE_SKIP_TAGS } ) );
 		}
-		$m( insertion.element ).addClass( RESPONSIVE_MOBILE_ONLY_CLASS );
+		showOnly( $m( insertion.element ), RESPONSIVE_MOBILE_ONLY_CLASS );
 		// Raw sibling indexes include viewport-only and inert nodes. Anchor to
 		// the next corresponding sibling instead, preserving the phone order.
 		const siblings = childElements( parentOf( insertion.element )! );

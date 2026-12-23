@@ -711,6 +711,28 @@ export function mergeViewportEntranceStates( left: string | undefined, right: st
 	return scope ? scoped( merged, [ ...( aDevices ?? scope.left ), ...( bDevices ?? scope.right ) ] ) : JSON.stringify( { ...merged, ...( aDevices ? { devices: aDevices } : {} ) } );
 }
 
+/**
+ * Whether two captures of one element switch different classes or data
+ * attributes on entry. Inline styles are left out: they carry each viewport's
+ * own measurements.
+ */
+export function entrancePosesDiffer( left: string | undefined, right: string | undefined ): boolean {
+	const a = parseViewportEntranceState( left ), b = parseViewportEntranceState( right );
+	if ( ! a || ! b ) return false;
+	const poses = ( state: EntranceState ) => Object.entries( state.attributes ).filter( ( [ name ] ) => name !== 'style' ).sort( ( [ x ], [ y ] ) => x < y ? -1 : 1 )
+		.map( ( [ name, values ] ) => [ name, ...[ values.before, values.after ].map( value => name === 'class' ? ( value ?? '' ).split( /\s+/ ).filter( Boolean ).sort().join( ' ' ) : value ) ] );
+	return ! isDeepStrictEqual( poses( a ), poses( b ) );
+}
+
+/** The entrance replay sets the whole `class`, so a class the assembly adds has to be in both poses. */
+export function entranceWithClass( raw: string, token: string ): string {
+	const state = parseViewportEntranceState( raw );
+	const poses = state?.attributes.class;
+	if ( ! state || ! poses ) return raw;
+	const add = ( value: string | null ) => `${ value ?? '' } ${ token }`.trim();
+	return JSON.stringify( { ...state, attributes: { ...state.attributes, class: { before: add( poses.before ), after: add( poses.after ) } } } );
+}
+
 function parseViewportEntranceState( raw: string | undefined ): EntranceState | undefined {
 	try {
 		const state: EntranceState = JSON.parse( raw! );

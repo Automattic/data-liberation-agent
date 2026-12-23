@@ -5,6 +5,7 @@ import { describe, expect } from 'vitest';
 import { it } from '../../test/browser.js';
 import { resolveDocumentReferences } from './document-resource-base.js';
 import { assembleResponsiveCapture } from './responsive-assembly.js';
+import { withViewportEntrances } from './viewport-entrances.js';
 import { correspondenceMerge, RESPONSIVE_DESKTOP_ONLY_CLASS, RESPONSIVE_MOBILE_ONLY_CLASS } from './viewport-correspondence.js';
 
 describe( 'viewport URL correspondence', () => {
@@ -250,6 +251,27 @@ describe( 'viewport URL correspondence', () => {
 		for ( const [ width, original ] of [ [ 1440, desktop ], [ 768, desktop ], [ 390, mobile ] ] as const ) {
 			await tab.setViewportSize( { width, height: 844 } );
 			expect( withoutBack( await boxes( assembly.html ) ), `${ width }px` ).toEqual( withoutBack( await boxes( original ) ) );
+		}
+	} );
+
+	it( 'ships an element once per viewport when each switches different classes on scroll', async ( { newPage } ) => {
+		const css = '<style>body{margin:0}.top{position:fixed;bottom:0;width:40px;height:20px;visibility:hidden}.top.shown{visibility:visible}.top.detached{position:absolute;bottom:auto;top:3000px}</style>';
+		const page = ( before: string, after: string, menu = '' ) => {
+			const entrance = JSON.stringify( { attributes: { class: { before, after } }, rootMargin: '0px', threshold: [ 0 ], repeat: false } ).replace( /"/g, '&quot;' );
+			return `<html><head>${ css }</head><body>${ menu }<main><h1>Shared</h1><p>Shared paragraph.</p></main><div class="top" data-blocks-engine-capture-viewport-entrance="${ entrance }"><b>Up</b></div></body></html>`;
+		};
+		const desktop = page( 'top detached', 'top shown' );
+		const mobile = page( 'top', 'top shown', '<nav>Phone menu</nav>' );
+		const assembly = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+		expect( assembly.evidence ).toMatchObject( { variants: 1, outcome: 'collapsed-identity-subset' } );
+		const html = withViewportEntrances( assembly.html );
+		const $ = cheerio.load( html );
+		expect( [ $( 'p' ).length, $( '.top' ).length ] ).toEqual( [ 1, 2 ] );
+		const tab = await newPage();
+		for ( const [ width, shown ] of [ [ 1440, 0 ], [ 390, 1 ] ] as const ) {
+			await tab.setViewportSize( { width, height: 844 } );
+			await tab.setContent( html );
+			await expect.poll( () => tab.locator( '.top:visible' ).count(), { message: `${ width }px` } ).toBe( shown );
 		}
 	} );
 
