@@ -197,6 +197,26 @@ describe( 'device component reconciliation', () => {
 	} );
 
 	it.each( [
+		[ 'hides the desktop list the phone puts in a panel', '<ul class="benefits"><li>Benefit</li></ul>', '<div class="fold"><button>Details</button><div id="panel-tablet"><ul class="benefits"><li>Benefit</li></ul></div></div>', [ 'Details', 'Benefit' ] ],
+		[ 'keeps desktop content the panel does not carry', '<ul><li>Benefit</li><li>Terms</li></ul>', '<div class="fold"><div id="panel-tablet">Benefit</div></div>', [ 'Benefit', 'Benefit', 'Terms' ] ],
+		[ 'keeps an element the phone renders beside its panel', '<p>Benefit</p>', '<p>Benefit</p><div class="fold"><div id="panel-tablet">Benefit</div></div>', [ 'Benefit', 'Benefit' ] ],
+	] )( 'beside a device-only island, %s', ( _case, desktop, tablet, expected ) => {
+		// The card's classes differ per device, so its children are never paired.
+		const card = ( device: string, content: string ) => document( `<div class="card ${ device }"><h2>Plan</h2>${ content }</div>` );
+		const documents = { desktop: card( 'wide', desktop ), tablet: card( 'narrow', tablet ), phone: card( 'wide', desktop ) };
+		const result = reconcileDeviceDocuments( documents, { ...selection, documents: [ 'desktop', 'tablet', 'phone' ] } );
+		const shown = ( device: string ) => {
+			const $ = cheerio.load( result.body );
+			$( `[data-blocks-engine-capture-device-hide~="${ device }"]` ).remove();
+			$( '[data-blocks-engine-capture-device-only]' ).not( `[data-blocks-engine-capture-device-only="${ device }"]` ).remove();
+			return $( '.card' ).find( 'li,button,p,[id^="panel"]' ).contents().toArray().flatMap( node => node.type === 'text' ? [ node.data ] : [] ).sort();
+		};
+		expect( [ ...result.reconciled ] ).toEqual( [ 'tablet', 'phone' ] );
+		expect( shown( 'tablet' ) ).toEqual( [ ...expected ].sort() );
+		for ( const device of [ 'desktop', 'phone' ] ) expect( shown( device ) ).toEqual( cheerio.load( desktop )( 'li,p' ).toArray().map( node => cheerio.load( node ).text() ).sort() );
+	} );
+
+	it.each( [
 		[ 'leaves', '<div id="a"><p id="b">B</p></div><div id="c"></div><div id="d"></div>', '<div id="c"><div id="a"></div></div><div id="d"><p id="b">B</p></div>' ],
 		[ 'enters', '<div id="a"></div><div id="c"></div><p id="b">B</p>', '<div id="c"><div id="a"><p id="b">B</p></div></div>' ],
 		[ 'swaps with', '<div id="a"><p>A</p><div id="b"><p>B</p></div></div>', '<div id="b"><p>B</p><div id="a"><p>A</p></div></div>' ],
