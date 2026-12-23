@@ -398,6 +398,9 @@ export function observeViewportEntrances(): void {
 		if ( ! target.entered || target.cssStarted ) return;
 		captureState( element );
 		if ( Object.keys( target.state.attributes ).length === 0 ) return;
+		// The event proves the entrance ran. A frame later than the transition's end
+		// delivers it once the finished effect has left getAnimations().
+		if ( event.isTrusted ) target.confirmed = true;
 		for ( const effect of element.getAnimations() ) {
 			if ( ! ( effect instanceof CSSTransition ) || effect.transitionProperty !== event.propertyName ) continue;
 			const timing = effect.effect?.getTiming();

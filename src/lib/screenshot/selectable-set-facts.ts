@@ -141,7 +141,8 @@ export function createSelectableProbe( options: SelectableProbeOptions ) {
 		document.addEventListener( 'click', preventNavigation );
 		document.addEventListener( 'submit', preventNavigation );
 		try {
-			if ( element instanceof HTMLElement ) element.scrollIntoView( { block: 'center', inline: 'center' } );
+			// A smooth scroll would still be moving the page while the panel is swept.
+			if ( element instanceof HTMLElement ) element.scrollIntoView( { block: 'center', inline: 'center', behavior: 'instant' } );
 			settle = observeSettle();
 			// Tab runtimes commonly select on mousedown rather than click, so a
 			// bare click() leaves their panels untouched.
@@ -197,6 +198,12 @@ export function createSelectableProbe( options: SelectableProbeOptions ) {
 	 * entrance stamp already ran before the click. Scroll through the panel so the
 	 * source's own viewport observers fire, let the transitions run, then stamp, so
 	 * the snapshot carries the same entrance evidence as the default page content.
+	 *
+	 * A loaded renderer can go several steps without a frame, and an observer never
+	 * reports what the sweep passed in between. A document notifies its observers
+	 * in one task, so once an observer created after the scroll has answered, the
+	 * source's have seen that position before the next timer. A page that never
+	 * answers costs one bounded wait per panel, then the sweep keeps its fixed pace.
 	 */
 	const revealEntrances = async ( region: Element ) => {
 		const entrances = ( window as typeof window & { __dlaEntrances?: { stamp(): void } } ).__dlaEntrances;
@@ -207,8 +214,20 @@ export function createSelectableProbe( options: SelectableProbeOptions ) {
 			const top = Math.max( 0, rect.top + window.scrollY - window.innerHeight * 0.25 );
 			const bottom = rect.bottom + window.scrollY;
 			const step = Math.max( 120, window.innerHeight * 0.5 );
+			let notifyBudgetMs = 2_500;
+			const observersNotified = async () => {
+				const started = Date.now();
+				await new Promise< void >( ( resolve ) => {
+					const finish = () => { observer.disconnect(); clearTimeout( timer ); resolve(); };
+					const observer = new IntersectionObserver( finish );
+					const timer = setTimeout( finish, Math.min( notifyBudgetMs, deadline - started ) );
+					observer.observe( document.documentElement );
+				} );
+				notifyBudgetMs -= Date.now() - started;
+			};
 			for ( let y = top; y < bottom + step && Date.now() < deadline; y += step ) {
 				window.scrollTo( { left: startX, top: y, behavior: 'instant' } );
+				if ( notifyBudgetMs > 0 ) await observersNotified();
 				await wait( 90 );
 			}
 			const animationDeadline = Math.min( deadline, Date.now() + 2_500 );

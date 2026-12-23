@@ -364,9 +364,30 @@ describe( 'captureSelectableSetStates', () => {
 		}
 	} );
 
-	it.skipIf( skipBrowser )( 'stamps viewport entrances inside panels a tab click mounts below the fold', async ({ newPage }) => {
+	// Under load frames arrive late: the sweep's timers outrun them, or a whole
+	// transition passes between two of them. Neither may lose an entrance (#2382).
+	it.skipIf( skipBrowser ).for( [
+		{ frames: 'on time', load: undefined },
+		{ frames: 'slower than the sweep timers', load: () => {
+			const native = window.setTimeout;
+			window.setTimeout = ( ( callback: () => void, ms = 0 ) => {
+				if ( ms > 100 ) return native( callback, ms );
+				const { port1, port2 } = new MessageChannel();
+				port1.onmessage = () => { port1.close(); callback(); };
+				port2.postMessage( null );
+				return 0;
+			} ) as typeof window.setTimeout;
+		} },
+		{ frames: 'slower than the transition', load: () => {
+			const stall = () => { const end = performance.now() + 300; while ( performance.now() < end ); };
+			new MutationObserver( ( records ) => {
+				if ( records.some( ( { target } ) => ( target as Element ).classList.contains( 'shown-pose' ) ) ) requestAnimationFrame( () => setTimeout( stall ) );
+			} ).observe( document, { subtree: true, attributeFilter: [ 'class' ] } );
+		} },
+	] )( 'stamps viewport entrances inside panels a tab click mounts below the fold with frames $frames', async ( { load }, { newPage } ) => {
 		const page = await newPage( { viewport: { width: 800, height: 600 } } );
 		try {
+			if ( load ) await page.addInitScript( load );
 			await page.addInitScript( observeViewportEntrances );
 			await serve( page, `<style>
 				html { scroll-behavior: smooth; }
