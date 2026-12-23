@@ -39,6 +39,7 @@ url → detect platform → discover routes → capture each route in a browser
 - `src/lib/screenshot/motion-hold.ts` — holds source motion so `website/` and the frozen reference show one moment.
 - `src/lib/screenshot/scripted-links.ts` — scripted `[role=link]` destinations, lowered to `<a href>` at export.
 - `src/lib/screenshot/dynamic-content.ts`, `selectable-set-capture.ts`, `layout-geometry-capture.ts`, `interaction-capture.ts`, `page-helpers.ts` (consent banners), `screenshotter.ts` (`capturePageHtml` document serialization) — interaction and layout probes, each split into `*-facts.ts` collectors and `*-decisions.ts` (see "Page facts and decisions").
+- `src/lib/screenshot/forbidden-routes.ts` — after the pool, records a 401/403 only some non-entry routes answer as absent (`route_not_found`), not failed.
 - `src/lib/screenshot/chrome-reuse.ts` — shared-chrome popup states probed once at the entrypoint and reused on matching routes.
 - `src/lib/self-contain.ts` — strips anything that would still reach the network.
 - `src/lib/screenshot/rule-match-facts.ts`, `rule-match-decisions.ts`, `rule-matches.ts` — the box-tree sidecar's per-viewport author-rule match table (`docs/box-tree-v2-validation.md`).

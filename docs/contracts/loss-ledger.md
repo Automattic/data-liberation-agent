@@ -105,7 +105,7 @@ These are the codes the degrade work added or relies on. Pre-existing codes are 
 | `route_off_origin` | route | warning | Discovered URL outside the entry origin; dropped before it takes budget. | no | #773 |
 | `route_omitted_by_budget` | route (implicit) | — | Outside the caller's route budget. Not attempted; not a loss. | no | #767 |
 | `route_omitted_by_template_sampling` | route (implicit) | — | Deliberately left out of the browser template sample and not shipped by derivation or HTTP fallback. | no | #2419 |
-| `route_not_found` | route (implicit) | — | Source answered with an absent status. Nothing to copy. | no | — |
+| `route_not_found` | route (implicit) | — | Source answered with an absent status, or refused only this non-entry route with 401/403 while it served the entry and another route to the same client, without throttling it. `reason` carries the status. Nothing to copy. | no | — |
 | `route_external_redirect` | route (implicit) | — | Source redirects outside the site scope. | no | — |
 
 Emit sites are in `src/lib/capture-export.ts`: `:1229-1258`, `:1333`, `:1371`, `:1374`, `:1376`, `:1415`, `:1745`, `:1766`. Others are `src/lib/capture-export-routes.ts:269`, `:313`, `src/lib/screenshot/screenshotter.ts:1025`, `:1079`, `:1643`, and `src/lib/route-budget.ts:24`.

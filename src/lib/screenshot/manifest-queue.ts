@@ -104,8 +104,12 @@ export interface ManifestEntry {
   /** Proven off-origin initial-document redirect. Destination path/query are not stored. */
   externalRedirect?: boolean;
   sourceOutcomes?: import('../source-navigation.js').ExternalBoundary[];
-  /** Proven absent response before browser capture: an unscheduled same-origin page link, or a route template grouping fetched (#2531). */
-  sourceAbsentStatus?: 404 | 410;
+  /**
+   * The source has no page here for this client: a 404/410 proven before browser
+   * capture (an unscheduled same-origin page link, or a route template grouping
+   * fetched, #2531), or a 401/403 only this route answers (forbidden-routes.ts).
+   */
+  sourceAbsentStatus?: 401 | 403 | 404 | 410;
   /** Populated by site-analysis; may be absent */
   metadata?: {
     title?: string;
