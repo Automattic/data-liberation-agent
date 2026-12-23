@@ -89,22 +89,38 @@ function learnedDeclarations( html: string ): LearnedDeclarations {
 	return learned;
 }
 
+/** The inclusive width range a learned rule's media holds in. */
+function mediaWidths( media: string ): [ number, number ] {
+	return [ Number( /\(min-width:\s*([\d.]+)px\)/.exec( media )?.[ 1 ] ?? 0 ), Number( /\(max-width:\s*([\d.]+)px\)/.exec( media )?.[ 1 ] ?? Infinity ) ];
+}
+
+/** Whether the ranges together hold at every width from `from` to `to`. */
+function widthsCovered( ranges: ReadonlyArray< [ number, number ] >, from: number, to: number ): boolean {
+	let next = from;
+	for ( const [ min, max ] of [ ...ranges ].sort( ( a, b ) => a[ 0 ] - b[ 0 ] ) ) if ( min <= next ) next = Math.max( next, max + 1 );
+	return next > to;
+}
+
 /**
  * Rules only the phone capture learned for a pair of elements.
  *
  * The merged element keeps the desktop capture's segment, so the phone's rules
- * no longer match it. Where the desktop learned the property too, its rules
- * already cover phone widths. Otherwise the phone's rules move to `selector`,
- * or the box would lose the size its phone rendering had.
+ * no longer match it. They move to `selector`, or the box would lose the
+ * geometry its phone rendering had. A phone rule is left out only where the
+ * desktop learned the property at every phone width the rule holds in: a model
+ * can start above the switch or skip a stretch of widths. Where the two
+ * overlap, the desktop rule's higher specificity keeps it in charge.
  */
 export function phoneLearnedRules( desktopHtml: string, mobileHtml: string, switchWidth: number ): ( desktop: cheerio.Cheerio< Element >, mobile: cheerio.Cheerio< Element > ) => ( selector: string ) => string {
 	const desktopLearned = learnedDeclarations( desktopHtml );
 	const mobileLearned = learnedDeclarations( mobileHtml );
 	const learnedFor = ( learned: LearnedDeclarations, element: cheerio.Cheerio< Element > ) => learned.get( element.attr( 'data-blocks-engine-capture-fluid-segment' ) ?? '' ) ?? [];
 	return ( desktop, mobile ) => {
-		const covered = new Set( learnedFor( desktopLearned, desktop ).map( ( { property } ) => property ) );
-		const kept = learnedFor( mobileLearned, mobile ).filter( ( { property, media } ) =>
-			! covered.has( property ) && Number( /\(min-width:\s*(\d+)px\)/.exec( media )?.[ 1 ] ?? 0 ) <= switchWidth );
+		const covering = learnedFor( desktopLearned, desktop );
+		const kept = learnedFor( mobileLearned, mobile ).filter( ( { property, media } ) => {
+			const [ from, to ] = mediaWidths( media );
+			return from <= switchWidth && ! widthsCovered( covering.filter( rule => rule.property === property ).map( rule => mediaWidths( rule.media ) ), from, Math.min( to, switchWidth ) );
+		} );
 		return ( selector ) => kept.map( ( { property, value, media } ) =>
 			`@media(max-width:${ switchWidth }px)${ media ? ` and ${ media }` : '' }{${ selector }{${ property }:${ value }!important}}` ).join( '' );
 	};
@@ -779,12 +795,15 @@ export function correspondenceMerge(
 		let projected = false;
 		const desktopStyle = d.attr( 'style' ) ?? '';
 		const mobileStyle = m.attr( 'style' ) ?? '';
-		if ( desktopStyle.trim() !== mobileStyle.trim() ) {
+		const restyled = desktopStyle.trim() !== mobileStyle.trim();
+		const learnedRules = phoneLearned( d, m );
+		// Learning strips the inline value it models, so equal inline styles can
+		// still hide geometry only the phone rules carry.
+		if ( restyled || learnedRules( '' ) ) {
 			const desktopSegment = d.attr( 'data-blocks-engine-capture-fluid-segment' );
 			const projectedMobileStyle = hasLearnedTransform( learnedTransforms, desktopSegment )
 				? withoutTransform( mobileStyle )
 				: mobileStyle;
-			const learnedRules = phoneLearned( d, m );
 			const id = d.attr( 'id' );
 			let selector: string;
 			if ( id && isStableIdentityId( id ) && idCounts.get( id ) === 1 ) selector = `#${ id }`;
@@ -804,15 +823,15 @@ export function correspondenceMerge(
 			// The desktop inline style stays where the reference viewport reads it
 			// when mobile restates every property it sets; otherwise it would leak
 			// onto phones, so both sides move into width-scoped rules.
-			const keepsInline =
+			const keepsInline = ! restyled || (
 				! /!\s*important/i.test( desktopStyle ) &&
-				desktopDeclarations.every( ( declaration ) => mobileProperties.has( property( declaration ) ) );
+				desktopDeclarations.every( ( declaration ) => mobileProperties.has( property( declaration ) ) ) );
 			if ( ! keepsInline ) {
 				const desktopRule = importantRule( selector, desktopStyle );
 				if ( desktopRule ) desktopRules.push( desktopRule );
 				d.removeAttr( 'style' );
 			}
-			const mobileRule = importantRule( selector, projectedMobileStyle );
+			const mobileRule = restyled ? importantRule( selector, projectedMobileStyle ) : '';
 			if ( mobileRule ) mobileRules.push( mobileRule );
 			const learnedRule = learnedRules( selector );
 			if ( learnedRule ) learnedPhoneRules.push( learnedRule );

@@ -1026,7 +1026,8 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 	const { identityOf, isIdentityId, desktop: { $: $d } } = indexed;
 	const { classAliases, desktopClassTokens, retainedClassTokens, desktopClassAliases, desktopStyledClasses } = aliases;
 	const { divergedRoots, deviceInlineRestores, desktopRules, mobileRules, learnedPhoneRules } = state;
-	const phoneLearned = phoneLearnedRules( options.styles.desktop, options.styles.mobile, switchWidth );
+	// Device documents are chosen by request, not width, so no switch scopes their rules.
+	const phoneLearned = deviceKey ? () => () => '' : phoneLearnedRules( options.styles.desktop, options.styles.mobile, switchWidth );
 	// Hook names derive from where an element sits below its nearest shared
 	// component, never from document order, so chrome repeated on every route
 	// serializes identically and stays recognizable as shared downstream.
@@ -1099,12 +1100,15 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 		}
 		const desktopStyle = d.attr( 'style' ) ?? '';
 		const mobileStyle = m.attr( 'style' ) ?? '';
-		if ( desktopStyle.trim() !== mobileStyle.trim() ) {
+		const restyled = desktopStyle.trim() !== mobileStyle.trim();
+		const learnedRules = phoneLearned( d, m );
+		// Learning strips the inline value it models, so equal inline styles can
+		// still hide geometry only the phone rules carry.
+		if ( restyled || learnedRules( '' ) ) {
 			const desktopSegment = d.attr( 'data-blocks-engine-capture-fluid-segment' );
 			const projectedMobileStyle = hasLearnedTransform( learnedTransforms, desktopSegment )
 				? withoutTransform( mobileStyle )
 				: mobileStyle;
-			const learnedRules = phoneLearned( d, m );
 			const id = d.attr( 'id' );
 			let selector: string;
 			if ( id && isIdentityId( id ) ) selector = `#${ id }`;
@@ -1124,15 +1128,15 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 			// The desktop inline style stays where the reference viewport reads it
 			// when mobile restates every property it sets; otherwise it would leak
 			// onto phones, so both sides move into width-scoped rules.
-			const keepsInline =
+			const keepsInline = ! restyled || (
 				! /!\s*important/i.test( desktopStyle ) &&
-				desktopDeclarations.every( ( declaration ) => mobileProperties.has( property( declaration ) ) );
+				desktopDeclarations.every( ( declaration ) => mobileProperties.has( property( declaration ) ) ) );
 			if ( ! keepsInline ) {
 				const desktopRule = importantRule( selector, desktopStyle );
 				if ( desktopRule ) desktopRules.push( desktopRule );
 				d.removeAttr( 'style' );
 			}
-			const mobileRule = importantRule( selector, projectedMobileStyle );
+			const mobileRule = restyled ? importantRule( selector, projectedMobileStyle ) : '';
 			if ( mobileRule ) mobileRules.push( mobileRule );
 			const learnedRule = learnedRules( selector );
 			if ( learnedRule ) learnedPhoneRules.push( learnedRule );
@@ -1609,12 +1613,15 @@ function equivalentInlineProjection(
 		adoptAuthoredInlineStyle( d, m );
 		const desktopStyle = d.attr( 'style' ) ?? '';
 		const mobileStyle = m.attr( 'style' ) ?? '';
-		if ( desktopStyle.trim() !== mobileStyle.trim() ) {
+		const restyled = desktopStyle.trim() !== mobileStyle.trim();
+		const learnedRules = phoneLearned( d, m );
+		// Learning strips the inline value it models, so equal inline styles can
+		// still hide geometry only the phone rules carry.
+		if ( restyled || learnedRules( '' ) ) {
 			const desktopSegment = d.attr( 'data-blocks-engine-capture-fluid-segment' );
 			const projectedMobileStyle = hasLearnedTransform( learnedTransforms, desktopSegment )
 				? withoutTransform( mobileStyle )
 				: mobileStyle;
-			const learnedRules = phoneLearned( d, m );
 			const id = d.attr( 'id' );
 			let selector: string;
 			if ( id && isStableIdentityId( id ) && idCounts.get( id ) === 1 ) selector = `#${ id }`;
@@ -1631,15 +1638,15 @@ function equivalentInlineProjection(
 				declaration.slice( 0, declaration.indexOf( ':' ) ).trim().toLowerCase();
 			const desktopDeclarations = inlineDeclarations( desktopStyle );
 			const mobileProperties = new Set( inlineDeclarations( projectedMobileStyle ).map( property ) );
-			const keepsInline =
+			const keepsInline = ! restyled || (
 				! /!\s*important/i.test( desktopStyle ) &&
-				desktopDeclarations.every( ( declaration ) => mobileProperties.has( property( declaration ) ) );
+				desktopDeclarations.every( ( declaration ) => mobileProperties.has( property( declaration ) ) ) );
 			if ( ! keepsInline ) {
 				const desktopRule = importantRule( selector, desktopStyle );
 				if ( desktopRule ) desktopRules.push( desktopRule );
 				d.removeAttr( 'style' );
 			}
-			const mobileRule = importantRule( selector, projectedMobileStyle );
+			const mobileRule = restyled ? importantRule( selector, projectedMobileStyle ) : '';
 			if ( mobileRule ) mobileRules.push( mobileRule );
 			const learnedRule = learnedRules( selector );
 			if ( learnedRule ) learnedPhoneRules.push( learnedRule );
