@@ -69,6 +69,7 @@ export const options: Record<Verb, OptionDescriptor[]> = {
     { key: 'stage', flag: 'stage', type: 'string', enum: ['capture', 'materialization', 'drift'], help: 'capture (default), materialization, or live-source drift.' },
     { key: 'profiles', flag: 'profiles', type: 'strings', help: 'Frozen document identities, comma-separated; default all declared cells.', metavar: 'ids' },
     { key: 'candidateUrl', flag: 'candidate', type: 'string', help: 'Compare the portable capture to another rendered copy.', metavar: 'url' },
+    { key: 'candidateRoutes', flag: 'candidate-routes', type: 'json', help: 'With --candidate, map source routes to the candidate URLs that serve them: {"/route/": "https://candidate.example/permalink/"}. Unmapped routes are appended to --candidate.' },
     { key: 'motionContract', flag: 'motion-contract', type: 'json', help: 'With --stage drift --candidate, verify text, canvas-pointer and click behavior at named widths.' },
   ],
   publish: [

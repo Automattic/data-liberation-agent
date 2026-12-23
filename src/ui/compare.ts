@@ -11,13 +11,14 @@ import { summariseFindings } from '../lib/fidelity/self-consistency.js';
 
 export async function runCompare(
 	directory: string,
-	options: { screenshots?: boolean; candidateUrl?: string; motionContract?: MotionContract; profiles?: string[]; stage?: import('../lib/fidelity/reference.js').FidelityStage; log?: (message: string) => void; write?: (message: string) => void } = {}
+	options: { screenshots?: boolean; candidateUrl?: string; candidateRoutes?: Record<string, string>; motionContract?: MotionContract; profiles?: string[]; stage?: import('../lib/fidelity/reference.js').FidelityStage; log?: (message: string) => void; write?: (message: string) => void } = {}
 ): Promise< FidelityReport > {
 	const write = options.write ?? ((message: string) => { process.stdout.write(message); });
 	const report = await checkFidelity( {
 		directory,
 		screenshots: options.screenshots,
 		candidateUrl: options.candidateUrl,
+		candidateRoutes: options.candidateRoutes,
 		motionContract: options.motionContract,
 		stage: options.stage,
 		profiles: options.profiles,
@@ -39,6 +40,7 @@ export async function runCompare(
 	}
 
 	// Tier two, over the sampled routes.
+	for ( const [ route, url ] of Object.entries( report.candidateRoutes ?? {} ) ) write( `${ route } compared at mapped candidate URL ${ url }\n` );
 	for ( const item of report.pending ?? [] ) write( `${ item.stage } ${ item.route } ${ item.profile ? `${ item.profile } ` : '' }${ ( item.affectedViewports ?? [ item.viewport ] ).join( ', ' ) }px ${ item.state } UNPROVEN: ${ item.reason }\n` );
 	for ( const score of report.scores ) {
 		const mark = score.pass ? 'ok' : 'FAIL';
