@@ -224,6 +224,41 @@ describe( 'viewport URL correspondence', () => {
 		expect( cheerio.load( merged!.body )( '#Image3_img' ).length ).toBe( 1 );
 	} );
 
+	// A phone menu script wraps the list it slides in a track and adds a back
+	// link; the desktop load leaves the same markup alone.
+	it( 'ships a page once when a phone script wraps shared content in its own element', async ( { newPage } ) => {
+		const css = '<style>body{margin:0}.menu{padding:10px;display:flex;gap:7px}.track{padding:30px;background:#eee}ul{margin:0}</style>';
+		const list = ( back = '' ) => `<ul class="links">${ back }<li><a href="/one">First link</a></li><li><a href="/two">Second link</a></li></ul>`;
+		const page = ( menu: string ) => `<html><head>${ css }</head><body><nav id="menu" class="menu">${ menu }</nav><main><h1>Terms</h1><p>Shared paragraph.</p></main></body></html>`;
+		const desktop = page( `${ list() }<div class="note">Call us</div>` );
+		const mobile = page( `<div class="track">${ list( '<li><a data-action="back">Back</a></li>' ) }</div><div class="note">Call us</div>` );
+		const assembly = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+		expect( assembly.evidence ).toMatchObject( { variants: 1, outcome: 'collapsed-identity-subset', mobileOnlyElements: 1, desktopOnlyElements: 0 } );
+		const $ = cheerio.load( assembly.html );
+		expect( [ 'p', 'ul', 'a[href]', '.note' ].map( selector => $( selector ).length ) ).toEqual( [ 1, 1, 2, 1 ] );
+		// Captured interactions still find the desktop nodes by their old position.
+		const source = cheerio.load( desktop );
+		for ( const node of $( '#menu a[href], .note' ).toArray() ) {
+			expect( source( $( node ).attr( 'data-blocks-engine-capture-source-selector' )! ).text() ).toBe( $( node ).text() );
+		}
+		const tab = await newPage();
+		const boxes = ( html: string ) => tab.setContent( html ).then( () => tab.evaluate( () => Array.from( document.querySelectorAll( 'ul,a,.note,h1,p' ), node => {
+			const box = node.getBoundingClientRect();
+			return [ node.textContent, box.left, box.top, box.width, box.height ].join( ' ' );
+		} ).filter( box => ! box.endsWith( ' 0 0 0 0' ) ) ) );
+		const withoutBack = ( values: string[] ) => values.map( value => value.replace( /^Back(?=First)/, '' ) );
+		for ( const [ width, original ] of [ [ 1440, desktop ], [ 768, desktop ], [ 390, mobile ] ] as const ) {
+			await tab.setViewportSize( { width, height: 844 } );
+			expect( withoutBack( await boxes( assembly.html ) ), `${ width }px` ).toEqual( withoutBack( await boxes( original ) ) );
+		}
+	} );
+
+	it( 'keeps both documents when a phone wrapper gathers content from several parents', () => {
+		const page = ( content: string ) => `<html><body><main><h1>Shared</h1>${ content }</main></body></html>`;
+		const desktop = page( '<section><p>First</p></section><section><p>Second</p></section>' );
+		expect( correspondenceMerge( desktop, page( '<div><p>First</p><p>Second</p></div>' ), 767 ) ).toBeUndefined();
+	} );
+
 	it.each( [
 		[ 'unmatched', '<ul><li>Birch</li><li>Amber</li><li>Phone only</li></ul>' ],
 		[ 'reparented', '<ul><li>Birch</li><li>Amber</li></ul><ul><li>Cedar</li></ul>' ],
