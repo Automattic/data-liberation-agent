@@ -710,10 +710,17 @@ export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failure
 		if ( route.responsiveProjection ) responsiveBodyClassProjections.set( ...route.responsiveProjection );
 		if ( route.collapsedProjection ) collapsedBodyClassProjections.set( ...route.collapsedProjection );
 		if ( ! route.entry ) continue;
-		capturedEntries.push( ready ? { ...route.entry, htmlPath: stageHtml( readFileSync( route.entry.htmlPath, 'utf8' ) ) } : route.entry );
-		// Report the collected entry's evidence objects: a worker-collected route
-		// carries copies, and export localizes and renames the copies in place.
-		const { interactions, scrollStates } = route.entry;
+		// Budget retries reuse worker results. Each pass clears its document list
+		// and localizes interactions in place, so use the freshly loaded manifest.
+		const staged = ready ? {
+			...route.entry,
+			htmlPath: stageHtml( readFileSync( route.entry.htmlPath, 'utf8' ) ),
+			evidenceDocuments: [ ...route.entry.evidenceDocuments ],
+			interactions: entry.interactions,
+			scrollStates: entry.scrollStates,
+		} : route.entry;
+		capturedEntries.push( staged );
+		const { interactions, scrollStates } = staged;
 		if (
 			interactions?.schema === INTERACTION_STATES_SCHEMA ||
 			interactions?.schema === LEGACY_INTERACTION_STATES_SCHEMA
