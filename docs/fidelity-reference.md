@@ -12,7 +12,8 @@ load from the source, because whether each one loads is part of the evidence. A
 cell asks the source for the document again when it is a retry, when the outcome
 is an external boundary, when a page script reloaded the captured document, or
 when the response declares it varies by viewport. Each captured route has reference cells at 390 (mobile context),
-768 and 1440 CSS pixels, height 900, in `baseline` state. Ready cells include
+768 and 1440 CSS pixels, height 900, in `baseline` state, unless its adapter declares
+other widths (`liberation.referenceWidths`, see [document-selection.md](document-selection.md)). Ready cells include
 reference PNGs even when optional capture screenshots are disabled.
 
 Inline observation gets at most a quarter of the current profile's share of the

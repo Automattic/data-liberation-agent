@@ -95,6 +95,8 @@ export interface CapturePerViewportArgs {
 	classBreakpoints?: Set<number>;
 	classMemo?: ViewportClassMemo;
 	fluidWidths?: number[];
+	/** Widths to observe image renditions at when the fluid sweep learned nothing (`capture-profiles.ts`). */
+	renditionWidths?: readonly number[];
 	/** Widths where export serves this profile's document; bounds its fluid sweep. */
 	fluidWidthRange?: FluidWidthRange;
 	collectResponsiveImages?: (
@@ -612,14 +614,14 @@ export function baselineSteps(
 				// Whether this document shared another route's sweep (see FluidSeriesMemo).
 				process.stderr.write( `${ fluidSweepLogLine( url, documentId, sweep ) }\n` );
 				if ( classes && classes.aliased > 0 && entry.fluid ) entry.fluid.byKind['viewport-class'] = classes.aliased;
-				// A sweep that learned nothing may have skipped the profile's reference
-				// widths; with nothing applied, visiting them cannot disturb the copy.
+				// A sweep that learned nothing may have skipped the profile's
+				// rendition widths; with nothing applied, visiting them cannot disturb the copy.
 				const pose = page.viewportSize();
 				const fluidRecord = entry[isDesktop ? 'fluid' : 'fluidMobile'];
 				if ( pose && fluidRecord && ! fluidRecord.diagnostic && fluidRecord.applied === 0 && ! classes?.aliased && ( isDesktop || isMobile ) ) {
 					// Only a document export could recover something from pays for the visit.
 					const recoverable = loadingSlotPaths( state.initialDocument ).length > 0 || ( state.initialDocument.match( /<img\b[^>]*>/gi ) ?? [] ).some( tag => /\ssrcset=["'][^"']*\d(?:\.\d+)?x\b/i.test( tag ) && ! /\ssizes=/i.test( tag ) );
-					const missing = recoverable ? ( viewport.referenceWidths ?? [] ).filter( width => width !== pose.width && ! renditions.has( width ) ) : [];
+					const missing = recoverable ? ( args.renditionWidths ?? [] ).filter( width => width !== pose.width && ! renditions.has( width ) ) : [];
 					await visitWidths( page, missing, pose, Math.max( args.settleMs, 800 ), observeRenditions ).catch ( orElse( undefined ) );
 				}
 				const releasable = releasableBreakRuns( lineBreaks.values() );

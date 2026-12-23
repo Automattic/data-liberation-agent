@@ -83,10 +83,7 @@ async function probeSiteDeviceMode( run: OpenCaptureRun, sharedChrome: SharedChr
 	for ( const [ profile, probe ] of probed.sharedChrome ?? [] ) sharedChrome.results.set( profile, probe );
 	const deviceMode = probed.decision;
 	if ( deviceMode.mode === 'reflow-only' ) {
-		// A reflow route's desktop document also freezes the phone-width reference cell.
-		result.reflowViewports = viewports.filter( viewport => viewport !== phoneProfile ).map( viewport => viewport === desktopProfile
-			? { ...viewport, referenceWidths: viewport.referenceWidths ?? site.referenceWidths ?? [ 390, 768, 1440 ] }
-			: viewport );
+		result.reflowViewports = viewports.filter( viewport => viewport !== phoneProfile );
 		// A forced reflow-only capture (a testing override) checks no route.
 		if ( requested === 'auto' ) result.routeComparison = comparison;
 	}

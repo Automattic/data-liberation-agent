@@ -880,7 +880,9 @@ export const capture: LiberationHooks = {
 	],
 	documentSelection: wixDocumentSelection,
 	additionalProfiles: wixAdditionalProfiles,
-	referenceWidths: [ 390, 768, 1440 ],
+	// A desktop window can be any width. No phone shows its document at 1440px,
+	// and no tablet shows its own at 390px.
+	referenceWidths: { desktop: [ 390, 768, 1440 ], tablet: [ 768, 1440 ], mobile: [ 390, 768 ] },
   resolveClientRedirect: resolveEventFormRedirect,
   rewriteDerivedMedia: rewriteWixDerivedMedia,
   canonicalizeHtml: ( html, document ) => {

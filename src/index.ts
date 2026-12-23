@@ -80,7 +80,7 @@ export type {
 } from './platform/types.js';
 export type { LiberationHooks, LiberationContext } from './adapters/page-actions.js';
 export type { DeviceDocumentSelection, DocumentSelection } from './lib/document-selection.js';
-export type { CaptureProfile } from './lib/screenshot/capture-profiles.js';
+export type { CaptureProfile, ReferenceWidths } from './lib/screenshot/capture-profiles.js';
 export type { ReplayBrowserIdentity } from './lib/screenshot/capture-profiles.js';
 export { cleanupPolicy, providerCreditRules } from './lib/source-cleanup.js';
 export type { CleanupRule, CleanupPolicy, CleanupReport, CleanupRecord } from './lib/source-cleanup.js';
