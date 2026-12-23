@@ -155,7 +155,7 @@ export async function openCaptureRun( config: ScreenshotPhaseConfig, profiles: S
 	reserveInPlaceViewRoutes( inventory.urls );
 	return {
 		config, startTime, profiles, inventory, lifecycle, browser, admission, referenceRoutes, artifacts,
-		queue: new RouteQueue( inventory.urls, inventory.frontier, source.routeScope ),
+		queue: new RouteQueue( inventory.urls, inventory.frontier, source.routeScope, inventory.spellings ),
 		evidence: {
 			fluidMemo: new Map(), classBreakpoints: new Set(), classMemo: new Map(), absentDocumentProbes: new AbsentDocumentProbes(),
 			rootClassEvidence: new RootClassEvidence(), routeMotion: new RouteMotionEvidence(), serverLinks: new Map(), probeOverruns: new Map(),

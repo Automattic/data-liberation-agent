@@ -21,7 +21,7 @@ import { orElse } from '../failure-class.js';
 import { inspectSourceDocument, SOURCE_LINK_PROBE_REQUEST_MS, SOURCE_NAVIGATION_LIMITS } from '../source-navigation.js';
 import { stateChangingAction } from '../url/action-url.js';
 import { slugify } from '../url/index.js';
-import { routeInScope, scopedRouteKey } from '../url/route-scope.js';
+import { routeInScope } from '../url/route-scope.js';
 import { documentRequestUrl } from '../url/route-key.js';
 import type { CaptureRun, RenderedDocument } from './capture-run.js';
 import { capturedAt } from './route-plan.js';
@@ -61,7 +61,7 @@ export async function expandDeferredLinks( run: CaptureRun, pool: RoutePool, def
 
 function collectLinkCandidates( run: CaptureRun, completedUrls: string[], rendered?: { url: string; document: RenderedDocument } ): LinkCandidates {
 	const { routeScope } = run.config.source;
-	const { frontier, urls, entryUrl } = run.inventory;
+	const { frontier, urls, entryUrl, spellings } = run.inventory;
 	const { serverLinks } = run.evidence;
 	// A scheme-only variant (http:// of an https route) is the same route: key
 	// every candidate on the entry origin so it collapses into the canonical one.
@@ -73,7 +73,7 @@ function collectLinkCandidates( run: CaptureRun, completedUrls: string[], render
 	const candidates: LinkCandidates = { urls: new Set(), depths: new Map() };
 	const addServerLinks = ( url: string ): void => {
 		for ( const serverLink of [ ...serverLinks.get( url ) ?? [] ].map( onEntryOrigin ) ) {
-			const link = routeInScope( serverLink, routeScope ) ? scopedRouteKey( serverLink, routeScope ) : serverLink;
+			const link = routeInScope( serverLink, routeScope ) ? spellings.of( serverLink ) : serverLink;
 			if ( routeInScope( link, routeScope ) && ! scheduled.has( documentRequestUrl( link ) ) ) {
 				candidates.urls.add( link );
 				candidates.depths.set( link, 1 + ( frontier?.depths.get( url ) ?? 0 ) );
@@ -83,7 +83,7 @@ function collectLinkCandidates( run: CaptureRun, completedUrls: string[], render
 	const addAnchors = ( url: string, anchors: string[] ): void => {
 		for ( const anchor of anchors.map( onEntryOrigin ) ) {
 			if (!routeInScope(anchor, routeScope)) continue;
-			const link = scopedRouteKey( anchor, routeScope );
+			const link = spellings.of( anchor );
 			if ( ! scheduled.has( documentRequestUrl( link ) ) ) {
 				candidates.urls.add(link);
 				candidates.depths.set(link, Math.min(candidates.depths.get(link) ?? Infinity, 1 + (frontier?.depths.get(url) ?? 0)));

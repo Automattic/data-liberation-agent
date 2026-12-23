@@ -15,7 +15,7 @@ import type { SourceDataScript } from './source-data.js';
 import { sameHttpSite } from './screenshot/same-origin.js';
 import { normalizedUrl, documentRequestUrl } from './url/route-key.js';
 import { budgetOmittedRoutes } from './capture-usability.js';
-import { routeInScope } from './url/route-scope.js';
+import { routeInScope, scopedRouteKey } from './url/route-scope.js';
 import type { SiteRouteScope, StructuredContentSource, StructuredContentEntry } from '../platform/types.js';
 import { indexPortableMediaReferences, mediaReferenceMatched, type PortableMediaCandidate } from './portable-media-plan.js';
 import { assembleResponsiveCapture, DEFAULT_SWITCH_WIDTH, DESKTOP_DOCUMENT_CLASS, MOBILE_DOCUMENT_CLASS, responsiveMovedBodyClasses, type ResponsiveVariantEvidence } from './responsive-assembly.js';
@@ -912,8 +912,8 @@ export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl:
 	return { mediaFamilies, failedMedia, mixedSrcsetReferences, interactionMediaFamilies, interactionMediaReferences, probeReferences, retainedMediaFamilies, imageAssets, referencedImageAssets, imageByUrl, diagnostics: routeCaptureDiagnostics };
 }
 
-export function collectRouteLinks( { retainedEntries, routePathOf, structuredContent, sourceUrl, canonicalRouteAliases, mediaReplacements, resourceReplacements, downloadedMedia = [], stylesheetServedPaths, entries, routeCaptureDiagnostics, outputDir, discoveryDiagnostics, unresolvedDependencies, preCaptureAliases = [] }: {
- retainedEntries: CaptureEntry[]; routePathOf: ( url: string ) => string; structuredContent?: { source: StructuredContentSource; entries: StructuredContentEntry[] }; sourceUrl: string; canonicalRouteAliases: ReadonlyMap<string, string>;
+export function collectRouteLinks( { retainedEntries, routePathOf, structuredContent, sourceUrl, routeScope, canonicalRouteAliases, mediaReplacements, resourceReplacements, downloadedMedia = [], stylesheetServedPaths, entries, routeCaptureDiagnostics, outputDir, discoveryDiagnostics, unresolvedDependencies, preCaptureAliases = [] }: {
+ retainedEntries: CaptureEntry[]; routePathOf: ( url: string ) => string; structuredContent?: { source: StructuredContentSource; entries: StructuredContentEntry[] }; sourceUrl: string; routeScope?: SiteRouteScope; canonicalRouteAliases: ReadonlyMap<string, string>;
  mediaReplacements: ReadonlyMap<string, string>; resourceReplacements: ReadonlyMap<string, string>;
  /** Source URLs the capture downloaded as media, whether or not export shipped them. */
  downloadedMedia?: readonly string[]; stylesheetServedPaths: readonly string[]; entries: ScreenshotManifest['entries']; routeCaptureDiagnostics: readonly RouteDiagnostic[];
@@ -953,6 +953,11 @@ export function collectRouteLinks( { retainedEntries, routePathOf, structuredCon
 		const routePath = routePathOf( url );
 		portableRouteLinks.set( canonicalKey, `/${ routePath }` );
 	}
+	// Links are looked up by route key; a captured address can be another spelling of it.
+	for ( const [ address, path ] of [ ...portableRouteLinks ] ) {
+		const key = scopedRouteKey( address, routeScope );
+		if ( ! portableRouteLinks.has( key ) ) portableRouteLinks.set( key, path );
+	}
 	// Exact request addresses take precedence; link rewriting also resolves
 	// uncaptured slash spellings through the shared discovery identity.
 	const sourceRouteLinks = portableRouteLinks;
@@ -988,23 +993,23 @@ export function collectRouteLinks( { retainedEntries, routePathOf, structuredCon
 	const capturedRouteKeys = new Set( sourceRouteLinks.keys() );
 	for ( const [ url, entry ] of Object.entries( entries ) ) {
 		if ( entry.externalRedirect ) {
-			capturedRouteKeys.add( documentRequestUrl( url ) );
-			boundaryRoutes.add( documentRequestUrl( url ) );
+			capturedRouteKeys.add( scopedRouteKey( url, routeScope ) );
+			boundaryRoutes.add( scopedRouteKey( url, routeScope ) );
 		}
 	}
 	const absentRoutes = new Set( routeCaptureDiagnostics
 		.filter( ( diagnostic ) => diagnostic.code === 'route_not_found' )
 		.map( ( diagnostic ) => diagnostic.url ) );
-	const absentRouteKeys = new Set( [ ...absentRoutes ].map( documentRequestUrl ) );
+	const absentRouteKeys = new Set( [ ...absentRoutes ].map( url => scopedRouteKey( url, routeScope ) ) );
 	// Budget omissions arrive from the caller's initial selection and from the
 	// linked frontier once the same budget was spent.
 	const linkedCoveragePath = join( outputDir, 'linked-page-coverage.json' );
 	const linkedCoverageDiagnostics = existsSync( linkedCoveragePath )
 		? ( JSON.parse( readFileSync( linkedCoveragePath, 'utf8' ) ) as { diagnostics?: Array< { code?: unknown; url?: unknown } > } ).diagnostics ?? []
 		: [];
-	const omittedRouteKeys = new Set( budgetOmittedRoutes( [ ...( discoveryDiagnostics ?? [] ), ...linkedCoverageDiagnostics ] ).map( documentRequestUrl ) );
+	const omittedRouteKeys = new Set( budgetOmittedRoutes( [ ...( discoveryDiagnostics ?? [] ), ...linkedCoverageDiagnostics ] ).map( url => scopedRouteKey( url, routeScope ) ) );
 	// A link to a canonical alias is a link to its canonical route, omitted when that route was.
-	for ( const { url, canonicalUrl } of preCaptureAliases ) if ( omittedRouteKeys.has( documentRequestUrl( canonicalUrl ) ) ) omittedRouteKeys.add( documentRequestUrl( url ) );
+	for ( const { url, canonicalUrl } of preCaptureAliases ) if ( omittedRouteKeys.has( scopedRouteKey( canonicalUrl, routeScope ) ) ) omittedRouteKeys.add( scopedRouteKey( url, routeScope ) );
 	// A link to a non-document resource is not a missing page: the capture
 	// downloaded it as media, or discovery already classified it as a resource.
 	const nonDocumentUrls = [ ...( discoveryDiagnostics ?? [] ), ...linkedCoverageDiagnostics ]
@@ -1013,7 +1018,7 @@ export function collectRouteLinks( { retainedEntries, routePathOf, structuredCon
 		...resourceReplacements.keys(), ...mediaReplacements.keys(),
 		...unresolvedDependencies.map(row => row.url), ...downloadedMedia, ...nonDocumentUrls,
 	].flatMap(url => {
-		try { return [documentRequestUrl(url)]; }
+		try { return [scopedRouteKey(url, routeScope)]; }
 		catch { return []; } // Raw replacement strings can be relative references.
 	}));
 	// A tab for the current route cannot demonstrate a URL change on that page.
@@ -1030,7 +1035,7 @@ export function collectRouteLinks( { retainedEntries, routePathOf, structuredCon
 		routeDestinations.set( key, destinations );
 	}
 	const verifiedRouteObservations = routeObservations.filter( route =>
-		portableRouteLinks.has( documentRequestUrl( route.url ) ) &&
+		portableRouteLinks.has( scopedRouteKey( route.url, routeScope ) ) &&
 		routeDestinations.get( routeIdentity( route ) )?.size === 1
 	);
 	return { routes, sourceRouteLinks, portableServedPaths, unresolvedAnchors, boundaryRoutes, capturedRouteKeys, absentRoutes, absentRouteKeys, omittedRouteKeys, resourceInputKeys, verifiedRouteObservations };

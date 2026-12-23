@@ -31,6 +31,8 @@ export interface SourceAccessConfig {
 	/** Reject non-public requests and redirect targets during browser capture. */
 	publicUrlsOnly?: boolean;
 	routeScope?: import('../../platform/types.js').SiteRouteScope;
+	/** The capture's published route addresses; a capture given none starts its own from `urls`. */
+	routeSpellings?: import('../url/route-scope.js').RouteSpellings;
 }
 
 /** Inventory phase: which routes the capture starts with and how the linked frontier admits more. */

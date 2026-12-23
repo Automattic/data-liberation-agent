@@ -10,7 +10,7 @@ import { pathWithin } from '../portable-assets.js';
 import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
 import { documentRequestUrl, normalizedUrl } from '../url/route-key.js';
-import { routeInScope, scopedRouteKey } from '../url/route-scope.js';
+import { RouteSpellings, routeInScope } from '../url/route-scope.js';
 import { onSiteOrigin } from '../screenshot/same-origin.js';
 import {
 	decide, feedCohort, feedPostSamples, frontierGroupingLimits, frontierRoundLimits, maxDerivedMembers, postCaptureFrontierBounds,
@@ -164,6 +164,8 @@ export async function deriveTemplateClusterMembers( input: {
 	outputDir: string;
 	report: TemplateGroupsReport;
 	routeScope?: SiteRouteScope;
+	/** The capture's published route addresses; a derivation given none starts its own. */
+	routeSpellings?: RouteSpellings;
 	timeBudgetMs?: number;
 	/** The caller asked for every route (`routeLimit: 'all'`): late frontier rounds run until no new linked route remains. */
 	allRoutes?: boolean;
@@ -259,6 +261,7 @@ export async function deriveTemplateClusterMembers( input: {
 	const { isNonDocumentUrl } = await import( '../extraction/sitemap.js' );
 	const { resolveDocumentReferences, authoredBaseUrl } = await import( '../document-resource-base.js' );
 	const offered = new Set< string >();
+	const spellings = input.routeSpellings ?? new RouteSpellings( input.routeScope, documentUrls );
 	const frontierAliases = new Map< string, CanonicalRouteAlias >();
 	// Every in-scope linked route the rounds saw; omissions are decided once they end.
 	const linkedTargets = new Map< string, string >();
@@ -287,7 +290,7 @@ export async function deriveTemplateClusterMembers( input: {
 				const document = path === entry.html ? entry.documents?.desktop : entry.documents?.mobile;
 				const html = resolveDocumentReferences( readFileSync( file, 'utf8' ), document?.url ?? url, document?.baseUrl );
 				for ( const anchor of sameOriginPageAnchors( html, url ) ) {
-					if ( routeInScope( anchor, input.routeScope ) && ! stateChangingAction( anchor ) && ! isNonDocumentUrl( anchor ) ) targets.add( scopedRouteKey( anchor, input.routeScope ) );
+					if ( routeInScope( anchor, input.routeScope ) && ! stateChangingAction( anchor ) && ! isNonDocumentUrl( anchor ) ) targets.add( spellings.of( anchor ) );
 				}
 			}
 		}

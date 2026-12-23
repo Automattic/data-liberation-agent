@@ -71,7 +71,7 @@ interface PortableLinkContext {
 	documentPath: string;
 	servedPaths: Set< string >;
 	routeScope?: SiteRouteScope;
-	/** Selectable-set tab keys per captured document, keyed by `documentRequestUrl`. */
+	/** Selectable-set tab keys per captured document, keyed by `scopedRouteKey`. */
 	tabKeysByRoute?: Map< string, Set< string > >;
 	boundaryRoutes?: Set<string>;
 }
@@ -184,7 +184,7 @@ function rewriteRouteLinksIn(
 		if ( isOption ) return;
 		// Discovery folds slash variants. Exact captured addresses above still
 		// take precedence for older inventories containing both spellings.
-		if (portable?.boundaryRoutes?.has(documentRequestUrl(resolved.href))) {
+		if (portable?.boundaryRoutes?.has(scopedRouteKey(resolved.href, portable.routeScope))) {
 			link.attr(attribute, resolved.href);
 			return;
 		}
@@ -198,7 +198,7 @@ function rewriteRouteLinksIn(
 		if ( resolved.search && portable?.tabKeysByRoute ) {
 			const base = new URL( resolved.href );
 			base.search = '';
-			const baseKey = documentRequestUrl( base.href );
+			const baseKey = scopedRouteKey( base.href, portable.routeScope );
 			const values = [ ...resolved.searchParams.values() ];
 			const baseRoute = routes.get( baseKey );
 			if ( baseRoute && values.length === 1 && portable.tabKeysByRoute.get( baseKey )?.has( values[ 0 ] ) ) {
@@ -703,7 +703,7 @@ export function renderRoutePages( { retainedEntries, websiteDir, resourceReplace
 			const key = tabKeyOfTrigger( state.trigger );
 			if ( ! key ) continue;
 			( state.trigger as { tabKey?: string } ).tabKey = key;
-			const routeKey = documentRequestUrl( entry.url );
+			const routeKey = scopedRouteKey( entry.url, routeScope );
 			tabKeysByRoute.set( routeKey, ( tabKeysByRoute.get( routeKey ) ?? new Set() ).add( key ) );
 		}
 	}

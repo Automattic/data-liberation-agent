@@ -27,7 +27,7 @@ import { actionUrlExclusion, platformRuntimeExclusion } from '../url/action-url.
 import { documentRequestUrl, normalizedUrl } from '../url/route-key.js';
 import { isSourceCaptureUrl } from '../screenshot/absent-document.js';
 import { NON_DOCUMENT_URL } from '../screenshot/linked-frontier.js';
-import { routeInScope, scopedRouteKey } from '../url/route-scope.js';
+import { RouteSpellings, routeInScope } from '../url/route-scope.js';
 import type { RoutePlanConfig } from './config.js';
 import type { EntrySource } from './entry-source.js';
 import type { CaptureProgressClock } from './progress.js';
@@ -55,6 +55,8 @@ export interface DiscoveredRoutes {
 	/** `inventoryUrls` without routes whose rel=canonical is another inventory route. */
 	prunedInventoryUrls: string[];
 	aliases: CanonicalRouteAlias[];
+	/** The published address each route is requested at; later phases add the links they find. */
+	spellings: RouteSpellings;
 }
 
 export interface RoutePlan extends DiscoveredRoutes {
@@ -114,6 +116,11 @@ export async function discoverRoutes( config: RoutePlanConfig, source: EntrySour
 	// Action URLs and declared runtime paths leave before the budget sees them, so they never
 	// spend, and never appear as omitted, failed or missing routes.
 	const excludedActions = new Map< string, { code: DiagnosticCode; url: string; reason: string } >();
+	// Term archives are addresses the adapter composes, so a spelling the
+	// source published for the same route comes first.
+	const spellings = new RouteSpellings( routeScope, [
+		sourceUrl, ...contentEntries.map( entry => entry.permalink ), ...( inventory.urls ?? [] ).map( entry => entry.url ),
+	] );
 	const inventoryUrls = await normalizeDiscoveredRoutes( [
 		sourceUrl,
 		...contentEntries.map( entry => entry.permalink ),
@@ -130,7 +137,7 @@ export async function discoverRoutes( config: RoutePlanConfig, source: EntrySour
 				if ( action ) excludedActions.set( action.url, action );
 				return ! action;
 			} ),
-	].map( url => scopedRouteKey( url, routeScope ) ) );
+	].map( url => spellings.of( url ) ) );
 	// Structured content already declares each entry's canonical permalink. Do
 	// not fetch every entry merely to rediscover that identity before derivation.
 	const feedPermalinks = new Set( contentEntries.map( entry => entry.permalink ) );
@@ -146,7 +153,7 @@ export async function discoverRoutes( config: RoutePlanConfig, source: EntrySour
 		prunedInventoryUrls: aliasProbe.aliases.length
 			? inventoryUrls.filter( url => ! aliasKeys.has( documentRequestUrl( url ) ) )
 			: inventoryUrls,
-		aliases: aliasProbe.aliases,
+		aliases: aliasProbe.aliases, spellings,
 	};
 }
 
@@ -181,7 +188,7 @@ export async function selectRoutes( config: RoutePlanConfig, source: EntrySource
 		const { maxRetryAfterMs, recoveryWindowMs } = SOURCE_REQUEST_GOVERNOR_DEFAULTS;
 		await governors.forOrigin( sourceUrl ).awaitUnpaced( Date.now() + maxRetryAfterMs + recoveryWindowMs );
 	}
-	const navigationTargets = new Set( extractNavigationLandmarkLinks( source.entryHtml, sourceUrl ).map( link => normalizedUrl( link.href ) ) );
+	const navigationTargets = new Set( extractNavigationLandmarkLinks( source.entryHtml, sourceUrl ).map( link => normalizedUrl( discovered.spellings.of( link.href ) ) ) );
 	// Shape sub-clusters (#1805) seed their own representative and verifier.
 	const clusterRankingGroups = templateClusters && templateGrouping?.report
 		? templateClusterRankingGroups( templateGrouping.report.groups, structuredMemberShape( contentSource, contentEntries ) )
@@ -190,7 +197,7 @@ export async function selectRoutes( config: RoutePlanConfig, source: EntrySource
 	// pay for an early render when server chrome cannot supply that priority.
 	if ( ( routeLimit === 'templates' || ( routeLimit !== undefined && prunedInventoryUrls.length > routeLimit ) ) && navigationTargets.size === 0 && config.acquisition !== 'http' ) {
 		const { renderedEntryNavigation } = await import( '../entry-navigation.js' );
-		for ( const href of await renderedEntryNavigation( sourceUrl, governors, adapter.sourceTelemetry ) ) navigationTargets.add( normalizedUrl( href ) );
+		for ( const href of await renderedEntryNavigation( sourceUrl, governors, adapter.sourceTelemetry ) ) navigationTargets.add( normalizedUrl( discovered.spellings.of( href ) ) );
 	}
 	if ( routeLimit === 'templates' ) {
 		for ( const { url, canonicalUrl } of discovered.aliases ) {
