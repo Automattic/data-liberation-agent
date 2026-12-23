@@ -30,7 +30,8 @@ beforeAll( async () => {
 		if ( path === '/' ) {
 			response.setHeader( 'Content-Type', 'text/html' );
 			response.end( page( 'Course page', [ ...DOWNLOADS, '/notes.tex', '/plain/', '/missing/' ] ) );
-		} else if ( path.startsWith( '/files/get.php' ) ) response.end( SCRIPT_SOURCE );
+		} else if ( path === '/brochure.pdf' ) request.socket.destroy();
+		else if ( path.startsWith( '/files/get.php' ) ) response.end( SCRIPT_SOURCE );
 		else if ( path === '/notes.tex' ) {
 			response.setHeader( 'Content-Type', 'text/x-tex' );
 			response.end( '\\documentclass{article}\n\\begin{document}Notes\\end{document}\n' );
@@ -82,6 +83,24 @@ describe( 'template coverage with links to files (#2598)', () => {
 			const anchors = JSON.stringify( receipt.unresolvedAnchors ?? [] );
 			for ( const path of DOWNLOADS ) expect( anchors.includes( `${ path }"` ) && anchors.includes( 'target route was not captured' ) ).toBe( false );
 			expect( captured.summary ).toMatchObject( { routesFailed: 0 } );
+		} finally {
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	}, 240_000 );
+
+	it( 'requires no page for a file in the inventory whose download fails', async () => {
+		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'inventory-file-' ) );
+		const url = `${ origin }/plain/`;
+		const file = `${ origin }/brochure.pdf`;
+		try {
+			const captured = await captureWebsite( { url, outputDir, captureImages: false, learnFluid: false, templateClusters: true, routeSelection: 'template-coverage', routeLimit: 'all' }, {
+				findAdapter: () => ( { id: 'neutral-sitemap', detect: () => true, discover: async () => ( { urls: [ { url }, { url: file } ] } ) } ),
+			} );
+			const receipt = JSON.parse( readFileSync( captured.captureReceiptPath, 'utf8' ) );
+			expect( receipt.discoveryDiagnostics ).toContainEqual( expect.objectContaining( { code: 'non_document_url', url: file } ) );
+			const reference = JSON.parse( readFileSync( join( outputDir, 'reference-stage.json' ), 'utf8' ) );
+			expect( reference.sourceUrls ).toEqual( [ url ] );
 		} finally {
 			rmSync( outputDir, { recursive: true, force: true } );
 		}
