@@ -72,14 +72,25 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 	// clips on that axis (or that contains paint). A frame crops an oversized
 	// element box to what renders. Scroll containers are not crops: their
 	// content stays reachable, as scrolled text stays content.
+	const containsFixed = ( style: CSSStyleDeclaration ) => style.transform !== 'none' || style.perspective !== 'none' || style.filter !== 'none' ||
+		/\b(paint|layout|strict|content)\b/.test( style.contain ) || /\b(transform|perspective|filter)\b/.test( style.willChange );
+	// The viewport a fixed box is placed in. On a phone it grows with a page wider
+	// than the screen, so it is part of where the box is.
+	const fixedViewport = ( element: Element ): { width: number; height: number } | undefined => {
+		for ( let current: Element | null = element, fixed = false; current; current = current.parentElement ) {
+			const style = getComputedStyle( current );
+			if ( fixed && containsFixed( style ) ) return undefined;
+			fixed ||= style.position === 'fixed';
+			if ( ! current.parentElement && fixed ) return { width: window.innerWidth, height: window.innerHeight };
+		}
+		return undefined;
+	};
 	const croppedRect = ( element: Element, rect: DOMRect ): DOMRect => {
 		let left = rect.left, top = rect.top, right = rect.right, bottom = rect.bottom;
 		const root = document.documentElement;
 		const rootStyle = getComputedStyle( root );
 		// A visible root takes body's overflow for the viewport; body then crops nothing.
 		const bodyPropagates = rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible';
-		const containsFixed = ( style: CSSStyleDeclaration ) => style.transform !== 'none' || style.perspective !== 'none' || style.filter !== 'none' ||
-			/\b(paint|layout|strict|content)\b/.test( style.contain ) || /\b(transform|perspective|filter)\b/.test( style.willChange );
 		let position = getComputedStyle( element ).position;
 		for ( let parent = element.parentElement; parent && parent !== root; parent = parent.parentElement ) {
 			const style = getComputedStyle( parent );
@@ -363,6 +374,7 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 					decoded: image.complete && image.naturalWidth > 0,
 					srcsets: renditionSrcsets( image ),
 					transparent: transparent( image ),
+					fixedViewport: fixedViewport( image ),
 					hidden: style.visibility === 'hidden' || ! horizontallyVisible( image ),
 				};
 			} );

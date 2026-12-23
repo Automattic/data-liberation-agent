@@ -16,6 +16,8 @@ export interface Box { x: number; y: number; width: number; height: number }
 interface ImageBox extends Box {
 	/** Zero opacity on this box or an ancestor at rest. */
 	transparent?: boolean;
+	/** Size of the viewport a fixed box is placed in; absent when it scrolls with the page. */
+	fixedViewport?: { width: number; height: number };
 }
 
 /** One <img>: its painted content box and the identity it declared. */
@@ -217,8 +219,8 @@ export function identifiedImages( images: PageDecisions[ 'images' ], sources: st
 	return images.map( image => ( { ...image, ...imageIdentity( hashableSource( image.key ) ? bySource.get( image.key ) : null ) } ) );
 }
 
-function roundedImageBox( { x, y, width, height, transparent }: ImageBox ): ImageBox {
-	return { x: Math.round( x ), y: Math.round( y ), width: Math.round( width ), height: Math.round( height ), ...( transparent && { transparent } ) };
+function roundedImageBox( { x, y, width, height, transparent, fixedViewport }: ImageBox ): ImageBox {
+	return { x: Math.round( x ), y: Math.round( y ), width: Math.round( width ), height: Math.round( height ), ...( transparent && { transparent } ), ...( fixedViewport && { fixedViewport } ) };
 }
 
 /**

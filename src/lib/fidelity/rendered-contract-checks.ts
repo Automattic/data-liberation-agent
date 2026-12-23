@@ -8,6 +8,20 @@ export const TYPOGRAPHY_METRIC_TOLERANCE_PX = 1;
 export const TYPOGRAPHY_COVERAGE_FLOOR = 0.8;
 export const MOTION_COVERAGE_FLOOR = 0.8;
 
+/**
+ * How far a matched image moved along one axis. A phone lays fixed boxes out in
+ * a viewport that grows with a page wider than the screen, so a button at the
+ * bottom of the screen has another distance from the top once the copy keeps a
+ * wide table inside its column. A fixed image is where it was when it keeps its
+ * distance from either edge.
+ */
+function offset( source: RenderedImage, candidate: RenderedImage, start: 'x' | 'y', size: 'width' | 'height' ): number {
+	const fromStart = Math.abs( source[ start ] - candidate[ start ] );
+	if ( ! source.fixedViewport || ! candidate.fixedViewport ) return fromStart;
+	const toEnd = ( image: RenderedImage ) => ( image.fixedViewport?.[ size ] ?? 0 ) - image[ start ] - image[ size ];
+	return Math.min( fromStart, Math.abs( toEnd( source ) - toEnd( candidate ) ) );
+}
+
 export function checkImageGeometry(
 	source: LayoutObservation,
 	candidate: LayoutObservation
@@ -18,8 +32,8 @@ export function checkImageGeometry(
 	const moved = matchRenderedImages( leftImages, rightImages ).filter( ( pair ) => {
 		const { source: left, candidate: right } = pair;
 		return (
-			Math.abs( left.x - right.x ) > IMAGE_POSITION_TOLERANCE_PX ||
-			Math.abs( left.y - right.y ) > IMAGE_POSITION_TOLERANCE_PX ||
+			offset( left, right, 'x', 'width' ) > IMAGE_POSITION_TOLERANCE_PX ||
+			offset( left, right, 'y', 'height' ) > IMAGE_POSITION_TOLERANCE_PX ||
 			Math.abs( left.width - right.width ) > IMAGE_SIZE_TOLERANCE_PX ||
 			Math.abs( left.height - right.height ) > IMAGE_SIZE_TOLERANCE_PX
 		);
