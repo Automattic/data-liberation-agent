@@ -64,24 +64,25 @@ describe( 'canonical route-alias probe', () => {
 			'https://fixture.test/kept-failing?lang=es',
 		];
 		const { seen, fetch } = fetchFixture( ( url ) => {
-			if ( url.includes( 'kept-no-canonical' ) ) return document( '<body></body>', url );
-			if ( url.includes( 'kept-external-canonical' ) ) return document( '<head><link rel="canonical" href="https://elsewhere.test/x"></head><body></body>', url );
+			if ( url.includes( 'kept-no-canonical' ) ) return document( `<body>${ url }</body>`, url );
+			if ( url.includes( 'kept-external-canonical' ) ) return document( '<head><link rel="canonical" href="https://elsewhere.test/x"></head><body>' + url + '</body>', url );
 			if ( url.includes( 'kept-failing' ) ) return new Error( 'network down' );
 			return ok;
 		} );
 		const result = await probeCanonicalRouteAliases( { sourceUrl: 'https://fixture.test/', urls }, { fetch } );
-		// Only query-only candidates with a sibling were fetched; the base route,
-		// the singleton and the entrypoint were never requested.
-		expect( seen ).toHaveLength( 4 );
-		expect( seen.filter( url => url.includes( 'kept-' ) ) ).toHaveLength( 3 );
-		expect( result.probes ).toBe( 4 );
+		// Only query-only candidates were fetched, plus the base route of the two
+		// whose canonical proved nothing, to compare bytes; the aliased route's
+		// base, the singleton and the entrypoint were never requested.
+		expect( seen.filter( url => url.includes( '?' ) ) ).toHaveLength( 4 );
+		expect( seen.filter( url => ! url.includes( '?' ) ).sort() ).toEqual( [ 'https://fixture.test/kept-external-canonical', 'https://fixture.test/kept-no-canonical' ] );
+		expect( result.probes ).toBe( 6 );
 		expect( result.aliases ).toEqual( [ { url: 'https://fixture.test/challenge-page/12?programId=12', canonicalUrl: 'https://fixture.test/challenge-page/12' } ] );
-		expect( result.kept.map( ( { url, reason } ) => ( { reason, kept: url.includes( 'kept-' ) } ) ).filter( row => row.kept ) )
-			.toEqual( [
-				{ reason: 'no_canonical', kept: true },
-				{ reason: 'canonical_not_in_inventory', kept: true },
-				{ reason: 'fetch_failed', kept: true },
-			] );
+		// Rows follow completion order, which the comparison request changes.
+		expect( Object.fromEntries( result.kept.map( ( { url, reason } ) => [ new URL( url ).pathname, reason ] ) ) ).toEqual( {
+			'/kept-no-canonical': 'no_canonical',
+			'/kept-external-canonical': 'canonical_not_in_inventory',
+			'/kept-failing': 'fetch_failed',
+		} );
 	} );
 
 	it( 'keeps an alias that only declares itself canonical and never fetches anything without candidates', async () => {

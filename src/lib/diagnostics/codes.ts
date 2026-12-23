@@ -58,6 +58,8 @@ export type RouteAdmissionCode =
 	| 'non_document_url'
 	/** A route's rendered canonical points at another route; captured once there. */
 	| 'route_alias_canonical'
+	/** A query variant's server HTML is byte-identical to its query-less route; captured once there. */
+	| 'route_alias_identical_document'
 	/** A route's own script moved it to another same-site route while loading; captured once there. */
 	| 'route_alias_client_redirect'
 	/** A route was left uncaptured by the route budget. */
