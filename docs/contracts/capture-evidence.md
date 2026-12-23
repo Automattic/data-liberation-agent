@@ -51,7 +51,7 @@ Some names never reach `website/`:
 - `runtime-owner-script` and `runtime-owner-data` are inert capture stamps on an in-flow interactive root a cross-origin script rendered inside an authored container; export folds them into one `runtime-owner="runtime-<hash>"` marker and a `runtime-owned-regions/v1` source-evidence entry;
 - `cleanup-hidden` marks a cleanup match the source runtime re-rendered after its removal; cleanup hides it instead of removing it again, and serialization drops it from the captured HTML;
 - `fidelity check` sets `check-route-tab` on its live comparison page;
-- DLA runtime scripts set `resting-panel`, `native-runtime-loss`, `runtime-emoji` and `document-unavailable` in the browser.
+- DLA runtime scripts set `native-runtime-loss`, `runtime-emoji` and `document-unavailable` in the browser. Export writes `resting-panel` on an adopted panel it leaves closed, and the runtime toggles it.
 
 They share the namespace anyway, so no capture name falls outside it.
 

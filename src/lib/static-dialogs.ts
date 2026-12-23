@@ -478,18 +478,30 @@ export function wireCapturedDialogs(
 				// The open snapshot loses the menu's aria-hidden CSS hook. Restore
 				// its closed state even when no child item opened a dialog.
 				const closedMenu = state.dialog?.role === 'menu' && state.dialog.restingConcealed && restingPanel.attr( 'aria-hidden' ) === 'true';
-				if ( reusePanel ) panel.attr( 'data-blocks-engine-capture-existing-panel', JSON.stringify( {
-					resting: {
+				if ( reusePanel ) {
+					const resting = {
 						style: closedMenu ? 'display:none!important' : restingPanel.attr( 'style' ) ?? null,
 						class: `${ restingPanel.attr( 'class' ) ?? '' }${ dropdown ? ' data-blocks-engine-capture-dropdown' : '' }`.trim(),
 						hidden: closedMenu || restingPanel.attr( 'hidden' ) !== undefined,
 						...( state.dialog?.restingInline && !dropdown ? { html: restingPanel.html() ?? '' } : {} ),
-					},
-					opened: {
-						style: panel.attr( 'style' ) ?? null,
-						class: `${ panel.attr( 'class' ) ?? '' }${ dropdown ? ' data-blocks-engine-capture-dropdown' : '' }`.trim(),
-					},
-				} ) );
+					};
+					panel.attr( 'data-blocks-engine-capture-existing-panel', JSON.stringify( {
+						resting,
+						opened: {
+							style: panel.attr( 'style' ) ?? null,
+							class: `${ panel.attr( 'class' ) ?? '' }${ dropdown ? ' data-blocks-engine-capture-dropdown' : '' }`.trim(),
+						},
+					} ) );
+					// The panel keeps its opened content, but its root presentation is
+					// the resting one: a consumer that never runs the portable runtime
+					// must not show the menu open. Opening replays the snapshot above.
+					// The marker leaves the panel to authored CSS; without it, the
+					// disclosure stylesheet forces the first child visible.
+					panel.attr( 'class', `${ resting.class }${ sourcePlaced ? ' data-blocks-engine-capture-dialog' : '' }` );
+					if ( resting.style === null ) panel.removeAttr( 'style' );
+					else panel.attr( 'style', resting.style );
+					if ( ! sourcePlaced ) panel.attr( 'data-blocks-engine-capture-resting-panel', '' );
+				}
 				if ( restingPanel.attr( 'hidden' ) !== undefined ) panel.attr( 'hidden', '' );
 				else panel.removeAttr( 'hidden' );
 				if ( reusePanel && state.dialog?.restingInline ) {
