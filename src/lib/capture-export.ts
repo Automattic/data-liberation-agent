@@ -553,6 +553,18 @@ function buildExportCapture(
 	routeCaptureDiagnostics.push( ...projectionDiagnostics );
 	exportPublicationBoundary( EXPORT_PUBLICATION_BOUNDARIES.afterHtml );
 
+	// Box-tree evidence's computed `url(...)` values resolve through the same media and resource
+	// maps as the pages, then the source-URL map that carries hash-alias collapse.
+	const resolveMediaUrl = preparePortableUrlResolver( mediaReplacements );
+	const resolveResourceUrl = preparePortableUrlResolver( resourceReplacements );
+	const localizeBoxTreeUrl = ( url: string, documentUrl: string ): string => {
+		const local = resolveMediaUrl( url, documentUrl ) ?? resolveResourceUrl( url, documentUrl );
+		if ( local !== undefined ) return local;
+		let absolute: string;
+		try { absolute = new URL( url, documentUrl ).href; } catch { return url; }
+		const path = portablePathsBySource.get( absolute );
+		return path?.startsWith( 'website/' ) ? portableAssetUrl( path.slice( 'website/'.length ) ) : url;
+	};
 	writeCaptureEvidence( {
 		inventory,
 		locations: { captureRoot: outputDir, stageRoot: stageDir },
@@ -567,7 +579,7 @@ function buildExportCapture(
 			identityHtmlPath: entry.identityHtmlPath!, hasMobileDocument: entry.hasMobileDocument,
 		} ) ),
 		routes: { retained: routes, links: sourceRouteLinks, excluded: excludedRoutes, duplicates: duplicateRoutes },
-		states: { interactions: interactionPages, scroll: scrollStatesPages },
+		states: { interactions: interactionPages, scroll: scrollStatesPages, localizeBoxTreeUrl },
 		layout: { fluidReports, switchWidths, deviceSelections, widthSelections },
 		assets: {
 			references: assetReferenceLocations, stubs: mediaStubs, manifest: resourceManifest,
@@ -583,18 +595,6 @@ function buildExportCapture(
 	extractSharedChrome( websiteDir, routes.map( route => route.path.replace( /^website\//, '' ) ), inventory );
 	// Box-tree evidence binds the final page bytes and the shared parts they include.
 	// The sidecars are website files only; they are deliberately not receipt reports.
-	// Their computed `url(...)` values resolve through the same media and resource
-	// maps as the pages, then the source-URL map that carries hash-alias collapse.
-	const resolveMediaUrl = preparePortableUrlResolver( mediaReplacements );
-	const resolveResourceUrl = preparePortableUrlResolver( resourceReplacements );
-	const localizeBoxTreeUrl = ( url: string, documentUrl: string ): string => {
-		const local = resolveMediaUrl( url, documentUrl ) ?? resolveResourceUrl( url, documentUrl );
-		if ( local !== undefined ) return local;
-		let absolute: string;
-		try { absolute = new URL( url, documentUrl ).href; } catch { return url; }
-		const path = portablePathsBySource.get( absolute );
-		return path?.startsWith( 'website/' ) ? portableAssetUrl( path.slice( 'website/'.length ) ) : url;
-	};
 	writeExportBoxTrees( outputDir, websiteDir, retainedEntries.flatMap( entry => {
 		const sourcePath = capture.entries[ entry.url ]?.html;
 		return sourcePath ? [ { sourcePath, mobileSourcePath: capture.entries[ entry.url ]?.mobileHtml, path: routePathOf( entry.url ), url: entry.url } ] : [];

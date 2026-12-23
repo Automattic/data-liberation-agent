@@ -559,6 +559,10 @@ export function chromeReuseCandidates( evidence: SharedChromeEvidence, landmarks
 		// Markup that marks the entrypoint as the current page is moved to this
 		// route; markup whose marking cannot be moved is probed in place.
 		const state = retargetChromeState( rebased, evidence.url, route );
+		// The current-route marking can restyle the items it moved between.
+		if ( state?.dialog?.boxTree && state.dialog.html !== rebased.dialog?.html ) {
+			state.dialog.boxTree = { unproven: [ 'the reused panel marks another route as current than the one it was observed on' ] };
+		}
 		const expected: ChromeAnchor[] = item.anchors.map( anchor => {
 			if ( typeof anchor !== 'object' ) return anchor;
 			if ( 'outside' in anchor ) return 'id' in anchor.outside ? { outside: { id: translateChromeNames( `#${ anchor.outside.id }`, names ).slice( 1 ) } } : anchor;

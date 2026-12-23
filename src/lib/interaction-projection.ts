@@ -10,13 +10,18 @@ const NODE_ID = 'data-blocks-engine-node-id';
 /**
  * Fields that describe the capture run, not the page's behaviour. `htmlBytes`
  * counts the panel HTML with its per-document capture numbering, which the
- * comparison strips from `html` itself.
+ * comparison strips from `html` itself. `boxTree` is measured geometry.
  */
-const RUN_FIELDS = new Set( [ 'capturedAt', 'sourceUrl', 'coverage', 'reusedFrom', 'htmlBytes' ] );
+const RUN_FIELDS = new Set( [ 'capturedAt', 'sourceUrl', 'coverage', 'reusedFrom', 'htmlBytes', 'boxTree' ] );
 
 /** Capture bookkeeping: per-document numbering and probe markers, not page markup. */
 const CAPTURE_ATTRIBUTE = /^data-(?:blocks-engine-[\w-]+|lib-(?:visible-before|offscreen-pos|motion-reveal))$/;
 const CAPTURE_ATTRIBUTE_MARKUP = / data-(?:blocks-engine-[\w-]+|lib-(?:visible-before|offscreen-pos|motion-reveal))="[^"]*"/g;
+
+/** Captured markup without its per-document capture bookkeeping. */
+export function withoutCaptureAttributes( html: string ): string {
+	return html.replace( CAPTURE_ATTRIBUTE_MARKUP, '' );
+}
 
 /** HTML attributes whose values are element ids. */
 const ID_REFERENCE = /\b(?:id|for|aria-controls|aria-labelledby|aria-describedby|aria-owns)=\\"([^\\"]+)\\"/g;

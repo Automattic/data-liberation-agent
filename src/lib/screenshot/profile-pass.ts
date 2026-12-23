@@ -17,6 +17,7 @@ import { createPhaseBudget } from './phase-budget.js';
 import { type FailureEntry } from './manifest-queue.js';
 import { installResourceReplay } from './resource-capture.js';
 import { hasPromotableInteractionEvidence, mergeInteractionReports } from './interaction-report-merge.js';
+import { storePanelBoxTrees } from './panel-box-trees.js';
 import { capturePageHtml } from './page-serialization.js';
 import { referenceObservationBudgetMs } from '../route-budget.js';
 
@@ -117,6 +118,7 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 		const state = createPostBaselineState();
 		const promote = ( interactions: InteractionStatesReport ) => {
 			if ( budget.expired() ) interactions.coverage = 'partial';
+			storePanelBoxTrees( outputDir, interactions, [ viewport, ...( args.reflowPhoneViewport ? [ args.reflowPhoneViewport ] : [] ), ...( args.consentViewports ?? [] ) ] );
 			if (
 				( budget.expired() || interactions.states.length > 0 || ( interactions.components?.length ?? 0 ) > 0 || ( interactions.initialDialogs?.length ?? 0 ) > 0 || ( interactions.routeNavigation?.length ?? 0 ) > 0 ) &&
 				hasPromotableInteractionEvidence( entry.interactions, interactions )
