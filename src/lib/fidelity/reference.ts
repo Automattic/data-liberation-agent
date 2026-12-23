@@ -29,7 +29,7 @@ import { observeViewportEntrances, collectViewportEntranceStartup } from '../vie
 import { observeStylesheetLoadErrors, trackStylesheetLoads, unappliedStylesheets } from '../screenshot/stylesheet-load.js';
 import { watchSourceRuntimeErrors } from '../source-readiness.js';
 import { finishDocumentAnimations } from '../screenshot/capture-state.js';
-import { alignSourceMotion, MOTION_ALIGN_TIMEOUT_MS, observeMotionHold, readPaintedTokens, recordedSourceMotion, settleTransitions, type SourceMotion } from '../screenshot/motion-hold.js';
+import { alignSourceMotion, MOTION_ALIGN_LIMIT_MS, MOTION_ALIGN_TIMEOUT_MS, observeMotionHold, readPaintedTokens, recordedSourceMotion, settleTransitions, type SourceMotion } from '../screenshot/motion-hold.js';
 import { FIDELITY_REFERENCE_SCHEMA, REFERENCE_STAGE_SCHEMA } from '../diagnostics/schemas.js';
 import { isSecurityServiceRejection, rejectedNavigationReason } from '../screenshot/navigation-rejection.js';
 import type { DiagnosticCode } from '../diagnostics/codes.js';
@@ -534,6 +534,10 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			const finished = new Map<ReferenceCell, ReferenceEntry>();
 			const resources = new Map<BrowserContext | Page, Promise<void> | undefined>();
 			let stopped = false;
+			// A long slideshow may take what is left of the observation budget,
+			// less what the document and screenshots still need afterwards.
+			const observedFrom = Date.now();
+			const motionLimit = (): number => Math.max( MOTION_ALIGN_TIMEOUT_MS, Math.min( MOTION_ALIGN_LIMIT_MS, observedFrom + ( budgetMs ?? Infinity ) - MOTION_ALIGN_TIMEOUT_MS - Date.now() ) );
 			const close = ( resource: BrowserContext | Page ): Promise<void> => {
 				const closing = resources.get( resource ) ?? resource.close().catch( () => {} ).finally( () => { resources.delete( resource ); } );
 				resources.set( resource, closing );
@@ -866,7 +870,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						if ( stability.excludedMotion?.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...stability.excludedMotion.map( selector => `source perpetual motion excluded: ${ selector }` ) ];
 						// Document and screenshots describe one held moment, the one capture
 						// serialized: an autoplaying carousel shows the captured slide (#2007).
-						const motion = await alignSourceMotion( referencePage, capturedMotion, paintedEarlier );
+						const alignedFrom = Date.now();
+						const motion = await alignSourceMotion( referencePage, capturedMotion, paintedEarlier, MOTION_ALIGN_TIMEOUT_MS, MOTION_ALIGN_TIMEOUT_MS, { limitMs: motionLimit() } );
 						releaseMotion = motion.release;
 						// The held page cannot reopen what closes now.
 						const surfacesBefore = closedSurfaces.size;
@@ -877,7 +882,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						if ( referencePage !== page ) await referencePage.evaluate( attribute => { for ( const node of document.querySelectorAll( `[${ attribute }]` ) ) node.removeAttribute( attribute ); }, INITIAL_SCROLL_CLASS_ATTRIBUTE );
 						if ( motion.disagreement.length ) {
 							entry.readiness.reasons.push( SOURCE_MOTION_DISAGREES );
-							entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], `${ SOURCE_MOTION_DISAGREES } after ${ MOTION_ALIGN_TIMEOUT_MS / 1000 }s: ${ motion.disagreement.slice( 0, 5 ).join( ', ' ) }` ];
+							entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], `${ SOURCE_MOTION_DISAGREES } after ${ Math.round( ( Date.now() - alignedFrom ) / 1000 ) }s: ${ motion.disagreement.slice( 0, 5 ).join( ', ' ) }` ];
 						}
 						const unapplied = await unappliedStylesheets( referencePage, 0 );
 						if ( unapplied.length ) {

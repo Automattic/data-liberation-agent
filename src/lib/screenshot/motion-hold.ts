@@ -46,6 +46,11 @@ import { orElse } from '../failure-class.js';
 export const MOTION_HOLD_KEY = 'data-liberation.motion-hold';
 /** Upper bound for a reference cell to wait for the captured rotation state. */
 export const MOTION_ALIGN_TIMEOUT_MS = 30_000;
+/**
+ * A slideshow can take longer than that to come back to one slide. While it
+ * keeps bringing up captured slides not seen before, the wait goes on, up to this.
+ */
+export const MOTION_ALIGN_LIMIT_MS = 120_000;
 const MOTION_ALIGN_POLL_MS = 100;
 /** In-flight CSS transitions settle within this bound before tokens are read. */
 const TRANSITION_SETTLE_MS = 1_000;
@@ -486,15 +491,20 @@ export interface MotionAlignment {
  * Hold the page at a moment that agrees with `captured` on every rotating token.
  * `earlier` are previous readings of this page, oldest first; rotation between
  * them, and since the last of them, counts too. The page is left held: the caller reads its document and
- * screenshots, then releases.
+ * screenshots, then releases. Each captured slide that has its first turn
+ * renews `timeoutMs` and `confirmMs`, up to `limitMs` in all: a slideshow
+ * shows every other slide before the captured one returns.
  */
-export async function alignSourceMotion( page: Page, captured: SourceMotion | undefined, earlier: readonly ( readonly string[] )[] = [], timeoutMs = MOTION_ALIGN_TIMEOUT_MS, confirmMs = timeoutMs, { probeWidth = true } = {} ): Promise<MotionAlignment> {
+export async function alignSourceMotion( page: Page, captured: SourceMotion | undefined, earlier: readonly ( readonly string[] )[] = [], timeoutMs = MOTION_ALIGN_TIMEOUT_MS, confirmMs = timeoutMs, { probeWidth = true, limitMs = Math.max( timeoutMs, MOTION_ALIGN_LIMIT_MS ) } = {} ): Promise<MotionAlignment> {
 	const rotation = new PaintRotation( captured?.rotating );
 	const { rotating } = rotation;
 	for ( const painted of earlier ) rotation.observe( painted );
 	const start = Date.now();
-	const deadline = start + timeoutMs;
-	const confirmDeadline = start + Math.min( confirmMs, timeoutMs );
+	const limit = start + limitMs;
+	let deadline = Math.min( limit, start + timeoutMs );
+	let confirmDeadline = Math.min( limit, start + Math.min( confirmMs, timeoutMs ) );
+	// Captured slides, hidden at capture, that already had their turn here.
+	const turns = new Set<string>();
 	// Swaps against capture: rotation once a token reverses on its own.
 	const candidates = new Set<string>();
 	// Candidates the width probe settled: responsive swaps and one-sided leftovers.
@@ -509,6 +519,11 @@ export async function alignSourceMotion( page: Page, captured: SourceMotion | un
 	const observe = async ( held = false ): Promise<string[]> => {
 		const reading = await readPaintState( page );
 		rotation.observe( reading.painted );
+		for ( const token of captured?.latent ?? [] ) if ( rotating.has( token ) && ! turns.has( token ) ) {
+			turns.add( token );
+			deadline = Math.max( deadline, Math.min( limit, Date.now() + timeoutMs ) );
+			confirmDeadline = Math.max( confirmDeadline, Math.min( limit, Date.now() + Math.min( confirmMs, timeoutMs ) ) );
+		}
 		currentSwap = captured ? swaps( captured, reading ) : [];
 		for ( const token of currentSwap ) if ( ! explained.has( token ) ) candidates.add( token );
 		if ( probeWidth && held && captured && unconfirmed() && ! widthProbed && captured.width !== reading.width ) {
