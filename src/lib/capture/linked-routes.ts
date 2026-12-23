@@ -85,6 +85,7 @@ function frontierGrouping( config: BrowserPassConfig, source: EntrySource, plan:
 	const { sourceUrl, adapter, routeScope } = source;
 	const offered = new Set< string >();
 	let rounds = 0;
+	let bytesLeft = 0;
 	let remaining = frontierRouteAllowance( limits );
 	// Time spent grouping. Pages render between rounds, so elapsed time would
 	// refuse a link only because the capture was slow to reach it.
@@ -95,8 +96,18 @@ function frontierGrouping( config: BrowserPassConfig, source: EntrySource, plan:
 			const urls = candidates.filter( url => ! plan.aliases.some( alias => alias.url === url ) && ! grouped.has( url ) && ! offered.has( url ) && ! actionUrlExclusion( url ) && ! platformRuntimeExclusion( url, sourceUrl, adapter.runtimePaths ) ).slice( 0, remaining );
 			const startedAt = Date.now();
 			const deadline = startedAt + limits.timeBudgetMs - spentMs;
-			if ( decide( TEMPLATE_DECISION_TABLE.grouping.frontierRound, { candidates: urls.length, round: rounds, now: startedAt, deadline, requiresCluster: false, hasCluster: true } ).outcome !== 'extend' ) return;
-			rounds++;
+			// Each completed page offers a separate batch. In a template sample,
+			// share a round only when even maximum-sized documents would fit.
+			const reservation = urls.length * limits.maxDocumentBytes;
+			const share = config.routeLimit === 'templates' && reservation <= bytesLeft;
+			const round = share ? rounds - 1 : rounds;
+			if ( decide( TEMPLATE_DECISION_TABLE.grouping.frontierRound, { candidates: urls.length, round, now: startedAt, deadline, requiresCluster: false, hasCluster: true } ).outcome !== 'extend' ) return;
+			const roundLimits = frontierRoundLimits( limits, urls.length, deadline, Date.now() );
+			if ( ! share ) {
+				rounds++;
+				bytesLeft = roundLimits.maxTotalBytes;
+			}
+			bytesLeft = Math.max( 0, bytesLeft - reservation );
 			remaining -= urls.length;
 			for ( const url of urls ) offered.add( url );
 			try {
@@ -104,7 +115,7 @@ function frontierGrouping( config: BrowserPassConfig, source: EntrySource, plan:
 				await extendTemplateGroups( report, {
 					sourceUrl, urls, routeScope, governors,
 					styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses,
-					limits: frontierRoundLimits( limits, urls.length, deadline, Date.now() ),
+					limits: roundLimits,
 				}, true );
 				const aliases = report.frontier?.canonicalAliases ?? [];
 				plan.aliases.push( ...aliases );
