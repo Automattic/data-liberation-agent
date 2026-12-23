@@ -148,6 +148,8 @@ export interface SourcePageConfig {
 		page: import('playwright').Page,
 		ctx: import('../../adapters/page-actions.js').LiberationContext
 	) => Promise< void >;
+	/** Adapter-declared iframes containing authored page content. */
+	contentFrameSelectors?: readonly string[];
 	/** Adapter hook run before the baseline snapshot, without resizing. Best-effort. */
 	beforeSerialize?: (
 		page: import('playwright').Page,
