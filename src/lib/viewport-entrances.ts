@@ -713,13 +713,14 @@ export function mergeViewportEntranceStates( left: string | undefined, right: st
 
 /**
  * Whether two captures of one element switch different classes or data
- * attributes on entry. Inline styles are left out: they carry each viewport's
- * own measurements.
+ * attributes on entry, or only one of them switches any. Inline styles are left
+ * out: they carry each viewport's own measurements.
  */
 export function entrancePosesDiffer( left: string | undefined, right: string | undefined ): boolean {
 	const a = parseViewportEntranceState( left ), b = parseViewportEntranceState( right );
-	if ( ! a || ! b ) return false;
-	const poses = ( state: EntranceState ) => Object.entries( state.attributes ).filter( ( [ name ] ) => name !== 'style' ).sort( ( [ x ], [ y ] ) => x < y ? -1 : 1 )
+	// Evidence that does not parse says nothing about what the element switches.
+	if ( ( left !== undefined && ! a ) || ( right !== undefined && ! b ) ) return false;
+	const poses = ( state: EntranceState | undefined ) => Object.entries( state?.attributes ?? {} ).filter( ( [ name ] ) => name !== 'style' ).sort( ( [ x ], [ y ] ) => x < y ? -1 : 1 )
 		.map( ( [ name, values ] ) => [ name, ...[ values.before, values.after ].map( value => name === 'class' ? ( value ?? '' ).split( /\s+/ ).filter( Boolean ).sort().join( ' ' ) : value ) ] );
 	return ! isDeepStrictEqual( poses( a ), poses( b ) );
 }

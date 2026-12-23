@@ -254,6 +254,19 @@ describe( 'viewport URL correspondence', () => {
 		}
 	} );
 
+	it( 'keeps a scroll entrance only one capture recorded on that viewport alone', () => {
+		const entrance = JSON.stringify( { attributes: { class: { before: 'top', after: 'top shown' } }, rootMargin: '0px', threshold: [ 0 ], repeat: false } ).replace( /"/g, '&quot;' );
+		const page = ( recorded: boolean, menu = '' ) => `<html><head></head><body>${ menu }<main><h1>Shared</h1><p>Shared paragraph.</p></main><div class="top"${ recorded ? ` data-blocks-engine-capture-viewport-entrance="${ entrance }"` : '' }><b>Up</b></div></body></html>`;
+		for ( const onPhone of [ true, false ] ) {
+			const desktop = page( ! onPhone ), mobile = page( onPhone, '<nav>Phone menu</nav>' );
+			const assembly = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+			expect( assembly.evidence ).toMatchObject( { variants: 1 } );
+			const $ = cheerio.load( assembly.html );
+			const only = ( viewport: string ) => $( `.top.data-blocks-engine-capture-${ viewport }-only` ).toArray().map( node => node.attribs[ 'data-blocks-engine-capture-viewport-entrance' ] !== undefined );
+			expect( { desktop: only( 'desktop' ), mobile: only( 'mobile' ) } ).toEqual( { desktop: [ ! onPhone ], mobile: [ onPhone ] } );
+		}
+	} );
+
 	it( 'ships an element once per viewport when each switches different classes on scroll', async ( { newPage } ) => {
 		const css = '<style>body{margin:0}.top{position:fixed;bottom:0;width:40px;height:20px;visibility:hidden}.top.shown{visibility:visible}.top.detached{position:absolute;bottom:auto;top:3000px}</style>';
 		const page = ( before: string, after: string, menu = '' ) => {
