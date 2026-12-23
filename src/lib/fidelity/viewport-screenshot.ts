@@ -109,13 +109,27 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 			// fallback the visitor never sees would paint in this raster only.
 			// Keep every <noscript> that rendered nothing before the toggle unrendered.
 			await unrenderedNoscript.evaluate( entries => { for ( const { element } of entries ) element.style.setProperty( 'display', 'none', 'important' ); } );
+			const clip = { x: 0, y: 0, width: metrics.cssVisualViewport.clientWidth, height: Math.max( metrics.cssContentSize.height, metrics.cssVisualViewport.clientHeight ), scale };
 			// Chromium temporarily changes the viewport to paint beyond it. Keep
 			// responsive callbacks from committing that transient layout to the DOM.
 			await session.send( 'Emulation.setScriptExecutionDisabled', { value: true } );
-			const result = await session.send( 'Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: true,
-				clip: { x: 0, y: 0, width: metrics.cssVisualViewport.clientWidth, height: Math.max( metrics.cssContentSize.height, metrics.cssVisualViewport.clientHeight ), scale },
-			} ).finally( () => session.send( 'Emulation.setScriptExecutionDisabled', { value: false } ) );
-			const raster = PNG.sync.read( Buffer.from( result.data, 'base64' ) );
+			// On a heavy page under load that relayout can also leave some tiles
+			// painted at the transient size although the document never changed. Such
+			// a raster does not reproduce; the settled one does. Accept the first
+			// raster a consecutive capture agrees with, otherwise the most frequent.
+			const attempts: string[] = [];
+			try {
+				while ( attempts.length < FULL_PAGE_CAPTURE_ATTEMPTS ) {
+					// Frame callbacks do not run while scripting is off, so wait here.
+					if ( attempts.length ) await new Promise( resolve => setTimeout( resolve, 50 ) );
+					attempts.push( ( await session.send( 'Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: true, clip } ) ).data );
+					if ( attempts.at( -1 ) === attempts.at( -2 ) ) break;
+				}
+			} finally {
+				await session.send( 'Emulation.setScriptExecutionDisabled', { value: false } );
+			}
+			const settled = attempts.at( -1 ) === attempts.at( -2 ) ? attempts.at( -1 )! : mostFrequent( attempts );
+			const raster = PNG.sync.read( Buffer.from( settled, 'base64' ) );
 			// CDP rounds fractional emulated screen clips to device pixels.
 			const height = Math.round( raster.height * viewport.width / raster.width );
 			const normalized = new PNG( { width: viewport.width, height } );
@@ -153,6 +167,26 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 		await hidden.evaluate( entries => { for ( const { element, visibility } of entries ) element.style.visibility = visibility; } );
 		await hidden.dispose();
 	}
+}
+
+const FULL_PAGE_CAPTURE_ATTEMPTS = 4;
+
+/** The most frequent value; ties go to the latest. */
+function mostFrequent( values: string[] ): string {
+	const counts = new Map<string, number>();
+	for ( const value of values ) counts.set( value, ( counts.get( value ) ?? 0 ) + 1 );
+	return values.reduce( ( best, value ) => counts.get( value )! >= counts.get( best )! ? value : best );
+}
+
+/** Resolve after the page renders two frames, bounded so a page that never paints cannot hang capture. */
+async function renderedFrame( page: Page, timeoutMs = 1_000 ): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race( [
+			page.evaluate( () => new Promise<void>( resolve => requestAnimationFrame( () => requestAnimationFrame( () => resolve() ) ) ) ).catch( () => undefined ),
+			new Promise<void>( resolve => { timer = setTimeout( resolve, timeoutMs ); } ),
+		] );
+	} finally { clearTimeout( timer ); }
 }
 
 /** Capture the compositor viewport without Playwright's fractional CSS clip. */
