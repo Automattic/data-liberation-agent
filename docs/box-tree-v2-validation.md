@@ -78,6 +78,11 @@ every node it keeps has an observation for each declared viewport.
   (`data-blocks-engine-capture-mobile-only` outside any width-selected wrapper) carry
   the phone capture's IDs, so they are namespaced `mobile:` too. That keeps every ID
   unique, and the page still merges phone observations onto its desktop nodes.
+- Every other device document a route captures is observed at the same sizes, in
+  `box-tree/<slug>.<device>.json`. An element the shared document took from it (a
+  `data-blocks-engine-capture-device-only` island) is `<device>:<id>` and carries that
+  capture's observations, when both trees declare exactly the same viewports. Otherwise it
+  stays unobserved. The `middle` document is only served whole and has no sidecar.
 - Routes without a phone capture keep their declared viewports.
 
 ## Rule match table (#2521)

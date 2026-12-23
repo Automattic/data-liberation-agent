@@ -316,36 +316,39 @@ export function mergeMobileBoxTree(desktop: BoxTree, desktopHtml: string, mobile
 }
 
 /**
- * A phone-only fragment grafted into the desktop document (#1994) is the phone
- * capture's own element, renamed `mobile:<id>`; no desktop node corresponds to it,
- * so `mergeMobileBoxTree` cannot reach it. Its evidence is the phone capture's
- * observation of that element, at every viewport the sidecar declares: the phone
- * width is where it renders, and at wider widths the capture's device-island gate,
+ * An element another device's capture contributed to the shared document, a
+ * phone-only fragment (#1994) or a reconciled device-only island, is that
+ * capture's own element, renamed `<device>:<id>`; no desktop node corresponds to
+ * it, so `mergeMobileBoxTree` cannot reach it. Its evidence is that capture's
+ * observation of the element, at every viewport the sidecar declares: the device's
+ * width is where it renders, and at other widths the capture's device-island gate,
  * not its box, decides that it stays hidden. A phone rendering the assembly
  * adopted in place of a desktop placeholder link renders at every width, and the
  * phone capture's observation at each declared viewport is of that rendering. An
- * element whose phone node has another tag, or lacks a declared viewport, stays
- * unobserved.
+ * element whose captured node has another tag, or was not observed at a declared
+ * viewport's exact size, stays unobserved.
  */
-export function graftPhoneFragmentObservations(tree: BoxTree, html: string, mobile: BoxTree, mobileHtml: string): BoxTree {
-	if (!html.includes(`${NODE_ID_ATTRIBUTE}="mobile:`)) return tree;
-	const $ = cheerio.load(html);
-	const tags = new Map([...signaturesOf(mobileHtml)].map(([id, signature]) => [id, signature.slice(0, signature.indexOf('#'))]));
+export function graftDeviceObservations(tree: BoxTree, html: string, device: string, captured: BoxTree, capturedHtml: string): BoxTree {
+	const prefix = `${device}:`;
+	if (!html.includes(`${NODE_ID_ATTRIBUTE}="${prefix}`)) return tree;
 	const declared = Object.keys(tree.viewports);
+	if (!declared.every(name => captured.viewports[name]?.width === tree.viewports[name].width && captured.viewports[name].height === tree.viewports[name].height)) return tree;
+	const $ = cheerio.load(html);
+	const tags = new Map([...signaturesOf(capturedHtml)].map(([id, signature]) => [id, signature.slice(0, signature.indexOf('#'))]));
 	const nodes: BoxTree['nodes'] = { ...tree.nodes };
 	const grafted: Array<[string, string]> = [];
-	// Every phone-namespaced element of the shared document: grafted fragments,
-	// and phone renderings the assembly adopted in place of a desktop placeholder.
-	$(`[${NODE_ID_ATTRIBUTE}^="mobile:"]`).filter((_index, element) => $(element).closest(DEVICE_DOCUMENT_WRAPPERS).length === 0).each((_i, element) => {
+	// Every element of the shared document in the device's namespace: grafted fragments,
+	// islands, and phone renderings the assembly adopted in place of a desktop placeholder.
+	$(`[${NODE_ID_ATTRIBUTE}^="${prefix}"]`).filter((_index, element) => $(element).closest(DEVICE_DOCUMENT_WRAPPERS).length === 0).each((_i, element) => {
 		const id = $(element).attr(NODE_ID_ATTRIBUTE)!;
-		const phoneId = id.slice('mobile:'.length);
-		const node = Object.hasOwn(mobile.nodes, phoneId) ? mobile.nodes[phoneId] : undefined;
-		if (!node || Object.hasOwn(nodes, id) || tags.get(phoneId) !== (element as Element).tagName
+		const capturedId = id.slice(prefix.length);
+		const node = Object.hasOwn(captured.nodes, capturedId) ? captured.nodes[capturedId] : undefined;
+		if (!node || Object.hasOwn(nodes, id) || tags.get(capturedId) !== (element as Element).tagName
 			|| !declared.every(viewport => Object.hasOwn(node.viewports, viewport))) return;
 		nodes[id] = { children: [], viewports: Object.fromEntries(declared.map(viewport => [viewport, node.viewports[viewport]])) };
-		grafted.push([phoneId, id]);
+		grafted.push([capturedId, id]);
 	});
-	const rule_matches = tree.rule_matches && mobile.rule_matches ? graftRuleMatches(tree.rule_matches, mobile.rule_matches, grafted, declared) : tree.rule_matches;
+	const rule_matches = tree.rule_matches && captured.rule_matches ? graftRuleMatches(tree.rule_matches, captured.rule_matches, grafted, declared) : tree.rule_matches;
 	return { ...tree, nodes, ...(rule_matches ? { rule_matches } : {}) };
 }
 
@@ -399,12 +402,18 @@ export function writeExportBoxTrees(captureRoot: string, websiteDir: string, pag
 			const $ = cheerio.load(resolved.html);
 			$(`${DESKTOP_DOCUMENT_WRAPPER}, ${DEVICE_DOCUMENT_WRAPPERS}`).removeAttr(NODE_ID_ATTRIBUTE);
 			projectedHtml = $.html();
-		} else if (mobile) {
-			const desktopHtml = join(captureRoot, captured.source_path);
-			const mobileHtml = join(captureRoot, mobile.source_path);
-			const phoneHtml = existsSync(mobileHtml) ? readFileSync(mobileHtml, 'utf8') : '';
-			captured = mergeMobileBoxTree(captured, existsSync(desktopHtml) ? readFileSync(desktopHtml, 'utf8') : '', mobile, phoneHtml);
-			captured = graftPhoneFragmentObservations(captured, resolved.html, mobile, phoneHtml);
+		} else {
+			const capturedHtml = (tree: BoxTree): string => {
+				const path = join(captureRoot, tree.source_path);
+				return existsSync(path) ? readFileSync(path, 'utf8') : '';
+			};
+			if (mobile) captured = mergeMobileBoxTree(captured, capturedHtml(captured), mobile, capturedHtml(mobile));
+			for (const { profile } of ALTERNATE_DEVICE_DOCUMENTS) {
+				const deviceSource = profile === 'mobile' ? mobileSource : sources.get(page.sourcePath.replace(/^html\//, `html-${profile}/`));
+				if (!deviceSource || !resolved.html.includes(`${NODE_ID_ATTRIBUTE}="${profile}:`)) continue;
+				const device = profile === 'mobile' ? mobile! : JSON.parse(readFileSync(deviceSource, 'utf8')) as BoxTree;
+				captured = graftDeviceObservations(captured, resolved.html, profile, device, capturedHtml(device));
+			}
 		}
 		const includes: Record<string, string> = {};
 		for (const part of resolved.files.filter(path => path !== resolve(file)).map(path => relative(resolve(websiteDir), path).split('\\').join('/')).sort())

@@ -308,6 +308,7 @@ async function recordRoute( run: CaptureRun, route: RouteCapture ): Promise< voi
 	if ( failures.some( failure => failure.error.startsWith( STYLESHEET_LOAD_FAILURE ) ) ) {
 		for ( const viewport of route.profiles.profiles ) {
 			for ( const path of Object.values( route.profiles.planFor( viewport ).paths ) ) rmSync( path, { force: true } );
+			rmSync( join( outputDir, 'box-tree', `${ slug }.${ viewport.id }.json` ), { force: true } );
 		}
 		rmSync( join( outputDir, 'box-tree', `${ slug }.json` ), { force: true } );
 		rmSync( join( outputDir, 'box-tree', `${ slug }.mobile.json` ), { force: true } );
