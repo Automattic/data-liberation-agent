@@ -15,7 +15,6 @@ import {
 	externalRequestHost,
 	receiptCoversSourceUrl,
 	observePage,
-	resolveCheckDirectory,
 	routeSourceMap,
 } from './check.js';
 import type { LayoutObservation } from './score.js';
@@ -58,26 +57,6 @@ const obs = ( viewport: number, extra: Partial< LayoutObservation > = {} ): Layo
 	internalRoutes: [],
 	dialogs: [],
 	...extra,
-} );
-
-describe( 'resolveCheckDirectory', () => {
-	it( 'accepts the run directory printed by liberation', () => {
-		const run = liberatedRun();
-		expect( resolveCheckDirectory( run ).websiteDir ).toBe( join( run, 'website' ) );
-	} );
-
-	it( 'accepts the website directory itself', () => {
-		const run = liberatedRun();
-		expect( resolveCheckDirectory( join( run, 'website' ) ).receiptPath ).toBe(
-			join( run, 'capture-receipt.json' )
-		);
-	} );
-
-	it( 'rejects a directory with no receipt', () => {
-		const dir = mkdtempSync( join( tmpdir(), 'liberation-check-' ) );
-		dirs.push( dir );
-		expect( () => resolveCheckDirectory( dir ) ).toThrow( /capture-receipt/ );
-	} );
 } );
 
 describe( 'canonicalRoutePath', () => {

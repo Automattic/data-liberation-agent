@@ -47,6 +47,7 @@ url → detect platform → discover routes → capture each route in a browser
 - `src/lib/screenshot/rule-match-facts.ts`, `rule-match-decisions.ts`, `rule-matches.ts` — the box-tree sidecar's per-viewport author-rule match table (`docs/box-tree-v2-validation.md`).
 - `src/lib/screenshot/panel-box-trees.ts`, `src/lib/export-state-box-trees.ts` — an opened panel's box-tree evidence, recorded per pass and bound to the state markup in `interaction-states.json` (`docs/contracts/capture-evidence.md`).
 - `src/lib/painted-box-evidence.ts` — measured paint from a document's bound box tree; export's empty-scaffolding prune (`renderedHtml`) never removes a box the capture measured painting.
+- `src/lib/liberated-run.ts` — resolves the run or `website/` directory argument for `compare`, `publish` and `serveCapture`; rejects a directory without a receipt.
 - `src/lib/static-server.ts` — the include-aware preview server shared by `--serve`, `compare` and self-consistency; `src/lib/css-scope.ts` — CSS parsing, selector scoping and stylesheet projection for export.
 - `src/lib/shared-chrome.ts` — the final export step: shared landmark ranges become `website/parts/` include resources.
 - `src/lib/site-includes.ts` — the include grammar and bounded resolver for preview serving and offline fidelity.

@@ -5,10 +5,11 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 // sweep never sampled. Measuring only at the capture width would certify the
 // freeze we already shipped once.
 //
-import { existsSync, readFileSync, statSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import type { Frame, Page, Request } from 'playwright';
 import { mapPool } from '../concurrency.js';
+import { resolveLiberatedRun } from '../liberated-run.js';
 import { resolveInteractionComponents, type ComponentPage } from '../captured-interactions.js';
 import * as cheerio from 'cheerio';
 import { declaredRuntimeEmoji, findAdapter } from '../../adapters/index.js';
@@ -322,28 +323,6 @@ export function receiptCoversSourceUrl( receipt: CaptureReceipt, url: string ): 
 	return ( receipt.duplicateRoutes ?? [] ).some( alias =>
 		alias.url === url && !!alias.canonicalUrl && !!alias.path &&
 		receipt.routes?.some( route => route.url === alias.canonicalUrl && route.path === alias.path )
-	);
-}
-
-export function resolveCheckDirectory( directory: string ): {
-	websiteDir: string;
-	receiptPath: string;
-} {
-	const absolute = resolve( directory );
-	if ( ! existsSync( absolute ) || ! statSync( absolute ).isDirectory() ) {
-		throw new Error( `Not a directory: ${ absolute }` );
-	}
-	const nestedReceipt = join( absolute, 'capture-receipt.json' );
-	const nestedWebsite = join( absolute, 'website' );
-	if ( existsSync( nestedReceipt ) && existsSync( nestedWebsite ) ) {
-		return { websiteDir: nestedWebsite, receiptPath: nestedReceipt };
-	}
-	const parentReceipt = join( absolute, '..', 'capture-receipt.json' );
-	if ( existsSync( parentReceipt ) ) {
-		return { websiteDir: absolute, receiptPath: parentReceipt };
-	}
-	throw new Error(
-		`No capture-receipt.json next to ${ absolute }. Point check at a liberated run directory.`
 	);
 }
 
@@ -664,11 +643,11 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 	if ( options.sourceObservations && stage !== 'materialization' ) throw new Error( 'sourceObservations requires a materialization comparison (candidateUrl)' );
 	if ( stage !== 'drift' ) return checkFrozenFidelity( options, stage );
 	const log = options.log ?? ( () => {} );
-	const { websiteDir, receiptPath } = resolveCheckDirectory( options.directory );
+	const { runDir, websiteDir, receiptPath } = resolveLiberatedRun( options.directory );
 	const receipt = JSON.parse( readFileSync( receiptPath, 'utf8' ) ) as CaptureReceipt;
 	const motionPages = receipt.sourceInteractivity?.schema === SOURCE_INTERACTIVITY_SCHEMA
 		&& receipt.sourceInteractivity.path === 'source-interactivity.json'
-		? JSON.parse( readFileSync( join( dirname( receiptPath ), receipt.sourceInteractivity.path ), 'utf8' ) ) as { pages?: Array< { url: string; status: string; signals: string[] } > }
+		? JSON.parse( readFileSync( join( runDir, receipt.sourceInteractivity.path ), 'utf8' ) ) as { pages?: Array< { url: string; status: string; signals: string[] } > }
 		: undefined;
 	const unreproducedMotion = new Map( ( motionPages?.pages ?? [] )
 		.filter( ( page ) => page.status === 'unreproduced' )
@@ -682,7 +661,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 	const settleMs = options.settleMs ?? 4000;
 
 	const sources = routeSourceMap( receipt );
-	const interactionPath = join( dirname( receiptPath ), 'interaction-states.json' );
+	const interactionPath = join( runDir, 'interaction-states.json' );
 	const interactionReport = resolveInteractionComponents( existsSync( interactionPath )
 		? JSON.parse( readFileSync( interactionPath, 'utf8' ) ) as { pages?: Array<ComponentPage & { routeNavigation?: CapturedRouteNavigation[] }> }
 		: {} );
@@ -695,7 +674,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 	// rest: set it aside, compare every route whose cleanup is proven, and
 	// report the difference. Only a capture with no proven route is refused.
 	const unproven = receipt.cleanup && ! receipt.cleanup.complete
-		? cleanupUnprovenRoutes( receipt, dirname( receiptPath ), sources )
+		? cleanupUnprovenRoutes( receipt, runDir, sources )
 		: new Set< string >();
 	for ( const route of unproven ) sources.delete( route );
 	if ( receipt.cleanup && ! receipt.cleanup.complete && sources.size === 0 ) {
@@ -745,7 +724,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 	}
 
 	const candidate = options.candidateUrl === undefined ? null : candidateBase( options.candidateUrl );
-	const portable = candidate || options.motionContract ? null : readPortableMotion( dirname( receiptPath ), websiteDir );
+	const portable = candidate || options.motionContract ? null : readPortableMotion( runDir, websiteDir );
 	const motionContract = options.motionContract ?? portable?.contract;
 	if ( motionContract ) {
 		if ( ( ! candidate && ! portable ) || options.observe ) throw new Error( 'Motion contract requires a live --candidate browser comparison or a portable runtime receipt' );
@@ -863,7 +842,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 				const pair = await observe( sourceHref, localHref, width, contract ? contract.ready.sourceSettleMs : undefined );
 				recordOverlays( routeOverlays, route, width, sourceHref, localHref, pair );
 				const evidenceDir = join(
-					dirname( receiptPath ),
+					runDir,
 					'compare',
 					evidenceSlug( route ),
 					String( width )
@@ -982,7 +961,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 		}
 		await browser?.close();
 		await server?.close();
-		const evidenceDir = join(dirname(receiptPath), 'compare');
+		const evidenceDir = join(runDir, 'compare');
 		mkdirSync(evidenceDir, { recursive: true });
 		if (receipt.cleanup) {
 			writeFileSync(join(evidenceDir, 'cleanup-evidence.json'), JSON.stringify({ completed: comparisonCompleted, policy: receipt.cleanup.policy, source: cleanupReports }, null, 2));
@@ -1000,7 +979,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 
 	const summary = scoreReport( scores );
 	if (receipt.cleanup) {
-		const evidenceDir = join(dirname(receiptPath), 'compare');
+		const evidenceDir = join(runDir, 'compare');
 		log(`[compare] cleanup: ${cleanupReports.reduce((total, report) => total + report.removed, 0)} source removals; evidence: ${join(evidenceDir, 'cleanup-evidence.json')}`);
 	} else log('[compare] legacy capture: no cleanup policy was recorded; comparing the unnormalized source');
 	const dismissedBySide = ( side: OverlayRecord[ 'side' ] ): number =>
@@ -1008,7 +987,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 	log(
 		`[compare] overlays: ${ dismissedBySide( 'source' ) } dismissed on the source, ${ dismissedBySide(
 			'copy'
-		) } on the copy; evidence: ${ join( dirname( receiptPath ), 'compare', 'overlay-evidence.json' ) }`
+		) } on the copy; evidence: ${ join( runDir, 'compare', 'overlay-evidence.json' ) }`
 	);
 	summary.pass = summary.pass && selfConsistency.pass;
 	return {
@@ -1047,8 +1026,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	if ( options.sampleSize !== undefined ) throw new Error( 'sampleSize is drift-only; select explicit routes for bounded frozen comparison' );
 	if ( stage === 'materialization' && ! options.candidateUrl ) throw new Error( 'Materialization stage requires candidateUrl' );
 	if ( stage === 'capture' && options.candidateUrl ) throw new Error( 'candidateUrl requires materialization or drift stage' );
-	const { websiteDir, receiptPath } = resolveCheckDirectory( options.directory );
-	const directory = dirname( receiptPath );
+	const { runDir: directory, websiteDir, receiptPath } = resolveLiberatedRun( options.directory );
 	await finishDeferredReference( directory, options.log );
 	const receipt = JSON.parse( readFileSync( receiptPath, 'utf8' ) ) as CaptureReceipt;
 	const sources = routeSourceMap( receipt );
