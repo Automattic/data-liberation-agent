@@ -72,3 +72,11 @@ it( 'keeps each derived page’s own content when tabs swap sibling panes', () =
 		'<div id="b" role="tabpanel">Member B</div>',
 	] );
 } );
+
+it( 'keeps dialog projection when upload and trigger ids change between loads', () => {
+	const capture = ( id: string ) => ( {
+		...report( 'share', 'faq' ),
+		uploads: [ { trigger: 'form > span', triggerId: `button-${ id }`, selector: 'form > input', label: 'Add document', id, name: 'attachment', multiple: false, accept: '' } ],
+	} );
+	expect( interactionReportMismatch( capture( 'upload-1' ), capture( 'upload-2' ) ) ).toBeUndefined();
+} );

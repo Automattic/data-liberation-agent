@@ -15,7 +15,7 @@ function isProvenInlineGallery( state: CapturedDialogInteraction ): boolean {
 }
 
 export function hasPromotableInteractionEvidence( previous: InteractionStatesReport | undefined, latest: InteractionStatesReport ): boolean {
-	return ! previous || latest.coverage === 'partial' || ( latest.components?.length ?? 0 ) > 0 || latest.states.some( state => state.status === 'captured' || isProvenInlineGallery( state ) ) ||
+	return ! previous || !! latest.uploads?.length || latest.coverage === 'partial' || ( latest.components?.length ?? 0 ) > 0 || latest.states.some( state => state.status === 'captured' || isProvenInlineGallery( state ) ) ||
 		( latest.routeNavigation?.length ?? 0 ) > 0 || latest.initialDialogs?.some( state => state.status === 'captured' ) === true;
 }
 
@@ -114,6 +114,8 @@ export function mergeInteractionReports(
 		states,
 		routeNavigation: [ ...new Map( byIdentity( previous.routeNavigation ?? [], latest.routeNavigation ?? [], route => route.selector )
 			.map( route => [ route.selector, route ] ) ).values() ],
+		...( previous.uploads || latest.uploads ? { uploads: [ ...new Map( [ ...previous.uploads ?? [], ...latest.uploads ?? [] ]
+			.map( field => [ JSON.stringify( field ), field ] ) ).values() ] } : {} ),
 		...( initialDialogs.length > 0 ? { initialDialogs } : {} ),
 	};
 }

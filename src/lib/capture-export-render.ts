@@ -14,7 +14,6 @@ import { isElementNode, isYuiRuntimeId, RUNTIME_ID_TOKEN, YUI_RUNTIME_ID } from 
 import { projectResponsiveIdentityCss, projectResponsiveSvgCss, projectResponsiveBodyClassCss, projectCollapsedBodyClassCss, routePhoneDocumentFragments } from './responsive-assembly.js';
 import { selfContainWebsite } from './self-contain.js';
 import { wireCapturedDialogs, wireCapturedRouteNavigation } from './static-dialogs.js';
-import { wireCapturedComponents } from './static-components.js';
 import { routeComponents, componentReplayStates } from './screenshot/component-states.js';
 import { wireNativeViewTimelines } from './native-view-timelines.js';
 import { wireNativeControlState } from './native-control-state.js';
@@ -746,9 +745,11 @@ export function renderRoutePages( { retainedEntries, websiteDir, resourceReplace
 			rewriteCapturedRouteLinks(
 				wireCapturedRouteNavigation(
 					wireCapturedDialogs(
-						wireCapturedComponents( withoutCaptureBookkeeping( identityHtml ), entry.interactions ? routeComponents( entry.interactions ) : [] ),
+						withoutCaptureBookkeeping( identityHtml ),
 						entry.interactions ? componentReplayStates( routeComponents( entry.interactions ) ) : [],
-						entry.interactions?.initialDialogs ?? []
+						entry.interactions?.initialDialogs ?? [],
+						entry.interactions?.uploads,
+						entry.interactions ? routeComponents( entry.interactions ) : []
 					),
 					verifiedRouteObservations,
 					url
