@@ -1,3 +1,4 @@
+import { RouteSpellings } from '../url/route-scope.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
@@ -406,7 +407,7 @@ describe( 'post-capture linked route derivation', () => {
 					adapter: { ...defaultAdapter, acquisition: { id: 'fixture', variants: [ { id: 'desktop' } ], prepare: ( html: string ) => ( { html } ) } },
 				};
 				const plan = await selectRoutes( config.routes, source, {
-					inventoryUrls: urls, prunedInventoryUrls: urls, aliases: [], contentEntries: [], diagnostics: [],
+					inventoryUrls: urls, prunedInventoryUrls: urls, aliases: [], spellings: new RouteSpellings(), contentEntries: [], diagnostics: [],
 				}, governors );
 				const later = origin + '/later';
 				const gone = origin + '/gone';

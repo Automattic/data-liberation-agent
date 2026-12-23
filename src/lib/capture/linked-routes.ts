@@ -11,7 +11,7 @@
  * diagnostics, and the cluster ranking groups a frontier round admitted.
  */
 import { actionUrlExclusion, platformRuntimeExclusion } from '../url/action-url.js';
-import { normalizedUrl } from '../url/route-key.js';
+import { documentRequestUrl, normalizedUrl } from '../url/route-key.js';
 import { safeFetch } from '../media-fetch/safe-fetch.js';
 import { probeCanonicalRouteAliases } from '../route-aliases.js';
 import type { ScreenshotOpts } from '../screenshot/types.js';
@@ -27,12 +27,13 @@ type LinkedRouteHooks = Pick< ScreenshotOpts, 'probeLinkedRouteAliases' | 'linke
 export function linkedRouteHooks( config: BrowserPassConfig, source: EntrySource, plan: RoutePlan, governors: SourceRequestGovernors ): LinkedRouteHooks {
 	const { sourceUrl, adapter, routeScope } = source;
 	const aliasInventory = new Set( plan.inventoryUrls );
-	const aliasOffered = new Set< string >();
+	// Aliases the inventory probe proved are already recorded; a link to one adds no second record.
+	const aliasOffered = new Set< string >( plan.aliases.map( ( { url } ) => documentRequestUrl( url ) ) );
 	return {
 		probeLinkedRouteAliases: async ( candidates: string[] ) => {
 			for ( const url of candidates ) aliasInventory.add( url );
-			const candidateUrls = candidates.filter( url => ! aliasOffered.has( url ) && ! actionUrlExclusion( url ) && ! platformRuntimeExclusion( url, sourceUrl, adapter.runtimePaths ) );
-			for ( const url of candidateUrls ) aliasOffered.add( url );
+			const candidateUrls = candidates.filter( url => ! aliasOffered.has( documentRequestUrl( url ) ) && ! actionUrlExclusion( url ) && ! platformRuntimeExclusion( url, sourceUrl, adapter.runtimePaths ) );
+			for ( const url of candidateUrls ) aliasOffered.add( documentRequestUrl( url ) );
 			const { aliases } = await probeCanonicalRouteAliases( {
 				sourceUrl, urls: [ ...aliasInventory ], candidateUrls, routeScope,
 			}, { fetch: ( url, opts ) => safeFetch( url, { ...opts, governors } ) } );

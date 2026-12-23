@@ -588,6 +588,11 @@ export class CapturedResourceStore {
 		}
 	}
 
+	/** Read the stylesheet bytes this render observed, including subframe requests. */
+	async readPageStylesheet( page: Page, url: string ): Promise<string | undefined> {
+		return ( await this.pageStylesheets.get( page )?.get( url ) )?.toString( 'utf8' ) ?? this.storedText( url );
+	}
+
 	/**
 	 * Point a serialized document's stylesheet links at the bytes its own page
 	 * loaded. A source can serve one stylesheet url differently per browser

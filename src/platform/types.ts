@@ -239,7 +239,8 @@ export interface SiteRouteScope {
 	/** Platform query parameters that never select a different document (e.g. referral tags on every link);
 	 * a `name=value` entry ignores the parameter only with that exact value. */
 	ignoredQueryParams?: string[];
-	/** The platform reads `+` in a path as a space, so `%20` and `+` spell one route; keys use `+`. */
+	/** The platform reads `+` in a path as a space, so `%20` and `+` spell one route; keys use `+`.
+	 * Capture requests the first spelling the source published, so this does not claim the server answers both. */
 	plusIsSpaceInPath?: boolean;
 	/** Paths that, with no query left after `ignoredQueryParams`, are another view of the given path's
 	 * route: links to them resolve to that route, and they are never captured on their own. */

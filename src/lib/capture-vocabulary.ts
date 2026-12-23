@@ -58,6 +58,8 @@ export const CAPTURE_EVIDENCE_NAMES = {
 		mobile: 'i',
 		/** Id suffix of the middle copy (`<id>--data-blocks-engine-capture-middle`). */
 		middle: 'i',
+		/** Surrogate `<html>`/`<body>` wrappers of an inlined adapter-declared content frame. */
+		'frame-html': 'c', 'frame-body': 'c',
 	},
 	responsive: {
 		'root-class-contracts': 'a',
@@ -81,7 +83,7 @@ export const CAPTURE_EVIDENCE_NAMES = {
 		'gallery-display': 'a', 'gallery-close': 'a', 'gallery-capture-width': 'a', 'gallery-runtime': 'a', 'gallery-visibility': 'a',
 		'captured-slide': 'a', 'captured-slideshow': 'a', 'captured-slide-count': 'a', 'expected-slide-count': 'a',
 		'capture-error': 'a', 'video-frame': 'a', 'session-image': 'a', 'squarespace-video': 'a', 'wix-video': 'a',
-		'unsupported': 'a', 'tabs': 'a', 'component-runtime': 'a', 'initial-node': 'a', 'initial-scroll-class': 'a', 'component-disclosure': 'a', 'component-disclosure-runtime': 'a', 'component-carousel-runtime': 'a', 'component-visibility': 'a',
+		'unsupported': 'a', 'tabs': 'a', 'component-runtime': 'a', 'initial-node': 'a', 'cancelled-link': 'a', 'initial-scroll-class': 'a', 'component-disclosure': 'a', 'component-disclosure-runtime': 'a', 'component-carousel-runtime': 'a', 'component-visibility': 'a',
 		slideshow: 'c', 'slideshow-track': 'c', 'slideshow-css': 'i', 'wix-captured-slideshow-css': 'i',
 		'wix-video-player': 'c', 'wix-video-overlay': 'c', 'wix-video-css': 'i',
 	},
@@ -107,6 +109,8 @@ export const CAPTURE_EVIDENCE_NAMES = {
  */
 export const CAPTURE_EVIDENCE_FAMILIES = {
 	'<profile>-document': 'c',
+	/** Style scope of an inlined adapter-declared content frame, keyed by the iframe's node id. */
+	'content-frame-<node id>': 'c',
 	'responsive-<hash>': 'c',
 	'responsive-class-<hash>': 'c',
 	'width-class-<hash>': 'c',

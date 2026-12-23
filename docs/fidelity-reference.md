@@ -12,13 +12,21 @@ load from the source, because whether each one loads is part of the evidence. A
 cell asks the source for the document again when it is a retry, when the outcome
 is an external boundary, when a page script reloaded the captured document, or
 when the response declares it varies by viewport. Each captured route has reference cells at 390 (mobile context),
-768 and 1440 CSS pixels, height 900, in `baseline` state. Ready cells include
+768 and 1440 CSS pixels, height 900, in `baseline` state, unless its adapter declares
+other widths (`liberation.referenceWidths`, see [document-selection.md](document-selection.md)). Ready cells include
 reference PNGs even when optional capture screenshots are disabled.
 
 Inline observation gets at most a quarter of the current profile's share of the
 remaining route time, capped at 60 seconds. When that budget runs out, capture
 closes the reference sessions, keeps finished cells, and records unfinished cells
 as not ready (`reference observation exceeded its budget`) before continuing.
+
+A busy machine can fail a healthy page this way, or with `evaluate timeout`, a
+navigation timeout or `source document did not settle`. After the last route,
+capture observes those cells once more, one at a time, for at most two minutes
+per route profile and within the capture's time budget. Ready cells are kept. A
+cell that fails again stays not ready with the reason the last attempt gave.
+Other reasons, such as a source runtime error, are not observed again.
 In sandboxes with a memory limit of 4 GiB or less, inline observation closes
 one reference width's browser context before starting the next width of that
 profile. All declared widths still share the same observation budget.
@@ -198,6 +206,17 @@ source runtime errors, and pending/failed visible images or fonts are unproven.
 Comparison replays the recorded emulation options; references without that profile remain unproven.
 This is an integrity record, not a signature: preserve/hash the manifest itself in
 the caller's immutable evidence store with the rest of the run.
+
+A cell never freezes fallback text for a web font the source can serve. Faces that
+painted text uses get up to 10 seconds to finish loading; `unicode-range` faces no
+text uses are neither loaded nor waited for. If such a face is still loading or
+failed, the cell is loaded again in a fresh document, at most twice. A 4xx font is
+the source's own limit (`sourceBrokenFonts`) only when two page loads show it and no
+other cell of the capture loaded that font file or the same stylesheet's same face:
+a font service can answer one stylesheet URL with different, partly missing files.
+Otherwise the cell stays unready with `source fonts pending or failed`, a diagnostic
+naming the face, and no screenshots. A cell whose page answered an evaluation too
+late is also loaded once more.
 
 Readiness is bounded to the settled layout, cleanup audit, decoded visible media,
 fonts and observed runtime errors. Fresh reference and candidate navigations run

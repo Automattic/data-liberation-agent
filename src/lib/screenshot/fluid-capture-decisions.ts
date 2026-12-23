@@ -370,6 +370,32 @@ export function customPropertyRegimes( samples: readonly GeometrySample[] ): { s
 	return { segments, unmodelled };
 }
 
+/**
+ * Regimes of a width that is a share of its parent on one stretch of widths,
+ * for one no single relationship describes at every width.
+ *
+ * The percentage observed at the widest sample governs only the run of samples
+ * it reproduces, so the width keeps following its parent between them; the
+ * narrower samples follow the viewport regimes they were observed in. Null when
+ * the run is too short, or its parent too constant, to show a percentage.
+ */
+export function containerRegimes( samples: readonly GeometrySample[] ): { percentage: string; segments: FluidModelSegment[] } | null {
+	const ordered = [ ...samples ].sort( ( a, b ) => a.viewport - b.viewport );
+	const widest = ordered.at( -1 );
+	if ( ! widest?.container ) return null;
+	const ratio = widest.value / widest.container;
+	let start = ordered.length;
+	while ( start > 0 && Math.abs( ratio * ( ordered[ start - 1 ]!.container ?? Number.NaN ) - ordered[ start - 1 ]!.value ) <= CONTAINER_VERIFY_TOLERANCE_PX ) start--;
+	const model = learnFluidModel( ordered.slice( start ) );
+	if ( start === 0 || model.kind !== 'container' ) return null;
+	const minWidth = ordered[ start ]!.viewport;
+	const narrower = customPropertyRegimes( ordered.slice( 0, start ).map( ( { viewport, value } ) => ( { viewport, value } ) ) ).segments;
+	return { percentage: model.css, segments: [
+		...narrower.map( segment => ( { ...segment, maxWidth: segment.maxWidth ?? minWidth - 1 } ) ),
+		{ model, minWidth, maxWidth: null },
+	] };
+}
+
 /** Ids whose position is not `relative`: their relative offsets are never learned. */
 export function nonRelativeIds( positions: readonly FluidPositionFacts[] ): string[] {
 	return positions.filter( fact => fact.position !== 'relative' ).map( fact => fact.id );
@@ -438,6 +464,11 @@ export interface FluidLearnedDeclaration {
 	sampledCss: string | null;
 	/** Whole-range model kind, used when capture-width validation rejects it. */
 	kind?: FluidModel['kind'];
+	/**
+	 * Rules that keep a percentage on the only widths it describes. They replace
+	 * `segmentedCss` when the percentage reproduces the capture width.
+	 */
+	regime?: { percentage: string; css: string };
 }
 
 /** Everything the sweep observed that declaration learning reads. */
@@ -699,6 +730,25 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 			} );
 			continue;
 		}
+		// The widest stretch's fit says nothing about the samples it was not fitted
+		// to. A width that fills its parent there but not below follows its own
+		// samples instead, like a height or a positioned width does.
+		const held = property === 'width' && wholeRangeModel.kind === 'breakpoint'
+			? learnSegmentedFluidModel( samples.map( ( { viewport, value } ) => ( { viewport, value } ) ), { holdUnfitted: true, holdNarrowForBoundedAffine: true } )
+			: null;
+		if ( held !== null ) {
+			byKind[ model.kind ] = Math.max( 0, ( byKind[ model.kind ] ?? 0 ) - 1 );
+			byKind.segmented = ( byKind.segmented ?? 0 ) + 1;
+			for ( const segment of held.segments ) if ( segment.minWidth !== null ) breakpoints.add( segment.minWidth );
+			const selector = `[${ SEGMENT_ATTRIBUTE }="${ id }"]`;
+			const regimes = containerRegimes( samples );
+			learned.push( {
+				id, property, css: '', fallbackCss: null, containerRelative: false, sampledCss: null,
+				segmentedCss: segmentedCss( selector, property, held.segments ),
+				...( regimes ? { regime: { percentage: regimes.percentage, css: segmentedCss( selector, property, regimes.segments ) } } : {} ),
+			} );
+			continue;
+		}
 		if ( model.kind === 'breakpoint' || ( property === 'min-height' && samples.some( sample => ! Number.isFinite( sample.value ) ) ) ) {
 			// Leaving the frozen value is the honest outcome: a wrong formula
 			// would be worse than an admittedly fixed one.
@@ -716,9 +766,10 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 		if ( model.kind === 'container' ) {
 			const viewportSamples = samples.map( ( sample ) => ( { viewport: sample.viewport, value: sample.value } ) );
 			// A height fallback is applied eagerly to keep runtime-owned parents
-			// definite. It must fit every width, not just the widest regime:
-			// otherwise it replaces a correct container fit with desktop-only vw.
-			const viewportOnly = property === 'height'
+			// definite, and a width fallback is verified at the capture width only.
+			// Either must fit every width, not just the widest regime: otherwise it
+			// replaces a correct container fit with desktop-only vw.
+			const viewportOnly = property === 'height' || property === 'width'
 				? learnFluidModel( viewportSamples )
 				: learnWidestFluidModel( viewportSamples );
 			const varying = Math.max( ...viewportSamples.map( ( sample ) => sample.value ) ) -
@@ -766,11 +817,13 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 
 /**
  * Adopt what capture-width verification kept: the inline value each entry now
- * carries, and the sampled-size rules that replaced a collapsing percentage.
+ * carries, the sampled-size rules that replaced a collapsing percentage, and
+ * the regimes whose percentage holds at the capture width.
  */
 export function adoptVerifiedDeclarations( learned: FluidLearnedDeclaration[], facts: FluidVerificationFacts ): void {
 	for ( const [ index, css ] of facts.appliedCss.entries() ) learned[ index ]!.css = css;
 	for ( const index of facts.sampled ) learned[ index ]!.segmentedCss = learned[ index ]!.sampledCss;
+	for ( const index of facts.regimes ) learned[ index ]!.segmentedCss = learned[ index ]!.regime!.css;
 }
 
 /** Media-scoped rules the capture-owned stylesheet carries, in learned order. */
@@ -949,4 +1002,56 @@ export function reuseFluidSweep( { lazy, reuseSweep, start }: { lazy: boolean; r
 /** How one rest wait went: whether it swept, reused the previous sweep, or neither, and why it ended. */
 export function fluidRestOutcome( result: { swept: boolean; ended: 'quiet' | 'deadline' }, reuse: boolean ): { sweep: 'sweep' | 'reused' | 'none'; ended: 'quiet' | 'deadline' } {
 	return { sweep: result.swept ? 'sweep' : reuse ? 'reused' : 'none', ended: result.ended };
+}
+
+/** How far a reading must stand out from both neighbours before it is read again. */
+export const SPIKE_PX = 8;
+
+/**
+ * Series keys whose reading at one sampled width stands apart from both of its
+ * neighbours in the same direction, by width, the largest departure first.
+ *
+ * A source can mean such a value (a header that is taller at exactly 768), but
+ * it is also what one stale reading looks like: the runtime had not answered
+ * the resize yet when the width was measured. Shape cannot tell them apart; a
+ * second visit can (see agreedReading). The outermost widths have one
+ * neighbour and are never reported.
+ */
+export function spikeReadings( series: Iterable< readonly [ string, readonly GeometrySample[] ] >, sampled: readonly number[] ): Array< { width: number; keys: string[] } > {
+	const widths = [ ...new Set( sampled ) ].sort( ( a, b ) => a - b );
+	const found = new Map< number, { departure: number; keys: string[] } >();
+	for ( const [ key, samples ] of series ) {
+		const at = new Map( samples.map( sample => [ sample.viewport, sample.value ] ) );
+		for ( let index = 1; index < widths.length - 1; index++ ) {
+			const width = widths[ index ]!;
+			const value = at.get( width );
+			// A missing neighbour leaves NaN, which fails the comparison below.
+			const below = ( value ?? NaN ) - ( at.get( widths[ index - 1 ]! ) ?? NaN );
+			const above = ( value ?? NaN ) - ( at.get( widths[ index + 1 ]! ) ?? NaN );
+			const departure = Math.min( Math.abs( below ), Math.abs( above ) );
+			if ( ! ( departure > SPIKE_PX ) || Math.sign( below ) !== Math.sign( above ) ) continue;
+			const entry = found.get( width ) ?? { departure: 0, keys: [] };
+			entry.departure = Math.max( entry.departure, departure );
+			entry.keys.push( key );
+			found.set( width, entry );
+		}
+	}
+	return [ ...found ].sort( ( [ , a ], [ , b ] ) => b.departure - a.departure ).map( ( [ width, { keys } ] ) => ( { width, keys } ) );
+}
+
+/** Whether two readings of one width are the same answer. */
+export function sameReading( a: GeometrySample, b: GeometrySample ): boolean {
+	return Math.abs( a.value - b.value ) <= CONTAINER_VERIFY_TOLERANCE_PX;
+}
+
+/**
+ * The reading two of three visits agree on, or null when all three differ.
+ *
+ * A visit that did not observe the series (its element was gone) is not
+ * evidence against the first reading, which then stands.
+ */
+export function agreedReading( first: GeometrySample, second: GeometrySample | undefined, third: GeometrySample | undefined ): GeometrySample | null {
+	const observed = [ second, third ].filter( ( reading ): reading is GeometrySample => reading !== undefined && Number.isFinite( reading.value ) );
+	if ( observed.length < 2 || observed.some( reading => sameReading( first, reading ) ) ) return first;
+	return sameReading( observed[ 0 ]!, observed[ 1 ]! ) ? observed[ 1 ]! : null;
 }

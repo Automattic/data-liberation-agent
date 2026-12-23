@@ -223,10 +223,8 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 			if ( typography.length >= 120 || node.nodeType === Node.COMMENT_NODE ) return;
 			if ( node instanceof Element ) {
 				const style = getComputedStyle( node );
-				if ( node.matches( 'script,style,noscript,template' ) || style.display === 'none' ) {
-					flush();
-					return;
-				}
+				// No box: the text on either side of it is still one line.
+				if ( node.matches( 'script,style,noscript,template' ) || style.display === 'none' ) return;
 				const inline = ( style.display === 'inline' || style.display === 'contents' ) &&
 					style.position === 'static' && style.cssFloat === 'none' && style.transform === 'none' &&
 					style.translate === 'none' && style.rotate === 'none' && style.scale === 'none' &&

@@ -258,3 +258,32 @@ export function rewriteMediaReferences(
 	}
 	return result + rewriteOther( content.slice( offset ) );
 }
+
+/** Shortest side a rendition request names; smaller integers are quality, crop or version tokens. */
+const MIN_RENDITION_SIZE = 16;
+
+/**
+ * How many times denser `denser` is than `base` when the two URLs name the same
+ * image at the same crop: they agree everywhere except in at least two integers
+ * (the requested width and height), each exactly the same whole multiple. A
+ * source runtime requests such a file per device pixel ratio, for one CSS box.
+ * Undefined when the URLs prove no such relation (another image, crop or
+ * quality), so a numbered sibling file is never read as a denser rendition.
+ */
+export function renditionDensity( base: string, denser: string ): number | undefined {
+	const split = ( url: string ) => url.split( /(\d+)/ );
+	const left = split( base ), right = split( denser );
+	if ( left.length !== right.length ) return undefined;
+	let density: number | undefined;
+	let scaled = 0;
+	for ( const [ index, part ] of left.entries() ) {
+		if ( part === right[ index ] ) continue;
+		// split() with a capture group alternates literal and digit parts.
+		if ( index % 2 === 0 || Number( part ) < MIN_RENDITION_SIZE ) return undefined;
+		const ratio = Number( right[ index ] ) / Number( part );
+		if ( ! Number.isInteger( ratio ) || ratio < 2 || ratio > 4 || ( density !== undefined && ratio !== density ) ) return undefined;
+		density = ratio;
+		scaled++;
+	}
+	return scaled >= 2 ? density : undefined;
+}

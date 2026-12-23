@@ -6,7 +6,7 @@ import type { CaptureProfile } from '../../lib/screenshot/capture-profiles.js';
 export function wixAdditionalProfiles( desktopHtml: string ): CaptureProfile[] {
 	const $ = cheerio.load( desktopHtml );
 	if ( $( 'meta#wixDesktopViewport[name="viewport"]' ).length !== 1 || $( 'body' ).hasClass( 'responsive' ) ) return [];
-	return [ { id: 'tablet', device: 'iPad (gen 7)', width: 768, height: 900, referenceWidths: [ 390, 768, 1440 ], learnFluid: true } ];
+	return [ { id: 'tablet', device: 'iPad (gen 7)', width: 768, height: 900, learnFluid: true } ];
 }
 
 /** Bounded translation of classic Wix request identities verified on public responses.

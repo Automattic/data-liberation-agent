@@ -11,6 +11,7 @@
  *   route pool    route-pool.ts          admit routes; per route, route-capture.ts:
  *                   claim → alias → device → plan profiles → reuse
  *                   → profiles (profile-capture.ts → profile-pass.ts) → merge → commit → record → report
+ *   forbidden     forbidden-routes.ts    401/403 only some routes answer: absent, not failed
  *   close run     capture-run.ts         flush stores and sidecars, close the browser
  *   summary       capture-run.ts         the ScreenshotResult
  *
@@ -19,6 +20,7 @@
  * boundaries only — never mid-batch.
  */
 import { closeCaptureRun, openCaptureRun, summarizeCaptureRun } from './capture-run.js';
+import { settleForbiddenRoutes } from './forbidden-routes.js';
 import { validateOutputDir } from './output-layout.js';
 import { planRouteInventory } from './route-inventory.js';
 import { runRoutePool } from './route-pool.js';
@@ -37,6 +39,7 @@ export async function captureScreenshots( opts: ScreenshotOpts ): Promise< Scree
 	const run = { ...opened, site: await probeSite( opened ) };
 	try {
 		await runRoutePool( run );
+		await settleForbiddenRoutes( run );
 	} finally {
 		await closeCaptureRun( run );
 	}

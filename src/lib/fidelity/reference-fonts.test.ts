@@ -1,0 +1,107 @@
+import { it } from '../../../test/browser.js';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { chromium } from 'playwright';
+import { describe, expect } from 'vitest';
+import { createReferenceCollector, type FidelityReference, type ReferenceEntry } from './reference.js';
+import { squareFont } from './font-fixture.js';
+
+const FONTS_UNREADY = 'source fonts pending or failed';
+
+describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'reference web font readiness', () => {
+	// Six desktop cells, one of them behind a 6s font (~30s).
+	it( 'never freezes fallback text for a font the source serves', async ({ serve, newContext }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-font-readiness-' ) );
+		const requests = new Map<string, number>();
+		// The font origin answers its stylesheet URL with one of two renditions;
+		// the files one of them names do not exist. Which routes get it, and how often:
+		const badSheets: Record<string, number> = { early: 2, once: 1, never: Infinity };
+		let route = '';
+		const { origin: fontOrigin } = await serve( ( request, response ) => {
+			const path = request.url ?? '/';
+			requests.set( path, ( requests.get( path ) ?? 0 ) + 1 );
+			const cors = { 'access-control-allow-origin': '*', 'cache-control': 'no-store' };
+			if ( path === '/faces.css' ) {
+				const bad = ( badSheets[ route ] ?? 0 ) > 0;
+				if ( bad ) badSheets[ route ]--;
+				response.writeHead( 200, { 'content-type': 'text/css', 'cache-control': 'no-store' } );
+				response.end( `@font-face{font-family:Web;src:url(/${ bad ? 'missing' : 'good' }.ttf);unicode-range:U+0-FF}
+					@font-face{font-family:Web;src:url(/unused.ttf);unicode-range:U+400-4FF}` );
+				return;
+			}
+			if ( path === '/missing.ttf' ) { response.writeHead( 400, cors ); response.end(); return; }
+			if ( path === '/recovers.ttf' && requests.get( path ) === 1 ) { response.writeHead( 503, cors ); response.end(); return; }
+			setTimeout( () => { response.writeHead( 200, { ...cors, 'content-type': 'font/ttf' } ); response.end( squareFont ); }, path === '/slow.ttf' ? 6_000 : 0 );
+		} );
+		const { origin } = await serve( ( request, response ) => {
+			const name = ( request.url ?? '/' ).slice( 1 );
+			const loads = `/${ name } document`;
+			requests.set( loads, ( requests.get( loads ) ?? 0 ) + 1 );
+			const own = { slow: 'slow', recovers: 'recovers' }[ name ];
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			response.end( `<!doctype html>${ own ? `<style>@font-face{font-family:Web;src:url(${ fontOrigin }/${ own }.ttf)}</style>` : `<link rel="stylesheet" href="${ fontOrigin }/faces.css">` }
+				<style>h1{font:40px Web,serif}</style><h1>MMMM</h1>` );
+		} );
+		const names = [ 'early', 'steady', 'once', 'never', 'slow', 'recovers' ];
+		const urls = names.map( name => `${ origin }/${ name }` );
+		const context = await newContext();
+		try {
+			const collector = createReferenceCollector( directory, urls[ 0 ], urls );
+			for ( const [ index, url ] of urls.entries() ) {
+				route = names[ index ];
+				await collector.observe( await context.newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+			}
+			const receipt = join( directory, 'receipt.json' ); writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const { entries } = JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference;
+			const entry = ( name: string ): ReferenceEntry => entries.find( item => item.sourceUrl === `${ origin }/${ name }` )!;
+			for ( const name of [ 'steady', 'once', 'slow', 'recovers' ] ) {
+				expect( entry( name ).readiness.ready, `${ name }: ${ entry( name ).readiness.reasons.join( ', ' ) }` ).toBe( true );
+				expect( entry( name ).readiness.sourceBrokenFonts, name ).toBeUndefined();
+				// Square glyphs are 1em wide: 160px is the web font, not a fallback.
+				expect( JSON.parse( readFileSync( join( directory, entry( name ).observation!.path ), 'utf8' ) ).typography, name ).toEqual( [ expect.objectContaining( { loaded: true, advance: 160 } ) ] );
+			}
+			// 'early' was accepted (two loads agreed) before 'steady' loaded the same declaration.
+			for ( const name of [ 'early', 'never' ] ) {
+				expect( entry( name ).readiness, name ).toMatchObject( { ready: false, fontsReady: false, reasons: [ FONTS_UNREADY ],
+					diagnostics: [ `source font did not load although this capture loaded it elsewhere: Web normal normal (${ fontOrigin }/missing.ttf)` ] } );
+				expect( entry( name ).screenshot, name ).toBeUndefined();
+				expect( entry( name ).fullPageScreenshot, name ).toBeUndefined();
+			}
+			// Loads are bounded, and a ready page is loaded once.
+			expect( Object.fromEntries( names.map( name => [ name, requests.get( `/${ name } document` ) ] ) ) ).toEqual( { early: 2, steady: 1, once: 2, never: 3, slow: 1, recovers: 2 } );
+			// No text uses this subset: it is neither requested nor waited for.
+			expect( requests.get( '/unused.ttf' ) ).toBeUndefined();
+		} finally {
+			await context.close();
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 120_000 );
+
+	// Two loads of one cell plus the 5s bound (~10s).
+	it( 'loads a cell once more after a page answered too late', async ({ serve, newContext }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-evaluate-timeout-' ) );
+		const { origin } = await serve( ( _request, response ) => { response.writeHead( 200, { 'content-type': 'text/html' } ); response.end( '<!doctype html><h1>Neutral heading</h1>' ); } );
+		const context = await newContext();
+		let pages = 0;
+		try {
+			const collector = createReferenceCollector( directory, `${ origin }/`, [ `${ origin }/` ], {
+				initializePage: async page => {
+					if ( ++pages > 1 ) return;
+					const evaluate = page.evaluate.bind( page ) as ( ...args: unknown[] ) => Promise<unknown>;
+					page.evaluate = ( ( ...args: unknown[] ) => args[ 1 ] === 'data-liberation.unreachable-lazy-image' ? new Promise( () => {} ) : evaluate( ...args ) ) as typeof page.evaluate;
+				},
+			} );
+			await collector.observe( await context.newPage(), `${ origin }/`, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+			const receipt = join( directory, 'receipt.json' ); writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const { entries } = JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference;
+			expect( entries.map( entry => entry.readiness.reasons ) ).toEqual( [ [] ] );
+			expect( entries[ 0 ].readiness.ready ).toBe( true );
+			expect( pages ).toBe( 2 );
+		} finally {
+			await context.close();
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 60_000 );
+} );

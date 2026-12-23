@@ -15,6 +15,91 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.54.5] - 2026-12-23
+
+### Changed
+- freeze reference views only at widths each device can show
+- Read text around a hidden line break as one run
+
+### Fixed
+- sweep a body that scrolls instead of the document
+- rest a paged slider on a whole slide at every width
+- do not capture cancelled sort links or identical query variants as routes
+
+## [0.54.4] - 2026-12-23
+
+### Changed
+- text_content counts innerText whitespace created by box boundaries (flex rows, inline siblings)
+- capture reference drift: form_controls
+
+## [0.54.3] - 2026-12-23
+
+### Fixed
+- record a linked route only the source forbids as absent, not failed
+- request the URL spelling the source published, not the + identity key
+
+## [0.54.2] - 2026-12-23
+
+### Fixed
+- back off a route's repeated connection resets
+
+## [0.54.1] - 2026-12-23
+
+### Changed
+- Read a consent action drawn as a bare clickable element
+
+### Fixed
+- retry lost and stale width samples, and report what stays unproven
+
+## [0.54.0] - 2026-12-23
+
+### Added
+- report pages whose main content is a source-hosted frame
+
+### Changed
+- Keep a size only the phone capture learned when documents merge
+
+### Fixed
+- keep the finished pose of script entrances that ran during the scroll sweep
+- export entrances beyond the side of the page as shown
+
+## [0.53.15] - 2026-12-23
+
+### Fixed
+- capture Canva Code codelet content instead of a live iframe
+
+## [0.53.14] - 2026-12-23
+
+### Fixed
+- treat a dialog that hides the page as modal
+- ship only the component around a device-only container twice
+
+## [0.53.13] - 2026-12-23
+
+### Changed
+- Follow a script-sized width where it stops filling its container
+
+## [0.53.12] - 2026-12-23
+
+### Fixed
+- never freeze fallback text for a font the source serves
+- accept a full-page evidence raster only once a repeat capture agrees
+
+## [0.53.11] - 2026-12-23
+
+### Fixed
+- release reference pins of files evicted for the export budget
+
+## [0.53.10] - 2026-12-23
+
+### Fixed
+- preserve observed file input associations
+
+## [0.53.9] - 2026-12-23
+
+### Fixed
+- read a finished rendering before calling it a middle layout
+
 ## [0.53.8] - 2026-12-22
 
 ### Fixed

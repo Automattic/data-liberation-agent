@@ -54,6 +54,7 @@ export function screenshotPhaseConfig( opts: ScreenshotOpts ): ScreenshotPhaseCo
 			sourceTelemetry: opts.sourceTelemetry,
 			publicUrlsOnly: opts.publicUrlsOnly ?? false,
 			routeScope: opts.routeScope,
+			routeSpellings: opts.routeSpellings,
 		},
 		inventory: {
 			urls: opts.urls, primaryUrl: opts.primaryUrl, runtimePaths: opts.runtimePaths, types: opts.types, limit: opts.limit, templateSample: opts.templateSample, nonDocument: opts.nonDocument,
@@ -75,6 +76,7 @@ export function screenshotPhaseConfig( opts: ScreenshotOpts ): ScreenshotPhaseCo
 			cleanupPolicy: opts.cleanupPolicy, prepareCapture: opts.prepareCapture, resolveClientRedirect: opts.resolveClientRedirect,
 			telemetryRequest: opts.telemetryRequest, canonicalizeHtml: opts.canonicalizeHtml, probeExclusions: opts.probeExclusions,
 			collectResponsiveImages: opts.collectResponsiveImages, beforeFluid: opts.beforeFluid, beforeSerialize: opts.beforeSerialize,
+			contentFrameSelectors: opts.contentFrameSelectors,
 			restoreRuntimeEmoji: opts.restoreRuntimeEmoji, observeSource: opts.observeSource, deferSourceObservation: opts.deferSourceObservation,
 		},
 		profile: {

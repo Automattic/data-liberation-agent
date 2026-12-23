@@ -36,7 +36,7 @@ export const MISSING_ROUTE_CODES = [ 'route_capture_failed', 'route_capture_pend
 
 /**
  * A route that was attempted (or advertised as a redirect target) and did not
- * produce a page. Routes the source itself lacks (`route_not_found`) or sends
+ * produce a page. Routes the source itself lacks or forbids (`route_not_found`) or sends
  * elsewhere (`route_external_redirect`) are not missing: the source has nothing
  * to copy there. Routes the caller's route budget left out
  * (`route_omitted_by_budget`) were never attempted and are not missing either,

@@ -6,12 +6,20 @@ import { expect, it } from 'vitest';
 import { captureWebsite } from '../../index.js';
 import { detectFromDocument } from '../../lib/detect-platform/detect-platform.js';
 import { readResolvedPage } from '../../lib/site-includes.js';
+import { canvaAdapter } from './index.js';
 
 it( 'detects Canva website exports on hosted and custom domains', () => {
 	const detect = ( url: string, html = '' ) => detectFromDocument( url, new Headers(), html ).platform;
 	expect( detect( 'https://owner.my.canva.site/story' ) ).toBe( 'canva' );
 	expect( detect( 'https://example.com/story', `<meta content='export_website' name="app-name">` ) ).toBe( 'canva' );
 	expect( detect( 'https://example.com/story', '<meta name="app-name" content="other">' ) ).not.toBe( 'canva' );
+} );
+
+it( 'declares only the Canva Code codelet as an owner-content frame', () => {
+	const $ = cheerio.load( `<iframe title="Code content" src="https://owner.my.canva.site/story/_assets/remote/embed/codelet/abc/index.html"></iframe>
+		<iframe title="Video" src="https://www.youtube.com/embed/abc"></iframe>` );
+	const declared = $( canvaAdapter.liberation!.contentFrameSelectors!.join( ',' ) );
+	expect( declared.map( ( _, frame ) => $( frame ).attr( 'title' ) ).get() ).toEqual( [ 'Code content' ] );
 } );
 
 // Reduced from a Canva website export: the viewer runtime appends its footer

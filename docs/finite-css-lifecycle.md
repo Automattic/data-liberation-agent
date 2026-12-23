@@ -48,11 +48,6 @@ unstarted entrance's clock when normalizing other animations. Existing captures
 that recorded only a loss remain unready until they are recaptured: replay
 cannot reconstruct the missing terminal state.
 
-A centered visit can still leave a target wholly outside the viewport, because it
-is laid out beyond a canvas that clips its overflow. The source never plays that
-entrance either, so its resting pose is recorded without a loss. A target under a
-transformed ancestor keeps its loss: a slider can still bring it into view.
-
 Custom roots, pseudo-element targets, nonzero-phase imperative resumes and
 resource-dependent keyframes remain unproven. Ordinary infinite ambience stays
 authored CSS and is outside this finite entrance contract. Inactive source-device
@@ -81,7 +76,14 @@ script animation that holds its end pose by fill is committed to inline style.
 CSS animations are only moved to their end on the clock; nothing is written for
 them.
 
-A scroll-scrubbed style (#1158) that ever moves while scrolling and resizing have
-both stopped is time-driven, so its in-view pose is never stamped over its rest
-pose. A return to an earlier pose counts as scroll evidence only when a scroll
+Endless motion spends that budget and no more. Elements whose inline opacity has
+only risen and is still rising when it ends are unfinished entrances: they alone
+get one bounded extension, and any that outlast it are reported as
+`script_entrance_pending` instead of being saved silently.
+
+One animation tick may write several inline properties. Those records count as
+one pose change; only a later batch returning to an earlier pose is scroll-scrub
+evidence. A scroll-scrubbed style (#1158) that ever moves while scrolling and
+resizing have both stopped is time-driven, so its in-view pose is never stamped
+over its rest pose. A return to an earlier pose counts as scroll evidence only when a scroll
 caused it, never when a resize remount did.

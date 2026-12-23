@@ -119,7 +119,7 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 	// Verified clusters' members leave the browser pass for derivation (#784).
 	const deferral = await openTemplateDeferral( config, source, plan, governors, contract );
 	const screenshotResult = await captureScreenshots( {
-		governors, maxTotalBytes: config.maxTotalBytes, urls: plan.urls, routeScope, outputDir, primaryUrl: sourceUrl,
+		governors, maxTotalBytes: config.maxTotalBytes, urls: plan.urls, routeScope, routeSpellings: plan.spellings, outputDir, primaryUrl: sourceUrl,
 		runtimePaths: adapter.runtimePaths, sourceTelemetry: adapter.sourceTelemetry,
 		linkedPages: config.linkedPages,
 		...linkedRouteHooks( config, source, plan, governors ),
@@ -142,12 +142,13 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 		resolveClientRedirect: liberation?.resolveClientRedirect,
 		beforeFluid: liberation?.beforeFluid,
 		beforeSerialize: liberation?.beforeSerialize,
+		contentFrameSelectors: liberation?.contentFrameSelectors,
 		restoreRuntimeEmoji: liberation?.runtimeEmoji?.restore,
 		deferSourceObservation: config.deferReference,
 		observeSource: async ( ...args ) => {
 			const [ sourcePage, url ] = args;
 			if ( normalizedUrl( url ) === normalizedUrl( sourceUrl ) ) {
-				for ( const link of extractNavigationLandmarkLinks( await sourcePage.content(), url ) ) plan.navigationTargets.add( normalizedUrl( link.href ) );
+				for ( const link of extractNavigationLandmarkLinks( await sourcePage.content(), url ) ) plan.navigationTargets.add( normalizedUrl( plan.spellings.of( link.href ) ) );
 			}
 			await reference.observe( ...args );
 		},
@@ -182,6 +183,7 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 		} : {} ),
 	} );
 	await assetQueue.drain();
+	if ( ! config.deferReference ) await reference.reobserveUnready( timeBudget?.abandonAt );
 	process.stderr.write(
 		`[timing] browser-capture ${ screenshotResult.durationMs }ms (${ screenshotResult.captured } captured, ${ screenshotResult.failed } failed)\n`
 	);

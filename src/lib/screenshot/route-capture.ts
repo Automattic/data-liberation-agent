@@ -15,7 +15,7 @@ import { routeProfileTimeoutDiagnostic } from '../capture-time-budget.js';
 import { boundaryIdentity } from '../source-navigation.js';
 import { documentRequestUrl } from '../url/route-key.js';
 import { incompleteDeviceDocument } from '../responsive-assembly.js';
-import { isAbsentDocumentError, isSourceCaptureUrl } from './absent-document.js';
+import { forbiddenDocumentStatus, isAbsentDocumentError, isSourceCaptureUrl } from './absent-document.js';
 import { sendLog } from './capture-log.js';
 import type { CaptureRun } from './capture-run.js';
 import { mergeInteractionReports } from './interaction-report-merge.js';
@@ -346,6 +346,8 @@ function classifyRouteOutcome( run: CaptureRun, route: RouteCapture ): void {
 		sendLog( server, `[degraded] ${ url } (${ failures.length } stage failures; HTML saved)` );
 	} else {
 		tally.failedRoutes.add( url );
+		const forbidden = entry.html || entry.mobileHtml || entry.redirectedTo ? undefined : forbiddenDocumentStatus( failures );
+		if ( forbidden ) tally.forbiddenRoutes.set( url, forbidden );
 		sendLog( server, `[fail] ${ url } (${ captureFailures.length } failures)` );
 	}
 }

@@ -345,6 +345,22 @@ export function installSerializeSnapshot( probe: SerializeDocumentProbe ): void 
 				copy.setAttribute( options.initialScrollClassAttribute, JSON.stringify( restored ) );
 			}
 		} );
+		// A paged slider's pixel offset holds only at the capture width.
+		const paged = new Map< Element, Array< { copy: HTMLElement; transform: string; width: number } > >();
+		root.querySelectorAll( '*' ).forEach( ( node, index ) => {
+			if ( ! ( node instanceof HTMLElement ) || ! node.parentElement || ! /^translate/i.test( node.style.transform ) ) return;
+			const width = node.getBoundingClientRect().width;
+			const slides = paged.get( node.parentElement ) ?? [];
+			// A scaled or rotated box no longer measures the slide's own width.
+			slides.push( { copy: saved[ index ] as HTMLElement, transform: node.style.transform, width: Math.abs( width - node.offsetWidth ) < 1 ? width : 0 } );
+			paged.set( node.parentElement, slides );
+		} );
+		for ( const slides of paged.values() ) {
+			decide.slidePageOffsets( slides ).forEach( ( offset, index ) => {
+				const { style } = slides[ index ]!.copy;
+				if ( offset ) style.setProperty( 'transform', offset, style.getPropertyPriority( 'transform' ) );
+			} );
+		}
 		// Keep authored reset defaults in markup and observed properties in a
 		// typed inert contract. Neither fact may be substituted for the other.
 		const observeControl = probe.helper< typeof observeNativeControlState >( sources.observeNativeControlState );

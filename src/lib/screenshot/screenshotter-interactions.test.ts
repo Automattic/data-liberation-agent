@@ -79,6 +79,7 @@ function makePage() {
 			return { status: () => 200, text: async () => '<html><body></body></html>' };
 		} ),
 		url: () => currentUrl,
+		mainFrame: () => ( { childFrames: () => [] } ),
 		viewportSize: () => null,
 		locator: vi.fn().mockReturnValue( { count: vi.fn().mockResolvedValue( 0 ) } ),
 		content: vi.fn().mockResolvedValue( '<html><body>Tianna Wolfson</body></html>' ),

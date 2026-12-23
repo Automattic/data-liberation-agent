@@ -794,7 +794,10 @@ describe( 'responsive readiness contract', () => {
 		const full = await copyGeometry({ newPage },  DEFAULT_SWEEP_WIDTHS );
 		const adaptive = await copyGeometry({ newPage });
 		// Every rule kind the issue names is learned by the full ladder.
-		for ( const kind of [ 'segmented', 'capped', 'container', 'breakpoint' ] ) expect( full.result.byKind[ kind ], kind ).toBeGreaterThan( 0 );
+		for ( const kind of [ 'segmented', 'capped', 'container' ] ) expect( full.result.byKind[ kind ], kind ).toBeGreaterThan( 0 );
+		// A width no formula describes holds its nearest narrower sample, never the capture width's pixels.
+		expect( full.result.byKind.breakpoint ?? 0 ).toBe( 0 );
+		expect( full.geometry[ 'no relationship' ] ).toEqual( [ 800, 667, 521, 511, 506, 444, 391, 313, 260 ] );
 		expect( adaptive.result.byKind ).toEqual( full.result.byKind );
 		expect( adaptive.css ).toEqual( full.css );
 		expect( adaptive.geometry ).toEqual( full.geometry );
