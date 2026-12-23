@@ -36,6 +36,18 @@ describe( 'device component reconciliation', () => {
 			.toEqual( [ [ 'label', 'tablet-email' ], [ 'input', 'tablet-email' ] ] );
 	} );
 
+	it( 'preserves tablet field order and hints when only desktop wraps the first row', () => {
+		const row = ( id: string, caption: string, hint = '' ) =>
+			`<div><label for="${ id }">${ caption }</label><input id="${ id }">${ hint }</div>`;
+		const desktop = document( `<form><section>${ row( 'input3', 'Email' ) }</section>${ row( 'input4', 'City' ) }<button>Send</button></form>` );
+		const tablet = document( `<form>${ row( 'input6', 'Email' ) }${ row( 'input7', 'City', '<small>Help</small>' ) }<button>Send</button></form>` );
+		const result = reconcileDeviceDocuments( { desktop, tablet }, selection, () => '.field{padding:1em}' );
+		const $ = cheerio.load( result.reconciled.has( 'tablet' ) ? result.body : tablet );
+		$( '[data-blocks-engine-capture-device-hide~="tablet"],[data-blocks-engine-capture-device-only="desktop"]' ).remove();
+		expect( $( 'label,input,small' ).toArray().map( node => node.attribs.id ?? $( node ).text() ) )
+			.toEqual( [ 'Email', 'input6', 'City', 'input7', 'Help' ] );
+	} );
+
 	const city = ( id: string ) => `<div><input id="${ id }"><label for="${ id }">City</label></div>`;
 	const email = '<div><input id="email"><label for="email">Email <span>*</span></label></div>';
 	const country = ( id: string ) => `<div><select id="${ id }"></select><label for="${ id }">Country</label></div>`;

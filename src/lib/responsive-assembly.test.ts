@@ -33,6 +33,19 @@ it( 'keeps different labelled inputs attached despite a shared attribute', () =>
 	expect( $( 'label' ).map( ( _, node ) => node.attribs.for ).get().sort() ).toEqual( [ 'input3', 'input6' ] );
 } );
 
+it( 'shows only the desktop fields when two phone forms wrap their email rows', () => {
+	const row = ( id: string, caption = 'Email' ) => `<div><label for="${ id }">${ caption }</label><input id="${ id }"></div>`;
+	const form = ( fields: string ) => `<form>${ fields }<button>Send</button></form>`;
+	const desktop = page( `<main id="page">${ form( row( 'input3' ) + row( 'input4', 'City' ) ) }${ form( row( 'input6' ) ) }</main>` );
+	const phone = page( `<main id="page">${ form( `<section>${ row( 'input9' ) }</section>` + row( 'input10', 'City' ) ) }${ form( `<section>${ row( 'input12' ) }</section>` ) }</main>` );
+	const result = assembleResponsiveCapture( {
+		rawDesktopHtml: desktop, portableDesktopHtml: desktop, rawMobileHtml: phone, portableMobileHtml: phone, switchWidth: 767,
+	} );
+	const $ = cheerio.load( result.html );
+	$( `.${ MOBILE_DOCUMENT_CLASS }, .data-blocks-engine-capture-mobile-only` ).remove();
+	expect( $( 'form input' ).toArray().map( input => input.attribs.id ) ).toEqual( [ 'input3', 'input4', 'input6' ] );
+} );
+
 it( 'keeps matching fields distinct when the form destinations differ', () => {
 	const document = ( id: string, action: string ) => `<html><body><main id="page"><form action="${ action }"><input id="${ id }"><label for="${ id }">Email</label></form></main></body></html>`;
 	const result = identitySubsetMerge( document( 'field1', '/subscribe' ), document( 'field2', '/contact' ), 1023, 'mobile' );
@@ -1499,6 +1512,15 @@ describe( 'middle width ranges (#1379)', () => {
 		const form = ( phone: boolean ) => page( `<main id="page">${ phone ? phoneOnly : '' }<form>${ prefix }<div>Required${ phone ? space : '' }<label for="email">Email</label><input id="email"></div></form></main>` );
 		const result = ranges( form( false ), form( false ), form( true ) );
 		expect( cheerio.load( result.html )( 'main' ) ).toHaveLength( 1 );
+	} );
+
+	it( 'avoids hidden label targets when two forms reuse a stable input id', () => {
+		const form = ( caption: string ) => `<form><div><label for="email">${ caption }</label><input id="email"></div></form>`;
+		const layout = ( caption: string ) => page( `<main id="page">${ form( caption ) }${ form( 'Email' ) }</main>` );
+		const result = ranges( layout( 'Email' ), layout( 'Email address' ), layout( 'Email' ) );
+		const $ = cheerio.load( routePhoneDocumentFragments( result.html, '/index.html' ) );
+		expect( $( 'main' ) ).toHaveLength( 1 );
+		expect( $( 'form input' ) ).toHaveLength( 2 );
 	} );
 
 	it( 'keeps one document when only a line break changes outside a stable form', () => {

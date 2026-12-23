@@ -592,10 +592,10 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string, doc
 	const mobile = load( mobileBody );
 	const renamed = perRenderIds( desktop, mobile, documents );
 	const { names: attributes, repeated: repeatedAttributes } = discoverIdentityAttributes( desktop.$, mobile.$ );
-	const { labelledInputs, pairedNodes, preserveFieldIds } = reconcileLabelledInputIds( desktop, mobile, documents, repeated, readLinkedStylesheet );
+	const conflictingTargets = new Set< string >();
+	const { labelledInputs, pairedNodes, preserveFieldIds } = reconcileLabelledInputIds( desktop, mobile, documents, repeated, conflictingTargets, readLinkedStylesheet );
 	const isIdentityId = ( id: string ): boolean => isStableIdentityId( id ) && ! repeated.has( id ) && ! renamed.has( id );
 	const identities = new WeakMap<Element, string>();
-	const conflictingTargets = new Set< string >();
 	// An id only one capture renders (a runtime marking its active component)
 	// proves nothing about the counterpart; a discovered attribute both
 	// captures carry still does.
@@ -647,11 +647,18 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string, doc
 	return { desktop, mobile, identityOf, isIdentityId, nearestIdentityId, identityChain, labelledInputs, preserveFieldIds, conflictingTargets };
 }
 
+/** Include sibling positions: equal tag chains can lead to different containers. */
+function fieldPath( $: cheerio.CheerioAPI, field: Element ): string {
+	const parents = $( field ).parents().toArray().map( parent => [ parent.tagName, parent.attribs.id, $( parent ).index() ] );
+	return JSON.stringify( [ field.tagName, $( field ).index(), parents ] );
+}
+
 function reconcileLabelledInputIds(
 	desktop: { $: cheerio.CheerioAPI; ids: Map< string, Element > },
 	mobile: { $: cheerio.CheerioAPI; ids: Map< string, Element > },
 	documents: { desktop: string; mobile: string },
 	repeated: ReadonlySet< string >,
+	conflictingTargets: Set< string >,
 	readLinkedStylesheet?: LinkedStylesheetReader
 ) {
 	const labelledInputs = new Set< string >();
@@ -693,6 +700,17 @@ function reconcileLabelledInputIds(
 	}
 	for ( const id of new Set( [ ...wide.keys(), ...narrow.keys() ] ) ) {
 		if ( desktop.ids.has( id ) && mobile.ids.has( id ) && ( repeated.has( id ) || wide.get( id ) !== narrow.get( id ) ) ) {
+			return { labelledInputs, pairedNodes, preserveFieldIds: undefined };
+		}
+	}
+	// One-sided identities move independently. If a row changes wrappers,
+	// even marking the pair without renaming it can reorder or duplicate fields.
+	const targets = ( $: cheerio.CheerioAPI ) => $( 'form label[for]' ).toArray().map( label => label.attribs.for! );
+	const leftTargets = targets( desktop.$ ), rightTargets = targets( mobile.$ );
+	if ( JSON.stringify( leftTargets ) !== JSON.stringify( rightTargets ) ) {
+		const structure = ( $: cheerio.CheerioAPI ) => $( 'form,label,input,textarea,select,button' ).toArray().map( node => fieldPath( $, node ) );
+		if ( JSON.stringify( structure( desktop.$ ) ) !== JSON.stringify( structure( mobile.$ ) ) ) {
+			for ( const id of [ ...leftTargets, ...rightTargets ] ) conflictingTargets.add( id );
 			return { labelledInputs, pairedNodes, preserveFieldIds: undefined };
 		}
 	}
@@ -2379,6 +2397,18 @@ function compatibleRangeFields( documents: string[] ): boolean {
 	for ( const { $, targets } of ranges ) {
 		const labelled = new Map( targets.map( ( id, index ) => [ id, index ] ) );
 		const content: Array< string | ( string | number | undefined )[] > = [];
+		// Splitting a repeated id across documents can send every label to
+		// the hidden desktop copy. Leave ambiguous captions to the original
+		// reconciliation when their targets have not changed.
+		const ambiguous = new Set< string >();
+		if ( ! changingTargets && labelled.size < targets.length ) {
+			const seen = new Set< string >();
+			for ( const field of $( 'input[id],textarea[id],select[id]' ).toArray() ) {
+				const id = field.attribs.id;
+				if ( seen.has( id ) ) ambiguous.add( id );
+				seen.add( id );
+			}
+		}
 		const hintParents = new Set< AnyNode >();
 		if ( ! changingTargets ) {
 			for ( const label of $( 'label' ).toArray() ) {
@@ -2397,7 +2427,7 @@ function compatibleRangeFields( documents: string[] ): boolean {
 				continue;
 			}
 			if ( ! isElementNode( node ) || UNRENDERED_TAGS.has( node.tagName ) ) continue;
-			if ( node.tagName === 'label' ) content.push( [ 'label', $( node ).text().trim().replace( /\s+/g, ' ' ) ] );
+			if ( node.tagName === 'label' && ! ambiguous.has( node.attribs.for ) ) content.push( [ 'label', $( node ).text().trim().replace( /\s+/g, ' ' ) ] );
 			const target = labelled.get( node.attribs.id );
 			if ( target !== undefined ) content.push( [ 'target', target ] );
 			for ( let i = node.children.length - 1; i >= 0; i-- ) pending.push( node.children[ i ]! );
@@ -2409,10 +2439,7 @@ function compatibleRangeFields( documents: string[] ): boolean {
 					if ( positions.has( id ) && positions.get( id ) !== index ) return false;
 					positions.set( id, index );
 				}
-				// Equal tag chains can lead to different sibling containers.
-				// Check the label independently: only it may have gained a wrapper.
-				const path = $( field ).parents().toArray().map( parent => [ parent.tagName, parent.attribs.id, $( parent ).index() ] );
-				content.push( [ field.tagName, name, type, placeholder, $( field ).index(), JSON.stringify( path ) ] );
+				content.push( [ fieldPath( $, field ), name, type, placeholder ] );
 			}
 		}
 		const signature = JSON.stringify( content );
