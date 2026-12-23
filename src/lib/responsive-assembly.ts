@@ -2358,34 +2358,49 @@ function assembleDocuments( input: ResponsiveAssemblyInput ): ResponsiveAssembly
 const GENERATED_CLASS = new RegExp( `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }(?:(?:desktop-)?class-)?[0-9a-f]{12}(?![\\w-])`, 'g' );
 
 /**
- * Check the original ranges together before a fold discards generated ids.
- * An id cannot change field positions. Direct text beside a control has no
- * element to carry width-specific visibility, so its position must agree too.
+ * Compare the original ranges before a fold erases generated field ids.
+ * A later fold cannot restore a different caption or text elsewhere in the
+ * body. Compare text in order, including its position relative to the pair.
+ * When targets change, also require the same controls in the same order.
  */
 function compatibleRangeFields( documents: string[] ): boolean {
-	if ( ! documents.some( html => /<(?:input|textarea|select)\b/i.test( html ) ) ) return true;
+	if ( ! documents.some( html => /<label\b/i.test( html ) ) ) return true;
+	const ranges = documents.map( html => {
+		const $ = readDocument( html );
+		const targets = $( 'label[for]' ).toArray().map( label => label.attribs.for! );
+		return { $, targets };
+	} );
+	const changingTargets = new Set( ranges.map( range => JSON.stringify( range.targets ) ) ).size > 1;
 	const positions = new Map< string, number >();
 	let baseline: string | undefined;
-	for ( const html of documents ) {
-		const $ = readDocument( html );
-		const hints: [ number, number, string ][] = [];
-		const parents = new Set< Element >();
-		for ( const [ index, field ] of $( 'input,textarea,select' ).toArray().entries() ) {
-			const id = field.attribs.id;
-			if ( id ) {
-				if ( positions.has( id ) && positions.get( id ) !== index ) return false;
-				positions.set( id, index );
+	for ( const { $, targets } of ranges ) {
+		const labelled = new Map( targets.map( ( id, index ) => [ id, index ] ) );
+		const content: Array< string | ( string | number | undefined )[] > = [];
+		const pending: AnyNode[] = $( 'body' ).toArray();
+		while ( pending.length ) {
+			const node = pending.pop()!;
+			if ( node.type === 'text' ) {
+				const text = node.data.trim().replace( /\s+/g, ' ' );
+				if ( text ) content.push( text );
+				continue;
 			}
-			const parent = field.parent;
-			if ( ! parent || ! isElementNode( parent ) || parents.has( parent ) ) continue;
-			parents.add( parent );
-			let slot = 0;
-			for ( const child of parent.children ) {
-				if ( isElementNode( child ) ) slot++;
-				if ( child.type === 'text' && child.data.trim() ) hints.push( [ index, slot, child.data ] );
+			if ( ! isElementNode( node ) || UNRENDERED_TAGS.has( node.tagName ) ) continue;
+			if ( node.tagName === 'label' ) content.push( [ 'label', $( node ).text().trim().replace( /\s+/g, ' ' ) ] );
+			const target = labelled.get( node.attribs.id );
+			if ( target !== undefined ) content.push( [ 'target', target ] );
+			for ( let i = node.children.length - 1; i >= 0; i-- ) pending.push( node.children[ i ]! );
+		}
+		if ( changingTargets ) {
+			for ( const [ index, field ] of $( 'input,textarea,select' ).toArray().entries() ) {
+				const { id, name, type, placeholder } = field.attribs;
+				if ( id && labelled.has( id ) ) {
+					if ( positions.has( id ) && positions.get( id ) !== index ) return false;
+					positions.set( id, index );
+				}
+				content.push( [ field.tagName, name, type, placeholder ] );
 			}
 		}
-		const signature = JSON.stringify( hints );
+		const signature = JSON.stringify( content );
 		baseline ??= signature;
 		if ( signature !== baseline ) return false;
 	}

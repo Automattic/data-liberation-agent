@@ -1476,6 +1476,31 @@ describe( 'middle width ranges (#1379)', () => {
 		expect( text ).toEqual( [ wide, middle, phone ].map( hint => ( hint || '|' ).replace( '|', 'Email' ) ) );
 	} );
 
+	it.each( [
+		[ 'caption', 'Email *', '', '' ],
+		[ 'outer hint', 'Email', 'Required', '' ],
+		[ 'extra control', 'Email', '', '<select></select>' ],
+	] )( 'keeps the phone field and its %s after a tablet fold', ( _, caption, hint, extra ) => {
+		const form = ( id: string, text = 'Email', prefix = '', suffix = '' ) =>
+			page( `<main id="page"><form><div>${ prefix }<p><label for="${ id }">${ text }</label><input id="${ id }"></p></div>${ suffix }</form></main>` );
+		const result = ranges( form( 'g0x' ), form( 'g1x' ), form( 'g2x', caption, hint, extra ) );
+		const $ = cheerio.load( routePhoneDocumentFragments( result.html, '/index.html' ) );
+		const phone = $( `.${ MOBILE_DOCUMENT_CLASS } form` );
+		expect( phone.text() ).toBe( hint + caption );
+		expect( phone.find( 'label' ).attr( 'for' ) ).toBe( phone.find( 'input' ).attr( 'id' ) );
+		expect( phone.find( 'select' ) ).toHaveLength( extra ? 1 : 0 );
+	} );
+
+	it.each( [
+		[ 'repeated ids', '<input type="hidden" id="token"><input type="hidden" id="token">', '', '' ],
+		[ 'a phone search box', '', '<div id="search"><input id="query"></div>', '' ],
+		[ 'spacing in a hint', '', '', ' ' ],
+	] )( 'keeps one document with %s', ( _, prefix, phoneOnly, space ) => {
+		const form = ( phone: boolean ) => page( `<main id="page">${ phone ? phoneOnly : '' }<form>${ prefix }<div>Required${ phone ? space : '' }<label for="email">Email</label><input id="email"></div></form></main>` );
+		const result = ranges( form( false ), form( false ), form( true ) );
+		expect( cheerio.load( result.html )( 'main' ) ).toHaveLength( 1 );
+	} );
+
 	it( 'keeps one labelled field across three ranges with a captured class stylesheet', () => {
 		const form = ( id: string ) => page( `<main id="page"><form><input class="field" id="${ id }"><label for="${ id }">Name</label></form></main>`, '<link rel="stylesheet" href="/layout.css">' );
 		const css = new Map( [ [ '/layout.css', '.field{color:red}' ] ] );
