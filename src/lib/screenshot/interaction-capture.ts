@@ -598,8 +598,11 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 		} );
 		return overlay ? 'overlay' as const : getComputedStyle( panel ).position === 'static' ? 'in-place' as const : 'dropdown' as const;
 	} );
+	// A panel that opened below the fold changes nothing inside the viewport, so
+	// that footprint would call it closed at once. Watch its rendered boxes then.
+	const offscreen = Boolean( baselinePanel ) && await panelFootprintRestored( page, baselinePanel! );
 	const closed = () => baselinePanel
-		? panelFootprintRestored( page, baselinePanel )
+		? panelFootprintRestored( page, baselinePanel, false, offscreen )
 		: panelIntersectsViewport( page, revealed.selector ).then( visible => ! visible );
 	const dismissal = await closeCapturedDialog( page, revealed.selector, selector, closed );
 	const restored = await page.locator( selector ).getAttribute( 'aria-expanded' ) === 'false' && await closed();
@@ -1701,16 +1704,17 @@ async function clickCoveredTrigger( page: Page, triggerSelector: string ): Promi
 }
 
 /** Compare rendered node identities, not the absolute visibility of an in-flow wrapper. */
-async function panelFootprintRestored( page: Page, selector: string, remember = false ): Promise< boolean > {
-	return page.evaluate( ( { selector, remember } ) => {
-		const state = globalThis as unknown as { __dlaPanelFootprints?: Map<string, Set<Element>> };
+async function panelFootprintRestored( page: Page, selector: string, remember = false, offscreen = false ): Promise< boolean > {
+	return page.evaluate( ( { selector, remember, offscreen } ) => {
+		const state = globalThis as unknown as { __dlaPanelFootprints?: Map<string, { viewport: Set<Element>; rendered: Set<Element> }> };
 		const baselines = state.__dlaPanelFootprints ??= new Map();
 		const panel = document.querySelector( selector );
-		const visible = new Set( panel ? [ panel, ...panel.querySelectorAll( '*' ) ].filter( node => window.__dlaPage.visible(node, { geometry: 'viewport-overlap', minSize: 8 }) ) : [] );
-		if ( remember ) baselines.set( selector, visible );
-		const baseline = baselines.get( selector );
+		const footprint = ( geometry: 'viewport-overlap' | undefined ) => new Set( panel ? [ panel, ...panel.querySelectorAll( '*' ) ].filter( node => window.__dlaPage.visible(node, { geometry, minSize: 8 }) ) : [] );
+		if ( remember ) baselines.set( selector, { viewport: footprint( 'viewport-overlap' ), rendered: footprint( undefined ) } );
+		const baseline = baselines.get( selector )?.[ offscreen ? 'rendered' : 'viewport' ];
+		const visible = footprint( offscreen ? undefined : 'viewport-overlap' );
 		return !! baseline && baseline.size === visible.size && [ ...visible ].every( node => baseline.has( node ) );
-	}, { selector, remember } );
+	}, { selector, remember, offscreen } );
 }
 
 async function panelIntersectsViewport( page: Page, selector: string ): Promise< boolean > {
