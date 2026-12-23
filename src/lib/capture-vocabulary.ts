@@ -130,6 +130,14 @@ export const CAPTURE_EVIDENCE_FAMILIES = {
 	'probe-<uuid>': 'a',
 } as const;
 
+/**
+ * Names binding an opened state's box-tree evidence inside `interaction-states.json`.
+ * `reportKey` is the report's evidence table, `stateKey` a state's reference into
+ * it, and `nodeIdPrefix` starts every node id stamped in state markup
+ * (`state-<hash>:n<index>`), which no page document id does.
+ */
+export const STATE_BOX_TREE_NAMES = { reportKey: 'stateBoxTrees', stateKey: 'boxTree', nodeIdPrefix: 'state-' } as const;
+
 /** Producer-neutral schemas shared with Blocks Engine (registered in `diagnostics/schemas.ts`). */
 export const SHARED_CAPTURE_SCHEMAS: readonly string[] = SIDECAR_SCHEMAS.filter( schema => schema.startsWith( 'blocks-engine/' ) );
 

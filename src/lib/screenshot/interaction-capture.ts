@@ -29,6 +29,8 @@ import { orElse } from '../failure-class.js';
 import { declaresPopup } from './chrome-reuse-decisions.js';
 import { captureDialogSurface, collectDialogSurfaceFacts, createDialogSurfaceProbe } from './dialog-surface-facts.js';
 import { chooseDialogSurface, dialogDescriptor, slidIntoView } from './dialog-surface-decisions.js';
+import { BOX_TREE_STYLES, NODE_ID_ATTRIBUTE, observeBoxTree } from './box-tree.js';
+import { MAX_PANEL_BOX_NODES, panelBoxTree, type PanelBoxTree } from './panel-box-trees.js';
 import { INTERACTION_STATES_SCHEMA, LEGACY_INTERACTION_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
 const MAX_TRIGGERS = 8;
@@ -412,6 +414,8 @@ export interface CapturedDialogInteraction {
 		 * element-child path from the serialized panel root.
 		 */
 		closeControl?: { tag: string; label: string; path: number[] };
+		/** Box-tree evidence of the open panel per captured viewport; export binds it to the exported markup (`panel-box-trees.ts`). */
+		boxTree?: PanelBoxTree;
 	};
 	/**
 	 * Present on `kind: 'selectable-set'` states. `size` is how many members
@@ -532,6 +536,7 @@ interface DialogDescriptor {
 	/** `dropdown` when the panel opens in page flow or anchored, not as a viewport-covering overlay. */
 	presentation?: 'modal' | 'dropdown';
 	html: string;
+	boxTree?: PanelBoxTree;
 }
 
 interface CloseControlDescriptor {
@@ -1010,6 +1015,7 @@ export async function captureTriggeredDialogs(
 				html: bounded.html,
 				htmlBytes: bounded.bytes,
 				htmlTruncated: bounded.truncated,
+				...( dialog.boxTree ? { boxTree: dialog.boxTree } : {} ),
 			};
 			// An unclassified surface is reported, never replayed: none of the
 			// replay evidence below is observed for it. It is still closed so
@@ -1207,6 +1213,7 @@ async function captureInitiallyVisibleDialogs( page: Page ): Promise< CapturedIn
 			html: bounded.html,
 			htmlBytes: bounded.bytes,
 			htmlTruncated: bounded.truncated,
+			...( snapshot.boxTree ? { boxTree: snapshot.boxTree } : {} ),
 		};
 		const close = await findCloseControl( page, dialog.selector );
 		if ( ! close ) {
@@ -1814,11 +1821,14 @@ async function snapshotDialog(
 	page: Page,
 	selector: string
 ): Promise< DialogDescriptor | undefined > {
-	return page
+	const snapshot = await page
 		.locator( selector )
 		.first()
-		.evaluate( ( dialog, capturedSelector ) => {
+		.evaluate( ( dialog, { capturedSelector, attribute, properties, observerSource, maxNodes } ) => {
 			const clone = dialog.cloneNode( true ) as HTMLElement;
+			// A fresh clone pairs with its source by position until nodes are removed below.
+			const sources = [ dialog, ...Array.from( dialog.querySelectorAll( '*' ) ) ];
+			const sourceOf = new Map< Element, Element | undefined >( [ clone, ...Array.from( clone.querySelectorAll( '*' ) ) ].map( ( element, index ) => [ element, sources[ index ] ] ) );
 			clone.removeAttribute( 'data-lib-interaction-dialog' );
 			clone.removeAttribute( 'data-lib-motion-reveal' );
 			clone.removeAttribute( 'data-lib-offscreen-pos' );
@@ -1852,7 +1862,8 @@ async function snapshotDialog(
 			clone.style.setProperty( 'visibility', getComputedStyle( dialog ).visibility, 'important' );
 			for ( const unsafe of Array.from( clone.querySelectorAll( 'script,style,noscript,iframe' ) ) )
 				unsafe.remove();
-			for ( const element of [ clone, ...Array.from( clone.querySelectorAll( '*' ) ) ] ) {
+			const retained = [ clone, ...Array.from( clone.querySelectorAll( '*' ) ) ];
+			for ( const element of retained ) {
 				// Replay content is not a box-tree node map. Baseline serialization
 				// may have stamped this DOM, unlike the entry chrome probe. Empty
 				// presentation attributes can also be left behind by capture probes.
@@ -1862,7 +1873,27 @@ async function snapshotDialog(
 						[ 'style', 'class' ].includes( attribute.name ) && !attribute.value.trim() ) element.removeAttribute( attribute.name );
 				}
 			}
+			const html = clone.outerHTML;
+			// Only the detached clone is numbered, after its markup is taken, so
+			// neither the page nor the recorded markup changes.
+			const tags = retained.map( element => element.localName );
+			const observeBoxes = (): { tags: string[]; nodes: ReturnType< typeof observeBoxTree > } | { error: string } => {
+				if ( retained.length > maxNodes ) return { error: `${ retained.length } elements exceed the ${ maxNodes }-element panel limit` };
+				try {
+					const live = new Map< string | null, Element >();
+					retained.forEach( ( element, index ) => {
+						element.setAttribute( attribute, `n${ index }` );
+						const source = sourceOf.get( element );
+						if ( source ) live.set( `n${ index }`, source );
+					} );
+					const observe = new Function( `return (${ observerSource })` )() as typeof observeBoxTree;
+					return { tags, nodes: observe( clone, properties, attribute, undefined, live ) };
+				} catch ( error ) {
+					return { error: String( error ) };
+				}
+			};
 			return {
+				boxes: observeBoxes(),
 				selector: capturedSelector,
 				tag: dialog.tagName.toLowerCase(),
 				...( dialog.id ? { id: dialog.id } : {} ),
@@ -1871,10 +1902,13 @@ async function snapshotDialog(
 				...( dialog.getAttribute( 'aria-label' )
 					? { ariaLabel: dialog.getAttribute( 'aria-label' )! }
 					: {} ),
-				html: clone.outerHTML,
+				html,
 			};
-		}, selector, { timeout: DIALOG_WAIT_MS } )
+		}, { capturedSelector: selector, attribute: NODE_ID_ATTRIBUTE, properties: BOX_TREE_STYLES, observerSource: observeBoxTree.toString(), maxNodes: MAX_PANEL_BOX_NODES }, { timeout: DIALOG_WAIT_MS } )
 		.catch( orElse( undefined ) );
+	if ( ! snapshot ) return undefined;
+	const { boxes, ...dialog } = snapshot;
+	return { ...dialog, boxTree: panelBoxTree( boxes, page.viewportSize() ) };
 }
 
 function boundHtml( html: string ): { html: string; bytes: number; truncated: boolean } {

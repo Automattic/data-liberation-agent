@@ -232,6 +232,8 @@ export type CaptureCode =
 	| 'box_tree_unproven'
 	/** A box-tree viewport was dropped as inconsistent with the capture. */
 	| 'box_tree_viewport_dropped'
+	/** An opened panel's box-tree evidence was not proven, or did not fit its file; the state ships without it. */
+	| 'interaction_box_tree_unproven'
 	/** The root-class source probe could not be proven. */
 	| 'root_class_source_probe_unproven'
 	/** The viewport class sweep stopped at its probe or time budget. */
