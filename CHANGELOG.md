@@ -15,6 +15,18 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.57.0] - 2026-12-23
+
+### Added
+- record box-tree evidence for opened dialog states
+- measure derived pages offline for box-tree evidence
+
+### Changed
+- Keep phone form labels attached to the right fields
+
+### Fixed
+- name the host a mismatched certificate was issued for
+
 ## [0.56.2] - 2026-12-23
 
 ### Fixed
