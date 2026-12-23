@@ -24,6 +24,7 @@ import { isElementNode, isYuiRuntimeId } from './html-nodes.js';
 import { CONSENT_OVERLAY_DIALOG_SELECTOR, CONSENT_VENDOR_RE, isConsentOverlayRoot } from './consent-overlay.js';
 import {
 	correspondenceMerge,
+	RESPONSIVE_MOBILE_GROUP_CLASS,
 	hasLearnedTransform,
 	importantRule,
 	inlineDeclarations,
@@ -1862,7 +1863,6 @@ const BODY_PATH = 'body';
 
 /** Row wrappers only one viewport's grouping renders; they lose their box on the other side of the switch. */
 const RESPONSIVE_DESKTOP_GROUP_CLASS = `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }desktop-group`;
-const RESPONSIVE_MOBILE_GROUP_CLASS = `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }mobile-group`;
 
 function splitDivergedComponents(
 	$d: cheerio.CheerioAPI,

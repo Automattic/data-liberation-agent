@@ -5,6 +5,7 @@ import type { AnyNode, Element } from 'domhandler';
 import { isElementNode, isYuiRuntimeId } from './html-nodes.js';
 import { positionalSelectorPath } from './positional-selector.js';
 import { FLUID_RULES_STYLE_ATTRIBUTE } from './screenshot/fluid-capture.js';
+import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
 import { documentElementTags } from './screenshot/document-integrity.js';
 
 /**
@@ -28,6 +29,8 @@ export const RESPONSIVE_MOBILE_ONLY_CLASS = 'data-blocks-engine-capture-mobile-o
 export const RESPONSIVE_DESKTOP_ONLY_CLASS = 'data-blocks-engine-capture-desktop-only';
 /** Hook class for an id-less element whose per-viewport inline style is projected into width-scoped rules. */
 export const RESPONSIVE_PROJECTION_CLASS_PREFIX = 'data-blocks-engine-capture-responsive-';
+/** Wrappers only the phone renders around shared content; they lose their box above the switch. */
+export const RESPONSIVE_MOBILE_GROUP_CLASS = `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }mobile-group`;
 
 /** Id grammar a stable source identity must satisfy. */
 export const RESPONSIVE_SOURCE_ID = /^[A-Za-z][A-Za-z0-9_-]{0,79}$/;
@@ -212,6 +215,7 @@ export interface ViewportTreeReconciliation {
 /** Inert containers whose per-viewport copies carry no content identity. */
 const RECONCILE_SKIP = new Set( [ 'script', 'style', 'noscript', 'template' ] );
 const RECONCILE_SKIP_TAGS = [ ...RECONCILE_SKIP ];
+const SOURCE_SELECTOR_ATTRIBUTE = 'data-blocks-engine-capture-source-selector';
 
 const SOURCE_REFERENCE_ATTRIBUTES: Record< string, readonly string[] > = {
 	a: [ 'href' ],
@@ -490,7 +494,7 @@ function collectKeys( body: Element ): ContentKeys {
  * carry their per-viewport presentation as width-scoped rules — inline styles,
  * mobile-only class tokens (aliased so they cannot meet desktop rules) and
  * image `sizes`. Any disagreement correspondence cannot settle — nesting that
- * differs, a phone-only wrapper around matched content, an inserted id the
+ * differs, a phone-only wrapper around content from several parents, an inserted id the
  * merged tree already uses — returns undefined so the caller keeps both
  * documents. Requires at least one content-identity anchor: without one the
  * captures carry different content, and `dual-structural` is the honest
@@ -585,7 +589,38 @@ export function correspondenceMerge(
 	const sameIdentity = ( d: Element, m: Element ): boolean =>
 		d.tagName === m.tagName && ownText( d ) === ownText( m ) && referenceOf( d ) === referenceOf( m );
 
+	// A script that runs only on phones wraps a container's children in an
+	// element of its own (a sliding menu track). The wrapper joins the tree
+	// around the desktop children it holds and keeps its box on phones only.
+	let phoneWrappers = 0;
+	const adoptPhoneWrapper = ( pd: Element, pm: Element ): void => {
+		const dKids = childElements( pd );
+		for ( const wrapper of childElements( pm ) ) {
+			if ( mobileToDesktop.has( wrapper ) || ! mobileWraps.has( wrapper ) ) continue;
+			if ( ( wrapper.tagName !== 'div' && wrapper.tagName !== 'span' ) || wrapper.attribs.id || ownText( wrapper ) || referenceOf( wrapper ) ) continue;
+			const held = childElements( wrapper ).flatMap( node => mobileToDesktop.get( node ) ?? [] );
+			const start = dKids.indexOf( held[ 0 ] );
+			if ( start < 0 || held.some( ( node, offset ) => dKids[ start + offset ] !== node ) ) continue;
+			// Captured interactions address desktop nodes by position, which the
+			// wrapper changes for everything under this parent.
+			for ( const node of $d( pd ).find( '*' ).toArray().filter( isElementNode ) ) {
+				if ( node.attribs.id || node.attribs[ SOURCE_SELECTOR_ATTRIBUTE ] ) continue;
+				node.attribs[ SOURCE_SELECTOR_ATTRIBUTE ] = positionalSelectorPath( node, { stop: bodyD, prefix: 'body > ', index: 'if-repeated', unindexedTags: RECONCILE_SKIP_TAGS } );
+			}
+			const copy = $d( `<${ wrapper.tagName }>` ) as cheerio.Cheerio< Element >;
+			copy.attr( Object.fromEntries( Object.entries( wrapper.attribs ).filter( ( [ name ] ) => name !== 'class' && name !== 'style' ) ) );
+			if ( wrapper.attribs[ NODE_ID_ATTRIBUTE ] ) copy.attr( NODE_ID_ATTRIBUTE, `mobile:${ wrapper.attribs[ NODE_ID_ATTRIBUTE ] }` );
+			copy.addClass( RESPONSIVE_MOBILE_GROUP_CLASS );
+			$d( held[ 0 ] ).before( copy );
+			copy.append( held );
+			pair( copy.get( 0 )!, wrapper );
+			phoneWrappers++;
+			return;
+		}
+	};
+
 	const reconcileChildren = ( pd: Element, pm: Element ): void => {
+		adoptPhoneWrapper( pd, pm );
 		const dKids = childElements( pd );
 		const mKids = childElements( pm );
 		// Keep desktop order for a pure permutation. Require a complete
@@ -739,7 +774,7 @@ export function correspondenceMerge(
 		// a second copy when the desktop ancestry has a different shape.
 		for ( const node of [ insertion.element, ...$m( insertion.element ).find( '*' ).toArray().filter( isElementNode ) ] ) {
 			if ( node.attribs.id ) continue;
-			$m( node ).attr( 'data-blocks-engine-capture-source-selector', positionalSelectorPath( node, { stop: bodyM, prefix: 'body > ', index: 'if-repeated', unindexedTags: RECONCILE_SKIP_TAGS } ) );
+			$m( node ).attr( SOURCE_SELECTOR_ATTRIBUTE, positionalSelectorPath( node, { stop: bodyM, prefix: 'body > ', index: 'if-repeated', unindexedTags: RECONCILE_SKIP_TAGS } ) );
 		}
 		$m( insertion.element ).addClass( RESPONSIVE_MOBILE_ONLY_CLASS );
 		// Raw sibling indexes include viewport-only and inert nodes. Anchor to
@@ -844,6 +879,7 @@ export function correspondenceMerge(
 			( element.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean ).map( ( token ) => retainedClassTokens.has( token ) && element.closest( `.${ RESPONSIVE_MOBILE_ONLY_CLASS }` ).length === 0 ? token : classAliases.get( token ) ?? token ).join( ' ' )
 		);
 	} );
+	if ( phoneWrappers > 0 ) desktopRules.push( `.${ RESPONSIVE_MOBILE_GROUP_CLASS }{display:contents!important}` );
 	const css =
 		( desktopRules.length > 0
 			? `@media(min-width:${ switchWidth + 1 }px){${ desktopRules.join( '' ) }}`
