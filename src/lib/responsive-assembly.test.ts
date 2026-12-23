@@ -928,6 +928,47 @@ describe( 'assembleResponsiveCapture', () => {
 		expect( both.html ).not.toContain( 'height:26vw!important' );
 	} );
 
+	it.each( [
+		{ name: 'keeps it when neither capture left an inline style', kept: [ '' ] },
+		{ name: 'keeps it when both captures left the same inline style', desktopStyle: 'opacity:1', phoneStyle: 'opacity:1', kept: [ '' ] },
+		{ name: 'keeps it when the desktop learned the property only above the switch', desktopMedia: [ '(min-width:1200px)' ], kept: [ '' ] },
+		{ name: 'keeps it in a stretch of phone widths the desktop model skips', desktopMedia: [ '(max-width:499px)', '(min-width:900px)' ], phoneMedia: [ '(max-width:499px)', '(min-width:500px)' ], kept: [ ' and (min-width:500px)' ] },
+		// Unchanged behavior.
+		{ name: 'keeps it beside a desktop inline value', desktopStyle: 'transform:translate(9px, 0px)', kept: [ '' ] },
+		{ name: 'leaves phone widths to a desktop model that covers them', desktopMedia: [ '(max-width:599px)', '(min-width:600px)' ], kept: [] },
+		{ name: 'leaves widths above the switch to the desktop', phoneMedia: [ '(min-width:900px)' ], kept: [] },
+		{ name: 'adds nothing when the phone learned nothing', phoneMedia: [], kept: [] },
+	] as Array<{ name: string; desktopStyle?: string; phoneStyle?: string; desktopMedia?: string[]; phoneMedia?: string[]; kept: string[] }> )( 'phone-learned geometry on a shared element: $name', ( { desktopStyle = '', phoneStyle = '', desktopMedia = [], phoneMedia = [ '' ], kept } ) => {
+		const rules = ( device: string, medias: string[], value: string ) => medias.map( media => {
+			const css = `:is(#data-blocks-engine-capture-fluid-specificity, [data-blocks-engine-capture-fluid-segment="${ device }-0"]) { transform: ${ value } !important; }`;
+			return media ? `@media ${ media } {${ css }}` : css;
+		} ).join( '' );
+		for ( const { id, extra, outcome } of [
+			{ id: '', extra: '', outcome: 'collapsed-equivalent' },
+			{ id: 'comp-slide', extra: '<span id="comp-phone">Phone</span>', outcome: 'collapsed-identity-subset' },
+			{ id: '', extra: '<button>Menu</button>', outcome: 'collapsed-identity-subset' },
+		] ) {
+			const slide = ( device: string, style: string, css: string, more = '' ) => page(
+				`<main${ id && ' id="comp-root"' }><h1${ id && ' id="comp-title"' }>Partners</h1><p>Our partners</p><div${ id && ` id="${ id }"` } class="slide" style="${ style }" data-blocks-engine-capture-fluid-segment="${ device }-0"><p>First</p></div>${ more }</main>`,
+				`<style>.slide{transform:translateX(-9999px)}</style><style data-blocks-engine-capture-fluid-rules="">${ css }</style>`
+			);
+			const desktop = slide( 'desktop', desktopStyle, rules( 'desktop', desktopMedia, 'translate(5px, 0px)' ) );
+			const mobile = slide( 'mobile', phoneStyle, rules( 'mobile', phoneMedia, 'translate(0px, 0px)' ), extra );
+			const { html, evidence } = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+			expect( evidence?.outcome ).toBe( outcome );
+			const $ = cheerio.load( html );
+			const element = $( '.slide' );
+			expect( element ).toHaveLength( 1 );
+			// The desktop's own segment still carries its geometry.
+			expect( element.attr( 'data-blocks-engine-capture-fluid-segment' ) ).toBe( 'desktop-0' );
+			const projected = [ ...html.matchAll( /@media\(max-width:767px\)([^{]*)\{([^{}]+)\{transform:translate\(0px, 0px\)!important\}\}/g ) ];
+			expect( projected.map( match => match[ 1 ] ) ).toEqual( kept );
+			for ( const match of projected ) expect( element.is( match[ 2 ] ) ).toBe( true );
+			// Equal inline styles stay where they are: only the learned rules move.
+			if ( desktopStyle === phoneStyle ) expect( element.attr( 'style' ) ).toBe( desktopStyle );
+		}
+	} );
+
 	it( 'collapses an identity subset and records the inserted mobile-only element', () => {
 		const rawDesktop = page( '<div id="comp-root"><p id="comp-copy">Desktop</p></div>' );
 		const rawMobile = page( '<div id="comp-root"><p id="comp-copy">Desktop</p><span id="comp-phone">Phone</span></div>' );
