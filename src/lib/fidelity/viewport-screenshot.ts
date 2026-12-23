@@ -5,8 +5,12 @@ import { holdVideoFrames } from './video-hold.js';
 /** Bound on a pinned responsive image's reload before the full-page raster. */
 const PIN_RELOAD_TIMEOUT_MS = 5_000;
 
-/** Full-page baseline after the caller's cleanup, lazy-load sweep and readiness. */
-export async function captureFullPageScreenshot( page: Page, excludedMotion: string[] = [] ): Promise<Buffer> {
+/**
+ * Full-page baseline after the caller's cleanup, lazy-load sweep and readiness.
+ * `mobile` is whether the page's context emulates a phone (`isMobile`), which
+ * Playwright does not expose on the page.
+ */
+export async function captureFullPageScreenshot( page: Page, excludedMotion: string[] = [], mobile = false ): Promise<Buffer> {
 	await holdVideoFrames( page );
 	// Use the same authored-rest/terminal-entrance pose as geometry measurement.
 	const hidden = await page.evaluateHandle( selectors => selectors.flatMap( selector => [ ...document.querySelectorAll<HTMLElement>( selector ) ] ).map( element => {
@@ -107,6 +111,18 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 			const metrics = await session.send( 'Page.getLayoutMetrics' );
 			const viewport = page.viewportSize()!;
 			const scale = viewport.width / metrics.cssVisualViewport.clientWidth;
+			// Emulation belongs to the CDP session that set it. A beyond-viewport
+			// capture in this one would lay a phone page out as a desktop page of
+			// the clip's width: no viewport meta, a classic scrollbar. Declare the
+			// phone here too, so the raster keeps the visitor's layout.
+			if ( mobile ) {
+				const screen = await page.evaluate( () => ( { width: window.screen.width, height: window.screen.height, density: devicePixelRatio } ) );
+				const portrait = screen.height >= screen.width;
+				await session.send( 'Emulation.setDeviceMetricsOverride', {
+					...viewport, deviceScaleFactor: screen.density, mobile: true, screenWidth: screen.width, screenHeight: screen.height,
+					screenOrientation: portrait ? { type: 'portraitPrimary', angle: 0 } : { type: 'landscapePrimary', angle: 90 },
+				} );
+			}
 			// Disabling scripting also makes Chromium lay out <noscript>, so a
 			// fallback the visitor never sees would paint in this raster only.
 			// Keep every <noscript> that rendered nothing before the toggle unrendered.
@@ -140,7 +156,11 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 				raster.data.copy( normalized.data, ( y * viewport.width + x ) * 4, source, source + 4 );
 			}
 			return PNG.sync.write( normalized );
-		} finally { await session.detach(); }
+		} finally {
+			// Detaching drops the phone emulation from the page itself; that
+			// session closes with the page instead.
+			if ( ! mobile ) await session.detach();
+		}
 	} finally {
 		await unrenderedNoscript.evaluate( entries => {
 			for ( const { element, display, priority } of entries ) element.style.setProperty( 'display', display, priority );
