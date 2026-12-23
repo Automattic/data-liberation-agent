@@ -292,7 +292,7 @@ export function observeMotionHold(): void {
 					channel.port1.close();
 					nativeClear.call( window, bound );
 					try { restSliders(); } catch { /* the slide on view stays */ }
-					slidesSettled().then( restMarkedSliders ).catch( () => undefined ).then( () => resolve( true ) );
+					slidesSettled().then( restMarkedSliders ).then( () => resolve( true ), () => resolve( true ) );
 				};
 				const bound: number = nativeSet.call( window, done, 500 );
 				channel.port1.onmessage = () => nativeSet.call( window, () => {
