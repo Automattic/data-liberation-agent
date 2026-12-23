@@ -9,6 +9,7 @@
 // geometry: a closed details panel can have layout rects without painting.
 // Text hidden by closed details is omitted from the innerText search stream,
 // unlike text that is present in innerText but clipped by CSS.
+// Text a scroll container can bring into view is painted when the container is.
 // Image opacity is separate from layout visibility so parked slides remain countable.
 // Every decision over these facts is in measure-decisions.ts.
 //
@@ -67,6 +68,8 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		return left < right;
 	};
 	const box = ( rect: DOMRect ) => ( { x: rect.x, y: rect.y, width: rect.width, height: rect.height } );
+	const containsFixed = ( style: CSSStyleDeclaration ) => style.transform !== 'none' || style.perspective !== 'none' || style.filter !== 'none' ||
+		/\b(paint|layout|strict|content)\b/.test( style.contain ) || /\b(transform|perspective|filter)\b/.test( style.willChange );
 	// The part of a box its cropping frames let paint: the intersection with the
 	// padding box of every containing-block ancestor whose overflow hides or
 	// clips on that axis (or that contains paint). A frame crops an oversized
@@ -78,8 +81,6 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		const rootStyle = getComputedStyle( root );
 		// A visible root takes body's overflow for the viewport; body then crops nothing.
 		const bodyPropagates = rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible';
-		const containsFixed = ( style: CSSStyleDeclaration ) => style.transform !== 'none' || style.perspective !== 'none' || style.filter !== 'none' ||
-			/\b(paint|layout|strict|content)\b/.test( style.contain ) || /\b(transform|perspective|filter)\b/.test( style.willChange );
 		let position = getComputedStyle( element ).position;
 		for ( let parent = element.parentElement; parent && parent !== root; parent = parent.parentElement ) {
 			const style = getComputedStyle( parent );
@@ -151,6 +152,27 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		};
 		const isDocumentRootBox = ( element: Element ) => element === document.body || element === document.documentElement
 			|| element.hasAttribute( 'data-blocks-engine-capture-document-scope' );
+		// Every position the user can scroll text to inside its scroll container,
+		// per axis, cropped to the container's visible box. An outer clip then
+		// cuts that box, not text that merely rests outside it: a menu item past
+		// the edge of a sideways-scrolling menu is readable, while text before
+		// the scroll origin, or in a container with no room to show it, is not.
+		const scrolledExtent = ( scroller: Element, style: CSSStyleDeclaration, axis: 'x' | 'y', start: number, end: number ): [ number, number ] => {
+			const frame = scroller.getBoundingClientRect();
+			const [ edge, size, content, offset ] = axis === 'x'
+				? [ frame.left + scroller.clientLeft, scroller.clientWidth, scroller.scrollWidth, scroller.scrollLeft ]
+				: [ frame.top + scroller.clientTop, scroller.clientHeight, scroller.scrollHeight, scroller.scrollTop ];
+			// Content that flows right-to-left or bottom-to-top scrolls through
+			// negative offsets: its origin is the far edge.
+			const flex = /flex$/.test( style.display ) ? style.flexDirection : '';
+			const inlineAxis = style.writingMode.startsWith( 'horizontal' ) === ( axis === 'x' );
+			const reversed = inlineAxis
+				? ( ( style.direction === 'rtl' ) !== ( style.writingMode === 'sideways-lr' ) ) !== ( flex === 'row-reverse' )
+				: /-rl$/.test( style.writingMode ) !== ( flex === 'column-reverse' );
+			const range = Math.max( 0, content - size );
+			const first = reversed ? -range : 0;
+			return [ Math.max( edge, start + Math.min( 0, offset - first - range ) ), Math.min( edge + size, end + Math.max( 0, offset - first ) ) ];
+		};
 		const paintedTextRects = ( source: Range | Element, parent: Element, collapsedWhitespace = false ) => {
 			if ( ! parent.checkVisibility() ) return [];
 			const style = paintStyle( parent );
@@ -162,6 +184,7 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 			return ranges.filter( rect => {
 				if ( rect.height <= 0 || rect.width < 0 || ! collapsedWhitespace && rect.width === 0 ) return false;
 				let left = rect.left, right = rect.right, top = rect.top, bottom = rect.bottom;
+				let position = 'static';
 				for ( let ancestor: Element | null = parent; ancestor; ancestor = ancestor.parentElement ) {
 					const ancestorStyle = paintStyle( ancestor );
 					if ( ancestorStyle.display === 'none' ) return false;
@@ -169,8 +192,15 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 					// none of its text; reveal motion is settled before observation.
 					if ( Number.parseFloat( ancestorStyle.opacity ) === 0 ) return false;
 					if ( ancestorStyle.display === 'contents' ) continue;
+					// Absolute and fixed boxes do not scroll with a container outside their containing block.
+					const escapes = ( position === 'fixed' || position === 'absolute' && ancestorStyle.position === 'static' ) && ! containsFixed( ancestorStyle );
+					if ( ! escapes ) position = ancestorStyle.position;
 					const ancestorBox = ancestor.getBoundingClientRect();
 					if ( ! isDocumentRootBox( ancestor ) ) {
+						if ( ! escapes && ancestorStyle.display !== 'inline' ) {
+							if ( [ 'auto', 'scroll' ].includes( ancestorStyle.overflowX ) ) [ left, right ] = scrolledExtent( ancestor, ancestorStyle, 'x', left, right );
+							if ( [ 'auto', 'scroll' ].includes( ancestorStyle.overflowY ) ) [ top, bottom ] = scrolledExtent( ancestor, ancestorStyle, 'y', top, bottom );
+						}
 						if ( [ 'hidden', 'clip' ].includes( ancestorStyle.overflowX ) ) { left = Math.max( left, ancestorBox.left ); right = Math.min( right, ancestorBox.right ); }
 						if ( [ 'hidden', 'clip' ].includes( ancestorStyle.overflowY ) ) { top = Math.max( top, ancestorBox.top ); bottom = Math.min( bottom, ancestorBox.bottom ); }
 					}
