@@ -15,6 +15,12 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.53.12] - 2026-12-23
+
+### Fixed
+- never freeze fallback text for a font the source serves
+- accept a full-page evidence raster only once a repeat capture agrees
+
 ## [0.53.11] - 2026-12-23
 
 ### Fixed
