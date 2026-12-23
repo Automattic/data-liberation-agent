@@ -25,6 +25,25 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( before.scale ).toBe( 1.21875 );
 		}
 	}, 30_000 );
+	it( 'keeps a phone page\'s own layout in the full-page frame and after it', async ({ newContext }) => {
+		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
+		for ( const [ content, scale, contentWidth ] of [ [ 'width=320,user-scalable=yes', 390 / 320, 320 ], [ 'width=device-width,initial-scale=1', 1, 390 ], [ 'width=980', 390 / 980, 980 ] ] as const ) {
+			const context = await newContext( { ...iphone, viewport: { width: 390, height: 900 } } );
+			const page = await context.newPage();
+			// Red shows a layout at any other width; white, a page moved off the edge.
+			await page.setContent( `<meta name="viewport" content="${ content }"><style>body{margin:0;background:white}
+				main{width:${ contentWidth }px;height:4000px;margin:0 auto;background:red}@media(width:${ contentWidth }px){main{background:blue}}</style><main></main>` );
+			const layout = () => page.evaluate( () => [ innerWidth, innerHeight, visualViewport!.scale, document.documentElement.clientWidth, screen.width, devicePixelRatio ] );
+			const before = await layout();
+			const full = PNG.sync.read( await captureFullPageScreenshot( page, [], true ) );
+			expect( full.width ).toBe( 390 );
+			expect( Math.abs( full.height - 4000 * scale ) ).toBeLessThanOrEqual( 1 );
+			for ( const x of [ 1, 195, 388 ] ) for ( const y of [ 10, Math.round( full.height / 2 ) ] ) {
+				expect( [ content, x, y, ...full.data.subarray( ( y * 390 + x ) * 4, ( y * 390 + x ) * 4 + 3 ) ] ).toEqual( [ content, x, y, 0, 0, 255 ] );
+			}
+			expect( await layout() ).toEqual( before );
+		}
+	}, 30_000 );
 	it( 'keeps overflow tabs in the visitor pose during full-page capture', async ({ newContext }) => {
 		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
 		const context = await newContext( { ...iphone, viewport: { width: 390, height: 300 } } );

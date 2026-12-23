@@ -1261,7 +1261,9 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					await alignSourceMotion( page, undefined );
 					const evidenceDir = join( directory, 'compare', stage, evidenceSlug( route ), ...( profile ? [ evidenceSlug( profile ) ] : [] ), String( viewport ), state );
 					const regionEvidence = !! frozen.fullPagePng;
-					const candidatePng = regionEvidence ? await captureFullPageScreenshot( page, excludedMotion ) : options.screenshots ? await captureViewportScreenshot( page ) : undefined;
+					// Take the candidate the way its reference was taken, so an older
+					// reference is still compared with a raster of the same layout.
+					const candidatePng = regionEvidence ? await captureFullPageScreenshot( page, excludedMotion, entry.browserProfile.isMobile && entry.fullPageDeviceLayout ) : options.screenshots ? await captureViewportScreenshot( page ) : undefined;
 					const pixelFailures = candidatePng && regionEvidence ? await attributedPixelRegionFailures( page, sourcePng, candidatePng, regionLabel ) : [];
 					const checked = await runFidelityChecks( { ...attribution, sourceUrl: stage === 'capture' ? `frozen:${ entries[0]!.observation!.path }` : local, candidateUrl: candidate, source, candidate: liberated, evidenceDir } );
 					// The foreign document is outside scope, but authored links to the

@@ -328,6 +328,8 @@ export interface ReferenceEntry {
 	observation?: ReferenceArtifact;
 	screenshot?: ReferenceArtifact;
 	fullPageScreenshot?: ReferenceArtifact;
+	/** The full-page screenshot kept the phone's own layout. Absent on older references, whose phone screenshots lost it. */
+	fullPageDeviceLayout?: true;
 	document?: ReferenceArtifact;
 }
 export interface FidelityReference {
@@ -1011,9 +1013,10 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// not the screenshot compositor's transient canvas.
 						recordEntranceStartup( directory, url, device, viewport, await collectViewportEntranceStartup( referencePage, page ) );
 						steps.enter( 'full-page-screenshot' );
-						const fullPageScreenshot = await captureFullPageScreenshot( referencePage, stability.excludedMotion );
+						const fullPageScreenshot = await captureFullPageScreenshot( referencePage, stability.excludedMotion, browserProfile?.isMobile );
 						if ( stopped ) return entry;
 						entry.fullPageScreenshot = freeze( `${ stem }-full.png`, fullPageScreenshot );
+						entry.fullPageDeviceLayout = true;
 						recordRuntimeErrors();
 						entry.readiness.ready = entry.readiness.reasons.length === 0;
 					} catch ( error ) {
