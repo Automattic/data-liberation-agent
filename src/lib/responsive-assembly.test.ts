@@ -656,6 +656,26 @@ function evidenceMatchesTree( assembly: ResponsiveAssembly ): void {
 }
 
 describe( 'assembleResponsiveCapture', () => {
+	it.each( [
+		[ 'label input', 'small label input' ],
+		[ 'input label', 'input small label' ],
+		[ 'input label small', 'input small label' ],
+	] )( 'preserves phone hint order from %s to %s', ( desktop, phone ) => {
+		const form = ( id: string, order: string ) => {
+			const fields = order.split( ' ' ).map( tag => tag === 'small' ? '<small>Help</small>' :
+				tag === 'input' ? `<input id="${ id }">` : `<label for="${ id }">Email</label>` );
+			return page( `<main id="page"><form><div>${ fields.join( '' ) }</div></form></main>` );
+		};
+		const wide = form( 'wide1', desktop ), narrow = form( 'small1', phone );
+		const result = assembleResponsiveCapture( {
+			rawDesktopHtml: wide, portableDesktopHtml: wide, rawMobileHtml: narrow, portableMobileHtml: narrow, switchWidth: 767,
+		} );
+		const $ = cheerio.load( result.html );
+		$( `.${ DESKTOP_DOCUMENT_CLASS }, .data-blocks-engine-capture-desktop-only` ).remove();
+		expect( $( 'form div' ).children().toArray().map( node => node.tagName ) ).toEqual( phone.split( ' ' ) );
+		expect( $( 'label' ).attr( 'for' ) ).toBe( $( 'input' ).attr( 'id' ) );
+	} );
+
 	it( 'ships one island when captures differ only in equivalent absolute link spellings (#968)', () => {
 		// The provider evidence had identical island state, but hydration had
 		// canonicalized links in only one viewport. Assembly created the hidden

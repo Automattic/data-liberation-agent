@@ -506,7 +506,7 @@ export function identitySubsetMerge(
 	const { desktop: { $: $d, ids: desktopIds }, mobile: { $: $m, ids: mobileIds }, identityOf } = indexed;
 	// A shared label cannot point at two device-specific controls. Keep the
 	// layouts separate if matching the inputs did not also align their ids.
-	const conflictingTargets = new Set< string >();
+	const conflictingTargets = indexed.conflictingTargets;
 	for ( const [ id, label ] of desktopIds ) {
 		if ( label.tagName !== 'label' || ! label.attribs.for ) continue;
 		const other = mobileIds.get( id );
@@ -516,7 +516,7 @@ export function identitySubsetMerge(
 	}
 	if ( conflictingTargets.size ) {
 		indexed.preserveFieldIds?.forEach( id => conflictingTargets.add( id ) );
-		onUnreconciled?.( 'Shared label targets different controls', conflictingTargets );
+		onUnreconciled?.( 'Field targets or sibling order require separate layouts', conflictingTargets );
 		return undefined;
 	}
 	const aliases = responsiveClassAliases( $d, desktopHtml, mobileHtml, deviceKey );
@@ -590,6 +590,7 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string, doc
 	const { labelledInputs, pairedNodes, preserveFieldIds } = reconcileLabelledInputIds( desktop, mobile, documents, repeated, readLinkedStylesheet );
 	const isIdentityId = ( id: string ): boolean => isStableIdentityId( id ) && ! repeated.has( id ) && ! renamed.has( id );
 	const identities = new WeakMap<Element, string>();
+	const conflictingTargets = new Set< string >();
 	// An id only one capture renders (a runtime marking its active component)
 	// proves nothing about the counterpart; a discovered attribute both
 	// captures carry still does.
@@ -606,6 +607,12 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string, doc
 			// The label travels with its input, whether shared or device-only.
 			// Its internal key never replaces an authored id in the output.
 			const ownId = id && isIdentityId( id ) ? id : undefined;
+			// One-sided fields are inserted before anonymous siblings. A hint
+			// before or between them would move to the end of the pair.
+			if ( pairedNodes.has( node ) ) {
+				const previous = document.$( node ).prev().get( 0 );
+				if ( previous && ! pairedNodes.has( previous ) ) conflictingTargets.add( node.tagName === 'label' ? node.attribs.for : id );
+			}
 			const identity = pairedNodes.has( node ) ? ownId ?? `label:${ node.attribs.for }` :
 				ownId && ( otherIds.has( ownId ) || ! attribute ) ? ownId : attribute
 				? `attribute-${ createHash( 'sha256' ).update( JSON.stringify( [ attribute, node.attribs[ attribute ] ] ) ).digest( 'hex' ) }` : undefined;
@@ -632,7 +639,7 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string, doc
 		}
 		return chain;
 	};
-	return { desktop, mobile, identityOf, isIdentityId, nearestIdentityId, identityChain, labelledInputs, preserveFieldIds };
+	return { desktop, mobile, identityOf, isIdentityId, nearestIdentityId, identityChain, labelledInputs, preserveFieldIds, conflictingTargets };
 }
 
 function reconcileLabelledInputIds(
