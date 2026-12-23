@@ -2,6 +2,7 @@ import type { RequestListener } from 'node:http';
 
 import { describe, expect } from 'vitest';
 import { it as browserTest } from '../../../test/browser.js';
+import { installProbeIntrinsics } from '../browser-kit/probe-intrinsics.js';
 import { captureSourceBehavior } from './behavior-capture.js';
 import { timeDependentTargets } from '../behavior-model.js';
 import { learnClockBindings } from '../clock-behavior.js';
@@ -54,5 +55,31 @@ describe( 'automatic source behavior evidence', () => {
 			const learned = learnClockBindings( first, second );
 			expect( learned ).toEqual( { bindings: [ { selector: '#dynamic-stamp', role: 'iso', confidence: 'two_controlled_dates' } ], unsupported: [] } );
 		} finally { await firstPage.close(); await secondPage.close(); }
+	} );
+	it( 'binds every clock field when probes run with the native Date', async ({ serve, newContext }) => {
+		const clock = await serve( ( _request, response ) => {
+			response.setHeader( 'content-type', 'text/html; charset=utf-8' );
+			response.end( `<!doctype html><html lang="en"><body><span id="hh"></span>:<span id="mm"></span> <span id="meridiem"></span> <span id="zone"></span> <span id="day"></span><script>
+			const now=new Date(),two=v=>String(v).padStart(2,'0'),set=(id,text)=>{document.getElementById(id).textContent=text};
+			const offset=-now.getTimezoneOffset()/60;
+			set('hh',two(now.getHours()%12||12));set('mm',two(now.getMinutes()));set('meridiem',now.getHours()<12?'AM':'PM');
+			set('zone','(GMT '+(offset>=0?'+':'')+offset+')');
+			set('day',now.toLocaleDateString('en-US',{weekday:'long',month:'short',day:'numeric',year:'numeric'}).toUpperCase());
+			</script></body></html>` );
+		} );
+		const observe = async ( timezoneId: string, fixedTime: string ) => {
+			const context = await newContext( { timezoneId } );
+			await installProbeIntrinsics( context );
+			return captureSourceBehavior( await context.newPage(), `${ clock.origin }/`, { startupMs: 500, maxClicks: 0, fixedTime } );
+		};
+		const [ first, second ] = await Promise.all( [
+			observe( 'UTC', '2031-02-03T04:17:00Z' ),
+			observe( 'Europe/Berlin', '2032-08-14T19:43:00Z' ),
+		] );
+		const { bindings, unsupported } = learnClockBindings( first, second );
+		expect( unsupported ).toEqual( [] );
+		expect( Object.fromEntries( bindings.map( ( { selector, role } ) => [ selector, role ] ) ) ).toEqual( {
+			'#hh': 'hour12', '#mm': 'minute', '#meridiem': 'ampm', '#zone': 'gmtOffset', '#day': 'dateUpper',
+		} );
 	} );
 } );
