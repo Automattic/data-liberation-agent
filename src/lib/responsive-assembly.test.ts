@@ -1493,12 +1493,36 @@ describe( 'middle width ranges (#1379)', () => {
 
 	it.each( [
 		[ 'repeated ids', '<input type="hidden" id="token"><input type="hidden" id="token">', '', '' ],
-		[ 'a phone search box', '', '<div id="search"><input id="query"></div>', '' ],
+		[ 'a phone search box', '', '<div id="search">Search<input id="query"></div>', '' ],
 		[ 'spacing in a hint', '', '', ' ' ],
 	] )( 'keeps one document with %s', ( _, prefix, phoneOnly, space ) => {
 		const form = ( phone: boolean ) => page( `<main id="page">${ phone ? phoneOnly : '' }<form>${ prefix }<div>Required${ phone ? space : '' }<label for="email">Email</label><input id="email"></div></form></main>` );
 		const result = ranges( form( false ), form( false ), form( true ) );
 		expect( cheerio.load( result.html )( 'main' ) ).toHaveLength( 1 );
+	} );
+
+	it( 'keeps one document when only a line break changes outside a stable form', () => {
+		const form = ( gap: string ) => page( `<main id="page"><p id="t">Plain${ gap }words here</p><form><label for="email">Email</label><input id="email"></form></main>` );
+		const result = ranges( form( ' ' ), form( ' ' ), form( '<br>' ) );
+		expect( cheerio.load( result.html )( 'main' ) ).toHaveLength( 1 );
+	} );
+
+	it( 'shows one form at each width when only the phone wraps it', async () => {
+		const form = ( id: string, wrap = false ) => {
+			const fields = `<form><div><label for="${ id }">Email</label><input id="${ id }"></div><button>Send</button></form>`;
+			return page( `<main id="page">${ wrap ? `<div>${ fields }</div>` : fields }</main>` );
+		};
+		const result = ranges( form( 'g0x0' ), form( 'g1x0' ), form( 'g2x0', true ) );
+		const browser = await chromium.launch();
+		try {
+			const tab = await browser.newPage();
+			await tab.setContent( routePhoneDocumentFragments( result.html, '/index.html' ) );
+			for ( const width of [ 390, 768, 1280 ] ) {
+				await tab.setViewportSize( { width, height: 800 } );
+				expect( await tab.locator( 'button:visible' ).allTextContents() ).toEqual( [ 'Send' ] );
+				expect( await tab.locator( 'input:visible' ).count() ).toBe( 1 );
+			}
+		} finally { await browser.close(); }
 	} );
 
 	it( 'keeps one labelled field across three ranges with a captured class stylesheet', () => {

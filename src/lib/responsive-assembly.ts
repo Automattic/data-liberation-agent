@@ -2361,7 +2361,9 @@ const GENERATED_CLASS = new RegExp( `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }(?:(
  * Compare the original ranges before a fold erases generated field ids.
  * A later fold cannot restore a different caption or text elsewhere in the
  * body. Compare text in order, including its position relative to the pair.
- * When targets change, also require the same controls in the same order.
+ * For stable targets only compare text around the label, leaving menus
+ * and other unrelated content to normal reconciliation. When targets
+ * change, the controls must also occupy the same wrappers in each range.
  */
 function compatibleRangeFields( documents: string[] ): boolean {
 	if ( ! documents.some( html => /<label\b/i.test( html ) ) ) return true;
@@ -2376,12 +2378,21 @@ function compatibleRangeFields( documents: string[] ): boolean {
 	for ( const { $, targets } of ranges ) {
 		const labelled = new Map( targets.map( ( id, index ) => [ id, index ] ) );
 		const content: Array< string | ( string | number | undefined )[] > = [];
+		const hintParents = new Set< AnyNode >();
+		if ( ! changingTargets ) {
+			for ( const label of $( 'label' ).toArray() ) {
+				for ( let parent = label.parent; parent && isElementNode( parent ) && parent.tagName !== 'body'; parent = parent.parent ) {
+					hintParents.add( parent );
+					if ( parent.tagName === 'form' ) break;
+				}
+			}
+		}
 		const pending: AnyNode[] = $( 'body' ).toArray();
 		while ( pending.length ) {
 			const node = pending.pop()!;
 			if ( node.type === 'text' ) {
 				const text = node.data.trim().replace( /\s+/g, ' ' );
-				if ( text ) content.push( text );
+				if ( text && ( changingTargets || ( node.parent && hintParents.has( node.parent ) ) ) ) content.push( text );
 				continue;
 			}
 			if ( ! isElementNode( node ) || UNRENDERED_TAGS.has( node.tagName ) ) continue;
@@ -2397,7 +2408,10 @@ function compatibleRangeFields( documents: string[] ): boolean {
 					if ( positions.has( id ) && positions.get( id ) !== index ) return false;
 					positions.set( id, index );
 				}
-				content.push( [ field.tagName, name, type, placeholder ] );
+				// A new wrapper can turn the whole form into a phone-only
+				// subtree while the desktop form still renders beside it.
+				const path = $( field ).parents().toArray().map( parent => [ parent.tagName, parent.attribs.id ] );
+				content.push( [ field.tagName, name, type, placeholder, JSON.stringify( path ) ] );
 			}
 		}
 		const signature = JSON.stringify( content );
