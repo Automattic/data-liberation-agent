@@ -515,7 +515,8 @@ function collectKeys( body: Element ): ContentKeys {
 export function correspondenceMerge(
 	desktopHtml: string,
 	mobileHtml: string,
-	switchWidth: number
+	switchWidth: number,
+	preserveFieldIds?: ReadonlySet< string >
 ): ViewportTreeReconciliation | undefined {
 	const desktopBody = bodyContent( desktopHtml );
 	const mobileBody = bodyContent( mobileHtml );
@@ -530,8 +531,10 @@ export function correspondenceMerge(
 
 	const desktopToMobile = new Map< Element, Element >();
 	const mobileToDesktop = new Map< Element, Element >();
+	const protectedField = ( node: Element ) => preserveFieldIds?.has( node.tagName === 'label' ? node.attribs.for : node.attribs.id );
 	const pair = ( desktopElement: Element, mobileElement: Element ): boolean => {
 		if ( desktopToMobile.has( desktopElement ) || mobileToDesktop.has( mobileElement ) ) return false;
+		if ( protectedField( desktopElement ) || protectedField( mobileElement ) ) return false;
 		// Children can establish a container correspondence, but must not erase
 		// that container's own destination (including viewport-specific bases).
 		if ( referenceOf( desktopElement ) !== referenceOf( mobileElement ) ) return false;
@@ -647,7 +650,7 @@ export function correspondenceMerge(
 			if ( j >= mKids.length ) return; // remaining desktop children are one-sided; the classification pass marks them
 			const dKid = dKids[ i ];
 			const mKid = mKids[ j ];
-			if ( sameIdentity( dKid, mKid ) || reconcileTruncatedText( dKid, mKid ) ) {
+			if ( ! protectedField( dKid ) && ! protectedField( mKid ) && ( sameIdentity( dKid, mKid ) || reconcileTruncatedText( dKid, mKid ) ) ) {
 				pair( dKid, mKid );
 				i++;
 				j++;
