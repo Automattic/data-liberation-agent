@@ -23,7 +23,8 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
  * on is chance, and a full turn can outlast any wait, so both observers rest on the
  * one slide every visitor is shown first. A slider qualifies when it was seen to open
  * on its first slide and has since moved without input; a slider configured to open
- * elsewhere, or led by loop clones, is left alone. Taking the hold drains work the source queued just
+ * elsewhere, or led by loop clones, is left alone. The slide on view is known by
+ * `aria-hidden`, or by a class while the other slides are not displayed. Taking the hold drains work the source queued just
  * before it (a timer that already posted its render message): message and
  * timer round trips run until one changes no DOM, so the held document is the
  * one that stays held. In-flight CSS transitions are settled before a held
@@ -173,6 +174,26 @@ export function observeMotionHold(): void {
 	} ).observe( document, { subtree: true, attributes: true, attributeFilter: [ 'aria-hidden' ], attributeOldValue: true } );
 	const STATE_ATTRIBUTES = [ 'aria-hidden', 'aria-selected', 'aria-current', 'aria-pressed', 'tabindex' ];
 	const STATE_CLASS = /(?:^|[-_])(?:active|current|selected)$/;
+	const marked = ( classes: string ) => classes.split( /\s+/ ).some( name => STATE_CLASS.test( name ) );
+	const only = ( marks: boolean[], at: number ) => marks[ at ] === true && marks.filter( Boolean ).length === 1;
+	// Lists that mark one member with a class, by whether they advance by themselves:
+	// decided by their first change. A script choosing a tab does so as the page
+	// loads, or jumps; a slider shows its first slide, then the one after it.
+	const advancing = new Map<Element, boolean>();
+	let loadedAt = Infinity;
+	window.addEventListener( 'load', () => { loadedAt = performance.now(); }, { once: true } );
+	new NativeObserver( records => {
+		const before = new Map<Element, string>();
+		for ( const { target, oldValue } of records ) if ( target instanceof HTMLElement && ! before.has( target ) && ( marked( oldValue ?? '' ) || marked( target.className ) ) ) before.set( target, oldValue ?? '' );
+		for ( const list of new Set( [ ...before.keys() ].map( member => member.parentElement ) ) ) {
+			if ( ! list || advancing.has( list ) ) continue;
+			const members = slidesIn( list );
+			const was = members.map( member => marked( before.get( member ) ?? member.className ) );
+			const is = members.map( member => marked( member.className ) );
+			if ( was.filter( Boolean ).length !== 1 || is.filter( Boolean ).length !== 1 || was.indexOf( true ) === is.indexOf( true ) ) continue;
+			advancing.set( list, only( was, 0 ) && only( is, 1 ) && performance.now() - loadedAt >= 1_000 );
+		}
+	} ).observe( document, { subtree: true, attributes: true, attributeFilter: [ 'class' ], attributeOldValue: true } );
 	/** Give every member the state of the one `by` places after it. */
 	const rotateState = ( members: Element[], by: number ) => {
 		const states = members.map( member => ( {
@@ -195,6 +216,33 @@ export function observeMotionHold(): void {
 			if ( innerHidden[ index ] && ! innerHidden[ from ] ) for ( const node of states[ index ].inner ) node.removeAttribute( 'aria-hidden' );
 			if ( ! innerHidden[ index ] && innerHidden[ from ] ) for ( const node of states[ index ].inner ) node.setAttribute( 'aria-hidden', 'true' );
 		} );
+	};
+	/** A pager has one member per slide and marks the slide on view. */
+	const rotatePager = ( list: Element, count: number, at: number ) => {
+		const root = list.closest( '[role="region"],[aria-roledescription="carousel"]' ) ?? list.parentElement;
+		for ( const pager of root?.querySelectorAll( '*' ) ?? [] ) {
+			if ( pager.childElementCount !== count || list.contains( pager ) ) continue;
+			const marks = [ ...pager.children ].map( member => marked( member.className.toString() ) || [ 'aria-selected', 'aria-current', 'aria-pressed' ].some( name => ! [ null, 'false' ].includes( member.getAttribute( name ) ) ) );
+			if ( only( marks, at ) ) rotateState( [ ...pager.children ], at );
+		}
+	};
+	/** A slider that shows the marked slide and takes the others out of the layout. */
+	const restMarkedSliders = () => {
+		for ( const [ list, advances ] of advancing ) {
+			if ( ! advances || ! list.isConnected ) continue;
+			const slides = slidesIn( list );
+			const at = slides.findIndex( slide => marked( slide.className.toString() ) );
+			const shown = () => slides.map( slide => getComputedStyle( slide ).display !== 'none' );
+			if ( at < 1 || ! only( shown(), at ) ) continue;
+			rotateState( slides, at );
+			if ( only( shown(), 0 ) ) rotatePager( list, slides.length, at );
+			else rotateState( slides, slides.length - at );
+		}
+	};
+	/** A slide change under way ends by itself, through its own transition events. */
+	const slidesSettled = () => {
+		const moving = document.getAnimations().filter( animation => animation instanceof CSSTransition && animation.effect instanceof KeyframeEffect && advancing.get( animation.effect.target?.parentElement as Element ) === true );
+		return Promise.race( [ Promise.allSettled( moving.map( animation => animation.finished ) ).then( () => new Promise( resolve => nativeSet.call( window, resolve, moving.length ? 50 : 0 ) ) ), new Promise( resolve => nativeSet.call( window, resolve, 1_000 ) ) ] );
 	};
 	const restSliders = () => {
 		const OFFSET = /^(translate(?:X|3d)?\(\s*)-\d+(?:\.\d+)?(px|%)/i;
@@ -223,13 +271,7 @@ export function observeMotionHold(): void {
 			} );
 			if ( ! rests ) continue;
 			rotateState( slides, at );
-			// A pager has one member per slide and marks the slide on view.
-			const root = list.closest( '[role="region"],[aria-roledescription="carousel"]' ) ?? list.parentElement;
-			for ( const pager of root?.querySelectorAll( '*' ) ?? [] ) {
-				if ( pager.childElementCount !== slides.length || list.contains( pager ) ) continue;
-				const marks = [ ...pager.children ].map( member => [ ...member.classList ].some( name => STATE_CLASS.test( name ) ) || [ 'aria-selected', 'aria-current', 'aria-pressed' ].some( name => ! [ null, 'false' ].includes( member.getAttribute( name ) ) ) );
-				if ( marks[ at ] && marks.filter( Boolean ).length === 1 ) rotateState( [ ...pager.children ], at );
-			}
+			rotatePager( list, slides.length, at );
 		}
 	};
 	Object.defineProperty( window, key, { configurable: true, value: {
@@ -250,7 +292,7 @@ export function observeMotionHold(): void {
 					channel.port1.close();
 					nativeClear.call( window, bound );
 					try { restSliders(); } catch { /* the slide on view stays */ }
-					resolve( true );
+					slidesSettled().then( restMarkedSliders ).then( () => resolve( true ), () => resolve( true ) );
 				};
 				const bound: number = nativeSet.call( window, done, 500 );
 				channel.port1.onmessage = () => nativeSet.call( window, () => {
