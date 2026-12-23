@@ -204,6 +204,13 @@ it.skipIf(process.env.SKIP_BROWSER_TESTS)('reads consent controls independently 
         accept: 'Aceitar Cookies',
         policy: { label: 'Política de Privacidade', href: 'https://www.dgti.uerj.br/politica-de-privacidade/' },
       },
+      // cookieinfo draws its accept action as a bare element; on the policy
+      // page itself its "more info" anchor links to the page being read.
+      ...['https://example.com/privacy', 'https://example.com/page'].map(href => ({
+        controls: `<div style="cursor:pointer;float:right">Aceptar</div><span>Si sigues asumiremos que estás de acuerdo. <a href="${href}">Más información</a></span>`,
+        accept: 'Aceptar',
+        policy: href.endsWith('/page') ? undefined : { label: 'Más información', href },
+      })),
       ...['#', '#accept', 'https://example.com/page#accept', 'javascript:void(0)', 'https://example.com/accept'].map(href => ({
         controls: `<a href="${href}">Got it</a><a href="https://example.com/privacy">Privacy</a>`,
         accept: 'Got it', policy,
@@ -211,7 +218,7 @@ it.skipIf(process.env.SKIP_BROWSER_TESTS)('reads consent controls independently 
     ]) {
       await page.setContent(`<style>
         #cookie-law-info-bar { position:fixed;bottom:0;left:0;width:100%;padding:20px;background:white }
-      </style><main><h1>Page title</h1></main>
+      </style><main><h1>Page title</h1><p>${'Ordinary page copy. '.repeat(60)}</p></main>
       <div id="cookie-law-info-bar"><span><div class="cli-bar-container cli-style-v2">
         <div class="cli-bar-message">Usamos cookies … Ao clicar em “Aceitar Cookies” …</div>
         <div class="cli-bar-btn_container">${fixture.controls}</div>
