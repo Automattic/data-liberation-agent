@@ -65,10 +65,12 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 			const density = resourceWidth / image.naturalWidth;
 			if ( ! Number.isFinite( density ) || density <= 0 ) return [];
 			const sources = image.parentElement instanceof HTMLPictureElement ? [ ...image.parentElement.querySelectorAll( 'source' ) ] : [];
-			// src is an implicit 1x candidate that would outrank a pinned density
-			// below the device ratio, so the pin leaves srcset as the only candidate.
-			const entries = [ image, ...sources ].map( node => ( { node, attributes: [ 'srcset', 'sizes', 'src' ].map( name => [ name, node.getAttribute( name ) ] as const ) } ) );
-			const pinned = entries.map( ( { node } ) => ( { node, attributes: [ [ 'srcset', `${ image.currentSrc } ${ density }x` ], [ 'sizes', null ], [ 'src', null ] ] as const } ) );
+			// Beside a density descriptor src is an implicit 1x candidate that could
+			// outrank the pin; beside a width descriptor it is no candidate at all.
+			// So pin the same density as a width over a fixed size and leave src in
+			// place: sites hide images without one (`img:not([src])`).
+			const entries = [ image, ...sources ].map( node => ( { node, attributes: [ 'srcset', 'sizes' ].map( name => [ name, node.getAttribute( name ) ] as const ) } ) );
+			const pinned = entries.map( ( { node } ) => ( { node, attributes: [ [ 'srcset', `${ image.currentSrc } ${ resourceWidth }w` ], [ 'sizes', `${ image.naturalWidth }px` ] ] as const } ) );
 			// Pin, then undo the pin if its reload does not decode in time.
 			for ( const attempt of [ pinned, entries ] ) {
 				for ( const { node, attributes } of attempt ) for ( const [ name, value ] of attributes ) {

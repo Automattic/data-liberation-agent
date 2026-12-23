@@ -176,6 +176,30 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( await page.evaluate( () => [ document.images[ 0 ]!.getAttribute( 'src' ), document.images[ 0 ]!.getAttribute( 'srcset' ) ] ) ).toEqual( [ 'http://fixture.test/logo.png?s=224', srcset ] );
 		}
 	}, 30_000 );
+	it.each( [ 1, 2 ] )( 'paints responsive images a site hides while they have no src (device ratio %i)', async deviceScaleFactor => {
+		// Wix ships `img:not([src])` as its not-yet-loaded state.
+		const browser = await chromium.launch();
+		try {
+			const page = await browser.newPage( { viewport: { width: 200, height: 100 }, deviceScaleFactor } );
+			const solid = ( size: number, color: number[] ) => {
+				const png = new PNG( { width: size, height: size } );
+				for ( let i = 0; i < size * size; i++ ) png.data.set( [ ...color, 255 ], i * 4 );
+				return PNG.sync.write( png );
+			};
+			const small = solid( 40, [ 0, 0, 255 ] ), large = solid( 80, [ 0, 0, 255 ] );
+			await page.route( '**/*', route => {
+				const path = new URL( route.request().url() ).pathname;
+				if ( path === '/' ) return route.fulfill( { contentType: 'text/html', body: '<!doctype html><style>body{margin:0;background:#fff}img{display:block}img:not([src]){visibility:hidden}main{height:400px}</style><img src="/small.png" srcset="/small.png 1x, /large.png 2x"><main></main>' } );
+				return route.fulfill( { contentType: 'image/png', body: path === '/large.png' ? large : small } );
+			} );
+			await page.goto( 'http://fixture.test/' );
+			const raster = PNG.sync.read( await captureFullPageScreenshot( page ) );
+			const at = ( x: number, y: number ) => [ ...raster.data.subarray( ( y * raster.width + x ) * 4, ( y * raster.width + x ) * 4 + 3 ) ];
+			expect( [ raster.width, raster.height ] ).toEqual( [ 200, 440 ] );
+			expect( [ at( 2, 2 ), at( 37, 37 ), at( 43, 20 ), at( 20, 43 ) ] ).toEqual( [ [ 0, 0, 255 ], [ 0, 0, 255 ], [ 255, 255, 255 ], [ 255, 255, 255 ] ] );
+			expect( await page.evaluate( () => [ 'src', 'srcset', 'sizes' ].map( name => document.images[ 0 ]!.getAttribute( name ) ) ) ).toEqual( [ '/small.png', '/small.png 1x, /large.png 2x', null ] );
+		} finally { await browser.close(); }
+	}, 30_000 );
 	it( 'undoes a pin whose reload fails instead of rastering a broken image', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 390, height: 300 }, deviceScaleFactor: 3 } );
 		const file = new PNG( { width: 224, height: 50 } );
