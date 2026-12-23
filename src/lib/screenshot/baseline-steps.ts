@@ -63,6 +63,7 @@ import {
 } from './types.js';
 
 import type { CaptureStep } from './capture-steps.js';
+import { readPlayerSwaps, waitForPlayers, type ExpectedPlayers, type PlayerSwaps } from './player-swap.js';
 import { orElse } from '../failure-class.js';
 import { LAYOUT_GEOMETRY_CAPTURE_SCHEMA } from '../diagnostics/schemas.js';
 
@@ -78,6 +79,10 @@ export interface CapturePerViewportArgs {
 	rootClassEvidence: RootClassEvidence;
 	/** The route moment shared by every profile's serialization (#2007). */
 	routeMotion?: RouteMotionEvidence;
+	/** The player state another pass over this route showed; waited for before the baseline (`player-swap.ts`). */
+	expectedPlayers?: ExpectedPlayers;
+	/** Receives this document's player swaps, taken before any interaction. */
+	onPlayerSwaps?: ( swaps: PlayerSwaps ) => void;
 	routeDeadlineMs: number;
 	routeRemainingMs: () => number;
 	/** Profiles of this route still to capture, this one included. */
@@ -346,7 +351,17 @@ export function baselineSteps(
 		if ( report ) args.diagnostics?.push( { code: 'box_tree_unproven', reason: `${ document } could not be bound to a stable live tree at its capture viewport${ mismatch ? `: ${ stage }: ${ describeBoxTreeMismatch( mismatch ) }` : '.' }` } );
 		return undefined;
 	};
+	let playerSwaps: PlayerSwaps | undefined;
 	return [
+		{
+			id: 'player-mount', when: () => Boolean( args.expectedPlayers ), onFailure: 'best-effort', run: async () => {
+				if ( await waitForPlayers( page, args.expectedPlayers! ) ) return;
+				args.diagnostics?.push( {
+					code: 'player_video_unmounted',
+					reason: `${ url } (${ viewport.id }): a player replaced its still with a video in another capture of this route but not in this one, so this document may hold the still where another holds the video`,
+				} );
+			}
+		},
 		{
 			id: 'responsive-images', continuePhase: true, when: () => isMobile && Boolean( args.collectResponsiveImages ), onFailure: 'best-effort', run: async () => {
 				Object.assign( responsiveImages, await args.collectResponsiveImages!( page, { url, viewport: 'mobile' } ) );
@@ -446,6 +461,7 @@ export function baselineSteps(
 					route?.leave();
 					await aligned?.release();
 				}
+				playerSwaps = await readPlayerSwaps( page, state.initialDocument ).catch( orElse( undefined ) );
 				if ( args.contentFrameSelectors?.length && ( plan.captureHtml || plan.captureMobileHtml ) ) {
 					contentFrames = await captureContentFrames( page, args.contentFrameSelectors, resourceStore, args.diagnostics );
 				}
@@ -799,6 +815,14 @@ export function baselineSteps(
 					CHROME_AUDIT_PROPERTIES
 				);
 				console.error( `[chrome-fidelity] ${ url } -> ${ n } elements` );
+			}
+		},
+		{
+			// Swaps already in the document come from the baseline reading: the width
+			// probes since can make a responsive player swap back and forth.
+			id: 'player-swaps', continuePhase: true, when: () => Boolean( playerSwaps && args.onPlayerSwaps ), onFailure: 'best-effort', run: async () => {
+				const { late } = await readPlayerSwaps( page, state.initialDocument );
+				args.onPlayerSwaps!( { ...playerSwaps!, late } );
 			}
 		},
 		{
