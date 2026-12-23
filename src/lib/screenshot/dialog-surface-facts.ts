@@ -186,6 +186,13 @@ export function captureDialogSurface(
 			if ( /^on/i.test( attribute.name ) ) element.removeAttribute( attribute.name );
 		}
 	}
+	// Live regions stay readable beside a modal, so they are not page content.
+	const outside: Element[] = [];
+	for ( let node: Element | null = dialog; node && node !== document.body; node = node.parentElement ) {
+		for ( const sibling of Array.from( node.parentElement?.children ?? [] ) ) {
+			if ( sibling !== node && sibling.textContent?.trim() && ! sibling.matches( 'script,style,noscript,template,[aria-live]' ) && ! sibling.querySelector( ':scope > [aria-live]' ) ) outside.push( sibling );
+		}
+	}
 	const rect = dialog.getBoundingClientRect();
 	return {
 		tagName: dialog.tagName, id: dialog.id, escapedId: dialog.id ? window.__dlaPage.cssEscape( dialog.id, 'punctuation' ) : null,
@@ -196,7 +203,9 @@ export function captureDialogSurface(
 			chrome: trigger.closest( 'header,nav,[role="banner"],[role="navigation"]' ) !== null,
 			label: trigger.getAttribute( 'aria-label' ) || trigger.textContent || '',
 		} : null,
-		modalOpen: dialog.matches( 'dialog[open]:modal' ), fixed: getComputedStyle( dialog ).position === 'fixed',
+		modalOpen: dialog.matches( 'dialog[open]:modal' ),
+		hidesPage: outside.length > 0 && outside.every( element => element.matches( '[aria-hidden="true"],[inert]' ) ),
+		fixed: getComputedStyle( dialog ).position === 'fixed',
 		width: rect.width, height: rect.height, viewport: { width: window.innerWidth, height: window.innerHeight },
 		html: clone.outerHTML,
 	};

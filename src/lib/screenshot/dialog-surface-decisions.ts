@@ -186,6 +186,8 @@ export interface DialogCaptureFacts {
 	/** The trigger, or null when it is gone. */
 	trigger: { chrome: boolean; label: string } | null;
 	modalOpen: boolean;
+	/** Everything outside the panel is `aria-hidden` or `inert`. */
+	hidesPage: boolean;
 	fixed: boolean;
 	width: number;
 	height: number;
@@ -222,8 +224,14 @@ export function dialogSurfaceRole( facts: DialogCaptureFacts ): string | undefin
 			facts.navigation || facts.links && namesMenuControl( facts.trigger ) ? 'menu' : undefined );
 }
 
+/**
+ * Some libraries state modality by hiding the rest of the page from assistive
+ * technology instead of `aria-modal`, so a narrow side drawer is modal too.
+ * A menu can hide the page the same way and is not a modal dialog.
+ */
 export function dialogPresentation( facts: DialogCaptureFacts ): 'modal' | 'dropdown' {
 	if ( facts.ariaModal === 'true' || facts.modalOpen ) return 'modal';
+	if ( facts.fixed && facts.hidesPage && /^(?:alert)?dialog$/.test( dialogSurfaceRole( facts ) ?? '' ) ) return 'modal';
 	return facts.fixed && facts.width * facts.height >= DIALOG_MODAL_VIEWPORT_FRACTION * facts.viewport.width * facts.viewport.height ? 'modal' : 'dropdown';
 }
 
