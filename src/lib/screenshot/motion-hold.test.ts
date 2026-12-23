@@ -240,7 +240,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		expect( await page.evaluate( shown ) ).toEqual( { text: [ 'Two' ], exposed: [ 'Two', 'Two' ], pager: [ '2' ] } );
 	}, 30_000 );
 
-	// About ten seconds: a slider that scrolls its slides, as an imported copy does.
+	// About fifteen seconds: a slider that scrolls its slides, as an imported copy does.
 	it( 'rests a carousel that scrolls by itself on its first slide', async ( { newPage, serve } ) => {
 		const slider = ( script: string, behavior = 'smooth' ) => `<!doctype html><style>.view{width:200px;overflow:hidden}.track{display:flex}.track>*{flex:0 0 200px}</style>
 			<div role="region" aria-roledescription="carousel"><div class="view"><div class="track">${ [ 'One', 'Two', 'Three', 'Four' ].map( text => `<p>${ text }</p>` ).join( '' ) }</div></div>
@@ -249,7 +249,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			${ script }</script>`;
 		const state = () => [ document.querySelector( '.view' )!.scrollLeft / 200, [ ...document.querySelectorAll( 'li' ) ].findIndex( dot => dot.matches( '.is-active' ) ) ];
 		let html = '';
-		const { origin } = await serve( ( _request, response ) => { response.setHeader( 'content-type', 'text/html' ); response.end( html ); } );
+		const { origin } = await serve( ( request, response ) => { if ( request.url === '/stalled' ) return; response.setHeader( 'content-type', 'text/html' ); response.end( html ); } );
 		const page = await newPage();
 		await page.addInitScript( observeMotionHold );
 		const autoplay = 'setInterval(() => show((at + 1) % 4), 1300);';
@@ -262,8 +262,20 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( await holdSourceMotion( page ) ).toBe( true );
 			expect( await page.evaluate( state ), behavior ).toEqual( [ 0, 0 ] );
 		}
+		// So does one whose timer is set anew for every step, on a page still loading.
+		html = slider( 'const play = () => setTimeout(() => { show((at + 1) % 4); play(); }, 1300); play();' ) + '<img src="/stalled">';
+		await page.goto( `${ origin }/`, { waitUntil: 'commit' } );
+		await moved( 0 );
+		expect( await page.evaluate( () => document.readyState ) ).not.toBe( 'complete' );
+		await holdSourceMotion( page );
+		expect( await page.evaluate( state ) ).toEqual( [ 0, 0 ] );
 		// A carousel that opens elsewhere, or is sent to a slide later, stays there.
-		for ( const [ script, index ] of [ [ `show(1, 'instant'); ${ autoplay }`, 2 ], [ 'setTimeout(() => show(2), 1300);', 2 ] ] as const ) {
+		for ( const [ script, index ] of [
+			[ `show(1, 'instant'); ${ autoplay }`, 2 ],
+			[ 'setTimeout(() => show(2), 1300);', 2 ],
+			[ 'setTimeout(() => show(1), 1300);', 1 ],
+			[ 'const wait = setInterval(() => { clearInterval(wait); show(1); }, 1300);', 1 ],
+		] as const ) {
 			html = slider( script );
 			await page.goto( `${ origin }/` );
 			await page.waitForFunction( left => document.querySelector( '.view' )!.scrollLeft === left, 200 * index );
