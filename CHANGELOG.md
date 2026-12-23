@@ -15,6 +15,15 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.58.0] - 2026-12-23
+
+### Added
+- name what holds a reference view's network wait
+
+### Fixed
+- scope a carousel's slide state classes to the widths that set them
+- record entrance startup poses per reference cell
+
 ## [0.57.6] - 2026-12-23
 
 ### Fixed
