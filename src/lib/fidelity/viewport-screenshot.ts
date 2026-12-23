@@ -92,15 +92,31 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 	// The same transient layout can flip a width media query and back, which
 	// starts every transition the flipped rules declare: the raster would catch
 	// a header partway between its two sizes. Hold transitions off for this frame.
-	const transitions = await page.evaluateHandle( () => {
+	//
+	// It also begins with a page of 1x1px. A carousel whose slides are sized by
+	// the page then has next to nothing to scroll, and Chromium moves it back to
+	// its start and leaves it there. At that size only, keep the content of every
+	// scrolled element larger than its offset; the layout that paints is untouched.
+	const held = await page.evaluateHandle( () => {
 		const sheet = new CSSStyleSheet();
-		sheet.replaceSync( '*,*::before,*::after,*::backdrop{transition:none!important}' );
+		const mark = 'data-dla-raster-scrolled';
+		sheet.replaceSync( `*,*::before,*::after,*::backdrop{transition:none!important}
+			[${ mark }]{scroll-snap-type:none!important;overflow-anchor:none!important}
+			@media (max-width:1px){
+				[${ mark }] *{min-width:100000px!important;min-height:100000px!important}
+				[${ mark }][${ mark }]{min-width:0!important;min-height:0!important;max-width:1px!important;max-height:1px!important}
+			}` );
 		const roots: ( Document | ShadowRoot )[] = [ document ];
+		const scrolled: Element[] = [];
 		for ( const root of roots ) {
-			for ( const element of root.querySelectorAll( '*' ) ) if ( element.shadowRoot ) roots.push( element.shadowRoot );
+			for ( const element of root.querySelectorAll( '*' ) ) {
+				if ( element.shadowRoot ) roots.push( element.shadowRoot );
+				if ( element !== document.scrollingElement && ( element.scrollLeft || element.scrollTop ) ) scrolled.push( element );
+			}
 			root.adoptedStyleSheets = [ ...root.adoptedStyleSheets, sheet ];
 		}
-		return { roots, sheet };
+		for ( const element of scrolled ) element.setAttribute( mark, '' );
+		return { roots, sheet, scrolled, mark };
 	} );
 	const unrenderedNoscript = await page.evaluateHandle( () => [ ...document.querySelectorAll<HTMLElement>( 'noscript' ) ]
 		.filter( element => ! element.getClientRects().length )
@@ -166,10 +182,11 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 			for ( const { element, display, priority } of entries ) element.style.setProperty( 'display', display, priority );
 		} );
 		await unrenderedNoscript.dispose();
-		await transitions.evaluate( ( { roots, sheet } ) => {
+		await held.evaluate( ( { roots, sheet, scrolled, mark } ) => {
+			for ( const element of scrolled ) element.removeAttribute( mark );
 			for ( const root of roots ) root.adoptedStyleSheets = root.adoptedStyleSheets.filter( adopted => adopted !== sheet );
 		} );
-		await transitions.dispose();
+		await held.dispose();
 		await decoding.evaluate( entries => {
 			for ( const { image, attribute } of entries ) {
 				if ( attribute === null ) image.removeAttribute( 'decoding' );
