@@ -15,6 +15,12 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.57.1] - 2026-12-23
+
+### Changed
+- reuse source observations of the same frozen capture
+- Export a page once when a phone script wraps shared content
+
 ## [0.57.0] - 2026-12-23
 
 ### Added
