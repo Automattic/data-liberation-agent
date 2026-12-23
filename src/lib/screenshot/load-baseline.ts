@@ -208,8 +208,10 @@ async function loadSource( args: SourceLoadInput, onConsentResize?: () => void )
 			}
 			if ( mayRetry() && !(err instanceof SourceNavigationError) ) {
 				// The governor paces one refusal; a sustained one also needs this
-				// backoff so the route outlasts a burst of resets.
-				if ( ! governor || ! isSourceTransportThrottle( err ) || governor.hasSustainedRefusal ) await navBackoff( attempt );
+				// backoff so the route outlasts a burst of resets. Answers to other
+				// routes clear the governor's count, so this route's own second
+				// refusal counts as sustained too.
+				if ( ! governor || ! isSourceTransportThrottle( err ) || attempt > 1 || governor.hasSustainedRefusal ) await navBackoff( attempt );
 				continue;
 			}
 			fail( 'goto', err, attempt );
