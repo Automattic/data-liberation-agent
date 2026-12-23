@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { buildEquivalentClassRenames, renameClassTokensInDocument } from './build-equivalent-classes.js';
 import { mergeViewportEntranceStates, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
 import * as cheerio from 'cheerio';
+import { withoutCarouselClones } from './carousel-clones.js';
 import { ownDocument, readDocument } from './parsed-documents.js';
 import postcss from 'postcss';
 import selectorParser from 'postcss-selector-parser';
@@ -2100,7 +2101,49 @@ export interface ResponsiveAssembly {
 }
 
 /**
- * Resolve one responsive assembly.
+ * Resolve one responsive assembly. A route whose documents stay separate is
+ * tried once more without the clones its carousels' scripts made: their number
+ * follows the slides per view, so it can be all that separates the documents.
+ * That form ships only when it reconciles into one document.
+ */
+export function assembleResponsiveCapture( input: ResponsiveAssemblyInput ): ResponsiveAssembly {
+	const assemble = ( documents: ResponsiveAssemblyInput ) => {
+		const unparseable: Array< Parameters< UnparseableStylesheetSink > > = [];
+		const assembly = assembleDocuments( { ...documents, onUnparseableStylesheet: ( ...args ) => { unparseable.push( args ); } } );
+		return { assembly, report: () => { for ( const args of unparseable ) input.onUnparseableStylesheet?.( ...args ); } };
+	};
+	let result = assemble( input );
+	if ( result.assembly.evidence?.outcome === 'dual-structural' ) {
+		const withoutClones = inputWithoutCarouselClones( input );
+		const retried = withoutClones && assemble( withoutClones );
+		if ( retried?.assembly.evidence && retried.assembly.evidence.outcome !== 'dual-structural' ) result = retried;
+	}
+	result.report();
+	return result.assembly;
+}
+
+function inputWithoutCarouselClones( input: ResponsiveAssemblyInput ): ResponsiveAssemblyInput | undefined {
+	const { rawDesktopHtml, rawMobileHtml, portableDesktopHtml, portableMobileHtml, portableMiddleHtml: middles = [] } = input;
+	if ( rawMobileHtml === undefined ) return undefined;
+	const desktopMinWidth = ( middles.at( -1 )?.maxWidth ?? input.switchWidth ?? DEFAULT_SWITCH_WIDTH ) + 1;
+	const documents = withoutCarouselClones( [
+		{ html: rawDesktopHtml, minWidth: desktopMinWidth },
+		{ html: portableDesktopHtml, minWidth: desktopMinWidth },
+		...middles,
+		{ html: rawMobileHtml, minWidth: 0 },
+		...( portableMobileHtml === undefined ? [] : [ { html: portableMobileHtml, minWidth: 0 } ] ),
+	] );
+	if ( ! documents ) return undefined;
+	const [ rawDesktop, portableDesktop ] = documents;
+	const [ rawMobile, portableMobile ] = documents.slice( 2 + middles.length );
+	return {
+		...input, rawDesktopHtml: rawDesktop, portableDesktopHtml: portableDesktop, rawMobileHtml: rawMobile, portableMobileHtml: portableMobile,
+		...( middles.length ? { portableMiddleHtml: middles.map( ( middle, index ) => ( { ...middle, html: documents[ 2 + index ] } ) ) } : {} ),
+	};
+}
+
+/**
+ * Assemble one set of documents.
  *
  * `source` is the raw capture pair. It chooses the documents to assemble and
  * owns a binding phone-only body-class gate. A raw collapse is rendered from
@@ -2109,7 +2152,7 @@ export interface ResponsiveAssembly {
  * what that render produced, not the source classification. A missing body
  * ships the desktop document alone.
  */
-export function assembleResponsiveCapture( input: ResponsiveAssemblyInput ): ResponsiveAssembly {
+function assembleDocuments( input: ResponsiveAssemblyInput ): ResponsiveAssembly {
 	const switchWidth = input.switchWidth ?? DEFAULT_SWITCH_WIDTH;
 	const { rawDesktopHtml, rawMobileHtml, portableDesktopHtml, portableMobileHtml, onUnparseableStylesheet } = input;
 	const middles = input.portableMiddleHtml ?? [];
