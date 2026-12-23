@@ -1,6 +1,7 @@
 import * as cheerio from 'cheerio';
 import type { Element } from 'domhandler';
 import type { CapturedComponent } from './screenshot/component-states.js';
+import { resolveDisclosureControl } from './screenshot/disclosure-control.js';
 import { applyWidthClasses } from './screenshot/initial-document.js';
 
 function safeStateHtml(html: string): string {
@@ -114,9 +115,12 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 			carousels.push({ selector: component.selector, initial: component.initial, states: Object.fromEntries(component.states.map(state => [state.id, safeStateHtml(state.html)])), transitions: component.transitions });
 		}
 		if (component.kind === 'disclosure' && component.status === 'captured') {
-			const trigger = $(component.selector).first();
-			const panelId = trigger.attr('aria-controls');
-			if (!panelId || trigger.is('details')) continue;
+			// A proven control ships as authored, without `aria-controls`: a consumer
+			// reads the relation from the undisplayed trigger. The runtime binds both.
+			const control = component.control;
+			const trigger = control ? resolveDisclosureControl($, control) : $(component.selector).first();
+			const panelId = control ? control.panel : trigger.attr('aria-controls');
+			if (!trigger.length || !panelId || trigger.is('details')) continue;
 			const states: Record<string, { trigger: string; panel: string }> = {};
 			for (const state of component.states) {
 				const parsed = cheerio.load(safeStateHtml(state.html));
@@ -126,7 +130,9 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 			}
 			if (states.open && states.closed) {
 				trigger.attr('data-blocks-engine-capture-component-disclosure', String(disclosures.length));
-				disclosures.push({ trigger: component.selector, panel: panelId, initial: component.initial, states, transitions: component.transitions });
+				// The marked trigger toggles by itself; its address in the captured
+				// document could match an unrelated element of the assembled one.
+				disclosures.push({ trigger: component.selector, panel: panelId, initial: component.initial, states, transitions: control ? component.transitions.filter(edge => edge.trigger.selector !== control.selector) : component.transitions });
 			}
 		}
 
@@ -207,6 +213,12 @@ document.addEventListener('click',function(event){
 		if(panel)panel.outerHTML=state.panel;else trigger.insertAdjacentHTML('afterend',state.panel);
 		config.current=next;
 	});
+});
+document.addEventListener('keydown',function(event){
+	if(event.defaultPrevented||(event.key!=='Enter'&&event.key!==' ')||!(event.target instanceof Element))return;
+	if(!event.target.matches('[data-blocks-engine-capture-component-disclosure][role="button"]:not(button,a[href],summary,input)'))return;
+	event.preventDefault();
+	event.target.click();
 });
 })();</script>`);
 	}

@@ -151,6 +151,9 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 			...( c.consentViewports ?? [] ).filter( candidate => candidate.id !== c.viewport.id ).map( candidate => ( { id: candidate.id, width: candidate.width, height: candidate.height } ) ),
 		] );
 		for ( const component of captured ) for ( const state of component.states ) await c.resourceStore.captureDomDependencies( state.html, c.navigationUrl );
+		// A disclosure's proven control is as owned as its declared trigger.
+		const controls = captured.flatMap( component => component.control ? [ component.control.selector, `${ component.control.selector } *` ] : [] );
+		if ( controls.length ) c.componentBaseline.skip = SkipSet.of( c.componentBaseline.skip, ...controls ).selector();
 		c.state.components = [ ...captured, ...c.state.collections ];
 	}, partial: c => { c.state.components = [ ...c.state.collections ]; } } ),
 	step( { id: 'galleries', bound: 'probe-budget', guard: 'read-only', run: async c => {

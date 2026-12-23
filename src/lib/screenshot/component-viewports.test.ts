@@ -2,6 +2,7 @@ import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 
 import { exploreComponents, snapshotComponents } from './component-states.js';
+import { captureFluidBaseline } from './fluid-baseline.js';
 import { withReadOnlyProbes } from './probe-guards.js';
 import { wireCapturedComponents } from '../static-components.js';
 
@@ -121,4 +122,56 @@ it('closes an initially open disclosure whose toggle settles slowly', async ({ n
 	const [component] = await withReadOnlyProbes(page, () => exploreComponents(page, baseline));
 	expect(component).toMatchObject({ selector: '#faq', kind: 'disclosure', initial: 'open', status: 'captured' });
 	expect(component!.states.map(state => state.id)).toEqual(['open', 'closed']);
+});
+
+// A collapse library given a custom button keeps its own trigger, empty and
+// undisplayed: only that one names the panel. One browser pass, about 5 s.
+it('proves and replays the visible control of a disclosure whose declared trigger is not rendered', async ({ newPage }) => {
+	const page = await newPage({ viewport: { width: 390, height: 844 } });
+	await page.setContent(`<main><article><h2>Starter</h2><button type="button" id="order">Order</button><div>
+		<div><span id="stand-in" role="button" aria-expanded="false" aria-controls="extras" style="display:none"></span>
+			<div id="extras" role="region" style="height:0;overflow:hidden;transition:height .5s"><p>Order by mail</p></div></div>
+		<div><button type="button" aria-label="Note" aria-expanded="false">?</button><button type="button" aria-label="Extras" aria-expanded="false"><svg width="20" height="20"></svg></button>
+			<button type="button" id="buy">Buy</button><a href="#terms" role="button" aria-expanded="false">Terms</a></div>
+		<p id="note" hidden>Per person</p></div></article></main>
+		<script>
+			window.clicked = [];
+			document.addEventListener('click', event => clicked.push(event.target.closest('button,a')?.getAttribute('aria-label') ?? event.target.id));
+			const toggle = (label, show) => document.querySelector('[aria-label="' + label + '"]').onclick = event => {
+				const open = event.currentTarget.getAttribute('aria-expanded') !== 'true';
+				event.currentTarget.setAttribute('aria-expanded', String(open));
+				show(open);
+			};
+			toggle('Note', open => { document.getElementById('note').hidden = !open; });
+			toggle('Extras', open => { document.getElementById('extras').style.height = open ? '60px' : '0'; });
+		</script>`);
+	const authored = await page.locator('main').innerHTML();
+	const baseline = await snapshotComponents(page);
+	// As in a full capture, learned geometry holds the panel's closed height.
+	const fluid = await captureFluidBaseline(page, 'data-blocks-engine-capture-fluid-id');
+	await page.locator('#extras').evaluate(panel => panel.setAttribute('data-blocks-engine-capture-fluid-id', 'phone-0'));
+	await fluid.evaluate(state => { state.bind(); state.activate([{ id: 'phone-0', property: 'height', css: '0px', segmented: false }], 'data-blocks-engine-capture-fluid-segment', 390); });
+	const [component] = await withReadOnlyProbes(page, () => exploreComponents(page, baseline));
+	expect(component).toMatchObject({ selector: '#stand-in', status: 'captured', control: { panel: 'extras', depth: 2 } });
+	expect(await page.locator(component!.control!.selector).getAttribute('aria-label')).toBe('Extras');
+	expect(component!.transitions).toMatchObject([
+		{ from: 'closed', to: 'open', trigger: { selector: component!.control!.selector } },
+		{ from: 'open', to: 'closed', trigger: { selector: component!.control!.selector } },
+	]);
+	// The neighbour was tried and put back; links and plain action buttons were never clicked.
+	expect(new Set(await page.evaluate(() => (window as unknown as { clicked: string[] }).clicked))).toEqual(new Set(['Note', 'Extras']));
+	expect(await page.locator('[aria-expanded="true"]').count()).toBe(0);
+	expect(await page.locator('#note').isVisible()).toBe(false);
+
+	await page.setContent(wireCapturedComponents(`<html><body><main>${authored}</main></body></html>`, [component!]));
+	const control = page.getByRole('button', { name: 'Extras' });
+	const state = async () => [await control.getAttribute('aria-expanded'), await page.locator('#extras').evaluate(panel => panel.getBoundingClientRect().height > 8)];
+	await page.getByRole('button', { name: 'Note' }).click();
+	expect(await state()).toEqual(['false', false]);
+	for (const activate of [() => control.click(), () => control.press('Enter'), () => control.press('Space')]) {
+		await activate();
+		expect(await state()).toEqual(['true', true]);
+		await activate();
+		expect(await state()).toEqual(['false', false]);
+	}
 });

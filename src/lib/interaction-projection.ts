@@ -1,6 +1,7 @@
 import * as cheerio from 'cheerio';
 import type { AnyNode, Element } from 'domhandler';
 import { positionalSelectorPath } from './positional-selector.js';
+import { resolveDisclosureControl } from './screenshot/disclosure-control.js';
 import type { CapturedComponent } from './screenshot/component-states.js';
 import type { InteractionStatesReport } from './screenshot/interaction-capture.js';
 
@@ -172,7 +173,7 @@ function projectComponents( components: readonly CapturedComponent[], rep: cheer
 		}
 		let root: Element | undefined;
 		try {
-			root = component.status === 'captured' ? rep( component.selector ).get( 0 ) as Element | undefined : undefined;
+			root = component.status === 'captured' ? ( component.control ? resolveDisclosureControl( rep, component.control ) : rep( component.selector ) ).get( 0 ) as Element | undefined : undefined;
 		} catch {
 			root = undefined;
 		}
@@ -183,7 +184,8 @@ function projectComponents( components: readonly CapturedComponent[], rep: cheer
 		const node = root.attribs[ NODE_ID ];
 		const memberRoot = node ? member( `[${ NODE_ID }="${ node }"]` ).get( 0 ) as Element | undefined : undefined;
 		if ( memberRoot ) {
-			const kept = pageMarkup( rep, root ) === pageMarkup( member, memberRoot ) ? component : replayComponent( component, rep, root, member, memberRoot, component.selector );
+			// A proven control does not name its panel, so its own markup alone never shows the panels agree.
+			const kept = ! component.control && pageMarkup( rep, root ) === pageMarkup( member, memberRoot ) ? component : replayComponent( component, rep, root, member, memberRoot, component.selector );
 			if ( kept ) projected.push( kept );
 			continue;
 		}

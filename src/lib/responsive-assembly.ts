@@ -960,7 +960,7 @@ function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdenti
 	// same position among id-less siblings. An unresolvable path ships the shared
 	// ancestor once per device, or keeps both documents without a device key,
 	// rather than misplacing the element.
-	type Insertion = { parent: cheerio.Cheerio< Element >; index: number; html: string };
+	type Insertion = { parent: cheerio.Cheerio< Element >; mobileParent: cheerio.Cheerio< Element >; island: Element; index: number; html: string };
 	const idlessChildren = ( $: cheerio.CheerioAPI, node: cheerio.Cheerio< Element > ) =>
 		node
 			.children()
@@ -1022,8 +1022,9 @@ function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdenti
 		}
 		const element = $m( island );
 		element.addClass( RESPONSIVE_MOBILE_ONLY_CLASS );
-		insertions.push( { parent, index: element.index(), html: $m.html( element ) ?? '' } );
+		insertions.push( { parent, mobileParent, island, index: element.index(), html: $m.html( element ) ?? '' } );
 	}
+	if ( deviceKey ) hiddenDesktopOnly += hideIslandCounterparts( indexed, insertions );
 	// Descending sibling positions keep earlier insertions from shifting a
 	// later one's reference child.
 	insertions.sort( ( a, b ) => b.index - a.index );
@@ -1034,6 +1035,58 @@ function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdenti
 		else parent.append( insertion.html );
 	}
 	return { hiddenDesktopOnly, inserted: insertions.length, unplacedIn };
+}
+
+/** What a reader gets from a subtree: its text runs, media and controls, each with its count. */
+function renderedContent( roots: readonly Element[] ): Map< string, number > {
+	const content = new Map< string, number >();
+	const add = ( key: string ) => content.set( key, ( content.get( key ) ?? 0 ) + 1 );
+	const visit = ( node: AnyNode ): void => {
+		if ( node.type === 'text' ) {
+			const text = ( node.data ?? '' ).replace( /\s+/g, ' ' ).trim();
+			if ( text ) add( `text ${ text }` );
+		}
+		if ( ! isElementNode( node ) || UNRENDERED_TAGS.has( node.tagName ) ) return;
+		const reference = referenceOf( node );
+		if ( reference || CONTENT_TAGS.has( node.tagName ) ) add( `${ node.tagName } ${ reference }` );
+		childNodes( node ).forEach( visit );
+	};
+	roots.forEach( visit );
+	return content;
+}
+
+/**
+ * Hides, on this device, an id-less desktop element whose content the device
+ * renders inside an island placed beside it (a list the phone puts in a
+ * collapsible panel). The child walk cannot do this for device documents: it
+ * stops at the first wrapper whose classes differ, and hiding every child it
+ * leaves unmatched would drop content no island replaces. So the island must
+ * carry all of the element's content, and the device's other children of that
+ * parent must not carry it again.
+ */
+function hideIslandCounterparts( indexed: ReturnType< typeof indexResponsiveIdentities >, insertions: readonly { parent: cheerio.Cheerio< Element >; mobileParent: cheerio.Cheerio< Element >; island: Element }[] ): number {
+	const { desktop: { $: $d }, mobile: { ids: mobileIds }, identityOf } = indexed;
+	const placed = new Map< Element, { mobileParent: Element; islands: Set< Element > } >();
+	for ( const { parent, mobileParent, island } of insertions ) {
+		const entry = placed.get( parent.get( 0 )! ) ?? { mobileParent: mobileParent.get( 0 )!, islands: new Set< Element >() };
+		entry.islands.add( island );
+		placed.set( parent.get( 0 )!, entry );
+	}
+	let hidden = 0;
+	for ( const [ parent, { mobileParent, islands } ] of placed ) {
+		const carried = renderedContent( [ ...islands ] );
+		const elsewhere = renderedContent( childNodes( mobileParent ).filter( isElementNode ).filter( child => ! islands.has( child ) ) );
+		for ( const child of childNodes( parent ).filter( isElementNode ) ) {
+			const subtree = [ child, ...$d( child ).find( '*' ).toArray() ];
+			if ( identityOf( child ) || subtree.some( node => placed.has( node ) || mobileIds.has( identityOf( node ) ?? '' ) ) ) continue;
+			const content = [ ...renderedContent( [ child ] ) ];
+			if ( content.length === 0 || content.some( ( [ key, count ] ) => ( carried.get( key ) ?? 0 ) < count ) ) continue;
+			if ( content.every( ( [ key, count ] ) => ( elsewhere.get( key ) ?? 0 ) >= count ) ) continue;
+			$d( child ).addClass( RESPONSIVE_DESKTOP_ONLY_CLASS );
+			hidden++;
+		}
+	}
+	return hidden;
 }
 
 function responsiveClassAliases( $d: cheerio.CheerioAPI, desktopHtml: string, mobileHtml: string, deviceKey: string | undefined ) {
@@ -2040,6 +2093,8 @@ const ID_REFERENCE_ATTRIBUTES = [ 'for', 'aria-labelledby', 'aria-describedby', 
  */
 /** Elements that render no box; neither capture's copy is a device-only island. */
 const UNRENDERED_TAGS = new Set( [ 'script', 'style', 'link', 'meta', 'noscript', 'template' ] );
+/** Elements that are content without any text of their own. */
+const CONTENT_TAGS = new Set( [ 'img', 'svg', 'canvas', 'video', 'audio', 'iframe', 'embed', 'object', 'input', 'select', 'textarea', 'button' ] );
 
 function isUnrenderedElement( element: Element ): boolean {
 	for ( let node: AnyNode | null = element; node; node = node.parent ) {

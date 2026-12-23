@@ -102,7 +102,10 @@ from semantic roles and ownership. Unclassified surfaces have `status: unsupport
 and are not materialized as hidden panels. Partial exploration is evidence, not a
 claim of complete coverage. A menu, dialog or listbox whose trigger was activated but
 opened nothing has `status: partial` and a `reason`, and `component_partial_count`
-includes it. Probe-specific replay evidence belongs to a component
+includes it. A disclosure whose declared trigger is not rendered may carry `control`: the
+visible button proven, by operating it, to toggle the panel (`selector` in the captured
+document, the `panel` id, and `depth`/`path` from that panel). Its states and transitions
+then describe that button. Probe-specific replay evidence belongs to a component
 state, not a second exported trigger inventory.
 
 ### Box-tree evidence of an opened state

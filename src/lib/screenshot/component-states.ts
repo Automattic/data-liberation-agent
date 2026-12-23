@@ -2,6 +2,7 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { snapshotCarousels, exploreCarousel, type Slideshow } from './carousel-components.js';
 import { activateTrigger, captureControlledDisclosure, type CapturedDialogInteraction, type InteractionStatesReport } from './interaction-capture.js';
+import { disclosureControlCandidates, proveDisclosureControl, type DisclosureControl } from './disclosure-control.js';
 import { orElse } from '../failure-class.js';
 
 /** A route's stateful surfaces, not an inventory of individual trigger clicks. */
@@ -9,6 +10,8 @@ export interface CapturedComponent {
 	selector: string;
 	/** Layout in which the trigger rendered and its states were explored. */
 	viewport?: { id?: string; width: number; height: number };
+	/** The visible control proven to toggle the panel when the declared trigger (`selector`) is not rendered. */
+	control?: DisclosureControl;
 	function?: 'slideshow';
 	slideshow?: Slideshow;
 	collection?: import('./collection-capture.js').CollectionEvidence;
@@ -136,6 +139,44 @@ const siblingPanel = ({ selector, panel, before, initial, state, index }: { sele
 	return { panel: panel ?? path(region), html: asPanel(region, state), ...(previous.content.firstElementChild ? { initialHtml: asPanel(previous.content.firstElementChild, initial) } : {}) };
 };
 
+/** Record the open state and its transitions of a closed disclosure driven by `trigger`. */
+async function exploreDisclosure(page: Page, component: CapturedComponent, trigger: string, openTrigger: () => Promise<string>): Promise<void> {
+	try {
+		const { evidence, restored, dismissal } = await captureControlledDisclosure(page, trigger);
+		if (evidence?.dialog) {
+			component.states.push({ id: 'open', html: await openTrigger() + evidence.dialog.html, evidence });
+			component.transitions.push({ from: 'closed', to: 'open', trigger: { selector: trigger, action: 'click' } });
+			if (restored && dismissal) component.transitions.push({ from: 'open', to: 'closed', trigger: dismissal });
+		}
+		if (!evidence || !restored) { component.status = 'partial'; component.reason = !evidence ? 'activation did not reveal a classified state' : 'disclosure dismissal did not restore baseline'; }
+	} catch { component.status = 'partial'; component.reason = 'disclosure exploration failed'; }
+}
+
+/**
+ * Capture a disclosure through its proven visible control. The capture reads
+ * the panel from the trigger's `aria-controls`, so the control carries the
+ * proven relation while it is driven.
+ */
+async function exploreDisclosureControl(page: Page, component: CapturedComponent, { control, closed, open }: NonNullable<Awaited<ReturnType<typeof proveDisclosureControl>>>): Promise<void> {
+	component.control = control;
+	const relate = (panel: string | null) => page.evaluate(({ selector, panel }) => {
+		const element = document.querySelector(selector);
+		if (panel) element?.setAttribute('aria-controls', panel); else element?.removeAttribute('aria-controls');
+	}, { selector: control.selector, panel });
+	try {
+		// Each state's markup is the control followed by its panel.
+		component.states[0].html = await page.evaluate(({ html, closed }) => {
+			const state = document.createElement('template');
+			state.innerHTML = html;
+			state.content.firstElementChild!.outerHTML = closed;
+			return state.innerHTML;
+		}, { html: component.states[0].html, closed });
+		await relate(control.panel);
+		await exploreDisclosure(page, component, control.selector, async () => open);
+	} catch { component.status = 'partial'; component.reason = 'disclosure exploration failed'; }
+	finally { await relate(null).catch(orElse( undefined )); }
+}
+
 /** Exploration owns only component states. It never returns replacement route HTML. */
 export async function exploreComponents(page: Page, baseline: ComponentBaseline, skip?: string, viewports: Array<{ id?: string; width: number; height: number }> = []): Promise<CapturedComponent[]> {
 	await ensurePageHelpers(page);
@@ -160,14 +201,32 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 		// Visibility, unlike click actionability, is a layout fact. Do not spend a
 		// click timeout on a control hidden by this profile's media queries.
 		let rendered = false;
-		for (const viewport of candidates) {
-			if (Date.now() > deadline) break;
+		let standIn: { viewport: typeof candidates[number]; controls: DisclosureControl[] } | undefined;
+		const resize = async (viewport: typeof candidates[number]) => {
 			const size = page.viewportSize();
 			if (size?.width !== viewport.width || size?.height !== viewport.height) await page.setViewportSize({ width: viewport.width, height: viewport.height });
+		};
+		for (const viewport of candidates) {
+			if (Date.now() > deadline) break;
+			await resize(viewport);
 			rendered = await page.evaluate(selector => {
 				return window.__dlaPage.visible(document.querySelector(selector), { visibility: 'include-collapse' });
 			}, controls[0]?.selector ?? component.selector).catch(orElse( false ));
 			if (rendered) { component.viewport = { ...viewport }; break; }
+			if (!standIn && component.kind === 'disclosure' && component.initial === 'closed') {
+				const found = await disclosureControlCandidates(page, component.selector, skip).catch(orElse( [] ));
+				if (found.length) standIn = { viewport, controls: found };
+			}
+		}
+		// Some libraries never display the trigger they declare; a separate button drives the panel.
+		if (!rendered && standIn && Date.now() < deadline) {
+			await resize(standIn.viewport);
+			const proven = await proveDisclosureControl(page, standIn.controls, deadline).catch(orElse( undefined ));
+			if (proven) {
+				component.viewport = { ...standIn.viewport };
+				await exploreDisclosureControl(page, component, proven);
+				continue;
+			}
 		}
 		if (!rendered) {
 			component.status = 'partial';
@@ -180,20 +239,11 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 			continue;
 		}
 		if (component.kind === 'disclosure' && component.initial === 'closed' && await page.locator(component.selector).getAttribute('aria-controls')) {
-			try {
-				const { evidence, restored, dismissal } = await captureControlledDisclosure(page, component.selector);
-				if (evidence?.dialog) {
-					const html = await page.locator(component.selector).evaluate((root, panelHtml) => {
-						const clone = root.cloneNode(true) as Element;
-						clone.setAttribute('aria-expanded', 'true');
-						return clone.outerHTML + panelHtml;
-					}, evidence.dialog.html);
-					component.states.push({ id: 'open', html, evidence });
-					component.transitions.push({ from: 'closed', to: 'open', trigger: { selector: component.selector, action: 'click' } });
-					if (restored && dismissal) component.transitions.push({ from: 'open', to: 'closed', trigger: dismissal });
-				}
-				if (!evidence || !restored) { component.status = 'partial'; component.reason = !evidence ? 'activation did not reveal a classified state' : 'disclosure dismissal did not restore baseline'; }
-			} catch { component.status = 'partial'; component.reason = 'disclosure exploration failed'; }
+			await exploreDisclosure(page, component, component.selector, () => page.locator(component.selector).evaluate(root => {
+				const clone = root.cloneNode(true) as Element;
+				clone.setAttribute('aria-expanded', 'true');
+				return clone.outerHTML;
+			}));
 			continue;
 		}
 		// Legacy caches without slideshow observations retain bounded exploration.
