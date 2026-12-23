@@ -589,6 +589,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		} ),
 		onUnparseableStylesheet,
 		readLinkedStylesheet: readCapturedStylesheet,
+		documentUrl: url,
 	} );
 	if ( assembly.hasMobileDocument && ! deviceAssembly ) {
 		const $ = cheerio.load( assembly.html );

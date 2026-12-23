@@ -109,8 +109,9 @@ async function stylesheetTexts( page: Page ): Promise< string[] | null > {
 	return texts;
 }
 
-type WidthClassAlias = { token: string; alias: string; media: string };
-const CONTRACTS_ATTRIBUTE = 'data-blocks-engine-capture-width-class-contracts';
+export type WidthClassAlias = { token: string; alias: string; media: string };
+/** On `<body>` until `projectViewportClassRules` consumes it: `WidthClassAlias[]` as JSON. */
+export const VIEWPORT_CLASS_CONTRACTS_ATTRIBUTE = 'data-blocks-engine-capture-width-class-contracts';
 
 /**
  * Alternatives of one token belong to different elements, not independent
@@ -336,10 +337,10 @@ function aliasCanMatch( selector: string, { token, alias }: WidthClassAlias, mat
 /** Rewrite the portable document only; never change source rules during learning. */
 export function projectViewportClassRules( html: string, linkedSheet: ( href: string ) => { css: string; url: string } | undefined = () => undefined ): string {
 	const $ = cheerio.load( html );
-	const marked = $( 'body' ).attr( CONTRACTS_ATTRIBUTE );
+	const marked = $( 'body' ).attr( VIEWPORT_CLASS_CONTRACTS_ATTRIBUTE );
 	if ( ! marked ) return html;
 	const aliases: WidthClassAlias[] = JSON.parse( marked );
-	$( 'body' ).removeAttr( CONTRACTS_ATTRIBUTE );
+	$( 'body' ).removeAttr( VIEWPORT_CLASS_CONTRACTS_ATTRIBUTE );
 	const project = ( css: string ) => {
 		let root: postcss.Root;
 		try { root = postcss.parse( css ); } catch { return css; }
@@ -384,7 +385,9 @@ export function projectViewportClassRules( html: string, linkedSheet: ( href: st
 		const link = $( element );
 		const sheet = linkedSheet( link.attr( 'href' ) ?? '' );
 		if ( ! sheet || ! aliases.some( alias => sheet.css.includes( alias.token ) ) ) return;
-		const style = $( '<style>' ).attr( VIEWPORT_CLASS_RULES_ATTRIBUTE, '' ).attr( VIEWPORT_CLASS_SOURCE_ATTRIBUTE, link.attr( 'href' ) ?? '' ).text( project( sheet.css ) );
+		const projected = project( sheet.css );
+		if ( projected === sheet.css ) return;
+		const style = $( '<style>' ).attr( VIEWPORT_CLASS_RULES_ATTRIBUTE, '' ).attr( VIEWPORT_CLASS_SOURCE_ATTRIBUTE, link.attr( 'href' ) ?? '' ).text( projected );
 		const media = link.attr( 'media' );
 		if ( media !== undefined ) style.attr( 'media', media );
 		const resolved = cheerio.load( resolveDocumentReferences( style.toString(), sheet.url, sheet.url ) );
@@ -714,7 +717,7 @@ export async function captureViewportClassStates( page: Page, options: { widths?
 				element.setAttribute( marker, JSON.stringify( [ ...pairs, [ token, alias, base ] ] ) );
 			}
 			document.body.setAttribute( contractsAttribute, JSON.stringify( aliases ) );
-		}, { key: STATE_KEY, aliases, marker: WIDTH_CLASSES_ATTRIBUTE, contractsAttribute: CONTRACTS_ATTRIBUTE } );
+		}, { key: STATE_KEY, aliases, marker: WIDTH_CLASSES_ATTRIBUTE, contractsAttribute: VIEWPORT_CLASS_CONTRACTS_ATTRIBUTE } );
 		const rules = copies.length;
 		return done( { aliased: aliases.length, rules, sampledWidths } );
 	} finally {

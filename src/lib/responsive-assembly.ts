@@ -20,7 +20,7 @@ import type { Root } from 'postcss';
 import { cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './css-scope.js';
 import { FLUID_RULES_STYLE_ATTRIBUTE } from './screenshot/fluid-capture.js';
 import { documentElementTags } from './screenshot/document-integrity.js';
-import { VIEWPORT_CLASS_PREFIX, VIEWPORT_CLASS_RULES_ATTRIBUTE, VIEWPORT_CLASS_SOURCE_ATTRIBUTE } from './screenshot/viewport-class-states.js';
+import { projectViewportClassRules, VIEWPORT_CLASS_PREFIX, VIEWPORT_CLASS_RULES_ATTRIBUTE, VIEWPORT_CLASS_SOURCE_ATTRIBUTE } from './screenshot/viewport-class-states.js';
 import { isElementNode, isYuiRuntimeId } from './html-nodes.js';
 import { CONSENT_OVERLAY_DIALOG_SELECTOR, CONSENT_VENDOR_RE, isConsentOverlayRoot } from './consent-overlay.js';
 import {
@@ -2330,6 +2330,8 @@ export interface ResponsiveAssemblyInput {
 	 * route ships one document when every range reconciles, otherwise all of them.
 	 */
 	portableMiddleHtml?: readonly ResponsiveWidthDocument[];
+	/** The route's URL, which its linked stylesheets resolve against. */
+	documentUrl?: string;
 	readLinkedStylesheet?: LinkedStylesheetReader;
 	/** Told when a mobile stylesheet could not be parsed and was left out of the assembly. */
 	onUnparseableStylesheet?: UnparseableStylesheetSink;
@@ -2362,7 +2364,13 @@ export function assembleResponsiveCapture( input: ResponsiveAssemblyInput ): Res
 	if ( result.assembly.evidence?.outcome === 'dual-structural' ) {
 		const withoutClones = inputWithoutCarouselClones( input );
 		const retried = withoutClones && assemble( withoutClones );
-		if ( retried?.assembly.evidence && retried.assembly.evidence.outcome !== 'dual-structural' ) result = retried;
+		if ( retried?.assembly.evidence && retried.assembly.evidence.outcome !== 'dual-structural' ) {
+			const linkedSheet = ( href: string ) => {
+				const css = input.documentUrl ? input.readLinkedStylesheet?.( href ) : undefined;
+				return css === undefined ? undefined : { css, url: new URL( href, input.documentUrl ).href };
+			};
+			result = { ...retried, assembly: { ...retried.assembly, html: projectViewportClassRules( retried.assembly.html, linkedSheet ) } };
+		}
 	}
 	result.report();
 	return result.assembly;
