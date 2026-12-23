@@ -261,7 +261,13 @@ export function popupComponents(states: CapturedDialogInteraction[], initial: Ca
 	const result = [...initial];
 	for (const state of states) {
 		if (state.kind && state.kind !== 'dialog') continue;
-		if (state.status === 'no-dialog' && !state.dialog) continue;
+		if (state.status === 'no-dialog' && !state.dialog) {
+			// A classified popup whose trigger opened nothing holds only its resting state.
+			const unopened = result.find(component => ['menu', 'dialog', 'listbox'].includes(component.kind) && component.status === 'captured' && !component.transitions.length &&
+				(component.selector === state.trigger.selector || state.trigger.id && component.selector === '#' + state.trigger.id));
+			if (unopened) { unopened.status = 'partial'; unopened.reason = 'the trigger was activated but opened no panel'; }
+			continue;
+		}
 		const role = state.dialog?.role ?? (state.dialog?.tag === 'dialog' || state.trigger.ariaHaspopup === 'dialog' ? 'dialog' : undefined);
 		const known = result.find(component => component.selector === state.trigger.selector || state.trigger.id && component.selector === '#' + state.trigger.id);
 		const kind = role === 'dialog' || role === 'listbox' || role === 'menu' ? role : known?.kind === 'menu' ? 'menu' : 'unsupported';

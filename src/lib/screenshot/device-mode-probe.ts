@@ -53,9 +53,10 @@ export async function probePhoneOnlyChrome(
 			for ( const element of [ root, ...Array.from( root.querySelectorAll( '*' ) ) ] ) {
 				if ( shown( element ) ) element.setAttribute( desktopAttribute, '' );
 				// A matching nested landmark is still owned by the entrypoint probe.
-				else if ( element.hasAttribute( reusedAttribute ) ) continue;
-				// A builder's menu control is a plain element with a pointer cursor.
-				else if ( element.matches( control ) || getComputedStyle( element ).cursor === 'pointer' ) hidden++;
+				// Contents of a reused trigger inherit its pointer cursor.
+				else if ( element.closest( `[${ reusedAttribute }]` ) ) continue;
+				// A builder's menu control is a plain element with a pointer cursor; a link is not one.
+				else if ( element.matches( control ) || ( ! element.closest( 'a[href]' ) && getComputedStyle( element ).cursor === 'pointer' ) ) hidden++;
 			}
 		}
 		return hidden;
@@ -73,7 +74,7 @@ export async function probePhoneOnlyChrome(
 		await page.setViewportSize( phone );
 		await settle();
 		await restoreTopScrollState( page );
-		const report = await captureTriggeredDialogs( page, url, { launcherSkip: OUTSIDE_CHROME, skip: `[${ DESKTOP_CONTROL_ATTRIBUTE }],[${ CHROME_REUSED_ATTRIBUTE }]` } );
+		const report = await captureTriggeredDialogs( page, url, { launcherSkip: OUTSIDE_CHROME, skip: `[${ DESKTOP_CONTROL_ATTRIBUTE }],[${ CHROME_REUSED_ATTRIBUTE }]`, retryUnopened: true } );
 		const marker = new RegExp( `\\s(?:${ marks.join( '|' ) })(?:="")?`, 'g' );
 		return canonicalizeInteractionReport( report, html => html.replace( marker, '' ) ).states;
 	} finally {

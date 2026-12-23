@@ -26,6 +26,7 @@ import { sweepSourceCleanup } from '../source-cleanup.js';
 import { rootClasses, rootClassDelta, rootClassesRestored, type CapturedRootClassState } from './root-class-state.js';
 import { rememberDropdownAncestors, observeDropdownAncestors, verifyDropdownRestoration, type CapturedDropdownAncestorState } from './dropdown-ancestor-state.js';
 import { orElse } from '../failure-class.js';
+import { declaresPopup } from './chrome-reuse-decisions.js';
 import { captureDialogSurface, collectDialogSurfaceFacts, createDialogSurfaceProbe } from './dialog-surface-facts.js';
 import { chooseDialogSurface, dialogDescriptor, slidIntoView } from './dialog-surface-decisions.js';
 import { INTERACTION_STATES_SCHEMA, LEGACY_INTERACTION_STATES_SCHEMA } from '../diagnostics/schemas.js';
@@ -649,12 +650,14 @@ async function watchUpload( page: Page, trigger: TriggerDescriptor ) {
 /**
  * Probe the page's popup triggers. Each completed outcome is appended to
  * `options.states` as soon as it is recorded, so a caller whose probe budget
- * expires mid-probe keeps the outcomes already observed.
+ * expires mid-probe keeps the outcomes already observed. With `retryUnopened`,
+ * a control that declares a popup but opened nothing is activated once more: on
+ * a busy page the first click can outrun the source's handlers or the wait.
  */
 export async function captureTriggeredDialogs(
 	page: Page,
 	sourceUrl: string,
-	options: { skip?: string; launcherSkip?: string; navigationSkip?: string; states?: CapturedDialogInteraction[] } = {}
+	options: { skip?: string; launcherSkip?: string; navigationSkip?: string; states?: CapturedDialogInteraction[]; retryUnopened?: boolean } = {}
 ): Promise< InteractionStatesReport > {
 	await ensurePageHelpers(page);
 	const viewport = page.viewportSize() ?? { width: 0, height: 0 };
@@ -1059,6 +1062,10 @@ export async function captureTriggeredDialogs(
 		for ( const trigger of triggers ) {
 			if ( ! trigger.menuTriggerSelector ) {
 				await probeTrigger( trigger );
+				if ( options.retryUnopened && declaresPopup( trigger ) && states.at( -1 )?.status === 'no-dialog' ) {
+					states.pop();
+					await probeTrigger( trigger );
+				}
 				continue;
 			}
 			const parent = states.at( -1 );
