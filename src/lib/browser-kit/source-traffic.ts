@@ -248,7 +248,7 @@ export async function continueSourceRoute(route: Route, context: BrowserContext,
   try {
     await governor.admitSourceRequest();
     pacingStartedAt = Date.now();
-    await governor.pace(abort.signal);
+    await governor.pace(abort.signal, isTopLevelNavigation(request));
   } finally {
     context.off('close', close);
     heldRequests.delete(request);
