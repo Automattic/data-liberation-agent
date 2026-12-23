@@ -108,6 +108,12 @@ document, the `panel` id, and `depth`/`path` from that panel). Its states and tr
 then describe that button. Probe-specific replay evidence belongs to a component
 state, not a second exported trigger inventory.
 
+Links in the report's markup (`html`, and fields such as `activeHtml`) resolve as the
+exported page's do: a captured route is its local address, an uncaptured or external
+address stays the source's. `htmlBytes` and box-tree evidence describe that shipped
+markup. Selectors, `sourceUrl` and navigation `url` fields keep source values. An image
+that only a non-gallery panel names is not downloaded, so its source address remains.
+
 ### Box-tree evidence of an opened state
 
 When an interaction opens a panel (dialog, menu, disclosure, or a dialog already
