@@ -15,6 +15,13 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.56.2] - 2026-12-23
+
+### Fixed
+- keep a footer landmark's empty boxes on pages without a box tree
+- keep matching fields and labels together
+- keep src on images pinned for the full-page raster
+
 ## [0.56.1] - 2026-12-23
 
 ### Fixed
