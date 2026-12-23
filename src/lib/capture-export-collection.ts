@@ -418,7 +418,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 	}
 	for ( const profile of Object.values( entry.profiles ?? {} ) ) {
 		for ( const diagnostic of profile.diagnostics ?? [] ) {
-			if ( diagnostic.code === 'device_document_incomplete' || diagnostic.code === 'source_mobile_redirect' || diagnostic.code === 'box_tree_unproven' ) result.diagnostics.push( { ...diagnostic, url } );
+			if ( diagnostic.code === 'device_document_incomplete' || diagnostic.code === 'source_mobile_redirect' || diagnostic.code === 'box_tree_unproven' || diagnostic.code === 'fluid_geometry_unproven' ) result.diagnostics.push( { ...diagnostic, url } );
 		}
 	}
 	const acquiredDesktopHtml = readFileSync(capturedHtmlPath, 'utf8');

@@ -226,6 +226,8 @@ export type CaptureCode =
 	| 'root_class_source_probe_unproven'
 	/** The viewport class sweep stopped at its probe or time budget. */
 	| 'viewport_class_sweep_budget_exhausted'
+	/** Script-written geometry was not learned, or not proven at some widths. */
+	| 'fluid_geometry_unproven'
 	/** Native view timelines could not be proven (block loss). */
 	| 'native_timeline_unproven'
 	/** A device document was incomplete and was recovered or recaptured. */

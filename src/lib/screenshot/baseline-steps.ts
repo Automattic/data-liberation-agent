@@ -568,6 +568,11 @@ export function baselineSteps(
 						byKind: learned.byKind,
 						sampledWidths: learned.sampledWidths,
 					};
+					const unproven = [
+						learned.lostWidths ? `no measurement at ${ learned.lostWidths.join( ', ' ) }px after a retry` : '',
+						learned.unstableWidths ? `readings at ${ learned.unstableWidths.join( ', ' ) }px could not be confirmed by a second visit` : '',
+					].filter( Boolean ).join( '; ' );
+					if ( unproven ) args.diagnostics?.push( { code: 'fluid_geometry_unproven', reason: `${ documentId }: ${ unproven }; responsive geometry there follows the neighbouring widths` } );
 				} catch ( error ) {
 					// Evidence-producing diagnostic stays in-step.
 					// Never fail a capture over the optimization: a frozen copy still
@@ -576,6 +581,7 @@ export function baselineSteps(
 						applied: 0, unmodelled: 0, breakpoints: [], canvasFloor: null, byKind: {},
 						diagnostic: `fluid learning failed: ${ error instanceof Error ? error.message : String( error ) }`,
 					};
+					args.diagnostics?.push( { code: 'fluid_geometry_unproven', reason: `${ documentId }: ${ entry[isDesktop ? 'fluid' : 'fluidMobile']!.diagnostic }; script-written geometry stays at the capture width` } );
 				}
 				// Whether this document shared another route's sweep (see FluidSeriesMemo).
 				process.stderr.write( `${ fluidSweepLogLine( url, documentId, sweep ) }\n` );
