@@ -15,6 +15,17 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.54.5] - 2026-12-23
+
+### Changed
+- freeze reference views only at widths each device can show
+- Read text around a hidden line break as one run
+
+### Fixed
+- sweep a body that scrolls instead of the document
+- rest a paged slider on a whole slide at every width
+- do not capture cancelled sort links or identical query variants as routes
+
 ## [0.54.4] - 2026-12-23
 
 ### Changed
