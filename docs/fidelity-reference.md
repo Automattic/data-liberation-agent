@@ -20,6 +20,13 @@ Inline observation gets at most a quarter of the current profile's share of the
 remaining route time, capped at 60 seconds. When that budget runs out, capture
 closes the reference sessions, keeps finished cells, and records unfinished cells
 as not ready (`reference observation exceeded its budget`) before continuing.
+
+A busy machine can fail a healthy page this way, or with `evaluate timeout`, a
+navigation timeout or `source document did not settle`. After the last route,
+capture observes those cells once more, one at a time, for at most two minutes
+per route profile and within the capture's time budget. Ready cells are kept. A
+cell that fails again stays not ready with the reason the last attempt gave.
+Other reasons, such as a source runtime error, are not observed again.
 In sandboxes with a memory limit of 4 GiB or less, inline observation closes
 one reference width's browser context before starting the next width of that
 profile. All declared widths still share the same observation budget.

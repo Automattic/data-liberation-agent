@@ -1,12 +1,13 @@
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import type { Page } from 'playwright';
 import { findAdapter } from '../../adapters/index.js';
 import { launchChromium } from '../browser-kit/browser-kit.js';
 import { installProbeIntrinsics } from '../browser-kit/probe-intrinsics.js';
 import { SOURCE_CONTEXT_POLICY } from '../browser-kit/source-identity.js';
 import { installSourceDocumentLoader } from '../source-navigation.js';
 import { recordSourceMotion } from '../screenshot/motion-hold.js';
-import { createReferenceCollector, readReferenceArtifact, type ReferenceHandoff } from './reference.js';
+import { createReferenceCollector, readReferenceArtifact, type ReferenceHandoff, type ReferenceJob } from './reference.js';
 import { IntegrityError } from '../failure-class.js';
 import { runWithTrustedOrigins } from '../media-fetch/safe-fetch.js';
 import { REFERENCE_STAGE_SCHEMA } from '../diagnostics/schemas.js';
@@ -37,31 +38,38 @@ async function runStage( directory: string, state: ReferenceHandoff, dependencie
 			await hooks?.initScript?.( page );
 		},
 	} );
+	// Aliased or withdrawn after capture observed it: no declared cell remains.
+	const jobs = state.jobs.filter( job => state.cells.some( cell => cell.sourceUrl === job.url && cell.profile === job.device ) );
+	await replayReferenceJobs( jobs, async ( page, job ) => {
+		await collector.observe( page, job.url, job.device, job.errors, job.browserProfile, job.profile, job.boundary );
+		collector.checkpoint();
+	} );
+	const ready = state.cells.every( cell => state.entries.some( entry => entry.sourceUrl === cell.sourceUrl && entry.profile === cell.profile && entry.viewport === cell.viewport && entry.readiness.ready ) );
+	const receiptPath = join( directory, state.receipt.path );
+	const receipt = JSON.parse( readFileSync( receiptPath, 'utf8' ) );
+	receipt.reference = { status: ready ? 'complete' : 'pending' };
+	writeFileSync( receiptPath, `${ JSON.stringify( receipt, null, 2 ) }\n` );
+	const path = collector.finalize( receiptPath );
+	const completed = JSON.parse( readFileSync( statePath, 'utf8' ) ) as ReferenceHandoff;
+	completed.status = ready ? 'complete' : 'pending';
+	completed.receipt = { path: state.receipt.path, sha256: ( await import( './reference.js' ) ).digest( readFileSync( receiptPath ) ) };
+	writeFileSync( `${ statePath }.tmp`, `${ JSON.stringify( completed, null, 2 ) }\n` );
+	renameSync( `${ statePath }.tmp`, statePath );
+	return { status: completed.status, path };
+}
+
+/** Run each job against a fresh page that carries the moment capture serialized, one at a time. */
+export async function replayReferenceJobs( jobs: readonly ReferenceJob[], observe: ( page: Page, job: ReferenceJob ) => Promise<void> ): Promise<void> {
 	const browser = await launchChromium();
 	try {
-		for ( const job of state.jobs ) {
-			// Aliased or withdrawn after capture observed it: no declared cell remains.
-			if ( ! state.cells.some( cell => cell.sourceUrl === job.url && cell.profile === job.device ) ) continue;
+		for ( const job of jobs ) {
 			const context = await browser.newContext( SOURCE_CONTEXT_POLICY );
 			try {
 				await installProbeIntrinsics( context );
 				const page = await context.newPage();
 				if ( job.motion ) recordSourceMotion( page, job.motion );
-				await collector.observe( page, job.url, job.device, job.errors, job.browserProfile, job.profile, job.boundary );
-				collector.checkpoint();
+				await observe( page, job );
 			} finally { await context.close(); }
 		}
-		const ready = state.cells.every( cell => state.entries.some( entry => entry.sourceUrl === cell.sourceUrl && entry.profile === cell.profile && entry.viewport === cell.viewport && entry.readiness.ready ) );
-		const receiptPath = join( directory, state.receipt.path );
-		const receipt = JSON.parse( readFileSync( receiptPath, 'utf8' ) );
-		receipt.reference = { status: ready ? 'complete' : 'pending' };
-		writeFileSync( receiptPath, `${ JSON.stringify( receipt, null, 2 ) }\n` );
-		const path = collector.finalize( receiptPath );
-		const completed = JSON.parse( readFileSync( statePath, 'utf8' ) ) as ReferenceHandoff;
-		completed.status = ready ? 'complete' : 'pending';
-		completed.receipt = { path: state.receipt.path, sha256: ( await import( './reference.js' ) ).digest( readFileSync( receiptPath ) ) };
-		writeFileSync( `${ statePath }.tmp`, `${ JSON.stringify( completed, null, 2 ) }\n` );
-		renameSync( `${ statePath }.tmp`, statePath );
-		return { status: completed.status, path };
 	} finally { await browser.close(); }
 }
