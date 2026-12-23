@@ -99,7 +99,9 @@ Each route's `components` array groups a surface's `initial` state, bounded obse
 selector). Tabs, disclosures, dialogs, listboxes, carousels and menus are classified
 from semantic roles and ownership. Unclassified surfaces have `status: unsupported`
 and are not materialized as hidden panels. Partial exploration is evidence, not a
-claim of complete coverage. Probe-specific replay evidence belongs to a component
+claim of complete coverage. A menu, dialog or listbox whose trigger was activated but
+opened nothing has `status: partial` and a `reason`, and `component_partial_count`
+includes it. Probe-specific replay evidence belongs to a component
 state, not a second exported trigger inventory.
 
 The settled, cleaned route document is snapshotted before component exploration.
