@@ -15,6 +15,13 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.58.2] - 2026-12-23
+
+### Fixed
+- refuse directories that are not a liberated copy
+- observe a reference cell again when an image request stalled
+- observe the saved document at widths where the live page rearranges itself
+
 ## [0.58.1] - 2026-12-23
 
 ### Fixed
