@@ -370,6 +370,32 @@ export function customPropertyRegimes( samples: readonly GeometrySample[] ): { s
 	return { segments, unmodelled };
 }
 
+/**
+ * Regimes of a width that is a share of its parent on one stretch of widths,
+ * for one no single relationship describes at every width.
+ *
+ * The percentage observed at the widest sample governs only the run of samples
+ * it reproduces, so the width keeps following its parent between them; the
+ * narrower samples follow the viewport regimes they were observed in. Null when
+ * the run is too short, or its parent too constant, to show a percentage.
+ */
+export function containerRegimes( samples: readonly GeometrySample[] ): { percentage: string; segments: FluidModelSegment[] } | null {
+	const ordered = [ ...samples ].sort( ( a, b ) => a.viewport - b.viewport );
+	const widest = ordered.at( -1 );
+	if ( ! widest?.container ) return null;
+	const ratio = widest.value / widest.container;
+	let start = ordered.length;
+	while ( start > 0 && Math.abs( ratio * ( ordered[ start - 1 ]!.container ?? Number.NaN ) - ordered[ start - 1 ]!.value ) <= CONTAINER_VERIFY_TOLERANCE_PX ) start--;
+	const model = learnFluidModel( ordered.slice( start ) );
+	if ( start === 0 || model.kind !== 'container' ) return null;
+	const minWidth = ordered[ start ]!.viewport;
+	const narrower = customPropertyRegimes( ordered.slice( 0, start ).map( ( { viewport, value } ) => ( { viewport, value } ) ) ).segments;
+	return { percentage: model.css, segments: [
+		...narrower.map( segment => ( { ...segment, maxWidth: segment.maxWidth ?? minWidth - 1 } ) ),
+		{ model, minWidth, maxWidth: null },
+	] };
+}
+
 /** Ids whose position is not `relative`: their relative offsets are never learned. */
 export function nonRelativeIds( positions: readonly FluidPositionFacts[] ): string[] {
 	return positions.filter( fact => fact.position !== 'relative' ).map( fact => fact.id );
@@ -438,6 +464,11 @@ export interface FluidLearnedDeclaration {
 	sampledCss: string | null;
 	/** Whole-range model kind, used when capture-width validation rejects it. */
 	kind?: FluidModel['kind'];
+	/**
+	 * Rules that keep a percentage on the only widths it describes. They replace
+	 * `segmentedCss` when the percentage reproduces the capture width.
+	 */
+	regime?: { percentage: string; css: string };
 }
 
 /** Everything the sweep observed that declaration learning reads. */
@@ -699,6 +730,25 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 			} );
 			continue;
 		}
+		// The widest stretch's fit says nothing about the samples it was not fitted
+		// to. A width that fills its parent there but not below follows its own
+		// samples instead, like a height or a positioned width does.
+		const held = property === 'width' && wholeRangeModel.kind === 'breakpoint'
+			? learnSegmentedFluidModel( samples.map( ( { viewport, value } ) => ( { viewport, value } ) ), { holdUnfitted: true, holdNarrowForBoundedAffine: true } )
+			: null;
+		if ( held !== null ) {
+			byKind[ model.kind ] = Math.max( 0, ( byKind[ model.kind ] ?? 0 ) - 1 );
+			byKind.segmented = ( byKind.segmented ?? 0 ) + 1;
+			for ( const segment of held.segments ) if ( segment.minWidth !== null ) breakpoints.add( segment.minWidth );
+			const selector = `[${ SEGMENT_ATTRIBUTE }="${ id }"]`;
+			const regimes = containerRegimes( samples );
+			learned.push( {
+				id, property, css: '', fallbackCss: null, containerRelative: false, sampledCss: null,
+				segmentedCss: segmentedCss( selector, property, held.segments ),
+				...( regimes ? { regime: { percentage: regimes.percentage, css: segmentedCss( selector, property, regimes.segments ) } } : {} ),
+			} );
+			continue;
+		}
 		if ( model.kind === 'breakpoint' || ( property === 'min-height' && samples.some( sample => ! Number.isFinite( sample.value ) ) ) ) {
 			// Leaving the frozen value is the honest outcome: a wrong formula
 			// would be worse than an admittedly fixed one.
@@ -716,9 +766,10 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 		if ( model.kind === 'container' ) {
 			const viewportSamples = samples.map( ( sample ) => ( { viewport: sample.viewport, value: sample.value } ) );
 			// A height fallback is applied eagerly to keep runtime-owned parents
-			// definite. It must fit every width, not just the widest regime:
-			// otherwise it replaces a correct container fit with desktop-only vw.
-			const viewportOnly = property === 'height'
+			// definite, and a width fallback is verified at the capture width only.
+			// Either must fit every width, not just the widest regime: otherwise it
+			// replaces a correct container fit with desktop-only vw.
+			const viewportOnly = property === 'height' || property === 'width'
 				? learnFluidModel( viewportSamples )
 				: learnWidestFluidModel( viewportSamples );
 			const varying = Math.max( ...viewportSamples.map( ( sample ) => sample.value ) ) -
@@ -766,11 +817,13 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 
 /**
  * Adopt what capture-width verification kept: the inline value each entry now
- * carries, and the sampled-size rules that replaced a collapsing percentage.
+ * carries, the sampled-size rules that replaced a collapsing percentage, and
+ * the regimes whose percentage holds at the capture width.
  */
 export function adoptVerifiedDeclarations( learned: FluidLearnedDeclaration[], facts: FluidVerificationFacts ): void {
 	for ( const [ index, css ] of facts.appliedCss.entries() ) learned[ index ]!.css = css;
 	for ( const index of facts.sampled ) learned[ index ]!.segmentedCss = learned[ index ]!.sampledCss;
+	for ( const index of facts.regimes ) learned[ index ]!.segmentedCss = learned[ index ]!.regime!.css;
 }
 
 /** Media-scoped rules the capture-owned stylesheet carries, in learned order. */
