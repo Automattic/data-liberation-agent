@@ -269,8 +269,8 @@ addEventListener('scroll', update, { passive: true }); update();
 			for ( const score of report.scores ) {
 				expect( score.failures ).toEqual( [] );
 				expect( score.source.entranceLosses ).toEqual( [] );
-				expect( score.source.textChars ).toBe( 'Entered content'.length );
-				expect( score.liberated.textChars ).toBe( 'Entered content'.length );
+				expect( score.source.textChars ).toBe( 'Enteredcontent'.length );
+				expect( score.liberated.textChars ).toBe( 'Enteredcontent'.length );
 			}
 
 			// Simulate an older frozen capture that retained the loss but never

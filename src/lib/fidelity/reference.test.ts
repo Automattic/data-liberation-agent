@@ -18,6 +18,9 @@ import { squareFont } from './font-fixture.js';
 import { attributedPixelRegionFailures } from './evidence.js';
 import { WORDPRESS_BLOCK_LABEL } from '../../adapters/wordpress-origin/index.js';
 
+/** Whitespace paints nothing, so a page's text is measured by its glyphs. */
+const glyphs = ( text: string ) => text.replace( /\s+/g, '' ).length;
+
 describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'capture-session reference replay', () => {
 
 	// One page, no capture pipeline (~1s): tile ownership and stable descriptors.
@@ -561,7 +564,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( manifest.scope.cells ).toHaveLength( 4 );
 			expect( successes.map( entry => entry.viewport ) ).toEqual( [ 768, 1440 ] );
 			for ( const entry of successes ) {
-				expect( readFrozenObservation( directory, entry ).observation.textChars ).toBe( 'Neutral reference lifetime'.length );
+				expect( readFrozenObservation( directory, entry ).observation.textChars ).toBe( glyphs( 'Neutral reference lifetime' ) );
 				expect( readReferenceArtifact( directory, entry.document! ).toString() ).toContain( 'Neutral reference lifetime' );
 			}
 			for ( const entry of failures ) {
@@ -672,7 +675,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			const text = 'Painted editorial text survives a boxless wrapper.';
 			await page.setContent( `<div style="display:contents;overflow:hidden"><h1>${ text }</h1></div>` );
 			const painted = await observePage( page, 'about:blank', 390, 0, null, undefined, undefined, true, true );
-			expect( painted.textChars ).toBe( text.length );
+			expect( painted.textChars ).toBe( glyphs( text ) );
 			await page.setContent( `<div style="position:relative;width:100px;height:100px;overflow:hidden"><div style="display:contents;overflow:hidden"><p style="position:absolute;left:200px;width:200px">${ text }</p></div></div>` );
 			const clipped = await observePage( page, 'about:blank', 390, 0, null, undefined, undefined, true, true );
 			expect( clipped.textChars ).toBe( 0 );
@@ -1123,7 +1126,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			await page.setContent('<button aria-expanded="false" aria-controls="answer">Neutral baseline question</button><div id="answer" hidden>Only visible after activation</div><script>const button=document.querySelector("button");button.onclick=()=>{const open=button.getAttribute("aria-expanded")==="false";button.setAttribute("aria-expanded",String(open));document.getElementById("answer").hidden=!open;};</script>');
 			const observation = await observePage(page, 'http://fixture.invalid/', 390, 0, null, undefined, undefined, true);
 			expect(await page.locator('button').getAttribute('aria-expanded')).toBe('false');
-			expect(observation.textChars).toBe('Neutral baseline question'.length);
+			expect(observation.textChars).toBe(glyphs( 'Neutral baseline question' ));
 		}
 	}, 30_000);
 	it( 'counts painted labels without a zero-font decorative glyph, retaining visible plus signs', async ({ newPage }) => {
@@ -1131,7 +1134,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		try {
 			await page.setContent('<p>Visible + sum</p><button>Neutral + question<span aria-hidden="true" style="font-size:0;display:inline-block;width:18px;height:18px;background:blue">+</span></button>');
 			const observation = await observePage(page, 'http://fixture.invalid/', 390, 0, null, undefined, undefined, true);
-			expect(observation.textChars).toBe('Visible + sum Neutral + question'.length);
+			expect(observation.textChars).toBe(glyphs( 'Visible + sum Neutral + question' ));
 		} finally { await Promise.resolve(); }
 	}, 30_000);
 	it( 'freezes a mutating neutral source, attributes geometry to each stage, and refuses incomplete evidence', async ({ serve }) => {
@@ -1346,22 +1349,22 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 				<div class="track"><div class="inactive"><p>${ quote }</p><p>${ attribution }</p></div></div>` );
 			const candidate = await observePage( page, 'about:blank', 390, 0, null, undefined, undefined, true, true );
 			expect( source.textChars ).toBe( candidate.textChars );
-			expect( source.textChars ).toBe( 'Shared visible label Shared visible label Lower-page editorial content'.length );
+			expect( source.textChars ).toBe( glyphs( 'Shared visible label Shared visible label Lower-page editorial content' ) );
 			expect( quote.length + 1 + attribution.length ).toBe( 249 );
 			expect( await page.locator( '.inactive' ).textContent() ).toContain( quote );
 			await page.setContent( `<style>.track{width:240px;height:80px;overflow:hidden}.partial{transform:translateX(150px)}</style>${ shared }
 				<div class="track"><div class="partial"><p>${ quote }</p><p>${ attribution }</p></div></div>` );
 			const partial = await observePage( page, 'about:blank', 390, 0, null, undefined, undefined, true, true );
-			expect( partial.textChars ).toBe( 'Shared visible label Shared visible label Lower-page editorial content'.length + quote.length + 1 );
+			expect( partial.textChars ).toBe( glyphs( 'Shared visible label Shared visible label Lower-page editorial content' + quote ) );
 			const repeated = 'Repeated article sentence';
 			await page.setContent( `<style>.clip{width:200px;height:60px;overflow:hidden}.offstage{transform:translateX(300px)}article{width:200px;height:50px;overflow:auto}</style>
 				<p>${ repeated }</p><div class="clip"><p class="offstage">${ repeated }</p></div>` );
 			const repeatedText = await observePage( page, 'about:blank', 390, 0, null, undefined, undefined, true, true );
-			expect( repeatedText.textChars ).toBe( repeated.length );
+			expect( repeatedText.textChars ).toBe( glyphs( repeated ) );
 			const scrollCopy = 'Scrollable editorial text remains part of the article below its visible scrollport.';
 			await page.setContent( `<style>article{width:220px;height:40px;overflow-x:hidden;overflow-y:auto}p{margin:0}</style><article><p>Article introduction.</p><p style="margin-top:90px">${ scrollCopy }</p></article>` );
 			const scrollText = await observePage( page, 'about:blank', 390, 0, null, undefined, undefined, true, true );
-			expect( scrollText.textChars ).toBe( 'Article introduction.'.length + 1 + scrollCopy.length );
+			expect( scrollText.textChars ).toBe( glyphs( 'Article introduction.' + scrollCopy ) );
 		}
 	}, 30_000 );
 
@@ -1419,7 +1422,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 				const document = readReferenceArtifact( directory, entry.document! ).toString();
 				expect( prompt( document ) ).toBe( 'modal hidden' );
 				expect( document ).not.toContain( 'data-blocks-engine-capture' );
-				expect( readFrozenObservation( directory, entry ).observation.textChars ).toBe( 'Site Body copy.'.length );
+				expect( readFrozenObservation( directory, entry ).observation.textChars ).toBe( glyphs( 'Site Body copy.' ) );
 				// No dimming backdrop over the page in either frozen screenshot.
 				for ( const artifact of [ entry.screenshot!, entry.fullPageScreenshot! ] ) {
 					const png = PNG.sync.read( readReferenceArtifact( directory, artifact ) );
