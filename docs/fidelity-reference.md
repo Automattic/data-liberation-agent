@@ -60,6 +60,13 @@ a re-run keeps ready cells and retries the rest. It never rediscovers routes or
 picks a new moment. Unlike in-capture cells, a deferred cell cannot feed
 viewport-entrance startup poses back into the already-exported site.
 
+Each profile's observation, inline or deferred, prints one `[timing] reference-views`
+line on stderr. Every view (width) carries `ready`, its duration `ms`, the `steps`
+that add up to it over all its attempts, its `waits` (`count`, `ms`, and how many
+ended at their `deadline`), and one reason per entry in `retries`. A view that
+fails or runs out of budget reports the steps it reached. The line is log output
+only; no timing is written to a reference file.
+
 Responsive image renditions do not depend on the reference. On a route that
 ships one document, export retains image renditions the source runtime selected
 at the other widths capture's viewport-class and fluid sweeps visited (and, when
