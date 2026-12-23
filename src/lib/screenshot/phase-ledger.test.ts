@@ -50,4 +50,36 @@ describe( 'createPhaseLedger', () => {
 			'scroll-restore': { count: 1, ms: 210, deadline: 0 },
 		} );
 	} );
+
+	it( 'tiles a phase with its parts across re-entries, with unnamed time as other', () => {
+		let now = 0;
+		const ledger = createPhaseLedger( () => now );
+		ledger.part( 'before any phase' );
+		ledger.enter( 'clean' ); now = 5;
+		ledger.part( 'sweep' ); now = 25;
+		ledger.part( 'overlays' ); now = 30;
+		ledger.part( 'sweep' ); now = 40;
+		ledger.enter( 'measure' ); now = 90;
+		ledger.enter( 'clean' ); ledger.part( 'overlays' ); now = 100;
+		expect( ledger.finish() ).toEqual( [ { phase: 'clean', ms: 50, count: 2 }, { phase: 'measure', ms: 50 } ] );
+		expect( ledger.parts() ).toEqual( { clean: { sweep: 30, overlays: 15, other: 5 } } );
+	} );
+
+	it( 'sums what held each wait, keeps the longest, and leaves the readiness tallies alone', () => {
+		const ledger = createPhaseLedger( () => 0 );
+		const request = ( url: string, ms: number, limiterMs?: number ) => ( { method: 'GET', type: 'fetch', url, ms, pending: true, ...( limiterMs ? { limiterMs } : {} ) } );
+		ledger.wait( 'network-quiet', { reason: 'deadline', ms: 5000, held: [ request( '/a', 5000 ), request( '/b', 400 ), request( '/c', 300 ) ] } );
+		ledger.wait( 'network-quiet', { reason: 'quiet', ms: 900, held: [ request( '/b', 700, 200 ) ] } );
+		ledger.wait( 'network-quiet', { reason: 'quiet', ms: 900, held: [ request( '/d', 10 ) ] } );
+		ledger.wait( 'stable', { reason: 'quiet', ms: 500 } );
+		expect( ledger.held() ).toEqual( { 'network-quiet': [
+			{ method: 'GET', type: 'fetch', url: '/a', count: 1, ms: 5000, deadline: 1 },
+			{ method: 'GET', type: 'fetch', url: '/b', count: 2, ms: 1100, deadline: 1, limiterMs: 200 },
+			{ method: 'GET', type: 'fetch', url: '/c', count: 1, ms: 300, deadline: 1 },
+		] } );
+		expect( ledger.readiness() ).toEqual( {
+			'network-quiet': { count: 3, ms: 6800, deadline: 1 },
+			stable: { count: 1, ms: 500, deadline: 0 },
+		} );
+	} );
 } );

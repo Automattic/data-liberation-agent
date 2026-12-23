@@ -25,6 +25,7 @@ import { startStaticServer } from '../static-server.js';
 import {
 	dismissOverlays,
 	settleDocument,
+	reportReadinessPart,
 	triggerLazyLoad,
 	lazyLoadScrollPose,
 	restoreTopScrollState,
@@ -423,6 +424,7 @@ export async function observePage(
 		// while a source still mutating keeps the full budget.
 		if ( settleMs > 0 ) await settleDocument( page, 'observation', { quietMs: OBSERVATION_QUIET_MS, timeoutMs: settleMs, animations: true } );
 		if (cleanup) {
+			reportReadinessPart( page, 'source-cleanup' );
 			const report = await applySourceCleanup(page, cleanup);
 			if (localOrigin && report.removed) throw new Error('Liberated artifact retains advertising or source attribution');
 		}
@@ -434,13 +436,16 @@ export async function observePage(
 		// disappears is only what capture had already decided is not page
 		// content — a section the copy actually lost is neither fixed nor
 		// sticky, is never a dismissal target, and still fails.
+		reportReadinessPart( page, 'overlays' );
 		const dismissedOverlays = await dismissOverlays( page, { kinds: COMPARED_OVERLAY_KINDS } );
 		// Baseline capture already completed its lazy-load sweep. Repeating it
 		// while collecting frozen evidence can relatch scroll-driven page state;
 		// candidate baseline observation likewise preserves the visitor's pose.
 		// Drift observations keep the controlled sweep for lazy content/motion.
 		const sweepInterruption = skipScrollProbe ? null : await triggerLazyLoad( page, false, { expandContent: !captureSession } );
+		if ( measurement.visitCssEntrances ) reportReadinessPart( page, 'entrances' );
 		if ( measurement.visitCssEntrances && await visitPendingCssEntrances( page, measurement.visitCssEntrances === 'replay' ) ) await restoreTopScrollState( page );
+		reportReadinessPart( page, 'overlays' );
 		dismissedOverlays.push( ...( await dismissOverlays( page, { kinds: COMPARED_OVERLAY_KINDS } ) ) );
 		// Capture serializes runtime emoji replacements as text. Measure the same
 		// canonical DOM here or a faithful emoji runtime loses textChars and

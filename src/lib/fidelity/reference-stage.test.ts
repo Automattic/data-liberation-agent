@@ -52,7 +52,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 	mkdirSync( directory );
 	const { origin } = await serve( ( request, response ) => {
 		if ( request.url === '/site.css' ) { response.writeHead( 200, { 'content-type': 'text/css', 'cache-control': 'no-store' } ).end( 'h1{font-size:48px}' ); return; }
-		response.writeHead( 200, { 'content-type': 'text/html' } ).end( '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/site.css"><h1>Timed route</h1>' );
+		response.writeHead( 200, { 'content-type': 'text/html' } ).end( '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/site.css"><h1>Timed route</h1><div style="height:1800px">Scrollable body</div>' );
 	} );
 	const url = `${ origin }/`;
 	const runStage = async ( target: string ) => {
@@ -96,6 +96,17 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 			expect( view.ms ).toBeLessThanOrEqual( wallMs );
 			expect( view.waits.stable ).toEqual( { count: expect.any( Number ), ms: expect.any( Number ), deadline: 0 } );
 		}
+		const cleanParts = [ 'scroll-classes', 'source-cleanup', 'overlays', 'sweep', 'sweep-images', 'render-quiet', 'app-widgets', 'late-images', 'scroll-restore', 'entrances' ].sort();
+		for ( const view of lines[ 0 ].views ) {
+			expect( Object.keys( view.parts ) ).toEqual( [ 'clean' ] );
+			const { other = 0, ...parts } = view.parts.clean as Record<string, number>;
+			expect( Object.keys( parts ).sort() ).toEqual( cleanParts );
+			expect( other ).toBeLessThan( 50 );
+			expect( Object.values( parts ).reduce( ( total, ms ) => total + ms, other ) ).toBe( view.steps.clean );
+			expect( view.waits[ 'render-quiet' ] ).toMatchObject( { deadline: 0 } );
+		}
+		// The page's own stylesheet is the last request that kept the first wait open.
+		expect( ready.waits[ 'network-quiet' ].held ).toEqual( [ expect.objectContaining( { method: 'GET', type: 'stylesheet', url: `${ origin }/site.css`, count: 1, deadline: 0 } ) ] );
 		const complete = [ 'context', 'navigate', 'stylesheets', 'stable', 'clean', 'prepare', 'images', 'fonts', 'measure', 'settle', 'motion', 'document', 'screenshot', 'entrances', 'full-page-screenshot', 'close', 'other' ].sort();
 		expect( ready ).toMatchObject( { width: 1440, ready: true, retries: [], waits: { stylesheets: { count: 1, deadline: 0 }, 'reference-admission': { count: 1, deadline: 0 } } } );
 		expect( Object.keys( ready.steps ).sort() ).toEqual( complete );

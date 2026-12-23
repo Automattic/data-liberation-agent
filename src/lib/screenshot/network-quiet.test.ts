@@ -1,9 +1,11 @@
 import type { RequestListener } from 'node:http';
 import { existsSync } from 'node:fs';
 import { chromium, type Page } from 'playwright';
-import { describe, expect } from 'vitest';
+import { describe, expect, vi } from 'vitest';
 import { it as browserTest, type BrowserFixtures } from '../../../test/browser.js';
-import { reportReadiness, triggerLazyLoad, waitForStable, type SettleOutcome, type TelemetryRequest } from './page-helpers.js';
+import { continueSourceRoute, governSourceContext } from '../browser-kit/source-traffic.js';
+import { SourceRequestGovernors } from '../source-request-governor.js';
+import { reportReadiness, triggerLazyLoad, waitForRenderIdle, waitForStable, type SettleOutcome, type TelemetryRequest } from './page-helpers.js';
 
 // A source whose analytics beacon never stops: a cross-origin fetch every
 // 250ms leaves no 500ms request-free gap, so raw Playwright `networkidle` —
@@ -71,7 +73,15 @@ function chattyOrigin( beaconPort: number ): RequestListener {
 		} ).catch( () => {} );
 	</script>`;
 	return ( request, response ) => {
-		if ( request.url === '/slow-data' ) {
+		const path = request.url!.split( '?' )[ 0 ];
+		if ( path === '/still' ) {
+			// No traffic of its own: a test starts the one request it is about.
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( '<!doctype html><title>Still</title><link rel="icon" href="data:,"><h1>Still</h1>' );
+			return;
+		}
+		if ( path === '/never' ) return;
+		if ( path === '/slow-data' ) {
 			// Held long enough that the response lands well after `load`.
 			holdThenEnd( '/slow-data', () => {
 				response.setHeader( 'content-type', 'application/json' );
@@ -79,7 +89,7 @@ function chattyOrigin( beaconPort: number ): RequestListener {
 			} );
 			return;
 		}
-		if ( request.url === '/data' ) {
+		if ( path === '/data' ) {
 			response.setHeader( 'content-type', 'application/json' );
 			response.end( '{"ok":true}' );
 			return;
@@ -245,6 +255,46 @@ describe.skipIf( !! process.env.SKIP_BROWSER_TESTS || ! existsSync( chromium.exe
 		expect( elapsed ).toBeLessThan( 8_000 );
 		await page.close();
 	}, 30_000 );
+
+	// The render wait runs beside the stable wait, so each row costs one wait (~5s, ~2s, ~2s).
+	it.for( [
+		{ name: 'a request that never answers', path: '/never', limiterHoldMs: 0, reason: 'deadline', pending: true, atLeastMs: 4_900 },
+		{ name: 'a request that ends just before quiet', path: '/slow-data', limiterHoldMs: 0, reason: 'quiet', pending: false, atLeastMs: HELD_DATA_MS - 50 },
+		{ name: 'a request this capture\'s own limiter held', path: '/data', limiterHoldMs: 1_000, reason: 'quiet', pending: false, atLeastMs: 950 },
+	] )( 'names $name as what held the network and render waits', { timeout: 30_000 }, async ( { path, limiterHoldMs, reason, pending, atLeastMs }, { newPage } ) => {
+		const { page, waits } = await settledPage( { newPage } );
+		await page.goto( `${ origin }/still`, { waitUntil: 'load', timeout: 15_000 } );
+		if ( limiterHoldMs ) {
+			const governors = new SourceRequestGovernors();
+			governSourceContext( page.context(), governors, origin );
+			vi.spyOn( governors.forOrigin( origin ), 'admitSourceRequest' ).mockImplementation( () => new Promise( resolve => setTimeout( resolve, limiterHoldMs ) ) );
+			await page.context().route( '**/*', route => continueSourceRoute( route, page.context(), {} ) );
+		}
+		await Promise.all( [
+			page.waitForEvent( 'request' ),
+			page.evaluate( target => { fetch( target ).catch( () => {} ); }, `${ path }?token=secret#part` ),
+		] );
+		await Promise.all( [ waitForStable( page ), waitForRenderIdle( page, async () => {} ) ] );
+		for ( const wait of [ 'network-quiet', 'render-quiet' ] ) {
+			const outcome = recorded( waits, wait );
+			expect( outcome, wait ).toMatchObject( { reason, held: [ { method: 'GET', type: 'fetch', url: `${ origin }${ path }`, pending } ] } );
+			expect( outcome!.held ).toHaveLength( 1 );
+			const [ held ] = outcome!.held!;
+			expect( held.ms ).toBeGreaterThanOrEqual( atLeastMs );
+			if ( limiterHoldMs ) {
+				expect( held.limiterMs ).toBeGreaterThanOrEqual( limiterHoldMs - 50 );
+				expect( held.limiterMs ).toBeLessThanOrEqual( held.ms + 50 );
+			} else expect( held ).not.toHaveProperty( 'limiterMs' );
+		}
+		// The next wait finds nothing left of a request that ended before it began.
+		if ( ! pending ) {
+			await page.waitForTimeout( 500 );
+			await waitForRenderIdle( page, async () => {} );
+			expect( waits.at( -1 ) ).toMatchObject( { wait: 'render-quiet', reason: 'quiet' } );
+			expect( waits.at( -1 ) ).not.toHaveProperty( 'held' );
+		}
+		await page.close();
+	} );
 
 	it( 'bounds the lazy-load hydration window by quiet, not by raw networkidle', async ({ newPage }) => {
 		const { page, waits } = await settledPage({ newPage });

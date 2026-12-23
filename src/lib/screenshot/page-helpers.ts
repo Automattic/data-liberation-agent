@@ -26,7 +26,8 @@ import { isSourcePromotion } from '../source-cleanup.js';
 import { isConsentNotice } from '../consent-overlay.js';
 import { VIEWPORT_WORK_KEY, type ViewportWork } from './viewport-work.js';
 import { orElse } from '../failure-class.js';
-import { sourceRequestHeld, sourceRequestReleasedAt } from '../browser-kit/source-traffic.js';
+import { sourceRequestHeld, sourceRequestHeldMs, sourceRequestReleasedAt } from '../browser-kit/source-traffic.js';
+import { HELD_REQUESTS_KEPT, type HeldRequest } from './phase-ledger.js';
 
 /** Slack given to an in-page step beyond its own budget before Node gives up on it. */
 const EVALUATE_GRACE_MS = 5_000;
@@ -48,9 +49,27 @@ export interface SettleOutcome {
   excludedMotion?: string[];
   /** Selectors of media still awaiting a mounted frame or source at the bound. */
   pendingMedia?: string[];
+  /**
+   * What held a network wait, longest first: at a deadline the requests still
+   * blocking quiet, after a quiet wait the last request that kept it open.
+   * Absent when no request did.
+   */
+  held?: HeldRequest[];
 }
 
-const readinessSinks = new WeakMap<Page, (wait: string, outcome: SettleOutcome) => void>();
+/** Receives a page's readiness outcomes and, when it splits its steps, the parts of the work between them. */
+export interface ReadinessSink {
+  (wait: string, outcome: SettleOutcome): void;
+  /** A named part of the page's current step begins; the previous part ends. */
+  part?: (name: string) => void;
+}
+
+const readinessSinks = new WeakMap<Page, ReadinessSink>();
+
+/** Tell the page's readiness sink which part of its current step begins here. No-op for a sink without parts. */
+export function reportReadinessPart(page: Page, name: string): void {
+  readinessSinks.get(page)?.part?.(name);
+}
 
 /**
  * Recognizes a request as source telemetry: traffic whose response never
@@ -60,7 +79,7 @@ const readinessSinks = new WeakMap<Page, (wait: string, outcome: SettleOutcome) 
 export type TelemetryRequest = ( url: string ) => boolean;
 
 /** Route every readiness outcome on `page` to `sink` (the capture's phase ledger). */
-export function reportReadiness(page: Page, sink: (wait: string, outcome: SettleOutcome) => void, telemetry?: TelemetryRequest): void {
+export function reportReadiness(page: Page, sink: ReadinessSink, telemetry?: TelemetryRequest): void {
   readinessSinks.set(page, sink);
   observePageTraffic( page, telemetry );
 }
@@ -563,14 +582,21 @@ function requestAffectsRenderedContent( page: Page, request: Request ): boolean 
   }
 }
 
+/** A finished request, its lifetime, and until when it could hold quiet. */
+interface SettledRequest { request: Request; issued: number; settled: number; until: number }
+
 /** What the page's traffic ledger tracks: what is still outstanding, what last moved. */
 interface PageTrafficLedger {
-  /** Render-affecting requests seen but not yet finished. */
-  renderActive: Set< Request >;
+  /** Render-affecting requests seen but not yet finished, with when each started. */
+  renderActive: Map< Request, number >;
   /** When a render-affecting request last started or finished. */
   lastRenderActivity: number;
   /** Data (fetch/xhr) responses seen but not yet landed, any origin, with when each started. */
   pendingData: Map< Request, number >;
+  /** The render-affecting request that finished last. Evidence only: no wait reads it. */
+  lastRender?: SettledRequest;
+  /** The finished data request that could hold quiet the longest. Evidence only. */
+  lastData?: SettledRequest;
   /** Whether the last render-readiness wait ran out of time. */
   renderDeadline?: boolean;
 }
@@ -592,7 +618,7 @@ function trafficLedger( page: Page, telemetry?: TelemetryRequest ): PageTrafficL
   if ( ! page.on || ! page.off ) return null;
   const existing = trafficLedgers.get( page );
   if ( existing ) return existing;
-  const ledger: PageTrafficLedger = { renderActive: new Set(), lastRenderActivity: Date.now(), pendingData: new Map() };
+  const ledger: PageTrafficLedger = { renderActive: new Map(), lastRenderActivity: Date.now(), pendingData: new Map() };
   const affectsRender = ( request: Request ) => requestAffectsRenderedContent( page, request );
   const isDataRequest = ( request: Request ) => [ 'fetch', 'xhr' ].includes( request.resourceType() );
   const isTelemetry = ( request: Request ) => {
@@ -600,13 +626,22 @@ function trafficLedger( page: Page, telemetry?: TelemetryRequest ): PageTrafficL
   };
   const onRequest = ( request: Request ) => {
     if ( isTelemetry( request ) ) return;
-    if ( affectsRender( request ) ) { ledger.renderActive.add( request ); ledger.lastRenderActivity = Date.now(); }
+    if ( affectsRender( request ) ) { ledger.lastRenderActivity = Date.now(); ledger.renderActive.set( request, ledger.lastRenderActivity ); }
     if ( isDataRequest( request ) ) ledger.pendingData.set( request, Date.now() );
   };
   const onSettled = ( request: Request ) => {
     if ( isTelemetry( request ) ) return;
-    if ( affectsRender( request ) ) { ledger.renderActive.delete( request ); ledger.lastRenderActivity = Date.now(); }
+    const settled = Date.now();
+    if ( affectsRender( request ) ) {
+      ledger.lastRender = { request, issued: ledger.renderActive.get( request ) ?? settled, settled, until: settled };
+      ledger.renderActive.delete( request );
+      ledger.lastRenderActivity = settled;
+    }
+    const issued = ledger.pendingData.get( request );
+    if ( issued === undefined ) return;
     ledger.pendingData.delete( request );
+    const until = Math.min( settled, dataHoldExpiry( request, issued ) );
+    if ( ! ledger.lastData || until >= ledger.lastData.until ) ledger.lastData = { request, issued, settled, until };
   };
   page.on( 'request', onRequest );
   page.on( 'requestfinished', onSettled );
@@ -645,7 +680,7 @@ function readinessClock( timeoutMs: number, held: () => boolean = () => false ):
 /** Requests the page issued that can mount content and that the capture's limiter still holds. */
 function ledgerHeldByLimiter( ledger: PageTrafficLedger ): boolean {
   for ( const request of ledger.pendingData.keys() ) if ( sourceRequestHeld( request ) ) return true;
-  for ( const request of ledger.renderActive ) {
+  for ( const request of ledger.renderActive.keys() ) {
     if ( request.resourceType() === 'script' && sourceRequestHeld( request ) ) return true;
   }
   return false;
@@ -688,13 +723,59 @@ function awaitQuiet( quiet: () => boolean, timeoutMs: number, held?: () => boole
 function networkQuiet( ledger: PageTrafficLedger, quietMs: number ): boolean {
   if ( ledger.renderActive.size !== 0 ) return false;
   const now = Date.now();
-  for ( const [ request, issued ] of ledger.pendingData ) {
-    // A request still queued in the capture's own limiter has not reached
-    // the source; its bound starts when the limiter releases it.
-    if ( sourceRequestHeld( request ) ) return false;
-    if ( now - ( sourceRequestReleasedAt( request ) ?? issued ) < READINESS_BOUND_MS ) return false;
-  }
+  for ( const [ request, issued ] of ledger.pendingData ) if ( now < dataHoldExpiry( request, issued ) ) return false;
   return now - ledger.lastRenderActivity >= quietMs;
+}
+
+/**
+ * When a pending data request stops holding quiet. One still queued in the
+ * capture's own limiter has not reached the source; its bound starts when the
+ * limiter releases it.
+ */
+function dataHoldExpiry( request: Request, issued: number ): number {
+  return sourceRequestHeld( request ) ? Infinity : ( sourceRequestReleasedAt( request ) ?? issued ) + READINESS_BOUND_MS;
+}
+
+/** A request's URL as evidence: no credentials, query or fragment, and bounded. */
+function recordedRequestUrl( value: string ): string {
+  try {
+    const url = new URL( value );
+    if ( url.protocol === 'data:' ) return 'data:';
+    url.username = url.password = url.search = url.hash = '';
+    return url.href.slice( 0, 200 );
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Name what held a wait that just ended (see [[SettleOutcome.held]]). Reads
+ * the ledger the wait itself polled, after it resolved, so it cannot change it.
+ */
+function heldRequests( ledger: PageTrafficLedger, reason: SettleOutcome[ 'reason' ], started: number, quietMs: number ): HeldRequest[] {
+  const now = Date.now();
+  const describe = ( { request, issued, settled }: { request: Request; issued: number; settled?: number } ): HeldRequest => {
+    const limiterMs = sourceRequestHeldMs( request );
+    return {
+      method: request.method(), type: request.resourceType(), url: recordedRequestUrl( request.url() ),
+      ms: ( settled ?? now ) - issued, pending: settled === undefined, ...( limiterMs > 0 ? { limiterMs } : {} ),
+    };
+  };
+  if ( reason === 'deadline' ) {
+    const blocking = new Map( ledger.renderActive );
+    for ( const [ request, issued ] of ledger.pendingData ) if ( now < dataHoldExpiry( request, issued ) ) blocking.set( request, issued );
+    if ( blocking.size ) {
+      return [ ...blocking ].sort( ( [ , a ], [ , b ] ) => a - b ).slice( 0, HELD_REQUESTS_KEPT ).map( ( [ request, issued ] ) => describe( { request, issued } ) );
+    }
+  }
+  // Nothing in flight blocks quiet: what kept the wait open last is a finished
+  // request, or a data request that outlived its bound.
+  const last: Array< Omit< SettledRequest, 'settled' > & { settled?: number } > = [];
+  if ( ledger.lastRender ) last.push( { ...ledger.lastRender, until: ledger.lastRender.settled + quietMs } );
+  if ( ledger.lastData ) last.push( ledger.lastData );
+  for ( const [ request, issued ] of ledger.pendingData ) last.push( { request, issued, until: dataHoldExpiry( request, issued ) } );
+  const held = last.filter( ( { until } ) => until > started ).sort( ( a, b ) => b.until - a.until )[ 0 ];
+  return held ? [ describe( held ) ] : [];
 }
 
 /** Give in-flight data reads one last bounded chance to populate form choices. */
@@ -742,23 +823,16 @@ export async function waitForRenderIdle(
   quietMs: number = 500,
   timeoutMs: number = READINESS_BOUND_MS,
 ): Promise<void> {
-  const ledger = trafficLedger( page );
-  if ( ! ledger ) {
-    await action();
-    try {
-      await page.waitForLoadState( 'networkidle', { timeout: timeoutMs } );
-    } catch {
-      /* best-effort fallback for reduced browser implementations */
-    }
-    return;
-  }
+  // The ledger must see the requests `action` starts.
+  trafficLedger( page );
   await action();
-  ledger.renderDeadline = await awaitQuiet( () => networkQuiet( ledger, quietMs ), timeoutMs, () => ledgerHeldByLimiter( ledger ) ) === 'deadline';
+  await waitForNetworkQuiet( page, 'render-quiet', { quietMs, timeoutMs } );
 }
 
 /**
  * Wait until the page's network is provably quiet for `quietMs`, bounded by
- * `timeoutMs`, and report the outcome to the page's readiness sink.
+ * `timeoutMs`, and report the outcome, with the requests that held it, to the
+ * page's readiness sink.
  *
  * This is the bounded network half of [[waitForStable]]. Unlike raw
  * `networkidle`, only requests that can change the rendered document open or
@@ -790,7 +864,11 @@ export async function waitForNetworkQuiet(
     reason = await awaitQuiet( () => networkQuiet( ledger, quietMs ), timeoutMs, () => ledgerHeldByLimiter( ledger ) );
   }
   if ( ledger && wait === 'render-quiet' ) ledger.renderDeadline = reason === 'deadline';
-  readinessSinks.get( page )?.( wait, { reason, ms: Date.now() - started } );
+  const sink = readinessSinks.get( page );
+  if ( ! sink ) return;
+  const ms = Date.now() - started;
+  const held = ledger ? heldRequests( ledger, reason, started, quietMs ) : [];
+  sink( wait, { reason, ms, ...( held.length ? { held } : {} ) } );
 }
 
 /** Page global counting sweeps and restores; only the latest may move the document. */
@@ -869,6 +947,7 @@ export async function documentCanScroll(page: Page): Promise<boolean> {
 export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = false, options: { expandContent?: boolean } = {}): Promise<string | null> {
   let interruption: string | null = null;
   try {
+    reportReadinessPart(page, 'sweep');
     const canScroll = await documentCanScroll(page);
     const hasInnerScroller = await withEvaluateTimeout(page.evaluate((documentScrolls) => {
       const owner = window as LazyScrollWindow;
@@ -972,7 +1051,9 @@ export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = 
       for (let round = 0; round < 10; round++) {
         const remaining = deadline - Date.now();
         if (remaining <= 0) break;
+        reportReadinessPart(page, 'sweep');
         const sweep = await sweepToBottom(remaining);
+        reportReadinessPart(page, 'sweep-images');
         await waitForImages(page);
         if (sweep?.total === previousHeight) break;
         // A sweep the document never outgrew, still at that height once its
@@ -990,16 +1071,25 @@ export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = 
       // same render-affecting quiet [[waitForStable]] waits on, so perpetual
       // analytics chatter resolves at its first quiet gap instead of always
       // spending the raw-networkidle bound.
+      reportReadinessPart(page, 'render-quiet');
       await waitForNetworkQuiet( page, 'render-quiet' );
     } else {
-      if ( canScroll || hasInnerScroller ) await waitForRenderIdle(page, settleScroll);
+      if ( canScroll || hasInnerScroller ) await waitForRenderIdle(page, async () => {
+        await settleScroll();
+        reportReadinessPart(page, 'render-quiet');
+      });
     }
     // Dynamic / JS-app content: expand statically-collapsed sections, then wait for known
     // content widgets (reviews / FAQ apps) to populate — so the snapshot captures real
     // content, not an empty placeholder. Both are no-ops on ordinary pages. (See
     // dynamic-content.ts; DISCOVERIES 2026-06-04.)
-    if (options.expandContent !== false) await withEvaluateTimeout(expandCollapsedContent(page), 30_000);
+    if (options.expandContent !== false) {
+      reportReadinessPart(page, 'expand-content');
+      await withEvaluateTimeout(expandCollapsedContent(page), 30_000);
+    }
+    reportReadinessPart(page, 'app-widgets');
     await withEvaluateTimeout(waitForAppWidgets(page), 8_000 + EVALUATE_GRACE_MS);
+    reportReadinessPart(page, 'late-images');
     await waitForImages(page);
   } catch (error) {
     /* if the page crashes or blocks our script, don't fail the capture */
@@ -1015,6 +1105,7 @@ export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = 
   // event so scroll-reactive headers recompute their at-top state —
   // scrollTo alone doesn't trigger it.
   try {
+    reportReadinessPart(page, 'scroll-restore');
     await restoreTopScrollState(page);
   } catch (error) {
     // An unresponsive page is reported by the caller's pose check.
