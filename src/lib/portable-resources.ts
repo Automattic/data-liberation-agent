@@ -92,6 +92,8 @@ export interface PortableResourceOptions {
 	projectEmbeddedHtml: ( html: string ) => string;
 	/** Uncaptured media queued for the media stage (#1701): source URL → deterministic portable URL. */
 	deferredMedia?: ReadonlyMap< string, string >;
+	/** Whether a queued URL's own file is larger than the family member at this portable URL. */
+	queuedOutsizes?: ( url: string, standIn: string ) => boolean;
 }
 
 export interface PortableResourceResult {
@@ -151,6 +153,11 @@ export function materializePortableResources( options: PortableResourceOptions )
 	const { websiteDir, resourceManifest, embeddedSources } = options;
 	const retainedEntries = options.entries;
 	const mediaReplacements = new Map( options.mediaReplacements );
+	// References no page dependency visits (gallery frames in interaction states).
+	for ( const [ url, deferred ] of options.deferredMedia ?? [] ) {
+		const standIn = mediaReplacements.get( url );
+		if ( standIn?.startsWith( '/' ) && options.queuedOutsizes?.( url, standIn ) ) mediaReplacements.set( url, deferred );
+	}
 	const assetPathsByHash = new Map( options.assetPathsByHash );
 	const assetHashesByPath = new Map( options.assetHashesByPath );
 	const portablePathsBySource = new Map( options.portablePathsBySource );
@@ -394,7 +401,7 @@ export function materializePortableResources( options: PortableResourceOptions )
 			const mediaReplacement = mediaReplacements.get( dependency.reference ) ?? mediaReplacements.get( dependency.url );
 			// Queued media keeps its deterministic path; the file lands after export.
 			const deferred = resourceManifest.resources[ dependency.url ] ? undefined : options.deferredMedia?.get( dependency.url );
-			if ( deferred && ( ! mediaReplacement || mediaReplacement === TRANSPARENT_IMAGE_DATA_URL || /^(?:https?:)?\/\//i.test( mediaReplacement ) ) ) {
+			if ( deferred && ( ! mediaReplacement || mediaReplacement === TRANSPARENT_IMAGE_DATA_URL || /^(?:https?:)?\/\//i.test( mediaReplacement ) || options.queuedOutsizes?.( dependency.url, mediaReplacement ) ) ) {
 				mediaReplacements.set( dependency.reference, deferred );
 				continue;
 			}

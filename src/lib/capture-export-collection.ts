@@ -247,6 +247,26 @@ export function mediaDimension( sourceUrl: string ): number {
 	);
 }
 
+/** The pixel size a rendition URL names; an axis the URL leaves out is 0. */
+function namedRenditionSize( url: string ): { width: number; height: number } | undefined {
+	const { pathname, searchParams } = new URL( url, 'https://portable.invalid/' );
+	const suffix = /-(\d+)x(\d+)\.[^./]+$/.exec( pathname );
+	const transformation = /\/v1\/(?:fill|fit|crop)\/([^/]+)/i.exec( pathname )?.[ 1 ] ?? '';
+	const axis = ( name: 'w' | 'h' ) => Number( searchParams.get( name ) ?? new RegExp( `(?:^|,)${ name }_(\\d+)`, 'i' ).exec( transformation )?.[ 1 ] ) || 0;
+	const width = suffix ? Number( suffix[ 1 ] ) : axis( 'w' );
+	const height = suffix ? Number( suffix[ 2 ] ) : axis( 'h' );
+	return width || height ? { width, height } : undefined;
+}
+
+/** Whether the local file is at least as large as the rendition `url` names. An unknown size proves nothing. */
+export function coversNamedRendition( url: string, file: string ): boolean {
+	const wanted = namedRenditionSize( url );
+	if ( ! wanted ) return false;
+	let actual: { width: number; height: number } | undefined;
+	try { actual = imageSize( readFileSync( file ) ); } catch { actual = namedRenditionSize( encodeURIComponent( basename( file ) ) ); }
+	return Boolean( actual && actual.width >= wanted.width && actual.height >= wanted.height );
+}
+
 function routeMatchesSourceOrigin( url: string, sourceUrl: string ): boolean {
 	return sameHttpSite( url, sourceUrl );
 }
