@@ -38,7 +38,7 @@ export async function withReadOnlyProbes< T >( page: Page, probe: () => Promise<
  * document requests leaves the current document in place; every other request
  * falls through to the capture's existing routing.
  */
-export async function lockMainFrameNavigation( page: Page, onAttempt?: ( destination: string ) => void, allowReload = false ): Promise< () => Promise< void > > {
+export async function lockMainFrameNavigation( page: Page, onAttempt?: ( destination: string ) => void, allowReload: boolean | 'lock-reloads-only' = false ): Promise< () => Promise< void > > {
 	if ( ! page.route ) return async () => {};
 	let reloads = 0;
 	const deadline = Date.now() + SOURCE_NAVIGATION_LIMITS.timeoutMs;
@@ -47,7 +47,15 @@ export async function lockMainFrameNavigation( page: Page, onAttempt?: ( destina
 		// Let the read-only guard record and block unsafe form submissions too.
 		if ( readOnlyProbePages.get( page )?.active && ! READ_ONLY_METHODS.has( request.method() ) ) { await route.fallback(); return; }
 		if ( request.isNavigationRequest() && request.frame() === page.mainFrame() ) {
-			if (allowReload && request.method() === 'GET' && reloads < SOURCE_NAVIGATION_LIMITS.hops && Date.now() < deadline) {
+			// A nested resize probe must leave route drift to the baseline guard.
+			if ( allowReload === 'lock-reloads-only' ) {
+				const current = new URL( page.url() );
+				current.hash = '';
+				if ( request.method() !== 'GET' || request.url() !== current.href ) {
+					await route.fallback();
+					return;
+				}
+			} else if (allowReload && request.method() === 'GET' && reloads < SOURCE_NAVIGATION_LIMITS.hops && Date.now() < deadline) {
 				const current = new URL(page.url()); current.hash = '';
 				if (request.url() === current.href) {
 					reloads++;

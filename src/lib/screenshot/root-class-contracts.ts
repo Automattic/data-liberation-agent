@@ -159,8 +159,8 @@ async function sampleLadder( page: Page, widths: readonly number[], onUnproven?:
 	// A blocked navigation also means the width response is incomplete.
 	const release = await lockMainFrameNavigation( page, () => {
 		proven = false;
-		onUnproven?.( 'root class source probe unproven: resize triggered navigation' );
-	} );
+		onUnproven?.( 'root class source probe unproven: reload navigation attempted during width probe' );
+	}, 'lock-reloads-only' );
 	const resize = async ( width: number ) => {
 		const started = Date.now();
 		// Never race a viewport mutation: a late completion could otherwise
