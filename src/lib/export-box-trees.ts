@@ -19,6 +19,8 @@ const ALTERNATE_DEVICE_DOCUMENTS = ['mobile', 'middle', 'tablet'].map(profile =>
 const DEVICE_DOCUMENT_WRAPPERS = ALTERNATE_DEVICE_DOCUMENTS.map(({ className }) => '.' + className).join(', ');
 const DESKTOP_DOCUMENT_WRAPPER = '.data-blocks-engine-capture-desktop-document';
 const MOBILE_ONLY_FRAGMENT = '.data-blocks-engine-capture-mobile-only';
+/** Names the device whose capture a reconciled island was copied from. */
+const DEVICE_ISLAND = 'data-blocks-engine-capture-device-only';
 
 const mentionsAlternateDocument = (html: string): boolean =>
 	ALTERNATE_DEVICE_DOCUMENTS.some(({ className }) => html.includes(className));
@@ -26,11 +28,14 @@ const mentionsAlternateDocument = (html: string): boolean =>
 /**
  * Alternate device captures stamp route-local IDs independently, so namespace
  * their whole subtrees. Phone-only fragments grafted into the desktop document
- * carry phone IDs as well (#1994).
+ * carry phone IDs as well (#1994), and so does every device-only island
+ * reconciliation copies into the default document: an island's IDs are those of
+ * the device it names, and left bare they repeat unrelated default-document IDs,
+ * which costs both elements their evidence.
  */
 export function namespaceExportBoxTreeIds(html: string): string {
 	if (!html.includes(NODE_ID_ATTRIBUTE)) return html;
-	if (!mentionsAlternateDocument(html) && !html.includes('data-blocks-engine-capture-mobile-only')) return html;
+	if (!mentionsAlternateDocument(html) && !html.includes('data-blocks-engine-capture-mobile-only') && !html.includes(DEVICE_ISLAND)) return html;
 	const $ = cheerio.load(html);
 	const stamped = '[' + NODE_ID_ATTRIBUTE + ']';
 	for (const { profile, className } of ALTERNATE_DEVICE_DOCUMENTS) {
@@ -45,6 +50,14 @@ export function namespaceExportBoxTreeIds(html: string): string {
 			const id = $(element).attr(NODE_ID_ATTRIBUTE)!;
 			// Nested fragments are visited once per enclosing fragment.
 			if (!id.startsWith('mobile:')) $(element).attr(NODE_ID_ATTRIBUTE, 'mobile:' + id);
+		});
+	});
+	$(`[${DEVICE_ISLAND}]`).filter((_index, island) => $(island).closest(DEVICE_DOCUMENT_WRAPPERS).length === 0
+		&& $(island).parents(`[${DEVICE_ISLAND}]`).length === 0).each((_index, island) => {
+		const prefix = $(island).attr(DEVICE_ISLAND)! + ':';
+		$(island).find(stamped).addBack(stamped).each((_i, element) => {
+			const id = $(element).attr(NODE_ID_ATTRIBUTE)!;
+			if (!id.startsWith(prefix)) $(element).attr(NODE_ID_ATTRIBUTE, prefix + id);
 		});
 	});
 	return $.html();
