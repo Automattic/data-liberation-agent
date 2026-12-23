@@ -189,6 +189,46 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 10_000 );
 
+	// A script that stalls until released stands in for a machine too busy to load the page in time.
+	for ( const { name, released, readiness } of [
+		{ name: 'recovers', released: true, readiness: { ready: true, reasons: [] } },
+		{ name: 'still reports', released: false, readiness: { ready: false, reasons: [ 'reference observation exceeded its budget' ] } },
+	] ) it( `${ name } a cell that ran out of time when it is observed again after the browser pass`, async ({ serve, newPage }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-late-' ) );
+		let stalled = true;
+		let documents = 0;
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url === '/slow.js' ) {
+				if ( ! stalled ) response.writeHead( 200, { 'content-type': 'text/javascript' } ).end( '' );
+				return;
+			}
+			documents++;
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			response.end( '<!doctype html><h1>Reference content</h1><script src="/slow.js"></script>' );
+		} );
+		try {
+			const url = `${ origin }/`;
+			const collector = createReferenceCollector( directory, url, [ url ], { trustedOrigins: [ origin ] } );
+			await collector.observe( await newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false },
+				{ id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] }, undefined, 3_000 );
+			stalled = ! released;
+			await collector.reobserveUnready( Date.now() + ( released ? 60_000 : 4_000 ) );
+			const observed = documents;
+			// One late retry, not a loop.
+			if ( released ) {
+				await collector.reobserveUnready();
+				expect( documents ).toBe( observed );
+			}
+			const receipt = join( directory, 'receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const manifest = JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference;
+			expect( manifest.entries ).toMatchObject( [ { sourceUrl: url, viewport: 1440, readiness } ] );
+		} finally {
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 60_000 );
+
 	it( 'freezes every inline width without overlapping reference pages in a 4 GB sandbox', async ({ serve, newContext }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-serial-' ) );

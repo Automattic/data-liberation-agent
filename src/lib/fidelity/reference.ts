@@ -51,6 +51,9 @@ const SOURCE_FONTS_UNREADY = 'source fonts pending or failed';
 /** Fresh attempts a cell gets when a face its text uses did not load. */
 const FONT_CELL_RETRIES = 2;
 const REFERENCE_BUDGET_EXCEEDED = 'reference observation exceeded its budget';
+/** Upper bound for one route profile observed again after the browser pass. */
+const LATE_REFERENCE_BUDGET_MS = 120_000;
+const SOURCE_UNSETTLED = 'source document did not settle';
 const SOURCE_MOTION_DISAGREES = 'source motion disagrees with capture';
 /** A reference cell whose navigation the source's security service refused; diagnostics.json names it. */
 const REFERENCE_SOURCE_REFUSED = 'reference_source_refused' as const satisfies DiagnosticCode;
@@ -222,6 +225,19 @@ function evaluateTimedOut( entry: ReferenceEntry ): boolean {
 	return entry.readiness.reasons.some( reason => /^Error: evaluate timeout after \d+ms/.test( reason ) );
 }
 
+/**
+ * A reason a busy machine alone can produce: the page never got the time to
+ * answer, arrive or go quiet. A source fault gives the same reason again when
+ * the cell is observed with the machine to itself.
+ */
+function loadDependent( entry: ReferenceEntry ): boolean {
+	return ! entry.readiness.ready && ( evaluateTimedOut( entry ) || navigationTimedOut( entry ) ||
+		entry.readiness.reasons.some( reason => reason === REFERENCE_BUDGET_EXCEEDED || reason === SOURCE_UNSETTLED ) );
+}
+
+/** One profile's observation of one route, replayable without the page capture used. */
+export interface ReferenceJob { url: string; device: string; errors: string[]; browserProfile?: ReferenceEntry['browserProfile']; profile: CaptureProfile; boundary?: ExternalBoundary; motion?: SourceMotion }
+
 export interface ReferenceHandoff {
 	schema: typeof REFERENCE_STAGE_SCHEMA;
 	status: 'pending' | 'complete';
@@ -234,7 +250,7 @@ export interface ReferenceHandoff {
 	options: Pick<ReferenceCollectorOptions, 'routeScope' | 'publicUrlsOnly' | 'cleanupPolicy' | 'removeSelectors' | 'clientErrorShellSelectors' | 'referenceSample'>;
 	sampledUrls: string[];
 	cells: ReferenceCell[];
-	jobs: Array<{ url: string; device: string; errors: string[]; browserProfile?: ReferenceEntry['browserProfile']; profile: CaptureProfile; boundary?: ExternalBoundary; motion?: SourceMotion }>;
+	jobs: ReferenceJob[];
 	entries: ReferenceEntry[];
 	receipt?: ReferenceArtifact;
 }
@@ -394,6 +410,9 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 	const entries: ReferenceEntry[] = options.handoff?.entries ?? options.resume?.entries ?? [];
 	const cells = new Map<string, ReferenceCell>( ( options.handoff?.cells ?? options.resume?.scope.cells ?? [] ).map( cell => [ JSON.stringify( cell ), cell ] ) );
 	const jobs: ReferenceHandoff['jobs'] = options.handoff?.jobs ?? [];
+	/** Inline observations with a load-dependent failure, for `reobserveUnready`. */
+	const unready = new Map<string, ReferenceJob>();
+	let reobserving = false;
 	const checkpoint = ( receipt?: ReferenceArtifact ): void => {
 		const state: ReferenceHandoff = {
 			schema: REFERENCE_STAGE_SCHEMA, status: 'pending', captureId, sourceUrl, sourceUrls,
@@ -498,15 +517,16 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			const recapturedMotion = options.resume?.entries.some( entry => entry.sourceUrl === url && entry.profile === device && motionMismatch( entry ) );
 			// Otherwise a resumed stage keeps its ready cells and replaces only the rest.
 			const sameCell = ( entry: ReferenceEntry, cell: ReferenceCell ) => entry.sourceUrl === cell.sourceUrl && entry.profile === cell.profile && entry.viewport === cell.viewport;
-			const referenceCells = [ ...cells.values() ].filter( cell => cell.sourceUrl === url && cell.profile === device && ! ( ( options.handoff || options.resume ) && ! recapturedMotion && entries.some( entry => entry.readiness.ready && ! motionMismatch( entry ) && sameCell( entry, cell ) ) ) );
+			const referenceCells = [ ...cells.values() ].filter( cell => cell.sourceUrl === url && cell.profile === device && ! ( ( options.handoff || options.resume || reobserving ) && ! recapturedMotion && entries.some( entry => entry.readiness.ready && ! motionMismatch( entry ) && sameCell( entry, cell ) ) ) );
 			for ( let index = entries.length - 1; index >= 0; index-- ) {
 				if ( referenceCells.some( cell => sameCell( entries[ index ], cell ) ) ) entries.splice( index, 1 );
 			}
+			const job: ReferenceJob = { url, device, errors: [ ...errors ], browserProfile, profile: publicCaptureProfile( recipe ), boundary: expectedBoundary, motion: recordedSourceMotion( page ) };
 			if ( options.defer ) {
 				for ( let index = jobs.length - 1; index >= 0; index-- ) {
 					if ( jobs[ index ].url === url && jobs[ index ].device === device ) jobs.splice( index, 1 );
 				}
-				jobs.push( { url, device, errors: [ ...errors ], browserProfile, profile: publicCaptureProfile( recipe ), boundary: expectedBoundary, motion: recordedSourceMotion( page ) } );
+				jobs.push( job );
 				checkpoint();
 				return;
 			}
@@ -526,9 +546,12 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 				return resource;
 			};
 			const publish = ( reason: string ) => {
-				for ( const cell of referenceCells ) entries.push( finished.get( cell ) ?? {
+				const observed = referenceCells.map( ( cell ): ReferenceEntry => finished.get( cell ) ?? {
 					...cell, device, viewportHeight: 900, readiness: { ready: false, reasons: [ reason ] },
 				} );
+				entries.push( ...observed );
+				if ( observed.some( loadDependent ) ) unready.set( JSON.stringify( [ url, device ] ), job );
+				else unready.delete( JSON.stringify( [ url, device ] ) );
 			};
 			if ( budgetMs !== undefined && budgetMs < 1 ) {
 				publish( REFERENCE_BUDGET_EXCEEDED );
@@ -839,7 +862,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// Match capture's finite end pose without masking perpetual motion.
 						await referencePage.evaluate( finishDocumentAnimations, false );
 						const stability = await settleDocument( referencePage, 'reference-admission', { quietMs: 500, timeoutMs: 5_000, animations: true } );
-						if ( stability.reason !== 'quiet' ) entry.readiness.reasons.push( 'source document did not settle' );
+						if ( stability.reason !== 'quiet' ) entry.readiness.reasons.push( SOURCE_UNSETTLED );
 						if ( stability.excludedMotion?.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...stability.excludedMotion.map( selector => `source perpetual motion excluded: ${ selector }` ) ];
 						// Document and screenshots describe one held moment, the one capture
 						// serialized: an autoplaying carousel shows the captured slide (#2007).
@@ -951,6 +974,25 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 				}
 			}
 			publish( unfinishedReason );
+		},
+		/**
+		 * Observe once more, one at a time, the inline cells a busy machine may
+		 * have failed. Call it when the rest of the capture's browser work is
+		 * done: during the pass, observations compete with every other route.
+		 * Ready cells are kept, and a cell that fails again stays unready.
+		 */
+		async reobserveUnready( abandonAt = Infinity ): Promise<void> {
+			const retries = [ ...unready.values() ].filter( job => [ ...cells.values() ].some( cell => cell.sourceUrl === job.url && cell.profile === job.device ) );
+			if ( ! retries.length || Date.now() >= abandonAt ) return;
+			const { replayReferenceJobs } = await import( './reference-stage.js' );
+			reobserving = true;
+			try {
+				await replayReferenceJobs( retries, ( page, job ) => {
+					const budgetMs = Math.min( LATE_REFERENCE_BUDGET_MS, abandonAt - Date.now() );
+					// An earlier failure outlives a retry the capture has no time for.
+					return budgetMs < 1 ? Promise.resolve() : this.observe( page, job.url, job.device, job.errors, job.browserProfile, job.profile, job.boundary, budgetMs );
+				} );
+			} finally { reobserving = false; }
 		},
 		checkpoint(): void {
 			withdrawContradictedFonts();

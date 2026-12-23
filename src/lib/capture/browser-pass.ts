@@ -183,6 +183,7 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 		} : {} ),
 	} );
 	await assetQueue.drain();
+	if ( ! config.deferReference ) await reference.reobserveUnready( timeBudget?.abandonAt );
 	process.stderr.write(
 		`[timing] browser-capture ${ screenshotResult.durationMs }ms (${ screenshotResult.captured } captured, ${ screenshotResult.failed } failed)\n`
 	);
