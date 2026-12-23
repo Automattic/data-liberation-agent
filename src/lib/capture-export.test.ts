@@ -4256,6 +4256,22 @@ if ( existsSync( ${ JSON.stringify( join( outputDir, '.capture-export-html' ) ) 
 		expect( JSON.stringify( receipt ) ).not.toContain( 'destination.example' );
 	} );
 
+	it( 'keeps an address the page prints when its link points to the saved file', () => {
+		const capture = exportFixture( { directories: [ 'html', 'screenshots', 'media' ] } );
+		const outputDir = capture.build();
+		const address = 'https://files.example.org/guides/report.pdf';
+		capture.file( join( 'html', 'home.html' ), `<style>.a > .b{background:url(${ address })}</style><p>Read at 5 > 4: <a href="${ address }">${ address }</a> or ${ address }.</p>` );
+		capture.manifest( { version: 1, entries: { 'https://example.com/': { html: 'html/home.html' } } } );
+		const media = MediaStubStore.load( outputDir );
+		capture.media( address, 'media/report.pdf', '%PDF-1.4', media );
+		media.flush();
+		exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'generic', summary: {}, failures: [] } );
+		const $ = cheerio.load( readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' ) );
+		expect( $( 'a' ).attr( 'href' ) ).toBe( '/media/report.pdf' );
+		expect( $( 'style' ).text() ).toContain( 'url(/media/report.pdf)' );
+		expect( $( 'p' ).text() ).toBe( `Read at 5 > 4: ${ address } or ${ address }.` );
+	} );
+
 	it( 'does not count links to non-document resources as uncaptured routes (#2159)', () => {
 		const capture = exportFixture( { directories: [ 'html', 'screenshots', 'media' ] } );
 		const outputDir = capture.build();

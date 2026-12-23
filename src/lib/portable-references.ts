@@ -100,6 +100,28 @@ export function preparePortableReplacements(
 	);
 }
 
+/** Rewrite a page's markup but not the text its visitor reads: an address
+ * printed on the page is content, even when the file it names was saved. */
+export function rewriteAroundText( html: string, rewrite: ( markup: string ) => string ): string {
+	const markup = /<!--[\s\S]*?-->|<(script|style)\b[\s\S]*?<\/\1\s*>|<(?:[^"'>]|"[^"]*"|'[^']*')*>/gi;
+	let result = '';
+	let start = 0;
+	let end = 0;
+	const keep = ( until: number ) => {
+		const text = html.slice( end, until );
+		// Only an address could be rewritten: other text splits nothing.
+		if ( ! text.includes( '/' ) ) return;
+		result += rewrite( html.slice( start, end ) ) + text;
+		start = until;
+	};
+	for ( const match of html.matchAll( markup ) ) {
+		keep( match.index );
+		end = match.index + match[ 0 ].length;
+	}
+	keep( html.length );
+	return result + rewrite( html.slice( start ) );
+}
+
 /** Social images are inert metadata, not visual media: never apply image stubs
  * or substring substitutions to their content. Only verified emitted files win.
  * Source locations keep script text and unrelated markup out of this policy. */
