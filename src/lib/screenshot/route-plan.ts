@@ -166,10 +166,17 @@ export function planRouteProfiles( run: CaptureRun, claim: RouteClaim, device: R
 	// while that desktop document stands, the phone identity is not reloaded.
 	const reusedPhoneSentTo = reusedDesktop ? existing?.phoneSentTo : undefined;
 	const mobilePlan = reusedPhoneSentTo ? { ...plan.mobile, needsLoad: false } : plan.mobile;
-	const planFor = ( profile: Viewport ): ArtifactPlan => profile.id === 'desktop' ? plan.desktop : profile.id === 'mobile' ? mobilePlan : planDocumentArtifacts( {
-		outputDir, slug, id: profile.id, captureImages,
-		force: force || ! existing?.profiles?.[ profile.id ]?.html || ! savedProfileStands( existing.profiles[ profile.id ]!.recipe, profile ),
-	} );
+	const additionalPlans = new Map<string, ArtifactPlan>();
+	const additionalPlan = ( profile: Viewport ): ArtifactPlan => {
+		const planned = additionalPlans.get( profile.id );
+		if ( planned ) return planned;
+		const planDocument = ( forced: boolean ) => planDocumentArtifacts( { outputDir, slug, id: profile.id, captureImages, force: forced } );
+		const saved = planDocument( force || ! existing?.profiles?.[ profile.id ]?.html || ! savedProfileStands( existing.profiles[ profile.id ]!.recipe, profile ) );
+		const repaired = repairProfile( profile, saved, saved.paths.html, () => planDocument( true ) );
+		additionalPlans.set( profile.id, repaired );
+		return repaired;
+	};
+	const planFor = ( profile: Viewport ): ArtifactPlan => profile.id === 'desktop' ? plan.desktop : profile.id === 'mobile' ? mobilePlan : additionalPlan( profile );
 	for ( const profile of profiles ) declareSourceProfile?.( url, profile );
 	if ( reusedPhoneSentTo ) withdrawSourceProfile?.( url, 'mobile' );
 	return {

@@ -110,6 +110,12 @@ the preview origin; candidate requests to the recorded source origin are blocked
 Browser imports remain lazy. Missing references return unproven before a browser
 is needed; an old capture requires recapture to obtain frozen evidence.
 
+With `--resume`, a saved desktop, phone or additional-profile document that still
+carries `CSS viewport lifecycle was not observed` is also recaptured, and every
+width of that profile is observed again so the new document learns its startup
+contexts. If a repeated observation comes back unready, the earlier verified cell
+and its artifacts are kept.
+
 On browser capture with `--resume`, a saved desktop or phone document with
 fewer native form selects than its ready, verified reference at the same
 profile and width is recaptured instead of reused. This refreshes the affected

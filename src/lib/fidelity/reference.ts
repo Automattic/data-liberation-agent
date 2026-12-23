@@ -25,7 +25,7 @@ import { attributeSourceDocuments, requireFreshSourceDocument, shareSourceTraffi
 import { navigateSlowSourceDocument, reuseSourceDocument, routeSourceDocuments, storeExternalBoundary, SOURCE_NAVIGATION_SLOW, boundaryIdentity, type ExternalBoundary } from '../source-navigation.js';
 import { lockMainFrameNavigation } from '../screenshot/probe-guards.js';
 import { publicCaptureProfile, REFERENCE_WIDTHS, replayBrowserIdentity, resolveReferenceWidths, type CaptureProfile } from '../screenshot/capture-profiles.js';
-import { observeViewportEntrances, collectViewportEntranceStartup } from '../viewport-entrances.js';
+import { observeViewportEntrances, collectViewportEntranceStartup, hasUnobservedViewportEntrance } from '../viewport-entrances.js';
 import { observeStylesheetLoadErrors, trackStylesheetLoads, unappliedStylesheets } from '../screenshot/stylesheet-load.js';
 import { watchSourceRuntimeErrors } from '../source-readiness.js';
 import { finishDocumentAnimations } from '../screenshot/capture-state.js';
@@ -410,6 +410,43 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 	const entries: ReferenceEntry[] = options.handoff?.entries ?? options.resume?.entries ?? [];
 	const cells = new Map<string, ReferenceCell>( ( options.handoff?.cells ?? options.resume?.scope.cells ?? [] ).map( cell => [ JSON.stringify( cell ), cell ] ) );
 	const jobs: ReferenceHandoff['jobs'] = options.handoff?.jobs ?? [];
+	/** Saved profiles this resumed run captures and observes again at every width. */
+	const recapturedProfiles = new Set<string>();
+	/** The earlier run stopped short of something only another load of the source can show. */
+	const observationLost = ( url: string, profile: CaptureProfile, htmlPath: string ): boolean => {
+		// A cell the earlier run stopped observing when its budget ran out says
+		// nothing about the source, only about that run. Reusing the saved
+		// profile would carry the gap into every later resume, since a reused
+		// profile is never observed again; recapture it so the cell is measured.
+		// A width the profile no longer declares is not measured again.
+		if ( options.resume?.entries.some( entry => entry.sourceUrl === url && entry.profile === profile.id &&
+			( ! profile.referenceWidths || profile.referenceWidths.includes( entry.viewport ) ) &&
+			( motionMismatch( entry ) || navigationTimedOut( entry ) || ( ! entry.readiness.ready && entry.readiness.reasons.includes( REFERENCE_BUDGET_EXCEEDED ) ) ) ) ) return true;
+		// An entrance the saved document never saw play is that run's gap too:
+		// the frozen cells cannot supply it, only another load can.
+		try {
+			if ( hasUnobservedViewportEntrance( readFileSync( htmlPath, 'utf8' ) ) ) return true;
+		} catch {
+			// A missing document is planned for capture already.
+		}
+		return false;
+	};
+	/** The saved DOM lacks form selects its own verified reference holds. */
+	const missesFormSelects = ( url: string, profile: CaptureProfile, htmlPath: string ): boolean => {
+		// Compare at the snapshot's own width, not a different responsive
+		// layout. Keep the frozen evidence; recapture the incomplete input.
+		const entry = options.resume?.entries.find( candidate => candidate.sourceUrl === url &&
+			candidate.profile === profile.id && candidate.viewport === profile.width &&
+			candidate.state === 'baseline' && candidate.readiness.ready && candidate.document );
+		if ( ! entry?.document ) return false;
+		try {
+			const expected = formSelectCount( readReferenceArtifact( directory, entry.document ).toString() );
+			return expected > 0 && formSelectCount( readFileSync( htmlPath, 'utf8' ) ) < expected;
+		} catch {
+			// Unavailable evidence cannot establish that the saved DOM is incomplete.
+			return false;
+		}
+	};
 	/** Inline observations with a load-dependent failure, for `reobserveUnready`. */
 	const unready = new Map<string, ReferenceJob>();
 	let reobserving = false;
@@ -515,11 +552,26 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			// A recaptured document can freeze another slide. Replace every cell
 			// for this profile rather than mixing references from two moments.
 			const recapturedMotion = options.resume?.entries.some( entry => entry.sourceUrl === url && entry.profile === device && motionMismatch( entry ) );
+			// The recaptured document learns its entrances' startup pose at each
+			// width from these cells (collectViewportEntranceStartup), so a width
+			// that is not observed again would replay without one.
+			const recaptured = recapturedMotion || recapturedProfiles.has( JSON.stringify( [ url, device ] ) );
 			// Otherwise a resumed stage keeps its ready cells and replaces only the rest.
 			const sameCell = ( entry: ReferenceEntry, cell: ReferenceCell ) => entry.sourceUrl === cell.sourceUrl && entry.profile === cell.profile && entry.viewport === cell.viewport;
-			const referenceCells = [ ...cells.values() ].filter( cell => cell.sourceUrl === url && cell.profile === device && ! ( ( options.handoff || options.resume || reobserving ) && ! recapturedMotion && entries.some( entry => entry.readiness.ready && ! motionMismatch( entry ) && sameCell( entry, cell ) ) ) );
+			const referenceCells = [ ...cells.values() ].filter( cell => cell.sourceUrl === url && cell.profile === device && ! ( ( options.handoff || options.resume || reobserving ) && ! recaptured && entries.some( entry => entry.readiness.ready && ! motionMismatch( entry ) && sameCell( entry, cell ) ) ) );
+			// Verified evidence outlives a second observation that comes back unready.
+			// The new cell writes to the same paths, so hold the bytes its digests name.
+			const verified: { entry: ReferenceEntry; files: { path: string; bytes: Buffer }[] }[] = [];
 			for ( let index = entries.length - 1; index >= 0; index-- ) {
-				if ( referenceCells.some( cell => sameCell( entries[ index ], cell ) ) ) entries.splice( index, 1 );
+				if ( ! referenceCells.some( cell => sameCell( entries[ index ], cell ) ) ) continue;
+				const [ replaced ] = entries.splice( index, 1 );
+				if ( recapturedMotion || ! replaced.readiness.ready || motionMismatch( replaced ) ) continue;
+				const artifacts = [ replaced.observation, replaced.document, replaced.screenshot, replaced.fullPageScreenshot ].filter( artifact => artifact !== undefined );
+				try {
+					verified.push( { entry: replaced, files: artifacts.map( artifact => ( { path: artifact.path, bytes: readReferenceArtifact( directory, artifact ) } ) ) } );
+				} catch {
+					// Evidence that no longer matches its digest is not worth keeping.
+				}
 			}
 			const job: ReferenceJob = { url, device, errors: [ ...errors ], browserProfile, profile: publicCaptureProfile( recipe ), boundary: expectedBoundary, motion: recordedSourceMotion( page ) };
 			if ( options.defer ) {
@@ -546,11 +598,14 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 				return resource;
 			};
 			const publish = ( reason: string ) => {
-				const observed = referenceCells.map( ( cell ): ReferenceEntry => finished.get( cell ) ?? {
-					...cell, device, viewportHeight: 900, readiness: { ready: false, reasons: [ reason ] },
+				const published = referenceCells.map( ( cell ): ReferenceEntry => {
+					const observed: ReferenceEntry = finished.get( cell ) ?? { ...cell, device, viewportHeight: 900, readiness: { ready: false, reasons: [ reason ] } };
+					const kept = observed.readiness.ready ? undefined : verified.find( ( { entry } ) => sameCell( entry, cell ) );
+					for ( const file of kept?.files ?? [] ) writeFileSync( join( directory, file.path ), file.bytes );
+					return kept?.entry ?? observed;
 				} );
-				entries.push( ...observed );
-				if ( observed.some( loadDependent ) ) unready.set( JSON.stringify( [ url, device ] ), job );
+				entries.push( ...published );
+				if ( published.some( loadDependent ) ) unready.set( JSON.stringify( [ url, device ] ), job );
 				else unready.delete( JSON.stringify( [ url, device ] ) );
 			};
 			if ( budgetMs !== undefined && budgetMs < 1 ) {
@@ -999,27 +1054,9 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			checkpoint();
 		},
 		incompleteSavedProfile( url: string, profile: CaptureProfile, htmlPath: string ): boolean {
-			// A cell the earlier run stopped observing when its budget ran out says
-			// nothing about the source, only about that run. Reusing the saved
-			// profile would carry the gap into every later resume, since a reused
-			// profile is never observed again; recapture it so the cell is measured.
-			// A width the profile no longer declares is not measured again.
-			if ( options.resume?.entries.some( entry => entry.sourceUrl === url && entry.profile === profile.id &&
-				( ! profile.referenceWidths || profile.referenceWidths.includes( entry.viewport ) ) &&
-				( motionMismatch( entry ) || navigationTimedOut( entry ) || ( ! entry.readiness.ready && entry.readiness.reasons.includes( REFERENCE_BUDGET_EXCEEDED ) ) ) ) ) return true;
-			// Compare at the snapshot's own width, not a different responsive
-			// layout. Keep the frozen evidence; recapture the incomplete input.
-			const entry = options.resume?.entries.find( candidate => candidate.sourceUrl === url &&
-				candidate.profile === profile.id && candidate.viewport === profile.width &&
-				candidate.state === 'baseline' && candidate.readiness.ready && candidate.document );
-			if ( ! entry?.document ) return false;
-			try {
-				const expected = formSelectCount( readReferenceArtifact( directory, entry.document ).toString() );
-				return expected > 0 && formSelectCount( readFileSync( htmlPath, 'utf8' ) ) < expected;
-			} catch {
-				// Unavailable evidence cannot establish that the saved DOM is incomplete.
-				return false;
-			}
+			if ( ! observationLost( url, profile, htmlPath ) ) return missesFormSelects( url, profile, htmlPath );
+			recapturedProfiles.add( JSON.stringify( [ url, profile.id ] ) );
+			return true;
 		},
 		finalize( receiptPath: string ): string {
 			withdrawContradictedFonts();

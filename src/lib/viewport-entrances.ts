@@ -5,6 +5,11 @@ import { withEvaluateTimeout } from './screenshot/page-helpers.js';
 
 export const VIEWPORT_ENTRANCE_ATTRIBUTE = 'data-blocks-engine-capture-viewport-entrance';
 
+/** Whether a saved document holds an entrance its capture never saw play. */
+export function hasUnobservedViewportEntrance( html: string ): boolean {
+	return cheerio.load( html )( `[${ VIEWPORT_ENTRANCE_ATTRIBUTE }-loss="CSS viewport lifecycle was not observed"]` ).length > 0;
+}
+
 interface EntranceState {
 	attributes: Record<string, { before: string | null; after: string | null }>;
 	rootMargin: string;
@@ -432,7 +437,11 @@ export function observeViewportEntrances(): void {
 			try {
 				for ( const [ element, target ] of pending ) {
 					if ( performance.now() >= deadline ) break;
-					if ( target.cssStarted || ! element.isConnected ) continue;
+					// The source may cancel one entrance while another is visited, which
+					// settles it. Waiting for a play that cannot come would spend the
+					// budget of the entrances still pending.
+					const awaiting = () => targets.get( element ) === target && ! target.cssStarted && element.isConnected;
+					if ( ! awaiting() ) continue;
 					for ( let parent = element.parentElement; parent; parent = parent.parentElement ) {
 						if ( parent !== document.scrollingElement && ! scrollers.has( parent ) &&
 							( parent.scrollHeight > parent.clientHeight || parent.scrollWidth > parent.clientWidth ) ) {
@@ -445,7 +454,7 @@ export function observeViewportEntrances(): void {
 					target.beyondSide = box.width > 0 && ( box.right <= 0 || box.left >= innerWidth );
 					if ( target.beyondSide ) continue;
 					const visitDeadline = Math.min( deadline, performance.now() + 500 );
-					while ( ! target.cssStarted && element.isConnected && performance.now() < visitDeadline ) {
+					while ( awaiting() && performance.now() < visitDeadline ) {
 						await new Promise( resolve => setTimeout( resolve, 16 ) );
 					}
 				}
