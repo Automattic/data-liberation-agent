@@ -1,5 +1,6 @@
 import { readDocument } from '../parsed-documents.js';
 import { documentRequestUrl } from '../url/route-key.js';
+import { CANCELLED_LINK_ATTRIBUTE, cancelsNavigation } from '../url/cancelled-navigation.js';
 import { onSiteOrigin } from './same-origin.js';
 
 /** Actual resolved document addresses for inspection and diagnostics, not comparison keys.
@@ -13,6 +14,8 @@ export function sameOriginPageAnchors( html: string, sourceUrl: string ): string
 	$( 'a[href],area[href]' ).each( ( _, element ) => {
 		const href = ( $( element ).attr( 'href' ) ?? '' ).trim();
 		if ( ! href || href === '#' ) return;
+		// A link that never navigates is not route evidence.
+		if ( element.attribs[ CANCELLED_LINK_ATTRIBUTE ] !== undefined || cancelsNavigation( element.attribs.onclick ) ) return;
 		try {
 			const url = onSiteOrigin( new URL( href, sourceUrl ), sourceUrl );
 			if ( url ) links.add( documentRequestUrl( url.href ) );

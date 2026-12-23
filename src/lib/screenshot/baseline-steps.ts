@@ -12,8 +12,9 @@ import { slugify } from '../url/index.js';
 import { SiteAnalysisAggregator } from './aggregator.js';
 import { captureChromeFidelity } from './capture-chrome-fidelity.js';
 import { CHROME_HYDRATION_LANDMARKS, CHROME_HYDRATION_TIMEOUT_MS, waitForChromePlaceholderLinks } from './chrome-hydration.js';
-import { normalizeCaptureState, normalizeGeneratedIds, CSS_ENTRANCE_SETTLE_TIMEOUT_MS, SCRIPT_MOTION_BUDGET_MS, settleScriptMotion } from './capture-state.js';
+import { normalizeCaptureState, normalizeGeneratedIds, CSS_ENTRANCE_SETTLE_TIMEOUT_MS, SCRIPT_FADE_EXTENSION_MS, SCRIPT_MOTION_BUDGET_MS, settleScriptMotion } from './capture-state.js';
 import { snapshotComponents, type ComponentBaseline } from './component-states.js';
+import { captureContentFrames, inlineContentFrames } from './content-frames.js';
 import {
 	countBodyTags,
 	isRouteDrift,
@@ -32,6 +33,8 @@ import { collectLineBreakRuns, verifyReleasedBreaks, type LineBreakRunFacts, typ
 import { loadSourceBaseline } from './load-baseline.js';
 import { type FailureEntry, type ManifestEntry, type ProfileDiagnostic } from './manifest-queue.js';
 import { captureNativeViewTimelines } from './native-view-timelines.js';
+import { collectContentFrameFacts } from './content-frame-facts.js';
+import { sourceHostedContentFrame, sourceHostedContentFrameMessage } from './content-frame-decisions.js';
 import { type ArtifactPlan } from './output-layout.js';
 import { dismissOverlays, pageResponds, settleDocument, withEvaluateTimeout } from './page-helpers.js';
 import { type PhaseLedger } from './phase-ledger.js';
@@ -60,6 +63,7 @@ import {
 } from './types.js';
 
 import type { CaptureStep } from './capture-steps.js';
+import { readPlayerSwaps, waitForPlayers, type ExpectedPlayers, type PlayerSwaps } from './player-swap.js';
 import { orElse } from '../failure-class.js';
 import { LAYOUT_GEOMETRY_CAPTURE_SCHEMA } from '../diagnostics/schemas.js';
 
@@ -75,6 +79,10 @@ export interface CapturePerViewportArgs {
 	rootClassEvidence: RootClassEvidence;
 	/** The route moment shared by every profile's serialization (#2007). */
 	routeMotion?: RouteMotionEvidence;
+	/** The player state another pass over this route showed; waited for before the baseline (`player-swap.ts`). */
+	expectedPlayers?: ExpectedPlayers;
+	/** Receives this document's player swaps, taken before any interaction. */
+	onPlayerSwaps?: ( swaps: PlayerSwaps ) => void;
 	routeDeadlineMs: number;
 	routeRemainingMs: () => number;
 	/** Profiles of this route still to capture, this one included. */
@@ -92,6 +100,8 @@ export interface CapturePerViewportArgs {
 	classBreakpoints?: Set<number>;
 	classMemo?: ViewportClassMemo;
 	fluidWidths?: number[];
+	/** Widths to observe image renditions at when the fluid sweep learned nothing (`capture-profiles.ts`). */
+	renditionWidths?: readonly number[];
 	/** Widths where export serves this profile's document; bounds its fluid sweep. */
 	fluidWidthRange?: FluidWidthRange;
 	collectResponsiveImages?: (
@@ -110,6 +120,7 @@ export interface CapturePerViewportArgs {
 	canonicalQueryAlias?: boolean;
 	initScript?: ScreenshotOpts['initScript'];
 	beforeFluid?: ScreenshotOpts['beforeFluid'];
+	contentFrameSelectors?: ScreenshotOpts['contentFrameSelectors'];
 	beforeSerialize?: (
 		page: import( 'playwright' ).Page,
 		ctx: import( '../../adapters/page-actions.js' ).LiberationContext
@@ -227,9 +238,14 @@ export function baselineSteps(
 	} ).strategy;
 	const isMobile = viewport.id === 'mobile';
 	const canonicalize = ( html: string ) => args.canonicalizeHtml ? args.canonicalizeHtml( html ) : html;
+	let contentFrames: ReadonlyMap<string, string> | undefined;
 	const settleScriptEntrances = async () => {
 		const outcome = await settleScriptMotion( page );
-		if ( outcome?.swept ) process.stderr.write( `[timing] script-motion ${JSON.stringify( { url, viewport: viewport.id, ...outcome } )}\n` );
+		if ( outcome?.swept || outcome?.fading ) process.stderr.write( `[timing] script-motion ${JSON.stringify( { url, viewport: viewport.id, ...outcome } )}\n` );
+		if ( outcome?.fading ) args.diagnostics?.push( {
+			code: 'script_entrance_pending',
+			reason: `${ url } (${ viewport.id }): ${ outcome.fading.length } element(s) were still fading in when the script-motion wait ended, so the document may hold them near-invisible: ${ outcome.fading.slice( 0, 5 ).join( ', ' ) }`,
+		} );
 	};
 
 	// The source adapter owns which runtime replaces emoji text with images.
@@ -280,7 +296,8 @@ export function baselineSteps(
 			return resource ? { css: readFileSync( resource.path, 'utf8' ), url: absolute } : undefined;
 		};
 		const projected = await resourceStore.withProfileStylesheets( page, projectRootClassContracts( releaseLineBreaks( projectInitialDocument( state.initialDocument, learned, linkedSheet ), state.releasedBreaks ), state.rootClassWidths, linkedSheet ), baseUrl );
-		const captured = typeof state.initialTitle === 'string' ? withDocumentTitle( projected, state.initialTitle ) : projected;
+		const inlined = contentFrames ? inlineContentFrames( projected, contentFrames ) : projected;
+		const captured = typeof state.initialTitle === 'string' ? withDocumentTitle( inlined, state.initialTitle ) : inlined;
 		state.rawDocument = frozen ? sanitizeFrozenHtml( captured ) : captured;
 		const html = canonicalize( state.rawDocument );
 		await resourceStore.captureDomDependencies( html, documentUrl.baseUrl );
@@ -291,6 +308,19 @@ export function baselineSteps(
 	let boxNodes: BoxTreeObservation | undefined;
 	let paintedLast: string[] | undefined;
 	const rotation = new PaintRotation();
+	// A saved document whose main content is still a source-hosted frame is a
+	// page loss (#2414, content-frame-decisions.ts). Evidence only: an
+	// unreadable frame tree reports nothing.
+	const recordSourceHostedFrame = async ( html: string ) => {
+		const size = { width: viewport.width, height: viewport.height };
+		const frames = await withEvaluateTimeout( collectContentFrameFacts( page ), evaluateTimeoutMs ).catch( orElse( [] ) );
+		const frame = sourceHostedContentFrame( { pageUrl: page.url(), viewport: size, frames, savedHtml: html } );
+		if ( ! frame ) return;
+		( entry.blockLosses ??= [] ).push( {
+			code: 'source_hosted_content_frame', unit: 'page', severity: 'warning', profile: viewport.id,
+			reason: sourceHostedContentFrameMessage( frame ), metrics: { viewportShare: Math.round( frame.share * 100 ) / 100 },
+		} );
+	};
 	const samplePainted = ( painted: string[] ) => {
 		rotation.observe( painted );
 		paintedLast = painted;
@@ -321,7 +351,17 @@ export function baselineSteps(
 		if ( report ) args.diagnostics?.push( { code: 'box_tree_unproven', reason: `${ document } could not be bound to a stable live tree at its capture viewport${ mismatch ? `: ${ stage }: ${ describeBoxTreeMismatch( mismatch ) }` : '.' }` } );
 		return undefined;
 	};
+	let playerSwaps: PlayerSwaps | undefined;
 	return [
+		{
+			id: 'player-mount', when: () => Boolean( args.expectedPlayers ), onFailure: 'best-effort', run: async () => {
+				if ( await waitForPlayers( page, args.expectedPlayers! ) ) return;
+				args.diagnostics?.push( {
+					code: 'player_video_unmounted',
+					reason: `${ url } (${ viewport.id }): a player replaced its still with a video in another capture of this route but not in this one, so this document may hold the still where another holds the video`,
+				} );
+			}
+		},
 		{
 			id: 'responsive-images', continuePhase: true, when: () => isMobile && Boolean( args.collectResponsiveImages ), onFailure: 'best-effort', run: async () => {
 				Object.assign( responsiveImages, await args.collectResponsiveImages!( page, { url, viewport: 'mobile' } ) );
@@ -356,7 +396,7 @@ export function baselineSteps(
 			}
 		},
 		{
-			id: 'script-motion', bound: { evaluateMs: CSS_ENTRANCE_SETTLE_TIMEOUT_MS + SCRIPT_MOTION_BUDGET_MS + evaluateTimeoutMs }, onFailure: 'best-effort', run: async () => {
+			id: 'script-motion', bound: { evaluateMs: CSS_ENTRANCE_SETTLE_TIMEOUT_MS + SCRIPT_MOTION_BUDGET_MS + SCRIPT_FADE_EXTENSION_MS + evaluateTimeoutMs }, onFailure: 'best-effort', run: async () => {
 				await sampleMotion();
 				await settleScriptEntrances();
 			}
@@ -420,6 +460,10 @@ export function baselineSteps(
 				} finally {
 					route?.leave();
 					await aligned?.release();
+				}
+				playerSwaps = await readPlayerSwaps( page, state.initialDocument ).catch( orElse( undefined ) );
+				if ( args.contentFrameSelectors?.length && ( plan.captureHtml || plan.captureMobileHtml ) ) {
+					contentFrames = await captureContentFrames( page, args.contentFrameSelectors, resourceStore, args.diagnostics );
 				}
 				if ( await args.absentDocument?.( state.initialDocument ) ) {
 					fail( 'goto', 'HTTP 404 (render matches absent nonce sibling)' );
@@ -568,6 +612,12 @@ export function baselineSteps(
 						byKind: learned.byKind,
 						sampledWidths: learned.sampledWidths,
 					};
+					const unproven = [
+						learned.lostWidths ? `no measurement at ${ learned.lostWidths.join( ', ' ) }px after a retry` : '',
+						learned.unstableWidths ? `readings at ${ learned.unstableWidths.join( ', ' ) }px could not be confirmed by a second visit` : '',
+					].filter( Boolean ).join( '; ' );
+					if ( unproven ) args.diagnostics?.push( { code: 'fluid_geometry_unproven', reason: `${ documentId }: ${ unproven }; responsive geometry there follows the neighbouring widths` } );
+					if ( learned.undecided ) args.diagnostics?.push( { code: 'fluid_geometry_unproven', reason: `${ documentId }: resize work did not finish in time to tell whether the page responds to width; script-written geometry stays at the capture width` } );
 				} catch ( error ) {
 					// Evidence-producing diagnostic stays in-step.
 					// Never fail a capture over the optimization: a frozen copy still
@@ -576,18 +626,19 @@ export function baselineSteps(
 						applied: 0, unmodelled: 0, breakpoints: [], canvasFloor: null, byKind: {},
 						diagnostic: `fluid learning failed: ${ error instanceof Error ? error.message : String( error ) }`,
 					};
+					args.diagnostics?.push( { code: 'fluid_geometry_unproven', reason: `${ documentId }: ${ entry[isDesktop ? 'fluid' : 'fluidMobile']!.diagnostic }; script-written geometry stays at the capture width` } );
 				}
 				// Whether this document shared another route's sweep (see FluidSeriesMemo).
 				process.stderr.write( `${ fluidSweepLogLine( url, documentId, sweep ) }\n` );
 				if ( classes && classes.aliased > 0 && entry.fluid ) entry.fluid.byKind['viewport-class'] = classes.aliased;
-				// A sweep that learned nothing may have skipped the profile's reference
-				// widths; with nothing applied, visiting them cannot disturb the copy.
+				// A sweep that learned nothing may have skipped the profile's
+				// rendition widths; with nothing applied, visiting them cannot disturb the copy.
 				const pose = page.viewportSize();
 				const fluidRecord = entry[isDesktop ? 'fluid' : 'fluidMobile'];
 				if ( pose && fluidRecord && ! fluidRecord.diagnostic && fluidRecord.applied === 0 && ! classes?.aliased && ( isDesktop || isMobile ) ) {
 					// Only a document export could recover something from pays for the visit.
 					const recoverable = loadingSlotPaths( state.initialDocument ).length > 0 || ( state.initialDocument.match( /<img\b[^>]*>/gi ) ?? [] ).some( tag => /\ssrcset=["'][^"']*\d(?:\.\d+)?x\b/i.test( tag ) && ! /\ssizes=/i.test( tag ) );
-					const missing = recoverable ? ( viewport.referenceWidths ?? [] ).filter( width => width !== pose.width && ! renditions.has( width ) ) : [];
+					const missing = recoverable ? ( args.renditionWidths ?? [] ).filter( width => width !== pose.width && ! renditions.has( width ) ) : [];
 					await visitWidths( page, missing, pose, Math.max( args.settleMs, 800 ), observeRenditions ).catch ( orElse( undefined ) );
 				}
 				const releasable = releasableBreakRuns( lineBreaks.values() );
@@ -615,7 +666,7 @@ export function baselineSteps(
 			}
 		},
 		{
-			id: 'before-serialize', bound: { evaluateMs: CSS_ENTRANCE_SETTLE_TIMEOUT_MS + SCRIPT_MOTION_BUDGET_MS + evaluateTimeoutMs }, onFailure: 'best-effort', run: async () => {
+			id: 'before-serialize', bound: { evaluateMs: CSS_ENTRANCE_SETTLE_TIMEOUT_MS + SCRIPT_MOTION_BUDGET_MS + SCRIPT_FADE_EXTENSION_MS + evaluateTimeoutMs }, onFailure: 'best-effort', run: async () => {
 				await settleScriptEntrances();
 			}
 		},
@@ -652,6 +703,7 @@ export function baselineSteps(
 					const tree = bindSavedBoxTree( html, 'Saved document', isDesktop || isMobile );
 					writeFileSync( plan.paths.html, html );
 					writeBoxTree( outputDir, plan.paths.html, tree );
+					await recordSourceHostedFrame( html );
 					args.glyphColors?.defer( plan.paths.html, html );
 					entry.html = relative( outputDir, plan.paths.html );
 					entry.documents = { ...entry.documents, [viewport.id]: documentUrl };
@@ -670,6 +722,7 @@ export function baselineSteps(
 					const tree = bindSavedBoxTree( mhtml, 'Saved mobile document', true );
 					writeFileSync( plan.paths.htmlMobile, mhtml );
 					writeBoxTree( outputDir, plan.paths.htmlMobile, tree );
+					await recordSourceHostedFrame( mhtml );
 					args.glyphColors?.defer( plan.paths.htmlMobile, mhtml );
 					entry.mobileHtml = relative( outputDir, plan.paths.htmlMobile );
 					entry.documents = { ...entry.documents, mobile: documentUrl };
@@ -763,6 +816,14 @@ export function baselineSteps(
 					CHROME_AUDIT_PROPERTIES
 				);
 				console.error( `[chrome-fidelity] ${ url } -> ${ n } elements` );
+			}
+		},
+		{
+			// Swaps already in the document come from the baseline reading: the width
+			// probes since can make a responsive player swap back and forth.
+			id: 'player-swaps', continuePhase: true, when: () => Boolean( playerSwaps && args.onPlayerSwaps ), onFailure: 'best-effort', run: async () => {
+				const { late } = await readPlayerSwaps( page, state.initialDocument );
+				args.onPlayerSwaps!( { ...playerSwaps!, late } );
 			}
 		},
 		{

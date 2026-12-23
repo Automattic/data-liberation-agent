@@ -8,7 +8,7 @@
 import { classifyUrl, type UrlType } from '../extraction/sitemap.js';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
 import { RouteTimeBudget } from '../capture-time-budget.js';
-import { routeInScope, scopedRouteKey, validateRouteScope } from '../url/route-scope.js';
+import { RouteSpellings, routeInScope, validateRouteScope } from '../url/route-scope.js';
 import { documentRequestUrl } from '../url/route-key.js';
 import { isSourceCaptureUrl } from './absent-document.js';
 import { LinkedFrontier } from './linked-frontier.js';
@@ -33,11 +33,13 @@ export interface RouteInventory {
 	representativeAnalysisUrl: string | null;
 	frontier?: LinkedFrontier;
 	routeBudget?: RouteTimeBudget;
+	/** The published address each route is requested at. */
+	spellings: RouteSpellings;
 	/** Route findings for the capture result; later phases append to it. */
 	routeDiagnostics: RouteDiagnostic[];
 }
 
-export function planRouteInventory( inventory: RouteInventoryConfig, source: Pick< SourceAccessConfig, 'routeScope' >, startTime: number ): RouteInventory {
+export function planRouteInventory( inventory: RouteInventoryConfig, source: Pick< SourceAccessConfig, 'routeScope' | 'routeSpellings' >, startTime: number ): RouteInventory {
 	// Normalize `primaryUrl` to include a protocol — callers sometimes pass
 	// the bare hostname the user typed (e.g. `maus.com`), matching the
 	// forgiving convention in fetchSitemap.
@@ -60,9 +62,10 @@ export function planRouteInventory( inventory: RouteInventoryConfig, source: Pic
 	if (routeScope) validateRouteScope(routeScope);
 	// failure-class: integrity
 	if (inventory.primaryUrl && !routeInScope(inventory.primaryUrl, routeScope)) throw new Error('Source URL is outside its adapter route scope');
+	const spellings = source.routeSpellings ?? new RouteSpellings( routeScope );
 	const offOriginRoutes = new Set( offOrigin.violations );
 	let urls = [...new Set(inventory.urls.filter(url => ! offOriginRoutes.has( url ) && routeInScope(url, routeScope))
-		.map(url => scopedRouteKey(url, routeScope)))];
+		.map(url => spellings.of(url)))];
 	if ( inventory.types && inventory.types.length > 0 ) {
 		const allowed = new Set( inventory.types );
 		urls = urls.filter( ( u ) => allowed.has( classifyUrl( u ) ) );
@@ -70,14 +73,14 @@ export function planRouteInventory( inventory: RouteInventoryConfig, source: Pic
 	if ( typeof inventory.limit === 'number' && inventory.limit >= 0 ) {
 		urls = sampleUrlsByType( urls, inventory.limit );
 	}
-	const frontier = createLinkedFrontier( { ...inventory, routeScope }, startTime );
+	const frontier = createLinkedFrontier( { ...inventory, routeScope, routeSpellings: spellings }, startTime );
 	if (frontier) urls = [...new Set(urls.map(documentRequestUrl))].filter(url => frontier.admit(url, 0, startTime, 'inventory'));
 	// Under a time budget the entrypoint starts first, so the budget never skips it.
 	const budgetEntrypoint = inventory.timeBudget ? urls.find( url => isSourceCaptureUrl( url, inventory.primaryUrl ) ) ?? urls[ 0 ] : undefined;
 	if ( budgetEntrypoint !== undefined ) urls = [ budgetEntrypoint, ...urls.filter( url => url !== budgetEntrypoint ) ];
 	const routeBudget = inventory.timeBudget && budgetEntrypoint !== undefined ? new RouteTimeBudget( inventory.timeBudget, budgetEntrypoint ) : undefined;
 	return {
-		urls, primaryRef, frontier, routeBudget, routeDiagnostics,
+		urls, primaryRef, frontier, routeBudget, spellings, routeDiagnostics,
 		entrypoint: urls.find( url => isSourceCaptureUrl( url, inventory.primaryUrl ) ) ?? urls[ 0 ],
 		representativeAnalysisUrl: selectRepresentativeAnalysisUrl( urls ),
 		// The URL a session (if any) is harvested from — see sourceContextOptions.
@@ -106,7 +109,7 @@ function linkedAliasMap( aliases?: readonly import('../route-aliases.js').Canoni
 }
 
 /** Build linked admission alongside route admission from the same capture window. */
-export function createLinkedFrontier( opts: Pick< RouteInventoryConfig & SourceAccessConfig, 'linkedPages' | 'limit' | 'templateSample' | 'nonDocument' | 'routeScope' | 'linkedCanonicalAliases' | 'primaryUrl' | 'runtimePaths' | 'timeBudget' >, startTime: number ): LinkedFrontier | undefined {
+export function createLinkedFrontier( opts: Pick< RouteInventoryConfig & SourceAccessConfig, 'linkedPages' | 'limit' | 'templateSample' | 'nonDocument' | 'routeScope' | 'routeSpellings' | 'linkedCanonicalAliases' | 'primaryUrl' | 'runtimePaths' | 'timeBudget' >, startTime: number ): LinkedFrontier | undefined {
 	return opts.linkedPages ? new LinkedFrontier( {
 		...opts.linkedPages,
 		timeoutMs: opts.linkedPages.timeoutMs ?? ( opts.timeBudget ? Math.max( 0, opts.timeBudget.admitUntil - startTime ) : undefined ),
@@ -114,7 +117,7 @@ export function createLinkedFrontier( opts: Pick< RouteInventoryConfig & SourceA
 		...( opts.templateSample ? { templateSample: opts.templateSample } : {} ),
 		...( opts.nonDocument ? { nonDocument: opts.nonDocument } : {} ),
 	}, startTime, opts.routeScope, linkedAliasMap( opts.linkedCanonicalAliases ), opts.linkedCanonicalAliases ?? [],
-		opts.primaryUrl ? { sourceUrl: opts.primaryUrl, runtimePaths: opts.runtimePaths } : undefined ) : undefined;
+		opts.primaryUrl ? { sourceUrl: opts.primaryUrl, runtimePaths: opts.runtimePaths } : undefined, opts.routeSpellings ) : undefined;
 }
 
 /**

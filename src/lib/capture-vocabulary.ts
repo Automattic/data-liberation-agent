@@ -58,6 +58,8 @@ export const CAPTURE_EVIDENCE_NAMES = {
 		mobile: 'i',
 		/** Id suffix of the middle copy (`<id>--data-blocks-engine-capture-middle`). */
 		middle: 'i',
+		/** Surrogate `<html>`/`<body>` wrappers of an inlined adapter-declared content frame. */
+		'frame-html': 'c', 'frame-body': 'c',
 	},
 	responsive: {
 		'root-class-contracts': 'a',
@@ -79,9 +81,9 @@ export const CAPTURE_EVIDENCE_NAMES = {
 		gallery: 'a', 'gallery-direction': 'a', 'gallery-index': 'a', 'gallery-initial': 'a', 'gallery-sequence': 'a', 'gallery-slot': 'a',
 		'gallery-stage': 'a', 'gallery-source': 'a', 'gallery-frame': 'a', 'gallery-image': 'a', 'gallery-full-image': 'a', 'gallery-text': 'a',
 		'gallery-display': 'a', 'gallery-close': 'a', 'gallery-capture-width': 'a', 'gallery-runtime': 'a', 'gallery-visibility': 'a',
-		'captured-slide': 'a', 'captured-slideshow': 'a', 'captured-slide-count': 'a', 'expected-slide-count': 'a',
+		'carousel-views': 'a', 'captured-slide': 'a', 'captured-slideshow': 'a', 'captured-slide-count': 'a', 'expected-slide-count': 'a',
 		'capture-error': 'a', 'video-frame': 'a', 'session-image': 'a', 'squarespace-video': 'a', 'wix-video': 'a',
-		'unsupported': 'a', 'tabs': 'a', 'component-runtime': 'a', 'initial-node': 'a', 'initial-scroll-class': 'a', 'component-disclosure': 'a', 'component-disclosure-runtime': 'a', 'component-carousel-runtime': 'a', 'component-visibility': 'a',
+		'unsupported': 'a', 'tabs': 'a', 'component-runtime': 'a', 'initial-node': 'a', 'cancelled-link': 'a', 'initial-scroll-class': 'a', 'component-disclosure': 'a', 'component-disclosure-runtime': 'a', 'component-carousel-runtime': 'a', 'component-visibility': 'a',
 		slideshow: 'c', 'slideshow-track': 'c', 'slideshow-css': 'i', 'wix-captured-slideshow-css': 'i',
 		'wix-video-player': 'c', 'wix-video-overlay': 'c', 'wix-video-css': 'i',
 	},
@@ -90,6 +92,8 @@ export const CAPTURE_EVIDENCE_NAMES = {
 		'native-control-state': 'a', 'native-control-runtime': 'a', 'native-effects': 'a', 'native-node': 'a', 'native-profile': 'a',
 		'native-losses': 'a', 'native-runtime-loss': 'a', 'native-view-timeline-runtime': 'a', 'runtime-emoji': 'a',
 		'runtime-state-classes': 'a', 'interaction-host': 'a', 'original-src': 'a', 'fallback-src': 'a',
+		/** Video seen playing before any interaction with no `autoplay` attribute: JSON `{muted, loop}`. */
+		'self-playing': 'a',
 		'viewport-entrance': 'a', 'viewport-entrances': 'a', 'viewport-entrance-loss': 'a', 'source-canvas': 'a',
 		replica: 'c', 'content-desktop': 'c', 'content-mobile': 'c', 'content-mobile-inner': 'c',
 	},
@@ -107,6 +111,8 @@ export const CAPTURE_EVIDENCE_NAMES = {
  */
 export const CAPTURE_EVIDENCE_FAMILIES = {
 	'<profile>-document': 'c',
+	/** Style scope of an inlined adapter-declared content frame, keyed by the iframe's node id. */
+	'content-frame-<node id>': 'c',
 	'responsive-<hash>': 'c',
 	'responsive-class-<hash>': 'c',
 	'width-class-<hash>': 'c',

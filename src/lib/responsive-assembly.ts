@@ -4,11 +4,13 @@ import { createHash } from 'node:crypto';
 import { buildEquivalentClassRenames, renameClassTokensInDocument } from './build-equivalent-classes.js';
 import { mergeViewportEntranceStates, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
 import * as cheerio from 'cheerio';
+import { withoutCarouselClones } from './carousel-clones.js';
 import { ownDocument, readDocument } from './parsed-documents.js';
 import postcss from 'postcss';
 import selectorParser from 'postcss-selector-parser';
 import type { AnyNode, Element } from 'domhandler';
 import { escapeHtmlAttr } from './html-escape.js';
+import { renditionDensity } from './srcset.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
 import { RUNTIME_STATE_CLASSES } from './screenshot/initial-document.js';
 import { positionalSelectorPath } from './positional-selector.js';
@@ -29,6 +31,7 @@ import {
 	isStableIdentityId,
 	isUnstableResponsiveId,
 	learnedTransformSelectors,
+	phoneLearnedRules,
 	mergeViewportLineBreaks,
 	placeholderLinkSide,
 	reconcileTruncatedText,
@@ -523,12 +526,13 @@ export function identitySubsetMerge(
 	const ancestry = reconcileIdentityAncestry( indexed, deviceKey, cannotMerge );
 	if ( ! ancestry ) return undefined;
 	const { shared, sharedIdCount } = ancestry;
-	const islands = placeIdentityIslands( indexed, ancestry, cannotMerge );
+	const islands = placeIdentityIslands( indexed, ancestry, deviceKey, cannotMerge );
 	if ( ! islands ) return undefined;
 	const { classAliases, retainedClassTokens, desktopClassAliases } = aliases;
 	const projection = identityProjection( { indexed, shared, switchWidth, deviceKey, defaultKey, learnedTransforms, aliases, styles: { desktop: desktopHtml, mobile: mobileHtml } } );
 	const { pairChildren, projectPair, state } = projection;
-	const { divergedRoots, deviceInlineRestores, desktopRules, mobileRules } = state;
+	const { divergedRoots, deviceInlineRestores, desktopRules, mobileRules, learnedPhoneRules } = state;
+	islands.unplacedIn.forEach( id => divergedRoots.add( id ) );
 	// Chrome no identified component encloses (a builder's navbar) pairs from
 	// <body> down, like the content of a shared component. Device documents
 	// place components by request identity instead, one component at a time.
@@ -550,7 +554,8 @@ export function identitySubsetMerge(
 		( desktopRules.length > 0
 			? `@media(min-width:${ switchWidth + 1 }px){${ desktopRules.join( '' ) }}`
 			: '' ) +
-		( mobileRules.length > 0 ? `@media(max-width:${ switchWidth }px){${ mobileRules.join( '' ) }}` : '' );
+		( mobileRules.length > 0 ? `@media(max-width:${ switchWidth }px){${ mobileRules.join( '' ) }}` : '' ) +
+		learnedPhoneRules.join( '' );
 	return {
 		body: $d( 'body' ).html() ?? desktopBody,
 		matchedNodes: sharedIdCount,
@@ -905,7 +910,7 @@ function reconcileIdentityAncestry( indexed: ReturnType< typeof indexResponsiveI
 }
 
 /** Preserve device-only islands under the corresponding desktop parents. */
-function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdentities >, ancestry: NonNullable< ReturnType< typeof reconcileIdentityAncestry > >, cannotMerge: ( reason: string ) => undefined ) {
+function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdentities >, ancestry: NonNullable< ReturnType< typeof reconcileIdentityAncestry > >, deviceKey: string | undefined, cannotMerge: ( reason: string ) => undefined ) {
 	const { desktop: { $: $d, ids: desktopIds }, mobile: { $: $m, ids: mobileIds }, identityOf, nearestIdentityId } = indexed;
 	const { shared, desktopOnlyIds, outermostMobileOnlyIds } = ancestry;
 	// A desktop-only wrapper around shared components must keep rendering on
@@ -926,8 +931,9 @@ function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdenti
 	// container whose rules place children with `> [id=…]`), so it goes under
 	// the desktop element at the same path below the shared ancestor. Each step
 	// resolves by an identical class list or, failing that, the same tag at the
-	// same position among id-less siblings; an unresolvable path keeps both
-	// documents rather than misplacing the element.
+	// same position among id-less siblings. An unresolvable path ships the shared
+	// ancestor once per device, or keeps both documents without a device key,
+	// rather than misplacing the element.
 	type Insertion = { parent: cheerio.Cheerio< Element >; index: number; html: string };
 	const idlessChildren = ( $: cheerio.CheerioAPI, node: cheerio.Cheerio< Element > ) =>
 		node
@@ -936,7 +942,8 @@ function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdenti
 			.filter( ( child ) => ! $( child ).attr( 'id' ) && ! identityOf( child ) );
 	const insertions: Insertion[] = [];
 	const insertedWrappers = new Set< Element >();
-	for ( const id of outermostMobileOnlyIds ) {
+	const unplacedIn = new Set< string >();
+	placing: for ( const id of outermostMobileOnlyIds ) {
 		const mobileElement = mobileIds.get( id ) as Element;
 		const ancestorId = nearestIdentityId( mobileElement );
 		const path: Element[] = [];
@@ -972,6 +979,10 @@ function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdenti
 						.find( '*' )
 						.toArray()
 						.some( ( node ) => shared( identityOf( node ) ?? '' ) );
+				if ( ! mobileOnlyWrapper && deviceKey && ancestorId ) {
+					unplacedIn.add( ancestorId );
+					continue placing;
+				}
 				if ( ! mobileOnlyWrapper ) return cannotMerge( 'Device-only component placement could not be resolved' );
 				island = step;
 				break;
@@ -996,7 +1007,7 @@ function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdenti
 		if ( insertion.index < children.length ) children.eq( insertion.index ).before( insertion.html );
 		else parent.append( insertion.html );
 	}
-	return { hiddenDesktopOnly, inserted: insertions.length };
+	return { hiddenDesktopOnly, inserted: insertions.length, unplacedIn };
 }
 
 function responsiveClassAliases( $d: cheerio.CheerioAPI, desktopHtml: string, mobileHtml: string, deviceKey: string | undefined ) {
@@ -1075,6 +1086,7 @@ interface IdentityProjectionState {
 	deviceInlineRestores: Array< () => void >;
 	desktopRules: string[];
 	mobileRules: string[];
+	learnedPhoneRules: string[];
 	incompatibleEntrance: boolean;
 	projectedElements: number;
 	anonymousMobileOnly: number;
@@ -1125,7 +1137,7 @@ function identityProjection( options: IdentityProjectionOptions ) {
 		}
 	}
 	const state: IdentityProjectionState = {
-		divergedRoots, reparented, deviceInlineRestores: [], desktopRules: [], mobileRules: [],
+		divergedRoots, reparented, deviceInlineRestores: [], desktopRules: [], mobileRules: [], learnedPhoneRules: [],
 		incompatibleEntrance: false, projectedElements: 0, anonymousMobileOnly: 0, hiddenDesktopOnly: 0,
 	};
 	const projectPair = identityPairProjector( options, state, ( d, m, path ) => pairChildren( d, m, path ) );
@@ -1144,11 +1156,31 @@ function isPlainImage( node: cheerio.Cheerio< Element > ): boolean {
 		Boolean( ( node.attr( 'srcset' ) ?? node.attr( 'src' ) ?? '' ).trim() );
 }
 
+/** Whether inline sizing, not the file's own pixels, gives an image its box. */
+function hasInlineBox( node: cheerio.Cheerio< Element > ): boolean {
+	const sized = new Set( inlineDeclarations( node.attr( 'style' ) ?? '' ).map( ( declaration ) => declaration.split( ':' )[ 0 ]!.trim().toLowerCase() ) );
+	return sized.has( 'width' ) && sized.has( 'height' );
+}
+
+/**
+ * The `srcset` that serves both devices' files of one image: each device
+ * requested the same crop for its own pixel ratio. Undefined when the files are
+ * not density renditions of each other, when either image already declares
+ * candidates, or when its box depends on the file.
+ */
+function densitySrcset( d: cheerio.Cheerio< Element >, m: cheerio.Cheerio< Element > ): string | undefined {
+	if ( d.attr( 'srcset' ) || m.attr( 'srcset' ) || ! hasInlineBox( d ) || ! hasInlineBox( m ) ) return undefined;
+	const base = d.attr( 'src' )!.trim(), denser = m.attr( 'src' )!.trim();
+	const density = renditionDensity( base, denser );
+	return density ? `${ base } 1x, ${ denser } ${ density }x` : undefined;
+}
+
 function identityPairProjector( options: IdentityProjectionOptions, state: IdentityProjectionState, pairChildren: IdentityWalk ): IdentityWalk {
 	const { indexed, switchWidth, deviceKey, defaultKey, learnedTransforms, aliases } = options;
 	const { identityOf, isIdentityId, desktop: { $: $d } } = indexed;
 	const { classAliases, desktopClassTokens, retainedClassTokens, desktopClassAliases, desktopStyledClasses } = aliases;
-	const { divergedRoots, deviceInlineRestores, desktopRules, mobileRules } = state;
+	const { divergedRoots, deviceInlineRestores, desktopRules, mobileRules, learnedPhoneRules } = state;
+	const phoneLearned = phoneLearnedRules( options.styles.desktop, options.styles.mobile, switchWidth );
 	// Hook names derive from where an element sits below its nearest shared
 	// component, never from document order, so chrome repeated on every route
 	// serializes identically and stays recognizable as shared downstream.
@@ -1193,6 +1225,12 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 				if ( sizes && m.attr( 'srcset' ) ) source.attr( 'sizes', sizes );
 				d.wrap( '<picture></picture>' ).before( source );
 				artDirected = true;
+			} else if ( deviceKey && isPlainImage( d ) && isPlainImage( m ) && densitySrcset( d, m ) ) {
+				// Two devices of different pixel density rendered one image in one
+				// box: `srcset` lets each pick its file. Splitting the component
+				// would ship its fields and text once per device.
+				d.attr( 'srcset', densitySrcset( d, m )! );
+				artDirected = true;
 			} else {
 				divergedRoots.add( path.split( '/' )[ 0 ] as string );
 				return;
@@ -1224,13 +1262,14 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 			const projectedMobileStyle = hasLearnedTransform( learnedTransforms, desktopSegment )
 				? withoutTransform( mobileStyle )
 				: mobileStyle;
+			const learnedRules = phoneLearned( d, m );
 			const id = d.attr( 'id' );
 			let selector: string;
 			if ( id && isIdentityId( id ) ) selector = `#${ id }`;
 			else {
 				// Equal hooks must project equal rules, independent of document order.
 				const hook = `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }${ createHash( 'sha256' )
-					.update( JSON.stringify( [ switchWidth, desktopStyle, projectedMobileStyle ] ) )
+					.update( JSON.stringify( [ switchWidth, desktopStyle, projectedMobileStyle, ...( learnedRules( '' ) ? [ learnedRules( '' ) ] : [] ) ] ) )
 					.digest( 'hex' )
 					.slice( 0, 12 ) }`;
 				d.addClass( hook );
@@ -1253,6 +1292,8 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 			}
 			const mobileRule = importantRule( selector, projectedMobileStyle );
 			if ( mobileRule ) mobileRules.push( mobileRule );
+			const learnedRule = learnedRules( selector );
+			if ( learnedRule ) learnedPhoneRules.push( learnedRule );
 			projected = true;
 		}
 		const desktopClasses = ( d.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean );
@@ -1658,6 +1699,7 @@ function equivalentInlineProjection(
 ): EquivalentInlineProjection | undefined {
 	const desktopBody = responsiveBodyContent( desktopHtml );
 	const learnedTransforms = learnedTransformSelectors( desktopHtml );
+	const phoneLearned = phoneLearnedRules( desktopHtml, mobileHtml, switchWidth );
 	const mobileBody = responsiveBodyContent( mobileHtml );
 	if ( desktopBody === undefined || mobileBody === undefined ) return undefined;
 	const $d = cheerio.load( `<body>${ desktopBody }</body>` );
@@ -1698,6 +1740,7 @@ function equivalentInlineProjection(
 	}
 	const desktopRules: string[] = [];
 	const mobileRules: string[] = [];
+	const learnedPhoneRules: string[] = [];
 	let projectedElements = 0;
 	let aligned = true;
 	const visibleChildren = ( $: cheerio.CheerioAPI, element: Element ): Element[] =>
@@ -1729,13 +1772,14 @@ function equivalentInlineProjection(
 			const projectedMobileStyle = hasLearnedTransform( learnedTransforms, desktopSegment )
 				? withoutTransform( mobileStyle )
 				: mobileStyle;
+			const learnedRules = phoneLearned( d, m );
 			const id = d.attr( 'id' );
 			let selector: string;
 			if ( id && isStableIdentityId( id ) && idCounts.get( id ) === 1 ) selector = `#${ id }`;
 			else {
 				// Equal hooks must project equal rules, independent of document order.
 				const hook = `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }${ createHash( 'sha256' )
-					.update( JSON.stringify( [ switchWidth, desktopStyle, projectedMobileStyle ] ) )
+					.update( JSON.stringify( [ switchWidth, desktopStyle, projectedMobileStyle, ...( learnedRules( '' ) ? [ learnedRules( '' ) ] : [] ) ] ) )
 					.digest( 'hex' )
 					.slice( 0, 12 ) }`;
 				d.addClass( hook );
@@ -1755,6 +1799,8 @@ function equivalentInlineProjection(
 			}
 			const mobileRule = importantRule( selector, projectedMobileStyle );
 			if ( mobileRule ) mobileRules.push( mobileRule );
+			const learnedRule = learnedRules( selector );
+			if ( learnedRule ) learnedPhoneRules.push( learnedRule );
 			projected = true;
 		}
 		if ( projected ) projectedElements++;
@@ -1804,7 +1850,8 @@ function equivalentInlineProjection(
 		( desktopRules.length > 0
 			? `@media(min-width:${ switchWidth + 1 }px){${ desktopRules.join( '' ) }}`
 			: '' ) +
-		( mobileRules.length > 0 ? `@media(max-width:${ switchWidth }px){${ mobileRules.join( '' ) }}` : '' );
+		( mobileRules.length > 0 ? `@media(max-width:${ switchWidth }px){${ mobileRules.join( '' ) }}` : '' ) +
+		learnedPhoneRules.join( '' );
 	return {
 		body: $d( 'body' ).html() ?? desktopBody,
 		css,
@@ -1989,7 +2036,39 @@ function splitDivergedComponents(
 		const element = ids.get( id );
 		return element !== undefined && ! [ ...roots ].some( ( other ) => other !== id && $( ids.get( other ) as Element ).find( element ).length > 0 );
 	} );
-	const outermost = outermostIn( $d, desktopIds );
+	const sharedParent = ( id: string ): string | undefined => {
+		for ( let node = mobileIds.get( id )?.parent; node && isElementNode( node ); node = node.parent ) {
+			const parentId = identityOf( node );
+			if ( parentId && desktopIds.has( parentId ) ) return parentId;
+		}
+		return undefined;
+	};
+	/** The default document's counterpart of the parent the device renders a component in. */
+	const deviceParent = ( id: string ): cheerio.Cheerio< Element > | undefined => {
+		const path: Element[] = [];
+		let ancestor = mobileIds.get( id )?.parent;
+		while ( ancestor && isElementNode( ancestor ) && ancestor.tagName !== 'body' && ! identityOf( ancestor ) ) {
+			path.unshift( ancestor ); ancestor = ancestor.parent;
+		}
+		const ancestorId = ancestor && isElementNode( ancestor ) && ancestor.tagName !== 'body' ? identityOf( ancestor )! : undefined;
+		if ( ancestorId && ! desktopIds.has( ancestorId ) ) return undefined;
+		let parent = ancestorId ? $d( desktopIds.get( ancestorId )! ) : $d( 'body' ) as cheerio.Cheerio< Element >;
+		for ( const step of path ) {
+			const candidates = parent.children().filter( ( _i, node ) => node.tagName === step.tagName && ( $d( node ).attr( 'class' ) ?? '' ) === ( $m( step ).attr( 'class' ) ?? '' ) );
+			if ( candidates.length !== 1 ) return undefined;
+			parent = candidates.first();
+		}
+		return parent;
+	};
+	let outermost = outermostIn( $d, desktopIds );
+	// A container only this device renders (a slider around a grid's items) has
+	// no place in the default tree, so the shared component around it ships
+	// once per device instead.
+	for ( let homeless; deviceKey && ( homeless = outermost.find( id => mobileIds.has( id ) && ! deviceParent( id ) ) ); outermost = outermostIn( $d, desktopIds ) ) {
+		const parentId = sharedParent( homeless );
+		if ( ! parentId || roots.has( parentId ) ) return undefined;
+		roots.add( parentId );
+	}
 	// A component that enters or leaves another split component on one side would
 	// be hidden with it, or ship twice.
 	const mobileOutermost = new Set( outermostIn( $m, mobileIds ) );
@@ -2034,18 +2113,8 @@ function splitDivergedComponents(
 		desktop.addClass( RESPONSIVE_DESKTOP_ONLY_CLASS );
 		mobile.removeClass( RESPONSIVE_DESKTOP_ONLY_CLASS ).addClass( RESPONSIVE_MOBILE_ONLY_CLASS );
 		if ( deviceKey ) {
-			const path: Element[] = [];
-			let ancestor = mobileElement.parent;
-			while ( ancestor && isElementNode( ancestor ) && ancestor.tagName !== 'body' && ! identityOf( ancestor ) ) {
-				path.unshift( ancestor ); ancestor = ancestor.parent;
-			}
-			let parent = ancestor && isElementNode( ancestor ) && ancestor.tagName !== 'body'
-				? $d( desktopIds.get( identityOf( ancestor )! )! ) : $d( 'body' );
-			for ( const step of path ) {
-				const candidates = parent.children().filter( ( _i, node ) => node.tagName === step.tagName && ( $d( node ).attr( 'class' ) ?? '' ) === ( $m( step ).attr( 'class' ) ?? '' ) );
-				if ( candidates.length !== 1 ) return undefined;
-				parent = candidates.first();
-			}
+			const parent = deviceParent( id );
+			if ( ! parent ) return undefined;
 			const position = $m( mobileElement ).index();
 			const children = parent.children();
 			if ( position < children.length ) children.eq( position ).before( $m.html( mobile ) ?? '' );
@@ -2191,7 +2260,49 @@ export interface ResponsiveAssembly {
 }
 
 /**
- * Resolve one responsive assembly.
+ * Resolve one responsive assembly. A route whose documents stay separate is
+ * tried once more without the clones its carousels' scripts made: their number
+ * follows the slides per view, so it can be all that separates the documents.
+ * That form ships only when it reconciles into one document.
+ */
+export function assembleResponsiveCapture( input: ResponsiveAssemblyInput ): ResponsiveAssembly {
+	const assemble = ( documents: ResponsiveAssemblyInput ) => {
+		const unparseable: Array< Parameters< UnparseableStylesheetSink > > = [];
+		const assembly = assembleDocuments( { ...documents, onUnparseableStylesheet: ( ...args ) => { unparseable.push( args ); } } );
+		return { assembly, report: () => { for ( const args of unparseable ) input.onUnparseableStylesheet?.( ...args ); } };
+	};
+	let result = assemble( input );
+	if ( result.assembly.evidence?.outcome === 'dual-structural' ) {
+		const withoutClones = inputWithoutCarouselClones( input );
+		const retried = withoutClones && assemble( withoutClones );
+		if ( retried?.assembly.evidence && retried.assembly.evidence.outcome !== 'dual-structural' ) result = retried;
+	}
+	result.report();
+	return result.assembly;
+}
+
+function inputWithoutCarouselClones( input: ResponsiveAssemblyInput ): ResponsiveAssemblyInput | undefined {
+	const { rawDesktopHtml, rawMobileHtml, portableDesktopHtml, portableMobileHtml, portableMiddleHtml: middles = [] } = input;
+	if ( rawMobileHtml === undefined ) return undefined;
+	const desktopMinWidth = ( middles.at( -1 )?.maxWidth ?? input.switchWidth ?? DEFAULT_SWITCH_WIDTH ) + 1;
+	const documents = withoutCarouselClones( [
+		{ html: rawDesktopHtml, minWidth: desktopMinWidth },
+		{ html: portableDesktopHtml, minWidth: desktopMinWidth },
+		...middles,
+		{ html: rawMobileHtml, minWidth: 0 },
+		...( portableMobileHtml === undefined ? [] : [ { html: portableMobileHtml, minWidth: 0 } ] ),
+	] );
+	if ( ! documents ) return undefined;
+	const [ rawDesktop, portableDesktop ] = documents;
+	const [ rawMobile, portableMobile ] = documents.slice( 2 + middles.length );
+	return {
+		...input, rawDesktopHtml: rawDesktop, portableDesktopHtml: portableDesktop, rawMobileHtml: rawMobile, portableMobileHtml: portableMobile,
+		...( middles.length ? { portableMiddleHtml: middles.map( ( middle, index ) => ( { ...middle, html: documents[ 2 + index ] } ) ) } : {} ),
+	};
+}
+
+/**
+ * Assemble one set of documents.
  *
  * `source` is the raw capture pair. It chooses the documents to assemble and
  * owns a binding phone-only body-class gate. A raw collapse is rendered from
@@ -2200,7 +2311,7 @@ export interface ResponsiveAssembly {
  * what that render produced, not the source classification. A missing body
  * ships the desktop document alone.
  */
-export function assembleResponsiveCapture( input: ResponsiveAssemblyInput ): ResponsiveAssembly {
+function assembleDocuments( input: ResponsiveAssemblyInput ): ResponsiveAssembly {
 	const switchWidth = input.switchWidth ?? DEFAULT_SWITCH_WIDTH;
 	const { rawDesktopHtml, rawMobileHtml, portableDesktopHtml, portableMobileHtml, onUnparseableStylesheet } = input;
 	const middles = input.portableMiddleHtml ?? [];

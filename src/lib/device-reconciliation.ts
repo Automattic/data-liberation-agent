@@ -5,6 +5,7 @@ import { mergeViewportEntranceStates, VIEWPORT_ENTRANCE_ATTRIBUTE } from './view
 import { identitySubsetMerge, RECONCILE_NODE_ATTRIBUTE as NODE } from './responsive-assembly.js';
 import { stylesheetsReferenceIds, type LinkedStylesheetReader } from './responsive-stylesheets.js';
 import type { DeviceDocumentSelection } from './document-selection.js';
+import { parseSrcset } from './srcset.js';
 import { RESPONSIVE_DESKTOP_ONLY_CLASS, RESPONSIVE_MOBILE_ONLY_CLASS } from './viewport-correspondence.js';
 
 export type { LinkedStylesheetReader } from './responsive-stylesheets.js';
@@ -140,6 +141,13 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 			const target = merged( `[${ NODE }="${ source.attr( NODE ) }"]` );
 			if ( source.hasClass( RESPONSIVE_DESKTOP_ONLY_CLASS ) ) {
 				target.attr( HIDE, [ target.attr( HIDE ), key ].filter( Boolean ).join( ' ' ) );
+			}
+			// Density candidates the pair added serve every device from one image;
+			// each device adds its own to the candidates already merged.
+			const srcset = source.attr( 'srcset' );
+			if ( srcset && srcset !== base( `[${ NODE }="${ source.attr( NODE ) }"]` ).attr( 'srcset' ) ) {
+				const candidates = [ ...parseSrcset( target.attr( 'srcset' ) ?? '' ), ...parseSrcset( srcset ) ];
+				target.attr( 'srcset', [ ...new Set( candidates.map( candidate => [ candidate.url, ...candidate.descriptors ].join( ' ' ) ) ) ].join( ', ' ) );
 			}
 			const entrance = entrances.get( source.attr( NODE )! );
 			if ( entrance !== undefined ) target.attr( VIEWPORT_ENTRANCE_ATTRIBUTE, entrance );

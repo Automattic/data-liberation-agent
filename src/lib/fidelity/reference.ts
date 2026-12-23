@@ -14,8 +14,9 @@ import { cleanupPolicy, cleanupPolicyForResponse, readSourceCleanup, type Cleanu
 import type { LayoutObservation } from './score.js';
 import { isRouteDrift, navigationDocumentUrl, matchClientErrorShell } from '../screenshot/document-integrity.js';
 import { applyCaptureRemovals } from '../screenshot/apply-removals.js';
-import { installImageReachability, observePageTraffic, settleDocument, waitForImages, type TelemetryRequest } from '../screenshot/page-helpers.js';
+import { installImageReachability, reportReadiness, settleDocument, waitForImages, withEvaluateTimeout, type TelemetryRequest } from '../screenshot/page-helpers.js';
 import { closeOpenedFixedSurfaces, INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, reopenFixedSurfaces } from '../screenshot/initial-document.js';
+import { createPhaseLedger, routePhaseBreakdown, type PhaseLedger } from '../screenshot/phase-ledger.js';
 import { observeViewportWork } from '../screenshot/viewport-work.js';
 import { shareResourceReplay } from '../screenshot/resource-capture.js';
 import type { CleanupPolicy } from '../source-cleanup.js';
@@ -24,16 +25,18 @@ import { holdVideoFrames } from './video-hold.js';
 import { attributeSourceDocuments, requireFreshSourceDocument, shareSourceTraffic } from '../browser-kit/source-traffic.js';
 import { navigateSlowSourceDocument, reuseSourceDocument, routeSourceDocuments, storeExternalBoundary, SOURCE_NAVIGATION_SLOW, boundaryIdentity, type ExternalBoundary } from '../source-navigation.js';
 import { lockMainFrameNavigation } from '../screenshot/probe-guards.js';
-import { publicCaptureProfile, replayBrowserIdentity, type CaptureProfile } from '../screenshot/capture-profiles.js';
-import { observeViewportEntrances, collectViewportEntranceStartup } from '../viewport-entrances.js';
+import { publicCaptureProfile, REFERENCE_WIDTHS, replayBrowserIdentity, resolveReferenceWidths, type CaptureProfile } from '../screenshot/capture-profiles.js';
+import { observeViewportEntrances, collectViewportEntranceStartup, hasUnobservedViewportEntrance } from '../viewport-entrances.js';
 import { observeStylesheetLoadErrors, trackStylesheetLoads, unappliedStylesheets } from '../screenshot/stylesheet-load.js';
 import { watchSourceRuntimeErrors } from '../source-readiness.js';
 import { finishDocumentAnimations } from '../screenshot/capture-state.js';
-import { alignSourceMotion, MOTION_ALIGN_TIMEOUT_MS, observeMotionHold, readPaintedTokens, recordedSourceMotion, settleTransitions, type SourceMotion } from '../screenshot/motion-hold.js';
+import { alignSourceMotion, MOTION_ALIGN_LIMIT_MS, MOTION_ALIGN_TIMEOUT_MS, observeMotionHold, readPaintedTokens, recordedSourceMotion, settleTransitions, type SourceMotion } from '../screenshot/motion-hold.js';
 import { FIDELITY_REFERENCE_SCHEMA, REFERENCE_STAGE_SCHEMA } from '../diagnostics/schemas.js';
 import { isSecurityServiceRejection, rejectedNavigationReason } from '../screenshot/navigation-rejection.js';
 import type { DiagnosticCode } from '../diagnostics/codes.js';
 
+/** Upper bound for a rendition swapped by scrolling or preparation to load before the baseline is measured. */
+const SWAPPED_IMAGES_TIMEOUT_MS = 4_000;
 /** Upper bound for in-flight source images to settle before the reference is frozen. */
 const MEDIA_READY_TIMEOUT_MS = 10_000;
 /** Upper bound for images whose successful response is still streaming its body. */
@@ -44,7 +47,16 @@ const STYLESHEET_READY_TIMEOUT_MS = 15_000;
 const SOURCE_STYLESHEETS_UNAPPLIED = 'source stylesheets pending or failed';
 /** Fresh attempts a cell gets after its frozen render lost a linked stylesheet. */
 const STYLESHEET_CELL_RETRIES = 2;
+/** Upper bound for faces painted text uses to finish loading; loaded or failed faces end the wait at once. */
+const FONT_READY_TIMEOUT_MS = 10_000;
+/** Readiness reason for a cell whose painted text is missing a web font the source can serve. */
+const SOURCE_FONTS_UNREADY = 'source fonts pending or failed';
+/** Fresh attempts a cell gets when a face its text uses did not load. */
+const FONT_CELL_RETRIES = 2;
 const REFERENCE_BUDGET_EXCEEDED = 'reference observation exceeded its budget';
+/** Upper bound for one route profile observed again after the browser pass. */
+const LATE_REFERENCE_BUDGET_MS = 120_000;
+const SOURCE_UNSETTLED = 'source document did not settle';
 const SOURCE_MOTION_DISAGREES = 'source motion disagrees with capture';
 /** A reference cell whose navigation the source's security service refused; diagnostics.json names it. */
 const REFERENCE_SOURCE_REFUSED = 'reference_source_refused' as const satisfies DiagnosticCode;
@@ -109,54 +121,105 @@ async function watchBlockedResources( page: Page, broken: Map<string, SourceBrok
 }
 
 /**
+ * Wait, bounded, while any requested face is still in flight. Reads face
+ * statuses rather than `document.fonts.ready`, which stays pending until the
+ * document's own load event and would spend the bound on a page whose fonts
+ * are ready but whose hidden image never finishes.
+ */
+async function fontsFinishLoading( page: Page ): Promise<void> {
+	await withEvaluateTimeout( page.evaluate( async timeoutMs => {
+		const deadline = Date.now() + timeoutMs;
+		while ( Date.now() < deadline && [ ...document.fonts ].some( face => face.status === 'loading' ) ) await new Promise( resolve => setTimeout( resolve, 50 ) );
+	}, FONT_READY_TIMEOUT_MS ), FONT_READY_TIMEOUT_MS + 1_000 ).catch( orElse( undefined ) );
+}
+
+/** A painted face that did not load. `key` names its declaration (stylesheet and descriptors), whatever file it points at. */
+interface FailedFace { key?: string; label: string; urls: string[]; broken: boolean }
+interface FontLimits { settled: boolean; broken: SourceBrokenFont[]; failed: FailedFace[]; loaded: string[]; unattributed: boolean; unreadable: string[] }
+
+/**
  * In-page: whether every unloaded run's stack is settled only by source-broken
  * faces, i.e. `error` faces whose every url() source settled as a non-retryable
  * 4xx or a CORS-blocked body. Loading, timed-out, network- or 5xx-failed faces
  * leave the run unready. A cross-origin sheet's rules are unreadable in the
  * page; `sheets` carries the text the browser received for it, by href.
- * `unreadable` lists such sheets that had no text.
+ * `unreadable` lists such sheets that had no text, and `unattributed` says a
+ * requested face matched no readable rule. `loaded` names the declarations
+ * whose face loaded: evidence for the capture's other cells. A face no text
+ * uses stays `unloaded` and is never considered.
  */
-function sourceFontLimits( { families, broken, sheets }: { families: string[]; broken: SourceBrokenFont[]; sheets: Record<string, { text: string; base: string }> } ): { settled: boolean; broken: SourceBrokenFont[]; unreadable: string[] } {
+function sourceFontLimits( { families, broken, sheets }: { families: string[]; broken: SourceBrokenFont[]; sheets: Record<string, { text: string; base: string }> } ): FontLimits {
 	const statuses = new Map( broken.map( font => [ font.url, font ] ) );
 	const unquote = ( family: string ) => family.trim().replace( /^(["'])(.*)\1$/s, '$2' ).replace( /\\(.)/g, '$1' );
-	const brokenFaces: Array<{ family: string; weight: string; style: string; stretch: string; unicodeRange: string; urls: string[] }> = [];
-	const visit = ( rules: CSSRuleList, base: string ) => {
-		for ( const rule of rules ) {
+	const describe = ( face: FontFace ) => JSON.stringify( [ unquote( face.family ), face.weight, face.style, face.stretch, face.unicodeRange ] );
+	const requested = [ ...document.fonts ].filter( face => face.status !== 'unloaded' );
+	const requestedFamilies = new Set( requested.map( face => unquote( face.family ) ) );
+	const rules = new Map<string, Array<{ key: string; urls: string[] }>>();
+	const visit = ( list: CSSRuleList, base: string, sheet: string ) => {
+		for ( const rule of list ) {
 			if ( rule instanceof CSSFontFaceRule ) {
+				const family = rule.style.getPropertyValue( 'font-family' );
+				if ( ! requestedFamilies.has( unquote( family ) ) ) continue;
 				const urls = [ ...rule.style.getPropertyValue( 'src' ).matchAll( /url\(\s*(["']?)(.*?)\1\s*\)/g ) ].map( match => { try { return new URL( match[ 2 ], base ).href; } catch { return ''; } } );
-				if ( ! urls.length || ! urls.every( url => statuses.has( url ) ) ) continue;
 				// Normalize descriptors exactly as the browser serializes its faces.
 				try {
 					const descriptor = ( name: string ) => rule.style.getPropertyValue( name ) || undefined;
-					const probe = new FontFace( 'probe', 'local("probe")', { weight: descriptor( 'font-weight' ), style: descriptor( 'font-style' ), stretch: descriptor( 'font-stretch' ), unicodeRange: descriptor( 'unicode-range' ) } );
-					brokenFaces.push( { family: unquote( rule.style.getPropertyValue( 'font-family' ) ), weight: probe.weight, style: probe.style, stretch: probe.stretch, unicodeRange: probe.unicodeRange, urls } );
+					const description = describe( new FontFace( family, 'local("probe")', { weight: descriptor( 'font-weight' ), style: descriptor( 'font-style' ), stretch: descriptor( 'font-stretch' ), unicodeRange: descriptor( 'unicode-range' ) } ) );
+					rules.set( description, [ ...rules.get( description ) ?? [], { key: `${ sheet } ${ description }`, urls } ] );
 				} catch { /* An invalid descriptor names no face. */ }
-			} else if ( 'cssRules' in rule ) visit( ( rule as CSSGroupingRule ).cssRules, base );
+			} else if ( 'cssRules' in rule ) visit( ( rule as CSSGroupingRule ).cssRules, base, sheet );
 		}
 	};
 	const unreadable: string[] = [];
-	for ( const sheet of document.styleSheets ) {
-		try { visit( sheet.cssRules, sheet.href ?? document.baseURI ); } catch {
+	if ( requested.length ) for ( const sheet of document.styleSheets ) {
+		const name = sheet.href ?? document.URL;
+		try { visit( sheet.cssRules, sheet.href ?? document.baseURI, name ); } catch {
 			// Parsed apart from the document, so its faces join no font set.
 			const source = sheet.href ? sheets[ sheet.href ] : undefined;
 			if ( ! source ) { if ( sheet.href ) unreadable.push( sheet.href ); continue; }
 			const copy = new CSSStyleSheet();
-			try { copy.replaceSync( source.text ); visit( copy.cssRules, source.base ); } catch { /* Unparsable text proves nothing. */ }
+			try { copy.replaceSync( source.text ); visit( copy.cssRules, source.base, name ); } catch { /* Unparsable text proves nothing. */ }
 		}
 	}
-	const brokenFace = ( face: FontFace ) => face.status === 'error' && brokenFaces.find( rule => rule.family === unquote( face.family ) && rule.weight === face.weight && rule.style === face.style && rule.stretch === face.stretch && rule.unicodeRange === face.unicodeRange );
+	const rulesOf = ( face: FontFace ) => rules.get( describe( face ) ) ?? [];
+	const brokenRule = ( face: FontFace ) => face.status === 'error' ? rulesOf( face ).find( rule => rule.urls.length && rule.urls.every( url => statuses.has( url ) ) ) : undefined;
 	const used = new Map<string, SourceBrokenFont>();
-	const settled = families.every( fontFamily => {
+	const failed = new Map<FontFace, FailedFace>();
+	let settled = true;
+	for ( const fontFamily of families ) {
 		const stack = ( fontFamily.match( /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,])+/g ) ?? [] ).map( unquote );
 		// An `unloaded` face matched no painted text: font checks loaded every matched face.
-		const unloaded = [ ...document.fonts ].filter( face => ( face.status === 'loading' || face.status === 'error' ) && stack.includes( unquote( face.family ) ) );
-		return unloaded.length > 0 && unloaded.every( face => {
-			const rule = brokenFace( face );
-			if ( rule ) for ( const url of rule.urls ) used.set( url, statuses.get( url )! );
-			return Boolean( rule );
-		} );
+		const unloaded = requested.filter( face => face.status !== 'loaded' && stack.includes( unquote( face.family ) ) );
+		if ( ! unloaded.length ) settled = false;
+		for ( const face of unloaded ) {
+			const limit = brokenRule( face );
+			const rule = limit ?? rulesOf( face )[ 0 ];
+			if ( limit ) for ( const url of limit.urls ) used.set( url, statuses.get( url )! );
+			else settled = false;
+			failed.set( face, { key: rule?.key, label: `${ unquote( face.family ) } ${ face.weight } ${ face.style }`, urls: rule?.urls ?? [], broken: Boolean( limit ) } );
+		}
+	}
+	// Two declarations can share descriptors: a face proves its own only when no twin failed.
+	const unfinished = new Set( requested.filter( face => face.status !== 'loaded' ).map( describe ) );
+	return {
+		settled, broken: [ ...used.values() ], failed: [ ...failed.values() ],
+		loaded: requested.filter( face => ! unfinished.has( describe( face ) ) ).flatMap( face => rulesOf( face ).map( rule => rule.key ) ),
+		unattributed: requested.some( face => ! rulesOf( face ).length ), unreadable,
+	};
+}
+
+/** Wall-clock steps of one reference view, all its attempts included. Log-only: never part of a {@link ReferenceEntry}. */
+interface ViewTiming { ledger: PhaseLedger; startedAt: number; endedAt?: number; retries: string[] }
+
+/** Print where one profile's views spent their time. A view stopped by its budget reports the step it was in. */
+function logReferenceViews( url: string, profile: string, timings: ReadonlyMap<ReferenceCell, ViewTiming>, finished: ReadonlyMap<ReferenceCell, ReferenceEntry> ): void {
+	if ( ! timings.size ) return;
+	const views = [ ...timings ].map( ( [ cell, { ledger, startedAt, endedAt, retries } ] ) => {
+		const phases = ledger.finish();
+		const ms = ( endedAt ?? Date.now() ) - startedAt;
+		return { width: cell.viewport, ready: finished.get( cell )?.readiness.ready ?? false, ms, steps: routePhaseBreakdown( [ phases ], ms ), waits: ledger.readiness(), retries };
 	} );
-	return { settled, broken: [ ...used.values() ], unreadable };
+	process.stderr.write( `[timing] reference-views ${ JSON.stringify( { url, profile, views } ) }\n` );
 }
 
 function motionMismatch( entry: ReferenceEntry ): boolean {
@@ -174,6 +237,24 @@ function navigationTimedOut( entry: ReferenceEntry ): boolean {
 	return ! entry.readiness.ready && entry.readiness.reasons.some( reason => /\bTimeout \d+ms exceeded\b|Source navigation time budget exhausted/.test( reason ) );
 }
 
+/** The page answered too late, usually on a loaded machine: a fresh load may answer in time. */
+function evaluateTimedOut( entry: ReferenceEntry ): boolean {
+	return entry.readiness.reasons.some( reason => /^Error: evaluate timeout after \d+ms/.test( reason ) );
+}
+
+/**
+ * A reason a busy machine alone can produce: the page never got the time to
+ * answer, arrive or go quiet. A source fault gives the same reason again when
+ * the cell is observed with the machine to itself.
+ */
+function loadDependent( entry: ReferenceEntry ): boolean {
+	return ! entry.readiness.ready && ( evaluateTimedOut( entry ) || navigationTimedOut( entry ) ||
+		entry.readiness.reasons.some( reason => reason === REFERENCE_BUDGET_EXCEEDED || reason === SOURCE_UNSETTLED ) );
+}
+
+/** One profile's observation of one route, replayable without the page capture used. */
+export interface ReferenceJob { url: string; device: string; errors: string[]; browserProfile?: ReferenceEntry['browserProfile']; profile: CaptureProfile; boundary?: ExternalBoundary; motion?: SourceMotion }
+
 export interface ReferenceHandoff {
 	schema: typeof REFERENCE_STAGE_SCHEMA;
 	status: 'pending' | 'complete';
@@ -186,7 +267,7 @@ export interface ReferenceHandoff {
 	options: Pick<ReferenceCollectorOptions, 'routeScope' | 'publicUrlsOnly' | 'cleanupPolicy' | 'removeSelectors' | 'clientErrorShellSelectors' | 'referenceSample'>;
 	sampledUrls: string[];
 	cells: ReferenceCell[];
-	jobs: Array<{ url: string; device: string; errors: string[]; browserProfile?: ReferenceEntry['browserProfile']; profile: CaptureProfile; boundary?: ExternalBoundary; motion?: SourceMotion }>;
+	jobs: ReferenceJob[];
 	entries: ReferenceEntry[];
 	receipt?: ReferenceArtifact;
 }
@@ -221,7 +302,6 @@ export interface ReferenceCollectorOptions {
 	referenceSample?: number;
 }
 
-export const REFERENCE_WIDTHS = [ 390, 768, 1440 ];
 export type FidelityStage = 'capture' | 'materialization' | 'drift';
 export interface ReferenceArtifact { path: string; sha256: string }
 export interface ReferenceEntry {
@@ -295,17 +375,38 @@ export function repinReferenceArtifact( directory: string, path: string, before:
 	const previous = digest( before );
 	const next = digest( after );
 	if ( previous === next ) return;
-	const repin = ( artifact: ReferenceArtifact | undefined ): boolean => {
+	rewritePinnedManifests( directory, manifest => [ manifest.receipt, ...( manifest.capture ?? [] ) ].map( artifact => {
 		if ( artifact?.path !== path || artifact.sha256 !== previous ) return false;
 		artifact.sha256 = next;
 		return true;
-	};
+	} ).some( Boolean ) );
+}
+
+/**
+ * A later stage is about to remove these run files (paths relative to
+ * `directory`), for example to meet the export budget. Release their capture
+ * pins, or every frozen comparison fails on the missing file. Call it while the
+ * files still exist: a pin is released only where it holds the file's current
+ * bytes, so a file changed by anything else still fails its check.
+ */
+export function releaseReferenceArtifacts( directory: string, paths: readonly string[] ): void {
+	if ( ! paths.length ) return;
+	const removed = new Set( paths );
+	rewritePinnedManifests( directory, manifest => {
+		const kept = manifest.capture?.filter( artifact => ! removed.has( artifact.path ) || digest( readFileSync( join( directory, artifact.path ) ) ) !== artifact.sha256 );
+		if ( ! kept || kept.length === manifest.capture!.length ) return false;
+		manifest.capture = kept;
+		return true;
+	} );
+}
+
+/** Apply `update` to each manifest that pins run files, and rewrite the ones it changed. */
+function rewritePinnedManifests( directory: string, update: ( manifest: { receipt?: ReferenceArtifact; capture?: ReferenceArtifact[] } ) => boolean ): void {
 	for ( const name of [ 'reference-stage.json', 'fidelity-reference.json' ] ) {
 		const manifestPath = join( directory, name );
 		if ( ! existsSync( manifestPath ) ) continue;
 		const manifest = JSON.parse( readFileSync( manifestPath, 'utf8' ) ) as { receipt?: ReferenceArtifact; capture?: ReferenceArtifact[] };
-		const changed = [ manifest.receipt, ...( manifest.capture ?? [] ) ].map( repin ).some( Boolean );
-		if ( ! changed ) continue;
+		if ( ! update( manifest ) ) continue;
 		writeFileSync( `${ manifestPath }.tmp`, `${ JSON.stringify( manifest, null, 2 ) }\n` );
 		renameSync( `${ manifestPath }.tmp`, manifestPath );
 	}
@@ -326,6 +427,46 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 	const entries: ReferenceEntry[] = options.handoff?.entries ?? options.resume?.entries ?? [];
 	const cells = new Map<string, ReferenceCell>( ( options.handoff?.cells ?? options.resume?.scope.cells ?? [] ).map( cell => [ JSON.stringify( cell ), cell ] ) );
 	const jobs: ReferenceHandoff['jobs'] = options.handoff?.jobs ?? [];
+	/** Saved profiles this resumed run captures and observes again at every width. */
+	const recapturedProfiles = new Set<string>();
+	/** The earlier run stopped short of something only another load of the source can show. */
+	const observationLost = ( url: string, profile: CaptureProfile, htmlPath: string ): boolean => {
+		// A cell the earlier run stopped observing when its budget ran out says
+		// nothing about the source, only about that run. Reusing the saved
+		// profile would carry the gap into every later resume, since a reused
+		// profile is never observed again; recapture it so the cell is measured.
+		// A width the profile no longer declares is not measured again.
+		if ( options.resume?.entries.some( entry => entry.sourceUrl === url && entry.profile === profile.id &&
+			( ! profile.referenceWidths || profile.referenceWidths.includes( entry.viewport ) ) &&
+			( motionMismatch( entry ) || navigationTimedOut( entry ) || ( ! entry.readiness.ready && entry.readiness.reasons.includes( REFERENCE_BUDGET_EXCEEDED ) ) ) ) ) return true;
+		// An entrance the saved document never saw play is that run's gap too:
+		// the frozen cells cannot supply it, only another load can.
+		try {
+			if ( hasUnobservedViewportEntrance( readFileSync( htmlPath, 'utf8' ) ) ) return true;
+		} catch {
+			// A missing document is planned for capture already.
+		}
+		return false;
+	};
+	/** The saved DOM lacks form selects its own verified reference holds. */
+	const missesFormSelects = ( url: string, profile: CaptureProfile, htmlPath: string ): boolean => {
+		// Compare at the snapshot's own width, not a different responsive
+		// layout. Keep the frozen evidence; recapture the incomplete input.
+		const entry = options.resume?.entries.find( candidate => candidate.sourceUrl === url &&
+			candidate.profile === profile.id && candidate.viewport === profile.width &&
+			candidate.state === 'baseline' && candidate.readiness.ready && candidate.document );
+		if ( ! entry?.document ) return false;
+		try {
+			const expected = formSelectCount( readReferenceArtifact( directory, entry.document ).toString() );
+			return expected > 0 && formSelectCount( readFileSync( htmlPath, 'utf8' ) ) < expected;
+		} catch {
+			// Unavailable evidence cannot establish that the saved DOM is incomplete.
+			return false;
+		}
+	};
+	/** Inline observations with a load-dependent failure, for `reobserveUnready`. */
+	const unready = new Map<string, ReferenceJob>();
+	let reobserving = false;
 	const checkpoint = ( receipt?: ReferenceArtifact ): void => {
 		const state: ReferenceHandoff = {
 			schema: REFERENCE_STAGE_SCHEMA, status: 'pending', captureId, sourceUrl, sourceUrls,
@@ -347,9 +488,51 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 	const inSample = ( url: string ): boolean => sampleLimit === undefined || sampledUrls.has( url );
 	const declare = ( url: string, profile: CaptureProfile ): void => {
 		if ( ! inSample( url ) ) return;
-		for ( const viewport of profile.referenceWidths ?? ( profile.id === 'mobile' ? [ 390 ] : profile.id === 'desktop' ? [ 768, 1440 ] : [ profile.width ] ) ) {
+		const widths = resolveReferenceWidths( profile );
+		// An earlier run may have declared widths this profile no longer freezes.
+		// Left in place, an unready one would stay pending on every resume.
+		if ( options.resume ) {
+			const dropped = ( item: { sourceUrl: string; profile?: string; viewport: number } ) => item.sourceUrl === url && item.profile === profile.id && ! widths.includes( item.viewport );
+			for ( const [ key, cell ] of cells ) if ( dropped( cell ) ) cells.delete( key );
+			for ( let index = entries.length - 1; index >= 0; index-- ) if ( dropped( entries[ index ]! ) ) entries.splice( index, 1 );
+		}
+		for ( const viewport of widths ) {
 			const cell = { sourceUrl: url, profile: profile.id, viewport, state: 'baseline' };
 			cells.set( JSON.stringify( cell ), cell );
+		}
+	};
+	// A source can answer one stylesheet URL with different font files, only some
+	// of which exist, or refuse a font once. A 4xx is therefore the source's own
+	// limit only while no other page load of this capture rendered that face.
+	const loadedFaces = new Set<string>();
+	const servedFonts = new Set<string>();
+	const loadsElsewhere = ( face: FailedFace ): boolean => ( face.key !== undefined && loadedFaces.has( face.key ) ) || face.urls.some( url => servedFonts.has( url ) );
+	const faceId = ( face: FailedFace ): string => JSON.stringify( [ face.key ?? face.label, face.urls ] );
+	/** Broken faces one page load has shown; a second load showing them too confirms the limit. */
+	const suspectedFaces = new Set<string>();
+	/** Faces that stayed unloaded through every retry; later cells do not repeat them. */
+	const exhaustedFaces = new Set<string>();
+	/** Unloaded faces of each cell, including cells accepted with a source limit. */
+	const failedFaces = new WeakMap<ReferenceEntry, FailedFace[]>();
+	const describeFailedFace = ( face: FailedFace ): string =>
+		`source font did not load${ loadsElsewhere( face ) ? ' although this capture loaded it elsewhere' : '' }: ${ face.label }${ face.urls.length ? ` (${ face.urls.join( ', ' ) })` : '' }`;
+	const rejectFonts = ( entry: ReferenceEntry, faces: FailedFace[] ): void => {
+		entry.readiness.ready = false;
+		entry.readiness.fontsReady = false;
+		delete entry.readiness.sourceBrokenFonts;
+		entry.readiness.reasons.push( SOURCE_FONTS_UNREADY );
+		entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...new Set( faces.slice( 0, 10 ).map( describeFailedFace ) ) ];
+	};
+	/** A cell accepted a broken face before another cell loaded it: withdraw its fallback-font evidence. */
+	const withdrawContradictedFonts = (): void => {
+		for ( const entry of entries ) {
+			const faces = entry.readiness.fontsReady ? ( failedFaces.get( entry ) ?? [] ).filter( loadsElsewhere ) : [];
+			if ( ! faces.length ) continue;
+			rejectFonts( entry, faces );
+			for ( const name of [ 'observation', 'screenshot', 'fullPageScreenshot', 'document' ] as const ) {
+				if ( entry[ name ] ) rmSync( join( directory, entry[ name ].path ), { force: true } );
+				delete entry[ name ];
+			}
 		}
 	};
 	const store = ( name: string, bytes: string | Buffer ): ReferenceArtifact => {
@@ -386,24 +569,45 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			// A recaptured document can freeze another slide. Replace every cell
 			// for this profile rather than mixing references from two moments.
 			const recapturedMotion = options.resume?.entries.some( entry => entry.sourceUrl === url && entry.profile === device && motionMismatch( entry ) );
+			// The recaptured document learns its entrances' startup pose at each
+			// width from these cells (collectViewportEntranceStartup), so a width
+			// that is not observed again would replay without one.
+			const recaptured = recapturedMotion || recapturedProfiles.has( JSON.stringify( [ url, device ] ) );
 			// Otherwise a resumed stage keeps its ready cells and replaces only the rest.
 			const sameCell = ( entry: ReferenceEntry, cell: ReferenceCell ) => entry.sourceUrl === cell.sourceUrl && entry.profile === cell.profile && entry.viewport === cell.viewport;
-			const referenceCells = [ ...cells.values() ].filter( cell => cell.sourceUrl === url && cell.profile === device && ! ( ( options.handoff || options.resume ) && ! recapturedMotion && entries.some( entry => entry.readiness.ready && ! motionMismatch( entry ) && sameCell( entry, cell ) ) ) );
+			const referenceCells = [ ...cells.values() ].filter( cell => cell.sourceUrl === url && cell.profile === device && ! ( ( options.handoff || options.resume || reobserving ) && ! recaptured && entries.some( entry => entry.readiness.ready && ! motionMismatch( entry ) && sameCell( entry, cell ) ) ) );
+			// Verified evidence outlives a second observation that comes back unready.
+			// The new cell writes to the same paths, so hold the bytes its digests name.
+			const verified: { entry: ReferenceEntry; files: { path: string; bytes: Buffer }[] }[] = [];
 			for ( let index = entries.length - 1; index >= 0; index-- ) {
-				if ( referenceCells.some( cell => sameCell( entries[ index ], cell ) ) ) entries.splice( index, 1 );
+				if ( ! referenceCells.some( cell => sameCell( entries[ index ], cell ) ) ) continue;
+				const [ replaced ] = entries.splice( index, 1 );
+				if ( recapturedMotion || ! replaced.readiness.ready || motionMismatch( replaced ) ) continue;
+				const artifacts = [ replaced.observation, replaced.document, replaced.screenshot, replaced.fullPageScreenshot ].filter( artifact => artifact !== undefined );
+				try {
+					verified.push( { entry: replaced, files: artifacts.map( artifact => ( { path: artifact.path, bytes: readReferenceArtifact( directory, artifact ) } ) ) } );
+				} catch {
+					// Evidence that no longer matches its digest is not worth keeping.
+				}
 			}
+			const job: ReferenceJob = { url, device, errors: [ ...errors ], browserProfile, profile: publicCaptureProfile( recipe ), boundary: expectedBoundary, motion: recordedSourceMotion( page ) };
 			if ( options.defer ) {
 				for ( let index = jobs.length - 1; index >= 0; index-- ) {
 					if ( jobs[ index ].url === url && jobs[ index ].device === device ) jobs.splice( index, 1 );
 				}
-				jobs.push( { url, device, errors: [ ...errors ], browserProfile, profile: publicCaptureProfile( recipe ), boundary: expectedBoundary, motion: recordedSourceMotion( page ) } );
+				jobs.push( job );
 				checkpoint();
 				return;
 			}
 			if ( referenceCells.length === 0 ) return;
 			const finished = new Map<ReferenceCell, ReferenceEntry>();
+			const timings = new Map<ReferenceCell, ViewTiming>();
 			const resources = new Map<BrowserContext | Page, Promise<void> | undefined>();
 			let stopped = false;
+			// A long slideshow may take what is left of the observation budget,
+			// less what the document and screenshots still need afterwards.
+			const observedFrom = Date.now();
+			const motionLimit = (): number => Math.max( MOTION_ALIGN_TIMEOUT_MS, Math.min( MOTION_ALIGN_LIMIT_MS, observedFrom + ( budgetMs ?? Infinity ) - MOTION_ALIGN_TIMEOUT_MS - Date.now() ) );
 			const close = ( resource: BrowserContext | Page ): Promise<void> => {
 				const closing = resources.get( resource ) ?? resource.close().catch( () => {} ).finally( () => { resources.delete( resource ); } );
 				resources.set( resource, closing );
@@ -416,9 +620,15 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 				return resource;
 			};
 			const publish = ( reason: string ) => {
-				for ( const cell of referenceCells ) entries.push( finished.get( cell ) ?? {
-					...cell, device, viewportHeight: 900, readiness: { ready: false, reasons: [ reason ] },
+				const published = referenceCells.map( ( cell ): ReferenceEntry => {
+					const observed: ReferenceEntry = finished.get( cell ) ?? { ...cell, device, viewportHeight: 900, readiness: { ready: false, reasons: [ reason ] } };
+					const kept = observed.readiness.ready ? undefined : verified.find( ( { entry } ) => sameCell( entry, cell ) );
+					for ( const file of kept?.files ?? [] ) writeFileSync( join( directory, file.path ), file.bytes );
+					return kept?.entry ?? observed;
 				} );
+				entries.push( ...published );
+				if ( published.some( loadDependent ) ) unready.set( JSON.stringify( [ url, device ] ), job );
+				else unready.delete( JSON.stringify( [ url, device ] ) );
 			};
 			if ( budgetMs !== undefined && budgetMs < 1 ) {
 				publish( REFERENCE_BUDGET_EXCEEDED );
@@ -451,7 +661,16 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 				// the capture page, so each width confirms it instead of redoing it.
 				const preparation = options.readPreparation ? await options.readPreparation( page ).catch( orElse( undefined ) ) : undefined;
 				if ( stopped ) return;
-				const observeCell = async ( cell: ReferenceCell, retry = false ): Promise<ReferenceEntry> => {
+				const observeCell = async ( cell: ReferenceCell, steps: PhaseLedger, retry = false ): Promise<ReferenceEntry> => {
+					steps.enter( 'context' );
+					// Waits that keep their own bound; settleDocument and its siblings report through the page.
+					const timedWait = async <T>( name: string, boundMs: number, wait: Promise<T> ): Promise<T> => {
+						const from = Date.now();
+						const result = await wait;
+						const ms = Date.now() - from;
+						steps.wait( name, { reason: ms >= boundMs ? 'deadline' : 'quiet', ms } );
+						return result;
+					};
 					const viewport = cell.viewport;
 					const entry: ReferenceEntry = { sourceUrl: url, viewport, viewportHeight: 900, device, profile: device, context: identity, state: 'baseline', readiness: { ready: false, reasons: [] } };
 					let referencePage: Page | undefined;
@@ -506,7 +725,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							await shareSourceTraffic( sourceContext, referenceContext );
 							await referenceContext.addInitScript( "if(typeof globalThis.__name==='undefined')globalThis.__name=function(fn){return fn;};" );
 							referencePage = await referenceContext.newPage();
-							observePageTraffic( referencePage, options.telemetryRequest );
+							reportReadiness( referencePage, steps.wait, options.telemetryRequest );
 						} else {
 							// Fresh siblings avoid resize/scroll history. Convenience-owned
 							// contexts borrow serially; after sibling support is proven,
@@ -515,10 +734,11 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							if ( supportsSiblingPages ) {
 								ownedResource = own( referencePage );
 								if ( stopped ) return entry;
-								observePageTraffic( referencePage, options.telemetryRequest );
+								reportReadiness( referencePage, steps.wait, options.telemetryRequest );
 							}
 							await referencePage.setViewportSize( { width: viewport, height: 900 } );
 						}
+						steps.enter( 'navigate' );
 						attributeSourceDocuments( referencePage, retry ? 'retry' : `reference-${ viewport }`, url );
 						referencePage.on( 'response', documentResponse );
 						if ( retry || expectedBoundary ) requireFreshSourceDocument( referencePage.context(), url );
@@ -544,6 +764,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// body), so a non-retryable 4xx response is settled breakage: the
 						// source paints the fallback too, a source limit rather than pending.
 						const brokenFonts = new Map<string, SourceBrokenFont>();
+						const fontResponses = new WeakMap<Request, string>();
 						const imageRequested = ( request: Request ) => { if ( request.resourceType() === 'image' ) brokenImages.delete( request.url() ); else if ( request.resourceType() === 'font' ) brokenFonts.delete( request.url() ); };
 						// Stylesheet responses by requested URL: a cross-origin sheet's
 						// font faces are read from its text (sourceFontLimits).
@@ -555,11 +776,14 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 								while ( request ) { stylesheets.set( request.url(), response ); request = request.redirectedFrom(); }
 							}
 							if ( response.request().resourceType() === 'font' && settledClientError( status ) ) brokenFonts.set( response.url(), { url: response.url(), status } );
+							if ( response.request().resourceType() === 'font' && response.ok() ) fontResponses.set( response.request(), response.url() );
 							if ( response.request().resourceType() !== 'image' ) return;
 							imageStatuses.set( response.request(), response.status() );
 							if ( response.status() < 400 ) streamingImages.add( response.request().url() );
 						};
 						const imageFinished = ( request: Request ) => {
+							const font = fontResponses.get( request );
+							if ( font ) servedFonts.add( font );
 							if ( request.resourceType() === 'image' ) streamingImages.delete( request.url() );
 							const status = imageStatuses.get( request );
 							if ( status !== undefined && settledClientError( status ) ) brokenImages.set( request.url(), status );
@@ -622,24 +846,34 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						if ( ! browserProfile ) entry.readiness.reasons.push( 'source browser profile unproven' );
 						// Observation measures computed styles: a sheet still loading (or one
 						// whose request failed) would freeze the unstyled document as the source.
-						await unappliedStylesheets( referencePage, STYLESHEET_READY_TIMEOUT_MS );
+						steps.enter( 'stylesheets' );
+						await timedWait( 'stylesheets', STYLESHEET_READY_TIMEOUT_MS, unappliedStylesheets( referencePage, STYLESHEET_READY_TIMEOUT_MS ) );
 						const closedSurfaces = new Set<string>();
 						const closeOpenedSurfaces = async () => { for ( const surface of await closeOpenedFixedSurfaces( referencePage! ) ) closedSurfaces.add( surface ); };
 						releaseSurfaces = () => reopenFixedSurfaces( referencePage! ).catch( () => {} );
+						steps.enter( 'stable' );
 						const observation = await observePage( referencePage, url, viewport, 0, null, referencePolicy, async () => {
+							steps.enter( 'prepare' );
 							await applyCaptureRemovals( referencePage!, { removeSelectors: options.removeSelectors, prepare: options.prepareCapture, ctx: { url, viewport: device, preparation } } );
 							// Scrolling and adapter preparation can swap a decoded image's
 							// rendition. Settle that request before measuring the baseline;
 							// the strict check below still rejects failures/timeouts.
-							await waitForImages( referencePage! );
+							steps.enter( 'images' );
+							await timedWait( 'swapped-images', SWAPPED_IMAGES_TIMEOUT_MS, waitForImages( referencePage!, SWAPPED_IMAGES_TIMEOUT_MS ) );
+							// Stability bounds its font wait tightly; a face still in
+							// flight for painted text gets longer before it is measured.
+							steps.enter( 'fonts' );
+							await timedWait( 'fonts', FONT_READY_TIMEOUT_MS, fontsFinishLoading( referencePage! ) );
+							steps.enter( 'measure' );
 							await closeOpenedSurfaces();
 						}, true, referencePage === page, {
 							visitCssEntrances: referencePage !== page ? 'source' : undefined,
 							// Mark the initial pose where capture marks it, once the document
 							// is stable, so a surface the page opens later freezes as export
 							// restores it. A borrowed capture page keeps capture's own mark.
-							onStable: () => markInitialScrollClasses( referencePage! ),
+							onStable: () => { steps.enter( 'clean' ); return markInitialScrollClasses( referencePage! ); },
 						} );
+						steps.enter( 'images' );
 						// What paints now; rotation between here and the frozen moment counts too.
 						const capturedMotion = recordedSourceMotion( page );
 						const paintedEarlier: string[][] = capturedMotion ? [ await readPaintedTokens( referencePage ) ] : [];
@@ -675,6 +909,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							await referencePage.waitForTimeout( 250 );
 							unsettled = await unsettledImages();
 						}
+						steps.wait( 'images', { reason: unsettled.length ? 'deadline' : 'quiet', ms: Date.now() - mediaStart } );
 						const pending = unsettled.filter( image => image.url );
 						const mediaReady = ! pending.length;
 						if ( ! mediaReady ) {
@@ -687,10 +922,11 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						if ( capturedMotion ) paintedEarlier.push( await readPaintedTokens( referencePage ) );
 						const sourceBrokenImages = await referencePage.evaluate( broken => broken.filter( item => [ ...document.images ].some( image => image.complete && image.naturalWidth === 0 && ( image.currentSrc || image.src ) === item.url ) ), [ ...brokenImages, ...orbBlockedImages ].map( ( [ url, status ] ) => ( { url, status } ) ) );
 						if ( sourceBrokenImages.length ) entry.readiness.sourceBrokenImages = sourceBrokenImages;
+						steps.enter( 'fonts' );
 						const unloadedFamilies = [ ...new Set( observation.typography?.filter( text => ! text.loaded ).map( text => text.fontFamily ) ) ];
 						const brokenSources = [ ...brokenFonts.values(), ...corsBlockedFonts.values() ];
-						let fontLimits = unloadedFamilies.length ? await referencePage.evaluate( sourceFontLimits, { families: unloadedFamilies, broken: brokenSources, sheets: {} } ) : { settled: true, broken: [], unreadable: [] };
-						if ( ! fontLimits.settled && fontLimits.unreadable.length ) {
+						let fontLimits = await referencePage.evaluate( sourceFontLimits, { families: unloadedFamilies, broken: brokenSources, sheets: {} } );
+						if ( ( ! fontLimits.settled || fontLimits.unattributed ) && fontLimits.unreadable.length ) {
 							const sheets: Record<string, { text: string; base: string }> = {};
 							for ( const href of fontLimits.unreadable ) {
 								const response = stylesheets.get( href );
@@ -699,13 +935,22 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							}
 							if ( Object.keys( sheets ).length ) fontLimits = await referencePage.evaluate( sourceFontLimits, { families: unloadedFamilies, broken: brokenSources, sheets } );
 						}
+						for ( const key of fontLimits.loaded ) loadedFaces.add( key );
+						failedFaces.set( entry, fontLimits.failed );
+						const unconfirmed = fontLimits.failed.filter( face => face.broken && ( loadsElsewhere( face ) || ! suspectedFaces.has( faceId( face ) ) ) );
+						for ( const face of unconfirmed ) suspectedFaces.add( faceId( face ) );
+						if ( ! fontLimits.settled || unconfirmed.length ) {
+							// Fallback-font pixels are not the source: freeze none of them.
+							rejectFonts( entry, fontLimits.settled ? unconfirmed : fontLimits.failed );
+							return entry;
+						}
 						if ( fontLimits.broken.length ) entry.readiness.sourceBrokenFonts = fontLimits.broken;
-						entry.readiness.fontsReady = fontLimits.settled;
-						if ( ! entry.readiness.fontsReady ) entry.readiness.reasons.push( 'source fonts pending or failed' );
+						entry.readiness.fontsReady = true;
 						const stem = `${ digest( url ).slice( 0, 24 ) }-${ digest( device ).slice( 0, 12 ) }-${ viewport }`;
 						entry.viewportMeta = await referencePage.evaluate( () => document.querySelector( 'meta[name="viewport"]' )?.getAttribute( 'content' ) ?? undefined );
 						if ( stopped ) return entry;
 						entry.observation = freeze( `${ stem }.json`, JSON.stringify( observation ) );
+						steps.enter( 'settle' );
 						// The screenshots hold every video at its first frame. Hold it before
 						// admission too: a player redrawing its progress UI from playback
 						// would otherwise keep the document changing for the whole clip, and
@@ -714,12 +959,15 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// Match capture's finite end pose without masking perpetual motion.
 						await referencePage.evaluate( finishDocumentAnimations, false );
 						const stability = await settleDocument( referencePage, 'reference-admission', { quietMs: 500, timeoutMs: 5_000, animations: true } );
-						if ( stability.reason !== 'quiet' ) entry.readiness.reasons.push( 'source document did not settle' );
+						if ( stability.reason !== 'quiet' ) entry.readiness.reasons.push( SOURCE_UNSETTLED );
 						if ( stability.excludedMotion?.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...stability.excludedMotion.map( selector => `source perpetual motion excluded: ${ selector }` ) ];
 						// Document and screenshots describe one held moment, the one capture
 						// serialized: an autoplaying carousel shows the captured slide (#2007).
-						const motion = await alignSourceMotion( referencePage, capturedMotion, paintedEarlier );
+						steps.enter( 'motion' );
+						const alignedFrom = Date.now();
+						const motion = await alignSourceMotion( referencePage, capturedMotion, paintedEarlier, MOTION_ALIGN_TIMEOUT_MS, MOTION_ALIGN_TIMEOUT_MS, { limitMs: motionLimit() } );
 						releaseMotion = motion.release;
+						if ( capturedMotion ) steps.wait( 'motion', { reason: motion.held && motion.disagreement.length ? 'deadline' : 'quiet', ms: Date.now() - alignedFrom } );
 						// The held page cannot reopen what closes now.
 						const surfacesBefore = closedSurfaces.size;
 						await closeOpenedSurfaces();
@@ -729,8 +977,9 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						if ( referencePage !== page ) await referencePage.evaluate( attribute => { for ( const node of document.querySelectorAll( `[${ attribute }]` ) ) node.removeAttribute( attribute ); }, INITIAL_SCROLL_CLASS_ATTRIBUTE );
 						if ( motion.disagreement.length ) {
 							entry.readiness.reasons.push( SOURCE_MOTION_DISAGREES );
-							entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], `${ SOURCE_MOTION_DISAGREES } after ${ MOTION_ALIGN_TIMEOUT_MS / 1000 }s: ${ motion.disagreement.slice( 0, 5 ).join( ', ' ) }` ];
+							entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], `${ SOURCE_MOTION_DISAGREES } after ${ Math.round( ( Date.now() - alignedFrom ) / 1000 ) }s: ${ motion.disagreement.slice( 0, 5 ).join( ', ' ) }` ];
 						}
+						steps.enter( 'document' );
 						const unapplied = await unappliedStylesheets( referencePage, 0 );
 						if ( unapplied.length ) {
 							entry.readiness.reasons.push( SOURCE_STYLESHEETS_UNAPPLIED );
@@ -740,14 +989,17 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						const shell = matchClientErrorShell( html, options.clientErrorShellSelectors );
 						if ( shell ) entry.readiness.reasons.push( `source client error shell: ${ shell }` );
 						if ( isRouteDrift( referencePage.url(), navigationUrl ) && ! entry.readiness.reasons.includes( 'source route drift' ) ) entry.readiness.reasons.push( 'source route drift' );
+						steps.enter( 'screenshot' );
 						const screenshot = await captureViewportScreenshot( referencePage );
 						if ( stopped ) return entry;
 						entry.document = freeze( `${ stem }.html`, html );
 						entry.screenshot = freeze( `${ stem }.png`, screenshot );
+						steps.enter( 'entrances' );
 						// CDP's beyond-viewport capture can temporarily change the mobile
 						// layout viewport. Bind startup evidence to the measured baseline,
 						// not the screenshot compositor's transient canvas.
 						await collectViewportEntranceStartup( referencePage, page );
+						steps.enter( 'full-page-screenshot' );
 						const fullPageScreenshot = await captureFullPageScreenshot( referencePage, stability.excludedMotion );
 						if ( stopped ) return entry;
 						entry.fullPageScreenshot = freeze( `${ stem }-full.png`, fullPageScreenshot );
@@ -756,6 +1008,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 					} catch ( error ) {
 						entry.readiness.reasons.push( String( error ) );
 					} finally {
+						steps.enter( 'close' );
 						// Idempotent: a failed cell still reports its runtime errors.
 						recordRuntimeErrors();
 						stopImageRequests?.();
@@ -771,25 +1024,42 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 					}
 					return entry;
 				};
-				// A transient stylesheet failure or stalled autoplay can be specific to
-				// one page load. Retry in a fresh document against the same capture
+				// A transient stylesheet or font failure, a late answer or stalled
+				// autoplay can be specific to one page load. Retry in a fresh document against the same capture
 				// moment, within the existing observation budget.
+				// A local()-only face names a font this host lacks: no load provides it.
+				const retryableFace = ( face: FailedFace ): boolean => loadsElsewhere( face ) || ( ( face.key === undefined || face.urls.length > 0 ) && ! exhaustedFaces.has( faceId( face ) ) );
 				const observeWithRetries = async ( cell: ReferenceCell ): Promise<void> => {
+					const timing: ViewTiming = { ledger: createPhaseLedger(), startedAt: Date.now(), retries: [] };
+					timings.set( cell, timing );
 					let stylesheetRetries = STYLESHEET_CELL_RETRIES;
+					let fontRetries = FONT_CELL_RETRIES;
+					let evaluateRetry = true;
 					let motionRetry = true;
 					for ( let retry = false; ! stopped; retry = true ) {
-						const entry = await observeCell( cell, retry );
+						const entry = await observeCell( cell, timing.ledger, retry );
 						if ( stopped ) return;
 						const { reasons } = entry.readiness;
 						if ( reasons.includes( SOURCE_STYLESHEETS_UNAPPLIED ) && stylesheetRetries > 0 ) {
 							stylesheetRetries--;
+							timing.retries.push( SOURCE_STYLESHEETS_UNAPPLIED );
+						} else if ( reasons.includes( SOURCE_FONTS_UNREADY ) && fontRetries > 0 && ( failedFaces.get( entry ) ?? [] ).some( retryableFace ) ) {
+							fontRetries--;
+							timing.retries.push( SOURCE_FONTS_UNREADY );
+						} else if ( evaluateRetry && evaluateTimedOut( entry ) ) {
+							evaluateRetry = false;
+							timing.retries.push( 'evaluate timeout' );
 						} else if ( motionRetry && reasons.length === 1 && reasons[ 0 ] === SOURCE_MOTION_DISAGREES ) {
 							motionRetry = false;
+							timing.retries.push( SOURCE_MOTION_DISAGREES );
 							// If the retry exhausts the budget, preserve the reason for
 							// resume without linking artifacts the retry can overwrite.
 							finished.set( cell, { ...cell, device, viewportHeight: entry.viewportHeight, readiness: entry.readiness } );
 						} else {
+							if ( reasons.includes( SOURCE_FONTS_UNREADY ) ) for ( const face of failedFaces.get( entry ) ?? [] ) exhaustedFaces.add( faceId( face ) );
 							finished.set( cell, entry );
+							timing.ledger.finish();
+							timing.endedAt = Date.now();
 							return;
 						}
 					}
@@ -816,31 +1086,39 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 					await withTimeout( Promise.all( [ ...resources.keys() ].map( close ) ), closeMs, 'reference resource close' ).catch( () => {} );
 				}
 			}
+			logReferenceViews( url, device, timings, finished );
 			publish( unfinishedReason );
 		},
-		checkpoint,
-		incompleteSavedProfile( url: string, profile: CaptureProfile, htmlPath: string ): boolean {
-			// A cell the earlier run stopped observing when its budget ran out says
-			// nothing about the source, only about that run. Reusing the saved
-			// profile would carry the gap into every later resume, since a reused
-			// profile is never observed again; recapture it so the cell is measured.
-			if ( options.resume?.entries.some( entry => entry.sourceUrl === url && entry.profile === profile.id &&
-				( motionMismatch( entry ) || navigationTimedOut( entry ) || ( ! entry.readiness.ready && entry.readiness.reasons.includes( REFERENCE_BUDGET_EXCEEDED ) ) ) ) ) return true;
-			// Compare at the snapshot's own width, not a different responsive
-			// layout. Keep the frozen evidence; recapture the incomplete input.
-			const entry = options.resume?.entries.find( candidate => candidate.sourceUrl === url &&
-				candidate.profile === profile.id && candidate.viewport === profile.width &&
-				candidate.state === 'baseline' && candidate.readiness.ready && candidate.document );
-			if ( ! entry?.document ) return false;
+		/**
+		 * Observe once more, one at a time, the inline cells a busy machine may
+		 * have failed. Call it when the rest of the capture's browser work is
+		 * done: during the pass, observations compete with every other route.
+		 * Ready cells are kept, and a cell that fails again stays unready.
+		 */
+		async reobserveUnready( abandonAt = Infinity ): Promise<void> {
+			const retries = [ ...unready.values() ].filter( job => [ ...cells.values() ].some( cell => cell.sourceUrl === job.url && cell.profile === job.device ) );
+			if ( ! retries.length || Date.now() >= abandonAt ) return;
+			const { replayReferenceJobs } = await import( './reference-stage.js' );
+			reobserving = true;
 			try {
-				const expected = formSelectCount( readReferenceArtifact( directory, entry.document ).toString() );
-				return expected > 0 && formSelectCount( readFileSync( htmlPath, 'utf8' ) ) < expected;
-			} catch {
-				// Unavailable evidence cannot establish that the saved DOM is incomplete.
-				return false;
-			}
+				await replayReferenceJobs( retries, ( page, job ) => {
+					const budgetMs = Math.min( LATE_REFERENCE_BUDGET_MS, abandonAt - Date.now() );
+					// An earlier failure outlives a retry the capture has no time for.
+					return budgetMs < 1 ? Promise.resolve() : this.observe( page, job.url, job.device, job.errors, job.browserProfile, job.profile, job.boundary, budgetMs );
+				} );
+			} finally { reobserving = false; }
+		},
+		checkpoint(): void {
+			withdrawContradictedFonts();
+			checkpoint();
+		},
+		incompleteSavedProfile( url: string, profile: CaptureProfile, htmlPath: string ): boolean {
+			if ( ! observationLost( url, profile, htmlPath ) ) return missesFormSelects( url, profile, htmlPath );
+			recapturedProfiles.add( JSON.stringify( [ url, profile.id ] ) );
+			return true;
 		},
 		finalize( receiptPath: string ): string {
+			withdrawContradictedFonts();
 			if ( options.defer ) {
 				checkpoint( { path: relative( directory, receiptPath ), sha256: digest( readFileSync( receiptPath ) ) } );
 				rmSync( join( directory, 'fidelity-reference.json' ), { force: true } );

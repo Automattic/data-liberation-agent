@@ -22,6 +22,10 @@
  * `onEnter`, when given, observes every phase as it opens, so a stalled route
  * names the step it is in while it is still running (in-progress phase
  * evidence, #817).
+ *
+ * Each source reference view (`fidelity/reference.ts`) keeps a ledger of its
+ * own, because a profile's views run at the same time. It is printed on the
+ * `[timing] reference-views` line and never written to a reference artifact.
  */
 export interface CapturePhase {
 	phase: string;

@@ -160,6 +160,86 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		await releaseSourceMotion( page );
 	}, 15_000 );
 
+	// A track of three slides that advances by itself, with its state in `aria-hidden` and a pager.
+	const track = ( { start = 0, onList = false, autoplay = true } = {} ) => `<!doctype html><style>body{margin:0}.window{width:600px;overflow:hidden;white-space:nowrap;font-size:0}.item{display:inline-block;width:100%;font-size:20px}</style>
+		<section role="region"><div class="window"><div class="list">${ [ 'One', 'Two', 'Three' ].map( text => `<div class="item"><p>${ text }</p></div>` ).join( '' ) }<div aria-live="off"></div></div></div>
+		<div class="pager"><button>1</button><button>2</button><button>3</button></div></section><script>
+		let at = ${ start };
+		const list = document.querySelector('.list'), items = [...list.querySelectorAll('.item')], pager = [...document.querySelector('.pager').children];
+		const draw = () => {
+			for (const mover of ${ onList ? '[list]' : 'items' }) { mover.style.transition = 'transform 500ms'; mover.style.transform = 'translateX(-' + at * 600 + 'px)'; }
+			items.forEach((item, i) => { for (const node of [item, ...item.children]) i === at ? node.removeAttribute('aria-hidden') : node.setAttribute('aria-hidden', 'true'); });
+			pager.forEach((dot, i) => dot.classList.toggle('is-active', i === at));
+		};
+		window.advance = () => { at = (at + 1) % 3; draw(); };
+		draw(); ${ autoplay ? 'setInterval(advance, 400);' : '' }</script>`;
+	const shown = () => ( {
+		text: [ ...document.querySelectorAll( '.item' ) ].filter( item => Math.abs( item.getBoundingClientRect().left ) < 1 ).map( item => item.textContent ),
+		exposed: [ ...document.querySelectorAll( '.item, .item p' ) ].filter( item => ! item.hasAttribute( 'aria-hidden' ) ).map( item => item.textContent ),
+		pager: [ ...document.querySelectorAll( '.is-active' ) ].map( dot => dot.textContent ),
+	} );
+
+	it( 'rests a slider that marks the slide on view with a class on its first slide', async ( { newPage, serve } ) => {
+		// The next slide moves in beside the current one; the class changes hands when that transition ends.
+		const slider = ( script: string ) => `<!doctype html><style>.item{display:none;transition:transform 200ms}.item.active,.item.next{display:block}.item.left{transform:translateX(-100%)}</style>
+			<div class="slider"><ol>${ '<li></li>'.repeat( 4 ).replace( '<li>', '<li class="active">' ) }</ol><div class="list">${ [ 'One', 'Two', 'Three', 'Four' ].map( ( text, at ) => `<div class="item${ at ? '' : ' active' }">${ text }</div>` ).join( '' ) }</div></div><script>
+			const items = [...document.querySelectorAll('.item')], dots = [...document.querySelectorAll('li')];
+			const show = (from, to) => { items[from].classList.remove('active', 'left'); items[to].classList.remove('next', 'left'); items[to].classList.add('active'); dots.forEach((dot, i) => dot.classList.toggle('active', i === to)); };
+			const slide = () => { const from = items.findIndex(item => item.matches('.active')), to = (from + 1) % 4; items[to].classList.add('next'); items[to].offsetWidth; items[from].classList.add('left'); items[to].classList.add('left'); items[from].addEventListener('transitionend', () => show(from, to), { once: true }); };
+			${ script }</script>`;
+		const state = () => [ '.item', 'li' ].map( members => [ ...document.querySelectorAll( members ) ].map( member => member.className.replace( 'item', '' ).trim() ) );
+		let html = '';
+		const { origin } = await serve( ( _request, response ) => { response.setHeader( 'content-type', 'text/html' ); response.end( html ); } );
+		const page = await newPage();
+		await page.addInitScript( observeMotionHold );
+		const at = ( index: number ) => Array( 2 ).fill( [ 0, 1, 2, 3 ].map( member => member === index ? 'active' : '' ) );
+		const text = ( value: string ) => page.waitForFunction( expected => document.querySelector( '.item.active' )?.textContent === expected, value );
+
+		html = slider( 'setInterval(slide, 1200);' );
+		await page.goto( `${ origin }/` );
+		await text( 'Three' );
+		expect( await holdSourceMotion( page ) ).toBe( true );
+		expect( await page.evaluate( state ) ).toEqual( at( 0 ) );
+		// The source carries on from there, and a hold during a slide change rests too.
+		await releaseSourceMotion( page );
+		await text( 'Two' );
+		await page.waitForFunction( () => document.querySelector( '.item.active.left' ) );
+		await holdSourceMotion( page );
+		expect( await page.evaluate( state ) ).toEqual( at( 0 ) );
+		// A script that picks a tab as the page loads, or jumps to one later, chose it.
+		for ( const [ script, index ] of [ [ 'show(0, 1);', 1 ], [ 'setTimeout(() => show(0, 2), 1200);', 2 ] ] as const ) {
+			html = slider( script );
+			await page.goto( `${ origin }/` );
+			await text( [ 'One', 'Two', 'Three' ][ index ] );
+			await holdSourceMotion( page );
+			expect( await page.evaluate( state ) ).toEqual( at( index ) );
+		}
+	}, 30_000 );
+
+	it( 'rests a slider that advances by itself on its first slide', async ( { newPage, serve } ) => {
+		let html = '';
+		const { origin } = await serve( ( _request, response ) => { response.setHeader( 'content-type', 'text/html' ); response.end( html ); } );
+		const page = await newPage();
+		await page.addInitScript( observeMotionHold );
+		const first = { text: [ 'One' ], exposed: [ 'One', 'One' ], pager: [ '1' ] };
+		for ( const onList of [ false, true ] ) {
+			html = track( { onList } );
+			await page.goto( `${ origin }/` );
+			await page.waitForFunction( () => document.querySelector( '.is-active' )?.textContent === '3' );
+			expect( await holdSourceMotion( page ) ).toBe( true );
+			expect( await page.evaluate( shown ) ).toEqual( first );
+			expect( ( await readPaintState( page ) ).painted ).toContain( 'text:One' );
+			// The source carries on by itself once released.
+			await releaseSourceMotion( page );
+			await page.waitForFunction( () => document.querySelector( '.is-active' )?.textContent === '2' );
+		}
+		// A slider the source opens on another slide keeps to it.
+		html = track( { start: 1, autoplay: false } );
+		await page.goto( `${ origin }/` );
+		await holdSourceMotion( page );
+		expect( await page.evaluate( shown ) ).toEqual( { text: [ 'Two' ], exposed: [ 'Two', 'Two' ], pager: [ '2' ] } );
+	}, 30_000 );
+
 	it( 'aligns the held slide even when an unrelated entrance finished during rotation', async ( { newPage, serve } ) => {
 		const html = carousel( 800, 1 ).replace( 'transition:opacity .7s', '' ).replace( '<main>', '<main><p>Late entrance</p>' );
 		const { origin } = await serve( ( _request, response ) => {
@@ -270,6 +350,29 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		expect( fixed.disagreement ).toEqual( [] );
 		expect( Date.now() - started ).toBeLessThan( 5_000 );
 		expect( activeSlides( await page.content() ) ).toEqual( [ 1 ] );
+	}, 30_000 );
+
+	// About five seconds: one page, one full turn of a five-slide show.
+	it( 'waits out a slideshow that takes longer than the window to bring the captured slide back', async ( { newPage, serve } ) => {
+		const texts = [ 'Reading room', 'Garden', 'Kitchen', 'Library', 'Workshop' ];
+		const { origin } = await serve( ( _request, response ) => {
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>.slide{display:none}.slide.active{display:block}</style>
+				<h1>Our rooms</h1>${ texts.map( ( text, index ) => `<p class="slide${ index === 2 ? ' active' : '' }">${ text }</p>` ).join( '' ) }
+				<script>let current = 2; setInterval( () => { const slides = document.querySelectorAll( '.slide' ); slides[ current ].classList.remove( 'active' ); current = ( current + 1 ) % slides.length; slides[ current ].classList.add( 'active' ); }, 800 );</script>` );
+		} );
+		// Capture serialized the second slide; this page has just moved past it.
+		const captured = { painted: [ 'text:Garden', 'text:Our rooms' ], latent: texts.filter( text => text !== 'Garden' ).map( text => `text:${ text }` ), rotating: [], width: 1440 };
+		const page = await newPage();
+		await page.setViewportSize( { width: 768, height: 900 } );
+		await page.addInitScript( observeMotionHold );
+		await page.goto( `${ origin }/` );
+		// Every step fits the window; the whole turn does not.
+		const motion = await alignSourceMotion( page, captured, [ await readPaintedTokens( page ) ], 1_800 );
+		try {
+			expect( motion.disagreement ).toEqual( [] );
+			expect( await page.locator( '.slide.active' ).textContent() ).toBe( 'Garden' );
+		} finally { await motion.release(); }
 	}, 30_000 );
 
 	// Sub-second each: a CSS-only responsive menu, no motion. Content that finished

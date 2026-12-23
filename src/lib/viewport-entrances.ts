@@ -5,6 +5,11 @@ import { withEvaluateTimeout } from './screenshot/page-helpers.js';
 
 export const VIEWPORT_ENTRANCE_ATTRIBUTE = 'data-blocks-engine-capture-viewport-entrance';
 
+/** Whether a saved document holds an entrance its capture never saw play. */
+export function hasUnobservedViewportEntrance( html: string ): boolean {
+	return cheerio.load( html )( `[${ VIEWPORT_ENTRANCE_ATTRIBUTE }-loss="CSS viewport lifecycle was not observed"]` ).length > 0;
+}
+
 interface EntranceState {
 	attributes: Record<string, { before: string | null; after: string | null }>;
 	rootMargin: string;
@@ -71,6 +76,8 @@ export function observeViewportEntrances(): void {
 		scrollDriven?: boolean;
 		/** A scroll-promoted target that returned to its before pose with no scroll: autonomous motion (a carousel slide), not an entrance. */
 		timeDriven?: boolean;
+		/** The last visit could not bring it on screen: it lies beyond a side the page cannot scroll to. */
+		beyondSide?: boolean;
 	}>();
 	// Attribute delivery precedes transitionrun. Keep candidates separate from
 	// entrance state: an exit or unrelated mutation must never acquire an after pose.
@@ -133,10 +140,18 @@ export function observeViewportEntrances(): void {
 	};
 	new MutationObserver( mutations => {
 		const batch = ++batches;
+		const read = new Set<Element>();
 		for ( const mutation of mutations ) {
 			const element = mutation.target;
 			if ( ! ( element instanceof HTMLElement ) ) continue;
 			if ( movesInline( mutation.oldValue ?? '', element.getAttribute( 'style' ) ?? '' ) ) noteMotion();
+			// One tick that writes opacity and then transform delivers two records,
+			// and both read the final style. The batch is one pose change, from the
+			// first record's old value: reading the second record too would find that
+			// style already seen and take an entrance's every frame for a return to
+			// an earlier pose.
+			if ( read.has( element ) ) continue;
+			read.add( element );
 			let record = scrubbed.get( element );
 			if ( ! record ) {
 				if ( performance.now() - scrolledAt > 100 ) continue;
@@ -388,6 +403,9 @@ export function observeViewportEntrances(): void {
 		if ( ! target.entered || target.cssStarted ) return;
 		captureState( element );
 		if ( Object.keys( target.state.attributes ).length === 0 ) return;
+		// The event proves the entrance ran. A frame later than the transition's end
+		// delivers it once the finished effect has left getAnimations().
+		if ( event.isTrusted ) target.confirmed = true;
 		for ( const effect of element.getAnimations() ) {
 			if ( ! ( effect instanceof CSSTransition ) || effect.transitionProperty !== event.propertyName ) continue;
 			const timing = effect.effect?.getTiming();
@@ -419,7 +437,11 @@ export function observeViewportEntrances(): void {
 			try {
 				for ( const [ element, target ] of pending ) {
 					if ( performance.now() >= deadline ) break;
-					if ( target.cssStarted || ! element.isConnected ) continue;
+					// The source may cancel one entrance while another is visited, which
+					// settles it. Waiting for a play that cannot come would spend the
+					// budget of the entrances still pending.
+					const awaiting = () => targets.get( element ) === target && ! target.cssStarted && element.isConnected;
+					if ( ! awaiting() ) continue;
 					for ( let parent = element.parentElement; parent; parent = parent.parentElement ) {
 						if ( parent !== document.scrollingElement && ! scrollers.has( parent ) &&
 							( parent.scrollHeight > parent.clientHeight || parent.scrollWidth > parent.clientWidth ) ) {
@@ -427,8 +449,12 @@ export function observeViewportEntrances(): void {
 						}
 					}
 					element.scrollIntoView( { block: 'center', inline: 'center', behavior: 'instant' } );
+					// No visitor at this width can reach it, so its observer never fires.
+					const box = element.getBoundingClientRect();
+					target.beyondSide = box.width > 0 && ( box.right <= 0 || box.left >= innerWidth );
+					if ( target.beyondSide ) continue;
 					const visitDeadline = Math.min( deadline, performance.now() + 500 );
-					while ( ! target.cssStarted && element.isConnected && performance.now() < visitDeadline ) {
+					while ( awaiting() && performance.now() < visitDeadline ) {
 						await new Promise( resolve => setTimeout( resolve, 16 ) );
 					}
 				}
@@ -490,6 +516,13 @@ export function observeViewportEntrances(): void {
 			for ( const [ element, target ] of targets ) {
 				if ( ! element.isConnected || target.timeDriven ) continue;
 				captureState( element );
+				if ( target.beyondSide && target.cssCandidate && ! target.cssStarted && ! target.loss && ( element instanceof HTMLElement || element instanceof SVGElement ) ) {
+					// There is no entrance to witness. Export it shown rather than paused
+					// on its hidden first frame, in case a wider copy does reach it.
+					element.style.setProperty( 'animation-name', 'none', 'important' );
+					if ( element.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) === 'CSS viewport lifecycle was not observed' ) element.removeAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' );
+					continue;
+				}
 				if ( target.loss || target.cssCandidate && ! target.cssComplete ) {
 					element.setAttribute( 'data-blocks-engine-capture-viewport-entrance-loss', target.loss ?? ( target.cssStarted ? 'CSS entrance has no observed terminal attribute switch' : 'CSS viewport lifecycle was not observed' ) );
 					continue;

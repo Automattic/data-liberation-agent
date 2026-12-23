@@ -11,6 +11,31 @@ import { markMemberLoginControls, MEMBER_LOGIN_ATTRIBUTE, MEMBER_LOGIN_CLASS_PRE
 
 describe('capturePageHtml stylesheet serialization', () => {
 
+  it('rests a paged slider on one whole slide at every width', async ({ newPage }) => {
+    const page = await newPage();
+    await page.setViewportSize({ width: 1440, height: 600 });
+    const slides = [1, 2, 3, 4, 5, 6, 7].map(n => `<div class="slide" id="s${n}" style="transition: transform 500ms; transform: translateX(0px)">${n}</div>`).join('');
+    await page.setContent(`<style>body{margin:0}.mask{width:42.5%;overflow:hidden;white-space:nowrap;font-size:0}.slide{display:inline-block;width:100%;height:50px}@media(max-width:800px){.mask{width:auto;margin:0 20px}}</style><div class="mask">${slides}</div>`);
+    await page.evaluate(() => { for (const slide of document.querySelectorAll<HTMLElement>('.slide')) slide.style.transform = `translateX(${-5 * slide.offsetWidth}px)`; });
+    const live = await page.locator('#s1').getAttribute('style');
+    const html = await capturePageHtml(page);
+    expect(await page.locator('#s1').getAttribute('style')).toBe(live);
+    const copy = await newPage();
+    const shown: Record<number, string[]> = {};
+    for (const width of [390, 768, 1440]) {
+      await copy.setViewportSize({ width, height: 600 });
+      await copy.setContent(html);
+      shown[width] = await copy.evaluate(() => {
+        const mask = document.querySelector('.mask')!.getBoundingClientRect();
+        return [...document.querySelectorAll('.slide')].flatMap(slide => {
+          const box = slide.getBoundingClientRect(), visible = Math.min(box.right, mask.right) - Math.max(box.left, mask.left);
+          return visible > 1 ? [`${slide.id} ${Math.round(visible / mask.width * 100)}%`] : [];
+        });
+      });
+    }
+    expect(shown).toEqual({ 390: ['s6 100%'], 768: ['s6 100%'], 1440: ['s6 100%'] });
+  });
+
   it('never records a capture marker class as runtime state, whenever it is added', async ({ newPage }) => {
     const page = await newPage();
     await page.setContent(`<header><button id="early" class="handle">Log In</button><button id="late" class="handle">Log In</button></header>

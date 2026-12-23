@@ -17,7 +17,7 @@
  * `compare/overlay-evidence.json` records what came off each side.
  */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
-import type { JSHandle, Page, Request } from 'playwright';
+import type { Frame, JSHandle, Page, Request } from 'playwright';
 import { collectConsentElementFacts, collectConsentGeometry, collectConsentText, createConsentBannerProbe, type ConsentBannerProbe } from './consent-banner-facts.js';
 import { chooseConsentControls, chooseConsentProse, consentBannerFromFacts, consentGeometryRequest } from './consent-banner-decisions.js';
 import { fluidConsentShapes, mergeConsentLayouts, sameConsentLayout } from '../consent-banner-layout.js';
@@ -100,7 +100,7 @@ export function observePageTraffic( page: Page, telemetry?: TelemetryRequest ): 
  * to the page's readiness sink and returned.
  */
 export async function settleDocument(
-  page: Page,
+  page: Page | Frame,
   wait: string,
   { quietMs, timeoutMs, animations = false, selector, media = false, timerOnly = false }: { quietMs: number; timeoutMs: number; animations?: boolean; selector?: string; media?: boolean; timerOnly?: boolean },
 ): Promise<SettleOutcome> {
@@ -252,7 +252,7 @@ export async function settleDocument(
     /* best-effort: a blocked or crashed page falls through as a spent bound */
   }
   const outcome = { ...result, ms: Date.now() - started };
-  readinessSinks.get(page)?.(wait, outcome);
+  if ('mainFrame' in page) readinessSinks.get(page)?.(wait, outcome);
   return outcome;
 }
 
@@ -406,7 +406,7 @@ export async function waitForDeclaredLoadingState(page: Page, timeoutMs: number 
  * Failed/pending faces remain detectable by fonts.check; this best-effort wait
  * does not decide readiness or let a blocked font hang capture.
  */
-export async function waitForFonts(page: Page, timeoutMs: number = 4_000): Promise<void> {
+export async function waitForFonts(page: Page | Frame, timeoutMs: number = 4_000): Promise<void> {
   try {
     await withEvaluateTimeout(
       page.evaluate(async (budget) => {
@@ -455,10 +455,10 @@ const UNREACHABLE_LAZY_IMAGE = 'data-liberation.unreachable-lazy-image';
  * Install the page's `unreachableLazyImage( image )` readiness predicate and
  * return its global symbol key.
  *
- * A pending native-lazy image whose box lies outside the document's scrollable
- * area or an ancestor's overflow clip (a horizontal rail, for example) is
- * never fetched by a vertical document sweep. It therefore cannot change the
- * geometry being waited for, and waiting on it can only spend the deadline.
+ * A pending native-lazy image whose box lies outside the scrollable area the
+ * sweep walks (the document's, or its primary inner scroller's) or an
+ * ancestor's overflow clip (a horizontal rail, for example) is never fetched
+ * by that vertical sweep. It therefore cannot change the geometry being waited for, and waiting on it can only spend the deadline.
  * Images the sweep can reach still gate readiness, and revealing one later
  * changes its intersection, so it gates the next wait again.
  *
@@ -475,11 +475,20 @@ export async function installImageReachability(page: Page): Promise<string> {
         if (image.complete || image.loading !== 'lazy') return false;
         const box = image.getBoundingClientRect();
         const root = document.scrollingElement ?? document.documentElement;
-        // Document coordinates, not the current viewport: below-fold images
+        // The sweep walks an inner scroller when the document itself cannot
+        // scroll. That scroller's content is then what the sweep reaches, and
+        // its own clip is only the current scroll position.
+        const scroller = (window as LazyScrollWindow).__dlaLazyScroller?.element;
+        const swept = scroller?.contains(image) ? scroller : null;
+        const origin = swept?.getBoundingClientRect();
+        const x = origin ? swept!.scrollLeft - origin.left : scrollX;
+        const y = origin ? swept!.scrollTop - origin.top : scrollY;
+        const extent = swept ?? root;
+        // Scrolled coordinates, not the current viewport: below-fold images
         // still gate readiness after the vertical lazy-load sweep.
-        if (box.right + scrollX <= 0 || box.left + scrollX >= root.scrollWidth ||
-            box.bottom + scrollY <= 0 || box.top + scrollY >= root.scrollHeight) return true;
-        for (let node = image.parentElement; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+        if (box.right + x <= 0 || box.left + x >= extent.scrollWidth ||
+            box.bottom + y <= 0 || box.top + y >= extent.scrollHeight) return true;
+        for (let node = image.parentElement; node && node !== swept && node !== document.body && node !== document.documentElement; node = node.parentElement) {
           const style = getComputedStyle(node);
           if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
           const clip = node.getBoundingClientRect();
@@ -867,7 +876,9 @@ export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = 
       if (documentScrolls) return false;
       let primary: HTMLElement | undefined;
       let largestOverflow = 0;
-      for (const element of document.querySelectorAll<HTMLElement>('body *')) {
+      // The body is a candidate too: with overflow set on both html and body,
+      // only html's reaches the viewport and the body scrolls the page itself.
+      for (const element of document.querySelectorAll<HTMLElement>('body, body *')) {
         if (!['auto', 'scroll'].includes(getComputedStyle(element).overflowY)) continue;
         const box = element.getBoundingClientRect();
         const visibleWidth = Math.max(0, Math.min(box.right, innerWidth) - Math.max(box.left, 0));
@@ -1014,7 +1025,7 @@ export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = 
 }
 
 /** Restore the same top-of-document state used by baseline artifacts and probes. */
-export async function restoreTopScrollState(page: Page): Promise<void> {
+export async function restoreTopScrollState(page: Page | Frame): Promise<void> {
   // One evaluate, issued first: if the driver stops waiting for it, the page
   // still runs it, in order, before any later measurement.
   const canScroll = await withEvaluateTimeout(page.evaluate((poseKey) => {

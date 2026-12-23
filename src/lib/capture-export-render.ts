@@ -34,13 +34,13 @@ import { OMITTED_ROUTE_REASON } from './route-budget.js';
 import { routeInScope, scopedRouteKey } from './url/route-scope.js';
 import { pathWithin } from './portable-assets.js';
 import { IntegrityError } from './failure-class.js';
-import { localizeMetadataImageReferences } from './portable-references.js';
+import { localizeMetadataImageReferences, rewriteAroundText } from './portable-references.js';
 import { projectPortableResourceIntegrity } from './portable-resources.js';
 import { UNCAPTURED_ROUTE_REASON } from './capture-export-evidence.js';
 
 /** Strip correspondence used only during capture, before HTML is encoded as replay state. */
 function withoutCaptureBookkeeping( html: string ): string {
-	return html.replace( /\sdata-blocks-engine-capture-(?:geometry-id|initial-node)=(?:"[^"]*"|'[^']*')/g, '' );
+	return html.replace( /\sdata-blocks-engine-capture-(?:geometry-id|initial-node|cancelled-link)=(?:"[^"]*"|'[^']*')/g, '' );
 }
 
 function portableRedirectsFile( rules: Array< { from: string; to: string } > ): string {
@@ -71,7 +71,7 @@ interface PortableLinkContext {
 	documentPath: string;
 	servedPaths: Set< string >;
 	routeScope?: SiteRouteScope;
-	/** Selectable-set tab keys per captured document, keyed by `documentRequestUrl`. */
+	/** Selectable-set tab keys per captured document, keyed by `scopedRouteKey`. */
 	tabKeysByRoute?: Map< string, Set< string > >;
 	boundaryRoutes?: Set<string>;
 }
@@ -184,7 +184,7 @@ function rewriteRouteLinksIn(
 		if ( isOption ) return;
 		// Discovery folds slash variants. Exact captured addresses above still
 		// take precedence for older inventories containing both spellings.
-		if (portable?.boundaryRoutes?.has(documentRequestUrl(resolved.href))) {
+		if (portable?.boundaryRoutes?.has(scopedRouteKey(resolved.href, portable.routeScope))) {
 			link.attr(attribute, resolved.href);
 			return;
 		}
@@ -198,7 +198,7 @@ function rewriteRouteLinksIn(
 		if ( resolved.search && portable?.tabKeysByRoute ) {
 			const base = new URL( resolved.href );
 			base.search = '';
-			const baseKey = documentRequestUrl( base.href );
+			const baseKey = scopedRouteKey( base.href, portable.routeScope );
 			const values = [ ...resolved.searchParams.values() ];
 			const baseRoute = routes.get( baseKey );
 			if ( baseRoute && values.length === 1 && portable.tabKeysByRoute.get( baseKey )?.has( values[ 0 ] ) ) {
@@ -703,7 +703,7 @@ export function renderRoutePages( { retainedEntries, websiteDir, resourceReplace
 			const key = tabKeyOfTrigger( state.trigger );
 			if ( ! key ) continue;
 			( state.trigger as { tabKey?: string } ).tabKey = key;
-			const routeKey = documentRequestUrl( entry.url );
+			const routeKey = scopedRouteKey( entry.url, routeScope );
 			tabKeysByRoute.set( routeKey, ( tabKeysByRoute.get( routeKey ) ?? new Set() ).add( key ) );
 		}
 	}
@@ -730,16 +730,16 @@ export function renderRoutePages( { retainedEntries, websiteDir, resourceReplace
 		// Rewrite route links once, after wiring dialogs below. A portable path
 		// can also name a source route that was allocated a different filename.
 		const identityHtml = distinguishSharedSrcsets( bindPictureCurrentSources( localizeMetadataImageReferences( originalHtml, url, metadataPathsBySource, content => truthfulSourceTypes( bindSrcsetShapedImageSrc(
-			localizeDataAttributeMedia(
+			rewriteAroundText( content, markup => localizeDataAttributeMedia(
 				replaceResources(
 					rewriteMediaUrls(
-						truthfulMixedSrcsets( content ),
+						truthfulMixedSrcsets( markup ),
 						portableMediaReplacements
 					),
 					url
 				),
 				portableUrlByFamily
-			)
+			) )
 		) ) ), isLocalAsset ) );
 		const normalizedHtml = routePhoneDocumentFragments(
 			rewriteCapturedRouteLinks(

@@ -10,11 +10,11 @@
  * one task) with its verdicts in `serialize-document-decisions.ts`; this
  * module only sequences the phases.
  */
-import type { Page } from 'playwright';
+import type { Frame, Page } from 'playwright';
 import { RULE_MATCH_BUDGET, observeRuleMatches } from './rule-match-facts.js';
 import { selectorMatchPlan } from './rule-match-decisions.js';
 import { assignNodeIds, observeBoxTree, BOX_TREE_STYLES, NODE_ID_ATTRIBUTE, type BoxTreeObservation } from './box-tree.js';
-import { INITIAL_SCROLL_CLASS_ATTRIBUTE, observeRuntimeStateClasses, RUNTIME_STATE_CLASSES } from './initial-document.js';
+import { INITIAL_SCROLL_CLASS_ATTRIBUTE, observeRuntimeStateClasses, RUNTIME_STATE_CLASSES, SELF_PLAYING_ATTRIBUTE } from './initial-document.js';
 import { CURRENT_SOURCE_ATTRIBUTE, parseSrcset, isSrcsetShaped } from '../srcset.js';
 import { CSS_SHORTHAND_REPAIR_FACTORY_SOURCE } from './css-shorthand-repair.js';
 import { portStaticShadowContent } from './shadow-content.js';
@@ -37,7 +37,7 @@ const IFRAME_EVIDENCE_ATTRIBUTES: IframeEvidenceAttributes = {
 	height: 'data-blocks-engine-capture-visual-iframe-height',
 };
 
-export async function capturePageHtml( page: Page, diagnostics?: ProfileDiagnostic[], serverHtml?: string, onBoxTree?: ( observation: BoxTreeObservation | undefined ) => void, onPainted?: ( reading: PaintReading ) => void ): Promise< string > {
+export async function capturePageHtml( page: Page | Frame, diagnostics?: ProfileDiagnostic[], serverHtml?: string, onBoxTree?: ( observation: BoxTreeObservation | undefined ) => void, onPainted?: ( reading: PaintReading ) => void ): Promise< string > {
 	await settleMediaSources( page );
 	await syncCssomStylesheets( page, serverHtml );
 	// Screenshots, probes and the media/style settling above can leave the source
@@ -57,28 +57,37 @@ export async function capturePageHtml( page: Page, diagnostics?: ProfileDiagnost
 		return wireNativeControlState( result.html );
 	} finally {
 		if ( motionHeld ) await releaseSourceMotion( page );
-		await clearIframeEvidence( page );
+		await clearLiveEvidence( page );
 	}
 }
 
 /**
- * Write durable media sources and visible iframe evidence. Some runtimes
- * attach media URLs after their player shell is visible: only pages with
- * source-less video elements get a bounded chance to settle.
+ * Write durable media sources, self-playing video evidence and visible iframe
+ * evidence. Some runtimes attach media URLs after their player shell is
+ * visible: only pages with source-less video elements get a bounded chance to
+ * settle.
  */
-async function settleMediaSources( page: Page ): Promise< void > {
+async function settleMediaSources( page: Page | Frame ): Promise< void > {
 	for ( let attempt = 0; attempt < 10 && ( await hydrateMediaSources( page ) ) === true; attempt++ ) {
 		await page.waitForTimeout( 200 );
 	}
 }
 
 /** One media pass; true while a video still has no source. */
-function hydrateMediaSources( page: Page ): Promise< boolean > {
-	return page.evaluate( ( evidenceAttributes ) => {
+function hydrateMediaSources( page: Page | Frame ): Promise< boolean > {
+	return page.evaluate( ( { evidenceAttributes, selfPlayingAttribute } ) => {
 		let pendingVideoSource = false;
 		for ( const media of document.querySelectorAll( 'audio, video' ) ) {
 			const source = media as HTMLMediaElement;
 			const resolvedSource = source.currentSrc || source.src;
+			// A script's play() sets no attribute. Record that the video runs by
+			// itself (or already ran to its end) as evidence, never as an `autoplay`
+			// the source did not have. Read before the `src` write below, which
+			// reloads and stops the video; a retry pass keeps what the first one saw.
+			if (
+				source instanceof HTMLVideoElement && ! source.autoplay && ( ! source.paused || source.ended ) &&
+				( source.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA || source.played.length > 0 )
+			) source.setAttribute( selfPlayingAttribute, JSON.stringify( { muted: source.muted, loop: source.loop } ) );
 			// A `blob:` URL (a Media Source Extensions stream, as HLS/DASH players
 			// use) names an object that only exists in this page session, so the
 			// copy would show a dead player. Drop it rather than persist it; the
@@ -130,7 +139,7 @@ function hydrateMediaSources( page: Page ): Promise< boolean > {
 			frame.setAttribute( evidenceAttributes.height, String( Math.max( 1, Math.round( bounds.height ) ) ) );
 		}
 		return pendingVideoSource;
-	}, IFRAME_EVIDENCE_ATTRIBUTES );
+	}, { evidenceAttributes: IFRAME_EVIDENCE_ATTRIBUTES, selfPlayingAttribute: SELF_PLAYING_ATTRIBUTE } );
 }
 
 /**
@@ -150,7 +159,7 @@ function hydrateMediaSources( page: Page ): Promise< boolean > {
  * Repair against the <style> owner's own pre-mutation textContent (read below,
  * before it is overwritten) — see css-shorthand-repair.ts.
  */
-async function syncCssomStylesheets( page: Page, serverHtml: string | undefined ): Promise< void > {
+async function syncCssomStylesheets( page: Page | Frame, serverHtml: string | undefined ): Promise< void > {
 	const stylesRewritten = await page.evaluate(
 		( { factorySrc, serverHtml } ) => {
 			let rewritten = false;
@@ -234,7 +243,7 @@ async function syncCssomStylesheets( page: Page, serverHtml: string | undefined 
  * task: the settle and media waits above give the source time to mount a
  * widget after the last sweep, and no source script runs between these two.
  */
-async function serializeDocument( page: Page, captureBoxes: boolean, serverHtml: string | undefined ): Promise< SerializedDocumentFacts > {
+async function serializeDocument( page: Page | Frame, captureBoxes: boolean, serverHtml: string | undefined ): Promise< SerializedDocumentFacts > {
 	// The probe is created and extended without touching the document; the
 	// cleanup sweep, entrance stamp, trial writes, snapshot and their restores
 	// are one in-page task (`serializeDocument` in serialize-document-facts.ts).
@@ -275,12 +284,14 @@ async function serializeDocument( page: Page, captureBoxes: boolean, serverHtml:
 	}
 }
 
-function clearIframeEvidence( page: Page ): Promise< void > {
-	return page.evaluate( ( evidenceAttributes ) => {
+/** Evidence stamped on the live page belongs to the serialized document only. */
+function clearLiveEvidence( page: Page | Frame ): Promise< void > {
+	return page.evaluate( ( { evidenceAttributes, selfPlayingAttribute } ) => {
+		for ( const video of document.querySelectorAll( 'video' ) ) video.removeAttribute( selfPlayingAttribute );
 		for ( const frame of document.querySelectorAll( 'iframe' ) ) {
 			for ( const attribute of Object.values( evidenceAttributes ) ) {
 				frame.removeAttribute( attribute );
 			}
 		}
-	}, IFRAME_EVIDENCE_ATTRIBUTES );
+	}, { evidenceAttributes: IFRAME_EVIDENCE_ATTRIBUTES, selfPlayingAttribute: SELF_PLAYING_ATTRIBUTE } );
 }

@@ -15,7 +15,7 @@ const TRANSPARENT = { backgroundColor: 'rgba(0, 0, 0, 0)', borderStyle: 'none', 
 
 const element = ( overrides: Partial< ConsentElementFacts > = {} ): ConsentElementFacts => ( {
 	parent: 0, visible: true, visuallyHidden: false, ownText: 0, display: 'block', paint: TRANSPARENT,
-	href: null, control: false, heading: false, inControl: false, proseExcluded: false, nonProse: false,
+	href: null, control: false, clickable: false, heading: false, inControl: false, proseExcluded: false, nonProse: false,
 	button: false, anchor: false, innerText: '', ariaLabel: '', value: '', ...overrides,
 } );
 const root = () => element( { parent: -1 } );

@@ -149,6 +149,19 @@ describe( 'device component reconciliation', () => {
 		expect( $( '#content' ) ).toHaveLength( 1 );
 	} );
 
+	it.each( [
+		[ 'pixel-density renditions of one image', '/fill/w_578,h_324,q_85/a.png', 1 ],
+		[ 'different images', '/fill/w_578,h_324,q_85/b.png', 2 ],
+		[ 'different crops', '/fill/w_578,h_400,q_85/a.png', 2 ],
+	] )( 'ships a form once per distinct component when devices load %s beside it', ( _case, tabletSource, forms ) => {
+		const component = ( source: string ) => document( `<section id="component"><form><input type="text" name="q"></form><img alt="Photo" style="width:289px;height:162px" src="https://cdn.test${ source }"></section>` );
+		const result = reconcileDeviceDocuments( { desktop: component( '/fill/w_289,h_162,q_85/a.png' ), tablet: component( tabletSource ) }, selection, () => 'p{margin:0}' );
+		const $ = cheerio.load( result.body );
+		expect( result.reconciled.has( 'tablet' ) ).toBe( true );
+		expect( $( 'input[type=text]' ) ).toHaveLength( forms );
+		if ( forms === 1 ) expect( $( 'img' ).attr( 'srcset' ) ).toBe( 'https://cdn.test/fill/w_289,h_162,q_85/a.png 1x, https://cdn.test/fill/w_578,h_324,q_85/a.png 2x' );
+	} );
+
 	it( 'ships only the component a device moves to another shared column twice', () => {
 		const row = ( left: string, right: string ) => document( `<div id="left"><p id="question">Question</p>${ left }</div><div id="right">${ right }<img id="photo" alt="Photo"></div>` );
 		const heading = '<h2 id="heading">Discover</h2>';
@@ -158,6 +171,17 @@ describe( 'device component reconciliation', () => {
 		expect( $( '#content, #question, #photo' ) ).toHaveLength( 3 );
 		expect( $( 'h2' ).toArray().map( node => [ $( node ).parent().attr( 'id' ), $( node ).attr( 'data-blocks-engine-capture-device-only' ) ?? 'hidden:' + $( node ).attr( 'data-blocks-engine-capture-device-hide' ) ] ) )
 			.toEqual( [ [ 'left', 'tablet' ], [ 'right', 'hidden:tablet' ] ] );
+	} );
+
+	it.each( [
+		[ 'moves shared items into', '<div id="list"><div class="grid"><p id="item">Item</p></div></div>', '<div id="list"><div class="slider"><p id="item">Item</p></div></div>' ],
+		[ 'adds an item to', '<div id="list"><div class="a"><p id="item">Item</p></div><div class="b"></div></div>', '<div id="list"><div class="slider"><p id="item">Item</p><p id="extra">Extra</p></div></div>' ],
+	] )( 'ships only the component around a container one device %s twice', ( _case, desktop, tablet ) => {
+		const result = reconcileDeviceDocuments( { desktop: document( desktop ), tablet: document( tablet ) }, selection, () => 'p{margin:0}' );
+		const $ = cheerio.load( result.body );
+		expect( $( '#content, #intro' ) ).toHaveLength( 2 );
+		expect( $( '#content' ).children( 'div' ).toArray().map( node => [ $( node ).attr( 'data-blocks-engine-capture-device-only' ) ?? 'hidden:' + $( node ).attr( 'data-blocks-engine-capture-device-hide' ), $( node ).html()?.includes( 'slider' ) ] ).sort() )
+			.toEqual( [ [ 'hidden:tablet', false ], [ 'tablet', true ] ] );
 	} );
 
 	it.each( [

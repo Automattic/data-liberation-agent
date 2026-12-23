@@ -223,10 +223,8 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 			if ( typography.length >= 120 || node.nodeType === Node.COMMENT_NODE ) return;
 			if ( node instanceof Element ) {
 				const style = getComputedStyle( node );
-				if ( node.matches( 'script,style,noscript,template' ) || style.display === 'none' ) {
-					flush();
-					return;
-				}
+				// No box: the text on either side of it is still one line.
+				if ( node.matches( 'script,style,noscript,template' ) || style.display === 'none' ) return;
 				const inline = ( style.display === 'inline' || style.display === 'contents' ) &&
 					style.position === 'static' && style.cssFloat === 'none' && style.transform === 'none' &&
 					style.translate === 'none' && style.rotate === 'none' && style.scale === 'none' &&
@@ -420,8 +418,15 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 	// A link a reader can see: it has a box and is not hidden.
 	const links = [ ...document.querySelectorAll< HTMLAnchorElement >( 'a[href]' ) ].map( link => {
 		const style = getComputedStyle( link );
-		return { href: link.getAttribute( 'href' ) ?? '', rendered: link.getClientRects().length > 0 && style.display !== 'none' && style.visibility !== 'hidden' };
+		return {
+			href: link.getAttribute( 'href' ) ?? '',
+			rendered: link.getClientRects().length > 0 && style.display !== 'none' && style.visibility !== 'hidden',
+			tab: link.getAttribute( 'role' ) === 'tab',
+		};
 	} );
+	const tabPanels = [ ...document.querySelectorAll( '[role="tab"][aria-controls]' ) ]
+		.map( tab => tab.getAttribute( 'aria-controls' )! )
+		.filter( id => document.getElementById( id )?.getAttribute( 'role' ) === 'tabpanel' );
 	const anchors = [ ...document.querySelectorAll( '[id],a[name]' ) ].map( element => ( { id: element.id, name: element.getAttribute( 'name' ) } ) );
 	return {
 		innerHeight: window.innerHeight,
@@ -433,6 +438,7 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		location: location.href,
 		links,
 		anchors,
+		tabPanels,
 	};
 }
 

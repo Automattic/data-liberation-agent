@@ -15,8 +15,16 @@ export function validateRouteScope( scope: SiteRouteScope ): void {
 		( scope.plusIsSpaceInPath !== undefined && typeof scope.plusIsSpaceInPath !== 'boolean' ) ) throw new Error( 'Invalid adapter route scope' );
 }
 
-/** Route identity inside an adapter scope: the document request with platform-specific parameters and spellings normalized. */
+/**
+ * Route identity inside an adapter scope: the document request with platform-specific parameters and spellings normalized.
+ * A key compares routes; it can be a spelling the source never published, so request `RouteSpellings.of( url )` instead.
+ */
 export function scopedRouteKey( url: string, scope?: SiteRouteScope ): string {
+	return scopedAddress( url, scope, true );
+}
+
+/** `foldSpaces` spells `%20` as `+` where the scope reads them alike; without it the path keeps the spelling `url` has. */
+function scopedAddress( url: string, scope: SiteRouteScope | undefined, foldSpaces: boolean ): string {
 	const key = documentRequestUrl( url );
 	const ignored = scope?.ignoredQueryParams;
 	const plusSpaces = scope?.plusIsSpaceInPath === true;
@@ -33,12 +41,40 @@ export function scopedRouteKey( url: string, scope?: SiteRouteScope ): string {
 			if ( split > 0 && parsed.searchParams.has( name, value ) ) parsed.searchParams.delete( name, value );
 		}
 	}
-	if ( plusSpaces ) parsed.pathname = parsed.pathname.replace( /%20/g, '+' );
+	const folded = plusSpaces ? parsed.pathname.replace( /%20/g, '+' ) : parsed.pathname;
+	if ( foldSpaces ) parsed.pathname = folded;
 	if ( aliases && !parsed.search ) {
-		const path = parsed.pathname.replace( /\/$/, '' );
+		const path = folded.replace( /\/$/, '' );
 		if ( Object.hasOwn( aliases, path ) ) parsed.pathname = aliases[ path ]!;
 	}
 	return parsed.href;
+}
+
+/**
+ * The address each route is requested at: the first spelling the source
+ * published for its key. The scope says which spellings name one route, not
+ * that the server answers them all. One capture shares one instance, so every
+ * phase names a route by the same address.
+ */
+export class RouteSpellings {
+	private readonly published = new Map< string, string >();
+
+	constructor( private readonly scope?: SiteRouteScope, published: Iterable< string > = [] ) {
+		for ( const url of published ) this.of( url );
+	}
+
+	/** The request address of the route `url` names; an unseen route takes the spelling `url` has. */
+	of( url: string ): string {
+		const key = scopedRouteKey( url, this.scope );
+		return this.published.get( key ) ?? this.redirect( url );
+	}
+
+	/** The source redirected this route to `url`, so that spelling is the one it answers. */
+	redirect( url: string ): string {
+		const address = scopedAddress( url, this.scope, false );
+		this.published.set( scopedRouteKey( url, this.scope ), address );
+		return address;
+	}
 }
 
 /** Route admission only. Native resources remain independent of customer namespaces. */

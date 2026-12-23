@@ -79,6 +79,7 @@ function makePage() {
 			return { status: () => 200, text: async () => '<html><body></body></html>' };
 		} ),
 		url: () => currentUrl,
+		mainFrame: () => ( { childFrames: () => [] } ),
 		viewportSize: () => null,
 		locator: vi.fn().mockReturnValue( { count: vi.fn().mockResolvedValue( 0 ) } ),
 		content: vi.fn().mockResolvedValue( '<html><body>Tianna Wolfson</body></html>' ),
@@ -88,6 +89,7 @@ function makePage() {
 			const source = String( fn );
 			if ( source.includes( 'baseUrl: document.baseURI' ) ) return { url: currentUrl, baseUrl: currentUrl };
 			if ( source.includes( 'glyphs.push' ) ) return [];
+			if ( source.includes( 'swap.still' ) ) return [];
 			if ( source.includes( 'ViewTimeline' ) ) return [];
 			// The serializer sweeps source cleanup in its own task, so match it first.
 			if ( source.includes( 'DOCTYPE' ) ) return { html: '<html><body>Tianna Wolfson</body></html>', findings: [] };

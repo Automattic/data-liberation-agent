@@ -87,7 +87,7 @@ function makeGoodPage(gotoStatus: number | ((url: string) => number) = 200) {
     close: vi.fn().mockResolvedValue(undefined),
     route: vi.fn().mockResolvedValue(undefined),
     unroute: vi.fn().mockResolvedValue(undefined),
-    mainFrame: vi.fn().mockReturnValue({}),
+    mainFrame: vi.fn().mockReturnValue({ childFrames: () => [] }),
     frames: vi.fn().mockReturnValue([]),
     context: vi.fn().mockReturnValue({ addInitScript: vi.fn().mockResolvedValue(undefined), newCDPSession: vi.fn().mockResolvedValue({
       on: vi.fn(),
@@ -137,6 +137,7 @@ function makeGoodPage(gotoStatus: number | ((url: string) => number) = 200) {
       if (s.includes('baseUrl: document.baseURI')) return { url: page.url(), baseUrl: page.url() };
       // DOM-free fixture: there are no icon glyphs.
       if (s.includes('glyphs.push')) return [];
+      if (s.includes('swap.still')) return [];
       if (s.includes('document.documentElement.classList')) return { width: 1440, html: [], body: [] };
       // This transport fixture has no native animations; browser behavior is
       // exercised by native-view-timelines.test.ts with real Chromium.
@@ -779,6 +780,7 @@ describe('captureScreenshots', () => {
         p.evaluate = vi.fn().mockImplementation(async (fn: unknown) => {
           const s = String(fn);
           if (s.includes('glyphs.push')) return [];
+          if (s.includes('swap.still')) return [];
           if (s.includes('DOCTYPE')) return { html: '<html><body>hello</body></html>', findings: [] };
           if (s.includes('__dlaCleanup')) return { url: 'https://example.com/short', viewport: 1440, removed: 0, records: [], truncated: false, failures: [], residual: 0 };
           if (s.includes('document.documentElement.classList')) return { width: 1440, html: [], body: [] };

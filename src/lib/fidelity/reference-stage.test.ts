@@ -1,14 +1,14 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { chromium } from 'playwright';
-import { expect } from 'vitest';
+import { chromium, type Page } from 'playwright';
+import { expect, vi } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { captureWebsite } from '../../index.js';
 import type { findAdapter as FindAdapter } from '../../adapters/index.js';
 import { checkFidelity } from './check.js';
 import { runReferenceStage } from './reference-stage.js';
 import { enqueueMedia, recordMediaLedger } from '../media-queue.js';
-import { createReferenceCollector, type FidelityReference, type ReferenceHandoff } from './reference.js';
+import { createReferenceCollector, digest, type FidelityReference, type ReferenceHandoff } from './reference.js';
 
 // Three reference cells, no capture pipeline (~5s).
 it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'replaces a retried route observation before running the deferred reference stage', async ({ serve, newPage }) => {
@@ -43,6 +43,74 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 		rmSync( directory, { recursive: true, force: true } );
 	}
 }, 60_000 );
+
+// One deferred stage run twice from the same handoff: three views, one of them loaded twice (~15s).
+it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'logs the steps, waits and retries of each reference view without touching the frozen files', async ({ serve, newPage }) => {
+	mkdirSync( '.tmp-test', { recursive: true } );
+	const root = mkdtempSync( join( process.cwd(), '.tmp-test/reference-timing-' ) );
+	const directory = join( root, 'first' );
+	mkdirSync( directory );
+	const { origin } = await serve( ( request, response ) => {
+		if ( request.url === '/site.css' ) { response.writeHead( 200, { 'content-type': 'text/css', 'cache-control': 'no-store' } ).end( 'h1{font-size:48px}' ); return; }
+		response.writeHead( 200, { 'content-type': 'text/html' } ).end( '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/site.css"><h1>Timed route</h1>' );
+	} );
+	const url = `${ origin }/`;
+	const runStage = async ( target: string ) => {
+		let stylesheetFailed = false;
+		const adapter = { id: 'timing-fixture', liberation: { initScript: async ( page: Page ) => {
+			const width = page.viewportSize()!.width;
+			// The narrow view fails for good once its document is read; the middle one loses its stylesheet once.
+			if ( width === 390 ) page.content = async () => { throw new Error( 'document unavailable' ); };
+			if ( width === 768 && ! stylesheetFailed ) { stylesheetFailed = true; await page.route( '**/site.css', route => route.fulfill( { status: 503, body: '' } ) ); }
+		} } } as unknown as NonNullable< ReturnType< typeof FindAdapter > >;
+		const stderr = vi.spyOn( process.stderr, 'write' );
+		const started = Date.now();
+		try {
+			await runReferenceStage( target, { findAdapter: () => adapter } );
+			const lines = stderr.mock.calls.map( ( [ text ] ) => String( text ) ).filter( text => text.startsWith( '[timing] reference-views ' ) );
+			return { wallMs: Date.now() - started, lines: lines.map( line => JSON.parse( line.slice( '[timing] reference-views '.length ) ) ) };
+		} finally { stderr.mockRestore(); }
+	};
+	const frozen = ( target: string ) => {
+		const reference = JSON.parse( readFileSync( join( target, 'fidelity-reference.json' ), 'utf8' ) ) as FidelityReference;
+		const { createdAt: _createdAt, ...manifest } = reference;
+		return { manifest, files: Object.fromEntries( readdirSync( join( target, 'reference', reference.captureId ) ).sort().map( name => [ name, digest( readFileSync( join( target, 'reference', reference.captureId, name ) ) ) ] ) ) };
+	};
+	try {
+		const collector = createReferenceCollector( directory, url, [ url ], { defer: true, adapterId: 'timing-fixture', trustedOrigins: [ origin ] } );
+		await collector.observe( await newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 390, 768, 1440 ] } );
+		const receipt = join( directory, 'capture-receipt.json' );
+		writeFileSync( receipt, JSON.stringify( { source: { url }, routes: [] } ) );
+		collector.finalize( receipt );
+		const repeat = join( root, 'second' );
+		cpSync( directory, repeat, { recursive: true } );
+
+		const { lines, wallMs } = await runStage( directory );
+		expect( lines ).toHaveLength( 1 );
+		expect( lines[ 0 ] ).toMatchObject( { url, profile: 'desktop' } );
+		const [ failed, retried, ready ] = lines[ 0 ].views;
+		for ( const view of lines[ 0 ].views ) {
+			expect( Object.values<number>( view.steps ).reduce( ( total, ms ) => total + ms, 0 ) ).toBe( view.ms );
+			// Nothing of the view happens outside a named step.
+			expect( view.steps.other ).toBeLessThan( 50 );
+			expect( view.ms ).toBeLessThanOrEqual( wallMs );
+			expect( view.waits.stable ).toEqual( { count: expect.any( Number ), ms: expect.any( Number ), deadline: 0 } );
+		}
+		const complete = [ 'context', 'navigate', 'stylesheets', 'stable', 'clean', 'prepare', 'images', 'fonts', 'measure', 'settle', 'motion', 'document', 'screenshot', 'entrances', 'full-page-screenshot', 'close', 'other' ].sort();
+		expect( ready ).toMatchObject( { width: 1440, ready: true, retries: [], waits: { stylesheets: { count: 1, deadline: 0 }, 'reference-admission': { count: 1, deadline: 0 } } } );
+		expect( Object.keys( ready.steps ).sort() ).toEqual( complete );
+		expect( retried ).toMatchObject( { width: 768, ready: true, retries: [ 'source stylesheets pending or failed' ], waits: { 'reference-admission': { count: 2, deadline: 0 } } } );
+		expect( failed ).toMatchObject( { width: 390, ready: false, retries: [] } );
+		expect( Object.keys( failed.steps ).sort() ).toEqual( complete.filter( step => ! [ 'screenshot', 'entrances', 'full-page-screenshot' ].includes( step ) ) );
+
+		// Another run spends other milliseconds; none of them reach a frozen file.
+		const second = await runStage( repeat );
+		expect( second.lines[ 0 ].views ).not.toEqual( lines[ 0 ].views );
+		expect( frozen( repeat ) ).toEqual( frozen( directory ) );
+	} finally {
+		rmSync( root, { recursive: true, force: true } );
+	}
+}, 120_000 );
 
 // The media stage records its ledger in the receipt after the deferred reference pinned it (~5s).
 it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'resumes the deferred reference stage after the media stage records its ledger', async ({ serve, newPage }) => {

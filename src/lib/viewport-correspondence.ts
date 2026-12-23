@@ -53,19 +53,61 @@ export function isStableIdentityId( id: string ): boolean {
 	return RESPONSIVE_SOURCE_ID.test( id ) && ! isUnstableResponsiveId( id );
 }
 
-export function learnedTransformSelectors( html: string, value = /(?:)/ ): string[] {
-	const selectors: string[] = [];
+function walkLearnedRules( html: string, visit: ( rule: postcss.Rule ) => void ): void {
 	for ( const match of html.matchAll( /<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi ) ) {
 		if ( ! FLUID_RULES_STYLE_ATTRIBUTE.test( match[ 1 ] ?? '' ) ) continue;
 		try {
-			postcss.parse( match[ 2 ] ?? '' ).walkRules( ( rule ) => {
-				if ( rule.nodes?.some( ( node ) => node.type === 'decl' && node.prop.toLowerCase() === 'transform' && value.test( node.value ) ) ) selectors.push( rule.selector );
-			} );
+			postcss.parse( match[ 2 ] ?? '' ).walkRules( visit );
 		} catch {
 			// Malformed capture-owned CSS is not evidence of a usable model.
 		}
 	}
+}
+
+export function learnedTransformSelectors( html: string, value = /(?:)/ ): string[] {
+	const selectors: string[] = [];
+	walkLearnedRules( html, ( rule ) => {
+		if ( rule.nodes?.some( ( node ) => node.type === 'decl' && node.prop.toLowerCase() === 'transform' && value.test( node.value ) ) ) selectors.push( rule.selector );
+	} );
 	return selectors;
+}
+
+/** Declarations a capture learned for one element, each with the media it holds in. */
+type LearnedDeclarations = Map< string, Array< { property: string; value: string; media: string } > >;
+
+function learnedDeclarations( html: string ): LearnedDeclarations {
+	const learned: LearnedDeclarations = new Map();
+	walkLearnedRules( html, ( rule ) => {
+		const segment = /\[data-blocks-engine-capture-fluid-segment="([^"]+)"\]/.exec( rule.selector )?.[ 1 ];
+		if ( ! segment ) return;
+		const parent = rule.parent;
+		const media = parent?.type === 'atrule' ? ( parent as postcss.AtRule ).params : '';
+		rule.walkDecls( ( { prop, value } ) => {
+			learned.set( segment, [ ...( learned.get( segment ) ?? [] ), { property: prop.toLowerCase(), value, media } ] );
+		} );
+	} );
+	return learned;
+}
+
+/**
+ * Rules only the phone capture learned for a pair of elements.
+ *
+ * The merged element keeps the desktop capture's segment, so the phone's rules
+ * no longer match it. Where the desktop learned the property too, its rules
+ * already cover phone widths. Otherwise the phone's rules move to `selector`,
+ * or the box would lose the size its phone rendering had.
+ */
+export function phoneLearnedRules( desktopHtml: string, mobileHtml: string, switchWidth: number ): ( desktop: cheerio.Cheerio< Element >, mobile: cheerio.Cheerio< Element > ) => ( selector: string ) => string {
+	const desktopLearned = learnedDeclarations( desktopHtml );
+	const mobileLearned = learnedDeclarations( mobileHtml );
+	const learnedFor = ( learned: LearnedDeclarations, element: cheerio.Cheerio< Element > ) => learned.get( element.attr( 'data-blocks-engine-capture-fluid-segment' ) ?? '' ) ?? [];
+	return ( desktop, mobile ) => {
+		const covered = new Set( learnedFor( desktopLearned, desktop ).map( ( { property } ) => property ) );
+		const kept = learnedFor( mobileLearned, mobile ).filter( ( { property, media } ) =>
+			! covered.has( property ) && Number( /\(min-width:\s*(\d+)px\)/.exec( media )?.[ 1 ] ?? 0 ) <= switchWidth );
+		return ( selector ) => kept.map( ( { property, value, media } ) =>
+			`@media(max-width:${ switchWidth }px)${ media ? ` and ${ media }` : '' }{${ selector }{${ property }:${ value }!important}}` ).join( '' );
+	};
 }
 
 export function hasLearnedTransform( selectors: string[], segment: string | undefined ): boolean {
@@ -464,6 +506,7 @@ export function correspondenceMerge(
 	const mobileBody = bodyContent( mobileHtml );
 	if ( desktopBody === undefined || mobileBody === undefined ) return undefined;
 	const learnedTransforms = learnedTransformSelectors( desktopHtml );
+	const phoneLearned = phoneLearnedRules( desktopHtml, mobileHtml, switchWidth );
 	const $d = cheerio.load( `<body>${ desktopBody }</body>` );
 	const $m = cheerio.load( `<body>${ mobileBody }</body>` );
 	const bodyD = $d( 'body' ).get( 0 );
@@ -726,6 +769,7 @@ export function correspondenceMerge(
 	// `sizes` answers per viewport.
 	const desktopRules: string[] = [];
 	const mobileRules: string[] = [];
+	const learnedPhoneRules: string[] = [];
 	let projectedElements = 0;
 	const idCounts = new Map< string, number >();
 	for ( const node of $d( '[id]' ).toArray() ) {
@@ -743,13 +787,14 @@ export function correspondenceMerge(
 			const projectedMobileStyle = hasLearnedTransform( learnedTransforms, desktopSegment )
 				? withoutTransform( mobileStyle )
 				: mobileStyle;
+			const learnedRules = phoneLearned( d, m );
 			const id = d.attr( 'id' );
 			let selector: string;
 			if ( id && isStableIdentityId( id ) && idCounts.get( id ) === 1 ) selector = `#${ id }`;
 			else {
 				// Equal hooks must project equal rules, independent of document order.
 				const hook = `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }${ createHash( 'sha256' )
-					.update( JSON.stringify( [ switchWidth, desktopStyle, projectedMobileStyle ] ) )
+					.update( JSON.stringify( [ switchWidth, desktopStyle, projectedMobileStyle, ...( learnedRules( '' ) ? [ learnedRules( '' ) ] : [] ) ] ) )
 					.digest( 'hex' )
 					.slice( 0, 12 ) }`;
 				d.addClass( hook );
@@ -772,6 +817,8 @@ export function correspondenceMerge(
 			}
 			const mobileRule = importantRule( selector, projectedMobileStyle );
 			if ( mobileRule ) mobileRules.push( mobileRule );
+			const learnedRule = learnedRules( selector );
+			if ( learnedRule ) learnedPhoneRules.push( learnedRule );
 			projected = true;
 		}
 		const desktopClasses = ( d.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean );
@@ -804,7 +851,8 @@ export function correspondenceMerge(
 		( desktopRules.length > 0
 			? `@media(min-width:${ switchWidth + 1 }px){${ desktopRules.join( '' ) }}`
 			: '' ) +
-		( mobileRules.length > 0 ? `@media(max-width:${ switchWidth }px){${ mobileRules.join( '' ) }}` : '' );
+		( mobileRules.length > 0 ? `@media(max-width:${ switchWidth }px){${ mobileRules.join( '' ) }}` : '' ) +
+		learnedPhoneRules.join( '' );
 	return {
 		body: $d( 'body' ).html() ?? desktopBody,
 		matchedNodes: desktopToMobile.size,

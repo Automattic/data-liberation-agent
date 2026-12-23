@@ -9,7 +9,7 @@ import { probePhoneOnlyChrome } from './device-mode-probe.js';
 import { captureGalleries } from './gallery-capture.js';
 import { captureTriggeredDialogs, type CapturedDialogInteraction, type InteractionStatesReport } from './interaction-capture.js';
 import type { ManifestEntry, ProfileDiagnostic } from './manifest-queue.js';
-import { dismissOverlays, restoreTopScrollState } from './page-helpers.js';
+import { dismissOverlays, isEvaluateTimeout, restoreTopScrollState } from './page-helpers.js';
 import { resolveProbeExclusions, type ProbeExclusion } from './probe-exclusions.js';
 import { withReadOnlyProbes } from './probe-guards.js';
 import type { CapturedResourceStore } from './resource-capture.js';
@@ -65,7 +65,7 @@ export function createPostBaselineState(): PostBaselineState {
 	return { excluded: { diagnostics: [] }, collections: [], components: [], galleryStates: [], selectableStates: [], chromeProbed: {}, chromeStates: [], dialogStates: [], skip: SkipSet.of() };
 }
 
-const phoneOnlyChrome = ( c: PostBaselineContext ) => Boolean( c.isDesktop && c.reflowPhoneViewport && c.state.chrome?.unmatchedRoots?.length );
+const phoneOnlyChrome = ( c: PostBaselineContext ) => Boolean( c.isDesktop && c.reflowPhoneViewport && c.state.chrome?.phoneRoots?.length );
 const collectionSkip = ( s: PostBaselineState ) => s.collections.flatMap( component => component.collection?.controls ?? [] ).join( ',' ) || undefined;
 const step = ( value: Omit<CaptureStep<PostBaselineContext>, 'onFailure'> ): CaptureStep<PostBaselineContext> => ( { onFailure: 'best-effort', ...value } );
 /** Expiry stops browser work but retains the non-browser partial projection. */
@@ -96,7 +96,11 @@ export function retainPartialPostBaseline( c: PostBaselineContext ): void {
 export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 	step( { id: 'shared-chrome', bound: 'probe-budget', when: c => Boolean( c.sharedChrome ), run: async c => {
 		// The baseline can end on its scrolled screenshot pose.
-		await restoreTopScrollState( c.page );
+		// A reset the driver stopped waiting for on a busy page still runs there
+		// before the match reads anything, so it must not cost the route its chrome.
+		await restoreTopScrollState( c.page ).catch( error => {
+			if ( ! isEvaluateTimeout( error ) ) throw error; // failure-class: operational
+		} );
 		c.state.chrome = await reuseSharedChrome( c.page, c.sharedChrome!, { learn: true, resting: c.restingChrome } );
 		c.entry.sharedChrome = c.state.chrome?.decision;
 	}, partial: ( c, error ) => {
@@ -168,8 +172,9 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		c.state.interactions = { schema: INTERACTION_STATES_SCHEMA, sourceUrl: c.url, viewport: { width: c.viewport.width, height: c.viewport.height }, capturedAt: new Date().toISOString(), states: withoutChromeMarks( [ ...c.state.dialogStates ] ) };
 		if ( c.state.chrome?.states.length ) c.state.interactions.states.push( ...c.state.chrome.states );
 	} } ),
-	step( { id: 'shared-chrome', bound: 'probe-budget', guard: 'read-only', when: phoneOnlyChrome, run: async c => {
-		const states = await probePhoneOnlyChrome( c.page, c.url, c.state.chrome!.unmatchedRoots!, c.reflowPhoneViewport! );
+	// Like `chrome-dialogs`, this is shared chrome and has the one-time allotment.
+	step( { id: 'shared-chrome', bound: { probeBudgetMs: SHARED_CHROME_PROBE_MS }, guard: 'read-only', when: phoneOnlyChrome, run: async c => {
+		const states = await probePhoneOnlyChrome( c.page, c.url, c.state.chrome!.phoneRoots!, c.reflowPhoneViewport! );
 		c.state.interactions?.states.push( ...states );
 		c.state.chromeProbed.phoneOnly = true;
 	} } ),

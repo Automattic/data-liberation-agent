@@ -30,7 +30,7 @@ import { randomUUID } from 'node:crypto';
 import * as cheerio from 'cheerio';
 import { sanitizeSourceHtml } from '../streaming/html-sanitize.js';
 import { wireNativeControlState } from '../native-control-state.js';
-import { portableVisualIframeWidth } from '../visual-iframe-geometry.js';
+import { portableVisualIframeFrameborder, portableVisualIframeWidth } from '../visual-iframe-geometry.js';
 import { NODE_ID_ATTRIBUTE } from './box-tree.js';
 
 // A real page's sanitized HTML+CSS is many KB. Anything below this is almost
@@ -69,6 +69,8 @@ export function sanitizeFrozenHtml(html: string): string {
       const value = frame.attr(name);
       if (value !== undefined) safe.attr(name,value);
     }
+    const frameborder = portableVisualIframeFrameborder(frame.attr('frameborder'));
+    if (frameborder !== undefined) safe.attr('frameborder',frameborder);
     safe.attr('src',src).attr('width',portableVisualIframeWidth(frame.attr('width'),width)).attr('height',height);
     for (const [name,value] of [[evidence.src,src],[evidence.width,width],[evidence.height,height]]) safe.attr(name!,value!);
     const placeholder = `<template id="${randomUUID()}"></template>`;

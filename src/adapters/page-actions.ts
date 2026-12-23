@@ -6,9 +6,11 @@ export interface LiberationHooks {
   /** Additional source identities, selected from the acquired primary document.
    * No profile may alias a document captured under another request identity. */
   additionalProfiles?(desktopHtml: string): readonly import('../lib/screenshot/capture-profiles.js').CaptureProfile[];
-  /** Explicit acceptance ladder for device-dependent sources. Ordinary sources
-   * keep the default desktop 768/1440 and phone 390 cells. */
-  referenceWidths?: number[];
+  /** Explicit acceptance widths for device-dependent sources: one list for every
+   * profile, or a list per profile id (`{ desktop: […], mobile: […] }`) so each
+   * is frozen only at widths a visitor's device can show. A profile left out
+   * keeps the default: desktop 768/1440, phone 390, any other its own width. */
+  referenceWidths?: import('../lib/screenshot/capture-profiles.js').ReferenceWidths;
   /** Source-owned selection, declared only when captured identities support it.
    * Geometry floors and unrelated CSS breakpoints are not document selection. */
   documentSelection?(documents: Readonly<Record<string, string>>): import('../lib/document-selection.js').DocumentSelection | undefined;
@@ -38,6 +40,9 @@ export interface LiberationHooks {
    * Captured markup is retained; undeclared content and verification stay strict.
    */
   runtimeWidgetSelectors?: readonly string[];
+  /** CSS selectors for iframes that contain the site's own authored content.
+   * Capture snapshots these documents in place; leave third-party embeds undeclared. */
+  contentFrameSelectors?: readonly string[];
   /** CSS selectors removed from the DOM before portable artifacts are produced. */
   removeSelectors?: string[];
   /** Acquire a platform-declared virtual route under its requested URL.

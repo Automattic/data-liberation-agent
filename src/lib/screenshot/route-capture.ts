@@ -2,7 +2,7 @@
  * Per-route capture, as an explicit phase list:
  *
  *   claim → alias → device → plan profiles → reuse
- *     → capture profiles (built-in, incomplete-document recovery, additional)
+ *     → capture profiles (built-in, incomplete-document recovery, pending players, additional)
  *     → merge evidence → commit → record → report
  *
  * Each phase is a named function over the run (capture-run.ts) and the
@@ -15,7 +15,7 @@ import { routeProfileTimeoutDiagnostic } from '../capture-time-budget.js';
 import { boundaryIdentity } from '../source-navigation.js';
 import { documentRequestUrl } from '../url/route-key.js';
 import { incompleteDeviceDocument } from '../responsive-assembly.js';
-import { isAbsentDocumentError, isSourceCaptureUrl } from './absent-document.js';
+import { forbiddenDocumentStatus, isAbsentDocumentError, isSourceCaptureUrl } from './absent-document.js';
 import { sendLog } from './capture-log.js';
 import type { CaptureRun } from './capture-run.js';
 import { mergeInteractionReports } from './interaction-report-merge.js';
@@ -25,6 +25,7 @@ import { captureProfile, type ProfileResult } from './profile-capture.js';
 import { mergeProfile } from './profile-merge.js';
 import { proveDirectoryIndexAlias, proveRenderedQueryAlias } from './route-alias-proof.js';
 import { capturedAt, claimRoute, decideRouteDevice, planRouteProfiles, type RouteCapture, type RouteClaim, type RouteDevice, type RouteProfiles } from './route-plan.js';
+import { expectedPlayers, lacksPlayerVideo } from './player-swap.js';
 import { STYLESHEET_LOAD_FAILURE } from './stylesheet-load.js';
 import type { Viewport } from './types.js';
 
@@ -40,6 +41,7 @@ export async function captureRoute( run: CaptureRun, url: string, reuseOnly = fa
 	const route = beginRouteCapture( run, claim, device, profiles );
 	const builtIns = await captureBuiltInProfiles( run, route );
 	await recoverIncompleteDeviceDocument( run, route, builtIns );
+	await recapturePendingPlayers( run, route, builtIns );
 	await captureAdditionalProfiles( run, route );
 	joinPhoneOnlyStates( run, route );
 	reconcileExternalOutcomes( route );
@@ -104,7 +106,7 @@ function beginRouteCapture( run: CaptureRun, claim: RouteClaim, device: RouteDev
 	// does not keep a prior run's alias (or absence) through the manifest's merge.
 	const entry: ManifestEntry = { slug, capturedAt: capturedAt(), redirectedTo: undefined, phoneSentTo: profiles.reusedPhoneSentTo, externalRedirect: undefined, sourceAbsentStatus: undefined, sourceOutcomes: undefined, blockLosses: undefined, deviceMode: device.decision,
 		documents: force ? {} : { ...existing?.documents }, profiles: force ? {} : { ...existing?.profiles } };
-	const route: RouteCapture = { claim, device, profiles, entry, failures: [], merged: new Set() };
+	const route: RouteCapture = { claim, device, profiles, entry, failures: [], merged: new Set(), playerSwaps: new Map() };
 	run.lifecycle.partialCommits.set( url, abandonment => commitPartialRoute( run, route, abandonment ) );
 	return route;
 }
@@ -144,6 +146,7 @@ function acceptProfile( run: CaptureRun, route: RouteCapture, viewport: Viewport
 	// Abandoned at the deadline: nothing from a later-settling profile is merged.
 	if ( ! run.lifecycle.deadlines.commit( url ) ) return false;
 	route.merged.add( viewport.id );
+	if ( result.playerSwaps ) route.playerSwaps.set( viewport.id, result.playerSwaps );
 	if ( result.profileEntry.sharedChrome && ! result.additional ) run.site.sharedChrome.decisions.push( { url, profile: viewport.id, ...result.profileEntry.sharedChrome } );
 	route.failures.push( ...result.failures );
 	if ( mergeProfile( route, viewport, result.profileEntry, result.additional, mergeContext( run ) ) ) route.failures.push( {
@@ -205,6 +208,7 @@ async function recoverIncompleteDeviceDocument( run: CaptureRun, route: RouteCap
 	const retry = viewport && await captureProfile( run, route, viewport, true );
 	if ( retry ) {
 		route.failures.push( ...retry.failures );
+		if ( retry.playerSwaps ) route.playerSwaps.set( viewport!.id, retry.playerSwaps );
 		mergeProfile( route, viewport!, retry.profileEntry, false, mergeContext( run ) );
 	}
 	const after = assess();
@@ -213,6 +217,37 @@ async function recoverIncompleteDeviceDocument( run: CaptureRun, route: RouteCap
 		const diagnostic: ProfileDiagnostic = { code: 'device_document_incomplete', reason: JSON.stringify( { before, after: after ?? null, recovery: after ? 'single-document' : 'recaptured' } ) };
 		( record.diagnostics ??= [] ).push( diagnostic );
 		sendLog( run.config.run.server, `[${ diagnostic.code }] ${ route.claim.url }: ${ diagnostic.reason }` );
+	}
+}
+
+/**
+ * A player swapped its still for a video after a profile's document was taken,
+ * so that document holds the still. Take it again, waiting for the video, and
+ * every document of the route holds one player state (see player-swap.ts).
+ */
+async function recapturePendingPlayers( run: CaptureRun, route: RouteCapture, builtIns: Viewport[] ): Promise< void > {
+	const { entry, playerSwaps } = route;
+	const expected = entry.redirectedTo ? undefined : expectedPlayers( playerSwaps.values() );
+	if ( ! expected ) return;
+	route.expectedPlayers = expected;
+	for ( const viewport of builtIns ) {
+		const swaps = playerSwaps.get( viewport.id );
+		if ( ! swaps || ! lacksPlayerVideo( swaps, expected ) ) continue;
+		sendLog( run.config.run.server, `[retry] a player replaced its still with a video after the document was taken for ${ route.claim.url } (${ viewport.id }); using a fresh context` );
+		const retry = await captureProfile( run, route, viewport, true );
+		if ( ! retry ) continue;
+		route.failures.push( ...retry.failures );
+		if ( ! retry.profileEntry.html && ! retry.profileEntry.mobileHtml ) {
+			// The first document stands; say that it holds the still.
+			const diagnostic: ProfileDiagnostic = { code: 'player_video_unmounted', reason: `${ route.claim.url } (${ viewport.id }): a player replaced its still with a video after this document was taken, and taking it again saved no document` };
+			const record = entry.profiles?.[ viewport.id ];
+			if ( record ) ( record.diagnostics ??= [] ).push( diagnostic );
+			sendLog( run.config.run.server, `[${ diagnostic.code }] ${ diagnostic.reason }` );
+			continue;
+		}
+		// The first document's losses do not describe the one that replaces it.
+		entry.blockLosses = entry.blockLosses?.filter( loss => loss.profile !== viewport.id );
+		mergeProfile( route, viewport, retry.profileEntry, false, mergeContext( run ) );
 	}
 }
 
@@ -346,6 +381,8 @@ function classifyRouteOutcome( run: CaptureRun, route: RouteCapture ): void {
 		sendLog( server, `[degraded] ${ url } (${ failures.length } stage failures; HTML saved)` );
 	} else {
 		tally.failedRoutes.add( url );
+		const forbidden = entry.html || entry.mobileHtml || entry.redirectedTo ? undefined : forbiddenDocumentStatus( failures );
+		if ( forbidden ) tally.forbiddenRoutes.set( url, forbidden );
 		sendLog( server, `[fail] ${ url } (${ captureFailures.length } failures)` );
 	}
 }

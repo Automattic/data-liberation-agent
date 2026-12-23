@@ -17,7 +17,7 @@ import { dirname, join, relative } from 'node:path';
 import { safeFetch } from './media-fetch/safe-fetch.js';
 import { portableResourcePath } from './portable-assets.js';
 import { resolvedImageOriginal } from './image-assets.js';
-import { repinReferenceArtifact } from './fidelity/reference.js';
+import { releaseReferenceArtifacts, repinReferenceArtifact } from './fidelity/reference.js';
 import { SourceRequestGovernors, THROTTLE_STATUSES, parseRetryAfter } from './source-request-governor.js';
 import { MEDIA_QUEUE_SCHEMA } from './diagnostics/schemas.js';
 import type { DiagnosticCode } from './diagnostics/codes.js';
@@ -179,23 +179,29 @@ export function linkDeferredMedia( outputDir: string ): void {
 	const sidecars = ( website?.files ?? [] ).filter( file => isBoxTreeSidecar( file.path ) )
 		.sort( ( a, b ) => b.bytes - a.bytes || ( a.path < b.path ? -1 : a.path > b.path ? 1 : 0 ) );
 	let sidecarBytes = sidecars.reduce( ( sum, file ) => sum + file.bytes, 0 );
-	let droppedBoxTrees = 0;
+	const evicted: string[] = [];
 	for ( const { path, bytes, document } of files ) {
 		const evictable = document ? { bytes: 0, files: 0 } : { bytes: sidecarBytes, files: sidecars.length };
 		if ( bytes > roomBytes + evictable.bytes || roomFiles + evictable.files < 1 ) continue;
 		while ( bytes > roomBytes || roomFiles < 1 ) {
 			const sidecar = sidecars.shift()!;
-			rmSync( join( websiteDir, sidecar.path ) );
+			evicted.push( sidecar.path );
 			roomBytes += sidecar.bytes;
 			roomFiles += 1;
 			sidecarBytes -= sidecar.bytes;
-			droppedBoxTrees++;
 		}
 		linkIntoWebsite( outputDir, path );
 		roomBytes -= bytes;
 		roomFiles -= 1;
 	}
-	if ( droppedBoxTrees ) recordDroppedBoxTrees( outputDir, droppedBoxTrees );
+	evictFromWebsite( outputDir, evicted );
+	if ( evicted.length ) recordDroppedBoxTrees( outputDir, evicted.length );
+}
+
+/** Remove `website/` files (paths relative to it) left out by the export budget, and the frozen reference's pins on them. */
+function evictFromWebsite( outputDir: string, paths: readonly string[] ): void {
+	releaseReferenceArtifacts( outputDir, paths.map( path => `website/${ path }` ) );
+	for ( const path of paths ) rmSync( join( outputDir, 'website', path ) );
 }
 
 /** Add box-tree sidecars removed after export to the export's `droppedBoxTrees`. */
@@ -246,6 +252,7 @@ export function enforceWebsiteBudget( outputDir: string, captureReceiptPath = jo
 	let excessFiles = website.files.length - budget.maxFiles;
 	let droppedBoxTrees = 0;
 	let droppedMedia = 0;
+	const evicted: string[] = [];
 	if ( excessBytes > 0 || excessFiles > 0 ) {
 		const compare = ( a: { path: string; bytes: number }, b: { path: string; bytes: number } ) => b.bytes - a.bytes || ( a.path < b.path ? -1 : a.path > b.path ? 1 : 0 );
 		const contentTypes = new Map( readMediaQueue( outputDir ).entries.filter( entry => entry.status === 'done' ).map( entry => [ entry.path, entry.contentType ?? '' ] ) );
@@ -255,13 +262,14 @@ export function enforceWebsiteBudget( outputDir: string, captureReceiptPath = jo
 			.sort( ( a, b ) => Number( b.document ) - Number( a.document ) || compare( a, b ) );
 		for ( const [ kind, file ] of [ ...sidecars.map( file => [ 'sidecar', file ] as const ), ...media.map( file => [ 'media', file ] as const ) ] ) {
 			if ( excessBytes <= 0 && excessFiles <= 0 ) break;
-			rmSync( join( websiteDir, file.path ) );
+			evicted.push( file.path );
 			excessBytes -= file.bytes;
 			excessFiles -= 1;
 			if ( kind === 'sidecar' ) droppedBoxTrees++;
 			else droppedMedia++;
 		}
 	}
+	evictFromWebsite( outputDir, evicted );
 	if ( droppedBoxTrees ) recordDroppedBoxTrees( outputDir, droppedBoxTrees, 'to keep website/ within' );
 	if ( droppedMedia ) {
 		process.stderr.write( `[budget] left ${ droppedMedia } queued media files out of website/ after export to keep it within the ${ budget.maxTotalBytes }-byte export budget\n` );

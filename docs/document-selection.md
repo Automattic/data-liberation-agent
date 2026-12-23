@@ -20,6 +20,17 @@ identity key, dimensions, an optional Playwright device name or context override
 and optional reference widths. Device names are resolved lazily through the public
 Playwright device map; the generic capture path contains no tablet UA or Wix rule.
 
+`liberation.referenceWidths` declares the CSS widths reference views are frozen and
+compared at: one list for every profile, or a list per profile id. Declare per
+profile only the widths a visitor's device can show. Wix freezes desktop at 390,
+768 and 1440, tablet at 768 and 1440, and phone at 390 and 768. Without a
+declaration, desktop is frozen at 768 and 1440 (also 390 when it is the route's only
+document), phone at 390, and any other profile at its own width.
+`resolveReferenceWidths` in `src/lib/screenshot/capture-profiles.ts` owns these rules.
+Image renditions are observed separately: every width a per-profile declaration
+names is still visited for the phone and desktop documents, because export can use
+the image files either one loaded.
+
 The same settled-page capture and shared resource store acquire each profile, with
 isolated HTML/geometry/image paths and per-profile interaction metadata. Legacy
 desktop/mobile section and design sidecars are not overwritten by an additional

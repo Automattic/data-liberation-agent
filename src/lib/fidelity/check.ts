@@ -13,7 +13,7 @@ import { resolveInteractionComponents, type ComponentPage } from '../captured-in
 import * as cheerio from 'cheerio';
 import { declaredRuntimeEmoji, findAdapter } from '../../adapters/index.js';
 import type { RuntimeEmojiHooks } from '../../adapters/page-actions.js';
-import { replayBrowserIdentity } from '../screenshot/capture-profiles.js';
+import { REFERENCE_WIDTHS, replayBrowserIdentity } from '../screenshot/capture-profiles.js';
 import { createSourcePage, launchChromium, sourceContextOptions } from '../browser-kit/browser-kit.js';
 import { load } from 'cheerio';
 import { documentRequestUrl } from '../url/route-key.js';
@@ -44,7 +44,7 @@ import { attributedPixelRegionFailures, writePixelEvidence } from './evidence.js
 import { captureFullPageScreenshot, captureViewportScreenshot } from './viewport-screenshot.js';
 import { holdVideoFrames } from './video-hold.js';
 import { checkSelfConsistency, type SelfConsistencyReport } from './self-consistency.js';
-import { REFERENCE_WIDTHS, readFrozenObservation, readReferenceArtifact, type FidelityReference, type FidelityStage } from './reference.js';
+import { readFrozenObservation, readReferenceArtifact, type FidelityReference, type FidelityStage } from './reference.js';
 import {
 	scoreReport,
 	scoreViewport,
@@ -482,6 +482,7 @@ export async function observePage(
 				.map( request => externalRequestHost( request.url, localOrigin ) ).filter( ( host ): host is string => host !== null ) ) ].sort(),
 			embeddedFrames: [ ...embeddedFrames ].sort(),
 			hashTargets: measured.hashTargets,
+			tabPanels: measured.tabPanels,
 			internalRoutes,
 			dialogs,
 			dismissedOverlays,

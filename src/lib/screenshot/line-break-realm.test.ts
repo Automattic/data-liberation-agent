@@ -4,7 +4,8 @@ import { installProbeIntrinsics } from '../browser-kit/probe-intrinsics.js';
 import { releasableBreakRuns } from './line-break-decisions.js';
 import { collectLineBreakRuns, verifyReleasedBreaks } from './line-break-facts.js';
 
-const line = 'width:200px;font:20px/1.5 monospace;white-space:nowrap;margin:0';
+// Sized in characters, so the text wraps alike in every monospace font.
+const line = 'width:16ch;font:20px/1.5 monospace;white-space:nowrap;margin:0';
 const body = ( wide: boolean ) => `
 	<p id="wraps" style="${ line }"><b>alpha bravo</b><b>${ wide ? ' ' : '<br>' }</b><b>charlie delta</b></p>
 	<p id="shrinks" style="${ line };width:max-content">golf hotel${ wide ? ' ' : '<br>' }india juliet</p>
@@ -16,7 +17,7 @@ it( 'verifies released breaks by layout and restores the page', async ( { newCon
 	const context = await newContext();
 	await installProbeIntrinsics( context );
 	const page = await context.newPage();
-	await page.setContent( body( true ).replaceAll( 'width:200px', 'width:400px' ) );
+	await page.setContent( body( true ).replaceAll( 'width:16ch', 'width:40ch' ) );
 	const wide = await page.evaluate( collectLineBreakRuns, {} );
 	await page.setContent( body( false ) );
 	const narrow = await page.evaluate( collectLineBreakRuns, {} );

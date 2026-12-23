@@ -941,6 +941,29 @@ describe( 'assembleResponsiveCapture', () => {
 		expect( html ).not.toContain( '256px' );
 	} );
 
+	it.each( [
+		{ name: 'an equivalent tree', attribute: '', extra: '', outcome: 'collapsed-equivalent' },
+		{ name: 'an identity subset', attribute: ' id="comp-photo"', extra: '<span id="comp-phone">Phone</span>', outcome: 'collapsed-identity-subset' },
+		{ name: 'corresponding content', attribute: '', extra: '<button>Menu</button>', outcome: 'collapsed-identity-subset' },
+	] )( 'keeps a size only the phone capture learned, in $name', async ( { attribute, extra, outcome } ) => {
+		const rule = ( device: string, media: string, css: string ) => `@media ${ media }{:is(#data-blocks-engine-capture-fluid-specificity, [data-blocks-engine-capture-fluid-segment="${ device }-0"]){${ css } !important}}`;
+		const head = ( rules: string ) => `<style data-blocks-engine-capture-fluid-rules="">${ rules }</style>`;
+		const box = ( device: string, style: string, rules: string, more = '' ) => page( `<main${ attribute && ' id="comp-root"' }><h1${ attribute && ' id="comp-title"' }>About the studio</h1><p>Paintings and murals</p><div${ attribute } data-blocks-engine-capture-fluid-segment="${ device }-0" style="${ style }"><img src="/a.jpg" alt="Tree"></div>${ more }</main>`, head( rules ) );
+		const desktop = box( 'desktop', 'width:105%;height:137%', '' );
+		const phone = rule( 'mobile', '(max-width:599px)', 'height: 26vw' ) + rule( 'mobile', '(min-width:600px) and (max-width:899px)', 'height: 27vw' ) + rule( 'mobile', '(min-width:900px)', 'height: 28vw' );
+		const mobile = box( 'mobile', 'width:105%', phone, extra );
+		const assemble = ( rawDesktopHtml: string ) => assembleResponsiveCapture( { rawDesktopHtml, rawMobileHtml: mobile, portableDesktopHtml: rawDesktopHtml, portableMobileHtml: mobile } );
+		const { html, evidence } = assemble( desktop );
+		expect( evidence?.outcome ).toBe( outcome );
+		expect( html ).toMatch( /@media\(max-width:767px\) and \(max-width:599px\)\{[^{]+\{height:26vw!important\}\}/ );
+		expect( html ).toMatch( /@media\(max-width:767px\) and \(min-width:600px\) and \(max-width:899px\)\{[^{]+\{height:27vw!important\}\}/ );
+		// Regimes above the switch belong to the desktop rendering.
+		expect( html ).not.toContain( 'height:28vw!important' );
+		// A height the desktop learned too already covers phone widths.
+		const both = assemble( box( 'desktop', 'width:105%;height:137%', rule( 'desktop', '(max-width:1439px)', 'height: 25vw' ) ) );
+		expect( both.html ).not.toContain( 'height:26vw!important' );
+	} );
+
 	it( 'collapses an identity subset and records the inserted mobile-only element', () => {
 		const rawDesktop = page( '<div id="comp-root"><p id="comp-copy">Desktop</p></div>' );
 		const rawMobile = page( '<div id="comp-root"><p id="comp-copy">Desktop</p><span id="comp-phone">Phone</span></div>' );
