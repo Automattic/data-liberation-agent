@@ -179,6 +179,43 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		pager: [ ...document.querySelectorAll( '.is-active' ) ].map( dot => dot.textContent ),
 	} );
 
+	it( 'rests a slider that marks the slide on view with a class on its first slide', async ( { newPage, serve } ) => {
+		// The next slide moves in beside the current one; the class changes hands when that transition ends.
+		const slider = ( script: string ) => `<!doctype html><style>.item{display:none;transition:transform 200ms}.item.active,.item.next{display:block}.item.left{transform:translateX(-100%)}</style>
+			<div class="slider"><ol>${ '<li></li>'.repeat( 4 ).replace( '<li>', '<li class="active">' ) }</ol><div class="list">${ [ 'One', 'Two', 'Three', 'Four' ].map( ( text, at ) => `<div class="item${ at ? '' : ' active' }">${ text }</div>` ).join( '' ) }</div></div><script>
+			const items = [...document.querySelectorAll('.item')], dots = [...document.querySelectorAll('li')];
+			const show = (from, to) => { items[from].classList.remove('active', 'left'); items[to].classList.remove('next', 'left'); items[to].classList.add('active'); dots.forEach((dot, i) => dot.classList.toggle('active', i === to)); };
+			const slide = () => { const from = items.findIndex(item => item.matches('.active')), to = (from + 1) % 4; items[to].classList.add('next'); items[to].offsetWidth; items[from].classList.add('left'); items[to].classList.add('left'); items[from].addEventListener('transitionend', () => show(from, to), { once: true }); };
+			${ script }</script>`;
+		const state = () => [ '.item', 'li' ].map( members => [ ...document.querySelectorAll( members ) ].map( member => member.className.replace( 'item', '' ).trim() ) );
+		let html = '';
+		const { origin } = await serve( ( _request, response ) => { response.setHeader( 'content-type', 'text/html' ); response.end( html ); } );
+		const page = await newPage();
+		await page.addInitScript( observeMotionHold );
+		const at = ( index: number ) => Array( 2 ).fill( [ 0, 1, 2, 3 ].map( member => member === index ? 'active' : '' ) );
+		const text = ( value: string ) => page.waitForFunction( expected => document.querySelector( '.item.active' )?.textContent === expected, value );
+
+		html = slider( 'setInterval(slide, 1200);' );
+		await page.goto( `${ origin }/` );
+		await text( 'Three' );
+		expect( await holdSourceMotion( page ) ).toBe( true );
+		expect( await page.evaluate( state ) ).toEqual( at( 0 ) );
+		// The source carries on from there, and a hold during a slide change rests too.
+		await releaseSourceMotion( page );
+		await text( 'Two' );
+		await page.waitForFunction( () => document.querySelector( '.item.active.left' ) );
+		await holdSourceMotion( page );
+		expect( await page.evaluate( state ) ).toEqual( at( 0 ) );
+		// A script that picks a tab as the page loads, or jumps to one later, chose it.
+		for ( const [ script, index ] of [ [ 'show(0, 1);', 1 ], [ 'setTimeout(() => show(0, 2), 1200);', 2 ] ] as const ) {
+			html = slider( script );
+			await page.goto( `${ origin }/` );
+			await text( [ 'One', 'Two', 'Three' ][ index ] );
+			await holdSourceMotion( page );
+			expect( await page.evaluate( state ) ).toEqual( at( index ) );
+		}
+	}, 30_000 );
+
 	it( 'rests a slider that advances by itself on its first slide', async ( { newPage, serve } ) => {
 		let html = '';
 		const { origin } = await serve( ( _request, response ) => { response.setHeader( 'content-type', 'text/html' ); response.end( html ); } );

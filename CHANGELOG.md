@@ -15,6 +15,12 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.54.12] - 2026-12-23
+
+### Fixed
+- keep addresses a page prints when their files are saved
+- keep box-tree evidence on pages with reconciled device islands
+
 ## [0.54.11] - 2026-12-23
 
 ### Fixed
