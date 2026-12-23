@@ -48,6 +48,11 @@ unstarted entrance's clock when normalizing other animations. Existing captures
 that recorded only a loss remain unready until they are recaptured: replay
 cannot reconstruct the missing terminal state.
 
+A centered visit can still leave a target wholly outside the viewport, because it
+is laid out beyond a canvas that clips its overflow. The source never plays that
+entrance either, so its resting pose is recorded without a loss. A target under a
+transformed ancestor keeps its loss: a slider can still bring it into view.
+
 Custom roots, pseudo-element targets, nonzero-phase imperative resumes and
 resource-dependent keyframes remain unproven. Ordinary infinite ambience stays
 authored CSS and is outside this finite entrance contract. Inactive source-device

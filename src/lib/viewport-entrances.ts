@@ -5,6 +5,11 @@ import { withEvaluateTimeout } from './screenshot/page-helpers.js';
 
 export const VIEWPORT_ENTRANCE_ATTRIBUTE = 'data-blocks-engine-capture-viewport-entrance';
 
+/** Whether a saved document holds an entrance its capture never saw play. */
+export function hasUnobservedViewportEntrance( html: string ): boolean {
+	return cheerio.load( html )( `[${ VIEWPORT_ENTRANCE_ATTRIBUTE }-loss="CSS viewport lifecycle was not observed"]` ).length > 0;
+}
+
 interface EntranceState {
 	attributes: Record<string, { before: string | null; after: string | null }>;
 	rootMargin: string;
@@ -66,6 +71,8 @@ export function observeViewportEntrances(): void {
 		finished: Set<Animation>;
 		startup: boolean;
 		loss?: string;
+		/** The last centred visit left the target wholly outside the viewport: no scroll of this layout can bring it in. */
+		unreachable?: boolean;
 		confirmed: boolean;
 		supported: boolean;
 		scrollDriven?: boolean;
@@ -419,7 +426,11 @@ export function observeViewportEntrances(): void {
 			try {
 				for ( const [ element, target ] of pending ) {
 					if ( performance.now() >= deadline ) break;
-					if ( target.cssStarted || ! element.isConnected ) continue;
+					// The source may cancel one entrance while another is visited, which
+					// settles it. Waiting for a play that cannot come would spend the
+					// budget of the entrances still pending.
+					const awaiting = () => targets.get( element ) === target && ! target.cssStarted && element.isConnected;
+					if ( ! awaiting() ) continue;
 					for ( let parent = element.parentElement; parent; parent = parent.parentElement ) {
 						if ( parent !== document.scrollingElement && ! scrollers.has( parent ) &&
 							( parent.scrollHeight > parent.clientHeight || parent.scrollWidth > parent.clientWidth ) ) {
@@ -427,8 +438,18 @@ export function observeViewportEntrances(): void {
 						}
 					}
 					element.scrollIntoView( { block: 'center', inline: 'center', behavior: 'instant' } );
+					const box = element.getBoundingClientRect();
+					target.unreachable = box.width > 0 && box.height > 0 &&
+						( box.left >= document.documentElement.clientWidth || box.right <= 0 || box.top >= innerHeight || box.bottom <= 0 );
+					// A slider parks its slides on a transformed track: its runtime can
+					// still bring this one in, so its entrance stays unproven.
+					for ( let parent = element.parentElement; target.unreachable && parent; parent = parent.parentElement ) {
+						const style = getComputedStyle( parent );
+						if ( style.transform !== 'none' || style.translate !== 'none' ) target.unreachable = false;
+					}
+					if ( target.unreachable ) continue;
 					const visitDeadline = Math.min( deadline, performance.now() + 500 );
-					while ( ! target.cssStarted && element.isConnected && performance.now() < visitDeadline ) {
+					while ( awaiting() && performance.now() < visitDeadline ) {
 						await new Promise( resolve => setTimeout( resolve, 16 ) );
 					}
 				}
@@ -490,6 +511,12 @@ export function observeViewportEntrances(): void {
 			for ( const [ element, target ] of targets ) {
 				if ( ! element.isConnected || target.timeDriven ) continue;
 				captureState( element );
+				if ( target.unreachable && target.cssCandidate && ! target.cssStarted && ! target.loss ) {
+					// The source never plays an entrance parked outside its canvas, so
+					// the pending pose is the source's own at rest: nothing was missed.
+					if ( element.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) === 'CSS viewport lifecycle was not observed' ) element.removeAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' );
+					continue;
+				}
 				if ( target.loss || target.cssCandidate && ! target.cssComplete ) {
 					element.setAttribute( 'data-blocks-engine-capture-viewport-entrance-loss', target.loss ?? ( target.cssStarted ? 'CSS entrance has no observed terminal attribute switch' : 'CSS viewport lifecycle was not observed' ) );
 					continue;

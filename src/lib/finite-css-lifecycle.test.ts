@@ -4,7 +4,7 @@ import { devices, type Page } from 'playwright';
 import { expect } from 'vitest';
 import { it } from '../../test/browser.js';
 import * as cheerio from 'cheerio';
-import { observeViewportEntrances, stampViewportEntrances, collectViewportEntranceStartup, withViewportEntrances } from './viewport-entrances.js';
+import { observeViewportEntrances, stampViewportEntrances, collectViewportEntranceStartup, withViewportEntrances, visitPendingCssEntrances } from './viewport-entrances.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { observePage } from './fidelity/check.js';
 import { checkMotion } from './fidelity/rendered-contract-checks.js';
@@ -292,6 +292,22 @@ it( 'exports an entrance the source cancelled before it started as its visible r
 		expect( await source.locator( '#entrance' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) ).toBe( 'CSS viewport lifecycle was not observed' );
 	} finally { rmSync( directory, { recursive: true, force: true } ); }
 }, 30_000 );
+
+it( 'accepts a pending entrance no scroll can bring into the source viewport, but not a parked slide', async ({ newPage }) => {
+	const page = await newPage( { viewport: { width: 1000, height: 700 } } ); await page.addInitScript( observeViewportEntrances );
+	await page.goto( `data:text/html,${ encodeURIComponent( `<!doctype html><style>
+@keyframes fade{from{opacity:0}to{opacity:1}}body{margin:0}main{overflow-x:clip}.strip{height:900px}
+.entrance{position:relative;left:1400px;width:200px;height:100px;animation:fade 300ms linear backwards 1 paused}
+.track{transform:translateX(1400px)}.track .entrance{left:0}
+</style><main><div class="strip"></div><div id="offcanvas" class="entrance">Off canvas</div><div class="track"><div id="slide" class="entrance">Slide</div></div><div class="strip"></div></main>
+<script>for(const element of document.querySelectorAll('.entrance'))new IntersectionObserver(entries=>entries.forEach(entry=>{if(entry.isIntersecting)element.getAnimations().forEach(effect=>effect.play())}),{threshold:.15}).observe(element)</script>` ) }` );
+	await page.waitForTimeout( 200 );
+	await visitPendingCssEntrances( page );
+	await stampViewportEntrances( page );
+	const loss = ( id: string ) => page.locator( id ).getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' );
+	expect( await loss( '#offcanvas' ) ).toBeNull();
+	expect( await loss( '#slide' ) ).toBe( 'CSS viewport lifecycle was not observed' );
+}, 15_000 );
 
 it( 'exposes missing terminal lifecycle evidence without manufacturing completion', async ({ newPage }) => {
 
