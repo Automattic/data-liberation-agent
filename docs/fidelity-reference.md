@@ -100,6 +100,7 @@ existing public entry point and check registry. New options:
 | `routes?: string[]` | Frozen stages default to **all receipt routes plus declared uncaptured source routes**. Explicit routes select a bounded scope, whose counts are reported; unknown routes are pending. Route paths are portable paths, not source-origin paths. |
 | `concurrency?: number` | Frozen cells in flight: integer from 1 to 4, default 3. Use 1 for serial comparison. Drift remains serial. |
 | `candidateRoutes?: Record<string, string>` | Source route → absolute URL that serves it on the candidate. Requires `candidateUrl`; see below. |
+| `sourceObservations?: string` | Directory of reusable source observations. Requires a materialization comparison; see [Reusing source observations](#reusing-source-observations). |
 
 Existing `directory`, `candidateUrl`, `settleMs`, `screenshots`, and `log` work in
 both frozen stages. `candidateUrl` is an HTTP(S) base without query, credentials or
@@ -169,6 +170,36 @@ registered check contexts carry `stage`, `route`, `viewport`, and `state`. A
 capture-stage check receives a `frozen:` artifact reference as `sourceUrl`, not a
 live origin URL. Contributed checks must respect this evidence boundary and use
 the supplied observations rather than revisiting a live source.
+
+### Reusing source observations
+
+Materialization renders the portable capture as its source, once per cell. When
+one capture is compared many times, `sourceObservations` (CLI
+`--source-observations <dir>`) names a directory that keeps those observations:
+a cell found there is not rendered, a cell not found is rendered and stored. The
+report is the same either way; the log says how many cells were reused.
+
+A stored cell is reused only when all of these are unchanged:
+
+- the client: its version and its code;
+- the browser version, and the host's platform, installed fonts, time zone and locale;
+- the bytes and relative path of every file in the website, hashed once per comparison;
+- the manifest cell: route, source URL, profile, state, viewport, height, scale and browser identity;
+- the settle budget.
+
+Anything else, including an unreadable or damaged entry, is a miss. A render that
+failed, left an entrance unrevealed or could not finish an internal-route check is
+not stored. The directory may be read-only and may be shared by concurrent
+comparisons: entries are renamed into place, and a failed write only means the
+cell is rendered again. Old entries are never removed; delete the directory to
+reclaim space.
+
+What third-party hosts serve to a page that embeds them cannot be part of the key.
+An entry keeps what they served when it was stored; use a new directory to observe
+them again.
+
+With the option, each source is rendered in a browser context of its own, so the
+candidate never sees cookies the source set, whether or not the cell was reused.
 
 ## Results and evidence
 
@@ -404,6 +435,7 @@ CLI equivalents (the same four product verbs remain):
 data-liberation compare ./run --screenshots
 data-liberation compare ./run --candidate https://candidate.example/base/
 data-liberation compare ./run --candidate https://candidate.example/ --candidate-routes routes.json
+data-liberation compare ./run --candidate https://candidate.example/ --source-observations ./observations
 data-liberation compare ./run --stage drift
 ```
 
