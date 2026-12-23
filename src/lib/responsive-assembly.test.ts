@@ -100,6 +100,29 @@ it( 'keeps the desktop search form available to later export stages', () => {
 	} );
 } );
 
+it.each( [
+	{
+		name: 'the desktop also has a search form',
+		wide: '<form id="search"><label for="s">Search</label><input id="s"></form><form id="contact-wide"><label for="fielda">City</label><input id="fielda"><button>Send</button></form>',
+		narrow: '<form id="contact-narrow"><label for="fieldb">City</label><input id="fieldb"><button>Send</button></form>',
+	},
+	{
+		name: 'a generated form id changes',
+		wide: '<form id=":r1:"><label>City <input name="city"></label><p>Optional</p></form>',
+		narrow: '<form id=":r2:"><label>Town <input name="city"></label><p>Required</p></form>',
+	},
+] )( 'keeps the phone form intact when $name', ( { wide, narrow } ) => {
+	const desktop = page( `<main id="page">${ wide }</main>` );
+	const phone = page( `<main id="page">${ narrow }</main>` );
+	const result = assembleResponsiveCapture( {
+		rawDesktopHtml: desktop, portableDesktopHtml: desktop, rawMobileHtml: phone, portableMobileHtml: phone, switchWidth: 767,
+	} );
+	const $ = cheerio.load( routePhoneDocumentFragments( result.html, '/index.html' ) );
+	$( `.${ DESKTOP_DOCUMENT_CLASS }, .data-blocks-engine-capture-desktop-only` ).remove();
+	expect( $( 'form' ).text() ).toBe( cheerio.load( phone )( 'form' ).text() );
+	expect( $( 'input' ) ).toHaveLength( 1 );
+} );
+
 it( 'keeps different labelled inputs attached despite a shared attribute', () => {
 	const document = ( id: string, placeholder: string ) => `<html><body><main id="application" data-testid="page"><form><input data-testid="email" id="${ id }" placeholder="${ placeholder }"><label for="${ id }">Email</label></form></main></body></html>`;
 	const result = identitySubsetMerge( document( 'input3', 'Full address' ), document( 'input6', 'Address' ) );

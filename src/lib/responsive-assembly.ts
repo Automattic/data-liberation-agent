@@ -572,7 +572,7 @@ export function identitySubsetMerge(
 	};
 }
 
-function indexResponsiveIdentities( desktopBody: string, mobileBody: string, documents: { desktop: string; mobile: string }, readLinkedStylesheet?: LinkedStylesheetReader ) {
+function responsiveIdentitySources( desktopBody: string, mobileBody: string, documents: { desktop: string; mobile: string } ) {
 	// An id a document repeats (a builder's per-instance icon id) names a
 	// component template, not one element, so like a runtime id it carries no
 	// identity: those elements pair by position under their identified parent.
@@ -593,9 +593,15 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string, doc
 	const mobile = load( mobileBody );
 	const renamed = perRenderIds( desktop, mobile, documents );
 	const { names: attributes, repeated: repeatedAttributes } = discoverIdentityAttributes( desktop.$, mobile.$ );
+	const isIdentityId = ( id: string ): boolean => isStableIdentityId( id ) && ! repeated.has( id ) && ! renamed.has( id );
+	const attributeOf = ( node: Element ) => attributes.find( name => Boolean( node.attribs[ name ]?.trim() ) && ! repeatedAttributes.has( JSON.stringify( [ name, node.attribs[ name ] ] ) ) );
+	return { desktop, mobile, repeated, isIdentityId, attributeOf };
+}
+
+function indexResponsiveIdentities( desktopBody: string, mobileBody: string, documents: { desktop: string; mobile: string }, readLinkedStylesheet?: LinkedStylesheetReader ) {
+	const { desktop, mobile, repeated, isIdentityId, attributeOf } = responsiveIdentitySources( desktopBody, mobileBody, documents );
 	const conflictingTargets = new Set< string >();
 	const { labelledInputs, pairedNodes, preserveFieldIds } = reconcileLabelledInputIds( desktop, mobile, documents, repeated, conflictingTargets, readLinkedStylesheet );
-	const isIdentityId = ( id: string ): boolean => isStableIdentityId( id ) && ! repeated.has( id ) && ! renamed.has( id );
 	const identities = new WeakMap<Element, string>();
 	// An id only one capture renders (a runtime marking its active component)
 	// proves nothing about the counterpart; a discovered attribute both
@@ -609,7 +615,7 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string, doc
 			// component identity that could require per-device splitting.
 			if ( isUnrenderedElement( node ) ) continue;
 			const id = node.attribs.id;
-			const attribute = attributes.find( name => Boolean( node.attribs[ name ]?.trim() ) && ! repeatedAttributes.has( JSON.stringify( [ name, node.attribs[ name ] ] ) ) );
+			const attribute = attributeOf( node );
 			// The label travels with its input, whether shared or device-only.
 			// Its internal key never replaces an authored id in the output.
 			const ownId = id && isIdentityId( id ) ? id : undefined;
@@ -2397,13 +2403,17 @@ function compatibleRangeFields( documents: string[] ): boolean {
 	// In a pair, independently identified forms can travel as islands.
 	// Compare both sides against the original ids, and remove islands only
 	// from private copies so later export stages still see the full source.
-	const parsed = documents.map( html => documents.length === 2 ? ownDocument( html ) : readDocument( html ) );
-	if ( parsed.length === 2 ) {
+	const pair = documents.length === 2 ? responsiveIdentitySources(
+		responsiveBodyContent( documents[ 0 ] ) ?? '', responsiveBodyContent( documents[ 1 ] ) ?? '',
+		{ desktop: documents[ 0 ], mobile: documents[ 1 ] }
+	) : undefined;
+	const parsed = pair ? [ pair.desktop.$, pair.mobile.$ ] : documents.map( readDocument );
+	if ( pair ) {
 		const ids = parsed.map( $ => new Set( $( '[id]' ).toArray().map( node => node.attribs.id ) ) );
 		for ( const [ index, $ ] of parsed.entries() ) {
 			const other = ids[ 1 - index ];
 			for ( const form of $( 'form[id]' ).toArray() ) {
-				if ( ! form.attribs.id || other.has( form.attribs.id ) ) continue;
+				if ( ! pair.isIdentityId( form.attribs.id ) || other.has( form.attribs.id ) || pair.attributeOf( form ) ) continue;
 				const shared = $( form ).find( '[id],label[for]' ).toArray().some( node =>
 					other.has( node.attribs.id ) || other.has( node.attribs.for )
 				);
