@@ -171,9 +171,16 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			const collector = createReferenceCollector( directory, url, [ url ] );
 			const budgetMs = 3_000;
 			const start = performance.now();
+			const stderr = vi.spyOn( process.stderr, 'write' );
 			await collector.observe( page, url, 'desktop', [], { isMobile: false, hasTouch: false },
 				{ id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] }, undefined, budgetMs );
 			expect( performance.now() - start ).toBeLessThan( budgetMs );
+			const line = stderr.mock.calls.map( ( [ text ] ) => String( text ) ).find( text => text.startsWith( '[timing] reference-views ' ) )!;
+			stderr.mockRestore();
+			// The stopped view names the step that held it.
+			const [ view ] = JSON.parse( line.slice( '[timing] reference-views '.length ) ).views;
+			expect( view ).toMatchObject( { width: 1440, ready: false, retries: [] } );
+			expect( view.steps.navigate ).toBeGreaterThan( view.ms / 2 );
 			expect( scriptRequested ).toBe( true );
 			expect( browser.contexts() ).toEqual( contextsBefore );
 			expect( context.pages() ).toEqual( [ page ] );
