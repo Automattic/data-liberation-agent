@@ -27,6 +27,7 @@
 //
 import { sourceRequestContext, type SourceRequestGovernors, type SourceRequestCategory } from '../source-request-governor.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { isIP } from 'node:net';
 import { sourceUserAgent } from '../browser-kit/source-identity.js';
 
 /** The empty trust set every run starts with. Never mutated. */
@@ -362,6 +363,40 @@ export async function safeFetch(rawUrl: string, opts: SafeFetchOpts = {}): Promi
   throw new Error(`too many redirects (> ${maxRedirects})`);
 }
 
+/** What Node puts on `cause`; `host` and `cert` accompany a hostname mismatch only. */
+interface TlsFailureCause {
+  code?: unknown;
+  message?: unknown;
+  host?: unknown;
+  cert?: { subjectaltname?: unknown; subject?: { CN?: unknown } };
+}
+
+/** Longest host shown in a message; keeps the whole mismatch message under 360 characters. */
+const MAX_SHOWN_HOST = 48;
+
+/**
+ * A host name or IP address fit to show, else undefined. Certificate names are
+ * whatever the server chose to send, so anything else is dropped. A long name
+ * keeps its end, which identifies the domain.
+ */
+function shownHost(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 253) return undefined;
+  const label = '[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?';
+  if (!isIP(value) && !new RegExp(`^(?:\\*\\.)?(?:${label}\\.)+(?!\\d+$)${label}$`, 'i').test(value)) return undefined;
+  return value.length > MAX_SHOWN_HOST ? `…${value.slice(1 - MAX_SHOWN_HOST)}` : value;
+}
+
+/** Name both hosts: a certificate for another host often means the domain moved. */
+function certificateMismatchGuidance(cause: TlsFailureCause | undefined): string {
+  const altNames = typeof cause?.cert?.subjectaltname === 'string' ? cause.cert.subjectaltname.split(', ') : [];
+  const issuedTo = [...altNames.map((name) => name.replace(/^(?:DNS|IP Address):/, '')), cause?.cert?.subject?.CN]
+    .map(shownHost)
+    .find(Boolean);
+  const requested = shownHost(cause?.host) ?? 'the requested host';
+  const mismatch = issuedTo ? `was issued to ${issuedTo}, not ${requested}` : `does not cover ${requested}`;
+  return `. The HTTPS certificate ${mismatch}; the domain may have moved to a new host, so send the site's address on its original platform or an export.`;
+}
+
 /**
  * Node's fetch reports a network failure (reset, refused, DNS, TLS, connect
  * timeout) as `TypeError: fetch failed`, or `terminated` once the body is
@@ -371,17 +406,23 @@ export async function safeFetch(rawUrl: string, opts: SafeFetchOpts = {}): Promi
  */
 function withNetworkCause(error: unknown): unknown {
   if (!(error instanceof TypeError) || (error.message !== 'fetch failed' && error.message !== 'terminated')) return error;
-  const cause = error.cause as { code?: unknown; message?: unknown } | undefined;
+  const cause = error.cause as TlsFailureCause | undefined;
   const code = typeof cause?.code === 'string' ? cause.code : '';
-  const detail = typeof cause?.message === 'string' ? cause.message.trim() : '';
+  const mismatch = code === 'ERR_TLS_CERT_ALTNAME_INVALID';
+  const message = typeof cause?.message === 'string' ? cause.message.trim() : '';
+  // After its first colon, Node's mismatch message quotes the certificate's own text.
+  const detail = mismatch ? message.split(':')[0] : message;
   // TLS failures carry a long OpenSSL dump; their code says the same thing.
   const readable = detail.length <= 100 && !detail.includes('\n') ? detail : '';
   const reason = readable && code && !readable.includes(code) ? `${readable} (${code})` : readable || code;
-  const guidance = code === 'ERR_TLS_CERT_ALTNAME_INVALID'
-    ? ". The site's HTTPS certificate is for a different domain; fix the certificate or send an export."
-    : ['CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN'].includes(code)
-      ? ". The site's HTTPS certificate is invalid (expired or self-signed); fix the certificate or send an export."
-      : '';
+  const invalid = ". The site's HTTPS certificate is invalid (expired or self-signed); fix the certificate or send an export.";
+  const guidance = mismatch
+    ? certificateMismatchGuidance(cause)
+    : code === 'CERT_HAS_EXPIRED'
+      ? invalid
+      : ['DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN'].includes(code)
+        ? `${invalid} A recent domain move to a new host can also cause this.`
+        : '';
   return reason ? new TypeError(`${error.message}: ${reason}${guidance}`, { cause: error.cause }) : error;
 }
 
