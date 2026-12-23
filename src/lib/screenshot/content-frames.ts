@@ -44,7 +44,9 @@ export async function captureContentFrames( page: Page, selectors: readonly stri
 				if ( !/^https?:/i.test( base ) || frame.url() === 'about:blank' ) return undefined;
 				const html = await capturePageHtml( frame, diagnostics );
 				const height = await handle.evaluate( element => element.clientHeight );
-				return await projectFrame( id, html, base, height, url => resources.readPageStylesheet( page, url ), diagnostics );
+				const rootFontSize = () => parseFloat( getComputedStyle( document.documentElement ).fontSize );
+				const rem = { frame: await frame.evaluate( rootFontSize ), page: await page.evaluate( rootFontSize ) };
+				return await projectFrame( id, html, base, height, rem, url => resources.readPageStylesheet( page, url ), diagnostics );
 			} )(), 12_000 );
 			if ( snapshot ) snapshots.set( id, snapshot );
 			else diagnostics?.push( { code: 'content_frame_unproven', reason: `Declared content frame ${ id } has no rendered document` } );
@@ -58,7 +60,13 @@ export async function captureContentFrames( page: Page, selectors: readonly stri
 	return snapshots;
 }
 
-async function projectFrame( id: string, html: string, base: string, height: number, readSheet: ( url: string ) => Promise<string | undefined>, diagnostics?: ProfileDiagnostic[] ): Promise<string | undefined> {
+/** Lengths in `rem` as pixels of the given root size; quoted text and urls stay. */
+function remToPixels( value: string, root: number ): string {
+	return value.replace( /"[^"]*"|'[^']*'|url\([^)]*\)|(?<![\w.#-])([+-]?(?:\d+\.?\d*|\.\d+))rem\b/gi, ( match, size?: string ) =>
+		size === undefined ? match : `${ Number( ( parseFloat( size ) * root ).toFixed( 4 ) ) }px` );
+}
+
+async function projectFrame( id: string, html: string, base: string, height: number, rem: { frame: number; page: number }, readSheet: ( url: string ) => Promise<string | undefined>, diagnostics?: ProfileDiagnostic[] ): Promise<string | undefined> {
 	const $ = load( sanitizeFrozenHtml( html ) );
 	const htmlRoot = $( 'html' );
 	const body = $( 'body' );
@@ -77,7 +85,12 @@ async function projectFrame( id: string, html: string, base: string, height: num
 	};
 	// No fixed width: the parent's own layout (and its responsive projection)
 	// sizes the wrapper, so a desktop pixel width cannot overflow narrower views.
-	style( `:where(${ scope }){display:block;contain:layout;max-width:100%;min-height:${ height }px}` );
+	style( `:where(${ scope }){display:block;contain:layout;max-width:100%;min-height:${ height }px}`
+		// A document starts from initial text styles, not from its embedder's.
+		+ `:where(${ scope }) :where(${ documentRoots.html }){font:initial;color:initial;letter-spacing:initial;text-align:initial;text-transform:initial;white-space:initial}`
+		// A body's background paints below negative layers in a document; in a
+		// plain box it would cover them.
+		+ `:where(${ scope }) :where(${ documentRoots.body }){isolation:isolate}` );
 	for ( const node of $( 'style,link' ).toArray() ) {
 		const sheet = $( node );
 		if ( sheet.is( 'style,link[rel~="stylesheet" i]:not([rel~="alternate" i]):not([disabled])' ) ) {
@@ -93,12 +106,18 @@ async function projectFrame( id: string, html: string, base: string, height: num
 						diagnostics?.push( { code: 'content_frame_unproven', reason: `Omitted an unexpanded stylesheet import in declared content frame ${ id }` } );
 						rule.remove();
 					} );
+					// `rem` would now read the page's root instead of the frame's.
+					if ( rem.frame !== rem.page ) parsed.walkDecls( declaration => { declaration.value = remToPixels( declaration.value, rem.frame ); } );
 					return rewriteCssUrlReferences( scopeCss( parsed.toString(), { scope, documentRoots, scopeId: id } ), url => absolute( url, from ) );
 				}, reason => diagnostics?.push( { code: 'content_frame_unproven', reason: `Could not scope a stylesheet for declared content frame ${ id }: ${ reason }` } ) );
 				if ( scoped ) style( scoped, sheet.attr( 'media' ) );
 			}
 		}
 		sheet.remove();
+	}
+	style( `:where(${ scope }) :where(${ documentRoots.html }){font-size:${ rem.frame }px}` );
+	if ( rem.frame !== rem.page ) {
+		for ( const node of $( '[style]' ).toArray() ) $( node ).attr( 'style', remToPixels( $( node ).attr( 'style' )!, rem.frame ) );
 	}
 	$( `[${ NODE_ID_ATTRIBUTE }]` ).removeAttr( NODE_ID_ATTRIBUTE );
 	$( 'base,meta' ).remove();

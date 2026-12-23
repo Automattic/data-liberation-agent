@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { load } from 'cheerio';
+import { PNG } from 'pngjs';
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { captureWebsite } from '../../index.js';
@@ -12,13 +13,15 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'inlines an adapter-decl
 		switch ( request.url ) {
 			case '/':
 				response.setHeader( 'Content-Type', 'text/html' );
-				response.end( `<!doctype html><meta name="viewport" content="width=device-width"><title>Frame fixture</title>
+				response.end( `<!doctype html><meta name="viewport" content="width=device-width"><title>Frame fixture</title><style>html { font-size: 10px; color: red }</style>
 					<h1>Parent heading</h1><iframe data-owned src="/nested/content" width="320" height="180"></iframe>
 					<iframe title="Other embed" src="/other"></iframe>${ phone ? '<p>Phone parent</p>' : '' }` );
 				break;
 			case '/nested/content':
 				response.setHeader( 'Content-Type', 'text/html' );
-				response.end( `<!doctype html><link rel="stylesheet" href="theme.css"><style>html > body h1 { color: rgb(20, 40, 60) }</style>
+				response.end( `<!doctype html><link rel="stylesheet" href="theme.css"><style>html > body h1 { color: rgb(20, 40, 60); font-size: clamp(1rem, 90vw, 2.5rem) }
+					body { background: rgb(240, 240, 230) } .panel { position: relative; width: 60px; height: 60px } .panel::after { content: ""; position: absolute; z-index: -1; inset: 0; background: rgb(200, 0, 0) }</style>
+					<div class="panel"></div>
 					<h1>${ phone ? 'Phone' : 'Desktop' } frame heading</h1><p>Authored in the frame.</p><img src="art.svg" alt="Frame art">` );
 				break;
 			case '/nested/theme.css':
@@ -76,6 +79,11 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'inlines an adapter-decl
 		await copy.setContent( html );
 		await expect( copy.getByText( 'Desktop frame heading', { exact: true } ).evaluate( heading => getComputedStyle( heading ).color ) ).resolves.toBe( 'rgb(20, 40, 60)' );
 		await expect( copy.getByText( 'Parent heading', { exact: true } ).first().evaluate( heading => getComputedStyle( heading ).color ) ).resolves.not.toBe( 'rgb(20, 40, 60)' );
+		// The frame keeps its own root size, initial text styles and paint order.
+		await expect( copy.getByText( 'Desktop frame heading', { exact: true } ).evaluate( heading => getComputedStyle( heading ).fontSize ) ).resolves.toBe( '40px' );
+		await expect( copy.getByText( 'Authored in the frame.', { exact: true } ).first().evaluate( text => [ getComputedStyle( text ).fontSize, getComputedStyle( text ).color ] ) ).resolves.toEqual( [ '16px', 'rgb(0, 0, 0)' ] );
+		const panel = PNG.sync.read( await copy.locator( '.panel' ).first().screenshot() );
+		expect( [ ...panel.data.subarray( ( 30 * panel.width + 30 ) * 4 ).subarray( 0, 3 ) ] ).toEqual( [ 200, 0, 0 ] );
 		expect( html ).toContain( '/media/fixture.woff2' );
 		expect( existsSync( join( website, 'media', 'fixture.woff2' ) ) ).toBe( true );
 		const image = $( 'img[alt="Frame art"]' ).attr( 'src' )!;
