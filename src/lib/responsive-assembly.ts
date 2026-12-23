@@ -61,9 +61,10 @@ import {
  * already normalized; a raw collapse is normalized after assembly. A missing
  * body ships the desktop document alone and records that, even when the source
  * pair had a binding gate. Middle width-range documents (`portableMiddleHtml`)
- * always take the structural dual path and ship as further wrappers between the
- * mobile and desktop documents, never collapsed. A labelled input can share
- * one id only when both captures' stylesheets leave both ids unreferenced.
+ * can fold into one document only when every pair reconciles. Preserve
+ * separate documents when captions, instructions or label targets conflict.
+ * A labelled input can share one id only when both captures' stylesheets
+ * leave both ids unreferenced.
  */
 
 /**
@@ -2386,22 +2387,53 @@ const GENERATED_CLASS = new RegExp( `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }(?:(
  * Compare the original ranges before a fold erases generated field ids.
  * A later fold cannot restore a different caption or text elsewhere in the
  * body. Compare text in order, including its position relative to the pair.
- * For stable targets only compare text around the label, leaving menus
+ * For stable targets compare form text and adjacent instructions, leaving menus
  * and other unrelated content to normal reconciliation. When targets
  * change, forms, labels and controls must occupy the same sibling positions
  * under the same wrappers in each range.
  */
 function compatibleRangeFields( documents: string[] ): boolean {
 	if ( ! documents.some( html => /<label\b/i.test( html ) ) ) return true;
-	const ranges = documents.map( html => {
-		const $ = readDocument( html );
-		const targets = $( 'label[for]' ).toArray().map( label => label.attribs.for! );
-		return { $, targets };
-	} );
+	// In a pair, independently identified forms can travel as islands.
+	// Compare both sides against the original ids, and remove islands only
+	// from private copies so later export stages still see the full source.
+	const parsed = documents.map( html => documents.length === 2 ? ownDocument( html ) : readDocument( html ) );
+	if ( parsed.length === 2 ) {
+		const ids = parsed.map( $ => new Set( $( '[id]' ).toArray().map( node => node.attribs.id ) ) );
+		for ( const [ index, $ ] of parsed.entries() ) {
+			const other = ids[ 1 - index ];
+			for ( const form of $( 'form[id]' ).toArray() ) {
+				if ( ! form.attribs.id || other.has( form.attribs.id ) ) continue;
+				const shared = $( form ).find( '[id],label[for]' ).toArray().some( node =>
+					other.has( node.attribs.id ) || other.has( node.attribs.for )
+				);
+				// Split labels and referenced instructions can be matched
+				// separately from the form. Keep them in the comparison.
+				if ( shared || $( form ).find( '[aria-describedby],[aria-labelledby]' ).length ) continue;
+				const attached = $( form ).find( 'label[for]' ).toArray().every( label =>
+					$( label ).siblings( 'input' ).toArray().some( field => field.attribs.id === label.attribs.for )
+				);
+				if ( attached ) $( form ).remove();
+			}
+		}
+	}
+	const ranges = parsed.map( $ => ( {
+		$, targets: $( 'label[for]' ).toArray().map( label => label.attribs.for! ),
+		forms: $( 'form' ).has( 'label' ).toArray().filter( isElementNode ),
+	} ) );
 	const changingTargets = new Set( ranges.map( range => JSON.stringify( range.targets ) ) ).size > 1;
 	const positions = new Map< string, number >();
 	let baseline: string | undefined;
-	for ( const { $, targets } of ranges ) {
+	for ( const { $, targets, forms } of ranges ) {
+		// Only sibling labels and inputs in a form travel together during
+		// identity reconciliation. Other changing references need their own document.
+		if ( changingTargets ) {
+			for ( const [ index, label ] of $( 'label[for]' ).toArray().entries() ) {
+				if ( ranges.every( range => range.targets[ index ] === targets[ index ] ) ) continue;
+				if ( ! $( label ).closest( 'form' ).length || $( label ).children().length || ! $( label ).text().trim() ||
+					! $( label ).siblings( 'input' ).toArray().some( input => input.attribs.id === targets[ index ] ) ) return false;
+			}
+		}
 		const labelled = new Map( targets.map( ( id, index ) => [ id, index ] ) );
 		const content: Array< string | ( string | number | undefined )[] > = [];
 		// Splitting a repeated id across documents can send every label to
@@ -2425,7 +2457,30 @@ function compatibleRangeFields( documents: string[] ): boolean {
 				}
 			}
 		}
-		const pending: AnyNode[] = $( 'body' ).toArray();
+		// Compare nested hints as words, so wrapping a sentence with a
+		// line break does not force another document. Only compare adjacent
+		// paragraphs present on both sides, leaving device-only islands alone.
+		if ( ! ambiguous.size ) {
+			for ( const [ index, form ] of forms.entries() ) {
+				const instruction = ( node: Element ) => {
+					const copy = $( node ).clone();
+					copy.find( 'script,style,noscript,template,[hidden],nav' ).remove();
+					// Captions are compared separately below.
+					copy.find( 'br,label' ).replaceWith( ' ' );
+					return copy.text().trim().replace( /\s+/g, ' ' );
+				};
+				if ( ! changingTargets ) content.push( [ form.attribs.id, instruction( form ) ] );
+				for ( const side of [ 'prev', 'next' ] as const ) {
+					if ( ranges.every( range => range.forms[ index ] && range.$( range.forms[ index ]! )[ side ]().is( 'p:not([hidden])' ) ) ) {
+						content.push( instruction( $( form )[ side ]().get( 0 )! ) );
+					}
+				}
+			}
+		}
+		// A pair can reconcile unrelated body content. A later fold cannot
+		// recover text erased by an earlier fold, so compare the whole body.
+		const local = changingTargets && ranges.length === 2 && forms.length > 0;
+		const pending: AnyNode[] = local ? [ ...forms ] : $( 'body' ).toArray();
 		while ( pending.length ) {
 			const node = pending.pop()!;
 			if ( node.type === 'text' ) {
@@ -3399,6 +3454,7 @@ function resolveResponsivePair(
 	const pairHtml = desktopHtml + mobileHtml;
 	const rootClasses = ( html: string ) => ( readDocument( html )( 'body' ).attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean ).sort().join( ' ' );
 	let merge: ViewportTreeReconciliation | undefined;
+	const fieldsCompatible = compatibleRangeFields( [ desktopHtml, mobileHtml ] );
 	const decision = decideResponsiveStrategy( 'pair', {
 		gate,
 		missingBody: desktopBody === undefined || mobileBody === undefined,
@@ -3410,8 +3466,9 @@ function resolveResponsivePair(
 				( /data-blocks-engine-capture-dialog-ancestor-state=/.test( pairHtml ) || disclosure( desktopHtml ) || disclosure( mobileHtml ) );
 		},
 		get nativeInlineCascade() { return requiresNativeInlineCascade( desktopHtml, mobileHtml ); },
-		get equivalent() { return responsiveBodySignature( desktopBody!, pairHtml ) === responsiveBodySignature( mobileBody!, pairHtml ); },
+		get equivalent() { return fieldsCompatible && responsiveBodySignature( desktopBody!, pairHtml ) === responsiveBodySignature( mobileBody!, pairHtml ); },
 		get reconciled() {
+			if ( ! fieldsCompatible ) return undefined;
 			// Correspondence is evidence about the pair that ships, not the raw tree.
 			// Content correspondence would also discard the phone id and its label.
 			let preserveFieldIds: ReadonlySet< string > | undefined;
