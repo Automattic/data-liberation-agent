@@ -14,7 +14,7 @@ import { cleanupPolicy, cleanupPolicyForResponse, readSourceCleanup, type Cleanu
 import type { LayoutObservation } from './score.js';
 import { isRouteDrift, navigationDocumentUrl, matchClientErrorShell } from '../screenshot/document-integrity.js';
 import { applyCaptureRemovals } from '../screenshot/apply-removals.js';
-import { installImageReachability, observePageTraffic, settleDocument, waitForFonts, waitForImages, type TelemetryRequest } from '../screenshot/page-helpers.js';
+import { installImageReachability, observePageTraffic, settleDocument, waitForImages, withEvaluateTimeout, type TelemetryRequest } from '../screenshot/page-helpers.js';
 import { closeOpenedFixedSurfaces, INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, reopenFixedSurfaces } from '../screenshot/initial-document.js';
 import { observeViewportWork } from '../screenshot/viewport-work.js';
 import { shareResourceReplay } from '../screenshot/resource-capture.js';
@@ -112,6 +112,19 @@ async function watchBlockedResources( page: Page, broken: Map<string, SourceBrok
 	} );
 	session.on( 'Network.loadingFinished', event => { requests.delete( event.requestId ); statuses.delete( event.requestId ); } );
 	return () => { session.detach().catch( () => {} ); };
+}
+
+/**
+ * Wait, bounded, while any requested face is still in flight. Reads face
+ * statuses rather than `document.fonts.ready`, which stays pending until the
+ * document's own load event and would spend the bound on a page whose fonts
+ * are ready but whose hidden image never finishes.
+ */
+async function fontsFinishLoading( page: Page ): Promise<void> {
+	await withEvaluateTimeout( page.evaluate( async timeoutMs => {
+		const deadline = Date.now() + timeoutMs;
+		while ( Date.now() < deadline && [ ...document.fonts ].some( face => face.status === 'loading' ) ) await new Promise( resolve => setTimeout( resolve, 50 ) );
+	}, FONT_READY_TIMEOUT_MS ), FONT_READY_TIMEOUT_MS + 1_000 ).catch( orElse( undefined ) );
 }
 
 /** A painted face that did not load. `key` names its declaration (stylesheet and descriptors), whatever file it points at. */
@@ -707,7 +720,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							await waitForImages( referencePage! );
 							// Stability bounds its font wait tightly; a face still in
 							// flight for painted text gets longer before it is measured.
-							await waitForFonts( referencePage!, FONT_READY_TIMEOUT_MS );
+							await fontsFinishLoading( referencePage! );
 							await closeOpenedSurfaces();
 						}, true, referencePage === page, {
 							visitCssEntrances: referencePage !== page ? 'source' : undefined,
