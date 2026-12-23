@@ -593,10 +593,12 @@ export function correspondenceMerge(
 	// A script that runs only on phones wraps a container's children in an
 	// element of its own (a sliding menu track). The wrapper joins the tree
 	// around the desktop children it holds and keeps its box on phones only.
-	// A script moves the source's own elements, so they keep their classes; a
-	// phone layout built from other elements (#1407) still declines.
+	// A script moves the source's own elements inside a component both captures
+	// identify, so they keep their classes; a phone layout built from other
+	// elements (#1407), or equal text under an anonymous parent, still declines.
 	let phoneWrappers = 0;
 	const adoptPhoneWrapper = ( pd: Element, pm: Element ): void => {
+		if ( ! isStableIdentityId( pd.attribs.id ?? '' ) || pd.attribs.id !== pm.attribs.id ) return;
 		const dKids = childElements( pd );
 		for ( const wrapper of childElements( pm ) ) {
 			if ( mobileToDesktop.has( wrapper ) || ! mobileWraps.has( wrapper ) ) continue;
