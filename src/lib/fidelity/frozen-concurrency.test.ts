@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { chromium, type BrowserContext } from 'playwright';
 import { describe, expect, vi } from 'vitest';
 import { it } from '../../../test/browser.js';
+import * as packageMetadata from '../../package-metadata.js';
 import * as staticServer from '../static-server.js';
 import { checkFidelity, type FidelityReport } from './check.js';
 import { createReferenceCollector, digest, type FidelityReference } from './reference.js';
@@ -153,6 +154,95 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		} finally {
 			vi.restoreAllMocks();
 
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	} );
+
+	// About 20 s: five comparisons of two one-screen routes.
+	it( 'reuses stored source observations until the website or client changes', { timeout: 120_000 }, async ( { serve, newPage } ) => {
+		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
+		const directory = mkdtempSync( join( parent, 'source-observations-' ) );
+		const sourceObservations = join( directory, 'observations' );
+		const { origin: external } = await serve( ( _req, res ) => { res.setHeader( 'content-type', 'image/svg+xml' ); res.end( '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><rect width="60" height="40"/></svg>' ); } );
+		// Cookies ignore ports, so a candidate opened where the source ran would read the source's.
+		const page = ( title: string, script = '' ) => `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>${ title }</title><h1>${ title }</h1><a href="/">Home</a> <a href="/about/">About</a><img src="${ external }/pixel.svg" alt="Remote"><p></p>
+<script>if(document.cookie.includes('seen='))document.querySelector('p').textContent='LEAKED';document.cookie='seen=1';${ script }</script>`;
+		// The title names the preview origin, whose port is new in every run.
+		const pages: Record<string, string> = { '/': page( 'Home' ), '/about/': page( 'About', 'document.title=location.origin' ) };
+		const html = ( request: { url?: string }, response: import( 'node:http' ).ServerResponse ) => { response.setHeader( 'content-type', 'text/html' ); response.end( pages[ request.url! ] ); };
+		const { origin: source } = await serve( html );
+		const { origin: candidateUrl } = await serve( html );
+		try {
+			const urls = Object.keys( pages ).map( route => `${ source }${ route }` );
+			const collector = createReferenceCollector( directory, urls[ 0 ]!, urls );
+			const receipt = join( directory, 'capture-receipt.json' );
+			for ( const [ route, body ] of Object.entries( pages ) ) {
+				await collector.observe( await newPage(), `${ source }${ route }`, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+				mkdirSync( join( directory, 'website', route ), { recursive: true } );
+				writeFileSync( join( directory, 'website', route, 'index.html' ), body );
+			}
+			writeFileSync( receipt, JSON.stringify( { source: { url: urls[ 0 ] }, websiteRoot: 'website', routes: Object.keys( pages ).map( route => ( { url: `${ source }${ route }`, path: `website${ route }index.html` } ) ) } ) );
+			collector.finalize( receipt );
+
+			let preview = '', rendered: string[] = [];
+			const start = staticServer.startStaticServer;
+			vi.spyOn( staticServer, 'startStaticServer' ).mockImplementation( async root => { const server = await start( root ); preview = server.url; return server; } );
+			const launch = chromium.launch.bind( chromium );
+			vi.spyOn( chromium, 'launch' ).mockImplementation( async options => {
+				const browser = await launch( options );
+				const open = browser.newPage.bind( browser );
+				vi.spyOn( browser, 'newPage' ).mockImplementation( async options => {
+					const page = await open( options );
+					page.on( 'request', request => { if ( request.isNavigationRequest() && request.url().startsWith( preview ) ) rendered.push( new URL( request.url() ).pathname ); } );
+					return page;
+				} );
+				return browser;
+			} );
+			const run = async () => {
+				rendered = [];
+				const report = await checkFidelity( { directory, candidateUrl, sourceObservations } );
+				expect( report.scores ).toHaveLength( 2 ); expect( report.pending ).toEqual( [] );
+				expect( report.scores[ 1 ]!.source.title ).toBe( preview );
+				return { report, rendered: rendered.sort() };
+			};
+			const both = [ '/', '/about/' ];
+			const first = await run();
+			expect( first.rendered ).toEqual( both );
+			// The remote image is the only failure: the candidate did not read the source's cookie.
+			expect( first.report.scores[ 0 ] ).toMatchObject( { failures: [ expect.stringContaining( new URL( external ).host ) ], source: { externalHosts: [ new URL( external ).host ], internalRoutes: [ { path: '/about/', outcome: 'reachable' } ] } } );
+			const entries = files( sourceObservations );
+			expect( Object.keys( entries ) ).toHaveLength( 2 );
+
+			// A read-only directory still serves its entries.
+			chmodSync( sourceObservations, 0o555 );
+			const second = await run();
+			expect( second.rendered ).toEqual( [] );
+			expect( semantics( second.report ) ).toEqual( semantics( first.report ) );
+
+			// Another client version misses; that its write fails only means "not stored".
+			const version = vi.spyOn( packageMetadata, 'packageMetadata' ).mockReturnValue( { name: 'data-liberation', version: '0.0.0-other' } );
+			const other = await run();
+			version.mockRestore();
+			chmodSync( sourceObservations, 0o755 );
+			expect( other.rendered ).toEqual( both );
+			expect( semantics( other.report ) ).toEqual( semantics( first.report ) );
+			// Root ignores the mode, so its write succeeds.
+			if ( process.getuid?.() !== 0 ) expect( files( sourceObservations ) ).toEqual( entries );
+
+			// A damaged entry is a miss, and is replaced.
+			const [ damaged ] = Object.keys( entries );
+			writeFileSync( join( sourceObservations, damaged! ), readFileSync( join( sourceObservations, damaged! ), 'utf8' ).replace( 'textChars', 'textChar5' ) );
+			expect( ( await run() ).rendered ).toHaveLength( 1 );
+			expect( files( sourceObservations ) ).toMatchObject( entries );
+
+			writeFileSync( join( directory, 'website/index.html' ), page( 'Changed' ) );
+			collector.finalize( receipt );
+			expect( ( await run() ).rendered ).toEqual( both );
+
+			await expect( checkFidelity( { directory, sourceObservations } ) ).rejects.toThrow( 'sourceObservations requires a materialization comparison' );
+		} finally {
+			vi.restoreAllMocks();
+			if ( existsSync( sourceObservations ) ) chmodSync( sourceObservations, 0o755 );
 			rmSync( directory, { recursive: true, force: true } );
 		}
 	} );

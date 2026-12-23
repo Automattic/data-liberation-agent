@@ -491,9 +491,12 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'shared chrome wit
 		expect( expanded.diagnostics ).toEqual( [] );
 		const entries = ( JSON.parse( readFileSync( join( outputDir, 'screenshots', 'manifest.json' ), 'utf8' ) ) as { entries: Record<string, ManifestEntry> } ).entries;
 		expect( expanded.pages ).toHaveLength( 2 );
+		// Export binds box-tree evidence by stamping panel markup; everything else ships as captured.
+		const withoutBoxTrees = ( components: CapturedComponent[] ): unknown => JSON.parse( JSON.stringify( components, ( key, value ) =>
+			key === 'boxTree' || key === 'htmlBytes' ? undefined : typeof value === 'string' ? value.replace( / data-blocks-engine-node-id="[^"]*"/g, '' ) : value ) );
 		for ( const page of expanded.pages ) {
 			expect( page.schema ).toBe( report.schema );
-			expect( page.components ).toEqual( routeComponents( entries[ page.sourceUrl! ]!.interactions! ) );
+			expect( withoutBoxTrees( page.components ) ).toEqual( withoutBoxTrees( routeComponents( entries[ page.sourceUrl! ]!.interactions! ) ) );
 		}
 		expect( report.totals.component_count ).toBe( expanded.pages.reduce( ( count, page ) => count + page.components.length, 0 ) );
 		const shared = Object.entries( report.sharedComponents );

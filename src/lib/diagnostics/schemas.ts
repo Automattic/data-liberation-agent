@@ -120,6 +120,8 @@ export const SOURCE_FINDINGS_SCHEMA = 'static-site-importer/source-findings/v1';
 export const CONTENT_INDEX_SCHEMA = 'data-liberation-agent/content-index/v1';
 /** `media-stubs.json` media queue. */
 export const MEDIA_QUEUE_SCHEMA = 'data-liberation-agent/media-queue/v1';
+/** One reusable source observation in a `compare --source-observations` directory. */
+export const SOURCE_OBSERVATION_SCHEMA = 'data-liberation-agent/source-observation/v1';
 /** `template-clusters.json` receipt. */
 export const TEMPLATE_CLUSTERS_SCHEMA = 'data-liberation-agent/template-clusters/v1';
 /** Template-group fingerprints. */
@@ -145,7 +147,7 @@ export const SIDECAR_SCHEMAS = [
 	SOURCE_OUTCOME_SCHEMA, SOURCE_PROFILE_SCHEMA,
 	BOX_TREE_SCHEMA, EXPORT_BOX_TREE_SCHEMA, RULE_MATCH_SCHEMA, LAYOUT_GEOMETRY_PROOF_SCHEMA,
 	CONSENT_BANNER_SCHEMA, SOURCE_FINDINGS_SCHEMA,
-	CONTENT_INDEX_SCHEMA, MEDIA_QUEUE_SCHEMA, TEMPLATE_CLUSTERS_SCHEMA, TEMPLATE_GROUPS_SCHEMA,
+	CONTENT_INDEX_SCHEMA, MEDIA_QUEUE_SCHEMA, SOURCE_OBSERVATION_SCHEMA, TEMPLATE_CLUSTERS_SCHEMA, TEMPLATE_GROUPS_SCHEMA,
 	SOURCE_COLLECTIONS_SCHEMA, COMMERCE_CATALOG_SCHEMA,
 ] as const;
 

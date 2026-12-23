@@ -44,6 +44,7 @@ url → detect platform → discover routes → capture each route in a browser
 - `src/lib/screenshot/chrome-reuse.ts` — shared-chrome popup states probed once at the entrypoint and reused on matching routes.
 - `src/lib/self-contain.ts` — strips anything that would still reach the network.
 - `src/lib/screenshot/rule-match-facts.ts`, `rule-match-decisions.ts`, `rule-matches.ts` — the box-tree sidecar's per-viewport author-rule match table (`docs/box-tree-v2-validation.md`).
+- `src/lib/screenshot/panel-box-trees.ts`, `src/lib/export-state-box-trees.ts` — an opened panel's box-tree evidence, recorded per pass and bound to the state markup in `interaction-states.json` (`docs/contracts/capture-evidence.md`).
 - `src/lib/painted-box-evidence.ts` — measured paint from a document's bound box tree; export's empty-scaffolding prune (`renderedHtml`) never removes a box the capture measured painting.
 - `src/lib/static-server.ts` — the include-aware preview server shared by `--serve`, `compare` and self-consistency; `src/lib/css-scope.ts` — CSS parsing, selector scoping and stylesheet projection for export.
 - `src/lib/shared-chrome.ts` — the final export step: shared landmark ranges become `website/parts/` include resources.
@@ -98,6 +99,8 @@ To add a built-in platform: create `src/adapters/<platform>/` with an `index.ts`
 
 - **Self-consistency** (`src/lib/fidelity/self-consistency.ts`) — every route, offline, milliseconds. Anchors resolving to exactly one target, internal links landing on a real file, no asset still pointing at the origin. Links resolve through the same resolver the preview server uses, so a dangling link it reports is one a reader would hit.
 - **Frozen fidelity** (`src/lib/fidelity/check.ts`) — all receipt routes by default, in a browser, against capture-session source evidence at 390/768/1440 in baseline state. Missing/stale/ambiguous evidence stays unproven. A candidate selects portable capture → candidate materialization; only explicit `--stage drift` revisits the live source with route sampling, unsampled widths and interaction checks. See `docs/fidelity-reference.md`.
+
+`src/lib/fidelity/source-observations.ts` — the reusable source observations of `--source-observations`; its key must hold every input that can change an observation.
 
 An observation splits page work from decisions: `src/lib/fidelity/page-facts.ts` holds self-contained in-page collectors that only read the live document (geometry, computed style, painted ranges, font checks, fetched image bytes, scroll and click responses) and return plain facts; `src/lib/fidelity/measure-decisions.ts` turns those facts into the measured observation in Node (thresholds, filters, text reconciliation, link targets, hashes). Put new thresholds and comparisons in the decision module, where a fixture test covers them without a browser.
 

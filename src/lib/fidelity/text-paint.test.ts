@@ -76,6 +76,37 @@ describe.skipIf( skipped )( 'rendered text range visibility', () => {
 		}
 	}, 30_000 );
 
+	it( 'counts text the user can scroll into view inside an outer clip, and no other clipped text', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 390, height: 900 } } );
+		const row = '<b>Near</b><b>Far</b>';
+		const root = ( inner: string, style = '' ) => `<div style="overflow:clip;width:300px;${ style }">${ inner }</div>`;
+		const menu = ( style: string, items = row ) => `<nav style="display:flex;overflow-x:auto;${ style }">${ items }</nav>`;
+		const list = ( style: string ) => `<div style="height:100px;overflow-y:auto;${ style }"><p>Near</p><p style="margin-top:400px">Far</p></div>`;
+		const both = [ 'Near', 'Far' ], near = [ 'Near' ];
+		for ( const [ name, html, painted ] of [
+			[ 'sideways menu', root( menu( '' ) ), both ],
+			[ 'same menu without the outer clip', menu( 'width:300px' ), both ],
+			[ 'right-to-left menu', root( menu( 'direction:rtl' ) ), both ],
+			[ 'row-reverse menu', root( menu( 'flex-direction:row-reverse' ) ), both ],
+			[ 'vertical list', root( list( '' ), 'height:100px' ), both ],
+			[ 'vertical-rl text', root( '<div style="writing-mode:vertical-rl;width:300px;height:100px;overflow-x:auto"><p>Near</p><p style="margin-right:400px">Far</p></div>' ), both ],
+			[ 'menu inside a scrolling list', root( `<div style="height:100px;overflow-y:auto"><div style="height:400px"></div>${ menu( '' ) }</div>`, 'height:100px' ), both ],
+			[ 'scrolling on the other axis only', root( `<div style="overflow-x:hidden;overflow-y:auto;height:100px"><div style="display:flex">${ row }</div></div>` ), near ],
+			[ 'overflow-hidden carousel', root( menu( 'overflow-x:hidden' ) ), near ],
+			[ 'text before the scroll origin', root( menu( 'position:relative', '<b>Near</b><b style="position:absolute;left:-250px">Far</b>' ) ), near ],
+			[ 'text positioned outside the scroller', root( menu( '', '<b>Near</b><b style="position:absolute;left:350px">Far</b>' ), 'position:relative' ), near ],
+			[ 'scroller outside the clip', root( `<b>Near</b>${ menu( 'width:200px;margin-left:320px', '<b>Far</b><b>Far</b>' ) }` ), near ],
+			[ 'end of a scroller past the clip', root( menu( 'width:700px', '<b>Near</b><b style="margin-left:300px">Far</b>' ) ), near ],
+			[ 'collapsed scroller', root( `<b>Near</b>${ menu( 'height:0', '<b>Far</b>' ) }` ), near ],
+			[ 'closed drawer', root( `<b>Near</b><div style="height:0;overflow:hidden">${ menu( '', '<b>Far</b><b>Far</b>' ) }</div>` ), near ],
+		] as const ) {
+			await page.setContent( `<style>body{margin:0}p{margin:0}b{flex:none;width:320px;display:block}</style>${ html }` );
+			const observation = await observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
+			expect.soft( observation.typography?.map( run => run.key ), name ).toEqual( painted );
+			expect.soft( observation.textChars, name ).toBe( painted.join( '' ).replace( /\s/g, '' ).length );
+		}
+	}, 30_000 );
+
 	it( 'counts partly painted text and focused links, including visible aria-hidden editorial labels', async ({ newPage }) => {
 
 		const page = await newPage( { viewport: { width: 390, height: 900 } } );

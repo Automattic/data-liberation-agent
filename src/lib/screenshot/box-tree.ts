@@ -77,8 +77,12 @@ export function describeBoxTreeMismatch(mismatch: BoxTreeMismatch): string {
 	return `${mismatch.kind} node${node}${parent} at ${mismatch.path}${mismatch.detail ? ` (${mismatch.detail})` : ''}`;
 }
 
-/** Runs in the serializer's synchronous browser task, against its cleaned snapshot. */
-export function observeBoxTree(snapshot: Element, properties: readonly string[], attribute: string, matchRules?: RuleMatcher): BoxTreeObservation {
+/**
+ * Runs in the serializer's synchronous browser task, against its cleaned snapshot.
+ * `counterparts` names the live element of each saved ID when the caller stamped only
+ * its detached snapshot (an opened panel); otherwise the live document carries the IDs.
+ */
+export function observeBoxTree(snapshot: Element, properties: readonly string[], attribute: string, matchRules?: RuleMatcher, counterparts?: ReadonlyMap<string | null, Element>): BoxTreeObservation {
 	const path = (element: Element) => {
 		const parts: string[] = [];
 		for (let node: Element | null = element; node && parts.length < 8; node = node.parentElement) {
@@ -116,14 +120,14 @@ export function observeBoxTree(snapshot: Element, properties: readonly string[],
 	}
 	const retained = [snapshot, ...snapshot.querySelectorAll('*')].filter(element => !owned(element));
 	// Ported open-shadow content carries its live shadow counterparts' IDs.
-	const live = new Map<string | null, Element>();
+	const live = new Map<string | null, Element>(counterparts);
 	const index = (root: Document | ShadowRoot) => {
 		for (const element of root.querySelectorAll('*')) {
 			live.set(element.getAttribute(attribute), element);
 			if (element.shadowRoot) index(element.shadowRoot);
 		}
 	};
-	index(document);
+	if (!counterparts) index(document);
 	const nodes: BoxTree['nodes'] = {};
 	if (retained.length > 100_000) return { mismatch: { kind: 'oversized', path: snapshot.localName, detail: `${retained.length} elements` } };
 	for (const saved of retained) {
@@ -197,11 +201,11 @@ function inTemplateContent(element: AnyNode): boolean {
 	return false;
 }
 
-function boxElements($: cheerio.CheerioAPI): AnyNode[] {
+export function boxElements($: cheerio.CheerioAPI): AnyNode[] {
 	return $('*').toArray().filter(element => !captureOwned(element) && !inTemplateContent(element));
 }
 
-function boxChildren($: cheerio.CheerioAPI, element: AnyNode): Array<string> {
+export function boxChildren($: cheerio.CheerioAPI, element: AnyNode): Array<string> {
 	return $(element).children().toArray().filter(child => !captureOwned(child)).map(child => $(child).attr(NODE_ID_ATTRIBUTE)!);
 }
 
