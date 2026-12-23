@@ -116,6 +116,19 @@ describe( 'scoreViewport', () => {
 		if ( fails ) expect( score.failures[ 0 ] ).toMatch( /same-page anchor\(s\) missing: #team/ );
 	} );
 
+	it.each( [
+		{ name: 'a tab for the same panel replaces a tab link', tab: true, tabPanels: [ 'team' ], fails: false },
+		{ name: 'an older observation cannot tell a tab link from another link', tab: undefined, tabPanels: [ 'team' ], fails: false },
+		{ name: 'the tab or its panel is gone', tab: true, tabPanels: [ 'other' ], fails: true },
+		{ name: 'an ordinary link to a panel is lost while its tab remains', tab: false, tabPanels: [ 'team' ], fails: true },
+	] )( 'scores a missing same-page link against the tabs of the copy: $name', ( { tab, tabPanels, fails } ) => {
+		const score = scoreViewport(
+			at( 1440, { hashTargets: [ { fragment: 'team', resolved: true, targets: 1, tab } ] } ),
+			at( 1440, { tabPanels } )
+		);
+		expect( score.failures ).toEqual( fails ? [ 'nav 1 same-page anchor(s) missing: #team' ] : [] );
+	} );
+
 	it( 'fails when a hash resolves in the copy but to more places than the source', () => {
 		const score = scoreViewport(
 			at( 1440, { hashTargets: [ { fragment: 'about', resolved: true, targets: 1 } ] } ),

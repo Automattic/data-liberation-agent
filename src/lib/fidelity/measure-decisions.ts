@@ -72,7 +72,7 @@ export interface TextNodeFact {
 /** One named finite animation at one moment. */
 export interface AnimationFact { key: number; name: string; time: string; state: string; clock: boolean }
 
-export interface LinkFact { href: string; rendered: boolean }
+export interface LinkFact { href: string; rendered: boolean; tab?: boolean }
 export interface AnchorFact { id: string; name: string | null }
 
 export interface PageFacts {
@@ -92,6 +92,8 @@ export interface PageFacts {
 	location: string;
 	links: LinkFact[];
 	anchors: AnchorFact[];
+	/** Ids of the tab panels a tab on this page controls. */
+	tabPanels: string[];
 }
 
 /** Fetched bytes of one image: their digest and an 8x8 grayscale downscale. */
@@ -132,6 +134,7 @@ export interface PageDecisions {
 	animations: string[];
 	responsiveAnimations: string[];
 	hashTargets: HashTarget[];
+	tabPanels: string[];
 	internalPaths: string[];
 }
 
@@ -400,11 +403,12 @@ export function linkTargets( location: string, links: LinkFact[], anchors: Ancho
 			if ( seen.has( `#${ fragment }` ) ) {
 				const existing = hashTargets.find( entry => entry.fragment === fragment );
 				if ( existing && ! existing.rendered ) existing.rendered = link.rendered;
+				if ( existing?.tab ) existing.tab = link.tab;
 				continue;
 			}
 			seen.add( `#${ fragment }` );
 			const targets = anchors.filter( anchor => anchor.id === fragment || anchor.name === fragment ).length;
-			hashTargets.push( { fragment, resolved: targets > 0, targets, rendered: link.rendered } );
+			hashTargets.push( { fragment, resolved: targets > 0, targets, rendered: link.rendered, tab: link.tab } );
 		}
 		if ( target.pathname && target.pathname !== page.pathname && ! seen.has( target.pathname ) ) {
 			seen.add( target.pathname );
@@ -435,6 +439,7 @@ export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWid
 		animations: facts.animationsBefore.map( animation => animation.name ).sort(),
 		responsiveAnimations: responsiveAnimations( facts.animationsBefore, facts.animationsAfter ),
 		...linkTargets( facts.location, facts.links, facts.anchors ),
+		tabPanels: facts.tabPanels,
 	};
 }
 
@@ -474,6 +479,7 @@ export function completeMeasurement(
 		quirks: document.quirks,
 		overflow: document.docWidth > document.innerWidth,
 		hashTargets,
+		tabPanels: decisions.tabPanels,
 		internalPaths: decisions.internalPaths,
 	};
 }
