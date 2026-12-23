@@ -674,12 +674,15 @@ function replayViewportEntrances(): void {
 				element.setAttribute( 'data-blocks-engine-capture-viewport-entrance-loss', reason );
 				observer.disconnect(); running = false; complete = true; apply( 'after' );
 			};
+			// Keyframes that read a property the source measured (an edge slide's
+			// `100vw - var(--motion-left)`) resolve to other lengths at each canvas.
+			const bound = ( value: unknown ) => state.customProperties?.length ? signature( value ).replace( /-?\d+(?:\.\d+)?px/g, 'px' ) : signature( value );
 			const start = () => {
 				if ( running || complete ) return;
 				const effects = element.getAnimations().filter( ( animation ): animation is CSSAnimation => animation instanceof CSSAnimation &&
 					animation.timeline === document.timeline && state.cssAnimations!.some( binding => binding.name === animation.animationName ) );
-				const signatures = effects.map( effect => signature( { name: effect.animationName, timing: effect.effect?.getTiming(), frames: ( effect.effect as KeyframeEffect ).getKeyframes() } ) ).sort();
-				if ( JSON.stringify( signatures ) !== JSON.stringify( state.cssAnimations!.map( binding => signature( binding ) ).sort() ) ||
+				const signatures = effects.map( effect => bound( { name: effect.animationName, timing: effect.effect?.getTiming(), frames: ( effect.effect as KeyframeEffect ).getKeyframes() } ) ).sort();
+				if ( JSON.stringify( signatures ) !== JSON.stringify( state.cssAnimations!.map( binding => bound( binding ) ).sort() ) ||
 					effects.some( effect => effect.playState !== 'paused' || effect.currentTime !== 0 ) ) {
 					lose( 'authored paused CSS animation binding changed' ); return;
 				}
