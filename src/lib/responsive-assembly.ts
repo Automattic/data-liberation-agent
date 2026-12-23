@@ -2363,7 +2363,8 @@ const GENERATED_CLASS = new RegExp( `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }(?:(
  * body. Compare text in order, including its position relative to the pair.
  * For stable targets only compare text around the label, leaving menus
  * and other unrelated content to normal reconciliation. When targets
- * change, the controls must also occupy the same wrappers in each range.
+ * change, forms, labels and controls must occupy the same sibling positions
+ * under the same wrappers in each range.
  */
 function compatibleRangeFields( documents: string[] ): boolean {
 	if ( ! documents.some( html => /<label\b/i.test( html ) ) ) return true;
@@ -2402,16 +2403,16 @@ function compatibleRangeFields( documents: string[] ): boolean {
 			for ( let i = node.children.length - 1; i >= 0; i-- ) pending.push( node.children[ i ]! );
 		}
 		if ( changingTargets ) {
-			for ( const [ index, field ] of $( 'input,textarea,select' ).toArray().entries() ) {
+			for ( const [ index, field ] of $( 'form,label,input,textarea,select,button' ).toArray().entries() ) {
 				const { id, name, type, placeholder } = field.attribs;
 				if ( id && labelled.has( id ) ) {
 					if ( positions.has( id ) && positions.get( id ) !== index ) return false;
 					positions.set( id, index );
 				}
-				// A new wrapper can turn the whole form into a phone-only
-				// subtree while the desktop form still renders beside it.
-				const path = $( field ).parents().toArray().map( parent => [ parent.tagName, parent.attribs.id ] );
-				content.push( [ field.tagName, name, type, placeholder, JSON.stringify( path ) ] );
+				// Equal tag chains can lead to different sibling containers.
+				// Check the label independently: only it may have gained a wrapper.
+				const path = $( field ).parents().toArray().map( parent => [ parent.tagName, parent.attribs.id, $( parent ).index() ] );
+				content.push( [ field.tagName, name, type, placeholder, $( field ).index(), JSON.stringify( path ) ] );
 			}
 		}
 		const signature = JSON.stringify( content );

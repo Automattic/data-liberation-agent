@@ -1507,20 +1507,30 @@ describe( 'middle width ranges (#1379)', () => {
 		expect( cheerio.load( result.html )( 'main' ) ).toHaveLength( 1 );
 	} );
 
-	it( 'shows one form at each width when only the phone wraps it', async () => {
-		const form = ( id: string, wrap = false ) => {
-			const fields = `<form><div><label for="${ id }">Email</label><input id="${ id }"></div><button>Send</button></form>`;
-			return page( `<main id="page">${ wrap ? `<div>${ fields }</div>` : fields }</main>` );
+	it( 'shows one form with a working label when its structure changes on phones', async () => {
+		const form = ( id: string, wrapLabel = false ) => {
+			const label = `<label for="${ id }">Email</label>`;
+			return `<form><div>${ wrapLabel ? `<div>${ label }</div>` : label }<input id="${ id }"></div><button>Send</button></form>`;
 		};
-		const result = ranges( form( 'g0x0' ), form( 'g1x0' ), form( 'g2x0', true ) );
+		const layout = ( content: string ) => page( `<main id="page">${ content }</main>` );
 		const browser = await chromium.launch();
 		try {
 			const tab = await browser.newPage();
-			await tab.setContent( routePhoneDocumentFragments( result.html, '/index.html' ) );
-			for ( const width of [ 390, 768, 1280 ] ) {
-				await tab.setViewportSize( { width, height: 800 } );
-				expect( await tab.locator( 'button:visible' ).allTextContents() ).toEqual( [ 'Send' ] );
-				expect( await tab.locator( 'input:visible' ).count() ).toBe( 1 );
+			for ( const change of [ 'form wrapper', 'sibling container', 'label wrapper' ] ) {
+				const wide = ( id: string ) => layout( change === 'sibling container' ? `<div><p>Info</p>${ form( id ) }</div>` : form( id ) );
+				const phone = change === 'sibling container' ? `<div><p>Info</p></div><div>${ form( 'g2x0' ) }</div>` :
+					change === 'form wrapper' ? `<div>${ form( 'g2x0' ) }</div>` : form( 'g2x0', true );
+				const result = ranges( wide( 'g0x0' ), wide( 'g1x0' ), layout( phone ) );
+				await tab.setContent( routePhoneDocumentFragments( result.html, '/index.html' ) );
+				for ( const width of [ 390, 768, 1280, 1440 ] ) {
+					await tab.setViewportSize( { width, height: 800 } );
+					const context = `${ change } at ${ width }px`;
+					const visible = await tab.locator( 'label:visible,input:visible,button:visible' ).evaluateAll( nodes => nodes.map( node => node.tagName ) );
+					expect.soft( visible, context ).toEqual( [ 'LABEL', 'INPUT', 'BUTTON' ] );
+					if ( ! visible.includes( 'LABEL' ) ) continue;
+					await tab.locator( 'label:visible' ).click();
+					expect.soft( await tab.locator( 'input:visible:focus' ).count(), context ).toBe( 1 );
+				}
 			}
 		} finally { await browser.close(); }
 	} );
