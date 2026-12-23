@@ -217,6 +217,8 @@ Use `--route-limit templates` (MCP/API: `routeLimit: 'templates'`) to browser-re
 
 Other group members go through template derivation or, when the adapter supports it, governed HTTP fallback. `captureOptions.routeLimit` records the mode. `templateGroups.selection.browserOmittedUrls` lists intentional browser omissions, including members that shipped, and `templateGroups.report` points to the group membership. Members that did not ship retain `route_omitted_by_template_sampling` diagnostics. For template coverage checks, inspect `templateGroups.selection.groupsOmitted` as well as failures and source-absence diagnostics. Use `--reference-sample all` to freeze reference cells for every browser-captured route; derived routes still have no frozen source cells of their own.
 
+Derived pages are measured afterwards, offline: each derived document is loaded with the captured resources and no network, and gets the same box-tree evidence as a rendered page. This is bounded to 60 seconds and 64 MiB of evidence per capture and never fails it; a page left unmeasured exports as derived, without a box tree.
+
 ### Template coverage selection
 
 An even spread can spend the whole budget inside one template (a few hundred posts) and never reach the one-off templates: the contact form, a landing page with its own CSS, the shop. `routeSelection: 'template-coverage'` (CLI `--route-selection template-coverage`, MCP `routeSelection`) spends the budget by template instead:

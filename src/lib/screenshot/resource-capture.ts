@@ -198,6 +198,9 @@ export interface CapturedResourceFailure {
 	error: string;
 }
 
+/** The recorded failure of a dependency the source answered without a body. */
+export const EMPTY_RESOURCE_BODY = 'render dependency response body is empty';
+
 export interface CapturedResourceManifest {
 	version: 1;
 	resources: Record< string, CapturedResourceEntry >;
@@ -1237,7 +1240,8 @@ export class CapturedResourceStore {
 			// An empty stylesheet is a valid no-op. Empty fonts/images are not
 			// usable assets and must remain visible failures.
 			if ( fetched.body.length === 0 && contentType !== 'text/css' )
-				throw new Error( 'render dependency response body is empty' );
+				// failure-class: representability:asset
+				throw new Error( EMPTY_RESOURCE_BODY );
 			if (
 				! /^(?:text\/css|image\/|audio\/|video\/|font\/|application\/(?:json|manifest\+json|font|x-font|font-woff|octet-stream|pdf|msword|vnd\.openxmlformats-officedocument\.wordprocessingml\.document))/i.test(
 					contentType
@@ -1336,7 +1340,8 @@ export class CapturedResourceStore {
 			) );
 		// Empty CSS is valid; other empty render dependencies remain failures.
 		if ( body.length === 0 && contentType !== 'text/css' ) {
-			throw new Error( 'render dependency response body is empty' );
+			// failure-class: representability:asset
+			throw new Error( EMPTY_RESOURCE_BODY );
 		}
 		if ( body.length > byteCeiling ) {
 			throw new Error( `resource body ${ body.length } bytes exceeds max ${ byteCeiling }` );

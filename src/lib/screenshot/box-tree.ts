@@ -450,6 +450,32 @@ export function assignNodeIds(root: Document, attribute: string): void {
 	ledger[issued] = next;
 }
 
+/** `assignNodeIds` for a saved document: kept IDs stay, unstamped and repeated ones are numbered after them. */
+export function stampSavedNodeIds($: cheerio.CheerioAPI): void {
+	const used = new Set<string>();
+	const pending: AnyNode[] = [];
+	let next = 0;
+	for (const element of boxElements($)) {
+		const id = $(element).attr(NODE_ID_ATTRIBUTE);
+		if (id && /^n\d+$/.test(id) && !used.has(id)) { used.add(id); next = Math.max(next, Number(id.slice(1)) + 1); }
+		else pending.push(element);
+	}
+	for (const element of pending) $(element).attr(NODE_ID_ATTRIBUTE, `n${next++}`);
+}
+
+/** The box tree of an unscripted page showing exactly its saved, stamped document, at the size it is open at. */
+export async function observeSavedBoxTree(page: Page, name: string): Promise<{ tree: Omit<BoxTree, 'source_path' | 'source_hash' | 'scriptless_source_hash'> } | { mismatch: BoxTreeMismatch }> {
+	const observed = await page.evaluate(({ attribute, properties, observerSource, ruleMatcherSource, selectorPlanSource, ruleBudget }) => {
+		const observe = new Function(`return (${observerSource})`)() as typeof observeBoxTree;
+		const matchRules = new Function(`return (${ruleMatcherSource})`)() as typeof observeRuleMatches;
+		const plan = new Function(`return (${selectorPlanSource})`)() as typeof selectorMatchPlan;
+		return observe(document.documentElement, properties, attribute, ids => matchRules(attribute, ids, plan, ruleBudget));
+	}, { attribute: NODE_ID_ATTRIBUTE, properties: BOX_TREE_STYLES, observerSource: observeBoxTree.toString(), ruleMatcherSource: observeRuleMatches.toString(), selectorPlanSource: selectorMatchPlan.toString(), ruleBudget: RULE_MATCH_BUDGET });
+	if ('mismatch' in observed) return observed;
+	const nodes = Object.fromEntries(Object.entries(observed.nodes).map(([id, { children, viewports }]) => [id, { children, viewports: { [name]: viewports.capture } }]));
+	return { tree: { schema: BOX_TREE_SCHEMA, viewports: { [name]: page.viewportSize()! }, nodes, ...(observed.rules ? { rule_matches: addRuleMatchViewport(undefined, name, observed.rules) } : {}) } };
+}
+
 /** Stamp before the initial document is serialized, not during interaction probes. */
 export async function stampNodeIds(page: Page): Promise<void> {
 	await page.evaluate(({ source, attribute }) => {

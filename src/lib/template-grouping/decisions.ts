@@ -83,6 +83,17 @@ export const TEMPLATE_DEFERRAL_LIMITS = {
 	renderConcurrency: 3,
 } as const;
 
+/** Offline measurement of derived pages: optional evidence, so every bound leaves pages as derived. */
+export const DERIVED_MEASUREMENT_LIMITS = {
+	/** Sidecar bytes written at most: they share the export's total byte budget with pages and media. */
+	maxBytes: 64 * 1024 * 1024,
+	/** Wall time for the whole stage. */
+	budgetMs: 60_000,
+	/** One page, all its documents. */
+	pageMs: 15_000,
+	concurrency: 3,
+} as const;
+
 /** HTTP work owns a separate window; browser admission never gates it. */
 export const HTTP_FALLBACK_BUDGET_MS = 600_000;
 
