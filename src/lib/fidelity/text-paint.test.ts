@@ -231,7 +231,7 @@ describe.skipIf( skipped )( 'rendered text range visibility', () => {
 
 	// The character count cannot see two boxes collapse into one line; the place
 	// of the text and the pixels can (#2545).
-	it.for( [ [ 'small', '.contact small{font-size:13px}' ], [ 'span', '' ] ] )( 'still reports a label and an address that ran together, address in <%s>', async ( [ tag, css ], { newPage } ) => {
+	it.for( [ [ 'small', '.contact small{font-size:13px}' ], [ 'span', '' ] ] as const )( 'still reports a label and an address that ran together, address in <%s>', { timeout: 30_000 }, async ( [ tag, css ], { newPage } ) => {
 		const page = await newPage( { viewport: { width: 390, height: 300 } } );
 		const contact = ( inner: string ) => `<style>body{margin:0;font:16px/24px Arial}.contact{display:grid;grid-template-columns:150px 1fr}${ css }</style>
 			<p>Contact us</p><a class="contact" href="#">${ inner }</a>`;
@@ -244,7 +244,7 @@ describe.skipIf( skipped )( 'rendered text range visibility', () => {
 		const copyPng = await page.screenshot( { fullPage: true } );
 		expect( await attributedPixelRegionFailures( page, sourcePng, copyPng ) ).not.toEqual( [] );
 		if ( tag === 'small' ) expect( checkLayoutGeometry( source, copy ).failures?.join() ).toContain( 'text position differs for 1 matched text run(s): "hello@example.com"' );
-	}, 30_000 );
+	} );
 
 	it( 'excludes text whose glyphs are filled with nothing, and keeps glyphs painted another way', async ({ newPage }) => {
 		const page = await newPage();
