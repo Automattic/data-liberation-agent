@@ -1723,10 +1723,37 @@ describe( 'exportWebsiteCapture', () => {
 		expect( $( 'iframe' ).attr( 'data-blocks-engine-node-id' ) ).toBe( 'n7' );
 		// The authored box wins over the one viewport's attested pixel size.
 		expect( $( 'iframe' ).attr( 'style' ) ).toBe( 'width:100%;height:auto;aspect-ratio:16 / 9' );
-		expect( $( 'iframe' ).attr( 'frameborder' ) ).toBeUndefined();
+		expect( $( 'iframe' ).attr( 'frameborder' ) ).toBe( '0' );
 		expect( $( 'iframe' ).attr( 'onclick' ) ).toBeUndefined();
 		expect( $( 'iframe' ).attr( 'srcdoc' ) ).toBeUndefined();
 		expect( $.html() ).not.toContain( 'data-blocks-engine-capture-visual-iframe-' );
+	} );
+
+	it( 'keeps a visual iframe frameborder only when it is a plain 0 or 1', () => {
+		const cases = [
+			{ name: 'zero', authored: ' frameborder="0"', expected: '0' },
+			{ name: 'one', authored: ' frameborder="1"', expected: '1' },
+			{ name: 'absent', authored: '', expected: undefined },
+			{ name: 'empty', authored: ' frameborder=""', expected: undefined },
+			{ name: 'keyword', authored: ' frameborder="no"', expected: undefined },
+			{ name: 'other number', authored: ' frameborder="10"', expected: undefined },
+			{ name: 'unit', authored: ' frameborder="0px"', expected: undefined },
+		];
+		const frames = cases.map( ( { name, authored } ) =>
+			`<iframe title="${ name }" src="https://video.example/embed"${ authored } data-blocks-engine-capture-visual-iframe-src="https://video.example/embed" data-blocks-engine-capture-visual-iframe-width="640" data-blocks-engine-capture-visual-iframe-height="360"></iframe>`
+		).join( '' );
+		const source = `<html><body><main>${ frames }<iframe title="unattested" src="https://hidden.example/embed" frameborder="0"></iframe></main></body></html>`;
+		const expected = cases.map( ( { name, expected } ) => [ name, expected ] );
+		// Phone documents are frozen before export, so both serializations must agree.
+		for ( const html of [ source, sanitizeFrozenHtml( source ) ] ) {
+			const capture = exportFixture( { directories: [ 'html', 'screenshots' ] } );
+			const outputDir = capture.build();
+			capture.file( join( 'html', 'homepage.html' ), html );
+			capture.manifest( { version: 1, entries: { 'https://example.com/': { slug: 'homepage', html: 'html/homepage.html' } } } );
+			exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'generic', summary: {}, failures: [] } );
+			const $ = cheerio.load( readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' ) );
+			expect( $( 'iframe' ).toArray().map( frame => [ $( frame ).attr( 'title' ), $( frame ).attr( 'frameborder' ) ] ) ).toEqual( expected );
+		}
 	} );
 
 	it( 'keeps a percentage-width embed fitting viewports narrower than the one it was measured in', async () => {

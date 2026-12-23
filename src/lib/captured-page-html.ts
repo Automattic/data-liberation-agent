@@ -4,7 +4,7 @@ import { ownDocument } from './parsed-documents.js';
 import { MAX_SOURCE_EVIDENCE_SCRIPTS, renderSourceData, sourceEvidenceScript, type SourceDataScript } from './source-data.js';
 import { isSourcePromotion } from './source-cleanup.js';
 import { portableFormAction } from './url/form-action.js';
-import { portableVisualIframeWidth } from './visual-iframe-geometry.js';
+import { portableVisualIframeFrameborder, portableVisualIframeWidth } from './visual-iframe-geometry.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
 import type { PaintedNodes } from './painted-box-evidence.js';
 import type { AnyNode } from 'domhandler';
@@ -319,11 +319,13 @@ export function safeCapturedPageHtml( html: string, embeddedSources: ReadonlySet
 			return;
 		}
 
+		const frameborder = portableVisualIframeFrameborder( node.attr( 'frameborder' ) );
 		for ( const attribute of Object.keys( 'attribs' in element ? element.attribs : {} ) ) {
 			if ( ! VISUAL_IFRAME_ATTRIBUTES.has( attribute.toLowerCase() ) ) {
 				node.removeAttr( attribute );
 			}
 		}
+		if ( frameborder !== undefined ) node.attr( 'frameborder', frameborder );
 		node.attr( 'src', source );
 		node.attr( 'width', portableVisualIframeWidth( node.attr( 'width' ), width ) );
 		node.attr( 'height', height );
