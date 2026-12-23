@@ -140,27 +140,39 @@ async function admitLinkCandidates( run: CaptureRun, pool: RoutePool, candidates
 	}
 }
 
+/** A context that requests source documents as the capture's own browser does, without rendering them. */
+export async function createLinkProbeContext( run: CaptureRun ): Promise< BrowserContext > {
+	const { source } = run.config;
+	const { entryUrl } = run.inventory;
+	const browser = run.browser.current;
+	const context = await createSourceContext( browser, await sourceContextOptions( browser, entryUrl, { publicUrlsOnly: source.publicUrlsOnly, governors: source.governors } ), { governors: source.governors, sourceUrl: entryUrl, sourceTelemetry: source.sourceTelemetry } );
+	attributeSourceDocuments( context, 'link-probe' );
+	return context;
+}
+
+/** One document's status and redirect outcome, each request bounded. */
+export function inspectLink( run: CaptureRun, context: BrowserContext, url: string ): ReturnType< typeof inspectSourceDocument > {
+	const { source } = run.config;
+	return inspectSourceDocument(url, async (current, timeout) => {
+		const response = await getSourceResponse(context, current, {maxRedirects: 0, maxRetries: 0, timeout: Math.min(SOURCE_LINK_PROBE_REQUEST_MS, timeout)});
+		try { return {url: current, status: response.status(), headers: response.headers(), body: await response.text()}; }
+		finally { await response.dispose(); }
+	}, source.publicUrlsOnly, SOURCE_NAVIGATION_LIMITS.timeoutMs, source.routeScope);
+}
+
 /** Without a frontier, record which links are absent (404/410) or external so export can name them. */
 async function inspectLinkCandidates( run: CaptureRun, candidates: Set< string > ): Promise< void > {
-	const { source } = run.config;
 	const { manifest } = run.artifacts;
-	const { entryUrl } = run.inventory;
 	let context: BrowserContext | undefined;
 	try {
-		const browser = run.browser.current;
-		context = await createSourceContext( browser, await sourceContextOptions( browser, entryUrl, { publicUrlsOnly: source.publicUrlsOnly, governors: source.governors } ), { governors: source.governors, sourceUrl: entryUrl, sourceTelemetry: source.sourceTelemetry } );
-		attributeSourceDocuments( context, 'link-probe' );
+		context = await createLinkProbeContext( run );
 		// Inspecting an action URL performs the action; export names it instead.
 		for ( const url of [ ...candidates ].filter( url => ! stateChangingAction( url ) ).slice(0, 32) ) {
 			try {
 				// A plain rerun must not trust a prior probe when the source changed.
 				const prior = manifest.getEntry( url );
 				if ( prior ) await manifest.updateEntry( url, { ...prior, externalRedirect: undefined, sourceAbsentStatus: undefined } );
-				const inspected = await inspectSourceDocument(url, async (current, timeout) => {
-					const response = await getSourceResponse(context!, current, {maxRedirects: 0, maxRetries: 0, timeout: Math.min(SOURCE_LINK_PROBE_REQUEST_MS, timeout)});
-					try { return {url: current, status: response.status(), headers: response.headers(), body: await response.text()}; }
-					finally { await response.dispose(); }
-				}, source.publicUrlsOnly, SOURCE_NAVIGATION_LIMITS.timeoutMs, source.routeScope);
+				const inspected = await inspectLink( run, context, url );
 				if (inspected.status === 404 || inspected.status === 410) await manifest.updateEntry(url, {slug: prior?.slug ?? await manifest.claimSlug(slugify(url)), capturedAt: capturedAt(), sourceAbsentStatus: inspected.status});
 				else if (inspected.boundary) await manifest.updateEntry(url, {slug: prior?.slug ?? await manifest.claimSlug(slugify(url)), capturedAt: capturedAt(), externalRedirect: true});
 			} catch {

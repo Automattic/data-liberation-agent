@@ -65,7 +65,7 @@ export interface CaptureManifestEntry {
 	/** Bounded source inspection of a linked route absent from the capture schedule. */
 	externalRedirect?: boolean;
 	sourceOutcomes?: import('./source-navigation.js').ExternalBoundary[];
-	sourceAbsentStatus?: 404 | 410;
+	sourceAbsentStatus?: 401 | 403 | 404 | 410;
 	sections?: string;
 	interactions?: InteractionStatesReport;
 	scrollStates?: ScrollStatesReport;
