@@ -59,7 +59,7 @@ export interface ManifestEntry {
    * Evidence blocks a profile lost while its page was still saved (`unit: 'block'`
    * findings without the route URL); export reports them on the route.
    */
-  blockLosses?: Array<Omit<import('../capture-export-routes.js').RouteDiagnostic, 'url'> & { code: Registered<'native_timeline_unproven' | 'disclosure_unrestored' | 'interaction_unreplayable'>; unit: 'block'; profile: string }>;
+  blockLosses?: Array<Omit<import('../capture-export-routes.js').RouteDiagnostic, 'url'> & { code: Registered<'native_timeline_unproven' | 'disclosure_unrestored' | 'interaction_unreplayable' | 'source_hosted_content_frame'>; unit: 'block' | 'page'; profile: string }>;
   /**
    * Outcome of learning the source's sizing across viewport widths: how much
    * runtime-frozen geometry became fluid CSS, and what stayed frozen.
@@ -104,8 +104,12 @@ export interface ManifestEntry {
   /** Proven off-origin initial-document redirect. Destination path/query are not stored. */
   externalRedirect?: boolean;
   sourceOutcomes?: import('../source-navigation.js').ExternalBoundary[];
-  /** Proven absent response before browser capture: an unscheduled same-origin page link, or a route template grouping fetched (#2531). */
-  sourceAbsentStatus?: 404 | 410;
+  /**
+   * The source has no page here for this client: a 404/410 proven before browser
+   * capture (an unscheduled same-origin page link, or a route template grouping
+   * fetched, #2531), or a 401/403 only this route answers (forbidden-routes.ts).
+   */
+  sourceAbsentStatus?: 401 | 403 | 404 | 410;
   /** Populated by site-analysis; may be absent */
   metadata?: {
     title?: string;

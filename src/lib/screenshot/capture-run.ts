@@ -68,6 +68,8 @@ export interface CaptureTally {
 	// Routes, not failure records: failures.json keeps one record per
 	// viewport × stage × attempt, the summary counts each failed URL once.
 	failedRoutes: Set< string >;
+	// Failed routes the source only answered 401/403, until forbidden-routes.ts settles them.
+	forbiddenRoutes: Map< string, 401 | 403 >;
 	reusedRoutes: Set< string >;
 	// Asked once, at admission: a deferred route never starts in this pass.
 	deferredRoutes: Set< string >;
@@ -155,12 +157,12 @@ export async function openCaptureRun( config: ScreenshotPhaseConfig, profiles: S
 	reserveInPlaceViewRoutes( inventory.urls );
 	return {
 		config, startTime, profiles, inventory, lifecycle, browser, admission, referenceRoutes, artifacts,
-		queue: new RouteQueue( inventory.urls, inventory.frontier, source.routeScope ),
+		queue: new RouteQueue( inventory.urls, inventory.frontier, source.routeScope, inventory.spellings ),
 		evidence: {
 			fluidMemo: new Map(), classBreakpoints: new Set(), classMemo: new Map(), absentDocumentProbes: new AbsentDocumentProbes(),
 			rootClassEvidence: new RootClassEvidence(), routeMotion: new RouteMotionEvidence(), serverLinks: new Map(), probeOverruns: new Map(),
 		},
-		tally: { captured: 0, skipped: 0, completed: 0, failedRoutes: new Set(), reusedRoutes: new Set(), deferredRoutes: new Set(), absentRoutes: new Set() },
+		tally: { captured: 0, skipped: 0, completed: 0, failedRoutes: new Set(), forbiddenRoutes: new Map(), reusedRoutes: new Set(), deferredRoutes: new Set(), absentRoutes: new Set() },
 		entryLinks: new EntryRenderedLinks(),
 		documentAliases: { proofs: new Map(), notified: new Set() },
 	};

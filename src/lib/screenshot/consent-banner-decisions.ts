@@ -67,9 +67,15 @@ export function chooseConsentControls( elements: readonly ConsentElementFacts[],
 	// Several consent controls can match (`Allow selection`, `Accept all`): an
 	// explicit accept outranks a softer allow/ok, and accepting all outranks a subset.
 	const acceptRank = ( index: number ) => ( /accept|agree|akkoord|zustimm/i.test( label( index ) ) ? 2 : 0 ) + ( /\ball\b/i.test( label( index ) ) ? 1 : 0 );
+	const unnamed = ( candidates: number[] ) => candidates.find( index => index !== reject && index !== policy
+		&& ! /close|dismiss|settings|preferences|manage/i.test( label( index ) ) );
 	const accept = controls.filter( index => index !== reject && index !== policy && /accept|agree|allow|\bok\b|akkoord|zustimm|verstanden/i.test( label( index ) ) )
 		.sort( ( a, b ) => acceptRank( b ) - acceptRank( a ) )[ 0 ]
-		?? controls.find( index => index !== reject && index !== policy && ! /close|dismiss|settings|preferences|manage/i.test( label( index ) ) )
+		?? unnamed( controls.filter( index => ! elements[ index ]!.anchor || elements[ index ]!.button ) )
+		// A widget can draw its action as a bare element with a click listener;
+		// it outranks a plain anchor, which may link to the page being read.
+		?? unnamed( indexes.filter( index => elements[ index ]!.clickable && elements[ index ]!.visible && /\p{L}{2}/u.test( label( index ) ) ) )
+		?? unnamed( controls )
 		?? ( controls.length === 0 ? links.find( index => index !== policy ) : undefined );
 	if ( accept === undefined || ! label( accept ) ) return undefined;
 	return { links, controls, ...( reject === undefined ? {} : { reject } ), ...( policy === undefined ? {} : { policy } ), accept };

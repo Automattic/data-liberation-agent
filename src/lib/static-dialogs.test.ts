@@ -137,6 +137,31 @@ describe( 'wireCapturedDialogs', () => {
 		} ] ) );
 		expect( $( '[data-blocks-engine-capture-dialog-trigger]' ).toArray().map( node => $( node ).attr( 'id' ) ) ).toEqual( [ '6' ] );
 	} );
+	// ~1 second: a "More" submenu whose closed state is authored CSS (#2545).
+	it( 'exports an adopted dropdown closed without its runtime, and still opens it with one', async ({ newPage }) => {
+		const portable = wireCapturedDialogs( `<html><head><style>.drop{visibility:hidden;position:absolute}.drop.shown{visibility:visible}</style></head><body>
+			<nav><div id="more" role="button" tabindex="0" aria-haspopup="menu">More</div><div id="drop" class="drop"></div></nav></body></html>`, [ {
+			...captured,
+			trigger: { ...captured.trigger, selector: '#more', id: 'more', tag: 'div', ariaHaspopup: 'menu', label: 'More' },
+			dialog: { ...captured.dialog!, selector: '#drop', id: 'drop', presentation: 'dropdown',
+				html: '<div id="drop" class="drop shown" style="inset: 30px auto auto 10px; display: block !important; visibility: visible !important;"><a href="/contact/">Contact</a></div>' },
+		} ] );
+		const panel = cheerio.load( portable )( '#drop' );
+		expect( panel.hasClass( 'shown' ) ).toBe( false );
+		expect( panel.attr( 'style' ) ).toBeUndefined();
+
+		const page = await newPage();
+		const link = page.locator( '#drop a' );
+		await page.setContent( portable.replace( /<script[\s\S]*?<\/script>/g, '' ) );
+		expect( await link.isVisible(), 'closed when scripts are inert' ).toBe( false );
+		await page.setContent( portable );
+		for ( let repeat = 0; repeat < 2; repeat++ ) {
+			expect( await link.isVisible() ).toBe( false );
+			await page.locator( '#more' ).click();
+			expect( await link.isVisible() ).toBe( true );
+			await page.keyboard.press( 'Escape' );
+		}
+	} );
 	// ~1 second: reduced mebenedetto.com /jujuy-2022/ dual-document tree.
 	it( 'restores duplicate source panel IDs inside synthesized responsive menus', async ({ newPage }) => {
 		const document = ( device: string ) => `<div class="${ device }"><header><nav>
@@ -903,6 +928,20 @@ describe( 'wireCapturedDialogs', () => {
 		expect( html ).toContain( 'role="option"' );
 		expect( html ).toContain( 'Canada +1' );
 		expect( html ).toContain( 'data-blocks-engine-capture-listbox-runtime' );
+	} );
+
+	it( 'keeps a combobox input a text field when wiring its listbox', () => {
+		const html = wireCapturedDialogs(
+			'<html><head></head><body><input id="country" type="text" role="combobox" aria-haspopup="listbox" aria-label="Country"></body></html>',
+			[ {
+				status: 'captured',
+				trigger: { selector: '#country', tag: 'input', ariaHaspopup: 'listbox', label: 'Country', dataBindings: {} },
+				dialog: { selector: '[role="listbox"]', tag: 'div', role: 'listbox', ariaModal: false, html: '<div role="listbox"><div role="option">Canada</div></div>', htmlBytes: 55, htmlTruncated: false },
+			} ]
+		);
+		const input = html.match( /<input[^>]*>/ )![ 0 ];
+		expect( input ).toContain( 'data-blocks-engine-capture-listbox-trigger' );
+		expect( input ).toContain( 'type="text"' );
 	} );
 } );
 

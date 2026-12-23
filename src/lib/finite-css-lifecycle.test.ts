@@ -4,7 +4,7 @@ import { devices, type Page } from 'playwright';
 import { expect } from 'vitest';
 import { it } from '../../test/browser.js';
 import * as cheerio from 'cheerio';
-import { observeViewportEntrances, stampViewportEntrances, collectViewportEntranceStartup, withViewportEntrances } from './viewport-entrances.js';
+import { observeViewportEntrances, stampViewportEntrances, collectViewportEntranceStartup, visitPendingCssEntrances, withViewportEntrances } from './viewport-entrances.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { observePage } from './fidelity/check.js';
 import { checkMotion } from './fidelity/rendered-contract-checks.js';
@@ -268,6 +268,26 @@ it( 'keeps cancelled source motion and unwitnessed pending lifecycles explicitly
 		expect(await page.locator('#entrance').getAttribute('data-blocks-engine-capture-viewport-entrance-loss')).toBe('Source CSS animation was cancelled before completion');
 	}
 },15_000 );
+
+it( 'exports an entrance beyond the side of the page as shown, and still reports one that is on the page', async ({ newPage }) => {
+	mkdirSync( '.tmp-test', { recursive: true } );
+	const directory = mkdtempSync( join( process.cwd(), '.tmp-test/finite-offside-' ) );
+	try {
+		// Clipped sideways, so no scroll brings `#entrance` (left of 1400px) into a
+		// 1000px page. `#stalled` is on the page, but its source never plays it.
+		const html = fixture( false ).replace( 'body{margin:0;width:980px}', 'body{margin:0;width:980px;overflow-x:clip}html{overflow-x:clip}' ).replace( 'left:740px', 'left:1400px' )
+			.replace( '<script>', '<section id="stalled" class="entrance" style="left:10px" data-state="pending">Stalled</section><script>' )
+			.replace( 'entries=>{for(const entry of entries){if(', "entries=>{for(const entry of entries){if(entry.target.id!=='stalled'&&" );
+		const source = await newPage( { viewport: { width: 1000, height: 700 } } ); await source.addInitScript( observeViewportEntrances );
+		await source.goto( `data:text/html,${ encodeURIComponent( html ) }` );
+		await visitPendingCssEntrances( source );
+		const portable = await exportSource( source, directory );
+		const page = await newPage( { viewport: { width: 1000, height: 700 } } );
+		const measured = await observePage( page, `data:text/html,${ encodeURIComponent( portable ) }`, 1000, 500, null, undefined, undefined, false, true );
+		expect( measured.entranceUnrevealed ).toEqual( [ 'stalled: CSS viewport lifecycle was not observed' ] );
+		expect( await page.locator( '#entrance' ).evaluate( element => [ getComputedStyle( element ).opacity, element.getAnimations().length ] ) ).toEqual( [ '1', 0 ] );
+	} finally { if ( ! process.env.DLA_KEEP_DEVICE_EVIDENCE ) rmSync( directory, { recursive: true, force: true } ); }
+}, 30_000 );
 
 it( 'exports an entrance the source cancelled before it started as its visible resting pose', async ({ newPage }) => {
 	mkdirSync( '.tmp-test', { recursive: true } );

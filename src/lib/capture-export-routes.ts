@@ -6,6 +6,8 @@ import { documentRequestUrl, normalizedUrl } from './url/route-key.js';
 import { isSecurityServiceRejection } from './screenshot/navigation-rejection.js';
 import { sameHttpSite } from './screenshot/same-origin.js';
 import type { CanonicalRouteAlias } from './route-aliases.js';
+import type { SiteRouteScope } from '../platform/types.js';
+import { scopedRouteKey } from './url/route-scope.js';
 import type { SourceDataScript } from './source-data.js';
 import { IntegrityError } from './failure-class.js';
 import type { DiagnosticCode, Registered } from './diagnostics/codes.js';
@@ -96,7 +98,7 @@ export interface RouteDiagnostic {
 	code: DiagnosticCode;
 	url: string;
 	reason: string;
-	unit?: 'route' | 'profile' | 'stylesheet' | 'block' | 'asset';
+	unit?: 'route' | 'profile' | 'page' | 'stylesheet' | 'block' | 'asset';
 	severity?: 'warning' | 'error';
 	/** The declared capture profile a `profile` finding is about. */
 	profile?: string;
@@ -217,7 +219,8 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 	/** Routes skipped before capture because their rel=canonical is another inventory route (#835). */
 	preCaptureAliases: ReadonlyArray< CanonicalRouteAlias > = [],
 	/** Adapter-declared asset-loader or bookkeeping attributes, not page content. */
-	nonContentAttributes: readonly string[] = []
+	nonContentAttributes: readonly string[] = [],
+	routeScope?: SiteRouteScope
 ): RouteStage<T> {
 	const normalizedSourceUrl = normalizedUrl( sourceUrl );
 	const requestedEntrypointCandidates = capturedEntries.filter( ( { url } ) => documentRequestUrl( url ) === documentRequestUrl( sourceUrl ) );
@@ -277,7 +280,8 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 	const pathKey = ( path: string ) => path.toLowerCase();
 	const reservedPaths = new Set( capturedEntries.map( ( entry ) => pathKey( naturalRoutePath( entry.url ) ) ) );
 	const entryForAddress = ( url: string ): T | undefined => {
-		const exact = capturedEntries.find( entry => documentRequestUrl( entry.url ) === documentRequestUrl( url ) );
+		const exact = capturedEntries.find( entry => documentRequestUrl( entry.url ) === documentRequestUrl( url ) )
+			?? capturedEntries.find( entry => scopedRouteKey( entry.url, routeScope ) === scopedRouteKey( url, routeScope ) );
 		if (exact) return exact;
 		const candidates = capturedEntries.filter( entry => normalizedUrl( entry.url ) === normalizedUrl( url ) );
 		return candidates.length === 1 ? candidates[ 0 ] : undefined;

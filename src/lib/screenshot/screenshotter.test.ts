@@ -87,7 +87,7 @@ function makeGoodPage(gotoStatus: number | ((url: string) => number) = 200) {
     close: vi.fn().mockResolvedValue(undefined),
     route: vi.fn().mockResolvedValue(undefined),
     unroute: vi.fn().mockResolvedValue(undefined),
-    mainFrame: vi.fn().mockReturnValue({}),
+    mainFrame: vi.fn().mockReturnValue({ childFrames: () => [] }),
     frames: vi.fn().mockReturnValue([]),
     context: vi.fn().mockReturnValue({ addInitScript: vi.fn().mockResolvedValue(undefined), newCDPSession: vi.fn().mockResolvedValue({
       on: vi.fn(),

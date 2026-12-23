@@ -29,6 +29,7 @@ it( 'records a fluid-learning exception as a diagnostic and keeps the frozen rou
 		expect( existsSync( join( outputDir, 'screenshots', 'failures.json' ) ) ).toBe( false );
 		const entry = JSON.parse( readFileSync( result.manifestPath, 'utf8' ) ).entries[ url ];
 		expect( readFileSync( join( outputDir, entry.html ), 'utf8' ) ).toContain( 'Frozen' );
+		expect( entry.profiles.desktop.diagnostics ).toContainEqual( expect.objectContaining( { code: 'fluid_geometry_unproven' } ) );
 		expect( entry.fluid ).toMatchObject( { applied: 0, diagnostic: expect.stringContaining( 'fluid learning failed' ) } );
 	} finally {
 		await new Promise( resolve => server.close( resolve ) );

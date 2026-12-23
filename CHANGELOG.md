@@ -15,6 +15,53 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.54.3] - 2026-12-23
+
+### Fixed
+- record a linked route only the source forbids as absent, not failed
+- request the URL spelling the source published, not the + identity key
+
+## [0.54.2] - 2026-12-23
+
+### Fixed
+- back off a route's repeated connection resets
+
+## [0.54.1] - 2026-12-23
+
+### Changed
+- Read a consent action drawn as a bare clickable element
+
+### Fixed
+- retry lost and stale width samples, and report what stays unproven
+
+## [0.54.0] - 2026-12-23
+
+### Added
+- report pages whose main content is a source-hosted frame
+
+### Changed
+- Keep a size only the phone capture learned when documents merge
+
+### Fixed
+- keep the finished pose of script entrances that ran during the scroll sweep
+- export entrances beyond the side of the page as shown
+
+## [0.53.15] - 2026-12-23
+
+### Fixed
+- capture Canva Code codelet content instead of a live iframe
+
+## [0.53.14] - 2026-12-23
+
+### Fixed
+- treat a dialog that hides the page as modal
+- ship only the component around a device-only container twice
+
+## [0.53.13] - 2026-12-23
+
+### Changed
+- Follow a script-sized width where it stops filling its container
+
 ## [0.53.12] - 2026-12-23
 
 ### Fixed

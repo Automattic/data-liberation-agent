@@ -8,6 +8,7 @@ import postcss from 'postcss';
 import selectorParser from 'postcss-selector-parser';
 import type { AnyNode, Element } from 'domhandler';
 import { escapeHtmlAttr } from './html-escape.js';
+import { renditionDensity } from './srcset.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
 import { RUNTIME_STATE_CLASSES } from './screenshot/initial-document.js';
 import { positionalSelectorPath } from './positional-selector.js';
@@ -28,6 +29,7 @@ import {
 	isStableIdentityId,
 	isUnstableResponsiveId,
 	learnedTransformSelectors,
+	phoneLearnedRules,
 	mergeViewportLineBreaks,
 	placeholderLinkSide,
 	reconcileTruncatedText,
@@ -508,7 +510,7 @@ export function identitySubsetMerge(
 	const { classAliases, retainedClassTokens, desktopClassAliases } = aliases;
 	const projection = identityProjection( { indexed, shared, switchWidth, deviceKey, defaultKey, learnedTransforms, aliases, styles: { desktop: desktopHtml, mobile: mobileHtml } } );
 	const { pairChildren, projectPair, state } = projection;
-	const { divergedRoots, deviceInlineRestores, desktopRules, mobileRules } = state;
+	const { divergedRoots, deviceInlineRestores, desktopRules, mobileRules, learnedPhoneRules } = state;
 	islands.unplacedIn.forEach( id => divergedRoots.add( id ) );
 	// Chrome no identified component encloses (a builder's navbar) pairs from
 	// <body> down, like the content of a shared component. Device documents
@@ -531,7 +533,8 @@ export function identitySubsetMerge(
 		( desktopRules.length > 0
 			? `@media(min-width:${ switchWidth + 1 }px){${ desktopRules.join( '' ) }}`
 			: '' ) +
-		( mobileRules.length > 0 ? `@media(max-width:${ switchWidth }px){${ mobileRules.join( '' ) }}` : '' );
+		( mobileRules.length > 0 ? `@media(max-width:${ switchWidth }px){${ mobileRules.join( '' ) }}` : '' ) +
+		learnedPhoneRules.join( '' );
 	return {
 		body: $d( 'body' ).html() ?? desktopBody,
 		matchedNodes: sharedIdCount,
@@ -930,6 +933,7 @@ interface IdentityProjectionState {
 	deviceInlineRestores: Array< () => void >;
 	desktopRules: string[];
 	mobileRules: string[];
+	learnedPhoneRules: string[];
 	incompatibleEntrance: boolean;
 	projectedElements: number;
 	anonymousMobileOnly: number;
@@ -978,7 +982,7 @@ function identityProjection( options: IdentityProjectionOptions ) {
 		}
 	}
 	const state: IdentityProjectionState = {
-		divergedRoots, reparented, deviceInlineRestores: [], desktopRules: [], mobileRules: [],
+		divergedRoots, reparented, deviceInlineRestores: [], desktopRules: [], mobileRules: [], learnedPhoneRules: [],
 		incompatibleEntrance: false, projectedElements: 0, anonymousMobileOnly: 0, hiddenDesktopOnly: 0,
 	};
 	const projectPair = identityPairProjector( options, state, ( d, m, path ) => pairChildren( d, m, path ) );
@@ -997,11 +1001,31 @@ function isPlainImage( node: cheerio.Cheerio< Element > ): boolean {
 		Boolean( ( node.attr( 'srcset' ) ?? node.attr( 'src' ) ?? '' ).trim() );
 }
 
+/** Whether inline sizing, not the file's own pixels, gives an image its box. */
+function hasInlineBox( node: cheerio.Cheerio< Element > ): boolean {
+	const sized = new Set( inlineDeclarations( node.attr( 'style' ) ?? '' ).map( ( declaration ) => declaration.split( ':' )[ 0 ]!.trim().toLowerCase() ) );
+	return sized.has( 'width' ) && sized.has( 'height' );
+}
+
+/**
+ * The `srcset` that serves both devices' files of one image: each device
+ * requested the same crop for its own pixel ratio. Undefined when the files are
+ * not density renditions of each other, when either image already declares
+ * candidates, or when its box depends on the file.
+ */
+function densitySrcset( d: cheerio.Cheerio< Element >, m: cheerio.Cheerio< Element > ): string | undefined {
+	if ( d.attr( 'srcset' ) || m.attr( 'srcset' ) || ! hasInlineBox( d ) || ! hasInlineBox( m ) ) return undefined;
+	const base = d.attr( 'src' )!.trim(), denser = m.attr( 'src' )!.trim();
+	const density = renditionDensity( base, denser );
+	return density ? `${ base } 1x, ${ denser } ${ density }x` : undefined;
+}
+
 function identityPairProjector( options: IdentityProjectionOptions, state: IdentityProjectionState, pairChildren: IdentityWalk ): IdentityWalk {
 	const { indexed, switchWidth, deviceKey, defaultKey, learnedTransforms, aliases } = options;
 	const { identityOf, isIdentityId, desktop: { $: $d } } = indexed;
 	const { classAliases, desktopClassTokens, retainedClassTokens, desktopClassAliases, desktopStyledClasses } = aliases;
-	const { divergedRoots, deviceInlineRestores, desktopRules, mobileRules } = state;
+	const { divergedRoots, deviceInlineRestores, desktopRules, mobileRules, learnedPhoneRules } = state;
+	const phoneLearned = phoneLearnedRules( options.styles.desktop, options.styles.mobile, switchWidth );
 	// Hook names derive from where an element sits below its nearest shared
 	// component, never from document order, so chrome repeated on every route
 	// serializes identically and stays recognizable as shared downstream.
@@ -1046,6 +1070,12 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 				if ( sizes && m.attr( 'srcset' ) ) source.attr( 'sizes', sizes );
 				d.wrap( '<picture></picture>' ).before( source );
 				artDirected = true;
+			} else if ( deviceKey && isPlainImage( d ) && isPlainImage( m ) && densitySrcset( d, m ) ) {
+				// Two devices of different pixel density rendered one image in one
+				// box: `srcset` lets each pick its file. Splitting the component
+				// would ship its fields and text once per device.
+				d.attr( 'srcset', densitySrcset( d, m )! );
+				artDirected = true;
 			} else {
 				divergedRoots.add( path.split( '/' )[ 0 ] as string );
 				return;
@@ -1073,13 +1103,14 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 			const projectedMobileStyle = hasLearnedTransform( learnedTransforms, desktopSegment )
 				? withoutTransform( mobileStyle )
 				: mobileStyle;
+			const learnedRules = phoneLearned( d, m );
 			const id = d.attr( 'id' );
 			let selector: string;
 			if ( id && isIdentityId( id ) ) selector = `#${ id }`;
 			else {
 				// Equal hooks must project equal rules, independent of document order.
 				const hook = `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }${ createHash( 'sha256' )
-					.update( JSON.stringify( [ switchWidth, desktopStyle, projectedMobileStyle ] ) )
+					.update( JSON.stringify( [ switchWidth, desktopStyle, projectedMobileStyle, ...( learnedRules( '' ) ? [ learnedRules( '' ) ] : [] ) ] ) )
 					.digest( 'hex' )
 					.slice( 0, 12 ) }`;
 				d.addClass( hook );
@@ -1102,6 +1133,8 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 			}
 			const mobileRule = importantRule( selector, projectedMobileStyle );
 			if ( mobileRule ) mobileRules.push( mobileRule );
+			const learnedRule = learnedRules( selector );
+			if ( learnedRule ) learnedPhoneRules.push( learnedRule );
 			projected = true;
 		}
 		const desktopClasses = ( d.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean );
@@ -1507,6 +1540,7 @@ function equivalentInlineProjection(
 ): EquivalentInlineProjection | undefined {
 	const desktopBody = responsiveBodyContent( desktopHtml );
 	const learnedTransforms = learnedTransformSelectors( desktopHtml );
+	const phoneLearned = phoneLearnedRules( desktopHtml, mobileHtml, switchWidth );
 	const mobileBody = responsiveBodyContent( mobileHtml );
 	if ( desktopBody === undefined || mobileBody === undefined ) return undefined;
 	const $d = cheerio.load( `<body>${ desktopBody }</body>` );
@@ -1547,6 +1581,7 @@ function equivalentInlineProjection(
 	}
 	const desktopRules: string[] = [];
 	const mobileRules: string[] = [];
+	const learnedPhoneRules: string[] = [];
 	let projectedElements = 0;
 	let aligned = true;
 	const visibleChildren = ( $: cheerio.CheerioAPI, element: Element ): Element[] =>
@@ -1578,13 +1613,14 @@ function equivalentInlineProjection(
 			const projectedMobileStyle = hasLearnedTransform( learnedTransforms, desktopSegment )
 				? withoutTransform( mobileStyle )
 				: mobileStyle;
+			const learnedRules = phoneLearned( d, m );
 			const id = d.attr( 'id' );
 			let selector: string;
 			if ( id && isStableIdentityId( id ) && idCounts.get( id ) === 1 ) selector = `#${ id }`;
 			else {
 				// Equal hooks must project equal rules, independent of document order.
 				const hook = `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }${ createHash( 'sha256' )
-					.update( JSON.stringify( [ switchWidth, desktopStyle, projectedMobileStyle ] ) )
+					.update( JSON.stringify( [ switchWidth, desktopStyle, projectedMobileStyle, ...( learnedRules( '' ) ? [ learnedRules( '' ) ] : [] ) ] ) )
 					.digest( 'hex' )
 					.slice( 0, 12 ) }`;
 				d.addClass( hook );
@@ -1604,6 +1640,8 @@ function equivalentInlineProjection(
 			}
 			const mobileRule = importantRule( selector, projectedMobileStyle );
 			if ( mobileRule ) mobileRules.push( mobileRule );
+			const learnedRule = learnedRules( selector );
+			if ( learnedRule ) learnedPhoneRules.push( learnedRule );
 			projected = true;
 		}
 		if ( projected ) projectedElements++;
@@ -1653,7 +1691,8 @@ function equivalentInlineProjection(
 		( desktopRules.length > 0
 			? `@media(min-width:${ switchWidth + 1 }px){${ desktopRules.join( '' ) }}`
 			: '' ) +
-		( mobileRules.length > 0 ? `@media(max-width:${ switchWidth }px){${ mobileRules.join( '' ) }}` : '' );
+		( mobileRules.length > 0 ? `@media(max-width:${ switchWidth }px){${ mobileRules.join( '' ) }}` : '' ) +
+		learnedPhoneRules.join( '' );
 	return {
 		body: $d( 'body' ).html() ?? desktopBody,
 		css,

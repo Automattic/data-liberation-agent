@@ -101,7 +101,7 @@ function onKey(event){if(event.key==='Escape'){var open=Array.prototype.slice.ca
 function ready(){document.addEventListener('click',onClick);document.addEventListener('keydown',onKey);window.addEventListener('resize',function(){triggers().forEach(apply);});triggers().forEach(apply);}
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();
 })();`;
-const LISTBOX_RUNTIME = `(function(){function all(selector,root){return Array.prototype.slice.call((root||document).querySelectorAll(selector));}function panel(trigger){var key=trigger.getAttribute('data-blocks-engine-capture-listbox-trigger');return key===null?null:document.querySelector('[data-blocks-engine-capture-listbox-panel="'+key+'"]');}function options(surface){return surface?all('[role="option"]',surface):[];}function close(trigger){var surface=panel(trigger);if(!surface)return;surface.hidden=true;trigger.setAttribute('aria-expanded','false');}function open(trigger){var surface=panel(trigger);if(!surface)return;surface.hidden=false;trigger.setAttribute('aria-expanded','true');}function select(trigger,option){var surface=panel(trigger);if(!surface)return;options(surface).forEach(function(item){item.setAttribute('aria-selected',item===option?'true':'false');});var label=option.getAttribute('aria-label')||option.textContent||'';trigger.textContent=label.trim();if(option.id)trigger.setAttribute('aria-activedescendant',option.id);close(trigger);trigger.focus();}function move(trigger,option,delta){var surface=panel(trigger),items=options(surface);if(!surface||!items.length)return;var index=items.indexOf(option);var next=items[Math.max(0,Math.min(items.length-1,index+delta))]||items[0];items.forEach(function(item){item.tabIndex=item===next?0:-1;});next.focus();}function ready(){all('[data-blocks-engine-capture-listbox-trigger]').forEach(function(trigger){var surface=panel(trigger);if(!surface)return;trigger.setAttribute('type','button');options(surface).forEach(function(option){option.tabIndex=-1;option.addEventListener('click',function(){select(trigger,option);});option.addEventListener('keydown',function(event){if(event.key==='Escape'){event.preventDefault();close(trigger);trigger.focus();}else if(event.key==='ArrowDown'){event.preventDefault();move(trigger,option,1);}else if(event.key==='ArrowUp'){event.preventDefault();move(trigger,option,-1);}else if(event.key==='Enter'||event.key===' '){event.preventDefault();select(trigger,option);}});});trigger.addEventListener('click',function(){if(trigger.getAttribute('aria-expanded')==='true')close(trigger);else open(trigger);});trigger.addEventListener('keydown',function(event){if(event.key==='Escape'){if(trigger.getAttribute('aria-expanded')==='true'){event.preventDefault();close(trigger);}return;}if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();open(trigger);move(trigger,options(panel(trigger))[0],event.key==='ArrowDown'?1:-1);}else if(event.key==='Enter'||event.key===' '){event.preventDefault();if(trigger.getAttribute('aria-expanded')!=='true')open(trigger);}});});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();`;
+const LISTBOX_RUNTIME = `(function(){function field(trigger){return trigger.tagName==='INPUT';}function all(selector,root){return Array.prototype.slice.call((root||document).querySelectorAll(selector));}function panel(trigger){var key=trigger.getAttribute('data-blocks-engine-capture-listbox-trigger');return key===null?null:document.querySelector('[data-blocks-engine-capture-listbox-panel="'+key+'"]');}function options(surface){return surface?all('[role="option"]',surface):[];}function close(trigger){var surface=panel(trigger);if(!surface)return;surface.hidden=true;trigger.setAttribute('aria-expanded','false');}function open(trigger){var surface=panel(trigger);if(!surface)return;surface.hidden=false;trigger.setAttribute('aria-expanded','true');}function select(trigger,option){var surface=panel(trigger);if(!surface)return;options(surface).forEach(function(item){item.setAttribute('aria-selected',item===option?'true':'false');});var label=(option.getAttribute('aria-label')||option.textContent||'').trim();if(field(trigger))trigger.value=label;else trigger.textContent=label;if(option.id)trigger.setAttribute('aria-activedescendant',option.id);close(trigger);trigger.focus();}function move(trigger,option,delta){var surface=panel(trigger),items=options(surface);if(!surface||!items.length)return;var index=items.indexOf(option);var next=items[Math.max(0,Math.min(items.length-1,index+delta))]||items[0];items.forEach(function(item){item.tabIndex=item===next?0:-1;});next.focus();}function ready(){all('[data-blocks-engine-capture-listbox-trigger]').forEach(function(trigger){var surface=panel(trigger);if(!surface)return;if(!field(trigger))trigger.setAttribute('type','button');options(surface).forEach(function(option){option.tabIndex=-1;option.addEventListener('click',function(){select(trigger,option);});option.addEventListener('keydown',function(event){if(event.key==='Escape'){event.preventDefault();close(trigger);trigger.focus();}else if(event.key==='ArrowDown'){event.preventDefault();move(trigger,option,1);}else if(event.key==='ArrowUp'){event.preventDefault();move(trigger,option,-1);}else if(event.key==='Enter'||event.key===' '){event.preventDefault();select(trigger,option);}});});trigger.addEventListener('click',function(){if(trigger.getAttribute('aria-expanded')==='true')close(trigger);else open(trigger);});trigger.addEventListener('keydown',function(event){if(event.key==='Escape'){if(trigger.getAttribute('aria-expanded')==='true'){event.preventDefault();close(trigger);}return;}if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();open(trigger);move(trigger,options(panel(trigger))[0],event.key==='ArrowDown'?1:-1);}else if(event.key==='Enter'||(event.key===' '&&!field(trigger))){event.preventDefault();if(trigger.getAttribute('aria-expanded')!=='true')open(trigger);}});});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();`;
 
 const CHOICE_GROUP_RUNTIME = `(function(){var configs=__DLA_CHOICE_CONFIG__;function configFor(group){return configs[group.getAttribute('data-blocks-engine-capture-choice-group')]||null;}function replay(group,index){var config=configFor(group),html=config&&config.transitions[String(index)];if(!html)return;var holder=document.createElement('div');holder.innerHTML=html;var replacement=holder.firstElementChild;if(!replacement)return;var key=group.getAttribute('data-blocks-engine-capture-choice-group');replacement.setAttribute('data-blocks-engine-capture-choice-group',key);group.replaceWith(replacement);var next=replacement.querySelector('[data-blocks-engine-capture-choice-index="'+index+'"]');if(next&&typeof next.focus==='function')next.focus();}function activate(event){var target=event.target;if(!(target instanceof Element))return;var choice=target.closest('[data-blocks-engine-capture-choice-index]');var group=choice&&choice.closest('[data-blocks-engine-capture-choice-group]');if(!choice||!group)return;var index=choice.getAttribute('data-blocks-engine-capture-choice-index');if(index===null)return;if(event.type==='keydown'){if(event.key!=='Enter'&&event.key!==' ')return;event.preventDefault();}replay(group,index);}function ready(){document.addEventListener('click',activate);document.addEventListener('keydown',activate);}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();`;
 
@@ -393,7 +393,10 @@ export function wireCapturedDialogs(
 				const key = String( listboxes++ );
 				const panel = $( '<div hidden></div>' );
 				panel.attr( 'data-blocks-engine-capture-listbox-panel', key ).html( state.dialog!.html );
-				trigger.attr( 'data-blocks-engine-capture-listbox-trigger', key ).attr( 'type', 'button' ).after( panel );
+				trigger.attr( 'data-blocks-engine-capture-listbox-trigger', key ).after( panel );
+				// A combobox input stays the field the source rendered: `type=button`
+				// would replace the control the visitor types into.
+				if ( ! trigger.is( 'input' ) ) trigger.attr( 'type', 'button' );
 				trigger.attr( 'aria-expanded', 'false' );
 				return;
 			}
@@ -478,18 +481,30 @@ export function wireCapturedDialogs(
 				// The open snapshot loses the menu's aria-hidden CSS hook. Restore
 				// its closed state even when no child item opened a dialog.
 				const closedMenu = state.dialog?.role === 'menu' && state.dialog.restingConcealed && restingPanel.attr( 'aria-hidden' ) === 'true';
-				if ( reusePanel ) panel.attr( 'data-blocks-engine-capture-existing-panel', JSON.stringify( {
-					resting: {
+				if ( reusePanel ) {
+					const resting = {
 						style: closedMenu ? 'display:none!important' : restingPanel.attr( 'style' ) ?? null,
 						class: `${ restingPanel.attr( 'class' ) ?? '' }${ dropdown ? ' data-blocks-engine-capture-dropdown' : '' }`.trim(),
 						hidden: closedMenu || restingPanel.attr( 'hidden' ) !== undefined,
 						...( state.dialog?.restingInline && !dropdown ? { html: restingPanel.html() ?? '' } : {} ),
-					},
-					opened: {
-						style: panel.attr( 'style' ) ?? null,
-						class: `${ panel.attr( 'class' ) ?? '' }${ dropdown ? ' data-blocks-engine-capture-dropdown' : '' }`.trim(),
-					},
-				} ) );
+					};
+					panel.attr( 'data-blocks-engine-capture-existing-panel', JSON.stringify( {
+						resting,
+						opened: {
+							style: panel.attr( 'style' ) ?? null,
+							class: `${ panel.attr( 'class' ) ?? '' }${ dropdown ? ' data-blocks-engine-capture-dropdown' : '' }`.trim(),
+						},
+					} ) );
+					// The panel keeps its opened content, but its root presentation is
+					// the resting one: a consumer that never runs the portable runtime
+					// must not show the menu open. Opening replays the snapshot above.
+					// The marker leaves the panel to authored CSS; without it, the
+					// disclosure stylesheet forces the first child visible.
+					panel.attr( 'class', `${ resting.class }${ sourcePlaced ? ' data-blocks-engine-capture-dialog' : '' }` );
+					if ( resting.style === null ) panel.removeAttr( 'style' );
+					else panel.attr( 'style', resting.style );
+					if ( ! sourcePlaced ) panel.attr( 'data-blocks-engine-capture-resting-panel', '' );
+				}
 				if ( restingPanel.attr( 'hidden' ) !== undefined ) panel.attr( 'hidden', '' );
 				else panel.removeAttr( 'hidden' );
 				if ( reusePanel && state.dialog?.restingInline ) {

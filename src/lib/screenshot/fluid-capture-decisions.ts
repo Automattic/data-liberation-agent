@@ -1003,3 +1003,55 @@ export function reuseFluidSweep( { lazy, reuseSweep, start }: { lazy: boolean; r
 export function fluidRestOutcome( result: { swept: boolean; ended: 'quiet' | 'deadline' }, reuse: boolean ): { sweep: 'sweep' | 'reused' | 'none'; ended: 'quiet' | 'deadline' } {
 	return { sweep: result.swept ? 'sweep' : reuse ? 'reused' : 'none', ended: result.ended };
 }
+
+/** How far a reading must stand out from both neighbours before it is read again. */
+export const SPIKE_PX = 8;
+
+/**
+ * Series keys whose reading at one sampled width stands apart from both of its
+ * neighbours in the same direction, by width, the largest departure first.
+ *
+ * A source can mean such a value (a header that is taller at exactly 768), but
+ * it is also what one stale reading looks like: the runtime had not answered
+ * the resize yet when the width was measured. Shape cannot tell them apart; a
+ * second visit can (see agreedReading). The outermost widths have one
+ * neighbour and are never reported.
+ */
+export function spikeReadings( series: Iterable< readonly [ string, readonly GeometrySample[] ] >, sampled: readonly number[] ): Array< { width: number; keys: string[] } > {
+	const widths = [ ...new Set( sampled ) ].sort( ( a, b ) => a - b );
+	const found = new Map< number, { departure: number; keys: string[] } >();
+	for ( const [ key, samples ] of series ) {
+		const at = new Map( samples.map( sample => [ sample.viewport, sample.value ] ) );
+		for ( let index = 1; index < widths.length - 1; index++ ) {
+			const width = widths[ index ]!;
+			const value = at.get( width );
+			// A missing neighbour leaves NaN, which fails the comparison below.
+			const below = ( value ?? NaN ) - ( at.get( widths[ index - 1 ]! ) ?? NaN );
+			const above = ( value ?? NaN ) - ( at.get( widths[ index + 1 ]! ) ?? NaN );
+			const departure = Math.min( Math.abs( below ), Math.abs( above ) );
+			if ( ! ( departure > SPIKE_PX ) || Math.sign( below ) !== Math.sign( above ) ) continue;
+			const entry = found.get( width ) ?? { departure: 0, keys: [] };
+			entry.departure = Math.max( entry.departure, departure );
+			entry.keys.push( key );
+			found.set( width, entry );
+		}
+	}
+	return [ ...found ].sort( ( [ , a ], [ , b ] ) => b.departure - a.departure ).map( ( [ width, { keys } ] ) => ( { width, keys } ) );
+}
+
+/** Whether two readings of one width are the same answer. */
+export function sameReading( a: GeometrySample, b: GeometrySample ): boolean {
+	return Math.abs( a.value - b.value ) <= CONTAINER_VERIFY_TOLERANCE_PX;
+}
+
+/**
+ * The reading two of three visits agree on, or null when all three differ.
+ *
+ * A visit that did not observe the series (its element was gone) is not
+ * evidence against the first reading, which then stands.
+ */
+export function agreedReading( first: GeometrySample, second: GeometrySample | undefined, third: GeometrySample | undefined ): GeometrySample | null {
+	const observed = [ second, third ].filter( ( reading ): reading is GeometrySample => reading !== undefined && Number.isFinite( reading.value ) );
+	if ( observed.length < 2 || observed.some( reading => sameReading( first, reading ) ) ) return first;
+	return sameReading( observed[ 0 ]!, observed[ 1 ]! ) ? observed[ 1 ]! : null;
+}

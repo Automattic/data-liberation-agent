@@ -112,6 +112,11 @@ interface LiberationHooks {
    * region found is recorded as an `interaction_probe_region_excluded`
    * profile diagnostic. */
   probeExclusions?: Array<{ id: string; selector: string; reason: string }>;
+  /** Iframes holding the site's own authored content, never third-party embeds.
+   * Capture replaces each with its rendered document; the frame's styles are
+   * scoped under the class `data-blocks-engine-capture-content-frame-<node id>`
+   * on the inlined wrapper, so they survive destinations that keep classes. */
+  contentFrameSelectors?: readonly string[];
   /** A source runtime that swaps emoji text for images. Capture restores the
    * text and the runtime writes `declaration` as
    * `data-blocks-engine-capture-runtime-emoji` on `<html>`; compare restores
@@ -244,7 +249,9 @@ Optional `excludedPathPrefixes` subtracts segment-bounded document namespaces fr
 those prefixes. Odoo uses `pathPrefixes: ['/']` with `excludedPathPrefixes: ['/web']`
 to exclude application pages without changing resource acquisition.
 Optional `plusIsSpaceInPath` declares that the platform reads `+` in a path as a
-space, so `/tag/a%20b` and `/tag/a+b` are one route keyed and captured as `+`.
+space, so `/tag/a%20b` and `/tag/a+b` are one route. Links are
+matched by the `+` spelling; capture requests the first spelling the source published,
+since the server may answer only that one.
 Optional `pathAliases` maps a path to the route it is another view of. Blogger uses
 `{ '/search': '/' }`: a pager link whose query is all `ignoredQueryParams` resolves
 to the homepage, while `/search?q=…` and `/search/label/…` remain routes.

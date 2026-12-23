@@ -10,6 +10,16 @@ export function isAbsentDocumentError( error: string ): boolean {
 	return /^HTTP (404|410)\b/.test( error ) || error.startsWith( NOT_HTML_DOCUMENT );
 }
 
+/**
+ * The status when every failure on a route is a plain 401/403 answer to its
+ * document. A refusal labelled with a challenge or a security-service block
+ * (navigation-rejection.ts) is aimed at this client, not the route.
+ */
+export function forbiddenDocumentStatus( failures: ReadonlyArray< { error: string } > ): 401 | 403 | undefined {
+	const status = /^HTTP (401|403)$/.exec( failures[ 0 ]?.error ?? '' )?.[ 1 ];
+	return status && failures.every( ( failure ) => /^HTTP (?:401|403)$/.test( failure.error ) ) ? Number( status ) as 401 | 403 : undefined;
+}
+
 const NOT_HTML_DOCUMENT = 'Not an HTML document';
 
 /**

@@ -37,6 +37,11 @@ export interface ConsentElementFacts {
 	href: string | null;
 	/** Matches `button, [role="button"], input[type="button"], input[type="submit"], a`. */
 	control: boolean;
+	/**
+	 * Generic markup that sets a pointer cursor of its own and holds no other
+	 * control: a widget's action drawn as a bare `<div>` with a click listener.
+	 */
+	clickable: boolean;
 	/** A heading element or `[role="heading"]`. */
 	heading: boolean;
 	/** Inside `button, [role="button"], a`. */
@@ -49,7 +54,7 @@ export interface ConsentElementFacts {
 	button: boolean;
 	/** Matches `a`. */
 	anchor: boolean;
-	/** Rendered text, aria-label and string value; read for controls, links and headings only. */
+	/** Rendered text, aria-label and string value; read for controls, clickables, links and headings only. */
 	innerText: string;
 	ariaLabel: string;
 	value: string;
@@ -107,7 +112,10 @@ export function collectConsentElementFacts( probe: ConsentBannerProbe ): { docum
 		// An SVG anchor's href is not a URL string; it never navigates as a link here.
 		const resolved: unknown = node.matches( 'a[href]' ) ? ( node as HTMLAnchorElement ).href : null;
 		const href = typeof resolved === 'string' ? resolved : null;
-		const labelled = control || heading || href !== null;
+		const interactive = 'button, [role="button"], input, select, textarea, label, a, summary';
+		const clickable = index > 0 && style.cursor === 'pointer' && getComputedStyle( node.parentElement! ).cursor !== 'pointer'
+			&& ! node.closest( interactive ) && ! node.querySelector( interactive );
+		const labelled = control || clickable || heading || href !== null;
 		const value = ( node as HTMLInputElement ).value;
 		return {
 			parent: index === 0 ? -1 : positions.get( node.parentElement! ) ?? 0,
@@ -116,7 +124,7 @@ export function collectConsentElementFacts( probe: ConsentBannerProbe ): { docum
 				.map( child => child.textContent ?? '' ).join( '' ).trim().length,
 			display: style.display,
 			paint: { backgroundColor: style.backgroundColor, borderStyle: style.borderStyle, borderWidth: style.borderWidth, boxShadow: style.boxShadow },
-			href, control, heading,
+			href, control, clickable, heading,
 			inControl: !! node.closest( 'button, [role="button"], a' ),
 			proseExcluded: !! node.closest( 'button, [role="button"], input, label, a, script, style' ),
 			nonProse: node.matches( 'input, label, script, style' ),

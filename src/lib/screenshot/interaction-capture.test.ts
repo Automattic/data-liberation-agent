@@ -10,6 +10,24 @@ import { INTERACTION_STATES_SCHEMA } from '../diagnostics/schemas.js';
 // Chromium (`npm install` does not download it; `npm run setup:browser` does).
 const skipBrowserTests = Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( playwrightChromium.executablePath() );
 
+it.skipIf( skipBrowserTests )( 'captures a side drawer as modal when it hides the rest of the page without aria-modal', async ({ newPage }) => {
+	const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+	{
+		await page.setContent( `<!doctype html><main id="page"><header><button id="cart" aria-label="Open cart">Cart</button></header><p>Body</p></main><section aria-live="polite">Saved</section>
+		<script>
+		const page=document.getElementById('page');
+		const close=()=>{document.querySelectorAll('.drawer,.shade').forEach(node=>node.remove());page.removeAttribute('aria-hidden');};
+		document.getElementById('cart').addEventListener('click',()=>{
+		document.body.insertAdjacentHTML('beforeend','<div class="shade" aria-hidden="true" style="position:fixed;inset:0;background:#0008"></div><div class="drawer" id="cart-drawer" role="dialog" aria-label="Cart" style="position:fixed;top:0;right:0;width:400px;height:100%;background:#fff"><h2>Your cart</h2><p>Nothing here yet.</p><button id="close" aria-label="Close">Close</button></div>');
+		page.setAttribute('aria-hidden','true');
+		document.getElementById('close').addEventListener('click',close);});
+		document.addEventListener('keydown',event=>{if(event.key==='Escape')close();});
+		</script>` );
+		const report = await captureTriggeredDialogs( page, 'https://example.test/' );
+		expect( report.states.find( item => item.trigger.id === 'cart' ) ).toMatchObject( { status: 'captured', dialog: { role: 'dialog', ariaModal: false, presentation: 'modal' } } );
+	}
+} );
+
 it.skipIf( skipBrowserTests )( 'replays a dropdown in its observed flow slot with verified ancestor paint and closed restoration', async ({ newPage }) => {
 
 	const page = await newPage( { viewport: { width: 390, height: 844 } } );

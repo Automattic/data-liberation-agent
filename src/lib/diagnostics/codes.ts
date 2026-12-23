@@ -216,8 +216,14 @@ export type CaptureCode =
 	| 'runtime_hidden_overlay_omitted'
 	/** Media mounts were still pending when the route was serialized. */
 	| 'media_mount_pending'
+	/** The saved page's main visible content is still a frame served by the source (`content-frame-decisions.ts`). */
+	| 'source_hosted_content_frame'
+	/** A declared owner-content iframe or its stylesheet could not be projected. */
+	| 'content_frame_unproven'
 	/** Shared chrome had not finished hydrating when serialized. */
 	| 'chrome_hydration_pending'
+	/** A script entrance was still fading in when the bounded script-motion wait ended. */
+	| 'script_entrance_pending'
 	/** The box tree could not be proven for the route. */
 	| 'box_tree_unproven'
 	/** A box-tree viewport was dropped as inconsistent with the capture. */
@@ -226,6 +232,8 @@ export type CaptureCode =
 	| 'root_class_source_probe_unproven'
 	/** The viewport class sweep stopped at its probe or time budget. */
 	| 'viewport_class_sweep_budget_exhausted'
+	/** Script-written geometry was not learned, or not proven at some widths. */
+	| 'fluid_geometry_unproven'
 	/** Native view timelines could not be proven (block loss). */
 	| 'native_timeline_unproven'
 	/** A device document was incomplete and was recovered or recaptured. */

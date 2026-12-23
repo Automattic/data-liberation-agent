@@ -1,3 +1,4 @@
+import { RouteSpellings } from '../url/route-scope.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -48,7 +49,7 @@ async function templatePlan( run: ( plan: Awaited< ReturnType< typeof selectRout
 			sourceUrl, adapter: defaultAdapter, entryHtml: '<nav><a href="/nav">Navigation</a></nav>',
 			detection: { platform: 'unknown', confidence: 'low', signals: [] }, scopeDiagnostics: [],
 		}, {
-			inventoryUrls: inventory, prunedInventoryUrls: inventory, aliases: [], contentEntries: [], diagnostics: [],
+			inventoryUrls: inventory, prunedInventoryUrls: inventory, aliases: [], spellings: new RouteSpellings(), contentEntries: [], diagnostics: [],
 		}, new SourceRequestGovernors() );
 		expect( groupInventoryTemplates ).toHaveBeenCalledWith( expect.objectContaining( { urls: inventory, wholeInventory: true } ) );
 		await run( plan, config );
