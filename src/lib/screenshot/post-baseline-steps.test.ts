@@ -48,4 +48,18 @@ describe( 'post-baseline steps', () => {
 		expect( promoted[ 0 ]!.coverage ).toBe( 'partial' );
 		expect( promoted[ 0 ]!.states ).toContainEqual( menu );
 	} );
+
+	it.each( [
+		[ 'a scroll reset the driver stopped waiting for', 'evaluate timeout after 5000ms', [ menu ] ],
+		[ 'not after a scroll reset that failed', 'Execution context was destroyed', [] ],
+	] )( 'match shared chrome: %s', async ( _name, message, states ) => {
+		const { restoreTopScrollState } = await import( './page-helpers.js' );
+		vi.mocked( restoreTopScrollState ).mockRejectedValueOnce( new Error( message ) );
+		const context = {
+			page: {}, url: 'https://example.test/about', viewport: { id: 'mobile', width: 402, height: 681 }, entry: {},
+			sharedChrome: { status: 'captured', durationMs: 0 }, state: createPostBaselineState(),
+		} as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ];
+		await runSteps( postBaselineSteps.slice( 0, 1 ), context, { rendererCrashed: () => false } );
+		expect( context.state.chrome?.states ).toEqual( states );
+	} );
 } );

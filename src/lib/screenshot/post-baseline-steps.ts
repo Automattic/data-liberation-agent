@@ -9,7 +9,7 @@ import { probePhoneOnlyChrome } from './device-mode-probe.js';
 import { captureGalleries } from './gallery-capture.js';
 import { captureTriggeredDialogs, type CapturedDialogInteraction, type InteractionStatesReport } from './interaction-capture.js';
 import type { ManifestEntry, ProfileDiagnostic } from './manifest-queue.js';
-import { dismissOverlays, restoreTopScrollState } from './page-helpers.js';
+import { dismissOverlays, isEvaluateTimeout, restoreTopScrollState } from './page-helpers.js';
 import { resolveProbeExclusions, type ProbeExclusion } from './probe-exclusions.js';
 import { withReadOnlyProbes } from './probe-guards.js';
 import type { CapturedResourceStore } from './resource-capture.js';
@@ -96,7 +96,11 @@ export function retainPartialPostBaseline( c: PostBaselineContext ): void {
 export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 	step( { id: 'shared-chrome', bound: 'probe-budget', when: c => Boolean( c.sharedChrome ), run: async c => {
 		// The baseline can end on its scrolled screenshot pose.
-		await restoreTopScrollState( c.page );
+		// A reset the driver stopped waiting for on a busy page still runs there
+		// before the match reads anything, so it must not cost the route its chrome.
+		await restoreTopScrollState( c.page ).catch( error => {
+			if ( ! isEvaluateTimeout( error ) ) throw error; // failure-class: operational
+		} );
 		c.state.chrome = await reuseSharedChrome( c.page, c.sharedChrome!, { learn: true, resting: c.restingChrome } );
 		c.entry.sharedChrome = c.state.chrome?.decision;
 	}, partial: ( c, error ) => {
