@@ -343,8 +343,15 @@ export function shouldLearnChrome( learning: boolean, unmatchedRoots: readonly s
 
 // ── State rewriting ─────────────────────────────────────────────────────
 
-/** Every string field of a state named `…selector`, in a stable order. */
+/**
+ * A dropdown's own trigger changes are recorded relative to the trigger (`""`
+ * is the trigger itself), so they name no document node to anchor.
+ */
+const TRIGGER_RELATIVE_FIELDS = 'dialog.ancestorState.trigger';
+
+/** Every string field of a state named `…selector` that names a document node, in a stable order. */
 export function selectorFields( value: unknown, path = '' ): Array< { path: string; selector: string } > {
+	if ( path === TRIGGER_RELATIVE_FIELDS ) return [];
 	if ( Array.isArray( value ) ) return value.flatMap( ( item, index ) => selectorFields( item, `${ path }[${ index }]` ) );
 	if ( ! value || typeof value !== 'object' ) return [];
 	return Object.entries( value as Record< string, unknown > ).flatMap( ( [ key, child ] ) =>
@@ -580,6 +587,17 @@ export function chromeReuseMarks( args: { evidence: SharedChromeEvidence; landma
 	};
 }
 
+/**
+ * Roots a reflow-only route still probes at phone width: those no evidence
+ * matched, and matched ones whose evidence does not cover every control. A
+ * reused trigger is marked, so only the controls left over are clicked.
+ */
+export function phoneProbeRoots( args: { evidence: SharedChromeEvidence; landmarks: readonly ChromeLandmark[]; used: ReadonlySet< number >; unmatchedRoots: readonly string[]; rejected: number } ): string[] {
+	const { evidence, landmarks, used, unmatchedRoots, rejected } = args;
+	if ( ! evidence.learned && ! evidence.unanchored && ! rejected ) return [ ...unmatchedRoots ];
+	return [ ...unmatchedRoots, ...[ ...used ].map( index => landmarks[ index ]!.prefixes[ 1 ] ) ];
+}
+
 /** Reused outcomes that replay a state, tagged with the evidence they came from. */
 export function replayedChromeStates( reused: readonly ChromeReuseCandidate[], url: string ): CapturedDialogInteraction[] {
 	return reused.filter( candidate => candidate.state.status === 'captured' || candidate.state.status === 'observed-incomplete' )
@@ -638,6 +656,11 @@ export function reusedChromeDecision( args: { entrypoint: SharedChromeEvidence; 
 /** Whether learned evidence already covers exactly this route's chrome. */
 export function knownChromeVariant( evidence: SharedChromeEvidence, landmarks: readonly ChromeLandmark[] ): boolean {
 	return evidence.landmarks.length === landmarks.length && matchChrome( evidence, landmarks ).matched.size === landmarks.length;
+}
+
+/** Whether a control says it opens something, so opening nothing is a failure and not its normal behavior. */
+export function declaresPopup( trigger: Pick< CapturedDialogInteraction[ 'trigger' ], 'ariaHaspopup' > ): boolean {
+	return ! [ '', 'false' ].includes( trigger.ariaHaspopup );
 }
 
 /** Dialog outcomes a later route can replay: not a failed click, without their reuse tag. */

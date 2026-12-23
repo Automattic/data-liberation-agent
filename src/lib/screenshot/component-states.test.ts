@@ -51,6 +51,13 @@ it('records an unclassified surface as unsupported and never materializes it', (
 	expect(wireCapturedComponents(initial, nodes)).toBe(initial);
 });
 
+it.each([['#open'], ['body > div:nth-of-type(1) > button:nth-of-type(1)']])('reports a menu %s whose trigger opened nothing as partial', selector => {
+	const menu = { selector, kind: 'menu' as const, initial: 'closed', states: [{ id: 'closed', html: '' }], transitions: [], status: 'captured' as const };
+	const other = { ...menu, selector: 'body > div:nth-of-type(2) > button:nth-of-type(1)' };
+	const state: CapturedDialogInteraction = { status: 'no-dialog', trigger: { selector: 'body > div:nth-of-type(1) > button', id: 'open', tag: 'button', ariaHaspopup: 'menu', dataBindings: {} } };
+	expect(popupComponents([state], [menu, other])).toEqual([{ ...menu, status: 'partial', reason: 'the trigger was activated but opened no panel' }, other]);
+});
+
 it('projects repeated popup evidence into one node without replacing its initial state', () => {
 	const initial = { selector: '#open', kind: 'listbox' as const, initial: 'open', states: [{ id: 'open', html: '<div>Initial choice</div>' }], transitions: [], status: 'captured' as const };
 	const evidence: CapturedDialogInteraction = { status: 'captured', trigger: { selector: '#open', tag: 'button', ariaHaspopup: '', dataBindings: {} }, dialog: { selector: '#options', tag: 'div', role: 'listbox', ariaModal: false, html: '<div>Explored choice</div>', htmlBytes: 26, htmlTruncated: false } };
