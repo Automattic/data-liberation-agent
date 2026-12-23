@@ -63,7 +63,7 @@ An incomplete recorded cleanup or unsupported policy fails explicitly. Older cap
 
 ## Publish targets
 
-The public package exports `registerPublishTarget`, `publishSite` and their types. A target may provide an optional `attribution({ directory })` hook. It receives a disposable staging copy before `publish` receives that same directory. Staging is removed on success, attribution failure or publish failure. The canonical liberated directory is unchanged. Targets without the hook add no DLA attribution.
+The public package exports `registerPublishTarget`, `publishSite` and their types. A target may provide an optional `attribution({ directory })` hook. It receives a disposable staging copy before `publish` receives that same directory. `publishSite` accepts a liberated run directory or its `website/` directory and rejects any other directory before staging. Staging is removed on success, attribution failure or publish failure. The canonical liberated directory is unchanged. Targets without the hook add no DLA attribution.
 
 ```ts
 import { registerPublishTarget, publishSite } from 'data-liberation';

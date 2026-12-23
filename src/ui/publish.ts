@@ -4,9 +4,10 @@
 // Operates on what is already on disk, so a target can change, or a repaired
 // copy can ship, without touching the source site again.
 //
-import { existsSync, statSync, mkdtempSync, cpSync, rmSync } from 'node:fs';
+import { mkdtempSync, cpSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { resolveLiberatedRun } from '../lib/liberated-run.js';
 import {
 	findPublishTarget,
 	PublishError,
@@ -15,6 +16,7 @@ import {
 } from '../lib/publish/index.js';
 
 export interface PublishCliOptions {
+	/** A liberated run directory, or the `website/` directory inside it. */
 	directory: string;
 	target: string;
 	token?: string | undefined;
@@ -22,23 +24,6 @@ export interface PublishCliOptions {
 	 * new one. Targets that do not republish into a space ignore it. */
 	space?: string | undefined;
 	log?: ( ( message: string ) => void ) | undefined;
-}
-
-/**
- * Accept either a liberated site directory or the run directory that contains
- * it. `data-liberation <url>` reports the run directory, so publishing what was
- * just printed should work without the operator appending `website` by hand.
- */
-export function resolvePublishDirectory( directory: string ): string {
-	const absolute = resolve( directory );
-	if ( ! existsSync( absolute ) || ! statSync( absolute ).isDirectory() ) {
-		throw new Error( `Not a directory: ${ absolute }` );
-	}
-	const nested = join( absolute, 'website' );
-	if ( existsSync( join( absolute, 'capture-receipt.json' ) ) && existsSync( nested ) ) {
-		return nested;
-	}
-	return absolute;
 }
 
 export async function publishSite( options: PublishCliOptions ): Promise< PublishResult > {
@@ -51,7 +36,7 @@ export async function publishSite( options: PublishCliOptions ): Promise< Publis
 			) }.`,
 		} );
 	}
-	const directory = resolvePublishDirectory(options.directory);
+	const { websiteDir: directory } = resolveLiberatedRun( options.directory );
 	const staging = target.attribution ? mkdtempSync(join(tmpdir(), 'liberation-publish-')) : undefined;
 	try {
 		if (staging) {
