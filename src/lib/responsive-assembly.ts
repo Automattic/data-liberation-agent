@@ -503,12 +503,13 @@ export function identitySubsetMerge(
 	const ancestry = reconcileIdentityAncestry( indexed, deviceKey, cannotMerge );
 	if ( ! ancestry ) return undefined;
 	const { shared, sharedIdCount } = ancestry;
-	const islands = placeIdentityIslands( indexed, ancestry, cannotMerge );
+	const islands = placeIdentityIslands( indexed, ancestry, deviceKey, cannotMerge );
 	if ( ! islands ) return undefined;
 	const { classAliases, retainedClassTokens, desktopClassAliases } = aliases;
 	const projection = identityProjection( { indexed, shared, switchWidth, deviceKey, defaultKey, learnedTransforms, aliases, styles: { desktop: desktopHtml, mobile: mobileHtml } } );
 	const { pairChildren, projectPair, state } = projection;
 	const { divergedRoots, deviceInlineRestores, desktopRules, mobileRules } = state;
+	islands.unplacedIn.forEach( id => divergedRoots.add( id ) );
 	// Chrome no identified component encloses (a builder's navbar) pairs from
 	// <body> down, like the content of a shared component. Device documents
 	// place components by request identity instead, one component at a time.
@@ -753,7 +754,7 @@ function reconcileIdentityAncestry( indexed: ReturnType< typeof indexResponsiveI
 }
 
 /** Preserve device-only islands under the corresponding desktop parents. */
-function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdentities >, ancestry: NonNullable< ReturnType< typeof reconcileIdentityAncestry > >, cannotMerge: ( reason: string ) => undefined ) {
+function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdentities >, ancestry: NonNullable< ReturnType< typeof reconcileIdentityAncestry > >, deviceKey: string | undefined, cannotMerge: ( reason: string ) => undefined ) {
 	const { desktop: { $: $d, ids: desktopIds }, mobile: { $: $m, ids: mobileIds }, identityOf, nearestIdentityId } = indexed;
 	const { shared, desktopOnlyIds, outermostMobileOnlyIds } = ancestry;
 	// A desktop-only wrapper around shared components must keep rendering on
@@ -774,8 +775,9 @@ function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdenti
 	// container whose rules place children with `> [id=…]`), so it goes under
 	// the desktop element at the same path below the shared ancestor. Each step
 	// resolves by an identical class list or, failing that, the same tag at the
-	// same position among id-less siblings; an unresolvable path keeps both
-	// documents rather than misplacing the element.
+	// same position among id-less siblings. An unresolvable path ships the shared
+	// ancestor once per device, or keeps both documents without a device key,
+	// rather than misplacing the element.
 	type Insertion = { parent: cheerio.Cheerio< Element >; index: number; html: string };
 	const idlessChildren = ( $: cheerio.CheerioAPI, node: cheerio.Cheerio< Element > ) =>
 		node
@@ -784,7 +786,8 @@ function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdenti
 			.filter( ( child ) => ! $( child ).attr( 'id' ) && ! identityOf( child ) );
 	const insertions: Insertion[] = [];
 	const insertedWrappers = new Set< Element >();
-	for ( const id of outermostMobileOnlyIds ) {
+	const unplacedIn = new Set< string >();
+	placing: for ( const id of outermostMobileOnlyIds ) {
 		const mobileElement = mobileIds.get( id ) as Element;
 		const ancestorId = nearestIdentityId( mobileElement );
 		const path: Element[] = [];
@@ -820,6 +823,10 @@ function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdenti
 						.find( '*' )
 						.toArray()
 						.some( ( node ) => shared( identityOf( node ) ?? '' ) );
+				if ( ! mobileOnlyWrapper && deviceKey && ancestorId ) {
+					unplacedIn.add( ancestorId );
+					continue placing;
+				}
 				if ( ! mobileOnlyWrapper ) return cannotMerge( 'Device-only component placement could not be resolved' );
 				island = step;
 				break;
@@ -844,7 +851,7 @@ function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdenti
 		if ( insertion.index < children.length ) children.eq( insertion.index ).before( insertion.html );
 		else parent.append( insertion.html );
 	}
-	return { hiddenDesktopOnly, inserted: insertions.length };
+	return { hiddenDesktopOnly, inserted: insertions.length, unplacedIn };
 }
 
 function responsiveClassAliases( $d: cheerio.CheerioAPI, desktopHtml: string, mobileHtml: string, deviceKey: string | undefined ) {
@@ -1831,7 +1838,39 @@ function splitDivergedComponents(
 		const element = ids.get( id );
 		return element !== undefined && ! [ ...roots ].some( ( other ) => other !== id && $( ids.get( other ) as Element ).find( element ).length > 0 );
 	} );
-	const outermost = outermostIn( $d, desktopIds );
+	const sharedParent = ( id: string ): string | undefined => {
+		for ( let node = mobileIds.get( id )?.parent; node && isElementNode( node ); node = node.parent ) {
+			const parentId = identityOf( node );
+			if ( parentId && desktopIds.has( parentId ) ) return parentId;
+		}
+		return undefined;
+	};
+	/** The default document's counterpart of the parent the device renders a component in. */
+	const deviceParent = ( id: string ): cheerio.Cheerio< Element > | undefined => {
+		const path: Element[] = [];
+		let ancestor = mobileIds.get( id )?.parent;
+		while ( ancestor && isElementNode( ancestor ) && ancestor.tagName !== 'body' && ! identityOf( ancestor ) ) {
+			path.unshift( ancestor ); ancestor = ancestor.parent;
+		}
+		const ancestorId = ancestor && isElementNode( ancestor ) && ancestor.tagName !== 'body' ? identityOf( ancestor )! : undefined;
+		if ( ancestorId && ! desktopIds.has( ancestorId ) ) return undefined;
+		let parent = ancestorId ? $d( desktopIds.get( ancestorId )! ) : $d( 'body' ) as cheerio.Cheerio< Element >;
+		for ( const step of path ) {
+			const candidates = parent.children().filter( ( _i, node ) => node.tagName === step.tagName && ( $d( node ).attr( 'class' ) ?? '' ) === ( $m( step ).attr( 'class' ) ?? '' ) );
+			if ( candidates.length !== 1 ) return undefined;
+			parent = candidates.first();
+		}
+		return parent;
+	};
+	let outermost = outermostIn( $d, desktopIds );
+	// A container only this device renders (a slider around a grid's items) has
+	// no place in the default tree, so the shared component around it ships
+	// once per device instead.
+	for ( let homeless; deviceKey && ( homeless = outermost.find( id => mobileIds.has( id ) && ! deviceParent( id ) ) ); outermost = outermostIn( $d, desktopIds ) ) {
+		const parentId = sharedParent( homeless );
+		if ( ! parentId || roots.has( parentId ) ) return undefined;
+		roots.add( parentId );
+	}
 	// A component that enters or leaves another split component on one side would
 	// be hidden with it, or ship twice.
 	const mobileOutermost = new Set( outermostIn( $m, mobileIds ) );
@@ -1876,18 +1915,8 @@ function splitDivergedComponents(
 		desktop.addClass( RESPONSIVE_DESKTOP_ONLY_CLASS );
 		mobile.removeClass( RESPONSIVE_DESKTOP_ONLY_CLASS ).addClass( RESPONSIVE_MOBILE_ONLY_CLASS );
 		if ( deviceKey ) {
-			const path: Element[] = [];
-			let ancestor = mobileElement.parent;
-			while ( ancestor && isElementNode( ancestor ) && ancestor.tagName !== 'body' && ! identityOf( ancestor ) ) {
-				path.unshift( ancestor ); ancestor = ancestor.parent;
-			}
-			let parent = ancestor && isElementNode( ancestor ) && ancestor.tagName !== 'body'
-				? $d( desktopIds.get( identityOf( ancestor )! )! ) : $d( 'body' );
-			for ( const step of path ) {
-				const candidates = parent.children().filter( ( _i, node ) => node.tagName === step.tagName && ( $d( node ).attr( 'class' ) ?? '' ) === ( $m( step ).attr( 'class' ) ?? '' ) );
-				if ( candidates.length !== 1 ) return undefined;
-				parent = candidates.first();
-			}
+			const parent = deviceParent( id );
+			if ( ! parent ) return undefined;
 			const position = $m( mobileElement ).index();
 			const children = parent.children();
 			if ( position < children.length ) children.eq( position ).before( $m.html( mobile ) ?? '' );
