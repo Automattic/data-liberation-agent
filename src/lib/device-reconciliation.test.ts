@@ -27,6 +27,104 @@ const documentWithEntrance = ( evidence: unknown ) => {
 describe( 'device component reconciliation', () => {
 	const document = ( content: string ) => `<!doctype html><html><head><link rel="stylesheet" href="/layout.css"></head><body><main id="content"><p id="intro">Shared content</p>${ content }</main></body></html>`;
 
+	it.each( [ 'desktop', 'tablet' ] )( 'keeps one label before the field when only %s has a hint', hintDevice => {
+		const form = ( device: string ) => document( `<form><div><label for="${ device }-email">Email</label><input id="${ device }-email">${ device === hintDevice ? '<small>Required</small>' : '' }</div></form>` );
+		const result = reconcileDeviceDocuments( { desktop: form( 'desktop' ), tablet: form( 'tablet' ) }, selection, () => '.field{padding:1em}' );
+		const $ = cheerio.load( result.body );
+		$( '[data-blocks-engine-capture-device-hide="tablet"]' ).remove();
+		expect( $( 'form label, form input' ).toArray().map( node => [ node.tagName, node.attribs.for ?? node.attribs.id ] ) )
+			.toEqual( [ [ 'label', 'tablet-email' ], [ 'input', 'tablet-email' ] ] );
+	} );
+
+	it( 'preserves tablet field order and hints when only desktop wraps the first row', () => {
+		const row = ( id: string, caption: string, hint = '' ) =>
+			`<div><label for="${ id }">${ caption }</label><input id="${ id }">${ hint }</div>`;
+		const desktop = document( `<form><section>${ row( 'input3', 'Email' ) }</section>${ row( 'input4', 'City' ) }<button>Send</button></form>` );
+		const tablet = document( `<form>${ row( 'input6', 'Email' ) }${ row( 'input7', 'City', '<small>Help</small>' ) }<button>Send</button></form>` );
+		const result = reconcileDeviceDocuments( { desktop, tablet }, selection, () => '.field{padding:1em}' );
+		const $ = cheerio.load( result.reconciled.has( 'tablet' ) ? result.body : tablet );
+		$( '[data-blocks-engine-capture-device-hide~="tablet"],[data-blocks-engine-capture-device-only="desktop"]' ).remove();
+		expect( $( 'label,input,small' ).toArray().map( node => node.attribs.id ?? $( node ).text() ) )
+			.toEqual( [ 'Email', 'input6', 'City', 'input7', 'Help' ] );
+	} );
+
+	const city = ( id: string ) => `<div><input id="${ id }"><label for="${ id }">City</label></div>`;
+	const email = '<div><input id="email"><label for="email">Email <span>*</span></label></div>';
+	const country = ( id: string ) => `<div><select id="${ id }"></select><label for="${ id }">Country</label></div>`;
+	it.each( [
+		{ kind: 'adds a field', desktop: city( 'input3' ), tablet: '<div><input id="input4"><label for="input4">Name</label></div>' + city( 'input5' ), expected: [ 'Name', 'City' ] },
+		{ kind: 'adds a select without an id', desktop: city( 'input3' ), tablet: '<div><label>Country<select name="Country"></select></label></div>' + city( 'input4' ), expected: [ 'Country', 'City' ] },
+		{ kind: 'keeps a required marker', desktop: city( 'input3' ) + email, tablet: city( 'input5' ) + email, expected: [ 'City', 'Email *' ] },
+		{ kind: 'formats a label', desktop: city( 'input3' ), tablet: city( 'input4' ).replace( 'City', '<b>City</b>' ), expected: [ 'City' ] },
+		{ kind: 'reorders a select', desktop: city( 'input3' ) + country( 'input4' ), tablet: country( 'input5' ) + city( 'input6' ), expected: [ 'Country', 'City' ] },
+	] )( 'keeps labels in order when a tablet $kind', ( { desktop, tablet, expected } ) => {
+		const result = reconcileDeviceDocuments( {
+			desktop: document( `<form>${ desktop }</form>` ),
+			tablet: document( `<form>${ tablet }</form>` ),
+		}, selection, () => '.field{padding:1em}' );
+		const $ = cheerio.load( result.body );
+		$( '[data-blocks-engine-capture-device-hide="tablet"]' ).remove();
+		expect( $( 'form input,form select' ).map( ( _, node ) =>
+			node.attribs.id ? $( `label[for="${ node.attribs.id }"]` ).text() : $( node ).closest( 'label' ).text()
+		).get() ).toEqual( expected );
+	} );
+
+	it.each( [
+		{ kind: 'inputs', names: [ 'Name', 'Email', 'Phone', 'Company' ], tags: [ 'input', 'input', 'input', 'input' ] },
+		{ kind: 'selects', names: [ 'Title', 'Email', 'Country' ], tags: [ 'select', 'input', 'select' ] },
+		{ kind: 'separate labels', names: [ 'Name', 'Email', 'Phone' ], tags: [ 'input', 'input', 'input' ] },
+		{ kind: 'a textarea', names: [ 'Topic', 'Name', 'Email', 'Message' ], tags: [ 'select', 'input', 'input', 'textarea' ] },
+	] )( 'keeps all fields when overlapping generated ids affect $kind', ( { kind, names, tags } ) => {
+		const form = ( start: number ) => document( `<form>${ names.map( ( name, index ) => {
+			const id = `input${ start + index }`;
+			const separate = kind === 'separate labels' && index !== 1;
+			const field = `<${ tags[ index ] } id="${ id }"${ separate ? '' : ` name="${ name }"` }>${ tags[ index ] === 'input' ? '' : `</${ tags[ index ] }>` }`;
+			return `<div>${ separate ? `<span>${ field }</span>` : field }<label for="${ id }">${ name }</label></div>`;
+		} ).join( '' ) }</form>` );
+		const result = reconcileDeviceDocuments( { desktop: form( 3 ), tablet: form( 2 + names.length ) }, selection, () => '.field{padding:1em}' );
+		expect( result.reconciled.has( 'tablet' ) ).toBe( true );
+		const $ = cheerio.load( result.body );
+		$( '[data-blocks-engine-capture-device-hide="tablet"]' ).remove();
+		expect( $( 'form input,form textarea,form select' ).map( ( _, node ) =>
+			node.attribs.name ?? $( `label[for="${ node.attribs.id }"]` ).text()
+		).get() ).toEqual( names );
+	} );
+
+	it.each( [
+		{ name: 'distinct label ids', count: 1, labelled: true },
+		{ name: 'repeated fields', count: 2, labelled: false },
+	] )( 'keeps each label attached to its original input for $name', ( { count, labelled } ) => {
+		const form = ( prefix: string ) => document( `<form>${ Array.from( { length: count }, ( _, i ) =>
+			`<div><input id="${ prefix }${ i }"><label ${ labelled ? `id="${ prefix }-label"` : '' } for="${ prefix }${ i }">Name</label></div>`
+		).join( '' ) }</form>` );
+		const result = reconcileDeviceDocuments( { desktop: form( 'wide' ), tablet: form( 'small' ) }, selection, () => '.field{padding:1em}' );
+		const $ = cheerio.load( result.body );
+		const fields = labelled ? [ 'small0', 'wide0' ] : [ 'small0', 'small1', 'wide0', 'wide1' ];
+		expect( $( 'input' ).map( ( _, node ) => node.attribs.id ).get().sort() ).toEqual( fields );
+		expect( $( 'label' ).map( ( _, node ) => node.attribs.for ).get().sort() ).toEqual( fields );
+		if ( labelled ) expect( $( 'label' ).map( ( _, node ) => node.attribs.id ).get().sort() ).toEqual( [ 'small-label', 'wide-label' ] );
+	} );
+
+	it.each( [
+		{ name: 'class styling', css: '.narrow{padding:1em}', merged: true },
+		{ name: 'a color condition', css: '@supports (color:#fff){.narrow{padding:1em}}', merged: true },
+		{ name: 'a label selector', css: 'label[for="input6"]{color:red}', merged: false },
+	] )( 'preserves the labelled field across devices with $name', ( { css, merged } ) => {
+		const form = ( id: string, style: string ) => document( `<form><input type="hidden" id="token"><div class="${ style }"><input class="${ style }" id="${ id }"><label class="label-${ style }" for="${ id }">Name</label></div></form>` );
+		const result = reconcileDeviceDocuments( {
+			desktop: form( 'input3', 'wide' ), tablet: form( 'input6', 'narrow' ),
+		}, selection, href => href === '/layout.css' ? css : undefined );
+		expect( result.reconciled.has( 'tablet' ) ).toBe( true );
+		const $ = cheerio.load( result.body );
+		const expected = merged ? [ 'input3' ] : [ 'input3', 'input6' ];
+		expect( $( 'form input:not([type=hidden])' ).map( ( _, node ) => node.attribs.id ).get().sort() ).toEqual( expected );
+		expect( $( 'label' ).map( ( _, node ) => node.attribs.for ).get().sort() ).toEqual( expected );
+		if ( ! merged ) return;
+		expect( $( 'label[for="input3"]' ).text() ).toBe( 'Name' );
+		expect( $( '#input3' ).attr( 'data-blocks-engine-capture-device-class' ) ).toBe( JSON.stringify( { desktop: 'wide', tablet: 'narrow' } ) );
+		expect( $( 'label' ).attr( 'data-blocks-engine-capture-device-class' ) ).toBe( JSON.stringify( { desktop: 'label-wide', tablet: 'label-narrow' } ) );
+	} );
+
 	it.each( [
 		[ 'text-align:right', 'text-align: right', false ],
 		[ 'text-align: right', 'text-align: left', true ],

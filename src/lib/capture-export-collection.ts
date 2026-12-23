@@ -566,6 +566,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 			portableMiddleHtml: [ { html: portableDocument( rawMiddleHtml, paintedNodes[ MIDDLE_PROFILE_ID ] ), minWidth: middle.minWidth, maxWidth: middle.maxWidth } ],
 		} ),
 		onUnparseableStylesheet,
+		readLinkedStylesheet: readCapturedStylesheet,
 	} );
 	if ( assembly.hasMobileDocument && ! deviceAssembly ) {
 		const $ = cheerio.load( assembly.html );

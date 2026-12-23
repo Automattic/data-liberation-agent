@@ -163,12 +163,18 @@ export function renderedHtml( html: string, painted?: PaintedNodes ): string {
 			/(?:^|\s)contentinfo(?:\s|$)/i.test( node.attr( 'role' ) ?? '' );
 		// A token names an overlay role (`ReactModalPortal`, `site-footer`);
 		// a state or behavior token (`has-popup`, `is-modal-open`) does not.
+		// Inside a content-info landmark, `footer` names the landmark the box
+		// belongs to (`footer-outer`), so only the other roles count there.
+		const inContentInfoLandmark = node.closest( 'footer,[role~="contentinfo" i]' ).length > 0;
+		const scaffoldingRole = inContentInfoLandmark
+			? /(?:account.*app|app.*account|modal|mount|portal|popup|toast)/i
+			: /(?:account.*app|app.*account|footer|modal|mount|portal|popup|toast)/i;
 		const namesScaffoldingRole = idAndClass
 			.split( /\s+/ )
 			.some(
 				( token ) =>
 					! /^(?:has|is)-/i.test( token ) &&
-					/(?:account.*app|app.*account|footer|modal|mount|portal|popup|toast)/i.test( token )
+					scaffoldingRole.test( token )
 			);
 		const detached = /(?:^|;)\s*(?:position\s*:\s*(?:fixed|absolute)|bottom\s*:)/i.test( style );
 		if ( ! detached && ( isContentInfoLandmark || ! namesScaffoldingRole ) ) return;
