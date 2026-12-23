@@ -12,9 +12,12 @@
  * are fetched as server HTML with the same bounded policy as template
  * grouping. A candidate whose `rel=canonical` resolves, by document request
  * identity, to another inventory route is dropped from capture and recorded as
- * an alias of that route. Every uncertain case keeps the route; routes without
- * such a sibling are never fetched.
+ * an alias of that route. A query variant without that declaration is also an
+ * alias when its server HTML has no script and is byte-identical to its
+ * query-less inventory route, which is fetched once for the comparison. Every uncertain case keeps
+ * the route; other routes are never fetched.
  */
+import { createHash } from 'node:crypto';
 import { readDocument } from './parsed-documents.js';
 import type { SiteRouteScope } from '../platform/types.js';
 import { mapPool } from './concurrency.js';
@@ -36,14 +39,19 @@ export const ROUTE_ALIAS_LIMITS = {
 /** Discovery diagnostic code for a route skipped because its canonical is another inventory route. */
 export const ROUTE_ALIAS_CANONICAL = 'route_alias_canonical' as const satisfies DiagnosticCode;
 
+/** Discovery diagnostic code for a query variant skipped because it serves its query-less route's exact bytes. */
+export const ROUTE_ALIAS_IDENTICAL_DOCUMENT = 'route_alias_identical_document' as const satisfies DiagnosticCode;
+
 /** Capture diagnostic code for a route whose own script moved it to another route while it loaded. */
 export const ROUTE_ALIAS_CLIENT_REDIRECT = 'route_alias_client_redirect' as const satisfies DiagnosticCode;
 
 export interface CanonicalRouteAlias {
 	/** The inventory route that was skipped. */
 	url: string;
-	/** The inventory route its `rel=canonical` resolves to. */
+	/** The inventory route it is captured as. */
 	canonicalUrl: string;
+	/** Set when byte-identical server HTML, not `rel=canonical`, proved the alias. */
+	identicalDocument?: true;
 }
 
 export interface RouteAliasProbeInput {
@@ -58,7 +66,7 @@ export interface RouteAliasProbeInput {
 
 export interface RouteAliasProbeResult {
 	aliases: CanonicalRouteAlias[];
-	/** How many candidates were fetched to decide them. */
+	/** How many documents were fetched to decide them. */
 	probes: number;
 }
 
@@ -180,7 +188,8 @@ export function rebaseCanonicalUrl( target: URL, sourceUrl: string, aliasHost?: 
 
 /**
  * Drop inventory routes whose server-HTML `rel=canonical` resolves to another
- * route in the same inventory. Bounded and advisory: any fetch, status, parse,
+ * route in the same inventory, or whose bytes are those of their query-less
+ * inventory route. Bounded and advisory: any fetch, status, parse,
  * scope or resolution problem keeps the candidate, as does a source redirect.
  */
 export async function probeCanonicalRouteAliases(
@@ -218,8 +227,8 @@ export async function probeCanonicalRouteAliases(
 			return entrypointCanonicalHost( input.sourceUrl, response.body.toString( 'utf8' ) );
 		} catch { return undefined; }
 	} )();
-	const probe = async ( url: string ): Promise< unknown > => {
-		if ( identity( url ) === sourceIdentity || ! routeInScope( url, input.routeScope ) ) return;
+	/** One route's own server HTML, or why it proves nothing. */
+	const fetchDocument = async ( url: string ): Promise< { finalUrl: string; body: Buffer } | RouteAliasKept > => {
 		probes++;
 		let response;
 		try {
@@ -231,21 +240,49 @@ export async function probeCanonicalRouteAliases(
 				},
 			} );
 		} catch {
-			kept.push( { url, reason: 'fetch_failed' } );
-			return;
+			return 'fetch_failed';
 		}
-		if ( sourceDocumentBudgetExceeded( response.body, limits.maxDocumentBytes ) ) return kept.push( { url, reason: 'fetch_failed' } );
-		if ( response.status < 200 || response.status >= 300 ) return kept.push( { url, reason: 'http_status' } );
+		if ( sourceDocumentBudgetExceeded( response.body, limits.maxDocumentBytes ) ) return 'fetch_failed';
+		if ( response.status < 200 || response.status >= 300 ) return 'http_status';
 		const contentType = response.headers.get( 'content-type' ) ?? '';
-		if ( ! /^text\/html(?:;|$)/i.test( contentType ) ) return kept.push( { url, reason: 'not_html' } );
-		if ( isRouteDrift( response.finalUrl, url ) ) return kept.push( { url, reason: 'drifted' } );
+		if ( ! /^text\/html(?:;|$)/i.test( contentType ) ) return 'not_html';
+		if ( isRouteDrift( response.finalUrl, url ) ) return 'drifted';
+		return response;
+	};
+	// Digests, so a listing's variants share one request without retaining its document.
+	const digest = ( body: Buffer ) => createHash( 'sha256' ).update( body ).digest( 'hex' );
+	const baseDigests = new Map< string, Promise< string | undefined > >();
+	/**
+	 * The query-less inventory route serving exactly this query variant's bytes.
+	 * A page with a script proves nothing: a client-rendered app answers every
+	 * address with one shell and reads the query in the browser.
+	 */
+	const identicalBase = async ( url: string, body: Buffer ): Promise< string | undefined > => {
+		const address = new URL( url );
+		if ( ! address.search || /<script\b|\sonload\s*=/i.test( body.toString( 'utf8' ) ) ) return undefined;
+		address.search = '';
+		const base = inventoryIdentities.get( documentRequestUrl( address.href ) );
+		if ( ! base || ! routeInScope( base, input.routeScope ) ) return undefined;
+		let baseDigest = baseDigests.get( base );
+		if ( ! baseDigest ) baseDigests.set( base, baseDigest = fetchDocument( base ).then( document => typeof document === 'string' ? undefined : digest( document.body ), () => undefined ) );
+		return await baseDigest === digest( body ) ? base : undefined;
+	};
+	const probe = async ( url: string ): Promise< unknown > => {
+		if ( identity( url ) === sourceIdentity || ! routeInScope( url, input.routeScope ) ) return;
+		const response = await fetchDocument( url );
+		if ( typeof response === 'string' ) return kept.push( { url, reason: response } );
+		// Without a canonical naming another inventory route, identical bytes are the remaining proof.
+		const keepUnlessIdentical = async ( reason: RouteAliasKept ) => {
+			const base = await identicalBase( url, response.body );
+			return base ? aliases.push( { url, canonicalUrl: base, identicalDocument: true } ) : kept.push( { url, reason } );
+		};
 		let canonical;
 		try {
 			canonical = canonicalLinkHref( response.body.toString( 'utf8' ), response.finalUrl );
 		} catch {
-			return kept.push( { url, reason: 'no_canonical' } );
+			return keepUnlessIdentical( 'no_canonical' );
 		}
-		if ( ! canonical ) return kept.push( { url, reason: 'no_canonical' } );
+		if ( ! canonical ) return keepUnlessIdentical( 'no_canonical' );
 		const targetUrl = new URL( canonical );
 		if ( targetUrl.host !== new URL( input.sourceUrl ).host && input.urls.some( candidate => {
 			const route = new URL( candidate );
@@ -254,10 +291,10 @@ export async function probeCanonicalRouteAliases(
 			canonical = rebaseCanonicalUrl( targetUrl, input.sourceUrl, await entrypointHost() ).href;
 		}
 		const canonicalIdentity = identity( canonical );
-		if ( ! canonicalIdentity || ! routeInScope( canonical, input.routeScope ) ) return kept.push( { url, reason: 'canonical_not_in_inventory' } );
+		if ( ! canonicalIdentity || ! routeInScope( canonical, input.routeScope ) ) return keepUnlessIdentical( 'canonical_not_in_inventory' );
 		if ( canonicalIdentity === identity( url ) ) return kept.push( { url, reason: 'canonical_self' } );
 		const target = inventoryIdentities.get( canonicalIdentity );
-		if ( ! target ) return kept.push( { url, reason: 'canonical_not_in_inventory' } );
+		if ( ! target ) return keepUnlessIdentical( 'canonical_not_in_inventory' );
 		aliases.push( { url, canonicalUrl: target } );
 	};
 	// Advisory: a malformed response from any candidate keeps that route rather

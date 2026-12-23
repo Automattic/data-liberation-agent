@@ -40,7 +40,7 @@ import { UNCAPTURED_ROUTE_REASON } from './capture-export-evidence.js';
 
 /** Strip correspondence used only during capture, before HTML is encoded as replay state. */
 function withoutCaptureBookkeeping( html: string ): string {
-	return html.replace( /\sdata-blocks-engine-capture-(?:geometry-id|initial-node)=(?:"[^"]*"|'[^']*')/g, '' );
+	return html.replace( /\sdata-blocks-engine-capture-(?:geometry-id|initial-node|cancelled-link)=(?:"[^"]*"|'[^']*')/g, '' );
 }
 
 function portableRedirectsFile( rules: Array< { from: string; to: string } > ): string {

@@ -1,4 +1,5 @@
 import * as cheerio from 'cheerio';
+import { cancelsNavigation } from '../url/cancelled-navigation.js';
 
 // ---------------------------------------------------------------------------
 // Shared HTML extraction helpers — used by multiple adapters
@@ -31,7 +32,7 @@ export function extractNavigationLandmarkLinks(html: string, baseUrl: string): N
   const seen = new Set<string>();
   $('header a[href], nav a[href], footer a[href], [role~="banner"] a[href], [role~="navigation"] a[href], [role~="contentinfo"] a[href]').each((_, el) => {
     const rawHref = $(el).attr('href') || '';
-    if (!rawHref || rawHref === '#') return;
+    if (!rawHref || rawHref === '#' || cancelsNavigation($(el).attr('onclick'))) return;
     let url: URL;
     try {
       url = new URL(rawHref, baseUrl);
@@ -59,7 +60,7 @@ export function extractNavLinks(html: string, baseUrl: string): NavLink[] {
   navLinks.each((_, el) => {
     const rawHref = $(el).attr('href') || '';
     const text = $(el).text().trim();
-    if (!text || rawHref === '#') return;
+    if (!text || rawHref === '#' || cancelsNavigation($(el).attr('onclick'))) return;
 
     let url: URL;
     try {
