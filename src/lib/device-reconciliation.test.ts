@@ -75,6 +75,17 @@ describe( 'device component reconciliation', () => {
 	} );
 
 	it.each( [
+		[ 'moves shared items into', '<div id="list"><div class="grid"><p id="item">Item</p></div></div>', '<div id="list"><div class="slider"><p id="item">Item</p></div></div>' ],
+		[ 'adds an item to', '<div id="list"><div class="a"><p id="item">Item</p></div><div class="b"></div></div>', '<div id="list"><div class="slider"><p id="item">Item</p><p id="extra">Extra</p></div></div>' ],
+	] )( 'ships only the component around a container one device %s twice', ( _case, desktop, tablet ) => {
+		const result = reconcileDeviceDocuments( { desktop: document( desktop ), tablet: document( tablet ) }, selection, () => 'p{margin:0}' );
+		const $ = cheerio.load( result.body );
+		expect( $( '#content, #intro' ) ).toHaveLength( 2 );
+		expect( $( '#content' ).children( 'div' ).toArray().map( node => [ $( node ).attr( 'data-blocks-engine-capture-device-only' ) ?? 'hidden:' + $( node ).attr( 'data-blocks-engine-capture-device-hide' ), $( node ).html()?.includes( 'slider' ) ] ).sort() )
+			.toEqual( [ [ 'hidden:tablet', false ], [ 'tablet', true ] ] );
+	} );
+
+	it.each( [
 		[ 'leaves', '<div id="a"><p id="b">B</p></div><div id="c"></div><div id="d"></div>', '<div id="c"><div id="a"></div></div><div id="d"><p id="b">B</p></div>' ],
 		[ 'enters', '<div id="a"></div><div id="c"></div><p id="b">B</p>', '<div id="c"><div id="a"><p id="b">B</p></div></div>' ],
 		[ 'swaps with', '<div id="a"><p>A</p><div id="b"><p>B</p></div></div>', '<div id="b"><p>B</p><div id="a"><p>A</p></div></div>' ],
