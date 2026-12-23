@@ -72,6 +72,7 @@ import {
 	activationEntries,
 	FLUID_REST_TIMING,
 	fluidRestOutcome,
+	type FluidRestOutcome,
 	reuseFluidSweep,
 	adoptVerifiedDeclarations,
 	agreedReading,
@@ -215,6 +216,8 @@ export interface FluidLearningResult {
 	lostWidths?: number[];
 	/** Widths where a value never answered the same way twice; it was fitted without them. */
 	unstableWidths?: number[];
+	/** No width response was seen, but the page's resize work outlasted both the probe and the sweep: not proven constant. */
+	undecided?: true;
 }
 
 /** Default ladder: mobile, canvas, and wide, spanning common real viewports.
@@ -545,7 +548,7 @@ interface FluidWidthTiming {
 	width: number;
 	resizeMs: number;
 	restMs: number;
-	rest: { sweep: 'sweep' | 'reused' | 'none'; ended: 'quiet' | 'deadline' };
+	rest: FluidRestOutcome;
 	measureMs: number;
 	runtimeSheetsMs: number;
 }
@@ -591,7 +594,8 @@ async function learnFluidGeometry(
 
 	const tagged = await baseline.evaluate( tagFluidElements, { attribute: ID_ATTRIBUTE, properties, prefix: options.document ? `${ options.document }-` : '' } );
 
-	if ( tagged === 0 ? ! await sourceSheetsVary( page, widths, original, settleMs ) : await inlineGeometryIsConstant( page, baseline, widths, original, settleMs ) ) {
+	const response = tagged === 0 ? await probeSourceSheets( page, widths, original, settleMs ) : await probeInlineGeometry( page, baseline, widths, original, settleMs );
+	if ( response === 'constant' ) {
 		await baseline.evaluate( untagFluidElements, ID_ATTRIBUTE );
 		await baseline.evaluate( ( state, attribute ) => {
 			for ( const element of state.elements() ) element.removeAttribute( attribute );
@@ -803,8 +807,9 @@ async function learnFluidGeometry(
 	const translationIds = translationReadIds( observations, movingTransforms );
 	const translations = new Map( ( translationIds.length > 0 ? await baseline.evaluate( collectFluidTranslations, translationIds ) : [] )
 		.map( fact => [ fact.id, fact.translation ] ) );
+	const moving = await perpetual();
 	const decision = learnFluidDeclarations( {
-		observations, clips, nonRelative, positioned, movingTransforms, perpetual: await perpetual(),
+		observations, clips, nonRelative, positioned, movingTransforms, perpetual: moving,
 		translationCuts: translationCuts( siblingGroups, observations ), translations,
 	} );
 	const { learned, byKind, breakpoints } = decision;
@@ -866,6 +871,10 @@ async function learnFluidGeometry(
 	if ( runtimeSheets.pruned > 0 ) byKind[ 'runtime-fitted' ] = runtimeSheets.pruned;
 
 	foldVerifiedKinds( byKind, learned, verification );
+	// The sweep settles an undecided probe by seeing a response, or by resting
+	// at every width without one.
+	const undecided = response === 'undecided' && runtimeSheets.applied === 0 && widthTimings.some( timing => timing.rest.unanswered ) &&
+		[ ...observations ].every( entry => constantAcross( new Map( [ entry ] ), entry[ 1 ].length, moving ) );
 
 	emitTiming( tagged );
 	return {
@@ -877,6 +886,7 @@ async function learnFluidGeometry(
 		sampledWidths: [ ...sampledWidths ].sort( ( a, b ) => a - b ),
 		...( lostWidths.length > 0 ? { lostWidths: lostWidths.sort( ( a, b ) => a - b ) } : {} ),
 		...( unstableWidths.size > 0 ? { unstableWidths: [ ...unstableWidths ].sort( ( a, b ) => a - b ) } : {} ),
+		...( undecided ? { undecided } : {} ),
 	};
 }
 
@@ -1009,7 +1019,7 @@ async function resizeViewport( page: Page, size: { width: number; height: number
  * not growth, so it is never chased, never re-swept, and later sweeps stop at
  * the captured end instead of triggering the feed again.
  */
-async function waitForRestGeometry( page: Page, baseline: Awaited<ReturnType<typeof captureFluidBaseline>>, settleMs = 0, lazy = false, properties: readonly string[] = LEARNABLE_PROPERTIES, reuseSweep = false ): Promise< FluidWidthTiming['rest'] > {
+async function waitForRestGeometry( page: Page, baseline: Awaited<ReturnType<typeof captureFluidBaseline>>, settleMs = 0, lazy = false, properties: readonly string[] = LEARNABLE_PROPERTIES, reuseSweep = false ): Promise< FluidRestOutcome > {
 	const { withEvaluateTimeout, installImageReachability } = await import( './page-helpers.js' );
 	const reachabilityKey = await installImageReachability( page );
 	// Helpers and the rest loop run in the page (`fluid-capture-facts.ts`);
@@ -1053,8 +1063,12 @@ export const PROBE_QUIET_MS = 600;
  * evaluate times out, or animation never quiets) the probe falls back to the
  * previous settle: a quiet window that outlasts common resize debounces. A
  * probe that cannot settle its own way is never a reason to drop the model.
+ *
+ * `moving` means the resize work ran but unrelated motion never quieted: the
+ * page answered. `fallback` means the work was not seen to finish, so an
+ * unchanged page there is not evidence of constant geometry.
  */
-export async function settleFluidProbe( page: Page, settleMs: number ): Promise< 'tracked' | 'fallback' > {
+export async function settleFluidProbe( page: Page, settleMs: number ): Promise< 'tracked' | 'moving' | 'fallback' > {
 	const { settleDocument, withEvaluateTimeout } = await import( './page-helpers.js' );
 	const drained = await withEvaluateTimeout( page.evaluate( async key => {
 		const work = ( window as unknown as Record< symbol, ViewportWork | undefined > )[ Symbol.for( key ) ];
@@ -1066,11 +1080,15 @@ export async function settleFluidProbe( page: Page, settleMs: number ): Promise<
 	}, VIEWPORT_WORK_KEY ), 8000 ).catch( orElse( false ) );
 	if ( drained && ( await settleDocument( page, 'fluid-probe', { quietMs: 200, timeoutMs: settleMs + 3500, animations: true } ) ).reason === 'quiet' ) return 'tracked';
 	await settleDocument( page, 'fluid-probe', { quietMs: PROBE_QUIET_MS, timeoutMs: settleMs + 3500 } );
-	return 'fallback';
+	return drained ? 'moving' : 'fallback';
 }
+
+/** What the width probe learned. `undecided`: no response seen, but the page's resize work did not finish in time. */
+type WidthResponse = 'constant' | 'varies' | 'undecided';
 
 /**
  * Whether every tagged inline declaration is the same at every width.
+ * Anything but `constant` is swept.
  *
  * Only script can change an inline declaration, so a declaration that no script
  * wrote at load is constant unless a viewport change makes script rewrite it.
@@ -1080,13 +1098,13 @@ export async function settleFluidProbe( page: Page, settleMs: number ): Promise<
  * writes nor replaces a tagged element, the declarations are treated as
  * constant. A source without the runtime tracker is always swept.
  */
-async function inlineGeometryIsConstant(
+async function probeInlineGeometry(
 	page: Page,
 	baseline: Awaited<ReturnType<typeof captureFluidBaseline>>,
 	widths: readonly number[],
 	original: { width: number; height: number } | null,
 	settleMs: number
-): Promise< boolean > {
+): Promise< WidthResponse > {
 	const observe = () => baseline.evaluate( ( state, { key } ) => {
 		const tracker = ( window as unknown as Record< symbol, { written( element: Element ): boolean; viewportReactive(): boolean } | undefined > )[ Symbol.for( key ) ];
 		if ( ! tracker ) return null;
@@ -1098,31 +1116,34 @@ async function inlineGeometryIsConstant(
 	// them at load, so a constant equalizer still pays no scroll/rest sweep.
 	const minima = minimaOnlyLiterals( await baseline.evaluate( collectFluidInlineFacts ) );
 	const before = await observe();
-	if ( minima === null && ( before === null || before.written ) ) return false;
+	if ( minima === null && ( before === null || before.written ) ) return 'varies';
 	// Probe writes and replacements after tracked resize work has finished.
-	if ( minima === null && ! before!.reactive ) return true;
+	if ( minima === null && ! before!.reactive ) return 'constant';
 	let unchangedMinima = minima !== null;
 	// A runtime-rewritten sheet is learned by the sweep even when the inline
 	// geometry is constant, so the same probe reads the sheets too.
 	const sheets = await sourceSheetText( page );
 	let sheetsVaried = false;
+	let answered = true;
 	for ( const width of [ Math.min( ...widths ), Math.max( ...widths ) ] ) {
 		await resizeViewport( page, { width, height: original?.height ?? 900 } );
-		await settleFluidProbe( page, settleMs );
+		answered = await settleFluidProbe( page, settleMs ) !== 'fallback';
 		sheetsVaried ||= await sourceSheetText( page ) !== sheets;
 		if ( minima !== null ) {
 			const current = await baseline.evaluate( state => state.elements().map( element => state.readGeometry( element ).literal ) );
 			unchangedMinima &&= JSON.stringify( current ) === JSON.stringify( minima );
 		}
+		// The sweep decides now; another probe would only repeat the wait.
+		if ( ! answered ) break;
 	}
 	if ( original ) await resizeViewport( page, original );
-	await settleFluidProbe( page, settleMs );
+	answered = await settleFluidProbe( page, settleMs ) !== 'fallback' && answered;
 	const after = await observe();
-	const constant = ! sheetsVaried && ( minima !== null ? unchangedMinima : after !== null && ! after.written && after.count === before!.count );
+	const unchanged = ! sheetsVaried && ( minima !== null ? unchangedMinima : after !== null && ! after.written && after.count === before!.count );
 	// A constant document is captured at this viewport without sampling, so it
 	// owes the capture width what a sampled return does.
-	if ( constant ) await replayReplacedEntrances( page, baseline );
-	return constant;
+	if ( unchanged && answered ) await replayReplacedEntrances( page, baseline );
+	return ! unchanged ? 'varies' : answered ? 'constant' : 'undecided';
 }
 
 /** Source stylesheet text; a runtime that rewrites a sheet per width changes it. */
@@ -1133,26 +1154,29 @@ const sourceSheetText = ( page: Page ) => page.evaluate( () => JSON.stringify( [
 /**
  * Whether a runtime rewrites a source `<style>` at the width extremes on a page
  * with no inline geometry to learn. Such a sheet is learned on its own evidence;
- * a page whose script never listens to the viewport pays no resize.
+ * a page whose script never listens to the viewport pays no resize. Anything
+ * but `constant` is swept.
  */
-async function sourceSheetsVary(
+async function probeSourceSheets(
 	page: Page,
 	widths: readonly number[],
 	original: { width: number; height: number } | null,
 	settleMs: number
-): Promise< boolean > {
+): Promise< WidthResponse > {
 	const reactive = await page.evaluate( key => ( window as unknown as Record< symbol, { viewportReactive(): boolean } | undefined > )[ Symbol.for( key ) ]?.viewportReactive() ?? false, RUNTIME_STYLE_WRITES_KEY );
-	if ( ! reactive ) return false;
+	if ( ! reactive ) return 'constant';
 	const baseline = await sourceSheetText( page );
-	let varied = false;
+	let response: WidthResponse = 'constant';
 	for ( const width of [ Math.min( ...widths ), Math.max( ...widths ) ] ) {
 		await resizeViewport( page, { width, height: original?.height ?? 900 } );
-		await settleFluidProbe( page, settleMs );
-		if ( await sourceSheetText( page ) !== baseline ) { varied = true; break; }
+		const answered = await settleFluidProbe( page, settleMs ) !== 'fallback';
+		if ( await sourceSheetText( page ) !== baseline ) response = 'varies';
+		else if ( ! answered ) response = 'undecided';
+		if ( response !== 'constant' ) break;
 	}
 	if ( original ) await resizeViewport( page, original );
 	await settleFluidProbe( page, settleMs );
-	return varied;
+	return response;
 }
 
 /**

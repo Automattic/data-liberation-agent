@@ -26,6 +26,60 @@ describe( 'responsive readiness contract', () => {
 		} finally { await page.close(); }
 	}, 30_000 );
 
+	// Six local pages (~55s): the probe's and the sweep's own bounds are what is under test.
+	// `work` runs on every resize; `place` writes the geometry the copy must learn.
+	const slow = ( done: string ) => `if (++resizes > 3) { ${ done } return; }
+		let step = 0;
+		const next = () => {
+			if (++step < 4) { timer = setTimeout(next, 1000); return; }
+			let ticks = 0;
+			timer = setInterval(() => { if (++ticks === 2) { clearInterval(timer); ${ done } } }, 900);
+		};
+		next();`;
+	it.for<[ name: string, page: { work: string; settleMs?: number; lateMs?: number; motion?: string }, expected: { swept: boolean; learned: boolean; undecided?: true } ]>( [
+		// The first three resizes take 4.8s to answer: past the probe's 3.5s drain, inside the sweep's settleMs + 3.5s.
+		[ 'work outlasting the probe is swept and learned', { work: slow( 'place();' ), settleMs: 2500 }, { swept: true, learned: true } ],
+		[ 'a rendering update later than the probe waits for is learned', { work: 'timer = setTimeout(place, 250);', lateMs: 4000, settleMs: 2500 }, { swept: true, learned: true } ],
+		[ 'work outlasting the probe and the sweep is reported', { work: slow( '' ) }, { swept: true, learned: false, undecided: true } ],
+		[ 'a debounced response is learned', { work: 'timer = setTimeout(place, 150);' }, { swept: true, learned: true } ],
+		[ 'a constant page skips the sweep', { work: 'timer = setTimeout(() => {}, 150);' }, { swept: false, learned: false } ],
+		[ 'a constant page with unrelated motion skips the sweep', { work: '', motion: "document.querySelector('p').animate([{ color: 'red' }, { color: 'blue' }], 5000);" }, { swept: false, learned: false } ],
+	] )( 'tells an unanswered resize from constant geometry: %s', { timeout: 90_000 }, async ( [ _, { work, settleMs = 0, lateMs = 0, motion = '' }, expected ], { newPage } ) => {
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		// A starved renderer: the first three viewport changes reach the page, and its next frame, late.
+		if ( lateMs ) await page.addInitScript( ms => {
+			const later = window.setTimeout.bind( window ), frame = window.requestAnimationFrame.bind( window );
+			let delivered = innerWidth, late = 0;
+			addEventListener( 'resize', event => {
+				const width = innerWidth;
+				if ( ! event.isTrusted || ++late > 3 ) { delivered = width; return; }
+				event.stopImmediatePropagation();
+				later( () => { delivered = width; dispatchEvent( new Event( 'resize' ) ); }, ms );
+			}, true );
+			window.requestAnimationFrame = callback => frame( function wait( time ) {
+				if ( innerWidth === delivered ) callback( time ); else frame( wait );
+			} );
+		}, lateMs );
+		await page.addInitScript( observeRuntimeStyleWrites );
+		await page.addInitScript( observeViewportWork );
+		await page.route( 'https://neutral.test/', route => route.fulfill( { contentType: 'text/html', body: `<!doctype html><body style="margin:0"><p>Text</p>
+			<div id="box" style="width:720px;height:40px">Text</div><script>
+			let timer, resizes = 0;
+			const place = () => { document.querySelector('#box').style.width = innerWidth / 2 + 'px'; };
+			addEventListener('resize', () => { clearInterval(timer); ${ work } });
+			${ motion }
+			</script>` } ) );
+		await page.goto( 'https://neutral.test/' );
+		const result = await learnAndApplyFluidGeometry( page, { settleMs, widths: [ 390, 768, 1440 ] } );
+		const copy = await newPage( { viewport: { width: 1000, height: 900 }, javaScriptEnabled: false } );
+		await copy.setContent( await page.content() );
+		expect( {
+			swept: result.sampledWidths.length > 0,
+			learned: await copy.locator( '#box' ).evaluate( element => element.getBoundingClientRect().width ) === 500,
+			undecided: result.undecided,
+		} ).toEqual( expected );
+	} );
+
 	// Two short local pages (~3s): constant proof and a trailing sheet rewrite.
 	it( 'ends constant probes on quiescence but still observes delayed sheet writes', async ({ newPage }) => {
 		for ( const varies of [ false, true ] ) {

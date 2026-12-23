@@ -617,6 +617,7 @@ export function baselineSteps(
 						learned.unstableWidths ? `readings at ${ learned.unstableWidths.join( ', ' ) }px could not be confirmed by a second visit` : '',
 					].filter( Boolean ).join( '; ' );
 					if ( unproven ) args.diagnostics?.push( { code: 'fluid_geometry_unproven', reason: `${ documentId }: ${ unproven }; responsive geometry there follows the neighbouring widths` } );
+					if ( learned.undecided ) args.diagnostics?.push( { code: 'fluid_geometry_unproven', reason: `${ documentId }: resize work did not finish in time to tell whether the page responds to width; script-written geometry stays at the capture width` } );
 				} catch ( error ) {
 					// Evidence-producing diagnostic stays in-step.
 					// Never fail a capture over the optimization: a frozen copy still

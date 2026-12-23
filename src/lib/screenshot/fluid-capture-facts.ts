@@ -707,7 +707,7 @@ export function readFluidRestStart( state: FluidBaselineState ): FluidRestStartF
 export async function awaitFluidRest(
 	state: FluidBaselineState,
 	{ reuse, lazy, settleMs }: { reuse: boolean; lazy: boolean; settleMs: number }
-): Promise< { swept: boolean; ended: 'quiet' | 'deadline' } > {
+): Promise< { swept: boolean; ended: 'quiet' | 'deadline'; unanswered: boolean } > {
 	const run = state as FluidRestState;
 	const rest = run.rest!;
 	const { work, timing } = rest;
@@ -812,5 +812,5 @@ export async function awaitFluidRest(
 	// last sweep actually observed is what they compare against.
 	if ( lazy ) run.swept = { height: visitedHeight, content: sweptContent };
 	run.rest = undefined;
-	return { swept, ended };
+	return { swept, ended, unanswered: work.pending() > 0 };
 }
