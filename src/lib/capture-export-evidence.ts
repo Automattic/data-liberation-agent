@@ -18,6 +18,8 @@ import { buildLayoutGeometryProof, type GeometryCapture } from './screenshot/lay
 import type { SourceInteractivityPage } from './source-interactivity.js';
 import type { InteractionStatesReport } from './screenshot/interaction-capture.js';
 import { routeComponents } from './screenshot/component-states.js';
+import { bindStateBoxTrees, serializeInteractionStates } from './export-state-box-trees.js';
+import type { BoxTreeUrlLocalizer } from './export-box-trees.js';
 import { shareInteractionComponents } from './captured-interactions.js';
 import type { ScrollStatesReport } from './screenshot/scroll-state-capture.js';
 import { DESKTOP_DOCUMENT_CLASS, MOBILE_DOCUMENT_CLASS, type ResponsiveVariantEvidence } from './responsive-assembly.js';
@@ -88,7 +90,7 @@ export interface CaptureEvidenceInput {
 		excluded: ReadonlyArray< string >;
 		duplicates: ReadonlyArray< { url: string; canonicalUrl: string; path: string } >;
 	};
-	states: { interactions: ReadonlyArray< InteractionStatesReport >; scroll: ReadonlyArray< ScrollStatesReport > };
+	states: { interactions: ReadonlyArray< InteractionStatesReport >; scroll: ReadonlyArray< ScrollStatesReport >; localizeBoxTreeUrl?: BoxTreeUrlLocalizer };
 	layout: {
 		fluidReports: ReadonlyArray< CaptureFluidEvidence >;
 		switchWidths: ReadonlyArray< number >;
@@ -527,6 +529,8 @@ export function writeCaptureEvidence( input: CaptureEvidenceInput ): string {
 		);
 
 	const componentPages = interactionPages.map( ( { states, initialDialogs, ...page } ) => ( { ...page, components: routeComponents( { ...page, states, initialDialogs } ) } ) );
+	const boundStates = bindStateBoxTrees( outputDir, componentPages, input.states.localizeBoxTreeUrl );
+	const stateBoxTreeDiagnostics: RouteDiagnostic[] = [ ...boundStates.diagnostics ];
 	const components = componentPages.flatMap( page => page.components );
 	const interactionStates = interactionPages.flatMap( ( page ) => page.states );
 	const initialDialogs = interactionPages.flatMap( ( page ) => page.initialDialogs ?? [] );
@@ -564,18 +568,13 @@ export function writeCaptureEvidence( input: CaptureEvidenceInput ): string {
 		`${ JSON.stringify( { schema: SOURCE_INTERACTIVITY_SCHEMA, pages: unreproducedMotion }, null, 2 ) }\n`
 	);
 	if ( interactionPages.length > 0 ) {
-		writeFileSync(
-			join( stageDir, 'interaction-states.json' ),
-			`${ JSON.stringify(
-				{
-					schema: CAPTURED_INTERACTIONS_SCHEMA,
-					...shareInteractionComponents( componentPages ),
-					totals: interactionSummary,
-				},
-				null,
-				2
-			) }\n`
-		);
+		const written = serializeInteractionStates( boundStates, pages => ( {
+			schema: CAPTURED_INTERACTIONS_SCHEMA,
+			...shareInteractionComponents( pages ),
+			totals: interactionSummary,
+		} ) );
+		stateBoxTreeDiagnostics.push( ...written.diagnostics );
+		writeFileSync( join( stageDir, 'interaction-states.json' ), written.content );
 	}
 	const scrollStatesSummary = {
 		page_count: scrollStatesPages.length,
@@ -699,6 +698,7 @@ export function writeCaptureEvidence( input: CaptureEvidenceInput ): string {
 				( row.code === ROUTE_OMITTED_BY_TEMPLATE_SAMPLING && omission( prior.code ) && normalizedUrl( prior.url ) === normalizedUrl( row.url ) ) ) ),
 		...( httpInput?.diagnostics ?? [] ),
 		...routeCaptureDiagnostics,
+		...stateBoxTreeDiagnostics,
 	];
 
 	// Manifest order is capture order; keep the first site's intent, not builder DOM.

@@ -18,7 +18,8 @@ export interface CapturedComponent {
 	panel?: string;
 	/** The panes already exist and exchange the hidden attribute. */
 	existingPanels?: boolean;
-	states: Array<{ id: string; html: string; evidence?: CapturedDialogInteraction }>;
+	/** `boxTree` belongs to a state with no `evidence`, such as an initially open dialog. */
+	states: Array<{ id: string; html: string; evidence?: CapturedDialogInteraction; boxTree?: import('./panel-box-trees.js').PanelBoxTree }>;
 	transitions: Array<{ from: string; to: string; trigger: { selector: string; action: 'click' | 'keyboard' | 'swipe' } }>;
 	status: 'captured' | 'unsupported' | 'partial';
 	reason?: string;
@@ -327,16 +328,17 @@ export function routeComponents(report: InteractionStatesReport): CapturedCompon
 		}
 	}
 	for (const dialog of report.initialDialogs ?? []) {
+		const boxes = dialog.dialog.boxTree ? { boxTree: dialog.dialog.boxTree } : {};
 		const existing = result.find(node => node.selector === dialog.dialog.selector || node.states.some(state => state.evidence?.dialog?.selector === dialog.dialog.selector));
 		if (existing) {
 			existing.initial = 'open';
 			const open = existing.states.find(state => state.id === 'open');
-			if (open) open.html = dialog.dialog.html;
-			else existing.states.unshift({ id: 'open', html: dialog.dialog.html });
+			if (open) { open.html = dialog.dialog.html; if (!open.evidence) Object.assign(open, boxes); }
+			else existing.states.unshift({ id: 'open', html: dialog.dialog.html, ...boxes });
 			if (dialog.dismissal) existing.transitions.push({ from: 'open', to: 'closed', trigger: { selector: dialog.dismissal.control.selector, action: 'click' } });
 			continue;
 		}
-		result.push({ selector: dialog.dialog.selector, kind: 'dialog', initial: 'open', states: [{ id: 'open', html: dialog.dialog.html }, ...(dialog.dismissal ? [{ id: 'closed', html: '' }] : [])], transitions: dialog.dismissal ? [{ from: 'open', to: 'closed', trigger: { selector: dialog.dismissal.control.selector, action: 'click' } }] : [], status: dialog.status === 'captured' ? 'captured' : 'partial' });
+		result.push({ selector: dialog.dialog.selector, kind: 'dialog', initial: 'open', states: [{ id: 'open', html: dialog.dialog.html, ...boxes }, ...(dialog.dismissal ? [{ id: 'closed', html: '' }] : [])], transitions: dialog.dismissal ? [{ from: 'open', to: 'closed', trigger: { selector: dialog.dismissal.control.selector, action: 'click' } }] : [], status: dialog.status === 'captured' ? 'captured' : 'partial' });
 	}
 	return result;
 }
