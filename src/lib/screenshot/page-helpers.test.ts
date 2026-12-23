@@ -4,6 +4,7 @@ import { it } from '../../../test/browser.js';
 
 import { observeViewportWork } from './viewport-work.js';
 import {
+  installImageReachability,
   waitForStable,
   triggerLazyLoad,
   lazyLoadScrollPose,
@@ -387,6 +388,57 @@ describe('triggerLazyLoad', () => {
       await page.close();
     }
   }, 30_000);
+
+  it('loads and waits for lazy images when the body scrolls instead of the document', async ({ newPage }) => {
+    const page = await newPage({ viewport: { width: 390, height: 600 } });
+    try {
+      // Answered late: the images settle only if readiness waits for them.
+      await page.route('https://assets.test/*.svg', async route => {
+        await new Promise(resolve => setTimeout(resolve, 700));
+        await route.fulfill({
+          contentType: 'image/svg+xml',
+          body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"/>',
+        });
+      });
+      await page.setContent(`<!doctype html><style>
+        html,body { height:100%; margin:0; overflow:auto; }
+        img { display:block; width:100%; height:auto; }
+      </style><div style="height:3000px"></div>
+        <img loading="lazy" src="https://assets.test/middle.svg">
+        <h2>After the image</h2><div style="height:3000px"></div>
+        <img loading="lazy" src="https://assets.test/end.svg">`);
+      const headingTop = () => page.locator('h2').evaluate(element => element.getBoundingClientRect().top);
+      const collapsed = await headingTop();
+      await triggerLazyLoad(page);
+      expect(await page.locator('img').evaluateAll(images => images.map(image => (image as HTMLImageElement).naturalWidth))).toEqual([300, 300]);
+      expect(await headingTop() - collapsed).toBe(260);
+      expect(await page.locator('body').evaluate(element => element.scrollTop)).toBe(0);
+      expect(await page.evaluate(lazyLoadScrollPose)).toEqual({ x: 0, y: 0, innerY: 0 });
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
+  it('gates readiness on pending lazy images the inner-scroller sweep reaches', async ({ newPage }) => {
+    const page = await newPage({ viewport: { width: 390, height: 600 } });
+    try {
+      await page.route('https://assets.test/**', () => { /* never answered */ });
+      await page.setContent(`<!doctype html><style>
+        html,body { height:100%; margin:0; overflow:auto; }
+        .rail { width:300px; overflow:hidden; } .rail img { margin-left:4000px; }
+      </style><div style="height:5000px"></div>
+        <img id="reached" loading="lazy" width="100" height="100" src="https://assets.test/a.svg">
+        <div class="rail"><img id="clipped" loading="lazy" width="100" height="100" src="https://assets.test/b.svg"></div>`);
+      await triggerLazyLoad(page);
+      const key = await installImageReachability(page);
+      const unreachable = (id: string) => page.locator(id).evaluate((image, key) =>
+        (window as unknown as Record<symbol, (image: Element) => boolean>)[Symbol.for(key)](image), key);
+      expect(await unreachable('#reached')).toBe(false);
+      expect(await unreachable('#clipped')).toBe(true);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
 
   it('preserves asynchronous body state and content revealed during lazy-load scrolling', async ({ newPage }) => {
     const page = await newPage();
