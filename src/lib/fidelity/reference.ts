@@ -14,7 +14,7 @@ import { cleanupPolicy, cleanupPolicyForResponse, readSourceCleanup, type Cleanu
 import type { LayoutObservation } from './score.js';
 import { isRouteDrift, navigationDocumentUrl, matchClientErrorShell } from '../screenshot/document-integrity.js';
 import { applyCaptureRemovals } from '../screenshot/apply-removals.js';
-import { installImageReachability, reportReadiness, settleDocument, waitForImages, withEvaluateTimeout, type TelemetryRequest } from '../screenshot/page-helpers.js';
+import { installImageReachability, reportReadiness, reportReadinessPart, settleDocument, waitForImages, withEvaluateTimeout, type TelemetryRequest } from '../screenshot/page-helpers.js';
 import { closeOpenedFixedSurfaces, INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, reopenFixedSurfaces } from '../screenshot/initial-document.js';
 import { createPhaseLedger, routePhaseBreakdown, type PhaseLedger } from '../screenshot/phase-ledger.js';
 import { observeViewportWork } from '../screenshot/viewport-work.js';
@@ -217,7 +217,9 @@ function logReferenceViews( url: string, profile: string, timings: ReadonlyMap<R
 	const views = [ ...timings ].map( ( [ cell, { ledger, startedAt, endedAt, retries } ] ) => {
 		const phases = ledger.finish();
 		const ms = ( endedAt ?? Date.now() ) - startedAt;
-		return { width: cell.viewport, ready: finished.get( cell )?.readiness.ready ?? false, ms, steps: routePhaseBreakdown( [ phases ], ms ), waits: ledger.readiness(), retries };
+		const held = ledger.held();
+		const waits = Object.fromEntries( Object.entries( ledger.readiness() ).map( ( [ name, tally ] ) => [ name, held[ name ] ? { ...tally, held: held[ name ] } : tally ] ) );
+		return { width: cell.viewport, ready: finished.get( cell )?.readiness.ready ?? false, ms, steps: routePhaseBreakdown( [ phases ], ms ), parts: ledger.parts(), waits, retries };
 	} );
 	process.stderr.write( `[timing] reference-views ${ JSON.stringify( { url, profile, views } ) }\n` );
 }
@@ -671,6 +673,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						steps.wait( name, { reason: ms >= boundMs ? 'deadline' : 'quiet', ms } );
 						return result;
 					};
+					const readiness = Object.assign( steps.wait, { part: steps.part } );
 					const viewport = cell.viewport;
 					const entry: ReferenceEntry = { sourceUrl: url, viewport, viewportHeight: 900, device, profile: device, context: identity, state: 'baseline', readiness: { ready: false, reasons: [] } };
 					let referencePage: Page | undefined;
@@ -725,7 +728,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							await shareSourceTraffic( sourceContext, referenceContext );
 							await referenceContext.addInitScript( "if(typeof globalThis.__name==='undefined')globalThis.__name=function(fn){return fn;};" );
 							referencePage = await referenceContext.newPage();
-							reportReadiness( referencePage, steps.wait, options.telemetryRequest );
+							reportReadiness( referencePage, readiness, options.telemetryRequest );
 						} else {
 							// Fresh siblings avoid resize/scroll history. Convenience-owned
 							// contexts borrow serially; after sibling support is proven,
@@ -734,7 +737,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							if ( supportsSiblingPages ) {
 								ownedResource = own( referencePage );
 								if ( stopped ) return entry;
-								reportReadiness( referencePage, steps.wait, options.telemetryRequest );
+								reportReadiness( referencePage, readiness, options.telemetryRequest );
 							}
 							await referencePage.setViewportSize( { width: viewport, height: 900 } );
 						}
@@ -871,7 +874,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							// Mark the initial pose where capture marks it, once the document
 							// is stable, so a surface the page opens later freezes as export
 							// restores it. A borrowed capture page keeps capture's own mark.
-							onStable: () => { steps.enter( 'clean' ); return markInitialScrollClasses( referencePage! ); },
+							onStable: () => { steps.enter( 'clean' ); reportReadinessPart( referencePage!, 'scroll-classes' ); return markInitialScrollClasses( referencePage! ); },
 						} );
 						steps.enter( 'images' );
 						// What paints now; rotation between here and the frozen moment counts too.

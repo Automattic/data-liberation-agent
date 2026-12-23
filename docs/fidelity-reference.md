@@ -63,7 +63,17 @@ viewport-entrance startup poses back into the already-exported site.
 Each profile's observation, inline or deferred, prints one `[timing] reference-views`
 line on stderr. Every view (width) carries `ready`, its duration `ms`, the `steps`
 that add up to it over all its attempts, its `waits` (`count`, `ms`, and how many
-ended at their `deadline`), and one reason per entry in `retries`. A view that
+ended at their `deadline`), and one reason per entry in `retries`. `parts.clean` splits
+the `clean` step into `scroll-classes`, `source-cleanup`, `overlays` (both passes), the
+lazy-load `sweep`, `sweep-images`, `render-quiet`, `app-widgets`, `late-images`,
+`scroll-restore` and `entrances`, which add up to it (time before the first part is
+`other`). The `network-quiet` and `render-quiet` waits list in `held` the three requests
+that held them longest: those still blocking when a bound fired, and the last one that kept
+a wait open when it ended quiet. Each has its `method`, resource `type`, `url` without
+query or fragment, the waits it held (`count`, `deadline`), the summed time it had been
+pending (`ms`) and, of that, the time the capture's own origin limiter held it
+(`limiterMs`). A cell that borrows the capture page reports neither parts nor
+these waits. A view that
 fails or runs out of budget reports the steps it reached. The line is log output
 only; no timing is written to a reference file.
 

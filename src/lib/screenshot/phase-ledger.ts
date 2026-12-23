@@ -26,6 +26,12 @@
  * Each source reference view (`fidelity/reference.ts`) keeps a ledger of its
  * own, because a profile's views run at the same time. It is printed on the
  * `[timing] reference-views` line and never written to a reference artifact.
+ *
+ * `part( name )` splits the open phase the same way `enter` splits the profile:
+ * parts tile the phase, and time before its first part is reported as `other`.
+ * Parts and the requests that held a wait are read through `parts()` and
+ * `held()` only, so `finish()` and `readiness()` — what the capture manifest
+ * records — keep their shape.
  */
 export interface CapturePhase {
 	phase: string;
@@ -44,12 +50,44 @@ export interface ReadinessTally {
 	deadline: number;
 }
 
+/** Most requests named for one wait, longest first. */
+export const HELD_REQUESTS_KEPT = 3;
+
+/** A request that held a network wait open. */
+export interface HeldRequest {
+	method: string;
+	/** Playwright resource type. */
+	type: string;
+	/** Without credentials, query or fragment. */
+	url: string;
+	/** How long it had been pending when the wait ended, or until it landed. */
+	ms: number;
+	/** Still unanswered when the wait ended. */
+	pending: boolean;
+	/** Part of `ms` this capture's own origin limiter held it for, when it did. */
+	limiterMs?: number;
+}
+
+/** One request's holds of one named wait, summed across a ledger. */
+export interface HeldRequestTally extends Pick< HeldRequest, 'method' | 'type' | 'url' | 'ms' | 'limiterMs' > {
+	/** Waits it held. */
+	count: number;
+	/** Of those, waits that spent their bound. */
+	deadline: number;
+}
+
 export interface PhaseLedger {
 	enter( phase: string ): void;
+	/** Open a named part of the running phase, closing the previous part. */
+	part( name: string ): void;
 	fail( phase: string ): void;
-	wait( name: string, outcome: { reason: 'quiet' | 'deadline'; ms: number } ): void;
+	wait( name: string, outcome: { reason: 'quiet' | 'deadline'; ms: number; held?: HeldRequest[] } ): void;
 	finish(): CapturePhase[];
 	readiness(): Record< string, ReadinessTally >;
+	/** Each split phase's parts, adding up to its `ms`. Read after `finish()`. */
+	parts(): Record< string, Record< string, number > >;
+	/** The requests that held each named wait longest in total. */
+	held(): Record< string, HeldRequestTally[] >;
 }
 
 /**
@@ -78,9 +116,18 @@ export function createPhaseLedger( now: () => number = Date.now, onEnter?: ( pha
 	const phases = new Map< string, CapturePhase >();
 	const waits: Record< string, ReadinessTally > = {};
 	const failures = new Map<string, number>();
-	let current: { phase: string; startedAt: number } | null = null;
+	const parts = new Map< string, Record< string, number > >();
+	const holds = new Map< string, Map< string, HeldRequestTally > >();
+	let current: { phase: string; startedAt: number; part?: { name: string; startedAt: number } } | null = null;
+	const closePart = ( at: number ) => {
+		if ( ! current?.part ) return;
+		const split = parts.get( current.phase ) ?? {};
+		split[ current.part.name ] = ( split[ current.part.name ] ?? 0 ) + at - current.part.startedAt;
+		parts.set( current.phase, split );
+	};
 	const close = ( at: number ) => {
 		if ( ! current ) return;
+		closePart( at );
 		const entry = phases.get( current.phase ) ?? { phase: current.phase, ms: 0 };
 		entry.ms += at - current.startedAt;
 		if ( phases.has( current.phase ) ) entry.count = ( entry.count ?? 1 ) + 1;
@@ -94,6 +141,12 @@ export function createPhaseLedger( now: () => number = Date.now, onEnter?: ( pha
 			current = { phase, startedAt: at };
 			onEnter?.( phase );
 		},
+		part( name ) {
+			if ( ! current ) return;
+			const at = now();
+			closePart( at );
+			current.part = { name, startedAt: at };
+		},
 		fail( phase ) {
 			failures.set( phase, ( failures.get( phase ) ?? 0 ) + 1 );
 		},
@@ -102,6 +155,17 @@ export function createPhaseLedger( now: () => number = Date.now, onEnter?: ( pha
 			tally.count++;
 			tally.ms += outcome.ms;
 			if ( outcome.reason === 'deadline' ) tally.deadline++;
+			for ( const { method, type, url, ms, limiterMs } of outcome.held ?? [] ) {
+				const requests = holds.get( name ) ?? new Map< string, HeldRequestTally >();
+				holds.set( name, requests );
+				const key = `${ method } ${ type } ${ url }`;
+				const request = requests.get( key ) ?? { method, type, url, count: 0, ms: 0, deadline: 0 };
+				requests.set( key, request );
+				request.count++;
+				request.ms += ms;
+				if ( outcome.reason === 'deadline' ) request.deadline++;
+				if ( limiterMs ) request.limiterMs = ( request.limiterMs ?? 0 ) + limiterMs;
+			}
 		},
 		finish() {
 			close( now() );
@@ -109,6 +173,16 @@ export function createPhaseLedger( now: () => number = Date.now, onEnter?: ( pha
 		},
 		readiness() {
 			return { ...waits };
+		},
+		parts() {
+			return Object.fromEntries( [ ...parts ].map( ( [ phase, split ] ) => {
+				const other = ( phases.get( phase )?.ms ?? 0 ) - Object.values( split ).reduce( ( total, ms ) => total + ms, 0 );
+				return [ phase, other > 0 ? { ...split, other } : { ...split } ];
+			} ) );
+		},
+		held() {
+			return Object.fromEntries( [ ...holds ].map( ( [ name, requests ] ) =>
+				[ name, [ ...requests.values() ].sort( ( a, b ) => b.ms - a.ms ).slice( 0, HELD_REQUESTS_KEPT ) ] ) );
 		},
 	};
 }
