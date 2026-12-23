@@ -389,24 +389,27 @@ export function bindPictureCurrentSources( html: string, isLocalAsset: ( path: s
 	} );
 }
 
+type QueuedOutsizes = ( url: string, standIn: string ) => boolean;
+
 // A captured interaction state carries the HTML of a revealed panel. That HTML
 // is serialized from the live DOM, so an image can name the exact CDN rendition
 // the runtime chose for the viewport at the moment of capture. That rendition
 // may never have been downloaded, but another rendition of the same image was.
-// Point such a reference at the portable file for its media family.
+// Point such a reference at the portable file for its media family, unless the
+// media queue holds its own, larger file.
 function localizeFamilyMediaUrls(
 	text: string,
-	portableUrlByFamily: Map< string, string >
+	portableUrlByFamily: Map< string, string >,
+	queuedOutsizes: QueuedOutsizes
 ): string {
 	if ( portableUrlByFamily.size === 0 || ! /\/\//.test( text ) ) return text;
 	// Serialized markup keeps an author's protocol-relative `//host/path` as
 	// written; it names the same media as its https spelling.
 	return text.replace( /(?:https?:\/\/|(?<=^|[\s"'=(,])\/\/)[^\s"'<>)\\]+/gi, ( match ) => {
 		try {
-			const portable = portableUrlByFamily.get(
-				mediaFamily( new URL( match.replace( /&amp;/g, '&' ), 'https://protocol-relative.invalid/' ).href )
-			);
-			return portable ?? match;
+			const url = new URL( match.replace( /&amp;/g, '&' ), 'https://protocol-relative.invalid/' ).href;
+			const portable = portableUrlByFamily.get( mediaFamily( url ) );
+			return portable && ! queuedOutsizes( url, portable ) ? portable : match;
 		} catch {
 			return match;
 		}
@@ -417,12 +420,12 @@ function localizeFamilyMediaUrls(
 // image it should load), or a link to the image file, keeps the source CDN
 // address after the image itself is localized. Point it at the local file for
 // the same picture.
-function localizeDataAttributeMedia( html: string, portableUrlByFamily: Map< string, string > ): string {
+function localizeDataAttributeMedia( html: string, portableUrlByFamily: Map< string, string >, queuedOutsizes: QueuedOutsizes ): string {
 	if ( portableUrlByFamily.size === 0 ) return html;
 	return html.replace(
 		/(\s(?:data-[\w-]+|href)\s*=\s*)(["'])(https?:\/\/[^"']+)\2/gi,
 		( match, prefix: string, quote: string, value: string ) => {
-			const local = localizeFamilyMediaUrls( value, portableUrlByFamily );
+			const local = localizeFamilyMediaUrls( value, portableUrlByFamily, queuedOutsizes );
 			return local === value ? match : `${ prefix }${ quote }${ local }${ quote }`;
 		}
 	);
@@ -605,8 +608,8 @@ function uncapturedRouteAnchors(
 }
 
 export interface RenderedRoutes { unresolvedAnchors: RouteLinks['unresolvedAnchors']; diagnostics: RouteDiagnostic[]; responsiveIdentities: { ids: Map<string, string | string[]>; namedAliases: boolean; svgIds: Set<string> } }
-export function renderRoutePages( { retainedEntries, websiteDir, resourceReplacements, portableUrlByFamily, mixedSrcsetReferences, portableMediaReplacements, replaceResources, replaceMedia, mediaMetadataPathsBySource, portablePathsBySource, routePathOf, capturedRouteKeys, absentRouteKeys, omittedRouteKeys, resourceInputKeys, routeScope, boundaryRoutes, verifiedRouteObservations, sourceRouteLinks, portableServedPaths }: {
- retainedEntries: CaptureEntry[]; websiteDir: string; resourceReplacements: Map<string, string>; portableUrlByFamily: Map<string, string>; mixedSrcsetReferences: MediaCandidates['mixedSrcsetReferences']; portableMediaReplacements: Map<string, string>;
+export function renderRoutePages( { retainedEntries, websiteDir, resourceReplacements, portableUrlByFamily, queuedOutsizes, mixedSrcsetReferences, portableMediaReplacements, replaceResources, replaceMedia, mediaMetadataPathsBySource, portablePathsBySource, routePathOf, capturedRouteKeys, absentRouteKeys, omittedRouteKeys, resourceInputKeys, routeScope, boundaryRoutes, verifiedRouteObservations, sourceRouteLinks, portableServedPaths }: {
+ retainedEntries: CaptureEntry[]; websiteDir: string; resourceReplacements: Map<string, string>; portableUrlByFamily: Map<string, string>; queuedOutsizes: QueuedOutsizes; mixedSrcsetReferences: MediaCandidates['mixedSrcsetReferences']; portableMediaReplacements: Map<string, string>;
  replaceResources: ReturnType<typeof preparePortableReplacements>; replaceMedia: ReturnType<typeof preparePortableReplacements>; mediaMetadataPathsBySource: Map<string, string>; portablePathsBySource: Map<string, string>; routePathOf: (url: string) => string;
  capturedRouteKeys: Set<string>; absentRouteKeys: Set<string>; omittedRouteKeys: Set<string>; resourceInputKeys: Set<string>; routeScope?: SiteRouteScope; boundaryRoutes: Set<string>; verifiedRouteObservations: RouteLinks['verifiedRouteObservations']; sourceRouteLinks: Map<string, string>; portableServedPaths: Set<string>;
 } ): RenderedRoutes {
@@ -689,7 +692,8 @@ export function renderRoutePages( { retainedEntries, websiteDir, resourceReplace
 	const localizeInteractionMedia = ( text: string, documentUrl: string ): string =>
 		localizeFamilyMediaUrls(
 			withoutCaptureBookkeeping( replaceResources( replaceMedia( text, documentUrl ), documentUrl ) ),
-			portableUrlByFamily
+			portableUrlByFamily,
+			queuedOutsizes
 		);
 	for ( const entry of retainedEntries ) {
 		if ( entry.interactions ) localizeStringsInPlace( entry.interactions, text => localizeInteractionMedia( text, entry.url ) );
@@ -738,7 +742,8 @@ export function renderRoutePages( { retainedEntries, websiteDir, resourceReplace
 					),
 					url
 				),
-				portableUrlByFamily
+				portableUrlByFamily,
+				queuedOutsizes
 			) )
 		) ) ), isLocalAsset ) );
 		const normalizedHtml = routePhoneDocumentFragments(

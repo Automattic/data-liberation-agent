@@ -20,6 +20,7 @@ import { canonicalizeUnreferencedRuntimeIds } from './capture-export-render.js';
 import { canonicalizeGoogleSitesHtml } from '../adapters/google-sites/index.js';
 import { SectionSpecsStore } from './replicate/section-specs-store.js';
 import { MediaStubStore } from './resume-state/index.js';
+import { deferredMediaPath, enqueueMedia } from './media-queue.js';
 import { checkSelfConsistency } from './fidelity/self-consistency.js';
 import { startStaticServer } from './static-server.js';
 import { cleanupPolicy } from './source-cleanup.js';
@@ -5094,6 +5095,61 @@ if ( existsSync( ${ JSON.stringify( join( outputDir, '.capture-export-html' ) ) 
 			expect( html ).toContain( `src="/media/${ name }"` );
 			expect( readFileSync( join( outputDir, 'website/media', name ) ) ).toEqual( readFileSync( join( outputDir, 'media', name ) ) );
 		}
+	} );
+
+	describe( 'queued media with a captured rendition of the same picture', () => {
+		const uploads = 'https://example.com/uploads/';
+		const small = `${ uploads }photo-300x200.jpg`;
+		const wanted = `${ uploads }photo-894x392.jpg`;
+		const png = ( width: number, height: number ) => PNG.sync.write( new PNG( { width, height } ) );
+		/** Export a card page and a post page; returns the post's document. */
+		const exportPost = ( { captured, queued, image = wanted, body = `<a href="${ image }" data-full="${ image }"><img src="${ image }"></a>`, as }: { captured?: { url: string; bytes: Buffer }; queued?: string; image?: string; body?: string; as?: 'media' | 'resource' } ) => {
+			const capture = exportFixture();
+			const outputDir = capture.build();
+			capture.page( '/', `<main><h1>Home</h1>${ captured ? `<img src="${ captured.url }">` : '' }</main>` );
+			capture.page( '/post/', `<main><h1>Post</h1>${ body }</main>` );
+			if ( captured && as === 'resource' ) capture.resource( captured.url, captured.bytes, 'image/jpeg', `resources/captured/${ captured.url.split( '/' ).at( -1 ) }` );
+			else if ( captured ) capture.media( captured.url, `media/${ captured.url.split( '/' ).at( -1 ) }`, captured.bytes );
+			if ( queued ) enqueueMedia( outputDir, [ queued ] );
+			exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'fake', summary: {}, failures: [] } );
+			const home = readFileSync( join( outputDir, 'website/index.html' ), 'utf8' );
+			const post = readFileSync( join( outputDir, 'website/post/index.html' ), 'utf8' );
+			const $ = cheerio.load( post );
+			return { home, post, src: $( 'main img' ).attr( 'src' ), link: $( 'main a' ).attr( 'href' ), full: $( 'main a' ).attr( 'data-full' ) };
+		};
+
+		it.each( [ 'media', 'resource' ] as const )( 'keeps the larger queued file over a smaller one captured as %s', as => {
+			const alone = exportPost( { queued: wanted } );
+			expect( alone.src ).toBe( `/${ deferredMediaPath( wanted ) }` );
+			const beside = exportPost( { captured: { url: small, bytes: png( 300, 200 ) }, queued: wanted, as } );
+			expect( beside.home ).toContain( 'photo-300x200.jpg' );
+			expect( beside.post ).not.toContain( '300x200' );
+			expect( beside.post ).toBe( alone.post );
+			// A root-relative spelling names the same queued file.
+			const relative = exportPost( { captured: { url: small, bytes: png( 300, 200 ) }, queued: wanted, image: new URL( wanted ).pathname, as } );
+			expect( relative.src ).toBe( alone.src );
+			// The queued original has no size in its name; a sized rendition cannot stand in for it.
+			const original = exportPost( { captured: { url: small, bytes: png( 300, 200 ) }, queued: `${ uploads }photo.jpg`, image: `${ uploads }photo.jpg`, as } );
+			expect( original.post ).not.toContain( '300x200' );
+		} );
+
+		it.each( [ 'media', 'resource' ] as const )( 'leaves a queued URL named only by data as it is without a captured %s', as => {
+			const body = `<a href="${ wanted }" data-full="${ wanted }">Photo</a>`;
+			const alone = exportPost( { queued: wanted, body } );
+			const beside = exportPost( { captured: { url: small, bytes: png( 300, 200 ) }, queued: wanted, body, as } );
+			expect( beside.post ).toBe( alone.post );
+			expect( exportPost( { captured: { url: small, bytes: png( 300, 200 ) }, body, as } ).full ).toBe( `/${ as === 'media' ? 'media' : 'captured' }/photo-300x200.jpg` );
+		} );
+
+		it( 'lets a captured larger file stand in for a queued smaller size', () => {
+			const { src } = exportPost( { captured: { url: `${ uploads }photo-1200x800.jpg`, bytes: png( 1200, 800 ) }, queued: wanted } );
+			expect( src ).toBe( '/media/photo-1200x800.jpg' );
+		} );
+
+		it( 'keeps the family fallback for a size that is not queued', () => {
+			const { src, link, full } = exportPost( { captured: { url: small, bytes: png( 300, 200 ) } } );
+			expect( [ src, link, full ] ).toEqual( Array( 3 ).fill( '/media/photo-300x200.jpg' ) );
+		} );
 	} );
 
 	it( 'localizes independently verified responsive bytes before budget blanking, or counts a blank when unavailable', () => {

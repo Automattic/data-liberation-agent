@@ -12,7 +12,7 @@
  * fails closed. See docs/export-publication.md.
  */
 import { safeCapturedPageHtml } from './captured-page-html.js';
-import { captureCanonicalHost, capturedDocumentReferences, collectCapturedRoutes, collectMediaCandidates, collectRouteLinks, type CollectedRoute, type FailedRouteCollection, type RouteCollectionContext, type ScreenshotManifest } from './capture-export-collection.js';
+import { captureCanonicalHost, capturedDocumentReferences, collectCapturedRoutes, collectMediaCandidates, collectRouteLinks, coversNamedRendition, mediaFamily, type CollectedRoute, type FailedRouteCollection, type RouteCollectionContext, type ScreenshotManifest } from './capture-export-collection.js';
 import { deferredMediaReferences, linkDeferredMedia, recordMediaLedger } from './media-queue.js';
 import { withParsedDocuments } from './parsed-documents.js';
 import { resolveFallbackSources } from './fallback-sources.js';
@@ -496,6 +496,16 @@ function buildExportCapture(
 	const mediaAssetPaths = mediaStage.assets.map( asset => asset.path );
 	const { portableUrlByFamily, assetPathsByHash, assetHashesByPath, assets, unresolvedMedia, portableMedia } = mediaStage;
 
+	const deferredMedia = deferredMediaReferences( outputDir );
+	const outsizedStandIns = new Map< string, boolean >();
+	// A family fallback smaller than the queued file would be drawn scaled up, so
+	// the queued reference keeps its own file. A URL capture fetched is no fallback.
+	const queuedOutsizes = ( url: string, standIn: string ): boolean => {
+		if ( ! deferredMedia.has( url ) || mediaStubs.get( url )?.status === 'success' || resourceManifest.resources[ url ] || ! portableUrlByFamily.has( mediaFamily( url ) ) ) return false;
+		const key = `${ url } ${ standIn }`;
+		if ( ! outsizedStandIns.has( key ) ) outsizedStandIns.set( key, ! coversNamedRendition( url, join( websiteDir, decodeURIComponent( standIn ) ) ) );
+		return outsizedStandIns.get( key )!;
+	};
 	const resourceStage = materializePortableResources( {
 		sourceRoot: outputDir,
 		imageUrls: new Set( imageByUrl.keys() ),
@@ -511,7 +521,8 @@ function buildExportCapture(
 		excludedResources: exclusions.assets,
 		excludedRenditions: exclusions.renditions,
 		projectEmbeddedHtml: ( html ) => safeCapturedPageHtml( html ).html,
-		deferredMedia: deferredMediaReferences( outputDir ),
+		deferredMedia,
+		queuedOutsizes,
 	} );
 	for ( const { url, bytes } of resourceStage.oversizedResources ) routeCaptureDiagnostics.push( assetExceedsFileLimit( url, bytes, maxFileBytes ) );
 	// Every asset the budget dropped is reported, including one no retained page reaches any more.
@@ -544,7 +555,7 @@ function buildExportCapture(
 	const portableMediaReplacements = omitDegenerateReplacements( mediaReplacements, rejectedReplacementKeys );
 
 	const { routes, sourceRouteLinks, portableServedPaths, unresolvedAnchors, boundaryRoutes, capturedRouteKeys, absentRoutes, absentRouteKeys, omittedRouteKeys, resourceInputKeys, verifiedRouteObservations } = collectRouteLinks( { retainedEntries, routePathOf, structuredContent: options.structuredContent, sourceUrl: options.sourceUrl, routeScope: options.routeScope, canonicalRouteAliases, mediaReplacements, resourceReplacements, downloadedMedia: mediaStubs.list().flatMap( ( [ url, stub ] ) => stub.status === 'success' ? [ url ] : [] ), stylesheetServedPaths: stylesheetStage.servedPaths, entries: capture.entries, routeCaptureDiagnostics, outputDir, discoveryDiagnostics: options.discoveryDiagnostics, unresolvedDependencies, preCaptureAliases: options.canonicalAliases } );
-	const rendered = renderRoutePages( { retainedEntries, websiteDir, resourceReplacements, portableUrlByFamily, mixedSrcsetReferences, portableMediaReplacements, replaceResources, replaceMedia, mediaMetadataPathsBySource: mediaStage.metadataPathsBySource, portablePathsBySource, routePathOf, capturedRouteKeys, absentRouteKeys, omittedRouteKeys, resourceInputKeys, routeScope: options.routeScope, boundaryRoutes, verifiedRouteObservations, sourceRouteLinks, portableServedPaths } );
+	const rendered = renderRoutePages( { retainedEntries, websiteDir, resourceReplacements, portableUrlByFamily, queuedOutsizes, mixedSrcsetReferences, portableMediaReplacements, replaceResources, replaceMedia, mediaMetadataPathsBySource: mediaStage.metadataPathsBySource, portablePathsBySource, routePathOf, capturedRouteKeys, absentRouteKeys, omittedRouteKeys, resourceInputKeys, routeScope: options.routeScope, boundaryRoutes, verifiedRouteObservations, sourceRouteLinks, portableServedPaths } );
 	unresolvedAnchors.push( ...rendered.unresolvedAnchors );
 	routeCaptureDiagnostics.push( ...rendered.diagnostics );
 	// Variant face sets stay selectable by width once a consumer drops the import gate.
