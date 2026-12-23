@@ -118,6 +118,19 @@ function heldRoutes( outputDir: string, plan: RoutePlan, members: readonly strin
 		.map( url => spelling.get( normalizedUrl( url ) ) ?? url );
 }
 
+/** Optional evidence: any failure leaves the pages as derived. */
+async function measureDerived( { outputDir, timeBudget }: DerivationConfig, urls: readonly string[] ): Promise< void > {
+	const startedAt = Date.now();
+	try {
+		const { measureDerivedPages } = await import( '../template-grouping/measure.js' );
+		const { measured, unmeasured } = await measureDerivedPages( { outputDir, urls, deadline: timeBudget?.abandonAt } );
+		const reasons = [ ...new Set( unmeasured.map( row => row.reason ) ) ].slice( 0, 3 ).join( '; ' );
+		process.stderr.write( `[template-clusters] ${ measured.length } derived pages measured offline, ${ unmeasured.length } left unmeasured${ reasons && ` (${ reasons })` }, ${ Date.now() - startedAt }ms\n` );
+	} catch ( error ) {
+		process.stderr.write( `[template-clusters] derived pages left unmeasured: ${ error instanceof Error ? error.message : String( error ) }\n` );
+	}
+}
+
 export async function deriveTemplateRoutes( config: DerivationConfig, source: EntrySource, plan: RoutePlan, pass: DerivationPass, governors: SourceRequestGovernors, mediaStartedAt: number ): Promise< TemplateDerivation > {
 	const { outputDir } = config;
 	const { sourceUrl, adapter } = source;
@@ -167,6 +180,7 @@ export async function deriveTemplateRoutes( config: DerivationConfig, source: En
 	} ).outcome === 'run-budget-omissions' ) {
 		await acquireRemaining( fallback, [] );
 	}
+	if ( derived?.summary.derivedUrls.length ) await measureDerived( config, derived.summary.derivedUrls );
 	// Frontier grouping can add groups and members after initial selection, so
 	// template coverage is recorded over the routes the capture now holds (#2464).
 	const members = report?.groups.flatMap( group => group.members ) ?? [];

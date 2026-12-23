@@ -258,7 +258,6 @@
 		},
 		"src/lib/screenshot/resource-capture.ts": {
 			"reject(new Error( `resource body timed out after ${ timeoutMs }ms` ))": 1,
-			"throw new Error( 'render dependency response body is empty' )": 2,
 			"throw new Error( 'resource URL does not resolve to a safe file path' )": 1,
 			"throw new Error( 'resource path escapes the capture directory' )": 2,
 			"throw new Error( `HTTP ${ fetched.status }` )": 1,
