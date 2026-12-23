@@ -6,6 +6,7 @@ import selectorParser from 'postcss-selector-parser';
 import { parseSelectorList, projectStylesheet } from '../css-scope.js';
 import { resolveDocumentReferences } from '../document-resource-base.js';
 import { DEFAULT_SWEEP_WIDTHS } from './fluid-capture.js';
+import { lockMainFrameNavigation } from './probe-guards.js';
 import { withRootClassesRestored } from './page-helpers.js';
 import { externalScriptSources, inlineRuntimeHash } from './device-mode.js';
 
@@ -154,6 +155,12 @@ async function sampleLadder( page: Page, widths: readonly number[], onUnproven?:
 	}
 	const samples: RootClassSample[] = [];
 	let proven = true;
+	// A breakpoint reload would replace the document holding our baseline.
+	// A blocked navigation also means the width response is incomplete.
+	const release = await lockMainFrameNavigation( page, () => {
+		proven = false;
+		onUnproven?.( 'root class source probe unproven: resize triggered navigation' );
+	} );
 	const resize = async ( width: number ) => {
 		const started = Date.now();
 		// Never race a viewport mutation: a late completion could otherwise
@@ -174,22 +181,26 @@ async function sampleLadder( page: Page, widths: readonly number[], onUnproven?:
 		}
 	};
 	try {
-		await sample();
-		for ( const width of [ ...new Set( widths ) ].filter( width => width >= 768 && width < original.width ).sort( ( a, b ) => a - b ).slice( 0, 3 ) ) {
-			if ( ! proven ) break;
-			await resize( width );
-			if ( proven ) await sample();
+		try {
+			await sample();
+			for ( const width of [ ...new Set( widths ) ].filter( width => width >= 768 && width < original.width ).sort( ( a, b ) => a - b ).slice( 0, 3 ) ) {
+				if ( ! proven ) break;
+				await resize( width );
+				if ( proven ) await sample();
+			}
+		} finally {
+			await resize( original.width );
+			const restored = await stableRootClasses( page );
+			if ( ! restored ) {
+				proven = false;
+				onUnproven?.( `root class source probe unproven restoring ${ original.width }px: no stable observation before deadline` );
+			} else if ( proven && JSON.stringify( restored ) !== JSON.stringify( samples[ 0 ] ) ) {
+				proven = false;
+				onUnproven?.( `root class source probe unproven restoring ${ original.width }px: root classes did not return to the capture-width set` );
+			}
 		}
 	} finally {
-		await resize( original.width );
-		const restored = await stableRootClasses( page );
-		if ( ! restored ) {
-			proven = false;
-			onUnproven?.( `root class source probe unproven restoring ${ original.width }px: no stable observation before deadline` );
-		} else if ( proven && JSON.stringify( restored ) !== JSON.stringify( samples[ 0 ] ) ) {
-			proven = false;
-			onUnproven?.( `root class source probe unproven restoring ${ original.width }px: root classes did not return to the capture-width set` );
-		}
+		await release();
 	}
 	return proven ? samples : undefined;
 }

@@ -121,6 +121,23 @@ describe( 'root class width contracts', () => {
 		expect( assembled.html ).not.toContain( '.unrelated' );
 	} );
 
+	it( 'keeps the captured document and discards width evidence when a resize triggers a reload', async ({ newPage, serve }) => {
+		const { origin } = await serve( ( _request, response ) => {
+			response.setHeader( 'Content-Type', 'text/html' );
+			response.end( '<body><script>matchMedia("(max-width: 800px)").onchange = () => location.reload()</script>' );
+		} );
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		await page.goto( origin );
+		await page.evaluate( () => document.body.id = 'captured' );
+		const reasons: string[] = [];
+		const samples = await sampleRootClassLadder( page, [ 768 ], reason => reasons.push( reason ) );
+		expect( await page.locator( 'body' ).getAttribute( 'id' ) ).toBe( 'captured' );
+		expect( samples ).toBeUndefined();
+		expect( reasons ).toContainEqual( expect.stringContaining( 'navigation' ) );
+		await page.reload();
+		expect( await page.locator( 'body' ).getAttribute( 'id' ) ).toBeNull();
+	} );
+
 	// One local browser pass: about five seconds, with only CDP latency simulated.
 	it( 'leaves a slow-resize ladder unproven only after restoring the viewport', async ({ newPage }) => {
 		const original = { width: 1440, height: 900 };
