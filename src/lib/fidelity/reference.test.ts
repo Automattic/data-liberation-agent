@@ -240,6 +240,52 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 60_000 );
 
+	// Three views in parallel, then two late ones in turn (~80s): each waits out the 10s image bound at least once.
+	it( 'observes a cell again after the browser pass when an image request stalled, but not when the source answered with an error', async ({ serve, newPage }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-late-image-' ) );
+		const image = PNG.sync.write( new PNG( { width: 100, height: 100 } ) );
+		const requests = new Map<string, number>();
+		const { origin } = await serve( ( request, response ) => {
+			const [ , name, file ] = request.url!.split( '/' );
+			// Observation also fetches image bytes itself; only element requests count.
+			if ( file && request.headers[ 'sec-fetch-dest' ] !== 'image' ) { response.writeHead( 200, { 'content-type': 'image/png' } ).end( image ); return; }
+			const count = ( requests.get( request.url! ) ?? 0 ) + 1;
+			requests.set( request.url!, count );
+			if ( ! file ) {
+				response.writeHead( 200, { 'content-type': 'text/html' } );
+				response.end( `<!doctype html><h1>Reference content</h1>${ [ 'silent', 'partial' ].map( file => `<img src="/${ name }/${ file }.png" width="200" height="200">` ).join( '' ) }${ name === 'error' ? '' : `<img src="/${ name }/unused.png" srcset="/${ name }/silent.png?small 500w, /${ name }/silent.png?large 3000w" sizes="100vw" width="200" height="200">` }` );
+			} else if ( name === 'error' && file === 'silent.png' ) response.writeHead( 503 ).end();
+			else if ( name === 'always' || ( name === 'once' && count === 1 ) ) {
+				// One request gets nothing at all, its neighbour only headers.
+				if ( file === 'partial.png' ) { response.writeHead( 200, { 'content-type': 'image/png', 'content-length': String( image.length ) } ); response.flushHeaders(); }
+			} else response.writeHead( 200, { 'content-type': 'image/png' } ).end( image );
+		} );
+		try {
+			const names = [ 'once', 'always', 'error' ];
+			const urls = names.map( name => `${ origin }/${ name }` );
+			const collector = createReferenceCollector( directory, urls[ 0 ], urls, { trustedOrigins: [ origin ] } );
+			await Promise.all( urls.map( async url => collector.observe( await newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false },
+				{ id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] }, undefined, 60_000 ) ) );
+			await collector.reobserveUnready();
+			const receipt = join( directory, 'receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const manifest = JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference;
+			const entry = ( name: string ) => manifest.entries.find( item => item.sourceUrl === `${ origin }/${ name }` )!;
+			expect( entry( 'once' ).readiness ).toMatchObject( { ready: true, reasons: [], mediaReady: true } );
+			expect( () => readFrozenObservation( directory, entry( 'once' ) ) ).not.toThrow();
+			for ( const name of [ 'always', 'error' ] ) expect( entry( name ).readiness, name ).toMatchObject( { ready: false, reasons: [ 'source images pending or failed' ], mediaReady: false } );
+			expect( entry( 'always' ).readiness.diagnostics ).toEqual( [
+				expect.stringMatching( /^source image unanswered after \d+s: .*\/always\/silent\.png$/ ), expect.stringMatching( /^source image still downloading after \d+s: .*\/always\/partial\.png$/ ),
+				expect.stringMatching( /^source image unanswered after \d+s: .*\/always\/unused\.png$/ ),
+			] );
+			// One late observation at most, and none for an image the source refused.
+			expect( names.map( name => requests.get( `/${ name }` ) ) ).toEqual( [ 2, 2, 1 ] );
+		} finally {
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 180_000 );
+
 	it( 'exports the entrance startup pose of a cell observed again after its document was saved', async ({ serve, newPage }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-late-entrance-' ) );

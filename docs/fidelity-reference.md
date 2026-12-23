@@ -22,7 +22,9 @@ closes the reference sessions, keeps finished cells, and records unfinished cell
 as not ready (`reference observation exceeded its budget`) before continuing.
 
 A busy machine can fail a healthy page this way, or with `evaluate timeout`, a
-navigation timeout or `source document did not settle`. After the last route,
+navigation timeout or `source document did not settle`. A stalled connection fails
+it with `source images pending or failed` when an image request got no response at
+all and no other pending image failed, was refused or was never requested. After the last route,
 capture observes those cells once more, one at a time, for at most two minutes
 per route profile and within the capture's time budget. Ready cells are kept. A
 cell that fails again stays not ready with the reason the last attempt gave.
