@@ -1437,6 +1437,24 @@ describe( 'middle width ranges (#1379)', () => {
 		} finally { await browser.close(); }
 	} );
 
+	it( 'keeps a shared label id attached when the phone field cannot be renamed', () => {
+		const form = ( id: string, hint = '' ) => page( `<main id="page"><form><div><label id="lab" for="${ id }">Email</label><input id="${ id }">${ hint }</div></form></main>` );
+		const result = ranges( form( 'wide1' ), form( 'medium1' ), form( 'small1', '<small>Help</small>' ) );
+		const $ = cheerio.load( routePhoneDocumentFragments( result.html, '/index.html' ) );
+		expect( $( 'label[for="small1"]' ).text() ).toBe( 'Email' );
+		expect( $( '#lab' ) ).toHaveLength( 1 );
+	} );
+
+	it( 'hides a phone line break on desktop even when all other elements match', () => {
+		const text = ( gap: string ) => page( `<main id="page"><p id="t">Plain${ gap }words here</p></main>` );
+		const result = assembleResponsiveCapture( {
+			rawDesktopHtml: text( ' ' ), portableDesktopHtml: text( ' ' ),
+			rawMobileHtml: text( '<br>' ), portableMobileHtml: text( '<br>' ), switchWidth: 767,
+		} );
+		const $ = cheerio.load( result.html );
+		expect( $( 'style' ).text() ).toContain( `@media(min-width:768px){.${ $( 'br' ).attr( 'class' ) }{display:none!important}}` );
+	} );
+
 	it( 'ships one document when every width range has the same structure, with each style in its own range (#2755)', () => {
 		const result = ranges( title( '#title{font-size:62px}' ), title( '#title{font-size:48px}' ), title( '#title{font-size:24px}' ) );
 		expect( result.hasMobileDocument ).toBe( false );

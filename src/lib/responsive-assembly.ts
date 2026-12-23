@@ -504,6 +504,21 @@ export function identitySubsetMerge(
 	const indexed = indexResponsiveIdentities( desktopBody, mobileBody, { desktop: desktopHtml, mobile: mobileHtml }, readLinkedStylesheet );
 	const cannotMerge = ( reason: string ): undefined => { onUnreconciled?.( reason, indexed.preserveFieldIds ); return undefined; };
 	const { desktop: { $: $d, ids: desktopIds }, mobile: { $: $m, ids: mobileIds }, identityOf } = indexed;
+	// A shared label cannot point at two device-specific controls. Keep the
+	// layouts separate if matching the inputs did not also align their ids.
+	const conflictingTargets = new Set< string >();
+	for ( const [ id, label ] of desktopIds ) {
+		if ( label.tagName !== 'label' || ! label.attribs.for ) continue;
+		const other = mobileIds.get( id );
+		if ( other?.tagName !== 'label' || ! other.attribs.for || label.attribs.for === other.attribs.for ) continue;
+		conflictingTargets.add( label.attribs.for );
+		conflictingTargets.add( other.attribs.for );
+	}
+	if ( conflictingTargets.size ) {
+		indexed.preserveFieldIds?.forEach( id => conflictingTargets.add( id ) );
+		onUnreconciled?.( 'Shared label targets different controls', conflictingTargets );
+		return undefined;
+	}
 	const aliases = responsiveClassAliases( $d, desktopHtml, mobileHtml, deviceKey );
 	const ancestry = reconcileIdentityAncestry( indexed, deviceKey, cannotMerge );
 	if ( ! ancestry ) return undefined;
@@ -1189,6 +1204,10 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 		if ( ! deviceKey ) {
 			reconcileTruncatedText( d.get( 0 )!, m.get( 0 )! );
 			mergedBreaks = mergeViewportLineBreaks( d.get( 0 )!, m.get( 0 )! );
+			if ( mergedBreaks ) {
+				state.hiddenDesktopOnly += d.find( `br.${ RESPONSIVE_DESKTOP_ONLY_CLASS }` ).length;
+				state.anonymousMobileOnly += d.find( `br.${ RESPONSIVE_MOBILE_ONLY_CLASS }` ).length;
+			}
 			adoptAuthoredInlineStyle( d, m );
 		}
 		const desktopStyle = d.attr( 'style' ) ?? '';
