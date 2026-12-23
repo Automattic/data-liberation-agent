@@ -38,6 +38,9 @@ export interface LiberationHooks {
    * Captured markup is retained; undeclared content and verification stay strict.
    */
   runtimeWidgetSelectors?: readonly string[];
+  /** CSS selectors for iframes that contain the site's own authored content.
+   * Capture snapshots these documents in place; leave third-party embeds undeclared. */
+  contentFrameSelectors?: readonly string[];
   /** CSS selectors removed from the DOM before portable artifacts are produced. */
   removeSelectors?: string[];
   /** Acquire a platform-declared virtual route under its requested URL.

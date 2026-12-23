@@ -218,6 +218,8 @@ export type CaptureCode =
 	| 'media_mount_pending'
 	/** The saved page's main visible content is still a frame served by the source (`content-frame-decisions.ts`). */
 	| 'source_hosted_content_frame'
+	/** A declared owner-content iframe or its stylesheet could not be projected. */
+	| 'content_frame_unproven'
 	/** Shared chrome had not finished hydrating when serialized. */
 	| 'chrome_hydration_pending'
 	/** The box tree could not be proven for the route. */
