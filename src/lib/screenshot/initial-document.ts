@@ -11,6 +11,8 @@ import { VIEWPORT_WORK_KEY, type ViewportWork } from './viewport-work.js';
 
 const NODE = 'data-blocks-engine-capture-initial-node';
 export const RUNTIME_STATE_CLASSES = 'data-blocks-engine-capture-runtime-state-classes';
+/** A video seen playing without an `autoplay` attribute: JSON `{muted, loop}`. */
+export const SELF_PLAYING_ATTRIBUTE = 'data-blocks-engine-capture-self-playing';
 
 export const INITIAL_SCROLL_CLASS_ATTRIBUTE = 'data-blocks-engine-capture-initial-scroll-class';
 
@@ -300,8 +302,9 @@ export function projectInitialDocument(initial: string, learned: string, linkedS
 				// Only geometry transfers from a remount; other evidence describes that node.
 				if (remounted.has(matched)) break;
 				// Class and media provenance describe the retained baseline class/src,
-				// not the pose or image rendition left by the width sweep.
-				if (name === RUNTIME_STATE_CLASSES || name === LEARNED_GEOMETRY_ATTRIBUTE || name === 'data-blocks-engine-capture-original-src') continue;
+				// not the pose or image rendition left by the width sweep; playback is
+				// what the baseline saw, before anything capture did could start it.
+				if (name === RUNTIME_STATE_CLASSES || name === SELF_PLAYING_ATTRIBUTE || name === LEARNED_GEOMETRY_ATTRIBUTE || name === 'data-blocks-engine-capture-original-src') continue;
 				if (name.startsWith('data-blocks-engine-capture-') && name !== NODE && name !== INITIAL_SCROLL_CLASS_ATTRIBUTE) target.attr(name, value);
 			}
 			applyWidthClasses(target);

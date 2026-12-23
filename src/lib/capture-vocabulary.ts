@@ -92,6 +92,8 @@ export const CAPTURE_EVIDENCE_NAMES = {
 		'native-control-state': 'a', 'native-control-runtime': 'a', 'native-effects': 'a', 'native-node': 'a', 'native-profile': 'a',
 		'native-losses': 'a', 'native-runtime-loss': 'a', 'native-view-timeline-runtime': 'a', 'runtime-emoji': 'a',
 		'runtime-state-classes': 'a', 'interaction-host': 'a', 'original-src': 'a', 'fallback-src': 'a',
+		/** Video seen playing before any interaction with no `autoplay` attribute: JSON `{muted, loop}`. */
+		'self-playing': 'a',
 		'viewport-entrance': 'a', 'viewport-entrances': 'a', 'viewport-entrance-loss': 'a', 'source-canvas': 'a',
 		replica: 'c', 'content-desktop': 'c', 'content-mobile': 'c', 'content-mobile-inner': 'c',
 	},
