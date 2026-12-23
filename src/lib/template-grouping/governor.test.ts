@@ -81,7 +81,7 @@ it( 'does not retry the full inventory after a low-yield feed sample', async () 
 describe( 'template cluster derivation under source throttling', () => {
 	const page = ( path: string ) => `<html><head><title>Fixture</title></head><body><article id="post"><h1>${ path }</h1><p>Complete post content.</p></article></body></html>`;
 
-	async function derive( respond: ( path: string, attempt: number ) => { status: number; headers?: Record< string, string > } ) {
+	async function derive( respond: ( path: string, attempt: number ) => { status: number; headers?: Record< string, string > }, runs = 1 ) {
 		const parent = join( process.cwd(), '.tmp-test' );
 		mkdirSync( parent, { recursive: true } );
 		const outputDir = mkdtempSync( join( parent, 'cluster-governor-' ) );
@@ -105,7 +105,7 @@ describe( 'template cluster derivation under source throttling', () => {
 		writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
 		const governors = new SourceRequestGovernors();
 		try {
-			const result = await deriveTemplateClusterMembers( {
+			const run = () => deriveTemplateClusterMembers( {
 				sourceUrl: urls[ 0 ]!, outputDir, frontierUrls: [], governors,
 				report: {
 					schema: TEMPLATE_GROUPS_SCHEMA, sourceUrl: urls[ 0 ]!, fingerprint: { version: 1, maxSkeletonDepth: 8 },
@@ -114,12 +114,22 @@ describe( 'template cluster derivation under source throttling', () => {
 					groups: [ { id: 't1', ...templateFingerprint( page( '/representative/' ), urls[ 0 ]! ), representative: urls[ 0 ]!, size: 4, members: urls } ],
 				},
 			} );
+			let result = await run();
+			for ( let again = 1; again < runs; again++ ) result = await run();
 			return { result, urls, attempts, governor: governors.forOrigin( origin ) };
 		} finally {
 			await new Promise< void >( done => server.close( () => done() ) );
 			rmSync( outputDir, { recursive: true, force: true } );
 		}
 	}
+
+	it( 'still reports members an earlier run derived as derived when the capture is resumed', async () => {
+		const { result, urls } = await derive( () => ( { status: 200 } ), 2 );
+		expect( result.summary.derivedUrls ).toEqual( urls.slice( 2 ) );
+		expect( result.diagnostics.map( row => [ row.code, row.url ] ) ).toEqual( urls.slice( 2 ).map( url => [ 'route_template_derived', url ] ) );
+		expect( result.receipt.clusters.map( cluster => cluster.derived.map( member => member.url ) ) ).toEqual( [ urls.slice( 2 ) ] );
+		expect( result.receipt.clusters[ 0 ]!.verification?.url ).toBe( urls[ 1 ] );
+	}, 60_000 );
 
 	it( 'retries a throttled representative and member, then derives the cluster', async () => {
 		const { result, urls, attempts, governor } = await derive( ( _path, attempt ) => attempt === 1 ? { status: 429, headers: { 'retry-after': '0' } } : { status: 200 } );

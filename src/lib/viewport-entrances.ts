@@ -10,6 +10,9 @@ export function hasUnobservedViewportEntrance( html: string ): boolean {
 	return cheerio.load( html )( `[${ VIEWPORT_ENTRANCE_ATTRIBUTE }-loss="CSS viewport lifecycle was not observed"]` ).length > 0;
 }
 
+/** Which CSS entrances one source load had started before any scroll, on its own canvas. */
+export interface EntranceStartupSnapshot { width: number; height: number; states: Array<{ id: string; started: boolean }> }
+
 interface EntranceState {
 	attributes: Record<string, { before: string | null; after: string | null }>;
 	rootMargin: string;
@@ -440,7 +443,10 @@ export function observeViewportEntrances(): void {
 					// The source may cancel one entrance while another is visited, which
 					// settles it. Waiting for a play that cannot come would spend the
 					// budget of the entrances still pending.
-					const awaiting = () => targets.get( element ) === target && ! target.cssStarted && element.isConnected;
+					// So would a replay that lost its lifecycle: it already settled on
+					// the after pose, leaving no animation to play.
+					const settledLoss = () => element.hasAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) && ! element.getAnimations().length;
+					const awaiting = () => targets.get( element ) === target && ! target.cssStarted && element.isConnected && ! settledLoss();
 					if ( ! awaiting() ) continue;
 					for ( let parent = element.parentElement; parent; parent = parent.parentElement ) {
 						if ( parent !== document.scrollingElement && ! scrollers.has( parent ) &&
@@ -559,7 +565,7 @@ export async function stampViewportEntrances( page: Page, evaluateTimeoutMs = 5_
  * Stable source IDs are a bounded binding; ambiguous/unidentified targets do not
  * gain startup evidence. Session credentials never enter the portable payload.
  */
-export async function collectViewportEntranceStartup( source: Page, capture: Page, evaluateTimeoutMs = 5_000 ): Promise<void> {
+export async function collectViewportEntranceStartup( source: Page, capture: Page, evaluateTimeoutMs = 5_000 ): Promise<EntranceStartupSnapshot> {
 	const snapshot = await withEvaluateTimeout( source.evaluate( () => ( { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight,
 		states: ( window as typeof window & { __dlaEntrances?: { startup: Array<{ id: string; started: boolean }> } } ).__dlaEntrances?.startup ?? [],
 	} ) ), evaluateTimeoutMs );
@@ -578,6 +584,47 @@ export async function collectViewportEntranceStartup( source: Page, capture: Pag
 			if ( ! previous ) poses.push( { width: snapshot.width, height: snapshot.height, started: state.started } );
 		}
 	}, snapshot ), evaluateTimeoutMs );
+	return snapshot;
+}
+
+/** How many canvases the document's best-observed CSS entrance knows; undefined without one. */
+export function viewportEntranceStartupCanvases( $: cheerio.CheerioAPI ): number | undefined {
+	const counts = $( `[${ VIEWPORT_ENTRANCE_ATTRIBUTE }]` ).toArray().flatMap( element => {
+		const state = parseViewportEntranceState( $( element ).attr( VIEWPORT_ENTRANCE_ATTRIBUTE ) );
+		return state?.cssAnimations ? [ state.startupContexts?.length ?? 0 ] : [];
+	} );
+	return counts.length ? Math.max( ...counts ) : undefined;
+}
+
+/**
+ * Add observed startup poses to a captured document's CSS entrances. A snapshot
+ * replaces the pose the document holds for the same canvas: without snapshots,
+ * capture stamps its own page's pose, which the reference cell supersedes.
+ */
+export function withStartupContexts( html: string, snapshots: readonly EntranceStartupSnapshot[] ): string {
+	if ( ! snapshots.length ) return html;
+	const $ = cheerio.load( html );
+	const ids = new Map<string, number>();
+	$( '[id]' ).each( ( _, element ) => { const id = $( element ).attr( 'id' )!; ids.set( id, ( ids.get( id ) ?? 0 ) + 1 ); } );
+	let changed = false;
+	$( `[${ VIEWPORT_ENTRANCE_ATTRIBUTE }]` ).each( ( _, element ) => {
+		const id = $( element ).attr( 'id' );
+		const state = parseViewportEntranceState( $( element ).attr( VIEWPORT_ENTRANCE_ATTRIBUTE ) );
+		if ( ! id || ids.get( id ) !== 1 || ! state?.cssAnimations ) return;
+		const contexts = [ ...state.startupContexts ?? [] ];
+		for ( const { width, height, states } of snapshots ) {
+			const observed = states.find( candidate => candidate.id === id );
+			if ( ! observed ) continue;
+			const known = contexts.findIndex( pose => pose.width === width && pose.height === height );
+			if ( known !== -1 && contexts[ known ].started === observed.started ) continue;
+			contexts.splice( known === -1 ? contexts.length : known, known === -1 ? 0 : 1, { width, height, started: observed.started } );
+			changed = true;
+		}
+		if ( ! contexts.length ) return;
+		state.startupContexts = contexts;
+		$( element ).attr( VIEWPORT_ENTRANCE_ATTRIBUTE, JSON.stringify( state ) );
+	} );
+	return changed ? $.html() : html;
 }
 
 /** Replay the observed state switch; authored CSS owns time, easing and reduced motion. */

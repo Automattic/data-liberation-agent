@@ -9,6 +9,7 @@ import { describe, expect, vi } from 'vitest';
 import { captureScreenshots } from '../screenshot/screenshotter.js';
 import { exportWebsiteCapture } from '../capture-export.js';
 import { applySourceCleanup, cleanupPolicy } from '../source-cleanup.js';
+import { observeViewportEntrances, stampViewportEntrances } from '../viewport-entrances.js';
 import { checkFidelity, observePage } from './check.js';
 import { createReferenceCollector, readFrozenObservation, readReferenceArtifact, type FidelityReference } from './reference.js';
 import { matchRenderedImages } from './score.js';
@@ -234,6 +235,47 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
 			const manifest = JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference;
 			expect( manifest.entries ).toMatchObject( [ { sourceUrl: url, viewport: 1440, readiness } ] );
+		} finally {
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 60_000 );
+
+	it( 'exports the entrance startup pose of a cell observed again after its document was saved', async ({ serve, newPage }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-late-entrance-' ) );
+		let stalled = false;
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url === '/slow.js' ) {
+				if ( ! stalled ) response.writeHead( 200, { 'content-type': 'text/javascript' } ).end( '' );
+				return;
+			}
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			response.end( `<!doctype html><style>#entrance:not([data-state=done]){animation:reveal 100ms linear backwards paused}@keyframes reveal{from{opacity:0}to{opacity:1}}</style>
+				<section id="entrance">Entrance</section><script src="/slow.js"></script><script>
+				new IntersectionObserver(([entry])=>{if(entry.isIntersecting)for(const effect of entry.target.getAnimations()){effect.play();effect.finished.then(()=>{entry.target.dataset.state='done'})}},{threshold:.5}).observe(document.getElementById('entrance'));
+				</script>` );
+		} );
+		try {
+			const url = `${ origin }/`;
+			const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+			await page.addInitScript( observeViewportEntrances );
+			await page.goto( url );
+			await page.waitForSelector( '[data-state=done]' );
+			const collector = createReferenceCollector( directory, url, [ url ], { trustedOrigins: [ origin ] } );
+			stalled = true;
+			await collector.observe( page, url, 'desktop', [], { isMobile: false, hasTouch: false },
+				{ id: 'desktop', width: 1440, height: 900, referenceWidths: [ 390, 1440 ] }, undefined, 2_000 );
+			await stampViewportEntrances( page );
+			mkdirSync( join( directory, 'html' ) );
+			writeFileSync( join( directory, 'html/homepage.html' ), await page.content() );
+			mkdirSync( join( directory, 'screenshots' ) );
+			writeFileSync( join( directory, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries: { [ url ]: { html: 'html/homepage.html' } } } ) );
+			stalled = false;
+			await collector.reobserveUnready();
+			exportWebsiteCapture( { outputDir: directory, sourceUrl: url, platform: 'generic', summary: {}, failures: [] } );
+			const entrance = load( readFileSync( join( directory, 'website/index.html' ), 'utf8' ) )( '#entrance' ).attr( 'data-blocks-engine-capture-viewport-entrance' );
+			const { startupContexts } = JSON.parse( entrance! ) as { startupContexts: { width: number }[] };
+			expect( startupContexts.map( pose => pose.width ).sort( ( a, b ) => a - b ) ).toEqual( [ 390, 1440 ] );
 		} finally {
 			rmSync( directory, { recursive: true, force: true } );
 		}

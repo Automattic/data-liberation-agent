@@ -47,6 +47,24 @@ describe( 'resumed reference collection', () => {
 		expect( resumed.incompleteSavedProfile( sourceUrl, tablet, html ) ).toBe( false );
 	} );
 
+	it( 'recaptures a saved profile that never learned the startup pose of a ready width', () => {
+		const directory = mkdtempSync( join( tmpdir(), 'reference-resume-startup-' ) );
+		const sourceUrl = 'https://example.com/';
+		const entries = [ 390, 768 ].map( viewport => ( { sourceUrl, viewport, viewportHeight: 900, device: 'desktop', profile: 'desktop', state: 'baseline', readiness: { ready: true, reasons: [] }, document: { path: `reference/${ viewport }.html`, sha256: 'abc' } } ) );
+		writeFileSync( join( directory, 'fidelity-reference.json' ), JSON.stringify( { schema: 'blocks-engine-capture/fidelity-reference/v1', captureId: 'first', sourceUrl, scope: { cells: [] }, entries } ) );
+		const resumed = createReferenceCollector( directory, sourceUrl, [ sourceUrl ], { resume: priorFidelityReference( directory, sourceUrl ) } );
+		const html = join( directory, 'index.html' );
+		const save = ( widths: number[] ) => writeFileSync( html, `<p id="a" data-blocks-engine-capture-viewport-entrance='${ JSON.stringify( {
+			attributes: { class: { before: null, after: 'done' } }, rootMargin: '0px', threshold: [ 0.5 ], repeat: false, cssAnimations: [ { name: 'reveal', timing: {}, frames: [] } ],
+			startupContexts: widths.map( width => ( { width, height: 900, started: false } ) ),
+		} ) }'>A</p>` );
+		const desktop = { id: 'desktop', width: 1440, height: 900 };
+		save( [ 768 ] );
+		expect( resumed.incompleteSavedProfile( sourceUrl, desktop, html ) ).toBe( true );
+		save( [ 390, 768 ] );
+		expect( resumed.incompleteSavedProfile( sourceUrl, desktop, html ) ).toBe( false );
+	} );
+
 	it( 'recaptures a resumed profile whose source document timed out before it arrived', () => {
 		const directory = mkdtempSync( join( tmpdir(), 'reference-resume-' ) );
 		const sourceUrl = 'https://example.com/';

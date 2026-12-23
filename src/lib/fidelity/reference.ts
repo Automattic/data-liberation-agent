@@ -27,6 +27,7 @@ import { navigateSlowSourceDocument, reuseSourceDocument, routeSourceDocuments, 
 import { lockMainFrameNavigation } from '../screenshot/probe-guards.js';
 import { publicCaptureProfile, REFERENCE_WIDTHS, replayBrowserIdentity, resolveReferenceWidths, type CaptureProfile } from '../screenshot/capture-profiles.js';
 import { observeViewportEntrances, collectViewportEntranceStartup, hasUnobservedViewportEntrance } from '../viewport-entrances.js';
+import { clearEntranceStartup, missesEntranceStartup, recordEntranceStartup } from '../entrance-startup.js';
 import { observeStylesheetLoadErrors, trackStylesheetLoads, unappliedStylesheets } from '../screenshot/stylesheet-load.js';
 import { watchSourceRuntimeErrors } from '../source-readiness.js';
 import { finishDocumentAnimations } from '../screenshot/capture-state.js';
@@ -444,7 +445,13 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 		// An entrance the saved document never saw play is that run's gap too:
 		// the frozen cells cannot supply it, only another load can.
 		try {
-			if ( hasUnobservedViewportEntrance( readFileSync( htmlPath, 'utf8' ) ) ) return true;
+			const html = readFileSync( htmlPath, 'utf8' );
+			if ( hasUnobservedViewportEntrance( html ) ) return true;
+			// So is a ready cell whose startup pose never reached the document,
+			// which would replay that width without one.
+			const readyWidths = ( options.resume?.entries ?? [] ).filter( entry => entry.sourceUrl === url && entry.profile === profile.id && entry.state === 'baseline' &&
+				entry.readiness.ready && entry.document && ( ! profile.referenceWidths || profile.referenceWidths.includes( entry.viewport ) ) ).map( entry => entry.viewport );
+			if ( missesEntranceStartup( directory, url, profile.id, html, readyWidths ) ) return true;
 		} catch {
 			// A missing document is planned for capture already.
 		}
@@ -565,6 +572,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 		async observe( page: Page, url: string, device: string, errors: readonly string[] = [], browserProfile?: ReferenceEntry['browserProfile'], profile?: CaptureProfile, expectedBoundary?: ExternalBoundary, budgetMs?: number ): Promise<void> {
 			// A bounded sample leaves unsampled routes without reference evidence:
 			// no cells, no entries, and no reference page or context is opened.
+			if ( ! options.resume && ! options.handoff && ! reobserving ) clearEntranceStartup( directory, url, device );
 			if ( ! inSample( url ) ) return;
 			const recipe = profile ?? { id: device, width: page.viewportSize()?.width ?? 1440, height: 900 };
 			declare( url, recipe );
@@ -1001,7 +1009,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// CDP's beyond-viewport capture can temporarily change the mobile
 						// layout viewport. Bind startup evidence to the measured baseline,
 						// not the screenshot compositor's transient canvas.
-						await collectViewportEntranceStartup( referencePage, page );
+						recordEntranceStartup( directory, url, device, viewport, await collectViewportEntranceStartup( referencePage, page ) );
 						steps.enter( 'full-page-screenshot' );
 						const fullPageScreenshot = await captureFullPageScreenshot( referencePage, stability.excludedMotion );
 						if ( stopped ) return entry;

@@ -153,6 +153,17 @@ width of that profile is observed again so the new document learns its startup
 contexts. If a repeated observation comes back unready, the earlier verified cell
 and its artifacts are kept.
 
+Each reference cell also records which CSS entrances had already started at its
+canvas, in `reference/entrance-startup/`. Export adds those poses to its copy of
+the captured document. A cell observed again after the browser pass, or kept while
+its document is recaptured, therefore still supplies its startup context. With
+`--resume`, a profile from an older capture that has a ready cell but no startup
+pose for it is recaptured.
+
+A `--resume` also keeps the routes an earlier run derived from a template cluster.
+They have no reference cells, so the receipt reports them as
+`route_template_derived` again, not as captured routes missing their reference.
+
 On browser capture with `--resume`, a saved desktop or phone document with
 fewer native form selects than its ready, verified reference at the same
 profile and width is recaptured instead of reused. This refreshes the affected
