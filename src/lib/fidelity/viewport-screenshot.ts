@@ -99,7 +99,7 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 	// scrolled element larger than its offset; the layout that paints is untouched.
 	const held = await page.evaluateHandle( () => {
 		const sheet = new CSSStyleSheet();
-		const mark = 'data-dla-raster-scrolled';
+		const mark = 'data-lib-raster-scrolled';
 		sheet.replaceSync( `*,*::before,*::after,*::backdrop{transition:none!important}
 			[${ mark }]{scroll-snap-type:none!important;overflow-anchor:none!important}
 			@media (max-width:1px){
