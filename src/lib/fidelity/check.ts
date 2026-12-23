@@ -146,6 +146,11 @@ export interface FidelityCheckOptions {
 	 * the live source to the candidate. Offline checks always describe the capture.
 	 */
 	candidateUrl?: string;
+	/**
+	 * Source route → absolute URL that serves it on the candidate, for routes the
+	 * candidate cannot serve at `candidateUrl` + route. Unmapped routes keep that default.
+	 */
+	candidateRoutes?: Record< string, string >;
 	/** Explicit observable source/candidate interactions; never changes the static capture's diagnosis. */
 	motionContract?: MotionContract;
 }
@@ -161,6 +166,31 @@ function candidateBase( candidateUrl: string ): string {
 		throw new Error( `candidateUrl must be an http(s) base URL without credentials, query or fragment: ${ candidateUrl }` );
 	}
 	return url.href.replace( /\/+$/, '' );
+}
+
+/** Validated `candidateRoutes`, keyed by the captured route each one substitutes. */
+function candidateRouteMap( options: FidelityCheckOptions, sources: Map< string, string > ): Map< string, string > {
+	const mapped = new Map< string, string >();
+	if ( ! options.candidateRoutes ) return mapped;
+	if ( ! options.candidateUrl ) throw new Error( 'candidateRoutes requires candidateUrl' );
+	const { origin } = new URL( candidateBase( options.candidateUrl ) );
+	for ( const [ key, value ] of Object.entries( options.candidateRoutes ) ) {
+		const route = canonicalRoutePath( key );
+		if ( ! sources.has( route ) ) throw new Error( `candidateRoutes: route ${ key } was not captured` );
+		if ( mapped.has( route ) ) throw new Error( `candidateRoutes: route ${ route } is mapped more than once` );
+		const url = typeof value === 'string' ? URL.parse( value ) : null;
+		if ( ! url || url.origin !== origin || url.username || url.password || url.hash ) {
+			throw new Error( `candidateRoutes: ${ key } must map to an absolute URL on the candidate origin ${ origin } without credentials or fragment: ${ String( value ) }` );
+		}
+		mapped.set( route, url.href );
+	}
+	return mapped;
+}
+
+/** The substitutions that applied to the compared routes; absent when there were none. */
+function recordedCandidateRoutes( mapped: Map< string, string >, routes: string[] ): Pick< FidelityReport, 'candidateRoutes' > {
+	const applied = [ ...mapped ].filter( ( [ route ] ) => routes.includes( route ) );
+	return applied.length ? { candidateRoutes: Object.fromEntries( applied ) } : {};
 }
 
 /** A score, told which route produced it. */
@@ -186,6 +216,8 @@ export interface FidelityReport {
 	profiles?: string[];
 	/** Routes actually measured. */
 	routes: string[];
+	/** Compared source routes visited at a mapped candidate URL instead of `candidateUrl` + route. */
+	candidateRoutes?: Record< string, string >;
 	/** Routes the capture retained. */
 	routesAvailable: number;
 	/**
@@ -533,7 +565,8 @@ async function verifyCapturedRouteTabs(
 	localHref: string,
 	width: number,
 	observations: CapturedRouteNavigation[],
-	sources: Map< string, string >
+	sources: Map< string, string >,
+	candidateRoutes: Map< string, string >
 ): Promise< string[] > {
 	await ensurePageHelpers(page);
 	const sourceRoutes = new Map( [ ...sources ].map( ( [ route, url ] ) => [ normalizedUrl( url ), route ] ) );
@@ -590,15 +623,19 @@ async function verifyCapturedRouteTabs(
 			failures.push( `route tab ${ label } @ ${ width }px links to ${ matched }, expected ${ target.route }` );
 			continue;
 		}
-		const linkedRoute = destination.origin === origin ? canonicalRoutePath( destination.pathname ) : destination.href;
-		if ( linkedRoute !== target.route ) {
-			failures.push( `route tab ${ label } @ ${ width }px links to ${ linkedRoute }, expected ${ target.route }` );
+		// A mapped route lives at its candidate URL, whose query can be its identity.
+		const mapped = candidateRoutes.get( target.route );
+		const expected = mapped ? normalizedUrl( mapped ) : target.route;
+		const reached = ( url: URL ): string => mapped ? normalizedUrl( url.href ) : canonicalRoutePath( url.pathname );
+		const linkedRoute = destination.origin === origin ? reached( destination ) : destination.href;
+		if ( linkedRoute !== expected ) {
+			failures.push( `route tab ${ label } @ ${ width }px links to ${ linkedRoute }, expected ${ expected }` );
 			continue;
 		}
 		try {
 			await page.locator( '[data-blocks-engine-capture-check-route-tab]' ).click( { timeout: 2_000 } );
-			if ( canonicalRoutePath( new URL( page.url() ).pathname ) !== target.route )
-				failures.push( `route tab ${ label } @ ${ width }px landed on ${ new URL( page.url() ).pathname }, expected ${ target.route }` );
+			if ( reached( new URL( page.url() ) ) !== expected )
+				failures.push( `route tab ${ label } @ ${ width }px landed on ${ new URL( page.url() ).pathname }, expected ${ expected }` );
 		} catch {
 			failures.push( `route tab ${ label } @ ${ width }px click blocked` );
 		}
@@ -638,6 +675,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 	for ( const diagnostic of interactionReport.diagnostics ) log( `[compare] ${ JSON.stringify( diagnostic ) }` );
 	const observedRoutes = interactionReport.pages.flatMap( page => page.routeNavigation ?? [] );
 	if ( ! sources.has( '/' ) ) sources.set( '/', sourceUrl );
+	const candidateRoutes = candidateRouteMap( options, sources );
 
 	// One route whose cleanup could not be proven must not block comparing the
 	// rest: set it aside, compare every route whose cleanup is proven, and
@@ -794,7 +832,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 			const observe = observeFor( page, routeCleanup );
 			try {
 			const sourceHref = sources.get( route )!;
-			const localHref = `${ candidate ?? server?.url ?? 'http://liberated.invalid' }${ route }`;
+			const localHref = candidateRoutes.get( route ) ?? `${ candidate ?? server?.url ?? 'http://liberated.invalid' }${ route }`;
 			const signals = unreproducedMotion.get( sourceHref );
 			const contract = signals && motionContract?.routes[ route ];
 			if ( signals && contract && browser ) {
@@ -899,7 +937,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 					// Route-tab evidence was observed on the source during capture. Verify
 					// the visitor's real click on the portable counterpart, not just href.
 					for ( const width of [ 390, 768 ] ) {
-						const failures = await verifyCapturedRouteTabs( page, localHref, width, observedRoutes, sources );
+						const failures = await verifyCapturedRouteTabs( page, localHref, width, observedRoutes, sources, candidateRoutes );
 						if ( failures.length ) {
 							score.failures.push( ...failures );
 							score.pass = false;
@@ -967,6 +1005,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 		websiteDir,
 		widths,
 		routes,
+		...recordedCandidateRoutes( candidateRoutes, routes ),
 		routesAvailable: captured.length,
 		routesCleanupUnproven: [ ...unproven ].sort(),
 		selfConsistency,
@@ -999,6 +1038,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	await finishDeferredReference( directory, options.log );
 	const receipt = JSON.parse( readFileSync( receiptPath, 'utf8' ) ) as CaptureReceipt;
 	const sources = routeSourceMap( receipt );
+	const candidateRoutes = candidateRouteMap( options, sources );
 	// The source adapter names the components pixel regions are attributed to.
 	const regionLabel = findAdapter( receipt.source?.platform ?? '' )?.liberation?.regionLabel;
 	let widths = options.widths ?? [ ...REFERENCE_WIDTHS ];
@@ -1147,7 +1187,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					await page.addInitScript( observeViewportEntrances );
 					// Portable replay cannot reach the origin, including redirects and media requests.
 					const local = `${ server!.url }${ route }`;
-					const candidate = stage === 'materialization' ? `${ candidateBase( options.candidateUrl! ) }${ route }` : local;
+					const candidate = stage === 'materialization' ? candidateRoutes.get( route ) ?? `${ candidateBase( options.candidateUrl! ) }${ route }` : local;
 					await page.context().route( '**/*', async request => {
 						const origin = new URL( request.request().url() ).origin;
 						if ( origin === new URL( server!.url ).origin || ( stage === 'materialization' && origin !== new URL( manifest!.sourceUrl ).origin ) ) await request.continue();
@@ -1253,7 +1293,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 		sourceBrokenImages: required.flatMap( cell => manifest?.entries.filter( entry => entry.sourceUrl === sources.get( cell.route ) && entry.viewport === cell.viewport && entry.state === cell.state && ( ! cell.profile || entry.profile === cell.profile ) ).flatMap( entry => ( entry.readiness.sourceBrokenImages ?? [] ).map( image => ( { sourceUrl: entry.sourceUrl, profile: entry.profile, viewport: entry.viewport, state: entry.state, ...image } ) ) ) ?? [] ),
 		coverage: { required: required.length + missingRequired, measured: scores.length, observedOutcomes: outcomes.length, unknowns, profiles: profileCoverage }, outcomes,
 		profiles: [ ...new Set( required.flatMap( cell => cell.profile ? [ cell.profile ] : [] ) ) ],
-		sourceUrl: receipt.source?.url ?? '', websiteDir, widths, routes, routesAvailable: sources.size, routesCleanupUnproven: [], selfConsistency, scores, overlays: [] };
+		sourceUrl: receipt.source?.url ?? '', websiteDir, widths, routes, ...recordedCandidateRoutes( candidateRoutes, routes ), routesAvailable: sources.size, routesCleanupUnproven: [], selfConsistency, scores, overlays: [] };
 	mkdirSync( join( directory, 'compare', stage ), { recursive: true } );
 	writeFileSync( join( directory, 'compare', stage, 'report.json' ), `${ JSON.stringify( report, null, 2 ) }\n` );
 	return report;

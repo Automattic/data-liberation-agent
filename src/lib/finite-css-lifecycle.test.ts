@@ -307,7 +307,7 @@ it( 'exports an entrance the source cancelled before it started as its visible r
 		expect( measured.entranceUnrevealed ).toEqual( [] );
 		expect( await page.locator( '#entrance' ).evaluate( element => [ getComputedStyle( element ).opacity, element.getAnimations().length ] ) ).toEqual( [ '1', 0 ] );
 		// The authored animation starting over is a new pending entrance, not a settled one.
-		await source.locator( '#entrance' ).evaluate( element => { element.style.removeProperty( 'animation-name' ); element.style.display = 'none'; void element.offsetWidth; element.style.display = ''; void element.offsetWidth; } );
+		await source.locator( '#entrance' ).evaluate( ( element: HTMLElement ) => { element.style.removeProperty( 'animation-name' ); element.style.display = 'none'; void element.offsetWidth; element.style.display = ''; void element.offsetWidth; } );
 		await stampViewportEntrances( source );
 		expect( await source.locator( '#entrance' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) ).toBe( 'CSS viewport lifecycle was not observed' );
 	} finally { rmSync( directory, { recursive: true, force: true } ); }

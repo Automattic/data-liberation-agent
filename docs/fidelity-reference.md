@@ -99,11 +99,30 @@ existing public entry point and check registry. New options:
 | `widths?: number[]` | Frozen stages default to `[390, 768, 1440]`. A required width absent from the manifest is pending. Drift retains the unsampled-width baseline. |
 | `routes?: string[]` | Frozen stages default to **all receipt routes plus declared uncaptured source routes**. Explicit routes select a bounded scope, whose counts are reported; unknown routes are pending. Route paths are portable paths, not source-origin paths. |
 | `concurrency?: number` | Frozen cells in flight: integer from 1 to 4, default 3. Use 1 for serial comparison. Drift remains serial. |
+| `candidateRoutes?: Record<string, string>` | Source route → absolute URL that serves it on the candidate. Requires `candidateUrl`; see below. |
 
 Existing `directory`, `candidateUrl`, `settleMs`, `screenshots`, and `log` work in
 both frozen stages. `candidateUrl` is an HTTP(S) base without query, credentials or
 fragment; the portable route is appended, preserving a candidate base subpath.
-`materialization` requires it; `capture` rejects it. `sampleSize` and injected
+`materialization` requires it; `capture` rejects it.
+
+`candidateRoutes` names the routes a candidate serves somewhere else, such as a
+WordPress tag archive available only at its permalink:
+
+```json
+{ "/topics/news/": "https://candidate.example/tag/news/" }
+```
+
+Keys are portable route paths, as in `routes`. Values are absolute URLs on the
+`candidateUrl` origin; a query is allowed, credentials and fragments are not. An
+unmapped route is still visited at `candidateUrl` + route. A key that was not
+captured, a route mapped twice, or an invalid URL is an error. The map applies to
+materialization and to drift with a candidate, including drift's route-tab
+destinations. Scores, pending cells and evidence paths stay keyed by the source
+route, and the report's `candidateRoutes` lists each compared route that was
+visited at a mapped URL (absent when there were none).
+
+`sampleSize` and injected
 `observe`/`motionContract` are live drift options (frozen stages reject observation
 injection and motion contracts). Use explicit `routes` to bound frozen work.
 
@@ -384,6 +403,7 @@ CLI equivalents (the same four product verbs remain):
 ```sh
 data-liberation compare ./run --screenshots
 data-liberation compare ./run --candidate https://candidate.example/base/
+data-liberation compare ./run --candidate https://candidate.example/ --candidate-routes routes.json
 data-liberation compare ./run --stage drift
 ```
 
