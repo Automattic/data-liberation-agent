@@ -904,6 +904,20 @@ describe( 'wireCapturedDialogs', () => {
 		expect( html ).toContain( 'Canada +1' );
 		expect( html ).toContain( 'data-blocks-engine-capture-listbox-runtime' );
 	} );
+
+	it( 'keeps a combobox input a text field when wiring its listbox', () => {
+		const html = wireCapturedDialogs(
+			'<html><head></head><body><input id="country" type="text" role="combobox" aria-haspopup="listbox" aria-label="Country"></body></html>',
+			[ {
+				status: 'captured',
+				trigger: { selector: '#country', tag: 'input', ariaHaspopup: 'listbox', label: 'Country', dataBindings: {} },
+				dialog: { selector: '[role="listbox"]', tag: 'div', role: 'listbox', ariaModal: false, html: '<div role="listbox"><div role="option">Canada</div></div>', htmlBytes: 55, htmlTruncated: false },
+			} ]
+		);
+		const input = html.match( /<input[^>]*>/ )![ 0 ];
+		expect( input ).toContain( 'data-blocks-engine-capture-listbox-trigger' );
+		expect( input ).toContain( 'type="text"' );
+	} );
 } );
 
 describe( 'wireCapturedRouteNavigation', () => {

@@ -8,6 +8,7 @@ import postcss from 'postcss';
 import selectorParser from 'postcss-selector-parser';
 import type { AnyNode, Element } from 'domhandler';
 import { escapeHtmlAttr } from './html-escape.js';
+import { renditionDensity } from './srcset.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
 import { RUNTIME_STATE_CLASSES } from './screenshot/initial-document.js';
 import { positionalSelectorPath } from './positional-selector.js';
@@ -1000,6 +1001,25 @@ function isPlainImage( node: cheerio.Cheerio< Element > ): boolean {
 		Boolean( ( node.attr( 'srcset' ) ?? node.attr( 'src' ) ?? '' ).trim() );
 }
 
+/** Whether inline sizing, not the file's own pixels, gives an image its box. */
+function hasInlineBox( node: cheerio.Cheerio< Element > ): boolean {
+	const sized = new Set( inlineDeclarations( node.attr( 'style' ) ?? '' ).map( ( declaration ) => declaration.split( ':' )[ 0 ]!.trim().toLowerCase() ) );
+	return sized.has( 'width' ) && sized.has( 'height' );
+}
+
+/**
+ * The `srcset` that serves both devices' files of one image: each device
+ * requested the same crop for its own pixel ratio. Undefined when the files are
+ * not density renditions of each other, when either image already declares
+ * candidates, or when its box depends on the file.
+ */
+function densitySrcset( d: cheerio.Cheerio< Element >, m: cheerio.Cheerio< Element > ): string | undefined {
+	if ( d.attr( 'srcset' ) || m.attr( 'srcset' ) || ! hasInlineBox( d ) || ! hasInlineBox( m ) ) return undefined;
+	const base = d.attr( 'src' )!.trim(), denser = m.attr( 'src' )!.trim();
+	const density = renditionDensity( base, denser );
+	return density ? `${ base } 1x, ${ denser } ${ density }x` : undefined;
+}
+
 function identityPairProjector( options: IdentityProjectionOptions, state: IdentityProjectionState, pairChildren: IdentityWalk ): IdentityWalk {
 	const { indexed, switchWidth, deviceKey, defaultKey, learnedTransforms, aliases } = options;
 	const { identityOf, isIdentityId, desktop: { $: $d } } = indexed;
@@ -1049,6 +1069,12 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 				const sizes = m.attr( 'sizes' );
 				if ( sizes && m.attr( 'srcset' ) ) source.attr( 'sizes', sizes );
 				d.wrap( '<picture></picture>' ).before( source );
+				artDirected = true;
+			} else if ( deviceKey && isPlainImage( d ) && isPlainImage( m ) && densitySrcset( d, m ) ) {
+				// Two devices of different pixel density rendered one image in one
+				// box: `srcset` lets each pick its file. Splitting the component
+				// would ship its fields and text once per device.
+				d.attr( 'srcset', densitySrcset( d, m )! );
 				artDirected = true;
 			} else {
 				divergedRoots.add( path.split( '/' )[ 0 ] as string );
