@@ -136,6 +136,7 @@ export async function deriveTemplateRoutes( config: DerivationConfig, source: En
 				report,
 				...pass.derivationContract,
 				routeScope: source.routeScope,
+				routeSpellings: plan.spellings,
 				timeBudgetMs: config.requestedTimeBudgetMs,
 				allRoutes: config.allRoutes,
 				deadline: config.timeBudget?.abandonAt,

@@ -249,7 +249,9 @@ Optional `excludedPathPrefixes` subtracts segment-bounded document namespaces fr
 those prefixes. Odoo uses `pathPrefixes: ['/']` with `excludedPathPrefixes: ['/web']`
 to exclude application pages without changing resource acquisition.
 Optional `plusIsSpaceInPath` declares that the platform reads `+` in a path as a
-space, so `/tag/a%20b` and `/tag/a+b` are one route keyed and captured as `+`.
+space, so `/tag/a%20b` and `/tag/a+b` are one route. Links are
+matched by the `+` spelling; capture requests the first spelling the source published,
+since the server may answer only that one.
 Optional `pathAliases` maps a path to the route it is another view of. Blogger uses
 `{ '/search': '/' }`: a pager link whose query is all `ignoredQueryParams` resolves
 to the homepage, while `/search?q=…` and `/search/label/…` remain routes.
