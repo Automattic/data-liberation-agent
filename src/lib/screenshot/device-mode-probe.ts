@@ -479,7 +479,7 @@ export async function probeDeviceMode( args: DeviceModeProbeArgs ): Promise< { d
 				const release = await lockMainFrameNavigation( phone.page );
 				let report: InteractionStatesReport;
 				try {
-					report = await withReadOnlyProbes( phone.page, () => captureTriggeredDialogs( phone.page, url, { skip: `[${ DESKTOP_CONTROL_ATTRIBUTE }]` } ) );
+					report = await withReadOnlyProbes( phone.page, () => captureTriggeredDialogs( phone.page, url, { skip: `[${ DESKTOP_CONTROL_ATTRIBUTE }]`, retryUnopened: true } ) );
 				} finally {
 					await release();
 				}

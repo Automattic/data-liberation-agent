@@ -13,6 +13,8 @@ import {
 	MAX_LEARNED_CHROME,
 	needsChromeStyles,
 	nestedChromeMatches,
+	phoneProbeRoots,
+	selectorFields,
 	replayableChromeStates,
 	replayedChromeStates,
 	reusedChromeDecision,
@@ -253,6 +255,21 @@ describe( 'anchoring and reuse', () => {
 		const candidates: ChromeReuseCandidate[] = [ { state: dialog( 't0' ), expected: [] }, { state: dialog( 't1' ), expected: [] } ];
 		const full: SharedChromeEvidence = { url: 'u', landmarks: [], states: [], unanchored: 0, ...evidence };
 		expect( chromeReuseMarks( { evidence: full, landmarks: [ landmark( { prefixes: [ 'r', 'R', 'r' ] } ) ], used: new Set( [ 0 ] ), eligible, candidates, reused: candidates.slice( 0, reused ) } ) ).toEqual( { roots, rejected } );
+	} );
+
+	it( 'anchors a dropdown by the document nodes it names, not by its trigger-relative changes', () => {
+		const state = { trigger: { selector: '#t' }, dialog: { selector: '#p', ancestorState: { status: 'captured', trigger: [ { selector: '' }, { selector: ':scope > i' } ], ancestors: [ { selector: '#bar' } ] } } };
+		expect( selectorFields( state ).map( field => field.selector ) ).toEqual( [ '#t', '#p', '#bar' ] );
+	} );
+
+	it.each< [ string, Partial< SharedChromeEvidence >, number, string[] ] >( [
+		[ 'complete entrypoint evidence', {}, 0, [ 'U' ] ],
+		[ 'learned evidence', { learned: true }, 0, [ 'U', 'R' ] ],
+		[ 'evidence with unanchored states', { unanchored: 1 }, 0, [ 'U', 'R' ] ],
+		[ 'a rejected state', {}, 1, [ 'U', 'R' ] ],
+	] )( 'phoneProbeRoots: %s', ( _name, evidence, rejected, expected ) => {
+		const full: SharedChromeEvidence = { url: 'u', landmarks: [], states: [], unanchored: 0, ...evidence };
+		expect( phoneProbeRoots( { evidence: full, landmarks: [ landmark( { prefixes: [ 'r', 'R', 'r' ] } ) ], used: new Set( [ 0 ] ), unmatchedRoots: [ 'U' ], rejected } ) ).toEqual( expected );
 	} );
 
 	it( 'replays captured and incomplete outcomes, tagged with their source', () => {

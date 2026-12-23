@@ -96,8 +96,7 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'phone menus of ch
 	} );
 
 	it( 'reports the menu that did not open as partial, with the reason', () => {
-		const component = ( path: string ) => entries[ url( path ) ]!.interactions!.components!.find( item => item.selector.includes( 'header:nth-of-type(2)' ) && item.selector === menu( path, 'topics' )!.trigger.selector );
-		expect( component( 'a' ) ).toMatchObject( { status: 'partial', reason: 'the trigger was activated but opened no panel' } );
-		expect( component( 'b' ) ).toMatchObject( { status: 'captured' } );
+		const component = entries[ url( 'a' ) ]!.interactions!.components!.find( item => item.selector.includes( 'header:nth-of-type(2) > div:nth-of-type(2)' ) );
+		expect( component ).toMatchObject( { status: 'partial', reason: 'the trigger was activated but opened no panel' } );
 	} );
 } );

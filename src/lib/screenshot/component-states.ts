@@ -256,6 +256,9 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 	}
 }
 
+/** Probes disagree on writing `:nth-of-type(1)` for an only child of its type; without it both name the node alike. */
+const firstOfType = (selector: string): string => selector.replaceAll(':nth-of-type(1)', '');
+
 /** Project the role-classified popup probe into the same component contract. */
 export function popupComponents(states: CapturedDialogInteraction[], initial: CapturedComponent[] = []): CapturedComponent[] {
 	const result = [...initial];
@@ -264,7 +267,7 @@ export function popupComponents(states: CapturedDialogInteraction[], initial: Ca
 		if (state.status === 'no-dialog' && !state.dialog) {
 			// A classified popup whose trigger opened nothing holds only its resting state.
 			const unopened = result.find(component => ['menu', 'dialog', 'listbox'].includes(component.kind) && component.status === 'captured' && !component.transitions.length &&
-				(component.selector === state.trigger.selector || state.trigger.id && component.selector === '#' + state.trigger.id));
+				(firstOfType(component.selector) === firstOfType(state.trigger.selector) || state.trigger.id && component.selector === '#' + state.trigger.id));
 			if (unopened) { unopened.status = 'partial'; unopened.reason = 'the trigger was activated but opened no panel'; }
 			continue;
 		}
