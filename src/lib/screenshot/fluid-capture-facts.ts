@@ -225,6 +225,8 @@ export interface FluidVerificationFacts {
 	frozenWidths: number[];
 	/** Indexes of container fits replaced by their sampled-size rules. */
 	sampled: number[];
+	/** Indexes of regimes whose percentage reproduces the capture width. */
+	regimes: number[];
 	/** The inline value each entry now carries, by index. */
 	appliedCss: string[];
 }
@@ -244,6 +246,7 @@ export function applyFluidDeclarations(
 	let frozenCount = 0;
 	const frozenWidths: number[] = [];
 	const sampledEntries: number[] = [];
+	const regimes: number[] = [];
 	// Accepted rules stay applied while later entries are measured; the
 	// capture-owned stylesheet written after this loop replaces them.
 	const probes: HTMLStyleElement[] = [];
@@ -254,6 +257,13 @@ export function applyFluidDeclarations(
 		const entry = entries[ index ]!;
 		const element = state.element( entry.id );
 		if ( ! element ) continue;
+		if ( entry.regime !== undefined ) {
+			// A shrink-to-fit parent collapses the percentage, and a capture width
+			// outside its regime never matches it: both keep the viewport rules.
+			const width = element.getBoundingClientRect().width;
+			element.style.setProperty( entry.property, entry.regime.percentage );
+			if ( Math.abs( element.getBoundingClientRect().width - width ) <= tolerance ) regimes.push( index );
+		}
 		if ( entry.segmentedCss !== null ) {
 			// The rules live in a stylesheet keyed by the persistent
 			// attribute, so the runtime's inline pixels must go — an
@@ -319,7 +329,7 @@ export function applyFluidDeclarations(
 		frozenCount++;
 	}
 	for ( const probe of probes ) probe.remove();
-	return { reverted: revertedCount, frozen: frozenCount, frozenWidths, sampled: sampledEntries, appliedCss: entries.map( entry => entry.css ) };
+	return { reverted: revertedCount, frozen: frozenCount, frozenWidths, sampled: sampledEntries, regimes, appliedCss: entries.map( entry => entry.css ) };
 }
 
 /** One inline length marked as a viewport-height candidate, at the capture height. */
