@@ -34,6 +34,7 @@ import { observeAuthoredClasses } from './initial-document.js';
 import { installRuntimeWidgetAttribution } from './runtime-widgets.js';
 import { STYLESHEET_LOAD_FAILURE, observeStylesheetLoadErrors, stylesheetLoadFailure, trackStylesheetLoads } from './stylesheet-load.js';
 import type { Viewport } from './types.js';
+import { observePlayerSwaps, type PlayerSwaps } from './player-swap.js';
 import { observeViewportWork } from './viewport-work.js';
 
 export interface ProfileResult {
@@ -41,6 +42,8 @@ export interface ProfileResult {
 	failures: FailureEntry[];
 	/** A profile beyond the built-in desktop and phone ones. */
 	additional: boolean;
+	/** Stills this profile's page swapped for videos (`player-swap.ts`). */
+	playerSwaps?: PlayerSwaps;
 }
 
 /** One profile's evidence, kept across its attempts. */
@@ -53,6 +56,7 @@ interface ProfileState {
 	failures: FailureEntry[];
 	identity?: ReturnType< typeof replayBrowserIdentity >;
 	contextOptions?: BrowserContextOptions;
+	playerSwaps?: PlayerSwaps;
 }
 
 /** One attempt's browser, context and guards. */
@@ -93,8 +97,9 @@ export async function captureProfile( run: CaptureRun, route: RouteCapture, view
 		if ( ! await retryProfile( run, route, state, attempt ) ) break;
 		state.failures.length = attempt.failuresBefore;
 		state.profileEntry.blockLosses = undefined;
+		state.playerSwaps = undefined;
 	}
-	return { profileEntry: state.profileEntry, failures: state.failures, additional: state.additional };
+	return { profileEntry: state.profileEntry, failures: state.failures, additional: state.additional, playerSwaps: state.playerSwaps };
 }
 
 function startAttempt( run: CaptureRun, route: RouteCapture, state: ProfileState, retry: boolean ): ProfileAttempt {
@@ -170,6 +175,7 @@ async function openProfilePage( run: CaptureRun, url: string, state: ProfileStat
 	await context.addInitScript( observeAuthoredClasses );
 	await context.addInitScript( observeViewportWork );
 	await context.addInitScript( observeMotionHold );
+	await context.addInitScript( observePlayerSwaps );
 	await context.addInitScript( observeStylesheetLoadErrors );
 	const page = await context.newPage();
 	trackStylesheetLoads( page );
@@ -231,6 +237,8 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		sourceTraffic: { governors: source.governors, sourceUrl: entryUrl, sourceTelemetry: source.sourceTelemetry },
 		rootClassEvidence: evidence.rootClassEvidence,
 		routeMotion: evidence.routeMotion,
+		expectedPlayers: route.expectedPlayers,
+		onPlayerSwaps: swaps => { state.playerSwaps = swaps; },
 		requireNonEmptyDocument: linked,
 		refuseSignInGate: ! linked,
 		absentDocument: linked ? absentDocumentProbe( run, url, attempt ) : undefined,

@@ -18,6 +18,7 @@ import { decideResponsiveStrategy } from '../responsive-strategy/decisions.js';
 import type { FailureEntry, ManifestEntry } from './manifest-queue.js';
 import { planArtifacts, planDocumentArtifacts, type ArtifactPlan, type CapturePlan } from './output-layout.js';
 import type { Viewport } from './types.js';
+import type { ExpectedPlayers, PlayerSwaps } from './player-swap.js';
 
 export interface RouteClaim {
 	url: string;
@@ -61,6 +62,10 @@ export interface RouteCapture {
 	failures: FailureEntry[];
 	/** Profiles merged into `entry`: complete evidence the per-route deadline keeps. */
 	merged: Set< string >;
+	/** Player swaps seen by each built-in profile, by profile id. */
+	playerSwaps: Map< string, PlayerSwaps >;
+	/** Set once a page swapped a still for a video: every later pass of the route waits for it. */
+	expectedPlayers?: ExpectedPlayers;
 }
 
 export const capturedAt = (): string => new Date().toISOString();

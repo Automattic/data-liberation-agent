@@ -218,6 +218,8 @@ export type CaptureCode =
 	| 'runtime_hidden_overlay_omitted'
 	/** Media mounts were still pending when the route was serialized. */
 	| 'media_mount_pending'
+	/** A player's still became a video in one capture of the route but not in this one (`player-swap.ts`). */
+	| 'player_video_unmounted'
 	/** The saved page's main visible content is still a frame served by the source (`content-frame-decisions.ts`). */
 	| 'source_hosted_content_frame'
 	/** A declared owner-content iframe or its stylesheet could not be projected. */
