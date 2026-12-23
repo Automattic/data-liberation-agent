@@ -385,6 +385,71 @@ ${ routed ? `<script>document.addEventListener('click', (event) => {
 		}
 	} );
 
+	// The candidate serves /topics/news/ only at its own permalink, as WordPress does.
+	const mapped = '/?tag=news';
+	it.for( [
+		{ name: 'materialization, no map', stage: 'materialization', map: undefined, visits: [ '/', '/topics/news/' ], pending: [ '/topics/news/' ], recorded: undefined },
+		{ name: 'drift, empty map', stage: 'drift', map: {}, visits: [ '/', '/topics/news/' ], pending: [], recorded: undefined },
+		{ name: 'materialization, mapped route', stage: 'materialization', map: { '/topics/news': mapped }, visits: [ '/', mapped ], pending: [], recorded: { '/topics/news/': mapped } },
+		{ name: 'drift, no map', stage: 'drift', map: undefined, visits: [ '/', '/topics/news/' ], pending: [], recorded: undefined },
+		{ name: 'drift, mapped route', stage: 'drift', map: { '/topics/news/': mapped }, visits: [ '/', mapped ], pending: [], recorded: { '/topics/news/': mapped } },
+		{ name: 'a route the capture never took', stage: 'materialization', map: { '/typo/': mapped }, error: /candidateRoutes.*\/typo\/.*not captured/ },
+		{ name: 'one route mapped twice', stage: 'materialization', map: { '/topics/news': mapped, '/topics/news/': '/' }, error: /candidateRoutes.*more than once/ },
+		{ name: 'a URL off the candidate origin', stage: 'drift', map: { '/topics/news/': 'https://example.com/' }, error: /candidateRoutes.*candidate origin/ },
+		{ name: 'a value that is not a URL', stage: 'materialization', map: { '/topics/news/': 'tag/news' }, error: /candidateRoutes.*candidate origin/ },
+		{ name: 'a map without a candidate', stage: 'capture', map: { '/topics/news/': mapped }, error: /candidateRoutes requires candidateUrl/ },
+	] as Array<{ name: string; stage: 'capture' | 'materialization' | 'drift'; map?: Record<string, string>; visits?: string[]; pending?: string[]; recorded?: Record<string, string>; error?: RegExp }> )( 'compares a source route at the candidate URL mapped to it: $name', { timeout: 60_000 }, async ( { stage, map, visits, pending, recorded, error }, { serve, skip } ) => {
+		// Only the frozen rows measure in a browser; the rest inject observations or are refused first.
+		skip( stage === 'materialization' && ! error && skipBrowserTests );
+		const html = ( title: string ) => `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>${ title }</title><h1>${ title }</h1>`;
+		const pages: Record<string, string> = { '/': html( 'Home' ), '/topics/news/': html( 'News' ) };
+		const { origin: source } = await serve( ( request, response ) => { response.setHeader( 'content-type', 'text/html' ); response.end( pages[ request.url! ] ); } );
+		const visited = new Set<string>();
+		const { origin: candidate } = await serve( ( request, response ) => {
+			if ( request.url !== '/favicon.ico' ) visited.add( request.url! );
+			const body = request.url === '/' ? pages[ '/' ] : request.url === mapped ? pages[ '/topics/news/' ] : undefined;
+			response.writeHead( body ? 200 : 404, { 'content-type': 'text/html' } );
+			response.end( body ?? 'Not found' );
+		} );
+		const absolute = ( routes?: Record<string, string> ) => routes && Object.fromEntries( Object.entries( routes ).map( ( [ route, url ] ) => [ route, url.startsWith( '/' ) ? `${ candidate }${ url }` : url ] ) );
+		const directory = liberatedRun();
+		const receipt = join( directory, 'capture-receipt.json' );
+		mkdirSync( join( directory, 'website', 'topics', 'news' ), { recursive: true } );
+		writeFileSync( join( directory, 'website', 'index.html' ), pages[ '/' ]! );
+		writeFileSync( join( directory, 'website', 'topics', 'news', 'index.html' ), pages[ '/topics/news/' ]! );
+		const urls = Object.keys( pages ).map( route => `${ source }${ route }` );
+		writeFileSync( receipt, JSON.stringify( { source: { url: urls[ 0 ] }, websiteRoot: 'website', routes: [ { url: urls[ 0 ], path: 'website/index.html' }, { url: urls[ 1 ], path: 'website/topics/news/index.html' } ] } ) );
+		if ( stage === 'materialization' && ! error ) {
+			const browser = await chromium.launch();
+			const collector = createReferenceCollector( directory, urls[ 0 ]!, urls );
+			try {
+				const page = await browser.newPage();
+				for ( const url of urls ) await collector.observe( page, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+			} finally { await browser.close(); }
+			collector.finalize( receipt );
+		}
+		const compare = checkLiveFidelity( {
+			directory, stage, widths: [ 1440 ], candidateRoutes: absolute( map ),
+			...( stage === 'capture' ? {} : { candidateUrl: candidate } ),
+			...( stage === 'drift' ? { observe: async ( _source: string, local: string, viewport: number ) => {
+				visited.add( local.slice( candidate.length ) );
+				return { source: obs( viewport ), liberated: obs( viewport ) };
+			} } : { settleMs: 0 } ),
+		} );
+		if ( error ) {
+			await expect( compare ).rejects.toThrow( error );
+			return;
+		}
+		const report = await compare;
+		expect( [ ...visited ].sort() ).toEqual( [ ...visits! ].sort() );
+		expect( report.routes ).toEqual( [ '/', '/topics/news/' ] );
+		expect( ( report.pending ?? [] ).map( cell => cell.route ) ).toEqual( pending );
+		expect( [ ...new Set( report.scores.map( score => score.route ) ) ] ).toEqual( report.routes.filter( route => ! pending!.includes( route ) ) );
+		expect( report.scores.flatMap( score => score.failures ) ).toEqual( [] );
+		expect( report.candidateRoutes ).toEqual( absolute( recorded ) );
+		expect( report.pass ).toBe( pending!.length === 0 );
+	} );
+
 	it( 'compares a subpath source against the page it captured, not the origin root', async () => {
 		const dir = mkdtempSync( join( tmpdir(), 'liberation-check-' ) );
 		dirs.push( dir );
