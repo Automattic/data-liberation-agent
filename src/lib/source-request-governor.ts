@@ -24,7 +24,11 @@
  * single 429 or connection reset) therefore slows the capture for a bounded
  * window instead of for the rest of the run. A throttle in a later episode
  * shows the pressure is not transient: from then on every request stays
- * paced at the ceiling for the rest of the capture. The ceiling, episode
+ * paced at the ceiling for the rest of the capture. While paced, a waiting page
+ * document goes ahead of waiting subresources, whose loads would otherwise use
+ * up its navigation budget; subresources keep at least one admission in
+ * `DOCUMENT_ADMISSION_RUN + 1`. Otherwise admission is in arrival order. Order
+ * never changes the rate. The ceiling, episode
  * count and stop reason are receipt evidence.
  * Documents the source keeps refusing after
  * the capture has slowed down end the capture with `source_blocked_client`
@@ -101,6 +105,17 @@ export type SourceRequestCategory = 'document' | 'device-check' | 'asset-origina
 export type SourceRequestCounts = Record<SourceRequestCategory, number>;
 /** Page documents decide whether this client can still capture the source. */
 const DOCUMENT_CATEGORIES: ReadonlySet<SourceRequestCategory> = new Set(['document', 'device-check']);
+/** Consecutive page documents admitted ahead of a waiting subresource before that subresource takes a turn. */
+const DOCUMENT_ADMISSION_RUN = 3;
+
+/** A request waiting to start: for the pause and the rate ceiling, and for an in-flight slot when it takes one. */
+interface PendingAdmission {
+	document: boolean;
+	/** The slot rule of an `acquire` caller; `pace` callers hold no slot. */
+	slot?: { browser: boolean };
+	admit: () => void;
+	reject: ( reason: unknown ) => void;
+}
 
 export class SourceBlockedClientError extends Error {
 	readonly code = 'source_blocked_client' satisfies DiagnosticCode;
@@ -255,7 +270,7 @@ export class SourceRequestGovernor {
 			// an ordinary first-load/authentication 403 is not.
 			this.firstRefusal ??= { requestsBeforeFirstRefusal: this.requests - 1, firstRefusalAt: new Date().toISOString() };
 			this.blockedClient ??= new SourceBlockedClientError({ origin: this.origin, ...this.firstRefusal, refusal: 'throttle', requestCounts: this.stats().requestCounts });
-			for (const wake of this.waiters.splice(0)) wake();
+			this.wake();
 		} else if (status !== undefined && !THROTTLE_STATUSES.has(status)) this.reachable();
 		else if (status !== undefined) this.observeRefusal('throttle', routeUrl, admission);
 		else if (isSourceTransportThrottle(error, true)) this.observeRefusal('transport', routeUrl, admission);
@@ -288,7 +303,7 @@ export class SourceRequestGovernor {
 		if (refusal === 'throttle') {
 			// Already admitted one at a time after each Retry-After: no probe can say more.
 			this.blockedClient = new SourceBlockedClientError({ ...evidence, requestCounts: this.stats().requestCounts });
-			for (const wake of this.waiters.splice(0)) wake();
+			this.wake();
 			return;
 		}
 		const generation = this.responseGeneration;
@@ -381,7 +396,11 @@ export class SourceRequestGovernor {
 	}
 	private throttles = 0;
 	private firstRequestAt: number | undefined;
-	private readonly waiters: Array< () => void > = [];
+	/** Waiting requests in arrival order. */
+	private readonly pending: PendingAdmission[] = [];
+	private admissionTimer?: ReturnType< typeof setTimeout >;
+	/** Page documents admitted in a row while a subresource could have started. */
+	private documentRun = 0;
 
 	constructor( origin: string, options: SourceRequestGovernorOptions = {}, private readonly documentLoads = new SourceDocumentLoads() ) {
 		this.origin = origin;
@@ -421,9 +440,11 @@ export class SourceRequestGovernor {
 	 */
 	async run< T extends { status: number; headers: Headers } >( task: ( attempt: number ) => Promise< T >, options: GovernedRequestOptions = {} ): Promise< GovernedResponse< T > > {
 		const maxAttempts = Math.max( 1, options.maxAttempts ?? SOURCE_REQUEST_GOVERNOR_DEFAULTS.maxAttempts );
+		// An iframe's document has a document category but belongs to its page's subresources.
+		const isDocument = DOCUMENT_CATEGORIES.has( options.category ?? 'document' ) && options.attribution?.document !== false;
 		let throttles = 0;
 		for ( let attempt = 1; ; attempt++ ) {
-			await this.acquire( options.signal, options.browser );
+			await this.acquire( options.signal, options.browser, isDocument );
 			// Admission and task start are separate turns; a queued caller may
 			// have been cancelled in between.
 			if (options.signal?.aborted) {
@@ -533,11 +554,10 @@ export class SourceRequestGovernor {
 	/** Spacing at the learned ceiling, bounded like any source-requested wait. */
 	private paceMs(): number { return Math.min(this.maxRetryAfterMs, 1000 / this.learnedRateCeiling!); }
 
-	/** Waits for the next request start allowed by the learned rate ceiling. */
-	async pace(signal?: AbortSignal): Promise<void> {
+	/** Waits for the next request start allowed by the learned rate ceiling; `document` marks a top-level page document. */
+	async pace(signal?: AbortSignal, document = false): Promise<void> {
 		if (this.learnedRateCeiling === undefined) return;
-		for (let wait = this.nextAdmissionAt() - Date.now(); wait > 0; wait = this.nextAdmissionAt() - Date.now()) await this.sleep(wait, signal);
-		if (this.isPaced) this.nextRequestAt = Date.now() + this.paceMs();
+		await this.enqueue( document, undefined, signal );
 	}
 
 	private recordSuccess() {
@@ -551,35 +571,10 @@ export class SourceRequestGovernor {
 		this.wake();
 	}
 
-	/** Wait for a free slot, then for any pause to pass. */
-	async acquire( signal?: AbortSignal, browser = false ): Promise< void > {
-		for ( ;; ) {
-			await this.admitSourceRequest();
-			if ( signal?.aborted ) throw abortReason( signal ); // failure-class: operational
-			if ( (browser && !this.browserThrottled) || this.active < this.limit ) {
-				const wait = this.nextAdmissionAt() - Date.now();
-				if ( wait <= 0 ) {
-					if (this.isPaced) this.nextRequestAt = Date.now() + this.paceMs();
-					this.active++;
-					return;
-				}
-				await this.sleep( wait, signal );
-				continue;
-			}
-			await new Promise< void >( ( resolve, reject ) => {
-				const onAbort = () => {
-					const index = this.waiters.indexOf( wake );
-					if ( index >= 0 ) this.waiters.splice( index, 1 );
-					reject( abortReason( signal! ) ); // failure-class: operational
-				};
-				const wake = () => {
-					signal?.removeEventListener( 'abort', onAbort );
-					resolve();
-				};
-				this.waiters.push( wake );
-				signal?.addEventListener( 'abort', onAbort, { once: true } );
-			} );
-		}
+	/** Waits for a free slot, any pause and the learned rate ceiling, then takes the slot. */
+	async acquire( signal?: AbortSignal, browser = false, document = false ): Promise< void > {
+		await this.admitSourceRequest();
+		await this.enqueue( document, { browser }, signal );
 	}
 
 	release() {
@@ -587,9 +582,78 @@ export class SourceRequestGovernor {
 		this.wake();
 	}
 
+	private enqueue( document: boolean, slot: PendingAdmission[ 'slot' ], signal?: AbortSignal ): Promise< void > {
+		return new Promise< void >( ( resolve, reject ) => {
+			if ( signal?.aborted ) {
+				reject( abortReason( signal ) ); // failure-class: operational
+				return;
+			}
+			const settle = ( done: () => void ) => {
+				signal?.removeEventListener( 'abort', onAbort );
+				done();
+			};
+			const entry: PendingAdmission = {
+				document,
+				slot,
+				admit: () => settle( resolve ),
+				reject: reason => settle( () => reject( reason ) ), // failure-class: operational
+			};
+			const onAbort = () => {
+				this.pending.splice( this.pending.indexOf( entry ), 1 );
+				entry.reject( abortReason( signal! ) ); // failure-class: operational
+				this.wake();
+			};
+			signal?.addEventListener( 'abort', onAbort, { once: true } );
+			this.pending.push( entry );
+			this.wake();
+		} );
+	}
+
+	/** Whether only time keeps this request from starting. */
+	private canStart( { slot }: PendingAdmission ): boolean {
+		if ( ! slot ) return true;
+		if ( this.confirmation ) return false;
+		return ( slot.browser && ! this.browserThrottled ) || this.active < this.limit;
+	}
+
+	/** The next request to start: arrival order, except that a page document goes first while paced. */
+	private nextPending(): PendingAdmission | undefined {
+		const first = this.pending.find( entry => this.canStart( entry ) );
+		if ( ! first || ! this.isPaced ) return first;
+		const document = this.pending.find( entry => entry.document && this.canStart( entry ) );
+		const subresource = this.pending.find( entry => ! entry.document && this.canStart( entry ) );
+		if ( ! document || ! subresource ) {
+			this.documentRun = 0;
+			return first;
+		}
+		const next = this.documentRun < DOCUMENT_ADMISSION_RUN ? document : subresource;
+		this.documentRun = next === document ? this.documentRun + 1 : 0;
+		return next;
+	}
+
+	/**
+	 * Start the next waiting request if time allows, and come back for the rest.
+	 * One start per timer turn: a backlog released by the end of a throttle
+	 * episode must not reach the source as one synchronous burst.
+	 */
 	private wake() {
-		let free = !this.browserThrottled ? this.waiters.length : this.limit - this.active;
-		while ( free-- > 0 && this.waiters.length ) this.waiters.shift()!();
+		clearTimeout( this.admissionTimer );
+		if ( this.blockedClient ) {
+			// Loads that hold no slot are left to the browser, as before the block.
+			for ( const entry of this.pending.filter( ( { slot } ) => slot ) ) {
+				this.pending.splice( this.pending.indexOf( entry ), 1 );
+				entry.reject( this.blockedClient ); // failure-class: operational
+			}
+		}
+		if ( this.nextAdmissionAt() <= Date.now() ) {
+			const next = this.nextPending();
+			if ( ! next ) return;
+			this.pending.splice( this.pending.indexOf( next ), 1 );
+			if ( this.isPaced ) this.nextRequestAt = Date.now() + this.paceMs();
+			if ( next.slot ) this.active++;
+			next.admit();
+		}
+		if ( this.pending.some( entry => this.canStart( entry ) ) ) this.admissionTimer = setTimeout( () => this.wake(), Math.max( 0, this.nextAdmissionAt() - Date.now() ) );
 	}
 
 	private sleep( ms: number, signal?: AbortSignal ): Promise< void > {

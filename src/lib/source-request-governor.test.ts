@@ -222,6 +222,48 @@ describe( 'SourceRequestGovernor throttle episodes', () => {
 	} );
 } );
 
+describe( 'SourceRequestGovernor admission order', () => {
+	type Load = 'native' | 'asset' | 'frame' | 'document' | 'native-document';
+	const repeat = ( load: Load, count: number ) => Array.from( { length: count }, () => load );
+	// Ten requests in the first second teach a ceiling of about 5 req/s.
+	it.each< { name: string; throttles: number; queued: Load[]; admitted: Load[] } >( [
+		{ name: 'admits a late document ahead of queued subresources under a persistent ceiling', throttles: 2, queued: [ ...repeat( 'native', 40 ), 'document' ], admitted: [ 'document', ...repeat( 'native', 40 ) ] },
+		{ name: 'admits a document the browser loads natively first as well', throttles: 2, queued: [ ...repeat( 'native', 5 ), 'native-document' ], admitted: [ 'native-document', ...repeat( 'native', 5 ) ] },
+		{ name: 'admits a document first inside a transient episode', throttles: 1, queued: [ ...repeat( 'native', 5 ), 'document' ], admitted: [ 'document', ...repeat( 'native', 5 ) ] },
+		{ name: 'keeps subresources progressing behind many documents', throttles: 2, queued: [ ...repeat( 'native', 3 ), ...repeat( 'document', 7 ) ], admitted: [ ...repeat( 'document', 3 ), 'native', ...repeat( 'document', 3 ), 'native', 'document', 'native' ] },
+		{ name: 'keeps arrival order for iframe documents and assets', throttles: 2, queued: [ ...repeat( 'native', 3 ), 'frame', 'asset' ], admitted: [ ...repeat( 'native', 3 ), 'frame', 'asset' ] },
+		{ name: 'keeps arrival order, unpaced, without a throttle', throttles: 0, queued: [ ...repeat( 'native', 5 ), 'document' ], admitted: [ ...repeat( 'native', 5 ), 'document' ] },
+	] )( '$name', async ( { throttles, queued, admitted } ) => {
+		vi.useFakeTimers();
+		const governor = new SourceRequestGovernor( 'https://source.example', { recoveryStep: 1 } );
+		await Promise.all( Array.from( { length: 10 }, () => governor.run( async () => ok() ) ) );
+		for ( let episode = 0; episode < throttles; episode++ ) {
+			if ( episode ) await vi.advanceTimersByTimeAsync( 31_000 );
+			await governor.run( async () => throttle( '0' ), { maxAttempts: 1 } );
+		}
+		expect( governor.isRateCeilingPersistent ).toBe( throttles > 1 );
+		const starts: Array< { load: Load; at: number } > = [];
+		const started = ( load: Load ) => starts.push( { load, at: Date.now() } );
+		const pending = queued.map( load => {
+			if ( load === 'native' ) return governor.pace().then( () => started( load ) );
+			if ( load === 'native-document' ) return governor.pace( undefined, true ).then( () => started( load ) );
+			return governor.run( async () => { started( load ); return ok(); }, {
+				browser: true,
+				category: load === 'asset' ? 'asset-original' : 'document',
+				...( load === 'frame' ? { attribution: { document: false } } : {} ),
+			} );
+		} );
+		await vi.advanceTimersByTimeAsync( 20_000 );
+		await Promise.all( pending );
+		expect( starts.map( start => start.load ) ).toEqual( admitted );
+		// Order changes who goes next, never how fast: one start per ceiling interval.
+		const ceiling = governor.stats().learnedRateCeiling;
+		const gaps = starts.slice( 1 ).map( ( start, index ) => start.at - starts[ index ]!.at );
+		if ( ceiling === undefined ) expect( Math.max( ...gaps ) ).toBe( 0 );
+		else expect( Math.min( ...gaps ) ).toBeGreaterThanOrEqual( 1000 / ceiling );
+	} );
+} );
+
 describe( 'SourceRequestGovernors', () => {
 	it( 'hands every pass the same governor for one origin', () => {
 		const governors = new SourceRequestGovernors();
