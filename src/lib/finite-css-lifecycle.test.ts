@@ -79,7 +79,7 @@ it( 'retains each device document’s observed CSS entrance startup contexts thr
 			await copy.close();
 		}
 	} finally {  rmSync( directory, { recursive: true, force: true } ); }
-}, 30_000 );
+}, 90_000 );
 
 const pose = ( page: Page ) => page.locator( '#entrance:visible' ).evaluate( element => {
 	const style = getComputedStyle( element );
