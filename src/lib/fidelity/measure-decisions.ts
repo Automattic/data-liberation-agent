@@ -317,13 +317,8 @@ export function visibleTextChars( innerText: string, textNodes: TextNodeFact[] )
 			if ( ! clipped && replacement !== undefined ) {
 				const label = normalizeVisibleText( replacement );
 				if ( ! label ) continue;
-				const before = bodyText.slice( 0, textSearchFrom );
-				const after = bodyText.slice( textSearchFrom );
-				const leading = before && ! before.endsWith( ' ' ) ? ' ' : '';
-				const trailing = after && ! after.startsWith( ' ' ) ? ' ' : '';
-				const inserted = leading + label + trailing;
-				bodyText = before + inserted + after;
-				textSearchFrom += inserted.length;
+				bodyText = bodyText.slice( 0, textSearchFrom ) + label + bodyText.slice( textSearchFrom );
+				textSearchFrom += label.length;
 			}
 			continue;
 		}
@@ -344,7 +339,10 @@ export function visibleTextChars( innerText: string, textNodes: TextNodeFact[] )
 			textSearchFrom = at;
 		} else textSearchFrom = at + normalizedText.length;
 	}
-	return bodyText.replace( /\s+/g, ' ' ).trim().length;
+	// innerText also writes a separator wherever one box ends and the next begins,
+	// which depends on how the boxes are displayed and paints nothing. Text that
+	// moved or ran together is reported by position and pixels instead.
+	return bodyText.replace( /\s+/g, '' ).length;
 }
 
 /**

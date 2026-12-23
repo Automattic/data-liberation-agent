@@ -152,6 +152,16 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		};
 		const isDocumentRootBox = ( element: Element ) => element === document.body || element === document.documentElement
 			|| element.hasAttribute( 'data-blocks-engine-capture-document-scope' );
+		// A glyph filled with nothing paints only through its stroke, shadow or
+		// decoration, or through a background an ancestor clips to its text.
+		const colorless = ( color: string ) => color === 'transparent' || /^rgba\(.*, 0\)$/.test( color );
+		const glyphsPaint = ( element: Element, style: CSSStyleDeclaration ) => {
+			if ( ! colorless( style.webkitTextFillColor ) || style.textShadow !== 'none' ) return true;
+			if ( Number.parseFloat( style.webkitTextStrokeWidth ) > 0 && ! colorless( style.webkitTextStrokeColor ) ) return true;
+			if ( style.textDecorationLine !== 'none' && ! colorless( style.textDecorationColor ) ) return true;
+			for ( let ancestor: Element | null = element; ancestor; ancestor = ancestor.parentElement ) if ( paintStyle( ancestor ).backgroundClip.includes( 'text' ) ) return true;
+			return false;
+		};
 		// Every position the user can scroll text to inside its scroll container,
 		// per axis, cropped to the container's visible box. An outer clip then
 		// cuts that box, not text that merely rests outside it: a menu item past
@@ -176,6 +186,7 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		const paintedTextRects = ( source: Range | Element, parent: Element, collapsedWhitespace = false ) => {
 			if ( ! parent.checkVisibility() ) return [];
 			const style = paintStyle( parent );
+			if ( ! glyphsPaint( parent, style ) ) return [];
 			if ( Number.parseFloat( style.fontSize ) === 0 || [ 'hidden', 'collapse' ].includes( style.visibility ) ) return [];
 			const ranges = [ ...source.getClientRects() ];
 			// Collapsed wrapping spaces can have no range box at all. Their
