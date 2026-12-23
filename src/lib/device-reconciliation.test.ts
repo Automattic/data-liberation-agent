@@ -63,6 +63,19 @@ describe( 'device component reconciliation', () => {
 		expect( $( '#content' ) ).toHaveLength( 1 );
 	} );
 
+	it.each( [
+		[ 'pixel-density renditions of one image', '/fill/w_578,h_324,q_85/a.png', 1 ],
+		[ 'different images', '/fill/w_578,h_324,q_85/b.png', 2 ],
+		[ 'different crops', '/fill/w_578,h_400,q_85/a.png', 2 ],
+	] )( 'ships a form once per distinct component when devices load %s beside it', ( _case, tabletSource, forms ) => {
+		const component = ( source: string ) => document( `<section id="component"><form><input type="text" name="q"></form><img alt="Photo" style="width:289px;height:162px" src="https://cdn.test${ source }"></section>` );
+		const result = reconcileDeviceDocuments( { desktop: component( '/fill/w_289,h_162,q_85/a.png' ), tablet: component( tabletSource ) }, selection, () => 'p{margin:0}' );
+		const $ = cheerio.load( result.body );
+		expect( result.reconciled.has( 'tablet' ) ).toBe( true );
+		expect( $( 'input[type=text]' ) ).toHaveLength( forms );
+		if ( forms === 1 ) expect( $( 'img' ).attr( 'srcset' ) ).toBe( 'https://cdn.test/fill/w_289,h_162,q_85/a.png 1x, https://cdn.test/fill/w_578,h_324,q_85/a.png 2x' );
+	} );
+
 	it( 'ships only the component a device moves to another shared column twice', () => {
 		const row = ( left: string, right: string ) => document( `<div id="left"><p id="question">Question</p>${ left }</div><div id="right">${ right }<img id="photo" alt="Photo"></div>` );
 		const heading = '<h2 id="heading">Discover</h2>';
