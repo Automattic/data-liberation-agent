@@ -916,12 +916,18 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							return [ ...document.images ].filter( image => {
 								const rect = image.getBoundingClientRect();
 								return ! ( rect.width <= 50 || rect.height <= 50 || unreachable( image ) || ( image.complete && ( image.naturalWidth > 0 || broken.some( item => item.url === ( image.currentSrc || image.src ) ) ) ) );
-							} ).map( image => ( { url: image.currentSrc || image.getAttribute( 'src' )?.trim() || image.getAttribute( 'srcset' )?.trim() || '', alt: image.alt } ) );
+							} ).map( image => ( { url: image.currentSrc || image.getAttribute( 'src' )?.trim() || image.getAttribute( 'srcset' )?.trim() || '', alt: image.alt,
+								// currentSrc stays empty until bytes arrive, so list every URL this image may have requested.
+								requests: image.currentSrc ? [ image.currentSrc ] : [ ...image.getAttribute( 'src' )?.trim() ? [ image.src ] : [],
+									...[ image, ...image.closest( 'picture' )?.querySelectorAll( 'source' ) ?? [] ].flatMap( element => [ ...element.srcset.matchAll( /(?:^|,)\s*([^\s,]\S*[^\s,]|[^\s,])/g ) ].map( match => URL.parse( match[ 1 ], document.baseURI )?.href ?? '' ) ) ],
+							} ) );
 						}, { key: reachabilityKey, broken: [ ...brokenImages, ...orbBlockedImages ].map( ( [ url, status ] ) => ( { url, status } ) ) } );
 						// Only images whose download is visibly progressing earn the
 						// longer bound; unstarted, failed and stalled ones keep the base window.
 						const mediaStart = Date.now();
-						const streaming = ( images: { url: string }[] ) => images.some( image => image.url ) && images.every( image => ! image.url || streamingImages.has( image.url ) );
+						const isStreaming = ( image: { requests: string[] } ) => image.requests.some( request => streamingImages.has( request ) );
+						const isUnanswered = ( image: { requests: string[] } ) => image.requests.some( request => unansweredImages.has( request ) );
+						const streaming = ( images: { url: string; requests: string[] }[] ) => images.some( image => image.url ) && images.every( image => ! image.url || isStreaming( image ) );
 						let unsettled = await unsettledImages();
 						while ( unsettled.length && Date.now() < mediaStart + ( streaming( unsettled ) ? MEDIA_STREAM_TIMEOUT_MS : MEDIA_READY_TIMEOUT_MS ) ) {
 							await referencePage.waitForTimeout( 250 );
@@ -934,11 +940,11 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							const waited = `${ Math.round( ( Date.now() - mediaStart ) / 1000 ) }s`;
 							// A failed, refused or never requested image would leave a
 							// fresh load just as unready, so any of those rules it out.
-							if ( pending.some( image => unansweredImages.has( image.url ) ) && pending.every( image => unansweredImages.has( image.url ) || streamingImages.has( image.url ) ) ) stalledImages.add( entry );
+							if ( pending.some( isUnanswered ) && pending.every( image => isUnanswered( image ) || isStreaming( image ) ) ) stalledImages.add( entry );
 							entry.readiness.reasons.push( 'source images pending or failed' );
-							entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...pending.slice( 0, 10 ).map( image => streamingImages.has( image.url )
+							entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...pending.slice( 0, 10 ).map( image => isStreaming( image )
 								? `source image still downloading after ${ waited }: ${ image.url }`
-								: unansweredImages.has( image.url ) ? `source image unanswered after ${ waited }: ${ image.url }` : `source image pending or failed: ${ image.url }` ) ];
+								: isUnanswered( image ) ? `source image unanswered after ${ waited }: ${ image.url }` : `source image pending or failed: ${ image.url }` ) ];
 						}
 						entry.readiness.mediaReady = mediaReady;
 						if ( capturedMotion ) paintedEarlier.push( await readPaintedTokens( referencePage ) );

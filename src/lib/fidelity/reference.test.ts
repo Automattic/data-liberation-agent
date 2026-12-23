@@ -254,7 +254,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			requests.set( request.url!, count );
 			if ( ! file ) {
 				response.writeHead( 200, { 'content-type': 'text/html' } );
-				response.end( `<!doctype html><h1>Reference content</h1>${ [ 'silent', 'partial' ].map( file => `<img src="/${ name }/${ file }.png" width="200" height="200">` ).join( '' ) }` );
+				response.end( `<!doctype html><h1>Reference content</h1>${ [ 'silent', 'partial' ].map( file => `<img src="/${ name }/${ file }.png" width="200" height="200">` ).join( '' ) }${ name === 'error' ? '' : `<img src="/${ name }/unused.png" srcset="/${ name }/silent.png?small 500w, /${ name }/silent.png?large 3000w" sizes="100vw" width="200" height="200">` }` );
 			} else if ( name === 'error' && file === 'silent.png' ) response.writeHead( 503 ).end();
 			else if ( name === 'always' || ( name === 'once' && count === 1 ) ) {
 				// One request gets nothing at all, its neighbour only headers.
@@ -277,6 +277,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			for ( const name of [ 'always', 'error' ] ) expect( entry( name ).readiness, name ).toMatchObject( { ready: false, reasons: [ 'source images pending or failed' ], mediaReady: false } );
 			expect( entry( 'always' ).readiness.diagnostics ).toEqual( [
 				expect.stringMatching( /^source image unanswered after \d+s: .*\/always\/silent\.png$/ ), expect.stringMatching( /^source image still downloading after \d+s: .*\/always\/partial\.png$/ ),
+				expect.stringMatching( /^source image unanswered after \d+s: .*\/always\/unused\.png$/ ),
 			] );
 			// One late observation at most, and none for an image the source refused.
 			expect( names.map( name => requests.get( `/${ name }` ) ) ).toEqual( [ 2, 2, 1 ] );
