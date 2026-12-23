@@ -555,6 +555,7 @@ async function learnFluidGeometry(
 	options: FluidSweepOptions,
 	baseline: Awaited<ReturnType<typeof captureFluidBaseline>>
 ): Promise<FluidLearningResult> {
+	const { isEvaluateTimeout } = await import( './page-helpers.js' );
 	const startedAt = Date.now();
 	// Only time the existing sampling awaits. Probes, preparation, fitting and
 	// capture-width restoration remain in otherMs; no extra browser work.
@@ -627,7 +628,7 @@ async function learnFluidGeometry(
 			rest = await retryLostAnswer( page, () => waitForRestGeometry( page, baseline, settleMs, true, properties, true ) );
 		} catch ( error ) {
 			// One lost width must not cost the others: fit without it and report it.
-			if ( ! isEvaluateTimeout( error ) || lostWidths.length === MAX_LOST_WIDTHS ) throw error;
+			if ( ! isEvaluateTimeout( error ) || lostWidths.length === MAX_LOST_WIDTHS ) throw error; // failure-class: operational
 			lostWidths.push( width );
 			return;
 		}
@@ -703,7 +704,7 @@ async function learnFluidGeometry(
 					}
 				}
 			} catch ( error ) {
-				if ( ! isEvaluateTimeout( error ) ) throw error;
+				if ( ! isEvaluateTimeout( error ) ) throw error; // failure-class: operational
 				// The first reading stands, but nothing confirmed it.
 				unstableWidths.add( width );
 			}
@@ -879,25 +880,22 @@ async function learnFluidGeometry(
 	};
 }
 
-/** Whether `error` is `withEvaluateTimeout` giving up, as opposed to a page that failed. */
-function isEvaluateTimeout( error: unknown ): boolean {
-	return error instanceof Error && /^evaluate timeout after \d+ms$/.test( error.message );
-}
-
 /**
  * Run `read` again, once, when its answer was lost to an evaluate bound.
  *
  * A renderer starved by its host misses a bound and answers moments later; the
  * page did nothing wrong and its viewport is still in place. A page that does
- * not answer within the recovery bound is not retried, and the error says so.
+ * not answer within the recovery bound is not retried: that error is not an
+ * evaluate timeout, so it ends the sweep instead of counting as one lost width.
  */
 async function retryLostAnswer< T >( page: Page, read: () => Promise< T > ): Promise< T > {
 	try {
 		return await read();
 	} catch ( error ) {
-		if ( ! isEvaluateTimeout( error ) ) throw error;
-		const { pageResponds } = await import( './page-helpers.js' );
-		if ( ! await pageResponds( page, RECOVERY_BOUND_MS ) ) throw new Error( `${ ( error as Error ).message }, and no answer in the ${ RECOVERY_BOUND_MS }ms after it` );
+		const { isEvaluateTimeout, pageResponds } = await import( './page-helpers.js' );
+		if ( ! isEvaluateTimeout( error ) ) throw error; // failure-class: operational
+		// failure-class: operational
+		if ( ! await pageResponds( page, RECOVERY_BOUND_MS ) ) throw new Error( `page did not answer within ${ RECOVERY_BOUND_MS }ms after an ${ ( error as Error ).message }` );
 		return await read();
 	}
 }
