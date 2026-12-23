@@ -417,8 +417,21 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		window.scrollTo( originalScroll.x, originalScroll.y );
 		root.style.scrollBehavior = scrollBehavior;
 	}
+	// A button inside the element its own fragment names operates that element
+	// (a carousel's previous and next). It is a control, not a link to a place.
+	const controlsOwnTarget = ( link: HTMLAnchorElement ) => {
+		const fragment = ( link.getAttribute( 'href' ) ?? '' ).trim();
+		if ( fragment.length < 2 || ! fragment.startsWith( '#' ) || link.getAttribute( 'role' )?.trim().toLowerCase() !== 'button' ) return false;
+		let id = fragment.slice( 1 );
+		try {
+			id = decodeURIComponent( id );
+		} catch {
+			return false;
+		}
+		return document.getElementById( id )?.contains( link ) ?? false;
+	};
 	// A link a reader can see: it has a box and is not hidden.
-	const links = [ ...document.querySelectorAll< HTMLAnchorElement >( 'a[href]' ) ].map( link => {
+	const links = [ ...document.querySelectorAll< HTMLAnchorElement >( 'a[href]' ) ].filter( link => ! controlsOwnTarget( link ) ).map( link => {
 		const style = getComputedStyle( link );
 		return { href: link.getAttribute( 'href' ) ?? '', rendered: link.getClientRects().length > 0 && style.display !== 'none' && style.visibility !== 'hidden' };
 	} );
