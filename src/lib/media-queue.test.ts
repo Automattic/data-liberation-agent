@@ -124,6 +124,8 @@ describe( 'media queue job', () => {
 		writeFileSync( join( outputDir, 'capture-receipt.json' ), JSON.stringify( {
 			exportBudget: { maxTotalBytes: 1700, maxFiles: 100, reservedBytes: 100, reservedFiles: 1, totalBytes: 1350, files: 3, withinBudget: true, droppedBoxTrees: 0, final: { totalBytes: 1350, files: 3, withinBudget: true } },
 		} ) );
+		const pins = [ 'index.html', 'box-tree/large.json', 'box-tree/small.json' ].map( path => ( { path: `website/${ path }`, sha256: digest( readFileSync( join( outputDir, 'website', path ) ) ) } ) );
+		writeFileSync( join( outputDir, 'fidelity-reference.json' ), JSON.stringify( { capture: pins } ) );
 		const urls = Object.keys( sizes ).map( name => `https://cdn.example/m/${ name }` );
 		enqueueMedia( outputDir, urls );
 		vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async requested =>
@@ -136,6 +138,9 @@ describe( 'media queue job', () => {
 		expect( report.dropped ).toBe( expected.filter( kept => ! kept ).length );
 		const receipt = JSON.parse( readFileSync( join( outputDir, 'capture-receipt.json' ), 'utf8' ) );
 		expect( receipt.exportBudget ).toMatchObject( { droppedBoxTrees: 2 - keptSidecars.length, final } );
+
+		// The frozen reference pins exactly the files that are still there.
+		expect( JSON.parse( readFileSync( join( outputDir, 'fidelity-reference.json' ), 'utf8' ) ).capture ).toEqual( pins.filter( ( { path } ) => existsSync( join( outputDir, path ) ) ) );
 
 		// Resuming drops nothing more and counts nothing twice.
 		await runMediaQueue( outputDir );
@@ -241,6 +246,17 @@ describe( 'enforceWebsiteBudget', () => {
 		expect( [ 'box-tree/index.json', 'box-tree/about.json' ].map( inWebsite ) ).toEqual( [ false, false ] );
 		expect( urls.map( url => inWebsite( queuedPath( url ) ) ) ).toEqual( [ true, true ] );
 		expect( receiptOf().exportBudget ).toMatchObject( { droppedBoxTrees: 3, final } );
+	} );
+
+	it( 'releases the frozen reference pins of the files it removes, and only while they hold the pinned bytes', () => {
+		const urls = overBudgetCapture( 1500 );
+		const paths = [ 'index.html', 'box-tree/index.json', 'box-tree/about.json', queuedPath( urls[ 0 ]! ) ].map( path => `website/${ path }` );
+		const [ page, sidecar, changed, media ] = paths.map( path => ( { path, sha256: digest( readFileSync( join( outputDir, path ) ) ) } ) );
+		changed!.sha256 = digest( 'other bytes' );
+		writeFileSync( join( outputDir, 'fidelity-reference.json' ), JSON.stringify( { capture: [ page, sidecar, changed, media ] } ) );
+		enforceWebsiteBudget( outputDir );
+
+		expect( JSON.parse( readFileSync( join( outputDir, 'fidelity-reference.json' ), 'utf8' ) ).capture ).toEqual( [ page, changed ] );
 	} );
 
 	it( 'then leaves out linked deferred media, documents before page media, and reports each file', () => {

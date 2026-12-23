@@ -295,17 +295,38 @@ export function repinReferenceArtifact( directory: string, path: string, before:
 	const previous = digest( before );
 	const next = digest( after );
 	if ( previous === next ) return;
-	const repin = ( artifact: ReferenceArtifact | undefined ): boolean => {
+	rewritePinnedManifests( directory, manifest => [ manifest.receipt, ...( manifest.capture ?? [] ) ].map( artifact => {
 		if ( artifact?.path !== path || artifact.sha256 !== previous ) return false;
 		artifact.sha256 = next;
 		return true;
-	};
+	} ).some( Boolean ) );
+}
+
+/**
+ * A later stage is about to remove these run files (paths relative to
+ * `directory`), for example to meet the export budget. Release their capture
+ * pins, or every frozen comparison fails on the missing file. Call it while the
+ * files still exist: a pin is released only where it holds the file's current
+ * bytes, so a file changed by anything else still fails its check.
+ */
+export function releaseReferenceArtifacts( directory: string, paths: readonly string[] ): void {
+	if ( ! paths.length ) return;
+	const removed = new Set( paths );
+	rewritePinnedManifests( directory, manifest => {
+		const kept = manifest.capture?.filter( artifact => ! removed.has( artifact.path ) || digest( readFileSync( join( directory, artifact.path ) ) ) !== artifact.sha256 );
+		if ( ! kept || kept.length === manifest.capture!.length ) return false;
+		manifest.capture = kept;
+		return true;
+	} );
+}
+
+/** Apply `update` to each manifest that pins run files, and rewrite the ones it changed. */
+function rewritePinnedManifests( directory: string, update: ( manifest: { receipt?: ReferenceArtifact; capture?: ReferenceArtifact[] } ) => boolean ): void {
 	for ( const name of [ 'reference-stage.json', 'fidelity-reference.json' ] ) {
 		const manifestPath = join( directory, name );
 		if ( ! existsSync( manifestPath ) ) continue;
 		const manifest = JSON.parse( readFileSync( manifestPath, 'utf8' ) ) as { receipt?: ReferenceArtifact; capture?: ReferenceArtifact[] };
-		const changed = [ manifest.receipt, ...( manifest.capture ?? [] ) ].map( repin ).some( Boolean );
-		if ( ! changed ) continue;
+		if ( ! update( manifest ) ) continue;
 		writeFileSync( `${ manifestPath }.tmp`, `${ JSON.stringify( manifest, null, 2 ) }\n` );
 		renameSync( `${ manifestPath }.tmp`, manifestPath );
 	}
