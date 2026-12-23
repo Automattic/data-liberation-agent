@@ -315,6 +315,29 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		expect( activeSlides( await page.content() ) ).toEqual( [ 1 ] );
 	}, 30_000 );
 
+	// About five seconds: one page, one full turn of a five-slide show.
+	it( 'waits out a slideshow that takes longer than the window to bring the captured slide back', async ( { newPage, serve } ) => {
+		const texts = [ 'Reading room', 'Garden', 'Kitchen', 'Library', 'Workshop' ];
+		const { origin } = await serve( ( _request, response ) => {
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>.slide{display:none}.slide.active{display:block}</style>
+				<h1>Our rooms</h1>${ texts.map( ( text, index ) => `<p class="slide${ index === 2 ? ' active' : '' }">${ text }</p>` ).join( '' ) }
+				<script>let current = 2; setInterval( () => { const slides = document.querySelectorAll( '.slide' ); slides[ current ].classList.remove( 'active' ); current = ( current + 1 ) % slides.length; slides[ current ].classList.add( 'active' ); }, 800 );</script>` );
+		} );
+		// Capture serialized the second slide; this page has just moved past it.
+		const captured = { painted: [ 'text:Garden', 'text:Our rooms' ], latent: texts.filter( text => text !== 'Garden' ).map( text => `text:${ text }` ), rotating: [], width: 1440 };
+		const page = await newPage();
+		await page.setViewportSize( { width: 768, height: 900 } );
+		await page.addInitScript( observeMotionHold );
+		await page.goto( `${ origin }/` );
+		// Every step fits the window; the whole turn does not.
+		const motion = await alignSourceMotion( page, captured, [ await readPaintedTokens( page ) ], 1_800 );
+		try {
+			expect( motion.disagreement ).toEqual( [] );
+			expect( await page.locator( '.slide.active' ).textContent() ).toBe( 'Garden' );
+		} finally { await motion.release(); }
+	}, 30_000 );
+
 	// Sub-second each: a CSS-only responsive menu, no motion. Content that finished
 	// painting since capture changes one way only and is not a slide to wait for.
 	it( 'resolves a stable cross-width responsive menu without waiting for rotation', async ( { newPage } ) => {
