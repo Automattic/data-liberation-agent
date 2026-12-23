@@ -15,6 +15,14 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.54.8] - 2026-12-23
+
+### Changed
+- capture source unready: source_unready
+
+### Fixed
+- rest autoplaying sliders on their first slide
+
 ## [0.54.7] - 2026-12-23
 
 ### Fixed
