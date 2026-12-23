@@ -23,11 +23,11 @@ or cancels conditionally, keeps the link. Listeners attached by scripts are not
 inspected. This applies to raw, rendered and linked-page discovery alike; another
 link to the same address still makes it a route.
 
-Before capture, a query variant whose server HTML is byte-identical to its
-query-less inventory route is recorded as an alias of that route
-(`route_alias_identical_document`), like one whose `rel=canonical` names it
-(`route_alias_canonical`). The comparison reads server HTML only: a page whose
-script renders different content from the query string is not told apart.
+Before capture, a query variant whose server HTML has no script and is
+byte-identical to its query-less inventory route is recorded as an alias of that
+route (`route_alias_identical_document`), like one whose `rel=canonical` names it
+(`route_alias_canonical`). A variant whose page runs a script is captured: a
+client-rendered app serves one shell and reads the query in the browser.
 
 The legacy rich `DefaultInventory` type remains for Blogger and tenant-site
 adapters. Blogger reconstructs its existing rich fields from the homepage it

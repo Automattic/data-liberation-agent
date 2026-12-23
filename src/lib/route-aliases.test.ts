@@ -112,6 +112,16 @@ describe( 'canonical route-alias probe', () => {
 		expect( result.kept.map( ( { reason } ) => reason ) ).toEqual( [ 'canonical_not_captured', 'canonical_not_captured' ] );
 	} );
 
+	it.each( [
+		{ name: 'a script-free page', html: '<body><h1>Index</h1></body>', alias: true },
+		{ name: 'an app shell that reads the query in the browser', html: '<body><div id="root"></div><script type="module" src="/app.js"></script></body>', alias: false },
+	] )( 'treats a query variant with identical HTML as the same page only without a script: $name', async ( { html, alias } ) => {
+		const urls = [ 'https://fixture.test/', 'https://fixture.test/detail', 'https://fixture.test/detail?id=1', 'https://fixture.test/detail?id=2' ];
+		const { fetch } = fetchFixture( url => document( html, url ) );
+		const { aliases } = await probeCanonicalRouteAliases( { sourceUrl: urls[ 0 ], urls }, { fetch } );
+		expect( aliases.map( ( { url } ) => url ).sort() ).toEqual( alias ? urls.slice( 2 ) : [] );
+	} );
+
 	it( 'keeps a route whose probe response cannot be read instead of failing the capture', async () => {
 		const fetch = async ( url: string ) => ( { finalUrl: url } ) as unknown as Awaited< ReturnType< typeof import( './media-fetch/safe-fetch.js' ).safeFetch > >;
 		const result = await probeCanonicalRouteAliases( { sourceUrl: 'https://fixture.test/',

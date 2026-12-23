@@ -13,8 +13,8 @@
  * grouping. A candidate whose `rel=canonical` resolves, by document request
  * identity, to another inventory route is dropped from capture and recorded as
  * an alias of that route. A query variant without that declaration is also an
- * alias when its server HTML is byte-identical to its query-less inventory
- * route, which is fetched once for the comparison. Every uncertain case keeps
+ * alias when its server HTML has no script and is byte-identical to its
+ * query-less inventory route, which is fetched once for the comparison. Every uncertain case keeps
  * the route; other routes are never fetched.
  */
 import { createHash } from 'node:crypto';
@@ -252,10 +252,14 @@ export async function probeCanonicalRouteAliases(
 	// Digests, so a listing's variants share one request without retaining its document.
 	const digest = ( body: Buffer ) => createHash( 'sha256' ).update( body ).digest( 'hex' );
 	const baseDigests = new Map< string, Promise< string | undefined > >();
-	/** The query-less inventory route serving exactly this query variant's bytes. */
+	/**
+	 * The query-less inventory route serving exactly this query variant's bytes.
+	 * A page with a script proves nothing: a client-rendered app answers every
+	 * address with one shell and reads the query in the browser.
+	 */
 	const identicalBase = async ( url: string, body: Buffer ): Promise< string | undefined > => {
 		const address = new URL( url );
-		if ( ! address.search ) return undefined;
+		if ( ! address.search || /<script\b|\sonload\s*=/i.test( body.toString( 'utf8' ) ) ) return undefined;
 		address.search = '';
 		const base = inventoryIdentities.get( documentRequestUrl( address.href ) );
 		if ( ! base || ! routeInScope( base, input.routeScope ) ) return undefined;

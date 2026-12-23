@@ -25,7 +25,7 @@ const cases: Array< { name: string; target: string; links: string[]; outcome: Ou
 
 const listing = `<header><nav>${ cases.flatMap( ( { target, links } ) => links.map( attributes => `<a href="${ target }" ${ attributes }>${ target }</a>` ) ).join( ' ' ) }</nav></header>`;
 const page = ( title: string ) => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${ title }</title>
-<script>function track(link){window.last=link.href;return true}</script><style>body{margin:0;font:16px sans-serif}main{padding:16px;min-height:400px}</style></head>
+<style>body{margin:0;font:16px sans-serif}main{padding:16px;min-height:400px}</style></head>
 <body>${ listing }<main><h1>${ title }</h1><p>${ title } body copy.</p></main></body></html>`;
 
 describe.skipIf( skipBrowser )( 'routes a listing offers', () => {
