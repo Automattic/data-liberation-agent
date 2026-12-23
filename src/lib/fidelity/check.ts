@@ -482,6 +482,7 @@ export async function observePage(
 				.map( request => externalRequestHost( request.url, localOrigin ) ).filter( ( host ): host is string => host !== null ) ) ].sort(),
 			embeddedFrames: [ ...embeddedFrames ].sort(),
 			hashTargets: measured.hashTargets,
+			tabPanels: measured.tabPanels,
 			internalRoutes,
 			dialogs,
 			dismissedOverlays,
