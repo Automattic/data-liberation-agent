@@ -640,90 +640,104 @@ function replayViewportEntrances(): void {
 	const signature = ( value: unknown ) => JSON.stringify( value, ( _key, field: unknown ) => field && typeof field === 'object' && ! Array.isArray( field )
 		? Object.fromEntries( Object.entries( field ).sort( ( [ left ], [ right ] ) => left < right ? -1 : left > right ? 1 : 0 ) )
 		: typeof field === 'number' ? precise( field ) : typeof field === 'string' ? field.replace( /\d*\.\d+/g, number => String( precise( Number( number ) ) ) ) : field );
-	for ( const element of document.querySelectorAll( '[data-blocks-engine-capture-viewport-entrance]' ) ) {
-		const state = JSON.parse( element.getAttribute( 'data-blocks-engine-capture-viewport-entrance' )! ) as EntranceState;
-		if ( element.closest( '[data-blocks-engine-capture-device-document]' ) && ! element.getClientRects().length ) continue;
-		const apply = ( pose: 'before' | 'after' ) => {
-			for ( const [ name, values ] of Object.entries( state.attributes ) ) {
-				const value = values[ pose ];
-				if ( value === null ) element.removeAttribute( name );
-				else element.setAttribute( name, value );
-			}
-		};
-		// An entrance the source plays only on some devices settles on the others.
-		const selected = document.documentElement.getAttribute( 'data-blocks-engine-capture-selected-document' );
-		const offDevice = Array.isArray( state.devices ) && selected !== null && ! state.devices.includes( selected );
-		if ( reduced.matches || ! window.IntersectionObserver || offDevice ) { apply( 'after' ); continue; }
-		apply( 'before' );
-		const inline = ( element as HTMLElement ).style;
-		const transition = inline.getPropertyValue( 'transition' );
-		const priority = inline.getPropertyPriority( 'transition' );
-		if ( ! state.cssAnimations ) inline.setProperty( 'transition', 'none', 'important' );
-		// Establish the pending pose before the observer can switch it; this creates
-		// real CSS transitions even for entrances already in the initial viewport.
-		getComputedStyle( element ).opacity;
-		if ( ! state.cssAnimations ) {
-			if ( transition ) inline.setProperty( 'transition', transition, priority );
-			else inline.removeProperty( 'transition' );
-		}
-		let running = false, complete = false;
-		// A lost lifecycle settles on the after pose: the before pose is a
-		// hidden pending state, and nothing will ever play it to completion.
-		const lose = ( reason: string ) => {
-			element.setAttribute( 'data-blocks-engine-capture-viewport-entrance-loss', reason );
-			observer.disconnect(); running = false; complete = true; apply( 'after' );
-		};
-		const start = () => {
-			if ( running || complete ) return;
-			const effects = element.getAnimations().filter( ( animation ): animation is CSSAnimation => animation instanceof CSSAnimation &&
-				animation.timeline === document.timeline && state.cssAnimations!.some( binding => binding.name === animation.animationName ) );
-			const signatures = effects.map( effect => signature( { name: effect.animationName, timing: effect.effect?.getTiming(), frames: ( effect.effect as KeyframeEffect ).getKeyframes() } ) ).sort();
-			if ( JSON.stringify( signatures ) !== JSON.stringify( state.cssAnimations!.map( binding => signature( binding ) ).sort() ) ||
-				effects.some( effect => effect.playState !== 'paused' || effect.currentTime !== 0 ) ) {
-				lose( 'authored paused CSS animation binding changed' ); return;
-			}
-			running = true;
-			effects.forEach( effect => effect.play() );
-			void Promise.all( effects.map( effect => effect.finished ) ).then( () => {
-				apply( 'after' ); complete = true; running = false;
-				if ( ! state.repeat ) observer.unobserve( element );
-			}, () => lose( 'CSS entrance completion was interrupted' ) );
-		};
-		const observer = new IntersectionObserver( entries => {
-			for ( const entry of entries ) {
-				if ( entry.isIntersecting && ( ! state.cssAnimations || entry.intersectionRatio >= state.threshold[ 0 ] ) ) {
-					if ( state.cssAnimations ) start();
-					else { apply( 'after' ); if ( ! state.repeat ) observer.unobserve( element ); }
-				} else if ( ! entry.isIntersecting && state.repeat && ! running &&
-					( ! state.repeatSides || state.repeatSides.includes( entry.boundingClientRect.top >= ( entry.rootBounds?.top ?? 0 ) ? 'below' : 'above' ) ) ) { apply( 'before' ); complete = false; }
-			}
-		}, { rootMargin: state.rootMargin, threshold: state.threshold } );
-		observer.observe( element );
-		if ( state.repeat ) {
-			// A scroll jump can cross the entire viewport with ratio zero at both
-			// ends. IO then emits no entry; re-arm it when the outside side changes.
-			const side = () => {
-				const box = element.getBoundingClientRect();
-				return box.bottom <= 0 ? 'above' : box.top >= innerHeight ? 'below' : undefined;
-			};
-			let previousSide = side();
-			addEventListener( 'scroll', () => {
-				const currentSide = side();
-				if ( previousSide && currentSide && previousSide !== currentSide ) {
-					observer.unobserve( element ); observer.observe( element );
+	const replay = () => {
+		for ( const element of document.querySelectorAll( '[data-blocks-engine-capture-viewport-entrance]' ) ) {
+			const state = JSON.parse( element.getAttribute( 'data-blocks-engine-capture-viewport-entrance' )! ) as EntranceState;
+			if ( element.closest( '[data-blocks-engine-capture-device-document]' ) && ! element.getClientRects().length ) continue;
+			const apply = ( pose: 'before' | 'after' ) => {
+				for ( const [ name, values ] of Object.entries( state.attributes ) ) {
+					const value = values[ pose ];
+					if ( value === null ) element.removeAttribute( name );
+					else element.setAttribute( name, value );
 				}
-				previousSide = currentSide;
-			}, { passive: true } );
+			};
+			// An entrance the source plays only on some devices settles on the others.
+			const selected = document.documentElement.getAttribute( 'data-blocks-engine-capture-selected-document' );
+			const offDevice = Array.isArray( state.devices ) && selected !== null && ! state.devices.includes( selected );
+			if ( reduced.matches || ! window.IntersectionObserver || offDevice ) { apply( 'after' ); continue; }
+			apply( 'before' );
+			const inline = ( element as HTMLElement ).style;
+			const transition = inline.getPropertyValue( 'transition' );
+			const priority = inline.getPropertyPriority( 'transition' );
+			if ( ! state.cssAnimations ) inline.setProperty( 'transition', 'none', 'important' );
+			// Establish the pending pose before the observer can switch it; this creates
+			// real CSS transitions even for entrances already in the initial viewport.
+			getComputedStyle( element ).opacity;
+			if ( ! state.cssAnimations ) {
+				if ( transition ) inline.setProperty( 'transition', transition, priority );
+				else inline.removeProperty( 'transition' );
+			}
+			let running = false, complete = false;
+			// A lost lifecycle settles on the after pose: the before pose is a
+			// hidden pending state, and nothing will ever play it to completion.
+			const lose = ( reason: string ) => {
+				element.setAttribute( 'data-blocks-engine-capture-viewport-entrance-loss', reason );
+				observer.disconnect(); running = false; complete = true; apply( 'after' );
+			};
+			const start = () => {
+				if ( running || complete ) return;
+				const effects = element.getAnimations().filter( ( animation ): animation is CSSAnimation => animation instanceof CSSAnimation &&
+					animation.timeline === document.timeline && state.cssAnimations!.some( binding => binding.name === animation.animationName ) );
+				const signatures = effects.map( effect => signature( { name: effect.animationName, timing: effect.effect?.getTiming(), frames: ( effect.effect as KeyframeEffect ).getKeyframes() } ) ).sort();
+				if ( JSON.stringify( signatures ) !== JSON.stringify( state.cssAnimations!.map( binding => signature( binding ) ).sort() ) ||
+					effects.some( effect => effect.playState !== 'paused' || effect.currentTime !== 0 ) ) {
+					lose( 'authored paused CSS animation binding changed' ); return;
+				}
+				running = true;
+				effects.forEach( effect => effect.play() );
+				void Promise.all( effects.map( effect => effect.finished ) ).then( () => {
+					apply( 'after' ); complete = true; running = false;
+					if ( ! state.repeat ) observer.unobserve( element );
+				}, () => lose( 'CSS entrance completion was interrupted' ) );
+			};
+			const observer = new IntersectionObserver( entries => {
+				for ( const entry of entries ) {
+					if ( entry.isIntersecting && ( ! state.cssAnimations || entry.intersectionRatio >= state.threshold[ 0 ] ) ) {
+						if ( state.cssAnimations ) start();
+						else { apply( 'after' ); if ( ! state.repeat ) observer.unobserve( element ); }
+					} else if ( ! entry.isIntersecting && state.repeat && ! running &&
+						( ! state.repeatSides || state.repeatSides.includes( entry.boundingClientRect.top >= ( entry.rootBounds?.top ?? 0 ) ? 'below' : 'above' ) ) ) { apply( 'before' ); complete = false; }
+				}
+			}, { rootMargin: state.rootMargin, threshold: state.threshold } );
+			observer.observe( element );
+			if ( state.repeat ) {
+				// A scroll jump can cross the entire viewport with ratio zero at both
+				// ends. IO then emits no entry; re-arm it when the outside side changes.
+				const side = () => {
+					const box = element.getBoundingClientRect();
+					return box.bottom <= 0 ? 'above' : box.top >= innerHeight ? 'below' : undefined;
+				};
+				let previousSide = side();
+				addEventListener( 'scroll', () => {
+					const currentSide = side();
+					if ( previousSide && currentSide && previousSide !== currentSide ) {
+						observer.unobserve( element ); observer.observe( element );
+					}
+					previousSide = currentSide;
+				}, { passive: true } );
+			}
+			if ( state.cssAnimations && state.startupContexts ) {
+				const startup = state.startupContexts.find( pose => pose.width === document.documentElement.clientWidth && pose.height === document.documentElement.clientHeight );
+				if ( startup?.started ) start();
+				else if ( ! startup ) element.setAttribute( 'data-blocks-engine-capture-viewport-entrance-loss', 'CSS startup context was not observed' );
+			}
+			reduced.addEventListener( 'change', event => {
+				if ( event.matches ) { observer.disconnect(); apply( 'after' ); }
+			} );
 		}
-		if ( state.cssAnimations && state.startupContexts ) {
-			const startup = state.startupContexts.find( pose => pose.width === document.documentElement.clientWidth && pose.height === document.documentElement.clientHeight );
-			if ( startup?.started ) start();
-			else if ( ! startup ) element.setAttribute( 'data-blocks-engine-capture-viewport-entrance-loss', 'CSS startup context was not observed' );
-		}
-		reduced.addEventListener( 'change', event => {
-			if ( event.matches ) { observer.disconnect(); apply( 'after' ); }
-		} );
-	}
+	};
+	// A stylesheet whose media a script switches on does not hold this script
+	// back. Until it applies there is no animation to bind and no final layout to
+	// observe, and an entrance started now would be lost for good.
+	const loading = document.readyState === 'complete' ? [] : Array.from( document.querySelectorAll<HTMLLinkElement>( 'link[rel~="stylesheet"][href]' ) )
+		.filter( link => ! link.sheet && ! link.disabled && matchMedia( link.media || 'all' ).matches );
+	if ( ! loading.length ) { replay(); return; }
+	void Promise.race( [
+		Promise.all( loading.map( link => new Promise( resolve => { link.addEventListener( 'load', resolve ); link.addEventListener( 'error', resolve ); } ) ) ),
+		// A sheet that failed before this script ran sends no further event.
+		new Promise( resolve => addEventListener( 'load', resolve ) ),
+		new Promise( resolve => setTimeout( resolve, 3_000 ) ),
+	] ).then( replay );
 }
 
 /**

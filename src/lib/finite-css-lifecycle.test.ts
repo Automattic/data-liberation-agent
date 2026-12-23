@@ -251,6 +251,29 @@ p{height:80px;margin:1500px 0}p:not([data-enter=done]){animation:glide 50ms line
 	expect( await page.locator( '#lost6' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) ).toBe( 'authored paused CSS animation binding changed' );
 }, 15_000 );
 
+it( 'replays entrances once a stylesheet switched on by script has applied', async ({ newPage }) => {
+	const timing = { delay: 0, direction: 'normal', duration: 50, easing: 'linear', endDelay: 0, fill: 'backwards', iterationStart: 0, iterations: 1 };
+	const evidence = JSON.stringify( { attributes: { 'data-enter': { before: null, after: 'done' } }, threshold: [ 0.15 ], rootMargin: '0px', repeat: false, cssAnimations: [ { name: 'glide', timing, frames: [ { offset: 0, easing: 'linear', composite: 'auto', transform: 'translate(5px)', computedOffset: 0 }, { offset: 1, easing: 'linear', composite: 'auto', transform: 'translate(0px)', computedOffset: 1 } ] } ] } );
+	const page = await newPage( { viewport: { width: 400, height: 700 } } );
+	await page.addInitScript( observeViewportEntrances );
+	await page.route( 'https://fixture.test/**', async route => {
+		if ( route.request().url().endsWith( '.css' ) ) {
+			await new Promise( resolve => setTimeout( resolve, 400 ) );
+			return route.fulfill( { contentType: 'text/css', body: '@keyframes glide{from{transform:translate(5px)}to{transform:translate(0px)}}p:not([data-enter=done]){animation:glide 50ms linear backwards paused}' } );
+		}
+		// `#aside` is beyond the right edge, where the vertical sweep never brings it into view.
+		return route.fulfill( { contentType: 'text/html', body: withViewportEntrances( `<!doctype html><html><head><style>body{margin:0;width:980px}p{height:80px;width:200px}#aside{margin-left:700px}</style>
+<link rel="stylesheet" href="/device.css" media="not all"><script>document.querySelector('link').media='all'</script></head><body>
+<p id="shown" data-blocks-engine-capture-viewport-entrance='${ evidence }'>Shown</p><p id="aside" data-blocks-engine-capture-viewport-entrance='${ evidence }'>Aside</p></body></html>` ) } );
+	} );
+	await page.goto( 'https://fixture.test/' );
+	const entered = ( id: string ) => page.locator( id ).evaluate( node => [ node.getAttribute( 'data-enter' ), node.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ), node.getAnimations().length ] );
+	await expect.poll( () => entered( '#shown' ) ).toEqual( [ 'done', null, 0 ] );
+	expect( await entered( '#aside' ) ).toEqual( [ null, null, 1 ] );
+	expect( await visitPendingCssEntrances( page, true ) ).toBe( true );
+	await expect.poll( () => entered( '#aside' ) ).toEqual( [ 'done', null, 0 ] );
+}, 15_000 );
+
 it( 'settles an in-view entrance whose lost binding never played and still reports the loss', async ({ newPage }) => {
 	 mkdirSync( '.tmp-test', { recursive: true } );
 	const directory = mkdtempSync( join( process.cwd(), '.tmp-test/finite-unrevealed-' ) );
