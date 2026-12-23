@@ -223,12 +223,14 @@ export function baselineSteps(
 	const { page, viewport, plan, url, slug, evaluateTimeoutMs, screenshotTimeoutMs, outputDir, entry, responsiveImages, resourceStore, mobileHeights, shouldAnalyze, aggregator } = args;
 	const { serverHtml, navigationUrl, sourcePolicy } = sourceLoad;
 	// Runtime layout rewrites need mid-width evidence; the box-tree contract allows up to 8 viewports.
+	// An additional device's document is observed at the sizes every other document of the route
+	// is, so its evidence can join theirs; its own size may differ from the one its name has here.
 	const boxViewports = () => Object.fromEntries( [
 		{ id: 'desktop', width: 1440, height: 900 },
 		{ id: 'tablet', width: 768, height: 1024 },
 		{ id: 'mobile', width: 390, height: 844 },
 		...( args.consentViewports ?? [] ), viewport,
-	].filter( item => item.id === 'desktop' || item.id === 'tablet' || item.id === 'mobile' ).map( item => [ item.id!, { width: item.width, height: item.height } ] ) );
+	].filter( item => ( item.id === 'desktop' || item.id === 'tablet' || item.id === 'mobile' ) && ( item !== viewport || isDesktop || isMobile ) ).map( item => [ item.id!, { width: item.width, height: item.height } ] ) );
 	const isDesktop = viewport.id === 'desktop';
 	const fluidStrategy = () => decideResponsiveStrategy( 'fluidLearning', {
 		capturingHtml: plan.captureHtml || plan.captureMobileHtml,
@@ -237,6 +239,8 @@ export function baselineSteps(
 		desktop: isDesktop,
 	} ).strategy;
 	const isMobile = viewport.id === 'mobile';
+	// The middle document is only ever served whole at its own widths, where export keeps it unobserved.
+	const observesBoxes = viewport.id !== MIDDLE_PROFILE_ID;
 	const canonicalize = ( html: string ) => args.canonicalizeHtml ? args.canonicalizeHtml( html ) : html;
 	let contentFrames: ReadonlyMap<string, string> | undefined;
 	const settleScriptEntrances = async () => {
@@ -450,7 +454,7 @@ export function baselineSteps(
 				try {
 					aligned = routeMoment ? await alignSourceMotion( page, routeMoment, paintedLast ? [ paintedLast ] : [], undefined, undefined, { probeWidth: false } ) : undefined;
 					state.initialDocument = await capturePageHtml( page, args.diagnostics, serverHtml,
-						(isDesktop || isMobile) && (plan.captureHtml || plan.captureMobileHtml) ? observation => { boxNodes = observation; } : undefined,
+						observesBoxes && (plan.captureHtml || plan.captureMobileHtml) ? observation => { boxNodes = observation; } : undefined,
 						args.observeSource ? ( { painted, latent, width } ) => {
 							samplePainted( painted );
 							const motion = { painted, latent, width, rotating: [ ...new Set( [ ...rotation.rotating, ...routeMoment?.rotating ?? [] ] ) ].sort() };
@@ -521,7 +525,7 @@ export function baselineSteps(
 			id: 'box-tree', when: () => Boolean( boxNodes ), onFailure: 'throw', run: async () => {
 				const observed: BoxTreeObservation | undefined = boxNodes;
 				if (observed && 'mismatch' in observed) state.boxTreeMismatch = observed.mismatch;
-				else if (observed) state.boxTree = await captureBoxTree(page, state.initialDocument, boxViewports(), { name: viewport.id, nodes: observed.nodes, rules: observed.rules }, mismatch => { state.boxTreeMismatch = mismatch; }, (name, mismatch) => {
+				else if (observed) state.boxTree = await captureBoxTree(page, state.initialDocument, boxViewports(), { name: isDesktop || isMobile ? viewport.id! : `${ viewport.id }-document`, nodes: observed.nodes, rules: observed.rules }, mismatch => { state.boxTreeMismatch = mismatch; }, (name, mismatch) => {
 					args.diagnostics?.push({ code: 'box_tree_viewport_dropped', reason: `${name}: ${describeBoxTreeMismatch(mismatch)}` });
 				});
 			}
@@ -700,7 +704,7 @@ export function baselineSteps(
 					fail( 'content', `${ CLIENT_ERROR_SHELL_FAILURE }: the page's client runtime replaced the document with its framework error shell (matched ${ shellSelector }); HTML not persisted` );
 				} else {
 					mkdirSync( dirname( plan.paths.html ), { recursive: true } );
-					const tree = bindSavedBoxTree( html, 'Saved document', isDesktop || isMobile );
+					const tree = bindSavedBoxTree( html, isDesktop || isMobile ? 'Saved document' : `Saved ${ viewport.id } document`, observesBoxes );
 					writeFileSync( plan.paths.html, html );
 					writeBoxTree( outputDir, plan.paths.html, tree );
 					await recordSourceHostedFrame( html );

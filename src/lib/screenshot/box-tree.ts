@@ -376,9 +376,10 @@ export async function captureBoxTree(page: Page, html: string, viewports: BoxTre
 	return { schema: BOX_TREE_SCHEMA, viewports: stable, nodes, ...(rule_matches ? { rule_matches } : {}) };
 }
 
-/** Where a captured document's box tree is written, from its capture-relative path. */
+/** Where a captured document's box tree is written, from its capture-relative path: `html-<device>/a.html` is `a.<device>.json`. */
 export function boxTreePath(outputDir: string, sourcePath: string): string {
-	return join(outputDir, 'box-tree', sourcePath.replace(/^html(?:-mobile)?\//, '').replace(/\.html$/, sourcePath.startsWith('html-mobile/') ? '.mobile.json' : '.json'));
+	const device = /^html-([a-z][a-z0-9-]*)\//.exec(sourcePath)?.[1];
+	return join(outputDir, 'box-tree', sourcePath.replace(/^html(?:-[a-z][a-z0-9-]*)?\//, '').replace(/\.html$/, device ? `.${device}.json` : '.json'));
 }
 
 /** Largest capture-root box-tree sidecar, Blocks Engine's `BoxTree::MAX_BYTES`. */

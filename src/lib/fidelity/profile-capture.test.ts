@@ -2,9 +2,13 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServer } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { load } from 'cheerio';
 import { chromium, devices } from 'playwright';
 import { captureScreenshots } from '../screenshot/screenshotter.js';
 import { exportWebsiteCapture } from '../capture-export.js';
+import { namespaceExportBoxTreeIds, writeExportBoxTrees, type CompactExportBoxTree } from '../export-box-trees.js';
+import { WebsiteInventory } from '../website-inventory.js';
+import { NODE_ID_ATTRIBUTE, type BoxTree } from '../screenshot/box-tree.js';
 import { createReferenceCollector, type FidelityReference } from './reference.js';
 import { checkFidelity } from './check.js';
 import type { DeviceDocumentSelection } from '../document-selection.js';
@@ -109,6 +113,24 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'profile acquisiti
 			expect( route.documents![ key ] ).toEqual( { url, baseUrl: `${ url }assets/${ key }/` } );
 			expect( route.documents![ key ] ).toEqual( route.profiles![ key ]!.documentUrl );
 		}
+		// The third document's own boxes are the evidence of what export copies from it into the shared page.
+		const saved = ( key: string ) => readFileSync( join( directory, route.profiles![ key ]!.html! ), 'utf8' );
+		const device = load( saved( 'tablet' ) );
+		const page = load( saved( 'desktop' ) );
+		page( 'body' ).append( device( 'main' ).clone().attr( 'data-blocks-engine-capture-device-only', 'tablet' ) );
+		const websiteDir = join( directory, 'island-website' );
+		mkdirSync( websiteDir );
+		writeFileSync( join( websiteDir, 'index.html' ), namespaceExportBoxTreeIds( page.html() ) );
+		writeExportBoxTrees( directory, websiteDir, [ { sourcePath: route.html!, path: 'index.html' } ], new WebsiteInventory( websiteDir ) );
+		const shared = JSON.parse( readFileSync( join( websiteDir, 'box-tree/index.json' ), 'utf8' ) ) as CompactExportBoxTree;
+		expect( shared.viewports ).toEqual( { desktop: { width: 1440, height: 900 }, tablet: { width: 768, height: 1024 }, mobile: { width: 402, height: 681 } } );
+		const island = device( 'main, main *' ).toArray().map( element => device( element ).attr( NODE_ID_ATTRIBUTE )! );
+		expect( Object.keys( shared.nodes ).filter( id => id.startsWith( 'tablet:' ) ).sort() ).toEqual( island.map( id => `tablet:${ id }` ).sort() );
+		const own = JSON.parse( readFileSync( join( directory, 'box-tree/homepage.tablet.json' ), 'utf8' ) ) as BoxTree;
+		for ( const id of island ) for ( const name of Object.keys( shared.viewports ) ) {
+			expect( shared.nodes[ `tablet:${ id }` ]!.viewports[ name ]!.border_box ).toEqual( own.nodes[ id ]!.viewports[ name ]!.border_box );
+		}
+		expect( shared.nodes[ `tablet:${ device( 'main' ).attr( NODE_ID_ATTRIBUTE ) }` ]!.viewports.tablet!.border_box.width ).toBe( 980 );
 		const reference = JSON.parse( readFileSync( join( directory, 'fidelity-reference.json' ), 'utf8' ) ) as FidelityReference;
 		expect( reference.scope.cells ).toHaveLength( 6 ); expect( reference.entries ).toHaveLength( 6 );
 		expect( reference.entries.every( entry => entry.readiness.ready ) ).toBe( true );
