@@ -193,6 +193,17 @@ Comparison replays the recorded emulation options; references without that profi
 This is an integrity record, not a signature: preserve/hash the manifest itself in
 the caller's immutable evidence store with the rest of the run.
 
+A cell never freezes fallback text for a web font the source can serve. Faces that
+painted text uses get up to 10 seconds to finish loading; `unicode-range` faces no
+text uses are neither loaded nor waited for. If such a face is still loading or
+failed, the cell is loaded again in a fresh document, at most twice. A 4xx font is
+the source's own limit (`sourceBrokenFonts`) only when two page loads show it and no
+other cell of the capture loaded that font file or the same stylesheet's same face:
+a font service can answer one stylesheet URL with different, partly missing files.
+Otherwise the cell stays unready with `source fonts pending or failed`, a diagnostic
+naming the face, and no screenshots. A cell whose page answered an evaluation too
+late is also loaded once more.
+
 Readiness is bounded to the settled layout, cleanup audit, decoded visible media,
 fonts and observed runtime errors. Fresh reference and candidate navigations run
 the controlled lazy-load sweep and return to the baseline pose before observation.
