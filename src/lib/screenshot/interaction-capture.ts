@@ -15,7 +15,7 @@
  * A landmark constrains the launcher, not the controlled menu's placement.
  */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
-import type { Page, Request } from 'playwright';
+import type { FileChooser, Page, Request } from 'playwright';
 import { randomUUID } from 'node:crypto';
 import { PORTABLE_WIDGET_OWNERSHIP_SOURCE } from './portable-widget-ownership.js';
 import type { CapturedGallery } from './gallery-capture.js';
@@ -480,7 +480,19 @@ export interface CapturedInitialDialog {
 	error?: string;
 }
 
+export interface CapturedUpload {
+	trigger: string;
+	triggerId?: string;
+	label: string;
+	selector: string;
+	id: string;
+	name: string;
+	accept: string;
+	multiple: boolean;
+}
+
 export interface InteractionStatesReport {
+	uploads?: CapturedUpload[];
 	schema: typeof INTERACTION_STATES_SCHEMA | typeof LEGACY_INTERACTION_STATES_SCHEMA;
 	sourceUrl: string;
 	viewport: { width: number; height: number };
@@ -495,6 +507,7 @@ export interface InteractionStatesReport {
 }
 
 interface TriggerDescriptor {
+	uploadTriggerPath?: string;
 	menuTriggerSelector?: string;
 	index: number;
 	selector: string;
@@ -597,6 +610,42 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 	} };
 }
 
+// Keep node identities in the probe realm. Only a file click nested in this
+// trigger's click can corroborate a page-wide Playwright chooser event.
+async function watchUpload( page: Page, trigger: TriggerDescriptor ) {
+	return page.evaluateHandle( ( { probeSelector, selector, uploadTriggerPath } ) => {
+		const originals = ( globalThis as typeof globalThis & { __dlaProbeTriggers?: Map< string, Element > } ).__dlaProbeTriggers;
+		const button = originals?.get( probeSelector );
+		const form = button?.closest( 'form' );
+		if ( ! uploadTriggerPath || ! button || ! form || button.closest( '[role=menu]' ) ) return;
+		const matches = ( node: Element, path: string ) => node.isConnected && document.querySelectorAll( path ).length === 1 && node.matches( path );
+		const describe = ( input: HTMLInputElement ) => ( {
+			trigger: uploadTriggerPath,
+			triggerId: button.id, label: ( button.getAttribute( 'aria-label' ) || button.textContent || '' ).trim(),
+			selector: window.__dlaPage.selectorPath( input, { stop: document.body, prefix: 'body > ' } ),
+			id: input.id, name: input.name, accept: input.accept, multiple: input.multiple,
+		} );
+		const eligible = ( input: HTMLInputElement ) => originals?.get( 'file:' + describe( input ).selector ) === input && input.form === form && input.matches( 'input[type=file]:enabled:not([form])' ) &&
+			( ! input.id || Array.from( document.querySelectorAll( '[id]' ) ).filter( node => node.id === input.id ).length === 1 );
+		const fields = new Map( Array.from( form.querySelectorAll< HTMLInputElement >( 'input[type=file]' ) ).filter( eligible ).map( input => [ input, describe( input ) ] ) );
+		if ( ! fields.size || ! matches( button, selector ) ) return;
+		let activation: Event | undefined;
+		const clicked: HTMLInputElement[] = [];
+		const observe = ( event: Event ) => {
+			if ( activation?.eventPhase && event.target instanceof HTMLInputElement && fields.has( event.target ) ) clicked.push( event.target );
+			if ( event.composedPath().includes( button ) ) activation = event;
+		};
+		document.addEventListener( 'click', observe, true );
+		return () => {
+			document.removeEventListener( 'click', observe, true );
+			const input = clicked[ 0 ];
+			if ( clicked.length !== 1 || ! input || ! eligible( input ) || ! matches( button, selector ) || button.closest( 'form' ) !== form ) return;
+			const field = fields.get( input )!;
+			if ( matches( input, field.selector ) && JSON.stringify( describe( input ) ) === JSON.stringify( field ) ) return field;
+		};
+	}, trigger );
+}
+
 /**
  * Probe the page's popup triggers. Each completed outcome is appended to
  * `options.states` as soon as it is recorded, so a caller whose probe budget
@@ -615,6 +664,7 @@ export async function captureTriggeredDialogs(
 	// Initially visible dialogs describe the resting page: capture (and
 	// dismiss) them before any probe clicks a control that could open one.
 	const initialDialogs = await captureInitiallyVisibleDialogs( page );
+	const uploads: CapturedUpload[] = [];
 	// Route transitions and popup transitions share controls. Observe routes
 	// first, restore them, then exclude proven destinations from popup clicks.
 	const launcherSkip = [ options.launcherSkip, options.skip ].filter( Boolean ).join( ',' ) || undefined;
@@ -629,6 +679,9 @@ export async function captureTriggeredDialogs(
 		const sourceSelector = (element: Element) => window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ', id: 'target', index: 'if-repeated', escape: 'punctuation' });
 		const probeTriggers = new Map< string, Element >();
 		( globalThis as typeof globalThis & { __dlaProbeTriggers?: Map< string, Element > } ).__dlaProbeTriggers = probeTriggers;
+		for ( const input of document.querySelectorAll( 'form input[type=file]:enabled:not([form])' ) ) {
+			probeTriggers.set( 'file:' + window.__dlaPage.selectorPath( input, { stop: document.body, prefix: 'body > ' } ), input );
+		}
 		const probeSelector = ( element: Element, index: number ): string => {
 			if ( ! element.id ) element.setAttribute( 'data-lib-interaction-trigger', String( index ) );
 			const selector = element.id ? `#${ window.__dlaPage.cssEscape(element.id, 'punctuation') }` : `[data-lib-interaction-trigger="${ index }"]`;
@@ -782,6 +835,8 @@ export async function captureTriggeredDialogs(
 			}
 			return {
 				index,
+				uploadTriggerPath: element.matches( 'form span[role=button]' ) && ! menuTriggers.has( element )
+					? window.__dlaPage.selectorPath( element, { stop: document.body, prefix: 'body > ' } ) : undefined,
 				...( menuTriggers.has( element ) ? { menuTriggerSelector: sourceSelector( menuTriggers.get( element )! ) } : {} ),
 				selector: sourceSelector( element ),
 				probeSelector: probeSelector( element, index ),
@@ -850,6 +905,10 @@ export async function captureTriggeredDialogs(
 			let closedRoots = await rootClasses( page );
 			let before: string[] = [];
 			const codeLoads = watchCodeLoads( page );
+			let watcher: Awaited< ReturnType< typeof watchUpload > > | undefined;
+			const pickers: FileChooser[] = [];
+			const observe = ( picker: FileChooser ) => { pickers.push( picker ); };
+			let upload: CapturedUpload | undefined;
 			try {
 				await activateTrigger( page, trigger.probeSelector, async () => {
 					before = await visibleDialogSelectors( page );
@@ -862,6 +921,10 @@ export async function captureTriggeredDialogs(
 					if ( restingRoots ) restingRoots = await restoreRestingRoots( page, restingRoots );
 					closedRoots = await rootClasses( page );
 					codeLoads.arm();
+					if ( trigger.uploadTriggerPath ) {
+						watcher = await watchUpload( page, trigger ).catch( orElse( undefined ) );
+						if ( watcher ) page.on( 'filechooser', observe );
+					}
 				} );
 			} catch ( error ) {
 				codeLoads.dispose();
@@ -873,6 +936,12 @@ export async function captureTriggeredDialogs(
 				} );
 				if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
 				return;
+			} finally {
+				if ( watcher ) {
+					page.off( 'filechooser', observe );
+					upload = await watcher.evaluate( finish => finish?.() ).catch( orElse( undefined ) );
+					await watcher.dispose().catch( orElse( undefined ) );
+				}
 			}
 
 			let dialog: DialogDescriptor | undefined;
@@ -894,6 +963,9 @@ export async function captureTriggeredDialogs(
 			codeLoads.dispose();
 
 			if ( ! dialog ) {
+				if ( upload && pickers.length === 1 && await pickers[ 0 ]!.element().evaluate( ( input, path ) =>
+					window === window.top && input instanceof HTMLInputElement && input.matches( 'input[type=file]:enabled' ) && input.isConnected && input.matches( path ) && document.querySelectorAll( path ).length === 1,
+				upload.selector ).catch( orElse( false ) ) ) uploads.push( upload );
 				states.push( { status: 'no-dialog', trigger: triggerRecord( trigger ) } );
 				await page.keyboard.press( 'Escape' ).catch( orElse( undefined ) );
 				await restoreToggledPageState( page, trigger.probeSelector, pageBefore );
@@ -1057,6 +1129,7 @@ export async function captureTriggeredDialogs(
 		viewport,
 		capturedAt: new Date().toISOString(),
 		states,
+		...( uploads.length ? { uploads } : {} ),
 		...( initialDialogs.length > 0 ? { initialDialogs } : {} ),
 	};
 }
