@@ -1678,6 +1678,8 @@ async function closeCapturedDialog( page: Page, selector: string, triggerSelecto
 		const clicked = await page.locator( triggerSelector ).first().click( { timeout: 1_000 } ).then( () => true, () => false );
 		if ( ! clicked ) await clickCoveredTrigger( page, triggerSelector );
 		await page.waitForTimeout( 350 );
+		// The panel's own closing transition can outlast that wait.
+		for ( let attempt = 0; attempt < 10 && ! await closed(); attempt++ ) await page.waitForTimeout( 100 );
 		if ( await closed() ) return { selector: triggerSelector, action: 'click' };
 	}
 }
