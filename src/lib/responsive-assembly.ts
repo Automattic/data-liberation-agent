@@ -3,11 +3,13 @@ import { createHash } from 'node:crypto';
 import { buildEquivalentClassRenames, renameClassTokensInDocument } from './build-equivalent-classes.js';
 import { mergeViewportEntranceStates, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
 import * as cheerio from 'cheerio';
+import { withoutCarouselClones } from './carousel-clones.js';
 import { ownDocument, readDocument } from './parsed-documents.js';
 import postcss from 'postcss';
 import selectorParser from 'postcss-selector-parser';
 import type { AnyNode, Element } from 'domhandler';
 import { escapeHtmlAttr } from './html-escape.js';
+import { renditionDensity } from './srcset.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
 import { RUNTIME_STATE_CLASSES } from './screenshot/initial-document.js';
 import { positionalSelectorPath } from './positional-selector.js';
@@ -1000,6 +1002,25 @@ function isPlainImage( node: cheerio.Cheerio< Element > ): boolean {
 		Boolean( ( node.attr( 'srcset' ) ?? node.attr( 'src' ) ?? '' ).trim() );
 }
 
+/** Whether inline sizing, not the file's own pixels, gives an image its box. */
+function hasInlineBox( node: cheerio.Cheerio< Element > ): boolean {
+	const sized = new Set( inlineDeclarations( node.attr( 'style' ) ?? '' ).map( ( declaration ) => declaration.split( ':' )[ 0 ]!.trim().toLowerCase() ) );
+	return sized.has( 'width' ) && sized.has( 'height' );
+}
+
+/**
+ * The `srcset` that serves both devices' files of one image: each device
+ * requested the same crop for its own pixel ratio. Undefined when the files are
+ * not density renditions of each other, when either image already declares
+ * candidates, or when its box depends on the file.
+ */
+function densitySrcset( d: cheerio.Cheerio< Element >, m: cheerio.Cheerio< Element > ): string | undefined {
+	if ( d.attr( 'srcset' ) || m.attr( 'srcset' ) || ! hasInlineBox( d ) || ! hasInlineBox( m ) ) return undefined;
+	const base = d.attr( 'src' )!.trim(), denser = m.attr( 'src' )!.trim();
+	const density = renditionDensity( base, denser );
+	return density ? `${ base } 1x, ${ denser } ${ density }x` : undefined;
+}
+
 function identityPairProjector( options: IdentityProjectionOptions, state: IdentityProjectionState, pairChildren: IdentityWalk ): IdentityWalk {
 	const { indexed, switchWidth, deviceKey, defaultKey, learnedTransforms, aliases } = options;
 	const { identityOf, isIdentityId, desktop: { $: $d } } = indexed;
@@ -1049,6 +1070,12 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 				const sizes = m.attr( 'sizes' );
 				if ( sizes && m.attr( 'srcset' ) ) source.attr( 'sizes', sizes );
 				d.wrap( '<picture></picture>' ).before( source );
+				artDirected = true;
+			} else if ( deviceKey && isPlainImage( d ) && isPlainImage( m ) && densitySrcset( d, m ) ) {
+				// Two devices of different pixel density rendered one image in one
+				// box: `srcset` lets each pick its file. Splitting the component
+				// would ship its fields and text once per device.
+				d.attr( 'srcset', densitySrcset( d, m )! );
 				artDirected = true;
 			} else {
 				divergedRoots.add( path.split( '/' )[ 0 ] as string );
@@ -2074,7 +2101,49 @@ export interface ResponsiveAssembly {
 }
 
 /**
- * Resolve one responsive assembly.
+ * Resolve one responsive assembly. A route whose documents stay separate is
+ * tried once more without the clones its carousels' scripts made: their number
+ * follows the slides per view, so it can be all that separates the documents.
+ * That form ships only when it reconciles into one document.
+ */
+export function assembleResponsiveCapture( input: ResponsiveAssemblyInput ): ResponsiveAssembly {
+	const assemble = ( documents: ResponsiveAssemblyInput ) => {
+		const unparseable: Array< Parameters< UnparseableStylesheetSink > > = [];
+		const assembly = assembleDocuments( { ...documents, onUnparseableStylesheet: ( ...args ) => { unparseable.push( args ); } } );
+		return { assembly, report: () => { for ( const args of unparseable ) input.onUnparseableStylesheet?.( ...args ); } };
+	};
+	let result = assemble( input );
+	if ( result.assembly.evidence?.outcome === 'dual-structural' ) {
+		const withoutClones = inputWithoutCarouselClones( input );
+		const retried = withoutClones && assemble( withoutClones );
+		if ( retried?.assembly.evidence && retried.assembly.evidence.outcome !== 'dual-structural' ) result = retried;
+	}
+	result.report();
+	return result.assembly;
+}
+
+function inputWithoutCarouselClones( input: ResponsiveAssemblyInput ): ResponsiveAssemblyInput | undefined {
+	const { rawDesktopHtml, rawMobileHtml, portableDesktopHtml, portableMobileHtml, portableMiddleHtml: middles = [] } = input;
+	if ( rawMobileHtml === undefined ) return undefined;
+	const desktopMinWidth = ( middles.at( -1 )?.maxWidth ?? input.switchWidth ?? DEFAULT_SWITCH_WIDTH ) + 1;
+	const documents = withoutCarouselClones( [
+		{ html: rawDesktopHtml, minWidth: desktopMinWidth },
+		{ html: portableDesktopHtml, minWidth: desktopMinWidth },
+		...middles,
+		{ html: rawMobileHtml, minWidth: 0 },
+		...( portableMobileHtml === undefined ? [] : [ { html: portableMobileHtml, minWidth: 0 } ] ),
+	] );
+	if ( ! documents ) return undefined;
+	const [ rawDesktop, portableDesktop ] = documents;
+	const [ rawMobile, portableMobile ] = documents.slice( 2 + middles.length );
+	return {
+		...input, rawDesktopHtml: rawDesktop, portableDesktopHtml: portableDesktop, rawMobileHtml: rawMobile, portableMobileHtml: portableMobile,
+		...( middles.length ? { portableMiddleHtml: middles.map( ( middle, index ) => ( { ...middle, html: documents[ 2 + index ] } ) ) } : {} ),
+	};
+}
+
+/**
+ * Assemble one set of documents.
  *
  * `source` is the raw capture pair. It chooses the documents to assemble and
  * owns a binding phone-only body-class gate. A raw collapse is rendered from
@@ -2083,7 +2152,7 @@ export interface ResponsiveAssembly {
  * what that render produced, not the source classification. A missing body
  * ships the desktop document alone.
  */
-export function assembleResponsiveCapture( input: ResponsiveAssemblyInput ): ResponsiveAssembly {
+function assembleDocuments( input: ResponsiveAssemblyInput ): ResponsiveAssembly {
 	const switchWidth = input.switchWidth ?? DEFAULT_SWITCH_WIDTH;
 	const { rawDesktopHtml, rawMobileHtml, portableDesktopHtml, portableMobileHtml, onUnparseableStylesheet } = input;
 	const middles = input.portableMiddleHtml ?? [];

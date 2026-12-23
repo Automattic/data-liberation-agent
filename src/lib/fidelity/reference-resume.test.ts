@@ -35,6 +35,18 @@ describe( 'resumed reference collection', () => {
 		expect( resumed.incompleteSavedProfile( sourceUrl, { id: 'desktop', width: 1440, height: 900 }, htmlPath ) ).toBe( false );
 	} );
 
+	it( 'recaptures a saved profile whose entrance its capture never saw play', () => {
+		const directory = mkdtempSync( join( tmpdir(), 'reference-resume-entrance-' ) );
+		const sourceUrl = 'https://example.com/';
+		const resumed = createReferenceCollector( directory, sourceUrl, [ sourceUrl ], { resume: priorFidelityReference( directory, sourceUrl ) } );
+		const html = join( directory, 'tablet.html' );
+		const tablet = { id: 'tablet', width: 980, height: 1148 };
+		writeFileSync( html, '<p id="a" data-blocks-engine-capture-viewport-entrance-loss="CSS viewport lifecycle was not observed">A</p>' );
+		expect( resumed.incompleteSavedProfile( sourceUrl, tablet, html ) ).toBe( true );
+		writeFileSync( html, '<p id="a" data-blocks-engine-capture-viewport-entrance-loss="Source CSS animation was cancelled before completion">A</p>' );
+		expect( resumed.incompleteSavedProfile( sourceUrl, tablet, html ) ).toBe( false );
+	} );
+
 	it( 'recaptures a resumed profile whose source document timed out before it arrived', () => {
 		const directory = mkdtempSync( join( tmpdir(), 'reference-resume-' ) );
 		const sourceUrl = 'https://example.com/';

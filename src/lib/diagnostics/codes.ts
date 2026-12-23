@@ -58,6 +58,8 @@ export type RouteAdmissionCode =
 	| 'non_document_url'
 	/** A route's rendered canonical points at another route; captured once there. */
 	| 'route_alias_canonical'
+	/** A query variant's script-free server HTML is byte-identical to its query-less route; captured once there. */
+	| 'route_alias_identical_document'
 	/** A route's own script moved it to another same-site route while loading; captured once there. */
 	| 'route_alias_client_redirect'
 	/** A route was left uncaptured by the route budget. */
@@ -216,6 +218,8 @@ export type CaptureCode =
 	| 'runtime_hidden_overlay_omitted'
 	/** Media mounts were still pending when the route was serialized. */
 	| 'media_mount_pending'
+	/** A player's still became a video in one capture of the route but not in this one (`player-swap.ts`). */
+	| 'player_video_unmounted'
 	/** The saved page's main visible content is still a frame served by the source (`content-frame-decisions.ts`). */
 	| 'source_hosted_content_frame'
 	/** A declared owner-content iframe or its stylesheet could not be projected. */

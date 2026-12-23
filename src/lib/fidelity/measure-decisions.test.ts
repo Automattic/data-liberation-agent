@@ -220,6 +220,8 @@ describe( 'linkTargets', () => {
 		[ 'a[name] target', [ { href: '#legacy', rendered: true } ], [ { fragment: 'legacy', resolved: true, targets: 1, rendered: true } ], [] ],
 		[ 'duplicated target', [ { href: '#dup', rendered: true } ], [ { fragment: 'dup', resolved: true, targets: 2, rendered: true } ], [] ],
 		[ 'unresolved, rendered by a later link', [ { href: '#gone', rendered: false }, { href: '#gone', rendered: true } ], [ { fragment: 'gone', resolved: false, targets: 0, rendered: true } ], [] ],
+		[ 'only tabs link to it', [ { href: '#intro', rendered: true, tab: true }, { href: '#intro', rendered: true, tab: true } ], [ { fragment: 'intro', resolved: true, targets: 1, rendered: true, tab: true } ], [] ],
+		[ 'a tab and an ordinary link', [ { href: '#intro', rendered: true, tab: true }, { href: '#intro', rendered: true, tab: false } ], [ { fragment: 'intro', resolved: true, targets: 1, rendered: true, tab: false } ], [] ],
 		[ 'index.html names this document', [ { href: '/docs/index.html?q=1#intro', rendered: true } ], [ { fragment: 'intro', resolved: true, targets: 1, rendered: true } ], [ '/docs/index.html' ] ],
 		[ 'fragment on another query is another page', [ { href: '/docs/#intro', rendered: true } ], [], [] ],
 		[ 'fragment on another page', [ { href: '/about#team', rendered: true } ], [], [ '/about' ] ],
@@ -253,6 +255,7 @@ describe( 'decidePageFacts → completeMeasurement', () => {
 		location: 'https://example.com/',
 		links: [ { href: '#gone', rendered: true } ],
 		anchors: [],
+		tabPanels: [ 'team' ],
 	};
 	const document: DocumentFacts = {
 		entranceTransitions: [ 'hero opacity' ],
@@ -271,7 +274,7 @@ describe( 'decidePageFacts → completeMeasurement', () => {
 		const measured = completeMeasurement( decisions, { sources: [ 'https://example.com/a.jpg' ], hashes: [ null ] }, [ 'gone' ], document );
 		expect( Object.keys( measured ) ).toEqual( [
 			'title', 'textChars', 'widestImage', 'images', 'backgrounds', 'typography', 'animations', 'responsiveAnimations',
-			'entranceTransitions', 'entranceLosses', 'entranceUnrevealed', 'docWidth', 'docHeight', 'quirks', 'overflow', 'hashTargets', 'internalPaths',
+			'entranceTransitions', 'entranceLosses', 'entranceUnrevealed', 'docWidth', 'docHeight', 'quirks', 'overflow', 'hashTargets', 'tabPanels', 'internalPaths',
 		] );
 		expect( measured ).toMatchObject( {
 			title: 'Home',
@@ -283,6 +286,7 @@ describe( 'decidePageFacts → completeMeasurement', () => {
 			entranceUnrevealed: [ 'hero: replay unavailable' ],
 			overflow: true,
 			hashTargets: [ { fragment: 'gone', resolved: true, targets: 0, rendered: true } ],
+			tabPanels: [ 'team' ],
 			internalPaths: [],
 		} );
 		expect( decisions.hashTargets[ 0 ].resolved ).toBe( false );

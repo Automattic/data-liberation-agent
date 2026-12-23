@@ -18,6 +18,7 @@ import {
 	revealBoxSignature,
 	SERIALIZE_DOCUMENT_DECISION_SOURCES,
 	sentinelMismatch,
+	slidePageOffsets,
 	type ImageRatioFacts,
 	type LazyImageFacts,
 	type PaintFacts,
@@ -175,6 +176,23 @@ describe( 'parser stability and sentinels', () => {
 		expect( sentinelMismatch( properties, [ 'static', 'block' ], { position: 'static', display: 'block' } ) ).toBeUndefined();
 		expect( sentinelMismatch( properties, [ 'static', 'block' ], { position: 'static', display: 'flex' } ) ).toBe( 'display' );
 		expect( sentinelMismatch( properties, [ 'static', 'block' ], undefined ) ).toBeUndefined();
+	} );
+} );
+
+describe( 'slidePageOffsets', () => {
+	const slides = ( width: number, ...transforms: string[] ) => transforms.map( transform => ( { transform, width } ) );
+	it.each( [
+		{ name: 'slides paged by whole widths', given: slides( 612, 'translateX(-3060px)', 'translateX(-3060px)' ), expected: [ 'translateX(-500%)', 'translateX(-500%)' ] },
+		{ name: 'fractional widths and 3d form', given: slides( 389.5, 'translate3d(-779px, 0px, 0px)', 'translate3d(-779px, 0px, 0px)' ), expected: [ 'translateX(-200%)', 'translateX(-200%)' ] },
+		{ name: 'a wrapped slide beside paged ones', given: slides( 100, 'translateX(200px)', 'translateX(-100px)', 'translateX(-100px)' ), expected: [ 'translateX(200%)', 'translateX(-100%)', 'translateX(-100%)' ] },
+		{ name: 'an offset caught between slides', given: slides( 612, 'translateX(-3400px)', 'translateX(-3400px)' ), expected: [ null, null ] },
+		{ name: 'items placed on a grid', given: slides( 300, 'translate(300px, 0px)', 'translate(600px, 0px)' ), expected: [ null, null ] },
+		{ name: 'a vertical offset', given: slides( 300, 'translate(300px, 40px)', 'translate(300px, 40px)' ), expected: [ null, null ] },
+		{ name: 'a single moved track', given: slides( 612, 'translateX(-1224px)' ), expected: [ null ] },
+		{ name: 'the first slide at rest', given: slides( 612, 'translateX(0px)', 'translateX(0px)' ), expected: [ null, null ] },
+		{ name: 'an unmeasured width', given: slides( 0, 'translateX(-612px)', 'translateX(-612px)' ), expected: [ null, null ] },
+	] )( '$name', ( { given, expected } ) => {
+		expect( slidePageOffsets( given ) ).toEqual( expected );
 	} );
 } );
 

@@ -239,6 +239,25 @@ it('namespaces grafted phone-only fragments so desktop nodes keep evidence at bo
 	expect(tree.nodes.n2.children).toEqual(['n3']);
 });
 
+it('namespaces reconciled device-only islands so the default document keeps its evidence', () => {
+	// Each device numbered its own copy n3/n4, IDs the desktop capture gave its wrapper and text.
+	const desktopHtml = '<html data-blocks-engine-node-id="n0"><body data-blocks-engine-node-id="n1"><main data-blocks-engine-node-id="n2"><div data-blocks-engine-node-id="n3"><p data-blocks-engine-node-id="n4">Hi</p></div></main></body></html>';
+	const island = (device: string) => `<nav data-blocks-engine-capture-device-only="${device}" data-blocks-engine-node-id="n3"><a data-blocks-engine-node-id="n4">Menu</a></nav>`;
+	const assembled = namespaceExportBoxTreeIds(desktopHtml.replace('</main>', `${island('mobile')}${island('tablet')}</main>`));
+	const ids = [...assembled.matchAll(/data-blocks-engine-node-id="([^"]+)"/g)].map(match => match[1]);
+	expect(ids).toEqual(['n0', 'n1', 'n2', 'n3', 'n4', 'mobile:n3', 'mobile:n4', 'tablet:n3', 'tablet:n4']);
+	expect(namespaceExportBoxTreeIds(assembled)).toBe(assembled);
+	const fixture = exportFixture();
+	const root = fixture.build();
+	fixture.file('html/home.html', desktopHtml);
+	fixture.file('website/index.html', assembled);
+	fixture.json('box-tree/home.json', captured('html/home.html', 'desktop', { width: 1440, height: 900 }, { n0: ['n1'], n1: ['n2'], n2: ['n3'], n3: ['n4'], n4: [] }, 100));
+	writeExportBoxTrees(root, join(root, 'website'), [{ sourcePath: 'html/home.html', path: 'index.html' }], new WebsiteInventory(join(root, 'website')));
+	const tree = readSidecar(join(root, 'website/box-tree/index.json'));
+	expect(Object.keys(tree.nodes).sort()).toEqual(['n0', 'n1', 'n2', 'n3', 'n4']);
+	expect(tree.nodes.n2.children).toEqual(['n3']);
+});
+
 it('observes grafted phone-only fragments with the phone capture\'s evidence of the same element', () => {
 	// The phone capture observed its document at both widths. The grafted fragment is
 	// that document's cart; desktop has no counterpart, so only the phone capture knows it.

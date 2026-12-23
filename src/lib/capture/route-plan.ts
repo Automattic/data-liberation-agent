@@ -16,9 +16,9 @@ import { captureProvenance } from '../capture-provenance.js';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
 import { structuredTermArchiveUrls } from '../content-index.js';
 import type { DiagnosticCode } from '../diagnostics/codes.js';
-import { normalizeDiscoveredRoutes } from '../extraction/sitemap.js';
+import { isNonDocumentUrl, normalizeDiscoveredRoutes } from '../extraction/sitemap.js';
 import { extractNavigationLandmarkLinks } from '../html-extract/index.js';
-import { probeCanonicalRouteAliases, ROUTE_ALIAS_CANONICAL, type CanonicalRouteAlias } from '../route-aliases.js';
+import { probeCanonicalRouteAliases, ROUTE_ALIAS_CANONICAL, ROUTE_ALIAS_IDENTICAL_DOCUMENT, type CanonicalRouteAlias } from '../route-aliases.js';
 import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, routeBudgetReason, selectRouteBudget } from '../route-budget.js';
 import { SOURCE_REQUEST_GOVERNOR_DEFAULTS, type SourceRequestGovernors } from '../source-request-governor.js';
 import { rankTemplateClusterRoutes, selectTemplateSample, sourceNonDocument, templateClusterRankingGroups, TEMPLATE_SAMPLE_OMISSION, type CatalogRouteSignals, type UnfingerprintedReason } from '../template-grouping/decisions.js';
@@ -52,7 +52,7 @@ export interface DiscoveredRoutes {
 	contentEntries: StructuredContent['entries'];
 	/** Every in-scope route, entrypoint first, canonical aliases included. */
 	inventoryUrls: string[];
-	/** `inventoryUrls` without routes whose rel=canonical is another inventory route. */
+	/** `inventoryUrls` without the routes proven aliases of another inventory route. */
 	prunedInventoryUrls: string[];
 	aliases: CanonicalRouteAlias[];
 	/** The published address each route is requested at; later phases add the links they find. */
@@ -90,8 +90,11 @@ function catalogSignals( sourceUrl: string, contentSource: StructuredContentSour
 	};
 }
 
-export function canonicalAliasDiagnostic( { url, canonicalUrl }: CanonicalRouteAlias ): RouteDiagnostic {
-	return {
+export function canonicalAliasDiagnostic( { url, canonicalUrl, identicalDocument }: CanonicalRouteAlias ): RouteDiagnostic {
+	return identicalDocument ? {
+		code: ROUTE_ALIAS_IDENTICAL_DOCUMENT, url: documentRequestUrl( url ),
+		reason: `Route skipped before capture: its server HTML is byte-identical to ${ documentRequestUrl( canonicalUrl ) }, another inventory route`,
+	} : {
 		code: ROUTE_ALIAS_CANONICAL, url: documentRequestUrl( url ),
 		reason: `Route skipped before capture: its server-HTML rel=canonical resolves to ${ documentRequestUrl( canonicalUrl ) }, another inventory route`,
 	};
@@ -135,7 +138,15 @@ export async function discoverRoutes( config: RoutePlanConfig, source: EntrySour
 				if ( documentRequestUrl( url ) === sourceRoute ) return false;
 				const action = platformRuntimeExclusion( url, sourceUrl, adapter.runtimePaths ) ?? actionUrlExclusion( url );
 				if ( action ) excludedActions.set( action.url, action );
-				return ! action;
+				if ( action ) return false;
+				// A sitemap can list files. Their address already says so, as it
+				// does for a link: do not wait for a response that may fail.
+				if ( isNonDocumentUrl( url ) ) {
+					const file = documentRequestUrl( url );
+					excludedActions.set( file, { code: NON_DOCUMENT_URL, url: file, reason: 'URL identifies a non-document resource' } );
+					return false;
+				}
+				return true;
 			} ),
 	].map( url => spellings.of( url ) ) );
 	// Structured content already declares each entry's canonical permalink. Do
@@ -144,7 +155,7 @@ export async function discoverRoutes( config: RoutePlanConfig, source: EntrySour
 	const aliasProbe = await probeCanonicalRouteAliases( { sourceUrl, urls: inventoryUrls.filter( url => ! feedPermalinks.has( url ) ), routeScope } );
 	const aliasKeys = new Set( aliasProbe.aliases.map( ( { url } ) => documentRequestUrl( url ) ) );
 	if ( aliasProbe.aliases.length ) {
-		process.stderr.write( `[capture] canonical route aliases: ${ aliasProbe.aliases.length } of ${ inventoryUrls.length } inventory routes skipped before capture; their rel=canonical is another inventory route (${ aliasProbe.probes } server-HTML probes)\n` );
+		process.stderr.write( `[capture] canonical route aliases: ${ aliasProbe.aliases.length } of ${ inventoryUrls.length } inventory routes skipped before capture; their rel=canonical or identical server HTML is another inventory route (${ aliasProbe.probes } server-HTML probes)\n` );
 	}
 	return {
 		title: inventory.siteMeta?.title,

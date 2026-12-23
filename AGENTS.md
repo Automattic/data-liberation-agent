@@ -37,6 +37,7 @@ url → detect platform → discover routes → capture each route in a browser
 - `src/lib/screenshot/fluid-capture.ts`, `fluid-baseline.ts` — execute the fluid width sweep against the in-page baseline (`docs/document-selection.md`).
 - `src/lib/screenshot/runtime-widgets.ts` — third-party runtime widget removal and runtime-owned region marking.
 - `src/lib/screenshot/motion-hold.ts` — holds source motion so `website/` and the frozen reference show one moment.
+- `src/lib/screenshot/player-swap.ts` — players that swap a still for a `<video>` after load; a document taken before the swap is captured again.
 - `src/lib/screenshot/scripted-links.ts` — scripted `[role=link]` destinations, lowered to `<a href>` at export.
 - `src/lib/screenshot/dynamic-content.ts`, `selectable-set-capture.ts`, `layout-geometry-capture.ts`, `interaction-capture.ts`, `page-helpers.ts` (consent banners), `screenshotter.ts` (`capturePageHtml` document serialization) — interaction and layout probes, each split into `*-facts.ts` collectors and `*-decisions.ts` (see "Page facts and decisions").
 - `src/lib/screenshot/forbidden-routes.ts` — after the pool, records a 401/403 only some non-entry routes answer as absent (`route_not_found`), not failed.

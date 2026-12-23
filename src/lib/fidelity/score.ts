@@ -115,6 +115,8 @@ export interface LayoutObservation {
 	embeddedFrames?: string[];
 	/** Same-page hash targets found on this document. */
 	hashTargets: HashTarget[];
+	/** Ids of the tab panels a tab on this document controls. Absent in older evidence. */
+	tabPanels?: string[];
 	/** Bounded candidate-local HTTP outcomes. Empty on the source. */
 	internalRoutes: InternalRouteOutcome[];
 	/** Click-to-open dialogs/menus observed on this document. */
@@ -143,6 +145,9 @@ export interface HashTarget {
 	/** Whether any link to this fragment is rendered (has a box, not hidden).
 	 *  Missing on older stored observations, which count as rendered. */
 	rendered?: boolean;
+	/** Whether every link to this fragment is a tab (`role="tab"`). Missing on
+	 *  older stored observations, which cannot tell. */
+	tab?: boolean;
 }
 
 export interface ViewportScore {
@@ -530,11 +535,15 @@ export function scoreViewport(
 	const copyResolved = new Set(
 		liberated.hashTargets.filter( ( target ) => target.resolved ).map( ( target ) => target.fragment )
 	);
+	// A tab selects its panel; it need not be a link. A source tab link is kept
+	// when the copy has any tab for the same panel.
+	const copyTabPanels = new Set( liberated.tabPanels ?? [] );
 	const sourceUnresolved = new Set(
 		source.hashTargets.filter( ( target ) => ! target.resolved ).map( ( target ) => target.fragment )
 	);
 	const lost = source.hashTargets
 		.filter( ( target ) => target.resolved && ! copyResolved.has( target.fragment ) )
+		.filter( ( target ) => target.tab === false || ! copyTabPanels.has( target.fragment ) )
 		.map( ( target ) => target.fragment );
 	const introduced = liberated.hashTargets
 		.filter(

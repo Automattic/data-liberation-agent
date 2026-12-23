@@ -34,13 +34,13 @@ import { OMITTED_ROUTE_REASON } from './route-budget.js';
 import { routeInScope, scopedRouteKey } from './url/route-scope.js';
 import { pathWithin } from './portable-assets.js';
 import { IntegrityError } from './failure-class.js';
-import { localizeMetadataImageReferences } from './portable-references.js';
+import { localizeMetadataImageReferences, rewriteAroundText } from './portable-references.js';
 import { projectPortableResourceIntegrity } from './portable-resources.js';
 import { UNCAPTURED_ROUTE_REASON } from './capture-export-evidence.js';
 
 /** Strip correspondence used only during capture, before HTML is encoded as replay state. */
 function withoutCaptureBookkeeping( html: string ): string {
-	return html.replace( /\sdata-blocks-engine-capture-(?:geometry-id|initial-node)=(?:"[^"]*"|'[^']*')/g, '' );
+	return html.replace( /\sdata-blocks-engine-capture-(?:geometry-id|initial-node|cancelled-link)=(?:"[^"]*"|'[^']*')/g, '' );
 }
 
 function portableRedirectsFile( rules: Array< { from: string; to: string } > ): string {
@@ -730,16 +730,16 @@ export function renderRoutePages( { retainedEntries, websiteDir, resourceReplace
 		// Rewrite route links once, after wiring dialogs below. A portable path
 		// can also name a source route that was allocated a different filename.
 		const identityHtml = distinguishSharedSrcsets( bindPictureCurrentSources( localizeMetadataImageReferences( originalHtml, url, metadataPathsBySource, content => truthfulSourceTypes( bindSrcsetShapedImageSrc(
-			localizeDataAttributeMedia(
+			rewriteAroundText( content, markup => localizeDataAttributeMedia(
 				replaceResources(
 					rewriteMediaUrls(
-						truthfulMixedSrcsets( content ),
+						truthfulMixedSrcsets( markup ),
 						portableMediaReplacements
 					),
 					url
 				),
 				portableUrlByFamily
-			)
+			) )
 		) ) ), isLocalAsset ) );
 		const normalizedHtml = routePhoneDocumentFragments(
 			rewriteCapturedRouteLinks(

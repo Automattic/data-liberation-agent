@@ -63,6 +63,7 @@ import {
 } from './types.js';
 
 import type { CaptureStep } from './capture-steps.js';
+import { readPlayerSwaps, waitForPlayers, type ExpectedPlayers, type PlayerSwaps } from './player-swap.js';
 import { orElse } from '../failure-class.js';
 import { LAYOUT_GEOMETRY_CAPTURE_SCHEMA } from '../diagnostics/schemas.js';
 
@@ -78,6 +79,10 @@ export interface CapturePerViewportArgs {
 	rootClassEvidence: RootClassEvidence;
 	/** The route moment shared by every profile's serialization (#2007). */
 	routeMotion?: RouteMotionEvidence;
+	/** The player state another pass over this route showed; waited for before the baseline (`player-swap.ts`). */
+	expectedPlayers?: ExpectedPlayers;
+	/** Receives this document's player swaps, taken before any interaction. */
+	onPlayerSwaps?: ( swaps: PlayerSwaps ) => void;
 	routeDeadlineMs: number;
 	routeRemainingMs: () => number;
 	/** Profiles of this route still to capture, this one included. */
@@ -95,6 +100,8 @@ export interface CapturePerViewportArgs {
 	classBreakpoints?: Set<number>;
 	classMemo?: ViewportClassMemo;
 	fluidWidths?: number[];
+	/** Widths to observe image renditions at when the fluid sweep learned nothing (`capture-profiles.ts`). */
+	renditionWidths?: readonly number[];
 	/** Widths where export serves this profile's document; bounds its fluid sweep. */
 	fluidWidthRange?: FluidWidthRange;
 	collectResponsiveImages?: (
@@ -344,7 +351,17 @@ export function baselineSteps(
 		if ( report ) args.diagnostics?.push( { code: 'box_tree_unproven', reason: `${ document } could not be bound to a stable live tree at its capture viewport${ mismatch ? `: ${ stage }: ${ describeBoxTreeMismatch( mismatch ) }` : '.' }` } );
 		return undefined;
 	};
+	let playerSwaps: PlayerSwaps | undefined;
 	return [
+		{
+			id: 'player-mount', when: () => Boolean( args.expectedPlayers ), onFailure: 'best-effort', run: async () => {
+				if ( await waitForPlayers( page, args.expectedPlayers! ) ) return;
+				args.diagnostics?.push( {
+					code: 'player_video_unmounted',
+					reason: `${ url } (${ viewport.id }): a player replaced its still with a video in another capture of this route but not in this one, so this document may hold the still where another holds the video`,
+				} );
+			}
+		},
 		{
 			id: 'responsive-images', continuePhase: true, when: () => isMobile && Boolean( args.collectResponsiveImages ), onFailure: 'best-effort', run: async () => {
 				Object.assign( responsiveImages, await args.collectResponsiveImages!( page, { url, viewport: 'mobile' } ) );
@@ -444,6 +461,7 @@ export function baselineSteps(
 					route?.leave();
 					await aligned?.release();
 				}
+				playerSwaps = await readPlayerSwaps( page, state.initialDocument ).catch( orElse( undefined ) );
 				if ( args.contentFrameSelectors?.length && ( plan.captureHtml || plan.captureMobileHtml ) ) {
 					contentFrames = await captureContentFrames( page, args.contentFrameSelectors, resourceStore, args.diagnostics );
 				}
@@ -599,6 +617,7 @@ export function baselineSteps(
 						learned.unstableWidths ? `readings at ${ learned.unstableWidths.join( ', ' ) }px could not be confirmed by a second visit` : '',
 					].filter( Boolean ).join( '; ' );
 					if ( unproven ) args.diagnostics?.push( { code: 'fluid_geometry_unproven', reason: `${ documentId }: ${ unproven }; responsive geometry there follows the neighbouring widths` } );
+					if ( learned.undecided ) args.diagnostics?.push( { code: 'fluid_geometry_unproven', reason: `${ documentId }: resize work did not finish in time to tell whether the page responds to width; script-written geometry stays at the capture width` } );
 				} catch ( error ) {
 					// Evidence-producing diagnostic stays in-step.
 					// Never fail a capture over the optimization: a frozen copy still
@@ -612,14 +631,14 @@ export function baselineSteps(
 				// Whether this document shared another route's sweep (see FluidSeriesMemo).
 				process.stderr.write( `${ fluidSweepLogLine( url, documentId, sweep ) }\n` );
 				if ( classes && classes.aliased > 0 && entry.fluid ) entry.fluid.byKind['viewport-class'] = classes.aliased;
-				// A sweep that learned nothing may have skipped the profile's reference
-				// widths; with nothing applied, visiting them cannot disturb the copy.
+				// A sweep that learned nothing may have skipped the profile's
+				// rendition widths; with nothing applied, visiting them cannot disturb the copy.
 				const pose = page.viewportSize();
 				const fluidRecord = entry[isDesktop ? 'fluid' : 'fluidMobile'];
 				if ( pose && fluidRecord && ! fluidRecord.diagnostic && fluidRecord.applied === 0 && ! classes?.aliased && ( isDesktop || isMobile ) ) {
 					// Only a document export could recover something from pays for the visit.
 					const recoverable = loadingSlotPaths( state.initialDocument ).length > 0 || ( state.initialDocument.match( /<img\b[^>]*>/gi ) ?? [] ).some( tag => /\ssrcset=["'][^"']*\d(?:\.\d+)?x\b/i.test( tag ) && ! /\ssizes=/i.test( tag ) );
-					const missing = recoverable ? ( viewport.referenceWidths ?? [] ).filter( width => width !== pose.width && ! renditions.has( width ) ) : [];
+					const missing = recoverable ? ( args.renditionWidths ?? [] ).filter( width => width !== pose.width && ! renditions.has( width ) ) : [];
 					await visitWidths( page, missing, pose, Math.max( args.settleMs, 800 ), observeRenditions ).catch ( orElse( undefined ) );
 				}
 				const releasable = releasableBreakRuns( lineBreaks.values() );
@@ -797,6 +816,14 @@ export function baselineSteps(
 					CHROME_AUDIT_PROPERTIES
 				);
 				console.error( `[chrome-fidelity] ${ url } -> ${ n } elements` );
+			}
+		},
+		{
+			// Swaps already in the document come from the baseline reading: the width
+			// probes since can make a responsive player swap back and forth.
+			id: 'player-swaps', continuePhase: true, when: () => Boolean( playerSwaps && args.onPlayerSwaps ), onFailure: 'best-effort', run: async () => {
+				const { late } = await readPlayerSwaps( page, state.initialDocument );
+				args.onPlayerSwaps!( { ...playerSwaps!, late } );
 			}
 		},
 		{

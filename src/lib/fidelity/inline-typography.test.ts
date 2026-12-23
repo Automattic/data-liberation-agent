@@ -39,6 +39,8 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			const merged = await observe( 'Contiguous typography wraps naturally' );
 			expect( source.typography ).toEqual( merged.typography );
 			expect( source.typography?.map( item => item.key ) ).toEqual( [ 'Contiguous typography wraps naturally' ] );
+			const hiddenBreak = await observe( 'Contiguous typography <br style="display:none">wraps naturally' );
+			expect( hiddenBreak.typography ).toEqual( merged.typography );
 			for ( const boundary of [ '<br>', '<img width="40" height="20" alt="">', '<span style="display:inline-block;width:40px"></span>' ] ) {
 				const separated = await observe( `Contiguous${ boundary } typography wraps naturally` );
 				expect( checkTypography( source, separated ).failures?.length, boundary ).toBeGreaterThan( 0 );

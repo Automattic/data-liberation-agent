@@ -171,9 +171,16 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			const collector = createReferenceCollector( directory, url, [ url ] );
 			const budgetMs = 3_000;
 			const start = performance.now();
+			const stderr = vi.spyOn( process.stderr, 'write' );
 			await collector.observe( page, url, 'desktop', [], { isMobile: false, hasTouch: false },
 				{ id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] }, undefined, budgetMs );
 			expect( performance.now() - start ).toBeLessThan( budgetMs );
+			const line = stderr.mock.calls.map( ( [ text ] ) => String( text ) ).find( text => text.startsWith( '[timing] reference-views ' ) )!;
+			stderr.mockRestore();
+			// The stopped view names the step that held it.
+			const [ view ] = JSON.parse( line.slice( '[timing] reference-views '.length ) ).views;
+			expect( view ).toMatchObject( { width: 1440, ready: false, retries: [] } );
+			expect( view.steps.navigate ).toBeGreaterThan( view.ms / 2 );
 			expect( scriptRequested ).toBe( true );
 			expect( browser.contexts() ).toEqual( contextsBefore );
 			expect( context.pages() ).toEqual( [ page ] );
@@ -188,6 +195,46 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			rmSync( directory, { recursive: true, force: true } );
 		}
 	}, 10_000 );
+
+	// A script that stalls until released stands in for a machine too busy to load the page in time.
+	for ( const { name, released, readiness } of [
+		{ name: 'recovers', released: true, readiness: { ready: true, reasons: [] } },
+		{ name: 'still reports', released: false, readiness: { ready: false, reasons: [ 'reference observation exceeded its budget' ] } },
+	] ) it( `${ name } a cell that ran out of time when it is observed again after the browser pass`, async ({ serve, newPage }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-late-' ) );
+		let stalled = true;
+		let documents = 0;
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url === '/slow.js' ) {
+				if ( ! stalled ) response.writeHead( 200, { 'content-type': 'text/javascript' } ).end( '' );
+				return;
+			}
+			documents++;
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			response.end( '<!doctype html><h1>Reference content</h1><script src="/slow.js"></script>' );
+		} );
+		try {
+			const url = `${ origin }/`;
+			const collector = createReferenceCollector( directory, url, [ url ], { trustedOrigins: [ origin ] } );
+			await collector.observe( await newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false },
+				{ id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] }, undefined, 3_000 );
+			stalled = ! released;
+			await collector.reobserveUnready( Date.now() + ( released ? 60_000 : 4_000 ) );
+			const observed = documents;
+			// One late retry, not a loop.
+			if ( released ) {
+				await collector.reobserveUnready();
+				expect( documents ).toBe( observed );
+			}
+			const receipt = join( directory, 'receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const manifest = JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference;
+			expect( manifest.entries ).toMatchObject( [ { sourceUrl: url, viewport: 1440, readiness } ] );
+		} finally {
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 60_000 );
 
 	it( 'freezes every inline width without overlapping reference pages in a 4 GB sandbox', async ({ serve, newContext }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );

@@ -4,12 +4,13 @@ import { ownDocument } from './parsed-documents.js';
 import { MAX_SOURCE_EVIDENCE_SCRIPTS, renderSourceData, sourceEvidenceScript, type SourceDataScript } from './source-data.js';
 import { isSourcePromotion } from './source-cleanup.js';
 import { portableFormAction } from './url/form-action.js';
-import { portableVisualIframeWidth } from './visual-iframe-geometry.js';
+import { portableVisualIframeFrameborder, portableVisualIframeWidth } from './visual-iframe-geometry.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
 import type { PaintedNodes } from './painted-box-evidence.js';
 import type { AnyNode } from 'domhandler';
 import { RUNTIME_OWNED_REGIONS_SCHEMA } from './diagnostics/schemas.js';
 import type { DiagnosticCode } from './diagnostics/codes.js';
+import { CANCELLED_LINK_ATTRIBUTE, cancelsNavigation } from './url/cancelled-navigation.js';
 
 /** Captured page HTML preparation shared by route collection and export rendering. */
 const MAX_DECLARATIVE_FORM_EMBEDS = 32;
@@ -318,11 +319,13 @@ export function safeCapturedPageHtml( html: string, embeddedSources: ReadonlySet
 			return;
 		}
 
+		const frameborder = portableVisualIframeFrameborder( node.attr( 'frameborder' ) );
 		for ( const attribute of Object.keys( 'attribs' in element ? element.attribs : {} ) ) {
 			if ( ! VISUAL_IFRAME_ATTRIBUTES.has( attribute.toLowerCase() ) ) {
 				node.removeAttr( attribute );
 			}
 		}
+		if ( frameborder !== undefined ) node.attr( 'frameborder', frameborder );
 		node.attr( 'src', source );
 		node.attr( 'width', portableVisualIframeWidth( node.attr( 'width' ), width ) );
 		node.attr( 'height', height );
@@ -352,6 +355,10 @@ export function safeCapturedPageHtml( html: string, embeddedSources: ReadonlySet
 		const node = $( element );
 		if ( ! INLINE_HIDDEN_STYLE.test( node.attr( 'style' ) ?? '' ) || node.is( '[id]' ) || node.find( `[id],${ RENDERED_CONTENT }` ).length > 0 || node.text().trim() !== '' ) return;
 		node.remove();
+	} );
+	// Handlers go below; the missing-route check still has to know which links never navigated.
+	if ( pageUrl ) $( 'a[href][onclick],area[href][onclick]' ).each( ( _index, element ) => {
+		if ( cancelsNavigation( $( element ).attr( 'onclick' ) ) ) $( element ).attr( CANCELLED_LINK_ATTRIBUTE, '' );
 	} );
 	$( '*' ).each( ( _index, element ) => {
 		const node = $( element );

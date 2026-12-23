@@ -12,13 +12,21 @@ load from the source, because whether each one loads is part of the evidence. A
 cell asks the source for the document again when it is a retry, when the outcome
 is an external boundary, when a page script reloaded the captured document, or
 when the response declares it varies by viewport. Each captured route has reference cells at 390 (mobile context),
-768 and 1440 CSS pixels, height 900, in `baseline` state. Ready cells include
+768 and 1440 CSS pixels, height 900, in `baseline` state, unless its adapter declares
+other widths (`liberation.referenceWidths`, see [document-selection.md](document-selection.md)). Ready cells include
 reference PNGs even when optional capture screenshots are disabled.
 
 Inline observation gets at most a quarter of the current profile's share of the
 remaining route time, capped at 60 seconds. When that budget runs out, capture
 closes the reference sessions, keeps finished cells, and records unfinished cells
 as not ready (`reference observation exceeded its budget`) before continuing.
+
+A busy machine can fail a healthy page this way, or with `evaluate timeout`, a
+navigation timeout or `source document did not settle`. After the last route,
+capture observes those cells once more, one at a time, for at most two minutes
+per route profile and within the capture's time budget. Ready cells are kept. A
+cell that fails again stays not ready with the reason the last attempt gave.
+Other reasons, such as a source runtime error, are not observed again.
 In sandboxes with a memory limit of 4 GiB or less, inline observation closes
 one reference width's browser context before starting the next width of that
 profile. All declared widths still share the same observation budget.
@@ -51,6 +59,13 @@ compare accepts and marks the receipt `complete`. It checkpoints after each rout
 a re-run keeps ready cells and retries the rest. It never rediscovers routes or
 picks a new moment. Unlike in-capture cells, a deferred cell cannot feed
 viewport-entrance startup poses back into the already-exported site.
+
+Each profile's observation, inline or deferred, prints one `[timing] reference-views`
+line on stderr. Every view (width) carries `ready`, its duration `ms`, the `steps`
+that add up to it over all its attempts, its `waits` (`count`, `ms`, and how many
+ended at their `deadline`), and one reason per entry in `retries`. A view that
+fails or runs out of budget reports the steps it reached. The line is log output
+only; no timing is written to a reference file.
 
 Responsive image renditions do not depend on the reference. On a route that
 ships one document, export retains image renditions the source runtime selected
@@ -101,6 +116,12 @@ Neither frozen stage navigates to the source. Portable requests are restricted t
 the preview origin; candidate requests to the recorded source origin are blocked.
 Browser imports remain lazy. Missing references return unproven before a browser
 is needed; an old capture requires recapture to obtain frozen evidence.
+
+With `--resume`, a saved desktop, phone or additional-profile document that still
+carries `CSS viewport lifecycle was not observed` is also recaptured, and every
+width of that profile is observed again so the new document learns its startup
+contexts. If a repeated observation comes back unready, the earlier verified cell
+and its artifacts are kept.
 
 On browser capture with `--resume`, a saved desktop or phone document with
 fewer native form selects than its ready, verified reference at the same

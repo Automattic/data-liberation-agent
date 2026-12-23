@@ -18,8 +18,13 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
  * stack frame carries a page script URL is source work. The full, unbounded
  * stack is read; probe evaluations and init scripts have anonymous outermost
  * frames and run normally, even through page-script pass-through wrappers.
- * The source's state is never rewritten;
- * its clock is paused. Taking the hold drains work the source queued just
+ * Its clock is paused, and its state is rewritten in one case only: an autoplaying
+ * slider rests on its first slide (`restSliders`). Which slide a load happens to be
+ * on is chance, and a full turn can outlast any wait, so both observers rest on the
+ * one slide every visitor is shown first. A slider qualifies when it was seen to open
+ * on its first slide and has since moved without input; a slider configured to open
+ * elsewhere, or led by loop clones, is left alone. The slide on view is known by
+ * `aria-hidden`, or by a class while the other slides are not displayed. Taking the hold drains work the source queued just
  * before it (a timer that already posted its render message): message and
  * timer round trips run until one changes no DOM, so the held document is the
  * one that stays held. In-flight CSS transitions are settled before a held
@@ -46,6 +51,11 @@ import { orElse } from '../failure-class.js';
 export const MOTION_HOLD_KEY = 'data-liberation.motion-hold';
 /** Upper bound for a reference cell to wait for the captured rotation state. */
 export const MOTION_ALIGN_TIMEOUT_MS = 30_000;
+/**
+ * A slideshow can take longer than that to come back to one slide. While it
+ * keeps bringing up captured slides not seen before, the wait goes on, up to this.
+ */
+export const MOTION_ALIGN_LIMIT_MS = 120_000;
 const MOTION_ALIGN_POLL_MS = 100;
 /** In-flight CSS transitions settle within this bound before tokens are read. */
 const TRANSITION_SETTLE_MS = 1_000;
@@ -147,6 +157,123 @@ export function observeMotionHold(): void {
 			return nativeCancelFrame.call( window, id );
 		};
 	}
+	// Slide lists seen with their first slide on view and others hidden.
+	const openedOnFirst = new WeakSet<Element>();
+	// A slider can keep its status announcer among its slides.
+	const slidesIn = ( list: Element ) => [ ...list.children ].filter( child => ! child.hasAttribute( 'aria-live' ) );
+	const hiddenSlide = ( slide: Element | undefined ) => slide?.getAttribute( 'aria-hidden' ) === 'true';
+	new NativeObserver( records => {
+		const before = new Map<Node, string | null>();
+		for ( const record of records ) if ( ! before.has( record.target ) ) before.set( record.target, record.oldValue );
+		for ( const list of new Set( [ ...before.keys() ].map( slide => slide.parentElement ) ) ) {
+			if ( ! list || openedOnFirst.has( list ) ) continue;
+			const slides = slidesIn( list );
+			const opened = ( hidden: boolean[] ) => ! hidden[ 0 ] && hidden.includes( true );
+			if ( opened( slides.map( slide => before.has( slide ) ? before.get( slide ) === 'true' : hiddenSlide( slide ) ) ) || opened( slides.map( hiddenSlide ) ) ) openedOnFirst.add( list );
+		}
+	} ).observe( document, { subtree: true, attributes: true, attributeFilter: [ 'aria-hidden' ], attributeOldValue: true } );
+	const STATE_ATTRIBUTES = [ 'aria-hidden', 'aria-selected', 'aria-current', 'aria-pressed', 'tabindex' ];
+	const STATE_CLASS = /(?:^|[-_])(?:active|current|selected)$/;
+	const marked = ( classes: string ) => classes.split( /\s+/ ).some( name => STATE_CLASS.test( name ) );
+	const only = ( marks: boolean[], at: number ) => marks[ at ] === true && marks.filter( Boolean ).length === 1;
+	// Lists that mark one member with a class, by whether they advance by themselves:
+	// decided by their first change. A script choosing a tab does so as the page
+	// loads, or jumps; a slider shows its first slide, then the one after it.
+	const advancing = new Map<Element, boolean>();
+	let loadedAt = Infinity;
+	window.addEventListener( 'load', () => { loadedAt = performance.now(); }, { once: true } );
+	new NativeObserver( records => {
+		const before = new Map<Element, string>();
+		for ( const { target, oldValue } of records ) if ( target instanceof HTMLElement && ! before.has( target ) && ( marked( oldValue ?? '' ) || marked( target.className ) ) ) before.set( target, oldValue ?? '' );
+		for ( const list of new Set( [ ...before.keys() ].map( member => member.parentElement ) ) ) {
+			if ( ! list || advancing.has( list ) ) continue;
+			const members = slidesIn( list );
+			const was = members.map( member => marked( before.get( member ) ?? member.className ) );
+			const is = members.map( member => marked( member.className ) );
+			if ( was.filter( Boolean ).length !== 1 || is.filter( Boolean ).length !== 1 || was.indexOf( true ) === is.indexOf( true ) ) continue;
+			advancing.set( list, only( was, 0 ) && only( is, 1 ) && performance.now() - loadedAt >= 1_000 );
+		}
+	} ).observe( document, { subtree: true, attributes: true, attributeFilter: [ 'class' ], attributeOldValue: true } );
+	/** Give every member the state of the one `by` places after it. */
+	const rotateState = ( members: Element[], by: number ) => {
+		const states = members.map( member => ( {
+			attributes: STATE_ATTRIBUTES.map( name => member.getAttribute( name ) ),
+			classes: [ ...member.classList ].filter( name => STATE_CLASS.test( name ) ),
+			inner: [ ...member.querySelectorAll( '*' ) ],
+		} ) );
+		const innerHidden = states.map( state => state.inner.length > 0 && state.inner.every( hiddenSlide ) );
+		members.forEach( ( member, index ) => {
+			const from = ( index + by ) % members.length;
+			STATE_ATTRIBUTES.forEach( ( name, at ) => {
+				const value = states[ from ].attributes[ at ];
+				if ( value === null ) member.removeAttribute( name ); else member.setAttribute( name, value );
+			} );
+			if ( states[ index ].classes.length || states[ from ].classes.length ) {
+				member.classList.remove( ...states[ index ].classes );
+				member.classList.add( ...states[ from ].classes );
+			}
+			// Some sliders also hide everything inside a slide that is off view.
+			if ( innerHidden[ index ] && ! innerHidden[ from ] ) for ( const node of states[ index ].inner ) node.removeAttribute( 'aria-hidden' );
+			if ( ! innerHidden[ index ] && innerHidden[ from ] ) for ( const node of states[ index ].inner ) node.setAttribute( 'aria-hidden', 'true' );
+		} );
+	};
+	/** A pager has one member per slide and marks the slide on view. */
+	const rotatePager = ( list: Element, count: number, at: number ) => {
+		const root = list.closest( '[role="region"],[aria-roledescription="carousel"]' ) ?? list.parentElement;
+		for ( const pager of root?.querySelectorAll( '*' ) ?? [] ) {
+			if ( pager.childElementCount !== count || list.contains( pager ) ) continue;
+			const marks = [ ...pager.children ].map( member => marked( member.className.toString() ) || [ 'aria-selected', 'aria-current', 'aria-pressed' ].some( name => ! [ null, 'false' ].includes( member.getAttribute( name ) ) ) );
+			if ( only( marks, at ) ) rotateState( [ ...pager.children ], at );
+		}
+	};
+	/** A slider that shows the marked slide and takes the others out of the layout. */
+	const restMarkedSliders = () => {
+		for ( const [ list, advances ] of advancing ) {
+			if ( ! advances || ! list.isConnected ) continue;
+			const slides = slidesIn( list );
+			const at = slides.findIndex( slide => marked( slide.className.toString() ) );
+			const shown = () => slides.map( slide => getComputedStyle( slide ).display !== 'none' );
+			if ( at < 1 || ! only( shown(), at ) ) continue;
+			rotateState( slides, at );
+			if ( only( shown(), 0 ) ) rotatePager( list, slides.length, at );
+			else rotateState( slides, slides.length - at );
+		}
+	};
+	/** A slide change under way ends by itself, through its own transition events. */
+	const slidesSettled = () => {
+		const moving = document.getAnimations().filter( animation => animation instanceof CSSTransition && animation.effect instanceof KeyframeEffect && advancing.get( animation.effect.target?.parentElement as Element ) === true );
+		return Promise.race( [ Promise.allSettled( moving.map( animation => animation.finished ) ).then( () => new Promise( resolve => nativeSet.call( window, resolve, moving.length ? 50 : 0 ) ) ), new Promise( resolve => nativeSet.call( window, resolve, 1_000 ) ) ] );
+	};
+	const restSliders = () => {
+		const OFFSET = /^(translate(?:X|3d)?\(\s*)-\d+(?:\.\d+)?(px|%)/i;
+		for ( const list of new Set( Array.from( document.querySelectorAll( '[aria-hidden="true"]' ), slide => slide.parentElement ) ) ) {
+			if ( ! list || ! openedOnFirst.has( list ) ) continue;
+			const slides = slidesIn( list ).filter( slide => slide instanceof HTMLElement );
+			const at = slides.findIndex( slide => ! hiddenSlide( slide ) );
+			if ( at < 1 ) continue;
+			// The offset is on the list, or repeated on every slide.
+			const movers = list instanceof HTMLElement && OFFSET.test( list.style.transform ) ? [ list ]
+				: slides.every( slide => OFFSET.test( slide.style.transform ) && slide.style.transform === slides[ 0 ].style.transform ) ? slides : [];
+			if ( ! movers.length ) continue;
+			const saved = movers.map( mover => ( { transform: mover.style.transform, transition: mover.style.getPropertyValue( 'transition' ), priority: mover.style.getPropertyPriority( 'transition' ) } ) );
+			// Without transitions, a slide still moving is measured where it is going.
+			for ( const mover of movers ) mover.style.setProperty( 'transition', 'none', 'important' );
+			const place = slides[ at ].getBoundingClientRect().left;
+			for ( const mover of movers ) mover.style.transform = mover.style.transform.replace( OFFSET, '$10$2' );
+			// The first slide must take exactly the place of the slide on view.
+			const rests = Math.abs( slides[ 0 ].getBoundingClientRect().left - place ) <= 2;
+			if ( ! rests ) movers.forEach( ( mover, index ) => { mover.style.transform = saved[ index ].transform; } );
+			// Lay out at the final offset before transitions return, so nothing animates.
+			list.getBoundingClientRect();
+			movers.forEach( ( mover, index ) => {
+				mover.style.removeProperty( 'transition' );
+				if ( saved[ index ].transition ) mover.style.setProperty( 'transition', saved[ index ].transition, saved[ index ].priority );
+			} );
+			if ( ! rests ) continue;
+			rotateState( slides, at );
+			rotatePager( list, slides.length, at );
+		}
+	};
 	Object.defineProperty( window, key, { configurable: true, value: {
 		hold(): Promise<boolean> {
 			if ( heldFrom === 0 ) heldFrom = ++sequence;
@@ -164,7 +291,8 @@ export function observeMotionHold(): void {
 					observer.disconnect();
 					channel.port1.close();
 					nativeClear.call( window, bound );
-					resolve( true );
+					try { restSliders(); } catch { /* the slide on view stays */ }
+					slidesSettled().then( restMarkedSliders ).then( () => resolve( true ), () => resolve( true ) );
 				};
 				const bound: number = nativeSet.call( window, done, 500 );
 				channel.port1.onmessage = () => nativeSet.call( window, () => {
@@ -486,15 +614,20 @@ export interface MotionAlignment {
  * Hold the page at a moment that agrees with `captured` on every rotating token.
  * `earlier` are previous readings of this page, oldest first; rotation between
  * them, and since the last of them, counts too. The page is left held: the caller reads its document and
- * screenshots, then releases.
+ * screenshots, then releases. Each captured slide that has its first turn
+ * renews `timeoutMs` and `confirmMs`, up to `limitMs` in all: a slideshow
+ * shows every other slide before the captured one returns.
  */
-export async function alignSourceMotion( page: Page, captured: SourceMotion | undefined, earlier: readonly ( readonly string[] )[] = [], timeoutMs = MOTION_ALIGN_TIMEOUT_MS, confirmMs = timeoutMs, { probeWidth = true } = {} ): Promise<MotionAlignment> {
+export async function alignSourceMotion( page: Page, captured: SourceMotion | undefined, earlier: readonly ( readonly string[] )[] = [], timeoutMs = MOTION_ALIGN_TIMEOUT_MS, confirmMs = timeoutMs, { probeWidth = true, limitMs = Math.max( timeoutMs, MOTION_ALIGN_LIMIT_MS ) } = {} ): Promise<MotionAlignment> {
 	const rotation = new PaintRotation( captured?.rotating );
 	const { rotating } = rotation;
 	for ( const painted of earlier ) rotation.observe( painted );
 	const start = Date.now();
-	const deadline = start + timeoutMs;
-	const confirmDeadline = start + Math.min( confirmMs, timeoutMs );
+	const limit = start + limitMs;
+	let deadline = Math.min( limit, start + timeoutMs );
+	let confirmDeadline = Math.min( limit, start + Math.min( confirmMs, timeoutMs ) );
+	// Captured slides, hidden at capture, that already had their turn here.
+	const turns = new Set<string>();
 	// Swaps against capture: rotation once a token reverses on its own.
 	const candidates = new Set<string>();
 	// Candidates the width probe settled: responsive swaps and one-sided leftovers.
@@ -509,6 +642,11 @@ export async function alignSourceMotion( page: Page, captured: SourceMotion | un
 	const observe = async ( held = false ): Promise<string[]> => {
 		const reading = await readPaintState( page );
 		rotation.observe( reading.painted );
+		for ( const token of captured?.latent ?? [] ) if ( rotating.has( token ) && ! turns.has( token ) ) {
+			turns.add( token );
+			deadline = Math.max( deadline, Math.min( limit, Date.now() + timeoutMs ) );
+			confirmDeadline = Math.max( confirmDeadline, Math.min( limit, Date.now() + Math.min( confirmMs, timeoutMs ) ) );
+		}
 		currentSwap = captured ? swaps( captured, reading ) : [];
 		for ( const token of currentSwap ) if ( ! explained.has( token ) ) candidates.add( token );
 		if ( probeWidth && held && captured && unconfirmed() && ! widthProbed && captured.width !== reading.width ) {

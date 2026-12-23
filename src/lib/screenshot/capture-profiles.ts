@@ -24,6 +24,49 @@ export interface CaptureProfile {
 	learnFluid?: boolean;
 }
 
+/** Widths frozen for every source document together, and for a route's only document. */
+export const REFERENCE_WIDTHS: readonly number[] = [ 390, 768, 1440 ];
+
+/** An adapter's reference widths: one list for every profile, or a list per profile id. */
+export type ReferenceWidths = readonly number[] | Readonly<Record<string, readonly number[]>>;
+
+const isWidthList = ( widths: ReferenceWidths ): widths is readonly number[] => Array.isArray( widths );
+
+/**
+ * The widths one profile's reference views are frozen at. The profile's own list
+ * wins, then the adapter's declaration, then the default: phone 390 and desktop
+ * 768/1440 (all three when it is the route's only document), and any other
+ * profile its own width.
+ */
+export function resolveReferenceWidths( profile: CaptureProfile, declared?: ReferenceWidths, onlyDocument = false ): number[] {
+	const widths = profile.referenceWidths ?? ( declared && ( isWidthList( declared ) ? declared : declared[ profile.id ] ) );
+	if ( widths ) return [ ...widths ];
+	if ( profile.id === 'desktop' ) return onlyDocument ? [ ...REFERENCE_WIDTHS ] : [ 768, 1440 ];
+	return [ profile.id === 'mobile' ? 390 : profile.width ];
+}
+
+/**
+ * The widths to observe a planned profile's image renditions at. When the phone
+ * and desktop documents turn out identical, export ships one document and uses
+ * the image files either pass loaded. A per-profile declaration therefore still
+ * visits every width it names, including those the profile freezes no view at.
+ */
+export function renditionWidths( profile: CaptureProfile, declared?: ReferenceWidths ): number[] {
+	const others = declared && ! isWidthList( declared ) ? Object.values( declared ).flat() : [];
+	return [ ...new Set( [ ...resolveReferenceWidths( profile, declared ), ...others ] ) ];
+}
+
+/**
+ * Whether a document saved under `saved` stands for `planned`: the same browser
+ * identity, with every reference width planned now already declared then.
+ */
+export function savedProfileStands( saved: CaptureProfile | undefined, planned: CaptureProfile ): boolean {
+	if ( ! saved ) return false;
+	const identity = ( profile: CaptureProfile ) => JSON.stringify( publicCaptureProfile( { ...profile, referenceWidths: undefined } ) );
+	const savedWidths = resolveReferenceWidths( saved );
+	return identity( saved ) === identity( planned ) && resolveReferenceWidths( planned ).every( width => savedWidths.includes( width ) );
+}
+
 /** Keep even JS callers' undeclared transport/auth fields out of stored recipes. */
 export function publicCaptureProfile( profile: CaptureProfile ): CaptureProfile {
 	return { id: profile.id, width: profile.width, height: profile.height,

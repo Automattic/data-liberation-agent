@@ -15,6 +15,69 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.54.12] - 2026-12-23
+
+### Fixed
+- keep addresses a page prints when their files are saved
+- keep box-tree evidence on pages with reconciled device islands
+
+## [0.54.11] - 2026-12-23
+
+### Fixed
+- hold one player state in both device documents when a still becomes a video
+
+## [0.54.10] - 2026-12-23
+
+### Fixed
+- keep a visual iframe's plain frameborder in portable HTML
+
+## [0.54.9] - 2026-12-23
+
+### Fixed
+- wait for a long slideshow to return to the captured slide
+
+## [0.54.8] - 2026-12-23
+
+### Changed
+- capture source unready: source_unready
+
+### Fixed
+- rest autoplaying sliders on their first slide
+
+## [0.54.7] - 2026-12-23
+
+### Fixed
+- keep tab panel entrances when frames arrive late
+
+## [0.54.6] - 2026-12-23
+
+### Fixed
+- observe cells a busy machine failed once more after the browser pass
+- leave files listed in a sitemap out of the page inventory
+
+## [0.54.5] - 2026-12-23
+
+### Changed
+- freeze reference views only at widths each device can show
+- Read text around a hidden line break as one run
+
+### Fixed
+- sweep a body that scrolls instead of the document
+- rest a paged slider on a whole slide at every width
+- do not capture cancelled sort links or identical query variants as routes
+
+## [0.54.4] - 2026-12-23
+
+### Changed
+- text_content counts innerText whitespace created by box boundaries (flex rows, inline siblings)
+- capture reference drift: form_controls
+
+## [0.54.3] - 2026-12-23
+
+### Fixed
+- record a linked route only the source forbids as absent, not failed
+- request the URL spelling the source published, not the + identity key
+
 ## [0.54.2] - 2026-12-23
 
 ### Fixed

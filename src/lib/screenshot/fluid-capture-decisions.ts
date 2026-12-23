@@ -999,9 +999,16 @@ export function reuseFluidSweep( { lazy, reuseSweep, start }: { lazy: boolean; r
 		start.capturedHeight <= start.priorHeight && ! start.revealedPending;
 }
 
-/** How one rest wait went: whether it swept, reused the previous sweep, or neither, and why it ended. */
-export function fluidRestOutcome( result: { swept: boolean; ended: 'quiet' | 'deadline' }, reuse: boolean ): { sweep: 'sweep' | 'reused' | 'none'; ended: 'quiet' | 'deadline' } {
-	return { sweep: result.swept ? 'sweep' : reuse ? 'reused' : 'none', ended: result.ended };
+export interface FluidRestOutcome {
+	sweep: 'sweep' | 'reused' | 'none';
+	ended: 'quiet' | 'deadline';
+	/** The wait ended with the page's own resize work still pending. */
+	unanswered?: true;
+}
+
+/** How one rest wait went: whether it swept, reused the previous sweep, or neither, why it ended, and whether the page answered. */
+export function fluidRestOutcome( result: { swept: boolean; ended: 'quiet' | 'deadline'; unanswered?: boolean }, reuse: boolean ): FluidRestOutcome {
+	return { sweep: result.swept ? 'sweep' : reuse ? 'reused' : 'none', ended: result.ended, ...( result.unanswered ? { unanswered: true } : {} ) };
 }
 
 /** How far a reading must stand out from both neighbours before it is read again. */
