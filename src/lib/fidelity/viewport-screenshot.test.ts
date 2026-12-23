@@ -265,6 +265,27 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		expect( [ raster.width, raster.height ] ).toEqual( [ 400, 2000 ] );
 		expect( [ ...raster.data.subarray( ( 1000 * 400 + 200 ) * 4, ( 1000 * 400 + 200 ) * 4 + 4 ) ] ).toEqual( [ 20, 160, 60, 255 ] );
 	}, 30_000 );
+	it( 'keeps a scrolled carousel on its slide in the full-page frame and after it', async ({ newContext }) => {
+		// Slides sized by the page, as a copied slider has them: red, then blue.
+		for ( const [ mobile, slide, box ] of [ [ false, '50%', '' ], [ true, '100%', '' ], [ false, '50vw', '' ], [ false, '50%', 'scroll-snap-type:x mandatory' ], [ false, '50%', 'direction:rtl' ] ] as const ) {
+			const width = mobile ? 390 : 768;
+			const context = await newContext( { viewport: { width, height: 900 }, isMobile: mobile, hasTouch: mobile } );
+			const page = await context.newPage();
+			await page.setContent( `<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0}main{height:2000px}.view{overflow:hidden;${ box }}
+				.track{display:grid;grid-auto-flow:column;grid-auto-columns:${ slide }}.track>*{height:100px;background:blue;scroll-snap-align:start}.track>:first-child{background:red}</style>
+				<div class="view"><div class="track">${ '<p style="margin:0"></p>'.repeat( 5 ) }</div></div><main></main>` );
+			const offset = () => page.evaluate( () => document.querySelector( '.view' )!.scrollLeft );
+			await page.evaluate( () => { const view = document.querySelector( '.view' )!; view.scrollLeft = document.querySelector<HTMLElement>( '.track>*' )!.offsetWidth * ( getComputedStyle( view ).direction === 'rtl' ? -1 : 1 ); } );
+			const before = await offset(), markup = await page.content();
+			expect( before ).not.toBe( 0 );
+			const raster = PNG.sync.read( await captureFullPageScreenshot( page, [], mobile ) );
+			const label = `${ width } ${ slide } ${ box }`;
+			for ( const x of [ 10, width - 10 ] ) expect( [ ...raster.data.subarray( ( 50 * width + x ) * 4, ( 50 * width + x ) * 4 + 3 ) ], label ).toEqual( [ 0, 0, 255 ] );
+			expect( await offset(), label ).toBe( before );
+			expect( await page.content() ).toBe( markup );
+			await context.close();
+		}
+	}, 30_000 );
 	it( 'captures desktop CSS dimensions with the fractional capture DPR', async ({ newPage }) => {
 
 		{
