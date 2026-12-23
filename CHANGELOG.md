@@ -15,6 +15,15 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.56.0] - 2026-12-23
+
+### Added
+- map source routes to candidate URLs
+
+### Fixed
+- record shared phone menus on every route
+- match shared chrome after a scroll reset times out
+
 ## [0.55.0] - 2026-12-23
 
 ### Added
