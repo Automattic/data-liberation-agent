@@ -1424,6 +1424,19 @@ describe( 'middle width ranges (#1379)', () => {
 		expect( $( 'form label' ).map( ( _, node ) => node.attribs.for ).get() ).toEqual( [ 'input3' ] );
 	} );
 
+	it( 'keeps the tablet field visible when only the phone has a hint', async () => {
+		const form = ( id: string, hint = '' ) => page( `<main id="page"><form><div><label for="${ id }">Email</label><input id="${ id }">${ hint }</div></form></main>` );
+		const result = ranges( form( 'wide1' ), form( 'medium1' ), form( 'small1', '<small>Help</small>' ) );
+		const browser = await chromium.launch();
+		try {
+			const tab = await browser.newPage( { viewport: { width: 768, height: 800 } } );
+			await tab.setContent( result.html );
+			expect( await tab.locator( 'label:visible' ).allTextContents() ).toEqual( [ 'Email' ] );
+			await tab.locator( 'label:visible' ).click();
+			expect( await tab.locator( 'input:visible:focus' ).count() ).toBe( 1 );
+		} finally { await browser.close(); }
+	} );
+
 	it( 'ships one document when every width range has the same structure, with each style in its own range (#2755)', () => {
 		const result = ranges( title( '#title{font-size:62px}' ), title( '#title{font-size:48px}' ), title( '#title{font-size:24px}' ) );
 		expect( result.hasMobileDocument ).toBe( false );

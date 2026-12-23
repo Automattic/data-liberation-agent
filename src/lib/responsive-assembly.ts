@@ -677,8 +677,9 @@ function reconcileLabelledInputIds(
 			if ( ! id || repeated.has( id ) || other.ids.has( id ) ) continue;
 			const parent = $( input ).parent();
 			const children = parent.children().toArray();
-			const label = children.find( node => node.tagName === 'label' && node.attribs.for === id );
-			if ( children.length !== 2 || ! label || ! $( label ).text().trim() || $( label ).children().length ) continue;
+			const labels = children.filter( node => node.tagName === 'label' && node.attribs.for === id );
+			const label = labels[ 0 ];
+			if ( labels.length !== 1 || ! label || ! $( label ).text().trim() || $( label ).children().length ) continue;
 			const path: { tag: string; id?: string; index: number }[] = [];
 			let anchor: string | undefined;
 			for ( let node = parent.get( 0 ); node && node.tagName !== 'body'; node = $( node ).parent().get( 0 ) ) {
@@ -695,6 +696,8 @@ function reconcileLabelledInputIds(
 				pairedNodes.add( input );
 				pairedNodes.add( label );
 			}
+			// An extra hint prevents renaming, but the label still travels with its field.
+			if ( children.length !== 2 ) continue;
 			const attributes = ( node: Element, excluded: string ) => Object.entries( node.attribs )
 				.filter( ( [ name ] ) => name !== excluded && name !== NODE_ID_ATTRIBUTE && name !== RECONCILE_NODE_ATTRIBUTE && name !== 'class' )
 				.sort( ( [ left ], [ right ] ) => left.localeCompare( right ) );
@@ -2748,6 +2751,9 @@ function identitySubsetHtml( pair: RenderPair, identitySubset: ViewportTreeRecon
 	const desktopHtml = rewrite( pair.desktopHtml );
 	const mobileHtml = rewrite( pair.mobileHtml );
 	const mergedBody = rewrite( identitySubset.body );
+	// A middle range with no islands must not hide elements introduced
+	// later by the phone fold, which uses the same visibility classes.
+	const hasIslands = identitySubset.desktopOnlyElements + identitySubset.mobileOnlyElements + identitySubset.divergedComponents > 0;
 	const desktopBodyAliases = new Map( [ ...moved ].filter( ( [ , scope ] ) => scope === DESKTOP_DOCUMENT_CLASS ).map( ( [ token ] ) => [ token, `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }desktop-${ token }` ] ) );
 	const shared = sharedStyleContents( desktopHtml, mobileHtml );
 	// Projection and visibility rules are inserted before </head>; a document
@@ -2766,7 +2772,7 @@ function identitySubsetHtml( pair: RenderPair, identitySubset: ViewportTreeRecon
 			shared,
 			html => projectDesktopClassAliases( html, identitySubset.desktopClassAliases ?? new Map(), switchWidth, onUnparseable )
 		),
-		`${ identitySubsetVisibilityCss( switchWidth ) }${
+		`${ hasIslands ? identitySubsetVisibilityCss( switchWidth ) : '' }${
 			identitySubset.css ? `<style>${ identitySubset.css }</style>` : ''
 		}`
 	);

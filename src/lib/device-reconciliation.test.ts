@@ -27,6 +27,15 @@ const documentWithEntrance = ( evidence: unknown ) => {
 describe( 'device component reconciliation', () => {
 	const document = ( content: string ) => `<!doctype html><html><head><link rel="stylesheet" href="/layout.css"></head><body><main id="content"><p id="intro">Shared content</p>${ content }</main></body></html>`;
 
+	it.each( [ 'desktop', 'tablet' ] )( 'keeps one label before the field when only %s has a hint', hintDevice => {
+		const form = ( device: string ) => document( `<form><div><label for="${ device }-email">Email</label><input id="${ device }-email">${ device === hintDevice ? '<small>Required</small>' : '' }</div></form>` );
+		const result = reconcileDeviceDocuments( { desktop: form( 'desktop' ), tablet: form( 'tablet' ) }, selection, () => '.field{padding:1em}' );
+		const $ = cheerio.load( result.body );
+		$( '[data-blocks-engine-capture-device-hide="tablet"]' ).remove();
+		expect( $( 'form label, form input' ).toArray().map( node => [ node.tagName, node.attribs.for ?? node.attribs.id ] ) )
+			.toEqual( [ [ 'label', 'tablet-email' ], [ 'input', 'tablet-email' ] ] );
+	} );
+
 	const city = ( id: string ) => `<div><input id="${ id }"><label for="${ id }">City</label></div>`;
 	const email = '<div><input id="email"><label for="email">Email <span>*</span></label></div>';
 	const country = ( id: string ) => `<div><select id="${ id }"></select><label for="${ id }">Country</label></div>`;
