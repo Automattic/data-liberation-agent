@@ -15,6 +15,12 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.56.1] - 2026-12-23
+
+### Fixed
+- keep phone-learned geometry on shared elements when inline styles match or the desktop model has gaps
+- admit route documents ahead of paced subresources
+
 ## [0.56.0] - 2026-12-23
 
 ### Added
