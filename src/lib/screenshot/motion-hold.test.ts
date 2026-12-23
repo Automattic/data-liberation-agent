@@ -160,6 +160,49 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		await releaseSourceMotion( page );
 	}, 15_000 );
 
+	// A track of three slides that advances by itself, with its state in `aria-hidden` and a pager.
+	const track = ( { start = 0, onList = false, autoplay = true } = {} ) => `<!doctype html><style>body{margin:0}.window{width:600px;overflow:hidden;white-space:nowrap;font-size:0}.item{display:inline-block;width:100%;font-size:20px}</style>
+		<section role="region"><div class="window"><div class="list">${ [ 'One', 'Two', 'Three' ].map( text => `<div class="item"><p>${ text }</p></div>` ).join( '' ) }<div aria-live="off"></div></div></div>
+		<div class="pager"><button>1</button><button>2</button><button>3</button></div></section><script>
+		let at = ${ start };
+		const list = document.querySelector('.list'), items = [...list.querySelectorAll('.item')], pager = [...document.querySelector('.pager').children];
+		const draw = () => {
+			for (const mover of ${ onList ? '[list]' : 'items' }) { mover.style.transition = 'transform 500ms'; mover.style.transform = 'translateX(-' + at * 600 + 'px)'; }
+			items.forEach((item, i) => { for (const node of [item, ...item.children]) i === at ? node.removeAttribute('aria-hidden') : node.setAttribute('aria-hidden', 'true'); });
+			pager.forEach((dot, i) => dot.classList.toggle('is-active', i === at));
+		};
+		window.advance = () => { at = (at + 1) % 3; draw(); };
+		draw(); ${ autoplay ? 'setInterval(advance, 400);' : '' }</script>`;
+	const shown = () => ( {
+		text: [ ...document.querySelectorAll( '.item' ) ].filter( item => Math.abs( item.getBoundingClientRect().left ) < 1 ).map( item => item.textContent ),
+		exposed: [ ...document.querySelectorAll( '.item, .item p' ) ].filter( item => ! item.hasAttribute( 'aria-hidden' ) ).map( item => item.textContent ),
+		pager: [ ...document.querySelectorAll( '.is-active' ) ].map( dot => dot.textContent ),
+	} );
+
+	it( 'rests a slider that advances by itself on its first slide', async ( { newPage, serve } ) => {
+		let html = '';
+		const { origin } = await serve( ( _request, response ) => { response.setHeader( 'content-type', 'text/html' ); response.end( html ); } );
+		const page = await newPage();
+		await page.addInitScript( observeMotionHold );
+		const first = { text: [ 'One' ], exposed: [ 'One', 'One' ], pager: [ '1' ] };
+		for ( const onList of [ false, true ] ) {
+			html = track( { onList } );
+			await page.goto( `${ origin }/` );
+			await page.waitForFunction( () => document.querySelector( '.is-active' )?.textContent === '3' );
+			expect( await holdSourceMotion( page ) ).toBe( true );
+			expect( await page.evaluate( shown ) ).toEqual( first );
+			expect( ( await readPaintState( page ) ).painted ).toContain( 'text:One' );
+			// The source carries on by itself once released.
+			await releaseSourceMotion( page );
+			await page.waitForFunction( () => document.querySelector( '.is-active' )?.textContent === '2' );
+		}
+		// A slider the source opens on another slide keeps to it.
+		html = track( { start: 1, autoplay: false } );
+		await page.goto( `${ origin }/` );
+		await holdSourceMotion( page );
+		expect( await page.evaluate( shown ) ).toEqual( { text: [ 'Two' ], exposed: [ 'Two', 'Two' ], pager: [ '2' ] } );
+	}, 30_000 );
+
 	it( 'aligns the held slide even when an unrelated entrance finished during rotation', async ( { newPage, serve } ) => {
 		const html = carousel( 800, 1 ).replace( 'transition:opacity .7s', '' ).replace( '<main>', '<main><p>Late entrance</p>' );
 		const { origin } = await serve( ( _request, response ) => {
