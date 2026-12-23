@@ -403,6 +403,7 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 					role: semanticRole( image ),
 					decoded: image.complete && image.naturalWidth > 0,
 					srcsets: renditionSrcsets( image ),
+					link: image.closest( 'a[href]' )?.getAttribute( 'href' ) ?? undefined,
 					transparent: transparent( image ),
 					hidden: style.visibility === 'hidden' || ! horizontallyVisible( image ),
 				};
@@ -420,6 +421,7 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 				...box( croppedRect( svg, svg.getBoundingClientRect() ) ),
 				transparent: transparent( svg ),
 				hidden: getComputedStyle( svg ).visibility === 'hidden' || ! horizontallyVisible( svg ),
+				socialLink: svg.closest( '.wp-social-link a[href]' )?.getAttribute( 'href' ) ?? undefined,
 			} ) );
 			// innerText is the stream textNodes are matched against, so it is read in
 			// the same rest pose: a finite exit (an intro overlay filling to

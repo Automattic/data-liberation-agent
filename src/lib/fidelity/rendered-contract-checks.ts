@@ -1,5 +1,5 @@
 import type { FidelityCheckResult } from './checks.js';
-import { imageGeometry, matchRenderedImages, ambiguousRenderedImages, IMAGE_SIZE_TOLERANCE_PX } from './score.js';
+import { imageGeometry, matchImagesAndIcons, ambiguousRenderedImages, IMAGE_SIZE_TOLERANCE_PX } from './score.js';
 import type { LayoutObservation, RenderedImage, RenderedTextStyle } from './score.js';
 
 export { IMAGE_SIZE_TOLERANCE_PX } from './score.js';
@@ -15,7 +15,8 @@ export function checkImageGeometry(
 	const leftImages = imageGeometry( source, candidate ).images;
 	const rightImages = imageGeometry( candidate, source ).images;
 	if ( ambiguousRenderedImages( leftImages, rightImages ).length ) return { failures: [ 'image correspondence unproven: repeated media has no unique match' ] };
-	const moved = matchRenderedImages( leftImages, rightImages ).filter( ( pair ) => {
+	const { pairs, iconPairs } = matchImagesAndIcons( { ...source, images: leftImages }, { ...candidate, images: rightImages } );
+	const moved = [ ...pairs, ...iconPairs ].filter( ( pair ) => {
 		const { source: left, candidate: right } = pair;
 		return (
 			Math.abs( left.x - right.x ) > IMAGE_POSITION_TOLERANCE_PX ||
