@@ -15,6 +15,14 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.58.13] - 2026-12-24
+
+### Fixed
+- wait for a server-rendered page to hydrate before capturing it
+- wait and retry when a host refuses a raster at the lowest density
+- keep the source URL of an image whose download failed
+- export the real picture of a script-loaded SVG <image>
+
 ## [0.58.12] - 2026-12-24
 
 ### Fixed
