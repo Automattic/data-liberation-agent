@@ -151,6 +151,13 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 			// Keep every <noscript> that rendered nothing before the toggle unrendered.
 			await unrenderedNoscript.evaluate( entries => { for ( const { element } of entries ) element.style.setProperty( 'display', 'none', 'important' ); } );
 			const clip = { x: 0, y: 0, width: metrics.cssVisualViewport.clientWidth, height: Math.max( metrics.cssContentSize.height, metrics.cssVisualViewport.clientHeight ), scale };
+			// The frame is stored at one pixel per viewport pixel; a phone's density
+			// is dropped below. On a very tall page that density alone can take the
+			// raster past what Chromium will capture, so give up only as much of it
+			// as the page needs.
+			const density = await page.evaluate( () => devicePixelRatio );
+			const pixels = clip.width * clip.height * ( scale * density ) ** 2;
+			clip.scale /= Math.max( 1, Math.min( Math.floor( density ), Math.ceil( Math.sqrt( pixels / MAX_RASTER_PIXELS ) ) ) );
 			// Chromium temporarily changes the viewport to paint beyond it. Keep
 			// responsive callbacks from committing that transient layout to the DOM.
 			await session.send( 'Emulation.setScriptExecutionDisabled', { value: true } );
@@ -216,6 +223,9 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 }
 
 const FULL_PAGE_CAPTURE_ATTEMPTS = 4;
+
+/** Chromium refuses a raster of 2 GiB (four bytes a pixel); stay at half of that. */
+const MAX_RASTER_PIXELS = 2 ** 28;
 
 /** The most frequent value; ties go to the latest. */
 function mostFrequent( values: string[] ): string {
