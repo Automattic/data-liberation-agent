@@ -42,6 +42,16 @@ it( 'empties and marks the Wix post counters, keeping the element and everything
 	} );
 } );
 
+it( 'hides the like count beside the heart, keeping the button', () => {
+	const LIKED = '<!doctype html><body><button><span data-hook="like-button-with-count__like-count"><span class="FYRNvd like-button-with-count__like-count">5</span><span data-hook="like-button">Heart</span></span></button></body>';
+	withDocument( LIKED, ( document ) => {
+		markEngagementStats( { ...WIX_ENGAGEMENT_STATS, attribute: ENGAGEMENT_STATS_ATTRIBUTE, classPrefix: ENGAGEMENT_STATS_CLASS_PREFIX } );
+		expect( document.querySelector< HTMLElement >( '.FYRNvd' )!.style.display ).toBe( 'none' );
+		expect( document.querySelector< HTMLElement >( '[data-hook="like-button-with-count__like-count"]' )!.style.display ).toBe( '' );
+		expect( document.querySelector( '[data-hook="like-button"]' )!.textContent ).toBe( 'Heart' );
+	} );
+} );
+
 it( 'leaves two posts of one template identical where their counters differ', () => {
 	const capture = ( views: number ) => withDocument( HYDRATED_POST.replaceAll( '87', String( views ) ), ( document ) => {
 		markEngagementStats( { ...WIX_ENGAGEMENT_STATS, attribute: ENGAGEMENT_STATS_ATTRIBUTE, classPrefix: ENGAGEMENT_STATS_CLASS_PREFIX } );

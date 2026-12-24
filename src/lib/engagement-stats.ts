@@ -38,12 +38,17 @@ export interface EngagementStats {
 	provider: string;
 	/** The platform's per-post counter container. */
 	selector: string;
+	/**
+	 * Counts inside a control that stays, such as the number beside a like
+	 * button. They are hidden, not removed: the page's runtime owns the node.
+	 */
+	countSelector?: string;
 }
 
 /**
  * Serialized into the page. Empties every counter container and marks it,
- * keeping the element itself so the layout keeps its slot. Returns how many
- * containers were marked.
+ * keeping the element itself so the layout keeps its slot, and hides the
+ * counts of controls that stay. Returns how many containers were marked.
  */
 export function markEngagementStats( args: EngagementStats & { attribute: string; classPrefix: string } ): number {
 	let marked = 0;
@@ -54,6 +59,7 @@ export function markEngagementStats( args: EngagementStats & { attribute: string
 		element.setAttribute( args.attribute, args.provider );
 		marked++;
 	}
+	if ( args.countSelector ) for ( const count of document.querySelectorAll< HTMLElement >( args.countSelector ) ) count.style.setProperty( 'display', 'none', 'important' );
 	return marked;
 }
 

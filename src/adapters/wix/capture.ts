@@ -28,6 +28,8 @@ import { annotateWixInteractionEvidence } from './interaction-evidence.js';
 export const WIX_ENGAGEMENT_STATS = {
 	provider: 'wix',
 	selector: '[data-hook="post-stats"]',
+	// The export drops this span too: see withoutWixLikeCounts.
+	countSelector: 'span.like-button-with-count__like-count',
 };
 
 /**

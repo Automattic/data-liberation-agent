@@ -1003,9 +1003,10 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						releaseMotion = motion.release;
 						if ( capturedMotion ) steps.wait( 'motion', { reason: motion.held && motion.disagreement.length ? 'deadline' : 'quiet', ms: Date.now() - alignedFrom } );
 						// The held page cannot reopen what closes now.
-						const surfacesBefore = closedSurfaces.size;
+						// A surface closed at the measurement can have reopened since, and one
+						// the page closed itself can still be fading, so always let the fade end.
 						await closeOpenedSurfaces();
-						if ( closedSurfaces.size > surfacesBefore ) await settleTransitions( referencePage );
+						await settleTransitions( referencePage );
 						if ( closedSurfaces.size ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...[ ...closedSurfaces ].map( surface => `source surface opened after load closed as exported: ${ surface }` ) ];
 						// The mark's attributes are capture bookkeeping, not source markup.
 						if ( referencePage !== page ) await referencePage.evaluate( attribute => { for ( const node of document.querySelectorAll( `[${ attribute }]` ) ) node.removeAttribute( attribute ); }, INITIAL_SCROLL_CLASS_ATTRIBUTE );

@@ -178,6 +178,44 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 30_000 );
 
+	it( 'waits for a surface that reopened after the measurement to fade out before the screenshot', async ({ serve, newContext }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-reclosed-' ) );
+		const { origin } = await serve( ( _request, response ) => {
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			response.end( `<!doctype html><style>body{margin:0;background:#fff}#top{position:fixed;left:0;top:0;width:100px;height:100px;background:#f00;opacity:0;visibility:hidden;transition:opacity .8s,visibility .8s}#top.shown{opacity:1;visibility:visible}</style><h1 style="margin-top:200px">Page</h1><div id="top" class="top"></div>
+				<script>window.show = () => document.getElementById('top').classList.add('shown');</script>` );
+		} );
+		const url = `${ origin }/`;
+		const context = await newContext();
+		try {
+			const collector = createReferenceCollector( directory, url, [ url ], {
+				prepareCapture: async page => {
+					await page.evaluate( () => {
+						const top = document.getElementById( 'top' )!, show = ( window as unknown as { show: () => void } ).show;
+						// Opens before the measurement, and again once that closed it.
+						let closed = false;
+						new MutationObserver( () => { if ( ! closed && ! top.classList.contains( 'shown' ) ) { closed = true; show(); } } ).observe( top, { attributes: true } );
+						show();
+					} );
+					await page.waitForTimeout( 1000 );
+				},
+			} );
+			await collector.observe( await context.newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+			const receipt = join( directory, 'receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const entry = ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries[ 0 ];
+			expect( entry.readiness.ready, entry.readiness.reasons.join( ', ' ) ).toBe( true );
+			expect( entry.readiness.diagnostics ).toContain( 'source surface opened after load closed as exported: #top' );
+			const image = PNG.sync.read( readFileSync( join( directory, entry.screenshot!.path ) ) );
+			const at = ( 50 * image.width + 50 ) * 4;
+			expect( [ ...image.data.subarray( at, at + 3 ) ] ).toEqual( [ 255, 255, 255 ] );
+		} finally {
+			await context.close();
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 30_000 );
+
 	it( 'returns within the inline reference budget and closes a stalled reference context', async ({ serve, newContext }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-budget-' ) );
