@@ -887,7 +887,8 @@ const SCROLL_REACTION_MS = 500;
 export function lazyLoadScrollPose(): { x: number; y: number; innerY: number } {
   const state = (window as LazyScrollWindow).__dlaLazyScroller;
   // innerY is the offset from the scroller's own starting pose, which the sweep restores.
-  return { x: Math.round(window.scrollX), y: Math.round(window.scrollY), innerY: Math.round(state ? state.element.scrollTop - state.top : 0) };
+  // On a phone the screen can also be moved within a larger layout viewport: scrollY is 0 there.
+  return { x: Math.round(window.scrollX), y: Math.round(window.scrollY + (window.visualViewport?.offsetTop ?? 0)), innerY: Math.round(state ? state.element.scrollTop - state.top : 0) };
 }
 
 /** Whether the document has physical overflow in either viewport dimension. */
@@ -1141,8 +1142,14 @@ export async function restoreTopScrollState(page: Page | Frame): Promise<void> {
       },
     };
     window.addEventListener('scroll', last.note, { capture: true, passive: true });
-    const moved = window.scrollX !== 0 || window.scrollY !== 0 || (!!inner && inner.element.scrollTop !== inner.top) ||
+    // A phone page wider than its screen has a layout viewport larger than the
+    // screen. When the page shrinks while parked at its bottom (as the sweep's own
+    // tail does), Chromium moves the screen down within that viewport, and
+    // window.scrollTo never moves it back: only scrolling to an element does.
+    const panned = Math.round(window.visualViewport?.offsetTop ?? 0) !== 0;
+    const moved = panned || window.scrollX !== 0 || window.scrollY !== 0 || (!!inner && inner.element.scrollTop !== inner.top) ||
       performance.now() - last.at < reactionMs;
+    if (panned) document.documentElement.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'instant' });
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
     // Source libraries (e.g. MooTools) replace window.Event; use the native factory.
     const scrolled = document.createEvent('Event');

@@ -41,7 +41,7 @@ import { observeViewportEntrances, visitPendingCssEntrances } from '../viewport-
 import { validateMotionContract, verifyCandidateMotion, type MotionContract, type MotionEvidence } from './candidate-motion.js';
 import { probeDialogs } from './dialog-probe.js';
 import { collectDocumentFacts, collectPageFacts, followFragments, hashImageSources } from './page-facts.js';
-import { completeMeasurement, decidePageFacts, imageHashSources, MAX_FRAGMENT_CLICKS, observedImages, unresolvedFragments } from './measure-decisions.js';
+import { completeMeasurement, decidePageFacts, imageHashRequests, MAX_FRAGMENT_CLICKS, observedImages, unresolvedFragments } from './measure-decisions.js';
 import { openSourceObservations, type SourceObservations } from './source-observations.js';
 import { checkInternalRoute, InternalRouteChecks, type InternalRouteOutcome } from './internal-route.js';
 import { attributedPixelRegionFailures, writePixelEvidence } from './evidence.js';
@@ -460,11 +460,11 @@ export async function observePage(
 		const clickUnresolved = ! localOrigin && ! captureSession;
 		// The page reports facts; every decision over them is made here.
 		const decisions = decidePageFacts( await page.evaluate( collectPageFacts, { skipScrollProbe } ) );
-		const imageSources = imageHashSources( decisions.images );
-		const imageHashes = imageSources.length ? await page.evaluate( hashImageSources, imageSources ) : [];
+		const imageRequests = imageHashRequests( decisions.images );
+		const imageHashes = imageRequests.length ? await page.evaluate( hashImageSources, imageRequests ) : [];
 		const fragments = clickUnresolved ? unresolvedFragments( decisions.hashTargets ) : [];
 		const clicked = fragments.length ? await page.evaluate( followFragments, { fragments, maxClicks: MAX_FRAGMENT_CLICKS } ) : [];
-		const measured = completeMeasurement( decisions, { sources: imageSources, hashes: imageHashes }, clicked, await page.evaluate( collectDocumentFacts ) );
+		const measured = completeMeasurement( decisions, { sources: imageRequests.map( request => request.src ), hashes: imageHashes }, clicked, await page.evaluate( collectDocumentFacts ) );
 		// The in-page scroll and fragment probes park the document back at its
 		// pose with a bare scrollTo: no settle, and a throttled or debounced
 		// scroll handler may still hold its scrolled state (a sticky header in

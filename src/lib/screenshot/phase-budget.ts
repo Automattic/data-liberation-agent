@@ -13,12 +13,16 @@ export function createPhaseBudget( page: Page, routeDeadlineMs: number, diagnost
 	const end = Date.now() + Math.min( 90_000, ( routeDeadlineMs || 600_000 ) / 4 );
 	const spent = new Map<string, number>();
 	let expired = false;
+	let phaseEnd = 0;
 	return {
 		expired: () => expired,
+		/** Time left to the phase now running, so its driver can stop before the page is closed. */
+		remainingMs: () => Math.max( 0, phaseEnd - Date.now() ),
 		async run<T>( phase: string, drive: () => Promise<T>, partial: T, allotmentMs = ms ): Promise<T> {
 			if ( expired ) return partial;
 			const started = Date.now();
 			const remaining = Math.max( 0, Math.min( allotmentMs - ( spent.get( phase ) ?? 0 ), end - started ) );
+			phaseEnd = started + remaining;
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			const timeout = new Promise<T>( resolve => {
 				timer = setTimeout( () => {

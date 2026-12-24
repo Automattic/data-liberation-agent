@@ -1,7 +1,10 @@
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { LEARNED_GEOMETRY_ATTRIBUTE } from './fluid-baseline.js';
+import { learnAndApplyFluidGeometry } from './fluid-capture.js';
 import { markInitialDocument, projectInitialDocument, releaseCopiedInitialMarks } from './initial-document.js';
+import { capturePageHtml } from './page-serialization.js';
+import { observeRuntimeStyleWrites } from './runtime-style-writes.js';
 
 const NODE = 'data-blocks-engine-capture-initial-node';
 const transforms = ( html: string ) => [ ...html.matchAll( /<li class="slide( clone)?"[^>]*?style="transform: translateX\((-?\d+)px\)/g ) ].map( match => `${ match[1] ? 'c' : 'o' }${ match[2] }` );
@@ -46,5 +49,50 @@ describe( 'projectInitialDocument', () => {
 		await releaseCopiedInitialMarks( page );
 		const learned = await page.content();
 		expect( transforms( projectInitialDocument( initial, learned ) ) ).toEqual( [ 'o0', 'o100', 'o200', 'c300', 'c400', 'c500' ] );
+	} );
+} );
+
+// The server cannot measure, so it writes an invalid translate. The script writes
+// the real one from the slides' width, which it also styles through `insertRule`.
+const CAROUSEL = `<!doctype html><html><head><style>
+	body { margin:0 } .view { overflow:hidden } .track { display:flex; margin:0; padding:0; list-style:none; width:max-content } .slide b { display:block; width:80px }
+</style><style id="runtime"></style></head><body>
+	<div class="view"><ul class="track" style="transform:translateX(NaNpx);transition:none">
+		<li class="slide" data-index="-2"><b>C</b></li><li class="slide" data-index="-1"><b>D</b></li>
+		<li class="slide" data-index="0"><b>A</b></li><li class="slide" data-index="1"><b>B</b></li><li class="slide" data-index="2"><b>C</b></li><li class="slide" data-index="3"><b>D</b></li>
+	</ul></div>
+	<script>
+		document.querySelector( '#runtime' ).sheet.insertRule( '.slide { padding: 0 24px }' );
+		const track = document.querySelector( '.track' );
+		const place = () => {
+			const width = track.children[ 0 ].offsetWidth;
+			track.style.transform = 'translateX(' + ( ( innerWidth - width ) / 2 - 2 * width ) + 'px)';
+		};
+		place();
+		addEventListener( 'resize', place );
+	</script></body></html>`;
+
+describe( 'a script-positioned track whose served transform is invalid', () => {
+	it( 'rests on the first real slide at every captured width', { timeout: 60_000 }, async ( { newPage, serve } ) => {
+		const { origin } = await serve( ( _request, response ) => { response.setHeader( 'Content-Type', 'text/html' ); response.end( CAROUSEL ); } );
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		await page.addInitScript( observeRuntimeStyleWrites );
+		await page.goto( origin );
+		// Capture's own probes resize the page before it serializes the document.
+		await page.setViewportSize( { width: 768, height: 900 } );
+		await page.setViewportSize( { width: 1440, height: 900 } );
+		await markInitialDocument( page );
+		const initial = await capturePageHtml( page, undefined, CAROUSEL );
+		await learnAndApplyFluidGeometry( page, { widths: [ 390, 768, 1440 ], settleMs: 800 } );
+		const html = projectInitialDocument( initial, await capturePageHtml( page, undefined, CAROUSEL ) );
+
+		const copy = await newPage( { javaScriptEnabled: false } );
+		await copy.setContent( html );
+		for ( const width of [ 390, 768, 1440 ] ) {
+			await copy.setViewportSize( { width, height: 900 } );
+			const slide = ( await copy.locator( '.slide[data-index="0"]' ).boundingBox() )!;
+			expect( slide.width, `slide width at ${ width }px` ).toBe( 128 );
+			expect( Math.abs( slide.x + slide.width / 2 - width / 2 ), `centre offset at ${ width }px` ).toBeLessThanOrEqual( 1 );
+		}
 	} );
 } );

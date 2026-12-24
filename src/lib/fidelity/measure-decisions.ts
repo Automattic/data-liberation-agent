@@ -25,9 +25,14 @@ export interface ImageFact extends ImageBox {
 	decoded: boolean;
 	/** Raw srcset/data-srcset values of the image and its <picture> sources. */
 	srcsets: string[];
+	/** How the file is fitted to its content box; the box above is the part of it left by clipping frames. */
+	picture?: PictureFact;
 	/** visibility:hidden, or clipped out of the horizontal viewport. */
 	hidden: boolean;
 }
+
+/** The file's intrinsic size, the content box it is fitted to, and the computed fit. */
+export interface PictureFact { width: number; height: number; content: Box; objectFit: string; objectPosition: string }
 
 /** One outermost inline `<svg>`: drawn artwork a copy may save as an image file. */
 export interface VectorFact extends ImageBox {
@@ -96,8 +101,11 @@ export interface PageFacts {
 	tabPanels: string[];
 }
 
-/** Fetched bytes of one image: their digest and an 8x8 grayscale downscale. */
-export type ImageHashFact = { assetHash: string | null; grays: number[] | null } | null;
+/** One file to fetch and digest, with the regions of it that images paint, as fractions of its size. */
+export interface ImageHashRequest { src: string; regions: Box[] }
+
+/** Fetched bytes of one image: their digest, an 8x8 grayscale downscale, and one of each requested region. */
+export type ImageHashFact = { assetHash: string | null; grays: number[] | null; regionGrays?: number[][] } | null;
 
 export interface EntranceAnimationFact { css: boolean; documentTimeline: boolean; state: string; currentTime: number | null; infinite: boolean }
 export interface EntranceTargetFact { id: string; loss: string; animations: EntranceAnimationFact[] }
@@ -119,8 +127,12 @@ export interface MeasuredImage extends ImageBox {
 	decoded: boolean;
 	inViewport: boolean;
 	srcsets: string[];
+	/** The part of the file this image paints, as fractions of its size. */
+	region?: Box;
 	contentHash: string | null;
 	assetHash: string | null;
+	/** Perceptual hash of `region`. */
+	paintedHash?: string;
 }
 
 export interface PageDecisions {
@@ -164,14 +176,52 @@ export const MAX_FRAGMENT_CLICKS = 8;
 export function measuredImages( images: ImageFact[], innerHeight: number ): PageDecisions[ 'images' ] {
 	return images
 		.filter( ( { hidden, width, height } ) => ! hidden && width > MIN_IMAGE_SIDE && height > MIN_IMAGE_SIDE )
-		.map( ( { src, role, decoded, srcsets, ...box } ) => ( {
-			key: src,
-			role,
-			decoded,
-			inViewport: box.y + box.height > 0 && box.y < innerHeight,
-			srcsets,
-			...roundedImageBox( box ),
-		} ) );
+		.map( ( { src, role, decoded, srcsets, picture, ...box } ) => {
+			const region = picture && paintedRegion( box, picture );
+			return {
+				key: src,
+				role,
+				decoded,
+				inViewport: box.y + box.height > 0 && box.y < innerHeight,
+				srcsets,
+				...( region && { region } ),
+				...roundedImageBox( box ),
+			};
+		} );
+}
+
+/** One computed object-position component as the picture's offset in `space` spare pixels. */
+function positionOffset( value: string | undefined, space: number ): number {
+	const amount = parseFloat( value ?? '' );
+	if ( ! Number.isFinite( amount ) ) return space / 2;
+	return value!.endsWith( '%' ) ? space * amount / 100 : amount;
+}
+
+/**
+ * The part of the file that shows in `visible`, as fractions of the file's
+ * size: `object-fit: cover` and clipping frames both crop it. A site can serve
+ * a file already cropped to its box where the copy crops the original in CSS,
+ * so only this part is comparable. Null when the picture has no size or shows
+ * nothing.
+ */
+export function paintedRegion( visible: Box, { width, height, content, objectFit, objectPosition }: PictureFact ): Box | null {
+	if ( ! ( width > 0 && height > 0 && content.width > 0 && content.height > 0 ) ) return null;
+	const stretch = { x: content.width / width, y: content.height / height };
+	const contain = Math.min( stretch.x, stretch.y );
+	const uniform = objectFit === 'cover' ? Math.max( stretch.x, stretch.y )
+		: objectFit === 'contain' ? contain
+			: objectFit === 'none' ? 1
+				: objectFit === 'scale-down' ? Math.min( 1, contain ) : null;
+	const drawn = { width: width * ( uniform ?? stretch.x ), height: height * ( uniform ?? stretch.y ) };
+	const [ positionX, positionY ] = objectPosition.split( ' ' );
+	const left = content.x + positionOffset( positionX, content.width - drawn.width );
+	const top = content.y + positionOffset( positionY, content.height - drawn.height );
+	const x0 = Math.max( left, content.x, visible.x ), x1 = Math.min( left + drawn.width, content.x + content.width, visible.x + visible.width );
+	const y0 = Math.max( top, content.y, visible.y ), y1 = Math.min( top + drawn.height, content.y + content.height, visible.y + visible.height );
+	if ( x1 <= x0 || y1 <= y0 ) return null;
+	const fraction = ( value: number ) => Math.round( value * 1e4 ) / 1e4;
+	return { x: fraction( ( x0 - left ) / drawn.width ), y: fraction( ( y0 - top ) / drawn.height ),
+		width: fraction( ( x1 - x0 ) / drawn.width ), height: fraction( ( y1 - y0 ) / drawn.height ) };
 }
 
 /**
@@ -188,6 +238,20 @@ export function hashableSource( src: string ): boolean {
 export function imageHashSources( images: Array< { key: string } > ): string[] {
 	return [ ...new Set( images.map( image => image.key ).filter( hashableSource ) ) ];
 }
+
+/** Each source to fetch, with the distinct regions of it that images paint. */
+export function imageHashRequests( images: PageDecisions[ 'images' ] ): ImageHashRequest[] {
+	return imageHashSources( images ).map( src => ( { src, regions: paintedRegions( images, src ) } ) );
+}
+
+function paintedRegions( images: Array< { key: string; region?: Box } >, src: string ): Box[] {
+	const regions = new Map< string, Box >();
+	for ( const { key, region } of images ) if ( key === src && region ) regions.set( JSON.stringify( region ), region );
+	return [ ...regions.values() ];
+}
+
+/** Gray levels a region must span to name a picture; a flat one matches any other flat one. */
+const MIN_PAINTED_CONTRAST = 16;
 
 /** 8x8 mean-threshold perceptual hash over 64 grayscale samples, as 16 hex nibbles. */
 export function perceptualHash( grays: number[] ): string {
@@ -214,7 +278,13 @@ export function imageIdentity( fact: ImageHashFact | undefined ): { contentHash:
 /** Attach the fetched identity to each kept image, by source. */
 export function identifiedImages( images: PageDecisions[ 'images' ], sources: string[], hashes: ImageHashFact[] ): MeasuredImage[] {
 	const bySource = new Map( sources.map( ( source, index ) => [ source, hashes[ index ] ] ) );
-	return images.map( image => ( { ...image, ...imageIdentity( hashableSource( image.key ) ? bySource.get( image.key ) : null ) } ) );
+	return images.map( image => {
+		const fact = hashableSource( image.key ) ? bySource.get( image.key ) : null;
+		const region = JSON.stringify( image.region );
+		const grays = image.region && fact?.regionGrays?.[ paintedRegions( images, image.key ).findIndex( other => JSON.stringify( other ) === region ) ];
+		const paintedHash = grays && Math.max( ...grays ) - Math.min( ...grays ) >= MIN_PAINTED_CONTRAST ? perceptualHash( grays ) : null;
+		return { ...image, ...imageIdentity( fact ), ...( paintedHash && { paintedHash } ) };
+	} );
 }
 
 function roundedImageBox( { x, y, width, height, transparent }: ImageBox ): ImageBox {
@@ -489,7 +559,7 @@ export function completeMeasurement(
  */
 export function observedImages( images: MeasuredImage[] ): RenderedImage[] {
 	return images.map( image => {
-		const { srcsets, ...observed } = image;
+		const { srcsets, region, ...observed } = image;
 		const key = normalizeImageKey( image.key );
 		const renditions: string[] = [];
 		for ( const url of srcsets.flatMap( srcsetReferences ) ) {

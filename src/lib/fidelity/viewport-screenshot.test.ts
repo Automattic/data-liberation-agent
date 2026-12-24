@@ -44,6 +44,37 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( await layout() ).toEqual( before );
 		}
 	}, 30_000 );
+	it( 'frames the whole width of a phone page left zoomed in', async ({ newContext }) => {
+		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
+		const context = await newContext( { ...iphone, viewport: { width: 390, height: 900 } } );
+		const page = await context.newPage();
+		await page.setContent( `<meta name="viewport" content="width=320, user-scalable=yes"><style>body{margin:0;background:white}
+			main{width:300px;height:2000px;background:blue;border-right:20px solid lime}</style><main></main>` );
+		await page.evaluate( async () => {
+			const meta = document.querySelector( 'meta' )!, authored = meta.content;
+			meta.content = `${ authored }, initial-scale=${ screen.width / 320 }`;
+			await new Promise( resolve => requestAnimationFrame( () => requestAnimationFrame( resolve ) ) );
+			meta.content = authored;
+		} );
+		const zoom = () => page.evaluate( () => visualViewport!.scale );
+		expect( await zoom() ).toBeCloseTo( 402 / 320, 3 );
+		const full = PNG.sync.read( await captureFullPageScreenshot( page, [], true ) );
+		expect( full.width ).toBe( 390 );
+		expect( Math.abs( full.height - 2000 * 390 / 320 ) ).toBeLessThanOrEqual( 1 );
+		const pixel = ( x: number, y: number ) => [ ...full.data.subarray( ( y * 390 + x ) * 4, ( y * 390 + x ) * 4 + 3 ) ];
+		for ( const y of [ 10, full.height - 10 ] ) expect( [ pixel( 5, y ), pixel( 360, y ), pixel( 372, y ), pixel( 387, y ) ] ).toEqual( [ [ 0, 0, 255 ], [ 0, 0, 255 ], [ 0, 255, 0 ], [ 0, 255, 0 ] ] );
+	}, 30_000 );
+	it( 'captures a phone page too tall to raster at the phone\'s density', async ({ newContext }) => {
+		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
+		const context = await newContext( { ...iphone, viewport: { width: 768, height: 900 } } );
+		const page = await context.newPage();
+		await page.setContent( `<meta name="viewport" content="width=320"><style>body{margin:0}main{height:34960px;background:blue}footer{height:40px;background:lime}</style><main></main><footer></footer>` );
+		const full = PNG.sync.read( await captureFullPageScreenshot( page, [], true ) );
+		expect( full.width ).toBe( 768 );
+		expect( Math.abs( full.height - 35_000 * 768 / 320 ) ).toBeLessThanOrEqual( 2 );
+		const pixel = ( y: number ) => [ ...full.data.subarray( ( y * 768 + 384 ) * 4, ( y * 768 + 384 ) * 4 + 3 ) ];
+		expect( [ 10, 42_000, full.height - 110, full.height - 85, full.height - 10 ].map( pixel ) ).toEqual( [ [ 0, 0, 255 ], [ 0, 0, 255 ], [ 0, 0, 255 ], [ 0, 255, 0 ], [ 0, 255, 0 ] ] );
+	}, 60_000 );
 	it( 'keeps overflow tabs in the visitor pose during full-page capture', async ({ newContext }) => {
 		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
 		const context = await newContext( { ...iphone, viewport: { width: 390, height: 300 } } );

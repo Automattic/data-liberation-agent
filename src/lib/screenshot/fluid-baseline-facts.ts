@@ -186,11 +186,17 @@ export function installFluidBaselineProjection( state: FluidBaselineState, { att
 				role.children.length === 0 && element.textContent !== role.text ) ) ) return;
 		// Export projects learned geometry back onto the initial tree. A
 		// proven replacement must retain that correspondence as well.
-		if ( role.initialIdentity !== null ) element.setAttribute( 'data-blocks-engine-capture-initial-node', role.initialIdentity );
+		// Write a mark only when it differs. The authority projects after every
+		// observed style write, and a source that re-renders on any attribute
+		// mutation (Squarespace text shapes) answers a rewritten mark with new style
+		// writes: the two then drive each other every frame, on every element, and
+		// no wait for a quiet document ever ends.
+		const mark = ( name: string, value: string ) => { if ( element.getAttribute( name ) !== value ) element.setAttribute( name, value ); };
+		if ( role.initialIdentity !== null ) mark( 'data-blocks-engine-capture-initial-node', role.initialIdentity );
 		matched.add( element );
 		role.current = element;
 		if ( ! roles.marking || role.identity === null ) element.removeAttribute( attribute );
-		else element.setAttribute( attribute, role.identity );
+		else mark( attribute, role.identity );
 		const style = ( element as HTMLElement ).style;
 		if ( restore && style && ( ! unlearnedOnly || role.identity === null ) ) {
 			// Keep the final transform matrix for the learner's translation checks.
