@@ -124,6 +124,13 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 	try {
 		const session = await page.context().newCDPSession( page );
 		try {
+			// A phone page can be left zoomed in: Wix, for one, briefly declares an
+			// initial-scale taken from the screen, and the zoom outlives it. A page
+			// that declares none loads zoomed out to its whole width (Chromium clamps
+			// the scale to that), so return there. A declared scale is the page's own.
+			if ( mobile && await page.evaluate( () => ! [ ...document.querySelectorAll<HTMLMetaElement>( 'meta[name="viewport" i]' ) ].some( meta => /initial-scale/i.test( meta.content ) ) ) ) {
+				await session.send( 'Emulation.setPageScaleFactor', { pageScaleFactor: 0.01 } );
+			}
 			const metrics = await session.send( 'Page.getLayoutMetrics' );
 			const viewport = page.viewportSize()!;
 			const scale = viewport.width / metrics.cssVisualViewport.clientWidth;
