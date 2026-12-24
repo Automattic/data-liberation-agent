@@ -15,6 +15,17 @@ it( 'names only the source hooks to carry from a Wix interaction host, including
 	expect( $( '#ordinary, #unrelated' ).filter( `[${ attribute }]` ) ).toHaveLength( 0 );
 } );
 
+it( 'names the direction of a Wix menu\'s scroll controls whatever their captured visibility', () => {
+	const $ = load( capture.canonicalizeHtml!( `<nav><ul><li><a href="/">Home</a></li></ul><div>
+		<div id="left" data-menu-scroll-action="page" data-testid="scrollPageToTheLeft" data-hidden="true"></div>
+		<div id="right" data-menu-scroll-action="page" data-testid="scrollPageToTheRight" data-hidden="false"></div></div></nav>
+		<div id="ordinary" data-testid="scrollPageToTheRight"></div>` ), {}, false );
+	const attribute = 'data-blocks-engine-capture-scroll-direction';
+	expect( $( '#left' ).attr( attribute ) ).toBe( '-1' );
+	expect( $( '#right' ).attr( attribute ) ).toBe( '1' );
+	expect( $( '#ordinary' ).attr( attribute ) ).toBeUndefined();
+} );
+
 it( 'carries exact inline Wix motion property names from the settled markup and recorded entrance poses', () => {
 	const state = { attributes: { 'data-interact-enter': { before: null, after: 'done' }, style: { before: '--motion-left:177.14px', after: '--motion-Left:0px' } }, threshold: [ 0.15 ], rootMargin: '0px', repeat: false };
 	const html = `<div id="entrance" ${ VIEWPORT_ENTRANCE_ATTRIBUTE }='${ JSON.stringify( state ) }' style="--motion-delay:100ms; --color:red"></div><div id="ordinary" style="--motion-left:9px"></div>`;
