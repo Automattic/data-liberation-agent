@@ -73,9 +73,9 @@ describe('Wix event form navigation', () => {
   }, 120_000);
 
   it.each([
-    ['the parent event', '/event-details/late', { failed: 0, target: '/event-details/late' }],
-    ['another page', '/elsewhere', { failed: 1, target: undefined }],
-  ])('judges a navigation to %s that starts after the expiry wait ended', async (_name, destination, expected) => {
+    ['the parent event', '/event-details/late', '/event-details/late'],
+    ['another page', '/elsewhere', undefined],
+  ])('judges a navigation to %s that starts after the expiry wait ended', async (_name, destination, alias) => {
     const server = createServer((req, res) => {
       const known = ['/', '/event-details/late/form', '/event-details/late', '/elsewhere'].includes(req.url ?? '');
       res.writeHead(known ? 200 : 404, { 'Content-Type': 'text/html' });
@@ -97,9 +97,11 @@ describe('Wix event form navigation', () => {
           return undefined;
         } });
       const manifest = JSON.parse(readFileSync(join(dir, 'screenshots', 'manifest.json'), 'utf8'));
-      expect(result.failed).toBe(expected.failed);
-      expect(manifest.entries[form]?.redirectedTo).toBe(expected.target && origin + expected.target);
-      if (expected.target) expect(manifest.entries[origin + expected.target].html).toBeTruthy();
+      expect(result.failed).toBe(0);
+      expect(manifest.entries[form].redirectedTo).toBe(alias && origin + alias);
+      // An unexplained navigation is blocked and the form keeps its own page.
+      expect(Boolean(manifest.entries[form].html)).toBe(!alias);
+      expect(manifest.entries[alias ? origin + alias : form].html).toBeTruthy();
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       rmSync(dir, { recursive: true, force: true });
