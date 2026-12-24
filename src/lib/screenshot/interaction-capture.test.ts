@@ -1436,11 +1436,12 @@ it.skipIf( skipBrowserTests )( 'reports a load-more listing as unsupported witho
 	try {
 		await page.setContent( `<!doctype html><main><div role="list"><div role="listitem">One</div><div role="listitem" class="more" hidden>Two <a href="/two">Read more</a></div></div>
 		<button id="more">View more</button></main>
-		<script>window.resizes=0;addEventListener('resize',()=>window.resizes++);
+		<script>window.resizes=0;addEventListener('resize',()=>{if(innerWidth!==1440)window.resizes++;});
 		document.getElementById('more').addEventListener('click',e=>{e.preventDefault();document.querySelector('.more').hidden=false;});</script>` );
 		const report = await captureTriggeredDialogs( page, 'https://example.test/' );
 		expect( report.states.find( item => item.trigger.id === 'more' ) ).toMatchObject( { status: 'unsupported', dialog: { role: 'listitem' } } );
-		// The resting-panel sweep resizes the viewport: evidence only a replayed surface uses.
+		// The resting-panel sweep visits other widths: evidence only a replayed surface uses.
+		// A new page can report its own width late, which is not the sweep.
 		expect( await page.evaluate( () => ( window as unknown as { resizes: number } ).resizes ) ).toBe( 0 );
 	} finally {
 		await page.close();
