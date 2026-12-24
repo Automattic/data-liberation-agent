@@ -8,11 +8,14 @@ import {
 	chromeReuseMarks,
 	chromeRootIdentity,
 	chromeStyleHash,
+	chromeTriggerIdentities,
+	distrustedUnopened,
 	knownChromeVariant,
 	matchChrome,
 	MAX_LEARNED_CHROME,
 	needsChromeStyles,
 	nestedChromeMatches,
+	openedElsewhere,
 	phoneProbeRoots,
 	selectorFields,
 	replayableChromeStates,
@@ -257,6 +260,46 @@ describe( 'anchoring and reuse', () => {
 		expect( chromeReuseMarks( { evidence: full, landmarks: [ landmark( { prefixes: [ 'r', 'R', 'r' ] } ) ], used: new Set( [ 0 ] ), eligible, candidates, reused: candidates.slice( 0, reused ) } ) ).toEqual( { roots, rejected } );
 	} );
 
+	describe( 'a control that opened nothing', () => {
+		const trigger = { selector: '#t', tag: 'div', role: 'button', ariaHaspopup: '', label: 'Open menu', dataBindings: {} };
+		const at = ( path: number[] = [ 1, 0 ] ): ChromeAnchor[] => [ { root: 0, path } ];
+		const page = ( statuses: Array< CapturedDialogInteraction[ 'status' ] >, root: Partial< ChromeLandmark > = {}, own: Partial< typeof trigger > = {}, path?: number[] ): SharedChromeEvidence => ( {
+			url: 'u', landmarks: [ landmark( root ) ], unanchored: 0, states: statuses.map( status => ( { root: 0, state: dialog( '#t', { status, trigger: { ...trigger, ...own } } ), anchors: at( path ) } ) ),
+		} );
+		const distrusted = ( others: SharedChromeEvidence[], own: Partial< typeof trigger > = {}, status: CapturedDialogInteraction[ 'status' ] = 'no-dialog' ) =>
+			distrustedUnopened( dialog( '#t', { status, trigger: { ...trigger, ...own } } ), at(), [ landmark( { styles: [ 'x' ] } ) ], others );
+
+		it.each( [
+			[ 'opened in a root that only renders differently', [ page( [ 'captured' ] ) ], true ],
+			[ 'opened with an incomplete proof', [ page( [ 'observed-incomplete' ] ) ], true ],
+			[ 'opened in the same root element with other links', [ page( [ 'captured' ], { signature: 'other' } ) ], true ],
+			[ 'opened under a renamed root class', [ page( [ 'captured' ], { label: 'header.b' } ) ], true ],
+			[ 'opened on one page and not on another', [ page( [ 'no-dialog' ] ), page( [ 'captured' ] ) ], true ],
+			[ 'never opened', [ page( [ 'no-dialog' ] ), page( [ 'click-failed' ] ) ], false ],
+			[ 'twins disagree on one page', [ page( [ 'captured', 'no-dialog' ] ) ], false ],
+			[ 'another landmark', [ page( [ 'captured' ], { signature: 'other', label: 'footer' } ) ], false ],
+			[ 'another name', [ page( [ 'captured' ], {}, { label: 'Search menu' } ) ], false ],
+			[ 'another role', [ page( [ 'captured' ], {}, { role: 'combobox' } ) ], false ],
+			[ 'another tag', [ page( [ 'captured' ], {}, { tag: 'span' } ) ], false ],
+			[ 'another place in the root', [ page( [ 'captured' ], {}, {}, [ 2, 0 ] ) ], false ],
+			[ 'no other page', [], false ],
+		] )( '%s', ( _name, others, expected ) => {
+			expect( distrusted( others ) ).toBe( expected );
+		} );
+
+		it( 'leaves declared popups and opened controls to their own rules', () => {
+			expect( distrusted( [ page( [ 'captured' ] ) ], { ariaHaspopup: 'menu' } ) ).toBe( false );
+			expect( distrusted( [ page( [ 'captured' ] ) ], {}, 'captured' ) ).toBe( false );
+		} );
+
+		it( 'recognizes an unnamed control by the root signature only, and none outside chrome', () => {
+			expect( distrusted( [ page( [ 'captured' ], {}, { label: '' } ) ], { label: '' } ) ).toBe( true );
+			expect( distrusted( [ page( [ 'captured' ], { signature: 'other' }, { label: '' } ) ], { label: '' } ) ).toBe( false );
+			expect( chromeTriggerIdentities( trigger, { outside: { id: 't' } }, [ landmark() ] ) ).toEqual( [] );
+			expect( openedElsewhere( [], [ page( [ 'captured' ] ) ] ) ).toBe( false );
+		} );
+	} );
+
 	it( 'anchors a dropdown by the document nodes it names, not by its trigger-relative changes', () => {
 		const state = { trigger: { selector: '#t' }, dialog: { selector: '#p', ancestorState: { status: 'captured', trigger: [ { selector: '' }, { selector: ':scope > i' } ], ancestors: [ { selector: '#bar' } ] } } };
 		expect( selectorFields( state ).map( field => field.selector ) ).toEqual( [ '#t', '#p', '#bar' ] );
@@ -303,6 +346,12 @@ describe( 'route decisions', () => {
 		},
 	] )( 'unreusedChromeDecision: $name', ( { probe, landmarks, reason } ) => {
 		expect( unreusedChromeDecision( probe, landmarks ) ).toMatchObject( { chromeReused: false, reason } );
+	} );
+
+	it( 'names the outcomes it distrusted apart from the other rejections', () => {
+		const decision = reusedChromeDecision( { entrypoint: evidence, evidence, landmarks: 1, matched: 1, states: 0, nestedMatches: 0, reused: 1, rejected: 1, distrusted: 1 } );
+		expect( decision ).toMatchObject( { rejectedStates: 1, reusedOutcomes: 1 } );
+		expect( decision.reason ).toMatch( /; 1 outcomes reused, 1 probed in place because they opened nothing there but open on another page$/ );
 	} );
 
 	it( 'describes reuse from learned evidence with its rejections', () => {

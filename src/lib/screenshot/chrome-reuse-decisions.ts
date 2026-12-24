@@ -146,7 +146,7 @@ export interface SharedChromeRouteDecision {
 	reusedOutcomes?: number;
 	/** Nested landmarks reused when their enclosing landmark did not match. */
 	nestedMatches?: number;
-	/** Entrypoint states whose rebased selectors named other nodes here; probed in place. */
+	/** Entrypoint states whose rebased selectors named other nodes here, or that opened nothing though the control works elsewhere; probed in place. */
 	rejectedStates?: number;
 	/** The route whose learned chrome evidence was reused, when not the entrypoint's. */
 	learnedFrom?: string;
@@ -578,6 +578,47 @@ export function verifiedChromeCandidates< T extends ChromeReuseCandidate >( cand
 }
 
 /**
+ * The names under which a control inside a chrome root is recognized on
+ * another page, where that root may render or link slightly differently. Both
+ * hold its path inside the root, its tag, role and accessible name, plus
+ * either the root's signature (same structure, ids and text) or the root's own
+ * tag, role and class. An unnamed control (an icon) is recognized by signature
+ * only. A control outside chrome has none.
+ */
+export function chromeTriggerIdentities( trigger: Pick< CapturedDialogInteraction[ 'trigger' ], 'tag' | 'role' | 'label' >, anchor: ChromeAnchor | undefined, landmarks: readonly ChromeLandmark[] ): string[] {
+	if ( ! anchor || typeof anchor !== 'object' || ! ( 'root' in anchor ) ) return [];
+	const root = landmarks[ anchor.root ]!;
+	const own = [ anchor.path, trigger.tag, trigger.role ?? '', trigger.label ?? '' ];
+	return [ [ 'signature', root.signature ], ...( trigger.label ? [ [ 'root', root.label ] ] : [] ) ].map( name => JSON.stringify( [ ...name, ...own ] ) );
+}
+
+/** The identities of an anchored state's own trigger. */
+function stateTriggerIdentities( state: CapturedDialogInteraction, anchors: readonly ChromeAnchor[], landmarks: readonly ChromeLandmark[] ): string[] {
+	return chromeTriggerIdentities( state.trigger, anchors[ selectorFields( state ).findIndex( field => field.path === 'trigger.selector' ) ], landmarks );
+}
+
+/**
+ * Whether one of these pages recorded the same control opening a menu or
+ * dialog. A page where controls sharing the identity disagree proves nothing.
+ */
+export function openedElsewhere( identities: readonly string[], sources: readonly SharedChromeEvidence[] ): boolean {
+	return identities.length > 0 && sources.some( source => {
+		const same = source.states.filter( item => ( item.state.kind ?? 'dialog' ) === 'dialog' && stateTriggerIdentities( item.state, item.anchors, source.landmarks ).some( name => identities.includes( name ) ) );
+		return same.length > 0 && same.every( item => item.state.status === 'captured' || item.state.status === 'observed-incomplete' );
+	} );
+}
+
+/**
+ * Whether a recorded `no-dialog` is that page's failure and not the control's
+ * normal behavior: the same control opened on another page. A control that
+ * declares a popup has its own rule (`declaresPopup`).
+ */
+export function distrustedUnopened( state: CapturedDialogInteraction, anchors: readonly ChromeAnchor[], landmarks: readonly ChromeLandmark[], others: readonly SharedChromeEvidence[] ): boolean {
+	return ( state.kind ?? 'dialog' ) === 'dialog' && state.status === 'no-dialog' && ! declaresPopup( state.trigger ) &&
+		openedElsewhere( stateTriggerIdentities( state, anchors, landmarks ), others );
+}
+
+/**
  * Which route controls the probe may skip. Complete entrypoint evidence marks
  * every matched root; incomplete evidence (learned, unanchored states, or a
  * rejected candidate) cannot authorize skipping unrecorded controls, so only
@@ -640,17 +681,18 @@ export function unreusedChromeDecision( probe: SharedChromeProbe, landmarks?: re
 }
 
 /** The decision of a route that reuses matched chrome. */
-export function reusedChromeDecision( args: { entrypoint: SharedChromeEvidence; evidence: SharedChromeEvidence; landmarks: number; matched: number; states: number; nestedMatches: number; reused: number; rejected: number } ): SharedChromeRouteDecision {
-	const { entrypoint, evidence, landmarks, matched, states, nestedMatches, reused, rejected } = args;
+export function reusedChromeDecision( args: { entrypoint: SharedChromeEvidence; evidence: SharedChromeEvidence; landmarks: number; matched: number; states: number; nestedMatches: number; reused: number; rejected: number; distrusted?: number } ): SharedChromeRouteDecision {
+	const { entrypoint, evidence, landmarks, matched, states, nestedMatches, reused, distrusted = 0 } = args;
+	const rejected = args.rejected - distrusted;
 	const source = evidence === entrypoint ? 'the entrypoint' : `the chrome learned on ${ evidence.url }`;
 	return {
 		chromeReused: true,
-		reason: `${ matched } of ${ landmarks } chrome landmarks match ${ source }; ${ states } ${ evidence === entrypoint ? 'entrypoint' : 'learned' } states reused; ${ nestedMatches } nested landmarks matched; ${ reused } outcomes reused${ rejected ? `, ${ rejected } probed in place because their selectors name other nodes here or their current-route marking cannot be moved` : '' }`,
+		reason: `${ matched } of ${ landmarks } chrome landmarks match ${ source }; ${ states } ${ evidence === entrypoint ? 'entrypoint' : 'learned' } states reused; ${ nestedMatches } nested landmarks matched; ${ reused } outcomes reused${ rejected ? `, ${ rejected } probed in place because their selectors name other nodes here or their current-route marking cannot be moved` : '' }${ distrusted ? `, ${ distrusted } probed in place because they opened nothing there but open on another page` : '' }`,
 		landmarks: { route: landmarks, entrypoint: entrypoint.landmarks.length, matched },
 		reusedStates: states,
 		reusedOutcomes: reused,
 		nestedMatches,
-		...( rejected ? { rejectedStates: rejected } : {} ),
+		...( args.rejected ? { rejectedStates: args.rejected } : {} ),
 		...( evidence === entrypoint ? {} : { learnedFrom: evidence.url } ),
 	};
 }

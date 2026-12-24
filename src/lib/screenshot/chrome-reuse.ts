@@ -9,6 +9,13 @@
  * every one names the corresponding node, recorded with `reusedFrom`, and their
  * triggers are not clicked. Unmatched chrome is probed in place.
  *
+ * A control that opened nothing is reused as such, so a dead button is not
+ * clicked on every route. The exception is a control that opened a menu or
+ * dialog on another page of the profile (`openedElsewhere`): its `no-dialog` is
+ * one page's failure, so it is neither taught nor reused, and the page that saw
+ * it activates the control once more. Pages captured before the first one that
+ * opened it keep the outcome they recorded.
+ *
  * Reflow-only phone-only states join the desktop evidence, so every matching
  * route keeps its phone menu. A reflow-only route whose chrome matches no
  * entrypoint landmark (an interior template whose links differ) has no such
@@ -57,7 +64,10 @@ import {
 	MAX_LEARNED_CHROME,
 	needsChromeStyles,
 	nestedChromeMatches,
+	chromeTriggerIdentities,
 	declaresPopup,
+	distrustedUnopened,
+	openedElsewhere,
 	phoneProbeRoots,
 	replayableChromeStates,
 	replayedChromeStates,
@@ -239,7 +249,15 @@ export interface ChromeReuse {
 	 * routes (`learnSharedChrome`).
 	 */
 	learn?: ChromeLandmark[];
+	/** This route's chrome as matched; `chromeOpensElsewhere` places its controls in it. */
+	landmarks?: readonly ChromeLandmark[];
 }
+
+/** Answers whether a control of a route's chrome opened on another page. */
+export type ChromeOpensElsewhere = ( trigger: CapturedDialogInteraction[ 'trigger' ] ) => Promise< boolean >;
+
+/** Every page's chrome evidence recorded so far in this profile. */
+const chromeSources = ( probe: SharedChromeProbe ): SharedChromeEvidence[] => [ ...( probe.evidence ? [ probe.evidence ] : [] ), ...( probe.learned ?? [] ) ];
 
 /** Reused panels gain the baseline rules this route lacks (see `withMissingChromeRules`). */
 async function withRouteMissingRules< T extends CapturedDialogInteraction >( page: Page, states: T[] ): Promise< T[] > {
@@ -290,22 +308,39 @@ export async function reuseSharedChrome( page: Page, probe: SharedChromeProbe, {
 	// later routes (see `learnSharedChrome`).
 	const learn = shouldLearnChrome( learning, unmatchedRoots, probe.learned?.length ?? 0 ) ? await readChromeLandmarks( page, false, builderRoots ) : undefined;
 	const nestedMatches = nestedChromeMatches( landmarks, used );
-	if ( ! matched.size ) return { unmatchedRoots, phoneRoots: unmatchedRoots, ...( learn ? { learn } : {} ), decision: unreusedChromeDecision( probe, landmarks ), states: [] };
+	if ( ! matched.size ) return { unmatchedRoots, phoneRoots: unmatchedRoots, landmarks, ...( learn ? { learn } : {} ), decision: unreusedChromeDecision( probe, landmarks ), states: [] };
 	const eligible = chromeReuseCandidates( evidence, landmarks, matched, page.url() );
 	const candidates = eligible.filter( ( candidate ): candidate is NonNullable< typeof candidate > => candidate !== undefined );
 	const resolved = await anchorSelectors( page, landmarks, candidates.map( candidate => selectorFields( candidate.state ).map( field => field.selector ) ) );
-	const reused = verifiedChromeCandidates( candidates, resolved );
+	const verified = verifiedChromeCandidates( candidates, resolved );
+	const others = sources.filter( source => source !== evidence );
+	const reused = verified.filter( candidate => ! distrustedUnopened( candidate.state, candidate.expected, landmarks, others ) );
 	await page.evaluate( markReusedChrome, { ...chromeReuseMarks( { evidence, landmarks, used, eligible: eligible.length, candidates, reused } ), attribute: CHROME_REUSED_ATTRIBUTE } );
 	const rejected = eligible.length - reused.length;
 	const phoneRoots = phoneProbeRoots( { evidence, landmarks, used, unmatchedRoots, rejected } );
 	const states = await withRouteMissingRules( page, replayedChromeStates( reused, evidence.url ) );
 	return {
-		decision: reusedChromeDecision( { entrypoint, evidence, landmarks: landmarks.length, matched: matched.size, states: states.length, nestedMatches, reused: reused.length, rejected } ),
+		decision: reusedChromeDecision( { entrypoint, evidence, landmarks: landmarks.length, matched: matched.size, states: states.length, nestedMatches, reused: reused.length, rejected, distrusted: verified.length - reused.length } ),
 		states,
+		landmarks,
 		...( matched.size ? { skip: `[${ CHROME_REUSED_ATTRIBUTE }]` } : {} ),
 		...( unmatchedRoots.length ? { unmatchedRoots } : {} ),
 		...( phoneRoots.length ? { phoneRoots } : {} ),
 		...( learn ? { learn } : {} ),
+	};
+}
+
+/**
+ * The check that earns a control of this route's chrome a second activation
+ * when it opened nothing here (`openedElsewhere`). The evidence is read when
+ * asked: another route may have opened the control meanwhile.
+ */
+export function chromeOpensElsewhere( page: Page, probe: SharedChromeProbe | undefined, chrome: ChromeReuse | undefined ): ChromeOpensElsewhere | undefined {
+	const landmarks = chrome?.landmarks;
+	if ( ! probe || ! landmarks ) return undefined;
+	return async trigger => {
+		const [ anchors ] = await anchorSelectors( page, landmarks, [ [ trigger.selector ] ] );
+		return openedElsewhere( chromeTriggerIdentities( trigger, anchors![ 0 ], landmarks ), chromeSources( probe ) );
 	};
 }
 
@@ -315,8 +350,9 @@ export async function reuseSharedChrome( page: Page, probe: SharedChromeProbe, {
  * read before any probe (`ChromeReuse.learn`); `states` are the route's
  * completed dialog probe results, including any it reused. Only outcomes a
  * later route can replay are kept: dialog states whose trigger is inside a
- * chrome root, and neither a failed click nor a declared popup that did not
- * open: another route may well open it. A later route reuses each recorded
+ * chrome root, and neither a failed click, nor a declared popup that did not
+ * open (another route may well open it), nor any control that did not open here
+ * but did on another page. A later route reuses each recorded
  * trigger, and still probes every other control. Nothing is learned when the
  * route's chrome already matches a learned variant.
  */
@@ -328,6 +364,7 @@ export async function learnSharedChrome( page: Page, probe: SharedChromeProbe, u
 	// One route's failure to open a declared popup is not taught to the others.
 	const teachable = replayableChromeStates( states ).filter( state => state.status !== 'no-dialog' || ! declaresPopup( state.trigger ) );
 	const anchored = await anchorChromeStates( page, landmarks, teachable );
+	anchored.states = anchored.states.filter( item => ! distrustedUnopened( item.state, item.anchors, landmarks, chromeSources( probe ) ) );
 	if ( ! anchored.states.length ) return undefined;
 	// Another route of this variant may have finished first.
 	if ( learned.length >= MAX_LEARNED_CHROME || learned.some( known ) ) return undefined;
@@ -352,12 +389,12 @@ export const SHARED_CHROME_PROBE_MS = 120_000;
  * recorded, and the replayable ones' triggers are marked reused, so the
  * route's dialog probe does not click them again.
  */
-export async function probeUnmatchedChrome( page: Page, url: string, chrome: ChromeReuse, states: CapturedDialogInteraction[] ): Promise< ChromeReuse > {
+export async function probeUnmatchedChrome( page: Page, url: string, chrome: ChromeReuse, states: CapturedDialogInteraction[], opensElsewhere?: ChromeOpensElsewhere ): Promise< ChromeReuse > {
 	const roots = chrome.unmatchedRoots ?? [];
 	if ( ! roots.length ) return chrome;
 	await page.evaluate( markReusedChrome, { roots, rejected: [], attribute: CHROME_ROOT_ATTRIBUTE } );
 	try {
-		await captureTriggeredDialogs( page, url, { launcherSkip: OUTSIDE_CHROME, skip: chrome.skip, navigationSkip: '*', states, retryUnopened: true } );
+		await captureTriggeredDialogs( page, url, { launcherSkip: OUTSIDE_CHROME, skip: chrome.skip, navigationSkip: '*', states, retryUnopened: true, opensElsewhere } );
 	} finally {
 		await page.evaluate( clearChromeAttributes, [ CHROME_ROOT_ATTRIBUTE ] ).catch( orElse( undefined ) );
 	}

@@ -2,7 +2,7 @@ import type { Page } from 'playwright';
 import { isIntegrityError } from '../failure-class.js';
 import { choiceGroupInteractionLosses } from '../static-dialogs.js';
 import { SkipSet, type CaptureStep } from './capture-steps.js';
-import { clearChromeMarks, learnSharedChrome, probeUnmatchedChrome, reuseSharedChrome, SHARED_CHROME_PROBE_MS, withoutChromeMarks, type ChromeReuse, type ChromeLandmark, type SharedChromeProbe } from './chrome-reuse.js';
+import { chromeOpensElsewhere, clearChromeMarks, learnSharedChrome, probeUnmatchedChrome, reuseSharedChrome, SHARED_CHROME_PROBE_MS, withoutChromeMarks, type ChromeReuse, type ChromeLandmark, type SharedChromeProbe } from './chrome-reuse.js';
 import { captureCollections } from './collection-capture.js';
 import { COMPONENT_EXPLORATION_MS, exploreComponents, popupComponents, type ComponentBaseline, type CapturedComponent } from './component-states.js';
 import { probePhoneOnlyChrome } from './device-mode-probe.js';
@@ -118,7 +118,7 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 	// own controls exhaust their budget still records it.
 	step( { id: 'chrome-dialogs', bound: { probeBudgetMs: SHARED_CHROME_PROBE_MS }, guard: 'read-only', when: c => Boolean( c.state.chrome?.unmatchedRoots?.length ), run: async c => {
 		await withReadOnlyProbes( c.page, () => dismissOverlays( c.page ) );
-		c.state.chrome = await probeUnmatchedChrome( c.page, c.url, c.state.chrome!, c.state.chromeStates );
+		c.state.chrome = await probeUnmatchedChrome( c.page, c.url, c.state.chrome!, c.state.chromeStates, chromeOpensElsewhere( c.page, c.sharedChrome, c.state.chrome ) );
 		c.state.chromeProbed.chrome = true;
 		if ( c.sharedChrome && c.state.chrome.learn && ! phoneOnlyChrome( c ) ) {
 			await learnSharedChrome( c.page, c.sharedChrome, c.page.url(), c.state.chrome.learn, c.state.chrome.states );
@@ -176,10 +176,10 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		const skip = c.state.skip.selector();
 		// Reused chrome stays marked while this route probes: a panel holding it
 		// (a phone drawer around the matched nav) must not record the marks.
-		const states = c.state.dialogStates;
+		const states = c.state.dialogStates, opensElsewhere = chromeOpensElsewhere( c.page, c.sharedChrome, c.state.chrome );
 		c.state.interactions = withoutChromeMarks( skip
-			? await captureTriggeredDialogs( c.page, c.url, { skip, navigationSkip: SkipSet.of( c.state.excluded.skip, c.componentBaseline.skip ).selector() ?? '', states } )
-			: await captureTriggeredDialogs( c.page, c.url, { states } ) );
+			? await captureTriggeredDialogs( c.page, c.url, { skip, navigationSkip: SkipSet.of( c.state.excluded.skip, c.componentBaseline.skip ).selector() ?? '', states, opensElsewhere } )
+			: await captureTriggeredDialogs( c.page, c.url, { states, opensElsewhere } ) );
 		if ( c.state.chrome?.states.length ) c.state.interactions.states.push( ...c.state.chrome.states );
 		c.state.chromeProbed.dialogs = true;
 	}, partial: c => {
@@ -189,7 +189,7 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 	} } ),
 	// Like `chrome-dialogs`, this is shared chrome and has the one-time allotment.
 	step( { id: 'shared-chrome', bound: { probeBudgetMs: SHARED_CHROME_PROBE_MS }, guard: 'read-only', when: phoneOnlyChrome, run: async c => {
-		const states = await probePhoneOnlyChrome( c.page, c.url, c.state.chrome!.phoneRoots!, c.reflowPhoneViewport! );
+		const states = await probePhoneOnlyChrome( c.page, c.url, c.state.chrome!.phoneRoots!, c.reflowPhoneViewport!, chromeOpensElsewhere( c.page, c.sharedChrome, c.state.chrome ) );
 		c.state.interactions?.states.push( ...states );
 		c.state.chromeProbed.phoneOnly = true;
 	} } ),

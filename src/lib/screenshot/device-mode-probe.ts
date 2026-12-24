@@ -11,8 +11,8 @@ import { captureTriggeredDialogs, type CapturedDialogInteraction, type Interacti
 import { type ProfileDiagnostic } from './manifest-queue.js';
 import { waitForStable, dismissOverlays, withEvaluateTimeout, restoreTopScrollState, settleDocument, observePageTraffic } from './page-helpers.js';
 import { type ScreenshotOpts } from './types.js';
-import { carrySelectors, recordedSelectors, withCarriedSelectors, inlineRuntimeHash, externalScriptSources, observeSwitchWidth, RouteDeviceEvidence, retryRouteDeviceCheck, compareBodyClasses, compareServerHtml, compareStructure, decideRouteMode, decideSiteMode, replayableRequestHeaders, resampleSiteServerHtml, renderedBodyClasses, renderedElementPaths, renderedElementStructure, SERVER_HTML_IGNORED, shortScroll, STRUCTURE_IGNORED, stylesheetSwitchBoundaries, type ObservedSwitch, visibleControlPaths, desktopDocumentFrom, type DeviceModeDecision, type DeviceModeRequest, type RouteDeviceDecision, switchProbeIdentity, type SwitchRendering } from './device-mode.js';
-import { CHROME_ROOT_ATTRIBUTE, CHROME_REUSED_ATTRIBUTE, OUTSIDE_CHROME, type SharedChromeProbe } from './chrome-reuse.js';
+import { carrySelectors, recordedSelectors, withCarriedSelectors, inlineRuntimeHash, externalScriptSources, observeSwitchWidth, RouteDeviceEvidence, retryRouteDeviceCheck, compareBodyClasses, compareServerHtml, compareStructure, decideRouteMode, decideSiteMode, replayableRequestHeaders, resampleSiteServerHtml, renderedBodyClasses, renderedElementPaths, renderedElementStructure, SERVER_HTML_IGNORED, shortScroll, STRUCTURE_IGNORED, stylesheetSwitchBoundaries, type ObservedSwitch, visibleControlPaths, type DeviceModeDecision, type DeviceModeRequest, type RouteDeviceDecision, switchProbeIdentity, type SwitchRendering, desktopDocumentFrom } from './device-mode.js';
+import { CHROME_ROOT_ATTRIBUTE, CHROME_REUSED_ATTRIBUTE, OUTSIDE_CHROME, type ChromeOpensElsewhere, type SharedChromeProbe } from './chrome-reuse.js';
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright';
 import { installReadOnlyProbeGuard, withReadOnlyProbes, lockMainFrameNavigation } from './probe-guards.js';
 import { canonicalizeInteractionReport } from './canonicalize-interaction-report.js';
@@ -39,7 +39,8 @@ export async function probePhoneOnlyChrome(
 	page: Page,
 	url: string,
 	roots: readonly string[],
-	phone: { width: number; height: number }
+	phone: { width: number; height: number },
+	opensElsewhere?: ChromeOpensElsewhere
 ): Promise< CapturedDialogInteraction[] > {
 	await ensurePageHelpers(page);
 	const marks = [ CHROME_ROOT_ATTRIBUTE, DESKTOP_CONTROL_ATTRIBUTE ];
@@ -75,7 +76,7 @@ export async function probePhoneOnlyChrome(
 		await page.setViewportSize( phone );
 		await settle();
 		await restoreTopScrollState( page );
-		const report = await captureTriggeredDialogs( page, url, { launcherSkip: OUTSIDE_CHROME, skip: `[${ DESKTOP_CONTROL_ATTRIBUTE }],[${ CHROME_REUSED_ATTRIBUTE }]`, retryUnopened: true } );
+		const report = await captureTriggeredDialogs( page, url, { launcherSkip: OUTSIDE_CHROME, skip: `[${ DESKTOP_CONTROL_ATTRIBUTE }],[${ CHROME_REUSED_ATTRIBUTE }]`, retryUnopened: true, opensElsewhere } );
 		const marker = new RegExp( `\\s(?:${ marks.join( '|' ) })(?:="")?`, 'g' );
 		return canonicalizeInteractionReport( report, html => html.replace( marker, '' ) ).states;
 	} finally {
