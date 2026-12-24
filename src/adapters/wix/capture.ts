@@ -833,6 +833,27 @@ export function withoutWixLikeCounts( html: string ): string {
 }
 
 /**
+ * Wix takes the controls of an off-screen slide out of the tab order and keeps
+ * their own `tabindex` in `data-restore-tabindex` ("null" when they had none)
+ * until the slide returns. Which slide rests on screen is live-session state,
+ * and a copy has no script to put the value back, so every control rests with
+ * its own.
+ */
+const START_TAG = /<[a-z][\w-]*(?:\s+[^\s"'<>=]+(?:="[^"]*")?)+\s*\/?>/gi;
+
+export function withRestoredTabindex( html: string ): string {
+	if ( ! html.includes( 'data-restore-tabindex' ) ) return html;
+	return html.replace( START_TAG, ( tag ) => {
+		const own = /\sdata-restore-tabindex="([^"]*)"/i.exec( tag )?.[ 1 ];
+		if ( own === undefined ) return tag;
+		const rest = tag.replace( /\sdata-restore-tabindex="[^"]*"/i, '' );
+		return /^-?\d+$/.test( own )
+			? rest.replace( /(\stabindex=")[^"]*"/i, `$1${ own }"` )
+			: rest.replace( /\stabindex="[^"]*"/i, '' );
+	} );
+}
+
+/**
  * Install a ported gallery slideshow in its Wix component host (in-page).
  * The host may itself be the `<wix-iframe>` platform wrapper; it is then
  * replaced by a plain element keeping its id/class, so the component's sizing
@@ -889,7 +910,7 @@ export const capture: LiberationHooks = {
   resolveClientRedirect: resolveEventFormRedirect,
   rewriteDerivedMedia: rewriteWixDerivedMedia,
   canonicalizeHtml: ( html, document ) => {
-		const cleaned = withoutWixLikeCounts( withoutWixMenuA11yIndication( html ) );
+		const cleaned = withRestoredTabindex( withoutWixLikeCounts( withoutWixMenuA11yIndication( html ) ) );
 		// Background crops become the original's whole frame (see image-geometry.ts).
 		const restored = frameWixFillRenditions( restoreWixBlurredImageSources( preserveWixCollections( cleaned ) ) );
 		return annotateWixInteractionEvidence( canonicalizeWixCapturedHtml( restored, document ) );
