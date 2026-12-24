@@ -935,6 +935,11 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						const isUnanswered = ( image: { requests: string[] } ) => image.requests.some( request => unansweredImages.has( request ) );
 						const streaming = ( images: { url: string; requests: string[] }[] ) => images.some( image => image.url ) && images.every( image => ! image.url || isStreaming( image ) );
 						let unsettled = await unsettledImages();
+						// A lazy image mounted since the last wait has not been requested yet.
+						if ( unsettled.length ) {
+							await timedWait( 'swapped-images', SWAPPED_IMAGES_TIMEOUT_MS, waitForImages( referencePage, SWAPPED_IMAGES_TIMEOUT_MS ) );
+							unsettled = await unsettledImages();
+						}
 						while ( unsettled.length && Date.now() < mediaStart + ( streaming( unsettled ) ? MEDIA_STREAM_TIMEOUT_MS : MEDIA_READY_TIMEOUT_MS ) ) {
 							await referencePage.waitForTimeout( 250 );
 							unsettled = await unsettledImages();
