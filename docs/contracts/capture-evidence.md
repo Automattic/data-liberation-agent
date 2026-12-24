@@ -59,6 +59,7 @@ They share the namespace anyway, so no capture name falls outside it.
 ## Runtime classes, interaction hosts and media originals
 
 - `runtime-state-classes` is a non-empty, space-separated list of case-sensitive HTML class tokens added between the initial and settled poses of the same element. It is chrome identity evidence, not an instruction to remove classes from rendered markup.
+- `scroll-direction` marks a control that scrolls its menu sideways: `-1` left, `1` right. It says nothing about whether the control shows, which depends on the live scroll position.
 - `interaction-host` marks a host whose descendants are driven by a scripted interaction runtime. Its value lists the host's source `data-*` attribute names to carry if the host folds, separated by spaces, or is empty if none need carrying.
 - `viewport-entrance` can include `customProperties`, an array of exact, case-sensitive CSS custom property names (including `--`) required by the entrance. Values stay in the inline style or recorded style poses.
 - `self-playing` on a `<video>` without an `autoplay` attribute records that the page was playing it, or had played it to its end, at the baseline capture, before interaction probes. Its value is JSON `{"muted": boolean, "loop": boolean}`, the live state at that moment. It is evidence, not an instruction to autoplay. A video with an authored `autoplay` does not carry it, and absence does not prove a video never plays by itself.

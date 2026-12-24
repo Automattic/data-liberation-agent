@@ -91,7 +91,7 @@ export const CAPTURE_EVIDENCE_NAMES = {
 		'glyph-color': 'a', 'glyph-pending': 'a', 'glyph-probe': 'a', 'glyph-probe-candidate': 'a', 'glyph-probe-style': 'a',
 		'native-control-state': 'a', 'native-control-runtime': 'a', 'native-effects': 'a', 'native-node': 'a', 'native-profile': 'a',
 		'native-losses': 'a', 'native-runtime-loss': 'a', 'native-view-timeline-runtime': 'a', 'runtime-emoji': 'a',
-		'runtime-state-classes': 'a', 'interaction-host': 'a', 'original-src': 'a', 'fallback-src': 'a',
+		'runtime-state-classes': 'a', 'interaction-host': 'a', 'scroll-direction': 'a', 'original-src': 'a', 'fallback-src': 'a',
 		/** Video seen playing before any interaction with no `autoplay` attribute: JSON `{muted, loop}`. */
 		'self-playing': 'a',
 		'viewport-entrance': 'a', 'viewport-entrances': 'a', 'viewport-entrance-loss': 'a', 'source-canvas': 'a',
