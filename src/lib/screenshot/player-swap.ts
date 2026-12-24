@@ -5,7 +5,9 @@
  * delayed swap can fall on either side of that moment: one document ships the
  * video, the other only its still. `observePlayerSwaps` (an init script)
  * records the swap itself: one DOM update that removes an image and adds a
- * video under the same parent. The still stays as the video's poster unless the
+ * video under the same parent. A framework re-rendering a whole section also
+ * removes images and adds videos: a section that already held a video, or an
+ * image that comes back with the new nodes, is not a swap. The still stays as the video's poster unless the
  * video names its own. A pass then reports the swaps its document
  * already holds and those the live page made after the document was taken. Only
  * a route where a swap was seen pays anything: route-capture.ts takes the
@@ -59,23 +61,22 @@ export function observePlayerSwaps(): void {
 	if ( key in window ) return;
 	const swaps: ObservedSwap[] = [];
 	Object.defineProperty( window, key, { value: swaps } );
-	const within = ( nodes: Iterable<Node>, tag: 'img' | 'video' ): Element | undefined => {
-		for ( const node of nodes ) {
-			if ( ! ( node instanceof Element ) ) continue;
-			const found = node.matches( tag ) ? node : node.querySelector( tag );
-			if ( found ) return found;
-		}
-		return undefined;
-	};
+	const within = ( nodes: Iterable<Node>, tag: 'img' | 'video' ): Element[] => [ ...nodes ].flatMap( node =>
+		! ( node instanceof Element ) ? [] : node.matches( tag ) ? [ node ] : [ ...node.querySelectorAll( tag ) ] );
 	const videos = document.getElementsByTagName( 'video' );
 	new MutationObserver( records => {
 		if ( ! videos.length ) return;
 		for ( const target of new Set( records.map( record => record.target ) ) ) {
 			const own = records.filter( record => record.target === target );
-			const video = within( own.flatMap( record => [ ...record.addedNodes ] ), 'video' );
-			const still = video && within( own.flatMap( record => [ ...record.removedNodes ] ), 'img' );
+			const added = own.flatMap( record => [ ...record.addedNodes ] );
+			const [ video ] = within( added, 'video' );
+			if ( ! video ) continue;
+			const removed = own.flatMap( record => [ ...record.removedNodes ] );
+			if ( within( removed, 'video' ).length ) continue;
+			const kept = new Set( within( added, 'img' ).map( image => image.getAttribute( 'src' ) ) );
 			// A node moved within the page appears on both sides; it was not swapped.
-			if ( ! still || still.isConnected ) continue;
+			const still = within( removed, 'img' ).find( image => ! image.isConnected && ! kept.has( image.getAttribute( 'src' ) ) );
+			if ( ! still ) continue;
 			const swap = { still: still as HTMLImageElement, video: video as HTMLVideoElement };
 			swaps.push( swap );
 			// Set here, not before serialization: a swap can land in between.

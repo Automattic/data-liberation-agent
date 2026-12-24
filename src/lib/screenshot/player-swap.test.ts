@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { load } from 'cheerio';
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
+import { observePlayerSwaps } from './player-swap.js';
 import { captureScreenshots } from './screenshotter.js';
 
 // `swaps` is when each device's page swaps the still for the video: at load,
@@ -78,3 +79,22 @@ it( 'holds one player state in both device documents of a route, or reports the 
 		rmSync( outputDir, { recursive: true, force: true } );
 	}
 }, 180_000 );
+
+it( 'does not read a re-rendered section as a still swapped for its video', async ( { newPage } ) => {
+	const page = await newPage();
+	await page.addInitScript( observePlayerSwaps );
+	await page.route( 'http://swap.test/**', route => route.fulfill( { contentType: 'text/html', body: '<main></main>' } ) );
+	const logo = '<img src="/logo.png" alt="Logo">';
+	const poster = async ( before: string, after: string ) => {
+		await page.goto( 'http://swap.test/' );
+		await page.evaluate( html => { document.querySelector( 'main' )!.innerHTML = html; }, `<div>${ before }</div>` );
+		await page.evaluate( html => { document.querySelector( 'main' )!.innerHTML = html; }, `<div>${ after }</div>` );
+		return page.evaluate( () => ( { poster: document.querySelector( 'video' )!.getAttribute( 'poster' ), swaps: ( window as unknown as Record<symbol, unknown[]> )[ Symbol.for( 'data-liberation.player-swaps' ) ]!.length } ) );
+	};
+	// The section already held its video, whatever happened to its images.
+	expect( await poster( `${ logo }<video></video>`, '<img src="/logo-2x.png" alt="Logo"><video></video>' ) ).toEqual( { poster: null, swaps: 0 } );
+	// The video is new and every image came back.
+	expect( await poster( logo, `${ logo }<video></video>` ) ).toEqual( { poster: null, swaps: 0 } );
+	// The still that did not come back is the one the video replaced.
+	expect( await poster( `${ logo }<img src="/still.jpg" alt="">`, `${ logo }<video></video>` ) ).toEqual( { poster: 'http://swap.test/still.jpg', swaps: 1 } );
+}, 30_000 );
