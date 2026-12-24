@@ -876,7 +876,12 @@ const SCROLL_POSE_GENERATION = '__dlaScrollPoseGeneration';
 
 type LazyScrollWindow = Window & {
   __dlaLazyScroller?: { element: HTMLElement; top: number };
+  /** When the document or its inner scroller last scrolled; watched from the first restore on. */
+  __dlaLastScroll?: { at: number; note: (event: Event) => void };
 };
+
+/** A delayed scroll handler reacts within this long of the last scroll. */
+const SCROLL_REACTION_MS = 500;
 
 /** Include the swept inner container when proving the observation's top pose. */
 export function lazyLoadScrollPose(): { x: number; y: number; innerY: number } {
@@ -1119,31 +1124,47 @@ export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = 
 export async function restoreTopScrollState(page: Page | Frame): Promise<void> {
   // One evaluate, issued first: if the driver stops waiting for it, the page
   // still runs it, in order, before any later measurement.
-  const canScroll = await withEvaluateTimeout(page.evaluate((poseKey) => {
+  const quietMs = await withEvaluateTimeout(page.evaluate(({ poseKey, reactionMs }) => {
     // Supersede any sweep still running in the page before taking the pose.
     const owner = window as unknown as Record<string, number>;
     owner[poseKey] = (owner[poseKey] ?? 0) + 1;
     const overflow = document.documentElement.scrollHeight > window.innerHeight ||
       document.documentElement.scrollWidth > window.innerWidth;
+    const scope = window as LazyScrollWindow;
+    const inner = scope.__dlaLazyScroller;
+    const last = scope.__dlaLastScroll ??= {
+      // Scrolls before the first restore went unwatched: assume a recent one.
+      at: performance.now(),
+      note: (event) => {
+        // Not the bare events dispatched below, nor a carousel's own scrolling.
+        if (event.isTrusted && (event.target === document || event.target === scope.__dlaLazyScroller?.element)) last.at = performance.now();
+      },
+    };
+    window.addEventListener('scroll', last.note, { capture: true, passive: true });
+    const moved = window.scrollX !== 0 || window.scrollY !== 0 || (!!inner && inner.element.scrollTop !== inner.top) ||
+      performance.now() - last.at < reactionMs;
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
     // Source libraries (e.g. MooTools) replace window.Event; use the native factory.
     const scrolled = document.createEvent('Event');
     scrolled.initEvent('scroll', false, false);
     window.dispatchEvent(scrolled);
-    const inner = (window as LazyScrollWindow).__dlaLazyScroller;
     if (inner) {
       inner.element.scrollTo({ top: inner.top, behavior: 'instant' });
       const event = document.createEvent('Event');
       event.initEvent('scroll', false, false);
       inner.element.dispatchEvent(event);
     }
-    return overflow || !!inner;
-  }, SCROLL_POSE_GENERATION), EVALUATE_GRACE_MS);
-  // Throttled scroll handlers react within a quiet window after the event;
-  // the transitions they start are then settled. A document that cannot
-  // scroll gave its handlers nothing new to react to. An uninspectable
-  // document keeps the scroll-dependent wait.
-  await settleDocument(page, 'scroll-restore', { quietMs: canScroll === false ? 0 : 200, timeoutMs: 2_000, animations: true });
+    if (!overflow && !inner) return 0;
+    return moved ? reactionMs : 200;
+  }, { poseKey: SCROLL_POSE_GENERATION, reactionMs: SCROLL_REACTION_MS }), EVALUATE_GRACE_MS);
+  // Scroll handlers react within a quiet window after the event; the
+  // transitions they start are then settled. A sticky header can drop its
+  // scrolled class 250-400 ms after the page reaches the top, so a document
+  // that scrolled within SCROLL_REACTION_MS (moved by this restore, or parked
+  // at the top by the caller just before it) gets a window that outlasts such
+  // a handler. One already at rest only has the bare event to answer, and one
+  // that cannot scroll gave its handlers nothing new to react to.
+  await settleDocument(page, 'scroll-restore', { quietMs, timeoutMs: 2_000, animations: true });
   await waitForFonts(page);
 }
 

@@ -628,6 +628,39 @@ describe('triggerLazyLoad', () => {
     }
   });
 
+  it('waits for a header whose delayed scroll handler restores its height at the top', async ({ newPage }) => {
+    const page = await newPage({ viewport: { width: 800, height: 600 } });
+    await page.setContent(`<style>body{margin:0}header{position:fixed;top:0;width:100%;height:120px;transition:height 300ms linear}header.scrolled{height:60px}</style>
+      <header>Menu</header><main style="height:3000px">Content</main>
+      <script>
+        const header = document.querySelector('header');
+        window.shrinks = 0;
+        let timer;
+        addEventListener('scroll', () => {
+          clearTimeout(timer);
+          if (scrollY > 0) { if (!header.classList.contains('scrolled')) shrinks++; header.classList.add('scrolled'); }
+          else timer = setTimeout(() => header.classList.remove('scrolled'), 370);
+        });
+      </script>`);
+    const header = () => page.evaluate(() => ({
+      height: document.querySelector('header')!.getBoundingClientRect().height,
+      shrinks: (window as unknown as { shrinks: number }).shrinks,
+    }));
+    await triggerLazyLoad(page);
+    expect(await header()).toEqual({ height: 120, shrinks: 1 });
+
+    // A caller that parked the page at the top itself, like the fidelity scroll probe.
+    await page.evaluate(async () => {
+      scrollTo(0, 900);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      scrollTo(0, 0);
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    expect(await header()).toEqual({ height: 60, shrinks: 2 });
+    await restoreTopScrollState(page);
+    expect(await header()).toEqual({ height: 120, shrinks: 2 });
+  });
+
   it('stops scroll preparation at the reachable viewport bottom without overscroll waits', async ({ newPage }) => {
     const page = await newPage({ viewport: { width: 800, height: 900 } });
     try {
