@@ -18,6 +18,7 @@ import { SiteAnalysisAggregator } from './aggregator.js';
 import { CaptureBrowser } from './capture-browser.js';
 import { sendLog } from './capture-log.js';
 import { type FluidSeriesMemo } from './fluid-capture.js';
+import { LoadGeometryRules } from './load-geometry.js';
 import { GlyphColorCache } from './glyph-color.js';
 import { ManifestQueue } from './manifest-queue.js';
 import { RouteMotionEvidence } from './motion-hold.js';
@@ -80,6 +81,8 @@ export interface CaptureTally {
 /** Evidence each route adds to and later routes read. */
 export interface CaptureEvidence {
 	fluidMemo: FluidSeriesMemo;
+	/** Load-width geometry measured in this run, reused by matching routes. */
+	loadGeometry: LoadGeometryRules;
 	classBreakpoints: Set< number >;
 	classMemo: ViewportClassMemo;
 	absentDocumentProbes: AbsentDocumentProbes;
@@ -159,7 +162,7 @@ export async function openCaptureRun( config: ScreenshotPhaseConfig, profiles: S
 		config, startTime, profiles, inventory, lifecycle, browser, admission, referenceRoutes, artifacts,
 		queue: new RouteQueue( inventory.urls, inventory.frontier, source.routeScope, inventory.spellings ),
 		evidence: {
-			fluidMemo: new Map(), classBreakpoints: new Set(), classMemo: new Map(), absentDocumentProbes: new AbsentDocumentProbes(),
+			fluidMemo: new Map(), loadGeometry: new LoadGeometryRules(), classBreakpoints: new Set(), classMemo: new Map(), absentDocumentProbes: new AbsentDocumentProbes(),
 			rootClassEvidence: new RootClassEvidence(), routeMotion: new RouteMotionEvidence(), serverLinks: new Map(), probeOverruns: new Map(),
 		},
 		tally: { captured: 0, skipped: 0, completed: 0, failedRoutes: new Set(), forbiddenRoutes: new Map(), reusedRoutes: new Set(), deferredRoutes: new Set(), absentRoutes: new Set() },
