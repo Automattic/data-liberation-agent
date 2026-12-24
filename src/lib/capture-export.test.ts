@@ -4617,6 +4617,16 @@ if ( existsSync( ${ JSON.stringify( join( outputDir, '.capture-export-html' ) ) 
 			.toContain( `url("/${ fontPath }.woff2") format("woff2")` );
 	} );
 
+	it( 'sizes a chained crop and fill rendition by the image it delivers', () => {
+		const capture = exportFixture( { directories: [ 'html', 'media' ] } );
+		const outputDir = capture.build();
+		const image = 'https://static.wixstatic.com/media/card~mv2.jpg/v1/crop/x_0,y_438,w_2250,h_2240/fill/w_392,h_472,q_80/card.jpg';
+		capture.page( 'https://example.com/', `<main><img src="${ image }" alt="Card"></main>` );
+		capture.media( image, 'media/card.jpg', Buffer.from( 'card bytes' ) );
+		exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'wix', summary: {}, failures: [] } );
+		expect( readFileSync( join( outputDir, 'website/index.html' ), 'utf8' ) ).toContain( '<img src="/media/card.jpg"' );
+	} );
+
 	it( 'preserves downloaded backgrounds with HTML-escaped CDN queries in the portable page', () => {
 		const capture = exportFixture( { directories: [ 'html', 'html-mobile', 'screenshots', 'media' ] } );
 		const outputDir = capture.build();
