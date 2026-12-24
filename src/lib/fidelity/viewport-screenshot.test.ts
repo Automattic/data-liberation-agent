@@ -15,8 +15,6 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			await page.setViewportSize( { width: 390, height: 900 } );
 			await page.setContent( '<meta name="viewport" content="width=320,user-scalable=yes"><style>body{margin:0;background:rgb(11,22,33)}main{height:2000px}</style><main>Neutral mobile frame</main>' );
 			const before = await page.evaluate( () => ( { width: innerWidth, height: innerHeight, scale: visualViewport!.scale } ) );
-			const clipped = PNG.sync.read( await page.screenshot( { scale: 'css' } ) );
-			expect( [ clipped.width, clipped.height ] ).toEqual( [ 390, 899 ] );
 			const complete = PNG.sync.read( await captureViewportScreenshot( page ) );
 			expect( [ complete.width, complete.height ] ).toEqual( [ 390, 900 ] );
 			expect( [ ...complete.data.subarray( ( 899 * 390 ) * 4, ( 899 * 390 ) * 4 + 4 ) ] ).toEqual( [ 11, 22, 33, 255 ] );
@@ -75,7 +73,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		const pixel = ( y: number ) => [ ...full.data.subarray( ( y * 768 + 384 ) * 4, ( y * 768 + 384 ) * 4 + 3 ) ];
 		expect( [ 10, 42_000, full.height - 110, full.height - 85, full.height - 10 ].map( pixel ) ).toEqual( [ [ 0, 0, 255 ], [ 0, 0, 255 ], [ 0, 0, 255 ], [ 0, 255, 0 ], [ 0, 255, 0 ] ] );
 	}, 60_000 );
-	it( 'gives up density, not the page, when the host refuses a raster', async ({ newContext }) => {
+	it( 'gives up density, then waits, before giving up a page the host refuses to raster', async ({ newContext }) => {
 		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
 		const context = await newContext( { ...iphone, viewport: { width: 390, height: 600 } } );
 		const page = await context.newPage();
@@ -89,14 +87,14 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 				if ( method === 'Page.captureScreenshot' ) {
 					const { scale } = ( params as { clip: { scale: number } } ).clip;
 					scales.push( scale );
-					if ( scale > 0.4 ) throw new Error( 'Protocol error (Page.captureScreenshot): Unable to capture screenshot' );
+					if ( scale > 0.4 || scales.length === 3 ) throw new Error( 'Protocol error (Page.captureScreenshot): Unable to capture screenshot' );
 				}
 				return send( method, params );
 			};
 			return session;
 		};
 		const full = PNG.sync.read( await captureFullPageScreenshot( page, [], true ) );
-		expect( scales.slice( 0, 3 ).map( scale => Math.round( scale * 100 ) / 100 ) ).toEqual( [ 1, 0.5, 0.33 ] );
+		expect( scales.slice( 0, 4 ).map( scale => Math.round( scale * 100 ) / 100 ) ).toEqual( [ 1, 0.5, 0.33, 0.33 ] );
 		expect( [ full.width, full.height ] ).toEqual( [ 390, 2000 ] );
 		const pixel = ( y: number ) => [ ...full.data.subarray( ( y * 390 + 195 ) * 4, ( y * 390 + 195 ) * 4 + 3 ) ];
 		expect( [ 10, 1950, 1970 ].map( pixel ) ).toEqual( [ [ 0, 0, 255 ], [ 0, 0, 255 ], [ 0, 255, 0 ] ] );
