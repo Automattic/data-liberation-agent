@@ -241,11 +241,22 @@ export class RouteTimeBudget {
 		return true;
 	}
 
-	/** Wait for a running route to settle, waking at the deadline if one is due. */
+	/** Running routes the deadline abandons now; none while the entrypoint still runs. */
+	private due(): string[] {
+		if ( this.abandoning || this.now() < this.window.abandonAt || this.running.has( this.entrypoint ) ) return [];
+		return [ ...this.running ].filter( url => ! this.committed.has( url ) );
+	}
+
+	/**
+	 * Wait for a running route to settle, waking at the deadline if one is due.
+	 * The deadline can pass between `abandonIfDue` and this call (a timer may
+	 * also fire just before the clock reaches it), so a route already due
+	 * returns at once: it may never settle.
+	 */
 	async wait( running: ReadonlySet< Promise< void > > ): Promise< void > {
 		const remaining = this.window.abandonAt - this.now();
 		if ( remaining > 0 ) await bounded( Promise.race( running ), remaining );
-		else await Promise.race( running );
+		else if ( ! this.due().length ) await Promise.race( running );
 	}
 
 	/**
@@ -255,8 +266,7 @@ export class RouteTimeBudget {
 	 * most `CAPTURE_BUDGET_DRAIN_MS`. Returns whether routes were abandoned.
 	 */
 	async abandonIfDue( running: ReadonlySet< Promise< void > >, close: () => Promise< void > ): Promise< boolean > {
-		if ( this.abandoning || this.now() < this.window.abandonAt || this.running.has( this.entrypoint ) ) return false;
-		const abandoned = [ ...this.running ].filter( url => ! this.committed.has( url ) );
+		const abandoned = this.due();
 		if ( ! abandoned.length ) return false;
 		for ( const url of abandoned ) this.abandoned.add( url );
 		this.abandoning = true;
