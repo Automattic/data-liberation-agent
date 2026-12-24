@@ -177,18 +177,46 @@ async function exploreDisclosureControl(page: Page, component: CapturedComponent
 	finally { await relate(null).catch(orElse( undefined )); }
 }
 
-/** Exploration owns only component states. It never returns replacement route HTML. */
-export async function exploreComponents(page: Page, baseline: ComponentBaseline, skip?: string, viewports: Array<{ id?: string; width: number; height: number }> = []): Promise<CapturedComponent[]> {
+export const COMPONENT_EXPLORATION_MS = 30_000;
+const EXPLORATION_LIMIT = 'component exploration limit';
+
+/**
+ * Exploration owns only component states. It never returns replacement route HTML.
+ * `options.components` receives every component up front, those still to explore
+ * as partial, and each outcome as it finishes, so a caller whose budget expires
+ * keeps the finished ones. No component starts that would, at the pace of the
+ * slowest so far, run past `options.deadline`.
+ */
+export async function exploreComponents(page: Page, baseline: ComponentBaseline, skip?: string, viewports: Array<{ id?: string; width: number; height: number }> = [], options: { deadline?: number; components?: CapturedComponent[] } = {}): Promise<CapturedComponent[]> {
 	await ensurePageHelpers(page);
 	const components = structuredClone(baseline.components);
-	const deadline = Date.now() + 30_000;
+	const deadline = options.deadline ?? Date.now() + COMPONENT_EXPLORATION_MS;
+	const explorable = (component: CapturedComponent, index: number) => Boolean(component.slideshow) || baseline.controls.some(control => control.component === index);
+	// The working copy changes while its component is driven, so it is recorded only once finished.
+	const recorded = options.components ?? [];
+	recorded.splice(0, recorded.length, ...components.map((component, index): CapturedComponent => explorable(component, index) ? { ...structuredClone(component), status: 'partial', reason: EXPLORATION_LIMIT } : component));
+	let slowest = 0;
 	const originalViewport = page.viewportSize();
 	const candidates = viewports.length ? viewports : originalViewport ? [originalViewport] : [];
 	try {
 	for (const [index, component] of components.entries()) {
+		if (!explorable(component, index)) continue;
+		const started = Date.now();
+		await explore(index, component, started + slowest > deadline);
+		slowest = Math.max(slowest, Date.now() - started);
+		recorded[index] = component;
+	}
+	return components;
+	} finally {
+		if (originalViewport) {
+			const size = page.viewportSize();
+			if (size?.width !== originalViewport.width || size?.height !== originalViewport.height) await page.setViewportSize(originalViewport);
+		}
+	}
+
+	async function explore(index: number, component: CapturedComponent, late: boolean): Promise<void> {
 		let current = component.initial;
 		const controls = baseline.controls.filter(control => control.component === index);
-		if (!controls.length && !component.slideshow) continue;
 		// Exclusion and visibility are observations of the current DOM, not
 		// requests to wait for a baseline element to remount. A responsive
 		// runtime can remove a control entirely after the snapshot.
@@ -196,8 +224,9 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 			const root = document.querySelector(selector);
 			return !root || root.matches(excluded);
 		}, { selector: component.selector, excluded: skip }).catch(orElse( true ))) {
-			component.status = 'unsupported'; component.reason = 'interaction probe region excluded'; continue;
+			component.status = 'unsupported'; component.reason = 'interaction probe region excluded'; return;
 		}
+		if (late) { component.status = 'partial'; component.reason = EXPLORATION_LIMIT; return; }
 		// Visibility, unlike click actionability, is a layout fact. Do not spend a
 		// click timeout on a control hidden by this profile's media queries.
 		let rendered = false;
@@ -225,18 +254,18 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 			if (proven) {
 				component.viewport = { ...standIn.viewport };
 				await exploreDisclosureControl(page, component, proven);
-				continue;
+				return;
 			}
 		}
 		if (!rendered) {
 			component.status = 'partial';
-			component.reason = Date.now() > deadline ? 'component exploration limit' : 'trigger not rendered at captured viewports';
-			continue;
+			component.reason = Date.now() > deadline ? EXPLORATION_LIMIT : 'trigger not rendered at captured viewports';
+			return;
 		}
 		if (component.slideshow) {
 			try { await exploreCarousel(page, component); }
 			catch { component.status = 'partial'; component.reason = 'carousel exploration failed'; }
-			continue;
+			return;
 		}
 		if (component.kind === 'disclosure' && component.initial === 'closed' && await page.locator(component.selector).getAttribute('aria-controls')) {
 			await exploreDisclosure(page, component, component.selector, () => page.locator(component.selector).evaluate(root => {
@@ -244,13 +273,13 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 				clone.setAttribute('aria-expanded', 'true');
 				return clone.outerHTML;
 			}));
-			continue;
+			return;
 		}
 		// Legacy caches without slideshow observations retain bounded exploration.
 		const restore = controls.find(control => control.state === component.initial);
 		const drives = component.kind === 'carousel' ? Array.from({ length: 24 }, () => controls.find(control => /next|forward/i.test(control.selector)) ?? controls.at(-1)).filter(Boolean) : component.kind === 'tabs' ? [...controls, ...(restore ? [restore] : [])] : [...controls, ...controls];
 		for (const control of drives) {
-			if (!control || Date.now() > deadline) { component.status = 'partial'; component.reason = 'component exploration limit'; break; }
+			if (!control || Date.now() > deadline) { component.status = 'partial'; component.reason = EXPLORATION_LIMIT; break; }
 			if (component.kind === 'tabs' && control.state === current) continue;
 			try {
 				const probe = { selector: component.selector, panel: component.panel, initial: component.initial, state: control.state, index };
@@ -296,13 +325,6 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 			} catch {
 				component.status = 'partial'; component.reason = 'trigger activation failed'; break;
 			}
-		}
-	}
-	return components;
-	} finally {
-		if (originalViewport) {
-			const size = page.viewportSize();
-			if (size?.width !== originalViewport.width || size?.height !== originalViewport.height) await page.setViewportSize(originalViewport);
 		}
 	}
 }

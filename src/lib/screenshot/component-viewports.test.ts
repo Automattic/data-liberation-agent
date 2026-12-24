@@ -106,6 +106,25 @@ it('does not wait for missing baseline controls before exploring the next compon
 	]);
 });
 
+// About three seconds: exploration stops itself, so its caller's budget survives.
+it('stops before its deadline, keeping finished components and marking the rest partial', async ({ newPage }) => {
+	const page = await newPage({ viewport: { width: 1440, height: 900 } });
+	await page.setContent(`<main>${Array.from({ length: 8 }, (_, index) => `<button id="b${index}" aria-expanded="false" aria-controls="p${index}">Question</button><div id="p${index}" hidden>Answer ${index}</div>`).join('')}</main>
+		<script>for (const button of document.querySelectorAll('button')) button.onclick = () => {
+			const open = button.getAttribute('aria-expanded') !== 'true';
+			button.setAttribute('aria-expanded', String(open));
+			document.getElementById(button.getAttribute('aria-controls')).hidden = !open;
+		};</script>`);
+	const baseline = await snapshotComponents(page);
+	const recorded: Awaited<ReturnType<typeof exploreComponents>> = [];
+	const components = await exploreComponents(page, baseline, undefined, [], { deadline: Date.now() + 2_500, components: recorded });
+	expect(components[0]).toMatchObject({ selector: '#b0', status: 'captured' });
+	expect(components[0]!.states.map(state => state.id)).toEqual(['closed', 'open']);
+	expect(components.at(-1)).toMatchObject({ selector: '#b7', status: 'partial', reason: 'component exploration limit' });
+	expect(recorded).toEqual(components);
+	expect(await page.locator('[aria-expanded="true"]').count()).toBe(0);
+});
+
 // A loaded browser hydrates slowly: an initially open FAQ toggle is still
 // settling when exploration reaches it, and closing it uses the same
 // activation budget and fallback as opening a closed disclosure.
