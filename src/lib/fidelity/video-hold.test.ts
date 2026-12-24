@@ -47,6 +47,41 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		expect( await page.locator( 'video' ).evaluate( video => ( { time: ( video as HTMLVideoElement ).currentTime, paused: ( video as HTMLVideoElement ).paused, html: video.outerHTML } ) ) ).toEqual( { time: 0, paused: true, html } );
 	}, 20_000 );
 
+	it( 'holds an autoplay video still loading behind its poster at its first frame', async ( { newPage } ) => {
+		const page = await newPage( { viewport: { width: 160, height: 120 } } );
+		await page.route( 'http://video.test/**', route => route.fulfill( { contentType: 'text/html', body: '<style>body{margin:0}</style>' } ) );
+		await page.goto( 'http://video.test/' );
+		const clip = await page.evaluate( async () => {
+			const canvas = document.createElement( 'canvas' );
+			canvas.width = 160; canvas.height = 120;
+			const ctx = canvas.getContext( '2d' )!;
+			const recorder = new MediaRecorder( canvas.captureStream( 30 ), { mimeType: 'video/webm;codecs=vp8' } );
+			const chunks: Blob[] = [];
+			recorder.ondataavailable = event => chunks.push( event.data );
+			const stopped = new Promise<void>( resolve => { recorder.onstop = () => resolve(); } );
+			recorder.start();
+			for ( let frame = 0; frame < 10; frame++ ) {
+				ctx.fillStyle = 'red'; ctx.fillRect( 0, 0, 160, 120 );
+				await new Promise( resolve => setTimeout( resolve, 40 ) );
+			}
+			recorder.stop(); await stopped;
+			return [ ...new Uint8Array( await new Blob( chunks ).arrayBuffer() ) ];
+		} );
+		await page.route( 'http://video.test/clip.webm', async route => {
+			await new Promise( resolve => setTimeout( resolve, 500 ) );
+			await route.fulfill( { contentType: 'video/webm', body: Buffer.from( clip ) } );
+		} );
+		const poster = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='120'%3E%3Crect width='160' height='120' fill='blue'/%3E%3C/svg%3E";
+		await page.evaluate( poster => {
+			document.body.innerHTML = `<video muted playsinline autoplay src="/clip.webm" poster="${ poster }" style="display:block;width:160px;height:120px"></video>`;
+		}, poster );
+		await page.waitForFunction( () => document.querySelector( 'video' )!.networkState === HTMLMediaElement.NETWORK_LOADING );
+		expect( await page.locator( 'video' ).evaluate( video => ( video as HTMLVideoElement ).readyState ) ).toBe( 0 );
+		const held = PNG.sync.read( await captureViewportScreenshot( page ) );
+		expect( held.data[ 0 ] ).toBeGreaterThan( 240 );
+		expect( held.data[ 2 ] ).toBeLessThan( 15 );
+	}, 20_000 );
+
 	it( 'keeps an unstarted poster and tolerates unavailable media', async ( { newPage } ) => {
 		const page = await newPage();
 		await page.setContent( '<video autoplay loop poster="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\'/%3E"></video><video></video>' );
