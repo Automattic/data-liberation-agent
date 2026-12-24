@@ -2025,19 +2025,37 @@ describe( 'exportWebsiteCapture', () => {
 		expect( states.map( ( state: { trigger: { tabKey?: string } } ) => state.trigger.tabKey ) ).toEqual( [ 'braces', 'oral-habits' ] );
 	} );
 
-	it( 'resolves route links inside a retained panel\'s replay snapshot as the live panel\'s own', () => {
+	it( 'resolves route links inside a retained panel\'s replay snapshot and interaction evidence as the live panel\'s own', () => {
 		const capture = exportFixture( { directories: [ 'html', 'screenshots' ] } );
 		const outputDir = capture.build();
-		const panel = '<div id="panel" role="dialog"><a href="https://example.com/about">About</a></div>';
+		const panel = '<div id="panel" role="dialog"><a href="https://example.com/about">About</a><a href="https://example.com/about/?utm_source=menu&amp;x=1#team">Team</a><a href="https://example.com/about-us">Alias</a><a href="https://other.example/page">Elsewhere</a></div>';
 		capture.file( join( 'html', 'homepage.html' ), `<html><body><button id="open" aria-haspopup="dialog">Menu</button>${ panel.replace( 'role="dialog"', 'role="dialog" hidden' ) }</body></html>` );
-		capture.file( join( 'html', 'about.html' ), '<html><body><h1>About</h1></body></html>' );
-		capture.manifest( { version: 1, entries: {  'https://example.com/': { html: 'html/homepage.html', interactions: {  schema: 'blocks-engine-capture/interaction-states/v2', sourceUrl: 'https://example.com/', viewport: { width: 1440, height: 900 }, capturedAt: '2026-11-03T00:00:00.000Z', initialDialogs: [],  states: [ { status: 'captured',  trigger: { selector: '#open', tag: 'button', id: 'open', ariaHaspopup: 'dialog', label: 'Menu', dataBindings: {} },  dialog: { selector: '#panel', tag: 'div', id: 'panel', role: 'dialog', ariaModal: true, presentation: 'modal', html: panel, htmlBytes: panel.length, htmlTruncated: false } } ],  } },  'https://example.com/about': { html: 'html/about.html' },  } } );
+		capture.file( join( 'html', 'about.html' ), '<html><head><link rel="canonical" href="https://example.com/about"></head><body><h1>About</h1></body></html>' );
+		// The alias ships no page of its own, but its interaction evidence ships.
+		const interactions = ( sourceUrl: string ) => ( {  schema: 'blocks-engine-capture/interaction-states/v2', sourceUrl, viewport: { width: 1440, height: 900 }, capturedAt: '2026-11-03T00:00:00.000Z', initialDialogs: [],  states: [ { status: 'captured',  trigger: { selector: '#open', tag: 'button', id: 'open', ariaHaspopup: 'dialog', label: 'Menu', dataBindings: {} },  dialog: { selector: '#panel', tag: 'div', id: 'panel', role: 'dialog', ariaModal: true, presentation: 'modal', html: panel, htmlBytes: panel.length, htmlTruncated: false } } ], } );
+		capture.manifest( { version: 1, entries: {  'https://example.com/': { html: 'html/homepage.html', interactions: interactions( 'https://example.com/' ) },  'https://example.com/about': { html: 'html/about.html' },  'https://example.com/about-us': { html: 'html/about.html', interactions: interactions( 'https://example.com/about-us' ) },  } } );
 		exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'generic', summary: {}, failures: [] } );
 		const $ = cheerio.load( readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' ) );
-		const live = $( '[data-blocks-engine-capture-dialog-panel] a' ).attr( 'href' );
+		const live = $( '[data-blocks-engine-capture-dialog-panel] a' ).first().attr( 'href' );
 		expect( live ).toBe( '/about/index.html' );
 		const snapshot = JSON.parse( $( '[data-blocks-engine-capture-existing-panel]' ).attr( 'data-blocks-engine-capture-existing-panel' )! ) as Record< string, { html: string } >;
 		for ( const phase of [ 'resting', 'opened' ] ) expect( cheerio.load( snapshot[ phase ]!.html )( 'a' ).attr( 'href' ), phase ).toBe( live );
+		const liveLinks = $( '[data-blocks-engine-capture-dialog-panel] a' ).map( ( _index, link ) => $( link ).attr( 'href' ) ).get();
+		expect( liveLinks[ 2 ] ).toBe( live );
+		expect( liveLinks[ 3 ] ).toBe( 'https://other.example/page' );
+		const { pages, sharedComponents } = JSON.parse( readFileSync( join( outputDir, 'interaction-states.json' ), 'utf8' ) );
+		expect( pages.map( ( page: { sourceUrl: string } ) => page.sourceUrl ) ).toEqual( [ 'https://example.com/', 'https://example.com/about-us' ] );
+		for ( const page of pages ) {
+			const component = sharedComponents[ page.components[ 0 ].ref ] ?? page.components[ 0 ];
+			const state = component.states.find( ( candidate: { evidence?: unknown } ) => candidate.evidence );
+			const { dialog, trigger } = state.evidence;
+			for ( const html of [ state.html, dialog.html ] ) {
+				const evidence = cheerio.load( html );
+				expect( evidence( 'a' ).map( ( _index, link ) => evidence( link ).attr( 'href' ) ).get() ).toEqual( liveLinks );
+			}
+			expect( dialog.htmlBytes ).toBe( Buffer.byteLength( dialog.html ) );
+			expect( trigger.selector ).toBe( '#open' );
+		}
 	} );
 
 	it( 'localizes images named inside captured interaction states, including renditions that were never downloaded', () => {

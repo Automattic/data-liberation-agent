@@ -225,15 +225,21 @@ it( 'replays a binding whose lengths serialize at a different precision and sett
 	const timing = { delay: 0, direction: 'normal', duration: 300, easing: 'linear', endDelay: 0, fill: 'backwards', iterationStart: 0, iterations: 1 };
 	const frames = [ { offset: 0, easing: 'linear', composite: 'auto', transform: 'translate(177.141px)', computedOffset: 0 }, { offset: 1, easing: 'linear', composite: 'auto', transform: 'translate(0px)', computedOffset: 1 } ];
 	const evidence = JSON.stringify( { attributes: { 'data-interact-enter': { before: null, after: 'done' } }, threshold: [ 0.15 ], rootMargin: '0px 0px 0px 0px', repeat: false, cssAnimations: [ { name: 'glide', timing, frames } ] } );
+	// The same entrance captured at another width, where the source measured `--motion-left`.
+	const measured = JSON.stringify( { ...JSON.parse( evidence ), customProperties: [ '--motion-left' ], cssAnimations: [ { name: 'glide', timing, frames: [ { ...frames[ 0 ], transform: 'translate(617px)' }, frames[ 1 ] ] } ] } );
 	const page = await newPage( { viewport: { width: 1000, height: 700 } } );
 	await page.setContent( withViewportEntrances( `<!doctype html><html><head><style>
 @keyframes glide{from{transform:translate(var(--motion-left))}to{transform:translate(0)}}
 .entrance{--motion-left:177.14px;height:80px}.entrance:not([data-interact-enter]){visibility:hidden}
-#rounded:not([data-interact-enter=done]),#moved:not([data-interact-enter=done])>span{display:block;animation:glide .3s linear backwards paused}
+#rounded:not([data-interact-enter=done]),#measured:not([data-interact-enter=done]),#retimed:not([data-interact-enter=done]),#moved:not([data-interact-enter=done])>span{display:block;animation:glide .3s linear backwards paused}
 </style></head><body><div id="rounded" class="entrance" data-blocks-engine-capture-viewport-entrance='${ evidence }'>Rounded</div>
-<div id="moved" class="entrance" data-blocks-engine-capture-viewport-entrance='${ evidence }'><span>Moved</span></div></body></html>` ) );
+<div id="moved" class="entrance" data-blocks-engine-capture-viewport-entrance='${ evidence }'><span>Moved</span></div>
+<div id="measured" class="entrance" data-blocks-engine-capture-viewport-entrance='${ measured }'>Measured</div>
+<div id="retimed" class="entrance" data-blocks-engine-capture-viewport-entrance='${ measured.replace( '"duration":300', '"duration":301' ) }'>Retimed</div></body></html>` ) );
 	const entered = ( id: string ) => page.locator( id ).evaluate( node => ( { visibility: getComputedStyle( node ).visibility, enter: node.getAttribute( 'data-interact-enter' ), loss: node.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) } ) );
 	await expect.poll( () => entered( '#rounded' ) ).toEqual( { visibility: 'visible', enter: 'done', loss: null } );
+	await expect.poll( () => entered( '#measured' ) ).toEqual( { visibility: 'visible', enter: 'done', loss: null } );
+	expect( ( await entered( '#retimed' ) ).loss ).toBe( 'authored paused CSS animation binding changed' );
 	expect( await entered( '#moved' ) ).toEqual( { visibility: 'visible', enter: 'done', loss: 'authored paused CSS animation binding changed' } );
 }, 15_000 );
 
@@ -249,6 +255,29 @@ p{height:80px;margin:1500px 0}p:not([data-enter=done]){animation:glide 50ms line
 	await visitPendingCssEntrances( page, true );
 	await expect.poll( () => page.locator( '#last' ).evaluate( node => [ node.getAttribute( 'data-enter' ), node.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) ] ) ).toEqual( [ 'done', null ] );
 	expect( await page.locator( '#lost6' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) ).toBe( 'authored paused CSS animation binding changed' );
+}, 15_000 );
+
+it( 'replays entrances once a stylesheet switched on by script has applied', async ({ newPage }) => {
+	const timing = { delay: 0, direction: 'normal', duration: 50, easing: 'linear', endDelay: 0, fill: 'backwards', iterationStart: 0, iterations: 1 };
+	const evidence = JSON.stringify( { attributes: { 'data-enter': { before: null, after: 'done' } }, threshold: [ 0.15 ], rootMargin: '0px', repeat: false, cssAnimations: [ { name: 'glide', timing, frames: [ { offset: 0, easing: 'linear', composite: 'auto', transform: 'translate(5px)', computedOffset: 0 }, { offset: 1, easing: 'linear', composite: 'auto', transform: 'translate(0px)', computedOffset: 1 } ] } ] } );
+	const page = await newPage( { viewport: { width: 400, height: 700 } } );
+	await page.addInitScript( observeViewportEntrances );
+	await page.route( 'https://fixture.test/**', async route => {
+		if ( route.request().url().endsWith( '.css' ) ) {
+			await new Promise( resolve => setTimeout( resolve, 400 ) );
+			return route.fulfill( { contentType: 'text/css', body: '@keyframes glide{from{transform:translate(5px)}to{transform:translate(0px)}}p:not([data-enter=done]){animation:glide 50ms linear backwards paused}' } );
+		}
+		// `#aside` is beyond the right edge, where the vertical sweep never brings it into view.
+		return route.fulfill( { contentType: 'text/html', body: withViewportEntrances( `<!doctype html><html><head><style>body{margin:0;width:980px}p{height:80px;width:200px}#aside{margin-left:700px}</style>
+<link rel="stylesheet" href="/device.css" media="not all"><script>document.querySelector('link').media='all'</script></head><body>
+<p id="shown" data-blocks-engine-capture-viewport-entrance='${ evidence }'>Shown</p><p id="aside" data-blocks-engine-capture-viewport-entrance='${ evidence }'>Aside</p></body></html>` ) } );
+	} );
+	await page.goto( 'https://fixture.test/' );
+	const entered = ( id: string ) => page.locator( id ).evaluate( node => [ node.getAttribute( 'data-enter' ), node.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ), node.getAnimations().length ] );
+	await expect.poll( () => entered( '#shown' ) ).toEqual( [ 'done', null, 0 ] );
+	expect( await entered( '#aside' ) ).toEqual( [ null, null, 1 ] );
+	expect( await visitPendingCssEntrances( page, true ) ).toBe( true );
+	await expect.poll( () => entered( '#aside' ) ).toEqual( [ 'done', null, 0 ] );
 }, 15_000 );
 
 it( 'settles an in-view entrance whose lost binding never played and still reports the loss', async ({ newPage }) => {

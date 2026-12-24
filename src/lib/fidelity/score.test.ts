@@ -327,6 +327,20 @@ describe( 'scoreViewport', () => {
 		expect( matchRenderedImages( [ ...source, neighbour ], [ between ] ) ).toEqual( [] );
 	} );
 
+	it( 'matches a rendition with another crop by the part of the file it paints', () => {
+		// The server cropped the source's file to its box; the copy crops the original in CSS.
+		const source = [ { ...img( 'abc-mv2', 0, 0, 289, 162 ), contentHash: 'ffff0000ffff0000', assetHash: 's', paintedHash: '00ff00ff00ff00ff' } ];
+		const original = { ...img( 'post', 0, 0, 289, 162 ), contentHash: '0f0f0f0f0f0f0f0f', assetHash: 'c', paintedHash: '00ff00ff00ff00fe' };
+		const other = { ...img( 'other', 300, 0, 289, 162 ), contentHash: 'f0f0f0f0f0f0f0f0', assetHash: 'd', paintedHash: 'ff00ff00ff00ff00' };
+		expect( matchRenderedImages( source, [ other, original ] ).map( pair => pair.candidate ) ).toEqual( [ original ] );
+		expect( matchRenderedImages( source, [ { ...original, paintedHash: source[ 0 ].paintedHash } ] ) ).toHaveLength( 1 );
+		expect( matchRenderedImages( source, [ other ] ) ).toEqual( [] );
+		// Two different pictures about equally near stay unpaired.
+		expect( matchRenderedImages( source, [ original, { ...other, paintedHash: '00ff00ff00ff00fc' } ] ) ).toEqual( [] );
+		// Older evidence has no painted hash.
+		expect( matchRenderedImages( source, [ { ...original, paintedHash: undefined } ] ) ).toEqual( [] );
+	} );
+
 	it( 'uses exact resource bytes to distinguish same-named images with colliding perceptual hashes', () => {
 		const source = [
 			{ ...img( 'image', 0, 100, 100, 100 ), contentHash: 'uniform', assetHash: 'first' },

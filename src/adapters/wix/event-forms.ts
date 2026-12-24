@@ -14,7 +14,8 @@ export function eventFormRedirect(requested: string, settled: string): string | 
 }
 
 /** A timeout means the registration may still be active; never infer expiry from age or markup. */
-export async function resolveEventFormRedirect(page: Page, url: string): Promise<string | undefined> {
+export async function resolveEventFormRedirect(page: Page, url: string, destination?: string): Promise<string | undefined> {
+  if (destination) return eventFormRedirect(url, destination);
   if (!/\/event-details\/[^/]+\/form\/?$/.test(new URL(url).pathname)) return undefined;
   try {
     await page.waitForURL((settled) => !!eventFormRedirect(url, settled.href), { timeout: 6500 });

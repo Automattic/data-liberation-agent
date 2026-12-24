@@ -328,6 +328,8 @@ export interface ReferenceEntry {
 	observation?: ReferenceArtifact;
 	screenshot?: ReferenceArtifact;
 	fullPageScreenshot?: ReferenceArtifact;
+	/** The full-page screenshot kept the phone's own layout. Absent on older references, whose phone screenshots lost it. */
+	fullPageDeviceLayout?: true;
 	document?: ReferenceArtifact;
 }
 export interface FidelityReference {
@@ -473,7 +475,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			return false;
 		}
 	};
-	/** Inline observations with a load-dependent failure, for `reobserveUnready`. */
+	/** Inline observations with a load-dependent failure or a stalled image, for `reobserveUnready`. */
 	const unready = new Map<string, ReferenceJob>();
 	let reobserving = false;
 	const checkpoint = ( receipt?: ReferenceArtifact ): void => {
@@ -523,6 +525,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 	const exhaustedFaces = new Set<string>();
 	/** Unloaded faces of each cell, including cells accepted with a source limit. */
 	const failedFaces = new WeakMap<ReferenceEntry, FailedFace[]>();
+	/** Cells whose images only waited on requests the source never answered: a fresh connection may get them. */
+	const stalledImages = new WeakSet<ReferenceEntry>();
 	const describeFailedFace = ( face: FailedFace ): string =>
 		`source font did not load${ loadsElsewhere( face ) ? ' although this capture loaded it elsewhere' : '' }: ${ face.label }${ face.urls.length ? ` (${ face.urls.join( ', ' ) })` : '' }`;
 	const rejectFonts = ( entry: ReferenceEntry, faces: FailedFace[] ): void => {
@@ -637,7 +641,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 					return kept?.entry ?? observed;
 				} );
 				entries.push( ...published );
-				if ( published.some( loadDependent ) ) unready.set( JSON.stringify( [ url, device ] ), job );
+				if ( published.some( entry => loadDependent( entry ) || stalledImages.has( entry ) ) ) unready.set( JSON.stringify( [ url, device ] ), job );
 				else unready.delete( JSON.stringify( [ url, device ] ) );
 			};
 			if ( budgetMs !== undefined && budgetMs < 1 ) {
@@ -771,12 +775,14 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// A successful response whose body is still arriving is progress,
 						// not failure: large images on slow origins outlast the base window.
 						const streamingImages = new Set<string>();
+						// Requests the source has not answered at all, not even with an error.
+						const unansweredImages = new Set<string>();
 						// A font face fails on its HTTP status alone (Chromium aborts the
 						// body), so a non-retryable 4xx response is settled breakage: the
 						// source paints the fallback too, a source limit rather than pending.
 						const brokenFonts = new Map<string, SourceBrokenFont>();
 						const fontResponses = new WeakMap<Request, string>();
-						const imageRequested = ( request: Request ) => { if ( request.resourceType() === 'image' ) brokenImages.delete( request.url() ); else if ( request.resourceType() === 'font' ) brokenFonts.delete( request.url() ); };
+						const imageRequested = ( request: Request ) => { if ( request.resourceType() === 'image' ) { brokenImages.delete( request.url() ); unansweredImages.add( request.url() ); } else if ( request.resourceType() === 'font' ) brokenFonts.delete( request.url() ); };
 						// Stylesheet responses by requested URL: a cross-origin sheet's
 						// font faces are read from its text (sourceFontLimits).
 						const stylesheets = new Map<string, Response>();
@@ -789,6 +795,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							if ( response.request().resourceType() === 'font' && settledClientError( status ) ) brokenFonts.set( response.url(), { url: response.url(), status } );
 							if ( response.request().resourceType() === 'font' && response.ok() ) fontResponses.set( response.request(), response.url() );
 							if ( response.request().resourceType() !== 'image' ) return;
+							unansweredImages.delete( response.request().url() );
 							imageStatuses.set( response.request(), response.status() );
 							if ( response.status() < 400 ) streamingImages.add( response.request().url() );
 						};
@@ -799,7 +806,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							const status = imageStatuses.get( request );
 							if ( status !== undefined && settledClientError( status ) ) brokenImages.set( request.url(), status );
 						};
-						const imageFailed = ( request: Request ) => { if ( request.resourceType() === 'image' ) streamingImages.delete( request.url() ); };
+						const imageFailed = ( request: Request ) => { if ( request.resourceType() === 'image' ) { streamingImages.delete( request.url() ); unansweredImages.delete( request.url() ); } };
 						referencePage.on( 'request', imageRequested );
 						referencePage.on( 'response', imageResponse );
 						referencePage.on( 'requestfinished', imageFinished );
@@ -850,7 +857,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							const served = await Promise.resolve().then( () => response?.text() ).catch( () => undefined );
 							referencePolicy = cleanupPolicyForResponse( referencePolicy, response, served ?? '' );
 						}
-						releaseNavigation = await lockMainFrameNavigation(referencePage, () => entry.readiness.reasons.push('source route drift'), true);
+						releaseNavigation = await lockMainFrameNavigation(referencePage, () => { entry.readiness.reasons.push('source route drift'); }, true);
 						entry.userAgent = await referencePage.evaluate( () => navigator.userAgent );
 						entry.deviceScaleFactor = await referencePage.evaluate( () => window.devicePixelRatio );
 						entry.browserProfile = browserProfile;
@@ -909,12 +916,18 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							return [ ...document.images ].filter( image => {
 								const rect = image.getBoundingClientRect();
 								return ! ( rect.width <= 50 || rect.height <= 50 || unreachable( image ) || ( image.complete && ( image.naturalWidth > 0 || broken.some( item => item.url === ( image.currentSrc || image.src ) ) ) ) );
-							} ).map( image => ( { url: image.currentSrc || image.getAttribute( 'src' )?.trim() || image.getAttribute( 'srcset' )?.trim() || '', alt: image.alt } ) );
+							} ).map( image => ( { url: image.currentSrc || image.getAttribute( 'src' )?.trim() || image.getAttribute( 'srcset' )?.trim() || '', alt: image.alt,
+								// currentSrc stays empty until bytes arrive, so list every URL this image may have requested.
+								requests: image.currentSrc ? [ image.currentSrc ] : [ ...image.getAttribute( 'src' )?.trim() ? [ image.src ] : [],
+									...[ image, ...image.closest( 'picture' )?.querySelectorAll( 'source' ) ?? [] ].flatMap( element => [ ...element.srcset.matchAll( /(?:^|,)\s*([^\s,]\S*[^\s,]|[^\s,])/g ) ].map( match => URL.parse( match[ 1 ], document.baseURI )?.href ?? '' ) ) ],
+							} ) );
 						}, { key: reachabilityKey, broken: [ ...brokenImages, ...orbBlockedImages ].map( ( [ url, status ] ) => ( { url, status } ) ) } );
 						// Only images whose download is visibly progressing earn the
 						// longer bound; unstarted, failed and stalled ones keep the base window.
 						const mediaStart = Date.now();
-						const streaming = ( images: { url: string }[] ) => images.some( image => image.url ) && images.every( image => ! image.url || streamingImages.has( image.url ) );
+						const isStreaming = ( image: { requests: string[] } ) => image.requests.some( request => streamingImages.has( request ) );
+						const isUnanswered = ( image: { requests: string[] } ) => image.requests.some( request => unansweredImages.has( request ) );
+						const streaming = ( images: { url: string; requests: string[] }[] ) => images.some( image => image.url ) && images.every( image => ! image.url || isStreaming( image ) );
 						let unsettled = await unsettledImages();
 						while ( unsettled.length && Date.now() < mediaStart + ( streaming( unsettled ) ? MEDIA_STREAM_TIMEOUT_MS : MEDIA_READY_TIMEOUT_MS ) ) {
 							await referencePage.waitForTimeout( 250 );
@@ -924,10 +937,14 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						const pending = unsettled.filter( image => image.url );
 						const mediaReady = ! pending.length;
 						if ( ! mediaReady ) {
+							const waited = `${ Math.round( ( Date.now() - mediaStart ) / 1000 ) }s`;
+							// A failed, refused or never requested image would leave a
+							// fresh load just as unready, so any of those rules it out.
+							if ( pending.some( isUnanswered ) && pending.every( image => isUnanswered( image ) || isStreaming( image ) ) ) stalledImages.add( entry );
 							entry.readiness.reasons.push( 'source images pending or failed' );
-							entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...pending.slice( 0, 10 ).map( image => streamingImages.has( image.url )
-								? `source image still downloading after ${ MEDIA_STREAM_TIMEOUT_MS / 1000 }s: ${ image.url }`
-								: `source image pending or failed: ${ image.url }` ) ];
+							entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...pending.slice( 0, 10 ).map( image => isStreaming( image )
+								? `source image still downloading after ${ waited }: ${ image.url }`
+								: isUnanswered( image ) ? `source image unanswered after ${ waited }: ${ image.url }` : `source image pending or failed: ${ image.url }` ) ];
 						}
 						entry.readiness.mediaReady = mediaReady;
 						if ( capturedMotion ) paintedEarlier.push( await readPaintedTokens( referencePage ) );
@@ -1011,9 +1028,10 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// not the screenshot compositor's transient canvas.
 						recordEntranceStartup( directory, url, device, viewport, await collectViewportEntranceStartup( referencePage, page ) );
 						steps.enter( 'full-page-screenshot' );
-						const fullPageScreenshot = await captureFullPageScreenshot( referencePage, stability.excludedMotion );
+						const fullPageScreenshot = await captureFullPageScreenshot( referencePage, stability.excludedMotion, browserProfile?.isMobile );
 						if ( stopped ) return entry;
 						entry.fullPageScreenshot = freeze( `${ stem }-full.png`, fullPageScreenshot );
+						entry.fullPageDeviceLayout = true;
 						recordRuntimeErrors();
 						entry.readiness.ready = entry.readiness.reasons.length === 0;
 					} catch ( error ) {

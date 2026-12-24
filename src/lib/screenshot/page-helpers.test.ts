@@ -1,7 +1,9 @@
 import { EventEmitter } from 'node:events';
+import { PNG } from 'pngjs';
 import { describe, expect, vi } from 'vitest';
 import { it } from '../../../test/browser.js';
 
+import { captureFullPageScreenshot, captureViewportScreenshot } from '../fidelity/viewport-screenshot.js';
 import { observeViewportWork } from './viewport-work.js';
 import {
   installImageReachability,
@@ -389,6 +391,27 @@ describe('triggerLazyLoad', () => {
     }
   }, 30_000);
 
+  it('returns a phone screen to the top of a page laid out wider than the screen', async ({ newPage }) => {
+    // The wide row gives a 532x1228 layout viewport, which the 390x900 screen can move within.
+    const page = await newPage({ viewport: { width: 390, height: 900 }, isMobile: true, hasTouch: true });
+    try {
+      await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+        body { margin:0; background:white; } main { height:2500px; } div { width:532px; height:1px; }
+        header { position:fixed; top:0; left:0; width:150px; height:40px; background:blue; }
+      </style><header></header><main></main><div></div>`);
+      await triggerLazyLoad(page);
+      expect(await page.evaluate(lazyLoadScrollPose)).toEqual({ x: 0, y: 0, innerY: 0 });
+      expect(await page.evaluate(() => window.visualViewport!.pageTop)).toBe(0);
+      for (const png of [await captureViewportScreenshot(page), await captureFullPageScreenshot(page, [], true)]) {
+        const { data, width } = PNG.sync.read(png);
+        const blue = (y: number) => data[(y * width + 20) * 4] === 0;
+        expect([0, 20, 38, 42, 300, 600].map(blue)).toEqual([true, true, true, false, false, false]);
+      }
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
   it('loads and waits for lazy images when the body scrolls instead of the document', async ({ newPage }) => {
     const page = await newPage({ viewport: { width: 390, height: 600 } });
     try {
@@ -626,6 +649,39 @@ describe('triggerLazyLoad', () => {
     } finally {
       await page.close();
     }
+  });
+
+  it('waits for a header whose delayed scroll handler restores its height at the top', async ({ newPage }) => {
+    const page = await newPage({ viewport: { width: 800, height: 600 } });
+    await page.setContent(`<style>body{margin:0}header{position:fixed;top:0;width:100%;height:120px;transition:height 300ms linear}header.scrolled{height:60px}</style>
+      <header>Menu</header><main style="height:3000px">Content</main>
+      <script>
+        const header = document.querySelector('header');
+        window.shrinks = 0;
+        let timer;
+        addEventListener('scroll', () => {
+          clearTimeout(timer);
+          if (scrollY > 0) { if (!header.classList.contains('scrolled')) shrinks++; header.classList.add('scrolled'); }
+          else timer = setTimeout(() => header.classList.remove('scrolled'), 370);
+        });
+      </script>`);
+    const header = () => page.evaluate(() => ({
+      height: document.querySelector('header')!.getBoundingClientRect().height,
+      shrinks: (window as unknown as { shrinks: number }).shrinks,
+    }));
+    await triggerLazyLoad(page);
+    expect(await header()).toEqual({ height: 120, shrinks: 1 });
+
+    // A caller that parked the page at the top itself, like the fidelity scroll probe.
+    await page.evaluate(async () => {
+      scrollTo(0, 900);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      scrollTo(0, 0);
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    expect(await header()).toEqual({ height: 60, shrinks: 2 });
+    await restoreTopScrollState(page);
+    expect(await header()).toEqual({ height: 120, shrinks: 2 });
   });
 
   it('stops scroll preparation at the reachable viewport bottom without overscroll waits', async ({ newPage }) => {

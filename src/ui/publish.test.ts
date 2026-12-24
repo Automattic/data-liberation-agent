@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { publishSite, resolvePublishDirectory } from './publish.js';
+import { publishSite } from './publish.js';
 import { registerPublishTarget, unregisterPublishTarget } from '../lib/publish/index.js';
 
 const dirs: string[] = [];
@@ -19,26 +19,37 @@ function liberatedRun(): string {
 	return dir;
 }
 
-describe( 'resolvePublishDirectory', () => {
-	it( 'publishes website/ when handed the liberated run directory', () => {
-		const run = liberatedRun();
-		expect( resolvePublishDirectory( run ) ).toBe( join( run, 'website' ) );
-	} );
-
-	it( 'publishes a plain directory as-is', () => {
-		const run = liberatedRun();
-		expect( resolvePublishDirectory( join( run, 'website' ) ) ).toBe( join( run, 'website' ) );
-	} );
-
-	it( 'rejects a path that is not a directory', () => {
-		const run = liberatedRun();
-		expect( () => resolvePublishDirectory( join( run, 'capture-receipt.json' ) ) ).toThrow(
-			'Not a directory'
-		);
-	} );
-} );
-
 describe( 'publishSite', () => {
+	it( 'publishes website/ from a run or website directory and rejects a file', async () => {
+		const run = liberatedRun();
+		const calls: string[] = [];
+		registerPublishTarget( { name: 'recording', async publish( { directory } ) {
+			calls.push( directory );
+			return { target: 'recording', liveUrl: 'https://example.test/', files: 1, bytes: 13, notes: [] };
+		} } );
+		try {
+			await publishSite( { directory: run, target: 'recording' } );
+			await publishSite( { directory: join( run, 'website' ), target: 'recording' } );
+			expect( calls ).toEqual( [ join( run, 'website' ), join( run, 'website' ) ] );
+			calls.length = 0;
+			await expect( publishSite( { directory: join( run, 'capture-receipt.json' ), target: 'recording' } ) ).rejects.toThrow( 'Not a directory' );
+			expect( calls ).toEqual( [] );
+		} finally { unregisterPublishTarget( 'recording' ); }
+	} );
+	it( 'rejects a plain directory before staging, attribution or upload', async () => {
+		const plain = mkdtempSync( join( tmpdir(), 'liberation-publish-plain-' ) );
+		dirs.push( plain );
+		writeFileSync( join( plain, 'index.html' ), '<h1>Private</h1>' );
+		const calls: string[] = [];
+		registerPublishTarget( { name: 'never-called',
+			async attribution() { calls.push( 'attribution' ); },
+			async publish() { calls.push( 'publish' ); throw new Error( 'publisher must not execute' ); },
+		} );
+		try {
+			await expect( publishSite( { directory: plain, target: 'never-called' } ) ).rejects.toThrow( 'Not a liberated site' );
+			expect( calls ).toEqual( [] );
+		} finally { unregisterPublishTarget( 'never-called' ); }
+	} );
 	it('cleans staging when the attribution hook fails', async () => {
 		const run = liberatedRun();
 		let staging = '';

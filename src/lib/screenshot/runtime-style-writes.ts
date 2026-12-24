@@ -38,6 +38,12 @@ export interface RuntimeStyleWrites {
 	 * the first resize. A sheet inserted at another width reads as empty.
 	 */
 	loadSheets(): { width: number; sheets: Array< [ HTMLStyleElement, string ] > } | null;
+	/**
+	 * Capture copied a sheet's applied rules into its text. If that text was
+	 * still the load-time text, the copy becomes the load-time record: the old
+	 * text never held rules the source added with `insertRule`.
+	 */
+	sheetTextSynced( style: HTMLStyleElement, before: string, after: string ): void;
 }
 
 export function observeRuntimeStyleWrites(): void {
@@ -192,6 +198,10 @@ export function observeRuntimeStyleWrites(): void {
 		loadSheets() {
 			record( observer.takeRecords() );
 			return loadSheets && { width: loadWidth, sheets: [ ...loadSheets, ...[ ...bornElsewhere ].map( style => [ style, '' ] as [ HTMLStyleElement, string ] ) ] };
+		},
+		sheetTextSynced( style, before, after ) {
+			const entry = loadSheets?.find( ( [ recorded ] ) => recorded === style );
+			if ( entry && entry[ 1 ] === before ) entry[ 1 ] = after;
 		},
 	};
 	Object.defineProperty( window, key, { configurable: true, value: tracker } );

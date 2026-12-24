@@ -85,6 +85,27 @@ every node it keeps has an observation for each declared viewport.
   stays unobserved. The `middle` document is only served whole and has no sidecar.
 - Routes without a phone capture keep their declared viewports.
 
+## Widths where the live page rearranges itself
+
+A page script may move or remove elements when the viewport is resized. The live DOM at
+that width is then not the saved document, so capture leaves the width out, records
+`box_tree_viewport_dropped` on the profile, and lists the width under
+`rearranged_viewports` in the capture-root sidecar.
+
+After the browser pass, `src/lib/screenshot/rearranged-widths.ts` opens the saved document
+offline at those widths: captured resources only, no page scripts, the same device, and the
+same box, style and rule-match collectors. The width is added only when
+
+- the offline document first reproduces the live observation at the capture's own width
+  exactly (children, boxes, used styles, pseudos and rule matches; an outline of style
+  `none` paints nothing, so its width and color are not compared), and
+- every stylesheet, font and rendered image it asks for was captured.
+
+Otherwise, or when the time or byte limit (`DERIVED_MEASUREMENT_LIMITS`) is reached, the
+sidecar keeps the widths the live page gave and `rearranged_viewports` stays in it; the
+capture log names the reason. The diagnostic describes the live page, so it remains when
+the width was recovered.
+
 ## Rule match table (#2521)
 
 Box-tree sidecars (capture `box-tree/` v2 and exported `website/box-tree/` v3) may carry

@@ -130,6 +130,18 @@ describe( 'RouteTimeBudget', () => {
 			.toEqual( [ expected( 'https://example.test/a' ) ] );
 	} );
 
+	it( 'abandons a stalled route when its deadline passes between the check and the next wait', async () => {
+		// A timer can fire a millisecond before the clock reaches the deadline.
+		let now = 99;
+		const budget = new RouteTimeBudget( { timeBudgetMs: 100, admitUntil: 100, abandonAt: 100 }, '/', () => now );
+		budget.start( '/slow' );
+		const running = new Set( [ new Promise< void >( () => {} ) ] ), close = async () => { running.clear(); };
+		expect( await budget.abandonIfDue( running, close ) ).toBe( false );
+		now = 100;
+		await budget.wait( running );
+		expect( await budget.abandonIfDue( running, close ) ).toBe( true );
+	}, 2_000 );
+
 	it( 'abandons running routes at the deadline, but never while the entrypoint runs', async () => {
 		let now = 50;
 		const budget = new RouteTimeBudget( window, 'https://example.test/', () => now );
@@ -177,7 +189,7 @@ describe( 'RouteTimeBudget', () => {
 
 describe( 'RouteDeadlines', () => {
 	it( 'derives the deadline from the time budget and concurrency, never below the floor; explicit and zero win', () => {
-		expect( deriveRouteDeadlineMs( undefined, 42 * 60_000, 3 ) ).toBe( 14 * 60_000 );
+		expect( deriveRouteDeadlineMs( undefined, 60 * 60_000, 3 ) ).toBe( 20 * 60_000 );
 		expect( deriveRouteDeadlineMs( undefined, 60_000, 6 ) ).toBe( ROUTE_DEADLINE_MIN_MS );
 		expect( deriveRouteDeadlineMs( undefined, undefined, 6 ) ).toBe( ROUTE_DEADLINE_MIN_MS );
 		expect( deriveRouteDeadlineMs( 1_500, undefined, 6 ) ).toBe( 1_500 );

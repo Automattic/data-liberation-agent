@@ -58,7 +58,7 @@ interface SourceLoadInput {
 	sourceErrors: () => string[];
 	fail: ( stage: FailureEntry['stage'], error: unknown, attempt?: number ) => void;
 	cleanupPolicy?: CleanupPolicy;
-	resolveClientRedirect?: ( page: Page, url: string ) => Promise<string | undefined>;
+	resolveClientRedirect?: ( page: Page, url: string, destination?: string ) => Promise<string | undefined>;
 	canonicalQueryAlias?: boolean;
 	observeSource?: ScreenshotOpts['observeSource'];
 	recoverIncompleteDocument?: boolean;
@@ -254,8 +254,17 @@ async function loadSource( args: SourceLoadInput, onConsentResize?: () => void )
 	// request during baseline preparation is drift, even if aborting leaves the
 	// old DOM intact. Keep the network boundary without hiding the failure.
 	let documentDrift = false;
-	const baselineDrift = ( destination: string ) => {
+	// The one exception is a redirect the adapter recognises that started after
+	// its own wait ended (a slow page): the destination is the alias target.
+	let loading = true;
+	let lateRedirect: string | undefined;
+	const baselineDrift = async ( destination: string ) => {
 		documentDrift = true;
+		const target = loading ? await args.resolveClientRedirect?.( page, url, destination ).catch( orElse( undefined ) ) : undefined;
+		if ( target && serverRedirectTarget( url, target ) === target ) {
+			lateRedirect = target;
+			return;
+		}
 		if ( ! sameHttpSite( destination, url ) ) {
 			externalNavigation = externalNavigationMessage( destination );
 			fail( 'content', externalNavigation );
@@ -275,6 +284,13 @@ async function loadSource( args: SourceLoadInput, onConsentResize?: () => void )
 			reason: `${ url }: media component ${ selector } remained unmounted at the readiness deadline`,
 		} );
 	} );
+	const followLateRedirect = async () => {
+		if ( ! lateRedirect ) return false;
+		entry.redirectedTo = lateRedirect;
+		await releaseBaselineNavigation();
+		return true;
+	};
+	if ( await followLateRedirect() ) return undefined;
 	// The page's own script moved it to another same-site route through the
 	// History API while it loaded (a client router redirecting `/` to
 	// `/products`). No document request was made and no probe or interaction
@@ -406,6 +422,9 @@ async function loadSource( args: SourceLoadInput, onConsentResize?: () => void )
 	// data read was still pending. Observe deferred form choices before
 	// baseline geometry, node IDs and HTML are sampled.
 	await waitForFormChoices( page );
+
+	if ( await followLateRedirect() ) return undefined;
+	loading = false;
 
 	const stylesheetFailure = await stylesheetLoadFailure( page );
 	if ( stylesheetFailure ) {

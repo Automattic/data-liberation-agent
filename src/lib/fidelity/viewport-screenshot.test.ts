@@ -25,6 +25,56 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( before.scale ).toBe( 1.21875 );
 		}
 	}, 30_000 );
+	it( 'keeps a phone page\'s own layout in the full-page frame and after it', async ({ newContext }) => {
+		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
+		for ( const [ content, scale, contentWidth ] of [ [ 'width=320,user-scalable=yes', 390 / 320, 320 ], [ 'width=device-width,initial-scale=1', 1, 390 ], [ 'width=980', 390 / 980, 980 ] ] as const ) {
+			const context = await newContext( { ...iphone, viewport: { width: 390, height: 900 } } );
+			const page = await context.newPage();
+			// Red shows a layout at any other width; white, a page moved off the edge.
+			await page.setContent( `<meta name="viewport" content="${ content }"><style>body{margin:0;background:white}
+				main{width:${ contentWidth }px;height:4000px;margin:0 auto;background:red}@media(width:${ contentWidth }px){main{background:blue}}</style><main></main>` );
+			const layout = () => page.evaluate( () => [ innerWidth, innerHeight, visualViewport!.scale, document.documentElement.clientWidth, screen.width, devicePixelRatio ] );
+			const before = await layout();
+			const full = PNG.sync.read( await captureFullPageScreenshot( page, [], true ) );
+			expect( full.width ).toBe( 390 );
+			expect( Math.abs( full.height - 4000 * scale ) ).toBeLessThanOrEqual( 1 );
+			for ( const x of [ 1, 195, 388 ] ) for ( const y of [ 10, Math.round( full.height / 2 ) ] ) {
+				expect( [ content, x, y, ...full.data.subarray( ( y * 390 + x ) * 4, ( y * 390 + x ) * 4 + 3 ) ] ).toEqual( [ content, x, y, 0, 0, 255 ] );
+			}
+			expect( await layout() ).toEqual( before );
+		}
+	}, 30_000 );
+	it( 'frames the whole width of a phone page left zoomed in', async ({ newContext }) => {
+		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
+		const context = await newContext( { ...iphone, viewport: { width: 390, height: 900 } } );
+		const page = await context.newPage();
+		await page.setContent( `<meta name="viewport" content="width=320, user-scalable=yes"><style>body{margin:0;background:white}
+			main{width:300px;height:2000px;background:blue;border-right:20px solid lime}</style><main></main>` );
+		await page.evaluate( async () => {
+			const meta = document.querySelector( 'meta' )!, authored = meta.content;
+			meta.content = `${ authored }, initial-scale=${ screen.width / 320 }`;
+			await new Promise( resolve => requestAnimationFrame( () => requestAnimationFrame( resolve ) ) );
+			meta.content = authored;
+		} );
+		const zoom = () => page.evaluate( () => visualViewport!.scale );
+		expect( await zoom() ).toBeCloseTo( 402 / 320, 3 );
+		const full = PNG.sync.read( await captureFullPageScreenshot( page, [], true ) );
+		expect( full.width ).toBe( 390 );
+		expect( Math.abs( full.height - 2000 * 390 / 320 ) ).toBeLessThanOrEqual( 1 );
+		const pixel = ( x: number, y: number ) => [ ...full.data.subarray( ( y * 390 + x ) * 4, ( y * 390 + x ) * 4 + 3 ) ];
+		for ( const y of [ 10, full.height - 10 ] ) expect( [ pixel( 5, y ), pixel( 360, y ), pixel( 372, y ), pixel( 387, y ) ] ).toEqual( [ [ 0, 0, 255 ], [ 0, 0, 255 ], [ 0, 255, 0 ], [ 0, 255, 0 ] ] );
+	}, 30_000 );
+	it( 'captures a phone page too tall to raster at the phone\'s density', async ({ newContext }) => {
+		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
+		const context = await newContext( { ...iphone, viewport: { width: 768, height: 900 } } );
+		const page = await context.newPage();
+		await page.setContent( `<meta name="viewport" content="width=320"><style>body{margin:0}main{height:34960px;background:blue}footer{height:40px;background:lime}</style><main></main><footer></footer>` );
+		const full = PNG.sync.read( await captureFullPageScreenshot( page, [], true ) );
+		expect( full.width ).toBe( 768 );
+		expect( Math.abs( full.height - 35_000 * 768 / 320 ) ).toBeLessThanOrEqual( 2 );
+		const pixel = ( y: number ) => [ ...full.data.subarray( ( y * 768 + 384 ) * 4, ( y * 768 + 384 ) * 4 + 3 ) ];
+		expect( [ 10, 42_000, full.height - 110, full.height - 85, full.height - 10 ].map( pixel ) ).toEqual( [ [ 0, 0, 255 ], [ 0, 0, 255 ], [ 0, 0, 255 ], [ 0, 255, 0 ], [ 0, 255, 0 ] ] );
+	}, 60_000 );
 	it( 'keeps overflow tabs in the visitor pose during full-page capture', async ({ newContext }) => {
 		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
 		const context = await newContext( { ...iphone, viewport: { width: 390, height: 300 } } );
@@ -245,6 +295,27 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		const raster = PNG.sync.read( await captureFullPageScreenshot( page ) );
 		expect( [ raster.width, raster.height ] ).toEqual( [ 400, 2000 ] );
 		expect( [ ...raster.data.subarray( ( 1000 * 400 + 200 ) * 4, ( 1000 * 400 + 200 ) * 4 + 4 ) ] ).toEqual( [ 20, 160, 60, 255 ] );
+	}, 30_000 );
+	it( 'keeps a scrolled carousel on its slide in the full-page frame and after it', async ({ newContext }) => {
+		// Slides sized by the page, as a copied slider has them: red, then blue.
+		for ( const [ mobile, slide, box ] of [ [ false, '50%', '' ], [ true, '100%', '' ], [ false, '50vw', '' ], [ false, '50%', 'scroll-snap-type:x mandatory' ], [ false, '50%', 'direction:rtl' ] ] as const ) {
+			const width = mobile ? 390 : 768;
+			const context = await newContext( { viewport: { width, height: 900 }, isMobile: mobile, hasTouch: mobile } );
+			const page = await context.newPage();
+			await page.setContent( `<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0}main{height:2000px}.view{overflow:hidden;${ box }}
+				.track{display:grid;grid-auto-flow:column;grid-auto-columns:${ slide }}.track>*{height:100px;background:blue;scroll-snap-align:start}.track>:first-child{background:red}</style>
+				<div class="view"><div class="track">${ '<p style="margin:0"></p>'.repeat( 5 ) }</div></div><main></main>` );
+			const offset = () => page.evaluate( () => document.querySelector( '.view' )!.scrollLeft );
+			await page.evaluate( () => { const view = document.querySelector( '.view' )!; view.scrollLeft = document.querySelector<HTMLElement>( '.track>*' )!.offsetWidth * ( getComputedStyle( view ).direction === 'rtl' ? -1 : 1 ); } );
+			const before = await offset(), markup = await page.content();
+			expect( before ).not.toBe( 0 );
+			const raster = PNG.sync.read( await captureFullPageScreenshot( page, [], mobile ) );
+			const label = `${ width } ${ slide } ${ box }`;
+			for ( const x of [ 10, width - 10 ] ) expect( [ ...raster.data.subarray( ( 50 * width + x ) * 4, ( 50 * width + x ) * 4 + 3 ) ], label ).toEqual( [ 0, 0, 255 ] );
+			expect( await offset(), label ).toBe( before );
+			expect( await page.content() ).toBe( markup );
+			await context.close();
+		}
 	}, 30_000 );
 	it( 'captures desktop CSS dimensions with the fractional capture DPR', async ({ newPage }) => {
 

@@ -129,7 +129,7 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 			sharedChrome: args.sharedChrome, restingChrome: baseline.restingChrome, probeExclusions: args.probeExclusions,
 			consentViewports: args.consentViewports, reflowPhoneViewport: args.reflowPhoneViewport,
 			diagnostics: args.diagnostics, scriptedLinkSignatures: baseline.scriptedLinkSignatures, routeRemainingMs: args.routeRemainingMs,
-			state, promote,
+			probeRemainingMs: budget.remainingMs, state, promote,
 		};
 		await runSteps( postBaselineSteps, context, { ledger: args.phases, budget, rendererCrashed: args.rendererCrashed } );
 		if ( budget.expired() && ! args.rendererCrashed() ) retainPartialPostBaseline( context );

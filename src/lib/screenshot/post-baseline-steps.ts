@@ -4,7 +4,7 @@ import { choiceGroupInteractionLosses } from '../static-dialogs.js';
 import { SkipSet, type CaptureStep } from './capture-steps.js';
 import { clearChromeMarks, learnSharedChrome, probeUnmatchedChrome, reuseSharedChrome, SHARED_CHROME_PROBE_MS, withoutChromeMarks, type ChromeReuse, type ChromeLandmark, type SharedChromeProbe } from './chrome-reuse.js';
 import { captureCollections } from './collection-capture.js';
-import { exploreComponents, popupComponents, type ComponentBaseline, type CapturedComponent } from './component-states.js';
+import { COMPONENT_EXPLORATION_MS, exploreComponents, popupComponents, type ComponentBaseline, type CapturedComponent } from './component-states.js';
 import { probePhoneOnlyChrome } from './device-mode-probe.js';
 import { captureGalleries } from './gallery-capture.js';
 import { captureTriggeredDialogs, type CapturedDialogInteraction, type InteractionStatesReport } from './interaction-capture.js';
@@ -25,6 +25,8 @@ export interface PostBaselineState {
 	excluded: Awaited<ReturnType<typeof resolveProbeExclusions>>;
 	collections: CapturedComponent[];
 	components: CapturedComponent[];
+	/** Component outcomes, kept as each finishes; one not reached yet is recorded as partial. */
+	exploredComponents: CapturedComponent[];
 	galleryStates: CapturedDialogInteraction[];
 	interactions?: InteractionStatesReport;
 	selectableStates: CapturedDialogInteraction[];
@@ -57,12 +59,14 @@ export interface PostBaselineContext {
 	diagnostics?: ProfileDiagnostic[];
 	scriptedLinkSignatures: Parameters<typeof probeScriptedLinks>[1];
 	routeRemainingMs(): number;
+	/** Time left in the running probe-budget step. */
+	probeRemainingMs?(): number;
 	promote( report: InteractionStatesReport ): void;
 	state: PostBaselineState;
 }
 
 export function createPostBaselineState(): PostBaselineState {
-	return { excluded: { diagnostics: [] }, collections: [], components: [], galleryStates: [], selectableStates: [], chromeProbed: {}, chromeStates: [], dialogStates: [], skip: SkipSet.of() };
+	return { excluded: { diagnostics: [] }, collections: [], components: [], exploredComponents: [], galleryStates: [], selectableStates: [], chromeProbed: {}, chromeStates: [], dialogStates: [], skip: SkipSet.of() };
 }
 
 const phoneOnlyChrome = ( c: PostBaselineContext ) => Boolean( c.isDesktop && c.reflowPhoneViewport && c.state.chrome?.phoneRoots?.length );
@@ -149,13 +153,21 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		const captured = await exploreComponents( c.page, c.componentBaseline, SkipSet.of( c.state.excluded.skip, c.state.chrome?.skip ).selector(), [
 			{ id: c.viewport.id, width: c.viewport.width, height: c.viewport.height },
 			...( c.consentViewports ?? [] ).filter( candidate => candidate.id !== c.viewport.id ).map( candidate => ( { id: candidate.id, width: candidate.width, height: candidate.height } ) ),
-		] );
+		], {
+			// Stop early enough to capture what the states reference: running into
+			// the budget closes the page and ends every later step.
+			deadline: Date.now() + ( c.probeRemainingMs?.() ?? COMPONENT_EXPLORATION_MS ) * 0.9,
+			components: c.state.exploredComponents,
+		} );
 		for ( const component of captured ) for ( const state of component.states ) await c.resourceStore.captureDomDependencies( state.html, c.navigationUrl );
 		// A disclosure's proven control is as owned as its declared trigger.
 		const controls = captured.flatMap( component => component.control ? [ component.control.selector, `${ component.control.selector } *` ] : [] );
 		if ( controls.length ) c.componentBaseline.skip = SkipSet.of( c.componentBaseline.skip, ...controls ).selector();
 		c.state.components = [ ...captured, ...c.state.collections ];
-	}, partial: c => { c.state.components = [ ...c.state.collections ]; } } ),
+	}, partial: c => {
+		// Outcomes finished before the budget expired are kept.
+		c.state.components = [ ...c.state.exploredComponents, ...c.state.collections ];
+	} } ),
 	step( { id: 'galleries', bound: 'probe-budget', guard: 'read-only', run: async c => {
 		c.state.galleryStates = await captureGalleries( c.page, c.state.components.filter( component => component.slideshow ).map( component => component.selector ) );
 	} } ),

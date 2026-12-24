@@ -66,10 +66,10 @@ export const CAPTURE_BUDGET_DRAIN_MS = 5_000;
  * Sane per-route deadline floor (ms). One route's bounded duration never
  * drops below this, however small the time budget or large the concurrency:
  * the deadline exists to bound a stalled route, not to cap a slow but
- * progressing one. The slowest routes observed during profiling completed in
- * about 8 minutes, so the floor sits above them.
+ * progressing one. Routes with three device documents have needed more than 10
+ * minutes on a busy machine, so the floor sits above that.
  */
-export const ROUTE_DEADLINE_MIN_MS = 600_000;
+export const ROUTE_DEADLINE_MIN_MS = 900_000;
 
 export function validateRouteDeadlineMs( routeDeadlineMs: unknown ): void {
 	if ( routeDeadlineMs !== undefined && ( typeof routeDeadlineMs !== 'number' || ! Number.isSafeInteger( routeDeadlineMs ) || routeDeadlineMs < 0 ) )
@@ -241,11 +241,22 @@ export class RouteTimeBudget {
 		return true;
 	}
 
-	/** Wait for a running route to settle, waking at the deadline if one is due. */
+	/** Running routes the deadline abandons now; none while the entrypoint still runs. */
+	private due(): string[] {
+		if ( this.abandoning || this.now() < this.window.abandonAt || this.running.has( this.entrypoint ) ) return [];
+		return [ ...this.running ].filter( url => ! this.committed.has( url ) );
+	}
+
+	/**
+	 * Wait for a running route to settle, waking at the deadline if one is due.
+	 * The deadline can pass between `abandonIfDue` and this call (a timer may
+	 * also fire just before the clock reaches it), so a route already due
+	 * returns at once: it may never settle.
+	 */
 	async wait( running: ReadonlySet< Promise< void > > ): Promise< void > {
 		const remaining = this.window.abandonAt - this.now();
 		if ( remaining > 0 ) await bounded( Promise.race( running ), remaining );
-		else await Promise.race( running );
+		else if ( ! this.due().length ) await Promise.race( running );
 	}
 
 	/**
@@ -255,8 +266,7 @@ export class RouteTimeBudget {
 	 * most `CAPTURE_BUDGET_DRAIN_MS`. Returns whether routes were abandoned.
 	 */
 	async abandonIfDue( running: ReadonlySet< Promise< void > >, close: () => Promise< void > ): Promise< boolean > {
-		if ( this.abandoning || this.now() < this.window.abandonAt || this.running.has( this.entrypoint ) ) return false;
-		const abandoned = [ ...this.running ].filter( url => ! this.committed.has( url ) );
+		const abandoned = this.due();
 		if ( ! abandoned.length ) return false;
 		for ( const url of abandoned ) this.abandoned.add( url );
 		this.abandoning = true;

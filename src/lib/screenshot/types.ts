@@ -130,7 +130,7 @@ export interface SourcePageConfig {
 		page: import('playwright').Page,
 		ctx: import('../../adapters/page-actions.js').LiberationContext
 	) => Promise< void >;
-	resolveClientRedirect?: ( page: import('playwright').Page, url: string ) => Promise< string | undefined >;
+	resolveClientRedirect?: ( page: import('playwright').Page, url: string, destination?: string ) => Promise< string | undefined >;
 	/** Adapter-declared telemetry: pending requests it recognizes never hold a readiness wait. */
 	telemetryRequest?: import('./page-helpers.js').TelemetryRequest;
 	/** Adapter rewrite applied to every serialized HTML artifact before it is stored. */

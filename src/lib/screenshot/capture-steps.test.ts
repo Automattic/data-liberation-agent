@@ -27,6 +27,7 @@ describe( 'runSteps', () => {
 		} ];
 		const run = runSteps( steps, ctx, { ledger, rendererCrashed: () => scenario === 'crash', budget: {
 			expired: () => expired,
+			remainingMs: () => 0,
 			run: async ( _phase, drive, partial ) => {
 				if ( scenario === 'expiry' ) { expired = true; return partial; }
 				return drive();

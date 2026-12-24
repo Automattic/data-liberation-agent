@@ -15,6 +15,50 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.58.6] - 2026-12-24
+
+### Fixed
+- photograph phone pages from the top and rest sliders on slow machines
+
+## [0.58.5] - 2026-12-24
+
+### Fixed
+- rename runtime IDs that derived routes share
+
+## [0.58.4] - 2026-12-24
+
+### Fixed
+- wait for delayed sticky headers after restoring the top scroll pose
+
+## [0.58.3] - 2026-12-24
+
+### Fixed
+- keep scrolled carousels in place in full-page screenshots
+- resolve captured route links in interaction-states.json to local addresses
+- sample live clocks from the controlled time
+
+## [0.58.2] - 2026-12-23
+
+### Fixed
+- refuse directories that are not a liberated copy
+- observe a reference cell again when an image request stalled
+- observe the saved document at widths where the live page rearranges itself
+
+## [0.58.1] - 2026-12-23
+
+### Fixed
+- replay entrances once the page's stylesheets have applied
+- keep the phone layout in full-page screenshots
+
+## [0.58.0] - 2026-12-23
+
+### Added
+- name what holds a reference view's network wait
+
+### Fixed
+- scope a carousel's slide state classes to the widths that set them
+- record entrance startup poses per reference cell
+
 ## [0.57.6] - 2026-12-23
 
 ### Fixed

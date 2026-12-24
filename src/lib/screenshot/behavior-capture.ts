@@ -187,8 +187,10 @@ export async function captureSourceBehavior( page: Page, url: string, options: {
 	await page.waitForTimeout( Math.min( startupMs, 1000 ) );
 	await page.waitForFunction( ( quiet ) => ( window as unknown as { __dlaBehavior: { idle: () => number } } ).__dlaBehavior.idle() > quiet, quietMs, { timeout: Math.max( 1, startupMs - 1000 ), polling: 100 } ).catch( orElse( undefined ) );
 	const startup = await snapshot( page );
-	const clockSamples = await page.evaluate( () => {
-		const now = new Date();
+	// Probe code keeps the native `Date` saved before source scripts, so it cannot see the
+	// controlled clock; pass the controlled time in. Native dates still use the page's timezone.
+	const clockSamples = await page.evaluate( ( fixedTime ) => {
+		const now = fixedTime === null ? new Date() : new Date( fixedTime );
 		const two = ( value: number ) => String( value ).padStart( 2, '0' );
 		const locale = document.documentElement.lang || 'en-US';
 		const parts = new Intl.DateTimeFormat( locale, { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' } ).formatToParts( now );
@@ -200,7 +202,7 @@ export async function captureSourceBehavior( page: Page, url: string, options: {
 			gmtOffset: `(GMT ${ offset >= 0 ? '+' : '' }${ offset })`,
 			dateUpper: `${ part( 'weekday' ) }, ${ part( 'month' ) } ${ part( 'day' ) }, ${ part( 'year' ) }`.toUpperCase(),
 		};
-	} );
+	}, options.fixedTime || null );
 	const bitmap = () => page.evaluate( () => Object.fromEntries( Array.from( document.querySelectorAll( 'canvas' ) ).slice( 0, 8 ).map( ( canvas, index ) => {
 		let image = '';
 		try { image = canvas.toDataURL(); } catch { image = 'unreadable'; }

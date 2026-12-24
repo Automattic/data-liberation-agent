@@ -25,7 +25,8 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
  * on its first slide and has since moved without input; a slider configured to open
  * elsewhere, or led by loop clones, is left alone. The slide on view is known by
  * `aria-hidden`, by a class while the other slides are not displayed, or by how
- * far a carousel has scrolled. Taking the hold drains work the source queued just
+ * far a carousel was told to scroll; a scrolling one also has to be told so by a
+ * repeating timer of the source every time. Taking the hold drains work the source queued just
  * before it (a timer that already posted its render message): message and
  * timer round trips run until one changes no DOM, so the held document is the
  * one that stays held. In-flight CSS transitions are settled before a held
@@ -104,12 +105,14 @@ export function observeMotionHold(): void {
 	// Only the outermost frame identifies the caller: page-script wrappers may
 	// sit between our wrapper and an anonymous DevTools evaluation or init script.
 	const sourceFrame = /^\s*at .*\b(?:https?|file):\/\//;
-	const fromSource = (): boolean => {
+	const fromSource = ( anywhere = false ): boolean => {
 		const previousLimit = NativeError.stackTraceLimit;
 		try {
 			NativeError.stackTraceLimit = Infinity;
 			const stack: unknown = new NativeError().stack;
-			return typeof stack === 'string' && sourceFrame.test( stack.trimEnd().split( '\n' ).at( -1 ) ?? '' );
+			if ( typeof stack !== 'string' ) return false;
+			const lines = stack.trimEnd().split( '\n' );
+			return anywhere ? lines.some( line => sourceFrame.test( line ) ) : sourceFrame.test( lines.at( -1 ) ?? '' );
 		} catch { return false; }
 		finally { NativeError.stackTraceLimit = previousLimit; }
 	};
@@ -117,10 +120,34 @@ export function observeMotionHold(): void {
 	const stamp = () => heldFrom !== 0 && fromSource() ? 0 : ++sequence;
 	const timeouts = new Map<number, () => void>();
 	const frames = new Map<number, FrameRequestCallback>();
+	// The source's timers of a second or more: when one last ran, and when it was last
+	// set to run again. A slider that plays by itself moves by one that repeats: an
+	// interval, or timeouts of one delay that follow each other.
+	type SlowTimer = { ran: number; set: number };
+	const slowTimeouts = new Map<number, SlowTimer>();
+	const intervals = new Set<number>();
+	// Set from a source callback, the outermost frame is this file's own wrapper.
+	const slow = ( delay: unknown ) => Number( delay ) >= 1_000 && fromSource( true );
+	// The slow timer whose callback is running, also in the frames and timeouts it sets.
+	let running: SlowTimer | undefined;
+	const runFor = <T>( timer: SlowTimer | undefined, run: () => T ): T => {
+		const outer = running;
+		running = timer;
+		try { return run(); } finally { running = outer; }
+	};
 	scope.setTimeout = function ( handler, delay, ...args ) {
 		if ( typeof handler !== 'function' ) return nativeSet.call( window, handler, delay, ...args );
 		const registered = stamp();
-		const run = () => ( handler as ( ...values: unknown[] ) => unknown ).apply( window, args );
+		const timer = slow( delay ) ? slowTimeouts.get( Number( delay ) ) ?? { ran: -Infinity, set: 0 } : undefined;
+		if ( timer ) {
+			slowTimeouts.set( Number( delay ), timer );
+			timer.set = performance.now();
+		}
+		const cause = timer ?? running;
+		const run = () => {
+			if ( timer ) timer.ran = performance.now();
+			return runFor( cause, () => ( handler as ( ...values: unknown[] ) => unknown ).apply( window, args ) );
+		};
 		const id: number = nativeSet.call( window, () => {
 			if ( held( registered ) ) { timeouts.set( id, run ); return; }
 			run();
@@ -130,26 +157,34 @@ export function observeMotionHold(): void {
 	scope.setInterval = function ( handler, delay, ...args ) {
 		if ( typeof handler !== 'function' ) return nativeInterval.call( window, handler, delay, ...args );
 		const registered = stamp();
-		return nativeInterval.call( window, () => {
-			if ( ! held( registered ) ) ( handler as ( ...values: unknown[] ) => unknown ).apply( window, args );
+		const timer = slow( delay ) ? { ran: -Infinity, set: 0 } : undefined;
+		const id: number = nativeInterval.call( window, () => {
+			if ( held( registered ) ) return;
+			if ( timer ) timer.ran = performance.now();
+			try { runFor( timer, () => ( handler as ( ...values: unknown[] ) => unknown ).apply( window, args ) ); }
+			finally { if ( timer && intervals.has( id ) ) timer.set = performance.now(); }
 		}, delay );
+		if ( timer ) intervals.add( id );
+		return id;
 	};
 	// Timeout and interval ids share one pool; either clear cancels a deferred timeout.
 	scope.clearTimeout = function ( id ) {
-		if ( id !== undefined ) timeouts.delete( id );
+		if ( id !== undefined ) { timeouts.delete( id ); intervals.delete( id ); }
 		return nativeClear.call( window, id );
 	};
 	scope.clearInterval = function ( id ) {
-		if ( id !== undefined ) timeouts.delete( id );
+		if ( id !== undefined ) { timeouts.delete( id ); intervals.delete( id ); }
 		return nativeClearInterval.call( window, id );
 	};
 	if ( typeof nativeFrame === 'function' ) {
 		scope.requestAnimationFrame = function ( callback ) {
 			if ( typeof callback !== 'function' ) return nativeFrame.call( window, callback );
 			const registered = stamp();
+			const cause = running;
+			const run = ( time: number ) => runFor( cause, () => callback( time ) );
 			const id: number = nativeFrame.call( window, time => {
-				if ( held( registered ) ) { frames.set( id, callback ); return; }
-				callback( time );
+				if ( held( registered ) ) { frames.set( id, run ); return; }
+				run( time );
 			} );
 			return id;
 		};
@@ -195,46 +230,80 @@ export function observeMotionHold(): void {
 			advancing.set( list, only( was, 0 ) && only( is, 1 ) && performance.now() - loadedAt >= 1_000 );
 		}
 	} ).observe( document, { subtree: true, attributes: true, attributeFilter: [ 'class' ], attributeOldValue: true } );
-	// Carousels that scroll their slides, with the slide each one stopped on last.
-	const scrolling = new Map<Element, { at: number; stepsFromFirst: boolean; advances: boolean }>();
+	// Carousels whose slides the source scrolls, with the slide it asked for last and the
+	// slow timer that asked for each step. Read as the source asks, not from the scroll
+	// events: how late those come depends on how busy the machine is.
+	const scrolling = new Map<Element, { at: number; stepsFromFirst: boolean; steps: ( SlowTimer | undefined )[] }>();
 	const underWay = new Set<Element>();
-	let readyAt = Infinity;
-	document.addEventListener( 'DOMContentLoaded', () => { readyAt = performance.now(); }, { once: true } );
-	const carouselScroller = ( event: Event ) => event.target instanceof Element && event.target.closest( '[aria-roledescription="carousel"]' ) ? event.target : undefined;
 	const scrolledSlides = ( scroller: Element ) => {
 		let list = scroller;
 		while ( list.childElementCount === 1 ) list = list.children[ 0 ];
 		return { list, slides: slidesIn( list ) };
 	};
-	window.addEventListener( 'scroll', event => {
-		const scroller = carouselScroller( event );
-		if ( scroller ) underWay.add( scroller );
-	}, { capture: true, passive: true } );
-	window.addEventListener( 'scrollend', event => {
-		const scroller = carouselScroller( event );
-		if ( ! scroller ) return;
-		underWay.delete( scroller );
-		const now = performance.now();
-		const { slides } = scrolledSlides( scroller );
-		const track = scrolling.get( scroller ) ?? { at: 0, stepsFromFirst: now - readyAt >= 1_000, advances: false };
-		const start = ( slides[ 0 ]?.getBoundingClientRect().left ?? 0 ) + scroller.scrollLeft;
-		const at = slides.findIndex( slide => Math.abs( slide.getBoundingClientRect().left - start ) <= 2 );
+	const noteStep = ( scroller: Element, at: number ) => {
+		const track = scrolling.get( scroller ) ?? { at: 0, stepsFromFirst: scroller.scrollLeft === 0, steps: [] };
 		if ( at === track.at ) return;
 		// It opens on its first slide and goes to the next one, or back to the first.
 		track.stepsFromFirst &&= at === track.at + 1 || at === 0;
-		track.advances ||= now - loadedAt >= 1_000;
+		track.steps.push( running );
 		track.at = at;
 		scrolling.set( scroller, track );
-	}, { capture: true, passive: true } );
+		underWay.add( scroller );
+	};
+	const inCarousel = ( element: unknown ): element is Element => element instanceof Element && !! element.closest( '[aria-roledescription="carousel"]' ) && fromSource( true );
+	const noteScroll = ( scroller: unknown, left: unknown ) => {
+		if ( ! Number.isFinite( Number( left ?? NaN ) ) || ! inCarousel( scroller ) ) return;
+		const { slides } = scrolledSlides( scroller );
+		const first = slides[ 0 ]?.getBoundingClientRect().left ?? 0;
+		const slideAt = ( offset: number ) => slides.findIndex( slide => Math.abs( slide.getBoundingClientRect().left - first - offset ) <= 2 );
+		const limit = scroller.scrollWidth - scroller.clientWidth;
+		const at = slideAt( Number( left ) );
+		noteStep( scroller, at < 0 ? slideAt( Math.max( -limit, Math.min( limit, Number( left ) ) ) ) : at );
+	};
+	const noteReveal = ( element: unknown ) => {
+		if ( ! inCarousel( element ) ) return;
+		for ( let scroller = element.parentElement; scroller?.closest( '[aria-roledescription="carousel"]' ); scroller = scroller.parentElement ) {
+			if ( scroller.scrollWidth <= scroller.clientWidth || getComputedStyle( scroller ).overflowX === 'visible' ) continue;
+			noteStep( scroller, scrolledSlides( scroller ).slides.findIndex( slide => slide.contains( element ) ) );
+			return;
+		}
+	};
+	const elements = Element.prototype as unknown as Record<string, ( ...args: unknown[] ) => unknown>;
+	const nativeScrollTo = Element.prototype.scrollTo as ( this: Element, options: ScrollToOptions ) => void;
+	const observeCall = ( name: string, note: ( element: unknown, args: unknown[] ) => void ) => {
+		const native = elements[ name ];
+		if ( typeof native !== 'function' ) return;
+		elements[ name ] = function ( this: unknown, ...args ) {
+			try { note( this, args ); } catch { /* the source scrolls all the same */ }
+			return native.apply( this, args );
+		};
+	};
+	const leftOf = ( [ target ]: unknown[] ) => target !== null && typeof target === 'object' ? ( target as ScrollToOptions ).left : target;
+	for ( const name of [ 'scrollTo', 'scroll' ] ) observeCall( name, ( element, args ) => noteScroll( element, leftOf( args ) ) );
+	observeCall( 'scrollBy', ( element, args ) => noteScroll( element, ( element as Element ).scrollLeft + Number( leftOf( args ) ?? 0 ) ) );
+	observeCall( 'scrollIntoView', noteReveal );
+	const scrollLeft = Object.getOwnPropertyDescriptor( Element.prototype, 'scrollLeft' );
+	if ( scrollLeft?.set ) Object.defineProperty( Element.prototype, 'scrollLeft', { ...scrollLeft, set( this: Element, left: unknown ) {
+		try { noteScroll( this, left ); } catch { /* the source scrolls all the same */ }
+		scrollLeft.set!.call( this, left );
+	} } );
+	window.addEventListener( 'scrollend', event => { underWay.delete( event.target as Element ); }, { capture: true, passive: true } );
+	/** A slide change that is not undone ends before the page is read. */
 	const scrollsSettled = async () => {
-		for ( let waited = 0; underWay.size && waited < 1_000; waited += 50 ) await new Promise( resolve => nativeSet.call( window, resolve, 50 ) );
+		for ( let waited = 0; underWay.size && waited < 5_000; waited += 50 ) await new Promise( resolve => nativeSet.call( window, resolve, 50 ) );
+		underWay.clear();
 	};
 	const restScrolledSliders = () => {
-		for ( const [ scroller, { at, stepsFromFirst, advances } ] of scrolling ) {
-			if ( at < 1 || ! stepsFromFirst || ! advances || ! scroller.isConnected ) continue;
+		for ( const [ scroller, { at, stepsFromFirst, steps } ] of scrolling ) {
+			// A script that puts the slider on a slide, however late, does so once: its
+			// timer does not repeat, or it is not a timer at all.
+			const plays = steps.length > 0 && steps.every( timer => timer && timer.set >= timer.ran );
+			if ( ! stepsFromFirst || ! plays || ! scroller.isConnected ) continue;
+			// This also ends a slide change under way.
+			nativeScrollTo.call( scroller, { left: 0, behavior: 'instant' } );
+			underWay.delete( scroller );
 			const { list, slides } = scrolledSlides( scroller );
-			scroller.scrollTo( { left: 0, behavior: 'instant' } );
-			rotatePager( list, slides.length, at );
+			if ( at > 0 ) rotatePager( list, slides.length, at );
 		}
 	};
 	/** Give every member the state of the one `by` places after it. */
@@ -335,7 +404,7 @@ export function observeMotionHold(): void {
 					channel.port1.close();
 					nativeClear.call( window, bound );
 					try { restSliders(); } catch { /* the slide on view stays */ }
-					slidesSettled().then( restMarkedSliders ).then( scrollsSettled ).then( restScrolledSliders ).then( () => resolve( true ), () => resolve( true ) );
+					slidesSettled().then( restMarkedSliders ).then( restScrolledSliders ).then( scrollsSettled ).then( () => resolve( true ), () => resolve( true ) );
 				};
 				const bound: number = nativeSet.call( window, done, 500 );
 				channel.port1.onmessage = () => nativeSet.call( window, () => {
