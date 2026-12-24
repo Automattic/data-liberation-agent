@@ -2838,12 +2838,16 @@ export function projectResponsiveIdentityCss( source: string, renamed: ReadonlyM
 	return css.toString();
 }
 
+/** Names the device whose document a device-selected wrapper holds. */
+const DEVICE_DOCUMENT = 'data-blocks-engine-capture-device-document';
+
 export function routePhoneDocumentFragments( html: string, documentPath: string, identities?: FragmentIdentities, onUnparseable?: UnparseableStylesheetSink ): string {
 	// Named aliases need reconciliation even when the responsive source
 	// collapsed to a single document. Preserve the cheap path for other pages.
-	if ( ! html.includes( MOBILE_DOCUMENT_CLASS ) && ! /<a\b[^>]*\bname\s*=/i.test( html ) ) return html;
+	if ( ! html.includes( MOBILE_DOCUMENT_CLASS ) && ! html.includes( DEVICE_DOCUMENT ) && ! /<a\b[^>]*\bname\s*=/i.test( html ) ) return html;
 	const $ = cheerio.load( html );
-	// Every non-default document: the phone one, then middle width ranges.
+	// Every non-default document: the phone one, middle width ranges, then the
+	// other device-selected documents (a tablet's).
 	const variants: FragmentVariant[] = [
 		{ document: $( `.${ MOBILE_DOCUMENT_CLASS }` ).first() as cheerio.Cheerio< Element >, suffix: '--data-blocks-engine-capture-mobile' },
 	];
@@ -2853,6 +2857,9 @@ export function routePhoneDocumentFragments( html: string, documentPath: string,
 		if ( ! document.length ) break;
 		variants.push( { document, suffix: `--data-blocks-engine-capture-${ key }` } );
 	}
+	$( `[${ DEVICE_DOCUMENT }]` ).not( `.${ DESKTOP_DOCUMENT_CLASS },.${ MOBILE_DOCUMENT_CLASS }` ).each( ( _index, element ) => {
+		variants.push( { document: $( element ), suffix: `--data-blocks-engine-capture-${ $( element ).attr( DEVICE_DOCUMENT ) }`, linkedTargetsOnly: true } );
+	} );
 	$( '[data-blocks-engine-capture-svg-source-id]' ).each( ( _index, element ) => {
 		identities?.svgIds?.add( $( element ).attr( 'data-blocks-engine-capture-svg-source-id' )! );
 	} );
@@ -2902,7 +2909,7 @@ export function routePhoneDocumentFragments( html: string, documentPath: string,
 		return $( ( elementsById.get( id ) ?? [] ).filter( element => insideAny( element, roots ) ) );
 	};
 	let responsiveFragments = false;
-	const variantTarget = ( { document, suffix }: typeof variants[ number ], fragment: string ): boolean => {
+	const variantTarget = ( { document, suffix }: typeof variants[ number ], fragment: string, markTarget = true ): boolean => {
 		const variantId = `${ fragment }${ suffix }`;
 		const ownId = ( id: string ) => renamed.get( id )?.find( candidate => candidate.endsWith( suffix ) ) ?? id;
 		if ( withId( document, variantId ).length === 0 ) {
@@ -2932,7 +2939,7 @@ export function routePhoneDocumentFragments( html: string, documentPath: string,
 		}
 		const desktopTarget = $( ( elementsById.get( fragment ) ?? [] ).filter( element => insideAny( element, desktopRoots ) ) );
 		const ownTarget = withId( document, variantId );
-		if ( ownTarget.length === 1 ) {
+		if ( ownTarget.length === 1 && markTarget ) {
 			if ( desktopTarget.length === 1 ) desktopTarget.attr( 'data-blocks-engine-capture-responsive-fragment', fragment );
 			ownTarget.attr( 'data-blocks-engine-capture-responsive-fragment', fragment );
 			responsiveFragments = true;
@@ -2945,7 +2952,7 @@ export function routePhoneDocumentFragments( html: string, documentPath: string,
 		// every device copy unique, not just ids named by this page's links.
 		for ( const element of variant.document.find( '[id]' ).toArray() ) {
 			const id = $( element ).attr( 'id' )!;
-			if ( ( idCounts.get( id ) ?? 0 ) > 1 ) variantTarget( variant, id );
+			if ( ( idCounts.get( id ) ?? 0 ) > 1 ) variantTarget( variant, id, ! variant.linkedTargetsOnly );
 		}
 		// Register captured section targets independently of local links: another
 		// route may be the only place linking here. Other authored ids become
@@ -2972,7 +2979,12 @@ export function routePhoneDocumentFragments( html: string, documentPath: string,
 }
 
 type FragmentIdentities = { ids: Map<string, string | string[]>; namedAliases: boolean; svgIds?: Set<string> };
-type FragmentVariant = { document: cheerio.Cheerio< Element >; suffix: string };
+type FragmentVariant = {
+	document: cheerio.Cheerio< Element >;
+	suffix: string;
+	/** Rename every duplicated id, but mark only captured anchors and ids this page links to as fragment targets. */
+	linkedTargetsOnly?: boolean;
+};
 
 function projectVariantFragmentReferences( $: cheerio.CheerioAPI, variants: FragmentVariant[], renamed: Map< string, string[] >, aliases: Set< string >, identities?: FragmentIdentities, onUnparseable?: UnparseableStylesheetSink ): void {
 	if ( renamed.size > 0 || aliases.size > 0 ) {
