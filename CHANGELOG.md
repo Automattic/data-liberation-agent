@@ -15,6 +15,15 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.58.18] - 2026-12-24
+
+### Fixed
+- load a lazy image that appears after the page was scrolled through
+- record floating controls revealed by scroll, and a phone document's own scroll states
+- reveal stored images whose blur fade had not finished
+- do not capture an HTML fragment as a page
+- do not record a scroll-position control as a viewport entrance
+
 ## [0.58.17] - 2026-12-24
 
 ### Fixed
