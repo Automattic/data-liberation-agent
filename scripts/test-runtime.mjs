@@ -1,5 +1,6 @@
-// Behavioral consumer of a relocated runtime. Only Node built-ins are imported
-// here: all DLA operations and registries come from the supplied artifact.
+// Behavioral consumer of a relocated runtime. Only Node built-ins and the
+// localtest.me resolver setup are imported here: all DLA operations and registries come from the supplied artifact.
+import '../test/localtest.mjs';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';

@@ -150,6 +150,7 @@ Reuse is opt-in: a plain re-run recaptures, and `--resume` is what reports `reus
 - Guidance goes to stderr; stdout stays the machine-readable result.
 - `validateOutputDir` rejects paths containing `..` or outside `process.cwd()`. Tests use a cwd-local `.tmp-test/` directory rather than `os.tmpdir()`.
 - Same-origin enforcement: an entry URL off the `url` argument's origin throws `SameOriginViolation` (an `IntegrityError`); any other discovered URL off that origin is dropped before capture as a `route_off_origin` finding.
+- Test fixtures use `http://localtest.me:<port>` because loopback URLs are refused. `test/localtest.mjs` (a vitest setup file) resolves that name to 127.0.0.1 for Node, child processes and every launched Chromium; do not pass `--host-resolver-rules` by hand.
 - Media filename collisions use numeric suffixes (`-2`, `-3`), not hashes.
 - `detect-platform` uses domain-level URL patterns and HTTP fingerprinting — no path-based detection. Sites detecting as `unknown` resolve to the `default` adapter via `resolveAdapter`, so "No adapter available" is unreachable.
 - Scrolled-state screenshots are skipped silently when a page is too short to have a distinct scrolled state.
