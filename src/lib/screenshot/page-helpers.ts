@@ -491,8 +491,9 @@ export async function installImageReachability(page: Page): Promise<string> {
     if (symbol in window) return;
     Object.defineProperty(window, symbol, {
       configurable: true,
-      value: (image: HTMLImageElement): boolean => {
-        if (image.complete || image.loading !== 'lazy') return false;
+      value: (image: HTMLImageElement | SVGImageElement): boolean => {
+        // An SVG image declares no loading mode; the caller asks about pending ones.
+        if ('complete' in image && (image.complete || image.loading !== 'lazy')) return false;
         const box = image.getBoundingClientRect();
         const root = document.scrollingElement ?? document.documentElement;
         // The sweep walks an inner scroller when the document itself cannot
@@ -522,6 +523,9 @@ export async function installImageReachability(page: Page): Promise<string> {
   return UNREACHABLE_LAZY_IMAGE;
 }
 
+/** Chromium decodes an SVG `<image>` too; the DOM types do not declare it. */
+type LoadableImage = HTMLImageElement | (SVGImageElement & Pick<HTMLImageElement, 'decode'>);
+
 /**
  * Wait for images reached by the lazy-load sweep to decode before measuring.
  * Image load can complete before layout has incorporated the decoded intrinsic
@@ -530,23 +534,35 @@ export async function installImageReachability(page: Page): Promise<string> {
  * Inactive alternatives without layout boxes need not delay this viewport.
  * Visibility-hidden layout participants still settle; resource localization
  * remains independent of rendering readiness.
+ *
+ * An SVG `<image>` settles the same way, except that nothing marks its load
+ * as pending: one that still holds a loader's 1x1 GIF waits for the script to
+ * set the real href. A placeholder that never changes costs the document that
+ * wait once, not on every call.
  */
 export async function waitForImages(page: Page, timeoutMs: number = 4_000): Promise<void> {
   try {
     const reachabilityKey = await installImageReachability(page);
     await withEvaluateTimeout(
-      page.evaluate(async (reachabilityKey) => {
-        const unreachable = (window as unknown as Record<symbol, (image: HTMLImageElement) => boolean>)[Symbol.for(reachabilityKey)];
-        const active = (image: HTMLImageElement): boolean => {
+      page.evaluate(async ({ reachabilityKey, timeoutMs }) => {
+        const unreachable = (window as unknown as Record<symbol, (image: LoadableImage) => boolean>)[Symbol.for(reachabilityKey)];
+        const deadline = Date.now() + timeoutMs;
+        const waited = (window as Window & { __dlaSvgPlaceholders?: WeakSet<Element> }).__dlaSvgPlaceholders ??= new WeakSet();
+        const holdsPlaceholder = (image: SVGImageElement) => /^\s*data:image\/gif;base64,R0lGODlhAQAB/i.test(image.href.baseVal);
+        const active = (image: LoadableImage): boolean => {
           if (unreachable(image)) return false;
           if (image.checkVisibility()) return true;
           const box = image.getBoundingClientRect();
           return box.width > 0 && box.height > 0;
         };
-        const images = [ ...document.images ].filter(active);
+        const images: LoadableImage[] = [ ...document.images, ...document.querySelectorAll<LoadableImage>('svg image') ].filter(active);
         await Promise.all(
           images.map(async (image) => {
-            if (!image.complete) {
+            if (!('complete' in image)) {
+              const first = !waited.has(image);
+              waited.add(image);
+              while (first && image.isConnected && holdsPlaceholder(image) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+            } else if (!image.complete) {
               await new Promise<void>((resolve) => {
                 image.addEventListener('load', () => resolve(), { once: true });
                 image.addEventListener('error', () => resolve(), { once: true });
@@ -556,7 +572,7 @@ export async function waitForImages(page: Page, timeoutMs: number = 4_000): Prom
             await image.decode().catch(() => undefined);
           })
         );
-      }, reachabilityKey),
+      }, { reachabilityKey, timeoutMs }),
       timeoutMs,
     );
   } catch {
