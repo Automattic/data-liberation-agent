@@ -26,7 +26,7 @@ import { groupInventoryTemplates, recordTemplateSelection, structuredMemberShape
 import { actionUrlExclusion, platformRuntimeExclusion } from '../url/action-url.js';
 import { documentRequestUrl, normalizedUrl } from '../url/route-key.js';
 import { isSourceCaptureUrl } from '../screenshot/absent-document.js';
-import { isHtmlFragment } from '../screenshot/absent-document.js';
+import { declaresDocument } from '../screenshot/absent-document.js';
 import { NON_DOCUMENT_URL } from '../screenshot/linked-frontier.js';
 import { RouteSpellings, routeInScope } from '../url/route-scope.js';
 import type { RoutePlanConfig } from './config.js';
@@ -183,7 +183,7 @@ export function provenNonDocument( report: { unfingerprinted: readonly { url: st
 
 /** Whether the entry page declares a document, so a response that does not is a fragment. */
 export function entryIsDocument( source: Pick< EntrySource, 'entryHtml' > ): boolean {
-	return source.entryHtml !== '' && ! isHtmlFragment( 'text/html', source.entryHtml );
+	return declaresDocument( source.entryHtml );
 }
 
 export async function selectRoutes( config: RoutePlanConfig, source: EntrySource, discovered: DiscoveredRoutes, governors: SourceRequestGovernors ): Promise< RoutePlan > {
