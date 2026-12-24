@@ -68,6 +68,25 @@ describe( 'wix beforeFluid image geometry', () => {
 		}
 	}, 30_000 );
 
+	it( 'keeps the container-relative box when the runtime rewrites pixels from a timer queued before it', async ({ newPage }) => {
+		const tab = await newPage( { viewport: { width: 1440, height: 900 } } );
+		try {
+			await tab.setContent( page( 'fill' ) );
+			await tab.waitForFunction( () => document.querySelector( 'img' )?.style.width === `${ innerWidth }px` );
+			// As measured live: each layout is written again 250ms after the last resize.
+			await tab.evaluate( () => {
+				const host = document.querySelector( 'wow-image' ) as HTMLElement & { reLayout(): void };
+				setTimeout( () => { host.reLayout(); document.body.dataset.rewritten = ''; }, 250 );
+			} );
+			await wixAdapter.liberation!.beforeFluid!( tab, { url: 'https://example.com/', viewport: 'desktop' } );
+			expect( await tab.evaluate( () => 'rewritten' in document.body.dataset ) ).toBe( false );
+			await tab.waitForFunction( () => 'rewritten' in document.body.dataset );
+			expect( await tab.locator( 'img' ).getAttribute( 'style' ) ).toBe( 'width: 100%; height: 100%; object-fit: cover; object-position: 50% 50%;' );
+		} finally {
+			await tab.close();
+		}
+	}, 30_000 );
+
 	it( 'restores missing Wix image sources without changing hydrated images', async ({ newPage }) => {
 		const tab = await newPage();
 		try {
