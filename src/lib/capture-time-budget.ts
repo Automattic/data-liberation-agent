@@ -66,10 +66,10 @@ export const CAPTURE_BUDGET_DRAIN_MS = 5_000;
  * Sane per-route deadline floor (ms). One route's bounded duration never
  * drops below this, however small the time budget or large the concurrency:
  * the deadline exists to bound a stalled route, not to cap a slow but
- * progressing one. The slowest routes observed during profiling completed in
- * about 8 minutes, so the floor sits above them.
+ * progressing one. Routes with three device documents have needed more than 10
+ * minutes on a busy machine, so the floor sits above that.
  */
-export const ROUTE_DEADLINE_MIN_MS = 600_000;
+export const ROUTE_DEADLINE_MIN_MS = 900_000;
 
 export function validateRouteDeadlineMs( routeDeadlineMs: unknown ): void {
 	if ( routeDeadlineMs !== undefined && ( typeof routeDeadlineMs !== 'number' || ! Number.isSafeInteger( routeDeadlineMs ) || routeDeadlineMs < 0 ) )

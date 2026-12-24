@@ -185,7 +185,7 @@ export interface CaptureOptions {
 	 * profiles and each lost profile is a `route_profile_capture_timeout` (and,
 	 * at export, `route_profile_uncaptured`) row. Default: derived from
 	 * `timeBudgetMs` and the admitted concurrency, never below
-	 * `ROUTE_DEADLINE_MIN_MS` (10 min); without `timeBudgetMs`, that floor
+	 * `ROUTE_DEADLINE_MIN_MS` (15 min); without `timeBudgetMs`, that floor
 	 * applies on its own. `0` disables the deadline.
 	 */
 	routeDeadlineMs?: number;
