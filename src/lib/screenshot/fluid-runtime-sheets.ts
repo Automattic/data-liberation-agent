@@ -34,13 +34,14 @@ export interface RuntimeSheetRule {
 /**
  * Viewport-expressible segments for an offset, or null when it is constant or
  * genuinely unfittable. Holding unfitted samples keeps each observed regime at
- * the value it governed rather than the capture width's.
+ * the value it governed rather than the capture width's. A cropped image's
+ * offset is negative and grows as the box narrows, so it allows any line.
  */
-export function offsetSegments( samples: readonly GeometrySample[] ): FluidModelSegment[] | null {
+export function offsetSegments( samples: readonly GeometrySample[], allowSignedAffine = false ): FluidModelSegment[] | null {
 	const whole = learnFluidModel( samples );
 	if ( whole.kind === 'constant' || whole.kind === 'container' ) return null;
 	if ( whole.kind !== 'breakpoint' ) return [ { model: whole, minWidth: null, maxWidth: null } ];
-	return learnSegmentedFluidModel( samples, { holdUnfitted: true, holdNarrowForBoundedAffine: true } )?.segments ?? null;
+	return learnSegmentedFluidModel( samples, { holdUnfitted: true, holdNarrowForBoundedAffine: true, allowSignedAffine } )?.segments ?? null;
 }
 
 /** One fitted declaration as a runtime wrote it at a sampled width; `authored` when the source's own rules give the same value. */
