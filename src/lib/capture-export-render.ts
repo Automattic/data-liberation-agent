@@ -826,13 +826,15 @@ export function renderRoutePages( { retainedEntries, capturedEntries, websiteDir
 	return { unresolvedAnchors, diagnostics, responsiveIdentities };
 }
 
-export function projectPortableWebsite( { websiteDir, stageDir, sourceUrl, responsiveIdentities, responsiveBodyClassProjections, collapsedBodyClassProjections, sourceHashesByPortablePath, retainedEntries, routePathOf, interactionPages, scrollStatesPages, structuredContent, routes, portableRedirects, productMediaPaths }: {
+export function projectPortableWebsite( { websiteDir, stageDir, sourceUrl, responsiveIdentities, responsiveBodyClassProjections, collapsedBodyClassProjections, sourceHashesByPortablePath, retainedEntries, routePathOf, interactionPages, scrollStatesPages, structuredContent, routes, portableRedirects, productMediaPaths, retainedSourceUrls }: {
  websiteDir: string; stageDir: string; sourceUrl: string; responsiveIdentities: RenderedRoutes['responsiveIdentities']; responsiveBodyClassProjections: CapturedRoutes['responsiveBodyClassProjections']; collapsedBodyClassProjections: CapturedRoutes['collapsedBodyClassProjections']; sourceHashesByPortablePath: Map<string, string>;
  retainedEntries: CaptureEntry[]; routePathOf: (url: string) => string; interactionPages: CapturedRoutes['interactionPages']; scrollStatesPages: CapturedRoutes['scrollStatesPages']; structuredContent?: { source: StructuredContentSource; entries: StructuredContentEntry[]; categories?: CatalogCategory[]; brands?: CatalogBrand[] }; routes: RouteLinks['routes']; portableRedirects: Array<{ from: string; to: string }>; productMediaPaths?: Map<string, string>;
+ /** Failed image downloads whose source URL stays in the pages. */
+ retainedSourceUrls?: ReadonlySet<string>;
 } ): { inventory: WebsiteInventory; diagnostics: RouteDiagnostic[] } {
  const diagnostics: RouteDiagnostic[] = [];
 	const inventory = new WebsiteInventory( websiteDir );
-	selfContainWebsite( websiteDir, inventory );
+	selfContainWebsite( websiteDir, inventory, retainedSourceUrls );
 	// Author identity selectors can live in linked/imported stylesheets, not
 	// only inline <style>. Project the localized copies with the same primitive.
 	if ( responsiveIdentities.ids.size || responsiveIdentities.namedAliases || responsiveIdentities.svgIds.size || responsiveBodyClassProjections.size || collapsedBodyClassProjections.size ) {

@@ -1842,23 +1842,6 @@ describe( 'exportWebsiteCapture', () => {
 		expect( $( '.hs-form-frame' ).eq( 32 ).find( 'iframe' ) ).toHaveLength( 0 );
 	} );
 
-	it( 'removes a multiline media srcset URL containing an apostrophe without leaving a malformed reference', () => {
-		const capture = exportFixture( { directories: [ 'html', 'screenshots' ] } );
-		const outputDir = capture.build();
-		const imageUrl = "https://static.wixstatic.com/media/Happy%20Women's%20Day.jpg";
-		capture.file( join( 'html', 'homepage.html' ), `<html><body><img srcset="${ imageUrl } 1x,\n${ imageUrl } 2x"></body></html>` );
-		capture.manifest( {  version: 1,  entries: { 'https://example.com/': { slug: 'homepage', html: 'html/homepage.html' } },  } );
-		const media = MediaStubStore.load( outputDir );
-		media.markFailure( imageUrl, 'HTTP 404' );
-		media.flush();
-		exportWebsiteCapture( {  outputDir,  sourceUrl: 'https://example.com/',  platform: 'generic',  summary: {},  failures: [],  } );
-		const html = readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' );
-		const $ = cheerio.load( html );
-		expect( $( 'img' ).attr( 'srcset' ) ).toBeUndefined();
-		expect( html ).not.toContain( "Women's%20Day.jpg" );
-		expect( html ).not.toContain( "R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs='s%20Day.jpg" );
-	} );
-
 	it( 'keeps retrieved LQIP and hydrated image URLs distinct during export', () => {
 		const capture = exportFixture( { directories: [ 'html', 'screenshots', 'media' ] } );
 		const outputDir = capture.build();

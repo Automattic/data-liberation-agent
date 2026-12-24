@@ -82,6 +82,8 @@ export interface PortableResourceOptions {
 	assetPathsByHash: ReadonlyMap< string, string >;
 	assetHashesByPath: ReadonlyMap< string, string >;
 	portablePathsBySource: ReadonlyMap< string, string >;
+	/** Source URLs failed image downloads keep; captured bytes still replace them. */
+	retainedSourceUrls?: ReadonlySet< string >;
 	embeddedSources: ReadonlySet< string >;
 	/** Captured files larger than this are not written; they resolve like uncaptured dependencies. Default: `DEFAULT_MAX_FILE_BYTES`. */
 	maxFileBytes?: number;
@@ -192,11 +194,14 @@ export function materializePortableResources( options: PortableResourceOptions )
 		}
 		return portableAssetUrl( relativePath );
 	};
+	// What the media stage leaves for an image it has no file for.
+	const isMediaFallback = ( replacement: string | undefined ): boolean =>
+		replacement !== undefined && ( replacement === TRANSPARENT_IMAGE_DATA_URL || Boolean( options.retainedSourceUrls?.has( replacement ) ) );
 	const promoteCapturedMediaReplacement = ( dependencyUrl: string, documentUrl: string ) => {
 		const portablePath = resourceReplacements.get( dependencyUrl );
 		if ( ! portablePath ) return;
 		for ( const [ reference, replacement ] of mediaReplacements ) {
-			if ( replacement !== TRANSPARENT_IMAGE_DATA_URL ) continue;
+			if ( ! isMediaFallback( replacement ) ) continue;
 			try {
 				if ( new URL( reference.replace( /&amp;/g, '&' ), documentUrl ).href === dependencyUrl )
 					mediaReplacements.set( reference, portablePath );
@@ -329,7 +334,7 @@ export function materializePortableResources( options: PortableResourceOptions )
 						continue;
 					}
 					if ( copyResource( nested, dependency.url ) ) {
-						if ( mediaReplacement === TRANSPARENT_IMAGE_DATA_URL ) {
+						if ( isMediaFallback( mediaReplacement ) ) {
 							promoteCapturedMediaReplacement( nested.url, dependency.url );
 						}
 						stylesheetReplacements.set( nested.reference, resourceReplacements.get( nested.url )! );
@@ -416,12 +421,15 @@ export function materializePortableResources( options: PortableResourceOptions )
 			if ( copyResource( dependency, entry.url ) ) {
 				// A browser-captured response is a faithful bounded fallback when the
 				// independent media fetch failed. Let its local replacement win.
-				if ( mediaReplacement === TRANSPARENT_IMAGE_DATA_URL ) {
+				if ( isMediaFallback( mediaReplacement ) ) {
 					promoteCapturedMediaReplacement( dependency.url, entry.url );
 				}
 			} else {
 				if ( dependency.kind === 'media' ) {
-					danglingMedia.push( { ...dependency, mediaReplacements: new Map( mediaReplacements ) } );
+					const retained = mediaReplacement !== undefined && Boolean( options.retainedSourceUrls?.has( mediaReplacement ) );
+					// Another page may spell the URL differently: page rewriting looks up this spelling.
+					if ( retained ) mediaReplacements.set( dependency.reference, mediaReplacement );
+					danglingMedia.push( { ...dependency, retained, mediaReplacements: new Map( mediaReplacements ) } );
 				} else if ( dependency.kind === 'css' ) {
 					if ( danglingMedia.length ) flushDangling();
 					danglingCss.push( dependency.reference );

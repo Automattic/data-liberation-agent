@@ -353,6 +353,8 @@ export function localizedSrcsetRendition(
 export interface DanglingMediaSource {
 	reference: string;
 	url: string;
+	/** A failed download that keeps its source URL: only a captured rendition replaces it. */
+	retained?: boolean;
 	/** Replacement state when this dependency failed, before later copies promote renditions. */
 	mediaReplacements: Map< string, string >;
 }
@@ -371,9 +373,9 @@ export function removeDanglingMediaSources(
 	// naming the same page).
 	const nonImageSources = nonImageMediaSources( html );
 	return rewriteAroundMetadataImages( html, content => {
-		for ( const { reference, url, mediaReplacements } of dependencies ) {
+		for ( const { reference, url, retained, mediaReplacements } of dependencies ) {
 			const nonImageSource = nonImageSources.has( reference.replace( /&amp;/g, '&' ) );
-			content = removeDanglingVisualMediaSource( content, reference, url, mediaReplacements, rejectedKeys, nonImageSource );
+			content = removeDanglingVisualMediaSource( content, reference, url, mediaReplacements, rejectedKeys, nonImageSource, retained );
 		}
 		return content;
 	} );
@@ -394,7 +396,8 @@ function removeDanglingVisualMediaSource(
 	resolvedUrl: string,
 	mediaReplacements: Map<string, string>,
 	rejectedKeys?: Set<string>,
-	nonImageSource = false
+	nonImageSource = false,
+	retained = false
 ): string {
 	const normalizedReference = reference.replace( /&amp;/g, '&' );
 	// A video/source/audio `src` that could not be localized must keep naming
@@ -423,6 +426,7 @@ function removeDanglingVisualMediaSource(
 							: attribute
 				);
 			}
+			if ( retained ) return tag;
 			return tag.replace( /\s+src\s*=\s*(["'])([\s\S]*?)\1/i, ` src="${ TRANSPARENT_IMAGE_DATA_URL }"` );
 		}
 		strippedNonImageSrc = true;
@@ -433,7 +437,7 @@ function removeDanglingVisualMediaSource(
 	// contains `reference` as a trailing substring (a relative reference
 	// resolved against its document), and re-scanning would immediately
 	// mangle the replacement it just made.
-	if ( strippedNonImageSrc || nonImageSource ) return withoutSources;
+	if ( strippedNonImageSrc || nonImageSource || retained ) return withoutSources;
 	if ( ! isSubstitutableReplacementKey( normalizedReference ) ) {
 		rejectedKeys?.add( reference );
 		return withoutSources;

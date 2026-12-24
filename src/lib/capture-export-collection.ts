@@ -839,12 +839,12 @@ export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl:
 			referencedImageAssets.add( imageAsset );
 		}
 		if ( ( stub.status === 'error' || ( imageAsset && ! imageAsset.original ) ) && isReferenced ) {
-			failedMedia.push( { family, sourceUrl, nonImage: imageAsset?.kind !== undefined && imageAsset.kind !== 'image', error: stub.error ?? 'media download failed', references } );
+			failedMedia.push( { reason: 'download', family, sourceUrl, nonImage: imageAsset?.kind !== undefined && imageAsset.kind !== 'image', error: stub.error ?? 'media download failed', references } );
 			continue;
 		}
 		const localPath = imageAsset?.local_path ?? stub.localPath;
 		if ( isReferenced && stub.status === 'success' && ( ! localPath || ! existsSync( localPath ) ) ) {
-			failedMedia.push( { family, sourceUrl, nonImage: imageAsset?.kind !== undefined && imageAsset.kind !== 'image', error: localPath ? 'verified resource file is missing from disk' : 'verified resource has no local file path', references } );
+			failedMedia.push( { reason: 'missing-file', family, sourceUrl, nonImage: imageAsset?.kind !== undefined && imageAsset.kind !== 'image', error: localPath ? 'verified resource file is missing from disk' : 'verified resource has no local file path', references } );
 			continue;
 		}
 		if (
@@ -856,12 +856,12 @@ export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl:
 			continue;
 		const bytes = statSync( localPath ).size;
 		if ( exclusions.assets.has( sourceUrl ) ) {
-			failedMedia.push( { family, sourceUrl, nonImage: imageAsset?.kind !== undefined && imageAsset.kind !== 'image', error: 'removed because the website exceeds the total export budget', references } );
+			failedMedia.push( { reason: 'total-budget', family, sourceUrl, nonImage: imageAsset?.kind !== undefined && imageAsset.kind !== 'image', error: 'removed because the website exceeds the total export budget', references } );
 			continue;
 		}
 		if ( bytes > maxFileBytes ) {
 			routeCaptureDiagnostics.push( assetExceedsFileLimit( sourceUrl, bytes, maxFileBytes ) );
-			failedMedia.push( { family, sourceUrl, nonImage: imageAsset?.kind !== undefined && imageAsset.kind !== 'image', error: 'removed because media exceeds the per-file export limit', references } );
+			failedMedia.push( { reason: 'file-limit', family, sourceUrl, nonImage: imageAsset?.kind !== undefined && imageAsset.kind !== 'image', error: 'removed because media exceeds the per-file export limit', references } );
 			continue;
 		}
 		const candidate: MediaCandidate = {
