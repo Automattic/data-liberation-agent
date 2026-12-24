@@ -660,12 +660,13 @@ async function watchUpload( page: Page, trigger: TriggerDescriptor ) {
  * `options.states` as soon as it is recorded, so a caller whose probe budget
  * expires mid-probe keeps the outcomes already observed. With `retryUnopened`,
  * a control that declares a popup but opened nothing is activated once more: on
- * a busy page the first click can outrun the source's handlers or the wait.
+ * a busy page the first click can outrun the source's handlers or the wait. So
+ * is one that declares none but that `opensElsewhere` says another page opened.
  */
 export async function captureTriggeredDialogs(
 	page: Page,
 	sourceUrl: string,
-	options: { skip?: string; launcherSkip?: string; navigationSkip?: string; states?: CapturedDialogInteraction[]; retryUnopened?: boolean } = {}
+	options: { skip?: string; launcherSkip?: string; navigationSkip?: string; states?: CapturedDialogInteraction[]; retryUnopened?: boolean; opensElsewhere?: ( trigger: CapturedDialogInteraction[ 'trigger' ] ) => Promise< boolean > } = {}
 ): Promise< InteractionStatesReport > {
 	await ensurePageHelpers(page);
 	const viewport = page.viewportSize() ?? { width: 0, height: 0 };
@@ -1070,8 +1071,11 @@ export async function captureTriggeredDialogs(
 		};
 		for ( const trigger of triggers ) {
 			if ( ! trigger.menuTriggerSelector ) {
+				const recorded = states.length;
 				await probeTrigger( trigger );
-				if ( options.retryUnopened && declaresPopup( trigger ) && states.at( -1 )?.status === 'no-dialog' ) {
+				if ( states.length > recorded && states.at( -1 )!.status === 'no-dialog' && ( declaresPopup( trigger )
+					? options.retryUnopened
+					: await options.opensElsewhere?.( triggerRecord( trigger ) ).catch( orElse( false ) ) ) ) {
 					states.pop();
 					await probeTrigger( trigger );
 				}
