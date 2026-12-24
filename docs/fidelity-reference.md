@@ -270,7 +270,14 @@ other, so glyph-advance rounding that moves a text run by one pixel is not a def
 `page height` check and pixel comparison covers the overlap; the diff covers that
 overlap while source/copy PNGs retain their original dimensions. Aggregate pixel
 scores remain human evidence, never a pass/fail threshold. Older references without
-`fullPageScreenshot` retain structural checks and optional viewport evidence. A materialization pass proves only that
+`fullPageScreenshot` retain structural checks and optional viewport evidence.
+Chromium leaves part of a raster blank once its tiles pass 512 MiB, so a tall page is
+rastered at a reduced density and, where that is not enough, in vertical parts that are
+joined. `fullPageReduction` records the density divisor and the candidate uses the same.
+An older reference without it, of a page above the raster limit, may be partly blank:
+its pixel regions are not scored, and `pending[]` names the view with `evidence: 'pixels'`
+while its score keeps every other check. The same happens when the candidate cannot be
+rastered at the reference's density. A materialization pass proves only that
 relationship; callers compose both stage results for their acceptance policy.
 
 The exported `FidelityReference`, `ReferenceEntry`, `ReferenceArtifact`, and

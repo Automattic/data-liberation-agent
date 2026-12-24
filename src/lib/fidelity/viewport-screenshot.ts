@@ -5,12 +5,22 @@ import { holdVideoFrames } from './video-hold.js';
 /** Bound on a pinned responsive image's reload before the full-page raster. */
 const PIN_RELOAD_TIMEOUT_MS = 5_000;
 
+/** A full-page frame and the whole number its raster's density was divided by. */
+export interface FullPageRaster { png: Buffer; reduction: number }
+
+export async function captureFullPageScreenshot( page: Page, excludedMotion: string[] = [], mobile = false ): Promise<Buffer> {
+	return ( await captureFullPageRaster( page, excludedMotion, mobile ) ).png;
+}
+
 /**
  * Full-page baseline after the caller's cleanup, lazy-load sweep and readiness.
  * `mobile` is whether the page's context emulates a phone (`isMobile`), which
- * Playwright does not expose on the page.
+ * Playwright does not expose on the page. `requested` is the reduction of the
+ * frame this one will be compared with: two pages of slightly different height
+ * must not end up at different densities. A returned `reduction` other than the
+ * requested one means the host or the page's size did not allow it.
  */
-export async function captureFullPageScreenshot( page: Page, excludedMotion: string[] = [], mobile = false ): Promise<Buffer> {
+export async function captureFullPageRaster( page: Page, excludedMotion: string[] = [], mobile = false, requested?: number ): Promise<FullPageRaster> {
 	await holdVideoFrames( page );
 	// Use the same authored-rest/terminal-entrance pose as geometry measurement.
 	const hidden = await page.evaluateHandle( selectors => selectors.flatMap( selector => [ ...document.querySelectorAll<HTMLElement>( selector ) ] ).map( element => {
@@ -152,13 +162,16 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 			await unrenderedNoscript.evaluate( entries => { for ( const { element } of entries ) element.style.setProperty( 'display', 'none', 'important' ); } );
 			const clip = { x: 0, y: 0, width: metrics.cssVisualViewport.clientWidth, height: Math.max( metrics.cssContentSize.height, metrics.cssVisualViewport.clientHeight ), scale };
 			// The frame is stored at one pixel per viewport pixel; a phone's density
-			// is dropped below. On a very tall page that density alone can take the
-			// raster past what Chromium will capture, so give up only as much of it
-			// as the page needs.
+			// is dropped below. On a tall page that density alone can take the raster
+			// past what Chromium paints, so give up only as much of it as needed.
 			const density = await page.evaluate( () => devicePixelRatio );
 			const pixels = clip.width * clip.height * ( scale * density ) ** 2;
 			const mostReduction = Math.max( 1, Math.floor( density ) );
-			let reduction = Math.max( 1, Math.min( mostReduction, Math.ceil( Math.sqrt( pixels / MAX_RASTER_PIXELS ) ) ) );
+			const reductionFor = ( limit: number ) => Math.max( 1, Math.min( mostReduction, Math.ceil( Math.sqrt( pixels / limit ) ) ) );
+			let reduction = Math.max( Math.min( mostReduction, requested ?? reductionFor( MAX_RASTER_PIXELS ) ), reductionFor( MAX_FRAME_PIXELS ) );
+			// failure-class: operational
+			if ( pixels / reduction ** 2 >= MAX_FRAME_PIXELS ) throw new Error( `Page is too large to capture: ${ Math.round( clip.width ) }x${ Math.round( clip.height ) }` );
+			const parts = verticalParts( clip.height, scale * density / reduction, viewport.width * density / reduction );
 			// Chromium temporarily changes the viewport to paint beyond it. Keep
 			// responsive callbacks from committing that transient layout to the DOM.
 			await session.send( 'Emulation.setScriptExecutionDisabled', { value: true } );
@@ -166,41 +179,52 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 			// painted at the transient size although the document never changed. Such
 			// a raster does not reproduce; the settled one does. Accept the first
 			// raster a consecutive capture agrees with, otherwise the most frequent.
-			const attempts: string[] = [];
-			let refusals = 0;
+			const rasters: PNG[] = [];
 			try {
-				while ( attempts.length < FULL_PAGE_CAPTURE_ATTEMPTS ) {
-					// Frame callbacks do not run while scripting is off, so wait here.
-					if ( attempts.length ) await new Promise( resolve => setTimeout( resolve, 50 ) );
-					try {
-						attempts.push( ( await session.send( 'Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: true, clip: { ...clip, scale: scale / reduction } } ) ).data );
-					} catch ( error ) {
-						// A host short of memory refuses rasters below Chromium's own
-						// limit. Give up more density before giving up the page;
-						// rasters of another density cannot agree with these. With
-						// none left to give, wait for the host to free memory.
-						if ( ! /capture screenshot|too large/i.test( String( error ) ) ) throw error;
-						if ( reduction < mostReduction ) reduction++;
-						else if ( refusals++ < REFUSED_RASTER_RETRIES ) await new Promise( resolve => setTimeout( resolve, REFUSED_RASTER_WAIT_MS ) );
-						else throw error;
-						attempts.length = 0;
-						continue;
+				for ( const part of parts ) {
+					const attempts: string[] = [];
+					let refusals = 0;
+					while ( attempts.length < FULL_PAGE_CAPTURE_ATTEMPTS ) {
+						// Frame callbacks do not run while scripting is off, so wait here.
+						if ( attempts.length ) await new Promise( resolve => setTimeout( resolve, 50 ) );
+						try {
+							attempts.push( ( await session.send( 'Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: true, clip: { ...clip, ...part, scale: scale / reduction } } ) ).data );
+						} catch ( error ) {
+							// A host short of memory refuses rasters below Chromium's own
+							// limit. Give up more density before giving up the page;
+							// rasters of another density cannot agree with these. With
+							// none left to give, or parts already cut for this density,
+							// wait for the host to free memory.
+							if ( ! /capture screenshot|too large/i.test( String( error ) ) ) throw error;
+							if ( parts.length === 1 && reduction < mostReduction ) reduction++;
+							else if ( refusals++ < REFUSED_RASTER_RETRIES ) await new Promise( resolve => setTimeout( resolve, REFUSED_RASTER_WAIT_MS ) );
+							else throw error;
+							attempts.length = 0;
+							continue;
+						}
+						if ( attempts.at( -1 ) === attempts.at( -2 ) ) break;
 					}
-					if ( attempts.at( -1 ) === attempts.at( -2 ) ) break;
+					const settled = attempts.at( -1 ) === attempts.at( -2 ) ? attempts.at( -1 )! : mostFrequent( attempts );
+					rasters.push( PNG.sync.read( Buffer.from( settled, 'base64' ) ) );
 				}
 			} finally {
 				await session.send( 'Emulation.setScriptExecutionDisabled', { value: false } );
 			}
-			const settled = attempts.at( -1 ) === attempts.at( -2 ) ? attempts.at( -1 )! : mostFrequent( attempts );
-			const raster = PNG.sync.read( Buffer.from( settled, 'base64' ) );
+			const rasterWidth = rasters[ 0 ]!.width;
+			const rasterHeight = rasters.reduce( ( total, raster ) => total + raster.height, 0 );
 			// CDP rounds fractional emulated screen clips to device pixels.
-			const height = Math.round( raster.height * viewport.width / raster.width );
+			const height = Math.round( rasterHeight * viewport.width / rasterWidth );
 			const normalized = new PNG( { width: viewport.width, height } );
-			for ( let y = 0; y < height; y++ ) for ( let x = 0; x < viewport.width; x++ ) {
-				const source = ( Math.min( raster.height - 1, Math.floor( y * raster.height / height ) ) * raster.width + Math.min( raster.width - 1, Math.floor( x * raster.width / viewport.width ) ) ) * 4;
-				raster.data.copy( normalized.data, ( y * viewport.width + x ) * 4, source, source + 4 );
+			for ( let y = 0, index = 0, top = 0; y < height; y++ ) {
+				const row = Math.min( rasterHeight - 1, Math.floor( y * rasterHeight / height ) );
+				while ( row - top >= rasters[ index ]!.height ) top += rasters[ index++ ]!.height;
+				const raster = rasters[ index ]!;
+				for ( let x = 0; x < viewport.width; x++ ) {
+					const source = ( ( row - top ) * rasterWidth + Math.min( rasterWidth - 1, Math.floor( x * rasterWidth / viewport.width ) ) ) * 4;
+					raster.data.copy( normalized.data, ( y * viewport.width + x ) * 4, source, source + 4 );
+				}
 			}
-			return PNG.sync.write( normalized );
+			return { png: PNG.sync.write( normalized ), reduction };
 		} finally {
 			// Detaching drops the phone emulation from the page itself; that
 			// session closes with the page instead.
@@ -243,8 +267,49 @@ const FULL_PAGE_CAPTURE_ATTEMPTS = 4;
 const REFUSED_RASTER_RETRIES = 3;
 const REFUSED_RASTER_WAIT_MS = 1_000;
 
-/** Chromium refuses a raster of 2 GiB (four bytes a pixel); stay at half of that. */
-const MAX_RASTER_PIXELS = 2 ** 28;
+/**
+ * The largest raster Chromium is asked for at once. It keeps 512 MiB of tiles
+ * per page (2 ** 27 pixels, 256px tiles, so widths round up); past that it leaves
+ * the remaining tiles as page background and reports no error.
+ *
+ * Measured in Chromium 149 headless on a page whose every 64px cell has its own
+ * colour and text, checking each cell. Largest rasters that painted completely:
+ * 1170x99000 at density 3 and 1440x85000 at density 1, both about 2 ** 26.8;
+ * 1440x93000, 1536x80000 (density 2) and 2304x58200 (density 3) lost cells.
+ * Every composited layer needs tiles of its own: with one more page-sized layer
+ * 2 ** 26 lost cells too, while 2 ** 25 painted with three more at density 1 and
+ * two more at density 3. Hence a quarter of the tile budget.
+ */
+const MAX_RASTER_PIXELS = 2 ** 25;
+
+/** Chromium refuses a raster of 2 GiB (four bytes a pixel); a frame joined from parts keeps that bound on memory. */
+const MAX_FRAME_PIXELS = 2 ** 29;
+
+/**
+ * Whether a full-page frame from a client that did not record its reduction may
+ * be partly blank: those clients rastered the page at once up to 2 ** 28 pixels.
+ */
+export function mayBePartlyUnpainted( fullPage: Buffer, density: number ): boolean {
+	return fullPage.readUInt32BE( 16 ) * fullPage.readUInt32BE( 20 ) * density ** 2 > MAX_RASTER_PIXELS;
+}
+
+/**
+ * Clips of the page's height, top to bottom, that each stay within what Chromium
+ * paints. A beyond-viewport clip keeps the visitor's viewport for `vh` and fixed
+ * boxes, both anchored to the top of the document wherever the clip starts, so
+ * the parts join into the frame one capture would give. `ratio` is raster pixels
+ * per CSS pixel. CDP drops the fraction of a clip's CSS height, so parts have a
+ * whole CSS height, and one that also ends on a whole raster pixel.
+ */
+function verticalParts( height: number, ratio: number, rasterWidth: number ): { y: number; height: number }[] {
+	const most = Math.floor( MAX_RASTER_PIXELS / rasterWidth / ratio );
+	if ( height * ratio * rasterWidth <= MAX_RASTER_PIXELS || most < 1 ) return [ { y: 0, height } ];
+	const misfit = ( css: number ) => Math.abs( css * ratio - Math.round( css * ratio ) );
+	let step = most;
+	// Half of the largest part is enough choice, and keeps the parts few.
+	for ( let css = most; css > most / 2 && misfit( step ) > 1e-6; css-- ) if ( misfit( css ) < misfit( step ) ) step = css;
+	return Array.from( { length: Math.ceil( height / step ) }, ( _, index ) => ( { y: index * step, height: Math.min( step, height - index * step ) } ) );
+}
 
 /** The most frequent value; ties go to the latest. */
 function mostFrequent( values: string[] ): string {

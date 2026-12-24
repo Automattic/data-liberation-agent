@@ -45,7 +45,7 @@ import { completeMeasurement, decidePageFacts, imageHashRequests, MAX_FRAGMENT_C
 import { openSourceObservations, type SourceObservations } from './source-observations.js';
 import { checkInternalRoute, InternalRouteChecks, type InternalRouteOutcome } from './internal-route.js';
 import { attributedPixelRegionFailures, writePixelEvidence } from './evidence.js';
-import { captureFullPageScreenshot, captureViewportScreenshot } from './viewport-screenshot.js';
+import { captureFullPageRaster, captureViewportScreenshot, mayBePartlyUnpainted } from './viewport-screenshot.js';
 import { holdVideoFrames } from './video-hold.js';
 import { checkSelfConsistency, type SelfConsistencyReport } from './self-consistency.js';
 import { readFrozenObservation, readReferenceArtifact, type FidelityReference, type FidelityStage } from './reference.js';
@@ -211,7 +211,9 @@ export interface FidelityReport {
 	sourceBrokenImages?: Array<{ sourceUrl: string; profile?: string; viewport: number; state: string; url: string; status: number }>;
 	stage?: FidelityStage;
 	status?: 'proven' | 'failed' | 'unproven';
-	pending?: Array<{ stage: FidelityStage; route: string; viewport: number; state: string; profile?: string; reason: string; affectedViewports?: number[] }>;
+	pending?: Array<{ stage: FidelityStage; route: string; viewport: number; state: string; profile?: string; reason: string; affectedViewports?: number[];
+		/** Only this evidence of the view is unmeasured; its score holds the rest. */
+		evidence?: 'pixels' }>;
 	coverage?: { required: number; measured: number; observedOutcomes?: number; unknowns: string[]; profiles?: Record<string, { required: number; measured: number; pending: number }> };
 	/** Boundary proof is distinct from local document geometry/raster scores. */
 	outcomes?: Array<{ sourceUrl: string; viewport: number; state: string; profile?: string; kind: 'external-redirect' }>;
@@ -1196,7 +1198,11 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					const local = `${ server!.url }${ route }`;
 					const candidate = stage === 'materialization' ? candidateRoutes.get( route ) ?? `${ candidateBase( options.candidateUrl! ) }${ route }` : local;
 					let source = frozen.observation;
-					const sourcePng = frozen.fullPagePng ?? frozen.png;
+					// An older client could freeze a tall page with tiles missing. Its
+					// pixels prove nothing about the copy; everything else it froze does.
+					const unpainted = frozen.fullPagePng && entry.fullPageReduction === undefined && mayBePartlyUnpainted( frozen.fullPagePng, entry.deviceScaleFactor ?? 1 );
+					const sourceFullPage = unpainted ? undefined : frozen.fullPagePng;
+					const sourcePng = sourceFullPage ?? frozen.png;
 					const deviceSelected = receipt.routes?.some( row => row.url === sources.get( route ) && row.documentSelection?.kind === 'device' );
 					const sourceDocument = cheerio.load( readReferenceArtifact( directory, entry.document! ).toString() );
 					// The captured website owns runtime authorization (the importer reads
@@ -1238,11 +1244,15 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					// The reference rests a slider that plays by itself on its first slide.
 					await alignSourceMotion( page, undefined );
 					const evidenceDir = join( directory, 'compare', stage, evidenceSlug( route ), ...( profile ? [ evidenceSlug( profile ) ] : [] ), String( viewport ), state );
-					const regionEvidence = !! frozen.fullPagePng;
 					// Take the candidate the way its reference was taken, so an older
-					// reference is still compared with a raster of the same layout.
-					const candidatePng = regionEvidence ? await captureFullPageScreenshot( page, excludedMotion, entry.browserProfile.isMobile && entry.fullPageDeviceLayout ) : options.screenshots ? await captureViewportScreenshot( page ) : undefined;
-					const pixelFailures = candidatePng && regionEvidence ? await attributedPixelRegionFailures( page, sourcePng, candidatePng, regionLabel ) : [];
+					// reference is still compared with a raster of the same layout, and
+					// text of both sides is drawn at one density.
+					const reduction = entry.fullPageReduction ?? 1;
+					const candidateFullPage = sourceFullPage ? await captureFullPageRaster( page, excludedMotion, entry.browserProfile.isMobile && entry.fullPageDeviceLayout, reduction ) : undefined;
+					const candidatePng = candidateFullPage?.png ?? ( options.screenshots ? await captureViewportScreenshot( page ) : undefined );
+					const pixelsUnmeasured = unpainted ? 'Full-page pixels unmeasured: this older reference may be missing parts of a page this tall; capture the source again to compare them'
+						: candidateFullPage && candidateFullPage.reduction !== reduction ? `Full-page pixels unmeasured: the candidate could not be rastered at the reference's density (reduced ${ candidateFullPage.reduction }x, reference ${ reduction }x)` : undefined;
+					const pixelFailures = candidateFullPage && ! pixelsUnmeasured ? await attributedPixelRegionFailures( page, sourcePng, candidateFullPage.png, regionLabel ) : [];
 					const checked = await runFidelityChecks( { ...attribution, sourceUrl: stage === 'capture' ? `frozen:${ entries[0]!.observation!.path }` : local, candidateUrl: candidate, source, candidate: liberated, evidenceDir } );
 					// The foreign document is outside scope, but authored links to the
 					// requested source route must retain their query/hash meaning in both stages.
@@ -1273,7 +1283,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 						checked.notes.push( 'score' in pixels ? `pixel evidence → ${ pixels.diffPath }` : pixels.error );
 					}
 					score = { ...attribution, source, liberated, pass: ! checked.failures.length, failures: checked.failures, notes: checked.notes };
-					return { score };
+					return { score, ...( pixelsUnmeasured ? { pending: { ...attribution, reason: pixelsUnmeasured, evidence: 'pixels' as const } } : {} ) };
 				} finally { await page.context().close(); }
 			} catch ( error ) { return { score, pending: { ...attribution, reason: String( error ) } }; }
 		} );
@@ -1304,7 +1314,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	const summary = scoreReport( scores );
 	const pass = summary.pass && selfConsistency.pass && pending.length === 0;
 	const profileCoverage = Object.fromEntries( [ ...new Set( [ ...required, ...pending, ...outcomes ].flatMap( cell => cell.profile ? [ cell.profile ] : [] ) ) ].map( profile => {
-		const unmeasured = pending.filter( cell => cell.profile === profile && ! cell.affectedViewports ).length +
+		const unmeasured = pending.filter( cell => cell.profile === profile && ! cell.affectedViewports && ! cell.evidence ).length +
 			blockedEntranceCells.filter( cell => cell.profile === profile ).length;
 		const measured = scores.filter( cell => cell.profile === profile ).length;
 		return [ profile, { required: measured + unmeasured + outcomes.filter( cell => cell.profile === profile ).length, measured, pending: unmeasured } ];

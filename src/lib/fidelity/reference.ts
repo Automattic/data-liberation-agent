@@ -21,7 +21,7 @@ import { createPhaseLedger, routePhaseBreakdown, type PhaseLedger } from '../scr
 import { observeViewportWork } from '../screenshot/viewport-work.js';
 import { shareResourceReplay } from '../screenshot/resource-capture.js';
 import type { CleanupPolicy } from '../source-cleanup.js';
-import { captureFullPageScreenshot, captureViewportScreenshot } from './viewport-screenshot.js';
+import { captureFullPageRaster, captureViewportScreenshot } from './viewport-screenshot.js';
 import { holdVideoFrames } from './video-hold.js';
 import { attributeSourceDocuments, requireFreshSourceDocument, shareSourceTraffic } from '../browser-kit/source-traffic.js';
 import { navigateSlowSourceDocument, reuseSourceDocument, routeSourceDocuments, storeExternalBoundary, SOURCE_NAVIGATION_SLOW, boundaryIdentity, type ExternalBoundary } from '../source-navigation.js';
@@ -333,6 +333,8 @@ export interface ReferenceEntry {
 	fullPageScreenshot?: ReferenceArtifact;
 	/** The full-page screenshot kept the phone's own layout. Absent on older references, whose phone screenshots lost it. */
 	fullPageDeviceLayout?: true;
+	/** What the full-page raster's density was divided by; the candidate uses the same. Absent on older references, whose tall pages can be partly unpainted. */
+	fullPageReduction?: number;
 	document?: ReferenceArtifact;
 }
 export interface FidelityReference {
@@ -1035,10 +1037,11 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// not the screenshot compositor's transient canvas.
 						recordEntranceStartup( directory, url, device, viewport, await collectViewportEntranceStartup( referencePage, page ) );
 						steps.enter( 'full-page-screenshot' );
-						const fullPageScreenshot = await captureFullPageScreenshot( referencePage, stability.excludedMotion, browserProfile?.isMobile );
+						const fullPage = await captureFullPageRaster( referencePage, stability.excludedMotion, browserProfile?.isMobile );
 						if ( stopped ) return entry;
-						entry.fullPageScreenshot = freeze( `${ stem }-full.png`, fullPageScreenshot );
+						entry.fullPageScreenshot = freeze( `${ stem }-full.png`, fullPage.png );
 						entry.fullPageDeviceLayout = true;
+						entry.fullPageReduction = fullPage.reduction;
 						recordRuntimeErrors();
 						entry.readiness.ready = entry.readiness.reasons.length === 0;
 					} catch ( error ) {
