@@ -78,6 +78,7 @@ async function adapterPageOptions( adapter: PlatformAdapter ) {
 		removeSelectors: liberation?.removeSelectors,
 		prepareCapture: liberation?.prepare,
 		readPreparation: liberation?.readPreparation?.bind( liberation ),
+		engagementStats: liberation?.engagementStats,
 		initializePage: sourcePageInitializer( adapter ),
 		clientErrorShellSelectors: liberation?.clientErrorShellSelectors,
 	};

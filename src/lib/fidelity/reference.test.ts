@@ -152,6 +152,32 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 60_000 );
 
+	it( 'leaves the platform post counters out of the frozen reference as capture does', async ({ serve, newContext }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-counters-' ) );
+		const { origin } = await serve( ( _request, response ) => {
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			response.end( '<!doctype html><h1>Post</h1><div class="stats"></div><button>Like</button><script>addEventListener("load", () => { document.querySelector(".stats").innerHTML = "<span>87 views</span>"; });</script>' );
+		} );
+		const url = `${ origin }/`;
+		const context = await newContext();
+		try {
+			const collector = createReferenceCollector( directory, url, [ url ], { engagementStats: { provider: 'acme', selector: '.stats' } } );
+			await collector.observe( await context.newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+			const receipt = join( directory, 'receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const entry = ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries[ 0 ];
+			expect( entry.readiness.ready, entry.readiness.reasons.join( ', ' ) ).toBe( true );
+			const frozen = readFileSync( join( directory, entry.document!.path ), 'utf8' );
+			expect( frozen ).toContain( 'data-blocks-engine-capture-engagement-stats="acme"></div>' );
+			expect( JSON.stringify( readFrozenObservation( directory, entry ) ) ).not.toContain( '87 views' );
+			expect( frozen ).toContain( '<button>Like</button>' );
+		} finally {
+			await context.close();
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 30_000 );
+
 	it( 'returns within the inline reference budget and closes a stalled reference context', async ({ serve, newContext }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-budget-' ) );

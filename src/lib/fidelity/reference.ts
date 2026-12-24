@@ -1,3 +1,4 @@
+import { emptyEngagementStats, type EngagementStats } from '../engagement-stats.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -295,6 +296,8 @@ export interface ReferenceCollectorOptions {
 	prepareCapture?: ( page: Page, ctx: import('../../adapters/page-actions.js').LiberationContext ) => Promise<void>;
 	/** The adapter's `readPreparation`: read once from the prepared capture page, reused by every cell's `prepareCapture`. */
 	readPreparation?: ( page: Page ) => Promise<unknown>;
+	/** The adapter's post counters, emptied in every cell as capture empties them. */
+	engagementStats?: EngagementStats;
 	/** The adapter's telemetry declaration; reference cells wait on the same quiet as capture. */
 	telemetryRequest?: TelemetryRequest;
 	/**
@@ -884,6 +887,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							await timedWait( 'fonts', FONT_READY_TIMEOUT_MS, fontsFinishLoading( referencePage! ) );
 							steps.enter( 'measure' );
 							await closeOpenedSurfaces();
+							if ( options.engagementStats ) await emptyEngagementStats( referencePage!, options.engagementStats );
 						}, true, referencePage === page, {
 							visitCssEntrances: referencePage !== page ? 'source' : undefined,
 							// Mark the initial pose where capture marks it, once the document
@@ -984,6 +988,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// would otherwise keep the document changing for the whole clip, and
 						// the frozen document would describe a moment the screenshots never show.
 						await holdVideoFrames( referencePage );
+						// A counter whose response arrived after the measurement is back.
+						if ( options.engagementStats ) await emptyEngagementStats( referencePage, options.engagementStats );
 						// Match capture's finite end pose without masking perpetual motion.
 						await referencePage.evaluate( finishDocumentAnimations, false );
 						const stability = await settleDocument( referencePage, 'reference-admission', { quietMs: 500, timeoutMs: 5_000, animations: true } );

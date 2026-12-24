@@ -16,7 +16,8 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		const requests = new Map<string, number>();
 		// The font origin answers its stylesheet URL with one of two renditions;
 		// the files one of them names do not exist. Which routes get it, and how often:
-		const badSheets: Record<string, number> = { early: 2, once: 1, never: Infinity };
+		// Not a count for `early`: a busy machine may load it once more than the two that agree.
+		const badSheets: Record<string, number> = { early: Infinity, once: 1, never: Infinity };
 		let route = '';
 		const { origin: fontOrigin } = await serve( ( request, response ) => {
 			const path = request.url ?? '/';

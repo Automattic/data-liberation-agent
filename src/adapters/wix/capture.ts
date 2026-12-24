@@ -13,7 +13,7 @@ import { canonicalizeWixCapturedHtml } from './instance-ids.js';
 import { wixDocumentSelection, wixAdditionalProfiles } from './document-selection.js';
 import { preserveWixCollections } from './collections.js';
 import { markMemberLoginControls, MEMBER_LOGIN_ATTRIBUTE, MEMBER_LOGIN_CLASS_PREFIX } from '../../lib/member-login.js';
-import { markEngagementStats, ENGAGEMENT_STATS_ATTRIBUTE, ENGAGEMENT_STATS_CLASS_PREFIX } from '../../lib/engagement-stats.js';
+import { emptyEngagementStats } from '../../lib/engagement-stats.js';
 import { portWixRuntimeEmbeds, WIX_AI_ASSISTANT_LAYER, WIX_CHAT_LAUNCHER_LAYER } from './embeds.js';
 import { portWixVideoPlayers, portWixBackgroundVideos } from './video.js';
 import { frameWixFillRenditions, normalizeWixImageGeometry, normalizeWixImageSources, ORIGINAL_SRC_ATTRIBUTE, restoreWixBlurredImageSources } from './image-geometry.js';
@@ -926,6 +926,8 @@ export const capture: LiberationHooks = {
 	 * that runtime is stripped. Observe where the live page settles for each
 	 * fragment and leave a real target behind.
 	 */
+	engagementStats: WIX_ENGAGEMENT_STATS,
+
 	prepare: async ( page, ctx ) => {
 		await ensurePageHelpers(page);
 		// Keep the runtime-owned overflow control and resting link visibility.
@@ -1338,9 +1340,7 @@ export const capture: LiberationHooks = {
 		// before the freeze.
 		// Post counters are the destination's feature, not content (see
 		// engagement-stats.ts); emptied last, after any scroll-driven rerender.
-		await page.evaluate( markEngagementStats, {
-			...WIX_ENGAGEMENT_STATS, attribute: ENGAGEMENT_STATS_ATTRIBUTE, classPrefix: ENGAGEMENT_STATS_CLASS_PREFIX,
-		} ).catch( () => 0 );
+		await emptyEngagementStats( page, WIX_ENGAGEMENT_STATS );
 		await page.evaluate( markMemberLoginControls, {
 			...WIX_MEMBER_LOGIN, memberPaths: wixMemberPaths( ctx.url ),
 			attribute: MEMBER_LOGIN_ATTRIBUTE, classPrefix: MEMBER_LOGIN_CLASS_PREFIX,
