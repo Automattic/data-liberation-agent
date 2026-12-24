@@ -152,6 +152,15 @@ describe( 'serialized Wix image sources', () => {
 		expect( out ).toContain( `<img src="https://static.wixstatic.com/media/${ media }/v1/fill/w_700,h_391,al_c,q_85,enc_avif,quality_auto/${ media }" data-blocks-engine-capture-original-src="https://static.wixstatic.com/media/${ media }" alt="Cover">` );
 	} );
 
+	// Wix's CSS blurs these until `data-load-done`, and the copy has no runtime to add it.
+	it( 'reveals a stored image whose fade-in had not finished', () => {
+		const host = ( image: string, blurred = ' data-animate-blur=""' ) => `<wow-image data-image-info="${ targeted }"${ blurred }>${ image }</wow-image>`;
+		const out = canonicalize( `<main>${ host( `<img src="${ blur }" alt="Placeholder">` ) }${ host( `<picture><img src="${ sharp }" alt="Fading"></picture>` ) }</main>` );
+		expect( out.match( /<img data-load-done=""/g ) ).toHaveLength( 2 );
+		const settled = `<main>${ host( `<img src="${ sharp }" alt="Done" data-load-done="">` ) }${ host( `<img src="${ sharp }" alt="Plain">`, '' ) }</main>`;
+		expect( canonicalize( settled ) ).toBe( settled );
+	} );
+
 	it( 'leaves hydrated, undeclared and unnamed images unchanged', () => {
 		const unnamed = attr( { displayMode: 'fill', imageData: { width: 10, height: 10 } } );
 		const html = `<main><wow-image data-image-info="${ remounted }"><img src="${ sharp }" alt="Hydrated"></wow-image>`

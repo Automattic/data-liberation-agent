@@ -205,6 +205,24 @@ export function restoreWixBlurredImageSources( html: string ): string {
 	} );
 }
 
+const WIX_UNREVEALED_IMAGE = /(<wow-image\b[^>]*\sdata-animate-blur\b[^>]*>\s*(?:<picture\b[^>]*>\s*(?:<source\b[^>]*>\s*)*)?<img\b)([^>]*)(?=>)/g;
+
+/**
+ * Reveal the images whose fade-in had not finished when the page was stored.
+ *
+ * Wix blurs a `data-animate-blur` image in CSS until its runtime marks the
+ * loaded file with `data-load-done`. The stored page has no runtime, so an
+ * image without that mark would stay blurred with its real file in place.
+ */
+export function revealWixLoadedImages( html: string ): string {
+	if ( ! html.includes( 'data-animate-blur' ) ) return html;
+	return html.replace( WIX_UNREVEALED_IMAGE, ( match, head: string, attributes: string ) => {
+		const src = /\ssrc="([^"]*)"/.exec( attributes )?.[ 1 ];
+		if ( ! src || /\sdata-load-done\b/.test( attributes ) || WIX_BLUR_PLACEHOLDER.test( decodeAttribute( src ) ) ) return match;
+		return `${ head } data-load-done=""${ attributes }`;
+	} );
+}
+
 /**
  * An explicit box height for a background image: the host's (`100%`), a
  * length, or a viewport-relative expression such as Wix's strip backgrounds'
