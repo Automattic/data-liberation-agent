@@ -69,7 +69,7 @@ export function wixImageGeometry( imageInfo: string | null ): WixImageGeometry |
 
 /**
  * In-page: replace each declared image's pixel box with `100%` of its host and
- * stop the host re-deriving pixels on resize. An image is left to the runtime
+ * stop the host re-deriving pixels, now or from work it already queued. An image is left to the runtime
  * unless its inline pixels are its host's box, its inline fit and position are
  * what the declaration stands for, the rewrite renders the same box, and the
  * runtime can be told to stop observing resizes.
@@ -106,6 +106,15 @@ function applyWixImageGeometry( { selector, declared }: { selector: string; decl
 			image.setAttribute( 'style', previous );
 			return;
 		}
+		// The runtime rewrites the pixels from a 250ms timer after its last
+		// resize, and observes resizes again on first intersection. Neither
+		// ends with `unobserveResize()`, so a late rewrite is undone as it lands.
+		new MutationObserver( () => {
+			if ( pixels( style.width ) === null || pixels( style.height ) === null ) return;
+			if ( style.objectFit !== geometry.objectFit || style.objectPosition !== geometry.objectPosition ) return;
+			style.width = '100%';
+			style.height = '100%';
+		} ).observe( image, { attributes: true, attributeFilter: [ 'style' ] } );
 		applied++;
 	} );
 	return applied;
