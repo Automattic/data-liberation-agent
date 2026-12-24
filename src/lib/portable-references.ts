@@ -2,7 +2,7 @@ import * as cheerio from 'cheerio';
 import { readDocument, releaseDocument, serializedDocument } from './parsed-documents.js';
 import { mapMetadataImages, metadataImageReferences } from './identity-resources.js';
 import { isInlineUrl, SOURCE_FAILED_CSS_URL } from './self-contain.js';
-import { isAudioLink, isDocumentDownloadLink, svgUseDocumentReferences } from './screenshot/resource-capture.js';
+import { isAudioLink, isDocumentDownloadLink, svgImageReferences, svgUseDocumentReferences } from './screenshot/resource-capture.js';
 import { cssUrlTokens, rewriteCssUrlReferences } from './css-url-escapes.js';
 import { isSrcsetShaped, rewriteMediaReferences, rewriteSrcset, srcsetCandidates, srcsetReferences, stripImageSetCandidates } from './srcset.js';
 import { URL_START_LOOKBEHIND, URL_TERMINATOR_LOOKAHEAD } from './streaming/media-url-rewrite.js';
@@ -219,6 +219,7 @@ export function dependencyReferences(
 	let cssContent = searchableHtml;
 	const linkedFiles: string[] = [];
 	const svgUseDocuments: string[] = [];
+	const svgImages: string[] = [];
 	if ( ! cssOnly ) {
 		const $ = readDocument( html );
 		$( 'iframe[src]' ).each( ( _, element ) => { const source = $( element ).attr( 'src' ) ?? ''; if ( embeddedSources.has( source ) ) linkedFiles.push( source ); } );
@@ -229,6 +230,7 @@ export function dependencyReferences(
 		// Recorded without the fragment, so localizing the sprite file rewrites
 		// only its path and every `#symbol` reference into it survives.
 		svgUseDocuments.push( ...svgUseDocumentReferences( $, documentUrl ) );
+		svgImages.push( ...svgImageReferences( $ ) );
 		cssContent = [
 			...$( 'style' )
 				.map( ( _index, element ) => $( element ).html() ?? '' )
@@ -252,7 +254,8 @@ export function dependencyReferences(
 	for ( const reference of svgUseDocuments ) add( reference );
 	if ( ! cssOnly ) for ( const reference of metadataImageReferences( html ) ) add( reference );
 
-	const mediaReferences = new Set< string >();
+	const mediaReferences = new Set< string >( svgImages );
+	for ( const reference of svgImages ) add( reference );
 	const cssReferences = new Set< string >();
 	const stylesheetReferences = new Set< string >();
 	for ( const match of searchableHtml.matchAll(

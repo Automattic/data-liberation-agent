@@ -444,6 +444,16 @@ export function svgUseDocumentReferences( $: cheerio.CheerioAPI, documentUrl: st
 	return [ ...references ];
 }
 
+/**
+ * The picture each SVG `<image>` names, through `href` or the legacy
+ * `xlink:href`. The parser keeps one of the two: whichever is written last.
+ */
+export function svgImageReferences( $: cheerio.CheerioAPI ): string[] {
+	return $( 'image' ).toArray()
+		.map( element => ( $( element ).attr( 'href' ) ?? $( element ).attr( 'xlink:href' ) ?? '' ).trim() )
+		.filter( reference => reference && ! /^(?:#|data:|blob:)/i.test( reference ) );
+}
+
 export function isAudioLink( reference: string, documentUrl: string ): boolean {
 	try {
 		const url = new URL( reference.replace( /&amp;/g, '&' ), documentUrl );
@@ -908,6 +918,11 @@ export class CapturedResourceStore {
 						add( value, baseUrl, true, true );
 				}
 			} );
+			for ( const reference of svgImageReferences( $ ) ) {
+				const url = deferMedia && absolute( reference, baseUrl );
+				if ( ! deferMedia ) add( reference, baseUrl, true, true );
+				else if ( url && ! this.manifest.resources[ url ] ) deferMedia( url );
+			}
 			$( 'a[href],area[href]' ).each( ( _, element ) => {
 				const href = $( element ).attr( 'href' ) ?? '';
 				if ( isAudioLink( href, baseUrl ) || isDocumentDownloadLink( href, baseUrl ) ||
