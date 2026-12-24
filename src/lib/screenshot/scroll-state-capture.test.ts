@@ -1,7 +1,8 @@
 
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
-import { captureScrollStates } from './scroll-state-capture.js';
+import { mergeScrollStates } from './profile-merge.js';
+import { captureScrollStates, type ScrollStatesReport } from './scroll-state-capture.js';
 import { SCROLL_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
 const STICKY_HEADER_FIXTURE = `<!doctype html><html><head><style>
@@ -102,7 +103,67 @@ const SCROLL_PROGRESS_HEADER_FIXTURE = `<!doctype html><html><head><style>
 	</script>
 </body></html>`;
 
+const BACK_TO_TOP_FIXTURE = ( press: string ) => `<!doctype html><html><head><style>
+	html { scroll-behavior: smooth; }
+	body { margin: 0; height: 6000px; }
+	#top { position: fixed; right: 20px; bottom: 80px; width: 44px; height: 44px; visibility: hidden; opacity: 0; transition: opacity .2s; }
+	#top.on { visibility: visible; opacity: 1; }
+	#bar { position: fixed; left: 0; right: 0; bottom: 0; height: 60px; display: none; }
+	#never { position: fixed; left: 0; bottom: 0; width: 40px; height: 40px; visibility: hidden; }
+</style></head>
+<body><div id="top"><svg width="44" height="44"><path d="M0 0h44v44H0z"></path></svg></div><div id="bar">Offer</div><div id="never">x</div>
+	<div style="position:sticky;z-index:9;top:calc(100vh - 200px);height:200px;background:#fff">Cookies</div>
+	<script>
+		// A throttled listener: it reads the position on the first event of each burst only.
+		var last = 0;
+		window.addEventListener('scroll', () => {
+			if (performance.now() - last < 100) return;
+			last = performance.now();
+			setTimeout(() => {
+				document.getElementById('top').classList.toggle('on', window.scrollY > 600);
+				document.getElementById('bar').style.display = window.scrollY > 600 ? 'block' : 'none';
+			}, 100);
+		});
+		document.getElementById('top').addEventListener('click', () => { ${ press } });
+	</script>
+</body></html>`;
+
 describe( 'captureScrollStates', () => {
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
+		'records a floating control that waits for about a screenful of scroll, and what pressing it does',
+		async ({ newPage }) => {
+			const page = await newPage( { viewport: { width: 390, height: 844 } } );
+			await page.setContent( BACK_TO_TOP_FIXTURE( 'window.scrollTo({ top: 0, behavior: "smooth" })' ) );
+			const { toggles } = await captureScrollStates( page, 'https://example.test/' );
+			// The full-width bar is not a control, and the hidden one never shows.
+			expect( toggles.map( ( toggle ) => toggle.target.id ) ).toEqual( [ 'top' ] );
+			expect( toggles[ 0 ] ).toMatchObject( { classes: { add: [ 'on' ], remove: [] }, styleTargets: [], activate: 'scroll-top' } );
+			expect( toggles[ 0 ]!.thresholdPx ).toBeGreaterThanOrEqual( 450 );
+			expect( toggles[ 0 ]!.thresholdPx ).toBeLessThanOrEqual( 600 );
+			expect( await page.evaluate( () => window.scrollY ) ).toBe( 0 );
+
+			await page.setContent( BACK_TO_TOP_FIXTURE( 'void 0' ) );
+			const other = await captureScrollStates( page, 'https://example.test/' );
+			expect( other.toggles.map( ( toggle ) => [ toggle.target.id, toggle.activate ] ) ).toEqual( [ [ 'top', undefined ] ] );
+		},
+		60_000
+	);
+
+	it( 'adds the toggles of a separate phone document, naming that document', () => {
+		const report = ( width: number, ...selectors: string[] ): ScrollStatesReport => ( {
+			schema: SCROLL_STATES_SCHEMA, sourceUrl: 'https://example.test/', viewport: { width, height: 800 }, capturedAt: '',
+			toggles: selectors.map( ( selector ) => ( { status: 'captured', target: { selector, tag: 'div' }, thresholdPx: 2, classes: { add: [ 'on' ], remove: [] }, styleTargets: [] } ) ),
+		} );
+		const targets = ( merged?: ScrollStatesReport ) => merged?.toggles.map( ( { target } ) => [ target.selector, target.documentScopeClass ] );
+		const phone = 'data-blocks-engine-capture-mobile-document';
+		expect( targets( mergeScrollStates( report( 1440, '#a' ), report( 390, '#a', '#b' ), true ) ) ).toEqual( [ [ '#a', undefined ], [ '#a', phone ], [ '#b', phone ] ] );
+		expect( targets( mergeScrollStates( report( 1440 ), report( 390, '#b' ), true ) ) ).toEqual( [ [ '#b', phone ] ] );
+		expect( targets( mergeScrollStates( report( 1440, '#a' ), undefined, true ) ) ).toEqual( [ [ '#a', undefined ] ] );
+		// One document for every width keeps the first pass that saw a change.
+		expect( targets( mergeScrollStates( report( 1440, '#a' ), report( 390, '#b' ), false ) ) ).toEqual( [ [ '#a', undefined ] ] );
+		expect( targets( mergeScrollStates( undefined, report( 390, '#b' ), false ) ) ).toEqual( [ [ '#b', undefined ] ] );
+	} );
+
 	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
 		'records the settled scrolled value of scroll-progress chrome, not the value at its threshold',
 		async ({ newPage }) => {
