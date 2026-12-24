@@ -244,7 +244,9 @@ An adapter can return `routeScope(sourceUrl)` to describe a customer site on a
 multi-tenant origin, for example `{ origin: 'https://builder.example',
 pathPrefixes: ['/customer'] }`. Prefixes are segment-bounded: `/customer` includes
 `/customer` and `/customer/about`, while `/customer-two` belongs elsewhere. Multiple
-prefixes compose one site; query renditions keep their exact request identity.
+prefixes compose one site; each query rendition is its own route. On every site, queries that
+differ only in parameter order are one route, requested at the first spelling the source
+published; repeated parameters keep their order.
 Optional `excludedPathPrefixes` subtracts segment-bounded document namespaces from
 those prefixes. Odoo uses `pathPrefixes: ['/']` with `excludedPathPrefixes: ['/web']`
 to exclude application pages without changing resource acquisition.

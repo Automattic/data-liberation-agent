@@ -10,6 +10,14 @@ describe('discovery route identity', () => {
     expect(normalizedUrl('https://site.test/')).toBe('https://site.test/');
   });
 
+  it('merges parameter order variants, keeping repeated parameters in order and values as written', () => {
+    const first = 'https://site.test/list?tag=2&q=a%20b&tag=1&flag';
+    expect(dedupeRouteInventory([first, 'https://site.test/list?flag&q=a%20b&tag=2&tag=1'])).toEqual([first]);
+    expect(normalizedUrl(first)).toBe('https://site.test/list?flag&q=a%20b&tag=2&tag=1');
+    const repeated = ['https://site.test/list?tag=1&tag=2', 'https://site.test/list?tag=2&tag=1'];
+    expect(dedupeRouteInventory(repeated)).toEqual(repeated);
+  });
+
   it('keeps origins, semantic queries, case and interior slashes distinct', () => {
     const urls = ['https://site.test/about', 'https://other.test/about/', 'http://site.test/about/',
       'https://site.test/about/?lang=en', 'https://site.test/about?lang=fr',
