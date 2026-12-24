@@ -857,7 +857,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							const served = await Promise.resolve().then( () => response?.text() ).catch( () => undefined );
 							referencePolicy = cleanupPolicyForResponse( referencePolicy, response, served ?? '' );
 						}
-						releaseNavigation = await lockMainFrameNavigation(referencePage, () => entry.readiness.reasons.push('source route drift'), true);
+						releaseNavigation = await lockMainFrameNavigation(referencePage, () => { entry.readiness.reasons.push('source route drift'); }, true);
 						entry.userAgent = await referencePage.evaluate( () => navigator.userAgent );
 						entry.deviceScaleFactor = await referencePage.evaluate( () => window.devicePixelRatio );
 						entry.browserProfile = browserProfile;

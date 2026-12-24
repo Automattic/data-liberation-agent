@@ -15,8 +15,10 @@ export interface LiberationHooks {
    * Geometry floors and unrelated CSS breakpoints are not document selection. */
   documentSelection?(documents: Readonly<Record<string, string>>): import('../lib/document-selection.js').DocumentSelection | undefined;
   /** Recognize an observed client-side navigation as a source-declared alias.
+   * `destination` is a navigation the page just requested, to be judged at once;
+   * without it the page may be watched for one.
    * Return only a same-origin target; uncertainty leaves the route to normal capture. */
-  resolveClientRedirect?(page: Page, url: string): Promise<string | undefined>;
+  resolveClientRedirect?(page: Page, url: string, destination?: string): Promise<string | undefined>;
   /** Source branding rules shared by capture and comparison. */
   cleanupRules?: import('../lib/source-cleanup.js').CleanupRule[];
   /**
