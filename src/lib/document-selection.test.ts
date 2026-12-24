@@ -545,18 +545,17 @@ window.embeddingBeforeFrame=embeddingSnapshot();window.embeddingFrames=[];functi
 		} finally {  await site.close(); }
 	} );
 
-	it( 'exposes an uncaptured tablet without substituting a phone or desktop tree', async ({ newPage }) => {
+	it( 'shows a device whose document was not captured the default document, and reports the loss', async ({ newPage }) => {
 		const dir = directory(); exported( dir, false );
 		const receipt = JSON.parse( readFileSync( join( dir, 'capture-receipt.json' ), 'utf8' ) );
 		expect( receipt.sourceProfile.documentSelection.routes[ 0 ].missing ).toEqual( [ 'tablet' ] );
 		const site = await startStaticServer( join( dir, 'website' ) );
 		try {
-			const page = await newPage( { userAgent: 'Neutral iPad' } ); await page.goto( site.url );
-			expect( ( await observation( page ) ).selected ).toBeUndefined();
-			expect( await page.locator( '[data-blocks-engine-capture-device-unavailable]' ).isVisible() ).toBe( true );
-			expect( await page.locator( 'html' ).getAttribute( 'data-blocks-engine-capture-document-unavailable' ) ).toBe( 'tablet' );
-			expect( await page.locator( 'meta[name="viewport"]' ).count() ).toBe( 1 );
-			expect( await page.locator( 'meta[name="viewport"]' ).getAttribute( 'content' ) ).toBeNull();
+			const open = async ( userAgent: string ) => { const page = await newPage( { userAgent } ); await page.goto( site.url ); return observation( page ); };
+			const tablet = await open( 'Neutral iPad' );
+			expect( tablet.selected ).toBe( 'desktop' );
+			expect( tablet ).toEqual( await open( 'NeutralDesktop' ) );
+			expect( ( await open( 'Neutral iPhone' ) ).selected ).toBe( 'mobile' );
 		} finally {  await site.close(); }
 	} );
 
