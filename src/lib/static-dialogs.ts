@@ -416,7 +416,7 @@ export function wireCapturedDialogs(
 			// tag names or source depth. Replay already applies token deltas.
 			for ( const delta of state.dialog?.rootClassState ?? [] ) {
 				const parents = trigger.parents().toArray();
-				const scope = trigger.closest( '.data-blocks-engine-capture-desktop-document,.data-blocks-engine-capture-mobile-document,.data-blocks-engine-capture-middle-document' ).get( 0 );
+				const scope = trigger.closest( DEVICE_DOCUMENTS ).get( 0 );
 				const candidates = parents.filter( node => node === scope || node.tagName === delta.root );
 				const owner = candidates.find( node => {
 					const tokens = classTokens( $( node ).attr( 'class' ) ?? null );
@@ -956,6 +956,8 @@ function classTokens( value: string | null ): string[] {
  * A dropdown also needs its proven source slot; a modal keeps its own mount
  * and replays only the ancestor changes.
  */
+const DEVICE_DOCUMENTS = '.data-blocks-engine-capture-desktop-document,.data-blocks-engine-capture-mobile-document,.data-blocks-engine-capture-middle-document';
+
 function resolveObservedAncestors(
 	$: cheerio.CheerioAPI,
 	trigger: cheerio.Cheerio< AnyNode >,
@@ -984,8 +986,12 @@ function resolveObservedAncestors(
 		}
 	}
 	if ( !dropdown || !state.placement ) return { state };
-	const parent = parents[ state.placement.parentDepth - 1 ];
-	if ( !parent || !selectByCapturedSelector( $, state.placement.parentSelector, parent.tagName ).toArray().includes( parent ) ) return undefined;
+	const slots = selectByCapturedSelector( $, state.placement.parentSelector, undefined ).toArray().filter( ( node ): node is Element => node.type === 'tag' );
+	// A responsive page holds one copy of an outside slot per device document.
+	const scope = ( node: AnyNode ) => $( node ).closest( DEVICE_DOCUMENTS ).get( 0 );
+	const outside = slots.filter( node => scope( node ) === scope( trigger.get( 0 )! ) );
+	const parent = state.placement.parentDepth === 0 ? ( outside.length === 1 ? outside[ 0 ] : undefined ) : parents[ state.placement.parentDepth - 1 ];
+	if ( !parent || !slots.includes( parent ) ) return undefined;
 	if ( ![ 'static', 'relative', 'absolute', 'fixed', 'sticky' ].includes( state.placement.position ) ) return undefined;
 	const beforeNodes = state.placement.beforeSelector ? selectByCapturedSelector( $, state.placement.beforeSelector, undefined ).toArray().filter( ( node ): node is Element => node.type === 'tag' && node.parent === parent ) : [];
 	if ( state.placement.beforeSelector && beforeNodes.length !== 1 ) return undefined;

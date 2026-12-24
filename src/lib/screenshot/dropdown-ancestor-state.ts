@@ -26,6 +26,7 @@ export interface CapturedDropdownAncestorState {
 	trigger?: Array< { selector: string; tag: string; closed: { class: string }; opened: { class: string }; classTokensOnly: true } >;
 	placement?: {
 		parentSelector: string;
+		/** Steps up from the trigger; 0 when the mount slot is outside its ancestors. */
 		parentDepth: number;
 		beforeSelector: string | null;
 		position: string;
@@ -147,7 +148,13 @@ export async function observeDropdownAncestors( page: Page, panelSelector: strin
 				if ( new TextEncoder().encode( JSON.stringify( result ) ).length > 32768 ) return { ...result, ancestors: [], trigger: [], reason: 'ancestor-state-byte-limit' };
 			}
 		}
-		const parent = snapshot.rows.find( row => row.node === panel.parentElement );
+		// Some sites mount every menu in one empty element kept for that, beside the
+		// page content, and position it from there. That slot rested in the source
+		// too, so it is as proven as an ancestor.
+		const mount = panel.parentElement;
+		const mountSelector = mount ? globals.__dlaPanelSelectors?.get( mount ) : undefined;
+		const parent = snapshot.rows.find( row => row.node === mount ) ??
+			( mount && mountSelector ? { node: mount, selector: mountSelector, depth: 0 } : undefined );
 		const before = panel.nextElementSibling;
 		const beforeSelector = before ? globals.__dlaPanelSelectors?.get( before ) : null;
 		if ( !parent || before && !beforeSelector ) return requirePlacement ? { ...result, reason: 'panel-slot-unproven' } : result;
@@ -176,7 +183,7 @@ export async function verifyDropdownRestoration( page: Page, state: CapturedDrop
 		};
 		const panelVisible = Array.from( document.querySelectorAll( selector ) ).some( panel =>
 			window.__dlaPage.visible( panel, { geometry: 'viewport-overlap', minSize: 8, opacity: 'all-ancestors' } ) );
-		if ( !snapshot || panelVisible || snapshot.placement?.before && !( snapshot.placement.before.isConnected && snapshot.placement.before.parentElement === snapshot.placement.parent ) ) return false;
+		if ( !snapshot || panelVisible || snapshot.placement && !snapshot.placement.parent.isConnected || snapshot.placement?.before && !( snapshot.placement.before.isConnected && snapshot.placement.before.parentElement === snapshot.placement.parent ) ) return false;
 		const persisted: Array< { depth: number; name: string; current: string | null } > = [];
 		for ( const row of snapshot.rows ) {
 			if ( !row.node.isConnected || document.querySelectorAll( row.selector ).length !== 1 || document.querySelector( row.selector ) !== row.node ) return false;
