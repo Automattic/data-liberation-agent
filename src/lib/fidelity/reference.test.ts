@@ -1597,6 +1597,48 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			}
 		} finally { rmSync( directory, { recursive: true, force: true } ); }
 	}, 90_000 );
+	// One capture plus three reference cells; expected wall time is about 25 s, up to 8 s of it waiting for the prompt to close.
+	it( 'freezes a timed prompt inside a fixed launcher closed, and a part the page keeps shown open', async ({ serve }) => {
+		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
+		const directory = mkdtempSync( join( parent, 'reference-passing-part-' ) );
+		const { origin } = await serve(( _request, response ) => {
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+				body{margin:0;background:#fff}.launcher{position:fixed;right:20px;bottom:20px;display:flex;gap:10px}
+				.launcher span{opacity:0;transition:opacity .2s}.launcher span.shown{opacity:1}#prompt{background:#123;color:#fff;padding:14px}
+			</style><header><h1>Site</h1></header><main><p>Body copy.</p></main>
+			<div class="launcher"><span id="prompt" class="prompt">Need help?</span><span id="badge" class="badge">Online</span><a href="/chat">Chat</a></div>
+			<script>
+				const part = id => document.getElementById(id).classList;
+				setTimeout(() => { part('badge').add('shown'); part('prompt').add('shown'); setTimeout(() => part('prompt').remove('shown'), 5000); }, 1200);
+			</script>` );
+		});
+		const url = `${ origin }/`;
+		try {
+			// Each reference cell reaches its measurement with the prompt open.
+			const collector = createReferenceCollector( directory, url, [ url ], { prepareCapture: async cellPage => {
+				await cellPage.waitForFunction( () => document.getElementById( 'prompt' )!.classList.contains( 'shown' ), undefined, { timeout: 10_000 } );
+			} } );
+			const captured = await captureScreenshots( { urls: [ url ], outputDir: directory, concurrency: 1, settleMs: 0, observeSource: collector.observe } );
+			const receiptPath = exportWebsiteCapture( { outputDir: directory, sourceUrl: url, platform: 'default', summary: { routesDiscovered: 1, routesCaptured: 1, routesSkipped: 0, routesFailed: 0, durationMs: captured.durationMs }, failures: [], discoveryDiagnostics: [] } );
+			const manifest = JSON.parse( readFileSync( collector.finalize( receiptPath ), 'utf8' ) ) as FidelityReference;
+			expect( manifest.entries.map( entry => entry.viewport ).sort( ( a, b ) => a - b ) ).toEqual( [ 390, 768, 1440 ] );
+			for ( const entry of manifest.entries ) {
+				expect( entry.readiness.ready, entry.readiness.reasons.join( ', ' ) ).toBe( true );
+				const document = load( readReferenceArtifact( directory, entry.document! ).toString() );
+				expect( document( '#prompt' ).attr( 'class' ) ).toBe( 'prompt' );
+				expect( document( '#prompt' ).attr( 'style' ) ).toBeUndefined();
+				expect( document( '#badge' ).attr( 'class' ) ).toBe( 'badge shown' );
+				// The prompt's dark box is in neither frozen screenshot.
+				for ( const artifact of [ entry.screenshot!, entry.fullPageScreenshot! ] ) {
+					const { data } = PNG.sync.read( readReferenceArtifact( directory, artifact ) );
+					let dark = 0;
+					for ( let index = 0; index < data.length; index += 4 ) if ( data[ index ] === 0x11 && data[ index + 1 ] === 0x22 && data[ index + 2 ] === 0x33 ) dark++;
+					expect( dark ).toBe( 0 );
+				}
+			}
+		} finally { rmSync( directory, { recursive: true, force: true } ); }
+	}, 120_000 );
 	it( 'freezes each width from a fresh navigation instead of resize-history state', async ({ serve, newContext }) => {
 		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
 		const directory = mkdtempSync( join( parent, 'reference-fresh-viewport-' ) );
