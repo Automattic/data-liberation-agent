@@ -77,6 +77,8 @@ export function observeViewportEntrances(): void {
 		confirmed: boolean;
 		supported: boolean;
 		scrollDriven?: boolean;
+		/** A scroll-driven target seen fixed to the viewport. */
+		fixed?: boolean;
 		/** A scroll-promoted target that returned to its before pose with no scroll: autonomous motion (a carousel slide), not an entrance. */
 		timeDriven?: boolean;
 		/** The last visit could not bring it on screen: it lies beyond a side the page cannot scroll to. */
@@ -317,6 +319,7 @@ export function observeViewportEntrances(): void {
 					const now = attributes( element );
 					if ( Object.keys( target.state.attributes ).every( key => ( now[ key ] ?? null ) === target.state.attributes[ key ].before ) ) target.timeDriven = true;
 				}
+				if ( target.scrollDriven && ! target.fixed ) target.fixed = getComputedStyle( element ).position === 'fixed';
 				captureState( element );
 				continue;
 			}
@@ -397,7 +400,7 @@ export function observeViewportEntrances(): void {
 			const box = element.getBoundingClientRect();
 			if ( ! ( box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < innerHeight && box.right > 0 && box.left < innerWidth ) ) { scrollCandidates.delete( element ); return; }
 			target = { before: candidate.before, entered: true, ratio: 0, qualified: true, cssStarted: false, cssComplete: false, cssCandidate: false,
-				effects: new Set(), finished: new Set(), startup: false, confirmed: false, supported: true, scrollDriven: true,
+				effects: new Set(), finished: new Set(), startup: false, confirmed: false, supported: true, scrollDriven: true, fixed: getComputedStyle( element ).position === 'fixed',
 				state: { attributes: {}, rootMargin: '0px', threshold: [ 0 ], repeat: false } };
 			targets.set( element, target );
 			scrollCandidates.delete( element );
@@ -425,6 +428,17 @@ export function observeViewportEntrances(): void {
 			transitions.set( element, observed );
 		}
 	} );
+	// An element fixed to the viewport is on screen at every offset, so one that
+	// a scroll showed (a back-to-top button) follows the scroll position. Nothing
+	// entered the viewport, and a replayed entrance would show it at the top.
+	// Its script may dock it (`absolute`) above the footer or at the top. A section
+	// pinned only while it scrolls is back in the flow at rest, and does enter.
+	const followsScroll = ( element: Element ) => {
+		const target = targets.get( element );
+		if ( ! target?.scrollDriven ) return false;
+		const { position } = getComputedStyle( element );
+		return position === 'fixed' || position === 'absolute' && Boolean( target.fixed );
+	};
 	scope.__dlaEntrances = {
 		// A fixed-step lazy-load sweep can pass a target without ever satisfying
 		// its observer's threshold. Visit the remaining native CSS candidates
@@ -481,7 +495,7 @@ export function observeViewportEntrances(): void {
 			return !! target?.cssCandidate && ! target.cssStarted;
 		},
 		get motion() { return { at: motion.at, quietMs: performance.now() - motion.at, scrollTriggered: motion.scrollTriggered, resizes: motion.resizes }; },
-		get transitions() { return Array.from( transitions.values() ).flatMap( observed => Array.from( observed.values() ) ).sort(); },
+		get transitions() { return Array.from( transitions ).flatMap( ( [ element, observed ] ) => followsScroll( element ) ? [] : Array.from( observed.values() ) ).sort(); },
 		get startup() { return Array.from( targets ).filter( ([ element, target ]) => element.isConnected && element.id && target.cssCandidate &&
 			Array.from( document.querySelectorAll( '[id]' ) ).filter( node => node.id === element.id ).length === 1 )
 			.map( ([ element, target ]) => ( { id: element.id, started: target.cssStarted && target.startup } ) ); },
@@ -520,7 +534,7 @@ export function observeViewportEntrances(): void {
 				if ( element.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) === 'CSS viewport lifecycle was not observed' ) element.removeAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' );
 			}
 			for ( const [ element, target ] of targets ) {
-				if ( ! element.isConnected || target.timeDriven ) continue;
+				if ( ! element.isConnected || target.timeDriven || followsScroll( element ) ) continue;
 				captureState( element );
 				if ( target.beyondSide && target.cssCandidate && ! target.cssStarted && ! target.loss && ( element instanceof HTMLElement || element instanceof SVGElement ) ) {
 					// There is no entrance to witness. Export it shown rather than paused

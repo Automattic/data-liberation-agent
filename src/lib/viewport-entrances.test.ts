@@ -310,6 +310,32 @@ addEventListener('scroll', update, { passive: true }); update();
 		await stampViewportEntrances( page );
 		expect( await page.locator( '#next' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance' ) ).toBeNull();
 	}, 20_000 );
+	// About a second: one page. One button docks near the footer, one at the top.
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )( 'does not record a fixed control shown by scroll position as an entrance', async ( { newPage } ) => {
+		const page = await newPage( { viewport: { width: 390, height: 700 } } );
+		await page.addInitScript( observeViewportEntrances );
+		await page.goto( `data:text/html,${ encodeURIComponent( `<!doctype html><style>body{margin:0;position:relative}.spacer{height:3000px}
+			.top{position:fixed;right:20px;bottom:0;height:48px;visibility:hidden;opacity:0;transition:opacity .1s,visibility .1s}.top.shown{visibility:visible;opacity:1}.top.docked{position:absolute}
+			.card{height:200px;opacity:0;transition:opacity .1s}.card.shown{opacity:1}</style>
+			<div class="spacer"></div><div class="card">Card</div><div class="top" id="mid">Top</div><div class="top docked" id="end">Top</div><div class="top docked" id="rest">Top</div><script>addEventListener('scroll',()=>{
+				document.getElementById('mid').classList.toggle('shown',scrollY>300);
+				const rest=document.getElementById('rest');rest.classList.toggle('docked',scrollY<=300);rest.classList.toggle('shown',scrollY>300);
+				const end=document.getElementById('end');end.classList.toggle('docked',scrollY>2000);end.classList.toggle('shown',scrollY>2000);
+				if(scrollY>2000)document.querySelector('.card').classList.add('shown');});</script>` ) }` );
+		for ( const y of [ 600, 2500, 0 ] ) {
+			await page.evaluate( y => scrollTo( 0, y ), y );
+			await page.waitForTimeout( 250 );
+		}
+		await stampViewportEntrances( page );
+		const entrance = ( selector: string ) => page.locator( selector ).getAttribute( 'data-blocks-engine-capture-viewport-entrance' );
+		expect( await entrance( '#mid' ) ).toBeNull();
+		expect( await entrance( '#end' ) ).toBeNull();
+		expect( await entrance( '#rest' ) ).toBeNull();
+		// Content the same scroll brings into view still enters.
+		expect( await entrance( '.card' ) ).toContain( 'card shown' );
+		const transitions = await page.evaluate( () => ( window as typeof window & { __dlaEntrances: { transitions: string[] } } ).__dlaEntrances.transitions );
+		expect( transitions.map( transition => JSON.parse( transition )[ 0 ] ) ).toEqual( [ 'Card' ] );
+	}, 20_000 );
 	// A transition keyframe can carry box-relative lengths DOMMatrix cannot parse.
 	// The observer must not throw them into the source document as runtime errors.
 	it.skipIf( process.env.SKIP_BROWSER_TESTS )( 'treats a box-relative transform transition as unproven instead of a source runtime error', async ( { newPage } ) => {
