@@ -136,8 +136,13 @@ export function createFluidBaselineProbe( { attribute }: { attribute: string } )
 		const transform = /(?:^|;)\s*transform\s*:\s*([^;]+)/i.exec( literal )?.[ 1 ]?.trim();
 		const position = getComputedStyle( node ).position;
 		const inset = position === 'absolute' ? /(?:^|;)\s*inset\s*:\s*(-?\d+(?:\.\d+)?)px\s+auto\s+auto\s+(-?\d+(?:\.\d+)?)px\s*(?:;|$)/.exec( literal ) : null;
+		// A cover-image script sizes an image past its box and shifts it to keep
+		// the crop centred. The shift follows the width exactly as the size does.
+		const crop = node.tagName === 'IMG' && position === 'relative' && pixel( node.style.width ) !== null && pixel( node.style.height ) !== null
+			? { top: pixel( node.style.top ), left: pixel( node.style.left ) } : null;
 		return { literal, style: node.style, position, parent: node.parentElement,
-			inset: inset ? { top: Number( inset[ 1 ] ), left: Number( inset[ 2 ] ) } : null,
+			inset: inset ? { top: Number( inset[ 1 ] ), left: Number( inset[ 2 ] ) }
+				: crop && crop.top !== null && crop.left !== null ? { top: crop.top, left: crop.left } : null,
 			translation: transform ? rigidTranslation( transform ) : null };
 	};
 	const translation = ( id: string ) => {

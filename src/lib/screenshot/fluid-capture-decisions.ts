@@ -103,7 +103,7 @@ export function fluidMeasurement( facts: FluidMeasurementFacts, properties: read
 	}
 	for ( const property of elementProperties ) {
 		if ( TRANSFORM_OR_INSET.has( property ) ) continue;
-		if ( property === 'left' && ! facts.relative ) {
+		if ( property === 'left' && ( ! facts.relative || facts.inset ) ) {
 			values[ property ] = null;
 			continue;
 		}
@@ -632,7 +632,7 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 		}
 		// Absolute insets share one offset owner with runtime-written sheet offsets.
 		if ( insetAxis ) {
-			const segments = offsetSegments( modelSamples );
+			const segments = offsetSegments( modelSamples, modelSamples.some( sample => sample.value < 0 ) );
 			if ( segments === null ) continue;
 			learned.push( {
 				id,
