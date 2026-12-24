@@ -34,7 +34,7 @@ import type { DiagnosticCode, TemplateGateCode } from '../diagnostics/codes.js';
  * failure yields one `template_grouping_unavailable` discovery diagnostic and
  * no representatives, so the budget falls back to discovery order.
  */
-export async function groupInventoryTemplates( input: { contentEntries?: StructuredContentEntry[]; sourceUrl: string; urls: string[]; routeScope?: SiteRouteScope; styleNormalization?: TemplateStyleNormalization; templateIdentity?: TemplateIdentity; runtimeStateClasses?: readonly RegExp[]; outputDir: string; timeBudgetMs?: number; wholeInventory: boolean; governors: SourceRequestGovernors } ): Promise< {
+export async function groupInventoryTemplates( input: { contentEntries?: StructuredContentEntry[]; sourceUrl: string; urls: string[]; routeScope?: SiteRouteScope; styleNormalization?: TemplateStyleNormalization; templateIdentity?: TemplateIdentity; runtimeStateClasses?: readonly RegExp[]; outputDir: string; timeBudgetMs?: number; wholeInventory: boolean; entryIsDocument?: boolean; governors: SourceRequestGovernors } ): Promise< {
 	report?: TemplateGroupsReport;
 	representatives?: string[];
 	diagnostic?: { code: DiagnosticCode; url: string; reason: string };
@@ -50,7 +50,7 @@ export async function groupInventoryTemplates( input: { contentEntries?: Structu
 		const feedUrls = input.urls.filter( url => feedPosts.has( url ) );
 		const postSamples = feedPostSamples( feedUrls );
 		const groupingUrls = input.urls.filter( url => ! feedPosts.has( url ) || postSamples.includes( url ) );
-		let report = await buildTemplateGroups( { sourceUrl: input.sourceUrl, urls: groupingUrls, routeScope: input.routeScope, limits: templateGroupingLimits( input ), governors: input.governors, templateIdentity: input.templateIdentity, runtimeStateClasses: input.runtimeStateClasses, ...( input.styleNormalization ? { styleNormalization: input.styleNormalization } : {} ) } );
+		let report = await buildTemplateGroups( { sourceUrl: input.sourceUrl, urls: groupingUrls, routeScope: input.routeScope, limits: templateGroupingLimits( input ), governors: input.governors, entryIsDocument: input.entryIsDocument, templateIdentity: input.templateIdentity, runtimeStateClasses: input.runtimeStateClasses, ...( input.styleNormalization ? { styleNormalization: input.styleNormalization } : {} ) } );
 		const sampled = ( group: { members: string[] } ) => postSamples.filter( url => group.members.includes( url ) ).length;
 		const stopped = report.throttle.events > 0;
 		const cohort = stopped ? undefined : feedCohort( report.groups, postSamples );
@@ -69,7 +69,7 @@ export async function groupInventoryTemplates( input: { contentEntries?: Structu
 			}
 			report.unfingerprinted = input.urls.flatMap( url => unfingerprinted.get( url ) ?? [] );
 		} else if ( ! cohort && groupingUrls.length !== input.urls.length ) {
-			report = await buildTemplateGroups( { sourceUrl: input.sourceUrl, urls: input.urls, routeScope: input.routeScope, limits: templateGroupingLimits( input ), governors: input.governors, templateIdentity: input.templateIdentity, runtimeStateClasses: input.runtimeStateClasses, styleNormalization: input.styleNormalization } );
+			report = await buildTemplateGroups( { sourceUrl: input.sourceUrl, urls: input.urls, routeScope: input.routeScope, limits: templateGroupingLimits( input ), governors: input.governors, entryIsDocument: input.entryIsDocument, templateIdentity: input.templateIdentity, runtimeStateClasses: input.runtimeStateClasses, styleNormalization: input.styleNormalization } );
 		}
 		if ( cohort ) {
 			cohort.representative = postSamples.find( url => cohort.members.includes( url ) )!;
@@ -188,6 +188,8 @@ export async function deriveTemplateClusterMembers( input: {
 	browserSample?: ReadonlySet< string >;
 	/** Normalized identities of confirmed canonical aliases; their canonical route holds the document. */
 	aliasUrls?: ReadonlySet< string >;
+	/** `TemplateGroupingInput.entryIsDocument`. */
+	entryIsDocument?: boolean;
 	governors: SourceRequestGovernors;
 	styleNormalization?: TemplateStyleNormalization;
 	templateIdentity?: TemplateIdentity;
@@ -321,7 +323,7 @@ export async function deriveTemplateClusterMembers( input: {
 		remainingRoutes -= candidates.length;
 		if ( decide( TEMPLATE_DECISION_TABLE.grouping.frontierRound, { candidates: candidates.length, round, maxRounds, now: Date.now(), deadline: lateDeadline, requiresCluster: true, hasCluster: input.report.groups.some( group => group.size >= 2 ) } ).outcome === 'extend' ) {
 			await extendTemplateGroups( input.report, {
-				sourceUrl: input.sourceUrl, urls: candidates, routeScope: input.routeScope,
+				sourceUrl: input.sourceUrl, urls: candidates, routeScope: input.routeScope, entryIsDocument: input.entryIsDocument,
 				templateIdentity: input.templateIdentity, runtimeStateClasses: input.runtimeStateClasses, styleNormalization: input.styleNormalization, governors: input.governors,
 				// Never use the whole-inventory override for extra frontier work:
 				// retain the default route/byte caps and the capture-budget fraction.

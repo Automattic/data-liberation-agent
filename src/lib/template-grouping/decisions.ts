@@ -136,6 +136,7 @@ export type UnfingerprintedReason =
 	| 'low_yield' // too few completed fetches yielded fingerprints
 	| 'http_status' // non-2xx response
 	| 'not_document' // response is no page: a non-HTML content type, or none and a body that is not markup
+	| 'html_fragment' // response is a piece of a page the site's scripts load, not a page (isHtmlFragment)
 	| 'not_html' // response is a page but not text/html (XHTML, or no content type and a markup body)
 	| 'redirected' // the response is another route's document
 	| 'too_large' // over `maxDocumentBytes`
@@ -160,6 +161,8 @@ export interface RouteResponseFacts {
 	contentType: string;
 	/** `nonHtmlDocumentError` found no page in the response (its type, or with none its body). */
 	notDocument: boolean;
+	/** `isHtmlFragment`, on a site whose entry page is a document. */
+	fragment: boolean;
 	drifted: boolean;
 }
 
@@ -278,14 +281,15 @@ export const TEMPLATE_DECISION_TABLE = {
 			{ id: 'response-not-document', when: f => f.notDocument, outcome: 'not_document' },
 			{ id: 'response-not-html', when: f => ! /^text\/html(?:;|$)/i.test( f.contentType ), outcome: 'not_html' },
 			{ id: 'response-redirected', when: f => f.drifted, outcome: 'redirected' },
+			{ id: 'response-fragment', when: f => f.fragment, outcome: 'html_fragment' },
 			{ id: 'response-fingerprint', when: always, outcome: 'fingerprint' },
 		] as DecisionRule< RouteResponseFacts, 'fingerprint' | UnfingerprintedReason >[],
 		// A definitive missing status proves the route absent at the source, and a
-		// response with no page proves it a file, so no browser route starts for
+		// response with no page proves it a file or a fragment, so no browser route starts for
 		// either; transient outcomes keep the browser path.
 		unfingerprintedRoute: [
 			{ id: 'route-absent', when: f => f.reason === 'http_status' && ( f.httpStatus === 404 || f.httpStatus === 410 ), outcome: 'absent', protects: '#2531' },
-			{ id: 'route-not-document', when: f => f.reason === 'not_document', outcome: 'not_document', protects: '#2598' },
+			{ id: 'route-not-document', when: f => f.reason === 'not_document' || f.reason === 'html_fragment', outcome: 'not_document', protects: '#2598' },
 			{ id: 'route-browser', when: always, outcome: 'browser' },
 		] as DecisionRule< { reason: UnfingerprintedReason; httpStatus?: number }, 'absent' | 'not_document' | 'browser' >[],
 		frontierRound: [

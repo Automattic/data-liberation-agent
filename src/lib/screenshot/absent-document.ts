@@ -40,6 +40,27 @@ export function nonHtmlDocumentError( contentType: string | undefined, body?: st
 	return `${ NOT_HTML_DOCUMENT } (${ type })`;
 }
 
+/** Markup only a document carries: its declaration, metadata or styles. */
+const DOCUMENT_MARKUP = /<(?:!doctype|html|head|body|frameset|title|meta|link|base|style)(?=[\s>/])/i;
+
+/** Whether a response declares itself a document. */
+export function declaresDocument( body: string | Uint8Array ): boolean {
+	return DOCUMENT_MARKUP.test( typeof body === 'string' ? body : new TextDecoder( 'latin1' ).decode( body ) );
+}
+
+/**
+ * Whether an HTML response is a piece of a page rather than a page: markup
+ * that declares no document, title, metadata or stylesheet and holds no
+ * navigation. A site's scripts load such a response into the page that links
+ * to it (a cart drawer, a results list). A hand-written page can look the same,
+ * so callers apply this only on a site whose entry page declares a document.
+ */
+export function isHtmlFragment( contentType: string | undefined, body: string | Uint8Array ): boolean {
+	if ( ! /^text\/html\s*(?:;|$)/i.test( contentType ?? '' ) || ! sniffsAsHtml( body ) ) return false;
+	const html = typeof body === 'string' ? body : new TextDecoder( 'latin1' ).decode( body );
+	return ! declaresDocument( html ) && ! /<nav[\s>]/i.test( html );
+}
+
 /** Types the MIME Sniffing Standard treats as missing. */
 const UNKNOWN_TYPES = new Set( [ 'unknown/unknown', 'application/unknown', '*/*' ] );
 /** A tag, doctype or comment opens the body, after any byte order mark and whitespace. */

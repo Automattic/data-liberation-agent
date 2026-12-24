@@ -27,7 +27,7 @@ import { normalizedUrl } from '../url/route-key.js';
 import type { BrowserPass } from './browser-pass.js';
 import type { DerivationConfig } from './config.js';
 import type { EntrySource } from './entry-source.js';
-import { canonicalAliasDiagnostic, type RoutePlan } from './route-plan.js';
+import { canonicalAliasDiagnostic, entryIsDocument, type RoutePlan } from './route-plan.js';
 
 /** Budget-omitted routes the HTTP fallback acquired outside any cluster. */
 export interface BudgetHttpAcquisition {
@@ -156,6 +156,7 @@ export async function deriveTemplateRoutes( config: DerivationConfig, source: En
 				frontierUrls: screenshotResult.linkedPageCoverage?.requiredUrls ?? [],
 				...( browserSample ? { browserSample } : {} ),
 				aliasUrls: new Set( plan.aliases.map( alias => normalizedUrl( alias.url ) ) ),
+				entryIsDocument: entryIsDocument( source ),
 				governors,
 				maxTotalBytes: config.maxTotalBytes,
 				resolveImageOriginal: adapter.resolveImageOriginal?.bind( adapter ),
