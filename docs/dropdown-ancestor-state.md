@@ -31,6 +31,9 @@ elements from the authored trigger. A null attribute means it was absent.
 Ancestor rows contain only observed changes to class, style, hidden, ARIA, and
 source data attributes. Internal capture/runtime probe attributes are excluded.
 Placement names the original parent and, when present, its following sibling.
+Some sites mount every menu in one empty element kept for that beside the page
+content. Such a slot rested in the source too, so it is recorded the same way,
+with `parentDepth: 0` because it is not an ancestor of the trigger.
 
 The capture is bounded to eight ancestors, 32 attributes per ancestor, 2 KiB per
 recorded attribute value, and 32 KiB of changed-state evidence. 2 KiB is the

@@ -271,3 +271,26 @@ it.skipIf( skipBrowser )( 'adds no ancestor evidence to a modal that leaves its 
 		expect( state?.dialog ).not.toHaveProperty( 'ancestorState' );
 	}
 }, 30_000 );
+
+it.skipIf( skipBrowser )( 'opens a menu that the page mounts in a shared slot beside its content where the source showed it', async ({ newPage }) => {
+
+	const page = await newPage( { viewport: { width: 1000, height: 800 } } );
+	await page.setContent( `<!doctype html><style>body{margin:0}#app{position:relative;margin:50px}#slot{position:relative}
+	article{position:relative;height:150px;overflow:hidden}article button{position:absolute;right:20px;top:20px}
+	.menu{position:absolute;width:200px;height:60px;background:#eee}</style>
+	<div id="app"><div id="slot"></div><article><button id="a" aria-haspopup="menu" aria-expanded="false" aria-label="More A">A</button></article><article><button id="b" aria-haspopup="menu" aria-expanded="false" aria-label="More B">B</button></article></div><script>
+	const slot=document.getElementById('slot');for(const button of document.querySelectorAll('button'))button.onclick=()=>{
+	const open=button.getAttribute('aria-expanded')==='true';slot.replaceChildren();button.setAttribute('aria-expanded',String(!open));if(open)return;
+	const at=button.getBoundingClientRect(),from=slot.getBoundingClientRect();
+	slot.innerHTML='<div class="menu" role="menu" style="top:'+(at.bottom-from.top)+'px;right:20px"><button role="menuitem">Share '+button.id+'</button></div>';};</script>` );
+	const opened = async ( id: string ) => {
+		await page.locator( `#${ id }` ).click();
+		const box = await page.getByRole( 'menuitem', { name: `Share ${ id }` } ).locator( '..' ).boundingBox();
+		await page.locator( `#${ id }` ).click();
+		return box;
+	};
+	const source = [ await opened( 'a' ), await opened( 'b' ) ];
+	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
+	await page.setContent( wireCapturedDialogs( ( await page.content() ).replace( /<script>[\s\S]*?<\/script>/g, '' ), report.states ) );
+	expect( [ await opened( 'a' ), await opened( 'b' ) ] ).toEqual( source );
+}, 30_000 );
