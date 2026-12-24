@@ -124,13 +124,16 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 	try {
 		const session = await page.context().newCDPSession( page );
 		try {
+			// A phone page can be left zoomed in: Wix, for one, briefly declares an
+			// initial-scale taken from the screen, and the zoom outlives it. A page
+			// that declares none loads zoomed out to its whole width (Chromium clamps
+			// the scale to that), so return there. A declared scale is the page's own.
+			if ( mobile && await page.evaluate( () => ! [ ...document.querySelectorAll<HTMLMetaElement>( 'meta[name="viewport" i]' ) ].some( meta => /initial-scale/i.test( meta.content ) ) ) ) {
+				await session.send( 'Emulation.setPageScaleFactor', { pageScaleFactor: 0.01 } );
+			}
 			const metrics = await session.send( 'Page.getLayoutMetrics' );
 			const viewport = page.viewportSize()!;
-			// A phone page can be left zoomed in: Wix, for one, briefly declares an
-			// initial-scale taken from the screen, and the zoom outlives it. The
-			// frame shows the whole page width, not the part zoomed into view.
-			const width = mobile ? Math.max( metrics.cssVisualViewport.clientWidth, metrics.cssLayoutViewport.clientWidth ) : metrics.cssVisualViewport.clientWidth;
-			const scale = viewport.width / width;
+			const scale = viewport.width / metrics.cssVisualViewport.clientWidth;
 			// Emulation belongs to the CDP session that set it. A beyond-viewport
 			// capture in this one would lay a phone page out as a desktop page of
 			// the clip's width: no viewport meta, a classic scrollbar. Declare the
@@ -147,7 +150,7 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 			// fallback the visitor never sees would paint in this raster only.
 			// Keep every <noscript> that rendered nothing before the toggle unrendered.
 			await unrenderedNoscript.evaluate( entries => { for ( const { element } of entries ) element.style.setProperty( 'display', 'none', 'important' ); } );
-			const clip = { x: 0, y: 0, width, height: Math.max( metrics.cssContentSize.height, metrics.cssVisualViewport.clientHeight ), scale };
+			const clip = { x: 0, y: 0, width: metrics.cssVisualViewport.clientWidth, height: Math.max( metrics.cssContentSize.height, metrics.cssVisualViewport.clientHeight ), scale };
 			// Chromium temporarily changes the viewport to paint beyond it. Keep
 			// responsive callbacks from committing that transient layout to the DOM.
 			await session.send( 'Emulation.setScriptExecutionDisabled', { value: true } );
