@@ -36,6 +36,7 @@ vi.mock( './interaction-capture.js', async ( importOriginal ) => ( {
 vi.mock( './collection-capture.js', () => ( { captureCollections: vi.fn().mockResolvedValue( [] ) } ) );
 
 // Typed search drives real inputs; this file is about dialog evidence.
+vi.mock( './scroll-state-capture.js', () => ( { captureScrollStates: vi.fn().mockResolvedValue( undefined ) } ) );
 vi.mock( './typed-search-capture.js', () => ( { captureTypedSearchStates: vi.fn().mockResolvedValue( [] ) } ) );
 
 const LOCAL_TMP = join( process.cwd(), '.tmp-test' );

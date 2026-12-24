@@ -59,6 +59,7 @@ vi.mock('./runtime-memory.js', () => ({
 // Collection ownership is covered with real DOMs in collection-capture.test.ts.
 // The generic evaluate fallback below returns design tokens, not region arrays;
 // it must not accidentally stand in for collection discovery.
+vi.mock( './scroll-state-capture.js', () => ( { captureScrollStates: vi.fn().mockResolvedValue( undefined ) } ) );
 vi.mock('./collection-capture.js', () => ({
 	captureCollections: vi.fn().mockResolvedValue([]),
 }));

@@ -113,6 +113,22 @@ export interface CaptureEntry {
 	sourceInteractivity: SourceInteractivityPage;
 }
 
+/** Toggles one route may report; the importer refuses a longer list. */
+const MAX_TOGGLES_PER_ROUTE = 8;
+
+/**
+ * A page shipped as one document keeps the first pass that saw its chrome
+ * change. A phone document that ships beside it has its own chrome, so its
+ * toggles are added, each naming the document it belongs to.
+ */
+export function routeScrollStates( entry: Pick< CaptureManifestEntry, 'profiles' | 'scrollStates' >, shipsPhoneDocument: boolean ): ScrollStatesReport | undefined {
+	const phone = entry.profiles?.mobile?.scrollStates;
+	if ( ! shipsPhoneDocument || ! phone?.toggles.length ) return entry.scrollStates;
+	const first = entry.profiles?.desktop ? entry.profiles.desktop.scrollStates : undefined;
+	const scoped = phone.toggles.map( ( toggle ) => ( { ...toggle, target: { ...toggle.target, documentScopeClass: MOBILE_DOCUMENT_CLASS } } ) );
+	return { ...( first?.toggles.length ? first : phone ), toggles: [ ...( first?.toggles ?? [] ), ...scoped ].slice( 0, MAX_TOGGLES_PER_ROUTE ) };
+}
+
 function phoneResponsiveSwitchWidth( entry: CaptureManifestEntry, stylesheetWidth: number | undefined ): number | undefined {
 	const width = entry.profiles?.mobile?.viewport.width;
 	if ( ! width ) return stylesheetWidth;
@@ -664,7 +680,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		canonicalUrl: canonicalMetadataUrl( entry.metadata?.openGraph?.[ 'og:url' ] ?? openGraphUrl( html ), url, routeScope, sourceUrl, canonicalHost ),
 		sourceData: sanitized.sourceData,
 		interactions: entry.interactions,
-		scrollStates: entry.scrollStates,
+		scrollStates: routeScrollStates( entry, assembly.hasMobileDocument && deviceAssembly?.evidence?.devices.mobile?.outcome !== 'collapsed-identity-subset' ),
 		styleHoistContext,
 		sourceInteractivity,
 	};
