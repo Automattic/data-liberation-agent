@@ -19,6 +19,7 @@ import type {
 	DocumentFacts,
 	ImageFact,
 	ImageHashFact,
+	ImageHashRequest,
 	PageFacts,
 	TextNodeFact,
 	TypographyFact,
@@ -397,12 +398,14 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 				const top = parseFloat( style.paddingTop ) + parseFloat( style.borderTopWidth );
 				const right = parseFloat( style.paddingRight ) + parseFloat( style.borderRightWidth );
 				const bottom = parseFloat( style.paddingBottom ) + parseFloat( style.borderBottomWidth );
+				const content = new DOMRect( rect.x + left, rect.y + top, Math.max( 0, rect.width - left - right ), Math.max( 0, rect.height - top - bottom ) );
 				return {
-					...box( croppedRect( image, new DOMRect( rect.x + left, rect.y + top, Math.max( 0, rect.width - left - right ), Math.max( 0, rect.height - top - bottom ) ) ) ),
+					...box( croppedRect( image, content ) ),
 					src: image.currentSrc || image.getAttribute( 'src' ) || '',
 					role: semanticRole( image ),
 					decoded: image.complete && image.naturalWidth > 0,
 					srcsets: renditionSrcsets( image ),
+					picture: { width: image.naturalWidth, height: image.naturalHeight, content: box( content ), objectFit: style.objectFit, objectPosition: style.objectPosition },
 					transparent: transparent( image ),
 					hidden: style.visibility === 'hidden' || ! horizontallyVisible( image ),
 				};
@@ -488,10 +491,12 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
  * them, then decode locally and downscale to 8x8 grayscale. Fetching keeps
  * this cross-origin safe where canvas reads of the element would taint. The
  * digest does not depend on decoding: createImageBitmap rejects formats such
- * as SVG, and that must not discard byte identity.
+ * as SVG, and that must not discard byte identity. Each requested region is
+ * averaged from a larger downscale: sampling a big original straight to 8x8
+ * aliases, and flips bits against a rendition the server already resized.
  */
-export function hashImageSources( sources: string[] ): Promise< ImageHashFact[] > {
-	return Promise.all( sources.map( async ( src ): Promise< ImageHashFact > => {
+export function hashImageSources( requests: ImageHashRequest[] ): Promise< ImageHashFact[] > {
+	return Promise.all( requests.map( async ( { src, regions } ): Promise< ImageHashFact > => {
 		let blob: Blob, assetHash: string | null;
 		try {
 			const response = await fetch( src, { mode: 'cors', credentials: 'omit', signal: AbortSignal.timeout( 5000 ) } );
@@ -507,11 +512,23 @@ export function hashImageSources( sources: string[] ): Promise< ImageHashFact[] 
 			const canvas = new OffscreenCanvas( 8, 8 );
 			const context = canvas.getContext( '2d', { willReadFrequently: true } )!;
 			context.drawImage( bitmap, 0, 0, 8, 8 );
-			bitmap.close();
 			const { data } = context.getImageData( 0, 0, 8, 8 );
 			const grays: number[] = [];
 			for ( let offset = 0; offset < data.length; offset += 4 ) grays.push( 0.299 * data[ offset ] + 0.587 * data[ offset + 1 ] + 0.114 * data[ offset + 2 ] );
-			return { assetHash, grays };
+			const regionGrays = regions.map( region => {
+				const side = 64, scaled = new OffscreenCanvas( side, side ).getContext( '2d', { willReadFrequently: true } )!;
+				scaled.imageSmoothingQuality = 'high';
+				scaled.drawImage( bitmap, region.x * bitmap.width, region.y * bitmap.height, region.width * bitmap.width, region.height * bitmap.height, 0, 0, side, side );
+				const pixels = scaled.getImageData( 0, 0, side, side ).data;
+				const cells: number[] = Array( 64 ).fill( 0 );
+				for ( let index = 0; index < side * side; index++ ) {
+					const cell = Math.floor( index / side / 8 ) * 8 + Math.floor( ( index % side ) / 8 );
+					cells[ cell ] += ( 0.299 * pixels[ index * 4 ] + 0.587 * pixels[ index * 4 + 1 ] + 0.114 * pixels[ index * 4 + 2 ] ) / 64;
+				}
+				return cells;
+			} );
+			bitmap.close();
+			return { assetHash, grays, regionGrays };
 		} catch {
 			return { assetHash, grays: null };
 		}
