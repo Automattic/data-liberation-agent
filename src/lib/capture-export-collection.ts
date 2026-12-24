@@ -233,13 +233,16 @@ export function mediaFamily( sourceUrl: string ): string {
 		: sourceUrl;
 }
 
+/** The parameters of a rendition path's last transform. Transforms chain (`/v1/crop/…/fill/…`), and the last one sizes the delivered image. */
+function finalTransformation( pathname: string ): string | undefined {
+	const steps = [ ...pathname.matchAll( /\/v1((?:\/(?:fill|fit|crop)\/[^/]+)+)/gi ) ].at( -1 )?.[ 1 ];
+	return steps?.slice( steps.lastIndexOf( '/' ) + 1 );
+}
+
 export function mediaDimension( sourceUrl: string ): number {
 	const url = new URL( sourceUrl );
-	const finalTransformation = [
-		...url.pathname.matchAll( /\/v1\/(?:fill|fit|crop)\/([^/]+)/gi ),
-	].at( -1 )?.[ 1 ];
 	const pathDimensions = [
-		...( finalTransformation ?? url.pathname ).matchAll( /(?:^|[,/])(?:w|h)_(\d+)/gi ),
+		...( finalTransformation( url.pathname ) ?? url.pathname ).matchAll( /(?:^|[,/])(?:w|h)_(\d+)/gi ),
 	].map( ( match ) => Number( match[ 1 ] ) || 0 );
 	return Math.max(
 		Number( url.searchParams.get( 'w' ) ) || 0,
@@ -252,7 +255,7 @@ export function mediaDimension( sourceUrl: string ): number {
 function namedRenditionSize( url: string ): { width: number; height: number } | undefined {
 	const { pathname, searchParams } = new URL( url, 'https://portable.invalid/' );
 	const suffix = /-(\d+)x(\d+)\.[^./]+$/.exec( pathname );
-	const transformation = /\/v1\/(?:fill|fit|crop)\/([^/]+)/i.exec( pathname )?.[ 1 ] ?? '';
+	const transformation = finalTransformation( pathname ) ?? '';
 	const axis = ( name: 'w' | 'h' ) => Number( searchParams.get( name ) ?? new RegExp( `(?:^|,)${ name }_(\\d+)`, 'i' ).exec( transformation )?.[ 1 ] ) || 0;
 	const width = suffix ? Number( suffix[ 1 ] ) : axis( 'w' );
 	const height = suffix ? Number( suffix[ 2 ] ) : axis( 'h' );
