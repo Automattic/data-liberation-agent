@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.58.5] - 2026-12-24
+
+### Fixed
+- rename runtime IDs that derived routes share
+
 ## [0.58.4] - 2026-12-24
 
 ### Fixed
