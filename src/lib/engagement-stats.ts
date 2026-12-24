@@ -21,7 +21,11 @@
  * records them in the receipt keyed by route URL. A route's counts never come
  * from its document, so a document shared between routes cannot carry another
  * route's numbers.
+ *
+ * The frozen reference is emptied the same way: a screenshot showing a number
+ * the copy leaves out by design would fail every comparison of that page.
  */
+import type { Page } from 'playwright';
 import { ENGAGEMENT_STATS_SCHEMA } from './diagnostics/schemas.js';
 
 /** Marks an emptied engagement counter; the value names the provider. */
@@ -51,6 +55,11 @@ export function markEngagementStats( args: EngagementStats & { attribute: string
 		marked++;
 	}
 	return marked;
+}
+
+/** Empty and mark the platform's counters on a live page. Best-effort. */
+export function emptyEngagementStats( page: Page, stats: EngagementStats ): Promise< number > {
+	return page.evaluate( markEngagementStats, { ...stats, attribute: ENGAGEMENT_STATS_ATTRIBUTE, classPrefix: ENGAGEMENT_STATS_CLASS_PREFIX } ).catch( () => 0 );
 }
 
 /** One route's source counters at capture time. */

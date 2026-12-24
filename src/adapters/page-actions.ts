@@ -45,6 +45,9 @@ export interface LiberationHooks {
   /** CSS selectors for iframes that contain the site's own authored content.
    * Capture snapshots these documents in place; leave third-party embeds undeclared. */
   contentFrameSelectors?: readonly string[];
+  /** The platform's per-post counters (see `lib/engagement-stats.ts`): capture
+   * leaves their values out of the copy, so the frozen reference does too. */
+  engagementStats?: import('../lib/engagement-stats.js').EngagementStats;
   /** CSS selectors removed from the DOM before portable artifacts are produced. */
   removeSelectors?: string[];
   /** Acquire a platform-declared virtual route under its requested URL.

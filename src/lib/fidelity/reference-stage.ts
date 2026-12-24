@@ -29,7 +29,7 @@ async function runStage( directory: string, state: ReferenceHandoff, dependencie
 	const hooks = adapter?.liberation;
 	const collector = createReferenceCollector( directory, state.sourceUrl, state.sourceUrls, {
 		...state.options, handoff: state, adapterId: state.adapterId, trustedOrigins: state.trustedOrigins,
-		telemetryRequest: hooks?.telemetryRequest?.bind( hooks ), prepareCapture: hooks?.prepare,
+		telemetryRequest: hooks?.telemetryRequest?.bind( hooks ), prepareCapture: hooks?.prepare, engagementStats: hooks?.engagementStats,
 		initializePage: async page => {
 			if ( hooks?.loadDocument ) installSourceDocumentLoader( page, async ( url, timeout ) => {
 				const document = await hooks.loadDocument!( page, url, timeout );
