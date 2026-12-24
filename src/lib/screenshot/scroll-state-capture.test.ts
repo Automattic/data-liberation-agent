@@ -1,7 +1,6 @@
 
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
-import { mergeScrollStates } from './profile-merge.js';
 import { captureScrollStates, type ScrollStatesReport } from './scroll-state-capture.js';
 import { SCROLL_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
@@ -148,21 +147,6 @@ describe( 'captureScrollStates', () => {
 		},
 		60_000
 	);
-
-	it( 'adds the toggles of a separate phone document, naming that document', () => {
-		const report = ( width: number, ...selectors: string[] ): ScrollStatesReport => ( {
-			schema: SCROLL_STATES_SCHEMA, sourceUrl: 'https://example.test/', viewport: { width, height: 800 }, capturedAt: '',
-			toggles: selectors.map( ( selector ) => ( { status: 'captured', target: { selector, tag: 'div' }, thresholdPx: 2, classes: { add: [ 'on' ], remove: [] }, styleTargets: [] } ) ),
-		} );
-		const targets = ( merged?: ScrollStatesReport ) => merged?.toggles.map( ( { target } ) => [ target.selector, target.documentScopeClass ] );
-		const phone = 'data-blocks-engine-capture-mobile-document';
-		expect( targets( mergeScrollStates( report( 1440, '#a' ), report( 390, '#a', '#b' ), true ) ) ).toEqual( [ [ '#a', undefined ], [ '#a', phone ], [ '#b', phone ] ] );
-		expect( targets( mergeScrollStates( report( 1440 ), report( 390, '#b' ), true ) ) ).toEqual( [ [ '#b', phone ] ] );
-		expect( targets( mergeScrollStates( report( 1440, '#a' ), undefined, true ) ) ).toEqual( [ [ '#a', undefined ] ] );
-		// One document for every width keeps the first pass that saw a change.
-		expect( targets( mergeScrollStates( report( 1440, '#a' ), report( 390, '#b' ), false ) ) ).toEqual( [ [ '#a', undefined ] ] );
-		expect( targets( mergeScrollStates( undefined, report( 390, '#b' ), false ) ) ).toEqual( [ [ '#b', undefined ] ] );
-	} );
 
 	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
 		'records the settled scrolled value of scroll-progress chrome, not the value at its threshold',

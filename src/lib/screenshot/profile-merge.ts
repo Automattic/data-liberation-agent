@@ -3,27 +3,10 @@
  */
 import { sendLog } from './capture-log.js';
 import { PHONE_REDIRECT_DESKTOP_ONLY, profileRedirectMerge } from './document-integrity.js';
-import type { ScrollStatesReport } from './scroll-state-capture.js';
-import { MOBILE_DOCUMENT_CLASS } from '../responsive-assembly.js';
 import { hasPromotableInteractionEvidence, mergeInteractionReports } from './interaction-report-merge.js';
 import type { ManifestEntry } from './manifest-queue.js';
 import type { RouteCapture } from './route-plan.js';
 import type { CaptureLogSink, RouteEvidenceConfig, Viewport } from './types.js';
-
-/** Toggles one route may report; the importer refuses a longer list. */
-const MAX_TOGGLES_PER_ROUTE = 8;
-
-/**
- * A route served as one document keeps the first pass that saw its chrome
- * change. A separate phone document has its own chrome, so its toggles are
- * added, each naming the document it belongs to.
- */
-export function mergeScrollStates( previous: ScrollStatesReport | undefined, latest: ScrollStatesReport | undefined, phoneDocument: boolean ): ScrollStatesReport | undefined {
-	if ( ! latest?.toggles.length ) return previous ?? latest;
-	if ( ! phoneDocument ) return previous?.toggles.length ? previous : latest;
-	const phone = latest.toggles.map( ( toggle ) => ( { ...toggle, target: { ...toggle.target, documentScopeClass: MOBILE_DOCUMENT_CLASS } } ) );
-	return { ...( previous?.toggles.length ? previous : latest ), toggles: [ ...( previous?.toggles ?? [] ), ...phone ].slice( 0, MAX_TOGGLES_PER_ROUTE ) };
-}
 
 export interface ProfileMergeContext {
 	server: CaptureLogSink | undefined;
@@ -78,7 +61,6 @@ function mergeProfileArtifacts( route: RouteCapture, viewport: Viewport, profile
 	const previousDocuments = entry.documents;
 	const previousNativeViewTimelines = entry.nativeViewTimelines;
 	const previousScriptedLinks = entry.scriptedLinks;
-	const previousScrollStates = entry.scrollStates;
 	const previousBlockLosses = entry.blockLosses ?? [];
 	const sourceDeadFragments = { ...entry.sourceDeadFragments, ...profileEntry.sourceDeadFragments };
 	const profileRecord = profileEntry.profiles?.[ viewport.id ];
@@ -106,7 +88,7 @@ function mergeProfileArtifacts( route: RouteCapture, viewport: Viewport, profile
 		const keepPrevious = viewport.id === 'mobile' && route.device.decision?.mode === 'dual';
 		entry.interactions = accepted ? mergeInteractionReports( previousInteractions, latest, { keepPrevious } ) : previousInteractions;
 	}
-	if ( ! additional ) entry.scrollStates = mergeScrollStates( previousScrollStates, profileEntry.scrollStates, viewport.id === 'mobile' && route.device.decision?.mode === 'dual' );
+	if ( ! additional && ! entry.scrollStates?.toggles.length && profileEntry.scrollStates ) entry.scrollStates = profileEntry.scrollStates;
 	if ( profileEntry.cleanup ) entry.cleanup = { policy: profileEntry.cleanup.policy, reports: [ ...( previousCleanup?.reports ?? [] ), ...profileEntry.cleanup.reports ] };
 	if ( profileRecord ) entry.profiles![ viewport.id ] = profileRecord;
 }

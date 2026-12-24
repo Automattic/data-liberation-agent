@@ -9,7 +9,8 @@ import type { BoxTree } from './screenshot/box-tree.js';
 import { scriptlessHash } from './screenshot/scriptless-hash.js';
 import { compactBoxTree, namespaceExportBoxTreeIds, projectExportBoxTree, writeExportBoxTrees, type CompactExportBoxTree, type ExportBoxTree } from './export-box-trees.js';
 import { WebsiteInventory } from './website-inventory.js';
-import { BOX_TREE_SCHEMA, RULE_MATCH_SCHEMA } from './diagnostics/schemas.js';
+import type { ScrollStatesReport } from './screenshot/scroll-state-capture.js';
+import { BOX_TREE_SCHEMA, RULE_MATCH_SCHEMA, SCROLL_STATES_SCHEMA } from './diagnostics/schemas.js';
 
 const source: BoxTree = {
 	schema: BOX_TREE_SCHEMA, source_path: 'html/home.html', source_hash: 'raw',
@@ -314,6 +315,29 @@ it('binds every device-selected document to its own capture and gives each copy 
 	expect(ids).toEqual(['frame', 'frame--data-blocks-engine-capture-mobile', 'frame--data-blocks-engine-capture-tablet']);
 	// Nothing links to the tablet's copy, so it is not a fragment target.
 	expect(html).not.toMatch(/<p[^>]*capture-tablet"[^>]*responsive-fragment/);
+});
+
+it('reports the scroll states of a device-selected phone document, naming that document', () => {
+	const exported = (mobileHtml: string | undefined) => {
+		const fixture = exportFixture();
+		const outputDir = fixture.build();
+		const page = (content: string) => `<html><head><meta name="viewport" content="width=device-width"><title>Home</title></head><body>${content}</body></html>`;
+		const states = (width: number, selector: string) => ({ scrollStates: { schema: SCROLL_STATES_SCHEMA, sourceUrl: 'https://example.com/', viewport: { width, height: 800 }, capturedAt: '',
+			toggles: [{ status: 'captured', target: { selector, tag: 'div' }, thresholdPx: 2, classes: { add: ['on'], remove: [] }, styleTargets: [] }] } });
+		const desktop = states(1440, '#bar');
+		fixture.file('html/home.html', page('<main><div id="bar">Bar</div></main>'));
+		if (mobileHtml) fixture.file('html-mobile/home.html', page(mobileHtml));
+		// Capture records no dual decision for a site whose selection is declared.
+		fixture.manifest({ version: 1, entries: { 'https://example.com/': { html: 'html/home.html', ...(mobileHtml ? { mobileHtml: 'html-mobile/home.html' } : {}), ...desktop,
+			profiles: { desktop: { html: 'html/home.html', ...desktop }, mobile: { viewport: { width: 402, height: 681 }, ...(mobileHtml ? { html: 'html-mobile/home.html' } : {}), ...states(402, '#top') } } } } });
+		exportWebsiteCapture({ outputDir, sourceUrl: 'https://example.com/', platform: 'generic', summary: {}, failures: [],
+			...(mobileHtml ? { resolveDocumentSelection: () => ({ kind: 'device' as const, id: 'test', defaultDocument: 'desktop', documents: ['desktop', 'mobile'], evidence: 'test', rules: [{ document: 'mobile', userAgent: 'iPhone' }] }) } : {}) });
+		const { pages } = JSON.parse(readFileSync(join(outputDir, 'scroll-states.json'), 'utf8')) as { pages: ScrollStatesReport[] };
+		return pages[0]!.toggles.map(({ target }) => [target.selector, target.documentScopeClass]);
+	};
+	expect(exported('<section><div id="top">Top</div><p>Phone copy</p></section>')).toEqual([['#bar', undefined], ['#top', 'data-blocks-engine-capture-mobile-document']]);
+	// One shipped document keeps the first pass that saw its chrome change.
+	expect(exported(undefined)).toEqual([['#bar', undefined]]);
 });
 
 it('uses nearest observed descendants through new wrappers without inventing observations', () => {
