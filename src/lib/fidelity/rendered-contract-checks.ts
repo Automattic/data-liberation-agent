@@ -1,5 +1,5 @@
 import type { FidelityCheckResult } from './checks.js';
-import { imageGeometry, matchRenderedImages, ambiguousRenderedImages, IMAGE_SIZE_TOLERANCE_PX } from './score.js';
+import { imageGeometry, matchRenderedImages, ambiguousRenderedImages, subjectDrawnElsewhere, IMAGE_SIZE_TOLERANCE_PX } from './score.js';
 import type { LayoutObservation, RenderedImage, RenderedTextStyle } from './score.js';
 
 export { IMAGE_SIZE_TOLERANCE_PX } from './score.js';
@@ -15,7 +15,8 @@ export function checkImageGeometry(
 	const leftImages = imageGeometry( source, candidate ).images;
 	const rightImages = imageGeometry( candidate, source ).images;
 	if ( ambiguousRenderedImages( leftImages, rightImages ).length ) return { failures: [ 'image correspondence unproven: repeated media has no unique match' ] };
-	const moved = matchRenderedImages( leftImages, rightImages ).filter( ( pair ) => {
+	const pairs = matchRenderedImages( leftImages, rightImages );
+	const moved = pairs.filter( ( pair ) => {
 		const { source: left, candidate: right } = pair;
 		return (
 			Math.abs( left.x - right.x ) > IMAGE_POSITION_TOLERANCE_PX ||
@@ -24,16 +25,23 @@ export function checkImageGeometry(
 			Math.abs( left.height - right.height ) > IMAGE_SIZE_TOLERANCE_PX
 		);
 	} );
-	if ( moved.length === 0 ) return {};
+	const redrawn = pairs.filter( pair => ! moved.includes( pair ) && subjectDrawnElsewhere( pair.source, pair.candidate ) );
+	if ( moved.length === 0 && redrawn.length === 0 ) return {};
 
 	return {
 		failures: [
-			`image geometry differs for ${ moved.length } matched image(s): ${ moved
+			...( moved.length ? [ `image geometry differs for ${ moved.length } matched image(s): ${ moved
 				.slice( 0, 3 )
 				.map( ( { source: left, candidate: right } ) =>
 					`${ left.key } source ${ left.width }x${ left.height } at (${ left.x },${ left.y }), copy ${ right.width }x${ right.height } at (${ right.x },${ right.y })`
 				)
-				.join( '; ' ) }`,
+				.join( '; ' ) }` ] : [] ),
+			...( redrawn.length ? [ `picture drawn at another size or place inside ${ redrawn.length } matched image(s): ${ redrawn
+				.slice( 0, 3 )
+				.map( ( { source: { key, x, y, subject: left }, candidate: { subject: right } } ) =>
+					`${ key } at (${ x },${ y }) source ${ left!.width }x${ left!.height } at +${ left!.x },+${ left!.y }, copy ${ right!.width }x${ right!.height } at +${ right!.x },+${ right!.y }`
+				)
+				.join( '; ' ) }` ] : [] ),
 		],
 	};
 }

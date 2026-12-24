@@ -9,7 +9,7 @@
 //
 import { srcsetReferences } from '../srcset.js';
 import { materializableInlineImage } from '../portable-assets.js';
-import { normalizeImageKey, type HashTarget, type RenderedImage, type RenderedTextStyle } from './score.js';
+import { normalizeImageKey, type HashTarget, type RenderedImage, type RenderedSubject, type RenderedTextStyle } from './score.js';
 
 export interface Box { x: number; y: number; width: number; height: number }
 
@@ -102,10 +102,16 @@ export interface PageFacts {
 }
 
 /** One file to fetch and digest, with the regions of it that images paint, as fractions of its size. */
+/**
+ * What a file shows inside a plain margin: 8x8 gray samples of the window
+ * around it, and that window as fractions of the file's size. The window can
+ * extend past the file, because the margin differs between renditions.
+ */
+export interface SubjectFact { grays: number[]; window: Box }
 export interface ImageHashRequest { src: string; regions: Box[] }
 
 /** Fetched bytes of one image: their digest, an 8x8 grayscale downscale, and one of each requested region. */
-export type ImageHashFact = { assetHash: string | null; grays: number[] | null; regionGrays?: number[][] } | null;
+export type ImageHashFact = { assetHash: string | null; grays: number[] | null; regionGrays?: number[][]; subject?: SubjectFact } | null;
 
 export interface EntranceAnimationFact { css: boolean; documentTimeline: boolean; state: string; currentTime: number | null; infinite: boolean }
 export interface EntranceTargetFact { id: string; loss: string; animations: EntranceAnimationFact[] }
@@ -133,6 +139,9 @@ export interface MeasuredImage extends ImageBox {
 	assetHash: string | null;
 	/** Perceptual hash of `region`. */
 	paintedHash?: string;
+	/** How the whole file is drawn, to place its subject on the page. */
+	picture?: PictureFact;
+	subject?: RenderedSubject;
 }
 
 export interface PageDecisions {
@@ -185,6 +194,7 @@ export function measuredImages( images: ImageFact[], innerHeight: number ): Page
 				inViewport: box.y + box.height > 0 && box.y < innerHeight,
 				srcsets,
 				...( region && { region } ),
+				...( region && isWholeFile( region ) && { picture } ),
 				...roundedImageBox( box ),
 			};
 		} );
@@ -204,7 +214,20 @@ function positionOffset( value: string | undefined, space: number ): number {
  * so only this part is comparable. Null when the picture has no size or shows
  * nothing.
  */
-export function paintedRegion( visible: Box, { width, height, content, objectFit, objectPosition }: PictureFact ): Box | null {
+export function paintedRegion( visible: Box, picture: PictureFact ): Box | null {
+	const drawn = drawnFile( picture );
+	if ( ! drawn ) return null;
+	const { content } = picture;
+	const x0 = Math.max( drawn.x, content.x, visible.x ), x1 = Math.min( drawn.x + drawn.width, content.x + content.width, visible.x + visible.width );
+	const y0 = Math.max( drawn.y, content.y, visible.y ), y1 = Math.min( drawn.y + drawn.height, content.y + content.height, visible.y + visible.height );
+	if ( x1 <= x0 || y1 <= y0 ) return null;
+	const fraction = ( value: number ) => Math.round( value * 1e4 ) / 1e4;
+	return { x: fraction( ( x0 - drawn.x ) / drawn.width ), y: fraction( ( y0 - drawn.y ) / drawn.height ),
+		width: fraction( ( x1 - x0 ) / drawn.width ), height: fraction( ( y1 - y0 ) / drawn.height ) };
+}
+
+/** Where `object-fit` and `object-position` draw the whole file, before clipping. */
+function drawnFile( { width, height, content, objectFit, objectPosition }: PictureFact ): Box | null {
 	if ( ! ( width > 0 && height > 0 && content.width > 0 && content.height > 0 ) ) return null;
 	const stretch = { x: content.width / width, y: content.height / height };
 	const contain = Math.min( stretch.x, stretch.y );
@@ -214,14 +237,21 @@ export function paintedRegion( visible: Box, { width, height, content, objectFit
 				: objectFit === 'scale-down' ? Math.min( 1, contain ) : null;
 	const drawn = { width: width * ( uniform ?? stretch.x ), height: height * ( uniform ?? stretch.y ) };
 	const [ positionX, positionY ] = objectPosition.split( ' ' );
-	const left = content.x + positionOffset( positionX, content.width - drawn.width );
-	const top = content.y + positionOffset( positionY, content.height - drawn.height );
-	const x0 = Math.max( left, content.x, visible.x ), x1 = Math.min( left + drawn.width, content.x + content.width, visible.x + visible.width );
-	const y0 = Math.max( top, content.y, visible.y ), y1 = Math.min( top + drawn.height, content.y + content.height, visible.y + visible.height );
-	if ( x1 <= x0 || y1 <= y0 ) return null;
-	const fraction = ( value: number ) => Math.round( value * 1e4 ) / 1e4;
-	return { x: fraction( ( x0 - left ) / drawn.width ), y: fraction( ( y0 - top ) / drawn.height ),
-		width: fraction( ( x1 - x0 ) / drawn.width ), height: fraction( ( y1 - y0 ) / drawn.height ) };
+	return { ...drawn, x: content.x + positionOffset( positionX, content.width - drawn.width ), y: content.y + positionOffset( positionY, content.height - drawn.height ) };
+}
+
+const isWholeFile = ( { x, y, width, height }: Box ) => x === 0 && y === 0 && width === 1 && height === 1;
+
+/** The subject's identity, and where in the image's own box it is painted. */
+function renderedSubject( image: { x: number; y: number; picture?: PictureFact }, subject: SubjectFact | undefined ): RenderedSubject | null {
+	const drawn = image.picture && drawnFile( image.picture );
+	if ( ! drawn || ! subject || Math.max( ...subject.grays ) - Math.min( ...subject.grays ) < MIN_PAINTED_CONTRAST ) return null;
+	const { window } = subject;
+	return {
+		hash: perceptualHash( subject.grays ),
+		x: Math.round( drawn.x + window.x * drawn.width - image.x ), y: Math.round( drawn.y + window.y * drawn.height - image.y ),
+		width: Math.round( window.width * drawn.width ), height: Math.round( window.height * drawn.height ),
+	};
 }
 
 /**
@@ -283,7 +313,8 @@ export function identifiedImages( images: PageDecisions[ 'images' ], sources: st
 		const region = JSON.stringify( image.region );
 		const grays = image.region && fact?.regionGrays?.[ paintedRegions( images, image.key ).findIndex( other => JSON.stringify( other ) === region ) ];
 		const paintedHash = grays && Math.max( ...grays ) - Math.min( ...grays ) >= MIN_PAINTED_CONTRAST ? perceptualHash( grays ) : null;
-		return { ...image, ...imageIdentity( fact ), ...( paintedHash && { paintedHash } ) };
+		const subject = renderedSubject( image, fact?.subject );
+		return { ...image, ...imageIdentity( fact ), ...( paintedHash && { paintedHash } ), ...( subject && { subject } ) };
 	} );
 }
 
@@ -559,7 +590,7 @@ export function completeMeasurement(
  */
 export function observedImages( images: MeasuredImage[] ): RenderedImage[] {
 	return images.map( image => {
-		const { srcsets, region, ...observed } = image;
+		const { srcsets, region, picture, ...observed } = image;
 		const key = normalizeImageKey( image.key );
 		const renditions: string[] = [];
 		for ( const url of srcsets.flatMap( srcsetReferences ) ) {
