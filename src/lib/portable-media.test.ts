@@ -174,10 +174,15 @@ it( 'keeps the source URL of an image whose download failed beside a localized i
 	const failedUrl = "https://example.com/media/Happy%20Women's%20Day.jpg?w=640&q=75";
 	const failedLarge = failedUrl.replace( 'w=640', 'w=1280' );
 	const localUrl = 'https://cdn.example/logo.png';
+	// An app-root marker the source never resolved: its own page shows a broken image.
+	const absentUrl = 'https://example.com/shop/~/images/brand.svg?quality=90';
+	const goneUrl = 'https://cdn.example/retired.png';
 	const reference = ( url: string ) => url.replace( 'https://example.com', '' ).replace( /&/g, '&amp;' );
-	capture.page( '/', `<main><h1>Home</h1><img id="failed" src="${ reference( failedUrl ) }" srcset="${ reference( failedUrl ) } 1x,\n${ reference( failedLarge ) } 2x"><img id="missing" src="https://cdn.example/lost.png"><img id="local" src="${ localUrl }" srcset="${ localUrl } 1x"></main>` );
+	capture.page( '/', `<main><h1>Home</h1><img id="failed" src="${ reference( failedUrl ) }" srcset="${ reference( failedUrl ) } 1x,\n${ reference( failedLarge ) } 2x"><img id="missing" src="https://cdn.example/lost.png"><img id="absent" src="${ absentUrl }"><img id="gone" src="${ goneUrl }" srcset="${ goneUrl } 1x"><img id="local" src="${ localUrl }" srcset="${ localUrl } 1x"></main>` );
 	const stubs = MediaStubStore.load( outputDir );
 	for ( const url of [ failedUrl, failedLarge ] ) stubs.markFailure( url, 'HTTP 503' );
+	stubs.markFailure( absentUrl, 'Error: HTTP 404' );
+	stubs.markFailure( goneUrl, 'HTTP 410' );
 	stubs.markSuccess( 'https://cdn.example/lost.png', join( outputDir, 'media/lost.png' ) );
 	capture.media( localUrl, 'media/logo.png', 'logo', stubs );
 	stubs.flush();
@@ -187,9 +192,16 @@ it( 'keeps the source URL of an image whose download failed beside a localized i
 	expect( $( '#failed' ).attr( 'srcset' ) ).toBe( `${ failedUrl } 1x,\n${ failedLarge } 2x` );
 	// Only a failed download keeps its URL: a file missing from disk is still blanked.
 	expect( $( '#missing' ).attr( 'src' ) ).toMatch( /^data:image\/gif;base64,/ );
+	// The source has no such image, so the copy must not ask it for one.
+	expect( $( '#absent' ).attr( 'src' ) ).toMatch( /^data:image\/gif;base64,/ );
+	expect( $( '#gone' ).attr( 'src' ) ).toMatch( /^data:image\/gif;base64,/ );
+	expect( $.html() ).not.toContain( 'brand.svg' );
+	expect( $.html() ).not.toContain( 'retired.png' );
 	expect( $( '#local' ).attr( 'src' ) ).toBe( '/media/logo.png' );
 	expect( $( '#local' ).attr( 'srcset' ) ).toBe( '/media/logo.png 1x' );
-	expect( receipt.portableMedia ).toMatchObject( { selected_count: 1, retained_external_count: 2, blanked_count: 1 } );
+	expect( receipt.portableMedia ).toMatchObject( { selected_count: 1, retained_external_count: 2, blanked_count: 3 } );
 	const { unresolvedMedia } = JSON.parse( readFileSync( join( outputDir, 'diagnostics.json' ), 'utf8' ) );
 	for ( const url of [ failedUrl, failedLarge ] ) expect( unresolvedMedia ).toContainEqual( { url, error: 'HTTP 503' } );
+	expect( unresolvedMedia ).toContainEqual( { url: absentUrl, error: 'Error: HTTP 404' } );
+	expect( unresolvedMedia ).toContainEqual( { url: goneUrl, error: 'HTTP 410' } );
 } );

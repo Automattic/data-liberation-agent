@@ -15,8 +15,9 @@ import { portableAssetUrl, uniqueAssetPath, TRANSPARENT_IMAGE_DATA_URL } from '.
 
 export interface FailedPortableMedia {
 	nonImage?: boolean;
-	/** Only a failed `download` keeps its source URL; every other failed image is blanked. */
-	reason: 'download' | 'missing-file' | 'total-budget' | 'file-limit';
+	/** Only a failed `download` keeps its source URL; every other failed image is blanked.
+	 * `absent`: the source answered 404 or 410, so its URL has no image to show. */
+	reason: 'download' | 'absent' | 'missing-file' | 'total-budget' | 'file-limit';
 	family: string;
 	sourceUrl: string;
 	error: string;
@@ -76,6 +77,11 @@ function portableMediaBasename( candidate: PortableMediaCandidate ): string {
 		0,
 		localName.length - extname( localName ).length
 	) }${ sourceExtension.toLowerCase() }`;
+}
+
+/** Why a download failed: the source says the image does not exist, or it may still answer a visitor. */
+export function failedDownloadReason( error: string ): 'absent' | 'download' {
+	return /\bHTTP (?:404|410)\b/.test( error ) ? 'absent' : 'download';
 }
 
 /** The absolute URL a failed download's reference keeps. A document-relative
