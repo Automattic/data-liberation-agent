@@ -15,6 +15,13 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.58.3] - 2026-12-24
+
+### Fixed
+- keep scrolled carousels in place in full-page screenshots
+- resolve captured route links in interaction-states.json to local addresses
+- sample live clocks from the controlled time
+
 ## [0.58.2] - 2026-12-23
 
 ### Fixed
