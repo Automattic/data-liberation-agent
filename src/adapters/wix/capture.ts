@@ -20,6 +20,7 @@ import { frameWixFillRenditions, normalizeWixImageGeometry, normalizeWixImageSou
 import { normalizeWixGalleryStrips } from './gallery-strip-geometry.js';
 import { staticWixRepeaters } from './repeater-grid.js';
 import { annotateWixInteractionEvidence } from './interaction-evidence.js';
+import { waitForWixHydration } from './hydration.js';
 
 /**
  * The Wix Blog per-post counters (views, comments). The server document holds
@@ -930,6 +931,10 @@ export const capture: LiberationHooks = {
 
 	prepare: async ( page, ctx ) => {
 		await ensurePageHelpers(page);
+		// Everything below reads or marks elements hydration may replace.
+		if ( await waitForWixHydration( page ) === 'pending' ) {
+			process.stderr.write( `[wix] ${ ctx.url } (${ ctx.viewport }): not hydrated within the wait; captured as server-rendered\n` );
+		}
 		// Keep the runtime-owned overflow control and resting link visibility.
 		// Generic interaction capture observes its panel after baseline artifacts
 		// are complete and portable dialog wiring replays that observed state.

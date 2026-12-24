@@ -1,0 +1,74 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { load } from 'cheerio';
+import { describe, expect } from 'vitest';
+import { it } from '../../../test/browser.js';
+import { boxTreePath, type BoxTree } from '../../lib/screenshot/box-tree.js';
+import { captureScreenshots } from '../../lib/screenshot/screenshotter.js';
+import { capture } from './capture.js';
+import { waitForWixHydration } from './hydration.js';
+
+const header = ( link: string, hydrated: boolean ) => `<header id="SITE_HEADER"><nav id="menu"${ hydrated ? '' : ' data-prehydration=""' }>`
+	+ `<ul><li><a href="/">Home</a></li><li><a href="/${ link }">${ link }</a></li></ul>`
+	+ `<button aria-hidden="true" tabindex="-1" style="display:${ hydrated ? 'block' : 'none' }">&gt;</button></nav></header>`;
+
+const content = ( name: string ) => `<main><h1>${ name }</h1><p>${ `The ${ name } page has its own text. `.repeat( 12 ) }</p></main>`;
+
+// Hydration replaces the server-rendered tree, as a client re-render does. The
+// slow route's runtime arrives well after the document has settled.
+const route = ( { name, link = 'about', delayMs = 0 }: { name: string; link?: string; delayMs?: number } ) => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${ name }</title></head>
+<body><div id="SITE_CONTAINER"><div id="app">${ header( link, false ) }${ content( name ) }</div></div>
+<script>addEventListener('load',()=>setTimeout(()=>{
+	document.getElementById('SITE_CONTAINER').innerHTML=${ JSON.stringify( `<div id="app">${ header( link, true ) }${ content( name ) }</div>` ) };
+},${ delayMs }));</script></body></html>`;
+
+describe( 'Wix hydration', () => {
+	it( 'waits for the marker to clear and the effects after it, and not at all without a marker', async ( { newPage } ) => {
+		const page = await newPage();
+		await page.setContent( `<nav data-prehydration=""></nav><script>setTimeout(()=>{
+			const nav=document.querySelector('nav');nav.removeAttribute('data-prehydration');
+			setTimeout(()=>nav.setAttribute('data-arrow','shown'),250);
+		},300)</script>` );
+		expect( await waitForWixHydration( page, 5_000 ) ).toBe( 'hydrated' );
+		expect( await page.locator( 'nav' ).getAttribute( 'data-arrow' ) ).toBe( 'shown' );
+		expect( await waitForWixHydration( page, 5_000 ) ).toBe( 'ready' );
+	} );
+
+	it( 'stops at the bound on a page that never hydrates', async ( { newPage } ) => {
+		const page = await newPage();
+		await page.setContent( '<nav data-prehydration=""></nav>' );
+		const started = Date.now();
+		expect( await waitForWixHydration( page, 300 ) ).toBe( 'pending' );
+		expect( Date.now() - started ).toBeLessThan( 3_000 );
+	} );
+
+	// Three phone routes with Chromium.
+	it( 'captures a late-hydrating route like the others, and keeps a header that differs', async ( { serve } ) => {
+		const { origin } = await serve( ( request, response ) => {
+			response.setHeader( 'Content-Type', 'text/html' );
+			response.end( route( { name: request.url!.slice( 1 ), ...( request.url === '/slow' ? { delayMs: 9_000 } : request.url === '/other' ? { link: 'contact' } : {} ) } ) );
+		} );
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const outputDir = mkdtempSync( join( process.cwd(), '.tmp-test/wix-hydration-' ) );
+		try {
+			const urls = [ '/fast', '/slow', '/other' ].map( path => origin + path );
+			const result = await captureScreenshots( {
+				urls, outputDir, concurrency: 1, settleMs: 0, learnFluid: false, captureImages: false,
+				viewports: [ { id: 'mobile', width: 390, height: 844 } ], prepareCapture: capture.prepare,
+			} );
+			expect( result.failed ).toBe( 0 );
+			const { entries } = JSON.parse( readFileSync( result.manifestPath, 'utf8' ) );
+			const [ fast, slow, other ] = urls.map( url => {
+				const path = entries[ url ].mobileHtml as string;
+				const tree = JSON.parse( readFileSync( boxTreePath( outputDir, path ), 'utf8' ) ) as BoxTree;
+				return { header: load( readFileSync( join( outputDir, path ), 'utf8' ) ).html( 'header' ), widths: Object.keys( tree.viewports ).sort(), rearranged: tree.rearranged_viewports };
+			} );
+			expect( fast!.widths.length ).toBeGreaterThan( 1 );
+			expect( slow ).toEqual( fast );
+			expect( slow!.rearranged ).toBeUndefined();
+			expect( other!.header ).not.toBe( fast!.header );
+		} finally {
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	}, 120_000 );
+} );
