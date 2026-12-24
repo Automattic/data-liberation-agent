@@ -167,6 +167,7 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 			// a raster does not reproduce; the settled one does. Accept the first
 			// raster a consecutive capture agrees with, otherwise the most frequent.
 			const attempts: string[] = [];
+			let refusals = 0;
 			try {
 				while ( attempts.length < FULL_PAGE_CAPTURE_ATTEMPTS ) {
 					// Frame callbacks do not run while scripting is off, so wait here.
@@ -176,9 +177,12 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 					} catch ( error ) {
 						// A host short of memory refuses rasters below Chromium's own
 						// limit. Give up more density before giving up the page;
-						// rasters of another density cannot agree with these.
-						if ( reduction >= mostReduction || ! /capture screenshot|too large/i.test( String( error ) ) ) throw error;
-						reduction++;
+						// rasters of another density cannot agree with these. With
+						// none left to give, wait for the host to free memory.
+						if ( ! /capture screenshot|too large/i.test( String( error ) ) ) throw error;
+						if ( reduction < mostReduction ) reduction++;
+						else if ( refusals++ < REFUSED_RASTER_RETRIES ) await new Promise( resolve => setTimeout( resolve, REFUSED_RASTER_WAIT_MS ) );
+						else throw error;
 						attempts.length = 0;
 						continue;
 					}
@@ -234,6 +238,10 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 }
 
 const FULL_PAGE_CAPTURE_ATTEMPTS = 4;
+
+/** Retries of a raster refused at the lowest density, and the pause before each. */
+const REFUSED_RASTER_RETRIES = 3;
+const REFUSED_RASTER_WAIT_MS = 1_000;
 
 /** Chromium refuses a raster of 2 GiB (four bytes a pixel); stay at half of that. */
 const MAX_RASTER_PIXELS = 2 ** 28;
