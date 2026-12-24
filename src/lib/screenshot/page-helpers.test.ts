@@ -686,6 +686,22 @@ describe('triggerLazyLoad', () => {
     expect(await header()).toEqual({ height: 120, shrinks: 2 });
   });
 
+  it('waits for a page at rest to drop the scrolling class our own event made it add', async ({ newPage }) => {
+    const page = await newPage({ viewport: { width: 800, height: 600 } });
+    await page.setContent(`<style>body{margin:0}</style><main style="height:3000px">Content</main><script>
+      let timer;
+      addEventListener('scroll', () => {
+        clearTimeout(timer);
+        document.body.classList.add('disable-hover');
+        timer = setTimeout(() => document.body.classList.remove('disable-hover'), 450);
+      });
+    </script>`);
+    await restoreTopScrollState(page);
+    await page.waitForTimeout(600);
+    await restoreTopScrollState(page);
+    expect(await page.evaluate(() => document.body.className)).toBe('');
+  });
+
   it('stops scroll preparation at the reachable viewport bottom without overscroll waits', async ({ newPage }) => {
     const page = await newPage({ viewport: { width: 800, height: 900 } });
     try {

@@ -1189,13 +1189,19 @@ export async function restoreTopScrollState(page: Page | Frame): Promise<void> {
     // Source libraries (e.g. MooTools) replace window.Event; use the native factory.
     const scrolled = document.createEvent('Event');
     scrolled.initEvent('scroll', false, false);
+    // A handler can mark the page as scrolling and take the mark off once
+    // scrolling stops (a hover guard on the body): the bare event is enough.
+    const pageClasses = () => `${document.documentElement.className}\n${document.body?.className ?? ''}`;
+    const before = pageClasses();
     window.dispatchEvent(scrolled);
+    const reacted = pageClasses() !== before;
     if (inner) {
       inner.element.scrollTo({ top: inner.top, behavior: 'instant' });
       const event = document.createEvent('Event');
       event.initEvent('scroll', false, false);
       inner.element.dispatchEvent(event);
     }
+    if (reacted) return reactionMs;
     if (!overflow && !inner) return 0;
     return moved ? reactionMs : 200;
   }, { poseKey: SCROLL_POSE_GENERATION, reactionMs: SCROLL_REACTION_MS }), EVALUATE_GRACE_MS);
@@ -1204,8 +1210,9 @@ export async function restoreTopScrollState(page: Page | Frame): Promise<void> {
   // scrolled class 250-400 ms after the page reaches the top, so a document
   // that scrolled within SCROLL_REACTION_MS (moved by this restore, or parked
   // at the top by the caller just before it) gets a window that outlasts such
-  // a handler. One already at rest only has the bare event to answer, and one
-  // that cannot scroll gave its handlers nothing new to react to.
+  // a handler. So does one whose handler answered the bare event by changing
+  // the page's classes. One already at rest only has that event to answer, and
+  // one that cannot scroll gave its handlers nothing new to react to.
   await settleDocument(page, 'scroll-restore', { quietMs, timeoutMs: 2_000, animations: true });
   await waitForFonts(page);
 }
