@@ -29,7 +29,7 @@ import { NON_DOCUMENT_URL } from './screenshot/linked-frontier.js';
 import { srcsetReferences } from './srcset.js';
 import { declaredFragmentTargets, resolveDocumentReferences, type DocumentReferenceOptions } from './document-resource-base.js';
 import { pathWithin } from './portable-assets.js';
-import type { FailedPortableMedia } from './portable-media.js';
+import { failedDownloadReason, type FailedPortableMedia } from './portable-media.js';
 import { elementSrcReferences } from './portable-references.js';
 import { assertPageWithinFileLimit, assetExceedsFileLimit } from './export-file-limit.js';
 import { routeExceedsTotalBudget, type ExportBudgetExclusions, type ExportTotalBudget } from './export-total-budget.js';
@@ -839,7 +839,8 @@ export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl:
 			referencedImageAssets.add( imageAsset );
 		}
 		if ( ( stub.status === 'error' || ( imageAsset && ! imageAsset.original ) ) && isReferenced ) {
-			failedMedia.push( { reason: 'download', family, sourceUrl, nonImage: imageAsset?.kind !== undefined && imageAsset.kind !== 'image', error: stub.error ?? 'media download failed', references } );
+			const error = stub.error ?? imageAsset?.error ?? 'media download failed';
+			failedMedia.push( { reason: failedDownloadReason( error ), family, sourceUrl, nonImage: imageAsset?.kind !== undefined && imageAsset.kind !== 'image', error, references } );
 			continue;
 		}
 		const localPath = imageAsset?.local_path ?? stub.localPath;
