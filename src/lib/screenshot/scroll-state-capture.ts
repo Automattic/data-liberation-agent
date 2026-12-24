@@ -31,6 +31,10 @@ const FLOATING_PROBE_SCREENS = 1.5;
 const FLOATING_PROBE_MIN_PX = 1_000;
 const FLOATING_SWEEP_STEPS = 10;
 const FLOATING_SCROLL_PAUSE_MS = 250;
+/** Far enough from the top for a scroll listener to notice, too near for a floating control. */
+const FLOATING_RETURN_NUDGE_PX = 40;
+/** Extra looks at a control that is still fading, or has not yet answered the return to the top. */
+const FLOATING_RECHECKS = 6;
 /** Longer than a throttled scroll listener takes to answer. */
 const SETTLE_SAMPLE_INTERVAL_MS = 250;
 const SETTLE_MAX_WAIT_MS = 1_500;
@@ -283,11 +287,24 @@ async function probeFloatingControls( page: Page ): Promise< ScrollToggle[] > {
 			await page.waitForTimeout( FLOATING_SCROLL_PAUSE_MS );
 			if ( step < FLOATING_SWEEP_STEPS ) for ( const [ selector, entry ] of await floating() ) if ( ! entry.shown ) hiddenAt.set( selector, y );
 		}
-		const scrolled = await settled();
+		let scrolled = await settled();
+		// Turned visible but still transparent: it is fading in.
+		const fadingIn = () => rest.some( ( before ) => {
+			const now = scrolled.get( before.selector );
+			return now && ! now.shown && now.computed.visibility === 'visible' && Object.entries( now.computed ).some( ( [ property, value ] ) => value !== before.computed[ property ] );
+		} );
+		for ( let look = 0; look < FLOATING_RECHECKS && fadingIn(); look++ ) scrolled = await settled();
 		const revealed = rest.filter( ( { selector } ) => scrolled.get( selector )?.shown && scrolled.get( selector )!.control ).slice( 0, MAX_FLOATING_CONTROLS );
 		if ( revealed.length === 0 ) return [];
 		await returnToTop( page );
-		const reverted = await settled();
+		let reverted = await settled();
+		// A throttled listener can drop the last scroll of the return, so scroll again while one still shows.
+		for ( let look = 0; look < FLOATING_RECHECKS && revealed.some( ( { selector } ) => reverted.get( selector )?.shown ); look++ ) {
+			await scrollPage( page, FLOATING_RETURN_NUDGE_PX );
+			await page.waitForTimeout( FLOATING_SCROLL_PAUSE_MS );
+			await scrollPage( page, 0 );
+			reverted = await settled();
+		}
 		for ( const before of revealed ) {
 			if ( reverted.get( before.selector )?.shown !== false ) continue; // irreversible
 			const toggle = scrollToggle( before, scrolled.get( before.selector )!, hiddenAt.get( before.selector ) ?? 0 );

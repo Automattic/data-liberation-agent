@@ -119,14 +119,19 @@ const MAX_TOGGLES_PER_ROUTE = 8;
 /**
  * A page shipped as one document keeps the first pass that saw its chrome
  * change. A phone document that ships beside it has its own chrome, so its
- * toggles are added, each naming the document it belongs to.
+ * toggles are added, each naming the document it belongs to. When the phone
+ * document was merged into the first one instead, only elements the phone alone
+ * has keep their toggles: a shared element already has the first pass's.
  */
-export function routeScrollStates( entry: Pick< CaptureManifestEntry, 'profiles' | 'scrollStates' >, shipsPhoneDocument: boolean ): ScrollStatesReport | undefined {
+export function routeScrollStates( entry: Pick< CaptureManifestEntry, 'profiles' | 'scrollStates' >, phoneDocument: 'shipped' | 'none' | { mergedOwnId: ( id: string ) => boolean } ): ScrollStatesReport | undefined {
 	const phone = entry.profiles?.mobile?.scrollStates;
-	if ( ! shipsPhoneDocument || ! phone?.toggles.length ) return entry.scrollStates;
+	if ( phoneDocument === 'none' || ! phone?.toggles.length ) return entry.scrollStates;
+	const added = phoneDocument === 'shipped'
+		? phone.toggles.map( ( toggle ) => ( { ...toggle, target: { ...toggle.target, documentScopeClass: MOBILE_DOCUMENT_CLASS } } ) )
+		: phone.toggles.filter( ( { target } ) => target.id !== undefined && phoneDocument.mergedOwnId( target.id ) );
+	if ( ! added.length ) return entry.scrollStates;
 	const first = entry.profiles?.desktop ? entry.profiles.desktop.scrollStates : undefined;
-	const scoped = phone.toggles.map( ( toggle ) => ( { ...toggle, target: { ...toggle.target, documentScopeClass: MOBILE_DOCUMENT_CLASS } } ) );
-	return { ...( first?.toggles.length ? first : phone ), toggles: [ ...( first?.toggles ?? [] ), ...scoped ].slice( 0, MAX_TOGGLES_PER_ROUTE ) };
+	return { ...( first?.toggles.length ? first : phone ), toggles: [ ...( first?.toggles ?? [] ), ...added ].slice( 0, MAX_TOGGLES_PER_ROUTE ) };
 }
 
 function phoneResponsiveSwitchWidth( entry: CaptureManifestEntry, stylesheetWidth: number | undefined ): number | undefined {
@@ -661,6 +666,9 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 	if ( degraded.length ) result.diagnostics.push( { code: 'route_capture_degraded', url, reason: degraded.map( failure => failure.reason ).join( '; ' ), unit: 'route', severity: 'warning', metrics: { failedStages: degraded.length } } );
 	// Evidence blocks capture lost while it still saved the page.
 	for ( const loss of entry.blockLosses ?? [] ) result.diagnostics.push( { ...loss, url } );
+	const phoneMerged = ( deviceAssembly?.evidence?.devices.mobile ?? assembly.evidence )?.outcome === 'collapsed-identity-subset';
+	// Both are serialized documents, so an id is always written this way.
+	const hasId = ( document: string, id: string ) => document.includes( ` id="${ id }"` );
 	result.entry = {
 		slug: structuredEntries?.find( feed => normalizedUrl( feed.permalink ) === normalizedUrl( url ) )?.slug ?? entry.slug ?? basename( entry.html, '.html' ),
 		url,
@@ -680,7 +688,9 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		canonicalUrl: canonicalMetadataUrl( entry.metadata?.openGraph?.[ 'og:url' ] ?? openGraphUrl( html ), url, routeScope, sourceUrl, canonicalHost ),
 		sourceData: sanitized.sourceData,
 		interactions: entry.interactions,
-		scrollStates: routeScrollStates( entry, assembly.hasMobileDocument && deviceAssembly?.evidence?.devices.mobile?.outcome !== 'collapsed-identity-subset' ),
+		scrollStates: routeScrollStates( entry, phoneMerged
+			? { mergedOwnId: id => hasId( html, id ) && ! hasId( desktopHtml, id ) }
+			: assembly.hasMobileDocument ? 'shipped' : 'none' ),
 		styleHoistContext,
 		sourceInteractivity,
 	};
