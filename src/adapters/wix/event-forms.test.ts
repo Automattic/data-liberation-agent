@@ -71,4 +71,38 @@ describe('Wix event form navigation', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 120_000);
+
+  it.each([
+    ['the parent event', '/event-details/late', { failed: 0, target: '/event-details/late' }],
+    ['another page', '/elsewhere', { failed: 1, target: undefined }],
+  ])('judges a navigation to %s that starts after the expiry wait ended', async (_name, destination, expected) => {
+    const server = createServer((req, res) => {
+      const known = ['/', '/event-details/late/form', '/event-details/late', '/elsewhere'].includes(req.url ?? '');
+      res.writeHead(known ? 200 : 404, { 'Content-Type': 'text/html' });
+      res.end(known ? `<h1>${req.url}</h1><p>Page text</p>` : '<h1>Not found</h1>');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const root = join(process.cwd(), '.tmp-test');
+    mkdirSync(root, { recursive: true });
+    const dir = mkdtempSync(join(root, 'wix-event-forms-late-'));
+    const form = `${origin}/event-details/late/form`;
+    try {
+      const result = await captureScreenshots({ urls: [`${origin}/`, form], primaryUrl: `${origin}/`, outputDir: dir,
+        concurrency: 1, settleMs: 0, learnFluid: false,
+        resolveClientRedirect: async (page, url, requested) => {
+          if (requested || url !== form) return capture.resolveClientRedirect!(page, url, requested);
+          // The bounded wait has run out; the page redirects just afterwards.
+          await page.evaluate((to) => { setTimeout(() => { location.href = to; }, 200); }, destination);
+          return undefined;
+        } });
+      const manifest = JSON.parse(readFileSync(join(dir, 'screenshots', 'manifest.json'), 'utf8'));
+      expect(result.failed).toBe(expected.failed);
+      expect(manifest.entries[form]?.redirectedTo).toBe(expected.target && origin + expected.target);
+      if (expected.target) expect(manifest.entries[origin + expected.target].html).toBeTruthy();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

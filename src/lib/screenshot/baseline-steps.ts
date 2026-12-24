@@ -115,7 +115,7 @@ export interface CapturePerViewportArgs {
 		page: import( 'playwright' ).Page,
 		ctx: import( '../../adapters/page-actions.js' ).LiberationContext
 	) => Promise<void>;
-	resolveClientRedirect?: ( page: Page, url: string ) => Promise<string | undefined>;
+	resolveClientRedirect?: ( page: Page, url: string, destination?: string ) => Promise<string | undefined>;
 	/** Resolve a query rendition whose rendered rel=canonical is its query-less route to that route. */
 	canonicalQueryAlias?: boolean;
 	initScript?: ScreenshotOpts['initScript'];

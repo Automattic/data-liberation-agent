@@ -38,7 +38,7 @@ export async function withReadOnlyProbes< T >( page: Page, probe: () => Promise<
  * document requests leaves the current document in place; every other request
  * falls through to the capture's existing routing.
  */
-export async function lockMainFrameNavigation( page: Page, onAttempt?: ( destination: string ) => void, allowReload = false ): Promise< () => Promise< void > > {
+export async function lockMainFrameNavigation( page: Page, onAttempt?: ( destination: string ) => void | Promise< void >, allowReload = false ): Promise< () => Promise< void > > {
 	if ( ! page.route ) return async () => {};
 	let reloads = 0;
 	const deadline = Date.now() + SOURCE_NAVIGATION_LIMITS.timeoutMs;
@@ -55,7 +55,7 @@ export async function lockMainFrameNavigation( page: Page, onAttempt?: ( destina
 					catch { /* A reload changing identity/outcome remains unexplained drift. */ }
 				}
 			}
-			onAttempt?.( request.url() );
+			await onAttempt?.( request.url() );
 			await route.abort( 'aborted' );
 			return;
 		}
