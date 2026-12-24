@@ -18,6 +18,8 @@ import {
   settleDocument,
   reportReadiness,
   waitForDeclaredLoadingState,
+  waitForNetworkQuiet,
+  type SettleOutcome,
 } from './page-helpers.js';
 
 type MockPage = {
@@ -846,6 +848,53 @@ describe('waitForRenderIdle', () => {
     await expect( waitForRenderIdle( page as never, async () => {}, 500, 5_000 ) ).resolves.toBeUndefined();
     expect( listeners() ).toBe( before );
     vi.useRealTimers();
+  });
+});
+
+describe('requests of web workers', () => {
+  // `leaves` is the open request the wait is about.
+  it.for([
+    { name: 'terminated with a request open', worker: `onmessage = () => fetch('/never')`, leaves: '/never', terminate: true, workerClosed: true },
+    { name: 'closed right after the response headers', worker: `onmessage = () => fetch('/headers-only').then(() => close())`, leaves: '/headers-only', terminate: false, workerClosed: true },
+    { name: 'alive with a slow request', worker: `onmessage = () => fetch('/slow')`, leaves: '/slow', terminate: false, workerClosed: false },
+  ])('holds the network wait only while its worker lives: $name', { timeout: 30_000 }, async ({ worker, leaves, terminate, workerClosed }, { newPage, serve }) => {
+    const slowMs = 2_000;
+    const { origin } = await serve((request, response) => {
+      switch (request.url) {
+        case '/':
+          response.setHeader('content-type', 'text/html');
+          response.end('<!doctype html><link rel="icon" href="data:,"><h1>Worker</h1>');
+          return;
+        case '/worker.js':
+          response.setHeader('content-type', 'text/javascript');
+          response.end(worker);
+          return;
+        case '/never': return;
+        case '/headers-only': response.write('x'); return;
+        case '/slow': setTimeout(() => response.end('ok'), slowMs); return;
+        default: response.statusCode = 404; response.end();
+      }
+    });
+    const page = await newPage();
+    const waits: SettleOutcome[] = [];
+    reportReadiness(page, (wait, outcome) => { if (wait === 'network-quiet') waits.push(outcome); });
+    await page.goto(origin, { waitUntil: 'load' });
+    const opened = page.waitForEvent('request', request => request.url() === origin + leaves);
+    const started = page.waitForEvent('worker');
+    const handle = await page.evaluateHandle(() => new Worker('/worker.js'));
+    // Attribution attaches as the worker starts and cannot pause it. Two round trips to
+    // the worker put its request after that, whatever the machine's load.
+    const target = await started;
+    for (let trip = 0; trip < 2; trip++) await target.evaluate(() => 0);
+    await handle.evaluate(target => target.postMessage('start'));
+    await opened;
+    if (terminate) await handle.evaluate(target => target.terminate());
+    await waitForNetworkQuiet(page, 'network-quiet');
+
+    expect(waits).toMatchObject([{ reason: 'quiet', held: [{ url: origin + leaves, pending: false }] }]);
+    expect(waits[0]!.held![0]!.workerClosed).toBe(workerClosed || undefined);
+    if (workerClosed) expect(waits[0]!.ms).toBeLessThan(3_000);
+    else expect(waits[0]!.held![0]!.ms).toBeGreaterThanOrEqual(slowMs - 50);
   });
 });
 

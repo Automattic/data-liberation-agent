@@ -74,7 +74,8 @@ that held them longest: those still blocking when a bound fired, and the last on
 a wait open when it ended quiet. Each has its `method`, resource `type`, `url` without
 query or fragment, the waits it held (`count`, `deadline`), the summed time it had been
 pending (`ms`) and, of that, the time the capture's own origin limiter held it
-(`limiterMs`). A cell that borrows the capture page reports neither parts nor
+(`limiterMs`). `workerClosed` counts the waits a request stopped holding because its
+web worker had closed. A cell that borrows the capture page reports neither parts nor
 these waits. A view that
 fails or runs out of budget reports the steps it reached. The line is log output
 only; no timing is written to a reference file.

@@ -27,6 +27,7 @@ import { isConsentNotice } from '../consent-overlay.js';
 import { VIEWPORT_WORK_KEY, type ViewportWork } from './viewport-work.js';
 import { orElse } from '../failure-class.js';
 import { sourceRequestHeld, sourceRequestHeldMs, sourceRequestReleasedAt } from '../browser-kit/source-traffic.js';
+import { watchClosedWorkerRequests } from './closed-worker-requests.js';
 import { HELD_REQUESTS_KEPT, type HeldRequest } from './phase-ledger.js';
 
 /** Slack given to an in-page step beyond its own budget before Node gives up on it. */
@@ -582,8 +583,8 @@ function requestAffectsRenderedContent( page: Page, request: Request ): boolean 
   }
 }
 
-/** A finished request, its lifetime, and until when it could hold quiet. */
-interface SettledRequest { request: Request; issued: number; settled: number; until: number }
+/** A finished request, or one whose web worker closed on it: its lifetime, and until when it could hold quiet. */
+interface SettledRequest { request: Request; issued: number; settled: number; until: number; workerClosed?: boolean }
 
 /** What the page's traffic ledger tracks: what is still outstanding, what last moved. */
 interface PageTrafficLedger {
@@ -629,11 +630,13 @@ function trafficLedger( page: Page, telemetry?: TelemetryRequest ): PageTrafficL
     if ( affectsRender( request ) ) { ledger.lastRenderActivity = Date.now(); ledger.renderActive.set( request, ledger.lastRenderActivity ); }
     if ( isDataRequest( request ) ) ledger.pendingData.set( request, Date.now() );
   };
-  const onSettled = ( request: Request ) => {
+  const settle = ( request: Request, workerClosed = false ) => {
     if ( isTelemetry( request ) ) return;
     const settled = Date.now();
-    if ( affectsRender( request ) ) {
-      ledger.lastRender = { request, issued: ledger.renderActive.get( request ) ?? settled, settled, until: settled };
+    const closed = workerClosed ? { workerClosed } : {};
+    // A worker can close because the page left its origin, so ask the ledger, not the page's current URL.
+    if ( workerClosed ? ledger.renderActive.has( request ) : affectsRender( request ) ) {
+      ledger.lastRender = { request, issued: ledger.renderActive.get( request ) ?? settled, settled, until: settled, ...closed };
       ledger.renderActive.delete( request );
       ledger.lastRenderActivity = settled;
     }
@@ -641,8 +644,14 @@ function trafficLedger( page: Page, telemetry?: TelemetryRequest ): PageTrafficL
     if ( issued === undefined ) return;
     ledger.pendingData.delete( request );
     const until = Math.min( settled, dataHoldExpiry( request, issued ) );
-    if ( ! ledger.lastData || until >= ledger.lastData.until ) ledger.lastData = { request, issued, settled, until };
+    if ( ! ledger.lastData || until >= ledger.lastData.until ) ledger.lastData = { request, issued, settled, until, ...closed };
   };
+  // Playwright never settles what a closed worker left open, so the worker's end settles it here.
+  const settleClosedWorkers = () => {
+    for ( const request of closedWorkers.take( new Map( [ ...ledger.pendingData, ...ledger.renderActive ] ) ) ) settle( request, true );
+  };
+  const closedWorkers = watchClosedWorkerRequests( page, settleClosedWorkers );
+  const onSettled = ( request: Request ) => { settle( request ); settleClosedWorkers(); };
   page.on( 'request', onRequest );
   page.on( 'requestfinished', onSettled );
   page.on( 'requestfailed', onSettled );
@@ -713,6 +722,8 @@ function awaitQuiet( quiet: () => boolean, timeoutMs: number, held?: () => boole
  * lifecycle events are lost (under request interception, a continued
  * cross-origin conversion POST can emit no response, finished or failed
  * event) would otherwise hold every later wait on the page for its lifetime.
+ * A request whose web worker is proven gone stops holding when the worker goes
+ * (see closed-worker-requests.ts).
  * What may pass unnoticed is cross-origin chatter that is merely frequent
  * (analytics beacons): only its pending responses hold, its completed ones do
  * not reopen the window — the concurrent DOM-quiescence step is what catches
@@ -754,11 +765,11 @@ function recordedRequestUrl( value: string ): string {
  */
 function heldRequests( ledger: PageTrafficLedger, reason: SettleOutcome[ 'reason' ], started: number, quietMs: number ): HeldRequest[] {
   const now = Date.now();
-  const describe = ( { request, issued, settled }: { request: Request; issued: number; settled?: number } ): HeldRequest => {
+  const describe = ( { request, issued, settled, workerClosed }: { request: Request; issued: number; settled?: number; workerClosed?: boolean } ): HeldRequest => {
     const limiterMs = sourceRequestHeldMs( request );
     return {
       method: request.method(), type: request.resourceType(), url: recordedRequestUrl( request.url() ),
-      ms: ( settled ?? now ) - issued, pending: settled === undefined, ...( limiterMs > 0 ? { limiterMs } : {} ),
+      ms: ( settled ?? now ) - issued, pending: settled === undefined, ...( limiterMs > 0 ? { limiterMs } : {} ), ...( workerClosed ? { workerClosed } : {} ),
     };
   };
   if ( reason === 'deadline' ) {
