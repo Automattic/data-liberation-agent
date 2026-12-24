@@ -36,7 +36,15 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		} );
 		const html = await page.locator( 'video' ).evaluate( video => video.outerHTML );
 		await page.waitForTimeout( 600 );
+		// A busy machine can keep painting the last played frame after one rewind,
+		// so the hold leaves the first frame and returns to it.
+		await page.locator( 'video' ).evaluate( video => {
+			const seeks: number[] = [];
+			video.addEventListener( 'seeked', () => seeks.push( ( video as HTMLVideoElement ).currentTime ) );
+			Object.assign( window, { seeks } );
+		} );
 		const reference = PNG.sync.read( await captureViewportScreenshot( page ) );
+		expect( await page.evaluate( () => ( window as unknown as { seeks: number[] } ).seeks ) ).toEqual( [ 0, 0.05, 0 ] );
 		await page.locator( 'video' ).evaluate( video => ( video as HTMLVideoElement ).play() );
 		await page.waitForTimeout( 1_000 );
 		const candidate = PNG.sync.read( await captureFullPageScreenshot( page ) );
