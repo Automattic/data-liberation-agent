@@ -260,6 +260,20 @@ p{height:80px;margin:1500px 0}p:not([data-enter=done]){animation:glide 50ms line
 	expect( await page.locator( '#lost6' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) ).toBe( 'authored paused CSS animation binding changed' );
 }, 15_000 );
 
+it( 'sees every entrance of a slowly rendering copy start', async ({ newPage }) => {
+	const timing = { delay: 0, direction: 'normal', duration: 50, easing: 'linear', endDelay: 0, fill: 'backwards', iterationStart: 0, iterations: 1 };
+	const evidence = JSON.stringify( { attributes: { 'data-enter': { before: null, after: 'done' } }, threshold: [ 0.15 ], rootMargin: '0px', repeat: false, cssAnimations: [ { name: 'glide', timing, frames: [ { offset: 0, easing: 'linear', composite: 'auto', transform: 'translate(5px)', computedOffset: 0 }, { offset: 1, easing: 'linear', composite: 'auto', transform: 'translate(0px)', computedOffset: 1 } ] } ] } );
+	const entrances = Array.from( { length: 8 }, ( _, index ) => `<p id="e${ index }" data-blocks-engine-capture-viewport-entrance='${ evidence }'>Entrance</p>` ).join( '' );
+	const page = await newPage( { viewport: { width: 1000, height: 700 } } );
+	await page.addInitScript( observeViewportEntrances );
+	await page.goto( `data:text/html,${ encodeURIComponent( withViewportEntrances( `<!doctype html><html><head><style>@keyframes glide{from{transform:translate(5px)}to{transform:translate(0px)}}
+p{height:80px;margin:1500px 0}p:not([data-enter=done]){animation:glide 50ms linear backwards paused}</style></head><body>${ entrances }</body></html>` ) ) }` );
+	// Every frame costs 350ms, so a 500ms visit covers one or two.
+	await page.evaluate( () => { const slow = () => { const until = performance.now() + 350; while ( performance.now() < until ); requestAnimationFrame( slow ); }; requestAnimationFrame( slow ); } );
+	await visitPendingCssEntrances( page, true );
+	expect( await page.locator( 'p' ).evaluateAll( nodes => nodes.map( node => node.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) ).filter( Boolean ) ) ).toEqual( [] );
+}, 40_000 );
+
 it( 'replays entrances once a stylesheet switched on by script has applied', async ({ newPage }) => {
 	const timing = { delay: 0, direction: 'normal', duration: 50, easing: 'linear', endDelay: 0, fill: 'backwards', iterationStart: 0, iterations: 1 };
 	const evidence = JSON.stringify( { attributes: { 'data-enter': { before: null, after: 'done' } }, threshold: [ 0.15 ], rootMargin: '0px', repeat: false, cssAnimations: [ { name: 'glide', timing, frames: [ { offset: 0, easing: 'linear', composite: 'auto', transform: 'translate(5px)', computedOffset: 0 }, { offset: 1, easing: 'linear', composite: 'auto', transform: 'translate(0px)', computedOffset: 1 } ] } ] } );

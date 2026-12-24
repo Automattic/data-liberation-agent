@@ -473,8 +473,14 @@ export function observeViewportEntrances(): void {
 					const box = element.getBoundingClientRect();
 					target.beyondSide = box.width > 0 && ( box.right <= 0 || box.left >= innerWidth );
 					if ( target.beyondSide ) continue;
+					// The entrance starts from observer and animation events, which a page
+					// delivers with its frames. A copy rendering slowly can spend 500ms on
+					// one frame, so a replay is also owed enough frames to deliver them.
 					const visitDeadline = Math.min( deadline, performance.now() + 500 );
-					while ( awaiting() && performance.now() < visitDeadline ) {
+					let frames = 0;
+					const countFrame = () => { frames++; if ( awaiting() ) requestAnimationFrame( countFrame ); };
+					requestAnimationFrame( countFrame );
+					while ( awaiting() && ( performance.now() < visitDeadline || recordReplayLoss && frames < 10 && performance.now() < deadline ) ) {
 						await new Promise( resolve => setTimeout( resolve, 16 ) );
 					}
 				}
@@ -559,6 +565,9 @@ export function observeViewportEntrances(): void {
 }
 
 const CSS_ENTRANCE_VISIT_BUDGET_MS = 3_000;
+// A replay reports what it did not see start as a loss, so running out of time
+// must not decide that for a page whose entrances are merely slow to visit.
+const CSS_ENTRANCE_REPLAY_BUDGET_MS = 20_000;
 export const CSS_ENTRANCE_VISIT_TIMEOUT_MS = CSS_ENTRANCE_VISIT_BUDGET_MS + 2_000;
 
 /** Recover candidates that the coarse scroll sweep missed. Returns whether to settle the restored pose. */
@@ -566,7 +575,7 @@ export async function visitPendingCssEntrances( page: Page, recordReplayLoss = f
 	return withEvaluateTimeout( page.evaluate( ( { budget, recordReplayLoss } ) => {
 		const observer = ( window as typeof window & { __dlaEntrances?: { visitPendingCss( ms: number, report: boolean ): Promise<boolean> } } ).__dlaEntrances;
 		return observer?.visitPendingCss( budget, recordReplayLoss ) ?? false;
-	}, { budget: CSS_ENTRANCE_VISIT_BUDGET_MS, recordReplayLoss } ), CSS_ENTRANCE_VISIT_TIMEOUT_MS );
+	}, { budget: recordReplayLoss ? CSS_ENTRANCE_REPLAY_BUDGET_MS : CSS_ENTRANCE_VISIT_BUDGET_MS, recordReplayLoss } ), recordReplayLoss ? CSS_ENTRANCE_REPLAY_BUDGET_MS + 2_000 : CSS_ENTRANCE_VISIT_TIMEOUT_MS );
 }
 
 export async function stampViewportEntrances( page: Page, evaluateTimeoutMs = 5_000 ): Promise<void> {
