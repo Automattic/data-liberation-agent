@@ -25,6 +25,7 @@ import { type ProfileDiagnostic } from './manifest-queue.js';
 import { restoreTopScrollState, settleDocument, waitForFonts } from './page-helpers.js';
 import { isGoogleMapHost, portRenderedGoogleMaps } from './rendered-google-maps.js';
 import { normalizeRetainedDocument } from './retained-document.js';
+import { RUNTIME_STYLE_WRITES_KEY, type RuntimeStyleWrites } from './runtime-style-writes.js';
 import { createSerializeDocumentProbe, installSerializeSnapshot, installSerializeTrials, serializeDocument as serializeDocumentTask, type SerializedDocumentFacts } from './serialize-document-facts.js';
 import { SERIALIZE_DOCUMENT_DECISION_SOURCES } from './serialize-document-decisions.js';
 import { SESSION_IMAGE_ATTRIBUTE } from './session-images.js';
@@ -161,7 +162,8 @@ function hydrateMediaSources( page: Page | Frame ): Promise< boolean > {
  */
 async function syncCssomStylesheets( page: Page | Frame, serverHtml: string | undefined ): Promise< void > {
 	const stylesRewritten = await page.evaluate(
-		( { factorySrc, serverHtml } ) => {
+		( { factorySrc, serverHtml, styleWritesKey } ) => {
+			const styleWrites = ( window as unknown as Record< symbol, RuntimeStyleWrites | undefined > )[ Symbol.for( styleWritesKey ) ];
 			let rewritten = false;
 			const authoredStyles = new Set<string>();
 			if ( serverHtml ) {
@@ -216,6 +218,8 @@ async function syncCssomStylesheets( page: Page | Frame, serverHtml: string | un
 					const sourceRules = Array.from( sourceSheet.cssRules ).map( rule => rule.cssText ).join( '\n' );
 					if ( sourceRules === cssText ) continue;
 					owner.textContent = repairShorthandVarCollapse( cssText, sourceText );
+					// A later load-time restore must keep the rules just copied in.
+					styleWrites?.sheetTextSynced( owner, sourceText, owner.textContent );
 					rewritten = true;
 					continue;
 				}
@@ -227,7 +231,7 @@ async function syncCssomStylesheets( page: Page | Frame, serverHtml: string | un
 			}
 			return rewritten;
 		},
-		{ factorySrc: CSS_SHORTHAND_REPAIR_FACTORY_SOURCE.factorySrc, serverHtml: serverHtml ?? '' }
+		{ factorySrc: CSS_SHORTHAND_REPAIR_FACTORY_SOURCE.factorySrc, serverHtml: serverHtml ?? '', styleWritesKey: RUNTIME_STYLE_WRITES_KEY }
 	);
 	if ( stylesRewritten ) {
 		await waitForFonts( page );
