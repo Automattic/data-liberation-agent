@@ -1,7 +1,9 @@
 import { EventEmitter } from 'node:events';
+import { PNG } from 'pngjs';
 import { describe, expect, vi } from 'vitest';
 import { it } from '../../../test/browser.js';
 
+import { captureFullPageScreenshot, captureViewportScreenshot } from '../fidelity/viewport-screenshot.js';
 import { observeViewportWork } from './viewport-work.js';
 import {
   installImageReachability,
@@ -384,6 +386,27 @@ describe('triggerLazyLoad', () => {
       expect(await page.evaluate(lazyLoadScrollPose)).toEqual({ x: 0, y: 0, innerY: 0 });
       await page.locator('main').evaluate(element => element.scrollTo({ top: 700, behavior: 'instant' }));
       expect((await page.evaluate(lazyLoadScrollPose)).innerY).toBe(700);
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
+  it('returns a phone screen to the top of a page laid out wider than the screen', async ({ newPage }) => {
+    // The wide row gives a 532x1228 layout viewport, which the 390x900 screen can move within.
+    const page = await newPage({ viewport: { width: 390, height: 900 }, isMobile: true, hasTouch: true });
+    try {
+      await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+        body { margin:0; background:white; } main { height:2500px; } div { width:532px; height:1px; }
+        header { position:fixed; top:0; left:0; width:150px; height:40px; background:blue; }
+      </style><header></header><main></main><div></div>`);
+      await triggerLazyLoad(page);
+      expect(await page.evaluate(lazyLoadScrollPose)).toEqual({ x: 0, y: 0, innerY: 0 });
+      expect(await page.evaluate(() => window.visualViewport!.pageTop)).toBe(0);
+      for (const png of [await captureViewportScreenshot(page), await captureFullPageScreenshot(page, [], true)]) {
+        const { data, width } = PNG.sync.read(png);
+        const blue = (y: number) => data[(y * width + 20) * 4] === 0;
+        expect([0, 20, 38, 42, 300, 600].map(blue)).toEqual([true, true, true, false, false, false]);
+      }
     } finally {
       await page.close();
     }

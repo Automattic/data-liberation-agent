@@ -284,6 +284,40 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 30_000 );
 
+	// A busy machine scrolls long after the timer that asked for it.
+	it( 'tells a self-playing carousel from a scripted one on a slow machine', async ( { newPage, serve } ) => {
+		const slider = ( script: string ) => `<!doctype html><style>.view{width:200px;overflow:hidden}.track{display:flex}.track>*{flex:0 0 200px}</style>
+			<div aria-roledescription="carousel"><div class="view"><div class="track">${ '<p>Slide</p>'.repeat( 4 ) }</div></div></div><script>
+			const view = document.querySelector('.view'); let at = 0;
+			const show = (index, behavior = 'smooth') => { at = index; view.scrollTo({ left: 200 * at, behavior });
+				// The main thread is busy before the first scroll event gets out.
+				const until = performance.now() + 600; while (performance.now() < until); };
+			${ script }</script>`;
+		let html = '';
+		const { origin } = await serve( ( _request, response ) => { response.setHeader( 'content-type', 'text/html' ); response.end( html ); } );
+		const page = await newPage();
+		await page.addInitScript( observeMotionHold );
+		const left = () => page.evaluate( () => document.querySelector( '.view' )!.scrollLeft );
+		const autoplay = 'setInterval(() => show((at + 1) % 4), 1500);';
+		for ( const [ script, slide, rests ] of [
+			[ autoplay, 1, 0 ],
+			// Each step goes through a frame of its own.
+			[ 'setInterval(() => requestAnimationFrame(() => show((at + 1) % 4)), 1500);', 1, 0 ],
+			// The script opens the slider on a slide late, while an unrelated timer repeats.
+			[ "setInterval(() => {}, 1000); setTimeout(() => show(1, 'instant'), 990);", 1, 1 ],
+			[ "setInterval(() => {}, 1000); addEventListener('resize', () => show(2, 'instant'));", 2, 2 ],
+		] as const ) {
+			html = slider( script );
+			await page.setViewportSize( { width: 1280, height: 720 } );
+			await page.goto( `${ origin }/` );
+			await page.waitForTimeout( 1_020 );
+			if ( script.includes( 'resize' ) ) await page.setViewportSize( { width: 800, height: 720 } );
+			await page.waitForFunction( least => document.querySelector( '.view' )!.scrollLeft >= least, 200 * slide );
+			expect( await holdSourceMotion( page ) ).toBe( true );
+			expect( await left(), script ).toBe( 200 * rests );
+		}
+	}, 30_000 );
+
 	it( 'aligns the held slide even when an unrelated entrance finished during rotation', async ( { newPage, serve } ) => {
 		const html = carousel( 800, 1 ).replace( 'transition:opacity .7s', '' ).replace( '<main>', '<main><p>Late entrance</p>' );
 		const { origin } = await serve( ( _request, response ) => {
