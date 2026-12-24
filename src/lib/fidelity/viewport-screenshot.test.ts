@@ -3,7 +3,7 @@ import { chromium, devices } from 'playwright';
 import { PNG } from 'pngjs';
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
-import { captureFullPageScreenshot, captureViewportScreenshot } from './viewport-screenshot.js';
+import { captureFullPageRaster, captureFullPageScreenshot, captureViewportScreenshot } from './viewport-screenshot.js';
 
 describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'compositor viewport evidence', () => {
 	it( 'captures the complete fixed-width mobile frame without changing its viewport or raster', async ({ newContext }) => {
@@ -62,16 +62,28 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		const pixel = ( x: number, y: number ) => [ ...full.data.subarray( ( y * 390 + x ) * 4, ( y * 390 + x ) * 4 + 3 ) ];
 		for ( const y of [ 10, full.height - 10 ] ) expect( [ pixel( 5, y ), pixel( 360, y ), pixel( 372, y ), pixel( 387, y ) ] ).toEqual( [ [ 0, 0, 255 ], [ 0, 0, 255 ], [ 0, 255, 0 ], [ 0, 255, 0 ] ] );
 	}, 30_000 );
-	it( 'captures a phone page too tall to raster at the phone\'s density', async ({ newContext }) => {
+	it( 'paints every part of a phone page too tall to raster at once', async ({ newContext }) => {
 		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
 		const context = await newContext( { ...iphone, viewport: { width: 768, height: 900 } } );
 		const page = await context.newPage();
-		await page.setContent( `<meta name="viewport" content="width=320"><style>body{margin:0}main{height:34960px;background:blue}footer{height:40px;background:lime}</style><main></main><footer></footer>` );
-		const full = PNG.sync.read( await captureFullPageScreenshot( page, [], true ) );
-		expect( full.width ).toBe( 768 );
-		expect( Math.abs( full.height - 35_000 * 768 / 320 ) ).toBeLessThanOrEqual( 2 );
-		const pixel = ( y: number ) => [ ...full.data.subarray( ( y * 768 + 384 ) * 4, ( y * 768 + 384 ) * 4 + 3 ) ];
-		expect( [ 10, 42_000, full.height - 110, full.height - 85, full.height - 10 ].map( pixel ) ).toEqual( [ [ 0, 0, 255 ], [ 0, 0, 255 ], [ 0, 0, 255 ], [ 0, 255, 0 ], [ 0, 255, 0 ] ] );
+		// Every 40px cell has its own colour and text: one flat fill would hide
+		// missing tiles. At the density asked for in the second frame the page is
+		// joined from parts; the fixed box must stay in the first viewport only.
+		const color = ( row: number, column: number ) => [ row % 200, ( row * 7 + column * 23 ) % 200, column * 25 ];
+		const rows = Array.from( { length: 230 }, ( _, row ) => `<p>${ Array.from( { length: 8 }, ( _, column ) => `<i style="background:rgb(${ color( row, column ) })">${ row }.${ column }</i>` ).join( '' ) }</p>` );
+		await page.setContent( `<meta name="viewport" content="width=320"><style>body{margin:0;font:9px sans-serif}p{margin:0;display:flex}i{flex:none;width:32px;height:28px;padding:12px 0 0 8px}
+			aside{position:fixed;left:280px;bottom:0;width:40px;height:15px;background:white}</style>${ rows.join( '' ) }<aside></aside>` );
+		for ( const requested of [ undefined, 2 ] ) {
+			const { png, reduction } = await captureFullPageRaster( page, [], true, requested );
+			const full = PNG.sync.read( png );
+			expect( [ full.width, full.height, reduction ] ).toEqual( [ 768, 9200 * 768 / 320, requested ?? 3 ] );
+			const unpainted: string[] = [];
+			for ( let row = 0; row < 230; row++ ) for ( let column = 0; column < 8; column++ ) {
+				const at = ( ( row * 96 + 7 ) * 768 + column * 96 + 7 ) * 4;
+				if ( color( row, column ).some( ( value, channel ) => Math.abs( value - full.data[ at + channel ]! ) > 1 ) ) unpainted.push( `${ row }.${ column }` );
+			}
+			expect( unpainted ).toEqual( [ '9.7' ] );
+		}
 	}, 60_000 );
 	it( 'gives up density, then waits, before giving up a page the host refuses to raster', async ({ newContext }) => {
 		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
