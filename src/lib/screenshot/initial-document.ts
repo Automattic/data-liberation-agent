@@ -161,7 +161,80 @@ export async function closeOpenedFixedSurfaces(page: Page): Promise<string[]> {
 	}, INITIAL_SCROLL_CLASS_ATTRIBUTE);
 }
 
-/** Give surfaces `closeOpenedFixedSurfaces` closed their opened classes back. */
+/** How long a part of a fixed surface may stay shown and still count as passing: a timed prompt closes within seconds. */
+const PASSING_PART_WAIT_MS = 8_000;
+
+/**
+ * Close what the page shows only for a moment inside a fixed surface, such as
+ * a timed prompt beside a chat launcher. The surface itself is at rest, so
+ * `closeOpenedFixedSurfaces` leaves it alone, and evidence frozen from this
+ * page would show the prompt or not depending on when it was taken.
+ *
+ * A part that a script reveals and leaves shown (a header logo fading in) is
+ * content, so only the page can prove a part is passing: it closes the part
+ * itself within the wait. `known` keeps that answer by part for the pages that
+ * follow, which then close it at once. `wait: false` uses known answers only,
+ * for a page whose timers are held. Returns the closed parts' ids or tags;
+ * `reopenFixedSurfaces` undoes it.
+ */
+export async function closePassingSurfaceParts(page: Page, known: Map<string, boolean>, wait = true): Promise<string[]> {
+	await ensurePageHelpers(page);
+	const { closed, learned } = await page.evaluate(async ({ attribute, known, waitMs }) => {
+		const state = window as unknown as OpenedSurfaceState;
+		const authored = state.__dlaInitialClasses;
+		const answers = new Map(known);
+		const closed: string[] = [];
+		const learned: Array<[string, boolean]> = [];
+		if (!authored) return { closed, learned };
+		const shown = (node: Element) => window.__dlaPage.visible(node, { opacity: 'ancestors', geometry: 'viewport-overlap' });
+		const setClass = (node: Element, classes: string | null) => { if (classes === null) node.removeAttribute('class'); else node.setAttribute('class', classes); };
+		const hiddenAsAuthored = (node: HTMLElement, classes: string | null) => {
+			const current = node.getAttribute('class');
+			const style = node.getAttribute('style');
+			node.style.setProperty('transition', 'none', 'important');
+			setClass(node, classes);
+			const hidden = !shown(node);
+			setClass(node, current);
+			// Settle the restored pose before transitions apply again.
+			getComputedStyle(node).opacity;
+			// Written first: Chromium leaves an empty attribute when it removes one only CSSOM has set.
+			node.setAttribute('style', style ?? '');
+			if (style === null) node.removeAttribute('style');
+			return hidden;
+		};
+		const pending: Array<{ node: Element; key: string; classes: string | null }> = [];
+		for (const node of document.querySelectorAll<HTMLElement>(`[${attribute}] *`)) {
+			const classes = authored.get(node);
+			const current = node.getAttribute('class');
+			if (!(node instanceof HTMLElement) || classes === undefined || classes === current || !shown(node)) continue;
+			const key = JSON.stringify([node.tagName, node.id, classes, current]);
+			const passing = answers.get(key);
+			if (passing === undefined) {
+				if (waitMs && hiddenAsAuthored(node, classes)) pending.push({ node, key, classes });
+			} else if (passing) {
+				const opened = state.__dlaOpenedSurfaces ??= new Map();
+				if (!opened.has(node)) opened.set(node, current);
+				setClass(node, classes);
+				closed.push(node.id ? `#${node.id}` : node.tagName.toLowerCase());
+			}
+		}
+		const deadline = performance.now() + waitMs;
+		while (pending.length) {
+			for (const part of [...pending]) {
+				const passed = part.node.getAttribute('class') === part.classes && !shown(part.node);
+				if (!passed && performance.now() < deadline) continue;
+				learned.push([part.key, passed]);
+				pending.splice(pending.indexOf(part), 1);
+			}
+			if (pending.length) await new Promise(resolve => setTimeout(resolve, 100));
+		}
+		return { closed, learned };
+	}, { attribute: INITIAL_SCROLL_CLASS_ATTRIBUTE, known: [...known], waitMs: wait ? PASSING_PART_WAIT_MS : 0 });
+	for (const [key, passing] of learned) if (passing || !known.has(key)) known.set(key, passing);
+	return closed;
+}
+
+/** Give surfaces `closeOpenedFixedSurfaces` and `closePassingSurfaceParts` closed their opened classes back. */
 export async function reopenFixedSurfaces(page: Page): Promise<void> {
 	await page.evaluate(() => {
 		const state = window as unknown as OpenedSurfaceState;
