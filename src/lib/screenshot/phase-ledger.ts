@@ -66,6 +66,8 @@ export interface HeldRequest {
 	pending: boolean;
 	/** Part of `ms` this capture's own origin limiter held it for, when it did. */
 	limiterMs?: number;
+	/** Its web worker closed with it unanswered; `ms` ends there. */
+	workerClosed?: boolean;
 }
 
 /** One request's holds of one named wait, summed across a ledger. */
@@ -74,6 +76,8 @@ export interface HeldRequestTally extends Pick< HeldRequest, 'method' | 'type' |
 	count: number;
 	/** Of those, waits that spent their bound. */
 	deadline: number;
+	/** Of those, waits it stopped holding because its web worker closed, when any. */
+	workerClosed?: number;
 }
 
 export interface PhaseLedger {
@@ -155,7 +159,7 @@ export function createPhaseLedger( now: () => number = Date.now, onEnter?: ( pha
 			tally.count++;
 			tally.ms += outcome.ms;
 			if ( outcome.reason === 'deadline' ) tally.deadline++;
-			for ( const { method, type, url, ms, limiterMs } of outcome.held ?? [] ) {
+			for ( const { method, type, url, ms, limiterMs, workerClosed } of outcome.held ?? [] ) {
 				const requests = holds.get( name ) ?? new Map< string, HeldRequestTally >();
 				holds.set( name, requests );
 				const key = `${ method } ${ type } ${ url }`;
@@ -165,6 +169,7 @@ export function createPhaseLedger( now: () => number = Date.now, onEnter?: ( pha
 				request.ms += ms;
 				if ( outcome.reason === 'deadline' ) request.deadline++;
 				if ( limiterMs ) request.limiterMs = ( request.limiterMs ?? 0 ) + limiterMs;
+				if ( workerClosed ) request.workerClosed = ( request.workerClosed ?? 0 ) + 1;
 			}
 		},
 		finish() {
