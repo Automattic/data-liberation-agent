@@ -59,7 +59,7 @@ describe( 'picture subject identity', () => {
 
 		// The right products drawn a third smaller in the same boxes.
 		const shrunk = await observed( files.small, [ 300, 250 ], [ 'red-box', 'wide-box', 'third' ] );
-		expect( checkImageGeometry( at( source ), at( shrunk ) ).failures?.join() ).toContain( 'picture drawn at another size or place inside 3 matched' );
+		expect( checkImageGeometry( at( source ), at( shrunk ) ).failures?.join() ).toContain( 'image geometry differs inside 3 matched image box(es)' );
 
 		// The right products in boxes of the wrong size are reported as such, not as missing.
 		const narrow = copy.map( image => ( { ...image, width: SIDE / 2, height: SIDE / 2, subject: image.subject && { ...image.subject,

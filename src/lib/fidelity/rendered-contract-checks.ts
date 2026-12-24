@@ -36,7 +36,7 @@ export function checkImageGeometry(
 					`${ left.key } source ${ left.width }x${ left.height } at (${ left.x },${ left.y }), copy ${ right.width }x${ right.height } at (${ right.x },${ right.y })`
 				)
 				.join( '; ' ) }` ] : [] ),
-			...( redrawn.length ? [ `picture drawn at another size or place inside ${ redrawn.length } matched image(s): ${ redrawn
+			...( redrawn.length ? [ `image geometry differs inside ${ redrawn.length } matched image box(es), picture drawn at another size or place: ${ redrawn
 				.slice( 0, 3 )
 				.map( ( { source: { key, x, y, subject: left }, candidate: { subject: right } } ) =>
 					`${ key } at (${ x },${ y }) source ${ left!.width }x${ left!.height } at +${ left!.x },+${ left!.y }, copy ${ right!.width }x${ right!.height } at +${ right!.x },+${ right!.y }`
