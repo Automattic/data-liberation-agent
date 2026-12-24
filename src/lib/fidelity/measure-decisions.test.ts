@@ -4,6 +4,7 @@ import {
 	decidePageFacts,
 	fallbackFacesSettled,
 	identifiedImages,
+	imageHashRequests,
 	imageHashSources,
 	imageIdentity,
 	linkTargets,
@@ -12,6 +13,7 @@ import {
 	observedImages,
 	paintedBackgrounds,
 	paintedVectors,
+	paintedRegion,
 	perceptualHash,
 	responsiveAnimations,
 	typographyStyles,
@@ -83,6 +85,35 @@ describe( 'image identity', () => {
 		const payload = `data:image/png;base64,${ Buffer.alloc( 4096 ).toString( 'base64' ) }`;
 		const images = measuredImages( [ image( { src: payload } ), image( { src: 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=' } ), image( { src: 'data:image/png;base64,AA' } ) ], 900 );
 		expect( imageHashSources( images ) ).toEqual( [ payload ] );
+	} );
+
+	it.each( [
+		[ 'cover, centred', { objectFit: 'cover', objectPosition: '50% 50%' }, {}, { x: 0, y: 0.25, width: 1, height: 0.5 } ],
+		[ 'cover, at the top', { objectFit: 'cover', objectPosition: '50% 0%' }, {}, { x: 0, y: 0, width: 1, height: 0.5 } ],
+		[ 'cover, offset in pixels', { objectFit: 'cover', objectPosition: '0px -20px' }, {}, { x: 0, y: 0.1, width: 1, height: 0.5 } ],
+		[ 'fill', { objectFit: 'fill', objectPosition: '50% 50%' }, {}, { x: 0, y: 0, width: 1, height: 1 } ],
+		[ 'contain', { objectFit: 'contain', objectPosition: '50% 50%' }, {}, { x: 0, y: 0, width: 1, height: 1 } ],
+		[ 'filled, half clipped by a frame', { objectFit: 'fill', objectPosition: '50% 50%' }, { width: 100 }, { x: 0, y: 0, width: 0.5, height: 1 } ],
+		[ 'not decoded', { objectFit: 'cover', objectPosition: '50% 50%', width: 0 }, {}, null ],
+		[ 'clipped away', { objectFit: 'fill', objectPosition: '50% 50%' }, { width: 0 }, null ],
+	] )( 'finds the painted part of a file: %s', ( _label, picture, visible, expected ) => {
+		const content = { x: 10, y: 20, width: 200, height: 100 };
+		expect( paintedRegion( { ...content, ...visible }, { width: 400, height: 400, content, ...picture } ) ).toEqual( expected );
+	} );
+
+	it( 'fetches a file once, with every part of it that is painted', () => {
+		const content = { x: 0, y: 0, width: 200, height: 100 };
+		const picture = { width: 400, height: 400, content, objectFit: 'cover', objectPosition: '50% 50%' };
+		const images = measuredImages( [ image( { ...content, picture } ), image( { ...content, picture } ), image( { ...content, picture: { ...picture, objectFit: 'fill' } } ) ], 900 );
+		const [ request, ...rest ] = imageHashRequests( images );
+		expect( rest ).toEqual( [] );
+		expect( request.regions ).toHaveLength( 2 );
+		const inverse = grays.map( value => 255 - value );
+		const hashed = identifiedImages( images, [ request.src ], [ { assetHash: 'abc', grays, regionGrays: [ grays, inverse ] } ] );
+		expect( hashed.map( entry => entry.paintedHash ) ).toEqual( [ '00000000ffffffff', '00000000ffffffff', 'ffffffff00000000' ] );
+		expect( observedImages( hashed )[ 0 ] ).not.toHaveProperty( 'region' );
+		// A flat part matches any other flat part, so it names no picture.
+		expect( identifiedImages( images, [ request.src ], [ { assetHash: 'abc', grays, regionGrays: [ Array( 64 ).fill( 9 ), inverse ] } ] )[ 0 ] ).not.toHaveProperty( 'paintedHash' );
 	} );
 
 	it( 'normalizes the loaded key and keeps distinct declared renditions', () => {
