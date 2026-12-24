@@ -7,7 +7,7 @@ import { installProbeIntrinsics } from '../browser-kit/probe-intrinsics.js';
 import { SOURCE_CONTEXT_POLICY } from '../browser-kit/source-identity.js';
 import { PNG } from 'pngjs';
 import { load } from 'cheerio';
-import { observePage, routeSourceMap } from './check.js';
+import { COMPARED_OVERLAY_KINDS, observePage, routeSourceMap } from './check.js';
 import { spreadSample } from '../route-budget.js';
 import { TimeoutError, withTimeout } from '../concurrency.js';
 import { orElse } from '../failure-class.js';
@@ -15,7 +15,7 @@ import { cleanupPolicy, cleanupPolicyForResponse, readSourceCleanup, type Cleanu
 import type { LayoutObservation } from './score.js';
 import { isRouteDrift, navigationDocumentUrl, matchClientErrorShell } from '../screenshot/document-integrity.js';
 import { applyCaptureRemovals } from '../screenshot/apply-removals.js';
-import { installImageReachability, reportReadiness, reportReadinessPart, settleDocument, waitForImages, withEvaluateTimeout, type TelemetryRequest } from '../screenshot/page-helpers.js';
+import { dismissOverlays, installImageReachability, triggerLazyLoad, reportReadiness, reportReadinessPart, settleDocument, waitForImages, withEvaluateTimeout, type TelemetryRequest } from '../screenshot/page-helpers.js';
 import { closeOpenedFixedSurfaces, INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, reopenFixedSurfaces } from '../screenshot/initial-document.js';
 import { createPhaseLedger, routePhaseBreakdown, type PhaseLedger } from '../screenshot/phase-ledger.js';
 import { observeViewportWork } from '../screenshot/viewport-work.js';
@@ -431,6 +431,41 @@ function formSelectCount( html: string ): number {
 	} ).length;
 }
 
+/** Extra scroll-throughs a view gets to load text the capture page has. */
+const LATE_TEXT_SWEEPS = 2;
+const LATE_TEXT_TIMEOUT_MS = 3_000;
+
+/** In-page: the texts in the document, whether or not this width shows them. One with a digit is a count, a date or a clock. */
+function documentTexts(): string[] {
+	const texts = new Set< string >();
+	const walker = document.createTreeWalker( document.body, NodeFilter.SHOW_TEXT );
+	while ( walker.nextNode() ) {
+		const text = walker.currentNode.textContent!.replace( /\s+/g, ' ' ).trim();
+		if ( text.length >= 3 && ! /\d/.test( text ) && ! walker.currentNode.parentElement?.closest( 'script,style,noscript,template' ) ) texts.add( text );
+	}
+	return [ ...texts ];
+}
+
+/**
+ * A section that mounts once it is scrolled into view (a comment thread) can
+ * still be missing after the sweep on a busy machine. The capture page shows
+ * what the document holds, so scroll through again while some of it is absent.
+ * Text that never comes differs between loads and is not expected again.
+ */
+async function loadCapturedText( page: Page, expected: Set< string > ): Promise< void > {
+	const absent = async () => {
+		const present = new Set( await page.evaluate( documentTexts ) );
+		return [ ...expected ].filter( text => ! present.has( text ) );
+	};
+	let missing = await absent();
+	for ( let sweep = 0; sweep < LATE_TEXT_SWEEPS && missing.length; sweep++ ) {
+		await triggerLazyLoad( page, false, { expandContent: false } );
+		const deadline = Date.now() + LATE_TEXT_TIMEOUT_MS;
+		while ( ( missing = await absent() ).length && Date.now() < deadline ) await page.waitForTimeout( 200 );
+	}
+	for ( const text of missing ) expected.delete( text );
+}
+
 /** A single capture invocation owns this collector. Resume never invents evidence for skipped sessions. */
 export function createReferenceCollector( directory: string, sourceUrl: string, sourceUrls: string[], options: ReferenceCollectorOptions = {} ) {
 	const captureId = options.handoff?.captureId ?? options.resume?.captureId ?? randomUUID();
@@ -678,6 +713,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 				// Capture already prepared this document under this profile. Read
 				// what that established before any cell can borrow (and navigate)
 				// the capture page, so each width confirms it instead of redoing it.
+				const capturedText = new Set( await withEvaluateTimeout( page.evaluate( documentTexts ), 5_000 ).catch( orElse( [] as string[] ) ) );
 				const preparation = options.readPreparation ? await options.readPreparation( page ).catch( orElse( undefined ) ) : undefined;
 				if ( stopped ) return;
 				const observeCell = async ( cell: ReferenceCell, steps: PhaseLedger, retry = false ): Promise<ReferenceEntry> => {
@@ -876,6 +912,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						releaseSurfaces = () => reopenFixedSurfaces( referencePage! ).catch( () => {} );
 						steps.enter( 'stable' );
 						const observation = await observePage( referencePage, url, viewport, 0, null, referencePolicy, async () => {
+							steps.enter( 'late-content' );
+							if ( referencePage !== page ) await loadCapturedText( referencePage!, capturedText );
 							steps.enter( 'prepare' );
 							await applyCaptureRemovals( referencePage!, { removeSelectors: options.removeSelectors, prepare: options.prepareCapture, ctx: { url, viewport: device, preparation } } );
 							// Scrolling and adapter preparation can swap a decoded image's
@@ -888,6 +926,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							steps.enter( 'fonts' );
 							await timedWait( 'fonts', FONT_READY_TIMEOUT_MS, fontsFinishLoading( referencePage! ) );
 							steps.enter( 'measure' );
+							// A consent banner can mount after the last dismissal.
+							await dismissOverlays( referencePage!, { kinds: COMPARED_OVERLAY_KINDS } );
 							await closeOpenedSurfaces();
 							if ( options.engagementStats ) await emptyEngagementStats( referencePage!, options.engagementStats );
 						}, true, referencePage === page, {

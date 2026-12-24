@@ -93,7 +93,7 @@ const DEFAULT_CAPTURE_WIDTHS_FOR_CHECK = [ 390, 600, 768, 1024, 1280, 1440, 1920
  * still retains is counted by running that policy over it — dismissing the
  * same chrome first would eat the evidence that check exists to report.
  */
-const COMPARED_OVERLAY_KINDS: ReadonlyArray< OverlayTarget[ 'kind' ] > = [ 'takeover', 'consent' ];
+export const COMPARED_OVERLAY_KINDS: ReadonlyArray< OverlayTarget[ 'kind' ] > = [ 'takeover', 'consent' ];
 
 /** What one side dismissed before it was measured, for the compare evidence. */
 export interface OverlayRecord {

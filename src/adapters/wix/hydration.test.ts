@@ -7,6 +7,7 @@ import { boxTreePath, type BoxTree } from '../../lib/screenshot/box-tree.js';
 import { captureScreenshots } from '../../lib/screenshot/screenshotter.js';
 import { capture } from './capture.js';
 import { waitForWixHydration } from './hydration.js';
+import { loadWixPlaceholderImages } from './image-geometry.js';
 
 const header = ( link: string, hydrated: boolean ) => `<header id="SITE_HEADER"><nav id="menu"${ hydrated ? '' : ' data-prehydration=""' }>`
 	+ `<ul><li><a href="/">Home</a></li><li><a href="/${ link }">${ link }</a></li></ul>`
@@ -32,6 +33,17 @@ describe( 'Wix hydration', () => {
 		expect( await waitForWixHydration( page, 5_000 ) ).toBe( 'hydrated' );
 		expect( await page.locator( 'nav' ).getAttribute( 'data-arrow' ) ).toBe( 'shown' );
 		expect( await waitForWixHydration( page, 5_000 ) ).toBe( 'ready' );
+	} );
+
+	it( 'shows an image still holding its blurred placeholder to the runtime', async ( { newPage } ) => {
+		const page = await newPage();
+		const media = 'https://static.wixstatic.com/media/a1b2c3_photo.jpg/v1/fill';
+		await page.route( 'https://static.wixstatic.com/**', ( request ) => request.fulfill( { contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>' } ) );
+		await page.setContent( `<div style="height:4000px"></div><wow-image><img width="200" height="100" src="${ media }/w_49,h_27,al_c,q_80,blur_2,enc_avif,quality_auto/a1b2c3_photo.jpg"></wow-image>
+			<script>new IntersectionObserver(([entry])=>{if(entry.isIntersecting)setTimeout(()=>{entry.target.src=${ JSON.stringify( `${ media }/w_700,h_391,al_c,q_85,enc_avif,quality_auto/a1b2c3_photo.jpg` ) }},300)}).observe(document.querySelector('img'))</script>` );
+		expect( await loadWixPlaceholderImages( page ) ).toBe( 1 );
+		expect( await page.locator( 'img' ).getAttribute( 'src' ) ).toContain( 'w_700,h_391' );
+		expect( await loadWixPlaceholderImages( page ) ).toBe( 0 );
 	} );
 
 	it( 'stops at the bound on a page that never hydrates', async ( { newPage } ) => {
