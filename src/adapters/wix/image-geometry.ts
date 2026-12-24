@@ -205,6 +205,34 @@ export function restoreWixBlurredImageSources( html: string ): string {
 	} );
 }
 
+/** Bounds for {@link loadWixPlaceholderImages}: one image's wait, and all of them. */
+const PLACEHOLDER_IMAGE_TIMEOUT_MS = 2_000;
+const PLACEHOLDER_IMAGES_TIMEOUT_MS = 12_000;
+
+/**
+ * Show each image still holding Wix's blurred placeholder to its runtime.
+ *
+ * The runtime requests the real file once the image is on screen. A fast
+ * scroll-through on a busy machine can pass an image before that happens, and
+ * the placeholder is a loaded image, so no image wait notices it.
+ * @returns How many placeholders were visited.
+ */
+export async function loadWixPlaceholderImages( page: Page ): Promise< number > {
+	return page.evaluate( async ( { placeholder, imageMs, totalMs } ) => {
+		const pattern = new RegExp( placeholder );
+		const waiting = ( image: HTMLImageElement ) => image.isConnected && pattern.test( image.currentSrc || image.src );
+		const images = [ ...document.querySelectorAll< HTMLImageElement >( 'wow-image img' ) ].filter( ( image ) => waiting( image ) && image.checkVisibility() );
+		const end = performance.now() + totalMs;
+		for ( const image of images ) {
+			if ( performance.now() >= end ) break;
+			image.scrollIntoView( { block: 'center', behavior: 'instant' } );
+			const deadline = Math.min( end, performance.now() + imageMs );
+			while ( ( waiting( image ) || ( image.isConnected && ! image.complete ) ) && performance.now() < deadline ) await new Promise( ( resolve ) => setTimeout( resolve, 50 ) );
+		}
+		return images.length;
+	}, { placeholder: WIX_BLUR_PLACEHOLDER.source, imageMs: PLACEHOLDER_IMAGE_TIMEOUT_MS, totalMs: PLACEHOLDER_IMAGES_TIMEOUT_MS } );
+}
+
 const WIX_UNREVEALED_IMAGE = /(<wow-image\b[^>]*\sdata-animate-blur\b[^>]*>\s*(?:<picture\b[^>]*>\s*(?:<source\b[^>]*>\s*)*)?<img\b)([^>]*)(?=>)/g;
 
 /**

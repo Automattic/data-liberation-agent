@@ -365,6 +365,26 @@ describe('triggerLazyLoad', () => {
     }
   });
 
+  it('waits for a back-to-top button that answers the return to the top late', async ({ newPage }) => {
+    const page = await newPage({ viewport: { width: 800, height: 600 } });
+    try {
+      await page.setContent(`<!doctype html><style>
+        body { margin:0; height:3000px; }
+        #top { position:fixed; right:0; bottom:0; width:40px; height:40px; visibility:hidden; opacity:0; transition:opacity .5s, visibility .5s; }
+        #top.on { visibility:visible; opacity:1; }
+      </style><div id="top">Up</div><script>
+        let timer;
+        addEventListener('scroll', () => { clearTimeout(timer); const on = scrollY > 300; timer = setTimeout(() => document.getElementById('top').classList.toggle('on', on), on ? 0 : 1400); });
+      </script>`);
+      const revealed = page.waitForFunction(() => document.querySelector('#top.on'));
+      await triggerLazyLoad(page);
+      await revealed;
+      expect(await page.evaluate(() => getComputedStyle(document.getElementById('top')!).visibility)).toBe('hidden');
+    } finally {
+      await page.close();
+    }
+  });
+
   it('loads lazy images in a primary inner scroller and restores its starting pose', async ({ newPage }) => {
     const page = await newPage({ viewport: { width: 800, height: 600 } });
     try {

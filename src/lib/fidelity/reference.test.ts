@@ -152,6 +152,45 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 60_000 );
 
+	it( 'scrolls through again for a section the capture page has, and dismisses a banner that arrives with it', async ({ serve, newContext }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-late-section-' ) );
+		const { origin } = await serve( ( _request, response ) => {
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			// The section mounts on a later visit to the bottom than one sweep makes, as one does whose runtime was still busy during the first.
+			response.end( `<!doctype html><style>body{margin:0}article{height:2600px}</style><article><h1>Post</h1></article><section id="thread"></section><script>
+				let visits = 0, away = true;
+				addEventListener( 'scroll', () => {
+					const bottom = scrollY > 1200;
+					if ( bottom && away && ++visits === 3 ) {
+						document.getElementById( 'thread' ).innerHTML = '<h2>Comments</h2>';
+						document.body.insertAdjacentHTML( 'beforeend', '<div id="cookie-banner" role="dialog" aria-label="Cookie consent" style="position:fixed;left:0;right:0;bottom:0;height:120px;background:#fff">We use cookies on this site. <button>Accept</button></div>' );
+					}
+					away = ! bottom;
+				} );
+			</script>` );
+		} );
+		const url = `${ origin }/`;
+		const context = await newContext();
+		try {
+			const capturePage = await context.newPage();
+			await capturePage.goto( url );
+			await capturePage.evaluate( () => { document.getElementById( 'thread' )!.innerHTML = '<h2>Comments</h2>'; } );
+			const collector = createReferenceCollector( directory, url, [ url ] );
+			await collector.observe( capturePage, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+			const receipt = join( directory, 'receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const entry = ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries[ 0 ];
+			expect( entry.readiness.ready, entry.readiness.reasons.join( ', ' ) ).toBe( true );
+			const frozen = readFileSync( join( directory, entry.document!.path ), 'utf8' );
+			expect( frozen ).toContain( '<section id="thread"><h2>Comments</h2></section>' );
+			expect( JSON.stringify( readFrozenObservation( directory, entry ) ) ).not.toContain( 'We use cookies' );
+		} finally {
+			await context.close();
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 60_000 );
+
 	it( 'leaves the platform post counters out of the frozen reference as capture does', async ({ serve, newContext }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-counters-' ) );

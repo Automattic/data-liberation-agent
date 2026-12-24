@@ -107,7 +107,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 		}
 		// The page's own stylesheet is the last request that kept the first wait open.
 		expect( ready.waits[ 'network-quiet' ].held ).toEqual( [ expect.objectContaining( { method: 'GET', type: 'stylesheet', url: `${ origin }/site.css`, count: 1, deadline: 0 } ) ] );
-		const complete = [ 'context', 'navigate', 'stylesheets', 'stable', 'clean', 'prepare', 'images', 'fonts', 'measure', 'settle', 'motion', 'document', 'screenshot', 'entrances', 'full-page-screenshot', 'close', 'other' ].sort();
+		const complete = [ 'context', 'navigate', 'stylesheets', 'stable', 'clean', 'late-content', 'prepare', 'images', 'fonts', 'measure', 'settle', 'motion', 'document', 'screenshot', 'entrances', 'full-page-screenshot', 'close', 'other' ].sort();
 		expect( ready ).toMatchObject( { width: 1440, ready: true, retries: [], waits: { stylesheets: { count: 1, deadline: 0 }, 'reference-admission': { count: 1, deadline: 0 } } } );
 		expect( Object.keys( ready.steps ).sort() ).toEqual( complete );
 		expect( retried ).toMatchObject( { width: 768, ready: true, retries: [ 'source stylesheets pending or failed' ], waits: { 'reference-admission': { count: 2, deadline: 0 } } } );

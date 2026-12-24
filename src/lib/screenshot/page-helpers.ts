@@ -989,6 +989,7 @@ export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = 
   let interruption: string | null = null;
   try {
     reportReadinessPart(page, 'sweep');
+    await withEvaluateTimeout(page.evaluate(rememberHiddenAtTop, HIDDEN_AT_TOP_KEY), EVALUATE_GRACE_MS).catch(orElse( undefined ));
     const canScroll = await documentCanScroll(page);
     const hasInnerScroller = await withEvaluateTimeout(page.evaluate((documentScrolls) => {
       const owner = window as LazyScrollWindow;
@@ -1156,6 +1157,35 @@ export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = 
   return interruption;
 }
 
+/** Fixed controls hidden at the top of the page before it was first scrolled, such as a "back to top" button. */
+const HIDDEN_AT_TOP_KEY = '__dlaHiddenAtTop';
+const HIDDEN_AT_TOP_TIMEOUT_MS = 4_000;
+
+/** In-page: note the fixed elements that do not paint while the page rests at its top. */
+function rememberHiddenAtTop(key: string): void {
+  const owner = window as unknown as Record<string, Element[] | undefined>;
+  if (owner[key] || window.scrollY !== 0) return;
+  owner[key] = [...document.body.querySelectorAll('*')].filter((element) => {
+    const style = getComputedStyle(element);
+    return style.position === 'fixed' && (style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) === 0);
+  });
+}
+
+/**
+ * In-page: wait until those elements are hidden again. Such a control can
+ * answer the return to the top most of a second late and then fade, longer
+ * than the quiet window. One that stays shown opened for another reason, so
+ * it is waited for only once.
+ */
+async function untilHiddenAtTop({ key, timeoutMs }: { key: string; timeoutMs: number }): Promise<void> {
+  const owner = window as unknown as Record<string, Element[] | undefined>;
+  const shown = () => (owner[key] ?? []).filter((element) => element.isConnected && element.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+  const deadline = performance.now() + timeoutMs;
+  while (window.scrollY === 0 && shown().length > 0 && performance.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+  const stuck = new Set(shown());
+  if (stuck.size > 0) owner[key] = owner[key]!.filter((element) => !stuck.has(element));
+}
+
 /** Restore the same top-of-document state used by baseline artifacts and probes. */
 export async function restoreTopScrollState(page: Page | Frame): Promise<void> {
   // One evaluate, issued first: if the driver stops waiting for it, the page
@@ -1207,6 +1237,7 @@ export async function restoreTopScrollState(page: Page | Frame): Promise<void> {
   // a handler. One already at rest only has the bare event to answer, and one
   // that cannot scroll gave its handlers nothing new to react to.
   await settleDocument(page, 'scroll-restore', { quietMs, timeoutMs: 2_000, animations: true });
+  await withEvaluateTimeout(page.evaluate(untilHiddenAtTop, { key: HIDDEN_AT_TOP_KEY, timeoutMs: HIDDEN_AT_TOP_TIMEOUT_MS }), HIDDEN_AT_TOP_TIMEOUT_MS + EVALUATE_GRACE_MS).catch(orElse( undefined ));
   await waitForFonts(page);
 }
 
