@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import * as cheerio from 'cheerio';
 import { expect, it } from 'vitest';
+import { exportFixture } from '../../test/export-fixture.js';
+import { exportWebsiteCapture } from './capture-export.js';
+import { MediaStubStore } from './resume-state/index.js';
 import { planPortableMediaFamilies, type PortableMediaCandidate } from './portable-media-plan.js';
 import { materializePortableMedia } from './portable-media.js';
 import { materializePortableResources } from './portable-resources.js';
-import { TRANSPARENT_IMAGE_DATA_URL } from './portable-assets.js';
 
 it( 'never substitutes image bytes for failed, oversized or budget-excluded non-images', () => {
  mkdirSync( join( process.cwd(), '.tmp-test' ), { recursive: true } );
@@ -21,7 +24,7 @@ it( 'never substitutes image bytes for failed, oversized or budget-excluded non-
    imageAsset: { kind: 'font', destination_owner: 'theme', source_urls: [sourceUrl], references: [], resolved_original: sourceUrl, original: {source_url:sourceUrl, content_type:'font/woff2', sha256} } };
   for ( const scenario of ['budget', 'limit', 'failure'] ) {
    const plan = planPortableMediaFamilies( scenario === 'failure' ? [] : [{family:sourceUrl, candidates:[{...candidate, bytes:scenario === 'limit' ? 10_000_000 : 14}]}], 0, htmlPath );
-   const result = materializePortableMedia({websiteDir:join(root,'website'), plan, maxBytes:0, retainedReferences:new Map([[sourceUrl, ['/font.woff2']]]), failedMedia:scenario === 'failure' ? [{family:sourceUrl, sourceUrl, error:'failed', references:['/font.woff2'], nonImage:true}] : []});
+   const result = materializePortableMedia({websiteDir:join(root,'website'), plan, maxBytes:0, retainedReferences:new Map([[sourceUrl, ['/font.woff2']]]), failedMedia:scenario === 'failure' ? [{reason:'download', family:sourceUrl, sourceUrl, error:'failed', references:['/font.woff2'], nonImage:true}] : []});
    expect(result.assets).toEqual([]);
    expect(result.mediaReplacements.size).toBe(0);
    expect(result.unresolvedMedia).toHaveLength(1);
@@ -50,8 +53,8 @@ it( 'hands collision/deduplication identities and failed-media replacements to r
 		const media = materializePortableMedia( {
 			websiteDir, plan, maxBytes: 7, retainedReferences,
 			failedMedia: [
-				{ family: candidates[ 0 ].sourceUrl, sourceUrl: 'https://example.test/a.png?w=800', error: 'failed sibling', references: [ '/a.png?w=800' ] },
-				{ family: 'https://example.test/fallback.png', sourceUrl: 'https://example.test/fallback.png', error: 'download failed', references: [ '/fallback.png' ] },
+				{ reason: 'download', family: candidates[ 0 ].sourceUrl, sourceUrl: 'https://example.test/a.png?w=800', error: 'failed sibling', references: [ '/a.png?w=800' ] },
+				{ reason: 'download', family: 'https://example.test/fallback.png', sourceUrl: 'https://example.test/fallback.png', error: 'download failed', references: [ '/fallback.png' ] },
 			],
 		} );
 		expect( JSON.stringify( plan ) ).toBe( planBefore );
@@ -59,9 +62,9 @@ it( 'hands collision/deduplication identities and failed-media replacements to r
 		expect( readFileSync( join( websiteDir, 'media/same.png' ), 'utf8' ) ).toBe( 'AAA' );
 		expect( readFileSync( join( websiteDir, 'media/same-4a8d8134f29b.png' ), 'utf8' ) ).toBe( 'BBBB' );
 		expect( media.portablePathsBySource.get( candidates[ 2 ].sourceUrl ) ).toBe( 'website/media/same.png' );
-		expect( media.portableMedia ).toEqual( { selected_count: 2, selected_bytes: 7, retained_external_count: 1, blanked_count: 2, max_bytes: 7, reserved_bytes: 0 } );
+		expect( media.portableMedia ).toEqual( { selected_count: 2, selected_bytes: 7, retained_external_count: 2, blanked_count: 1, max_bytes: 7, reserved_bytes: 0 } );
 		expect( media.unresolvedMedia.map( value => value.url ) ).toEqual( [ candidates[ 3 ].sourceUrl, candidates[ 4 ].sourceUrl, 'https://example.test/fallback.png' ] );
-		expect( media.mediaReplacements.get( '/fallback.png' ) ).toBe( TRANSPARENT_IMAGE_DATA_URL );
+		expect( media.mediaReplacements.get( '/fallback.png' ) ).toBe( 'https://example.test/fallback.png' );
 		const resources = materializePortableResources( {
 			sourceRoot: root, websiteDir, entries: [ { url: 'https://example.test/', htmlPath } ],
 			resourceManifest: { version: 1, resources: { 'https://example.test/fallback.png': { path: 'a/same.bin', contentType: 'image/png' } }, failures: [] },
@@ -70,7 +73,7 @@ it( 'hands collision/deduplication identities and failed-media replacements to r
 		expect( resources.mediaReplacements.get( '/fallback.png' ) ).toBe( '/media/same.png' );
 		expect( resources.portablePathsBySource.get( 'https://example.test/fallback.png' ) ).toBe( 'website/media/same.png' );
 		expect( resources.assets ).toEqual( [] );
-		expect( media.mediaReplacements.get( '/fallback.png' ) ).toBe( TRANSPARENT_IMAGE_DATA_URL );
+		expect( media.mediaReplacements.get( '/fallback.png' ) ).toBe( 'https://example.test/fallback.png' );
 		expect( media.portablePathsBySource.has( 'https://example.test/fallback.png' ) ).toBe( false );
 	} finally { rmSync( root, { recursive: true, force: true } ); }
 } );
@@ -163,4 +166,30 @@ it( 'serves a reference to an over-limit original from the largest admitted rend
 		// A different crop never stands in: without a same-crop rendition the original ships.
 		expect( replacements( 'other-crop', [ square ] ).get( cssUrl ) ).toBe( '/media/photo-2000x2292.jpg' );
 	} finally { rmSync( root, { recursive: true, force: true } ); }
+} );
+
+it( 'keeps the source URL of an image whose download failed beside a localized image', () => {
+	const capture = exportFixture();
+	const outputDir = capture.build();
+	const failedUrl = "https://example.com/media/Happy%20Women's%20Day.jpg?w=640&q=75";
+	const failedLarge = failedUrl.replace( 'w=640', 'w=1280' );
+	const localUrl = 'https://cdn.example/logo.png';
+	const reference = ( url: string ) => url.replace( 'https://example.com', '' ).replace( /&/g, '&amp;' );
+	capture.page( '/', `<main><h1>Home</h1><img id="failed" src="${ reference( failedUrl ) }" srcset="${ reference( failedUrl ) } 1x,\n${ reference( failedLarge ) } 2x"><img id="missing" src="https://cdn.example/lost.png"><img id="local" src="${ localUrl }" srcset="${ localUrl } 1x"></main>` );
+	const stubs = MediaStubStore.load( outputDir );
+	for ( const url of [ failedUrl, failedLarge ] ) stubs.markFailure( url, 'HTTP 503' );
+	stubs.markSuccess( 'https://cdn.example/lost.png', join( outputDir, 'media/lost.png' ) );
+	capture.media( localUrl, 'media/logo.png', 'logo', stubs );
+	stubs.flush();
+	const receipt = JSON.parse( readFileSync( exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'generic', summary: {}, failures: [] } ), 'utf8' ) );
+	const $ = cheerio.load( readFileSync( join( outputDir, 'website/index.html' ), 'utf8' ) );
+	expect( $( '#failed' ).attr( 'src' ) ).toBe( failedUrl );
+	expect( $( '#failed' ).attr( 'srcset' ) ).toBe( `${ failedUrl } 1x,\n${ failedLarge } 2x` );
+	// Only a failed download keeps its URL: a file missing from disk is still blanked.
+	expect( $( '#missing' ).attr( 'src' ) ).toMatch( /^data:image\/gif;base64,/ );
+	expect( $( '#local' ).attr( 'src' ) ).toBe( '/media/logo.png' );
+	expect( $( '#local' ).attr( 'srcset' ) ).toBe( '/media/logo.png 1x' );
+	expect( receipt.portableMedia ).toMatchObject( { selected_count: 1, retained_external_count: 2, blanked_count: 1 } );
+	const { unresolvedMedia } = JSON.parse( readFileSync( join( outputDir, 'diagnostics.json' ), 'utf8' ) );
+	for ( const url of [ failedUrl, failedLarge ] ) expect( unresolvedMedia ).toContainEqual( { url, error: 'HTTP 503' } );
 } );

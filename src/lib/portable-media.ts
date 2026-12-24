@@ -15,6 +15,8 @@ import { portableAssetUrl, uniqueAssetPath, TRANSPARENT_IMAGE_DATA_URL } from '.
 
 export interface FailedPortableMedia {
 	nonImage?: boolean;
+	/** Only a failed `download` keeps its source URL; every other failed image is blanked. */
+	reason: 'download' | 'missing-file' | 'total-budget' | 'file-limit';
 	family: string;
 	sourceUrl: string;
 	error: string;
@@ -39,6 +41,8 @@ export interface PortableMediaMaterialization {
 	metadataPathsBySource: Map< string, string >;
 	assets: Array< { sourceUrl: string; source_url?: string; source_urls?: string[]; references?: import('./image-assets.js').AssetReference[]; original?: import('./image-assets.js').AssetRecord['original']; kind?: import('./image-assets.js').AssetRecord['kind']; destination_owner?: import('./image-assets.js').AssetRecord['destination_owner']; path: string } >;
 	unresolvedMedia: Array< { url: string; error: string } >;
+	/** Source URLs that failed downloads keep in the copy; self-containment leaves them in images. */
+	retainedSourceUrls: Set< string >;
 	portableMedia: {
 		selected_count: number;
 		selected_bytes: number;
@@ -74,6 +78,13 @@ function portableMediaBasename( candidate: PortableMediaCandidate ): string {
 	) }${ sourceExtension.toLowerCase() }`;
 }
 
+/** The absolute URL a failed download's reference keeps. A document-relative
+ * spelling has no single base here, so it takes the URL the download used. */
+function retainedSourceUrl( reference: string, sourceUrl: string ): string {
+	if ( /^https?:\/\//i.test( reference ) ) return reference;
+	return reference.startsWith( '/' ) && URL.canParse( reference, sourceUrl ) ? new URL( reference, sourceUrl ).href : sourceUrl;
+}
+
 /** Materialize admitted media in family order and return stage-owned resource seeds. */
 export function materializePortableMedia( input: PortableMediaMaterializationInput ): PortableMediaMaterialization {
 	const { websiteDir, plan, retainedReferences, failedMedia } = input;
@@ -82,6 +93,7 @@ export function materializePortableMedia( input: PortableMediaMaterializationInp
 	const assets: PortableMediaMaterialization[ 'assets' ] = [];
 	let retainedExternalMediaCount = 0;
 	const blankedFamilies = new Set< string >();
+	const retainedSourceUrls = new Set< string >();
 	const localizedMediaFamilies = new Set< string >();
 	const portableUrlByFamily = new Map< string, string >();
 	const assetPathsByHash = new Map< string, string >();
@@ -242,14 +254,29 @@ export function materializePortableMedia( input: PortableMediaMaterializationInp
 	const portableMedia = {
 		selected_count: assets.length,
 		selected_bytes: plan.selectedBytes,
-		retained_external_count: retainedExternalMediaCount,
-		blanked_count: blankedFamilies.size,
+		retained_external_count: 0,
+		blanked_count: 0,
 		max_bytes: input.maxBytes,
 		reserved_bytes: 0,
 	};
-	for ( const { family, sourceUrl, error, references, nonImage } of failedMedia ) {
+	// Failed downloads go last: each keeps its own references even when another
+	// failure blanked the rest of its family.
+	const isDownload = ( { reason }: FailedPortableMedia ): boolean => reason === 'download';
+	for ( const failed of [ ...failedMedia.filter( value => ! isDownload( value ) ), ...failedMedia.filter( isDownload ) ] ) {
+		const { family, sourceUrl, error, references, nonImage } = failed;
 		if ( localizedMediaFamilies.has( family ) ) continue;
 		if ( nonImage ) { unresolvedMedia.push( { url: sourceUrl, error } ); continue; }
+		if ( isDownload( failed ) ) {
+			const familyReferences = ( retainedReferences.get( family ) ?? [] ).filter( reference => ! mediaReplacements.has( reference ) );
+			for ( const reference of [ ...references, ...familyReferences ] ) {
+				const url = retainedSourceUrl( reference, sourceUrl );
+				mediaReplacements.set( reference, url );
+				retainedSourceUrls.add( url );
+			}
+			unresolvedMedia.push( { url: sourceUrl, error } );
+			retainedExternalMediaCount++;
+			continue;
+		}
 		blankedFamilies.add( family );
 		for ( const reference of retainedReferences.get( family ) ?? [] )
 			mediaReplacements.set( reference, TRANSPARENT_IMAGE_DATA_URL );
@@ -257,6 +284,7 @@ export function materializePortableMedia( input: PortableMediaMaterializationInp
 			mediaReplacements.set( reference, TRANSPARENT_IMAGE_DATA_URL );
 		unresolvedMedia.push( { url: sourceUrl, error } );
 	}
+	portableMedia.retained_external_count = retainedExternalMediaCount;
 	portableMedia.blanked_count = blankedFamilies.size;
-	return { mediaReplacements, portableUrlByFamily, assetPathsByHash, assetHashesByPath, portablePathsBySource, metadataPathsBySource, assets, unresolvedMedia, portableMedia };
+	return { mediaReplacements, portableUrlByFamily, assetPathsByHash, assetHashesByPath, portablePathsBySource, metadataPathsBySource, assets, unresolvedMedia, retainedSourceUrls, portableMedia };
 }

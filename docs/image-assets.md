@@ -73,6 +73,11 @@ cost; the byte limits still apply to them. The receipt's `original`
 describes whichever verified bytes were actually published, including its
 rendition URL and digest, not the full-size file it replaced. Budget blanks are
 counted in `portableMedia.blanked_count`, not `retained_external_count`.
+An image whose download failed, with no exported file in its media family, keeps
+its source URL in `src` and `srcset`. It is listed in `unresolvedMedia` and counted in
+`portableMedia.retained_external_count`, and `compare` reports its host as a
+`remote-asset` finding. Images dropped by an export limit or missing from disk
+become the transparent placeholder.
 Chromium decodes identified PNG, JPEG, GIF, WebP, AVIF and SVG bytes offline to
 verify dimensions and transparency (10 seconds, 40 million pixels maximum).
 Non-images use binary signatures rather than response headers or extensions:

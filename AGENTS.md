@@ -45,7 +45,7 @@ url → detect platform → discover routes → capture each route in a browser
 - `src/lib/screenshot/disclosure-control.ts` — when a disclosure's declared trigger is not rendered, finds and proves the visible button that toggles its panel.
 - `src/lib/screenshot/forbidden-routes.ts` — after the pool, records a 401/403 only some non-entry routes answer as absent (`route_not_found`), not failed.
 - `src/lib/screenshot/chrome-reuse.ts` — shared-chrome popup states probed once at the entrypoint and reused on matching routes.
-- `src/lib/self-contain.ts` — strips anything that would still reach the network.
+- `src/lib/self-contain.ts` — strips anything that would still reach the network, except images whose download failed: those keep their source URL.
 - `src/lib/screenshot/rule-match-facts.ts`, `rule-match-decisions.ts`, `rule-matches.ts` — the box-tree sidecar's per-viewport author-rule match table (`docs/box-tree-v2-validation.md`).
 - `src/lib/screenshot/panel-box-trees.ts`, `src/lib/export-state-box-trees.ts` — an opened panel's box-tree evidence, recorded per pass and bound to the state markup in `interaction-states.json` (`docs/contracts/capture-evidence.md`).
 - `src/lib/painted-box-evidence.ts` — measured paint from a document's bound box tree; export's empty-scaffolding prune (`renderedHtml`) never removes a box the capture measured painting.
