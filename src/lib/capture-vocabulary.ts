@@ -48,7 +48,7 @@ export const CAPTURE_EVIDENCE_NAMES = {
 	},
 	documents: {
 		'document-scope': 'a', 'device-document': 'a', 'device-style': 'a', 'device-body': 'a', 'device-selection': 'a',
-		'device-visibility': 'a', 'device-unavailable': 'a', 'document-unavailable': 'a', 'selected-document': 'a',
+		'device-visibility': 'a', 'document-unavailable': 'a', 'selected-document': 'a',
 		'source-media': 'a', 'compat-mode': 'a',
 		'device-only': 'a', 'device-hide': 'a', 'device-inline': 'a', 'device-class': 'a', 'reconcile-node': 'a', 'source-selector': 'a',
 		'desktop-document': 'c', 'mobile-document': 'c', 'desktop-only': 'c', 'mobile-only': 'c',

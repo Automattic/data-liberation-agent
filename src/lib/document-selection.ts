@@ -49,7 +49,6 @@ export interface DeviceAssembly {
 	selection: DeviceDocumentSelection;
 	viewports: Record<string, Record<string, string>>;
 	roots: Record<string, { html: Record<string, string>; body: Record<string, string> }>;
-	missing: string[];
 	evidence?: DeviceReconciliationEvidence;
 }
 
@@ -211,16 +210,13 @@ export function assembleDeviceDocuments( documents: Record<string, string>, sele
 	// block editor canvas is the one that matters — would otherwise keep every
 	// device document at display:none and show nothing at all, so the default
 	// document stands in until the runtime names one.
-	const visibility = '[data-blocks-engine-capture-device-document]{display:none!important}[data-blocks-engine-capture-device-unavailable]{display:none}' +
+	const visibility = '[data-blocks-engine-capture-device-document]{display:none!important}' +
 		`html:not([data-blocks-engine-capture-selected-document]) [data-blocks-engine-capture-device-document="${ selection.defaultDocument }"]{display:contents!important}` +
-		Object.keys( viewports ).map( key => `html[data-blocks-engine-capture-selected-document="${ key }"] [data-blocks-engine-capture-device-document="${ wrapperKey( key ) }"]{display:contents!important}` ).join( '' ) +
-		'html[data-blocks-engine-capture-document-unavailable] [data-blocks-engine-capture-device-unavailable]{display:block!important}';
+		Object.keys( viewports ).map( key => `html[data-blocks-engine-capture-selected-document="${ key }"] [data-blocks-engine-capture-device-document="${ wrapperKey( key ) }"]{display:contents!important}` ).join( '' );
 	head.prepend( $( '<style data-blocks-engine-capture-device-visibility>' ).text( visibility + deviceIslandCss( Object.keys( viewports ), selection.defaultDocument ) ) );
-	const missing = selection.documents.filter( key => ! documents[ key ] );
-	if ( missing.length ) $( 'body' ).append( '<p data-blocks-engine-capture-device-unavailable role="status">This source device document was not captured.</p>' );
 	// Per-device anchor landings share one fragment; resolve to the rendered copy.
 	if ( $( `[${ RESPONSIVE_FRAGMENT }]` ).length ) $( 'body' ).append( `<script data-blocks-engine-capture-responsive-fragments>${ RESPONSIVE_FRAGMENT_RUNTIME }</script>` );
-	return { html: $.html(), selection, viewports, roots, missing, evidence: reconciliation.evidence };
+	return { html: $.html(), selection, viewports, roots, evidence: reconciliation.evidence };
 }
 
 /** Shared by the parser-time html/body overlays, without a host-specific contract.

@@ -567,12 +567,16 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 	const onUnparseableStylesheet = ( reason: string ): void => {
 		result.diagnostics.push( { code: 'stylesheet_unparseable', url, reason, unit: 'stylesheet', severity: 'warning' } );
 	};
-	const deviceAssembly = selection?.kind === 'device' ? assembleDeviceDocuments(
-		Object.fromEntries( Object.entries( sourceDocuments ).map( ( [ key, html ] ) => [ key, portableDocument( html, paintedNodes[ key ] ) ] ) ), selection, onUnparseableStylesheet, readCapturedStylesheet
-	) : undefined;
-	if ( deviceAssembly ) {
-		result.deviceSelections.push( { url, id: deviceAssembly.selection.id, documents: deviceAssembly.selection.documents, missing: deviceAssembly.missing, evidence: deviceAssembly.selection.evidence } );
-		for ( const key of deviceAssembly.missing ) result.diagnostics.push( { code: 'device_document_uncaptured', url, reason: `Source identity ${ key } has no captured document; portable runtime reports unavailable instead of selecting another identity` } );
+	// A device whose own document was lost gets the default one: its visitors
+	// would otherwise see an empty page. The receipt and a diagnostic keep the loss.
+	const missingDevices = selection?.kind === 'device' ? selection.documents.filter( key => ! sourceDocuments[ key ] ) : [];
+	let deviceAssembly: ReturnType<typeof assembleDeviceDocuments> | undefined;
+	if ( selection?.kind === 'device' ) {
+		const documents = Object.fromEntries( Object.entries( sourceDocuments ).map( ( [ key, html ] ) => [ key, portableDocument( html, paintedNodes[ key ] ) ] ) );
+		for ( const key of missingDevices ) documents[ key ] = documents[ selection.defaultDocument ];
+		deviceAssembly = assembleDeviceDocuments( documents, selection, onUnparseableStylesheet, readCapturedStylesheet );
+		result.deviceSelections.push( { url, id: selection.id, documents: selection.documents, missing: missingDevices, evidence: selection.evidence } );
+		for ( const key of missingDevices ) result.diagnostics.push( { code: 'device_document_uncaptured', url, reason: `Source identity ${ key } has no captured document; the copy shows it the ${ selection.defaultDocument } document` } );
 	}
 	const assembly = deviceAssembly ? {
 		html: deviceAssembly.html, hasMobileDocument: 'mobile' in sourceDocuments, portableNormalization: 'applied' as const,
@@ -648,7 +652,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		],
 		hasMobileDocument: assembly.hasMobileDocument,
 		responsiveVariants: assembly.evidence,
-		documentSelection: deviceAssembly ? { kind: 'device', id: deviceAssembly.selection.id, documents: deviceAssembly.selection.documents, missing: deviceAssembly.missing, evidence: deviceAssembly.selection.evidence } : selection?.kind === 'width' ? selection : undefined,
+		documentSelection: deviceAssembly ? { kind: 'device', id: deviceAssembly.selection.id, documents: deviceAssembly.selection.documents, missing: missingDevices, evidence: deviceAssembly.selection.evidence } : selection?.kind === 'width' ? selection : undefined,
 		...( entry.imageRenditions ? { imageRenditions: [ ...entry.imageRenditions.desktop ?? [], ...entry.imageRenditions.mobile ?? [] ] } : {} ),
 		...( entry.fluid || entry.fluidMobile ? { fluidGeometry: { desktop: entry.fluid, mobile: entry.fluidMobile } } : {} ),
 		...( entry.accessGate ? { accessGate: entry.accessGate } : {} ),
