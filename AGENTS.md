@@ -35,6 +35,7 @@ url → detect platform → discover routes → capture each route in a browser
 - `src/lib/responsive-assembly.ts` — renders the selected document assembly and records its evidence (`docs/document-selection.md`).
 - `src/lib/screenshot/device-mode.ts` — gathers `dual` / `reflow-only` and width-switch evidence (`docs/document-selection.md`).
 - `src/lib/screenshot/fluid-capture.ts`, `fluid-baseline.ts` — execute the fluid width sweep against the in-page baseline (`docs/document-selection.md`).
+- `src/lib/screenshot/load-geometry.ts` — inline geometry a script writes once from its load width, measured with fresh loads and carried as width-scoped rules (`docs/document-selection.md`).
 - `src/lib/screenshot/runtime-widgets.ts` — third-party runtime widget removal and runtime-owned region marking.
 - `src/lib/screenshot/motion-hold.ts` — holds source motion so `website/` and the frozen reference show one moment.
 - `src/lib/screenshot/player-swap.ts` — players that swap a still for a `<video>` after load; a document taken before the swap is captured again.

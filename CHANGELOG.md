@@ -15,6 +15,20 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.58.7] - 2026-12-24
+
+### Fixed
+- let a slow route finish before its deadline
+- show a device whose document was lost the default one
+- abandon a stalled route when its deadline passes between checks
+- capture phone pages too tall for a full-density raster
+- frame the whole width of a phone page left zoomed in
+- keep insertRule styles so script-positioned carousels rest in place
+- recognise a picture by the part of its file that is painted
+- follow a Wix event form's redirect when it starts late
+- keep finished accordion captures and stop the per-item wait that exhausted the budget
+- know an icon glyph by what it paints, not how it is written
+
 ## [0.58.6] - 2026-12-24
 
 ### Fixed

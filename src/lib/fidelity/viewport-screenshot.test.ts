@@ -75,6 +75,32 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		const pixel = ( y: number ) => [ ...full.data.subarray( ( y * 768 + 384 ) * 4, ( y * 768 + 384 ) * 4 + 3 ) ];
 		expect( [ 10, 42_000, full.height - 110, full.height - 85, full.height - 10 ].map( pixel ) ).toEqual( [ [ 0, 0, 255 ], [ 0, 0, 255 ], [ 0, 0, 255 ], [ 0, 255, 0 ], [ 0, 255, 0 ] ] );
 	}, 60_000 );
+	it( 'gives up density, not the page, when the host refuses a raster', async ({ newContext }) => {
+		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
+		const context = await newContext( { ...iphone, viewport: { width: 390, height: 600 } } );
+		const page = await context.newPage();
+		await page.setContent( `<meta name="viewport" content="width=device-width"><style>body{margin:0}main{height:1960px;background:blue}footer{height:40px;background:lime}</style><main></main><footer></footer>` );
+		const scales: number[] = [];
+		const open = context.newCDPSession.bind( context );
+		context.newCDPSession = async target => {
+			const session = await open( target );
+			const send = session.send.bind( session ) as ( method: string, params?: unknown ) => Promise<unknown>;
+			( session as unknown as { send: typeof send } ).send = async ( method, params ) => {
+				if ( method === 'Page.captureScreenshot' ) {
+					const { scale } = ( params as { clip: { scale: number } } ).clip;
+					scales.push( scale );
+					if ( scale > 0.4 ) throw new Error( 'Protocol error (Page.captureScreenshot): Unable to capture screenshot' );
+				}
+				return send( method, params );
+			};
+			return session;
+		};
+		const full = PNG.sync.read( await captureFullPageScreenshot( page, [], true ) );
+		expect( scales.slice( 0, 3 ).map( scale => Math.round( scale * 100 ) / 100 ) ).toEqual( [ 1, 0.5, 0.33 ] );
+		expect( [ full.width, full.height ] ).toEqual( [ 390, 2000 ] );
+		const pixel = ( y: number ) => [ ...full.data.subarray( ( y * 390 + 195 ) * 4, ( y * 390 + 195 ) * 4 + 3 ) ];
+		expect( [ 10, 1950, 1970 ].map( pixel ) ).toEqual( [ [ 0, 0, 255 ], [ 0, 0, 255 ], [ 0, 255, 0 ] ] );
+	}, 30_000 );
 	it( 'keeps overflow tabs in the visitor pose during full-page capture', async ({ newContext }) => {
 		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
 		const context = await newContext( { ...iphone, viewport: { width: 390, height: 300 } } );

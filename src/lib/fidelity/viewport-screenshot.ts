@@ -157,7 +157,8 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 			// as the page needs.
 			const density = await page.evaluate( () => devicePixelRatio );
 			const pixels = clip.width * clip.height * ( scale * density ) ** 2;
-			clip.scale /= Math.max( 1, Math.min( Math.floor( density ), Math.ceil( Math.sqrt( pixels / MAX_RASTER_PIXELS ) ) ) );
+			const mostReduction = Math.max( 1, Math.floor( density ) );
+			let reduction = Math.max( 1, Math.min( mostReduction, Math.ceil( Math.sqrt( pixels / MAX_RASTER_PIXELS ) ) ) );
 			// Chromium temporarily changes the viewport to paint beyond it. Keep
 			// responsive callbacks from committing that transient layout to the DOM.
 			await session.send( 'Emulation.setScriptExecutionDisabled', { value: true } );
@@ -170,7 +171,17 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
 				while ( attempts.length < FULL_PAGE_CAPTURE_ATTEMPTS ) {
 					// Frame callbacks do not run while scripting is off, so wait here.
 					if ( attempts.length ) await new Promise( resolve => setTimeout( resolve, 50 ) );
-					attempts.push( ( await session.send( 'Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: true, clip } ) ).data );
+					try {
+						attempts.push( ( await session.send( 'Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: true, clip: { ...clip, scale: scale / reduction } } ) ).data );
+					} catch ( error ) {
+						// A host short of memory refuses rasters below Chromium's own
+						// limit. Give up more density before giving up the page;
+						// rasters of another density cannot agree with these.
+						if ( reduction >= mostReduction || ! /capture screenshot|too large/i.test( String( error ) ) ) throw error;
+						reduction++;
+						attempts.length = 0;
+						continue;
+					}
 					if ( attempts.at( -1 ) === attempts.at( -2 ) ) break;
 				}
 			} finally {

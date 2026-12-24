@@ -115,6 +115,8 @@ export interface DeviceModeDecision {
 	/** Reflow-only: the phone-width interaction probe on the entrypoint. */
 	phoneProbe?: { status: 'captured' | 'none' | 'skipped' | 'failed'; triggers: number; captured: number; reason?: string };
 	durationMs?: number;
+	/** Geometry the source writes from its load width: what was loaded to measure it, and what differed (`load-geometry.ts`). */
+	loadGeometry?: import('./load-geometry.js').LoadGeometryDecision;
 }
 
 export interface StructureComparison {
@@ -549,6 +551,8 @@ export interface RouteDeviceDecision {
 	 * `responsive_layout_uncaptured` finding.
 	 */
 	middleLayout?: MiddleLayout;
+	/** Geometry the source writes from its load width: what was loaded to measure it, and what differed (`load-geometry.ts`). */
+	loadGeometry?: import('./load-geometry.js').LoadGeometryDecision;
 }
 
 /** A width-selected source layout between the phone and desktop documents (inclusive bounds). */
@@ -587,6 +591,12 @@ export function servedWidthRange( decision: Pick< RouteDeviceDecision, 'switchWi
 		case 'middle-band': return { min: middleLayout!.minWidth, max: middleLayout!.maxWidth };
 		case 'full-ladder': return undefined;
 	}
+}
+
+/** The first width above a phone (or bounded middle) document that the desktop document is served at; null when it also serves phones. */
+export function desktopDocumentFrom( decision: Pick< RouteDeviceDecision, 'mode' | 'switchWidth' | 'middleLayout' >, phoneWidth = 390 ): number | null {
+	if ( decision.mode === 'reflow-only' ) return null;
+	return ( decision.middleLayout?.maxWidth ?? decision.switchWidth ?? phoneWidth ) + 1;
 }
 
 /** Each probe loads the phone identity once more; stop after the nearest few boundaries. */
