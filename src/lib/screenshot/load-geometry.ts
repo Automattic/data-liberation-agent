@@ -115,9 +115,9 @@ async function measure( args: LoadGeometryMeasurement, loads: number[] ): Promis
 		return args.open( { ...options, viewport: { width, height: options.viewport?.height ?? 900 } }, identity );
 	};
 	try {
-		const control = await open( wide );
+		const [ control, fresh ] = await Promise.all( [ open( wide ), open( narrow ) ] );
 		const boundaries = await args.stylesheetBoundaries( control );
-		const compared = await compareLoads( control, await open( narrow ), narrow, true );
+		const compared = await compareLoads( control, fresh, narrow, true );
 		let differences = compared.differences;
 		if ( ! differences.length ) return [];
 		await args.release();
