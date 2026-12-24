@@ -566,7 +566,11 @@ function cartButton( $: cheerio.CheerioAPI ): Element | undefined {
 /** The identity a head-slot element is paired by, or null outside the transplant scope. */
 const headSlotKey = ( element: Element ): string | null => {
 	if ( element.name === 'link' ) {
-		return ( element.attribs.rel ?? '' ).split( /\s+/ ).some( value => value.toLowerCase() === 'canonical' ) ? 'link:canonical' : null;
+		const relations = ( element.attribs.rel ?? '' ).toLowerCase().split( /\s+/ );
+		if ( relations.includes( 'canonical' ) ) return 'link:canonical';
+		// A translation of this page. Alternates without a language (feeds) stay the representative's.
+		const language = ( element.attribs.hreflang ?? '' ).trim().toLowerCase();
+		return language && relations.includes( 'alternate' ) ? `link:alternate:${ language }` : null;
 	}
 	if ( element.name !== 'meta' ) return null;
 	const key = ( element.attribs.property ?? element.attribs.name ?? '' ).toLowerCase();
