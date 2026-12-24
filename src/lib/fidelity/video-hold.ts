@@ -4,11 +4,16 @@ import type { Page } from 'playwright';
 export async function holdVideoFrames( page: Page ): Promise<void> {
 	await page.evaluate( async () => {
 		await Promise.all( [ ...document.querySelectorAll( 'video' ) ].map( video => new Promise<void>( resolve => {
-			// A not-yet-started poster is already deterministic; do not replace it
-			// with a decoded frame by forcing a load or a seek.
-			const poster = video.paused && video.currentTime === 0 && video.poster;
+			// The poster of a video that waits to be played is already deterministic;
+			// do not replace it with a decoded frame by forcing a load or a seek.
+			// An autoplay video shows its poster only until its media arrives, so
+			// one still loading is held at the frame a loaded one is held at.
+			const loading = video.autoplay && ( video.networkState === HTMLMediaElement.NETWORK_LOADING || video.readyState >= HTMLMediaElement.HAVE_METADATA );
+			const poster = video.paused && video.currentTime === 0 && video.poster && ! loading;
 			video.pause();
-			if ( poster || video.error ) { resolve(); return; }
+			// A video with no media named yet has no frame to wait for.
+			const empty = video.networkState === HTMLMediaElement.NETWORK_EMPTY && ! video.hasAttribute( 'src' ) && ! video.querySelector( 'source' );
+			if ( poster || video.error || empty ) { resolve(); return; }
 			const finish = () => {
 				clearTimeout( timer );
 				video.removeEventListener( 'loadedmetadata', seek );
@@ -23,7 +28,7 @@ export async function holdVideoFrames( page: Page ): Promise<void> {
 				ready();
 			};
 			// Missing/failed media must not stall an entire reference cell.
-			const timer = setTimeout( finish, 2_000 );
+			const timer = setTimeout( finish, loading ? 5_000 : 2_000 );
 			video.addEventListener( 'loadedmetadata', seek );
 			video.addEventListener( 'loadeddata', ready );
 			video.addEventListener( 'seeked', ready );
