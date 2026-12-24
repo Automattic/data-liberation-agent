@@ -189,7 +189,7 @@ describe( 'RouteTimeBudget', () => {
 
 describe( 'RouteDeadlines', () => {
 	it( 'derives the deadline from the time budget and concurrency, never below the floor; explicit and zero win', () => {
-		expect( deriveRouteDeadlineMs( undefined, 42 * 60_000, 3 ) ).toBe( 14 * 60_000 );
+		expect( deriveRouteDeadlineMs( undefined, 60 * 60_000, 3 ) ).toBe( 20 * 60_000 );
 		expect( deriveRouteDeadlineMs( undefined, 60_000, 6 ) ).toBe( ROUTE_DEADLINE_MIN_MS );
 		expect( deriveRouteDeadlineMs( undefined, undefined, 6 ) ).toBe( ROUTE_DEADLINE_MIN_MS );
 		expect( deriveRouteDeadlineMs( 1_500, undefined, 6 ) ).toBe( 1_500 );
