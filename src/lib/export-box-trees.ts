@@ -18,6 +18,8 @@ const ALTERNATE_DEVICE_DOCUMENTS = ['mobile', 'middle', 'tablet'].map(profile =>
 }));
 const DEVICE_DOCUMENT_WRAPPERS = ALTERNATE_DEVICE_DOCUMENTS.map(({ className }) => '.' + className).join(', ');
 const DESKTOP_DOCUMENT_WRAPPER = '.data-blocks-engine-capture-desktop-document';
+/** A document the visitor's identity selects, served whole at every width. */
+const DEVICE_SELECTED_DOCUMENT = '[data-blocks-engine-capture-device-document]';
 const MOBILE_ONLY_FRAGMENT = '.data-blocks-engine-capture-mobile-only';
 /** Names the device whose capture a reconciled island was copied from. */
 const DEVICE_ISLAND = 'data-blocks-engine-capture-device-only';
@@ -316,8 +318,9 @@ export function mergeMobileBoxTree(desktop: BoxTree, desktopHtml: string, mobile
 }
 
 /**
- * An element another device's capture contributed to the shared document, a
- * phone-only fragment (#1994) or a reconciled device-only island, is that
+ * An element another device's capture contributed to the page, a phone-only
+ * fragment (#1994), a reconciled device-only island or part of that device's own
+ * identity-selected document, is that
  * capture's own element, renamed `<device>:<id>`; no desktop node corresponds to
  * it, so `mergeMobileBoxTree` cannot reach it. Its evidence is that capture's
  * observation of the element, at every viewport the sidecar declares: the device's
@@ -337,9 +340,9 @@ export function graftDeviceObservations(tree: BoxTree, html: string, device: str
 	const tags = new Map([...signaturesOf(capturedHtml)].map(([id, signature]) => [id, signature.slice(0, signature.indexOf('#'))]));
 	const nodes: BoxTree['nodes'] = { ...tree.nodes };
 	const grafted: Array<[string, string]> = [];
-	// Every element of the shared document in the device's namespace: grafted fragments,
+	// Every element in the device's namespace: its own document, grafted fragments,
 	// islands, and phone renderings the assembly adopted in place of a desktop placeholder.
-	$(`[${NODE_ID_ATTRIBUTE}^="${prefix}"]`).filter((_index, element) => $(element).closest(DEVICE_DOCUMENT_WRAPPERS).length === 0).each((_i, element) => {
+	$(`[${NODE_ID_ATTRIBUTE}^="${prefix}"]`).each((_i, element) => {
 		const id = $(element).attr(NODE_ID_ATTRIBUTE)!;
 		const capturedId = id.slice(prefix.length);
 		const node = Object.hasOwn(captured.nodes, capturedId) ? captured.nodes[capturedId] : undefined;
@@ -387,33 +390,38 @@ export function writeExportBoxTrees(captureRoot: string, websiteDir: string, pag
 		}
 		const mobileSource = sources.get(page.mobileSourcePath ?? page.sourcePath.replace(/^html\//, 'html-mobile/'));
 		const mobile = mobileSource ? JSON.parse(readFileSync(mobileSource, 'utf8')) as BoxTree : undefined;
+		const capturedHtml = (tree: BoxTree): string => {
+			const path = join(captureRoot, tree.source_path);
+			return existsSync(path) ? readFileSync(path, 'utf8') : '';
+		};
 		let projectedHtml = resolved.html;
+		let widthSelected = false;
 		if (hasDeviceDocuments(resolved.html)) {
-			const desktopViewport = captured.viewports.desktop;
-			if (!desktopViewport) continue;
-			// An assembled page serves its desktop document only at desktop widths, and the
-			// desktop capture observed exactly that document there, so the sidecar declares
-			// the desktop capture's viewports and its desktop nodes keep their evidence. The
-			// phone and middle documents carry namespaced identities this capture never
-			// observed, and the width-selected wrappers are not the captured body, so they
-			// stay unobserved rather than projecting one width's geometry onto another.
-			captured = { ...captured, viewports: { desktop: desktopViewport },
-				nodes: Object.fromEntries(Object.entries(captured.nodes).map(([id, node]) => [id, { ...node, viewports: Object.fromEntries(Object.entries(node.viewports).filter(([name]) => name === 'desktop')) }])) };
 			const $ = cheerio.load(resolved.html);
+			// A device-selected document is shown at every width, as its own capture observed
+			// it, so all of them keep their evidence. A width-selected one is not.
+			widthSelected = $(DEVICE_SELECTED_DOCUMENT).length === 0;
+			if (widthSelected) {
+				const desktopViewport = captured.viewports.desktop;
+				if (!desktopViewport) continue;
+				// This page serves its desktop document only at desktop widths, and the desktop
+				// capture observed exactly that document there, so the sidecar declares the
+				// desktop viewport and its desktop nodes keep their evidence. The phone and middle
+				// documents stay unobserved rather than projecting one width's geometry onto another.
+				captured = { ...captured, viewports: { desktop: desktopViewport },
+					nodes: Object.fromEntries(Object.entries(captured.nodes).map(([id, node]) => [id, { ...node, viewports: Object.fromEntries(Object.entries(node.viewports).filter(([name]) => name === 'desktop')) }])) };
+			}
+			// The wrappers are not the captured body.
 			$(`${DESKTOP_DOCUMENT_WRAPPER}, ${DEVICE_DOCUMENT_WRAPPERS}`).removeAttr(NODE_ID_ATTRIBUTE);
 			projectedHtml = $.html();
-		} else {
-			const capturedHtml = (tree: BoxTree): string => {
-				const path = join(captureRoot, tree.source_path);
-				return existsSync(path) ? readFileSync(path, 'utf8') : '';
-			};
-			if (mobile) captured = mergeMobileBoxTree(captured, capturedHtml(captured), mobile, capturedHtml(mobile));
-			for (const { profile } of ALTERNATE_DEVICE_DOCUMENTS) {
-				const deviceSource = profile === 'mobile' ? mobileSource : sources.get(page.sourcePath.replace(/^html\//, `html-${profile}/`));
-				if (!deviceSource || !resolved.html.includes(`${NODE_ID_ATTRIBUTE}="${profile}:`)) continue;
-				const device = profile === 'mobile' ? mobile! : JSON.parse(readFileSync(deviceSource, 'utf8')) as BoxTree;
-				captured = graftDeviceObservations(captured, resolved.html, profile, device, capturedHtml(device));
-			}
+		} else if (mobile) {
+			captured = mergeMobileBoxTree(captured, capturedHtml(captured), mobile, capturedHtml(mobile));
+		}
+		for (const { profile } of widthSelected ? [] : ALTERNATE_DEVICE_DOCUMENTS) {
+			const deviceSource = profile === 'mobile' ? mobileSource : sources.get(page.sourcePath.replace(/^html\//, `html-${profile}/`));
+			if (!deviceSource || !resolved.html.includes(`${NODE_ID_ATTRIBUTE}="${profile}:`)) continue;
+			const device = profile === 'mobile' ? mobile! : JSON.parse(readFileSync(deviceSource, 'utf8')) as BoxTree;
+			captured = graftDeviceObservations(captured, projectedHtml, profile, device, capturedHtml(device));
 		}
 		const includes: Record<string, string> = {};
 		for (const part of resolved.files.filter(path => path !== resolve(file)).map(path => relative(resolve(websiteDir), path).split('\\').join('/')).sort())

@@ -64,7 +64,7 @@ it( 'retains each device document’s observed CSS entrance startup contexts thr
 				await copy.goto( `data:text/html,${ encodeURIComponent( portable ) }` );
 				// Full-page reference screenshots must not replace the mobile
 				// layout-viewport startup witnesses with their compositor canvas.
-				const startup = await copy.locator( '#entrance:visible' ).evaluate( element => {
+				const startup = await copy.locator( ENTRANCE ).evaluate( element => {
 					const binding = JSON.parse( element.getAttribute( 'data-blocks-engine-capture-viewport-entrance' )! );
 					return binding.startupContexts.some( ( pose: { width: number; height: number } ) =>
 						pose.width === document.documentElement.clientWidth && pose.height === document.documentElement.clientHeight );
@@ -81,7 +81,10 @@ it( 'retains each device document’s observed CSS entrance startup contexts thr
 	} finally {  rmSync( directory, { recursive: true, force: true } ); }
 }, 90_000 );
 
-const pose = ( page: Page ) => page.locator( '#entrance:visible' ).evaluate( element => {
+/** The shown copy; every copy after the first has a suffixed id. */
+const ENTRANCE = ':is(#entrance,[id^="entrance--"]):visible';
+
+const pose = ( page: Page ) => page.locator( ENTRANCE ).evaluate( element => {
 	const style = getComputedStyle( element );
 	return { opacity: style.opacity, clipPath: style.clipPath, state: element.getAttribute( 'data-state' ), effects: element.getAnimations().map( animation => ( {
 		name: ( animation as CSSAnimation ).animationName, state: animation.playState, timeline: animation.timeline === document.timeline,

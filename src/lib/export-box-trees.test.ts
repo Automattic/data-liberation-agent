@@ -284,6 +284,38 @@ it('observes grafted phone-only fragments with the phone capture\'s evidence of 
 	expect(tree.nodes.n4.viewports.desktop).toEqual(observation(100));
 });
 
+it('binds every device-selected document to its own capture and gives each copy its own ids', () => {
+	const fixture = exportFixture();
+	const outputDir = fixture.build();
+	// Nothing in the three documents reconciles, so the export ships each one whole.
+	const documents = { desktop: 'main', mobile: 'section', tablet: 'article' };
+	const size = { desktop: { width: 1440, height: 900 }, tablet: { width: 768, height: 1024 }, mobile: { width: 402, height: 874 } };
+	const width = { desktop: 100, mobile: 40, tablet: 70 };
+	for (const [device, tag] of Object.entries(documents) as Array<[keyof typeof documents, string]>) {
+		const path = device === 'desktop' ? 'html/home.html' : `html-${device}/home.html`;
+		fixture.file(path, `<html data-blocks-engine-node-id="n0"><head><meta name="viewport" content="width=device-width"><title>Home</title></head><body data-blocks-engine-node-id="n1"><${tag} data-blocks-engine-node-id="n2"><p id="frame" data-blocks-engine-node-id="n3">Copy for ${device}</p></${tag}></body></html>`);
+		const tree = captured(path, 'desktop', size.desktop, { n0: ['n1'], n1: ['n2'], n2: ['n3'], n3: [] }, width[device]);
+		tree.viewports = size;
+		for (const node of Object.values(tree.nodes)) node.viewports = Object.fromEntries(Object.keys(size).map(name => [name, observation(width[device])]));
+		fixture.json(`box-tree/home${device === 'desktop' ? '' : `.${device}`}.json`, tree);
+	}
+	fixture.manifest({ version: 1, entries: { 'https://example.com/': { html: 'html/home.html', mobileHtml: 'html-mobile/home.html', profiles: { tablet: { html: 'html-tablet/home.html' } } } } });
+	exportWebsiteCapture({ outputDir, sourceUrl: 'https://example.com/', platform: 'generic', summary: {}, failures: [],
+		resolveDocumentSelection: () => ({ kind: 'device', id: 'test', defaultDocument: 'desktop', documents: ['desktop', 'mobile', 'tablet'], evidence: 'test',
+			rules: [{ document: 'tablet', userAgent: 'iPad' }, { document: 'mobile', userAgent: 'iPhone' }] }) });
+	const html = readFileSync(join(outputDir, 'website/index.html'), 'utf8');
+	const tree = readSidecar(join(outputDir, 'website/box-tree/index.json'));
+	expect(tree.viewports).toEqual(size);
+	for (const [device, prefix] of [['desktop', ''], ['mobile', 'mobile:'], ['tablet', 'tablet:']] as const) {
+		const observed = observation(width[device]);
+		expect(tree.nodes[`${prefix}n2`]).toEqual({ children: [`${prefix}n3`], viewports: { desktop: observed, tablet: observed, mobile: observed } });
+	}
+	const ids = [...html.matchAll(/ id="(frame[^"]*)"/g)].map(match => match[1]);
+	expect(ids).toEqual(['frame', 'frame--data-blocks-engine-capture-mobile', 'frame--data-blocks-engine-capture-tablet']);
+	// Nothing links to the tablet's copy, so it is not a fragment target.
+	expect(html).not.toMatch(/<p[^>]*capture-tablet"[^>]*responsive-fragment/);
+});
+
 it('uses nearest observed descendants through new wrappers without inventing observations', () => {
 	const html = '<html data-blocks-engine-node-id="root"><body><section><p data-blocks-engine-node-id="text">Hello</p></section></body></html>';
 	const result = projectExportBoxTree(html, source, 'about/index.html', Buffer.from(html));
