@@ -2,7 +2,7 @@ import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { LEARNED_GEOMETRY_ATTRIBUTE } from './fluid-baseline.js';
 import { learnAndApplyFluidGeometry } from './fluid-capture.js';
-import { markInitialDocument, projectInitialDocument, releaseCopiedInitialMarks } from './initial-document.js';
+import { markInitialDocument, markInitialScrollClasses, projectInitialDocument, releaseCopiedInitialMarks } from './initial-document.js';
 import { capturePageHtml } from './page-serialization.js';
 import { observeRuntimeStyleWrites } from './runtime-style-writes.js';
 
@@ -94,5 +94,24 @@ describe( 'a script-positioned track whose served transform is invalid', () => {
 			expect( slide.width, `slide width at ${ width }px` ).toBe( 128 );
 			expect( Math.abs( slide.x + slide.width / 2 - width / 2 ), `centre offset at ${ width }px` ).toBeLessThanOrEqual( 1 );
 		}
+	} );
+} );
+
+describe( 'a fixed element the source replaces after load', () => {
+	it( 'is saved with its load classes, and an unrelated or restyled replacement with its own', async ( { newPage } ) => {
+		const page = await newPage( { viewport: { width: 390, height: 844 } } );
+		await page.setContent( `<style>#top,#chat { position:fixed; right:0; bottom:0; width:44px; height:44px; visibility:hidden } #top.on { visibility:visible }</style>
+			<body style="height:3000px"><div id="top" class="button">Up</div><div id="chat" class="placeholder"></div></body>` );
+		await markInitialScrollClasses( page );
+		// The lazy-load sweep scrolls; the source then renders its scrolled state into new elements.
+		await page.evaluate( () => {
+			document.getElementById( 'top' )!.outerHTML = '<div id="top" class="button on">Up</div>';
+			document.getElementById( 'chat' )!.outerHTML = '<div id="chat" class="widget">Chat</div>';
+			document.body.insertAdjacentHTML( 'beforeend', '<div id="late" class="button on" style="position:fixed"></div>' );
+		} );
+		await markInitialDocument( page );
+		const html = await capturePageHtml( page );
+		const saved = Object.fromEntries( [ ...html.matchAll( /<div [^>]*>/g ) ].map( ( [ tag ] ) => [ tag.match( /id="(.*?)"/ )?.[ 1 ], tag.match( /class="(.*?)"/ )?.[ 1 ] ] ) );
+		expect( saved ).toEqual( { top: 'button', chat: 'widget', late: 'button on' } );
 	} );
 } );
