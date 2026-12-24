@@ -20,7 +20,7 @@ import { decide, frontierGroupingLimits as templateFrontierLimits, frontierRound
 import { structuredMemberShape } from '../template-grouping/derivation.js';
 import type { BrowserPassConfig } from './config.js';
 import type { EntrySource } from './entry-source.js';
-import { canonicalAliasDiagnostic, provenNonDocument, type RoutePlan } from './route-plan.js';
+import { canonicalAliasDiagnostic, entryIsDocument, provenNonDocument, type RoutePlan } from './route-plan.js';
 
 type LinkedRouteHooks = Pick< ScreenshotOpts, 'probeLinkedRouteAliases' | 'linkedCanonicalAliases' | 'limit' | 'templateSample' | 'nonDocument' | 'groupLinkedRoutes' | 'prioritizePendingRoutes' >;
 
@@ -102,7 +102,7 @@ function frontierGrouping( config: BrowserPassConfig, source: EntrySource, plan:
 			try {
 				const { extendTemplateGroups } = await import( '../template-grouping/fingerprint.js' );
 				await extendTemplateGroups( report, {
-					sourceUrl, urls, routeScope, governors,
+					sourceUrl, urls, routeScope, governors, entryIsDocument: entryIsDocument( source ),
 					styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses,
 					limits: frontierRoundLimits( limits, urls.length, deadline, Date.now() ),
 				}, true );

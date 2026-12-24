@@ -26,6 +26,7 @@ import { groupInventoryTemplates, recordTemplateSelection, structuredMemberShape
 import { actionUrlExclusion, platformRuntimeExclusion } from '../url/action-url.js';
 import { documentRequestUrl, normalizedUrl } from '../url/route-key.js';
 import { isSourceCaptureUrl } from '../screenshot/absent-document.js';
+import { isHtmlFragment } from '../screenshot/absent-document.js';
 import { NON_DOCUMENT_URL } from '../screenshot/linked-frontier.js';
 import { RouteSpellings, routeInScope } from '../url/route-scope.js';
 import type { RoutePlanConfig } from './config.js';
@@ -170,13 +171,19 @@ export async function discoverRoutes( config: RoutePlanConfig, source: EntrySour
 
 /**
  * Routes whose grouping response proved them files, not pages (#2598): a
- * non-HTML content type, or none and a body that is not markup. They start no
+ * non-HTML content type, none and a body that is not markup, or a fragment
+ * the site's scripts load into a page. They start no
  * browser work, and links to them stay links. Never the entrypoint, and not
  * when the adapter's document loader may serve a page the server lacks.
  */
 export function provenNonDocument( report: { unfingerprinted: readonly { url: string; reason: UnfingerprintedReason; httpStatus?: number }[] } | undefined, source: Pick< EntrySource, 'sourceUrl' | 'adapter' > ): ( ( url: string ) => boolean ) | undefined {
-	if ( ! report?.unfingerprinted.some( row => row.reason === 'not_document' ) || source.adapter.liberation?.loadDocument ) return undefined;
+	if ( ! report?.unfingerprinted.some( row => row.reason === 'not_document' || row.reason === 'html_fragment' ) || source.adapter.liberation?.loadDocument ) return undefined;
 	return url => ! isSourceCaptureUrl( url, source.sourceUrl ) && sourceNonDocument( report, url );
+}
+
+/** Whether the entry page declares a document, so a response that does not is a fragment. */
+export function entryIsDocument( source: Pick< EntrySource, 'entryHtml' > ): boolean {
+	return source.entryHtml !== '' && ! isHtmlFragment( 'text/html', source.entryHtml );
 }
 
 export async function selectRoutes( config: RoutePlanConfig, source: EntrySource, discovered: DiscoveredRoutes, governors: SourceRequestGovernors ): Promise< RoutePlan > {
@@ -188,7 +195,7 @@ export async function selectRoutes( config: RoutePlanConfig, source: EntrySource
 	// Template-coverage selection can run without clusters, but feed cohorts
 	// rely on cluster verification. Fingerprint routes normally in that mode.
 	const templateGrouping = routeSelection === 'template-coverage'
-		? await groupInventoryTemplates( { contentEntries: templateClusters ? contentEntries : undefined, sourceUrl, urls: discovered.prunedInventoryUrls, routeScope, styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses, outputDir, timeBudgetMs: config.timeBudgetMs, wholeInventory: config.wholeInventory, governors } )
+		? await groupInventoryTemplates( { contentEntries: templateClusters ? contentEntries : undefined, sourceUrl, urls: discovered.prunedInventoryUrls, routeScope, styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses, outputDir, timeBudgetMs: config.timeBudgetMs, wholeInventory: config.wholeInventory, entryIsDocument: entryIsDocument( source ), governors } )
 		: undefined;
 	const nonDocument = provenNonDocument( templateGrouping?.report, source );
 	const nonDocuments = new Set( nonDocument ? discovered.prunedInventoryUrls.filter( nonDocument ) : [] );
