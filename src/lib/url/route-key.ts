@@ -23,6 +23,18 @@ export function documentRequestUrl( url: string ): string {
 	return parsed.href;
 }
 
+/**
+ * Comparison key for a query: parameters ordered by name, each kept as written.
+ * Repeated parameters keep their order, which a server can read as a list.
+ */
+export function orderQueryParams( url: URL ): void {
+	const parameters = url.search.slice( 1 ).split( '&' );
+	if ( parameters.length < 2 ) return;
+	const named = parameters.map( parameter => ( { parameter, name: new URLSearchParams( parameter ).keys().next().value ?? '' } ) );
+	named.sort( ( left, right ) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0 );
+	url.search = named.map( ( { parameter } ) => parameter ).join( '&' );
+}
+
 /** Navigation rendition: require the exact origin and path, ignoring query and fragment. */
 export function sameDocumentPath( address: string, intended: string ): boolean {
 	try {
@@ -34,7 +46,7 @@ export function sameDocumentPath( address: string, intended: string ): boolean {
 	}
 }
 
-/** Discovery identity: path encoding and slash variants share a route; origin and document queries do not. */
+/** Discovery identity: path encoding, slash and query parameter order variants share a route; origin and document queries do not. */
 export function normalizedUrl( url: string ): string {
 	const parsed = new URL( documentRequestUrl( url ) );
 	// Decode only RFC 3986 pchar literals (unreserved, sub-delims, ':' and '@').
@@ -44,5 +56,6 @@ export function normalizedUrl( url: string ): string {
 		const character = String.fromCharCode( parseInt( escape.slice( 1 ), 16 ) );
 		return /^[A-Za-z0-9._~!$&'()*+,;=:@-]$/.test( character ) ? character : escape.toUpperCase();
 	} ).replace( /\/$/, '' ) || '/';
+	orderQueryParams( parsed );
 	return parsed.href;
 }

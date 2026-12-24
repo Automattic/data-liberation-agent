@@ -633,17 +633,17 @@ function uncapturedRouteAnchors(
 	const capturedIdentities = new Set([...capturedRoutes].filter(url => !boundaryRoutes.has(url)).map(normalizedUrl));
 	return sameOriginPageAnchors( html, sourceUrl )
 		.filter( url => routeInScope( url, routeScope ) )
-		.map( url => scopedRouteKey( url, routeScope ) )
-		.filter( ( url ) => ! capturedRoutes.has(url) && ! capturedIdentities.has( normalizedUrl( url ) ) )
+		.map( url => ( { url, key: scopedRouteKey( url, routeScope ) } ) )
+		.filter( ( { key } ) => ! capturedRoutes.has( key ) && ! capturedIdentities.has( normalizedUrl( key ) ) )
 		// Resource-owned links (localized, downloaded as media, or classified as
 		// non-document URLs) already have localization or explicit acquisition
 		// diagnostics. Avoid duplicating those as missing HTML, without changing
 		// the independent required frontier or its frozen outcome obligations.
-		.filter( ( url ) => ! resourceInputs.has( url ) )
-		.map( ( url ) => ( {
+		.filter( ( { key } ) => ! resourceInputs.has( key ) )
+		.map( ( { url, key } ) => ( {
 		sourceUrl,
 		url,
-		reason: absentRoutes.has( url ) ? 'target route is absent at source' : omittedRoutes.has( url ) ? OMITTED_ROUTE_REASON : stateChangingAction( url ) ? ACTION_URL_REASON : UNCAPTURED_ROUTE_REASON,
+		reason: absentRoutes.has( key ) ? 'target route is absent at source' : omittedRoutes.has( key ) ? OMITTED_ROUTE_REASON : stateChangingAction( url ) ? ACTION_URL_REASON : UNCAPTURED_ROUTE_REASON,
 	} ) );
 }
 

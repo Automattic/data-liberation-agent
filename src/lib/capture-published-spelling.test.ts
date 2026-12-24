@@ -16,6 +16,8 @@ const pages: Array< { name: string; discovered?: string; links: string[]; serves
 	{ name: 'a linked path containing a space', links: [ '/notes/Second%20Entry-b2' ], serves: [ '/notes/Second%20Entry-b2' ], requested: '/notes/Second%20Entry-b2' },
 	{ name: 'a discovered address linked in the other spelling', discovered: '/notes/Third%20Entry-c3', links: [ '/notes/Third+Entry-c3' ], serves: [ '/notes/Third%20Entry-c3' ], requested: '/notes/Third%20Entry-c3' },
 	{ name: 'a spelling the source redirects to the other', links: [ '/notes/Moved%20Entry' ], serves: [ '/notes/Moved+Entry' ], redirects: { '/notes/Moved%20Entry': '/notes/Moved+Entry' }, requested: '/notes/Moved+Entry' },
+	// Parameter order does not select a document (#1088).
+	{ name: 'a query linked in both parameter orders', links: [ '/list?sort=new&page=2', '/list?page=2&sort=new' ], serves: [ '/list?sort=new&page=2', '/list?page=2&sort=new' ], requested: '/list?sort=new&page=2' },
 	// Behavior that predates the fix.
 	{ name: 'a tag archive linked in both spellings', links: [ '/tag/gift+idea', '/tag/gift%20idea' ], serves: [ '/tag/gift+idea', '/tag/gift%20idea' ], requested: '/tag/gift+idea' },
 	{ name: 'a path published with a plus sign', links: [ '/tag/Brand+News' ], serves: [ '/tag/Brand+News' ], requested: '/tag/Brand+News' },
@@ -56,7 +58,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'requests each route at 
 			expect( readFileSync( join( outputDir, path ), 'utf8' ), page.name ).toContain( `Document ${ row }` );
 			const hrefs = home( `[data-row="${ row }"]` ).map( ( _, link ) => home( link ).attr( 'href' ) ).get();
 			expect( hrefs, page.name ).toEqual( page.links.map( () => `/${ path.slice( 'website/'.length ) }` ) );
-			const spellings = new Set( requests.filter( path => path.replaceAll( '%20', '+' ) === page.requested.replaceAll( '%20', '+' ) ) );
+			const spellings = new Set( requests.filter( path => page.serves.includes( path ) || path.replaceAll( '%20', '+' ) === page.requested.replaceAll( '%20', '+' ) ) );
 			expect( [ ...spellings ].sort(), page.name ).toEqual( [ ...Object.keys( page.redirects ?? {} ), page.requested ].sort() );
 		}
 	} finally {

@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { LinkedFrontier } from '../screenshot/linked-frontier.js';
 import { soloistAdapter } from '../../adapters/soloist/index.js';
 import { documentRequestUrl } from './route-key.js';
-import { routeInScope, scopedRouteKey, validateRouteScope } from './route-scope.js';
+import { RouteSpellings, routeInScope, scopedRouteKey, validateRouteScope } from './route-scope.js';
 
 it( 'uses adapter-owned segment boundaries before required frontier accounting, preserving queries and exact addresses', () => {
 	const scope = soloistAdapter.routeScope!( 'https://soloist.ai/customer/about' );
@@ -30,11 +30,21 @@ it( 'drops a name=value entry only for that exact value', () => {
 	expect( () => validateRouteScope( scope ) ).not.toThrow();
 	expect( scopedRouteKey( 'https://source.test/a?view=0&ref=x', scope ) ).toBe( 'https://source.test/a' );
 	expect( scopedRouteKey( 'https://source.test/a?view=1', scope ) ).toBe( 'https://source.test/a?view=1' );
-	expect( scopedRouteKey( 'https://source.test/a?view=00&id=2', scope ) ).toBe( 'https://source.test/a?view=00&id=2' );
-	for ( const url of [ 'https://source.test/search?q=a%20b', 'https://source.test/feeds?flag', 'https://source.test/a?view=1&p=%7E' ] ) {
+	expect( scopedRouteKey( 'https://source.test/a?view=00&id=2', scope ) ).toBe( 'https://source.test/a?id=2&view=00' );
+	for ( const url of [ 'https://source.test/search?q=a%20b', 'https://source.test/feeds?flag', 'https://source.test/a?p=%7E&view=1' ] ) {
 		expect( scopedRouteKey( url, scope ) ).toBe( documentRequestUrl( url ) );
 	}
 	for ( const ignoredQueryParams of [ ['=0'], ['view='] ] ) expect( () => validateRouteScope( { ...scope, ignoredQueryParams } ) ).toThrow();
+} );
+
+it( 'keys parameter order variants as one route requested at its first spelling', () => {
+	const first = 'https://source.test/list?tag=2&q=a%20b&tag=1&flag', other = 'https://source.test/list?flag&q=a%20b&tag=2&tag=1';
+	expect( scopedRouteKey( first ) ).toBe( other );
+	expect( scopedRouteKey( other ) ).toBe( other );
+	expect( scopedRouteKey( 'https://source.test/list?tag=1&tag=2' ) ).toBe( 'https://source.test/list?tag=1&tag=2' );
+	expect( scopedRouteKey( 'https://source.test/list?tag=2&tag=1' ) ).toBe( 'https://source.test/list?tag=2&tag=1' );
+	const spellings = new RouteSpellings( undefined, [ first ] );
+	expect( spellings.of( other ) ).toBe( first );
 } );
 
 it( 'keys %20 and + path spellings as one route only when the scope declares + as a space', () => {

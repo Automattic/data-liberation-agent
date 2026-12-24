@@ -140,6 +140,7 @@ describe( 'rendered query-only canonical target', () => {
 		expect( queryOnlyCanonicalTarget( 'https://fixture.test/@author', 'https://fixture.test/@author?x=1', scope ) ).toBeUndefined();
 		expect( queryOnlyCanonicalTarget( 'https://fixture.test/@author?x=1', undefined, scope ) ).toBeUndefined();
 		expect( queryOnlyCanonicalTarget( 'https://fixture.test/@author?x=1', '/@author?x=1#a', scope ) ).toBeUndefined();
+		expect( queryOnlyCanonicalTarget( 'https://fixture.test/list?b=2&a=1', '/list?a=1&b=2' ) ).toBeUndefined();
 		expect( queryOnlyCanonicalTarget( 'https://fixture.test/@author/post-1?x=1', '/@author', scope ) ).toBeUndefined();
 		expect( queryOnlyCanonicalTarget( 'https://fixture.test/@author?x=1', 'https://other.test/@author', scope ) ).toBeUndefined();
 		expect( queryOnlyCanonicalTarget( 'https://fixture.test/elsewhere?x=1', '/elsewhere', scope ) ).toBeUndefined();
