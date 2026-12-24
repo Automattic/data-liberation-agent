@@ -129,6 +129,29 @@ const BACK_TO_TOP_FIXTURE = ( press: string ) => `<!doctype html><html><head><st
 
 describe( 'captureScrollStates', () => {
 	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
+		'waits for a floating control that fades slowly and misses the last scroll of the return',
+		async ( { newPage } ) => {
+			const page = await newPage( { viewport: { width: 390, height: 844 } } );
+			// Painted by script, as a runtime animation is: no CSS transition reports it as running.
+			await page.setContent( `<!doctype html><body style="margin:0;height:6000px"><div id="top" style="position:fixed;right:20px;bottom:80px;width:44px;height:44px;visibility:hidden;opacity:0"></div><script>
+				const top_ = document.getElementById('top'); let shown = false, dropped = false;
+				window.addEventListener('scroll', () => {
+					const next = window.scrollY > 600;
+					if (next === shown) return;
+					if (!next && !dropped) { if (window.scrollY === 0) dropped = true; return; }
+					shown = next;
+					if (!next) { top_.style.visibility = 'hidden'; top_.style.opacity = '0'; top_.classList.remove('on'); return; }
+					top_.classList.add('on'); top_.style.visibility = 'visible'; top_.style.opacity = '0.0006';
+					setTimeout(() => { top_.style.opacity = '1'; }, 2500);
+				});
+			</script></body>` );
+			const { toggles } = await captureScrollStates( page, 'https://example.test/' );
+			expect( toggles.map( ( toggle ) => toggle.target.id ) ).toEqual( [ 'top' ] );
+		},
+		60_000
+	);
+
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
 		'records a floating control that waits for about a screenful of scroll, and what pressing it does',
 		async ({ newPage }) => {
 			const page = await newPage( { viewport: { width: 390, height: 844 } } );

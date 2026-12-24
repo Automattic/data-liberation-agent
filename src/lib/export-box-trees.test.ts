@@ -318,14 +318,14 @@ it('binds every device-selected document to its own capture and gives each copy 
 });
 
 it('reports the scroll states of a device-selected phone document, naming that document', () => {
-	const exported = (mobileHtml: string | undefined) => {
+	const exported = (mobileHtml: string | undefined, desktopHtml = '<main><div id="bar">Bar</div></main>') => {
 		const fixture = exportFixture();
 		const outputDir = fixture.build();
 		const page = (content: string) => `<html><head><meta name="viewport" content="width=device-width"><title>Home</title></head><body>${content}</body></html>`;
 		const states = (width: number, selector: string) => ({ scrollStates: { schema: SCROLL_STATES_SCHEMA, sourceUrl: 'https://example.com/', viewport: { width, height: 800 }, capturedAt: '',
-			toggles: [{ status: 'captured', target: { selector, tag: 'div' }, thresholdPx: 2, classes: { add: ['on'], remove: [] }, styleTargets: [] }] } });
+			toggles: [{ status: 'captured', target: { selector, tag: 'div', id: selector.slice(1) }, thresholdPx: 2, classes: { add: ['on'], remove: [] }, styleTargets: [] }] } });
 		const desktop = states(1440, '#bar');
-		fixture.file('html/home.html', page('<main><div id="bar">Bar</div></main>'));
+		fixture.file('html/home.html', page(desktopHtml));
 		if (mobileHtml) fixture.file('html-mobile/home.html', page(mobileHtml));
 		// Capture records no dual decision for a site whose selection is declared.
 		fixture.manifest({ version: 1, entries: { 'https://example.com/': { html: 'html/home.html', ...(mobileHtml ? { mobileHtml: 'html-mobile/home.html' } : {}), ...desktop,
@@ -338,6 +338,10 @@ it('reports the scroll states of a device-selected phone document, naming that d
 	expect(exported('<section><div id="top">Top</div><p>Phone copy</p></section>')).toEqual([['#bar', undefined], ['#top', 'data-blocks-engine-capture-mobile-document']]);
 	// One shipped document keeps the first pass that saw its chrome change.
 	expect(exported(undefined)).toEqual([['#bar', undefined]]);
+	// Merged into one document, the phone's own control keeps its toggle and a shared element does not get a second one.
+	const shared = '<header id="SITE_HEADER"><h1 id="t">Site</h1></header><main id="PAGES"><div id="bar">Bar</div><p id="a">One</p><p id="b">Two</p></main>';
+	expect(exported(`${shared}<div id="top">Top</div>`, shared)).toEqual([['#bar', undefined], ['#top', undefined]]);
+	expect(exported(shared.replace('id="b"', 'id="top"'), shared.replace('id="b"', 'id="top"'))).toEqual([['#bar', undefined]]);
 });
 
 it('uses nearest observed descendants through new wrappers without inventing observations', () => {
