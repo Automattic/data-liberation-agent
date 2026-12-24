@@ -304,6 +304,37 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 60_000 );
 
+	it( 'loads a lazy image that a section brings in after the page was scrolled through', async ({ serve, newPage }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-late-lazy-' ) );
+		const image = PNG.sync.write( new PNG( { width: 100, height: 100 } ) );
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url === '/late.png' ) { response.writeHead( 200, { 'content-type': 'image/png' } ).end( image ); return; }
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			// The section mounts far below the viewport while the page's images are being checked.
+			response.end( `<!doctype html><h1>Reference content</h1><div style="height:9000px"></div><main></main><script>
+				let scrolled = false;
+				addEventListener( 'scroll', () => {
+					if ( scrollY > 1000 ) scrolled = true;
+					if ( scrolled && scrollY === 0 && ! document.querySelector( 'img' ) ) document.querySelector( 'main' ).innerHTML = '<img loading="lazy" src="/late.png" width="200" height="200">';
+				} );
+			</script>` );
+		} );
+		try {
+			const url = `${ origin }/`;
+			const collector = createReferenceCollector( directory, url, [ url ], { trustedOrigins: [ origin ] } );
+			await collector.observe( await newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false },
+				{ id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] }, undefined, 60_000 );
+			const receipt = join( directory, 'receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const [ entry ] = ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries;
+			expect( entry.readiness ).toMatchObject( { ready: true, reasons: [], mediaReady: true } );
+			expect( readFileSync( join( directory, entry.document!.path ), 'utf8' ) ).toMatch( /<img[^>]*loading="lazy"/ );
+		} finally {
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 60_000 );
+
 	// Three views in parallel, then two late ones in turn (~80s): each waits out the 10s image bound at least once.
 	it( 'observes a cell again after the browser pass when an image request stalled, but not when the source answered with an error', async ({ serve, newPage }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );

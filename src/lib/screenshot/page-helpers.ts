@@ -563,6 +563,14 @@ export async function waitForImages(page: Page, timeoutMs: number = 4_000): Prom
               waited.add(image);
               while (first && image.isConnected && holdsPlaceholder(image) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
             } else if (!image.complete) {
+              // A section mounted after the sweep passed holds lazy images no
+              // scroll will reach again. Leaving lazy mode starts the load at
+              // once; the document keeps the loading mode the source declared.
+              if (image.loading === 'lazy') {
+                const declared = image.getAttribute('loading')!;
+                image.loading = 'eager';
+                image.setAttribute('loading', declared);
+              }
               await new Promise<void>((resolve) => {
                 image.addEventListener('load', () => resolve(), { once: true });
                 image.addEventListener('error', () => resolve(), { once: true });
