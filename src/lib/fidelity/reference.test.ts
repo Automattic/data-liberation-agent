@@ -191,6 +191,39 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 60_000 );
 
+	it( 'dismisses a banner that mounts after the page is measured', async ({ serve, newContext }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-late-banner-' ) );
+		const { origin } = await serve( ( _request, response ) => {
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			// Admission finishes this long animation once the measurement is taken, so the banner always mounts after it.
+			response.end( `<!doctype html><style>body{margin:0}@keyframes drift{to{opacity:.9}}h1{animation:drift 600s}</style><h1>Post</h1><p>Body text</p><script>
+				document.querySelector( 'h1' ).addEventListener( 'animationend', () => {
+					document.body.insertAdjacentHTML( 'beforeend', '<div id="cookie-banner" role="dialog" aria-label="Cookie consent" style="position:fixed;left:0;right:0;bottom:0;height:120px;background:#fff">We use cookies on this site. <button>Accept</button></div>' );
+				} );
+			</script>` );
+		} );
+		const url = `${ origin }/`;
+		const context = await newContext();
+		try {
+			const capturePage = await context.newPage();
+			await capturePage.goto( url );
+			const collector = createReferenceCollector( directory, url, [ url ] );
+			await collector.observe( capturePage, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+			const receipt = join( directory, 'receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const entry = ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries[ 0 ];
+			expect( entry.readiness.ready, entry.readiness.reasons.join( ', ' ) ).toBe( true );
+			const banner = load( readFileSync( join( directory, entry.document!.path ), 'utf8' ) )( '#cookie-banner' );
+			expect( banner.length ).toBe( 1 );
+			expect( banner.attr( 'data-lib-dismissed-overlay' ) ).toContain( '"kind":"consent"' );
+			expect( banner.attr( 'style' ) ).toContain( 'display: none' );
+		} finally {
+			await context.close();
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 60_000 );
+
 	it( 'leaves the platform post counters out of the frozen reference as capture does', async ({ serve, newContext }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-counters-' ) );
