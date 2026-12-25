@@ -100,6 +100,10 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Squarespace slide
 			expect( img ).toMatchObject( { width: 307.1875 } );
 			expect( img!.height ).toBeCloseTo( 384, 0 );
 			expect( img!.y - 8 ).toBeCloseTo( -115.2, 0 );
+			// The responsive sweep learns the loader's own `top` and outranks this rule.
+			await page.addStyleTag( { content: 'img#learned{top:calc(10vw - 25vw)!important}' } );
+			await page.locator( 'img' ).first().evaluate( img => { img.id = 'learned'; } );
+			expect( ( await page.locator( '#learned' ).boundingBox() )!.y - 8 ).toBeCloseTo( -115.2, 0 );
 			// A video poster in its aspect-locked embed wrapper follows the same fit.
 			const wrapper = await page.locator( '.embed-block-wrapper' ).boundingBox();
 			const poster = await page.locator( '#poster' ).boundingBox();
