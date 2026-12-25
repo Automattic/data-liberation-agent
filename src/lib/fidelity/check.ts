@@ -443,7 +443,13 @@ export async function observePage(
 		// viewport-relative, so a page still parked where an interrupted sweep
 		// left it would be scored as every image having moved.
 		if ( ! skipScrollProbe ) {
-			const pose = await page.evaluate( lazyLoadScrollPose );
+			let pose = await page.evaluate( lazyLoadScrollPose );
+			// A page can scroll itself once, late (a member page brings its panel
+			// into view when it mounts). Only one that keeps doing so is refused.
+			if ( pose.x || pose.y || pose.innerY ) {
+				await restoreTopScrollState( page );
+				pose = await page.evaluate( lazyLoadScrollPose );
+			}
 			if ( pose.x || pose.y || pose.innerY ) throw new Error( `Observation pose unproven: lazy-load sweep left the document scrolled to (${ pose.x }, ${ pose.y }), inner scroller at ${ pose.innerY }${ sweepInterruption ? ` after it was interrupted: ${ sweepInterruption }` : '' }` );
 		}
 		if ( onBaseline ) {
