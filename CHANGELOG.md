@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.58.27] - 2026-12-25
+
+### Fixed
+- keep the box tree when an element that never renders has no computed style
+
 ## [0.58.26] - 2026-12-25
 
 ### Fixed
