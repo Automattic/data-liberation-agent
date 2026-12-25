@@ -5163,6 +5163,68 @@ if ( existsSync( ${ JSON.stringify( join( outputDir, '.capture-export-html' ) ) 
 		} );
 	} );
 
+	describe( 'captured URLs the page spells with another percent-encoding', () => {
+		const origin = 'https://example.com';
+		const png = ( width: number, height: number ) => PNG.sync.write( new PNG( { width, height } ) );
+		const encoded = ( name: string ) => new URL( `/uploads/${ name }`, origin ).href;
+		const lower = ( url: string ) => url.replace( /%[\dA-F]{2}/g, escape => escape.toLowerCase() );
+		/** Export one page with a crop and its original captured; `files` maps each captured URL to its local name. */
+		const exportPage = ( files: Record< string, [ name: string, width: number, height: number ] >, body: string, as: 'media' | 'resource' | 'record' = 'media' ) => {
+			const capture = exportFixture();
+			const outputDir = capture.build();
+			capture.page( '/', `<main><h1>Home</h1><p>Text</p>${ body }</main>` );
+			for ( const [ url, [ name, width, height ] ] of Object.entries( files ) ) {
+				if ( as === 'resource' ) capture.resource( url, png( width, height ), 'image/png', `resources/media/${ name }` );
+				else capture.media( url, `media/${ name }`, png( width, height ) );
+			}
+			if ( as === 'record' ) capture.json( 'image-assets.json', { version: 1, images: [ Object.entries( files ).map( ( [ url, [ name, width, height ] ] ) => ( {
+				kind: 'image', source_urls: [ url ], references: [], resolved_original: url, local_path: join( outputDir, 'media', name ),
+				original: { source_url: url, content_type: 'image/png', width, height, sha256: createHash( 'sha256' ).update( png( width, height ) ).digest( 'hex' ) },
+			} ) ) ].map( ( [ first, ...renditions ] ) => ( { ...first, source_urls: Object.keys( files ), renditions } ) ) } );
+			exportWebsiteCapture( { outputDir, sourceUrl: `${ origin }/`, platform: 'fake', summary: {}, failures: [] } );
+			return cheerio.load( readFileSync( join( outputDir, 'website/index.html' ), 'utf8' ) );
+		};
+		const crop = encoded( 'تصميم-300x200.png' );
+		const original = encoded( 'تصميم.png' );
+		const files: Parameters< typeof exportPage >[ 0 ] = { [ original ]: [ 'full.png', 600, 338 ], [ crop ]: [ 'crop.png', 300, 200 ] };
+
+		it.each( [ 'media', 'resource', 'record' ] as const )( 'keeps the crop captured as %s on every surface', as => {
+			const raw = decodeURI( crop );
+			for ( const url of [ raw, lower( crop ), new URL( raw ).pathname.toLowerCase(), raw.slice( origin.length ) ] ) {
+				const $ = exportPage( files, `<img id="src" src="${ url }"><img id="set" src="${ decodeURI( original ) }" srcset="${ url } 300w, ${ decodeURI( original ) } 600w"><div style="background-image:url('${ url }')" data-full="${ url }"></div><p id="text">${ url }</p>`, as );
+				const local = '/media/crop.png';
+				expect( $( '#src' ).attr( 'src' ) ).toBe( local );
+				expect( $( '#set' ).attr( 'src' ) ).toBe( '/media/full.png' );
+				expect( $( '#set' ).attr( 'srcset' ) ).toBe( `${ local } 300w, /media/full.png 600w` );
+				expect( $( 'main div' ).attr( 'style' ) ).toContain( local );
+				expect( $( 'main div' ).attr( 'data-full' ) ).toBe( local );
+				// An address the visitor reads is content, not a reference.
+				expect( $( '#text' ).text() ).toBe( url );
+			}
+		} );
+
+		it( 'finds a file captured under lower-case escapes from a raw or upper-case reference', () => {
+			const captured = Object.fromEntries( Object.entries( files ).map( ( [ url, file ] ) => [ lower( url ), file ] ) );
+			const $ = exportPage( captured, `<img src="${ decodeURI( crop ) }"><img src="${ crop }">` );
+			expect( $( 'main img' ).map( ( _, image ) => $( image ).attr( 'src' ) ).get() ).toEqual( [ '/media/crop.png', '/media/crop.png' ] );
+		} );
+
+		it( 'keeps a literal or invalid percent sign apart from an escaped one', () => {
+			const $ = exportPage( {
+				[ encoded( 'ت-50%-300x200.png' ) ]: [ 'literal.png', 300, 200 ],
+				[ encoded( 'ت-50%.png' ) ]: [ 'literal-full.png', 600, 338 ],
+				[ encoded( 'ت-50%25-300x200.png' ) ]: [ 'escaped.png', 300, 210 ],
+				[ encoded( 'ت-%zz-300x200.png' ) ]: [ 'invalid.png', 300, 220 ],
+			}, [ 'ت-50%-300x200.png', 'ت-50%25-300x200.png', 'ت-%zz-300x200.png' ].map( name => `<img src="/uploads/${ name }">` ).join( '' ) );
+			expect( $( 'main img' ).map( ( _, image ) => $( image ).attr( 'src' ) ).get() ).toEqual( [ '/media/literal.png', '/media/escaped.png', '/media/invalid.png' ] );
+		} );
+
+		it( 'keeps the family fallback for a size without a captured file', () => {
+			const $ = exportPage( { [ original ]: files[ original ] }, `<img src="${ decodeURI( crop ) }">` );
+			expect( $( 'main img' ).attr( 'src' ) ).toBe( '/media/full.png' );
+		} );
+	} );
+
 	it( 'localizes independently verified responsive bytes before budget blanking, or counts a blank when unavailable', () => {
 		for ( const budget of [ 600, 3000 ] ) for ( const available of [ true, false ] ) {
 			const capture = exportFixture( { directories: [ 'html', 'screenshots', 'media' ] } );
