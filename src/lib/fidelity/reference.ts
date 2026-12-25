@@ -1039,7 +1039,10 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						if ( options.engagementStats ) await emptyEngagementStats( referencePage, options.engagementStats );
 						// Match capture's finite end pose without masking perpetual motion.
 						await referencePage.evaluate( finishDocumentAnimations, false );
-						const stability = await settleDocument( referencePage, 'reference-admission', { quietMs: 500, timeoutMs: 5_000, animations: true } );
+						const admission = { quietMs: 500, timeoutMs: 5_000, animations: true };
+						let stability = await settleDocument( referencePage, 'reference-admission', admission );
+						// A consent banner can also mount after the measurement, while the page settles.
+						if ( ( await dismissOverlays( referencePage, { kinds: COMPARED_OVERLAY_KINDS } ) ).length ) stability = await settleDocument( referencePage, 'reference-admission', admission );
 						if ( stability.reason !== 'quiet' ) entry.readiness.reasons.push( SOURCE_UNSETTLED );
 						if ( stability.excludedMotion?.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...stability.excludedMotion.map( selector => `source perpetual motion excluded: ${ selector }` ) ];
 						// Document and screenshots describe one held moment, the one capture
