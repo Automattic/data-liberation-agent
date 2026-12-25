@@ -1,6 +1,7 @@
 
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
+import { markInitialScrollClasses } from './initial-document.js';
 import { captureScrollStates, type ScrollStatesReport } from './scroll-state-capture.js';
 import { SCROLL_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
@@ -127,6 +128,26 @@ const BACK_TO_TOP_FIXTURE = ( press: string ) => `<!doctype html><html><head><st
 	</script>
 </body></html>`;
 
+/** Shows past 500 px and hides itself some time later, wherever the page is by then. */
+const SELF_HIDING_FIXTURE = `<!doctype html><html><head><style>
+	body { margin: 0; height: 6000px; }
+	#top { position: fixed; right: 20px; bottom: 80px; width: 44px; height: 44px; visibility: hidden; }
+	#top.on { visibility: visible; }
+</style></head>
+<body><div id="top">Up</div>
+	<script>
+		const control = document.getElementById('top');
+		let pending;
+		window.addEventListener('scroll', () => { pending ??= setTimeout(() => {
+			pending = undefined;
+			if (window.scrollY <= 500 || control.classList.contains('on')) return;
+			control.classList.add('on');
+			setTimeout(() => control.classList.remove('on'), 4_000);
+		}, 100); });
+		control.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+	</script>
+</body></html>`;
+
 describe( 'captureScrollStates', () => {
 	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
 		'waits for a floating control that fades slowly and misses the last scroll of the return',
@@ -167,6 +188,21 @@ describe( 'captureScrollStates', () => {
 			await page.setContent( BACK_TO_TOP_FIXTURE( 'void 0' ) );
 			const other = await captureScrollStates( page, 'https://example.test/' );
 			expect( other.toggles.map( ( toggle ) => [ toggle.target.id, toggle.activate ] ) ).toEqual( [ [ 'top', undefined ] ] );
+		},
+		60_000
+	);
+
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
+		'records a control that hides itself seconds after it showed',
+		async ( { newPage } ) => {
+			const page = await newPage( { viewport: { width: 390, height: 844 } } );
+			await page.setContent( SELF_HIDING_FIXTURE );
+			await markInitialScrollClasses( page );
+			// Still shown from an earlier sweep when the probe starts, and again when the probe is back at the top.
+			await page.evaluate( () => window.scrollTo( 0, 1_000 ) );
+			await page.waitForSelector( '#top.on' );
+			const { toggles } = await captureScrollStates( page, 'https://example.test/' );
+			expect( toggles ).toMatchObject( [ { target: { id: 'top' }, classes: { add: [ 'on' ], remove: [] }, styleTargets: [], activate: 'scroll-top' } ] );
 		},
 		60_000
 	);

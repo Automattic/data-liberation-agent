@@ -14,7 +14,7 @@ import type { Frame, Page } from 'playwright';
 import { RULE_MATCH_BUDGET, observeRuleMatches } from './rule-match-facts.js';
 import { selectorMatchPlan } from './rule-match-decisions.js';
 import { assignNodeIds, observeBoxTree, BOX_TREE_STYLES, NODE_ID_ATTRIBUTE, type BoxTreeObservation } from './box-tree.js';
-import { INITIAL_SCROLL_CLASS_ATTRIBUTE, observeRuntimeStateClasses, RUNTIME_STATE_CLASSES, SELF_PLAYING_ATTRIBUTE } from './initial-document.js';
+import { INITIAL_SCROLL_CLASS_ATTRIBUTE, markReplacedFixedElements, observeRuntimeStateClasses, RUNTIME_STATE_CLASSES, SELF_PLAYING_ATTRIBUTE } from './initial-document.js';
 import { CURRENT_SOURCE_ATTRIBUTE, parseSrcset, isSrcsetShaped } from '../srcset.js';
 import { CSS_SHORTHAND_REPAIR_FACTORY_SOURCE } from './css-shorthand-repair.js';
 import { portStaticShadowContent } from './shadow-content.js';
@@ -49,6 +49,7 @@ export async function capturePageHtml( page: Page | Frame, diagnostics?: Profile
 	// state is read, so an autoplaying carousel cannot advance in between (#2007).
 	const motionHeld = onPainted ? await holdSourceMotion( page ) : false;
 	try {
+		await markReplacedFixedElements( page );
 		const result = await serializeDocument( page, Boolean( onBoxTree ), serverHtml );
 		if ( onPainted ) onPainted( await readPaintState( page ) );
 		onBoxTree?.( result.boxNodes );
