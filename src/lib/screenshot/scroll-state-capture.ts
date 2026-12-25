@@ -34,8 +34,10 @@ const FLOATING_SWEEP_STEPS = 10;
 const FLOATING_SCROLL_PAUSE_MS = 250;
 /** Far enough from the top for a scroll listener to notice, too near for a floating control. */
 const FLOATING_RETURN_NUDGE_PX = 40;
-/** Extra looks at a control that is still fading, or has not yet answered the return to the top or hidden itself on its own timer. */
+/** Extra looks at a control that is still fading. */
 const FLOATING_RECHECKS = 6;
+/** How long a control may take to answer the return to the top, or to hide itself on its own timer. A time, not a number of looks: a fast host looks often. */
+const FLOATING_HIDE_WAIT_MS = 7_000;
 /** Longer than a throttled scroll listener takes to answer. */
 const SETTLE_SAMPLE_INTERVAL_MS = 250;
 const SETTLE_MAX_WAIT_MS = 1_500;
@@ -273,12 +275,12 @@ async function probeFloatingControls( page: Page ): Promise< ScrollToggle[] > {
 	let selectors: string[] | undefined;
 	const floating = async () => new Map( ( await snapshotFloating( page, selectors ) ).map( ( entry ) => [ entry.selector, entry ] ) );
 	const toggles: ScrollToggle[] = [];
-	/** Snapshot at the top once no control `waits` for is shown, or the looks run out. */
+	/** Snapshot at the top once no control `waits` for is shown, or the wait runs out. */
 	const atRest = async ( waits: ( entry: FloatingSnapshot ) => boolean ) => {
 		await returnToTop( page );
 		let now = await settled();
 		// A throttled listener can drop the last scroll of the return, so scroll again while one still shows.
-		for ( let look = 0; look < FLOATING_RECHECKS && [ ...now.values() ].some( ( entry ) => entry.shown && entry.control && waits( entry ) ); look++ ) {
+		for ( const deadline = performance.now() + FLOATING_HIDE_WAIT_MS; performance.now() < deadline && [ ...now.values() ].some( ( entry ) => entry.shown && entry.control && waits( entry ) ); ) {
 			await scrollPage( page, FLOATING_RETURN_NUDGE_PX );
 			await page.waitForTimeout( FLOATING_SCROLL_PAUSE_MS );
 			await scrollPage( page, 0 );
