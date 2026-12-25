@@ -189,6 +189,35 @@ const SELF_HIDING_FIXTURE = `<!doctype html><html><head><style>
 	</script>
 </body></html>`;
 
+/**
+ * Two controls show at the first scroll past 500 px and the next scroll hides
+ * them, so they are hidden again when the probe goes back to look. The class fades both in; the script also
+ * writes the values on the second itself.
+ */
+const BRIEFLY_SHOWN_FIXTURE = `<!doctype html><html><head><style>
+	body { margin: 0; height: 6000px; }
+	div { position: fixed; bottom: 80px; width: 44px; height: 44px; visibility: hidden; opacity: 0; }
+	#classed { right: 20px; transition: opacity 1s, visibility 1s; }
+	#scripted { left: 20px; }
+	.on { visibility: visible; opacity: 1; }
+</style></head>
+<body><div id="classed">Up</div><div id="scripted">Up</div>
+	<script>
+		const scripted = document.getElementById('scripted');
+		const show = (on) => {
+			for (const control of document.querySelectorAll('div')) control.classList.toggle('on', on);
+			scripted.style.visibility = on ? 'visible' : '';
+			scripted.style.opacity = on ? '1' : '';
+		};
+		let armed = true;
+		window.addEventListener('scroll', () => {
+			if (window.scrollY <= 500) { armed = true; show(false); return; }
+			show(armed);
+			armed = false;
+		});
+	</script>
+</body></html>`;
+
 describe( 'captureScrollStates', () => {
 	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
 		'waits for a floating control that fades slowly and misses the last scroll of the return',
@@ -436,6 +465,20 @@ describe( 'captureScrollStates', () => {
 			await page.setContent( FADING_OUT_FIXTURE );
 			const { toggles } = await captureScrollStates( page, 'https://example.test/' );
 			expect( toggles ).toMatchObject( [ { target: { selector: '#top' }, classes: { add: [ 'on' ], remove: [] }, styleTargets: [], activate: 'scroll-top' } ] );
+		},
+		60_000
+	);
+
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
+		'leaves a fade to the class that causes it when the control is hidden again, and keeps what the script writes',
+		async ( { newPage } ) => {
+			const page = await newPage( { viewport: { width: 390, height: 844 } } );
+			await page.setContent( BRIEFLY_SHOWN_FIXTURE );
+			const { toggles } = await captureScrollStates( page, 'https://example.test/' );
+			expect( toggles.map( ( toggle ) => [ toggle.target.id, toggle.classes.add, toggle.styleTargets.map( ( target ) => target.properties ) ] ) ).toEqual( [
+				[ 'classed', [ 'on' ], [] ],
+				[ 'scripted', [ 'on' ], [ { visibility: { rest: 'hidden', scrolled: 'visible' }, opacity: { rest: '0', scrolled: '1' } } ] ],
+			] );
 		},
 		60_000
 	);
