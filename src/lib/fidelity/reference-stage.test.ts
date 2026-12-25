@@ -96,7 +96,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 			expect( view.ms ).toBeLessThanOrEqual( wallMs );
 			expect( view.waits.stable ).toEqual( { count: expect.any( Number ), ms: expect.any( Number ), deadline: 0 } );
 		}
-		const cleanParts = [ 'scroll-classes', 'source-cleanup', 'overlays', 'sweep', 'sweep-images', 'render-quiet', 'app-widgets', 'late-images', 'scroll-restore', 'entrances' ].sort();
+		const cleanParts = [ 'scroll-classes', 'source-cleanup', 'overlays', 'sweep', 'sweep-images', 'render-quiet', 'app-widgets', 'late-images', 'embedded-loading', 'scroll-restore', 'entrances' ].sort();
 		for ( const view of lines[ 0 ].views ) {
 			expect( Object.keys( view.parts ) ).toEqual( [ 'clean' ] );
 			const { other = 0, ...parts } = view.parts.clean as Record<string, number>;

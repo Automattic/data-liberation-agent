@@ -416,6 +416,46 @@ export async function waitForDeclaredLoadingState(page: Page, timeoutMs: number 
   }
 }
 
+/** How long an embedded document may show its loading notice, once per document. */
+const EMBEDDED_LOADING_TIMEOUT_MS = 15_000;
+
+/**
+ * Wait while a visible embedded document says it is still loading.
+ *
+ * A widget in its own frame (a 3D viewer, a configurator) can spend seconds
+ * preparing after its files arrived, so network quiet does not cover it. It
+ * shows its notice inside itself, on any element: `aria-busy`, or a `loading`
+ * class on an element with text. A document whose notice never goes away is
+ * waited for only once.
+ */
+export async function waitForEmbeddedLoadingState(page: Page, timeoutMs: number = EMBEDDED_LOADING_TIMEOUT_MS): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  const waited = await Promise.all(page.frames().filter((frame) => frame !== page.mainFrame()).map(async (frame) => {
+    let wasLoading = false;
+    try {
+      // Each read is bounded on its own, so a frame that stops answering costs one read.
+      while (await withEvaluateTimeout(frame.evaluate((expired) => {
+        const scope = window as Window & { __dlaLoadingWaited?: boolean };
+        if (scope.__dlaLoadingWaited || innerWidth < 50 || innerHeight < 50) return false;
+        const loading = [...document.querySelectorAll<HTMLElement>('[aria-busy="true"], .loading')].some((element) => {
+          const box = element.getBoundingClientRect();
+          return box.width > 0 && box.height > 0 && element.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+            (element.getAttribute('aria-busy') === 'true' || !!element.innerText.trim());
+        });
+        if (loading && expired) scope.__dlaLoadingWaited = true;
+        return loading && !expired;
+      }, Date.now() >= deadline), 2_000)) {
+        wasLoading = true;
+        await page.waitForTimeout(100);
+      }
+    } catch {
+      // A frame detached or unresponsive mid-read says nothing about loading.
+    }
+    return wasLoading;
+  }));
+  // Let the finished widget draw, and let the page answer a new frame height.
+  if (waited.includes(true)) await settleDocument(page, 'embedded-loading', { quietMs: 500, timeoutMs: 2_000 });
+}
 
 /**
  * Settle the declared stacks of painted text, not only the faces layout chose.
@@ -1133,6 +1173,8 @@ export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = 
     await withEvaluateTimeout(waitForAppWidgets(page), 8_000 + EVALUATE_GRACE_MS);
     reportReadinessPart(page, 'late-images');
     await waitForImages(page);
+    reportReadinessPart(page, 'embedded-loading');
+    await waitForEmbeddedLoadingState(page);
   } catch (error) {
     /* if the page crashes or blocks our script, don't fail the capture */
     interruption = error instanceof Error ? error.message : String(error);

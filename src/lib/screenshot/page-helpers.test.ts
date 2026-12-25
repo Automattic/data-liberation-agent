@@ -18,6 +18,7 @@ import {
   settleDocument,
   reportReadiness,
   waitForDeclaredLoadingState,
+  waitForEmbeddedLoadingState,
   waitForNetworkQuiet,
   type SettleOutcome,
 } from './page-helpers.js';
@@ -25,6 +26,7 @@ import {
 type MockPage = {
   context: () => { addInitScript: () => Promise<void> };
   waitForLoadState: ReturnType<typeof vi.fn>;
+  frames: ReturnType<typeof vi.fn>;
   evaluate: ReturnType<typeof vi.fn>;
 };
 
@@ -32,6 +34,7 @@ function makePage(): MockPage {
   return {
     context: () => ({ addInitScript: async () => {} }),
     waitForLoadState: vi.fn().mockResolvedValue(undefined),
+    frames: vi.fn(() => []),
     evaluate: vi.fn().mockResolvedValue(undefined),
   };
 }
@@ -339,6 +342,34 @@ describe('declared loading state', () => {
     await waitForDeclaredLoadingState(page, 50);
     expect(Date.now() - started).toBeLessThan(2_000);
     await page.close();
+  });
+});
+
+describe('waitForEmbeddedLoadingState', () => {
+  const embed = (body: string) => `<iframe width="600" height="400" srcdoc="${ body.replaceAll('"', '&quot;') }"></iframe>`;
+
+  it('waits for a widget that says it is loading inside its own frame', async ({ newPage }) => {
+    const page = await newPage();
+    await page.setContent(embed('<div class="loading">Loading 3D models</div><script>setTimeout(() => { document.querySelector(".loading").style.display = "none"; document.body.insertAdjacentHTML("beforeend", "<p>Model</p>"); }, 1200)</script>'));
+    await waitForEmbeddedLoadingState(page, 5_000);
+    expect(await page.frameLocator('iframe').locator('p').count()).toBe(1);
+  });
+
+  it('waits only once for a notice that never leaves', async ({ newPage }) => {
+    const page = await newPage();
+    await page.setContent(embed('<div aria-busy="true">Loading</div>'));
+    await waitForEmbeddedLoadingState(page, 1_500);
+    const started = Date.now();
+    await waitForEmbeddedLoadingState(page, 10_000);
+    expect(Date.now() - started).toBeLessThan(1_500);
+  });
+
+  it('does not wait for a hidden notice or an empty element with a loading class', async ({ newPage }) => {
+    const page = await newPage();
+    await page.setContent(embed('<div class="loading" style="display:none">Loading</div><div class="loading" style="height:20px"></div>'));
+    const started = Date.now();
+    await waitForEmbeddedLoadingState(page, 10_000);
+    expect(Date.now() - started).toBeLessThan(1_500);
   });
 });
 
