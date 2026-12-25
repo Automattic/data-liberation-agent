@@ -2421,10 +2421,15 @@ function splitDivergedComponents(
 		const element = ids.get( id );
 		return element !== undefined && ! [ ...roots ].some( ( other ) => other !== id && $( ids.get( other ) as Element ).find( element ).length > 0 );
 	} );
+	// Whether an attribute names a component depends on what the rest of the
+	// page repeats, so an attribute-named wrapper in a header or footer has an
+	// identity on some routes only. Splitting there would give the same chrome
+	// another shape on those routes: in a landmark, only an authored id splits.
 	const sharedParent = ( id: string ): string | undefined => {
+		const inLandmark = $m( mobileIds.get( id )! ).parents( 'header,footer' ).filter( ( _i, node ) => desktopIds.has( identityOf( node ) ?? '' ) ).length > 0;
 		for ( let node = mobileIds.get( id )?.parent; node && isElementNode( node ); node = node.parent ) {
 			const parentId = identityOf( node );
-			if ( parentId && desktopIds.has( parentId ) ) return parentId;
+			if ( parentId && desktopIds.has( parentId ) && ( ! inLandmark || parentId === node.attribs.id || [ 'header', 'footer' ].includes( node.tagName ) ) ) return parentId;
 		}
 		return undefined;
 	};

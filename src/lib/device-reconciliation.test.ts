@@ -251,6 +251,21 @@ describe( 'device component reconciliation', () => {
 		expect( $.html() ).not.toContain( 'class="tablet"' );
 	} );
 
+	it( 'splits a header one device lays out differently at the header, alike on every route', () => {
+		// `data-part` names components only where the rest of the page keeps it unique.
+		const page = ( menu: string, content: string ) => `<body><header id="top"><div class="bar" data-part="bar">${ menu }</div></header><main id="content">${ content }</main></body>`;
+		const headers = [ '<p data-part="hours">Hours</p>', '<p data-part="row">Bread</p><p data-part="row">Cakes</p>' ].map( content => {
+			const result = reconcileDeviceDocuments( {
+				desktop: page( '<div class="row"><a id="menu">Menu</a></div>', content ),
+				tablet: page( '<div class="fold"><a id="menu">Menu</a><div id="drawer">Drawer</div></div>', content ),
+			}, selection, () => 'p{margin:0}' );
+			expect( result.evidence.devices.tablet.outcome ).toBe( 'collapsed-identity-subset' );
+			return cheerio.load( result.body )( 'header' ).toArray().map( node => cheerio.load( node )( 'body' ).html() );
+		} );
+		expect( headers[ 0 ] ).toHaveLength( 2 );
+		expect( headers[ 0 ] ).toEqual( headers[ 1 ] );
+	} );
+
 	it( 'collapses a component one device wraps in a device-only identified layer', () => {
 		const card = '<section id="card"><p id="card-text">Card</p></section>';
 		const result = reconcileDeviceDocuments( { desktop: document( `<div id="transition">${ card }</div>` ), tablet: document( card ) }, selection );

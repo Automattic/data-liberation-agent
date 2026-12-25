@@ -163,6 +163,11 @@ component one tree cannot serve ships once per device and the rest stays shared:
   canvas measured. Invalid entrance evidence still keeps the documents separate;
 - a component whose per-device class sizes a button it directly holds.
 
+Inside a header or footer that every device identifies, a component splits only
+at an authored `id` or at the header or footer itself. Other identifying
+attributes are unique on some routes and not on others, so splitting at them
+would make the same chrome differ from route to route.
+
 A form field whose id is regenerated on each load, with its label in another
 cell, takes the default's id when both forms list the same captioned controls in
 the same places. A wrapper only the default renders stays, without a box on the
