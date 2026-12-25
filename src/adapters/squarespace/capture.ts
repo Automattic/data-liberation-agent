@@ -89,8 +89,10 @@ export const capture: LiberationHooks = {
 			// Images: the loader cover-fits each slide image and video poster into
 			// its clipping fill and centres its focal point. Slides and embed
 			// wrappers keep one aspect ratio at every width, so whether an image
-			// fills its box's width or height is width-independent; the offset is
-			// relative to both boxes.
+			// fills its box's width or height is width-independent. The offset is
+			// stated in `left`/`top` alone, as the loader writes it: the responsive
+			// sweep learns those too, and would otherwise add to a transform. A fill is
+			// sized by its insets alone, so making it a container cannot change its box.
 			const gallery = '.sqs-gallery-design-stacked .slide';
 			const image = `:is(${ gallery } :is(.content-fill,.sqs-video-overlay),.embed-block-wrapper .sqs-video-overlay) > img`;
 			if ( ! document.querySelector( `${ gallery },${ image }` ) ) return;
@@ -101,15 +103,17 @@ export const capture: LiberationHooks = {
 			for ( const img of document.querySelectorAll< HTMLImageElement >( `${ image }[data-image-dimensions]` ) ) {
 				const [ width, height ] = ( img.dataset.imageDimensions ?? '' ).split( 'x' ).map( Number );
 				const box = img.parentElement!.getBoundingClientRect();
-				if ( ! width || ! height || ! box.width || ! box.height ) continue;
+				if ( ! width || ! height || ! box.width || ! box.height || getComputedStyle( img.parentElement! ).position !== 'absolute' ) continue;
 				const [ x = 0.5, y = 0.5 ] = ( img.dataset.imageFocalPoint?.split( ',' ) ?? [] ).map( Number ).filter( Number.isFinite );
 				const wide = width / height > box.width / box.height;
 				const key = `${ wide ? 'height' : 'width' } ${ wide ? x : y } ${ width }x${ height }`;
 				img.setAttribute( fill, key );
-				const offset = `${ ( wide ? x : y ) * -100 }%`;
-				fits.set( key, `aspect-ratio:${ width }/${ height };` + ( wide
-					? `height:100%!important;width:auto!important;top:0!important;left:50%!important;transform:translateX(${ offset })!important`
-					: `width:100%!important;height:auto!important;left:0!important;top:50%!important;transform:translateY(${ offset })!important` ) );
+				img.parentElement!.setAttribute( fill, '' );
+				const size = wide ? `100cqh*${ width }/${ height }` : `100cqw*${ height }/${ width }`;
+				const offset = ( frame: string, focus: number ) => `clamp(${ frame } - ${ size },${ frame }/2 - ${ focus }*${ size },0px)!important`;
+				fits.set( key, `aspect-ratio:${ width }/${ height };transform:none!important;` + ( wide
+					? `height:100%!important;width:auto!important;top:0!important;left:${ offset( '100cqw', x ) }`
+					: `width:100%!important;height:auto!important;left:0!important;top:${ offset( '100cqh', y ) }` ) );
 			}
 			let style = document.querySelector< HTMLStyleElement >( 'style[data-blocks-engine-capture-squarespace-fill-style]' );
 			if ( ! style ) {
@@ -118,6 +122,7 @@ export const capture: LiberationHooks = {
 				( document.body ?? document.head ?? document.documentElement ).append( style );
 			}
 			style.textContent = `${ gallery } > .meta{width:100%!important}${ gallery } > .meta.overflow{height:40%!important}`
+				+ `:is(${ gallery } .content-fill,.sqs-video-overlay)[${ fill }=""]{container-type:size}`
 				+ `${ image }[${ fill }]{position:relative!important;max-width:none!important}`
 				+ [ ...fits ].map( ( [ key, css ] ) => `${ image }[${ fill }="${ key }"]{${ css }}` ).join( '' );
 		} );
@@ -161,6 +166,43 @@ export const capture: LiberationHooks = {
 			}
 			style.textContent = `.content-fill[${ crop }=""]{container-type:size}.content-fill > img[${ crop }]{max-width:none!important}`
 				+ [ ...rules ].map( ( [ key, css ] ) => `.content-fill > img[${ crop }="${ key }"]{${ css }}` ).join( '' );
+		} );
+		await page.evaluate( () => {
+			// The image block's script sizes its text from the text's own width: it
+			// writes that width as a share of the viewport on the parent, whose font
+			// size is a share of the viewport too. The font is therefore a fixed share
+			// of the parent's width, which container units state at every width.
+			const text = 'data-blocks-engine-capture-squarespace-text-size';
+			const property = '--sqs-dynamic-text-size';
+			const sizes = new Set< string >();
+			for ( const element of document.querySelectorAll< HTMLElement >( '.sqs-cdk-dynamic-text' ) ) {
+				const parent = element.parentElement!;
+				const written = parent.style.getPropertyValue( property ).trim();
+				const box = getComputedStyle( parent );
+				const width = parent.clientWidth - parseFloat( box.paddingLeft ) - parseFloat( box.paddingRight );
+				// Only what the script wrote here proves the arithmetic is this text's.
+				if ( ! /^[\d.]+%$/.test( written ) || box.display !== 'block' || ! ( width > 0 )
+					|| Math.abs( element.offsetWidth / innerWidth * 100 - parseFloat( written ) ) > 0.2 ) continue;
+				// A container that took its width from its text would lose it.
+				const before = parent.style.containerType;
+				const drawn = parent.offsetWidth;
+				parent.style.containerType = 'inline-size';
+				const kept = parent.offsetWidth === drawn;
+				parent.style.containerType = before;
+				if ( ! kept ) continue;
+				const share = ( element.offsetWidth / width * parseFloat( box.fontSize ) / innerWidth * 100 ).toFixed( 2 );
+				parent.setAttribute( text, share );
+				sizes.add( share );
+			}
+			if ( ! sizes.size ) return;
+			let style = document.querySelector< HTMLStyleElement >( 'style[data-blocks-engine-capture-squarespace-text-size-style]' );
+			if ( ! style ) {
+				style = document.createElement( 'style' );
+				style.setAttribute( 'data-blocks-engine-capture-squarespace-text-size-style', '' );
+				( document.body ?? document.head ?? document.documentElement ).append( style );
+			}
+			style.textContent = `[${ text }]{container-type:inline-size}`
+				+ [ ...sizes ].map( share => `[${ text }="${ share }"]{${ property }:${ share }cqw!important}` ).join( '' );
 		} );
 		const configs = await page.evaluate( ( marker ) => {
 			const configs: string[] = [];
