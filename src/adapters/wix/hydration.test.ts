@@ -46,6 +46,17 @@ describe( 'Wix hydration', () => {
 		expect( await loadWixPlaceholderImages( page ) ).toBe( 0 );
 	} );
 
+	it( 'shows an image without a source to the runtime', async ( { newPage } ) => {
+		const page = await newPage();
+		const file = 'https://static.wixstatic.com/media/a1b2c3_cover.jpg/v1/fill/w_640,h_426,al_c,q_85,enc_avif,quality_auto/a1b2c3_cover.jpg';
+		await page.route( 'https://static.wixstatic.com/**', ( request ) => request.fulfill( { contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>' } ) );
+		await page.setContent( `<div style="height:4000px"></div><wow-image><img alt="Cover" style="visibility:hidden"></wow-image>
+			<script>new IntersectionObserver(([entry])=>{if(entry.isIntersecting)setTimeout(()=>{entry.target.src=${ JSON.stringify( file ) };entry.target.style.visibility=''},300)}).observe(document.querySelector('img'))</script>` );
+		expect( await loadWixPlaceholderImages( page ) ).toBe( 1 );
+		expect( await page.locator( 'img' ).getAttribute( 'src' ) ).toBe( file );
+		expect( await loadWixPlaceholderImages( page ) ).toBe( 0 );
+	} );
+
 	it( 'stops at the bound on a page that never hydrates', async ( { newPage } ) => {
 		const page = await newPage();
 		await page.setContent( '<nav data-prehydration=""></nav>' );

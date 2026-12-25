@@ -210,17 +210,19 @@ const PLACEHOLDER_IMAGE_TIMEOUT_MS = 2_000;
 const PLACEHOLDER_IMAGES_TIMEOUT_MS = 12_000;
 
 /**
- * Show each image still holding Wix's blurred placeholder to its runtime.
+ * Show each image that still lacks its real file to Wix's runtime: one holding
+ * the blurred placeholder, or one without any source (a post list's covers).
  *
  * The runtime requests the real file once the image is on screen. A fast
- * scroll-through on a busy machine can pass an image before that happens, and
- * the placeholder is a loaded image, so no image wait notices it.
- * @returns How many placeholders were visited.
+ * scroll-through on a busy machine can pass an image before that happens. The
+ * placeholder is a loaded image and an image without a source has nothing to
+ * load, so no image wait notices either.
+ * @returns How many images were visited.
  */
 export async function loadWixPlaceholderImages( page: Page ): Promise< number > {
 	return page.evaluate( async ( { placeholder, imageMs, totalMs } ) => {
 		const pattern = new RegExp( placeholder );
-		const waiting = ( image: HTMLImageElement ) => image.isConnected && pattern.test( image.currentSrc || image.src );
+		const waiting = ( image: HTMLImageElement ) => image.isConnected && ( pattern.test( image.currentSrc || image.src ) || ! ( image.currentSrc || image.src || image.srcset ) );
 		const images = [ ...document.querySelectorAll< HTMLImageElement >( 'wow-image img' ) ].filter( ( image ) => waiting( image ) && image.checkVisibility() );
 		const end = performance.now() + totalMs;
 		for ( const image of images ) {
