@@ -545,6 +545,12 @@ export function identitySubsetMerge(
 	}
 	if ( state.incompatibleEntrance ) return cannotMerge( 'Viewport entrance evidence is invalid or incompatible across device documents' );
 	deviceInlineRestores.forEach( restore => restore() );
+	// A component shipped per device keeps its own copy of everything inside.
+	const shippedPerDevice = ( id: string ) => {
+		const node = mobileIds.get( id );
+		return divergedRoots.has( id ) || ( node !== undefined && indexed.identityChain( node ).some( ancestor => divergedRoots.has( ancestor ) ) );
+	};
+	const unpairedElements = state.unpaired.filter( ids => ! ids.some( shippedPerDevice ) ).length;
 	const divergedComponents = splitDivergedComponents( $d, $m, divergedRoots, desktopIds, mobileIds, deviceKey, identityOf );
 	if ( divergedComponents === undefined ) return cannotMerge( 'Divergent component anchor identity or placement cannot be preserved' );
 	$d( '[class]' ).each( ( _index, node ) => {
@@ -569,6 +575,7 @@ export function identitySubsetMerge(
 		retainedClassTokens,
 		desktopClassAliases,
 		divergedComponents,
+		...( unpairedElements > 0 ? { unpairedElements } : {} ),
 		identityBasis: 'ids',
 	};
 }
@@ -1170,6 +1177,8 @@ interface IdentityProjectionState {
 	projectedElements: number;
 	anonymousMobileOnly: number;
 	hiddenDesktopOnly: number;
+	/** Device elements left without a counterpart: the component walked, then the identities inside. */
+	unpaired: string[][];
 }
 
 type IdentityWalk = ( desktop: cheerio.Cheerio< Element >, mobile: cheerio.Cheerio< Element >, path: string ) => void;
@@ -1217,7 +1226,7 @@ function identityProjection( options: IdentityProjectionOptions ) {
 	}
 	const state: IdentityProjectionState = {
 		divergedRoots, reparented, deviceInlineRestores: [], desktopRules: [], mobileRules: [], learnedPhoneRules: [],
-		incompatibleEntrance: false, projectedElements: 0, anonymousMobileOnly: 0, hiddenDesktopOnly: 0,
+		incompatibleEntrance: false, projectedElements: 0, anonymousMobileOnly: 0, hiddenDesktopOnly: 0, unpaired: [],
 	};
 	const projectPair = identityPairProjector( options, state, ( d, m, path ) => pairChildren( d, m, path ) );
 	const pairChildren = identityChildWalker( options, state, projectPair );
@@ -1674,6 +1683,9 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 			const index = anchor ? desktopAnchors.indexOf( anchor ) : -1;
 			return index >= 0 && ( desktopChildren[ index ] as Element ).tagName === child.tagName ? index : -1;
 		} );
+		const positional = deviceKey
+			? positionalCounterparts( desktopChildren, mobileChildren, ( child, phone ) => anchorOf( phone ? $m : $d, child ) !== undefined )
+			: undefined;
 		for ( const [ position, mobileChild ] of mobileChildren.entries() ) {
 			const mobileAnchor = anchorOf( $m, mobileChild );
 			const bound = anchoredAt.slice( position + 1 ).find( ( index ) => index >= cursor ) ?? desktopChildren.length;
@@ -1685,7 +1697,7 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 				const candidate = desktopChildren[ index ] as Element;
 				if ( desktopAnchors[ index ] && mobileAnchor !== desktopAnchors[ index ] ) continue;
 				if ( candidate.tagName !== mobileChild.tagName ) continue;
-				if ( ( $d( candidate ).attr( 'class' ) ?? '' ) !== mobileClass && ( deviceKey || desktopChildren.length !== mobileChildren.length ) )
+				if ( ( $d( candidate ).attr( 'class' ) ?? '' ) !== mobileClass && ( positional ? positional.get( mobileChild ) !== candidate : desktopChildren.length !== mobileChildren.length ) )
 					continue;
 				match = index;
 			}
@@ -1702,6 +1714,22 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 			}
 			if ( identityOf( desktopChild ) ) continue;
 			projectPair( $d( desktopChild ), $m( mobileChild ), `${ path }/${ match }` );
+		}
+		// What stays unpaired here ships as the default renders it. A sibling
+		// that only moved loses nothing, nor does a bare wrapper around
+		// identified components, which pair by themselves.
+		if ( deviceKey ) {
+			const rendering = ( node: Element ): string => identityOf( node ) ?? `[${ JSON.stringify( [ node.tagName, node.attribs.class ?? '', node.attribs.style ?? '', referenceOf( node ) ] ) }${
+				childNodes( node ).map( child => child.type === 'text' ? JSON.stringify( child.data.trim() ) : isElementNode( child ) && ! UNRENDERED_TAGS.has( child.tagName ) ? rendering( child ) : '' ).join( '' ) }]`;
+			const carries = ( node: Element ): boolean => ! identityOf( node ) && ! UNRENDERED_TAGS.has( node.tagName ) && ( ! [ 'div', 'span' ].includes( node.tagName ) || Boolean( node.attribs.class || node.attribs.style ) ||
+				childNodes( node ).some( child => child.type === 'text' ? child.data.trim() !== '' : isElementNode( child ) && carries( child ) ) );
+			const matched = new Set( pairedDesktop.values() );
+			const unpaired = mobileChildren.filter( child => ! pairedDesktop.has( child ) && ! settled.has( child ) && carries( child ) && ! $m( child ).hasClass( RESPONSIVE_MOBILE_ONLY_CLASS ) );
+			const moved = new Set( unpaired.length ? desktopChildren.filter( child => ! matched.has( child ) ).map( rendering ) : [] );
+			for ( const child of unpaired ) {
+				if ( moved.has( rendering( child ) ) ) continue;
+				state.unpaired.push( [ path.split( '/' )[ 0 ] as string, ...$m( child ).find( '*' ).toArray().flatMap( node => identityOf( node ) ?? [] ) ] );
+			}
 		}
 		// An id-less sibling only one capture rendered (a phone menu toggle in
 		// place of the desktop link row) belongs to that side alone: it holds no
@@ -1725,6 +1753,32 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 			state.anonymousMobileOnly++;
 		} );
 	};
+}
+
+/**
+ * Device siblings that differ in class but are one element by position. Every
+ * device document pairs with the default without a width switch, so a wrong
+ * pairing would put one element's classes on another or ship its component
+ * twice. Position decides only when both captures render the same sequence of
+ * tags, no class list moved between the differing positions, and the two
+ * elements share a class token or the same element outline. Children placed as
+ * device-only islands, and the default children they replace, hold no position.
+ */
+function positionalCounterparts( desktopChildren: readonly Element[], mobileChildren: readonly Element[], anchored: ( child: Element, phone: boolean ) => boolean ): Map< Element, Element > {
+	const counterparts = new Map< Element, Element >();
+	const tokens = ( node: Element ) => ( node.attribs.class ?? '' ).split( /\s+/ ).filter( Boolean );
+	const key = ( node: Element ) => `${ node.tagName } ${ node.attribs.class ?? '' }`;
+	const desktop = desktopChildren.filter( child => ! tokens( child ).includes( RESPONSIVE_DESKTOP_ONLY_CLASS ) );
+	const mobile = mobileChildren.filter( child => ! tokens( child ).includes( RESPONSIVE_MOBILE_ONLY_CLASS ) );
+	if ( desktop.length !== mobile.length || desktop.some( ( child, index ) => child.tagName !== mobile[ index ]!.tagName ) ) return counterparts;
+	const differing = desktop.map( ( child, index ) => [ child, mobile[ index ]! ] as const ).filter( ( [ d, m ] ) => key( d ) !== key( m ) );
+	const desktopKeys = new Set( differing.map( ( [ d ] ) => key( d ) ) ), mobileKeys = new Set( differing.map( ( [ , m ] ) => key( m ) ) );
+	const outline = ( node: Element ): string => `${ node.tagName }(${ childNodes( node ).filter( isElementNode ).filter( child => ! UNRENDERED_TAGS.has( child.tagName ) ).map( outline ).join() })`;
+	for ( const [ d, m ] of differing ) {
+		if ( mobileKeys.has( key( d ) ) || desktopKeys.has( key( m ) ) || anchored( d, false ) || anchored( m, true ) ) continue;
+		if ( tokens( d ).some( token => tokens( m ).includes( token ) ) || outline( d ) === outline( m ) ) counterparts.set( m, d );
+	}
+	return counterparts;
 }
 
 interface EquivalentInlineProjection {

@@ -19,7 +19,7 @@ const SOURCE_SELECTOR = 'data-blocks-engine-capture-source-selector';
 export interface DeviceReconciliationEvidence {
 	outcome: 'collapsed-identity-subset' | 'dual-structural';
 	reason: string;
-	devices: Record<string, { outcome: 'collapsed-identity-subset' | 'dual-structural'; reason?: string; matchedNodes?: number; desktopOnlyElements?: number; mobileOnlyElements?: number; projectedElements?: number; divergedComponents?: number }>;
+	devices: Record<string, { outcome: 'collapsed-identity-subset' | 'dual-structural'; reason?: string; matchedNodes?: number; desktopOnlyElements?: number; mobileOnlyElements?: number; projectedElements?: number; divergedComponents?: number; unpairedElements?: number }>;
 }
 
 const ANCHOR_MARKER = '[data-blocks-engine-capture-anchor-target][data-blocks-engine-capture-anchor-source-id]';
@@ -129,7 +129,7 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 			for ( const cell of cells ) copy.append( cell );
 		}
 		reconciled.add( key );
-		devices[ key ] = { outcome: 'collapsed-identity-subset', matchedNodes: pair.matchedNodes, desktopOnlyElements: pair.desktopOnlyElements, mobileOnlyElements: pair.mobileOnlyElements, projectedElements: pair.projectedElements, divergedComponents: pair.divergedComponents };
+		devices[ key ] = { outcome: 'collapsed-identity-subset', matchedNodes: pair.matchedNodes, desktopOnlyElements: pair.desktopOnlyElements, mobileOnlyElements: pair.mobileOnlyElements, projectedElements: pair.projectedElements, divergedComponents: pair.divergedComponents, ...( pair.unpairedElements ? { unpairedElements: pair.unpairedElements } : {} ) };
 		// Variant clones inherit source markers; only their default-side copies
 		// may update the shared tree. New islands are inserted at their pair's
 		// actual parent and order, including re-parented components.
