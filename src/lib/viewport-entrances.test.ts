@@ -50,6 +50,16 @@ describe( 'source-observed viewport transition entrances', () => {
 		expect( withViewportEntrances( `<div data-blocks-engine-capture-viewport-entrance='${ nonRepeating }'></div>` ) ).toContain( 'Invalid viewport entrance evidence' );
 	});
 
+	it( 'keeps an inline transition longhand on a replayed entrance', async ( { newPage } ) => {
+		// Cards that enter one after another often differ only in this inline delay.
+		const state = JSON.stringify( { attributes: { class: { before: 'card', after: 'card in' } }, rootMargin: '0px', threshold: [ 0 ], repeat: false } );
+		const page = await newPage();
+		await page.setContent( withViewportEntrances( `<!doctype html><html><head><style>.card{opacity:0;transition:opacity 1s}.card.in{opacity:1}</style></head><body>
+			<p class="card in" style="transition-delay: 320ms" data-blocks-engine-capture-viewport-entrance='${ state }'>Fourth card</p></body></html>` ) );
+		await expect.poll( () => page.locator( 'p' ).getAttribute( 'class' ) ).toBe( 'card in' );
+		expect( await page.locator( 'p' ).evaluate( element => getComputedStyle( element ).transitionDelay ) ).toBe( '0.32s' );
+	} );
+
 	for ( const { repeat, scroll, belowOnly = false } of [ { repeat: false, scroll: false }, { repeat: true, scroll: false }, { repeat: true, scroll: true }, { repeat: true, scroll: true, belowOnly: true } ] ) it.skipIf( process.env.SKIP_BROWSER_TESTS )(
 		`captures and exports real timed viewport transitions (${ scroll ? belowOnly ? 'below-only scroll listener' : 'scroll listener' : 'IO' }, ${ repeat ? 'repeating' : 'one-shot' })`, async ({ newPage }) => {
 		const directory = mkdtempSync( join( tmpdir(), 'liberation-viewport-entrances-' ) );

@@ -367,7 +367,7 @@ export function observeMotionHold(): void {
 			const movers = list instanceof HTMLElement && OFFSET.test( list.style.transform ) ? [ list ]
 				: slides.every( slide => OFFSET.test( slide.style.transform ) && slide.style.transform === slides[ 0 ].style.transform ) ? slides : [];
 			if ( ! movers.length ) continue;
-			const saved = movers.map( mover => ( { transform: mover.style.transform, transition: mover.style.getPropertyValue( 'transition' ), priority: mover.style.getPropertyPriority( 'transition' ) } ) );
+			const saved = movers.map( mover => ( { transform: mover.style.transform, inline: mover.getAttribute( 'style' )! } ) );
 			// Without transitions, a slide still moving is measured where it is going.
 			for ( const mover of movers ) mover.style.setProperty( 'transition', 'none', 'important' );
 			const place = slides[ at ].getBoundingClientRect().left;
@@ -378,8 +378,9 @@ export function observeMotionHold(): void {
 			// Lay out at the final offset before transitions return, so nothing animates.
 			list.getBoundingClientRect();
 			movers.forEach( ( mover, index ) => {
-				mover.style.removeProperty( 'transition' );
-				if ( saved[ index ].transition ) mover.style.setProperty( 'transition', saved[ index ].transition, saved[ index ].priority );
+				const { transform } = mover.style;
+				mover.setAttribute( 'style', saved[ index ].inline );
+				mover.style.transform = transform;
 			} );
 			if ( ! rests ) continue;
 			rotateState( slides, at );

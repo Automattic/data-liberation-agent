@@ -680,15 +680,16 @@ function replayViewportEntrances(): void {
 			if ( reduced.matches || ! window.IntersectionObserver || offDevice ) { apply( 'after' ); continue; }
 			apply( 'before' );
 			const inline = ( element as HTMLElement ).style;
-			const transition = inline.getPropertyValue( 'transition' );
-			const priority = inline.getPropertyPriority( 'transition' );
+			// The shorthand reads empty when only a longhand is inline, and removing it
+			// clears them all: a staggered card keeps its `transition-delay` this way.
+			const authored = element.getAttribute( 'style' );
 			if ( ! state.cssAnimations ) inline.setProperty( 'transition', 'none', 'important' );
 			// Establish the pending pose before the observer can switch it; this creates
 			// real CSS transitions even for entrances already in the initial viewport.
 			getComputedStyle( element ).opacity;
 			if ( ! state.cssAnimations ) {
-				if ( transition ) inline.setProperty( 'transition', transition, priority );
-				else inline.removeProperty( 'transition' );
+				if ( authored === null ) element.removeAttribute( 'style' );
+				else element.setAttribute( 'style', authored );
 			}
 			let running = false, complete = false;
 			// A lost lifecycle settles on the after pose: the before pose is a
