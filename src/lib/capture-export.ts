@@ -15,6 +15,7 @@ import { safeCapturedPageHtml } from './captured-page-html.js';
 import { captureCanonicalHost, capturedDocumentReferences, collectCapturedRoutes, collectMediaCandidates, collectRouteLinks, coversNamedRendition, mediaFamily, type CollectedRoute, type FailedRouteCollection, type RouteCollectionContext, type ScreenshotManifest } from './capture-export-collection.js';
 import { deferredMediaReferences, linkDeferredMedia, recordMediaLedger } from './media-queue.js';
 import { withParsedDocuments } from './parsed-documents.js';
+import { respellCapturedUrls } from './captured-url-spelling.js';
 import { resolveFallbackSources } from './fallback-sources.js';
 import { readAssets } from './image-assets.js';
 import { type DocumentSelection } from './document-selection.js';
@@ -42,7 +43,7 @@ import {
 } from './screenshot/resource-capture.js';
 import { galleryFrameMediaUrls } from './screenshot/gallery-capture.js';
 import { materializePortableMedia } from './portable-media.js';
-import { omitDegenerateReplacements, preparePortableReplacements, preparePortableUrlResolver } from './portable-references.js';
+import { omitDegenerateReplacements, preparePortableReplacements, preparePortableUrlResolver, rewriteAroundText } from './portable-references.js';
 import { pathWithin, portableAssetUrl } from './portable-assets.js';
 import { materializePortableResources } from './portable-resources.js';
 import { projectWidthGatedFontFaces } from './width-gated-font-faces.js';
@@ -454,6 +455,17 @@ function buildExportCapture(
 	}
 	if ( ! httpInput ) routeCaptureDiagnostics.push( ...writeSemanticEvidence( stageDir, semanticEvidencePages( outputDir, retainedEntries, routePathOf ) ) );
 	const mediaStubs = MediaStubStore.load( outputDir );
+	const deferredMedia = deferredMediaReferences( outputDir );
+	// Every lookup below compares spellings, so a page first names each captured URL as capture stored it.
+	const respell = respellCapturedUrls( new Set( [
+		...mediaStubs.list().flatMap( ( [ url, stub ] ) => stub.status === 'success' ? [ url ] : [] ),
+		...Object.entries( resourceManifest.resources ).flatMap( ( [ url, { contentType } ] ) => /^text\/html(?:;|$)/i.test( contentType ) ? [] : [ url ] ),
+	] ), deferredMedia.keys() );
+	for ( const entry of retainedEntries ) {
+		const html = readFileSync( entry.htmlPath, 'utf8' );
+		const respelled = rewriteAroundText( html, markup => respell( markup, entry.url ) );
+		if ( respelled !== html ) writeFileSync( entry.htmlPath, respelled );
+	}
 	const assetReferenceLocations = collectAssetEvidenceReferences(
 		retainedEntries,
 		routePathOf,
@@ -496,7 +508,6 @@ function buildExportCapture(
 	const mediaAssetPaths = mediaStage.assets.map( asset => asset.path );
 	const { portableUrlByFamily, assetPathsByHash, assetHashesByPath, assets, unresolvedMedia, retainedSourceUrls, portableMedia } = mediaStage;
 
-	const deferredMedia = deferredMediaReferences( outputDir );
 	const outsizedStandIns = new Map< string, boolean >();
 	// A family fallback smaller than the queued file would be drawn scaled up, so
 	// the queued reference keeps its own file. A URL capture fetched is no fallback.
@@ -524,6 +535,7 @@ function buildExportCapture(
 		projectEmbeddedHtml: ( html ) => safeCapturedPageHtml( html ).html,
 		deferredMedia,
 		queuedOutsizes,
+		respell,
 	} );
 	for ( const { url, bytes } of resourceStage.oversizedResources ) routeCaptureDiagnostics.push( assetExceedsFileLimit( url, bytes, maxFileBytes ) );
 	// Every asset the budget dropped is reported, including one no retained page reaches any more.
@@ -556,7 +568,7 @@ function buildExportCapture(
 	const portableMediaReplacements = omitDegenerateReplacements( mediaReplacements, rejectedReplacementKeys );
 
 	const { routes, sourceRouteLinks, portableServedPaths, unresolvedAnchors, boundaryRoutes, capturedRouteKeys, absentRoutes, absentRouteKeys, omittedRouteKeys, resourceInputKeys, verifiedRouteObservations } = collectRouteLinks( { retainedEntries, routePathOf, structuredContent: options.structuredContent, sourceUrl: options.sourceUrl, routeScope: options.routeScope, canonicalRouteAliases, mediaReplacements, resourceReplacements, downloadedMedia: mediaStubs.list().flatMap( ( [ url, stub ] ) => stub.status === 'success' ? [ url ] : [] ), stylesheetServedPaths: stylesheetStage.servedPaths, entries: capture.entries, routeCaptureDiagnostics, outputDir, discoveryDiagnostics: options.discoveryDiagnostics, unresolvedDependencies, preCaptureAliases: options.canonicalAliases } );
-	const rendered = renderRoutePages( { retainedEntries, capturedEntries, websiteDir, resourceReplacements, portableUrlByFamily, queuedOutsizes, mixedSrcsetReferences, portableMediaReplacements, replaceResources, replaceMedia, mediaMetadataPathsBySource: mediaStage.metadataPathsBySource, portablePathsBySource, routePathOf, capturedRouteKeys, absentRouteKeys, omittedRouteKeys, resourceInputKeys, routeScope: options.routeScope, boundaryRoutes, verifiedRouteObservations, sourceRouteLinks, portableServedPaths } );
+	const rendered = renderRoutePages( { retainedEntries, capturedEntries, respell, websiteDir, resourceReplacements, portableUrlByFamily, queuedOutsizes, mixedSrcsetReferences, portableMediaReplacements, replaceResources, replaceMedia, mediaMetadataPathsBySource: mediaStage.metadataPathsBySource, portablePathsBySource, routePathOf, capturedRouteKeys, absentRouteKeys, omittedRouteKeys, resourceInputKeys, routeScope: options.routeScope, boundaryRoutes, verifiedRouteObservations, sourceRouteLinks, portableServedPaths } );
 	unresolvedAnchors.push( ...rendered.unresolvedAnchors );
 	routeCaptureDiagnostics.push( ...rendered.diagnostics );
 	// Variant face sets stay selectable by width once a consumer drops the import gate.

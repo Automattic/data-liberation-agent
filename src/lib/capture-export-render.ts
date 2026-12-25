@@ -1,3 +1,4 @@
+import type { RespellCapturedUrls } from './captured-url-spelling.js';
 import { type CaptureEntry, type CapturedRoutes, type MediaCandidates, type RouteLinks, mediaFamily, mediaDimension } from './capture-export-collection.js';
 import type { RouteDiagnostic } from './capture-export-routes.js';
 import type { CatalogBrand, CatalogCategory, StructuredContentSource, StructuredContentEntry } from '../platform/types.js';
@@ -648,10 +649,10 @@ function uncapturedRouteAnchors(
 }
 
 export interface RenderedRoutes { unresolvedAnchors: RouteLinks['unresolvedAnchors']; diagnostics: RouteDiagnostic[]; responsiveIdentities: { ids: Map<string, string | string[]>; namedAliases: boolean; svgIds: Set<string> } }
-export function renderRoutePages( { retainedEntries, capturedEntries, websiteDir, resourceReplacements, portableUrlByFamily, queuedOutsizes, mixedSrcsetReferences, portableMediaReplacements, replaceResources, replaceMedia, mediaMetadataPathsBySource, portablePathsBySource, routePathOf, capturedRouteKeys, absentRouteKeys, omittedRouteKeys, resourceInputKeys, routeScope, boundaryRoutes, verifiedRouteObservations, sourceRouteLinks, portableServedPaths }: {
+export function renderRoutePages( { retainedEntries, capturedEntries, respell, websiteDir, resourceReplacements, portableUrlByFamily, queuedOutsizes, mixedSrcsetReferences, portableMediaReplacements, replaceResources, replaceMedia, mediaMetadataPathsBySource, portablePathsBySource, routePathOf, capturedRouteKeys, absentRouteKeys, omittedRouteKeys, resourceInputKeys, routeScope, boundaryRoutes, verifiedRouteObservations, sourceRouteLinks, portableServedPaths }: {
  retainedEntries: CaptureEntry[];
  /** Every collected route, including aliases that ship no page but do ship interaction evidence. */
- capturedEntries: CaptureEntry[]; websiteDir: string; resourceReplacements: Map<string, string>; portableUrlByFamily: Map<string, string>; queuedOutsizes: QueuedOutsizes; mixedSrcsetReferences: MediaCandidates['mixedSrcsetReferences']; portableMediaReplacements: Map<string, string>;
+ capturedEntries: CaptureEntry[]; respell: RespellCapturedUrls; websiteDir: string; resourceReplacements: Map<string, string>; portableUrlByFamily: Map<string, string>; queuedOutsizes: QueuedOutsizes; mixedSrcsetReferences: MediaCandidates['mixedSrcsetReferences']; portableMediaReplacements: Map<string, string>;
  replaceResources: ReturnType<typeof preparePortableReplacements>; replaceMedia: ReturnType<typeof preparePortableReplacements>; mediaMetadataPathsBySource: Map<string, string>; portablePathsBySource: Map<string, string>; routePathOf: (url: string) => string;
  capturedRouteKeys: Set<string>; absentRouteKeys: Set<string>; omittedRouteKeys: Set<string>; resourceInputKeys: Set<string>; routeScope?: SiteRouteScope; boundaryRoutes: Set<string>; verifiedRouteObservations: RouteLinks['verifiedRouteObservations']; sourceRouteLinks: Map<string, string>; portableServedPaths: Set<string>;
 } ): RenderedRoutes {
@@ -733,7 +734,7 @@ export function renderRoutePages( { retainedEntries, capturedEntries, websiteDir
 	);
 	const localizeInteractionMedia = ( text: string, documentUrl: string ): string =>
 		localizeFamilyMediaUrls(
-			withoutCaptureBookkeeping( replaceResources( replaceMedia( text, documentUrl ), documentUrl ) ),
+			withoutCaptureBookkeeping( replaceResources( replaceMedia( respell( text, documentUrl ), documentUrl ), documentUrl ) ),
 			portableUrlByFamily,
 			queuedOutsizes
 		);

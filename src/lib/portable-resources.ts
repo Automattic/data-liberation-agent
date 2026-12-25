@@ -19,6 +19,7 @@ import * as cheerio from 'cheerio';
 import { isInlineUrl } from './self-contain.js';
 import type { CapturedResourceManifest } from './screenshot/resource-capture.js';
 import { fileHash, materializableInlineImage, pathWithin, portableResourcePath, portableAssetUrl, uniqueAssetPath, TRANSPARENT_IMAGE_DATA_URL } from './portable-assets.js';
+import type { RespellCapturedUrls } from './captured-url-spelling.js';
 import { DEFAULT_MAX_FILE_BYTES } from './export-file-limit.js';
 import { dependencyReferences, isExcludedRendition, preparePortableReplacements, replaceDanglingCssUrls, removeDanglingMediaSources, removeDanglingResourceReference, rewriteInlineCssImages, rewriteInlineHtmlImages, stripExcludedRenditionReferences, type DanglingMediaSource, type PortableDependency } from './portable-references.js';
 import { imageContentType } from './image-assets.js';
@@ -96,6 +97,8 @@ export interface PortableResourceOptions {
 	deferredMedia?: ReadonlyMap< string, string >;
 	/** Whether a queued URL's own file is larger than the family member at this portable URL. */
 	queuedOutsizes?: ( url: string, standIn: string ) => boolean;
+	/** Names captured URLs in a stylesheet as capture stored them; pages already do. */
+	respell?: RespellCapturedUrls;
 }
 
 export interface PortableResourceResult {
@@ -313,6 +316,7 @@ export function materializePortableResources( options: PortableResourceOptions )
 				} catch { /* Preserve invalid optional metadata for diagnostics. */ }
 			}
 			if ( isStylesheet ) {
+				content = options.respell?.( content, dependency.url ) ?? content;
 				if ( options.excludedRenditions?.size )
 					content = stripImageSetCandidates( content, isExcludedRendition( options.excludedRenditions, dependency.url ) );
 				// A stylesheet's references are relative to the stylesheet itself:
