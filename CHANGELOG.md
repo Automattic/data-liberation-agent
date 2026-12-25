@@ -15,6 +15,13 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.58.29] - 2026-12-25
+
+### Fixed
+- wait for an embedded widget that says it is still loading
+- keep inline transition delays on replayed entrances
+- load a photo Wix has not given a source yet
+
 ## [0.58.28] - 2026-12-25
 
 ### Fixed
