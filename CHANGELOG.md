@@ -15,6 +15,18 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.60.0] - 2026-12-25
+
+### Added
+- record where script placed a dropdown against its trigger
+
+### Fixed
+- keep the element a device renders in place of a default one
+- rest a replayed sideways menu where the source page was observed
+- keep each device's own grid spacer when documents are merged
+- reserve one rendition per referenced crop before budget upgrades
+- do not read a declared product's purchase panel as a second product
+
 ## [0.59.4] - 2026-12-25
 
 ### Fixed
