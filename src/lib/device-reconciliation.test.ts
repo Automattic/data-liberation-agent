@@ -262,13 +262,30 @@ describe( 'device component reconciliation', () => {
 
 	it.each( [
 		[ 'one wrapper', '<div class="card"><h2 class="title">Plans</h2></div>', '<div class="card card--compact"><h2 class="title title--compact">Plans</h2></div>', [ 'card card--compact', 'title title--compact' ], undefined ],
-		// Position would put the notice's classes on the card.
-		[ 'classes that trade places', '<div class="card">Plans</div><div class="notice">Terms</div>', '<div class="notice">Terms</div><div class="card" style="padding:1em">Plans</div>', [], 1 ],
+		// Which default element each of two stands in for is a guess.
+		[ 'two elements without a counterpart', '<div class="card">Plans</div><div class="notice">Terms</div>', '<div class="list">Plans</div><p class="note">Terms</p>', [], 2 ],
 	] as const )( 'pairs id-less elements that differ in class by position, or reports them: %s', ( _name, desktop, tablet, projected, unpairedElements ) => {
 		const result = reconcileDeviceDocuments( { desktop: document( desktop ), tablet: document( tablet ) }, selection, () => '.card--compact{padding:1em}' );
 		const classes = cheerio.load( result.body )( '[data-blocks-engine-capture-device-class]' ).toArray().map( node => JSON.parse( node.attribs[ 'data-blocks-engine-capture-device-class' ]! ).tablet );
 		expect( classes ).toEqual( projected );
 		expect( result.evidence.devices.tablet.unpairedElements ).toBe( unpairedElements );
+	} );
+
+	it.each( [
+		[ 'a gallery laid out by another component', '<div><div class="slider"><img src="a.jpg"></div></div><p>After</p>', '<div class="column"><button>Play</button><img src="a.jpg"></div><p>After</p>' ],
+		// Position would put the notice's classes on the card.
+		[ 'classes that trade places', '<div class="card">Plans</div><div class="notice">Terms</div>', '<div class="notice">Terms</div><div class="card" style="padding:1em">Plans</div>' ],
+	] )( 'keeps the element each device renders in place of the other: %s', ( _name, desktop, tablet ) => {
+		const page = ( content: string ) => document( `<section id="work">${ content }</section>` );
+		const result = reconcileDeviceDocuments( { desktop: page( desktop ), tablet: page( tablet ) }, selection, () => '' );
+		expect( result.evidence.devices.tablet ).toMatchObject( { outcome: 'collapsed-identity-subset' } );
+		expect( result.evidence.devices.tablet.unpairedElements ).toBeUndefined();
+		for ( const [ device, source ] of [ [ 'desktop', desktop ], [ 'tablet', tablet ] ] ) {
+			const $ = cheerio.load( result.body );
+			$( `[data-blocks-engine-capture-device-hide~="${ device }"],[data-blocks-engine-capture-device-only]:not([data-blocks-engine-capture-device-only="${ device }"])` ).remove();
+			$( '*' ).removeAttr( 'data-blocks-engine-capture-device-hide' ).removeAttr( 'data-blocks-engine-capture-device-only' );
+			expect( $( '#work' ).html() ).toBe( source );
+		}
 	} );
 
 	it( 'keeps each device\'s anchor landing as its own copy of the fragment target', () => {

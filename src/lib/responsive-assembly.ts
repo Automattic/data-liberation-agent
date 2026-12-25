@@ -550,7 +550,9 @@ export function identitySubsetMerge(
 		const node = mobileIds.get( id );
 		return divergedRoots.has( id ) || ( node !== undefined && indexed.identityChain( node ).some( ancestor => divergedRoots.has( ancestor ) ) );
 	};
-	const unpairedElements = state.unpaired.filter( ids => ! ids.some( shippedPerDevice ) ).length;
+	const unpaired = state.unpaired.filter( ( { ids } ) => ! ids.some( shippedPerDevice ) );
+	unpaired.forEach( ( { place } ) => place?.() );
+	const unpairedElements = unpaired.filter( ( { place } ) => ! place ).length;
 	const divergedComponents = splitDivergedComponents( $d, $m, divergedRoots, desktopIds, mobileIds, deviceKey, identityOf );
 	if ( divergedComponents === undefined ) return cannotMerge( 'Divergent component anchor identity or placement cannot be preserved' );
 	$d( '[class]' ).each( ( _index, node ) => {
@@ -1177,8 +1179,8 @@ interface IdentityProjectionState {
 	projectedElements: number;
 	anonymousMobileOnly: number;
 	hiddenDesktopOnly: number;
-	/** Device elements left without a counterpart: the component walked, then the identities inside. */
-	unpaired: string[][];
+	/** Device elements left without a counterpart: the component walked, then the identities inside, and how to ship the element where that is known. */
+	unpaired: { ids: string[]; place?: () => void }[];
 }
 
 type IdentityWalk = ( desktop: cheerio.Cheerio< Element >, mobile: cheerio.Cheerio< Element >, path: string ) => void;
@@ -1745,11 +1747,26 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 				childNodes( node ).some( child => child.type === 'text' ? child.data.trim() !== '' : isElementNode( child ) && carries( child ) ) );
 			const matched = new Set( pairedDesktop.values() );
 			const unpaired = mobileChildren.filter( child => ! pairedDesktop.has( child ) && ! settled.has( child ) && carries( child ) && ! $m( child ).hasClass( RESPONSIVE_MOBILE_ONLY_CLASS ) );
-			const moved = new Set( unpaired.length ? desktopChildren.filter( child => ! matched.has( child ) ).map( rendering ) : [] );
-			for ( const child of unpaired ) {
-				if ( moved.has( rendering( child ) ) ) continue;
-				state.unpaired.push( [ path.split( '/' )[ 0 ] as string, ...$m( child ).find( '*' ).toArray().flatMap( node => identityOf( node ) ?? [] ) ] );
-			}
+			const left = unpaired.length ? desktopChildren.filter( child => ! matched.has( child ) ) : [];
+			const moved = new Set( left.map( rendering ) );
+			const lost = unpaired.filter( child => ! moved.has( rendering( child ) ) );
+			// The device renders its own element in place of one default element
+			// (a gallery laid out by another component): each device keeps its own.
+			// Identified components inside either would need ids of their own.
+			const plain = ( child: Element, $: cheerio.CheerioAPI ) => ! [ child, ...$( child ).find( '*' ).toArray() ].some( node => identityOf( node ) );
+			const [ own ] = lost, [ replaced ] = left;
+			const place = lost.length === 1 && unpaired.length === 1 && left.length === 1 && plain( own!, $m ) && plain( replaced!, $d ) ? () => {
+				$d( replaced! ).addClass( RESPONSIVE_DESKTOP_ONLY_CLASS );
+				const island = $m.html( $m( own! ).clone().addClass( RESPONSIVE_MOBILE_ONLY_CLASS ) ) ?? '';
+				const next = mobileChildren.slice( mobileChildren.indexOf( own! ) + 1 ).map( sibling => pairedDesktop.get( sibling ) ).find( Boolean );
+				if ( next ) $d( next ).before( island );
+				else d.append( island );
+				state.hiddenDesktopOnly++;
+				state.anonymousMobileOnly++;
+			} : undefined;
+			for ( const child of lost ) state.unpaired.push( {
+				ids: [ path.split( '/' )[ 0 ] as string, ...$m( child ).find( '*' ).toArray().flatMap( node => identityOf( node ) ?? [] ) ], place,
+			} );
 		}
 		// An id-less sibling only one capture rendered (a phone menu toggle in
 		// place of the desktop link row) belongs to that side alone: it holds no
