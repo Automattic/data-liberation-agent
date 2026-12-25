@@ -131,7 +131,7 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 				if ( element.shadowRoot ) roots.push( element.shadowRoot );
 				for ( const [ pseudo, name ] of Object.entries( ended ) ) {
 					const style = getComputedStyle( element, pseudo || null );
-					if ( ! style.animationName || style.animationName === 'none' || style.animationIterationCount.includes( 'infinite' ) || /[^auto,\s]/.test( style.getPropertyValue( 'animation-timeline' ) ) ) continue;
+					if ( ! style.animationName || style.animationName === 'none' || style.animationIterationCount.includes( 'infinite' ) || ( style.getPropertyValue( 'animation-timeline' ) || 'auto' ).split( ',' ).some( timeline => timeline.trim() !== 'auto' ) ) continue;
 					// An animation that ended without a fill is no longer listed at all.
 					const active = element.getAnimations( { subtree: true } ).some( animation => animation instanceof CSSAnimation && animation.playState !== 'finished' &&
 						( animation.effect as KeyframeEffect ).target === element && ( ( animation.effect as KeyframeEffect ).pseudoElement ?? '' ) === pseudo );
