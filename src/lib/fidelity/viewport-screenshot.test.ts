@@ -163,6 +163,15 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			duration: getComputedStyle( document.querySelector( 'header' )! ).transitionDuration, sheets: document.adoptedStyleSheets.length } ) ) )
 			.toEqual( { height: 60, duration: '10s', sheets: 0 } );
 	}, 30_000 );
+	it( 'keeps an ended entrance animation at its end while the full-page frame crosses a width query', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		await page.setContent( `<style>body{margin:0}main{height:4000px}@keyframes in{0%,72%{opacity:0}}
+			header,div::before{display:block;content:"";height:60px;background:rgb(200,40,90);animation:in .2s}@media (max-width:991px){header,div{display:none}}</style><header></header><div></div><main></main>` );
+		await page.waitForTimeout( 500 );
+		const raster = PNG.sync.read( await captureFullPageScreenshot( page ) );
+		for ( const y of [ 30, 90 ] ) expect( [ ...raster.data.subarray( y * 1440 * 4, y * 1440 * 4 + 3 ) ] ).toEqual( [ 200, 40, 90 ] );
+		expect( await page.evaluate( () => [ getComputedStyle( document.querySelector( 'header' )! ).animationDelay, document.querySelector( 'header' )!.attributes.length ] ) ).toEqual( [ '0s', 0 ] );
+	}, 30_000 );
 	it( 'keeps the declared desktop screen in the full-page frame and after it', async ({ newContext }) => {
 		const page = await ( await newContext( { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 } ) ).newPage();
 		await page.setContent( '<style>body{margin:0;height:3000px;background:rgb(20,90,40)}@media(max-device-height:768px){body{background:rgb(200,40,90)}}</style>' );

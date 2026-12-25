@@ -103,6 +103,11 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 	// starts every transition the flipped rules declare: the raster would catch
 	// a header partway between its two sizes. Hold transitions off for this frame.
 	//
+	// It can also hide an element and show it again (a phone copy beside a desktop
+	// copy), which starts its CSS animations over: a header that faded in at load
+	// would be caught invisible. An animation that has already ended is held at
+	// its end by a delay in the past; one still running is left to the page.
+	//
 	// It also begins with a page of 1x1px. A carousel whose slides are sized by
 	// the page then has next to nothing to scroll, and Chromium moves it back to
 	// its start and leaves it there. At that size only, keep the content of every
@@ -110,7 +115,9 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 	const held = await page.evaluateHandle( () => {
 		const sheet = new CSSStyleSheet();
 		const mark = 'data-lib-raster-scrolled';
+		const ended = { '': 'data-lib-raster-ended', '::before': 'data-lib-raster-ended-before', '::after': 'data-lib-raster-ended-after' };
 		sheet.replaceSync( `*,*::before,*::after,*::backdrop{transition:none!important}
+			${ Object.entries( ended ).map( ( [ pseudo, name ] ) => `[${ name }]${ pseudo }{animation-delay:-1e6s!important}` ).join( '' ) }
 			[${ mark }]{scroll-snap-type:none!important;overflow-anchor:none!important}
 			@media (max-width:1px){
 				[${ mark }] *{min-width:100000px!important;min-height:100000px!important}
@@ -118,15 +125,25 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 			}` );
 		const roots: ( Document | ShadowRoot )[] = [ document ];
 		const scrolled: Element[] = [];
+		const finished: { element: Element; name: string }[] = [];
 		for ( const root of roots ) {
 			for ( const element of root.querySelectorAll( '*' ) ) {
 				if ( element.shadowRoot ) roots.push( element.shadowRoot );
+				for ( const [ pseudo, name ] of Object.entries( ended ) ) {
+					const style = getComputedStyle( element, pseudo || null );
+					if ( ! style.animationName || style.animationName === 'none' || style.animationIterationCount.includes( 'infinite' ) || /[^auto,\s]/.test( style.getPropertyValue( 'animation-timeline' ) ) ) continue;
+					// An animation that ended without a fill is no longer listed at all.
+					const active = element.getAnimations( { subtree: true } ).some( animation => animation instanceof CSSAnimation && animation.playState !== 'finished' &&
+						( animation.effect as KeyframeEffect ).target === element && ( ( animation.effect as KeyframeEffect ).pseudoElement ?? '' ) === pseudo );
+					if ( ! active ) finished.push( { element, name } );
+				}
 				if ( element !== document.scrollingElement && ( element.scrollLeft || element.scrollTop ) ) scrolled.push( element );
 			}
 			root.adoptedStyleSheets = [ ...root.adoptedStyleSheets, sheet ];
 		}
 		for ( const element of scrolled ) element.setAttribute( mark, '' );
-		return { roots, sheet, scrolled, mark };
+		for ( const { element, name } of finished ) element.setAttribute( name, '' );
+		return { roots, sheet, scrolled, mark, finished };
 	} );
 	const unrenderedNoscript = await page.evaluateHandle( () => [ ...document.querySelectorAll<HTMLElement>( 'noscript' ) ]
 		.filter( element => ! element.getClientRects().length )
@@ -231,8 +248,9 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 			for ( const { element, display, priority } of entries ) element.style.setProperty( 'display', display, priority );
 		} );
 		await unrenderedNoscript.dispose();
-		await held.evaluate( ( { roots, sheet, scrolled, mark } ) => {
+		await held.evaluate( ( { roots, sheet, scrolled, mark, finished } ) => {
 			for ( const element of scrolled ) element.removeAttribute( mark );
+			for ( const { element, name } of finished ) element.removeAttribute( name );
 			for ( const root of roots ) root.adoptedStyleSheets = root.adoptedStyleSheets.filter( adopted => adopted !== sheet );
 		} );
 		await held.dispose();
