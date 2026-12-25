@@ -193,6 +193,7 @@ async function probeScrollStates(
 	}
 
 	await dropClassDerivedProperties( page, toggles );
+	await dropOverriddenProperties( page, toggles );
 
 	return {
 		schema: SCROLL_STATES_SCHEMA,
@@ -470,6 +471,51 @@ async function dropClassDerivedProperties( page: Page, toggles: ScrollToggle[], 
 		const self = toggle.styleTargets.find( ( target ) => target.selector === ':scope' )!;
 		for ( const property of derived[ position ] ?? [] ) delete self.properties[ property ];
 		if ( Object.keys( self.properties ).length === 0 ) toggle.styleTargets = toggle.styleTargets.filter( ( target ) => target !== self );
+	} );
+}
+
+/**
+ * An inline write the stylesheet overrides with `!important` changes nothing on
+ * screen: an image loader restates its crop on every scroll while the capture's
+ * own rule sizes the image. Replaying it would script an element that never
+ * moves, so keep only the properties whose scrolled value takes effect.
+ */
+async function dropOverriddenProperties( page: Page, toggles: ScrollToggle[] ): Promise< void > {
+	const probes = toggles.flatMap( ( toggle ) => toggle.styleTargets
+		.filter( ( target ) => target.selector !== ':scope' )
+		.map( ( target ) => ( { toggle, target } ) ) );
+	if ( probes.length === 0 ) return;
+	const freeze = await page.addStyleTag( { content: '*,*::before,*::after{transition:none!important;animation:none!important}' } ).catch( orElse( null ) );
+	if ( ! freeze ) return;
+	const overridden = await page.evaluate( ( entries ) => entries.map( ( entry ) => {
+		const root = document.querySelector( entry.root );
+		const element = root?.querySelector< HTMLElement >( entry.selector.startsWith( '#' ) ? entry.selector : `:scope > ${ entry.selector }` );
+		if ( ! root || ! element ) return [];
+		// Judge the write where it applies, under the scrolled classes.
+		const attributes = [ [ root, 'class', root.getAttribute( 'class' ) ], [ element, 'style', element.getAttribute( 'style' ) ] ] as const;
+		root.classList.remove( ...entry.classes.remove );
+		root.classList.add( ...entry.classes.add );
+		const computed = ( property: string, value: string ): string => {
+			const important = /\s*!important$/i;
+			element.style.removeProperty( property );
+			element.style.setProperty( property, value.replace( important, '' ), important.test( value ) ? 'important' : '' );
+			return getComputedStyle( element ).getPropertyValue( property );
+		};
+		const same = Object.entries( entry.properties ).filter( ( [ property, { rest, scrolled } ] ) => {
+			const value = computed( property, scrolled );
+			return value !== '' && value === computed( property, rest );
+		} ).map( ( [ property ] ) => property );
+		for ( const [ node, name, value ] of attributes ) {
+			if ( value === null ) node.removeAttribute( name );
+			else node.setAttribute( name, value );
+		}
+		return same;
+	} ), probes.map( ( { toggle, target } ) => ( { root: toggle.target.selector, classes: toggle.classes, selector: target.selector, properties: target.properties } ) ) )
+		.catch( orElse( [] as string[][] ) );
+	await freeze.evaluate( ( node ) => ( node as Element ).remove() ).catch( orElse( undefined ) );
+	probes.forEach( ( { toggle, target }, index ) => {
+		for ( const property of overridden[ index ] ?? [] ) delete target.properties[ property ];
+		if ( Object.keys( target.properties ).length === 0 ) toggle.styleTargets = toggle.styleTargets.filter( ( other ) => other !== target );
 	} );
 }
 

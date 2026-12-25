@@ -44,6 +44,23 @@ const IRREVERSIBLE_FIXTURE = `<!doctype html><html><head><style>
 	</script>
 </body></html>`;
 
+/** An image loader restates its crop on scroll, but a stylesheet rule sizes the photo. */
+const OVERRIDDEN_WRITE_FIXTURE = `<!doctype html><html><head><style>
+	body { margin: 0; height: 3000px; }
+	#header { position: relative; height: 300px; overflow: hidden; }
+	#photo { position: relative; top: -40px !important; }
+</style></head>
+<body>
+	<div id="header"><div><img id="photo" alt="" style="width: 600px; height: 400px;" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBTAA7"><b style="opacity: 1;">Title</b></div></div>
+	<script>
+		window.addEventListener('scroll', () => {
+			const scrolled = window.scrollY > 0;
+			document.getElementById('photo').style.top = scrolled ? '-40px' : '';
+			document.querySelector('b').style.opacity = FADE && scrolled ? '0.5' : '1';
+		});
+	</script>
+</body></html>`;
+
 const BODY_AFFIX_INNER_BAR_FIXTURE = `<!doctype html><html><head><style>
 	body { margin: 0; height: 3000px; }
 	.header-wrap { height: 240px; background: transparent; }
@@ -375,6 +392,20 @@ describe( 'captureScrollStates', () => {
 				const report = await captureScrollStates( page, 'https://example.test/' );
 				expect( report.toggles ).toHaveLength( 0 );
 			}
+		},
+		30_000
+	);
+
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
+		'leaves out an inline write the stylesheet overrides',
+		async ({ newPage }) => {
+			const page = await newPage( { viewport: { width: 1200, height: 800 } } );
+			await page.setContent( OVERRIDDEN_WRITE_FIXTURE.replace( 'FADE', 'false' ) );
+			expect( ( await captureScrollStates( page, 'https://example.test/' ) ).toggles ).toEqual( [] );
+			await page.setContent( OVERRIDDEN_WRITE_FIXTURE.replace( 'FADE', 'true' ) );
+			const [ toggle ] = ( await captureScrollStates( page, 'https://example.test/' ) ).toggles;
+			expect( toggle?.styleTargets.map( ( target ) => target.properties ) ).toEqual( [ { opacity: { rest: '1', scrolled: '0.5' } } ] );
+			expect( await page.getAttribute( '#photo', 'style' ) ).not.toContain( 'top' );
 		},
 		30_000
 	);
