@@ -271,15 +271,15 @@ export function installSerializeSnapshot( probe: SerializeDocumentProbe ): void 
 			if ( ! peer ) continue;
 			const before = decide.revealBoxSignature( getComputedStyle( element ) );
 			// Measure end states: a reveal transition would still read its start value.
-			const transition = [ element.style.getPropertyValue( 'transition' ), element.style.getPropertyPriority( 'transition' ) ] as const;
+			const inline = element.getAttribute( 'style' );
 			element.style.setProperty( 'transition', 'none', 'important' );
 			for ( const token of peer.classes.filter( ( candidate ) => ! element.classList.contains( candidate ) ) ) {
 				element.classList.add( token );
 				const style = getComputedStyle( element );
 				if ( decide.isHiddenStyle( style ) || decide.revealBoxSignature( style ) !== before ) element.classList.remove( token );
 			}
-			if ( transition[ 0 ] ) element.style.setProperty( 'transition', transition[ 0 ], transition[ 1 ] );
-			else element.style.removeProperty( 'transition' );
+			if ( inline === null ) element.removeAttribute( 'style' );
+			else element.setAttribute( 'style', inline );
 			if ( element.getAttribute( 'class' ) !== restored[ restored.length - 1 ].classes ) element.setAttribute( 'data-ll-status', peer.status );
 		}
 		return () => {
