@@ -36,6 +36,21 @@ describe( 'device component reconciliation', () => {
 			.toEqual( [ [ 'label', 'tablet-email' ], [ 'input', 'tablet-email' ] ] );
 	} );
 
+	it( 'keeps the grid spacer each device\'s own rules hold open', () => {
+		const grid = ( rows: number, height: number, key = `spacer-${ rows }` ) => `<!doctype html><html><head><style>[data-box="spacer-${ rows }"]{height:${ height }px;grid-area:1/1/${ rows }/2}</style></head><body><main id="content"><div><p id="intro">Shared content</p><div data-box="${ key }"></div></div></main></body></html>`;
+		const rendered = ( tablet: string, device: string ) => {
+			const result = reconcileDeviceDocuments( { desktop: grid( 3, 175 ), tablet }, selection, () => '' );
+			expect( [ ...result.reconciled ] ).toEqual( [ 'tablet' ] );
+			const $ = cheerio.load( result.body );
+			$( `[data-blocks-engine-capture-device-hide~="${ device }"],[data-blocks-engine-capture-device-only]:not([data-blocks-engine-capture-device-only="${ device }"])` ).remove();
+			return $( '#content > div' ).children().toArray().map( node => node.attribs.id ?? node.attribs[ 'data-box' ] );
+		};
+		expect( rendered( grid( 11, 1328 ), 'desktop' ) ).toEqual( [ 'intro', 'spacer-3' ] );
+		expect( rendered( grid( 11, 1328 ), 'tablet' ) ).toEqual( [ 'intro', 'spacer-11' ] );
+		// One spacer both devices share stays one element.
+		expect( reconcileDeviceDocuments( { desktop: grid( 3, 175 ), tablet: grid( 3, 175 ) }, selection, () => '' ).body.match( /data-box/g ) ).toHaveLength( 1 );
+	} );
+
 	it( 'preserves tablet field order and hints when only desktop wraps the first row', () => {
 		const row = ( id: string, caption: string, hint = '' ) =>
 			`<div><label for="${ id }">${ caption }</label><input id="${ id }">${ hint }</div>`;

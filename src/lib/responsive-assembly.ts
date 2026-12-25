@@ -1630,6 +1630,19 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 		desktopCells.forEach( ( cell, index ) => projectPair( $d( cell ), $m( mobileCells[ index ] as Element ), `${ path }/${ index }` ) );
 		return true;
 	};
+	// An empty element is only the box its styles give it. When each capture
+	// names it differently in an attribute its own stylesheet selects (a grid
+	// spacer keyed by the row it holds open), one element cannot take both
+	// boxes: the other device's rules would match nothing.
+	const styledApart = ( desktopChild: Element, mobileChild: Element ): boolean => {
+		const empty = ( node: Element ) => ! CONTENT_TAGS.has( node.tagName ) && childNodes( node ).every( child => child.type === 'text' && ! child.data.trim() );
+		if ( ! empty( desktopChild ) || ! empty( mobileChild ) ) return false;
+		const selected = ( side: 'desktop' | 'mobile', name: string, value: string | undefined ) => Boolean( value ) &&
+			[ value, `"${ value }"`, `'${ value }'` ].some( operand => styleBlocks( options.styles[ side ] ).some( css => css.includes( `[${ name }=${ operand }]` ) ) );
+		return Object.keys( mobileChild.attribs ).some( name => ! [ 'class', 'style', NODE_ID_ATTRIBUTE ].includes( name ) &&
+			desktopChild.attribs[ name ] !== mobileChild.attribs[ name ] &&
+			( selected( 'mobile', name, mobileChild.attribs[ name ] ) || selected( 'desktop', name, desktopChild.attribs[ name ] ) ) );
+	};
 	return (
 		d: cheerio.Cheerio< Element >,
 		m: cheerio.Cheerio< Element >,
@@ -1713,6 +1726,13 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 				continue;
 			}
 			if ( identityOf( desktopChild ) ) continue;
+			if ( deviceKey && styledApart( desktopChild, mobileChild ) ) {
+				$d( desktopChild ).addClass( RESPONSIVE_DESKTOP_ONLY_CLASS )
+					.after( $m.html( $m( mobileChild ).clone().addClass( RESPONSIVE_MOBILE_ONLY_CLASS ) ) ?? '' );
+				state.hiddenDesktopOnly++;
+				state.anonymousMobileOnly++;
+				continue;
+			}
 			projectPair( $d( desktopChild ), $m( mobileChild ), `${ path }/${ match }` );
 		}
 		// What stays unpaired here ships as the default renders it. A sibling
