@@ -15,7 +15,7 @@ import { cleanupPolicy, cleanupPolicyForResponse, readSourceCleanup, type Cleanu
 import type { LayoutObservation } from './score.js';
 import { isRouteDrift, navigationDocumentUrl, matchClientErrorShell } from '../screenshot/document-integrity.js';
 import { applyCaptureRemovals } from '../screenshot/apply-removals.js';
-import { dismissOverlays, installImageReachability, triggerLazyLoad, reportReadiness, reportReadinessPart, settleDocument, waitForImages, withEvaluateTimeout, type TelemetryRequest } from '../screenshot/page-helpers.js';
+import { dismissOverlays, installImageReachability, pendingScripts, triggerLazyLoad, reportReadiness, reportReadinessPart, settleDocument, waitForImages, withEvaluateTimeout, type TelemetryRequest } from '../screenshot/page-helpers.js';
 import { closeOpenedFixedSurfaces, INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, reopenFixedSurfaces } from '../screenshot/initial-document.js';
 import { createPhaseLedger, routePhaseBreakdown, type PhaseLedger } from '../screenshot/phase-ledger.js';
 import { observeViewportWork } from '../screenshot/viewport-work.js';
@@ -58,6 +58,8 @@ const FONT_CELL_RETRIES = 2;
 const REFERENCE_BUDGET_EXCEEDED = 'reference observation exceeded its budget';
 /** Upper bound for one route profile observed again after the browser pass. */
 const LATE_REFERENCE_BUDGET_MS = 120_000;
+/** A script never arrived in this load, and text the capture page shows is missing. */
+const SOURCE_SCRIPT_STALLED = 'source script still loading';
 const SOURCE_UNSETTLED = 'source document did not settle';
 const SOURCE_MOTION_DISAGREES = 'source motion disagrees with capture';
 /** A reference cell whose navigation the source's security service refused; diagnostics.json names it. */
@@ -450,9 +452,11 @@ function documentTexts(): string[] {
  * A section that mounts once it is scrolled into view (a comment thread) can
  * still be missing after the sweep on a busy machine. The capture page shows
  * what the document holds, so scroll through again while some of it is absent.
- * Text that never comes differs between loads and is not expected again.
+ * Text that never comes differs between loads and is not expected again, unless
+ * a script of the page is still in flight: then this load is not the whole
+ * page, and with `refuseStalled` it is refused.
  */
-async function loadCapturedText( page: Page, expected: Set< string > ): Promise< void > {
+async function loadCapturedText( page: Page, expected: Set< string >, refuseStalled: boolean ): Promise< void > {
 	const absent = async () => {
 		const present = new Set( await page.evaluate( documentTexts ) );
 		return [ ...expected ].filter( text => ! present.has( text ) );
@@ -463,6 +467,8 @@ async function loadCapturedText( page: Page, expected: Set< string > ): Promise<
 		const deadline = Date.now() + LATE_TEXT_TIMEOUT_MS;
 		while ( ( missing = await absent() ).length && Date.now() < deadline ) await page.waitForTimeout( 200 );
 	}
+	const stalled = missing.length && refuseStalled ? pendingScripts( page ) : [];
+	if ( stalled.length ) throw new Error( `${ SOURCE_SCRIPT_STALLED }: ${ stalled.join( ', ' ) }` );
 	for ( const text of missing ) expected.delete( text );
 }
 
@@ -913,7 +919,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						steps.enter( 'stable' );
 						const observation = await observePage( referencePage, url, viewport, 0, null, referencePolicy, async () => {
 							steps.enter( 'late-content' );
-							if ( referencePage !== page ) await loadCapturedText( referencePage!, capturedText );
+							if ( referencePage !== page ) await loadCapturedText( referencePage!, capturedText, ! retry );
 							steps.enter( 'prepare' );
 							await applyCaptureRemovals( referencePage!, { removeSelectors: options.removeSelectors, prepare: options.prepareCapture, ctx: { url, viewport: device, preparation } } );
 							// Scrolling and adapter preparation can swap a decoded image's
@@ -1123,6 +1129,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 					let fontRetries = FONT_CELL_RETRIES;
 					let evaluateRetry = true;
 					let motionRetry = true;
+					let scriptRetry = true;
 					for ( let retry = false; ! stopped; retry = true ) {
 						const entry = await observeCell( cell, timing.ledger, retry );
 						if ( stopped ) return;
@@ -1136,6 +1143,9 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						} else if ( evaluateRetry && evaluateTimedOut( entry ) ) {
 							evaluateRetry = false;
 							timing.retries.push( 'evaluate timeout' );
+						} else if ( scriptRetry && reasons.some( reason => reason.startsWith( `Error: ${ SOURCE_SCRIPT_STALLED }` ) ) ) {
+							scriptRetry = false;
+							timing.retries.push( SOURCE_SCRIPT_STALLED );
 						} else if ( motionRetry && reasons.length === 1 && reasons[ 0 ] === SOURCE_MOTION_DISAGREES ) {
 							motionRetry = false;
 							timing.retries.push( SOURCE_MOTION_DISAGREES );

@@ -191,6 +191,39 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 60_000 );
 
+	it( 'loads the page again when a script that never arrived kept a section the capture page has from mounting', async ({ serve, newContext }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-stalled-script-' ) );
+		let scripts = 0;
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url === '/app.js' ) {
+				// The capture page gets it, the first reference load never does.
+				if ( ++scripts !== 2 ) response.writeHead( 200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' } ).end( `document.getElementById( 'thread' ).innerHTML = '<h2>Comments</h2>';` );
+				return;
+			}
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			response.end( '<!doctype html><article><h1>Post</h1></article><section id="thread"></section><script async src="/app.js"></script>' );
+		} );
+		const url = `${ origin }/`;
+		const context = await newContext();
+		try {
+			const capturePage = await context.newPage();
+			await capturePage.goto( url );
+			await capturePage.getByText( 'Comments' ).waitFor();
+			const collector = createReferenceCollector( directory, url, [ url ] );
+			await collector.observe( capturePage, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+			const receipt = join( directory, 'receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const entry = ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries[ 0 ];
+			expect( entry.readiness.ready, entry.readiness.reasons.join( ', ' ) ).toBe( true );
+			expect( scripts ).toBe( 3 );
+			expect( readFileSync( join( directory, entry.document!.path ), 'utf8' ) ).toContain( '<section id="thread"><h2>Comments</h2></section>' );
+		} finally {
+			await context.close();
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 120_000 );
+
 	it( 'dismisses a banner that mounts after the page is measured', async ({ serve, newContext }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-late-banner-' ) );
