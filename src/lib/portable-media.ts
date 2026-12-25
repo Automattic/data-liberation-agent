@@ -6,11 +6,10 @@
  * media summary and diagnostics feed evidence projection.
  */
 import { mkdirSync } from 'node:fs';
-import { sameMediaAspectRatio } from './media-aspect-ratio.js';
 import { basename, dirname, extname, join, relative } from 'node:path';
 import { copyExclusive } from './media-fetch/exclusive-file.js';
 import { safeFilename } from './media-fetch/media.js';
-import type { PortableMediaCandidate, PortableMediaPlan } from './portable-media-plan.js';
+import { canStandInFor, hasMeasuredCrop, type PortableMediaCandidate, type PortableMediaPlan } from './portable-media-plan.js';
 import { portableAssetUrl, uniqueAssetPath, TRANSPARENT_IMAGE_DATA_URL } from './portable-assets.js';
 
 export interface FailedPortableMedia {
@@ -160,10 +159,7 @@ export function materializePortableMedia( input: PortableMediaMaterializationInp
 			const owners = referenceOwners.get( reference );
 			const admittedOwners = owners?.filter( owner => admitted.some( entry => entry.candidate === owner ) );
 			if ( admittedOwners?.length ) return admittedOwners.includes( candidate );
-			return ! owners || owners.some( owner => owner === candidate ||
-				( candidate.budgetFallback && owner.references === candidate.references ) ||
-				( !! owner.imageAsset?.original && !! candidate.imageAsset?.original &&
-					sameMediaAspectRatio( owner.imageAsset.original, candidate.imageAsset.original ) ) );
+			return ! owners || owners.some( owner => canStandInFor( candidate, owner ) );
 		};
 		let fallbackAssetPath = '';
 		for ( const { candidate, contentHash } of admitted ) {
@@ -204,8 +200,20 @@ export function materializePortableMedia( input: PortableMediaMaterializationInp
 		// an over-limit original that no retained page reference covers.
 		const familyReferences = [ ...( retainedReferences.get( family ) ?? [] ), ...candidates.flatMap( candidate => candidate.references ) ];
 		for ( const reference of familyReferences ) {
-			if ( ! mediaReplacements.has( reference ) && canClaimReference( admitted[ 0 ].candidate, reference ) )
-				mediaReplacements.set( reference, portableAssetUrl( fallbackAssetPath ) );
+			if ( mediaReplacements.has( reference ) ) continue;
+			const standIn = admitted.find( ( { candidate } ) => canClaimReference( candidate, reference ) );
+			if ( standIn ) mediaReplacements.set( reference, portableAssetUrl( assetPathsByHash.get( standIn.contentHash )! ) );
+		}
+		// A measured crop the budget dropped has no stand-in in the family: report
+		// it like a budget-excluded family instead of leaving its references unmapped.
+		for ( const candidate of candidates ) {
+			if ( candidate.imageAsset?.kind && candidate.imageAsset.kind !== 'image' ) continue;
+			if ( ! hasMeasuredCrop( candidate ) || ! decision.eligible.some( rendition => canStandInFor( rendition, candidate ) ) ) continue;
+			const lost = candidate.exactReferences.filter( reference => ! mediaReplacements.has( reference ) );
+			if ( lost.length === 0 ) continue;
+			for ( const reference of lost ) mediaReplacements.set( reference, TRANSPARENT_IMAGE_DATA_URL );
+			blankedFamilies.add( family );
+			unresolvedMedia.push( { url: candidate.sourceUrl, error: 'blanked because the aggregate portable media limit was reached' } );
 		}
 		if ( fallbackAssetPath ) {
 			// Ownership follows the final rewrite, not the candidate's inherited
@@ -223,6 +231,7 @@ export function materializePortableMedia( input: PortableMediaMaterializationInp
 			}
 			for ( const source of familySources ) {
 				const replacement = mediaReplacements.get( source ) ?? portableAssetUrl( fallbackAssetPath );
+				if ( replacement === TRANSPARENT_IMAGE_DATA_URL ) continue;
 				const owner = admitted.find( entry => portableAssetUrl( assetPathsByHash.get( entry.contentHash )! ) === replacement );
 				const path = assetPathsByHash.get( owner?.contentHash ?? admitted[ 0 ].contentHash )!;
 				portablePathsBySource.set( source, `website/${ path.replace( /\\/g, '/' ) }` );

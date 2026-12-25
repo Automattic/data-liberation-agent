@@ -57,8 +57,12 @@ After originals, capture acquires smaller srcset/CDN-width alternatives through
 that same acquisition path, within the acquisition deadline. It starts at the
 nearest width above serialized rendered geometry (otherwise the smallest width),
 then tries smaller widths. Aliased media stubs never stand in for rendition bytes.
-Export reserves coverage before resolution and may select these alternatives
-instead of blanking an over-budget family. A raster original above the portable
+When the budget cannot hold every selected file, export reserves one rendition
+per crop (aspect ratio) that pages reference in each family before it spends
+bytes on resolution, and may select these alternatives instead of blanking a
+picture. A referenced crop that still does not fit becomes the transparent
+placeholder and is listed in `unresolvedMedia`, even when another crop of its
+family is exported. A raster original above the portable
 dimension ceiling (2048px) still exports as real media when its family has no
 smaller rendition and its verified bytes fit the byte cap: a placeholder would
 erase a picture the source shows, and WordPress scales oversized originals on

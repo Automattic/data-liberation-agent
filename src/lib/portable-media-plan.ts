@@ -7,7 +7,9 @@ import { MAX_PORTABLE_MEDIA_BYTES, MAX_PORTABLE_MEDIA_DIMENSION } from './portab
 /**
  * Portable media selection plan. One pass records which known reference strings
  * occur in retained pages, then each family resolves eligibility, homepage
- * priority, byte budget, and content-hash dedupe once. The media stage localizes
+ * priority, byte budget, and content-hash dedupe once. When the budget cannot
+ * hold every selection, each crop that pages reference reserves one rendition
+ * before any upgrade spends bytes. The media stage localizes
  * those decisions in original family order and does not reread staged HTML.
  *
  * The plan releases each page after its one reference pass, and owns the
@@ -231,6 +233,37 @@ function selectMediaCandidates( candidates: PortableMediaCandidate[], allEligibl
 	);
 }
 
+/** Whether a candidate's file can serve a reference that names the owner's file: only another size of the same crop can. */
+export function canStandInFor( candidate: PortableMediaCandidate, owner: PortableMediaCandidate ): boolean {
+	return owner === candidate ||
+		( !! candidate.budgetFallback && owner.references === candidate.references ) ||
+		( !! owner.imageAsset?.original && !! candidate.imageAsset?.original &&
+			sameMediaAspectRatio( owner.imageAsset.original, candidate.imageAsset.original ) );
+}
+
+/** Whether measured dimensions tell which crop the file shows. */
+export const hasMeasuredCrop = ( { imageAsset }: PortableMediaCandidate ): boolean =>
+	!! imageAsset?.original?.width && !! imageAsset.original.height;
+
+const smallestFirst = ( candidates: readonly PortableMediaCandidate[] ): PortableMediaCandidate[] =>
+	[ ...candidates ].sort( ( a, b ) =>
+		a.dimension - b.dimension || a.bytes - b.bytes || a.sourceUrl.localeCompare( b.sourceUrl )
+	);
+
+/** The smallest rendition that covers the rendered size, otherwise the largest. */
+function baselineRendition( candidates: readonly PortableMediaCandidate[] ): PortableMediaCandidate | undefined {
+	const smallest = smallestFirst( candidates );
+	const rendered = Math.max( 0, ...smallest.map( candidate => candidate.renderedDimension ?? 0 ) );
+	return smallest.find( candidate => candidate.dimension >= rendered ) ?? smallest[ smallest.length - 1 ];
+}
+
+/** One reserved rendition and the referenced candidates it stands in for. */
+interface CropReservation {
+	baseline: PortableMediaCandidate;
+	owners: PortableMediaCandidate[];
+	upgraded?: boolean;
+}
+
 function fileHash( path: string ): string {
 	return createHash( 'sha256' ).update( readFileSync( path ) ).digest( 'hex' );
 }
@@ -317,28 +350,57 @@ export function planPortableMediaFamilies(
 		admitted.set( candidate, { candidate, contentHash } );
 		return true;
 	};
-	const baselines = new Map< number, PortableMediaCandidate >();
-	// Reserve one rendition per family before spending anything on resolution.
-	for ( const family of admissionOrder ) {
-		const smallest = [ ...family.eligible ].sort( ( a, b ) =>
-			a.dimension - b.dimension || a.bytes - b.bytes || a.sourceUrl.localeCompare( b.sourceUrl )
-		);
-		const rendered = Math.max( 0, ...family.eligible.map( candidate => candidate.renderedDimension ?? 0 ) );
-		const baseline = smallest.find( candidate => candidate.dimension >= rendered ) ?? smallest[ smallest.length - 1 ];
-		if ( baseline ) {
-			const admittedBaseline = admit( baseline ) ? baseline : smallest.find( candidate => admit( candidate ) );
-			if ( admittedBaseline ) baselines.set( family.index, admittedBaseline );
+	// Admit everything the families select when it fits: reservations only
+	// decide what an insufficient budget drops.
+	const selections = admissionOrder.flatMap( ( { eligible, preferred } ) => {
+		const baseline = baselineRendition( eligible );
+		return baseline && ! preferred.some( candidate => candidate.dimension >= baseline.dimension )
+			? [ ...preferred, baseline ]
+			: preferred;
+	} );
+	const selectionBytes = new Map( selections.map( candidate => [ hashOf( candidate ), candidate.bytes ] ) );
+	const everythingFits = [ ...selectionBytes.values() ].reduce( ( total, bytes ) => total + bytes, 0 ) <= budget;
+	if ( everythingFits ) for ( const candidate of selections ) admit( candidate );
+
+	const reserve = ( candidates: readonly PortableMediaCandidate[] ): PortableMediaCandidate | undefined => {
+		const baseline = baselineRendition( candidates );
+		return baseline && admit( baseline ) ? baseline : smallestFirst( candidates ).find( candidate => admit( candidate ) );
+	};
+	const reserveCrops = ( family: ( typeof ranked )[ number ] ): CropReservation[] => {
+		const crops: CropReservation[] = [];
+		const referenced = smallestFirst( families[ family.index ].candidates.filter( candidate => candidate.exactReferences.length > 0 ) );
+		let hasCrop = false;
+		for ( const owner of referenced.filter( hasMeasuredCrop ) ) {
+			const covering = crops.find( crop => canStandInFor( crop.baseline, owner ) );
+			if ( covering ) {
+				covering.owners.push( owner );
+				continue;
+			}
+			const renditions = family.eligible.filter( candidate => canStandInFor( candidate, owner ) );
+			hasCrop ||= renditions.length > 0;
+			const baseline = reserve( renditions );
+			if ( baseline ) crops.push( { baseline, owners: [ owner ] } );
 		}
-	}
-	// Upgrades replace the reservation and pay only the incremental,
-	// hash-deduplicated cost. Additional responsive renditions use spare bytes.
-	for ( const family of admissionOrder ) {
-		const baseline = baselines.get( family.index );
-		if ( ! baseline ) continue;
-		let upgraded = false;
+		// Files without measured dimensions cannot be split into crops, so they
+		// share one reservation. A family with no usable crop reserves one file.
+		const baseline = reserve( hasCrop
+			? family.eligible.filter( candidate => referenced.includes( candidate ) && ! hasMeasuredCrop( candidate ) )
+			: family.eligible );
+		if ( baseline ) crops.push( { baseline, owners: hasCrop ? [ baseline ] : [] } );
+		return crops;
+	};
+	// Reserve every referenced crop before spending anything on resolution.
+	const reservations = everythingFits ? [] : admissionOrder.map( family => ( { family, crops: reserveCrops( family ) } ) );
+	// Upgrades replace the reservation of their own crop and pay only the
+	// incremental, hash-deduplicated cost. Additional responsive renditions use
+	// spare bytes.
+	for ( const { family, crops } of reservations ) {
+		if ( crops.length === 0 ) continue;
 		for ( const candidate of family.preferred ) {
-			const replace = ! upgraded && candidate.dimension >= baseline.dimension ? baseline : undefined;
-			if ( admit( candidate, replace ) && replace ) upgraded = true;
+			const crop = crops.find( ( { baseline, owners, upgraded } ) =>
+				! upgraded && candidate.dimension >= baseline.dimension && owners.every( owner => canStandInFor( candidate, owner ) )
+			);
+			if ( admit( candidate, crop?.baseline ) && crop ) crop.upgraded = true;
 		}
 	}
 	return {
