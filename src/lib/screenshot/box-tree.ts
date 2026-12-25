@@ -146,12 +146,17 @@ export function observeBoxTree(snapshot: Element, properties: readonly string[],
 		const style = getComputedStyle(element);
 		const used_styles = Object.fromEntries(properties.map(property => [property, style.getPropertyValue(property)]));
 		const unobservable = (detail: string): BoxTreeObservation => ({ mismatch: { kind: 'unobservable', id, path: path(saved), detail } });
-		const badStyle = Object.keys(used_styles).find(property => !used_styles[property] || new TextEncoder().encode(used_styles[property]).length > 4096);
+		// Chromium 151 and later compute no style for an attached element that can
+		// never render: a media element's <source> or <track>, or a shadow host's
+		// unslotted child. Record it as not displayed; it has no box and no pseudos.
+		const unrendered = element.isConnected && Object.values(used_styles).every(value => value === '');
+		if (unrendered) used_styles.display = 'none';
+		const badStyle = !unrendered && Object.keys(used_styles).find(property => !used_styles[property] || new TextEncoder().encode(used_styles[property]).length > 4096);
 		if (badStyle) return unobservable(`used style ${badStyle}`);
 		const border_box = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
 		if (Object.values(border_box).some(value => !Number.isFinite(value) || Math.abs(value) > 100_000_000)) return unobservable('border box');
 		const observation: Observation = { border_box, used_styles };
-		for (const name of ['before', 'after'] as const) {
+		if (!unrendered) for (const name of ['before', 'after'] as const) {
 			const pseudoStyle = getComputedStyle(element, `::${name}`);
 			const content = pseudoStyle.content;
 			if (content === 'none' || content === 'normal' || pseudoStyle.display === 'none') continue;
