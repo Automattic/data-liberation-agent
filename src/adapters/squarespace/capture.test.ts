@@ -109,6 +109,26 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Squarespace slide
 	}, 20_000 );
 } );
 
+describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Squarespace banner', () => {
+	it( 'restates the script-written focal crop at widths where the other axis is covered', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		const image = ( id: string, top: string ) => `<div class="banner"><figure class="content-fill"><img id="${ id }" data-image-dimensions="1280x853" data-image-focal-point="0.523936170212766,0.876"
+			style="position:relative;left:0px;top:${ top };width:1440px;height:959.625px"></figure></div>`;
+		await page.setContent( `<style>body{margin:0}.banner{position:relative;height:507px}@media(max-width:600px){.banner{height:449px}}
+			.content-fill{position:absolute;inset:0;margin:0;overflow:hidden}</style>${ image( 'crop', '-452.625px' ) }${ image( 'other', '-100px' ) }` );
+		await capture.beforeSerialize!( page, { url: page.url(), viewport: 'desktop' } );
+		await page.setContent( await page.content() );
+		// What the loader itself writes at each width on the live site.
+		for ( const [ width, box ] of [ [ 1440, [ 0, -452.6, 1440 ] ], [ 768, [ 0, -4.8, 768 ] ], [ 390, [ -158, 0, 673.8 ] ] ] as const ) {
+			await page.setViewportSize( { width, height: 900 } );
+			const { x, y, width: rendered } = ( await page.locator( '#crop' ).boundingBox() )!;
+			for ( const [ index, value ] of [ x, y, rendered ].entries() ) expect( value ).toBeCloseTo( box[ index ]!, 0 );
+		}
+		// An offset the loader's arithmetic does not explain stays as captured.
+		expect( await page.locator( '#other' ).evaluate( img => [ ( img as HTMLElement ).offsetTop, img.clientWidth ] ) ).toEqual( [ -100, 1440 ] );
+	}, 20_000 );
+} );
+
 describe( 'squarespaceVideoPoster', () => {
 	it( 'resolves the thumbnail rendition of a hosted video record', () => {
 		expect( squarespaceVideoPoster( JSON.stringify( { alexandriaUrl: TEMPLATE } ) ) ).toBe( THUMBNAIL );
