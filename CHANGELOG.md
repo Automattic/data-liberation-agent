@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.59.0] - 2026-12-25
+
+### Added
+- keep the text of app frames that only show text
+
 ## [0.58.30] - 2026-12-25
 
 ### Fixed
