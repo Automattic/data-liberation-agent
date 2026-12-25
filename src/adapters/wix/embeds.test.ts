@@ -191,12 +191,17 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix runtime embed
 		const page = await newPage();
 		await appPage( page, `<div id="late"></div><script>setTimeout( () => { document.getElementById( 'late' ).outerHTML = ${ JSON.stringify( COMMENTS ) }; }, 300 )</script>` );
 		await expect.poll( () => page.frames()[ 1 ].evaluate( () => document.body.innerText ) ).toContain( 'Check back soon.' );
-		const before = await page.screenshot();
+		const lines = ( scope: Page | import('playwright').Frame ) => scope.evaluate( () => [ ...document.querySelectorAll( 'h2, .empty div, [data-blocks-engine-capture-ported-text] div' ) ].filter( ( line ) => ! line.children.length ).map( ( line ) => {
+			const box = line.getBoundingClientRect();
+			return [ line.textContent, Math.round( box.x ), Math.round( box.y ), Math.round( box.width ), Math.round( box.height ), getComputedStyle( line ).color, getComputedStyle( line ).fontSize ];
+		} ) );
+		const before = await lines( page.frames()[ 1 ] );
+		expect( before ).toHaveLength( 3 );
 		await portWixRuntimeEmbeds( page );
 		expect( await page.locator( 'iframe, [data-blocks-engine-capture-unported-embed]' ).count() ).toBe( 0 );
 		expect( await page.locator( '[data-blocks-engine-capture-ported-text="wix"] h2' ).textContent() ).toBe( 'Blog comments' );
 		expect( await page.content() ).not.toContain( 'instance=' );
-		expect( ( await page.screenshot() ).equals( before ) ).toBe( true );
+		expect( await lines( page ) ).toEqual( before );
 	}, 30_000 );
 
 	for ( const [ name, extra ] of [

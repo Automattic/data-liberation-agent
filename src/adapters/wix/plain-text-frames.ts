@@ -37,11 +37,12 @@ type PlainNode = { text: string; box: Box } | { tag: string; styles: string[]; b
 
 /** Runs in the frame. Null when it shows anything but plain text. */
 function readPlainText( limits: { tags: string[]; styles: string[]; maxNodes: number; maxText: number } ): PlainNode | null {
-	const refused = new Error( 'not plain text' );
+	let refused = false;
 	let nodes = 0;
 	let characters = 0;
 	const box = ( rect: DOMRect ): Box => [ rect.x, rect.y, rect.width, rect.height ];
 	const read = ( element: Element ): PlainNode | null => {
+		if ( refused ) return null;
 		const style = getComputedStyle( element );
 		if ( style.display === 'none' || [ 'script', 'style', 'link', 'noscript', 'template' ].includes( element.localName ) ) return null;
 		const tag = element === document.body ? 'div' : element.localName;
@@ -52,7 +53,10 @@ function readPlainText( limits: { tags: string[]; styles: string[]; maxNodes: nu
 			style.backgroundImage !== 'none' || style.transform !== 'none' || style.visibility !== 'visible' || style.float !== 'none' ||
 			! [ 'static', 'relative' ].includes( style.position ) || element.hasAttribute( 'contenteditable' ) ||
 			[ 'button', 'link', 'textbox', 'progressbar' ].includes( element.getAttribute( 'role' ) ?? '' ) || element.getAttribute( 'aria-busy' ) === 'true'
-		) throw refused;
+		) {
+			refused = true;
+			return null;
+		}
 		const children: PlainNode[] = [];
 		for ( const child of element.childNodes ) {
 			if ( child instanceof Element ) {
@@ -64,7 +68,7 @@ function readPlainText( limits: { tags: string[]; styles: string[]; maxNodes: nu
 				const drawnText = range.getBoundingClientRect();
 				if ( ! child.textContent.trim() && ! drawnText.width ) continue;
 				characters += child.textContent.length;
-				if ( characters > limits.maxText ) throw refused;
+				if ( characters > limits.maxText ) refused = true;
 				children.push( { text: child.textContent, box: box( drawnText ) } );
 			}
 		}
@@ -85,14 +89,9 @@ function readPlainText( limits: { tags: string[]; styles: string[]; maxNodes: nu
 		const value = ( name: string ) => centred && /^margin-(left|right)$/.test( name ) ? 'auto' : style.getPropertyValue( name );
 		return { tag, styles: limits.styles.map( value ), box: box( rect ), children };
 	};
-	try {
-		const root = document.body && read( document.body );
-		// Text below the fold of a scrolling frame would change the page's height.
-		return root && characters && document.documentElement.scrollHeight <= innerHeight + 1 ? root : null;
-	} catch ( error ) {
-		if ( error === refused ) return null;
-		throw error;
-	}
+	const root = document.body && read( document.body );
+	// Text below the fold of a scrolling frame would change the page's height.
+	return root && ! refused && characters && document.documentElement.scrollHeight <= innerHeight + 1 ? root : null;
 }
 
 /** Runs in the page. Replaces the frame with the text, or puts it back when anything lands elsewhere. */
