@@ -121,6 +121,47 @@ export const capture: LiberationHooks = {
 				+ `${ image }[${ fill }]{position:relative!important;max-width:none!important}`
 				+ [ ...fits ].map( ( [ key, css ] ) => `${ image }[${ fill }="${ key }"]{${ css }}` ).join( '' );
 		} );
+		await page.evaluate( () => {
+			// The loader fits a banner image the same way, but a banner's aspect ratio
+			// changes with its width, so which axis is covered does too, and so does
+			// the clamp that keeps the focal point's crop inside the image. Container
+			// units state the loader's own arithmetic at every width. A fill is sized
+			// by its insets alone, so making it a container cannot change its box.
+			const crop = 'data-blocks-engine-capture-squarespace-crop';
+			const rules = new Map< string, string >();
+			for ( const img of document.querySelectorAll< HTMLImageElement >( '.content-fill > img[data-image-dimensions]:not([data-blocks-engine-capture-squarespace-fill])' ) ) {
+				const parent = img.parentElement!;
+				const [ width, height ] = ( img.dataset.imageDimensions ?? '' ).split( 'x' ).map( Number );
+				const box = parent.getBoundingClientRect();
+				const style = getComputedStyle( parent );
+				const plain = [ 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth' ] as const;
+				if ( ! width || ! height || ! box.width || ! box.height || style.position !== 'absolute' || plain.some( side => parseFloat( style[ side ] ) ) ) continue;
+				if ( img.style.position !== 'relative' || ! /px$/.test( img.style.width ) || ! /px$/.test( img.style.height ) ) continue;
+				const [ x = 0.5, y = 0.5 ] = ( img.dataset.imageFocalPoint?.split( ',' ) ?? [] ).map( Number ).filter( Number.isFinite );
+				const fit = { width: Math.max( box.width, box.height * width / height ), height: Math.max( box.height, box.width * height / width ) };
+				const offset = ( frame: number, size: number, focus: number ) => Math.min( 0, Math.max( frame - size, frame / 2 - focus * size ) );
+				// Only what the loader wrote here proves the arithmetic is this image's.
+				const written = [ img.style.width, img.style.height, img.style.left, img.style.top ].map( value => parseFloat( value ) || 0 );
+				const expected = [ fit.width, fit.height, offset( box.width, fit.width, x ), offset( box.height, fit.height, y ) ];
+				if ( expected.some( ( value, index ) => Math.abs( value - written[ index ]! ) > 1 ) ) continue;
+				const key = `${ width }x${ height } ${ x } ${ y }`;
+				img.setAttribute( crop, key );
+				parent.setAttribute( crop, '' );
+				const w = `max(100cqw,100cqh*${ width }/${ height })`;
+				const h = `max(100cqh,100cqw*${ height }/${ width })`;
+				rules.set( key, `width:${ w }!important;height:${ h }!important;`
+					+ `left:clamp(100cqw - ${ w },50cqw - ${ x }*${ w },0px)!important;top:clamp(100cqh - ${ h },50cqh - ${ y }*${ h },0px)!important` );
+			}
+			if ( ! rules.size ) return;
+			let style = document.querySelector< HTMLStyleElement >( 'style[data-blocks-engine-capture-squarespace-crop-style]' );
+			if ( ! style ) {
+				style = document.createElement( 'style' );
+				style.setAttribute( 'data-blocks-engine-capture-squarespace-crop-style', '' );
+				( document.body ?? document.head ?? document.documentElement ).append( style );
+			}
+			style.textContent = `.content-fill[${ crop }=""]{container-type:size}.content-fill > img[${ crop }]{max-width:none!important}`
+				+ [ ...rules ].map( ( [ key, css ] ) => `.content-fill > img[${ crop }="${ key }"]{${ css }}` ).join( '' );
+		} );
 		const configs = await page.evaluate( ( marker ) => {
 			const configs: string[] = [];
 			for ( const video of document.querySelectorAll( 'video' ) ) {
