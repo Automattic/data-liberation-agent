@@ -33,7 +33,7 @@ export const CAPTURE_SCHEMA_NAMESPACE = 'blocks-engine-capture/';
  */
 export const CAPTURE_EVIDENCE_NAMES = {
 	dialogs: {
-		'menu-item': 'a', 'dialog-trigger': 'a', 'dialog-panel': 'a', 'dialog-close': 'a', 'dialog-panel-state': 'a', 'dialog-ancestor-state': 'a', 'dialog-trigger-state': 'a',
+		'menu-item': 'a', 'dialog-trigger': 'a', 'dialog-panel': 'a', 'dialog-close': 'a', 'dialog-panel-state': 'a', 'dialog-ancestor-state': 'a', 'dialog-trigger-state': 'a', 'dialog-anchor': 'a',
 		'dialog-ancestor-unverified': 'a', 'dialog-css': 'a', 'existing-panel': 'a', 'observed-placement': 'a', 'resting-panel': 'a',
 		dialog: 'c', dropdown: 'c', 'initial-dialog': 'c', 'generated-close': 'c',
 	},
