@@ -853,6 +853,11 @@ function heldRequests( ledger: PageTrafficLedger, reason: SettleOutcome[ 'reason
   return held ? [ describe( held ) ] : [];
 }
 
+/** The page's scripts still in flight. Code behind one has not run, so what it renders is not on the page. */
+export function pendingScripts( page: Page ): string[] {
+  return [ ...trafficLedgers.get( page )?.renderActive.keys() ?? [] ].filter( request => request.resourceType() === 'script' ).map( request => recordedRequestUrl( request.url() ) );
+}
+
 /** Give in-flight data reads one last bounded chance to populate form choices. */
 export async function waitForFormChoices( page: Page ): Promise<void> {
   const ledger = trafficLedgers.get( page );
