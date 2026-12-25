@@ -116,7 +116,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		const context = await newContext( { ...iphone, viewport: { width: 390, height: 300 } } );
 		const page = await context.newPage();
 		await page.setContent( `<meta name="viewport" content="width=device-width, initial-scale=1">
-			<style>body{margin:0} header{background:navy} nav,aside{height:60px} main{height:900px;background:lime}</style>
+			<style>body{margin:0} header{background:navy;color:transparent} nav,aside{height:60px} span{display:inline-block;width:60px;height:20px;background:white} main{height:900px;background:lime}</style>
 			<header><aside>MORE…</aside><nav><span>HOME</span> <span>ABOUT</span></nav></header><main></main>
 			<script>
 				const nav = document.querySelector('nav'), menu = document.querySelector('aside');
@@ -126,10 +126,11 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 					nav.hidden = true;
 				}));
 			</script>` );
+		// The tabs are boxes: text is smoothed differently in the two rasters.
 		const viewport = PNG.sync.read( await captureViewportScreenshot( page ) );
 		// Arm after the initial compositor frame so navigation's resize events do not collapse the fixture.
 		await page.evaluate( () => document.dispatchEvent( new Event( 'arm-overflow' ) ) );
-		const full = PNG.sync.read( await captureFullPageScreenshot( page ) );
+		const full = PNG.sync.read( await captureFullPageScreenshot( page, [], true ) );
 		expect( full.height ).toBe( 1020 );
 		expect( full.data.subarray( 0, viewport.data.length ).equals( viewport.data ) ).toBe( true );
 		expect( await page.locator( 'nav span' ).count() ).toBe( 2 );
