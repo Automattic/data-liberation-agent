@@ -128,6 +128,30 @@ const BACK_TO_TOP_FIXTURE = ( press: string ) => `<!doctype html><html><head><st
 	</script>
 </body></html>`;
 
+/**
+ * Shows at the first scroll past 500 px and fades out while the page is still
+ * being scrolled, as a control that hides on a timer does on a slow machine.
+ * Further scrolling at the same depth shows it again.
+ */
+const FADING_OUT_FIXTURE = `<!doctype html><html><head><style>
+	body { margin: 0; height: 6000px; }
+	#top { position: fixed; right: 20px; bottom: 80px; width: 44px; height: 44px; visibility: hidden; opacity: 0; transition: opacity 6s linear, visibility 6s; }
+	#top.on { visibility: visible; opacity: 1; transition: none; }
+</style></head>
+<body><div id="top">Up</div>
+	<script>
+		const control = document.getElementById('top');
+		let deepest = 0;
+		window.addEventListener('scroll', () => {
+			if (window.scrollY <= 500) { deepest = 0; control.classList.remove('on'); return; }
+			// The last stretch of the way down finds the timer already run out.
+			control.classList.toggle('on', window.scrollY < 1000 || deepest >= 1000);
+			deepest = Math.max(deepest, window.scrollY);
+		});
+		control.addEventListener('click', () => window.scrollTo(0, 0));
+	</script>
+</body></html>`;
+
 /** Shows past 500 px and hides itself some time later, wherever the page is by then. */
 const SELF_HIDING_FIXTURE = `<!doctype html><html><head><style>
 	body { margin: 0; height: 6000px; }
@@ -372,5 +396,16 @@ describe( 'captureScrollStates', () => {
 			}
 		},
 		30_000
+	);
+
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
+		'records a floating control as it was shown, not as it fades out on its own timer',
+		async ( { newPage } ) => {
+			const page = await newPage( { viewport: { width: 402, height: 681 } } );
+			await page.setContent( FADING_OUT_FIXTURE );
+			const { toggles } = await captureScrollStates( page, 'https://example.test/' );
+			expect( toggles ).toMatchObject( [ { target: { selector: '#top' }, classes: { add: [ 'on' ], remove: [] }, styleTargets: [], activate: 'scroll-top' } ] );
+		},
+		60_000
 	);
 } );
