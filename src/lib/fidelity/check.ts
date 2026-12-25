@@ -48,6 +48,7 @@ import { attributedPixelRegionFailures, writePixelEvidence } from './evidence.js
 import { captureFullPageRaster, captureViewportScreenshot, mayBePartlyUnpainted } from './viewport-screenshot.js';
 import { holdVideoFrames } from './video-hold.js';
 import { checkSelfConsistency, type SelfConsistencyReport } from './self-consistency.js';
+import { restoreObservedScrollOffsets } from './replay-scroll-offsets.js';
 import { readFrozenObservation, readReferenceArtifact, type FidelityReference, type FidelityStage } from './reference.js';
 import {
 	scoreReport,
@@ -1217,8 +1218,8 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					const readViewport = ( target = page ) => target.evaluate( () => document.querySelector( 'meta[name="viewport"]' )?.getAttribute( 'content' ) ?? undefined );
 					const settleMs = options.settleMs ?? 800;
 					const excludedMotion = ( entry.readiness.diagnostics ?? [] ).filter( diagnostic => diagnostic.startsWith( 'source perpetual motion excluded: ' ) ).map( diagnostic => diagnostic.slice( 'source perpetual motion excluded: '.length ) );
-					const measure = async ( url: string, target = page ): Promise<LayoutObservation> => {
-						return observePage( target, url, viewport, settleMs, new URL( url ).origin, undefined, undefined, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay', routeChecks: { checks: routeChecks, identity: JSON.stringify( [ entry.context, entry.userAgent, entry.browserProfile ] ) } } );
+					const measure = async ( url: string, target = page, onBaseline?: () => Promise<void> ): Promise<LayoutObservation> => {
+						return observePage( target, url, viewport, settleMs, new URL( url ).origin, undefined, onBaseline, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay', routeChecks: { checks: routeChecks, identity: JSON.stringify( [ entry.context, entry.userAgent, entry.browserProfile ] ) } } );
 					};
 					if ( stage === 'materialization' ) {
 						const cellKey = observations?.key( { route, sourceUrl: entry.sourceUrl, profile: entry.profile ?? entry.device, state, viewport, contextOptions, settleMs, runtimeEmoji } );
@@ -1230,7 +1231,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 							// cookies, storage and unload requests of the source stay behind.
 							const sourcePage = cellKey ? await openPage() : page;
 							try {
-								source = await measure( local, sourcePage );
+								source = await measure( local, sourcePage, () => sourcePage.evaluate( restoreObservedScrollOffsets, frozen.observation.typography ) );
 								if ( ! source.entranceUnrevealed?.length ) sourceViewport = await readViewport( sourcePage );
 							} finally { if ( sourcePage !== page ) await sourcePage.context().close(); }
 							if ( cellKey ) observations!.write( cellKey, { source, sourceViewport } );
