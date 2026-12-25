@@ -162,6 +162,43 @@ export const capture: LiberationHooks = {
 			style.textContent = `.content-fill[${ crop }=""]{container-type:size}.content-fill > img[${ crop }]{max-width:none!important}`
 				+ [ ...rules ].map( ( [ key, css ] ) => `.content-fill > img[${ crop }="${ key }"]{${ css }}` ).join( '' );
 		} );
+		await page.evaluate( () => {
+			// The image block's script sizes its text from the text's own width: it
+			// writes that width as a share of the viewport on the parent, whose font
+			// size is a share of the viewport too. The font is therefore a fixed share
+			// of the parent's width, which container units state at every width.
+			const text = 'data-blocks-engine-capture-squarespace-text-size';
+			const property = '--sqs-dynamic-text-size';
+			const sizes = new Set< string >();
+			for ( const element of document.querySelectorAll< HTMLElement >( '.sqs-cdk-dynamic-text' ) ) {
+				const parent = element.parentElement!;
+				const written = parent.style.getPropertyValue( property ).trim();
+				const box = getComputedStyle( parent );
+				const width = parent.clientWidth - parseFloat( box.paddingLeft ) - parseFloat( box.paddingRight );
+				// Only what the script wrote here proves the arithmetic is this text's.
+				if ( ! /^[\d.]+%$/.test( written ) || box.display !== 'block' || ! ( width > 0 )
+					|| Math.abs( element.offsetWidth / innerWidth * 100 - parseFloat( written ) ) > 0.2 ) continue;
+				// A container that took its width from its text would lose it.
+				const before = parent.style.containerType;
+				const drawn = parent.offsetWidth;
+				parent.style.containerType = 'inline-size';
+				const kept = parent.offsetWidth === drawn;
+				parent.style.containerType = before;
+				if ( ! kept ) continue;
+				const share = ( element.offsetWidth / width * parseFloat( box.fontSize ) / innerWidth * 100 ).toFixed( 2 );
+				parent.setAttribute( text, share );
+				sizes.add( share );
+			}
+			if ( ! sizes.size ) return;
+			let style = document.querySelector< HTMLStyleElement >( 'style[data-blocks-engine-capture-squarespace-text-size-style]' );
+			if ( ! style ) {
+				style = document.createElement( 'style' );
+				style.setAttribute( 'data-blocks-engine-capture-squarespace-text-size-style', '' );
+				( document.body ?? document.head ?? document.documentElement ).append( style );
+			}
+			style.textContent = `[${ text }]{container-type:inline-size}`
+				+ [ ...sizes ].map( share => `[${ text }="${ share }"]{${ property }:${ share }cqw!important}` ).join( '' );
+		} );
 		const configs = await page.evaluate( ( marker ) => {
 			const configs: string[] = [];
 			for ( const video of document.querySelectorAll( 'video' ) ) {

@@ -110,6 +110,29 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Squarespace slide
 } );
 
 describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Squarespace banner', () => {
+	it( 'keeps image text the script sizes from its width at the source size at every width', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		const card = ( id: string, css: string ) => `<div id="${ id }" class="card" style="${ css }"><div class="wrapper"><div class="sqs-cdk-dynamic-text"><p>About</p></div></div></div>`;
+		await page.setContent( `<style>body{margin:0}.card{width:32.5%}.wrapper{font-size:6vw}.sqs-cdk-dynamic-text{width:82%;font-size:max(.75rem,var(--sqs-dynamic-text-size,100%))}
+			@media(max-width:700px){.card{width:90%}}</style>${ card( 'card', '' ) }${ card( 'shrunk', 'display:flex' ) }` );
+		// The platform script's own arithmetic, run again after each resize.
+		const size = () => page.evaluate( () => document.querySelectorAll< HTMLElement >( '.sqs-cdk-dynamic-text' ).forEach( text =>
+			text.parentElement!.style.setProperty( '--sqs-dynamic-text-size', `${ Math.floor( text.offsetWidth / innerWidth * 1000 ) / 10 }%` ) ) );
+		const font = () => page.locator( '#card p' ).evaluate( element => parseFloat( getComputedStyle( element ).fontSize ) );
+		const source = new Map< number, number >();
+		for ( const width of [ 390, 768, 1440 ] ) {
+			await page.setViewportSize( { width, height: 900 } );
+			await size();
+			source.set( width, await font() );
+		}
+		await capture.beforeSerialize!( page, { url: page.url(), viewport: 'desktop' } );
+		for ( const [ width, expected ] of source ) {
+			await page.setViewportSize( { width, height: 900 } );
+			expect( Math.abs( await font() - expected ), `${ width }px` ).toBeLessThan( 0.15 );
+		}
+		// Text whose own width gives its parent a width cannot be measured from it.
+		expect( await page.locator( '#shrunk .wrapper' ).evaluate( element => getComputedStyle( element ).containerType ) ).toBe( 'normal' );
+	}, 20_000 );
 	it( 'restates the script-written focal crop at widths where the other axis is covered', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
 		const image = ( id: string, top: string ) => `<div class="banner"><figure class="content-fill"><img id="${ id }" data-image-dimensions="1280x853" data-image-focal-point="0.523936170212766,0.876"
