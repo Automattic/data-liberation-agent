@@ -330,11 +330,11 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		let candidateText: Node | null;
 		while ( ( candidateText = textWalker.nextNode() ) ) {
 			// Chromium includes every option in innerText even though a closed
-			// select paints only its selected label: one stream entry, without
+			// select paints at most its selected label: one stream entry, without
 			// mutating the control or its live selection.
 			if ( candidateText instanceof Element ) {
 				if ( closedSelect( candidateText ) && candidateText.getClientRects().length && getComputedStyle( candidateText ).visibility !== 'hidden' ) {
-					textNodes.push( { text: candidateText.innerText, clipped: false, replacement: candidateText.selectedOptions[ 0 ]?.label ?? '' } );
+					textNodes.push( { text: candidateText.innerText, clipped: false, replacement: paintedTextRects( candidateText, candidateText ).length ? candidateText.selectedOptions[ 0 ]?.label ?? '' : '' } );
 				} else if ( candidateText instanceof HTMLInputElement && /^(button|submit|reset)$/.test( candidateText.type ) ) {
 					// Native labels have no DOM range or innerText span. Use the control's
 					// box as the paint proxy. Chromium uses English submit/reset defaults

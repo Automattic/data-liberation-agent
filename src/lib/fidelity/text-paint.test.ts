@@ -150,6 +150,10 @@ describe.skipIf( skipped )( 'rendered text range visibility', () => {
 			expect( source.textChars ).toBe( glyphs( 'Essential visible page content. Current page' ) );
 			expect( scoreViewport( source, candidate ).failures.filter( failure => failure.startsWith( 'text ' ) ) ).toEqual( [] );
 			expect( scoreViewport( candidate, source ).failures.filter( failure => failure.startsWith( 'text ' ) ) ).toEqual( [] );
+			// A control laid unseen over its own visible label paints only the label.
+			await page.setContent( `${ prose }<div style="position:relative">Sort<select style="position:absolute;inset:0;opacity:0"><option>Newest</option><option selected>Current page</option></select></div>` );
+			const overlaid = await observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
+			expect( overlaid.textChars ).toBe( glyphs( 'Essential visible page content. Sort' ) );
 			await page.setContent( '<button>Current page</button>' );
 			const missing = await observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
 			expect( scoreViewport( source, missing ).failures ).toContain( `text ${ missing.textChars } chars !== source ${ source.textChars }` );
