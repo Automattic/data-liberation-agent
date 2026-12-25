@@ -2,6 +2,7 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { documentCanScroll, settleDocument } from './page-helpers.js';
 import { orElse } from '../failure-class.js';
+import { INITIAL_SCROLL_CLASS_ATTRIBUTE } from './initial-document.js';
 import { SCROLL_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
 /**
@@ -33,8 +34,10 @@ const FLOATING_SWEEP_STEPS = 10;
 const FLOATING_SCROLL_PAUSE_MS = 250;
 /** Far enough from the top for a scroll listener to notice, too near for a floating control. */
 const FLOATING_RETURN_NUDGE_PX = 40;
-/** Extra looks at a control that is still fading, or has not yet answered the return to the top. */
+/** Extra looks at a control that is still fading. */
 const FLOATING_RECHECKS = 6;
+/** How long a control may take to answer the return to the top, or to hide itself on its own timer. A time, not a number of looks: a fast host looks often. */
+const FLOATING_HIDE_WAIT_MS = 7_000;
 /** Longer than a throttled scroll listener takes to answer. */
 const SETTLE_SAMPLE_INTERVAL_MS = 250;
 const SETTLE_MAX_WAIT_MS = 1_500;
@@ -272,9 +275,22 @@ async function probeFloatingControls( page: Page ): Promise< ScrollToggle[] > {
 	let selectors: string[] | undefined;
 	const floating = async () => new Map( ( await snapshotFloating( page, selectors ) ).map( ( entry ) => [ entry.selector, entry ] ) );
 	const toggles: ScrollToggle[] = [];
-	try {
+	/** Snapshot at the top once no control `waits` for is shown, or the wait runs out. */
+	const atRest = async ( waits: ( entry: FloatingSnapshot ) => boolean ) => {
 		await returnToTop( page );
-		const rest = [ ...( await settled() ).values() ].filter( ( entry ) => ! entry.shown );
+		let now = await settled();
+		// A throttled listener can drop the last scroll of the return, so scroll again while one still shows.
+		for ( const deadline = performance.now() + FLOATING_HIDE_WAIT_MS; performance.now() < deadline && [ ...now.values() ].some( ( entry ) => entry.shown && entry.control && waits( entry ) ); ) {
+			await scrollPage( page, FLOATING_RETURN_NUDGE_PX );
+			await page.waitForTimeout( FLOATING_SCROLL_PAUSE_MS );
+			await scrollPage( page, 0 );
+			now = await settled();
+		}
+		return now;
+	};
+	try {
+		// Capture has scrolled this page before: a control can still be shown from that.
+		const rest = [ ...( await atRest( ( entry ) => entry.scrolledClass ) ).values() ].filter( ( entry ) => ! entry.shown );
 		if ( rest.length === 0 ) return [];
 		selectors = rest.map( ( entry ) => entry.selector );
 		// One sweep down, as a visitor scrolls. A control appears promptly but
@@ -296,15 +312,7 @@ async function probeFloatingControls( page: Page ): Promise< ScrollToggle[] > {
 		for ( let look = 0; look < FLOATING_RECHECKS && fadingIn(); look++ ) scrolled = await settled();
 		const revealed = rest.filter( ( { selector } ) => scrolled.get( selector )?.shown && scrolled.get( selector )!.control ).slice( 0, MAX_FLOATING_CONTROLS );
 		if ( revealed.length === 0 ) return [];
-		await returnToTop( page );
-		let reverted = await settled();
-		// A throttled listener can drop the last scroll of the return, so scroll again while one still shows.
-		for ( let look = 0; look < FLOATING_RECHECKS && revealed.some( ( { selector } ) => reverted.get( selector )?.shown ); look++ ) {
-			await scrollPage( page, FLOATING_RETURN_NUDGE_PX );
-			await page.waitForTimeout( FLOATING_SCROLL_PAUSE_MS );
-			await scrollPage( page, 0 );
-			reverted = await settled();
-		}
+		const reverted = await atRest( ( entry ) => revealed.some( ( { selector } ) => selector === entry.selector ) );
 		for ( const before of revealed ) {
 			if ( reverted.get( before.selector )?.shown !== false ) continue; // irreversible
 			const toggle = scrollToggle( before, scrolled.get( before.selector )!, hiddenAt.get( before.selector ) ?? 0 );
@@ -355,11 +363,13 @@ interface FloatingSnapshot extends ContainerSnapshot {
 	shown: boolean;
 	/** Control-sized: a banner or a full-screen layer is not a button. */
 	control: boolean;
+	/** Its classes are not the ones recorded at load. */
+	scrolledClass: boolean;
 }
 
 async function snapshotFloating( page: Page, selectors?: string[] ): Promise< FloatingSnapshot[] > {
 	await ensurePageHelpers( page );
-	return page.evaluate( ( paths ) => {
+	return page.evaluate( ( { paths, attribute } ) => {
 		const pinned = ( element: Element ) => getComputedStyle( element ).position === 'fixed';
 		const elements = paths
 			? paths.flatMap( ( path ) => document.querySelector( path ) ?? [] )
@@ -381,9 +391,10 @@ async function snapshotFloating( page: Page, selectors?: string[] ): Promise< Fl
 					shown: style.display !== 'none' && style.visibility === 'visible' && Number( style.opacity ) > 0.01
 						&& rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight && rect.left < innerWidth,
 					control: rect.width <= innerWidth / 2 && rect.height <= innerHeight / 2,
+					scrolledClass: element.hasAttribute( attribute ) && JSON.parse( element.getAttribute( attribute )! ) !== element.getAttribute( 'class' ),
 				};
 			} );
-	}, selectors );
+	}, { paths: selectors, attribute: INITIAL_SCROLL_CLASS_ATTRIBUTE } );
 }
 
 /** A source's `scroll-behavior: smooth` would animate the jump and a snapshot would land mid-scroll. */
