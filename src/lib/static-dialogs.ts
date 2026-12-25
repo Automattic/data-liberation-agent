@@ -521,6 +521,7 @@ export function wireCapturedDialogs(
 			}
 			panel.attr( 'id', panelId ).attr( 'data-blocks-engine-capture-dialog-panel', panelId );
 			if ( dropdown ) panel.addClass( 'data-blocks-engine-capture-dropdown' );
+			if ( dropdown && state.dialog?.anchor ) panel.attr( 'data-blocks-engine-capture-dialog-anchor', JSON.stringify( state.dialog.anchor ) );
 			if ( state.dialog?.ariaLabel ) panel.attr( 'aria-label', state.dialog.ariaLabel );
 			if ( !reusePanel && !sourcePlaced ) {
 				panel.html( state.gallery?.lightbox

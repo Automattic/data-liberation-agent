@@ -406,6 +406,12 @@ export interface CapturedDialogInteraction {
 		 * `chrome-reuse.ts`).
 		 */
 		baselineRules?: string[];
+		/**
+		 * Offset of the panel's top-left corner from its trigger's, in CSS pixels,
+		 * when source script placed the panel against the trigger. The panel's own
+		 * inline position holds only for the layout it was captured in.
+		 */
+		anchor?: { x: number; y: number };
 		/** Observed local ancestor transitions and panel placement, verified by source restoration. */
 		ancestorState?: CapturedDropdownAncestorState;
 		rootClassState?: CapturedRootClassState[];
@@ -1036,6 +1042,7 @@ export async function captureTriggeredDialogs(
 			// as an open-menu class on the body. Record that only when opening it
 			// changed an ancestor; a dropdown always reports its evidence.
 			const dropdown = dialog.presentation === 'dropdown';
+			const anchor = dropdown ? await observeDropdownAnchor( page, dialog.selector, trigger.probeSelector ) : undefined;
 			const observedAncestors = await observeDropdownAncestors( page, dialog.selector, dropdown );
 			const ancestorState = dropdown || observedAncestors.ancestors.length > 0 || observedAncestors.trigger?.length ? observedAncestors : undefined;
 			const openRoots = await rootClasses( page );
@@ -1062,6 +1069,7 @@ export async function captureTriggeredDialogs(
 				...( addedCss ? { css: addedCss } : {} ),
 				...( baselineRules.length ? { baselineRules } : {} ),
 				...( closeControl ? { closeControl } : {} ),
+				...( anchor ? { anchor } : {} ),
 				...( restoredAncestorState ? { ancestorState: restoredAncestorState } : {} ),
 				...( rootsRestored && rootClassState.length ? { rootClassState } : {} ),
 			};
@@ -1825,6 +1833,29 @@ async function waitForDialogContentStable( page: Page, selector: string ): Promi
 	const content = await page.evaluate( waitForDialogContent, { selector, timeoutMs: DIALOG_CONTENT_MOUNT_MS } ).catch( orElse( 'present' as const ) );
 	if ( content !== 'mounted' ) return;
 	await settleDocument( page, 'dialog-content', { selector, quietMs: 300, timeoutMs: DIALOG_WAIT_MS, animations: true } );
+}
+
+/** Farthest a panel placed against its trigger sits from it: a popover's gap or arrow. */
+const ANCHOR_GAP_PX = 24;
+
+/**
+ * The offset between an open dropdown and its trigger, when script placed the
+ * panel there: the panel is out of flow at inline pixel offsets and sits
+ * against the trigger. A panel spanning the page follows the page instead.
+ */
+async function observeDropdownAnchor( page: Page, selector: string, triggerSelector: string ): Promise< { x: number; y: number } | undefined > {
+	return page.evaluate( ( { selector, triggerSelector, gap } ) => {
+		const panel = document.querySelector< HTMLElement >( selector ), trigger = document.querySelector( triggerSelector );
+		if ( ! panel || ! trigger || ! /^(?:absolute|fixed)$/.test( getComputedStyle( panel ).position ) ) return undefined;
+		const vertical = [ panel.style.top, panel.style.bottom ], horizontal = [ panel.style.left, panel.style.right ];
+		const placed = ( values: string[] ) => values.some( value => /^-?[\d.]+px$/.test( value ) );
+		if ( ! ( placed( vertical ) && placed( horizontal ) ) && ! /translate(?:3d)?\(\s*-?[\d.]+px\s*,\s*-?[\d.]+px/.test( panel.style.transform ) ) return undefined;
+		const box = panel.getBoundingClientRect(), origin = trigger.getBoundingClientRect();
+		if ( ! box.width || ! box.height || ! origin.width || ! origin.height || box.width >= window.innerWidth * 0.9 || box.height >= window.innerHeight * 0.9 ) return undefined;
+		const x = Math.max( box.left - origin.right, origin.left - box.right ), y = Math.max( box.top - origin.bottom, origin.top - box.bottom );
+		if ( x > gap || y > gap ) return undefined;
+		return { x: Math.round( box.left - origin.left ), y: Math.round( box.top - origin.top ) };
+	}, { selector, triggerSelector, gap: ANCHOR_GAP_PX } ).catch( orElse( undefined ) );
 }
 
 async function snapshotDialog(

@@ -33,7 +33,7 @@ Emitters spell the full names, because many of them sit inside runtime script an
 
 | Family | Names (after `data-blocks-engine-capture-`) |
 |---|---|
-| Dialogs | attributes `menu-item` (the item ID and the menu panel IDs that can open its dialog), `dialog-trigger`, `dialog-panel`, `dialog-close`, `dialog-panel-state`, `dialog-ancestor-state`, `dialog-trigger-state`, `dialog-ancestor-unverified`, `dialog-css`, `existing-panel`, `observed-placement`, `resting-panel`; classes `dialog`, `dropdown`, `initial-dialog`; ids `dialog-<n>` |
+| Dialogs | attributes `menu-item` (the item ID and the menu panel IDs that can open its dialog), `dialog-trigger`, `dialog-panel`, `dialog-close`, `dialog-panel-state`, `dialog-ancestor-state`, `dialog-trigger-state`, `dialog-anchor` (JSON `{x, y}`: offset in CSS pixels of a dropdown's top-left corner from its trigger's, when source script placed it there), `dialog-ancestor-unverified`, `dialog-css`, `existing-panel`, `observed-placement`, `resting-panel`; classes `dialog`, `dropdown`, `initial-dialog`; ids `dialog-<n>` |
 | Disclosures | `disclosure`, `disclosure-base` (attribute and cascade layer), `disclosure-label`, `disclosure-runtime`, `shared-panel-runtime`, `disclosure-open-<svg attribute>`, `disclosure-closed-<svg attribute>`, `local-disclosure`, `local-disclosure-runtime`, `exclusive-disclosures`, `hydrated-disclosure`, `inert-control`; class `disclosure`; ids `disclosure-panel-<n>` |
 | File choosers | `upload` names the file input by id on a trigger observed opening its native chooser. It supplies evidence only, with no standalone replay. |
 | Listbox, choice groups | `listbox-trigger`, `listbox-panel`, `listbox-runtime`, `choice-group`, `choice-index`, `choice-runtime` |

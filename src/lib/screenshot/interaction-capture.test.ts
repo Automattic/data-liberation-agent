@@ -72,6 +72,30 @@ it.skipIf( skipBrowserTests )( 'replays a dropdown in its observed flow slot wit
 	}
 }, 30_000 );
 
+it.skipIf( skipBrowserTests )( 'records where script placed a menu against its button, and nothing for a menu that CSS places', async ({ newPage }) => {
+	const page = await newPage( { viewport: { width: 390, height: 844 } } );
+	await page.setContent( `<!doctype html><style>
+		body{margin:0}article{position:relative;height:300px}article button{position:absolute;top:200px;right:35px;width:24px;height:24px}
+		#popovers{position:relative}.menu{position:absolute;width:200px;height:52px;background:#fff}
+		header{position:relative;height:60px}.sub{position:absolute;top:100%;left:0;width:200px;height:52px}
+		</style><header><button id="shop" aria-haspopup="menu" aria-expanded="false">Shop</button></header>
+		<div id="popovers"><article><button id="more" aria-haspopup="menu" aria-expanded="false" aria-label="More">+</button></article></div>
+		<script>
+		const wire=(id,host,open)=>{const button=document.getElementById(id);let menu;const close=()=>{menu?.remove();menu=undefined;button.setAttribute('aria-expanded','false');};
+		button.addEventListener('click',()=>{if(menu)return close();menu=document.createElement('div');menu.setAttribute('role','menu');menu.innerHTML='<button role="menuitem">Share</button>';open(menu,button);document.querySelector(host).append(menu);button.setAttribute('aria-expanded','true');});
+		document.addEventListener('keydown',event=>{if(event.key==='Escape')close();});};
+		wire('more','#popovers',(menu,button)=>{menu.className='menu';menu.style.top=button.offsetTop+29+'px';menu.style.right='64px';});
+		wire('shop','header',menu=>{menu.className='sub';});
+		</script>` );
+	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
+	const dialog = ( id: string ) => report.states.find( item => item.trigger.id === id )?.dialog;
+	expect( dialog( 'more' ) ).toMatchObject( { presentation: 'dropdown', anchor: { x: -205, y: 29 } } );
+	expect( dialog( 'shop' ) ).toMatchObject( { presentation: 'dropdown' } );
+	expect( dialog( 'shop' ) ).not.toHaveProperty( 'anchor' );
+	const wired = wireCapturedDialogs( ( await page.content() ).replace( /<script>[\s\S]*?<\/script>/g, '' ), report.states );
+	expect( wired.match( /data-blocks-engine-capture-dialog-anchor="[^"]*"/g ) ).toEqual( [ 'data-blocks-engine-capture-dialog-anchor="{&quot;x&quot;:-205,&quot;y&quot;:29}"' ] );
+}, 30_000 );
+
 // The header button is also a route candidate, and the open drawer covers it.
 it.skipIf( skipBrowserTests )( 'captures an off-canvas menu whose opener was first probed as a route control', async ({ newPage }) => {
 	const page = await newPage( { viewport: { width: 390, height: 844 } } );
