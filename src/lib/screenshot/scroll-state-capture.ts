@@ -82,6 +82,8 @@ interface ContainerSnapshot {
 	id?: string;
 	top: number;
 	classList: string[];
+	/** Its own `style` attribute. */
+	style: string;
 	computed: Record< string, string >;
 	styleTargets: { selector: string; tag: string; id?: string; styleText: string }[];
 }
@@ -192,7 +194,7 @@ async function probeScrollStates(
 		if ( toggle ) toggles.push( toggle );
 	}
 
-	await dropClassDerivedProperties( page, toggles );
+	await dropClassDerivedProperties( page, toggles, byKeyScrolled );
 	await dropOverriddenProperties( page, toggles );
 
 	return {
@@ -331,7 +333,7 @@ async function probeFloatingControls( page: Page ): Promise< ScrollToggle[] > {
 		}
 		await scrollPage( page, offset );
 		await settled();
-		await dropClassDerivedProperties( page, toggles, offset );
+		await dropClassDerivedProperties( page, toggles, scrolled, offset );
 		for ( const toggle of toggles ) {
 			await scrollBackTo( page, offset );
 			await settled();
@@ -404,6 +406,7 @@ async function snapshotFloating( page: Page, selectors?: string[] ): Promise< Fl
 					...( element.id ? { id: element.id } : {} ),
 					top: rect.top,
 					classList: Array.from( element.classList ),
+					style: element.getAttribute( 'style' ) ?? '',
 					computed: { display: style.display, visibility: style.visibility, opacity: style.opacity, transform: style.transform, 'pointer-events': style.pointerEvents },
 					styleTargets: [],
 					shown: style.display !== 'none' && style.visibility === 'visible' && Number( style.opacity ) > 0.01
@@ -426,12 +429,17 @@ async function scrollPage( page: Page, y: number ): Promise< void > {
  * value to pin: the materialized class toggle already carries it, at every
  * viewport. Scrolled with transitions frozen, revert only the class change and
  * keep just the properties that do not return to rest.
+ *
+ * The page may have left the scrolled state by then: a control hides itself on
+ * a timer, a throttled listener has not answered yet. The state is then put
+ * back from what was `observed` (keyed by selector), classes and own inline
+ * style, so a value the script writes itself still does not return to rest.
  */
-async function dropClassDerivedProperties( page: Page, toggles: ScrollToggle[], offset = PROBE_OFFSET_PX ): Promise< void > {
+async function dropClassDerivedProperties( page: Page, toggles: ScrollToggle[], observed: Map< string, ContainerSnapshot >, offset = PROBE_OFFSET_PX ): Promise< void > {
 	const probes = toggles.flatMap( ( toggle, index ) => {
 		const self = toggle.styleTargets.find( ( target ) => target.selector === ':scope' );
 		if ( ! self || ( toggle.classes.add.length === 0 && toggle.classes.remove.length === 0 ) ) return [];
-		return [ { index, selector: toggle.target.selector, add: toggle.classes.add, remove: toggle.classes.remove, properties: self.properties } ];
+		return [ { index, selector: toggle.target.selector, add: toggle.classes.add, remove: toggle.classes.remove, style: observed.get( toggle.target.selector )?.style ?? '', properties: self.properties } ];
 	} );
 	if ( probes.length === 0 ) return;
 	const frames = () => page.evaluate( () => new Promise< void >( ( resolve ) => requestAnimationFrame( () => requestAnimationFrame( () => resolve() ) ) ) );
@@ -448,15 +456,28 @@ async function dropClassDerivedProperties( page: Page, toggles: ScrollToggle[], 
 		await frames();
 		derived = await page.evaluate( ( entries ) => entries.map( ( entry ) => {
 			const element = document.querySelector( entry.selector );
-			if ( ! element || ! entry.add.every( ( name ) => element.classList.contains( name ) ) || entry.remove.some( ( name ) => element.classList.contains( name ) ) ) return [];
-			const scrolled = element.getAttribute( 'class' )!;
+			if ( ! element ) return [];
+			const attributes = [ 'class', 'style' ].map( ( name ) => [ name, element.getAttribute( name ) ] as const );
+			const style = getComputedStyle( element );
+			const read = () => Object.fromEntries( Object.keys( entry.properties ).map( ( property ) => [ property, style.getPropertyValue( property ) ] ) );
+			let restored: Record< string, string > | undefined;
+			if ( ! entry.add.every( ( name ) => element.classList.contains( name ) ) || entry.remove.some( ( name ) => element.classList.contains( name ) ) ) {
+				element.setAttribute( 'style', entry.style );
+				element.classList.remove( ...entry.remove );
+				element.classList.add( ...entry.add );
+				restored = read();
+			}
 			element.classList.remove( ...entry.add );
 			element.classList.add( ...entry.remove );
-			const style = getComputedStyle( element );
+			const reverted = read();
+			// A property the state put back here leaves at rest changed for a reason outside the element: keep it.
 			const explained = Object.entries( entry.properties )
-				.filter( ( [ property, { rest } ] ) => style.getPropertyValue( property ) === rest )
+				.filter( ( [ property, { rest } ] ) => reverted[ property ] === rest && restored?.[ property ] !== rest )
 				.map( ( [ property ] ) => property );
-			element.setAttribute( 'class', scrolled );
+			for ( const [ name, value ] of attributes ) {
+				if ( value === null ) element.removeAttribute( name );
+				else if ( value !== element.getAttribute( name ) ) element.setAttribute( name, value );
+			}
 			return explained;
 		} ), probes );
 	} catch {
@@ -650,6 +671,7 @@ async function snapshotContainers( page: Page ): Promise< ContainerSnapshot[] > 
 					...( element.id ? { id: element.id } : {} ),
 					top: element.getBoundingClientRect().top,
 					classList: Array.from( element.classList ),
+					style: element.getAttribute( 'style' ) ?? '',
 					computed: chromeComputed( element ),
 					styleTargets,
 				};
