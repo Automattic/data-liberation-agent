@@ -181,6 +181,44 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix runtime embed
 		}
 	}, 30_000 );
 
+	const COMMENTS = '<style>body{margin:0;font-family:SiteFont,Verdana,sans-serif;color:rgb(0,71,255)}h2{margin:0;padding:12px 30px;font-size:22px;font-weight:400}#root{height:220px;box-sizing:border-box;display:flex;flex-direction:column}hr{width:100%;box-sizing:border-box}.empty{flex:1;display:flex;flex-direction:column;justify-content:center;line-height:1.5}.empty div{margin:0 auto;max-width:400px}</style><div id="root"><div></div><h2>Blog comments</h2><hr><div class="empty"><div>No comments yet</div><div>Check back soon.</div></div></div>';
+	const appPage = async ( page: Page, body: string ): Promise< void > => {
+		await page.route( 'https://dev-wix-languages.appspot.com/**', ( route ) => route.fulfill( { contentType: 'text/html', body } ) );
+		await page.setContent( `<style>@font-face{font-family:SiteFont;src:local("Courier New"),local("Liberation Mono"),local("DejaVu Sans Mono")}body{margin:0}h2{font:700 40px serif;margin:20px;color:red}iframe{border:0;display:block;width:600px;height:220px}</style><iframe title="Blog Comments" src="${ APP_WIDGET.replace( /&/g, '&amp;' ) }"></iframe><p style="font-family:SiteFont">After</p>` );
+	};
+
+	it( 'rebuilds an App Market widget that only shows text', async ({ newPage }) => {
+		const page = await newPage();
+		await appPage( page, `<div id="late"></div><script>setTimeout( () => { document.getElementById( 'late' ).outerHTML = ${ JSON.stringify( COMMENTS ) }; }, 300 )</script>` );
+		await expect.poll( () => page.frames()[ 1 ].evaluate( () => document.body.innerText ) ).toContain( 'Check back soon.' );
+		const lines = ( scope: Page | import('playwright').Frame ) => scope.evaluate( () => [ ...document.querySelectorAll( 'h2, .empty div, [data-blocks-engine-capture-ported-text] div' ) ].filter( ( line ) => ! line.children.length ).map( ( line ) => {
+			const box = line.getBoundingClientRect();
+			return [ line.textContent, Math.round( box.x ), Math.round( box.y ), Math.round( box.width ), Math.round( box.height ), getComputedStyle( line ).color, getComputedStyle( line ).fontSize ];
+		} ) );
+		const before = await lines( page.frames()[ 1 ] );
+		expect( before ).toHaveLength( 3 );
+		await portWixRuntimeEmbeds( page );
+		expect( await page.locator( 'iframe, [data-blocks-engine-capture-unported-embed]' ).count() ).toBe( 0 );
+		expect( await page.locator( '[data-blocks-engine-capture-ported-text="wix"] h2' ).textContent() ).toBe( 'Blog comments' );
+		expect( await page.content() ).not.toContain( 'instance=' );
+		expect( await lines( page ) ).toEqual( before );
+	}, 30_000 );
+
+	for ( const [ name, extra ] of [
+		[ 'a control', '<button>Log in</button>' ],
+		[ 'a link', '<a href="https://example.test/">Read more</a>' ],
+		[ 'a picture', '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="20" height="20">' ],
+		[ 'a drawn background', '<div style="background-image:linear-gradient(red,blue)">Banner</div>' ],
+		[ 'more than fits its frame', '<div style="height:900px">Tall</div>' ],
+		[ 'a box the page would lay out differently', '<div style="width:123px">Narrow box</div>' ],
+	] ) it( `keeps the note for an App Market widget that shows ${ name }`, async ({ newPage }) => {
+		const page = await newPage();
+		await appPage( page, COMMENTS + extra );
+		await portWixRuntimeEmbeds( page );
+		expect( await page.locator( '[data-blocks-engine-capture-unported-embed="wix"]' ).textContent() ).toBe( wixEmbedNote( 'Blog Comments' ) );
+		expect( await page.locator( 'iframe, [data-blocks-engine-capture-ported-text]' ).count() ).toBe( 0 );
+	}, 30_000 );
+
 	it( 'points an App Market map widget at a Google Maps embed of the location in its URL', async ({ newPage }) => {
 
 		{
