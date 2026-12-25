@@ -15,6 +15,13 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.58.30] - 2026-12-25
+
+### Fixed
+- size image text from its own width at every width
+- hold ended entrance animations through the full-page frame
+- state a slide photo's position in left and top alone
+
 ## [0.58.29] - 2026-12-25
 
 ### Fixed
