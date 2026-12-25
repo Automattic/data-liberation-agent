@@ -768,9 +768,26 @@ function replayViewportEntrances(): void {
 }
 
 /**
+ * One device's lifecycle without what its own canvas measured. A runtime that
+ * measures an entrance into inline custom properties (a glide's distance to the
+ * edge) resolves the same keyframes to other lengths on each device, and the
+ * replay binds those frames whatever their lengths. A `style` whose two poses
+ * differ only in serialized precision switches nothing: it is each device's
+ * inline style, which the assembly keeps per device.
+ */
+function deviceIndependentLifecycle( { attributes, cssAnimations, ...state }: EntranceState, measured: boolean ) {
+	const { style, ...switched } = attributes;
+	const precise = ( value: string | null ) => ( value ?? '' ).replace( /\d*\.\d+/g, number => String( Math.round( Number( number ) * 100 ) / 100 ) );
+	const constant = style && precise( style.before ) === precise( style.after ) && Object.keys( switched ).length > 0;
+	return { ...state, attributes: constant ? switched : attributes,
+		cssAnimations: measured ? JSON.stringify( cssAnimations ).replace( /-?\d+(?:\.\d+)?px/g, 'px' ) : cssAnimations };
+}
+
+/**
  * Combine only equivalent lifecycles with nonconflicting observed canvas sizes.
  * With a device scope, an entrance one side's devices never play keeps
- * playing only on the devices that do, instead of conflicting.
+ * playing only on the devices that do, instead of conflicting, and one whose
+ * devices differ only in what each canvas measured stays one entrance.
  */
 export function mergeViewportEntranceStates( left: string | undefined, right: string | undefined, scope?: EntranceDeviceScope ): string | undefined {
 	const a = parseViewportEntranceState( left ), b = parseViewportEntranceState( right );
@@ -783,7 +800,14 @@ export function mergeViewportEntranceStates( left: string | undefined, right: st
 	if ( ! a || ! b ) return undefined;
 	const { startupContexts: aContexts, devices: aDevices, repeatSides: aSides, customProperties: aProperties, ...aLifecycle } = a;
 	const { startupContexts: bContexts, devices: bDevices, repeatSides: bSides, customProperties: bProperties, ...bLifecycle } = b;
-	if ( ! isDeepStrictEqual( aLifecycle, bLifecycle ) ) return undefined;
+	let lifecycle = aLifecycle;
+	if ( ! isDeepStrictEqual( aLifecycle, bLifecycle ) ) {
+		if ( ! scope || ! aLifecycle.cssAnimations || ! bLifecycle.cssAnimations ) return undefined;
+		const measured = Boolean( aProperties?.length && bProperties?.length );
+		const shared = deviceIndependentLifecycle( aLifecycle, measured );
+		if ( ! isDeepStrictEqual( shared, deviceIndependentLifecycle( bLifecycle, measured ) ) ) return undefined;
+		lifecycle = { ...aLifecycle, attributes: shared.attributes };
+	}
 	if ( ! scope && ! isDeepStrictEqual( aDevices, bDevices ) ) return undefined;
 	const contexts: NonNullable<EntranceState['startupContexts']> = [];
 	for ( const context of [ ...( aContexts ?? [] ), ...( bContexts ?? [] ) ] ) {
@@ -794,7 +818,7 @@ export function mergeViewportEntranceStates( left: string | undefined, right: st
 	// Missing side evidence retains the legacy two-sided lifecycle.
 	const repeatSides = aSides && bSides ? [ ...new Set( [ ...aSides, ...bSides ] ) ].sort() : undefined;
 	const customProperties = [ ...new Set( [ ...( aProperties ?? [] ), ...( bProperties ?? [] ) ] ) ].sort();
-	const merged = { ...aLifecycle, ...( repeatSides ? { repeatSides } : {} ), ...( aContexts || bContexts ? { startupContexts: contexts } : {} ),
+	const merged = { ...lifecycle, ...( repeatSides ? { repeatSides } : {} ), ...( aContexts || bContexts ? { startupContexts: contexts } : {} ),
 		...( customProperties.length ? { customProperties } : {} ) };
 	return scope ? scoped( merged, [ ...( aDevices ?? scope.left ), ...( bDevices ?? scope.right ) ] ) : JSON.stringify( { ...merged, ...( aDevices ? { devices: aDevices } : {} ) } );
 }
@@ -820,6 +844,11 @@ export function entranceWithClass( raw: string, token: string ): string {
 	if ( ! state || ! poses ) return raw;
 	const add = ( value: string | null ) => `${ value ?? '' } ${ token }`.trim();
 	return JSON.stringify( { ...state, attributes: { ...state.attributes, class: { before: add( poses.before ), after: add( poses.after ) } } } );
+}
+
+/** Whether an element's entrance evidence is absent or well formed. */
+export function usableViewportEntrance( raw: string | undefined ): boolean {
+	return raw === undefined || parseViewportEntranceState( raw ) !== undefined;
 }
 
 function parseViewportEntranceState( raw: string | undefined ): EntranceState | undefined {

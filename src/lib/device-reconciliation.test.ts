@@ -327,7 +327,7 @@ describe( 'device entrance reconciliation', () => {
 		expect( JSON.parse( $( '#entrance' ).attr( ENTRANCE )! ).startupContexts ).toEqual( [ ...desktop.startupContexts, tablet.startupContexts[ 0 ] ] );
 	} );
 
-	for ( const difference of [ 'attributes', 'threshold', 'rootMargin', 'cssAnimations', 'repeat', 'conflicting-context', 'invalid' ] ) it( `retains a separate device for ${ difference } evidence`, () => {
+	for ( const difference of [ 'attributes', 'threshold', 'rootMargin', 'cssAnimations', 'repeat', 'conflicting-context' ] ) it( `ships only the entrance once per device for ${ difference } evidence`, () => {
 		const desktop = state( 1440, 900 ), tablet = state( 980, 1148 );
 		if ( difference === 'attributes' ) tablet.attributes[ 'data-active' ].before = 'pending';
 		if ( difference === 'threshold' ) tablet.threshold = [ 0.5 ];
@@ -335,12 +335,81 @@ describe( 'device entrance reconciliation', () => {
 		if ( difference === 'cssAnimations' ) tablet.cssAnimations[ 0 ].name = 'other';
 		if ( difference === 'repeat' ) tablet.repeat = true;
 		if ( difference === 'conflicting-context' ) tablet.startupContexts = [ { width: 1440, height: 900, started: true } ];
-		const tabletHtml = documentWithEntrance( difference === 'invalid' ? null : tablet );
-		const result = reconcileDeviceDocuments( { desktop: documentWithEntrance( desktop ), tablet: tabletHtml }, selection );
-		expect( result.reconciled.has( 'tablet' ) ).toBe( false );
-		expect( result.evidence.devices.tablet ).toMatchObject( { outcome: 'dual-structural', reason: expect.stringContaining( 'Viewport entrance evidence' ) } );
+		const result = reconcileDeviceDocuments( { desktop: documentWithEntrance( desktop ), tablet: documentWithEntrance( tablet ) }, selection );
+		expect( result.evidence.devices.tablet ).toMatchObject( { outcome: 'collapsed-identity-subset', divergedComponents: 1 } );
 		const $ = cheerio.load( result.body );
-		expect( JSON.parse( $( '#entrance' ).attr( ENTRANCE )! ) ).toEqual( desktop );
+		expect( $( 'main' ) ).toHaveLength( 1 );
+		const entrances = $( `[${ ENTRANCE }]` ).toArray().map( node => JSON.parse( node.attribs[ ENTRANCE ] ) );
+		expect( entrances ).toHaveLength( 2 );
+		for ( const source of [ desktop, tablet ] ) expect( entrances ).toContainEqual( expect.objectContaining( source ) );
+	} );
+
+	it( 'retains a separate device for invalid entrance evidence', () => {
+		const desktop = state( 1440, 900 );
+		const result = reconcileDeviceDocuments( { desktop: documentWithEntrance( desktop ), tablet: documentWithEntrance( null ) }, selection );
+		expect( result.evidence.devices.tablet ).toMatchObject( { outcome: 'dual-structural', reason: expect.stringContaining( 'Viewport entrance evidence' ) } );
+		expect( JSON.parse( cheerio.load( result.body )( '#entrance' ).attr( ENTRANCE )! ) ).toEqual( desktop );
+	} );
+
+	it( 'keeps one entrance whose devices differ only in the distance each canvas measured', () => {
+		const measured = ( width: number, height: number, left: string ) => {
+			const entrance = state( width, height );
+			const frames = entrance.cssAnimations[ 0 ].frames;
+			frames[ 0 ] = { ...frames[ 0 ], transform: `translateX(-${ left })` };
+			const style = `--slide-left: ${ left };`;
+			const $ = cheerio.load( documentWithEntrance( { ...entrance, customProperties: [ '--slide-left' ],
+				attributes: { ...entrance.attributes, style: { before: style, after: style } } } ) );
+			$( '#entrance' ).attr( 'style', style );
+			return $.html();
+		};
+		const result = reconcileDeviceDocuments( { desktop: measured( 1440, 900, '612.5px' ), tablet: measured( 980, 1148, '381.25px' ) }, selection );
+		expect( result.evidence.devices.tablet ).toMatchObject( { outcome: 'collapsed-identity-subset', divergedComponents: 0 } );
+		const $ = cheerio.load( result.body );
+		expect( $( `[${ ENTRANCE }]` ) ).toHaveLength( 1 );
+		// A replayed style pose would put the desktop distance on the tablet.
+		expect( JSON.parse( $( '#entrance' ).attr( ENTRANCE )! ).attributes ).toEqual( state( 1440, 900 ).attributes );
+		expect( `${ result.body }${ JSON.stringify( result ) }` ).toContain( '381.25px' );
+	} );
+
+	it( 'keeps the order and the spacer each device lays its flowing siblings out with', () => {
+		const page = ( css: string, content: string ) => `<html><head><style>#badge,#seal{position:absolute}${ css }</style></head><body><main id="content">${ content }</main></body></html>`;
+		const picture = '<div id="picture"><i></i></div>', copy = '<div id="copy">Bread baked every morning</div>', badge = '<b id="badge">New</b>', seal = '<b id="seal">Best</b>';
+		const result = reconcileDeviceDocuments( {
+			desktop: page( '', picture + copy + badge + seal ),
+			phone: page( '[data-gap="end"]{height:68px}', copy + picture + seal + badge + '<div data-gap="end"></div>' ),
+		}, { ...selection, documents: [ 'desktop', 'phone' ] } );
+		expect( result.evidence.devices.phone ).toMatchObject( { outcome: 'collapsed-identity-subset', divergedComponents: 1 } );
+		const $ = cheerio.load( result.body );
+		const shown = ( device: string ) => $( '#content' ).children().toArray()
+			.filter( node => ( node.attribs[ 'data-blocks-engine-capture-device-only' ] ?? device ) === device && ! ( node.attribs[ 'data-blocks-engine-capture-device-hide' ] ?? '' ).split( ' ' ).includes( device ) )
+			.map( node => node.attribs.id?.split( '--' )[ 0 ] ?? node.attribs[ 'data-gap' ] );
+		expect( shown( 'desktop' ) ).toEqual( [ 'picture', 'copy', 'badge', 'seal' ] );
+		// Placed siblings keep one copy; only the flowing order and the spacer are per device.
+		expect( shown( 'phone' ).filter( id => id !== 'badge' && id !== 'seal' ) ).toEqual( [ 'copy', 'picture', 'end' ] );
+	} );
+
+	it( 'keeps each regenerated field under its own label and a device-sized button once per device', () => {
+		const page = ( load: string, cover: string, country: string ) => `<html><head><style>[id^=oldHint-]{color:red}.play{width:50px}.cover--small .play{width:30px}</style></head><body><main id="content"><form id="order">${
+			[ 'Street', 'Town' ].map( name => `<div><div><label for="${ name }-${ load }">${ name }</label></div><div><span><input id="${ name }-${ load }" type="text"></span></div></div>` ).join( '' )
+		}<span>${ country }</span></form><div id="film" class="${ cover }"><button class="play">Play</button></div></main></body></html>`;
+		const result = reconcileDeviceDocuments( {
+			desktop: page( 'a1', 'cover', '<span class="popup" style="display:flex"><button type="button">Country</button><div><input id="search-a1" type="search"></div></span>' ),
+			phone: page( 'b2', 'cover cover--small', '<button type="button">Country</button>' ),
+		}, { ...selection, documents: [ 'desktop', 'phone' ] } );
+		expect( result.evidence.devices.phone ).toMatchObject( { outcome: 'collapsed-identity-subset' } );
+		const $ = cheerio.load( result.body );
+		expect( $( '#order input[type=text]' ).toArray().map( input => $( `label[for="${ input.attribs.id }"]` ).text() ) ).toEqual( [ 'Street', 'Town' ] );
+		// The phone has no popup around its one button, so the wrapper has no box there.
+		expect( $( '#order button' ) ).toHaveLength( 1 );
+		expect( JSON.parse( $( '.popup' ).attr( 'data-blocks-engine-capture-device-inline' )! ).phone ).toContain( 'display:contents' );
+		// A reader sizing the shared button from the markup would use the default's width.
+		expect( $( '[id^="film"]' ).toArray().map( film => film.attribs.class ).sort() ).toEqual( [ 'cover', 'cover cover--small' ] );
+	} );
+
+	it( 'collapses devices whose text holds a letter that lowercases to two code units', () => {
+		const page = '<!doctype html><html><head><title>İ</title></head><body><main id="content"><p id="intro">İstanbul bakery</p><script>1</script></main></body></html>';
+		const result = reconcileDeviceDocuments( { desktop: page, tablet: page }, selection );
+		expect( result.evidence.devices.tablet ).toMatchObject( { outcome: 'collapsed-identity-subset' } );
 	} );
 
 	it.each( [
