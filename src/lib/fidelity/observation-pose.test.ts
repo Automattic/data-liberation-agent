@@ -39,6 +39,18 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 60_000 );
 
+	it( 'returns to the top again when the page scrolls itself once after the sweep', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 800, height: 600 } } );
+		await page.setContent( fixture( false ) + `<script>let swept = false, moved = false;
+			addEventListener( 'scroll', () => {
+				if ( scrollY > 0 ) swept = true;
+				else if ( swept && ! moved ) { moved = true; scrollTo( { top: 206, behavior: 'instant' } ); }
+			} );</script>` );
+		const observation = await observePage( page, 'about:blank', 800, 0, null, undefined, undefined, true, false );
+		expect( await page.evaluate( 'moved' ) ).toBe( true );
+		expect( observation.images.map( image => [ image.x, image.y ] ) ).toEqual( [ [ 0, 0 ] ] );
+	}, 60_000 );
+
 	it( 'refuses to report geometry from a page that will not return to the top', async ({ newPage }) => {
 
 		{
