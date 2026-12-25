@@ -245,6 +245,17 @@ describe( 'device component reconciliation', () => {
 		expect( $( '[id^="card--"]' ) ).toHaveLength( 0 );
 	} );
 
+	it.each( [
+		[ 'one wrapper', '<div class="card"><h2 class="title">Plans</h2></div>', '<div class="card card--compact"><h2 class="title title--compact">Plans</h2></div>', [ 'card card--compact', 'title title--compact' ], undefined ],
+		// Position would put the notice's classes on the card.
+		[ 'classes that trade places', '<div class="card">Plans</div><div class="notice">Terms</div>', '<div class="notice">Terms</div><div class="card" style="padding:1em">Plans</div>', [], 1 ],
+	] as const )( 'pairs id-less elements that differ in class by position, or reports them: %s', ( _name, desktop, tablet, projected, unpairedElements ) => {
+		const result = reconcileDeviceDocuments( { desktop: document( desktop ), tablet: document( tablet ) }, selection, () => '.card--compact{padding:1em}' );
+		const classes = cheerio.load( result.body )( '[data-blocks-engine-capture-device-class]' ).toArray().map( node => JSON.parse( node.attribs[ 'data-blocks-engine-capture-device-class' ]! ).tablet );
+		expect( classes ).toEqual( projected );
+		expect( result.evidence.devices.tablet.unpairedElements ).toBe( unpairedElements );
+	} );
+
 	it( 'keeps each device\'s anchor landing as its own copy of the fragment target', () => {
 		const marker = '<span id="story" data-blocks-engine-capture-anchor-target="story" data-blocks-engine-capture-anchor-source-id="SECTION" aria-hidden="true"></span>';
 		const sections = ( landing: string ) => [ 'first', 'second' ].map( id => `<section id="${ id }">${ id === landing ? marker.replace( 'SECTION', id ) : '' }<p id="${ id }-text">${ id }</p></section>` ).join( '' );
