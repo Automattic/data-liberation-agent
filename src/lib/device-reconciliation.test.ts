@@ -406,6 +406,17 @@ describe( 'device entrance reconciliation', () => {
 		expect( $( '[id^="film"]' ).toArray().map( film => film.attribs.class ).sort() ).toEqual( [ 'cover', 'cover cover--small' ] );
 	} );
 
+	it.each( [ [ 'hidden', 0, 1 ], [ 'visible', 1, 2 ] ] )( 'ships a %s still beside its video %#', ( _name, opacity, stills ) => {
+		const page = ( width: number ) => `<html><head></head><body><main id="content"><div id="player"><video id="film" src="/bread.mp4"></video><img id="still" src="/still-${ width }.avif" srcset="/still-${ width }.avif 1x, /still-${ width * 2 }.avif 2x" sizes="${ width }px" width="${ width }" height="${ width * 2 }" style="width: 100%; height: 100%; opacity: ${ opacity };"></div></main></body></html>`;
+		const result = reconcileDeviceDocuments( { desktop: page( 250 ), phone: page( 280 ) }, { ...selection, documents: [ 'desktop', 'phone' ] } );
+		const $ = cheerio.load( result.body );
+		expect( $( 'video' ) ).toHaveLength( 1 );
+		// Two stills beside one video read as a gallery; one nobody sees needs one element.
+		expect( $( '#player img' ) ).toHaveLength( stills );
+		// Each device still finds the file it requested for its own pixel ratio.
+		if ( stills === 1 ) expect( $( '#still' ).attr( 'srcset' ) ).toBe( '/still-250.avif 1x, /still-560.avif 2x' );
+	} );
+
 	it( 'collapses devices whose text holds a letter that lowercases to two code units', () => {
 		const page = '<!doctype html><html><head><title>İ</title></head><body><main id="content"><p id="intro">İstanbul bakery</p><script>1</script></main></body></html>';
 		const result = reconcileDeviceDocuments( { desktop: page, tablet: page }, selection );

@@ -10,7 +10,7 @@ import postcss from 'postcss';
 import selectorParser from 'postcss-selector-parser';
 import type { AnyNode, Element } from 'domhandler';
 import { escapeHtmlAttr } from './html-escape.js';
-import { renditionDensity } from './srcset.js';
+import { renditionDensity, srcsetCandidates, type SrcsetCandidate } from './srcset.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
 import { RUNTIME_STATE_CLASSES } from './screenshot/initial-document.js';
 import { positionalSelectorPath } from './positional-selector.js';
@@ -1238,6 +1238,34 @@ function deviceClassSizesButton( options: IdentityProjectionOptions ): ( d: chee
 	};
 }
 
+/**
+ * The still a player keeps beside its video and hides while the video plays.
+ * It paints on neither device and its inline style sizes its box, so one image
+ * serves both: `srcset` keeps the default's file for its pixel ratio and the
+ * device's for a denser screen. Splitting it would put two stills beside one video.
+ */
+function isHiddenVideoStill( node: cheerio.Cheerio< Element > ): boolean {
+	return node.get( 0 )?.tagName === 'img' && node.siblings( 'video' ).length === 1 && node.siblings( 'img,picture' ).length === 0 && hasInlineBox( node ) &&
+		inlineDeclarations( node.attr( 'style' ) ?? '' ).some( declaration => /^opacity\s*:\s*0(?:\.0+)?$/i.test( declaration ) );
+}
+
+function shareHiddenVideoStill( d: cheerio.Cheerio< Element >, m: cheerio.Cheerio< Element >, restores: Array< () => void > ): void {
+	if ( ! isHiddenVideoStill( d ) || ! isHiddenVideoStill( m ) || ! sameInlineStyle( d.attr( 'style' ), m.attr( 'style' ) ) ) return;
+	const [ own, other ] = [ d, m ].map( node => srcsetCandidates( node.attr( 'srcset' ) ?? '' ).sort( ( left, right ) => left.size - right.size ) ) as [ SrcsetCandidate[], SrcsetCandidate[] ];
+	if ( own.length < 2 || other.length < 2 || [ ...own, ...other ].some( ( { density } ) => ! density ) ) return;
+	const densest = other.at( -1 )!;
+	// The same base file is the same request.
+	if ( own[ 0 ]!.url !== other[ 0 ]!.url )
+		d.attr( 'srcset', [ ...own.filter( ( { size } ) => size < densest.size ), densest ].map( ( { url, size } ) => `${ url } ${ size }x` ).join( ', ' ) );
+	const target = m.get( 0 )!;
+	const set = ( name: string, value: string | undefined ) => { if ( value === undefined ) delete target.attribs[ name ]; else target.attribs[ name ] = value; };
+	for ( const name of [ 'src', 'srcset', 'sizes', 'width', 'height' ] ) {
+		const original = target.attribs[ name ];
+		restores.push( () => set( name, original ) );
+		set( name, d.attr( name ) );
+	}
+}
+
 interface IdentityProjectionOptions {
 	indexed: ReturnType< typeof indexResponsiveIdentities >;
 	shared: ( id: string ) => boolean;
@@ -1451,6 +1479,7 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 			divergedRoots.add( path.split( '/' )[ 0 ] as string );
 			return;
 		}
+		if ( deviceKey ) shareHiddenVideoStill( d, m, deviceInlineRestores );
 		if ( deviceKey && ! projectDeviceAttributes( d, m, path, deviceKey, defaultKey, divergedRoots, deviceInlineRestores ) ) return;
 		let artDirected = false;
 		if ( referenceOf( d.get( 0 )! ) !== referenceOf( m.get( 0 )! ) ) {

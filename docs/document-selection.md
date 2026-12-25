@@ -168,6 +168,9 @@ cell, takes the default's id when both forms list the same captioned controls in
 the same places. A wrapper only the default renders stays, without a box on the
 device.
 
+A still that a player hides beside its video (`opacity: 0`, sized inline) ships
+once. Its `srcset` holds the default's file and, for denser screens, the device's.
+
 An empty spacer that the device's own stylesheet selects by attribute joins the
 tree for that device only.
 
