@@ -49,12 +49,29 @@ export interface RenderedImage {
 	 */
 	paintedHash?: string;
 	/**
+	 * What the image shows inside the file's plain margin, and where that is
+	 * painted relative to this image's box. A server pads or trims the margin
+	 * per rendition, so the file and painted hashes of one product shot can
+	 * differ while the page looks the same. Absent for a picture that fills its
+	 * file, and in older evidence.
+	 */
+	subject?: RenderedSubject;
+	/**
 	 * Other normalized filenames this element declared as renditions of the
 	 * same asset (its srcset candidates). The file that loaded can change with
 	 * viewport width while the asset does not; the loaded basename is the
 	 * rendition, not the identity.
 	 */
 	renditions?: string[];
+}
+
+export interface RenderedSubject {
+	/** Perceptual hash of the subject alone. */
+	hash: string;
+	x: number;
+	y: number;
+	width: number;
+	height: number;
 }
 
 /** Computed typography for one visible text run. The text key survives DOM
@@ -274,7 +291,8 @@ function identityKeys( image: RenderedImage ): string[] {
  *   asset under several names across pages and device variants, so the key
  *   can drift while the picture stays the same.
  *
- * Exact bytes precede perceptual content, and the URL key covers
+ * Exact bytes precede perceptual content. Next, a picture with a plain margin
+ * pairs by its subject. The URL key covers
  * whatever the hashes missed. Last, a perceptual hash a few bits away pairs
  * a renamed rendition at another resolution, only when each side is the
  * other's clearly nearest picture; the hash of the painted part then does the
@@ -322,9 +340,26 @@ export function matchRenderedImages( source: RenderedImage[], copy: RenderedImag
 		return group.shift()!;
 	};
 
+	const pairNearest = ( identity: PerceptualIdentity ) => {
+		const unpairedSource = () => source.filter( image => ! pairs.some( pair => pair.source === image ) );
+		const unpairedCopy = () => copy.filter( image => ! paired.has( image ) );
+		for ( const image of unpairedSource() ) {
+			const candidate = nearestPicture( image, unpairedCopy(), identity );
+			const back = candidate && nearestPicture( candidate, unpairedSource(), identity );
+			if ( ! back || perceptualIdentity( back, identity ) !== perceptualIdentity( image, identity ) ) continue;
+			if ( subjectsDiffer( image, candidate ) ) continue;
+			paired.add( candidate );
+			pairs.push( { source: image, candidate } );
+		}
+	};
+
 	// Exact bytes precede perceptual identity, which can collide or vary with a
 	// decoded animation frame. Repeated resources use roles, then document order.
 	for ( const identity of [ 'assetHash', 'contentHash' ] as const ) {
+		// Subjects precede whole-file hashes, which plain margins make collide, and
+		// names: a store can show a file named after one product on another's card,
+		// and a copy that names files by product reuses that very name.
+		if ( identity === 'contentHash' ) pairNearest( 'subject' );
 		const byHash = new Map< string, RenderedImage[] >();
 		for ( const image of copy ) {
 			const hash = image[ identity ];
@@ -336,7 +371,8 @@ export function matchRenderedImages( source: RenderedImage[], copy: RenderedImag
 		for ( const image of source ) {
 			const hash = image[ identity ];
 			if ( ! hash || pairs.some( pair => pair.source === image ) ) continue;
-			const candidate = correspondingIn( byHash.get( hash ) ?? [], image, identity );
+			const group = ( byHash.get( hash ) ?? [] ).filter( other => ! paired.has( other ) && ( identity === 'assetHash' || ! subjectsDiffer( image, other ) ) );
+			const candidate = correspondingIn( group, image, identity );
 			if ( ! candidate ) continue;
 			paired.add( candidate );
 			pairs.push( { source: image, candidate } );
@@ -381,18 +417,38 @@ export function matchRenderedImages( source: RenderedImage[], copy: RenderedImag
 	// original where the source loaded a rendition) shares neither bytes nor a
 	// key, and resampling it to 8x8 can flip a near-mean bit. Pair it only when
 	// the picture on each side is the other's clearly nearest one.
-	const unpairedSource = () => source.filter( image => ! pairs.some( pair => pair.source === image ) );
-	const unpairedCopy = () => copy.filter( image => ! paired.has( image ) );
-	for ( const identity of [ 'contentHash', 'paintedHash' ] as const ) {
-		for ( const image of unpairedSource() ) {
-			const candidate = nearestPicture( image, unpairedCopy(), identity );
-			if ( ! candidate || nearestPicture( candidate, unpairedSource(), identity )?.[ identity ] !== image[ identity ] ) continue;
-			paired.add( candidate );
-			pairs.push( { source: image, candidate } );
-		}
-	}
+	pairNearest( 'contentHash' );
+	pairNearest( 'paintedHash' );
 
 	return pairs;
+}
+
+type PerceptualIdentity = 'contentHash' | 'paintedHash' | 'subject';
+
+function perceptualIdentity( image: RenderedImage, identity: PerceptualIdentity ): string | null | undefined {
+	return identity === 'subject' ? image.subject?.hash : image[ identity ];
+}
+
+/** Whether both images have a subject and it is another picture. Margins make unlike files hash alike. */
+function subjectsDiffer( source: RenderedImage, copy: RenderedImage ): boolean {
+	return !! source.subject && !! copy.subject && contentHashDistance( source.subject.hash, copy.subject.hash ) > NEAR_CONTENT_HASH_BITS;
+}
+
+/** Share of the image box the subject's edges may differ by between renditions. */
+const SUBJECT_PLACEMENT_TOLERANCE = 0.05;
+
+/**
+ * Whether one picture is drawn larger, smaller or elsewhere in its box: a file
+ * with another margin does that while both boxes agree. Compared as shares of
+ * each box; the boxes themselves are compared separately.
+ */
+export function subjectDrawnElsewhere( source: RenderedImage, copy: RenderedImage ): boolean {
+	const left = source.subject, right = copy.subject;
+	if ( ! left || ! right || subjectsDiffer( source, copy ) ) return false;
+	const far = ( a: number, size: number, b: number, otherSize: number ) =>
+		Math.abs( a / size - b / otherSize ) > Math.max( SUBJECT_PLACEMENT_TOLERANCE, IMAGE_SIZE_TOLERANCE_PX / size );
+	return far( left.x, source.width, right.x, copy.width ) || far( left.x + left.width, source.width, right.x + right.width, copy.width ) ||
+		far( left.y, source.height, right.y, copy.height ) || far( left.y + left.height, source.height, right.y + right.height, copy.height );
 }
 
 /** Bits a perceptual hash may differ by and still name the same picture. */
@@ -417,12 +473,12 @@ function contentHashDistance( left: string | null | undefined, right: string | n
  * one picture. An exact content hash is left to the exact tier's decision; a
  * painted hash has no exact tier.
  */
-function nearestPicture( image: RenderedImage, group: RenderedImage[], identity: 'contentHash' | 'paintedHash' ): RenderedImage | null {
-	const distances = group.map( other => contentHashDistance( image[ identity ], other[ identity ] ) );
+function nearestPicture( image: RenderedImage, group: RenderedImage[], identity: PerceptualIdentity ): RenderedImage | null {
+	const distances = group.map( other => contentHashDistance( perceptualIdentity( image, identity ), perceptualIdentity( other, identity ) ) );
 	const nearest = Math.min( ...distances );
 	if ( ( nearest === 0 && identity === 'contentHash' ) || nearest > NEAR_CONTENT_HASH_BITS ) return null;
 	const match = group[ distances.indexOf( nearest ) ]!;
-	const rival = Math.min( ...group.map( ( other, index ) => other[ identity ] === match[ identity ] ? Infinity : distances[ index ]! ) );
+	const rival = Math.min( ...group.map( ( other, index ) => perceptualIdentity( other, identity ) === perceptualIdentity( match, identity ) ? Infinity : distances[ index ]! ) );
 	return rival >= Math.max( 1, nearest ) * NEAR_CONTENT_HASH_SEPARATION ? match : null;
 }
 
