@@ -22,6 +22,23 @@ describe.skipIf( skipped )( 'image visibility', () => {
 		expect( copy.widestImage ).toBe( 274 );
 		expect( checkImageGeometry( source, copy ).failures?.[ 0 ] ).toContain( 'source 274x198 at (8,8), copy 274x212 at (8,8)' );
 	} );
+	it( 'keeps a fixed image in place when only the page behind it stops overflowing the phone', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 390, height: 900 }, isMobile: true, hasTouch: true } );
+		const asset = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='60'%3E%3Crect width='60' height='60'/%3E%3C/svg%3E";
+		const observe = async ( overflow: string, place: string ) => {
+			await page.setContent( `<!doctype html><meta name="viewport" content="width=device-width"><style>body{margin:0}</style>
+				<div style="overflow-x:${ overflow }"><div style="width:460px;height:1200px"></div></div><img src="${ asset }" style="position:fixed;${ place }">` );
+			return observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
+		};
+		const source = await observe( 'visible', 'left:10px;bottom:20px' );
+		const copy = await observe( 'auto', 'left:10px;bottom:20px' );
+		expect( source.images[ 0 ].y ).toBeGreaterThan( copy.images[ 0 ].y + 100 );
+		expect( checkImageGeometry( source, copy ) ).toEqual( {} );
+		for ( const moved of [ 'left:10px;bottom:60px', 'left:60px;bottom:20px', 'left:10px;top:20px' ] ) {
+			expect( checkImageGeometry( source, await observe( 'auto', moved ) ).failures?.[ 0 ], moved ).toContain( 'image geometry differs' );
+		}
+		expect( checkImageGeometry( source, await observe( 'auto', 'position:absolute;left:10px;top:820px' ) ).failures?.[ 0 ] ).toContain( 'image geometry differs' );
+	} );
 	it( 'counts parked slides as missing even when the visible slide survives', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 390, height: 900 } } );
 		const slide = ( color: string ) => `<img width="240" height="120" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='240' height='120' fill='${ color }'/%3E%3C/svg%3E">`;
