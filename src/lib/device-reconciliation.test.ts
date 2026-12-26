@@ -211,6 +211,31 @@ describe( 'device component reconciliation', () => {
 			.toEqual( [ [ 'hidden:tablet', false ], [ 'tablet', true ] ] );
 	} );
 
+	it( 'keeps one header when a device moves a shared item into a drawer only it has', () => {
+		const logo = '<a id="logo" href="/">Example Bakery</a>';
+		const account = '<div id="account"><button aria-describedby="account-note">Log in</button><small id="account-note">Members</small></div>';
+		const header = ( content: string ) => document( `<header id="header"><div class="bar">${ logo }${ content }</div></header>` );
+		const documents = {
+			desktop: header( `<div id="strip"><div class="column">${ account }</div></div>` ),
+			tablet: header( `<nav id="drawer"><div class="panel">${ account }<a href="/menu/">Menu</a></div></nav>` ),
+		};
+		const result = reconcileDeviceDocuments( documents, selection, () => 'p{margin:0}' );
+		expect( [ ...result.reconciled ] ).toEqual( [ 'tablet' ] );
+		const $ = cheerio.load( result.body );
+		expect( $( 'header, #logo' ).toArray().map( node => [ node.tagName, node.attribs[ 'data-blocks-engine-capture-device-hide' ], node.attribs[ 'data-blocks-engine-capture-device-only' ] ] ) )
+			.toEqual( [ [ 'header', undefined, undefined ], [ 'a', undefined, undefined ] ] );
+		for ( const device of [ 'desktop', 'tablet' ] as const ) {
+			const shown = cheerio.load( result.body );
+			shown( `[data-blocks-engine-capture-device-hide~="${ device }"],[data-blocks-engine-capture-device-only]:not([data-blocks-engine-capture-device-only="${ device }"])` ).remove();
+			// Nothing is lost, repeated or left behind as an empty wrapper.
+			expect( shown( 'header' ).text() ).toBe( cheerio.load( documents[ device ] )( 'header' ).text() );
+			expect( shown( '#strip' ) ).toHaveLength( device === 'desktop' ? 1 : 0 );
+			expect( shown( `[id="${ shown( 'header button' ).attr( 'aria-describedby' ) }"]` ).text() ).toBe( 'Members' );
+		}
+		const ids = $( '[id]' ).toArray().map( node => node.attribs.id );
+		expect( new Set( ids ).size ).toBe( ids.length );
+	} );
+
 	it.each( [
 		[ 'hides the desktop list the phone puts in a panel', '<ul class="benefits"><li>Benefit</li></ul>', '<div class="fold"><button>Details</button><div id="panel-tablet"><ul class="benefits"><li>Benefit</li></ul></div></div>', [ 'Details', 'Benefit' ] ],
 		[ 'keeps desktop content the panel does not carry', '<ul><li>Benefit</li><li>Terms</li></ul>', '<div class="fold"><div id="panel-tablet">Benefit</div></div>', [ 'Benefit', 'Benefit', 'Terms' ] ],

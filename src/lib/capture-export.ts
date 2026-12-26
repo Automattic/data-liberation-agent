@@ -12,7 +12,7 @@
  * fails closed. See docs/export-publication.md.
  */
 import { safeCapturedPageHtml } from './captured-page-html.js';
-import { captureCanonicalHost, capturedDocumentReferences, collectCapturedRoutes, collectMediaCandidates, collectRouteLinks, coversNamedRendition, mediaFamily, type CollectedRoute, type FailedRouteCollection, type RouteCollectionContext, type ScreenshotManifest } from './capture-export-collection.js';
+import { captureCanonicalHost, capturedDocumentReferences, capturedGateShells, collectCapturedRoutes, collectMediaCandidates, collectRouteLinks, coversNamedRendition, mediaFamily, type CollectedRoute, type FailedRouteCollection, type RouteCollectionContext, type ScreenshotManifest } from './capture-export-collection.js';
 import { deferredMediaReferences, linkDeferredMedia, recordMediaLedger } from './media-queue.js';
 import { withParsedDocuments } from './parsed-documents.js';
 import { respellCapturedUrls } from './captured-url-spelling.js';
@@ -135,7 +135,7 @@ export function browserRouteCollectionContext( options: RouteCollectionOptions )
 		deviceMode: options.deviceMode, resolveDocumentSelection: options.resolveDocumentSelection, outputDir, embedded: undefined, embeddedSources: new Set(), hasHttpInput: false,
 		siteSwitchWidth: fallbackResponsiveSwitchWidth( outputDir ), phoneSwitchWidth: fallbackResponsiveSwitchWidth( outputDir, COARSE_SWEEP_WIDTHS[ 2 ] ),
 		resourceManifest: capturedResources( outputDir ), routeFailureReasons: groupFailureReasonsByUrl( options.failures ),
-		maxFileBytes: options.limits?.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES, canonicalHost: captureCanonicalHost( entries, options.sourceUrl, outputDir ), documentReferences: capturedDocumentReferences( entries, outputDir ),
+		maxFileBytes: options.limits?.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES, canonicalHost: captureCanonicalHost( entries, options.sourceUrl, outputDir ), documentReferences: capturedDocumentReferences( entries, outputDir ), gateShells: capturedGateShells( entries, outputDir ),
 	} };
 }
 
