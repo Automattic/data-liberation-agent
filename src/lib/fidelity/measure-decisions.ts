@@ -9,7 +9,7 @@
 //
 import { srcsetReferences } from '../srcset.js';
 import { materializableInlineImage } from '../portable-assets.js';
-import { normalizeImageKey, type HashTarget, type RenderedImage, type RenderedTextStyle } from './score.js';
+import { normalizeImageKey, type HashTarget, type RenderedImage, type RenderedTextStyle, type SocialIcon } from './score.js';
 
 export interface Box { x: number; y: number; width: number; height: number }
 
@@ -25,6 +25,8 @@ export interface ImageFact extends ImageBox {
 	decoded: boolean;
 	/** Raw srcset/data-srcset values of the image and its <picture> sources. */
 	srcsets: string[];
+	/** Authored href of the enclosing link. */
+	link?: string;
 	/** How the file is fitted to its content box; the box above is the part of it left by clipping frames. */
 	picture?: PictureFact;
 	/** visibility:hidden, or clipped out of the horizontal viewport. */
@@ -37,6 +39,8 @@ export interface PictureFact { width: number; height: number; content: Box; obje
 /** One outermost inline `<svg>`: drawn artwork a copy may save as an image file. */
 export interface VectorFact extends ImageBox {
 	hidden: boolean;
+	/** Authored href when this is the icon of a WordPress Social Icons link. */
+	socialLink?: string;
 }
 
 /** One element whose computed background-image is not `none`. */
@@ -127,6 +131,7 @@ export interface MeasuredImage extends ImageBox {
 	decoded: boolean;
 	inViewport: boolean;
 	srcsets: string[];
+	link?: string;
 	/** The part of the file this image paints, as fractions of its size. */
 	region?: Box;
 	contentHash: string | null;
@@ -173,21 +178,47 @@ export const MAX_FRAGMENT_CLICKS = 8;
  * fold images stay for whole-page geometry; cards parked outside the
  * horizontal viewport in lazy rails arrive as hidden.
  */
-export function measuredImages( images: ImageFact[], innerHeight: number ): PageDecisions[ 'images' ] {
+export function measuredImages( images: ImageFact[], innerHeight: number, location?: string ): PageDecisions[ 'images' ] {
 	return images
 		.filter( ( { hidden, width, height } ) => ! hidden && width > MIN_IMAGE_SIDE && height > MIN_IMAGE_SIDE )
-		.map( ( { src, role, decoded, srcsets, picture, ...box } ) => {
+		.map( ( { src, role, decoded, srcsets, picture, link: href, ...box } ) => {
 			const region = picture && paintedRegion( box, picture );
+			const link = linkDestination( href, location );
 			return {
 				key: src,
 				role,
 				decoded,
 				inViewport: box.y + box.height > 0 && box.y < innerHeight,
 				srcsets,
+				...( link && { link } ),
 				...( region && { region } ),
 				...roundedImageBox( box ),
 			};
 		} );
+}
+
+/**
+ * Where a link leads, comparable between two hosts of one page: absolute, except
+ * that the page's own origin is dropped, and without a trailing slash. Undefined
+ * when the href names no destination.
+ */
+export function linkDestination( href: string | undefined, location: string | undefined ): string | undefined {
+	if ( ! href?.trim() || href.trim() === '#' || ! location || ! URL.canParse( href, location ) ) return undefined;
+	const target = new URL( href, location );
+	const path = `${ target.pathname.replace( /\/+$/, '' ) }${ target.search }${ target.hash }`;
+	if ( target.host && target.origin === new URL( location ).origin ) return path || '/';
+	return `${ target.protocol }${ target.host && `//${ target.host }` }${ path }`;
+}
+
+/**
+ * Visible WordPress Social Icons. The image floor does not apply: an icon may
+ * be drawn slightly smaller than the image it replaced.
+ */
+export function socialIcons( vectors: VectorFact[], location: string ): SocialIcon[] {
+	return vectors.flatMap( ( { hidden, socialLink, ...box } ) => {
+		const link = linkDestination( socialLink, location );
+		return link && ! hidden && box.width > 0 && box.height > 0 ? [ { ...roundedImageBox( box ), link } ] : [];
+	} );
 }
 
 /** One computed object-position component as the picture's offset in `space` spare pixels. */
@@ -491,8 +522,8 @@ export function unresolvedFragments( hashTargets: HashTarget[] ): string[] {
 	return hashTargets.filter( target => ! target.resolved ).map( target => target.fragment );
 }
 
-export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWidestImage: number | null } {
-	const images = measuredImages( facts.images, facts.innerHeight );
+export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWidestImage: number | null; socialIcons: SocialIcon[] } {
+	const images = measuredImages( facts.images, facts.innerHeight, facts.location );
 	const backgrounds = paintedBackgrounds( facts.backgrounds );
 	const vectors = paintedVectors( facts.vectors );
 	const painted = ( box: ImageBox ) => ! box.transparent;
@@ -501,6 +532,7 @@ export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWid
 		textChars: visibleTextChars( facts.bodyText, facts.textNodes ),
 		widestImage: widestImage( images.filter( painted ), backgrounds.filter( painted ), vectors.filter( painted ) ),
 		layoutWidestImage: widestImage( images, backgrounds, vectors ),
+		socialIcons: socialIcons( facts.vectors, facts.location ),
 		images,
 		backgrounds,
 		typography: typographyStyles( facts.typography, facts.fontFaceRules, facts.fontFaces ),

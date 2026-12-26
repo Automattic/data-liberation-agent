@@ -31,6 +31,37 @@ describe.skipIf( skipped )( 'image visibility', () => {
 		await page.setContent( slide( 'red' ) );
 		expect( scoreViewport( source, await observe() ).failures[ 0 ] ).toContain( 'images 2 of 3 missing' );
 	} );
+	it( 'accepts linked image icons redrawn as Social Icons, one for one and by destination', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 390, height: 900 } } );
+		const [ first, second ] = [ 'https://social.test/one/', 'https://social.test/two/' ];
+		const at = ( index: number, style = '' ) => `style="position:absolute;top:20px;left:${ 20 + index * 60 }px;${ style }"`;
+		const image = ( href: string, index: number ) => `<a href="${ href }" ${ at( index ) }><img width="51" height="51" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Ccircle r='${ 20 + index }'/%3E%3C/svg%3E"></a>`;
+		// 48px, under the 50px image floor, as the largest Social Icons size draws it.
+		const icon = ( href: string, index: number, { style = '', size = 48, item = 'wp-social-link' } = {} ) =>
+			`<div class="${ item }" ${ at( index, style ) }><a href="${ href }"><svg width="${ size }" height="${ size }"><circle r="20"/></svg></a></div>`;
+		const observe = async ( content: string[] ) => {
+			await page.setContent( content.join( '' ) );
+			return observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
+		};
+		const linked = [ image( first, 0 ), image( second, 1 ) ];
+		const oneMissing = [ 'images 1 of 2 missing' ];
+		const cases: Array< [ name: string, source: string[], copy: string[], failures: string[] ] > = [
+			[ 'both redrawn', linked, [ icon( first, 0 ), icon( second.slice( 0, -1 ), 1 ) ], [] ],
+			[ 'one icon gone', linked, [ icon( first, 0 ) ], oneMissing ],
+			[ 'another destination', linked, [ icon( first, 0 ), icon( 'https://social.test/other/', 1 ) ], oneMissing ],
+			[ 'two images against one icon', [ image( first, 0 ), image( first, 1 ) ], [ icon( first, 0 ) ], oneMissing ],
+			[ 'an icon the source already drew', [ icon( first, 1 ), ...linked ], [ icon( first, 1 ), icon( second, 1 ) ], oneMissing ],
+			[ 'invisible icon', linked, [ icon( first, 0 ), icon( second, 1, { style: 'opacity:0' } ) ], oneMissing ],
+			[ 'another size', linked, [ icon( first, 0 ), icon( second, 1, { size: 40 } ) ], oneMissing ],
+			[ 'moved icon', linked, [ icon( first, 0 ), icon( second, 3 ) ], [ 'image geometry differs for 1 matched' ] ],
+			[ 'other linked SVGs', linked, [ icon( first, 0, { item: '' } ), icon( second, 1, { item: '' } ) ], [ 'widest image none', 'images 2 of 2 missing' ] ],
+		];
+		for ( const [ name, before, after, expected ] of cases ) {
+			const source = await observe( before ), copy = await observe( after );
+			const failures = [ ...scoreViewport( source, copy ).failures, ...checkImageGeometry( source, copy ).failures ?? [] ];
+			expect( failures, name ).toEqual( expected.map( failure => expect.stringContaining( failure ) ) );
+		}
+	}, 30_000 );
 	it( 'compares an older frozen width against the same layout including transparent artwork', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 390, height: 900 } } );
 		await page.setContent( `<svg width="160" height="90"><rect width="160" height="90"/></svg>
