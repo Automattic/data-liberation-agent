@@ -33,6 +33,7 @@ url → detect platform → discover routes → capture each route in a browser
 - `src/lib/shared-stylesheets.ts` — shared inline stylesheets hoisted, localized and deduplicated across staged routes.
 - `src/lib/capture-export-evidence.ts` — the single owner of evidence, report and receipt projection.
 - `src/lib/responsive-strategy/decisions.ts` — `RESPONSIVE_DECISION_TABLE` for capture and export (`docs/document-selection.md`).
+- `src/lib/access-gate-shell.ts` — at export, a members-only placeholder's borrowed navigation is put at rest by comparing it with ordinary routes.
 - `src/lib/responsive-assembly.ts` — renders the selected document assembly and records its evidence (`docs/document-selection.md`).
 - `src/lib/screenshot/device-mode.ts` — gathers `dual` / `reflow-only` and width-switch evidence (`docs/document-selection.md`).
 - `src/lib/screenshot/fluid-capture.ts`, `fluid-baseline.ts` — execute the fluid width sweep against the in-page baseline (`docs/document-selection.md`).

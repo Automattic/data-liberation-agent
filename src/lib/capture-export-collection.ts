@@ -8,6 +8,7 @@ import { readDocument } from './parsed-documents.js';
 import { canonicalLinkHref, entrypointCanonicalHost, rebaseCanonicalUrl } from './route-aliases.js';
 import { assembleDeviceDocuments, installDeviceSelection, type DocumentSelection } from './document-selection.js';
 import type { AccessGateEvidence } from './access-gate.js';
+import { shellStateCleaner, withCleanedMarkup, type ShellRoute } from './access-gate-shell.js';
 import { capturedStyleHoistContext, type StyleHoistContext } from './shared-stylesheets.js';
 import type { RouteDiagnostic } from './capture-export-routes.js';
 import { IntegrityError, isIntegrityError } from './failure-class.js';
@@ -381,6 +382,36 @@ export interface RouteCollectionContext {
 	deviceMode?: DeviceMode; input?: HttpExportInput; resolveDocumentSelection?: ( documents: Readonly<Record<string, string>> ) => DocumentSelection | undefined;
 	outputDir: string; embedded: ReturnType<typeof loadEmbeddedDocuments> | undefined; embeddedSources: Set<string>; hasHttpInput: boolean; siteSwitchWidth: number | undefined; phoneSwitchWidth: number | undefined;
 	resourceManifest: CapturedResourceManifest; routeFailureReasons: Map<string, Array<{ profile: string; reason: string }>>; maxFileBytes: number; canonicalHost: string | undefined; documentReferences: DocumentReferenceOptions;
+	/** What a gated route's placeholder borrowed its navigation from, by capture profile. */
+	gateShells: GateShells;
+}
+
+/** The shell a placeholder was built in and ordinary routes showing the same navigation. */
+export type GateShells = ( gate: AccessGateEvidence, profile: string ) => { shell: ShellRoute; others: ShellRoute[] } | undefined;
+
+/** Ordinary routes compared with a gate's shell: enough to outvote one route's own oddity. */
+const GATE_SHELL_PEERS = 3;
+
+export function capturedGateShells( entries: ScreenshotManifest['entries'], outputDir: string ): GateShells {
+	const documentOf = ( url: string, profile: string ): ShellRoute | undefined => {
+		const entry = entries[ url ];
+		if ( ! entry?.html || entry.redirectedTo || entry.externalRedirect || entry.sourceAbsentStatus || entry.accessGate ) return undefined;
+		const html = profile === 'desktop' ? entry.html : entry.profiles?.[ profile ]?.html
+			?? ( profile === 'mobile' && ! entry.phoneSentTo ? entry.mobileHtml ?? entry.html.replace( /^html[\\/]/, 'html-mobile/' ) : undefined );
+		const path = html && resolve( outputDir, html );
+		return path && pathWithin( outputDir, path ) && existsSync( path ) ? { url, html: readFileSync( path, 'utf8' ) } : undefined;
+	};
+	return ( { shell: shellUrl }, profile ) => {
+		const shell = shellUrl === undefined ? undefined : documentOf( shellUrl, profile );
+		if ( ! shell ) return undefined;
+		const others: ShellRoute[] = [];
+		for ( const url of Object.keys( entries ) ) {
+			if ( others.length === GATE_SHELL_PEERS ) break;
+			const other = normalizedUrl( url ) === normalizedUrl( shell.url ) ? undefined : documentOf( url, profile );
+			if ( other ) others.push( other );
+		}
+		return { shell, others };
+	};
 }
 
 /** The host the entrypoint names itself by, which canonical metadata on every route is rebased onto. */
@@ -398,7 +429,7 @@ export function captureCanonicalHost( entries: ScreenshotManifest['entries'], so
  * `stageHtml` stores the assembled page and returns its path.
  */
 export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, context: RouteCollectionContext, stageHtml: ( html: string ) => string ): CollectedRoute {
-	const { sourceUrl, routeScope, failures, structuredEntries, deviceMode: siteDeviceMode, input, resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, resourceManifest, routeFailureReasons, maxFileBytes, canonicalHost, documentReferences } = context;
+	const { sourceUrl, routeScope, failures, structuredEntries, deviceMode: siteDeviceMode, input, resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, resourceManifest, routeFailureReasons, maxFileBytes, canonicalHost, documentReferences, gateShells } = context;
 	const result: CollectedRoute = { diagnostics: [], switchWidths: [], deviceSelections: [], widthSelections: [], fluidReports: [] };
 	if ( ! routeMatchesSourceOrigin( url, sourceUrl ) || !routeInScope( url, routeScope ) ) {
 		result.excluded = true;
@@ -466,6 +497,15 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 			if ( diagnostic.code === 'device_document_incomplete' || diagnostic.code === 'source_mobile_redirect' || diagnostic.code === 'box_tree_unproven' || diagnostic.code === 'fluid_geometry_unproven' ) result.diagnostics.push( { ...diagnostic, url } );
 		}
 	}
+	// A placeholder keeps its shell's navigation, not the shell's current item.
+	const stateCleaners: Array< ( html: string ) => string > = [];
+	const atRest = ( html: string, profile: string ): string => {
+		const source = entry.accessGate && gateShells( entry.accessGate, profile );
+		if ( ! source ) return html;
+		const clean = shellStateCleaner( { url, html }, source.shell, source.others );
+		stateCleaners.push( clean );
+		return clean( html );
+	};
 	const acquiredDesktopHtml = readFileSync(capturedHtmlPath, 'utf8');
 	const desktopHash = createHash('sha256').update(acquiredDesktopHtml).digest('hex');
 	let rawDesktopHtml = embedded && input ? projectRuntimePresentation(projectEmbeddedRegions(acquiredDesktopHtml, url, input.desktopVariant, desktopHash, embedded.receipt.regions), url, input.desktopVariant, desktopHash, embedded.receipt) : acquiredDesktopHtml;
@@ -474,7 +514,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 	rawDesktopHtml = withoutPlatformDefaultIcons(rawDesktopHtml, entry.documents?.desktop?.url ?? url);
 	// Each profile's scripted links take the destinations observed in that profile.
 	rawDesktopHtml = lowerScriptedLinks(rawDesktopHtml, entry.scriptedLinks?.desktop);
-	rawDesktopHtml = withRecordedEntranceStartup(outputDir, url, 'desktop', rawDesktopHtml);
+	rawDesktopHtml = atRest(withRecordedEntranceStartup(outputDir, url, 'desktop', rawDesktopHtml), 'desktop');
 	const sourceInteractivity = inspectSourceInteractivity( rawDesktopHtml, url, outputDir, resourceManifest );
 	// A client-routed SPA answers every route with HTTP 200 and renders its
 	// own not-found screen in JavaScript, so the HTTP-status check above
@@ -506,7 +546,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 	const mobileHash = acquiredMobileHtml === undefined ? undefined : createHash('sha256').update(acquiredMobileHtml).digest('hex');
 	let rawMobileHtml = embedded && input?.mobileVariant && acquiredMobileHtml !== undefined ? projectRuntimePresentation(projectEmbeddedRegions(acquiredMobileHtml, url, input.mobileVariant, mobileHash!, embedded.receipt.regions), url, input.mobileVariant, mobileHash!, embedded.receipt) : acquiredMobileHtml;
 	if (rawMobileHtml !== undefined) rawMobileHtml = withoutPlatformDefaultIcons(resolveDocumentReferences(rawMobileHtml, entry.documents?.mobile?.url ?? url, entry.documents?.mobile?.baseUrl, documentReferences), entry.documents?.mobile?.url ?? url);
-	if (rawMobileHtml !== undefined) rawMobileHtml = withRecordedEntranceStartup(outputDir, url, 'mobile', lowerScriptedLinks(rawMobileHtml, entry.scriptedLinks?.mobile));
+	if (rawMobileHtml !== undefined) rawMobileHtml = atRest(withRecordedEntranceStartup(outputDir, url, 'mobile', lowerScriptedLinks(rawMobileHtml, entry.scriptedLinks?.mobile)), 'mobile');
 	const sourceDocuments: Record<string, string> = { desktop: rawDesktopHtml, ...( rawMobileHtml === undefined ? {} : { mobile: rawMobileHtml } ) };
 	// Each document's measured paint, from the box tree bound to its captured file.
 	const paintedNodes: Record<string, PaintedNodes> = {
@@ -519,7 +559,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		if ( ! pathWithin( outputDir, path ) || ! existsSync( path ) ) throw new IntegrityError( `Device document is missing or outside capture: ${ key }` );
 		paintedNodes[ key ] = capturedPaintedNodes( outputDir, path );
 		const documentUrl = entry.documents?.[ key ];
-		sourceDocuments[ key ] = withRecordedEntranceStartup( outputDir, url, key, lowerScriptedLinks( withoutPlatformDefaultIcons( resolveDocumentReferences( readFileSync( path, 'utf8' ), documentUrl?.url ?? url, documentUrl?.baseUrl, documentReferences ), documentUrl?.url ?? url ), entry.scriptedLinks?.[ key ] ) );
+		sourceDocuments[ key ] = atRest( withRecordedEntranceStartup( outputDir, url, key, lowerScriptedLinks( withoutPlatformDefaultIcons( resolveDocumentReferences( readFileSync( path, 'utf8' ), documentUrl?.url ?? url, documentUrl?.baseUrl, documentReferences ), documentUrl?.url ?? url ), entry.scriptedLinks?.[ key ] ) ), key );
 	}
 	const selection = resolveDocumentSelection?.( sourceDocuments );
 	if ( selection?.kind === 'width' ) {
@@ -687,7 +727,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		canonicalLinkUrl: canonicalMetadataUrl( canonicalLinkHref( desktopHtml, url ), url, routeScope, sourceUrl, canonicalHost ),
 		canonicalUrl: canonicalMetadataUrl( entry.metadata?.openGraph?.[ 'og:url' ] ?? openGraphUrl( html ), url, routeScope, sourceUrl, canonicalHost ),
 		sourceData: sanitized.sourceData,
-		interactions: entry.interactions,
+		interactions: stateCleaners.length ? withCleanedMarkup( entry.interactions, html => stateCleaners.reduce( ( cleaned, clean ) => clean( cleaned ), html ) ) : entry.interactions,
 		scrollStates: routeScrollStates( entry, phoneMerged
 			? { mergedOwnId: id => hasId( html, id ) && ! hasId( desktopHtml, id ) }
 			: assembly.hasMobileDocument ? 'shipped' : 'none' ),
@@ -725,7 +765,7 @@ export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failure
 	const routeCaptureDiagnostics: RouteDiagnostic[] = [];
 	const redirectAliases: Array< { url: string; target: string } > = [];
 	const context: RouteCollectionContext = { sourceUrl, routeScope, failures, structuredEntries, deviceMode, input, resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, resourceManifest, routeFailureReasons, maxFileBytes,
-		canonicalHost: captureCanonicalHost( entries, sourceUrl, outputDir ), documentReferences: capturedDocumentReferences( entries, outputDir ) };
+		canonicalHost: captureCanonicalHost( entries, sourceUrl, outputDir ), documentReferences: capturedDocumentReferences( entries, outputDir ), gateShells: capturedGateShells( entries, outputDir ) };
 	const responsiveBodyClassProjections: CapturedRoutes['responsiveBodyClassProjections'] = new Map();
 	const collapsedBodyClassProjections: CapturedRoutes['collapsedBodyClassProjections'] = new Map();
 	for ( const [ url, entry ] of Object.entries( entries ) ) {

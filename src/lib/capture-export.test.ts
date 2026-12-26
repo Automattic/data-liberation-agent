@@ -5499,6 +5499,36 @@ describe( 'exportWebsiteCapture per-route containment', () => {
 		expect( existsSync( join( outputDir, 'website/index.html' ) ) ).toBe( true );
 	} );
 
+	it( 'rests the shell\u2019s current menu item on a members-only placeholder as ordinary routes show it', () => {
+		// The placeholder is built in the home page's shell. The phone menu paints
+		// its current item with a class that names nothing, the desktop one with a data value.
+		const menu = ( current: string, phone: boolean ) => `<html><head><style>.x7Kq2{color:red}</style></head><body><header><nav><ul>${ [ [ '/', 'Home', 'first' ], [ '/breads/', 'Breads', 'row' ], [ '/cakes/', 'Cakes', 'row' ] ].map( ( [ href, label, own ] ) => phone
+			? `<li class="${ own }${ href === current ? ' x7Kq2' : '' }"><a href="${ href }">${ label }</a></li>`
+			: `<li class="${ own }" data-state="menu ${ href === current ? 'selected' : 'false' } link"><a href="${ href }">${ label }</a></li>` ).join( '' ) }</ul></nav></header><main><h1>Page</h1></main></body></html>`;
+		const route = ( current: string ) => ( { desktop: menu( current, false ), mobile: menu( current, true ) } );
+		const { outputDir, options } = fixture( { home: route( '/' ), breads: route( '/breads/' ), cakes: route( '/cakes/' ), orders: route( '/' ) } );
+		const manifestPath = join( outputDir, 'screenshots/manifest.json' );
+		const manifest = JSON.parse( readFileSync( manifestPath, 'utf8' ) );
+		manifest.entries[ 'https://example.test/orders/' ].accessGate = { rule: 'members', provider: 'Example', shell: 'https://example.test/' };
+		// The phone's opened drawer is recorded on its own.
+		const drawer = `<div id="drawer" role="dialog">${ /<nav>.*<\/nav>/.exec( menu( '/', true ) )![ 0 ] }</div>`;
+		manifest.entries[ 'https://example.test/orders/' ].interactions = { schema: 'blocks-engine-capture/interaction-states/v2', sourceUrl: 'https://example.test/orders/', viewport: { width: 390, height: 844 }, capturedAt: '2026-12-01T00:00:00.000Z', initialDialogs: [], states: [ { status: 'captured',
+			trigger: { selector: '#open', tag: 'button', id: 'open', ariaHaspopup: 'dialog', dataBindings: {} },
+			dialog: { selector: '#drawer', tag: 'div', id: 'drawer', role: 'dialog', ariaModal: true, html: drawer, htmlBytes: drawer.length, htmlTruncated: false } } ] };
+		writeFileSync( manifestPath, JSON.stringify( manifest ) );
+		exportWebsiteCapture( options );
+		const homeItem = ( path: string ) => /<li [^>]*>(?=<a href="\/index.html")/.exec( readFileSync( join( outputDir, 'website', path ), 'utf8' ) )?.[ 0 ];
+		// The item is as the other routes have it; `first` is what it is, not whether it is current.
+		expect( homeItem( 'orders/index.html' ) ).toBe( '<li class="first" data-state="menu false link">' );
+		expect( homeItem( 'orders/index.html' ) ).toBe( homeItem( 'breads/index.html' ) );
+		expect( drawer ).toContain( 'x7Kq2' );
+		const states = readFileSync( join( outputDir, 'interaction-states.json' ), 'utf8' );
+		expect( states ).toContain( 'Cakes' );
+		expect( states ).not.toContain( 'x7Kq2' );
+		expect( homeItem( 'index.html' ) ).toContain( 'menu selected link' );
+		expect( homeItem( 'index.html' ) ).not.toMatch( /class="first"/ );
+	} );
+
 	it( 'ships the desktop document alone when the phone identity was sent to a separate mobile site', () => {
 		// A stale phone document from an earlier run is at the conventional path.
 		const { outputDir, options } = fixture( { home: { desktop: page( 'Desktop route' ), mobile: page( 'Stale phone document' ) } } );
