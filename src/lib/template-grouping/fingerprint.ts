@@ -515,8 +515,9 @@ function groupTemplates( sourceUrl: string, urls: string[], outcomes: RouteOutco
 }
 
 /**
- * Extend existing multi-member groups; browser-window callers may also admit
- * new groups (including singletons that can gain a verifier in a later wave).
+ * Add late routes to the groups that match them, singletons included: a route
+ * sharing a captured singleton's template is a member of it, not an ungrouped
+ * page. Browser-window callers may also admit new groups.
  * The late pass retains its own coverage/limits evidence.
  * Capture contains any stage-level failure, as it does initial grouping.
  */
@@ -525,7 +526,7 @@ export async function extendTemplateGroups( report: TemplateGroupsReport, input:
 		...input,
 		canonicalAliasInventory: input.canonicalAliasInventory ?? [ report.sourceUrl, ...report.groups.flatMap( group => group.members ), ...report.unfingerprinted.map( row => row.url ) ],
 	}, dependencies );
-	const byKey = new Map( report.groups.filter( group => admitNewGroups || group.size >= 2 ).map( group => [ group.key, group ] ) );
+	const byKey = new Map( report.groups.map( group => [ group.key, group ] ) );
 	const grouped = new Set( report.groups.flatMap( group => group.members ) );
 	let joined = 0;
 	for ( const lateGroup of frontier.groups ) {

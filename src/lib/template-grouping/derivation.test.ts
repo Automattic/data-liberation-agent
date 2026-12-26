@@ -10,6 +10,7 @@ import { deriveTemplateRoutes } from '../capture/template-derivation.js';
 import { deriveTemplateClusterMembers } from './derivation.js';
 import * as fetching from '../media-fetch/safe-fetch.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
+import { normalizedUrl } from '../url/route-key.js';
 import { TemplateClusterDeferral, templateFingerprint, TEMPLATE_GROUPING_LIMITS } from './index.js';
 import { INTERACTION_STATES_SCHEMA, TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
 import { captureRunConfig } from '../capture/config.js';
@@ -484,6 +485,56 @@ describe( 'post-capture linked route derivation', () => {
 			} );
 			expect( result.summary.derivedUrls ).toEqual( Array.from( { length: derived }, ( _, i ) => pageUrl( i + 3 ) ) );
 			expect( result.diagnostics.filter( row => row.code === 'route_omitted_by_budget' ).map( row => row.url ) ).toEqual( omitted.map( pageUrl ) );
+		} finally {
+			fetch.mockRestore();
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	} );
+
+	// A derived page is the first to link two archives: one shares the template
+	// of the only archive the browser captured, the other matches no group.
+	it( 'counts a late route matching a captured singleton as a sampled group member', async () => {
+		const parent = join( process.cwd(), '.tmp-test' );
+		mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'late-singleton-' ) );
+		mkdirSync( join( outputDir, 'screenshots' ) );
+		const at = ( path: string ) => `https://example-bakery.test${ path }`;
+		const posts = [ '/post/1/', '/post/2/', '/post/3/' ].map( at );
+		const [ held, late, unmatched ] = [ '/topic/bread/', '/topic/cake/', '/gallery/' ].map( at );
+		const document = ( url: string ) => {
+			const { pathname } = new URL( url );
+			const body = pathname.startsWith( '/post/' )
+				? `<article id="post"><h1>${ pathname }</h1><p>Post text.</p><a href="${ url === posts[ 2 ] ? late : held }">Topic</a><a href="${ url === posts[ 2 ] ? unmatched : held }">More</a></article>`
+				: pathname.startsWith( '/topic/' ) ? `<section class="topic"><h2>${ pathname }</h2><ul><li>Entry</li></ul></section>`
+				: '<div class="gallery"><figure><img src="/a.png" alt=""></figure></div>';
+			return `<html><head><title>Fixture</title></head><body>${ body }</body></html>`;
+		};
+		const captured = [ posts[ 0 ]!, posts[ 1 ]!, held! ];
+		const entries = Object.fromEntries( captured.map( ( url, i ) => {
+			writeFileSync( join( outputDir, `screenshots/${ i }.html` ), document( url ) );
+			return [ url, { slug: `page-${ i }`, html: `screenshots/${ i }.html`, capturedAt: new Date().toISOString() } ];
+		} ) );
+		writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+		const fetch = vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async url => ( { body: Buffer.from( document( String( url ) ) ), status: 200, finalUrl: String( url ), headers: new Headers( { 'content-type': 'text/html' } ) } ) );
+		const report = {
+			schema: TEMPLATE_GROUPS_SCHEMA, sourceUrl: posts[ 0 ]!, fingerprint: { version: 1, maxSkeletonDepth: 8 },
+			limits: { ...TEMPLATE_GROUPING_LIMITS }, throttle: { events: 0 }, unfingerprinted: [],
+			coverage: { routes: 4, fingerprinted: 4, unfingerprinted: 0, groups: 2, singletons: 1 },
+			groups: [
+				{ id: 't1', ...templateFingerprint( document( posts[ 0 ]! ), posts[ 0 ]! ), representative: posts[ 0 ]!, size: 3, members: [ ...posts ] },
+				{ id: 't2', ...templateFingerprint( document( held! ), held! ), representative: held!, size: 1, members: [ held! ] },
+			],
+		};
+		try {
+			const result = await deriveTemplateClusterMembers( {
+				sourceUrl: posts[ 0 ]!, outputDir, frontierUrls: [], governors: new SourceRequestGovernors(), report,
+				browserSample: new Set( captured.map( url => normalizedUrl( url ) ) ),
+			} );
+			expect( result.summary.derivedUrls ).toEqual( [ posts[ 2 ] ] );
+			expect( report.groups[ 1 ]!.members ).toEqual( [ held, late ] );
+			const omitted = ( code: string ) => result.diagnostics.filter( row => row.code === code ).map( row => row.url );
+			expect( omitted( 'route_omitted_by_template_sampling' ) ).toEqual( [ late ] );
+			expect( omitted( 'route_omitted_by_budget' ) ).toEqual( [ unmatched ] );
 		} finally {
 			fetch.mockRestore();
 			rmSync( outputDir, { recursive: true, force: true } );
