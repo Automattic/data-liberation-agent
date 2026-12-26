@@ -552,6 +552,19 @@ export async function extendTemplateGroups( report: TemplateGroupsReport, input:
 	report.coverage.routes += joined - resolved.length;
 	report.coverage.fingerprinted += joined;
 	report.coverage.unfingerprinted -= resolved.length;
+	// Browser admission reads the inventory, while the next batch replaces
+	// report.frontier. Keep new file proofs there too, without replacing
+	// earlier evidence or promoting inconclusive responses.
+	if ( admitNewGroups ) {
+		const known = new Set( report.unfingerprinted.map( row => row.url ) );
+		for ( const row of frontier.unfingerprinted ) {
+			if ( row.reason !== 'not_document' || grouped.has( row.url ) || known.has( row.url ) ) continue;
+			known.add( row.url );
+			report.unfingerprinted.push( row );
+			report.coverage.routes++;
+			report.coverage.unfingerprinted++;
+		}
+	}
 	report.coverage.groups = report.groups.length;
 	report.coverage.singletons = report.groups.filter( group => group.size === 1 ).length;
 }
