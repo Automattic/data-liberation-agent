@@ -143,11 +143,15 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 				target.attr( HIDE, [ target.attr( HIDE ), key ].filter( Boolean ).join( ' ' ) );
 			}
 			// Density candidates the pair added serve every device from one image;
-			// each device adds its own to the candidates already merged.
+			// each device adds its own to the candidates already merged, less the
+			// default's that the pair replaced.
 			const srcset = source.attr( 'srcset' );
-			if ( srcset && srcset !== base( `[${ NODE }="${ source.attr( NODE ) }"]` ).attr( 'srcset' ) ) {
-				const candidates = [ ...parseSrcset( target.attr( 'srcset' ) ?? '' ), ...parseSrcset( srcset ) ];
-				target.attr( 'srcset', [ ...new Set( candidates.map( candidate => [ candidate.url, ...candidate.descriptors ].join( ' ' ) ) ) ].join( ', ' ) );
+			const own = base( `[${ NODE }="${ source.attr( NODE ) }"]` ).attr( 'srcset' );
+			if ( srcset && srcset !== own ) {
+				const candidates = ( value = '' ) => parseSrcset( value ).map( candidate => [ candidate.url, ...candidate.descriptors ].join( ' ' ) );
+				const paired = candidates( srcset );
+				const replaced = new Set( candidates( own ).filter( candidate => ! paired.includes( candidate ) ) );
+				target.attr( 'srcset', [ ...new Set( [ ...candidates( target.attr( 'srcset' ) ).filter( candidate => ! replaced.has( candidate ) ), ...paired ] ) ].join( ', ' ) );
 			}
 			const entrance = entrances.get( source.attr( NODE )! );
 			if ( entrance !== undefined ) target.attr( VIEWPORT_ENTRANCE_ATTRIBUTE, entrance );

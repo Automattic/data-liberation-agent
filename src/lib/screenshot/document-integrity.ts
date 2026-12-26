@@ -46,7 +46,9 @@ export interface HtmlTagToken {
  * `<body>…</body>` popup, a commented-out block) are never reported as tags.
  */
 export function scanHtmlTags(html: string, visit: (tag: HtmlTagToken) => boolean | void): void {
-  const lower = html.toLowerCase();
+  // Offsets found in `lower` index `html`, so only ASCII letters may change:
+  // `toLowerCase()` turns one `İ` into two code units and shifts everything after it.
+  const lower = html.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
   const end = html.length;
   let i = 0;
   const skipPast = (marker: string, from: number): number => {

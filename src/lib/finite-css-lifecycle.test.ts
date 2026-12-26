@@ -44,7 +44,8 @@ it( 'retains each device document’s observed CSS entrance startup contexts thr
 			const collector = createReferenceCollector( directory, url, [ url ] );
 			await collector.observe( source, url, key, [], { isMobile: key === 'tablet', hasTouch: key === 'tablet' }, { id: key, width: 1440, height: 900, ...( key === 'tablet' ? { device: 'iPad (gen 7)' } : {} ), context: { userAgent: key === 'tablet' ? 'NeutralTablet' : 'NeutralDesktop' }, referenceWidths: [ 390, 768, 1440 ] } );
 			await source.evaluate( () => scrollTo( 0, 1100 ) );
-			await source.waitForTimeout( 1200 );
+			// A slow machine can take longer than any fixed wait to finish the entrance.
+			await source.waitForFunction( () => document.getElementById( 'entrance' )!.dataset.state === 'complete' );
 			await source.evaluate( () => scrollTo( 0, 0 ) );
 			await stampViewportEntrances( source );
 			mkdirSync( join( directory, `html-${ key }` ) );
@@ -73,8 +74,7 @@ it( 'retains each device document’s observed CSS entrance startup contexts thr
 				await copy.waitForTimeout( 100 );
 				expect( await copy.locator( '[data-blocks-engine-capture-viewport-entrance-loss]' ).evaluateAll( elements => elements.map( element => element.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) ) ), `${ key } at ${ width }` ).toEqual( [] );
 				await copy.evaluate( () => scrollTo( 0, 1100 ) );
-				await copy.waitForTimeout( 1000 );
-				expect( await pose( copy ), `${ key } at ${ width }` ).toMatchObject( { state: 'complete', opacity: '1', effects: [] } );
+				await expect.poll( () => pose( copy ), { message: `${ key } at ${ width }`, timeout: 10_000 } ).toMatchObject( { state: 'complete', opacity: '1', effects: [] } );
 			}
 			await copy.close();
 		}

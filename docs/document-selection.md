@@ -154,6 +154,31 @@ content match under the same matched parent. The single exported tree keeps
 desktop order; an unmatched or reparented sibling does not qualify for this
 exception.
 
+Device documents (`kind: 'device'`) reconcile one component at a time, so a
+component one tree cannot serve ships once per device and the rest stays shared:
+
+- a sibling the device renders in another order, unless both stylesheets place it
+  themselves (a grid area, an absolute box);
+- a component whose viewport entrance differs in more than the pixel lengths each
+  canvas measured. Invalid entrance evidence still keeps the documents separate;
+- a component whose per-device class sizes a button it directly holds.
+
+Inside a header or footer that every device identifies, a component splits only
+at an authored `id` or at the header or footer itself. Other identifying
+attributes are unique on some routes and not on others, so splitting at them
+would make the same chrome differ from route to route.
+
+A form field whose id is regenerated on each load, with its label in another
+cell, takes the default's id when both forms list the same captioned controls in
+the same places. A wrapper only the default renders stays, without a box on the
+device.
+
+A still that a player hides beside its video (`opacity: 0`, sized inline) ships
+once. Its `srcset` holds the default's file and, for denser screens, the device's.
+
+An empty spacer that the device's own stylesheet selects by attribute joins the
+tree for that device only.
+
 ### Middle width ranges
 
 Width selection is not limited to two documents. When a dual route's phone
