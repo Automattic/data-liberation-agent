@@ -1078,6 +1078,22 @@ describe( 'captureTriggeredDialogs', () => {
 		for ( const name of [ 'box', 'linked' ] ) expect( await page.locator( `.${ name }` ).evaluate( element => getComputedStyle( element ).border ), name ).toBe( '2px solid rgb(1, 2, 3)' );
 	}, 30_000 );
 
+	it.skipIf( skipBrowserTests )( 'records a popup whose only child is fixed, and not one that was already open', async ( { newPage } ) => {
+		const page = await newPage();
+		await page.route( 'https://example.test/**', route => route.fulfill( { contentType: 'text/html', body: `<!doctype html>
+			<div role="dialog" aria-label="Notice"><div style="position:fixed;right:0;bottom:0;width:200px;height:80px"><p>Cookies</p></div></div>
+			<button id="join" aria-haspopup="dialog">Join</button><script>
+				document.querySelector('#join').onclick=()=>document.body.insertAdjacentHTML('beforeend','<div role="dialog" aria-modal="true"><div style="position:fixed;inset:0;background:#fff"><p id="name">Name</p></div></div>');
+				document.addEventListener('keydown',event=>{ if(event.key==='Escape') document.querySelector('[aria-modal]')?.remove(); });
+			</script>` } ) );
+		await page.goto( 'https://example.test/' );
+		const { states } = await captureTriggeredDialogs( page, 'https://example.test/' );
+		expect( states ).toMatchObject( [ { status: 'captured', dialog: { role: 'dialog', presentation: 'modal' } } ] );
+		await page.setContent( wireCapturedDialogs( '<!doctype html><html><head></head><body><button id="join">Join</button></body></html>', states ) );
+		await page.locator( '#join' ).click();
+		expect( await page.locator( '#name' ).isVisible() ).toBe( true );
+	}, 30_000 );
+
 	it.skipIf( skipBrowserTests )( 'keeps the styles of a stylesheet the popup loads from another origin', async ( { newPage } ) => {
 		const page = await newPage();
 		await page.route( /example\.test/, route => route.request().url().endsWith( '.css' )
