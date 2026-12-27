@@ -598,6 +598,12 @@ export async function visitPendingCssEntrances( page: Page, recordReplayLoss = f
 /** How long a source gets to attach the observer its paused entrances wait for. */
 const ENTRANCE_WATCH_TIMEOUT_MS = 5_000;
 
+/** Whether an observed page has played no CSS entrance; false when the page was not observed. */
+export async function playsNoCssEntrance( page: Page, evaluateTimeoutMs = 5_000 ): Promise<boolean> {
+	return withEvaluateTimeout( page.evaluate( () =>
+		( window as typeof window & { __dlaEntrances?: { startup: unknown[] } } ).__dlaEntrances?.startup.length === 0 ), evaluateTimeoutMs );
+}
+
 /** The paused entrances nothing watches once a bounded wait ends; empty when the source plays its own, or has none. */
 export async function unwatchedCssEntrances( page: Page, evaluateTimeoutMs = 5_000 ): Promise<string[]> {
 	return withEvaluateTimeout( page.evaluate( async timeoutMs => {

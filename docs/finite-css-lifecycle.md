@@ -66,6 +66,11 @@ waits up to five seconds, then loads the page once more in a fresh context. If
 the second load holds them too, the page is captured as it is and reported as
 `viewport_entrances_unwatched`; after two such pages the run stops reloading.
 
+A reference cell makes the same check, because its own load can miss the script
+that capture's load ran. Unless the capture page played no CSS entrance either,
+the cell is loaded once more; a second load that still holds them is accepted
+with a readiness diagnostic.
+
 ## Script entrances
 
 Entrances a script drives itself — inline styles written each frame (rAF
