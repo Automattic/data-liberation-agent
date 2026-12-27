@@ -1426,15 +1426,24 @@ async function rulesAddedSinceActivation( page: Page ): Promise< string > {
 		const before = new Set( ( globalThis as unknown as { __dlaRulesBefore?: string[] } ).__dlaRulesBefore ?? [] );
 		return Promise.all( Array.from( document.styleSheets ).map( async sheet => {
 			let rules: string[];
+			let text = '';
 			try {
 				rules = Array.from( sheet.cssRules, rule => rule.cssText );
 			} catch {
-				return { rules: [], added: [], source: '' }; // Unreadable (cross-origin) sheet.
+				// A cross-origin sheet hides its rules. One the trigger loaded is not in the page's own capture, so it is read again.
+				const href = sheet.href;
+				if ( ! href || before.has( href ) ) return { rules: [], added: [], source: '' };
+				text = ( await fetch( href, { signal: AbortSignal.timeout( 3_000 ) } ).then( response => response.ok ? response.text() : '' ).catch( () => '' ) )
+					.replace( /url\(\s*(["']?)(?!data:|#)([^"')]+)\1\s*\)/gi, ( url, _quote, path ) => URL.canParse( path, href ) ? `url("${ new URL( path, href ).href }")` : url );
+				const readable = new CSSStyleSheet( { media: sheet.media.mediaText } );
+				readable.replaceSync( text );
+				rules = Array.from( readable.cssRules, rule => rule.cssText );
+				if ( sheet.media.mediaText && rules.length ) rules = [ `@media ${ sheet.media.mediaText }{${ rules.join( '\n' ) }}` ];
 			}
 			const added = rules.flatMap( ( rule, index ) => before.has( rule ) ? [] : [ index ] );
 			// The CSSOM blanks a shorthand holding var() once a longhand overrides it; only the authored text still has it.
 			const blanked = added.some( index => /[{;]\s*[a-z-]+:\s*;/i.test( rules[ index ] ) );
-			const source = ! blanked ? '' : sheet.href
+			const source = ! blanked ? '' : text ? text : sheet.href
 				? await fetch( sheet.href, { signal: AbortSignal.timeout( 3_000 ) } ).then( response => response.ok ? response.text() : '' ).catch( () => '' )
 				: sheet.ownerNode?.textContent ?? '';
 			return { rules, added, source };
@@ -1519,7 +1528,8 @@ async function markVisibleBeforeActivation( page: Page ): Promise< void > {
 			try {
 				for ( const rule of Array.from( sheet.cssRules ) ) rules.push( rule.cssText );
 			} catch {
-				// Cross-origin sheets are captured with the page, not here.
+				// Cross-origin sheets are captured with the page; the address tells them from one the trigger loads.
+				if ( sheet.href ) rules.push( sheet.href );
 			}
 		}
 		( globalThis as unknown as { __dlaRulesBefore?: string[] } ).__dlaRulesBefore = rules;
