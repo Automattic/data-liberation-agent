@@ -111,6 +111,21 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Squarespace slide
 			expect( poster!.y - wrapper!.y ).toBeCloseTo( ( wrapper!.height - poster!.height ) / 2, 0 );
 		}
 	}, 20_000 );
+	it( 'keeps a slide that holds its height covered at phone width', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		await page.setContent( `<style>body{margin:0}.slide,.content-fill{position:absolute;inset:0}.content-fill{overflow:hidden}</style>
+			<div class="sqs-gallery sqs-gallery-design-stacked" style="position:relative;height:700px"><div class="slide sqs-active-slide">
+				<a class="content-fill"><img data-image-dimensions="1280x853" data-image-focal-point="0.4126,0.5147" style="position:relative;left:0px;top:-143.9px;width:1440px;height:959.6px"></a>
+			</div></div>` );
+		await capture.beforeSerialize!( page, { url: page.url(), viewport: 'desktop' } );
+		await page.setContent( await page.content() );
+		// 1440 covers the width. At 390 the 700px height is the covered axis.
+		for ( const [ width, box ] of [ [ 1440, [ 0, -143.9, 1440, 959.6 ] ], [ 390, [ -238.4, 0, 1050.4, 700 ] ] ] as const ) {
+			await page.setViewportSize( { width, height: 900 } );
+			const image = ( await page.locator( 'img' ).boundingBox() )!;
+			for ( const [ index, value ] of [ image.x, image.y, image.width, image.height ].entries() ) expect( Math.abs( value - box[ index ]! ), `${ width }px ${ index }` ).toBeLessThan( 0.6 );
+		}
+	}, 20_000 );
 } );
 
 describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Squarespace banner', () => {

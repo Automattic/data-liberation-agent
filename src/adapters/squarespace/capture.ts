@@ -87,9 +87,9 @@ export const capture: LiberationHooks = {
 			// Captions: width is the slide width, and a caption taller than 90% of
 			// the slide gets `.overflow` and 40% of the slide height.
 			// Images: the loader cover-fits each slide image and video poster into
-			// its clipping fill and centres its focal point. Slides and embed
-			// wrappers keep one aspect ratio at every width, so whether an image
-			// fills its box's width or height is width-independent. The offset is
+			// its clipping fill and centres its focal point. A slide can keep its
+			// height while it narrows, so which axis is covered can change with the
+			// width; container units state the arithmetic at every width. The offset is
 			// stated in `left`/`top` alone, as the loader writes it: the responsive
 			// sweep learns those too, and would otherwise add to a transform. A fill is
 			// sized by its insets alone, so making it a container cannot change its box.
@@ -105,15 +105,13 @@ export const capture: LiberationHooks = {
 				const box = img.parentElement!.getBoundingClientRect();
 				if ( ! width || ! height || ! box.width || ! box.height || getComputedStyle( img.parentElement! ).position !== 'absolute' ) continue;
 				const [ x = 0.5, y = 0.5 ] = ( img.dataset.imageFocalPoint?.split( ',' ) ?? [] ).map( Number ).filter( Number.isFinite );
-				const wide = width / height > box.width / box.height;
-				const key = `${ wide ? 'height' : 'width' } ${ wide ? x : y } ${ width }x${ height }`;
+				const key = `${ width }x${ height } ${ x } ${ y }`;
 				img.setAttribute( fill, key );
 				img.parentElement!.setAttribute( fill, '' );
-				const size = wide ? `100cqh*${ width }/${ height }` : `100cqw*${ height }/${ width }`;
-				const offset = ( frame: string, focus: number ) => `clamp(${ frame } - ${ size },${ frame }/2 - ${ focus }*${ size },0px)!important`;
-				fits.set( key, `aspect-ratio:${ width }/${ height };transform:none!important;` + ( wide
-					? `height:100%!important;width:auto!important;top:0!important;left:${ offset( '100cqw', x ) }`
-					: `width:100%!important;height:auto!important;left:0!important;top:${ offset( '100cqh', y ) }` ) );
+				const w = `max(100cqw,100cqh*${ width }/${ height })`;
+				const h = `max(100cqh,100cqw*${ height }/${ width })`;
+				fits.set( key, `transform:none!important;width:${ w }!important;height:${ h }!important;`
+					+ `left:clamp(100cqw - ${ w },50cqw - ${ x }*${ w },0px)!important;top:clamp(100cqh - ${ h },50cqh - ${ y }*${ h },0px)!important` );
 			}
 			let style = document.querySelector< HTMLStyleElement >( 'style[data-blocks-engine-capture-squarespace-fill-style]' );
 			if ( ! style ) {
