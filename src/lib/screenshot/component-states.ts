@@ -15,6 +15,8 @@ export interface CapturedComponent {
 	control?: DisclosureControl;
 	/** `selector` is a group of items whose panels mount on activation without `aria-controls`. */
 	accordion?: import('./accordion-components.js').AccordionEvidence;
+	/** Activation turns `selector` between two resting transforms, showing content that faced away. */
+	transformToggle?: import('./transform-toggles.js').TransformToggleEvidence;
 	function?: 'slideshow';
 	slideshow?: Slideshow;
 	collection?: import('./collection-capture.js').CollectionEvidence;

@@ -129,11 +129,31 @@ function wireAccordion($: cheerio.CheerioAPI, component: CapturedComponent, { it
 	if (exclusive) group.attr('data-blocks-engine-capture-exclusive-disclosures', 'true');
 }
 
+/**
+ * Turns a captured card between its two resting poses by pointer or keyboard.
+ * Links and controls on a face keep their own activation.
+ */
+const TRANSFORM_TOGGLE_RUNTIME = `(function(){function ready(){document.querySelectorAll('[data-blocks-engine-capture-transform-toggle]').forEach(function(card){
+var poses;try{poses=JSON.parse(card.getAttribute('data-blocks-engine-capture-transform-toggle')).poses;}catch(_){return;}
+var trigger=card.closest('[data-blocks-engine-capture-transform-toggle-trigger]'),turned=false;
+if(!trigger||!Array.isArray(poses)||poses.length!==2)return;
+var controls='a[href],button,input,select,textarea,label,summary,video,audio,iframe';
+if(trigger.tabIndex<0)trigger.tabIndex=0;
+if(!trigger.matches('button,[role]')&&!trigger.querySelector(controls))trigger.setAttribute('role','button');
+function toggle(){turned=!turned;
+if(matchMedia('(prefers-reduced-motion: reduce)').matches)card.style.setProperty('transition','none','important');
+else if(parseFloat(getComputedStyle(card).transitionDuration)===0)card.style.setProperty('transition','transform .6s ease','important');
+card.style.setProperty('transform',poses[turned?1:0],'important');}
+trigger.addEventListener('click',function(event){var control=event.target.closest(controls);if(!control||!trigger.contains(control)||control===trigger)toggle();});
+trigger.addEventListener('keydown',function(event){if(event.target!==trigger||trigger.matches('button')||event.key!=='Enter'&&event.key!==' ')return;event.preventDefault();if(!event.repeat)toggle();});
+});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();`;
+
 /** Materialize only classified states and collections with observed membership changes. */
 export function wireCapturedComponents(html: string, components: CapturedComponent[] = []): string {
 	const $ = cheerio.load(html);
 	let wired = false;
 	let accordions = false;
+	let cards = false;
 	const tabPanels = new Set<string>();
 	let collections = false;
 	const carousels: Array<{ selector: string; initial: string; states: Record<string, string>; transitions: CapturedComponent['transitions'] }> = [];
@@ -165,6 +185,16 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 		}
 		if (component.accordion) {
 			if (component.status === 'captured') { wireAccordion($, component, component.accordion); accordions = true; }
+			continue;
+		}
+		if (component.transformToggle) {
+			const { depth, poses } = component.transformToggle;
+			const card = $(component.selector).first();
+			const trigger = depth ? card.parents().eq(depth - 1) : card;
+			if (component.status !== 'captured' || !trigger.length || trigger.is('body,html')) continue;
+			card.attr('data-blocks-engine-capture-transform-toggle', JSON.stringify({ poses }));
+			trigger.attr('data-blocks-engine-capture-transform-toggle-trigger', '');
+			cards = true;
 			continue;
 		}
 		if (component.kind === 'disclosure' && component.status === 'captured') {
@@ -281,5 +311,6 @@ document.addEventListener('keydown',function(event){
 		$('head').append(`<style data-blocks-engine-capture-component-visibility>${selectors.join(',')}{display:none!important}</style>`);
 	}
 	if (wired) $('head').append(`<script data-blocks-engine-capture-component-runtime>(function(){function ready(){document.querySelectorAll('[data-blocks-engine-capture-tabs]').forEach(function(root){var tabs=Array.from(root.querySelectorAll('[role="tab"]'));tabs.forEach(function(tab){tab.addEventListener('click',function(event){var link=event.target.closest('a[href]');if(link&&link.getAttribute('href').charAt(0)!=='#')event.preventDefault();tabs.forEach(function(other){var selected=other===tab;other.setAttribute('aria-selected',String(selected));other.tabIndex=selected?0:-1;var panel=document.getElementById(other.getAttribute('aria-controls'));if(panel)panel.hidden=!selected;});});});});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();</script>`);
-	return wired || accordions || collections || disclosures.length || carousels.length ? $.html() : html;
+	if (cards) $('head').append(`<script data-blocks-engine-capture-transform-toggle-runtime>${TRANSFORM_TOGGLE_RUNTIME}</script>`);
+	return wired || accordions || cards || collections || disclosures.length || carousels.length ? $.html() : html;
 }
