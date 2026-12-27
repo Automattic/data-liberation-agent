@@ -211,7 +211,9 @@ const PLACEHOLDER_IMAGES_TIMEOUT_MS = 12_000;
 
 /**
  * Show each image that still lacks its real file to Wix's runtime: one holding
- * the blurred placeholder, or one without any source (a post list's covers).
+ * the blurred placeholder, one without any source (a post list's covers), or one
+ * still at the size the server guessed (its `1x, 2x` candidates) in a box of
+ * another size, which the runtime replaces with the one file that fits the box.
  *
  * The runtime requests the real file once the image is on screen. A fast
  * scroll-through on a busy machine can pass an image before that happens. The
@@ -226,7 +228,10 @@ export async function loadWixPlaceholderImages( page: Page ): Promise< number > 
 	return page.evaluate( async ( { placeholder, imageMs, totalMs } ) => {
 		const pattern = new RegExp( placeholder );
 		const waiting = ( image: HTMLImageElement ) => image.isConnected && ( pattern.test( image.currentSrc || image.src ) || ! ( image.currentSrc || image.src || image.srcset ) );
-		const images = [ ...document.querySelectorAll< HTMLImageElement >( 'wow-image img' ) ].filter( ( image ) => waiting( image ) && image.checkVisibility() );
+		const serverSized = ( image: HTMLImageElement ) => image.isConnected && /\s2x\s*(?:,|$)/.test( image.srcset );
+		// The inline width: a stylesheet can already hold the image to its box.
+		const misfit = ( image: HTMLImageElement ) => serverSized( image ) && image.style.width.endsWith( 'px' ) && Math.abs( parseFloat( image.style.width ) - image.closest< HTMLElement >( 'wow-image' )!.offsetWidth ) > 1;
+		const images = [ ...document.querySelectorAll< HTMLImageElement >( 'wow-image img' ) ].filter( ( image ) => ( waiting( image ) || misfit( image ) ) && image.checkVisibility() );
 		const scrolled = new Map< Element, { left: number; top: number } >();
 		const end = performance.now() + totalMs;
 		for ( const image of images ) {
@@ -236,7 +241,8 @@ export async function loadWixPlaceholderImages( page: Page ): Promise< number > 
 			}
 			image.scrollIntoView( { block: 'center', behavior: 'instant' } );
 			const deadline = Math.min( end, performance.now() + imageMs );
-			while ( ( waiting( image ) || ( image.isConnected && ! image.complete ) ) && performance.now() < deadline ) await new Promise( ( resolve ) => setTimeout( resolve, 50 ) );
+			const resizing = misfit( image );
+			while ( ( waiting( image ) || ( resizing && serverSized( image ) ) || ( image.isConnected && ! image.complete ) ) && performance.now() < deadline ) await new Promise( ( resolve ) => setTimeout( resolve, 50 ) );
 		}
 		for ( const [ box, { left, top } ] of scrolled ) {
 			if ( box.scrollLeft !== left || box.scrollTop !== top ) box.scrollTo( { left, top, behavior: 'instant' } );

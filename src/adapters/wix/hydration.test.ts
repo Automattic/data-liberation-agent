@@ -57,6 +57,21 @@ describe( 'Wix hydration', () => {
 		expect( await loadWixPlaceholderImages( page ) ).toBe( 0 );
 	} );
 
+	it( 'shows an image still at the size the server guessed to the runtime', async ( { newPage } ) => {
+		const page = await newPage();
+		const file = ( size: string ) => `https://static.wixstatic.com/media/a1b2c3_photo.jpg/v1/fill/${ size },fp_0.50_0.50,q_85,enc_auto/a1b2c3_photo.jpg`;
+		await page.route( 'https://static.wixstatic.com/**', ( request ) => request.fulfill( { contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>' } ) );
+		const image = ( id: string, width: number ) => `<wow-image style="display:block;width:280px;height:185px;overflow:hidden"><img id="${ id }" src="${ file( 'w_600,h_395' ) }"
+			srcset="${ file( 'w_600,h_395' ) } 1x, ${ file( 'w_1200,h_790' ) } 2x" style="width:${ width }px;max-width:100%;height:185px"></wow-image>`;
+		await page.setContent( `<div style="height:4000px"></div>${ image( 'misfit', 600 ) }${ image( 'fits', 280 ) }
+			<script>new IntersectionObserver(([entry])=>{if(!entry.isIntersecting)return;const image=entry.target;
+				setTimeout(()=>{image.style.width='280px';setTimeout(()=>{image.src=image.srcset=${ JSON.stringify( file( 'w_560,h_370' ) ) }},250)},200);
+			}).observe(document.getElementById('misfit'))</script>` );
+		expect( await loadWixPlaceholderImages( page ) ).toBe( 1 );
+		expect( await page.locator( '#misfit' ).getAttribute( 'srcset' ) ).toBe( file( 'w_560,h_370' ) );
+		expect( await loadWixPlaceholderImages( page ) ).toBe( 0 );
+	} );
+
 	it( 'leaves the slider around a placeholder image where it was', async ( { newPage } ) => {
 		const page = await newPage();
 		const media = 'https://static.wixstatic.com/media/a1b2c3_photo.jpg/v1/fill';
