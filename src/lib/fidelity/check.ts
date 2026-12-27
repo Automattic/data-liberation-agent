@@ -501,6 +501,7 @@ export async function observePage(
 			layoutWidestImage: decisions.layoutWidestImage,
 			images: observedImages( measured.images ),
 			socialIcons: decisions.socialIcons,
+			menuButtons: decisions.menuButtons,
 			backgrounds: measured.backgrounds,
 			typography: measured.typography,
 			animations: measured.animations,

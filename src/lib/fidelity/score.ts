@@ -106,6 +106,8 @@ export interface LayoutObservation {
 	images: RenderedImage[];
 	/** WordPress Social Icons drawn on this page. Absent in older evidence. */
 	socialIcons?: SocialIcon[];
+	/** Visible buttons that open the site menu. Absent in older evidence. */
+	menuButtons?: Array< { x: number; y: number; width: number; height: number } >;
 	/** Painted boxes of elements with CSS background images. Absent in older
 	 *  frozen evidence. */
 	backgrounds?: Array< { x: number; y: number; width: number; height: number; transparent?: boolean } >;

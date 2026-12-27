@@ -81,6 +81,9 @@ export interface TextNodeFact {
 /** One named finite animation at one moment. */
 export interface AnimationFact { key: number; name: string; time: string; state: string; clock: boolean }
 
+/** One painted control, in document coordinates. `navigates` is a link to another place. */
+export interface MenuButtonFact extends ImageBox { name: string; navigates: boolean }
+
 export interface LinkFact { href: string; rendered: boolean; tab?: boolean }
 export interface AnchorFact { id: string; name: string | null }
 
@@ -89,6 +92,7 @@ export interface PageFacts {
 	images: ImageFact[];
 	backgrounds: BackgroundFact[];
 	vectors: VectorFact[];
+	menuButtons: MenuButtonFact[];
 	typography: TypographyFact[];
 	fontFaceRules: FontFaceRuleFact[];
 	fontFaces: FontFaceFact[];
@@ -522,7 +526,16 @@ export function unresolvedFragments( hashTargets: HashTarget[] ): string[] {
 	return hashTargets.filter( target => ! target.resolved ).map( target => target.fragment );
 }
 
-export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWidestImage: number | null; socialIcons: SocialIcon[] } {
+/** A control that says it opens the site menu, and nothing else: not a submenu, a close button or a page called Menu. */
+const MENU_BUTTON_NAME = /^(?:(?:open|toggle|show|the|site|main|primary|mobile|navigation|nav|hamburger)\s+)*(?:menu|navigation|nav|hamburger)(?:\s+(?:button|toggle|icon))?$/i;
+
+export function menuButtons( controls: MenuButtonFact[] ): ImageBox[] {
+	return controls
+		.filter( control => ! control.navigates && MENU_BUTTON_NAME.test( control.name.replace( /\s+/g, ' ' ).trim() ) )
+		.map( ( { x, y, width, height } ) => ( { x: Math.round( x ), y: Math.round( y ), width: Math.round( width ), height: Math.round( height ) } ) );
+}
+
+export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWidestImage: number | null; socialIcons: SocialIcon[]; menuButtons: ImageBox[] } {
 	const images = measuredImages( facts.images, facts.innerHeight, facts.location );
 	const backgrounds = paintedBackgrounds( facts.backgrounds );
 	const vectors = paintedVectors( facts.vectors );
@@ -533,6 +546,7 @@ export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWid
 		widestImage: widestImage( images.filter( painted ), backgrounds.filter( painted ), vectors.filter( painted ) ),
 		layoutWidestImage: widestImage( images, backgrounds, vectors ),
 		socialIcons: socialIcons( facts.vectors, facts.location ),
+		menuButtons: menuButtons( facts.menuButtons ),
 		images,
 		backgrounds,
 		typography: typographyStyles( facts.typography, facts.fontFaceRules, facts.fontFaces ),
