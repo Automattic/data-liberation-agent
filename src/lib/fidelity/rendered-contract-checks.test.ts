@@ -71,6 +71,15 @@ describe( 'checkImageGeometry', () => {
 		expect( result.failures?.[ 0 ] ).toContain( 'copy 1600x600 at (32,140)' );
 	} );
 
+	it( 'pairs a main photo and its thumbnail by role when the copy serves them as different renditions', () => {
+		const photo = { ...image( 'lip', 100, 48, 600, 600 ), assetHash: 'original', role: 'img:Front lip/main:' };
+		const thumbnail = { ...image( 'lip', 101, 661, 139, 139 ), assetHash: 'original', role: 'img:/main:' };
+		const copy = [ { ...photo, assetHash: 'rendition-600' }, { ...thumbnail, role: 'img:/figure:/main:' } ];
+		expect( matchRenderedImages( [ photo, thumbnail ], copy ).map( pair => pair.candidate ) ).toEqual( expect.arrayContaining( copy ) );
+		expect( ambiguousRenderedImages( [ photo, thumbnail ], copy ) ).toEqual( [] );
+		expect( checkImageGeometry( observation( { images: [ photo, thumbnail ] } ), observation( { images: copy } ) ).failures ).toBeUndefined();
+	} );
+
 	it.each( [ 'assetHash', 'contentHash', 'key' ] as const )( 'pairs repeated %s identities by document order without surplus copies', identity => {
 		const source = [ 249, 256, 256 ].map( ( size, index ) => ( {
 			...image( identity === 'key' ? 'tile' : `source-${ index }`, 0, index * 400, size, size ),
