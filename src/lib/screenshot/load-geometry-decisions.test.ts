@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loadGeometrySegments, loadOnlyDifferences, loadSampleWidth, nextLoadWidth, ruleApplies, sameDeclaration, type LoadGeometryRule } from './load-geometry-decisions.js';
+import { confirmedLoadRootClasses, loadGeometrySegments, loadOnlyDifferences, loadRootClassCandidates, loadSampleWidth, nextLoadWidth, nextRootClassLoadWidth, ruleApplies, sameDeclaration, type LoadGeometryRule } from './load-geometry-decisions.js';
 import type { InlineGeometryElement, InlineGeometryFacts } from './load-geometry-facts.js';
 
 const element = (values: Record<string, string>, extra: Partial<InlineGeometryElement> = {}): InlineGeometryElement => ({
@@ -38,6 +38,37 @@ it('loads between the samples a value changes across until the change is pinned'
 
 it('samples a tablet width the desktop document serves', () => {
 	expect([loadSampleWidth(391, 1440), loadSampleWidth(1000, 1440), loadSampleWidth(1200, 1440), loadSampleWidth(1440, 1440)]).toEqual([768, 1024, 1320, undefined]);
+});
+
+describe('load-width root classes', () => {
+	const name = { root: 'body', class: 'compact' } as const;
+	const sample = (width: number, present = false) => ({ width, html: [], body: present ? ['compact'] : [] });
+	const wide = sample(1440), narrow = sample(768, true), resized = sample(768);
+	it.each([
+		['runtime-only', [wide, resized], [name]],
+		['already seen resizing', [wide, narrow], []],
+		['declared by the source', [wide, { html: [], body: ['compact'] }], []],
+	])('signals %s', (_label, desktop, expected) => {
+		expect(loadRootClassCandidates(sample(390, true), desktop)).toEqual(expected);
+	});
+	it.each([
+		['reproduced only by fresh loads', resized, narrow, narrow, [name]],
+		['added on resize', narrow, narrow, narrow, []],
+		['does not repeat', resized, narrow, resized, []],
+		['phone identity only', resized, resized, resized, []],
+	])('confirms %s', (_label, after, first, repeated, expected) => {
+		expect(confirmedLoadRootClasses([name], wide, after, first, repeated)).toEqual(expected);
+	});
+	it.each([
+		['starts at the next tablet width', [narrow, wide], [], 768, 1024],
+		['samples the lower edge of the desktop band', [narrow, sample(1024), wide], [], 390, 390],
+		['prefers an authored boundary', [narrow, sample(1024), wide], [849], 768, 850],
+		['checks the other side of an authored boundary', [narrow, sample(850), wide], [849], 768, 849],
+		['bisects without a stylesheet boundary', [narrow, sample(1024), wide], [], 768, 896],
+		['stops at adjacent observations', [sample(849, true), sample(850), wide], [], 849, undefined],
+	])('%s', (_label, observations, boundaries, floor, expected) => {
+		expect(nextRootClassLoadWidth([name], observations, boundaries, floor)).toBe(expected);
+	});
 });
 
 describe('width-scoped segments', () => {

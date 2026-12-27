@@ -41,7 +41,7 @@ import { type ArtifactPlan } from './output-layout.js';
 import { dismissOverlays, pageResponds, settleDocument, withEvaluateTimeout } from './page-helpers.js';
 import { type PhaseLedger } from './phase-ledger.js';
 import { CapturedResourceStore } from './resource-capture.js';
-import { projectRootClassContracts, rootClassContracts, RootClassEvidence, sampleRootClassLadder, type RootClassContract } from './root-class-contracts.js';
+import { declaredRootClasses, projectRootClassContracts, rootClassContracts, RootClassEvidence, sampleRootClassLadder, type RootClassContract } from './root-class-contracts.js';
 import { removeRuntimeWidgets } from './runtime-widgets.js';
 import { alignSourceMotion, PaintRotation, readPaintedTokens, recordSourceMotion, type RouteMotionEvidence, type SerializedMotion } from './motion-hold.js';
 import { analyzePage } from './site-analysis.js';
@@ -104,6 +104,7 @@ export interface CapturePerViewportArgs {
 	fluidWidths?: number[];
 	/** Measured load-width geometry this desktop document may carry, and the first width it is served at. */
 	loadGeometry?: { rules?: readonly LoadGeometryRule[]; checked: boolean; covering: LoadGeometryRules; from: number | null };
+	loadRootClasses?: { contracts?: readonly RootClassContract[]; checked: boolean; covering: LoadGeometryRules; from: number | null };
 	/** Widths to observe image renditions at when the fluid sweep learned nothing (`capture-profiles.ts`). */
 	renditionWidths?: readonly number[];
 	/** Widths where export serves this profile's document; bounds its fluid sweep. */
@@ -522,6 +523,18 @@ export function baselineSteps(
 					? await args.rootClassEvidence.contracts( url, serverHtml, initial, ladder )
 					: { contracts: rootClassContracts( await ladder() ?? [] ), inheritedFrom: undefined };
 				state.rootClassWidths = result.contracts;
+				const learnedAtLoad = args.loadRootClasses;
+				if ( serverHtml && learnedAtLoad ) {
+					const declared = declaredRootClasses( serverHtml );
+					const contracts = learnedAtLoad.checked ? learnedAtLoad.contracts ?? [] : await learnedAtLoad.covering.coveringRootClasses( {
+						scripts: externalScriptSources( serverHtml, url ), inlineHash: inlineRuntimeHash( serverHtml, url ),
+					}, learnedAtLoad.from, initial.width );
+					for ( const contract of contracts ) {
+						const { root, class: name } = contract;
+						if ( initial[ root ].includes( name ) || declared[ root ].includes( name ) || result.contracts.some( existing => existing.root === root && existing.class === name ) ) continue;
+						state.rootClassWidths.push( contract );
+					}
+				}
 				process.stderr.write( `[timing] root-class ${JSON.stringify( { url, durationMs: Date.now() - startedAt, inheritedFrom: result.inheritedFrom } )}\n` );
 			}
 		},

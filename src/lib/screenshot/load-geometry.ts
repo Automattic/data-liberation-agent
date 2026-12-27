@@ -1,5 +1,5 @@
 /**
- * Inline geometry a source script writes once at load, from the load width.
+ * Inline geometry and root classes a source script sets once, from the load width.
  *
  * The desktop document is loaded at the capture width and serves narrower
  * widths too. A script that reads the width once writes something else, or
@@ -8,15 +8,17 @@
  *
  * 1. Signal, on pages the device check already loaded: a declaration the
  *    phone-width load wrote differently from the desktop load resized to that
- *    width (`loadGeometrySignals`). A route without one loads nothing more.
- *    Those pages block images, so their values are never carried.
+ *    width (`loadGeometrySignals`), or a phone-only runtime class not seen on
+ *    the desktop resize ladder. A route without either loads nothing more.
+ *    The check pages block images, so their values are never carried.
  * 2. Measurement, only for a new signal: fresh, complete loads at the capture
  *    width and inside the desktop document's band. A difference counts only
  *    when the wide page keeps its own value across a resize and a second
  *    narrow load repeats the first, which drops rotating and random values.
  *    A few more loads then locate the widths between which each value changes.
  * 3. Projection (`projectLoadGeometry`): the differences become width-scoped
- *    rules on the saved document. The capture width renders as before.
+ *    rules on the saved document. Root classes use the resize ladder's
+ *    projection instead. The capture width renders as before.
  *
  * A route whose own check shows only signals another route already measured
  * reuses those rules. A route with no rendered check of its own has shown
@@ -33,8 +35,9 @@ import { LEARNED_GEOMETRY_ATTRIBUTE } from './fluid-baseline.js';
 import { SEGMENT_STYLE_ATTRIBUTE } from './fluid-capture.js';
 import { INITIAL_NODE_ATTRIBUTE, RELEASED_GEOMETRY_ATTRIBUTE } from './initial-document.js';
 import { collectInlineGeometry, type InlineGeometryArgs, type InlineGeometryFacts } from './load-geometry-facts.js';
-import { effective, LOAD_GEOMETRY_PROPERTIES, loadGeometryCss, loadGeometrySegments, loadOnlyDifferences, loadSampleWidth, nextLoadWidth, ruleApplies, sameDeclaration, type LoadGeometryRule } from './load-geometry-decisions.js';
+import { confirmedLoadRootClasses, effective, LOAD_GEOMETRY_PROPERTIES, loadGeometryCss, loadGeometrySegments, loadOnlyDifferences, loadRootClassCandidates, loadSampleWidth, nextLoadWidth, nextRootClassLoadWidth, ruleApplies, sameDeclaration, type LoadGeometryRule } from './load-geometry-decisions.js';
 import { withEvaluateTimeout } from './page-helpers.js';
+import { declaredRootClasses, rootClassContracts, sampleRootClassLadder, stableRootClasses, type RootClassContract, type RootClassName, type RootClassSample } from './root-class-contracts.js';
 
 const READ_TIMEOUT_MS = 10_000;
 /** Lets a debounced resize handler answer before a value counts as unmoved. */
@@ -53,6 +56,12 @@ export interface LoadGeometryDecision {
 	reason?: string;
 	/** Declarations whose value depends on the load width. */
 	rules: LoadGeometryRule[];
+	rootClasses?: RootClassContract[];
+}
+
+export interface LoadGeometrySignals {
+	inline: string[];
+	rootClasses: RootClassName[];
 }
 
 /** What one saved document carries, for its manifest entry. */
@@ -79,14 +88,28 @@ async function compareLoads( wide: Page, narrow: Page, width: number, effect: bo
 	return { wide: before, narrow: fresh, differences: loadOnlyDifferences( before, after, fresh ) };
 }
 
-/** Names of the load-width differences the device check's own two pages show. Leaves `desktop` at phone width when they differ. */
-export async function loadGeometrySignals( desktop: Page, phone: Page ): Promise< string[] > {
+/** Read both comparison pages before they close; only a phone-only runtime class needs a resize ladder. */
+export async function loadGeometrySignals( desktop: Page, phone: Page, documents: { desktop?: string; phone?: string } ): Promise< LoadGeometrySignals > {
 	const width = phone.viewportSize()?.width;
-	if ( ! width ) return [];
+	if ( ! width ) return { inline: [], rootClasses: [] };
+	let rootClasses: RootClassName[] = [];
+	if ( documents.desktop !== undefined && documents.phone !== undefined ) {
+		const declared = [ declaredRootClasses( documents.desktop ), declaredRootClasses( documents.phone ) ];
+		const [ wide, narrow ] = await Promise.all( [ readRootClasses( desktop ), readRootClasses( phone ) ] );
+		if ( loadRootClassCandidates( narrow, [ wide, ...declared ] ).length ) {
+			const ladder = await sampleRootClassLadder( desktop );
+			if ( ladder ) rootClasses = loadRootClassCandidates( narrow, [ wide, ...declared, ...ladder ] );
+		}
+	}
 	const compared = await compareLoads( desktop, phone, width, false );
-	return compared.differences.map( ( { element, property } ) =>
+	const inline = compared.differences.map( ( { element, property } ) =>
 		[ element, property, compared.wide[ element ]!.values[ property ]?.raw ?? '', compared.narrow[ element ]!.values[ property ]?.raw ?? '' ].join( '|' ) );
+	return { inline, rootClasses };
 }
+
+const readRootClasses = ( page: Page ): Promise< RootClassSample > => withEvaluateTimeout( page.evaluate( () => ( {
+	width: innerWidth, html: [ ...document.documentElement.classList ], body: [ ...document.body.classList ],
+} ) ), READ_TIMEOUT_MS );
 
 /** The code a server document runs; two documents with one runtime write alike. */
 export interface SourceRuntime { scripts: readonly string[]; inlineHash: string }
@@ -96,6 +119,8 @@ export interface LoadGeometryMeasurement {
 	phone: BrowserContextOptions;
 	/** First width the desktop document is served at above a phone document; null when it also serves phones. */
 	from: number | null;
+	/** Actual export band when the document switch uses its default instead of an observed width. */
+	rootClassFrom: number | null;
 	/** Load the route fresh and complete; the page stays open until `release`. */
 	open( options: BrowserContextOptions, identity: 'desktop' | 'mobile' ): Promise< Page >;
 	/** The scripts the route's server document runs, once it has been loaded. */
@@ -104,11 +129,13 @@ export interface LoadGeometryMeasurement {
 	stylesheetBoundaries( page: Page ): Promise< number[] >;
 }
 
-async function measure( args: LoadGeometryMeasurement, loads: number[] ): Promise< LoadGeometryRule[] > {
+type MeasuredLoadGeometry = Pick< LoadGeometryDecision, 'rules' | 'rootClasses' >;
+
+async function measure( args: LoadGeometryMeasurement, signals: LoadGeometrySignals, loads: number[] ): Promise< MeasuredLoadGeometry > {
 	const wide = args.desktop.viewport?.width, phone = args.phone.viewport?.width;
-	if ( ! wide || ! phone ) return [];
-	const narrow = loadSampleWidth( args.from ?? phone + 1, wide );
-	if ( ! narrow ) return [];
+	if ( ! wide || ! phone ) return { rules: [] };
+	const narrow = loadSampleWidth( ( signals.rootClasses.length ? args.rootClassFrom : args.from ) ?? phone + 1, wide );
+	if ( ! narrow ) return { rules: [] };
 	const open = ( width: number, identity: 'desktop' | 'mobile' = 'desktop' ) => {
 		loads.push( width );
 		const options = identity === 'desktop' ? args.desktop : args.phone;
@@ -117,18 +144,32 @@ async function measure( args: LoadGeometryMeasurement, loads: number[] ): Promis
 	try {
 		const [ control, fresh ] = await Promise.all( [ open( wide ), open( narrow ) ] );
 		const boundaries = await args.stylesheetBoundaries( control );
-		const compared = await compareLoads( control, fresh, narrow, true );
+		const [ wideRoots, narrowRoots ] = signals.rootClasses.length
+			? await Promise.all( [ stableRootClasses( control ), stableRootClasses( fresh ) ] ) : [];
+		const possibleRoots = wideRoots && narrowRoots && wideRoots.width === wide && narrowRoots.width === narrow
+			? signals.rootClasses.filter( ( { root, class: name } ) => narrowRoots[ root ].includes( name ) && ! wideRoots[ root ].includes( name ) ) : [];
+		const compared = signals.inline.length ? await compareLoads( control, fresh, narrow, true ) : { wide: {}, narrow: {}, differences: [] };
+		let resizedRoots: RootClassSample | undefined;
+		if ( possibleRoots.length ) {
+			if ( control.viewportSize()?.width !== narrow ) await resizeTo( control, narrow );
+			resizedRoots = await stableRootClasses( control );
+		}
 		let differences = compared.differences;
-		if ( ! differences.length ) return [];
+		if ( ! differences.length && ! resizedRoots ) return { rules: [] };
 		await args.release();
 		const wanted = [ ...new Set( differences.map( difference => difference.element ) ) ];
-		const sample = async ( width: number, identity: 'desktop' | 'mobile' = 'desktop' ) => {
-			const facts = await read( await open( width, identity ), { wanted, effect: true } );
+		const sample = async ( width: number, roots: boolean, identity: 'desktop' | 'mobile' = 'desktop' ) => {
+			const page = await open( width, identity );
+			const facts = wanted.length ? await read( page, { wanted, effect: true } ) : {};
+			const observed = roots ? await stableRootClasses( page ) : undefined;
 			await args.release();
-			return facts;
+			return { facts, roots: observed?.width === width ? observed : undefined };
 		};
-		const repeated = await sample( narrow );
-		differences = differences.filter( difference => sameDeclaration( compared.narrow, repeated, difference ) );
+		const repeated = await sample( narrow, Boolean( resizedRoots ) );
+		const names = wideRoots && narrowRoots && resizedRoots?.width === narrow && repeated.roots
+			? confirmedLoadRootClasses( possibleRoots, wideRoots, resizedRoots, narrowRoots, repeated.roots ) : [];
+		const rootSamples = names.length ? [ narrowRoots!, wideRoots! ] : [];
+		differences = differences.filter( difference => sameDeclaration( compared.narrow, repeated.facts, difference ) );
 		const rules = differences.map( ( { element, property } ): LoadGeometryRule => {
 			const { tag, id, classes } = compared.wide[ element ]!;
 			return {
@@ -136,56 +177,83 @@ async function measure( args: LoadGeometryMeasurement, loads: number[] ): Promis
 				samples: [ { width: narrow, value: effective( compared.narrow[ element ], property ) }, { width: wide, value: effective( compared.wide[ element ], property ) } ],
 			};
 		} ).filter( rule => rule.samples[ 0 ]!.value !== rule.samples[ 1 ]!.value );
-		if ( ! rules.length ) return [];
+		if ( ! rules.length && ! names.length ) return { rules };
 		const add = ( width: number, facts: InlineGeometryFacts ) => {
 			for ( const rule of rules ) if ( facts[ rule.element ] ) rule.samples = [ ...rule.samples, { width, value: effective( facts[ rule.element ], rule.property ) } ].sort( ( a, b ) => a.width - b.width );
 		};
 		// A document that also serves phones is sampled as a phone loads it.
-		if ( args.from === null ) add( phone, await sample( phone, 'mobile' ) );
+		if ( rules.length && args.from === null ) add( phone, ( await sample( phone, false, 'mobile' ) ).facts );
 		for ( let count = 0; count < BOUNDARY_LOAD_LIMIT; count++ ) {
-			const width = nextLoadWidth( rules, boundaries );
-			if ( width === undefined || loads.includes( width ) ) break;
-			add( width, await sample( width ) );
+			const rootWidth = nextRootClassLoadWidth( names, rootSamples, boundaries, args.rootClassFrom ?? phone );
+			const width = rootWidth ?? nextLoadWidth( rules, boundaries );
+			if ( width === undefined || ( rootWidth === undefined && loads.includes( width ) ) ) break;
+			const sampleRoots = rootSamples.length > 0 && ! rootSamples.some( sample => sample.width === width );
+			const loaded = await sample( width, sampleRoots );
+			if ( ! rules.some( rule => rule.samples.some( sample => sample.width === width ) ) ) add( width, loaded.facts );
+			if ( loaded.roots ) rootSamples.push( loaded.roots );
+			else if ( sampleRoots ) rootSamples.length = 0;
 		}
-		return rules;
+		const rootClasses = rootClassContracts( rootSamples ).filter( contract => names.some( name => sameRootClass( name, contract ) ) );
+		return { rules, ...( rootClasses.length ? { rootClasses } : {} ) };
 	} finally {
 		await args.release();
 	}
 }
 
+const sameRootClass = ( a: RootClassName, b: RootClassName ): boolean => a.root === b.root && a.class === b.class;
+const runtimeKey = ( runtime: SourceRuntime ): string => JSON.stringify( [ runtime.scripts, runtime.inlineHash ] );
+
 /** The run's measured load-time geometry, shared by its routes. */
 export class LoadGeometryRules {
 	private readonly measured: Array< { runtime?: SourceRuntime; rules: LoadGeometryRule[] } > = [];
 	private readonly followed = new Set< string >();
+	private readonly rootMeasurements = new Map< string, Array< { name: RootClassName; contract?: RootClassContract } > >();
 	private fruitless = 0;
 	private queue: Promise< unknown > = Promise.resolve();
 
 	/** Measure a route's signals unless another route already did. One route measures at a time. */
-	decide( signals: readonly string[], measurement: () => LoadGeometryMeasurement ): Promise< LoadGeometryDecision | undefined > {
-		if ( ! signals.length ) return Promise.resolve( undefined );
+	decide( signals: LoadGeometrySignals, args: LoadGeometryMeasurement ): Promise< LoadGeometryDecision | undefined > {
+		if ( ! signals.inline.length && ! signals.rootClasses.length ) return Promise.resolve( undefined );
 		const run = async (): Promise< LoadGeometryDecision > => {
-			if ( signals.every( signal => this.followed.has( signal ) ) ) {
-				return { status: 'reused', rules: this.measured.flatMap( entry => entry.rules ).filter( rule => signals.some( signal => signal.startsWith( `${ rule.element }|${ rule.property }|` ) ) ) };
-			}
-			if ( this.fruitless >= FRUITLESS_LIMIT ) return { status: 'skipped', reason: `${ FRUITLESS_LIMIT } measurements in this run found no load-width geometry`, rules: [] };
-			for ( const signal of signals ) this.followed.add( signal );
+			const runtime = args.runtime();
+			const key = runtime && JSON.stringify( [ runtimeKey( runtime ), args.rootClassFrom, args.desktop.viewport?.width ] );
+			const known = ( key && this.rootMeasurements.get( key ) ) || [];
+			const rootClasses = known.flatMap( ( { name, contract } ) => contract && signals.rootClasses.some( candidate => sameRootClass( candidate, name ) ) ? [ contract ] : [] );
+			const pending = signals.rootClasses.filter( name => ! known.some( entry => sameRootClass( entry.name, name ) ) );
+			const newInline = signals.inline.some( signal => ! this.followed.has( signal ) );
+			const reused = {
+				rules: this.measured.flatMap( entry => entry.rules ).filter( rule => signals.inline.some( signal => signal.startsWith( `${ rule.element }|${ rule.property }|` ) ) ),
+				...( rootClasses.length ? { rootClasses } : {} ),
+			};
+			if ( ! newInline && ! pending.length ) return { status: 'reused', ...reused };
+			if ( this.fruitless >= FRUITLESS_LIMIT ) return { status: 'skipped', reason: `${ FRUITLESS_LIMIT } measurements in this run found no load-width geometry`, ...reused };
+			for ( const signal of signals.inline ) this.followed.add( signal );
 			const startedAt = Date.now();
 			const loads: number[] = [];
 			try {
-				const args = measurement();
-				const rules = await measure( args, loads );
-				if ( rules.length ) { this.measured.push( { runtime: args.runtime(), rules } ); this.fruitless = 0; }
+				const measured = await measure( args, { inline: newInline ? signals.inline : [], rootClasses: pending }, loads );
+				if ( key && pending.length ) this.rootMeasurements.set( key, [ ...known, ...pending.map( name => ( { name, contract: measured.rootClasses?.find( contract => sameRootClass( name, contract ) ) } ) ) ] );
+				if ( measured.rules.length ) this.measured.push( { runtime: args.runtime(), rules: measured.rules } );
+				if ( measured.rules.length || measured.rootClasses?.length ) this.fruitless = 0;
 				else this.fruitless++;
-				return { status: 'measured', loads, ms: Date.now() - startedAt, rules };
+				const carried = [ ...rootClasses, ...measured.rootClasses ?? [] ];
+				return { status: 'measured', loads, ms: Date.now() - startedAt, rules: newInline ? measured.rules : reused.rules, ...( carried.length ? { rootClasses: carried } : {} ) };
 			} catch ( error ) {
 				// Evidence-producing: the copy keeps its capture-width geometry.
 				this.fruitless++;
-				return { status: 'failed', loads, ms: Date.now() - startedAt, reason: error instanceof Error ? error.message : String( error ), rules: [] };
+				return { status: 'failed', loads, ms: Date.now() - startedAt, reason: error instanceof Error ? error.message : String( error ), ...reused };
 			}
 		};
 		const decided = this.queue.then( run );
 		this.queue = decided;
 		return decided;
+	}
+
+	/** Root ranges require an exact runtime and desktop band match. */
+	async coveringRootClasses( runtime: SourceRuntime, from: number | null, width?: number ): Promise< RootClassContract[] > {
+		await this.queue;
+		const entries = this.rootMeasurements.get( JSON.stringify( [ runtimeKey( runtime ), from, width ] ) ) ?? [];
+		return entries.flatMap( ( { contract } ) => contract ? [ contract ] : [] );
 	}
 
 	/** Rules measured on a route that runs every script this one does, once measurements under way finish. */

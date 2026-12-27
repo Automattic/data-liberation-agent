@@ -252,9 +252,17 @@ from fresh loads (`src/lib/screenshot/load-geometry.ts`).
   style attribute into a rule starting where the source writes it. The capture
   width renders as before.
 
-The decision's `deviceMode.loadGeometry` records the loaded widths, time, and
-sampled values; the route's `loadGeometry.carried` lists the rules in its
-document. The time is part of the `device-check` phase. A write confined to
+The same check can find load-only classes on `<html>` or `<body>`. A class
+must be absent from both server documents and the desktop resize ladder, then
+appear on two fresh narrow loads with the desktop identity. Phone-identity-only
+classes do not qualify. Within the desktop document's band, the boundary loads
+prefer stylesheet breakpoints. Routes with the same runtime and desktop band
+share those measurements. Confirmed ranges use the same CSS projection as
+resize-observed root classes; the class itself is not added to the desktop root.
+
+The decision's `deviceMode.loadGeometry` records the loaded widths, time,
+sampled values and any root class ranges; the route's `loadGeometry.carried`
+lists the inline geometry rules in its document. The time is part of the `device-check` phase. A write confined to
 widths between the phone and capture widths gives no signal and is not carried.
 
 ## Classic Wix coverage

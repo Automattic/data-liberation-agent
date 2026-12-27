@@ -21,6 +21,7 @@ import { sendLog } from './capture-log.js';
 import { renditionWidths, replayBrowserIdentity } from './capture-profiles.js';
 import type { CaptureRun } from './capture-run.js';
 import { desktopDocumentFrom, servedWidthRange } from './device-mode.js';
+import { DEFAULT_SWITCH_WIDTH } from '../responsive-assembly.js';
 import type { FailureEntry, ManifestEntry, ProfileDiagnostic } from './manifest-queue.js';
 import { observeMotionHold } from './motion-hold.js';
 import { planArtifacts, type ArtifactPlan } from './output-layout.js';
@@ -282,6 +283,12 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		...( profile.fluidWidths ? { fluidWidths: profile.fluidWidths } : {} ),
 		// #2210: each dual document sweeps only the widths export serves it at.
 		fluidWidthRange: servedWidthRange( routeDevice ?? {}, viewport.id ),
+		...( viewport.id === 'desktop' ? { loadRootClasses: {
+			contracts: routeDevice?.loadGeometry?.rootClasses,
+			checked: Boolean( routeDevice && ! routeDevice.inheritedFrom ),
+			covering: evidence.loadGeometry,
+			from: desktopDocumentFrom( routeDevice ?? run.site.deviceMode ?? { mode: 'dual' }, DEFAULT_SWITCH_WIDTH ),
+		} } : {} ),
 		// Without a per-route check, a route can only repeat what the entrypoint showed.
 		...( viewport.id === 'desktop' && ( routeDevice?.loadGeometry?.rules.length || run.site.deviceMode?.loadGeometry?.rules.length )
 			? { loadGeometry: { rules: routeDevice?.loadGeometry?.rules, checked: ! routeDevice?.inheritedFrom, covering: evidence.loadGeometry, from: desktopDocumentFrom( routeDevice ?? run.site.deviceMode ?? { mode: 'dual' }, phoneProfile?.width ) } }

@@ -5,6 +5,7 @@
 import { SEGMENT_ATTRIBUTE } from './fluid-capture-decisions.js';
 import { segmentedCss, type FluidModelSegment } from './fluid-model.js';
 import type { InlineGeometryElement, InlineGeometryFacts } from './load-geometry-facts.js';
+import type { RootClassName, RootClassSample } from './root-class-contracts.js';
 
 /** Box geometry only: transforms, opacity and the like are animation state. */
 export const LOAD_GEOMETRY_PROPERTIES: readonly string[] = [
@@ -80,6 +81,42 @@ export function nextLoadWidth( rules: ReadonlyArray< Pick< LoadGeometryRule, 'sa
 			if ( adjacent !== undefined ) return adjacent;
 			if ( between.length ) return between[ between.length >> 1 ];
 		}
+	}
+	return undefined;
+}
+
+/** Phone-only runtime classes that never appeared on the desktop resize ladder. */
+export function loadRootClassCandidates( phone: RootClassSample, desktop: ReadonlyArray< Pick< RootClassSample, 'html' | 'body' > > ): RootClassName[] {
+	return ( [ 'html', 'body' ] as const ).flatMap( root => phone[ root ]
+		.filter( name => desktop.every( sample => ! sample[ root ].includes( name ) ) )
+		.map( name => ( { root, class: name } ) ) );
+}
+
+/** Only classes reproduced by both narrow desktop loads, but not by resizing the wide load. */
+export function confirmedLoadRootClasses( candidates: readonly RootClassName[], wide: RootClassSample, resized: RootClassSample, fresh: RootClassSample, repeated: RootClassSample ): RootClassName[] {
+	return candidates.filter( ( { root, class: name } ) => ! wide[ root ].includes( name ) && ! resized[ root ].includes( name )
+		&& fresh[ root ].includes( name ) && repeated[ root ].includes( name ) );
+}
+
+/** Start with the next tablet width, then sample the lower edge of the band
+ * and refine the upper transition. Prefer both sides of a stylesheet boundary
+ * before bisecting; an adjacent pair needs no more loads.
+ */
+export function nextRootClassLoadWidth( names: readonly RootClassName[], observations: readonly RootClassSample[], boundaries: readonly number[], floor: number ): number | undefined {
+	const samples = [ ...observations ].sort( ( a, b ) => a.width - b.width );
+	if ( ! names.length || ! samples.length ) return undefined;
+	if ( samples.length === 2 && samples[ 0 ]!.width < 1024 && samples[ 1 ]!.width > 1024 ) return 1024;
+	if ( floor < samples[ 0 ]!.width ) return floor;
+	for ( const { root, class: name } of names ) {
+		const lastPresent = samples.map( sample => sample[ root ].includes( name ) ).lastIndexOf( true );
+		const below = samples[ lastPresent ], above = samples[ lastPresent + 1 ];
+		if ( ! below || ! above || above.width - below.width <= 1 ) continue;
+		const between = ( width: number ) => width > below.width && width < above.width;
+		if ( boundaries.includes( above.width - 1 ) ) return above.width - 1;
+		if ( boundaries.includes( below.width ) ) return below.width + 1;
+		const middle = Math.floor( ( below.width + above.width ) / 2 );
+		const preferred = boundaries.map( width => width + 1 ).filter( between ).sort( ( a, b ) => Math.abs( a - middle ) - Math.abs( b - middle ) || a - b );
+		return preferred[ 0 ] ?? middle;
 	}
 	return undefined;
 }

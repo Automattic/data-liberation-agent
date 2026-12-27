@@ -18,8 +18,9 @@ import { installReadOnlyProbeGuard, withReadOnlyProbes, lockMainFrameNavigation 
 import { canonicalizeInteractionReport } from './canonicalize-interaction-report.js';
 import { boundSharedChromeProbe, probeChromeOnPage } from './chrome-reuse.js';
 import { orElse } from '../failure-class.js';
-import { loadGeometrySignals, type LoadGeometryDecision, type LoadGeometryRules, type SourceRuntime } from './load-geometry.js';
+import { loadGeometrySignals, type LoadGeometryDecision, type LoadGeometryRules, type LoadGeometrySignals, type SourceRuntime } from './load-geometry.js';
 import { decideResponsiveStrategy } from '../responsive-strategy/decisions.js';
+import { DEFAULT_SWITCH_WIDTH } from '../responsive-assembly.js';
 
 /** Marks phone-page controls the desktop pass already probes; removed from evidence. */
 const DESKTOP_CONTROL_ATTRIBUTE = 'data-lib-desktop-control';
@@ -264,7 +265,7 @@ async function compareIdentities( args: DeviceComparisonArgs, mode: 'probe' | 'c
 export async function checkRouteDeviceMode( args: DeviceComparisonArgs ): Promise< RouteDeviceDecision > {
 	const started = Date.now();
 	let switchCandidates: SwitchCandidates | undefined;
-	let signals: string[] = [];
+	let signals: LoadGeometrySignals = { inline: [], rootClasses: [] };
 	const result = await retryRouteDeviceCheck( async () => {
 		const contexts: BrowserContext[] = [];
 		try {
@@ -291,7 +292,7 @@ export async function checkRouteDeviceMode( args: DeviceComparisonArgs ): Promis
 			await Promise.all( contexts.map( context => context.close().catch( orElse( undefined ) ) ) );
 		}
 		switchCandidates = undefined;
-		signals = [];
+		signals = { inline: [], rootClasses: [] };
 		const rendered = await renderedRouteDeviceMode( args, candidates => { switchCandidates = candidates; }, found => { signals = found; } );
 		if ( rendered.mode === 'reflow-only' && rendered.externalScripts && rendered.serverHtml !== 'unavailable' ) args.deviceEvidence?.record( args.url, rendered.externalScripts, rendered.inlineRuntimeHash! );
 		return rendered;
@@ -306,7 +307,7 @@ export async function checkRouteDeviceMode( args: DeviceComparisonArgs ): Promis
 			if ( observed.middleLayout ) result.middleLayout = observed.middleLayout;
 		}
 	}
-	const loadGeometry = result.inheritedFrom ? await inheritedLoadGeometry( args, result ) : await measureLoadGeometry( args, signals, desktopDocumentFrom( result, args.phone.viewport?.width ) );
+	const loadGeometry = result.inheritedFrom ? await inheritedLoadGeometry( args, result ) : await measureLoadGeometry( args, signals, result );
 	if ( loadGeometry ) result.loadGeometry = loadGeometry;
 	result.checkMs = Date.now() - started;
 	process.stderr.write( `[timing] device-check ${ JSON.stringify( { url: args.url, ...result.checkTimings, ...result, total: result.checkMs } ) }\n` );
@@ -321,11 +322,14 @@ async function inheritedLoadGeometry( args: DeviceComparisonArgs, { externalScri
 }
 
 /** Follow load-width signals with fresh, complete loads of the route; nothing loads without a new signal. */
-async function measureLoadGeometry( args: DeviceComparisonArgs, signals: readonly string[], from: number | null ): Promise< LoadGeometryDecision | undefined > {
+async function measureLoadGeometry( args: DeviceComparisonArgs, signals: LoadGeometrySignals, decision: Pick< RouteDeviceDecision, 'mode' | 'switchWidth' | 'middleLayout' | 'externalScripts' | 'inlineRuntimeHash' > ): Promise< LoadGeometryDecision | undefined > {
 	const contexts: BrowserContext[] = [];
-	let runtime: SourceRuntime | undefined;
-	return args.loadGeometry?.decide( signals, () => ( {
-		desktop: args.desktop, phone: args.phone, from,
+	let runtime: SourceRuntime | undefined = decision.externalScripts && decision.inlineRuntimeHash !== undefined
+		? { scripts: decision.externalScripts, inlineHash: decision.inlineRuntimeHash } : undefined;
+	return args.loadGeometry?.decide( signals, {
+		desktop: args.desktop, phone: args.phone,
+		from: desktopDocumentFrom( decision, args.phone.viewport?.width ),
+		rootClassFrom: desktopDocumentFrom( decision, DEFAULT_SWITCH_WIDTH ),
 		// These loads must not replace the capture-width identity headers.
 		open: async ( options, identity ) => {
 			const { page, html, target } = await loadForComparison( { ...args, identityHeaders: undefined }, options, identity, 'probe', contexts );
@@ -335,7 +339,7 @@ async function measureLoadGeometry( args: DeviceComparisonArgs, signals: readonl
 		runtime: () => runtime,
 		release: async () => { await Promise.all( contexts.splice( 0 ).map( context => context.close().catch( orElse( undefined ) ) ) ); },
 		stylesheetBoundaries: page => withEvaluateTimeout( stylesheetSwitchBoundaries( page ), 10_000 ).catch( orElse( [] ) ),
-	} ) );
+	} );
 }
 
 /**
@@ -360,7 +364,7 @@ async function finishedRendering( page: Page, done: ( rendering: SwitchRendering
 /** Stylesheet switch boundaries plus both capture-width renderings they are classified against. */
 interface SwitchCandidates { widths: number[]; desktop: SwitchRendering; phone: SwitchRendering }
 
-async function renderedRouteDeviceMode( args: DeviceComparisonArgs, onSwitchCandidates?: ( candidates: SwitchCandidates ) => void, onLoadGeometrySignals?: ( signals: string[] ) => void ): Promise< RouteDeviceDecision > {
+async function renderedRouteDeviceMode( args: DeviceComparisonArgs, onSwitchCandidates?: ( candidates: SwitchCandidates ) => void, onLoadGeometrySignals?: ( signals: LoadGeometrySignals ) => void ): Promise< RouteDeviceDecision > {
 	const startedAt = Date.now();
 	const contexts: BrowserContext[] = [];
 	const checkTimings = { navigate: 0, settle: 0, equivalence: 0, recheck: 0 };
@@ -426,7 +430,7 @@ async function renderedRouteDeviceMode( args: DeviceComparisonArgs, onSwitchCand
 			onSwitchCandidates( { widths, desktop, phone } );
 		}
 		// Last use of both pages: a difference resizes the desktop one.
-		if ( args.loadGeometry && onLoadGeometrySignals ) onLoadGeometrySignals( await loadGeometrySignals( compared.desktop.page, compared.phone.page ).catch( orElse( [] ) ) );
+		if ( args.loadGeometry && onLoadGeometrySignals ) onLoadGeometrySignals( await loadGeometrySignals( compared.desktop.page, compared.phone.page, { desktop: compared.desktop.html, phone: compared.phone.html } ).catch( orElse( { inline: [], rootClasses: [] } ) ) );
 		const identityConfirmed = rechecked && decided.mode === 'dual' && ( bodyClasses.desktopOnly.length > 0 || bodyClasses.phoneOnly.length > 0 );
 		return { ...decided, inlineRuntimeHash: compared.desktop.html === undefined ? undefined : inlineRuntimeHash( compared.desktop.html, compared.url ), serverHtml: compared.serverHtml, externalScripts: compared.desktop.html === undefined ? undefined : externalScriptSources( compared.desktop.html, compared.url ), structure, ...( rechecked ? { rechecked } : {} ), ...( identityConfirmed ? { identityConfirmed } : {} ), checkMs: Date.now() - startedAt, checkTimings };
 	} catch ( error ) {
@@ -549,9 +553,12 @@ export async function probeDeviceMode( args: DeviceModeProbeArgs ): Promise< { d
 		// Without per-route checks the entrypoint's pages are the only ones that can
 		// show load-width geometry. Last use of both: a difference resizes one.
 		if ( args.loadGeometry && ( decided.mode === 'dual' || requested !== 'auto' ) ) {
-			const signals = await loadGeometrySignals( desktop.page, phone.page ).catch( orElse( [] ) );
+			const signals = await loadGeometrySignals( desktop.page, phone.page, { desktop: desktop.html, phone: phone.html } ).catch( orElse( { inline: [], rootClasses: [] } ) );
 			await Promise.all( contexts.splice( 0 ).map( context => context.close().catch( orElse( undefined ) ) ) );
-			const loadGeometry = await measureLoadGeometry( { ...args, url }, signals, desktopDocumentFrom( decided, args.phone.viewport?.width ) );
+			const loadGeometry = await measureLoadGeometry( { ...args, url }, signals, {
+				...decided,
+				...( desktop.html !== undefined ? { externalScripts: externalScriptSources( desktop.html, url ), inlineRuntimeHash: inlineRuntimeHash( desktop.html, url ) } : {} ),
+			} );
 			if ( loadGeometry ) decision.loadGeometry = loadGeometry;
 			decision.durationMs = Date.now() - startedAt;
 		}

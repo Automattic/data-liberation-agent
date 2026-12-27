@@ -18,9 +18,11 @@ export interface RootClassSample {
 	html: string[];
 	body: string[];
 }
-export interface RootClassContract {
+export interface RootClassName {
 	root: 'html' | 'body';
 	class: string;
+}
+export interface RootClassContract extends RootClassName {
 	minWidth: number;
 	maxWidth: number;
 	/** Observations, not an assertion of an exact source breakpoint. */
@@ -103,7 +105,7 @@ export class RootClassEvidence {
  * unchanged for several frames, so require 500ms of quiet, not just two frames.
  * Node owns the deadline and sleeps: source timers must not control the bound.
  */
-async function stableRootClasses( page: Page ): Promise<RootClassSample | undefined> {
+export async function stableRootClasses( page: Page ): Promise<RootClassSample | undefined> {
 	// Allow resize work and recurring ~200ms long tasks to leave a 500ms
 	// quiet window. Each observation is bounded; resizes must finish before
 	// continuing and remain subject to the route's existing deadline.
