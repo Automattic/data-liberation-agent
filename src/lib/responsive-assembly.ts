@@ -553,7 +553,7 @@ export function identitySubsetMerge(
 	const unpaired = state.unpaired.filter( ( { ids } ) => ! ids.some( shippedPerDevice ) );
 	unpaired.forEach( ( { place } ) => place?.() );
 	const unpairedElements = unpaired.filter( ( { place } ) => ! place ).length;
-	const divergedComponents = splitDivergedComponents( $d, $m, divergedRoots, desktopIds, mobileIds, deviceKey, identityOf, state.reordered );
+	const divergedComponents = splitDivergedComponents( $d, $m, divergedRoots, desktopIds, mobileIds, deviceKey, identityOf, state, islands.carried );
 	if ( divergedComponents === undefined ) return cannotMerge( 'Divergent component anchor identity or placement cannot be preserved' );
 	$d( '[class]' ).each( ( _index, node ) => {
 		const element = $d( node );
@@ -996,6 +996,9 @@ function reconcileIdentityAncestry( indexed: ReturnType< typeof indexResponsiveI
 	return { shared, sharedIdCount, desktopOnlyIds, outermostMobileOnlyIds };
 }
 
+/** Shared components the device renders inside a device-only island, with their copy in the default tree. */
+type IslandComponents = Map< string, { island: cheerio.Cheerio< Element >; component: Element } >;
+
 /** Preserve device-only islands under the corresponding desktop parents. */
 function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdentities >, ancestry: NonNullable< ReturnType< typeof reconcileIdentityAncestry > >, deviceKey: string | undefined, cannotMerge: ( reason: string ) => undefined ) {
 	const { desktop: { $: $d, ids: desktopIds }, mobile: { $: $m, ids: mobileIds }, identityOf, nearestIdentityId } = indexed;
@@ -1089,13 +1092,21 @@ function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdenti
 	// Descending sibling positions keep earlier insertions from shifting a
 	// later one's reference child.
 	insertions.sort( ( a, b ) => b.index - a.index );
+	const carried: IslandComponents = new Map();
 	for ( const insertion of insertions ) {
 		const parent = insertion.parent;
 		const children = parent.children();
-		if ( insertion.index < children.length ) children.eq( insertion.index ).before( insertion.html );
-		else parent.append( insertion.html );
+		const island = $d( insertion.html ) as cheerio.Cheerio< Element >;
+		if ( insertion.index < children.length ) children.eq( insertion.index ).before( island );
+		else parent.append( island );
+		const own = $m( insertion.island ).find( '*' ).toArray();
+		const copies = island.find( '*' ).toArray();
+		if ( own.length === copies.length ) own.forEach( ( node, index ) => {
+			const id = identityOf( node );
+			if ( id && shared( id ) ) carried.set( id, { island, component: copies[ index ]! } );
+		} );
 	}
-	return { hiddenDesktopOnly, inserted: insertions.length, unplacedIn };
+	return { hiddenDesktopOnly, inserted: insertions.length, unplacedIn, carried };
 }
 
 /** What a reader gets from a subtree: its text runs, media and controls, each with its count. */
@@ -2414,7 +2425,8 @@ function splitDivergedComponents(
 	mobileIds: Map< string, Element >,
 	deviceKey?: string,
 	identityOf: ( node: Element ) => string | undefined = node => node.attribs.id,
-	reordered: ReadonlySet< string > = new Set()
+	{ reordered, reparented }: Pick< IdentityProjectionState, 'reordered' | 'reparented' > = { reordered: new Set(), reparented: new Set() },
+	carried: IslandComponents = new Map()
 ): number | undefined {
 	if ( roots.size === 0 ) return 0;
 	const outermostIn = ( $: cheerio.CheerioAPI, ids: Map< string, Element > ) => [ ...roots ].filter( ( id ) => {
@@ -2433,6 +2445,13 @@ function splitDivergedComponents(
 		}
 		return undefined;
 	};
+	/** A wrapper around another component is that component's, however alike the two wrappers are. */
+	const wrapsAnother = ( candidate: Element, step: Element ): boolean => {
+		const settled = ( $: cheerio.CheerioAPI, node: Element ) => $( node ).find( '*' ).toArray().flatMap( child => identityOf( child ) ?? [] )
+			.filter( id => desktopIds.has( id ) && mobileIds.has( id ) && ! reparented.has( id ) );
+		const held = settled( $d, candidate ), wanted = new Set( settled( $m, step ) );
+		return held.length > 0 && ! held.some( id => wanted.has( id ) );
+	};
 	/** The default document's counterpart of the parent the device renders a component in. */
 	const deviceParent = ( id: string ): cheerio.Cheerio< Element > | undefined => {
 		const path: Element[] = [];
@@ -2445,7 +2464,7 @@ function splitDivergedComponents(
 		let parent = ancestorId ? $d( desktopIds.get( ancestorId )! ) : $d( 'body' ) as cheerio.Cheerio< Element >;
 		for ( const step of path ) {
 			const candidates = parent.children().filter( ( _i, node ) => node.tagName === step.tagName && ( $d( node ).attr( 'class' ) ?? '' ) === ( $m( step ).attr( 'class' ) ?? '' ) );
-			if ( candidates.length !== 1 ) return undefined;
+			if ( candidates.length !== 1 || wrapsAnother( candidates.get( 0 )!, step ) ) return undefined;
 			parent = candidates.first();
 		}
 		return parent;
@@ -2453,11 +2472,19 @@ function splitDivergedComponents(
 	let outermost = outermostIn( $d, desktopIds );
 	// A container only this device renders (a slider around a grid's items) has
 	// no place in the default tree, so the shared component around it ships
-	// once per device instead.
-	for ( let homeless; deviceKey && ( homeless = outermost.find( id => mobileIds.has( id ) && ! deviceParent( id ) ) ); outermost = outermostIn( $d, desktopIds ) ) {
+	// once per device instead. When the default renders the component elsewhere,
+	// that parent cannot hold both copies: the device's stays in the container's
+	// island, where it already ships.
+	const inIsland: IslandComponents = new Map();
+	for ( let homeless; deviceKey && ( homeless = outermost.find( id => mobileIds.has( id ) && ! inIsland.has( id ) && ! deviceParent( id ) ) ); outermost = outermostIn( $d, desktopIds ) ) {
 		const parentId = sharedParent( homeless );
-		if ( ! parentId || roots.has( parentId ) ) return undefined;
-		roots.add( parentId );
+		if ( parentId && ! roots.has( parentId ) && $d( desktopIds.get( parentId )! ).find( desktopIds.get( homeless )! ).length > 0 ) {
+			roots.add( parentId );
+			continue;
+		}
+		const copy = carried.get( homeless );
+		if ( ! copy ) return undefined;
+		inIsland.set( homeless, copy );
 	}
 	// A component that enters or leaves another split component on one side would
 	// be hidden with it, or ship twice.
@@ -2478,7 +2505,8 @@ function splitDivergedComponents(
 		const desktop = $d( desktopIds.get( id ) as Element );
 		const mobileElement = mobileIds.get( id );
 		if ( ! mobileElement ) return undefined;
-		const mobile = $m( mobileElement ).clone();
+		const placed = inIsland.get( id );
+		const mobile = placed ? $d( placed.component ) : $m( mobileElement ).clone();
 		const idsIn = ( node: cheerio.Cheerio< Element >, $: cheerio.CheerioAPI ) => [ node, ...node.find( '[id]' ).toArray().map( ( child ) => $( child ) ) ].map( ( n ) => n.attr( 'id' ) ?? '' ).filter( Boolean );
 		const targeted = ( node: cheerio.Cheerio< Element >, $: cheerio.CheerioAPI ) =>
 			node.is( '[data-blocks-engine-capture-anchor-target]' ) || node.find( '[data-blocks-engine-capture-anchor-target]' ).length > 0 || idsIn( node, $ ).some( ( value ) => linkedFragments.has( value ) );
@@ -2490,7 +2518,9 @@ function splitDivergedComponents(
 			renamed.set( value, `${ value }--data-blocks-engine-capture-${ deviceKey ?? 'mobile' }` );
 			node.attr( 'id', `${ value }--data-blocks-engine-capture-${ deviceKey ?? 'mobile' }` );
 		}
-		for ( const node of [ mobile, ...mobile.find( '*' ).toArray().map( ( child ) => $m( child ) ) ] ) {
+		// The rest of an island can name the component inside it.
+		const referring = placed?.island ?? mobile;
+		for ( const node of [ referring, ...referring.find( '*' ).toArray().map( ( child ) => $m( child ) ) ] ) {
 			for ( const attribute of ID_REFERENCE_ATTRIBUTES ) {
 				const value = node.attr( attribute );
 				if ( value === undefined ) continue;
@@ -2501,6 +2531,7 @@ function splitDivergedComponents(
 		// already live in the phone copy.
 		desktop.find( `.${ RESPONSIVE_MOBILE_ONLY_CLASS }` ).remove();
 		desktop.addClass( RESPONSIVE_DESKTOP_ONLY_CLASS );
+		if ( placed ) continue;
 		mobile.removeClass( RESPONSIVE_DESKTOP_ONLY_CLASS ).addClass( RESPONSIVE_MOBILE_ONLY_CLASS );
 		if ( deviceKey ) {
 			const parent = deviceParent( id );
@@ -2517,6 +2548,15 @@ function splitDivergedComponents(
 			if ( position < children.length ) children.eq( position ).before( $m.html( mobile ) ?? '' );
 			else parent.append( $m.html( mobile ) ?? '' );
 		} else desktop.after( $m.html( mobile ) ?? '' );
+	}
+	// A section only the default renders stays for the shared components in it.
+	// Once each of those ships per device, it is an empty box on this one.
+	if ( deviceKey ) for ( const id of outermost ) for ( const node of $d( desktopIds.get( id )! ).parents().toArray() ) {
+		const parentId = identityOf( node );
+		if ( ! parentId ) continue;
+		const rendered = ( child: Element ) => mobileIds.has( identityOf( child ) ?? '' ) && $d( child ).closest( `.${ RESPONSIVE_DESKTOP_ONLY_CLASS }` ).length === 0;
+		if ( mobileIds.has( parentId ) || $d( node ).find( '*' ).toArray().some( rendered ) ) break;
+		$d( node ).addClass( RESPONSIVE_DESKTOP_ONLY_CLASS );
 	}
 	return outermost.length;
 }

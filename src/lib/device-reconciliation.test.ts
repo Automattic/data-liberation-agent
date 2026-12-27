@@ -212,6 +212,40 @@ describe( 'device component reconciliation', () => {
 	} );
 
 	it.each( [
+		{
+			kind: 'into a card only it has, in another section',
+			desktop: '<section id="welcome"><h2 id="greeting">Fresh bread</h2><div class="cell"><a id="order" href="/order/">Order</a></div></section><section id="breads"><p id="list">Our breads</p></section>',
+			tablet: '<section id="breads"><p id="list">Our breads</p><div id="card" aria-describedby="order"><p id="offer">Today only</p><a id="order" href="/order/">Order</a></div></section>',
+		},
+		{
+			// Left in the box, the item's own wrapper would hold open the space the item had.
+			kind: 'out of a box along with the wrapper around it',
+			desktop: '<div id="column"><div><p id="title">Our shop</p></div><div id="box" class="box"><p id="city">Old town</p><div><i id="mark">*</i></div></div></div>',
+			tablet: '<div id="column"><div><p id="title">Our shop</p></div><div id="box" class="box"><p id="city">Old town</p></div><div><i id="mark">*</i></div></div>',
+		},
+	] )( 'renders each device\'s own layout when one moves a shared item $kind', ( { desktop, tablet } ) => {
+		const documents = { desktop: document( desktop ), tablet: document( tablet ) };
+		const result = reconcileDeviceDocuments( documents, selection, () => 'p{margin:0}' );
+		expect( [ ...result.reconciled ] ).toEqual( [ 'tablet' ] );
+		expect( cheerio.load( result.body )( '#content, #intro' ) ).toHaveLength( 2 );
+		const layout = ( html: string ) => {
+			const $ = cheerio.load( html.replaceAll( '--data-blocks-engine-capture-tablet', '' ) );
+			$( '*' ).removeAttr( 'data-blocks-engine-capture-device-hide' ).removeAttr( 'data-blocks-engine-capture-device-only' );
+			$( '[class=""]' ).removeAttr( 'class' );
+			return $( 'body' ).html();
+		};
+		for ( const device of [ 'desktop', 'tablet' ] as const ) {
+			const $ = cheerio.load( result.body );
+			$( `[data-blocks-engine-capture-device-hide~="${ device }"],[data-blocks-engine-capture-device-only]:not([data-blocks-engine-capture-device-only="${ device }"])` ).remove();
+			expect( layout( $.html() ) ).toBe( layout( documents[ device ] ) );
+			const described = $( '[aria-describedby]' ).attr( 'aria-describedby' );
+			if ( described ) expect( $( `[id="${ described }"]` ) ).toHaveLength( 1 );
+		}
+		const ids = cheerio.load( result.body )( '[id]' ).toArray().map( node => node.attribs.id );
+		expect( new Set( ids ).size ).toBe( ids.length );
+	} );
+
+	it.each( [
 		[ 'hides the desktop list the phone puts in a panel', '<ul class="benefits"><li>Benefit</li></ul>', '<div class="fold"><button>Details</button><div id="panel-tablet"><ul class="benefits"><li>Benefit</li></ul></div></div>', [ 'Details', 'Benefit' ] ],
 		[ 'keeps desktop content the panel does not carry', '<ul><li>Benefit</li><li>Terms</li></ul>', '<div class="fold"><div id="panel-tablet">Benefit</div></div>', [ 'Benefit', 'Benefit', 'Terms' ] ],
 		[ 'keeps an element the phone renders beside its panel', '<p>Benefit</p>', '<p>Benefit</p><div class="fold"><div id="panel-tablet">Benefit</div></div>', [ 'Benefit', 'Benefit' ] ],
