@@ -15,6 +15,13 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.60.21] - 2026-12-27
+
+### Fixed
+- release focus a script set inside an embedded page
+- settle the scroll offset a floating control appears at
+- give every device the same background video rendition
+
 ## [0.60.20] - 2026-12-27
 
 ### Fixed
