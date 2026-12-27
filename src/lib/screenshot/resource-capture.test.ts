@@ -1098,8 +1098,8 @@ describe( 'CapturedResourceStore', () => {
 			readFileSync( join( outputDir, 'resources', 'manifest.json' ), 'utf8' )
 		);
 		expect( Object.keys( manifest.resources ) ).toEqual( [
-			'https://cdn.example/styles/site.css',
 			'https://cdn.example/fonts/site.woff2',
+			'https://cdn.example/styles/site.css',
 		] );
 		expect( existsSync( scriptReplay!.path ) ).toBe( false );
 		for ( const resource of Object.values( manifest.resources ) as Array< { path: string } > ) {
