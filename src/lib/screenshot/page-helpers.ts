@@ -664,6 +664,7 @@ interface PageTrafficLedger {
   lastData?: SettledRequest;
   /** Whether the last render-readiness wait ran out of time. */
   renderDeadline?: boolean;
+  isTelemetry( request: Request ): boolean;
 }
 
 const trafficLedgers = new WeakMap< Page, PageTrafficLedger >();
@@ -683,12 +684,12 @@ function trafficLedger( page: Page, telemetry?: TelemetryRequest ): PageTrafficL
   if ( ! page.on || ! page.off ) return null;
   const existing = trafficLedgers.get( page );
   if ( existing ) return existing;
-  const ledger: PageTrafficLedger = { renderActive: new Map(), lastRenderActivity: Date.now(), pendingData: new Map() };
   const affectsRender = ( request: Request ) => requestAffectsRenderedContent( page, request );
   const isDataRequest = ( request: Request ) => [ 'fetch', 'xhr' ].includes( request.resourceType() );
   const isTelemetry = ( request: Request ) => {
     try { return telemetry?.( request.url() ) === true; } catch { return false; }
   };
+  const ledger: PageTrafficLedger = { renderActive: new Map(), lastRenderActivity: Date.now(), pendingData: new Map(), isTelemetry };
   const onRequest = ( request: Request ) => {
     if ( isTelemetry( request ) ) return;
     if ( affectsRender( request ) ) { ledger.lastRenderActivity = Date.now(); ledger.renderActive.set( request, ledger.lastRenderActivity ); }
@@ -851,6 +852,11 @@ function heldRequests( ledger: PageTrafficLedger, reason: SettleOutcome[ 'reason
   for ( const [ request, issued ] of ledger.pendingData ) last.push( { request, issued, until: dataHoldExpiry( request, issued ) } );
   const held = last.filter( ( { until } ) => until > started ).sort( ( a, b ) => b.until - a.until )[ 0 ];
   return held ? [ describe( held ) ] : [];
+}
+
+/** Whether the page's adapter declared this request telemetry (see [[observePageTraffic]]). */
+export function isTelemetryRequest( page: Page, request: Request ): boolean {
+  return trafficLedgers.get( page )?.isTelemetry( request ) ?? false;
 }
 
 /** The page's scripts still in flight. Code behind one has not run, so what it renders is not on the page. */

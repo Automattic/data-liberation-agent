@@ -15,17 +15,18 @@
  * A landmark constrains the launcher, not the controlled menu's placement.
  */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
-import type { FileChooser, Page, Request } from 'playwright';
+import type { FileChooser, Page, Request, Response } from 'playwright';
 import { randomUUID } from 'node:crypto';
 import { PORTABLE_WIDGET_OWNERSHIP_SOURCE } from './portable-widget-ownership.js';
 import type { CapturedGallery } from './gallery-capture.js';
-import { settleDocument } from './page-helpers.js';
+import { isTelemetryRequest, settleDocument } from './page-helpers.js';
 import { inPlaceViewProbe, MAIN_REGION_SELECTOR } from './in-place-views.js';
 import { DIALOG_CONTENT_MOUNT_MS, waitForDialogContent } from './chrome-hydration.js';
 import { sweepSourceCleanup } from '../source-cleanup.js';
 import { rootClasses, rootClassDelta, rootClassesRestored, type CapturedRootClassState } from './root-class-state.js';
 import { rememberDropdownAncestors, observeDropdownAncestors, verifyDropdownRestoration, type CapturedDropdownAncestorState } from './dropdown-ancestor-state.js';
 import { orElse } from '../failure-class.js';
+import { declaresDialog, sharesPopupBinding } from '../static-dialogs.js';
 import { declaresPopup } from './chrome-reuse-decisions.js';
 import { captureDialogSurface, collectDialogSurfaceFacts, createDialogSurfaceProbe } from './dialog-surface-facts.js';
 import { chooseDialogSurface, dialogDescriptor, slidIntoView } from './dialog-surface-decisions.js';
@@ -43,6 +44,8 @@ const MAX_ICON_OPENER_PX = 96;
 const MAX_INITIAL_DIALOGS = 8;
 const MAX_DIALOG_HTML_BYTES = 512 * 1024;
 const DIALOG_WAIT_MS = 2_000;
+/** Retries that opened nothing before declared dialogs on this page stop earning one: inert controls must not spend the phase budget. */
+const MAX_FRUITLESS_RETRIES = 2;
 // Scroll-reveal transitions on real sites run well under a second.
 const SCROLL_REVEAL_SETTLE_MS = 1_500;
 const POPUP_HASPOPUP = [ 'dialog', 'listbox', 'menu', 'tree', 'grid' ];
@@ -471,6 +474,7 @@ export interface CapturedDialogInteraction {
 		/** Partial drives are evidence only and cannot be replayed as complete groups. */
 		coverage: 'complete' | 'partial';
 	};
+	/** Why the outcome is not whole. On a `captured` dialog: its recorded panel was still loading or empty at the bound. */
 	error?: string;
 	/**
 	 * The entrypoint whose shared-chrome probe recorded this state; its selectors
@@ -672,7 +676,7 @@ async function watchUpload( page: Page, trigger: TriggerDescriptor ) {
 export async function captureTriggeredDialogs(
 	page: Page,
 	sourceUrl: string,
-	options: { skip?: string; launcherSkip?: string; navigationSkip?: string; states?: CapturedDialogInteraction[]; retryUnopened?: boolean; opensElsewhere?: ( trigger: CapturedDialogInteraction[ 'trigger' ] ) => Promise< boolean > } = {}
+	options: { skip?: string; launcherSkip?: string; navigationSkip?: string; states?: CapturedDialogInteraction[]; popupTriggers?: CapturedDialogInteraction[ 'trigger' ][]; retryUnopened?: boolean; opensElsewhere?: ( trigger: CapturedDialogInteraction[ 'trigger' ] ) => Promise< boolean > } = {}
 ): Promise< InteractionStatesReport > {
 	await ensurePageHelpers(page);
 	const viewport = page.viewportSize() ?? { width: 0, height: 0 };
@@ -882,6 +886,8 @@ export async function captureTriggeredDialogs(
 	// Autoplay and other independent changes are not evidence of a popup opening.
 	if ( triggers.length ) await observeSpontaneousPanelChanges( page );
 	const states: CapturedDialogInteraction[] = options.states ?? [];
+	// Announced up front, so a caller whose budget ends early knows which popups it never reached.
+	options.popupTriggers?.push( ...triggers.filter( trigger => declaresDialog( trigger ) || Object.keys( trigger.dataBindings ).length ).map( triggerRecord ) );
 	const restingPanels: Array< { candidate: number; dialog: NonNullable< CapturedDialogInteraction[ 'dialog' ] > } > = [];
 	// Keep navigation defaults suppressed for the complete popup probe transaction,
 	// including Escape/close-trigger restoration clicks. Source click handlers
@@ -922,7 +928,7 @@ export async function captureTriggeredDialogs(
 			const pageBefore = await pageStateFingerprint( page );
 			let closedRoots = await rootClasses( page );
 			let before: string[] = [];
-			const codeLoads = watchCodeLoads( page );
+			const loads = watchActivationLoads( page );
 			let watcher: Awaited< ReturnType< typeof watchUpload > > | undefined;
 			const pickers: FileChooser[] = [];
 			const observe = ( picker: FileChooser ) => { pickers.push( picker ); };
@@ -938,14 +944,14 @@ export async function captureTriggeredDialogs(
 					// from the resting page, so that leaked state is dismissed first.
 					if ( restingRoots ) restingRoots = await restoreRestingRoots( page, restingRoots );
 					closedRoots = await rootClasses( page );
-					codeLoads.arm();
+					loads.arm();
 					if ( trigger.uploadTriggerPath ) {
 						watcher = await watchUpload( page, trigger ).catch( orElse( undefined ) );
 						if ( watcher ) page.on( 'filechooser', observe );
 					}
 				} );
 			} catch ( error ) {
-				codeLoads.dispose();
+				loads.dispose();
 				const intercepting = await describeInterceptingElement( page, trigger.probeSelector );
 				states.push( {
 					status: 'click-failed',
@@ -967,7 +973,10 @@ export async function captureTriggeredDialogs(
 			// A runtime can fetch a panel's code on its first activation and mount
 			// it only once that code arrives. While code the activation requested
 			// is still loading, the panel is pending, not absent: the window
-			// extends, bounded by the content mount budget.
+			// extends, bounded by the content mount budget. A trigger that declares
+			// a dialog also waits for data (the panel's definition); any other
+			// button may only be polling.
+			const awaitsData = declaresDialog( trigger );
 			const loadingDeadline = Date.now() + DIALOG_CONTENT_MOUNT_MS;
 			do {
 				// Source cleanup removes provider dialogs as they open, but its
@@ -977,8 +986,9 @@ export async function captureTriggeredDialogs(
 				dialog = await firstNewVisibleDialog( page, before, trigger.probeSelector );
 				if ( dialog ) break;
 				await page.waitForTimeout( 100 );
-			} while ( Date.now() < deadline || Date.now() < loadingDeadline && codeLoads.loading() );
-			codeLoads.dispose();
+			} while ( Date.now() < deadline || Date.now() < loadingDeadline && loads.loading( awaitsData ) );
+			const incomplete = dialog && await waitForDialogContentStable( page, dialog.selector, () => loads.pending() );
+			loads.dispose();
 
 			if ( ! dialog ) {
 				if ( upload && pickers.length === 1 && await pickers[ 0 ]!.element().evaluate( ( input, path ) =>
@@ -990,7 +1000,6 @@ export async function captureTriggeredDialogs(
 				if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
 				return;
 			}
-			await waitForDialogContentStable( page, dialog.selector );
 			const presentation = dialog.presentation;
 			// The source can unmount what the probe picked before it settles, such
 			// as a menu item still animating out of a panel an earlier probe closed.
@@ -1073,19 +1082,27 @@ export async function captureTriggeredDialogs(
 				...( restoredAncestorState ? { ancestorState: restoredAncestorState } : {} ),
 				...( rootsRestored && rootClassState.length ? { rootClassState } : {} ),
 			};
-			states.push( { status: 'captured', trigger: triggerRecord( trigger ), dialog: capturedDialog } );
+			states.push( { status: 'captured', trigger: triggerRecord( trigger ), dialog: capturedDialog, ...( incomplete ? { error: incomplete } : {} ) } );
 			if ( restingCandidate !== undefined ) restingPanels.push( { candidate: restingCandidate, dialog: capturedDialog } );
 			if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
+		};
+		let fruitlessRetries = 0;
+		// A click before the handler is attached is lost, and so is one whose
+		// panel outlasts the wait; the second activation finds both ready.
+		const earnsRetry = async ( trigger: TriggerDescriptor ): Promise< boolean | undefined > => {
+			if ( declaresPopup( trigger ) && options.retryUnopened ) return true;
+			if ( fruitlessRetries < MAX_FRUITLESS_RETRIES && ( declaresDialog( trigger ) ||
+				states.some( state => state.status === 'captured' && sharesPopupBinding( state.trigger, trigger ) ) ) ) return true;
+			return ! declaresPopup( trigger ) && options.opensElsewhere?.( triggerRecord( trigger ) ).catch( orElse( false ) );
 		};
 		for ( const trigger of triggers ) {
 			if ( ! trigger.menuTriggerSelector ) {
 				const recorded = states.length;
 				await probeTrigger( trigger );
-				if ( states.length > recorded && states.at( -1 )!.status === 'no-dialog' && ( declaresPopup( trigger )
-					? options.retryUnopened
-					: await options.opensElsewhere?.( triggerRecord( trigger ) ).catch( orElse( false ) ) ) ) {
+				if ( states.length > recorded && states.at( -1 )!.status === 'no-dialog' && await earnsRetry( trigger ) ) {
 					states.pop();
 					await probeTrigger( trigger );
+					if ( states.at( -1 )?.status === 'no-dialog' ) fruitlessRetries++;
 				}
 				continue;
 			}
@@ -1560,29 +1577,44 @@ async function pageScrollBlocked( page: Page ): Promise< boolean > {
 	} ) ).catch( orElse( false ) );
 }
 
-/** Code (scripts, stylesheets) requested after activation and not yet settled. */
-const CODE_SETTLE_MS = 500;
-function watchCodeLoads( page: Page ): { arm(): void; loading(): boolean; dispose(): void } {
-	const pending = new Set< Request >();
+/**
+ * What an activation requested and is not yet settled: code (scripts,
+ * stylesheets) and, on request, data (fetch/xhr reads). Declared telemetry
+ * and writes, which the probe guard blocks, never hold a panel.
+ */
+const LOAD_SETTLE_MS = 500;
+function watchActivationLoads( page: Page ): { arm(): void; loading( data: boolean ): boolean; pending(): boolean; dispose(): void } {
+	const code = { pending: new Set< Request >(), settledAt: 0 };
+	const data = { pending: new Set< Request >(), settledAt: 0 };
 	let armed = false;
-	let settledAt = 0;
 	const isCode = ( request: Request ) => [ 'script', 'stylesheet' ].includes( request.resourceType() ) ||
 		/\.(?:m?js|css)$/i.test( URL.canParse( request.url() ) ? new URL( request.url() ).pathname : '' );
 	const started = ( request: Request ) => {
-		if ( armed && isCode( request ) ) pending.add( request );
+		if ( ! armed || isTelemetryRequest( page, request ) ) return;
+		if ( isCode( request ) ) code.pending.add( request );
+		else if ( request.method() === 'GET' && [ 'fetch', 'xhr' ].includes( request.resourceType() ) ) data.pending.add( request );
 	};
 	const ended = ( request: Request ) => {
-		if ( pending.delete( request ) ) settledAt = Date.now();
+		for ( const loads of [ code, data ] ) if ( loads.pending.delete( request ) ) loads.settledAt = Date.now();
+	};
+	// A script that never reads its response's body leaves the request without
+	// a finished event, so an answered fetch lands on its own shortly after.
+	const answered = ( response: Response ) => {
+		const request = response.request();
+		if ( [ 'fetch', 'xhr' ].includes( request.resourceType() ) ) setTimeout( () => ended( request ), LOAD_SETTLE_MS );
 	};
 	page.on( 'request', started );
+	page.on( 'response', answered );
 	page.on( 'requestfinished', ended );
 	page.on( 'requestfailed', ended );
 	return {
 		arm: () => { armed = true; },
-		// Arrived code still has to run (and may request more) before it mounts.
-		loading: () => pending.size > 0 || Date.now() - settledAt < CODE_SETTLE_MS,
+		pending: () => code.pending.size + data.pending.size > 0,
+		// What arrived still has to run (and may request more) before it mounts.
+		loading: withData => ( withData ? [ code, data ] : [ code ] ).some( loads => loads.pending.size > 0 || Date.now() - loads.settledAt < LOAD_SETTLE_MS ),
 		dispose: () => {
 			page.off( 'request', started );
+			page.off( 'response', answered );
 			page.off( 'requestfinished', ended );
 			page.off( 'requestfailed', ended );
 		},
@@ -1821,7 +1853,9 @@ async function observeInlineRestingPanels( page: Page, candidates: readonly numb
 	}
 }
 
-async function waitForDialogContentStable( page: Page, selector: string ): Promise< void > {
+/** Returns why the panel is incomplete when the bound ended before its content arrived. */
+async function waitForDialogContentStable( page: Page, selector: string, pending: () => boolean = () => false ): Promise< string | undefined > {
+	const deadline = Date.now() + DIALOG_CONTENT_MOUNT_MS;
 	// Content is stable once the dialog subtree has not changed for two
 	// 150 ms intervals, the window the previous sampled-size poll required, and
 	// its entrance animations have finished: runtimes mark the open state
@@ -1831,8 +1865,16 @@ async function waitForDialogContentStable( page: Page, selector: string ): Promi
 	// quiet window; capturing it then ships an empty panel on that route only
 	// (#1261). Wait, bounded, for content, then let it settle again.
 	const content = await page.evaluate( waitForDialogContent, { selector, timeoutMs: DIALOG_CONTENT_MOUNT_MS } ).catch( orElse( 'present' as const ) );
-	if ( content !== 'mounted' ) return;
-	await settleDocument( page, 'dialog-content', { selector, quietMs: 300, timeoutMs: DIALOG_WAIT_MS, animations: true } );
+	if ( content === 'mounted' ) await settleDocument( page, 'dialog-content', { selector, quietMs: 300, timeoutMs: DIALOG_WAIT_MS, animations: true } );
+	// A panel can paint the parts whose code is present and mount the rest when
+	// theirs arrives; its markup is quiet in between. It is whole once it is
+	// quiet with nothing the activation requested still on its way.
+	while ( pending() ) {
+		while ( pending() && Date.now() < deadline ) await page.waitForTimeout( 50 );
+		if ( pending() ) return 'Panel recorded while its content was still loading.';
+		await settleDocument( page, 'dialog-content', { selector, quietMs: 300, timeoutMs: DIALOG_WAIT_MS, animations: true } );
+	}
+	return content === 'empty' ? 'Panel recorded without any content.' : undefined;
 }
 
 /** Farthest a panel placed against its trigger sits from it: a popover's gap or arrow. */
