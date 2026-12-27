@@ -5530,6 +5530,19 @@ describe( 'exportWebsiteCapture per-route containment', () => {
 		expect( html ).toContain( invalid );
 	} );
 
+	it( 'keeps the rest of a device stylesheet that holds an invalid declaration', () => {
+		const sheet = ( color: string ) => `<style id="site">#nav{--tone -hover:1;--tone:${ color };color:var(--tone)}.shell{margin:0}</style>`;
+		const { outputDir, options } = fixture( { home: {
+			desktop: `<html><head>${ sheet( 'red' ) }</head><body><nav id="nav">Menu</nav><main><h1>Desktop</h1></main></body></html>`,
+			mobile: `<html><head>${ sheet( 'blue' ) }</head><body><header id="nav">Phone menu</header><main><h1>Phone</h1></main></body></html>`,
+		} } );
+		const receipt = JSON.parse( readFileSync( exportWebsiteCapture( options ), 'utf8' ) );
+		expect( receipt.discoveryDiagnostics.some( ( row: { code: string } ) => row.code === 'stylesheet_unparseable' ) ).toBe( false );
+		const html = readFileSync( join( outputDir, 'website/index.html' ), 'utf8' );
+		expect( html ).toContain( '--tone:red' );
+		expect( html ).toContain( '--tone:blue' );
+	} );
+
 	it( 'leaves an unparseable author stylesheet unprojected and still exports the page', () => {
 		const broken = '#nav{color:red}}';
 		const { outputDir, options } = fixture( { home: {
