@@ -458,18 +458,52 @@ function discoverIdentityAttributes( desktop: cheerio.CheerioAPI, mobile: cheeri
  */
 /**
  * Inline styles are equal when their declarations are, regardless of
- * serialization whitespace and of number precision past what CSSOM keeps: a
- * runtime writing a style through CSSOM (a client-rendered page) serializes
- * `119.5260663507109%` as `119.526%`, the same declaration.
+ * serialization whitespace, of the order of independent declarations and of
+ * number precision past what CSSOM keeps: a runtime writing a style through
+ * CSSOM (a client-rendered page) serializes `119.5260663507109%` as `119.526%`, the same declaration.
  */
 function sameInlineStyle( a: string | undefined, b: string | undefined ): boolean {
 	if ( a === b ) return true;
 	// An absent style attribute and an empty one declare nothing alike.
-	const normalized = ( style: string ) => inlineDeclarations( style ).map( ( declaration ) => {
-		const colon = declaration.indexOf( ':' );
-		return colon < 0 ? declaration : `${ declaration.slice( 0, colon ).trim().toLowerCase() }:${ cssomPrecision( declaration.slice( colon + 1 ).trim() ) }`;
-	} ).join( ';' );
-	return normalized( a ?? '' ) === normalized( b ?? '' );
+	// `all` resets nearly every other property, so beside it the whole order counts.
+	const ordered = /(?:^|;)\s*all\s*:/i.test( `${ a };${ b }` );
+	const byFamily = ( style: string ) => {
+		const families = new Map< string, string[] >();
+		for ( const declaration of inlineDeclarations( style ) ) {
+			const colon = declaration.indexOf( ':' );
+			const property = declaration.slice( 0, Math.max( 0, colon ) ).trim();
+			const name = property.startsWith( '--' ) ? property : property.toLowerCase();
+			const family = ordered ? '' : declarationFamily( name );
+			families.set( family, [ ...families.get( family ) ?? [], colon < 0 ? declaration : `${ name }:${ cssomPrecision( declaration.slice( colon + 1 ).trim() ) }` ] );
+		}
+		return families;
+	};
+	const left = byFamily( a ?? '' ), right = byFamily( b ?? '' );
+	return left.size === right.size && [ ...left ].every( ( [ family, declarations ] ) => declarations.join( ';' ) === right.get( family )?.join( ';' ) );
+}
+
+/** Properties outside their shorthand's name prefix, by the family they can overwrite. */
+const DECLARATION_FAMILIES: Record< string, string > = {
+	'line-height': 'font',
+	top: 'inset', right: 'inset', bottom: 'inset', left: 'inset',
+	align: 'place', justify: 'place',
+	row: 'gap', column: 'gap', columns: 'gap', grid: 'gap',
+	width: 'size', height: 'size', inline: 'size', block: 'size', min: 'size', max: 'size', contain: 'size',
+	page: 'break',
+	'white-space': 'text', word: 'overflow',
+};
+
+/**
+ * Declarations of different families never set the same property, so their
+ * order in one style says nothing: a script writing the same declarations in
+ * another order writes the same style. Within a family a later shorthand
+ * overwrites an earlier longhand, so there the order is kept.
+ */
+function declarationFamily( property: string ): string {
+	if ( property.startsWith( '--' ) ) return property;
+	const name = property.replace( /^-(?:webkit|moz|ms|o)-/, '' );
+	const prefix = name.split( '-', 1 )[ 0 ]!;
+	return DECLARATION_FAMILIES[ name ] ?? DECLARATION_FAMILIES[ prefix ] ?? prefix;
 }
 
 /** Numbers rounded to the six significant digits CSSOM serializes. */
