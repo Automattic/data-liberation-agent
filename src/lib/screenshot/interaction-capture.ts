@@ -26,6 +26,8 @@ import { sweepSourceCleanup } from '../source-cleanup.js';
 import { rootClasses, rootClassDelta, rootClassesRestored, type CapturedRootClassState } from './root-class-state.js';
 import { rememberDropdownAncestors, observeDropdownAncestors, verifyDropdownRestoration, type CapturedDropdownAncestorState } from './dropdown-ancestor-state.js';
 import { orElse } from '../failure-class.js';
+import { parseCss, projectStylesheet } from '../css-scope.js';
+import { repairShorthandVarCollapse } from './css-shorthand-repair.js';
 import { declaresDialog, sharesPopupBinding } from '../static-dialogs.js';
 import { declaresPopup } from './chrome-reuse-decisions.js';
 import { captureDialogSurface, collectDialogSurfaceFacts, createDialogSurfaceProbe } from './dialog-surface-facts.js';
@@ -1420,20 +1422,29 @@ async function findCloseControl(
 
 /** Rules present now that were not present when the trigger was activated. */
 async function rulesAddedSinceActivation( page: Page ): Promise< string > {
-	const css = await page.evaluate( () => {
+	const sheets = await page.evaluate( async () => {
 		const before = new Set( ( globalThis as unknown as { __dlaRulesBefore?: string[] } ).__dlaRulesBefore ?? [] );
-		const added: string[] = [];
-		for ( const sheet of Array.from( document.styleSheets ) ) {
+		return Promise.all( Array.from( document.styleSheets ).map( async sheet => {
+			let rules: string[];
 			try {
-				for ( const rule of Array.from( sheet.cssRules ) ) {
-					if ( ! before.has( rule.cssText ) ) added.push( rule.cssText );
-				}
+				rules = Array.from( sheet.cssRules, rule => rule.cssText );
 			} catch {
-				// Unreadable (cross-origin) sheet.
+				return { rules: [], added: [], source: '' }; // Unreadable (cross-origin) sheet.
 			}
-		}
-		return added.join( '\n' );
-	} ).catch( orElse( '' ) );
+			const added = rules.flatMap( ( rule, index ) => before.has( rule ) ? [] : [ index ] );
+			// The CSSOM blanks a shorthand holding var() once a longhand overrides it; only the authored text still has it.
+			const blanked = added.some( index => /[{;]\s*[a-z-]+:\s*;/i.test( rules[ index ] ) );
+			const source = ! blanked ? '' : sheet.href
+				? await fetch( sheet.href, { signal: AbortSignal.timeout( 3_000 ) } ).then( response => response.ok ? response.text() : '' ).catch( () => '' )
+				: sheet.ownerNode?.textContent ?? '';
+			return { rules, added, source };
+		} ) );
+	} ).catch( orElse( [] as Array< { rules: string[]; added: number[]; source: string } > ) );
+	const css = sheets.flatMap( ( { rules, added, source } ) => {
+		// Repeated selectors are paired by position, so the whole sheet is repaired before the added rules are picked.
+		const repaired = source ? projectStylesheet( () => parseCss( repairShorthandVarCollapse( rules.join( '\n' ), source ) ).nodes.map( String ), () => undefined ) : undefined;
+		return added.map( index => ( repaired?.length === rules.length ? repaired : rules )[ index ] );
+	} ).join( '\n' );
 	return Buffer.byteLength( css ) <= MAX_DIALOG_HTML_BYTES ? css : '';
 }
 
