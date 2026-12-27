@@ -87,6 +87,7 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 	const size = args.page.viewportSize();
 	if ( size?.width !== width || size.height !== height ) await args.page.setViewportSize( { width, height } );
 	const measured = args.entry.dismissed;
+	await forgetSession( args.page, args.evaluateTimeoutMs );
 	reuseSourceDocument( args.page, args.page );
 	const fresh = await loadSource( { ...args, consentViewports: undefined } );
 	// The fresh pass still dismisses any remounted banner, but its single-width
@@ -96,6 +97,23 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 			!measured.some( prior => prior.kind === next.kind && prior.selector === next.selector && prior.consentBanner?.text === next.consentBanner?.text ) ) ];
 	}
 	return fresh;
+}
+
+/**
+ * Make the next load of this tab a first visit. A source can remember in
+ * sessionStorage what this visitor has already seen, such as entrances that
+ * play once, and leave it out of the next load. The page is about to be left,
+ * so it must not write that memory back either.
+ */
+async function forgetSession( page: Page, evaluateTimeoutMs: number ): Promise<void> {
+	await withEvaluateTimeout( page.evaluate( () => {
+		const session = window.sessionStorage;
+		const setItem = Storage.prototype.setItem;
+		Storage.prototype.setItem = function( key, value ) {
+			if ( this !== session ) setItem.call( this, key, value );
+		};
+		session.clear();
+	} ), evaluateTimeoutMs ).catch( orElse( undefined ) );
 }
 
 async function loadSource( args: SourceLoadInput, onConsentResize?: () => void ): Promise<SourceLoad | undefined> {
