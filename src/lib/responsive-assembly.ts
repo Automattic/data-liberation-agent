@@ -534,7 +534,8 @@ export function identitySubsetMerge(
 	deviceKey?: string,
 	onUnreconciled?: ( reason: string, preserveFieldIds?: ReadonlySet< string > ) => void,
 	defaultKey?: string,
-	readLinkedStylesheet?: LinkedStylesheetReader
+	readLinkedStylesheet?: LinkedStylesheetReader,
+	relocatedMarkers?: ReadonlySet<string>
 ): ViewportTreeReconciliation | undefined {
 	const desktopBody = responsiveBodyContent( desktopHtml );
 	const learnedTransforms = learnedTransformSelectors( desktopHtml );
@@ -587,7 +588,7 @@ export function identitySubsetMerge(
 	const unpaired = state.unpaired.filter( ( { ids } ) => ! ids.some( shippedPerDevice ) );
 	unpaired.forEach( ( { place } ) => place?.() );
 	const unpairedElements = unpaired.filter( ( { place } ) => ! place ).length;
-	const divergedComponents = splitDivergedComponents( $d, $m, divergedRoots, desktopIds, mobileIds, deviceKey, identityOf, state, islands.carried );
+	const divergedComponents = splitDivergedComponents( $d, $m, divergedRoots, desktopIds, mobileIds, deviceKey, identityOf, state, islands.carried, relocatedMarkers );
 	if ( divergedComponents === undefined ) return cannotMerge( 'Divergent component anchor identity or placement cannot be preserved' );
 	$d( '[class]' ).each( ( _index, node ) => {
 		const element = $d( node );
@@ -2460,7 +2461,8 @@ function splitDivergedComponents(
 	deviceKey?: string,
 	identityOf: ( node: Element ) => string | undefined = node => node.attribs.id,
 	{ reordered, reparented }: Pick< IdentityProjectionState, 'reordered' | 'reparented' > = { reordered: new Set(), reparented: new Set() },
-	carried: IslandComponents = new Map()
+	carried: IslandComponents = new Map(),
+	relocatedMarkers?: ReadonlySet<string>
 ): number | undefined {
 	if ( roots.size === 0 ) return 0;
 	const outermostIn = ( $: cheerio.CheerioAPI, ids: Map< string, Element > ) => [ ...roots ].filter( ( id ) => {
@@ -2541,10 +2543,15 @@ function splitDivergedComponents(
 		if ( ! mobileElement ) return undefined;
 		const placed = inIsland.get( id );
 		const mobile = placed ? $d( placed.component ) : $m( mobileElement ).clone();
-		const idsIn = ( node: cheerio.Cheerio< Element >, $: cheerio.CheerioAPI ) => [ node, ...node.find( '[id]' ).toArray().map( ( child ) => $( child ) ) ].map( ( n ) => n.attr( 'id' ) ?? '' ).filter( Boolean );
-		const targeted = ( node: cheerio.Cheerio< Element >, $: cheerio.CheerioAPI ) =>
-			node.is( '[data-blocks-engine-capture-anchor-target]' ) || node.find( '[data-blocks-engine-capture-anchor-target]' ).length > 0 || idsIn( node, $ ).some( ( value ) => linkedFragments.has( value ) );
-		if ( targeted( desktop, $d ) || targeted( $m( mobileElement ), $m ) ) return undefined;
+		const targeted = ( node: cheerio.Cheerio< Element >, allowRelocated = false ) =>
+			[ ...node.toArray(), ...node.find( '[id],[data-blocks-engine-capture-anchor-target]' ).toArray() ].some( ( { attribs } ) => {
+				const fragment = attribs[ 'data-blocks-engine-capture-anchor-target' ];
+				// The default marker keeps its id and place; the caller restores
+				// the removed device marker at its independently captured landing.
+				if ( allowRelocated && relocatedMarkers?.has( attribs[ RECONCILE_NODE_ATTRIBUTE ] ?? '' ) ) return false;
+				return fragment !== undefined || Boolean( attribs.id && linkedFragments.has( attribs.id ) );
+			} );
+		if ( targeted( desktop, true ) || targeted( $m( mobileElement ) ) ) return undefined;
 		const renamed = new Map< string, string >();
 		for ( const node of [ mobile, ...mobile.find( '[id]' ).toArray().map( ( child ) => $m( child ) ) ] ) {
 			const value = node.attr( 'id' );

@@ -413,8 +413,17 @@ export function wireCapturedDialogs(
 	const capturedTriggers = captured.map( state => state.trigger.menuTriggerSelector
 		? selectByCapturedSelector( $, state.trigger.menuTriggerSelector, undefined )
 		: findTriggers( $, state.trigger ) );
-	const capturedPanels = captured.map( state => selectByCapturedSelector( $, state.dialog?.selector, state.dialog?.tag )
-		.not( '[data-blocks-engine-capture-dialog-panel], [data-blocks-engine-capture-dialog-panel] *' ) );
+	const capturedPanels = captured.map( ( { dialog } ) => {
+		const source = selectByCapturedSelector( $, dialog?.selector, dialog?.tag );
+		// Reconciliation can rename the resting panel inside a device island.
+		// Use its exact generated alias only within that device's island.
+		const device = dialog?.device;
+		if ( source.length || ! device || ! dialog.id || dialog.selector !== `#${ nodePageHelpers.cssEscape( dialog.id, 'punctuation' ) }` ) return source;
+		const alias = `${ dialog.id }--data-blocks-engine-capture-${ device }`;
+		const matches = $( `#${ nodePageHelpers.cssEscape( alias, 'punctuation' ) }` ).filter( ( _, node ) =>
+			( ! dialog.tag || ( node as Element ).tagName === dialog.tag ) && $( node ).closest( '[data-blocks-engine-capture-device-only]' ).attr( 'data-blocks-engine-capture-device-only' ) === device );
+		return matches.length === 1 ? matches : source;
+	} ).map( panels => panels.not( '[data-blocks-engine-capture-dialog-panel], [data-blocks-engine-capture-dialog-panel] *' ) );
 	const capturedRestingPanels = captured.map( ( _, index ) => {
 		const existingPanel = capturedPanels[ index ]!;
 		// Responsive documents can retain the same source ID twice. Resolve
@@ -444,7 +453,7 @@ export function wireCapturedDialogs(
 		const parent = state.trigger.menuTriggerSelector && captured.find( candidate =>
 			candidate.trigger.selector === state.trigger.menuTriggerSelector && candidate.dialog?.role === 'menu' );
 		if ( state.trigger.menuTriggerSelector && ( ! parent || ! triggers.length ) ) continue;
-		if ( !canReuse || ![ ...restingPanels.values() ].some( panel => panel.length === 1 ) ) removeCapturedDialog( $, state.dialog?.selector );
+		if ( !canReuse || ![ ...restingPanels.values() ].some( panel => panel.length === 1 ) ) removeCapturedDialog( $, existingPanel );
 		triggers.each( ( _, element ) => {
 			let trigger = $( element );
 			if ( parent ) {
@@ -996,8 +1005,10 @@ function stableDialogId(
 ): string {
 	// The desktop document is the default one: its controls key as a single
 	// document's do, so one route's desktop copy matches another's only copy.
+	// Device islands retain their identity when moved into that default document.
 	const document = trigger.closest( '.data-blocks-engine-capture-mobile-document,[class*="data-blocks-engine-capture-middle"]' );
-	const scope = ( document.attr( 'class' ) ?? '' ).match( /data-blocks-engine-capture-(mobile|middle(?:-\d+)?)-document/ )?.[ 1 ] ?? '';
+	const scope = trigger.closest( '[data-blocks-engine-capture-device-only]' ).attr( 'data-blocks-engine-capture-device-only' ) ??
+		( document.attr( 'class' ) ?? '' ).match( /data-blocks-engine-capture-(mobile|middle(?:-\d+)?)-document/ )?.[ 1 ] ?? '';
 	const element = trigger.get( 0 );
 	const key = [
 		element && element.type === 'tag' ? element.tagName : '',
@@ -1116,26 +1127,21 @@ function resolveTriggerState( trigger: cheerio.Cheerio< AnyNode >, state: Captur
 	return state.trigger;
 }
 
-function removeCapturedDialog( $: cheerio.CheerioAPI, selector: string | undefined ): void {
-	if ( ! selector ) return;
-	try {
-		$( selector ).not( 'details.data-blocks-engine-capture-disclosure *, [data-blocks-engine-capture-dialog-panel], [data-blocks-engine-capture-dialog-panel] *' ).each( ( _, element ) => {
-			let ancestor = $( element ).parent();
-			$( element ).remove();
-			// Relocation can vacate a whole chain of source wrappers. Prune only
-			// that chain, within body, without deleting semantic landmarks.
-			while ( ancestor.parents( 'body' ).length && !ancestor.is( 'header,nav,main,aside,footer,section,form,search' ) ) {
-				const roles = ( ancestor.attr( 'role' ) ?? '' ).split( /\s+/ );
-				if ( roles.some( role => [ 'banner', 'navigation', 'main', 'complementary', 'contentinfo', 'region', 'form', 'search' ].includes( role ) ) ) break;
-				if ( ancestor.children().length || ancestor.text().trim() ) break;
-				const parent = ancestor.parent();
-				ancestor.remove();
-				ancestor = parent;
-			}
-		} );
-	} catch {
-		// Invalid source selectors cannot safely identify a node to remove.
-	}
+function removeCapturedDialog( $: cheerio.CheerioAPI, panels: cheerio.Cheerio< AnyNode > ): void {
+	panels.not( 'details.data-blocks-engine-capture-disclosure *, [data-blocks-engine-capture-dialog-panel], [data-blocks-engine-capture-dialog-panel] *' ).each( ( _, element ) => {
+		let ancestor = $( element ).parent();
+		$( element ).remove();
+		// Relocation can vacate a whole chain of source wrappers. Prune only
+		// that chain, within body, without deleting semantic landmarks.
+		while ( ancestor.parents( 'body' ).length && !ancestor.is( 'header,nav,main,aside,footer,section,form,search' ) ) {
+			const roles = ( ancestor.attr( 'role' ) ?? '' ).split( /\s+/ );
+			if ( roles.some( role => [ 'banner', 'navigation', 'main', 'complementary', 'contentinfo', 'region', 'form', 'search' ].includes( role ) ) ) break;
+			if ( ancestor.children().length || ancestor.text().trim() ) break;
+			const parent = ancestor.parent();
+			ancestor.remove();
+			ancestor = parent;
+		}
+	} );
 }
 
 /** Bind the panel's observed close control, found by its element path, tag and label. */
