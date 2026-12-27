@@ -1,7 +1,7 @@
 import * as cheerio from 'cheerio';
 import { ownDocument, readDocument } from './parsed-documents.js';
 import type { Element } from 'domhandler';
-import postcss from 'postcss';
+import postcss, { type Container, type Rule } from 'postcss';
 import selectorParser from 'postcss-selector-parser';
 import { CssProjectionMemo, cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './css-scope.js';
 import { reconcileDeviceDocuments, deviceIslandCss, RESPONSIVE_FRAGMENT, type DeviceReconciliationEvidence, type LinkedStylesheetReader } from './device-reconciliation.js';
@@ -87,7 +87,36 @@ function rootCssUncached( css: string, bodyClasses: readonly string[] ): string 
 		} );
 		if ( selectors.length && ! invalid ) rule.selectors = selectors; else rule.remove();
 	} );
+	// A condition left without rules says nothing; an empty layer still sets layer order.
+	const dropEmpty = ( parent: Container ): void => void parent.each( node => {
+		if ( node.type !== 'atrule' || ! node.nodes ) return;
+		dropEmpty( node );
+		if ( ! node.nodes.length && node.name !== 'layer' ) node.remove();
+	} );
+	dropEmpty( root );
 	return root.toString();
+}
+
+/**
+ * Learned geometry is written as one conditional block per element, property
+ * and width range, so a page of fluid boxes repeats a few conditions thousands
+ * of times. State each condition once and each element once inside it. The
+ * ranges of one element's property never overlap, so their order is free.
+ */
+function joinWidthRules( css: string ): string {
+	const conditions = new Map< string, Map< string, string[] > >();
+	for ( const node of parseCss( css ).nodes ) {
+		const rules = node.type === 'atrule' && node.name === 'media' ? node.nodes ?? [] : [ node ];
+		if ( ! rules.every( ( rule ): rule is Rule => rule.type === 'rule' ) ) return css;
+		const condition = node.type === 'atrule' ? node.params : '';
+		const selectors = conditions.get( condition ) ?? new Map< string, string[] >();
+		conditions.set( condition, selectors );
+		for ( const rule of rules ) selectors.set( rule.selector, [ ...selectors.get( rule.selector ) ?? [], ...rule.nodes.map( String ) ] );
+	}
+	return [ ...conditions ].map( ( [ condition, selectors ] ) => {
+		const rules = [ ...selectors ].map( ( [ selector, declarations ] ) => `${ selector }{${ declarations.join( ';' ) }}` ).join( '\n' );
+		return condition ? `@media ${ condition }{${ rules }}` : rules;
+	} ).join( '\n' );
 }
 
 /** Preserve each document's cascade and body flags, sharing only proven identities. */
@@ -134,7 +163,8 @@ export function assembleDeviceDocuments( documents: Record<string, string>, sele
 		const rootClasses = ( body.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean );
 		for ( const node of source( 'style,link[rel~="stylesheet"]' ).toArray() ) {
 			const original = source( node );
-			const css = original.is( 'style' ) ? original.text() : undefined;
+			const text = original.is( 'style' ) ? original.text() : undefined;
+			const css = text !== undefined && original.is( '[data-blocks-engine-capture-fluid-rules]' ) ? joinWidthRules( text ) : text;
 			const media = original.attr( 'media' ) ?? 'all';
 			const projection = css === undefined ? undefined : projectStylesheet( () => ( {
 				scoped: scopeCss( css, { scope: sentinelScope, rootClasses } ),
