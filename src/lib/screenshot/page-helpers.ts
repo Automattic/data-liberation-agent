@@ -419,6 +419,28 @@ export async function waitForDeclaredLoadingState(page: Page, timeoutMs: number 
 /** How long an embedded document may show its loading notice, once per document. */
 const EMBEDDED_LOADING_TIMEOUT_MS = 15_000;
 
+/** In-page: whether this document shows a loading notice that is still worth waiting for. */
+const showsLoadingNotice = (expired: boolean | null): boolean => {
+  const scope = window as Window & { __dlaLoadingWaited?: boolean };
+  // `null` asks after the wait: does the notice it gave up on still show?
+  if (expired === null ? !scope.__dlaLoadingWaited : scope.__dlaLoadingWaited) return false;
+  if (innerWidth < 50 || innerHeight < 50) return false;
+  const loading = [...document.querySelectorAll<HTMLElement>('[aria-busy="true"], .loading')].some((element) => {
+    const box = element.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && element.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+      (element.getAttribute('aria-busy') === 'true' || !!element.innerText.trim());
+  });
+  if (loading && expired) scope.__dlaLoadingWaited = true;
+  return loading && !expired;
+};
+
+/** Embedded documents whose loading notice outlasted {@link waitForEmbeddedLoadingState} and still shows. */
+export async function stalledEmbeds(page: Page): Promise<string[]> {
+  const stalled = await Promise.all(page.frames().filter((frame) => frame !== page.mainFrame()).map(async (frame) =>
+    await withEvaluateTimeout(frame.evaluate(showsLoadingNotice, null), 2_000).catch(orElse( false )) ? [frame.url()] : []));
+  return stalled.flat();
+}
+
 /**
  * Wait while a visible embedded document says it is still loading.
  *
@@ -434,17 +456,7 @@ export async function waitForEmbeddedLoadingState(page: Page, timeoutMs: number 
     let wasLoading = false;
     try {
       // Each read is bounded on its own, so a frame that stops answering costs one read.
-      while (await withEvaluateTimeout(frame.evaluate((expired) => {
-        const scope = window as Window & { __dlaLoadingWaited?: boolean };
-        if (scope.__dlaLoadingWaited || innerWidth < 50 || innerHeight < 50) return false;
-        const loading = [...document.querySelectorAll<HTMLElement>('[aria-busy="true"], .loading')].some((element) => {
-          const box = element.getBoundingClientRect();
-          return box.width > 0 && box.height > 0 && element.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
-            (element.getAttribute('aria-busy') === 'true' || !!element.innerText.trim());
-        });
-        if (loading && expired) scope.__dlaLoadingWaited = true;
-        return loading && !expired;
-      }, Date.now() >= deadline), 2_000)) {
+      while (await withEvaluateTimeout(frame.evaluate(showsLoadingNotice, Date.now() >= deadline), 2_000)) {
         wasLoading = true;
         await page.waitForTimeout(100);
       }

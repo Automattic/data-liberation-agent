@@ -440,6 +440,38 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 60_000 );
 
+	for ( const { name, finishes, loads } of [
+		{ name: 'loads the page again when an embed is still loading', finishes: true, loads: 2 },
+		{ name: 'accepts an embed that keeps its loading notice in every load', finishes: false, loads: 2 },
+	] ) it( name, async ( { serve, newPage } ) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-stalled-embed-' ) );
+		let embeds = 0;
+		const { origin } = await serve( ( request, response ) => {
+			response.writeHead( 200, { 'content-type': 'text/html' } );
+			if ( request.url !== '/embed' ) { response.end( '<!doctype html><h1>Reference content</h1><iframe src="/embed" width="600" height="300"></iframe>' ); return; }
+			embeds++;
+			response.end( finishes && embeds > 1 ? '<body style="margin:0;background:#0f0">' : '<body style="margin:0;background:#f00"><p class="loading">Loading models</p>' );
+		} );
+		try {
+			const url = `${ origin }/`;
+			const collector = createReferenceCollector( directory, url, [ url ], { trustedOrigins: [ origin ] } );
+			await collector.observe( await newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false },
+				{ id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] }, undefined, 90_000 );
+			const receipt = join( directory, 'receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const [ entry ] = ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries;
+			expect( entry.readiness ).toMatchObject( { ready: true, reasons: [] } );
+			expect( embeds ).toBe( loads );
+			const shot = PNG.sync.read( readFileSync( join( directory, entry.screenshot!.path ) ) );
+			const at = ( 200 * shot.width + 300 ) * 4;
+			expect( [ ...shot.data.subarray( at, at + 3 ) ] ).toEqual( finishes ? [ 0, 255, 0 ] : [ 255, 0, 0 ] );
+			expect( ( entry.readiness.diagnostics ?? [] ).filter( line => line.includes( 'embed still loading' ) ) ).toHaveLength( finishes ? 0 : 1 );
+		} finally {
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 120_000 );
+
 	// Three views in parallel, then two late ones in turn (~80s): each waits out the 10s image bound at least once.
 	it( 'observes a cell again after the browser pass when an image request stalled, but not when the source answered with an error', async ({ serve, newPage }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );

@@ -15,7 +15,7 @@ import { cleanupPolicy, cleanupPolicyForResponse, readSourceCleanup, type Cleanu
 import type { LayoutObservation } from './score.js';
 import { isRouteDrift, navigationDocumentUrl, matchClientErrorShell } from '../screenshot/document-integrity.js';
 import { applyCaptureRemovals } from '../screenshot/apply-removals.js';
-import { dismissOverlays, installImageReachability, pendingScripts, triggerLazyLoad, reportReadiness, reportReadinessPart, settleDocument, waitForImages, withEvaluateTimeout, type TelemetryRequest } from '../screenshot/page-helpers.js';
+import { dismissOverlays, installImageReachability, pendingScripts, stalledEmbeds, triggerLazyLoad, reportReadiness, reportReadinessPart, settleDocument, waitForImages, withEvaluateTimeout, type TelemetryRequest } from '../screenshot/page-helpers.js';
 import { closeOpenedFixedSurfaces, INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, reopenFixedSurfaces } from '../screenshot/initial-document.js';
 import { createPhaseLedger, routePhaseBreakdown, type PhaseLedger } from '../screenshot/phase-ledger.js';
 import { observeViewportWork } from '../screenshot/viewport-work.js';
@@ -60,6 +60,7 @@ const REFERENCE_BUDGET_EXCEEDED = 'reference observation exceeded its budget';
 const LATE_REFERENCE_BUDGET_MS = 120_000;
 /** A script never arrived in this load, and text the capture page shows is missing. */
 const SOURCE_SCRIPT_STALLED = 'source script still loading';
+const SOURCE_EMBED_STALLED = 'source embed still loading';
 const SOURCE_UNSETTLED = 'source document did not settle';
 const SOURCE_MOTION_DISAGREES = 'source motion disagrees with capture';
 /** A reference cell whose navigation the source's security service refused; diagnostics.json names it. */
@@ -573,6 +574,10 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 	const failedFaces = new WeakMap<ReferenceEntry, FailedFace[]>();
 	/** Cells whose images only waited on requests the source never answered: a fresh connection may get them. */
 	const stalledImages = new WeakSet<ReferenceEntry>();
+	/** Embeds that kept their loading notice in a second load too: that is what the source shows. */
+	const alwaysLoadingEmbeds = new Set<string>();
+	/** Cells already loaded once more for a stalled embed. */
+	const embedRetried = new WeakSet<ReferenceCell>();
 	const describeFailedFace = ( face: FailedFace ): string =>
 		`source font did not load${ loadsElsewhere( face ) ? ' although this capture loaded it elsewhere' : '' }: ${ face.label }${ face.urls.length ? ` (${ face.urls.join( ', ' ) })` : '' }`;
 	const rejectFonts = ( entry: ReferenceEntry, faces: FailedFace[] ): void => {
@@ -943,6 +948,15 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							// restores it. A borrowed capture page keeps capture's own mark.
 							onStable: () => { steps.enter( 'clean' ); reportReadinessPart( referencePage!, 'scroll-classes' ); return markInitialScrollClasses( referencePage! ); },
 						} );
+						// A widget whose load stalled shows its spinner, not the source. Only
+						// another load can tell that from a notice that never goes away.
+						const stalled = await stalledEmbeds( referencePage );
+						if ( ! embedRetried.has( cell ) && stalled.some( embed => ! alwaysLoadingEmbeds.has( embed ) ) ) {
+							embedRetried.add( cell );
+							throw new Error( `${ SOURCE_EMBED_STALLED }: ${ stalled.join( ', ' ) }` );
+						}
+						for ( const embed of stalled ) alwaysLoadingEmbeds.add( embed );
+						if ( stalled.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...stalled.map( embed => `${ SOURCE_EMBED_STALLED }: ${ embed }` ) ];
 						steps.enter( 'images' );
 						// What paints now; rotation between here and the frozen moment counts too.
 						const capturedMotion = recordedSourceMotion( page );
@@ -1146,6 +1160,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						} else if ( scriptRetry && reasons.some( reason => reason.startsWith( `Error: ${ SOURCE_SCRIPT_STALLED }` ) ) ) {
 							scriptRetry = false;
 							timing.retries.push( SOURCE_SCRIPT_STALLED );
+						} else if ( reasons.some( reason => reason.startsWith( `Error: ${ SOURCE_EMBED_STALLED }` ) ) ) {
+							timing.retries.push( SOURCE_EMBED_STALLED );
 						} else if ( motionRetry && reasons.length === 1 && reasons[ 0 ] === SOURCE_MOTION_DISAGREES ) {
 							motionRetry = false;
 							timing.retries.push( SOURCE_MOTION_DISAGREES );
