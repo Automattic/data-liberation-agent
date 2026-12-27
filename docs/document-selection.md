@@ -168,6 +168,11 @@ at an authored `id` or at the header or footer itself. Other identifying
 attributes are unique on some routes and not on others, so splitting at them
 would make the same chrome differ from route to route.
 
+A captured fragment marker does not prevent splitting the default component
+around it when the other device's marker lands in shared content. The default
+marker keeps its position and the other device gets its own marker at the
+captured landing. A fragment without a proven landing still prevents the split.
+
 A form field whose id is regenerated on each load, with its label in another
 cell, takes the default's id when both forms list the same captioned controls in
 the same places. A wrapper only the default renders stays, without a box on the

@@ -355,6 +355,21 @@ describe( 'device component reconciliation', () => {
 		expect( $( '[data-blocks-engine-capture-responsive-fragment="story"]' ) ).toHaveLength( 2 );
 	} );
 
+	it( 'reconciles split chrome when its captured fragment lands in shared content on another device', () => {
+		const marker = ( section: string ) => `<span id="hours" data-blocks-engine-capture-anchor-target="hours" data-blocks-engine-capture-anchor-source-id="${ section }" aria-hidden="true"></span>`;
+		const page = ( compact: boolean ) => `<body><header id="top"><section id="banner">${ compact ? '' : marker( 'banner' ) }<div class="${ compact ? 'drawer' : 'bar' }"><a id="hours-link" href="#hours">Hours</a>${ compact ? '<button id="close">Close</button>' : '' }</div></section></header><main id="content"><section id="details">${ compact ? marker( 'details' ) : '' }<p id="opening">Opening times</p></section></main></body>`;
+		const result = reconcileDeviceDocuments( { desktop: page( false ), tablet: page( true ) }, selection );
+		expect( result.evidence.devices.tablet ).toMatchObject( { outcome: 'collapsed-identity-subset', divergedComponents: 1 } );
+		for ( const [ device, landing ] of [ [ 'desktop', 'banner' ], [ 'tablet', 'details' ] ] ) {
+			const $ = cheerio.load( result.body );
+			$( `[data-blocks-engine-capture-device-hide~="${ device }"],[data-blocks-engine-capture-device-only]:not([data-blocks-engine-capture-device-only="${ device }"])` ).remove();
+			const target = $( '[data-blocks-engine-capture-responsive-fragment="hours"]' );
+			expect( target ).toHaveLength( 1 );
+			expect( target.parent().attr( 'id' ) ).toBe( landing );
+			expect( $( 'header a' ).attr( 'href' ) ).toBe( '#hours' );
+		}
+	} );
+
 	it.each( [
 		[ 'an uncaptured', undefined, false ],
 		[ 'a class-only', '.left{float:left}', true ],

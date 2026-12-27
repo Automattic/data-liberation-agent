@@ -62,7 +62,8 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 		} );
 		if ( relocated.length ) releaseDocument( documents[ key ], device );
 		for ( const [ , marker ] of relocated ) device( marker.node ).remove();
-		const pair = identitySubsetMerge( original, relocated.length ? device.html() : documents[ key ], undefined, key, failure => { reason = failure; }, selection.defaultDocument, readLinkedStylesheet );
+		const relocatedMarkers = new Set( relocated.map( ( [ fragment ] ) => base( defaultMarkers.get( fragment )!.node ).attr( NODE )! ) );
+		const pair = identitySubsetMerge( original, relocated.length ? device.html() : documents[ key ], undefined, key, failure => { reason = failure; }, selection.defaultDocument, readLinkedStylesheet, relocatedMarkers );
 		if ( ! pair ) {
 			devices[ key ] = { outcome: 'dual-structural', reason };
 			continue;
@@ -92,18 +93,14 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 			continue;
 		}
 		const landing = ( section: string ) => merged( `[${ NODE }]` ).filter( ( _i, node ) => merged( node ).attr( 'id' ) === section );
-		if ( relocated.some( ( [ , marker ] ) => landing( marker.section ).length !== 1 ) ) {
+		if ( relocated.some( ( [ , marker ] ) => {
+			const target = landing( marker.section );
+			if ( target.length !== 1 ) return true;
+			const paired = $( `[${ NODE }="${ target.attr( NODE ) }"]` );
+			return paired.length !== 1 || paired.closest( `.${ RESPONSIVE_DESKTOP_ONLY_CLASS }, .${ RESPONSIVE_MOBILE_ONLY_CLASS }` ).length > 0;
+		} ) ) {
 			devices[ key ] = { outcome: 'dual-structural', reason: 'Device anchor landing section is not a shared component' };
 			continue;
-		}
-		// Each device keeps its own landing; the fragment resolver scrolls to
-		// whichever copy renders.
-		for ( const [ fragment, marker ] of relocated ) {
-			const defaultMarker = merged( `[${ NODE }]` ).filter( ( _i, node ) => merged( node ).attr( 'id' ) === fragment && merged( node ).is( ANCHOR_MARKER ) );
-			// The pair already hides it on this device: without the marker it was default-only.
-			defaultMarker.attr( RESPONSIVE_FRAGMENT, fragment );
-			const copy = device( marker.node ).clone().attr( 'id', `${ fragment }--data-blocks-engine-capture-${ key }` ).attr( ONLY, key ).attr( RESPONSIVE_FRAGMENT, fragment );
-			landing( marker.section ).prepend( device.html( copy ) );
 		}
 		// Rows the device groups differently (two fields per default row, one per
 		// phone row) nest: each row shell the pair added holds the default's
@@ -127,6 +124,14 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 			const copy = merged( `<${ shell.tagName }>` ).attr( shell.attribs );
 			cells[ 0 ]!.before( copy );
 			for ( const cell of cells ) copy.append( cell );
+		}
+		// Only commit landings after every pair check succeeds. The default
+		// marker is hidden on this device, either alone or with its component.
+		for ( const [ fragment, marker ] of relocated ) {
+			const defaultNode = base( defaultMarkers.get( fragment )!.node ).attr( NODE )!;
+			merged( `[${ NODE }="${ defaultNode }"]` ).attr( RESPONSIVE_FRAGMENT, fragment );
+			const copy = device( marker.node ).clone().attr( 'id', `${ fragment }--data-blocks-engine-capture-${ key }` ).attr( ONLY, key ).attr( RESPONSIVE_FRAGMENT, fragment );
+			landing( marker.section ).prepend( device.html( copy ) );
 		}
 		reconciled.add( key );
 		devices[ key ] = { outcome: 'collapsed-identity-subset', matchedNodes: pair.matchedNodes, desktopOnlyElements: pair.desktopOnlyElements, mobileOnlyElements: pair.mobileOnlyElements, projectedElements: pair.projectedElements, divergedComponents: pair.divergedComponents, ...( pair.unpairedElements ? { unpairedElements: pair.unpairedElements } : {} ) };
