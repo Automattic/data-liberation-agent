@@ -1,7 +1,7 @@
 import type { Page } from 'playwright';
 import { exploreAccordions } from './accordion-components.js';
 import { isIntegrityError } from '../failure-class.js';
-import { choiceGroupInteractionLosses, popupInteractionLosses } from '../static-dialogs.js';
+import { choiceGroupInteractionLosses, popupInteractionLosses, sharedPopup } from '../static-dialogs.js';
 import { SkipSet, type CaptureStep } from './capture-steps.js';
 import { chromeOpensElsewhere, clearChromeMarks, learnSharedChrome, probeUnmatchedChrome, reuseSharedChrome, SHARED_CHROME_PROBE_MS, withoutChromeMarks, type ChromeReuse, type ChromeLandmark, type SharedChromeProbe } from './chrome-reuse.js';
 import { captureCollections } from './collection-capture.js';
@@ -195,10 +195,13 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		if ( c.state.chrome?.states.length ) c.state.interactions.states.push( ...c.state.chrome.states );
 		c.state.chromeProbed.dialogs = true;
 	}, partial: c => {
-		// Outcomes this probe completed before the budget expired are kept, and
-		// every popup it did not get to is named rather than missing.
+		// Outcomes this probe completed before the budget expired are kept. A
+		// trigger it did not get to takes the popup another trigger of the same
+		// name opened; every other one is named rather than missing.
 		for ( const trigger of c.state.popupTriggers ) {
-			if ( ! c.state.dialogStates.some( state => state.trigger.selector === trigger.selector ) ) c.state.dialogStates.push( { status: 'click-failed', trigger, error: 'The probe budget ended before its popup was recorded.' } );
+			if ( c.state.dialogStates.some( state => state.trigger.selector === trigger.selector ) ) continue;
+			const dialog = sharedPopup( trigger, c.state.dialogStates );
+			c.state.dialogStates.push( dialog ? { status: 'captured', trigger, dialog } : { status: 'click-failed', trigger, error: 'The probe budget ended before its popup was recorded.' } );
 		}
 		c.state.interactions = { schema: INTERACTION_STATES_SCHEMA, sourceUrl: c.url, viewport: { width: c.viewport.width, height: c.viewport.height }, capturedAt: new Date().toISOString(), states: withoutChromeMarks( [ ...c.state.dialogStates ] ) };
 		if ( c.state.chrome?.states.length ) c.state.interactions.states.push( ...c.state.chrome.states );

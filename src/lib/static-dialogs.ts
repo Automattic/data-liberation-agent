@@ -232,6 +232,21 @@ export function sharesPopupBinding( a: PopupTrigger, b: PopupTrigger ): boolean 
 }
 
 /**
+ * The whole popup another trigger naming the same one opened, without what
+ * opening it changed on that trigger's own ancestors. A panel placed against
+ * its trigger is not shared.
+ */
+export function sharedPopup( trigger: PopupTrigger, states: readonly CapturedDialogInteraction[] ): CapturedDialogInteraction[ 'dialog' ] {
+	// `data-modal="true"` only says that a trigger opens some popup.
+	const named = Object.fromEntries( Object.entries( trigger.dataBindings ).filter( ( [ name ] ) => /(?:id|target)$/.test( name ) ) );
+	const shared = states.find( state => state.status === 'captured' && ! state.error && ( state.kind ?? 'dialog' ) === 'dialog' && state.dialog &&
+		state.dialog.presentation !== 'dropdown' && ! state.dialog.htmlTruncated && sharesPopupBinding( state.trigger, { ...trigger, dataBindings: named } ) )?.dialog;
+	if ( ! shared ) return undefined;
+	const { ancestorState: _ancestorState, ...dialog } = structuredClone( shared );
+	return dialog;
+}
+
+/**
  * One visible loss per popup the copy lacks or holds only in part: a trigger
  * that declares a dialog, or names one another trigger opened, but recorded
  * none, and a panel recorded before its content had arrived.

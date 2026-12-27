@@ -1606,6 +1606,7 @@ it.skipIf( skipBrowserTests )( 'records a popup whose handler or form arrives la
 	// A probe budget that ends early names every popup it did not get to.
 	const hurried = await newPage( { viewport: { width: 1280, height: 800 } } );
 	await hurried.goto( origin );
+	await hurried.evaluate( () => document.querySelectorAll( 'button' ).forEach( button => { button.dataset.popupid = button.id; } ) );
 	const entry: { blockLosses?: Array< { reason: string } > } = {};
 	const context = { page: hurried, url: origin, viewport: { id: 'desktop', width: 1280, height: 800 }, entry, componentBaseline: {}, state: createPostBaselineState(), promote: () => {} } as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ];
 	const budget = createPhaseBudget( hurried, 40_000, () => {} );
@@ -1613,4 +1614,14 @@ it.skipIf( skipBrowserTests )( 'records a popup whose handler or form arrives la
 	expect( budget.expired() ).toBe( true );
 	retainPartialPostBaseline( context );
 	for ( const id of [ 'form', 'stalled', 'inert' ] ) expect( entry.blockLosses?.map( loss => loss.reason ) ).toContainEqual( expect.stringMatching( new RegExp( `"Join ${ id }" .*budget ended` ) ) );
+
+	// An unreached trigger opens the whole popup another trigger of the same name opened.
+	const [ late ] = states, state = createPostBaselineState();
+	state.dialogStates.push( { ...late!, dialog: { ...late!.dialog!, ancestorState: { status: 'verified', ancestors: [] } }, trigger: { ...late!.trigger, dataBindings: { ...late!.trigger.dataBindings, 'data-modal': 'true' } } } );
+	state.popupTriggers.push( late!.trigger, { ...late!.trigger, selector: '#second' }, { ...late!.trigger, selector: '#other', dataBindings: { 'data-popupid': 'other' } }, { ...late!.trigger, selector: '#flag', dataBindings: { 'data-modal': 'true' } } );
+	postBaselineSteps.find( step => step.id === 'dialogs' && step.guard )!.partial!( { ...context, state } );
+	expect( state.dialogStates.map( ( { trigger, status, dialog } ) => [ trigger.selector, status, dialog?.html, dialog?.ancestorState?.status ] ) ).toEqual( [
+		[ late!.trigger.selector, 'captured', late!.dialog!.html, 'verified' ], [ '#second', 'captured', late!.dialog!.html, undefined ],
+		[ '#other', 'click-failed', undefined, undefined ], [ '#flag', 'click-failed', undefined, undefined ],
+	] );
 }, 60_000 );
