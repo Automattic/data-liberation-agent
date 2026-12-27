@@ -13,11 +13,14 @@ const FRAME_FOCUS_TIMEOUT_MS = 1_000;
  * asked. One that is navigating or gone paints no ring worth waiting for.
  */
 export async function releaseScriptedFocus( page: Page ): Promise<void> {
-	await Promise.all( page.frames().map( frame => {
-		const released = frame.evaluate( () => {
-			const focused = document.activeElement;
-			if ( focused instanceof HTMLElement && focused.matches( ':focus-visible' ) && ! focused.hasAttribute( 'autofocus' ) ) focused.blur();
-		} );
-		return frame === page.mainFrame() ? released : withTimeout( released, FRAME_FOCUS_TIMEOUT_MS, 'frame focus' ).catch( () => {} );
-	} ) );
+	const release = () => {
+		const focused = document.activeElement;
+		if ( focused instanceof HTMLElement && focused.matches( ':focus-visible' ) && ! focused.hasAttribute( 'autofocus' ) ) focused.blur();
+	};
+	await Promise.all( [
+		// Through the page, whose probes survive a site that replaces built-ins.
+		page.evaluate( release ),
+		...page.frames().filter( frame => frame !== page.mainFrame() )
+			.map( frame => withTimeout( frame.evaluate( release ), FRAME_FOCUS_TIMEOUT_MS, 'frame focus' ).catch( () => {} ) ),
+	] );
 }
