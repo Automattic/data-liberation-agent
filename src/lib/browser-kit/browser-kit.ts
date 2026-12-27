@@ -161,6 +161,7 @@ type SessionCapableBrowser = {
 };
 
 const HARVEST_TIMEOUT_MS = 30_000;
+const STORAGE_STATE_TIMEOUT_MS = 10_000;
 
 /**
  * One harvested session per origin, for the life of this process. Some
@@ -206,14 +207,16 @@ function harvestSourceSession(
           });
         }
         await page.goto(entryUrl, { waitUntil: 'domcontentloaded', timeout: HARVEST_TIMEOUT_MS });
-        const state = await context.storageState();
+        // Reading localStorage evaluates in the page, which never returns
+        // while the page blocks its own main thread.
+        const state = await withTimeout(context.storageState(), STORAGE_STATE_TIMEOUT_MS, 'session storage state');
         const hasSession =
           state.cookies.length > 0 || state.origins.some((o) => o.localStorage.length > 0);
         return hasSession ? state : null;
       } catch {
         return null;
       } finally {
-        await context?.close().catch(() => {});
+        if (context) await withTimeout(context.close(), CLOSE_TIMEOUT_MS, 'session context close').catch(() => {});
       }
     })();
     sourceSessions.set(origin, pending);
