@@ -6,7 +6,7 @@ import { isElementNode, isYuiRuntimeId } from './html-nodes.js';
 import { positionalSelectorPath } from './positional-selector.js';
 import { FLUID_RULES_STYLE_ATTRIBUTE } from './screenshot/fluid-capture.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
-import { entrancePosesDiffer, entranceWithClass, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
+import { adoptableEntrance, entrancePosesDiffer, entranceWithClass, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
 import { documentElementTags } from './screenshot/document-integrity.js';
 
 /**
@@ -744,7 +744,12 @@ export function correspondenceMerge(
 	// One element replays one scroll entrance. When the captures switch it
 	// between different classes, it ships once per viewport, each with its own.
 	for ( const [ desktopElement, mobileElement ] of [ ...desktopToMobile ] ) {
-		if ( ! desktopToMobile.has( desktopElement ) || ! entrancePosesDiffer( desktopElement.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ], mobileElement.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ] ) ) continue;
+		if ( ! desktopToMobile.has( desktopElement ) ) continue;
+		if ( ! entrancePosesDiffer( desktopElement.attribs, mobileElement.attribs ) ) {
+			const entrance = adoptableEntrance( desktopElement.attribs, mobileElement.attribs );
+			if ( entrance !== undefined ) desktopElement.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ] = entrance;
+			continue;
+		}
 		const parent = mobileToDesktop.get( parentOf( mobileElement )! );
 		if ( ! parent ) return undefined;
 		for ( const node of [ desktopElement, ...$d( desktopElement ).find( '*' ).toArray().filter( isElementNode ) ] ) {
