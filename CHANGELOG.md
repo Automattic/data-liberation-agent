@@ -15,6 +15,13 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.60.14] - 2026-12-27
+
+### Fixed
+- keep each device’s popup styles to that device
+- settle and score pages with nested scripted motion
+- drop only a malformed custom property, not its stylesheet's projection
+
 ## [0.60.13] - 2026-12-27
 
 ### Fixed
