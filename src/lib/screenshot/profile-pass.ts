@@ -40,6 +40,7 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 	const fail = ( stage: FailureEntry['stage'], error: unknown, attempt = 1 ): void => {
 		failures.push( { url, viewport: viewport.id, stage, error: error instanceof Error ? error.message : String( error ), timestamp: now(), attempt } );
 	};
+	const onTimeout = ( step: string, error: unknown ): void => fail( 'evaluate', `${ step } step lost: ${ error instanceof Error ? error.message : String( error ) }` );
 	const isDesktop = viewport.id === 'desktop';
 	const isMobile = viewport.id === 'mobile';
 	// The adapter's rewrite of platform-owned identifiers applies to every stored
@@ -96,7 +97,7 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 	await installReadOnlyProbeGuard( page, diagnostic => args.diagnostics?.push( diagnostic ) );
 
 	if ( ! await runSteps( baselineSteps( args, sourceLoad, baseline, fail, sourceErrors, capturePageHtml ), { page }, {
-		ledger: args.phases, rendererCrashed: () => args.rendererCrashed() || baseline.stopped,
+		ledger: args.phases, rendererCrashed: () => args.rendererCrashed() || baseline.stopped, onTimeout,
 	} ) || baseline.stopped ) return;
 	let probesExpired = false;
 	await releaseBaselineNavigation();
@@ -131,7 +132,7 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 			diagnostics: args.diagnostics, scriptedLinkSignatures: baseline.scriptedLinkSignatures, routeRemainingMs: args.routeRemainingMs,
 			probeRemainingMs: budget.remainingMs, state, promote,
 		};
-		await runSteps( postBaselineSteps, context, { ledger: args.phases, budget, rendererCrashed: args.rendererCrashed } );
+		await runSteps( postBaselineSteps, context, { ledger: args.phases, budget, rendererCrashed: args.rendererCrashed, onTimeout } );
 		if ( budget.expired() && ! args.rendererCrashed() ) retainPartialPostBaseline( context );
 	}
 

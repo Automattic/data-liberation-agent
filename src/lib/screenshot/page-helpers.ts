@@ -1345,9 +1345,16 @@ export async function pageResponds(page: Page, ms: number = EVALUATE_GRACE_MS): 
   }
 }
 
+const EVALUATE_TIMEOUT = 'evaluate timeout after';
+
 /** True when `withEvaluateTimeout` gave up waiting, not when the evaluate itself failed. */
 export function isEvaluateTimeout(error: unknown): boolean {
-  return error instanceof Error && error.message.startsWith('evaluate timeout after');
+  return error instanceof Error && error.message.startsWith(EVALUATE_TIMEOUT);
+}
+
+/** `isEvaluateTimeout` for a recorded failure, whose text may name the step before the error. */
+export function namesEvaluateTimeout(failure: { error: string }): boolean {
+  return failure.error.includes(EVALUATE_TIMEOUT);
 }
 
 /**

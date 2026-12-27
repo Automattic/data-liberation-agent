@@ -45,6 +45,18 @@ describe( 'runSteps', () => {
 	} );
 } );
 
+it( 'reports a timed-out step that has nothing of its own to record it', async () => {
+	const lost: string[] = [];
+	const slow = { onFailure: 'best-effort' as const, bound: { evaluateMs: 5 }, run: () => new Promise<void>( () => {} ) };
+	const steps: CaptureStep<{ page: Page }>[] = [
+		{ ...slow, id: 'silent' },
+		{ ...slow, id: 'recorded', partial: () => {} },
+		{ id: 'broken', onFailure: 'best-effort', run: async () => { throw new Error( 'test' ); } },
+	];
+	expect( await runSteps( steps, { page: {} as Page }, { rendererCrashed: () => false, onTimeout: ( step, error ) => lost.push( `${ step }: ${ String( error ) }` ) } ) ).toBe( true );
+	expect( lost ).toEqual( [ 'silent: Error: evaluate timeout after 5ms' ] );
+} );
+
 it( 'SkipSet preserves every post-baseline selector combination', () => {
 	for ( const excluded of [ undefined, '', '.excluded' ] ) for ( const chrome of [ undefined, '.chrome' ] ) {
 		const baseline = '.baseline';

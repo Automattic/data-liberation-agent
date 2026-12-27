@@ -3,7 +3,7 @@
  *
  *   attempt: open context → profile pass (profile-pass.ts) → record profile → settle and close context
  *   retry:   a crashed renderer, client error shell, stalled page, failed
- *            stylesheet or empty linked render gets one fresh context (after a browser relaunch when
+ *            stylesheet, empty linked render or document lost to an evaluate timeout gets one fresh context (after a browser relaunch when
  *            the browser itself disconnected)
  */
 import { rmSync } from 'node:fs';
@@ -25,7 +25,7 @@ import { desktopDocumentFrom, servedWidthRange } from './device-mode.js';
 import type { FailureEntry, ManifestEntry, ProfileDiagnostic } from './manifest-queue.js';
 import { observeMotionHold } from './motion-hold.js';
 import { planArtifacts, type ArtifactPlan } from './output-layout.js';
-import { dismissOverlays, reportReadiness, waitForStable } from './page-helpers.js';
+import { dismissOverlays, namesEvaluateTimeout, reportReadiness, waitForStable } from './page-helpers.js';
 import { guardPageErrors, PAGE_ERROR_STORM } from './page-error-guard.js';
 import { createPhaseLedger, type PhaseLedger } from './phase-ledger.js';
 import { capturePerViewport } from './profile-pass.js';
@@ -400,7 +400,11 @@ async function retryProfile( run: CaptureRun, route: RouteCapture, state: Profil
 	if ( ! failed || attempt.retry || attempt.errorGuard?.stopped() ) return false;
 	if ( ! attempt.browser.isConnected() ) return run.browser.replaceCrashed( attempt.browser );
 	const failures = attemptFailures( state, attempt );
-	const reason = attempt.rendererCrashed ? 'renderer crashed' : RETRIED_FAILURES.find( prefix => failures.some( failure => failure.error.startsWith( prefix ) ) );
+	const { html, mobileHtml } = state.profileEntry;
+	const lostDocument = ( state.plan.captureHtml || state.plan.captureMobileHtml ) && ! html && ! mobileHtml;
+	const reason = attempt.rendererCrashed ? 'renderer crashed'
+		: RETRIED_FAILURES.find( prefix => failures.some( failure => failure.error.startsWith( prefix ) ) ) ??
+			( lostDocument ? failures.find( namesEvaluateTimeout )?.error : undefined );
 	if ( ! reason ) return false;
 	// The source governor retains Retry-After admission deadlines. Add
 	// the normal first-attempt backoff for failures it does not pace.
