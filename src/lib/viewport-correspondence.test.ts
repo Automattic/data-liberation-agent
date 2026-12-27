@@ -267,6 +267,25 @@ describe( 'viewport URL correspondence', () => {
 		}
 	} );
 
+	// The source removes its reveal classes after the entrance, so both captures
+	// save the element at rest, whatever each of them saw of the switch.
+	it.each( [
+		[ 'only the phone capture recorded the entrance', undefined, 'card rv in' ],
+		[ 'only the desktop capture recorded the entrance', 'card rv in', undefined ],
+		[ 'one capture read the entrance after its cleanup', 'card rv in', 'card' ],
+	] )( 'ships an element that rests alike on both devices once when %s', async ( _, desktopAfter, mobileAfter ) => {
+		const page = ( after: string | undefined, menu = '' ) => {
+			const entrance = JSON.stringify( { attributes: { class: { before: 'card rv', after } }, rootMargin: '0px', threshold: [ 0 ], repeat: false } ).replace( /"/g, '&quot;' );
+			return `<html><head></head><body>${ menu }<main><h1>Shared</h1><p>Shared paragraph.</p></main><div class="card"${ after ? ` data-blocks-engine-capture-viewport-entrance="${ entrance }"` : '' }><b>Card</b></div></body></html>`;
+		};
+		const desktop = page( desktopAfter ), mobile = page( mobileAfter, '<nav>Phone menu</nav>' );
+		const assembly = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+		expect( assembly.evidence ).toMatchObject( { variants: 1, desktopOnlyElements: 0, mobileOnlyElements: 1 } );
+		const $ = cheerio.load( withViewportEntrances( assembly.html ) );
+		expect( $( '.card' ).map( ( _index, node ) => $( node ).attr( 'class' ) ).get() ).toEqual( [ 'card rv in' ] );
+		expect( JSON.parse( $( '.card' ).attr( 'data-blocks-engine-capture-viewport-entrance' )! ).attributes.class ).toEqual( { before: 'card rv', after: 'card rv in' } );
+	} );
+
 	it( 'ships an element once per viewport when each switches different classes on scroll', async ( { newPage } ) => {
 		const css = '<style>body{margin:0}.top{position:fixed;bottom:0;width:40px;height:20px;visibility:hidden}.top.shown{visibility:visible}.top.detached{position:absolute;bottom:auto;top:3000px}</style>';
 		const page = ( before: string, after: string, menu = '' ) => {

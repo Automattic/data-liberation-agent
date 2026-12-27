@@ -320,6 +320,27 @@ addEventListener('scroll', update, { passive: true }); update();
 		await stampViewportEntrances( page );
 		expect( await page.locator( '#next' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance' ) ).toBeNull();
 	}, 20_000 );
+	// About a second: one page. The hidden pose declares no transition, and the
+	// reveal comes too long after the scroll to be credited to it.
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )( 'records an entrance whose transition only the shown state declares', async ( { newPage } ) => {
+		const page = await newPage( { viewport: { width: 1024, height: 700 } } );
+		await page.addInitScript( observeViewportEntrances );
+		await page.goto( `data:text/html,${ encodeURIComponent( `<!doctype html><style>body{margin:0}.spacer{height:3000px}div{height:100px}.rv,.lazy{opacity:0}.rv.in{opacity:1;transition:opacity .1s}</style>
+			<div class="spacer"></div><div class="card">Card</div><div class="lazy">Never shown</div><script>
+			const io=new IntersectionObserver(list=>list.forEach(x=>{if(!x.isIntersecting)return;io.unobserve(x.target);
+				setTimeout(()=>{x.target.classList.add('in');setTimeout(()=>x.target.classList.remove('rv','in'),300);},250);}),{threshold:.08});
+			const card=document.querySelector('.card');card.classList.add('rv');io.observe(card);
+			for(const threshold of [0,.5])new IntersectionObserver(()=>{},{threshold}).observe(document.querySelector('.lazy'));</script>` ) }` );
+		await page.evaluate( () => scrollTo( 0, document.body.scrollHeight ) );
+		await expect.poll( () => page.locator( '.card' ).getAttribute( 'class' ) ).toBe( 'card rv in' );
+		await expect.poll( () => page.locator( '.card' ).getAttribute( 'class' ) ).toBe( 'card' );
+		await stampViewportEntrances( page );
+		expect( JSON.parse( ( await page.locator( '.card' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance' ) )! ) ).toMatchObject( {
+			attributes: { class: { before: 'card rv', after: 'card rv in' } }, threshold: [ expect.closeTo( 0.08 ) ], repeat: false,
+		} );
+		// Observed for something else (lazy loading) and never revealed: no entrance, and none lost.
+		expect( await page.locator( '.lazy' ).evaluate( element => element.getAttributeNames() ) ).toEqual( [ 'class' ] );
+	}, 20_000 );
 	// About a second: one page. One button docks near the footer, one at the top.
 	it.skipIf( process.env.SKIP_BROWSER_TESTS )( 'does not record a fixed control shown by scroll position as an entrance', async ( { newPage } ) => {
 		const page = await newPage( { viewport: { width: 390, height: 700 } } );

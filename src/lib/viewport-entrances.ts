@@ -221,9 +221,10 @@ export function observeViewportEntrances(): void {
 				existing.loss = 'Multiple viewport observers have ambiguous lifecycle ownership';
 			}
 			if ( cssPending ) withdrawn.delete( element );
-			// An initially transparent target with finite authored transitions is an
-			// entrance candidate; only an actual viewport-triggered transition confirms it.
-			if ( ! targets.has( element ) && ( cssPending || Number( style.opacity ) === 0 && style.transitionDuration.split( ',' ).some( value => parseFloat( value ) > 0 ) ) ) {
+			// An initially transparent target is an entrance candidate; only an actual
+			// viewport-triggered transition confirms it. The transition may be declared
+			// on the shown state alone, so the hidden pose need not carry one.
+			if ( ! targets.has( element ) && ( cssPending || Number( style.opacity ) === 0 ) ) {
 				targets.set( element, { before: attributes( element ), entered: false, ratio: 0, qualified: false, cssStarted: false, cssComplete: false, cssCandidate: cssPending, effects: new Set(), finished: new Set(), startup: false, confirmed: false, supported: this.root === null,
 					state: { attributes: {}, rootMargin: this.rootMargin, threshold: [ ...this.thresholds ], repeat: false } } );
 			}
@@ -549,6 +550,8 @@ export function observeViewportEntrances(): void {
 					if ( element.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) === 'CSS viewport lifecycle was not observed' ) element.removeAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' );
 					continue;
 				}
+				// A transparent target that never showed an entrance has none to lose.
+				if ( ! target.cssCandidate && ! target.cssStarted && ! target.confirmed ) continue;
 				if ( target.loss || target.cssCandidate && ! target.cssComplete ) {
 					element.setAttribute( 'data-blocks-engine-capture-viewport-entrance-loss', target.loss ?? ( target.cssStarted ? 'CSS entrance has no observed terminal attribute switch' : 'CSS viewport lifecycle was not observed' ) );
 					continue;
@@ -823,18 +826,43 @@ export function mergeViewportEntranceStates( left: string | undefined, right: st
 	return scope ? scoped( merged, [ ...( aDevices ?? scope.left ), ...( bDevices ?? scope.right ) ] ) : JSON.stringify( { ...merged, ...( aDevices ? { devices: aDevices } : {} ) } );
 }
 
+type ElementAttributes = Record<string, string | undefined>;
+const poseValue = ( name: string, value: string | null | undefined ) => name === 'class' ? ( value ?? '' ).split( /\s+/ ).filter( Boolean ).sort().join( ' ' ) : value ?? null;
+
+/** Whether evidence switches classes or data attributes only, so it holds nothing one canvas measured. */
+function switchesTokensOnly( state: EntranceState | undefined ): boolean {
+	return ! state || ! state.cssAnimations && ! state.attributes.style;
+}
+
 /**
  * Whether two captures of one element switch different classes or data
  * attributes on entry, or only one of them switches any. Inline styles are left
  * out: they carry each viewport's own measurements.
+ *
+ * Captures that rest alike, past the hidden pose, do not differ: one of them
+ * only missed the switch, or read it after the source had cleaned it up.
  */
-export function entrancePosesDiffer( left: string | undefined, right: string | undefined ): boolean {
-	const a = parseViewportEntranceState( left ), b = parseViewportEntranceState( right );
+export function entrancePosesDiffer( left: ElementAttributes, right: ElementAttributes ): boolean {
+	const rawA = left[ VIEWPORT_ENTRANCE_ATTRIBUTE ], rawB = right[ VIEWPORT_ENTRANCE_ATTRIBUTE ];
+	const a = parseViewportEntranceState( rawA ), b = parseViewportEntranceState( rawB );
 	// Evidence that does not parse says nothing about what the element switches.
-	if ( ( left !== undefined && ! a ) || ( right !== undefined && ! b ) ) return false;
-	const poses = ( state: EntranceState | undefined ) => Object.entries( state?.attributes ?? {} ).filter( ( [ name ] ) => name !== 'style' ).sort( ( [ x ], [ y ] ) => x < y ? -1 : 1 )
-		.map( ( [ name, values ] ) => [ name, ...[ values.before, values.after ].map( value => name === 'class' ? ( value ?? '' ).split( /\s+/ ).filter( Boolean ).sort().join( ' ' ) : value ) ] );
-	return ! isDeepStrictEqual( poses( a ), poses( b ) );
+	if ( ( rawA !== undefined && ! a ) || ( rawB !== undefined && ! b ) ) return false;
+	const switched = ( state: EntranceState | undefined ) => Object.entries( state?.attributes ?? {} ).filter( ( [ name ] ) => name !== 'style' ).sort( ( [ x ], [ y ] ) => x < y ? -1 : 1 );
+	const poses = ( state: EntranceState | undefined ) => switched( state ).map( ( [ name, { before, after } ] ) => [ name, poseValue( name, before ), poseValue( name, after ) ] );
+	if ( isDeepStrictEqual( poses( a ), poses( b ) ) ) return false;
+	if ( ! switchesTokensOnly( a ) || ! switchesTokensOnly( b ) ) return true;
+	const restsAlike = [ 'style', ...switched( a ).map( ( [ name ] ) => name ), ...switched( b ).map( ( [ name ] ) => name ) ]
+		.every( name => poseValue( name, left[ name ] ) === poseValue( name, right[ name ] ) );
+	const hidden = [ a, b ].some( state => state && switched( state ).every( ( [ name, { before } ] ) => poseValue( name, left[ name ] ) === poseValue( name, before ) ) );
+	return ! restsAlike || hidden;
+}
+
+/** The entrance one shared element replays when only `other` recorded it. */
+export function adoptableEntrance( own: ElementAttributes, other: ElementAttributes ): string | undefined {
+	if ( own[ VIEWPORT_ENTRANCE_ATTRIBUTE ] !== undefined ) return undefined;
+	const raw = other[ VIEWPORT_ENTRANCE_ATTRIBUTE ];
+	const state = parseViewportEntranceState( raw );
+	return state && switchesTokensOnly( state ) ? raw : undefined;
 }
 
 /** The entrance replay sets the whole `class`, so a class the assembly adds has to be in both poses. */
