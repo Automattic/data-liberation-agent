@@ -20,6 +20,7 @@ import type {
 	ImageFact,
 	ImageHashFact,
 	ImageHashRequest,
+	MenuButtonFact,
 	PageFacts,
 	TextNodeFact,
 	TypographyFact,
@@ -429,7 +430,17 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 			// innerText is the stream textNodes are matched against, so it is read in
 			// the same rest pose: a finite exit (an intro overlay filling to
 			// visibility:hidden) must not count or drop text by wall-clock phase.
-			return { images, backgrounds, vectors, ...paintedText(), bodyText: document.body?.innerText ?? '' };
+			const menuButtons: MenuButtonFact[] = [ ...document.querySelectorAll( 'button,summary,label,a,[role="button"],[aria-expanded],[aria-haspopup]' ) ].flatMap( element => {
+				const rect = croppedRect( element, element.getBoundingClientRect() );
+				if ( getComputedStyle( element ).visibility === 'hidden' || transparent( element ) || ! horizontallyVisible( element ) || rect.width <= 0 || rect.height <= 0 || rect.y + rect.height + scrollY <= 0 ) return [];
+				const href = element.getAttribute( 'href' );
+				return [ {
+					x: rect.x + scrollX, y: rect.y + scrollY, width: rect.width, height: rect.height,
+					name: ( element.getAttribute( 'aria-label' ) || element.textContent || element.getAttribute( 'title' ) || '' ).slice( 0, 80 ),
+					navigates: element.tagName === 'A' && href !== null && ! /^(#|javascript:)/i.test( href.trim() ) && element.getAttribute( 'role' ) !== 'button',
+				} ];
+			} );
+			return { images, backgrounds, vectors, menuButtons, ...paintedText(), bodyText: document.body?.innerText ?? '' };
 		} finally {
 			for ( const { effect, frames } of effects ) effect.setKeyframes( frames );
 		}

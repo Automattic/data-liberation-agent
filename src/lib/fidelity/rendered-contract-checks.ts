@@ -4,6 +4,8 @@ import type { LayoutObservation, RenderedImage, RenderedTextStyle } from './scor
 
 export { IMAGE_SIZE_TOLERANCE_PX } from './score.js';
 export const IMAGE_POSITION_TOLERANCE_PX = 8;
+/** Builders give the same icon click areas of different sizes, so their middles may differ more than an image's. */
+export const MENU_BUTTON_POSITION_TOLERANCE_PX = 24;
 export const TYPOGRAPHY_METRIC_TOLERANCE_PX = 1;
 export const TYPOGRAPHY_COVERAGE_FLOOR = 0.8;
 export const MOTION_COVERAGE_FLOOR = 0.8;
@@ -37,6 +39,26 @@ export function checkImageGeometry(
 				.join( '; ' ) }`,
 		],
 	};
+}
+
+/**
+ * A visitor at this width needs the menu button, and its few thin bars are too
+ * small for the pixel comparison to notice.
+ */
+export function checkMenuButton( source: LayoutObservation, candidate: LayoutObservation ): FidelityCheckResult {
+	if ( ! candidate.menuButtons ) return {};
+	const middle = ( box: { x: number; y: number; width: number; height: number } ) => [ box.x + box.width / 2, box.y + box.height / 2 ] as const;
+	const at = ( box: { x: number; y: number } ) => `(${ box.x },${ box.y })`;
+	const unused = [ ...candidate.menuButtons ];
+	const failures: string[] = [];
+	for ( const button of source.menuButtons ?? [] ) {
+		const [ x, y ] = middle( button );
+		const offset = ( box: typeof button ) => Math.max( Math.abs( middle( box )[ 0 ] - x ), Math.abs( middle( box )[ 1 ] - y ) );
+		const nearest = unused.sort( ( left, right ) => offset( left ) - offset( right ) ).shift();
+		if ( ! nearest ) failures.push( `menu button missing: source shows one at ${ at( button ) }` );
+		else if ( offset( nearest ) > MENU_BUTTON_POSITION_TOLERANCE_PX ) failures.push( `menu button moved: source at ${ at( button ) }, copy at ${ at( nearest ) }` );
+	}
+	return { failures };
 }
 
 /**

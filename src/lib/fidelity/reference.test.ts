@@ -81,6 +81,38 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		} finally { await context.close(); rmSync( directory, { recursive: true, force: true } ); }
 	}, 60_000 );
 
+	// One reference cell, four offline comparisons (~20s): three 22x2 bars are too few pixels for a changed region.
+	it( 'reports a phone menu button that is missing or moved, not one a rounding away', async ({ serve, newContext }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/menu-button-' ) );
+		const html = `<!doctype html><title>Page</title><meta name="viewport" content="width=device-width,initial-scale=1">
+			<style>body{margin:0;height:800px}button{position:absolute;padding:0;border:0;background:none;width:22px;height:18px;left:348px;top:37px}i{display:block;height:2px;margin-bottom:6px;background:black}</style>
+			<button aria-label="Open menu"><i></i><i></i><i></i></button>`;
+		const { origin } = await serve( ( _request, response ) => { response.setHeader( 'content-type', 'text/html' ); response.end( html ); } );
+		const url = `${ origin }/`;
+		const context = await newContext();
+		try {
+			mkdirSync( join( directory, 'website' ) );
+			const file = join( directory, 'website/index.html' ); writeFileSync( file, html );
+			const collector = createReferenceCollector( directory, url, [ url ] );
+			await collector.observe( await context.newPage(), url, 'mobile', [], { isMobile: true, hasTouch: true }, { id: 'mobile', width: 390, height: 844, referenceWidths: [ 390 ] } );
+			const receipt = join( directory, 'capture-receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { source: { url }, websiteRoot: 'website', routes: [ { url, path: 'website/index.html' } ] } ) );
+			for ( const [ css, failures ] of [
+				[ '', [] ],
+				[ 'button{margin:2px 0 0 2px}', [] ],
+				[ 'button{display:none}', [ 'menu button missing: source shows one at (348,37)' ] ],
+				[ 'button{left:20px;top:62px}', [ 'menu button moved: source at (348,37), copy at (20,62)' ] ],
+			] as const ) {
+				writeFileSync( file, `${ html }<style>${ css }</style>` );
+				collector.finalize( receipt );
+				const report = await checkFidelity( { directory, settleMs: 0 } );
+				expect( report.pending ).toEqual( [] );
+				expect( report.scores[ 0 ]!.failures, css ).toEqual( failures );
+			}
+		} finally { await context.close(); rmSync( directory, { recursive: true, force: true } ); }
+	}, 90_000 );
+
 	// One reference cell (~20s): a non-visible image never finishes its response,
 	// so load cannot fire, but settled baseline evidence must still be admitted.
 	it( 'freezes a ready DOM without waiting for load from non-critical media', async ({ serve, newContext }) => {
