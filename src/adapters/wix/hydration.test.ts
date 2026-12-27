@@ -57,6 +57,20 @@ describe( 'Wix hydration', () => {
 		expect( await loadWixPlaceholderImages( page ) ).toBe( 0 );
 	} );
 
+	it( 'leaves the slider around a placeholder image where it was', async ( { newPage } ) => {
+		const page = await newPage();
+		const media = 'https://static.wixstatic.com/media/a1b2c3_photo.jpg/v1/fill';
+		await page.route( 'https://static.wixstatic.com/**', ( request ) => request.fulfill( { contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>' } ) );
+		await page.setContent( `<div style="height:3000px"></div><div id="track" style="display:flex;width:300px;overflow-x:auto;scroll-behavior:smooth"><div style="flex:none;width:900px"></div>
+			<wow-image style="flex:none"><img width="200" height="100" src="${ media }/w_49,h_27,al_c,q_80,blur_2,enc_avif,quality_auto/a1b2c3_photo.jpg"></wow-image></div>
+			<script>const track=document.getElementById('track');track.scrollTo({left:40,behavior:'instant'});
+			new IntersectionObserver(([entry])=>{if(entry.isIntersecting){window.shownAt=track.scrollLeft;setTimeout(()=>{entry.target.src=${ JSON.stringify( `${ media }/w_700,h_391,al_c,q_85,enc_avif,quality_auto/a1b2c3_photo.jpg` ) }},100)}}).observe(document.querySelector('img'))</script>` );
+		expect( await loadWixPlaceholderImages( page ) ).toBe( 1 );
+		expect( await page.locator( 'img' ).getAttribute( 'src' ) ).toContain( 'w_700,h_391' );
+		expect( await page.evaluate( () => ( window as unknown as { shownAt: number } ).shownAt ) ).toBeGreaterThan( 40 );
+		expect( await page.locator( '#track' ).evaluate( ( track ) => track.scrollLeft ) ).toBe( 40 );
+	} );
+
 	it( 'stops at the bound on a page that never hydrates', async ( { newPage } ) => {
 		const page = await newPage();
 		await page.setContent( '<nav data-prehydration=""></nav>' );
