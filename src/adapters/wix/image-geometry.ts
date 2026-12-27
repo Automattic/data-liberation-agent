@@ -217,6 +217,9 @@ const PLACEHOLDER_IMAGES_TIMEOUT_MS = 12_000;
  * scroll-through on a busy machine can pass an image before that happens. The
  * placeholder is a loaded image and an image without a source has nothing to
  * load, so no image wait notices either.
+ *
+ * Showing an image also scrolls the boxes around it, such as a slider's track.
+ * Those are put back; the window's own position is the caller's.
  * @returns How many images were visited.
  */
 export async function loadWixPlaceholderImages( page: Page ): Promise< number > {
@@ -224,12 +227,19 @@ export async function loadWixPlaceholderImages( page: Page ): Promise< number > 
 		const pattern = new RegExp( placeholder );
 		const waiting = ( image: HTMLImageElement ) => image.isConnected && ( pattern.test( image.currentSrc || image.src ) || ! ( image.currentSrc || image.src || image.srcset ) );
 		const images = [ ...document.querySelectorAll< HTMLImageElement >( 'wow-image img' ) ].filter( ( image ) => waiting( image ) && image.checkVisibility() );
+		const scrolled = new Map< Element, { left: number; top: number } >();
 		const end = performance.now() + totalMs;
 		for ( const image of images ) {
 			if ( performance.now() >= end ) break;
+			for ( let box = image.parentElement; box && box !== document.scrollingElement; box = box.parentElement ) {
+				if ( ! scrolled.has( box ) ) scrolled.set( box, { left: box.scrollLeft, top: box.scrollTop } );
+			}
 			image.scrollIntoView( { block: 'center', behavior: 'instant' } );
 			const deadline = Math.min( end, performance.now() + imageMs );
 			while ( ( waiting( image ) || ( image.isConnected && ! image.complete ) ) && performance.now() < deadline ) await new Promise( ( resolve ) => setTimeout( resolve, 50 ) );
+		}
+		for ( const [ box, { left, top } ] of scrolled ) {
+			if ( box.scrollLeft !== left || box.scrollTop !== top ) box.scrollTo( { left, top, behavior: 'instant' } );
 		}
 		return images.length;
 	}, { placeholder: WIX_BLUR_PLACEHOLDER.source, imageMs: PLACEHOLDER_IMAGE_TIMEOUT_MS, totalMs: PLACEHOLDER_IMAGES_TIMEOUT_MS } );
