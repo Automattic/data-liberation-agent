@@ -149,6 +149,7 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 		.filter( element => ! element.getClientRects().length )
 		.map( element => ( { element, display: element.style.getPropertyValue( 'display' ), priority: element.style.getPropertyPriority( 'display' ) } ) ) );
 	try {
+		await repaintCurrentLayout( page );
 		// Never detached: that would drop the emulation declared below from the page
 		// itself. The session closes with the page instead.
 		const session = await page.context().newCDPSession( page );
@@ -343,11 +344,44 @@ async function renderedFrame( page: Page, timeoutMs = 1_000 ): Promise<void> {
 	} finally { clearTimeout( timer ); }
 }
 
+/**
+ * Repaint the page from the layout it has now. Chromium keeps the painted text
+ * and lines of a composited element when only the fraction of its position
+ * changes, so they stay rounded for an earlier layout: a section that moved from
+ * 50.9px to 50.56px while the page loaded paints up to one CSS pixel off one that
+ * loaded at 50.56px, with identical geometry. Which of the two a load ends with is
+ * a race. Another `paint-order` for one frame discards that paint without changing
+ * layout, stacking or compositing; `isolation` or `visibility` would regroup the
+ * layers and leave some text rounded differently than an untouched load.
+ */
+async function repaintCurrentLayout( page: Page ): Promise<void> {
+	const repainted = await page.evaluateHandle( () => {
+		const sheet = new CSSStyleSheet();
+		sheet.replaceSync( '*{paint-order:markers stroke fill!important}' );
+		const roots: ( Document | ShadowRoot )[] = [ document ];
+		for ( const root of roots ) {
+			for ( const element of root.querySelectorAll( '*' ) ) if ( element.shadowRoot ) roots.push( element.shadowRoot );
+			root.adoptedStyleSheets = [ ...root.adoptedStyleSheets, sheet ];
+		}
+		return { roots, sheet };
+	} );
+	try {
+		await renderedFrame( page );
+	} finally {
+		await repainted.evaluate( ( { roots, sheet } ) => {
+			for ( const root of roots ) root.adoptedStyleSheets = root.adoptedStyleSheets.filter( adopted => adopted !== sheet );
+		} );
+		await repainted.dispose();
+	}
+	await renderedFrame( page );
+}
+
 /** Capture the compositor viewport without Playwright's fractional CSS clip. */
 export async function captureViewportScreenshot( page: Page ): Promise<Buffer> {
 	await holdVideoFrames( page );
 	const viewport = page.viewportSize();
 	if ( ! viewport ) throw new Error( 'Screenshot viewport is undeclared' );
+	await repaintCurrentLayout( page );
 	const session = await page.context().newCDPSession( page );
 	try {
 		const result = await session.send( 'Page.captureScreenshot', { format: 'png', fromSurface: true, captureBeyondViewport: false } );

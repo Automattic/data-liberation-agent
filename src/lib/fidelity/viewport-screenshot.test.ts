@@ -371,6 +371,29 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			await context.close();
 		}
 	}, 30_000 );
+	it( 'paints a composited section from its final layout, however the page reached it', async ({ newContext }) => {
+		const lines = [ 10.1, 40.35, 70.6, 100.86, 130.99 ].map( top => `<p style="top:${ top }px">Neutral line</p>` ).join( '' );
+		const frames = async ( loadedAt: number, settledAt: number, firstLine = 10.1 ) => {
+			const context = await newContext( { viewport: { width: 768, height: 900 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 } );
+			const page = await context.newPage();
+			await page.setContent( `<!doctype html><meta name="viewport" content="width=320"><style>body{margin:0;font:16px/22px Arial}header{height:${ loadedAt }px}
+				section{position:relative;height:1500px;transform:translateZ(0)}p{margin:0;position:absolute;left:20px}</style><header></header><section>${ lines }</section>` );
+			await captureViewportScreenshot( page );
+			await page.evaluate( ( { height, top } ) => {
+				document.querySelector( 'header' )!.style.height = `${ height }px`;
+				document.querySelector( 'p' )!.style.top = `${ top }px`;
+			}, { height: settledAt, top: firstLine } );
+			const evidence = { viewport: await captureViewportScreenshot( page ), full: ( await captureFullPageRaster( page, [], true, 3 ) ).png };
+			expect( await page.evaluate( () => [ document.adoptedStyleSheets.length, getComputedStyle( document.querySelector( 'p' )! ).paintOrder ] ) ).toEqual( [ 0, 'normal' ] );
+			return evidence;
+		};
+		const direct = await frames( 50.56, 50.56 );
+		const moved = await frames( 50.9, 50.56 );
+		expect( { viewport: moved.viewport.equals( direct.viewport ), full: moved.full.equals( direct.full ) } ).toEqual( { viewport: true, full: true } );
+		// One line really placed a pixel lower is still a different frame.
+		const lower = await frames( 50.9, 50.56, 11.1 );
+		expect( { viewport: lower.viewport.equals( direct.viewport ), full: lower.full.equals( direct.full ) } ).toEqual( { viewport: false, full: false } );
+	}, 30_000 );
 	it( 'captures desktop CSS dimensions with the fractional capture DPR', async ({ newPage }) => {
 
 		{
