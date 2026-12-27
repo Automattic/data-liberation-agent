@@ -1088,6 +1088,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// A surface closed at the measurement can have reopened since, and one
 						// the page closed itself can still be fading, so always let the fade end.
 						await closeOpenedSurfaces();
+						// A script can also have set focus again since the measurement.
+						await releaseScriptedFocus( referencePage );
 						await settleTransitions( referencePage );
 						if ( closedSurfaces.size ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...[ ...closedSurfaces ].map( surface => `source surface opened after load closed as exported: ${ surface }` ) ];
 						// The mark's attributes are capture bookkeeping, not source markup.
