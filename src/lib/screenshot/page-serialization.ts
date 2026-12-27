@@ -19,7 +19,7 @@ import { CURRENT_SOURCE_ATTRIBUTE, parseSrcset, isSrcsetShaped } from '../srcset
 import { CSS_SHORTHAND_REPAIR_FACTORY_SOURCE } from './css-shorthand-repair.js';
 import { portStaticShadowContent } from './shadow-content.js';
 import { observeNativeControlState, NATIVE_CONTROL_STATE_ATTRIBUTE, wireNativeControlState } from '../native-control-state.js';
-import { holdSourceMotion, type PaintReading, readPaintState, releaseSourceMotion } from './motion-hold.js';
+import { holdSourceMotion, readPaintState, readScriptedMotion, readScriptedPoses, releaseSourceMotion, type SerializedMotion } from './motion-hold.js';
 import { cleanPortableScaffolding } from './portable-scaffolding.js';
 import { type ProfileDiagnostic } from './manifest-queue.js';
 import { restoreTopScrollState, settleDocument, waitForFonts } from './page-helpers.js';
@@ -38,7 +38,7 @@ const IFRAME_EVIDENCE_ATTRIBUTES: IframeEvidenceAttributes = {
 	height: 'data-blocks-engine-capture-visual-iframe-height',
 };
 
-export async function capturePageHtml( page: Page | Frame, diagnostics?: ProfileDiagnostic[], serverHtml?: string, onBoxTree?: ( observation: BoxTreeObservation | undefined ) => void, onPainted?: ( reading: PaintReading ) => void ): Promise< string > {
+export async function capturePageHtml( page: Page | Frame, diagnostics?: ProfileDiagnostic[], serverHtml?: string, onBoxTree?: ( observation: BoxTreeObservation | undefined ) => void, onPainted?: ( reading: SerializedMotion ) => void ): Promise< string > {
 	await settleMediaSources( page );
 	await syncCssomStylesheets( page, serverHtml );
 	// Screenshots, probes and the media/style settling above can leave the source
@@ -47,11 +47,12 @@ export async function capturePageHtml( page: Page | Frame, diagnostics?: Profile
 	await restoreTopScrollState( page );
 	// The source's own timers stay held from serialization until its painted
 	// state is read, so an autoplaying carousel cannot advance in between (#2007).
+	const moving = onPainted ? await readScriptedMotion( page ) : [];
 	const motionHeld = onPainted ? await holdSourceMotion( page ) : false;
 	try {
 		await markReplacedFixedElements( page );
 		const result = await serializeDocument( page, Boolean( onBoxTree ), serverHtml );
-		if ( onPainted ) onPainted( await readPaintState( page ) );
+		if ( onPainted ) onPainted( { ...await readPaintState( page ), poses: await readScriptedPoses( page ), moving } );
 		onBoxTree?.( result.boxNodes );
 		diagnostics?.push( ...result.findings );
 		for ( const overlay of result.omittedOverlays ?? [] ) diagnostics?.push( { code: 'runtime_hidden_overlay_omitted', reason: `Omitted hidden runtime-appended body child ${ overlay } that the server document does not declare` } );

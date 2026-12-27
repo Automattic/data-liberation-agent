@@ -43,7 +43,7 @@ import { type PhaseLedger } from './phase-ledger.js';
 import { CapturedResourceStore } from './resource-capture.js';
 import { projectRootClassContracts, rootClassContracts, RootClassEvidence, sampleRootClassLadder, type RootClassContract } from './root-class-contracts.js';
 import { removeRuntimeWidgets } from './runtime-widgets.js';
-import { alignSourceMotion, PaintRotation, type PaintReading, readPaintedTokens, recordSourceMotion, type RouteMotionEvidence } from './motion-hold.js';
+import { alignSourceMotion, PaintRotation, readPaintedTokens, recordSourceMotion, type RouteMotionEvidence, type SerializedMotion } from './motion-hold.js';
 import { analyzePage } from './site-analysis.js';
 import { preserveStreamedVideoPosters } from './streamed-video.js';
 import { preserveSessionImages } from './session-images.js';
@@ -222,7 +222,7 @@ export function baselineSteps(
 	state: BaselineState,
 	fail: ( stage: FailureEntry['stage'], error: unknown, attempt?: number ) => void,
 	sourceErrors: () => string[],
-	capturePageHtml: ( page: Page, diagnostics?: ProfileDiagnostic[], serverHtml?: string, onBoxTree?: (observation: BoxTreeObservation | undefined) => void, onPainted?: ( reading: PaintReading ) => void ) => Promise<string>,
+	capturePageHtml: ( page: Page, diagnostics?: ProfileDiagnostic[], serverHtml?: string, onBoxTree?: (observation: BoxTreeObservation | undefined) => void, onPainted?: ( reading: SerializedMotion ) => void ) => Promise<string>,
 ): CaptureStep<{ page: Page }>[] {
 	const { page, viewport, plan, url, slug, evaluateTimeoutMs, screenshotTimeoutMs, outputDir, entry, responsiveImages, resourceStore, mobileHeights, shouldAnalyze, aggregator } = args;
 	const { serverHtml, navigationUrl, sourcePolicy } = sourceLoad;
@@ -459,9 +459,9 @@ export function baselineSteps(
 					aligned = routeMoment ? await alignSourceMotion( page, routeMoment, paintedLast ? [ paintedLast ] : [], undefined, undefined, { probeWidth: false } ) : undefined;
 					state.initialDocument = await capturePageHtml( page, args.diagnostics, serverHtml,
 						observesBoxes && (plan.captureHtml || plan.captureMobileHtml) ? observation => { boxNodes = observation; } : undefined,
-						args.observeSource ? ( { painted, latent, width } ) => {
+						args.observeSource ? ( { painted, latent, width, poses, moving } ) => {
 							samplePainted( painted );
-							const motion = { painted, latent, width, rotating: [ ...new Set( [ ...rotation.rotating, ...routeMoment?.rotating ?? [] ] ) ].sort() };
+							const motion = { painted, latent, width, poses, moving, rotating: [ ...new Set( [ ...rotation.rotating, ...routeMoment?.rotating ?? [] ] ) ].sort() };
 							recordSourceMotion( page, motion );
 							route?.claim( motion );
 						} : undefined );

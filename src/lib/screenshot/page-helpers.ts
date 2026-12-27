@@ -135,14 +135,28 @@ export async function settleDocument(
             const started = performance.now();
             const deadline = started + timeoutMs;
             let lastMutation = started;
+            let finished = false;
             // Transform, opacity and compositor hints never move a layout box; the
             // box check below still rejects any candidate whose geometry changes.
-            const candidates = new Map<HTMLElement, { start: number; last: number; frames: number; box: string; excluded: boolean }>();
+            const candidates = new Map<HTMLElement, { start: number; last: number; firstFrame: number; lastFrame: number; frames: number; box: string; excluded: boolean }>();
+            // The page's own frames, counted once a candidate exists. A page that
+            // is slow to paint, or a busy machine, stretches every frame alike.
+            let frame = 0, counting = false;
+            const countFrames = () => {
+              if (finished) return;
+              frame++;
+              requestAnimationFrame(countFrames);
+            };
+            // Offset geometry only: client rects and scroll extents also move
+            // with a transform, the element's own or a swinging ancestor's.
             const layoutBox = (element: HTMLElement) => {
-              const parent = element.parentElement?.getBoundingClientRect();
-              return [element.offsetLeft, element.offsetTop, element.offsetWidth, element.offsetHeight,
-                parent?.x, parent?.y, parent?.width, parent?.height,
-                document.documentElement.scrollWidth, document.documentElement.scrollHeight].join(',');
+              let left = 0, top = 0;
+              for (let node: Element | null = element; node instanceof HTMLElement; node = node.offsetParent) {
+                left += node.offsetLeft;
+                top += node.offsetTop;
+              }
+              return [left, top, ...[element, element.parentElement, document.body, document.documentElement]
+                .flatMap((node) => [node?.offsetWidth, node?.offsetHeight])].join(',');
             };
             const withoutMotion = (css: string) => {
               const style = document.createElement('span').style;
@@ -181,16 +195,22 @@ export async function settleDocument(
                 let candidate = candidates.get(element);
                 // A proven loop keeps its standing through main-thread stalls; an
                 // unproven one must show an unbroken second of frame cadence.
-                if (!candidate || candidate.box !== box || (!candidate.excluded && now - candidate.last > 100)) {
+                if (!candidate || candidate.box !== box ||
+                  (!candidate.excluded && now - candidate.last > 100 && frame - candidate.lastFrame > 2)) {
                   if (candidates.size >= 64) candidates.clear();
-                  candidate = { start: now, last: now, frames: 0, box, excluded: false };
+                  candidate = { start: now, last: now, firstFrame: frame, lastFrame: frame, frames: 0, box, excluded: false };
                   candidates.set(element, candidate);
+                  if (!counting) requestAnimationFrame(countFrames);
+                  counting = true;
                 }
                 if (now > candidate.last) candidate.frames++;
                 candidate.last = now;
+                candidate.lastFrame = frame;
                 // Observe a full second of frame-cadence changes before allowing
                 // a normal quiet window. Sparse timers and hydration do not qualify.
-                candidate.excluded = now - candidate.start >= 1_000 && candidate.frames >= 20;
+                // Below 20 frames a second, cadence is a change in nearly every frame.
+                candidate.excluded ||= now - candidate.start >= 1_000 && (candidate.frames >= 20 ||
+                  (candidate.frames >= 5 && candidate.frames >= 0.8 * (frame - candidate.firstFrame)));
                 if (!candidate.excluded) lastMutation = now;
               }
             });
@@ -228,7 +248,6 @@ export async function settleDocument(
               return pending.map(element => window.__dlaPage.selectorPath(element, { id: 'target', tag: 'localName', index: 'child', detachedIndex: 1 }));
             };
             const settled = () => performance.now() - lastMutation >= quietMs && !animating() && pendingMedia().length === 0;
-            let finished = false;
             let deadlineTimer: ReturnType<typeof setTimeout>;
             const finish = (reason: 'quiet' | 'deadline') => {
               if (finished) return;

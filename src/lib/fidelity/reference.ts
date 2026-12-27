@@ -32,7 +32,7 @@ import { clearEntranceStartup, missesEntranceStartup, recordEntranceStartup } fr
 import { observeStylesheetLoadErrors, trackStylesheetLoads, unappliedStylesheets } from '../screenshot/stylesheet-load.js';
 import { watchSourceRuntimeErrors } from '../source-readiness.js';
 import { finishDocumentAnimations } from '../screenshot/capture-state.js';
-import { alignSourceMotion, MOTION_ALIGN_LIMIT_MS, MOTION_ALIGN_TIMEOUT_MS, observeMotionHold, readPaintedTokens, recordedSourceMotion, settleTransitions, type SourceMotion } from '../screenshot/motion-hold.js';
+import { alignSourceMotion, applyPinnedPoses, MOTION_ALIGN_LIMIT_MS, MOTION_ALIGN_TIMEOUT_MS, observeMotionHold, pinCapturedPoses, readPaintedTokens, readScriptedMotion, recordedSourceMotion, settleTransitions, type SourceMotion } from '../screenshot/motion-hold.js';
 import { FIDELITY_REFERENCE_SCHEMA, REFERENCE_STAGE_SCHEMA } from '../diagnostics/schemas.js';
 import { isSecurityServiceRejection, rejectedNavigationReason } from '../screenshot/navigation-rejection.js';
 import type { DiagnosticCode } from '../diagnostics/codes.js';
@@ -922,6 +922,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						const closeOpenedSurfaces = async () => { for ( const surface of await closeOpenedFixedSurfaces( referencePage! ) ) closedSurfaces.add( surface ); };
 						releaseSurfaces = () => reopenFixedSurfaces( referencePage! ).catch( () => {} );
 						steps.enter( 'stable' );
+						const pinnedPoses = new Set<string>();
 						const observation = await observePage( referencePage, url, viewport, 0, null, referencePolicy, async () => {
 							steps.enter( 'late-content' );
 							if ( referencePage !== page ) await loadCapturedText( referencePage!, capturedText, ! retry );
@@ -941,6 +942,9 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							await dismissOverlays( referencePage!, { kinds: COMPARED_OVERLAY_KINDS } );
 							await closeOpenedSurfaces();
 							if ( options.engagementStats ) await emptyEngagementStats( referencePage!, options.engagementStats );
+							// Scripted motion is measured at the pose capture exported.
+							const { poses, moving = [] } = recordedSourceMotion( page ) ?? {};
+							if ( poses ) for ( const path of await pinCapturedPoses( referencePage!, poses, [ ...moving, ...await readScriptedMotion( referencePage! ) ] ) ) pinnedPoses.add( path );
 						}, true, referencePage === page, {
 							visitCssEntrances: referencePage !== page ? 'source' : undefined,
 							// Mark the initial pose where capture marks it, once the document
@@ -1064,13 +1068,19 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// A consent banner can also mount after the measurement, while the page settles.
 						if ( ( await dismissOverlays( referencePage, { kinds: COMPARED_OVERLAY_KINDS } ) ).length ) stability = await settleDocument( referencePage, 'reference-admission', admission );
 						if ( stability.reason !== 'quiet' ) entry.readiness.reasons.push( SOURCE_UNSETTLED );
-						if ( stability.excludedMotion?.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...stability.excludedMotion.map( selector => `source perpetual motion excluded: ${ selector }` ) ];
+						for ( const path of await pinCapturedPoses( referencePage, capturedMotion?.poses, stability.excludedMotion ?? [] ) ) pinnedPoses.add( path );
+						// Motion with no pose to share is left out of the rasters instead.
+						const excludedMotion = stability.excludedMotion?.filter( selector => ! pinnedPoses.has( selector ) ) ?? [];
+						if ( pinnedPoses.size || excludedMotion.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [],
+							...[ ...pinnedPoses ].map( selector => `source scripted motion held at its captured pose: ${ selector }` ),
+							...excludedMotion.map( selector => `source perpetual motion excluded: ${ selector }` ) ];
 						// Document and screenshots describe one held moment, the one capture
 						// serialized: an autoplaying carousel shows the captured slide (#2007).
 						steps.enter( 'motion' );
 						const alignedFrom = Date.now();
 						const motion = await alignSourceMotion( referencePage, capturedMotion, paintedEarlier, MOTION_ALIGN_TIMEOUT_MS, MOTION_ALIGN_TIMEOUT_MS, { limitMs: motionLimit() } );
 						releaseMotion = motion.release;
+						await applyPinnedPoses( referencePage );
 						if ( capturedMotion ) steps.wait( 'motion', { reason: motion.held && motion.disagreement.length ? 'deadline' : 'quiet', ms: Date.now() - alignedFrom } );
 						// The held page cannot reopen what closes now.
 						// A surface closed at the measurement can have reopened since, and one
@@ -1105,7 +1115,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// not the screenshot compositor's transient canvas.
 						recordEntranceStartup( directory, url, device, viewport, await collectViewportEntranceStartup( referencePage, page ) );
 						steps.enter( 'full-page-screenshot' );
-						const fullPage = await captureFullPageRaster( referencePage, stability.excludedMotion, browserProfile?.isMobile );
+						const fullPage = await captureFullPageRaster( referencePage, excludedMotion, browserProfile?.isMobile );
 						if ( stopped ) return entry;
 						entry.fullPageScreenshot = freeze( `${ stem }-full.png`, fullPage.png );
 						entry.fullPageDeviceLayout = true;
@@ -1121,6 +1131,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						stopImageRequests?.();
 						try {
 							await releaseSurfaces?.();
+							// A cell that failed early can leave the capture page pinned.
+							if ( referencePage ) await applyPinnedPoses( referencePage ).catch( () => {} );
 							await releaseMotion?.();
 							await releaseNavigation?.();
 						} finally {

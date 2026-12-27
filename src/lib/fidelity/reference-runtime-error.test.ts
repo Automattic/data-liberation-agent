@@ -34,7 +34,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 		for ( const entry of reference.entries ) {
 			expect( entry.readiness.ready ).toBe( true );
 			expect( entry.readiness.reasons ).toEqual( [] );
-			expect( entry.readiness.diagnostics?.some( diagnostic => diagnostic.startsWith( 'source perpetual motion excluded: html:nth-child(1) > body:nth-child(2) > main:nth-child(1) > div:nth-child(3)' ) ) ).toBe( true );
+			expect( entry.readiness.diagnostics?.some( diagnostic => diagnostic.startsWith( 'source scripted motion held at its captured pose: html:nth-child(1) > body:nth-child(2) > main:nth-child(1) > div:nth-child(3)' ) ) ).toBe( true );
 			expect( entry.readiness.diagnostics ).toContain( `source runtime error: ${ message }` );
 			expect( () => readFrozenObservation( root, entry ) ).not.toThrow();
 		}
