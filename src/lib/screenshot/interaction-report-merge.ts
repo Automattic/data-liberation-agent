@@ -105,6 +105,8 @@ export function mergeInteractionReports(
 			// As with states, a later pass refreshes captured evidence but never
 			// drops it: a state only the earlier pass reached keeps its transition.
 			const earlier = merged.get( key );
+			// An accordion one layout could not operate keeps the answers another captured.
+			if ( earlier?.accordion && ! next.accordion ) return merged;
 			const kept = earlier?.states.filter( state => state.evidence && ! next.states.some( known => known.id === state.id ) ) ?? [];
 			if ( earlier && kept.length ) next = { ...next,
 				states: [ ...next.states, ...kept ],

@@ -12,6 +12,8 @@ export interface CapturedComponent {
 	viewport?: { id?: string; width: number; height: number };
 	/** The visible control proven to toggle the panel when the declared trigger (`selector`) is not rendered. */
 	control?: DisclosureControl;
+	/** `selector` is a group of items whose panels mount on activation without `aria-controls`. */
+	accordion?: import('./accordion-components.js').AccordionEvidence;
 	function?: 'slideshow';
 	slideshow?: Slideshow;
 	collection?: import('./collection-capture.js').CollectionEvidence;

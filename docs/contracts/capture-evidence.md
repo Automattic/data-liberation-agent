@@ -106,7 +106,13 @@ opened nothing has `status: partial` and a `reason`, and `component_partial_coun
 includes it. A disclosure whose declared trigger is not rendered may carry `control`: the
 visible button proven, by operating it, to toggle the panel (`selector` in the captured
 document, the `panel` id, and `depth`/`path` from that panel). Its states and transitions
-then describe that button. Probe-specific replay evidence belongs to a component
+then describe that button. A disclosure may instead describe a whole `accordion`, whose
+items name no panel and mount it only while open: `selector` is the group, `item-<n>` is
+the panel observed for item `n`, and `accordion` records each item's resting state and
+panel position, and whether opening one was observed to close another (`exclusive`).
+Export places each unmounted panel in its item with `hidden`, on the `local-disclosure`
+contract. If the group could not be returned to its resting state, the component is
+`partial` and nothing is placed. Probe-specific replay evidence belongs to a component
 state, not a second exported trigger inventory.
 
 Links in the report's markup (`html`, and fields such as `activeHtml`) resolve as the

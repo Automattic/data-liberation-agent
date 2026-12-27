@@ -1,4 +1,5 @@
 import type { Page } from 'playwright';
+import { exploreAccordions } from './accordion-components.js';
 import { isIntegrityError } from '../failure-class.js';
 import { choiceGroupInteractionLosses, popupInteractionLosses } from '../static-dialogs.js';
 import { SkipSet, type CaptureStep } from './capture-steps.js';
@@ -157,18 +158,22 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		c.state.collections = captured;
 	} } ),
 	step( { id: 'components', bound: 'probe-budget', guard: 'read-only', run: async c => {
+		// Stop early enough to capture what the states reference: running into
+		// the budget closes the page and ends every later step.
+		const deadline = Date.now() + ( c.probeRemainingMs?.() ?? COMPONENT_EXPLORATION_MS ) * 0.9;
 		const captured = await exploreComponents( c.page, c.componentBaseline, SkipSet.of( c.state.excluded.skip, c.state.chrome?.skip ).selector(), [
 			{ id: c.viewport.id, width: c.viewport.width, height: c.viewport.height },
 			...( c.consentViewports ?? [] ).filter( candidate => candidate.id !== c.viewport.id ).map( candidate => ( { id: candidate.id, width: candidate.width, height: candidate.height } ) ),
 		], {
-			// Stop early enough to capture what the states reference: running into
-			// the budget closes the page and ends every later step.
-			deadline: Date.now() + ( c.probeRemainingMs?.() ?? COMPONENT_EXPLORATION_MS ) * 0.9,
+			deadline,
 			components: c.state.exploredComponents,
 		} );
+		captured.push( ...await exploreAccordions( c.page, {
+			skip: SkipSet.of( c.state.excluded.skip, c.state.chrome?.skip, c.componentBaseline.skip ).selector(), deadline, components: c.state.exploredComponents,
+		} ) );
 		for ( const component of captured ) for ( const state of component.states ) await c.resourceStore.captureDomDependencies( state.html, c.navigationUrl );
-		// A disclosure's proven control is as owned as its declared trigger.
-		const controls = captured.flatMap( component => component.control ? [ component.control.selector, `${ component.control.selector } *` ] : [] );
+		// A disclosure's proven control, or proven accordion, is as owned as a declared trigger.
+		const controls = captured.map( component => component.control?.selector ?? ( component.accordion && component.selector ) ).flatMap( owned => owned ? [ owned, `${ owned } *` ] : [] );
 		if ( controls.length ) c.componentBaseline.skip = SkipSet.of( c.componentBaseline.skip, ...controls ).selector();
 		c.state.components = [ ...captured, ...c.state.collections ];
 	}, partial: c => {
