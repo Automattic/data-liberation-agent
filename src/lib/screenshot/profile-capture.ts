@@ -2,8 +2,8 @@
  * Profile phase: capture one route profile in its own browser context.
  *
  *   attempt: open context → profile pass (profile-pass.ts) → record profile → settle and close context
- *   retry:   a crashed renderer, client error shell, failed stylesheet or empty
- *            linked render gets one fresh context (after a browser relaunch when
+ *   retry:   a crashed renderer, client error shell, stalled page, failed
+ *            stylesheet or empty linked render gets one fresh context (after a browser relaunch when
  *            the browser itself disconnected)
  */
 import { rmSync } from 'node:fs';
@@ -18,6 +18,7 @@ import { isSourceCaptureUrl } from './absent-document.js';
 import { CLIENT_ERROR_SHELL_FAILURE, type CapturePerViewportArgs } from './baseline-steps.js';
 import { isRouteDrift } from './document-integrity.js';
 import { sendLog } from './capture-log.js';
+import { PAGE_STALLED_FAILURE } from './load-baseline.js';
 import { renditionWidths, replayBrowserIdentity } from './capture-profiles.js';
 import type { CaptureRun } from './capture-run.js';
 import { desktopDocumentFrom, servedWidthRange } from './device-mode.js';
@@ -389,19 +390,21 @@ function discardProfileArtifacts( state: ProfileState, slug: string ): void {
 	Object.assign( state.profileEntry, { slug, capturedAt: capturedAt() } );
 }
 
+const EMPTY_RENDER_FAILURE = 'rendered document is empty';
+/** Failures a second load can clear. A busy machine or a slow widget can stall one page for a few seconds. */
+const RETRIED_FAILURES = [ EMPTY_RENDER_FAILURE, STYLESHEET_LOAD_FAILURE, CLIENT_ERROR_SHELL_FAILURE, PAGE_STALLED_FAILURE ];
+
 /** Whether the failed attempt gets one fresh context; relaunches a disconnected browser first. */
 async function retryProfile( run: CaptureRun, route: RouteCapture, state: ProfileState, attempt: ProfileAttempt ): Promise< boolean > {
 	const failed = state.failures.length > attempt.failuresBefore;
 	if ( ! failed || attempt.retry || attempt.errorGuard?.stopped() ) return false;
 	if ( ! attempt.browser.isConnected() ) return run.browser.replaceCrashed( attempt.browser );
 	const failures = attemptFailures( state, attempt );
-	const shellCrashed = failures.some( failure => failure.error.startsWith( CLIENT_ERROR_SHELL_FAILURE ) );
-	const stylesheetFailed = failures.some( failure => failure.error.startsWith( STYLESHEET_LOAD_FAILURE ) );
-	const emptyRender = failures.some( failure => failure.error === 'rendered document is empty' );
-	if ( ! attempt.rendererCrashed && ! shellCrashed && ! stylesheetFailed && ! emptyRender ) return false;
+	const reason = attempt.rendererCrashed ? 'renderer crashed' : RETRIED_FAILURES.find( prefix => failures.some( failure => failure.error.startsWith( prefix ) ) );
+	if ( ! reason ) return false;
 	// The source governor retains Retry-After admission deadlines. Add
 	// the normal first-attempt backoff for failures it does not pace.
-	if ( stylesheetFailed || emptyRender ) await new Promise( resolve => setTimeout( resolve, 1000 ) );
-	sendLog( run.config.run.server, `[retry] ${ emptyRender ? 'rendered document is empty' : stylesheetFailed ? STYLESHEET_LOAD_FAILURE : attempt.rendererCrashed ? 'renderer crashed' : CLIENT_ERROR_SHELL_FAILURE } for ${ route.claim.url } (${ state.viewport.id }); using a fresh context` );
+	if ( reason === STYLESHEET_LOAD_FAILURE || reason === EMPTY_RENDER_FAILURE ) await new Promise( resolve => setTimeout( resolve, 1000 ) );
+	sendLog( run.config.run.server, `[retry] ${ reason } for ${ route.claim.url } (${ state.viewport.id }); using a fresh context` );
 	return true;
 }

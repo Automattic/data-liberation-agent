@@ -24,6 +24,9 @@ import { routeInScope } from '../url/route-scope.js';
 import { orElse } from '../failure-class.js';
 import { stylesheetLoadFailure } from './stylesheet-load.js';
 
+/** Failure reason for a route whose page gave no answer while it settled. */
+export const PAGE_STALLED_FAILURE = 'page stopped responding while settling';
+
 export async function renderedQueryAlias( page: Page, url: string, scope: ScreenshotOpts['routeScope'] ): Promise< string | undefined > {
 	const canonical = await page.evaluate( () => ( document.querySelector( 'link[rel~="canonical" i][href]' ) as HTMLLinkElement | null )?.href ).catch( orElse( undefined ) );
 	return queryOnlyCanonicalTarget( url, canonical, scope );
@@ -316,7 +319,7 @@ async function loadSource( args: SourceLoadInput, onConsentResize?: () => void )
 	// answering during them arrives here; bound these reads too.
 	const stoppedResponding = ( error: unknown, during: string ): undefined => {
 		if ( ! isEvaluateTimeout( error ) ) throw error; // failure-class: operational
-		fail( 'evaluate', `page stopped responding while settling (${ during }): no answer to an evaluate within ${ evaluateTimeoutMs }ms` );
+		fail( 'evaluate', `${ PAGE_STALLED_FAILURE } (${ during }): no answer to an evaluate within ${ evaluateTimeoutMs }ms` );
 		return undefined;
 	};
 	// Detection and placement are one step: a recorded gate removal on a route
@@ -406,7 +409,7 @@ async function loadSource( args: SourceLoadInput, onConsentResize?: () => void )
 	// progress on it, so stop now with the real reason instead of letting the
 	// next unbounded evaluate wait for the renderer to die.
 	if ( ! ( await pageResponds( page, evaluateTimeoutMs ) ) ) {
-		fail( 'evaluate', `page stopped responding while settling (overlay dismissal / lazy load): no answer to an evaluate within ${ evaluateTimeoutMs }ms` );
+		fail( 'evaluate', `${ PAGE_STALLED_FAILURE } (overlay dismissal / lazy load): no answer to an evaluate within ${ evaluateTimeoutMs }ms` );
 		return undefined;
 	}
 
