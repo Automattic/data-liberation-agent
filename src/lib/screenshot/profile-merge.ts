@@ -1,6 +1,7 @@
 /**
  * Merge phase: fold one completed profile pass into its route's manifest entry.
  */
+import { componentReplayStates } from './component-states.js';
 import { sendLog } from './capture-log.js';
 import { PHONE_REDIRECT_DESKTOP_ONLY, profileRedirectMerge } from './document-integrity.js';
 import { hasPromotableInteractionEvidence, mergeInteractionReports } from './interaction-report-merge.js';
@@ -83,6 +84,7 @@ function mergeProfileArtifacts( route: RouteCapture, viewport: Viewport, profile
 	entry.scriptedLinks = previousScriptedLinks || profileEntry.scriptedLinks ? { ...previousScriptedLinks, ...profileEntry.scriptedLinks } : undefined;
 	if ( ! additional ) {
 		const latest = profileEntry.interactions;
+		for ( const { dialog } of [ ...latest?.states ?? [], ...componentReplayStates( latest?.components ) ] ) if ( dialog ) dialog.device = viewport.id;
 		const accepted = latest && hasPromotableInteractionEvidence( previousInteractions, latest );
 		// A dual route's phone pass explored a different document.
 		const keepPrevious = viewport.id === 'mobile' && route.device.decision?.mode === 'dual';

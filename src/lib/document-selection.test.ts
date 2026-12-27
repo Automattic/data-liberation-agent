@@ -6,6 +6,7 @@ import { Session } from 'node:inspector/promises';
 import { chromium, devices, type Page } from 'playwright';
 import * as cheerio from 'cheerio';
 import { exportWebsiteCapture } from './capture-export.js';
+import { wireCapturedDialogs } from './static-dialogs.js';
 import { startStaticServer } from './static-server.js';
 import { assembleDeviceDocuments, installDeviceSelection, type DeviceDocumentSelection } from './document-selection.js';
 
@@ -266,6 +267,28 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'portable source-o
 				return [ node.classList[ 1 ], Math.round( box.left ), Math.round( box.top ), Math.round( box.width ), Math.round( box.height ) ].join( ' ' );
 			} ) ) );
 			expect( await boxes( html ), userAgent ).toEqual( await boxes( source ) );
+			await page.close();
+		}
+	} );
+
+	it( 'gives a popup both devices share the styles of the device that shows it', async ( { newPage } ) => {
+		const phoneSelection = { ...selection, documents: [ 'desktop', 'mobile' ], rules: [ { userAgent: 'iPhone', document: 'mobile' } ] };
+		const source = '<!doctype html><html><head><meta name="viewport" content="width=device-width"></head><body><main id="page"><button id="join">Join</button></main></body></html>';
+		const assembly = assembleDeviceDocuments( { desktop: source, mobile: source }, phoneSelection );
+		const popup = ( device: string, css: string ) => ( {
+			status: 'captured' as const, trigger: { id: 'join', selector: '#join', tag: 'button', label: 'Join', ariaHaspopup: 'dialog', dataBindings: {} },
+			dialog: { selector: '#signup', tag: 'div', ariaModal: true, html: '<div id="signup">Form</div>', htmlBytes: 27, htmlTruncated: false, css, device },
+		} );
+		const wired = wireCapturedDialogs( installDeviceSelection( assembly.html, assembly ), [ popup( 'desktop', '#signup{width:700px}' ), popup( 'mobile', '#signup{width:280px}' ) ] );
+		for ( const [ userAgent, width ] of [ [ 'NeutralDesktop', 700 ], [ 'Neutral iPhone', 280 ] ] as const ) {
+			const page = await newPage( { userAgent, viewport: { width: 1024, height: 900 } } );
+			await page.setContent( wired );
+			await page.locator( '#join' ).click();
+			expect( ( await page.locator( '#signup' ).boundingBox() )?.width, userAgent ).toBe( width );
+			// Styles only one device recorded still reach the other.
+			await page.setContent( wireCapturedDialogs( installDeviceSelection( assembly.html, assembly ), [ popup( 'mobile', '#signup{width:280px}' ) ] ) );
+			await page.locator( '#join' ).click();
+			expect( ( await page.locator( '#signup' ).boundingBox() )?.width, userAgent ).toBe( 280 );
 			await page.close();
 		}
 	} );

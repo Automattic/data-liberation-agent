@@ -5,6 +5,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { AnyNode, Element } from 'domhandler';
 import { nodePageHelpers } from './browser-kit/page-helpers.js';
 import { DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN, MAX_DROPDOWN_ANCESTOR_DEPTH, type CapturedDropdownAncestorState } from './screenshot/dropdown-ancestor-state.js';
+import { assembledDeviceGate } from './device-reconciliation.js';
+import { parseCss, projectStylesheet, scopeCss } from './css-scope.js';
 import { wireCapturedCollections } from './static-collections.js';
 import { hasPhrasingContent } from './html-content-model.js';
 import { wireCapturedGalleries, wireGalleryDialog } from './static-galleries.js';
@@ -244,6 +246,25 @@ export function sharedPopup( trigger: PopupTrigger, states: readonly CapturedDia
 	if ( ! shared ) return undefined;
 	const { ancestorState: _ancestorState, ...dialog } = structuredClone( shared );
 	return dialog;
+}
+
+/**
+ * One panel serves every device. Where two devices styled the same selectors
+ * differently, each version applies only while its own document is selected.
+ * Styles only one device recorded stay unconditional.
+ */
+function devicePanelCss( $: cheerio.CheerioAPI, cssDevices: Map< string, Set< string | undefined > > ): string[] {
+	const sheets = [ ...cssDevices ].map( ( [ css, devices ] ) => {
+		const [ device ] = devices;
+		const scope = devices.size === 1 && device ? assembledDeviceGate( $, device ) : undefined;
+		const selectors = new Set< string >();
+		if ( scope ) projectStylesheet( () => parseCss( css ).walkRules( rule => { selectors.add( rule.selector ); } ), () => undefined );
+		return { css, device, scope, selectors };
+	} );
+	return sheets.map( ( { css, device, scope, selectors } ) => {
+		const restyled = scope && sheets.some( other => other.scope && other.device !== device && [ ...other.selectors ].some( selector => selectors.has( selector ) ) );
+		return restyled ? projectStylesheet( () => scopeCss( css, { scope } ), () => undefined ) ?? css : css;
+	} );
 }
 
 /**
@@ -678,7 +699,9 @@ export function wireCapturedDialogs(
 	if ( wired > 0 || $('[data-blocks-engine-capture-dialog-trigger]').length > 0 ) {
 		// Styles the source added only once a panel opened (for example utility
 		// classes compiled on demand) travel with the panel they style.
-		const panelCss = [ ...new Set( captured.map( ( state ) => state.dialog?.css ?? '' ).filter( Boolean ) ) ].join( '\n' );
+		const cssDevices = new Map< string, Set< string | undefined > >();
+		for ( const { dialog } of captured ) if ( dialog?.css ) cssDevices.set( dialog.css, ( cssDevices.get( dialog.css ) ?? new Set() ).add( dialog.device ) );
+		const panelCss = devicePanelCss( $, cssDevices ).join( '\n' );
 		if ( panelCss && $( 'style[data-blocks-engine-capture-dialog-css]' ).length === 0 ) {
 			$( 'head' ).append( `<style data-blocks-engine-capture-dialog-css="true">${ panelCss.replace( /<\/style/gi, '<\\/style' ) }</style>` );
 		}
