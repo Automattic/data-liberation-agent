@@ -796,7 +796,9 @@ export class CapturedResourceStore {
 			await this.captureDeferredImages();
 			await Promise.all( [ ...this.captures.values(), ...this.replayCaptures.values() ] );
 			mkdirSync( dirname( this.manifestPath ), { recursive: true } );
-			writeFileSync( this.manifestPath, `${ JSON.stringify( this.manifest, null, 2 ) }\n` );
+			// Response completion order is not part of the URL index on disk.
+			const resources = Object.fromEntries( Object.keys( this.manifest.resources ).sort().map( url => [ url, this.manifest.resources[ url ] ] ) );
+			writeFileSync( this.manifestPath, `${ JSON.stringify( { ...this.manifest, resources }, null, 2 ) }\n` );
 		} finally {
 			if ( this.replayDir ) rmSync( this.replayDir, { recursive: true, force: true } );
 		}

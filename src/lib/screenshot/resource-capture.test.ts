@@ -38,6 +38,40 @@ afterEach( () => {
 } );
 
 describe( 'CapturedResourceStore', () => {
+	it( 'writes identical manifest bytes for different response completion orders', async () => {
+		const origin = 'https://example.com/';
+		const capture = async ( completionOrder: number[] ) => {
+			const outputDir = mkdtempSync( join( tmpdir(), 'liberation-manifest-order-' ) );
+			dirs.push( outputDir );
+			const store = new CapturedResourceStore( outputDir, origin );
+			const responses = [
+				{ path: 'shared.css', type: 'stylesheet', contentType: 'text/css', text: 'p{}' },
+				{ path: 'shared.js', type: 'script', contentType: 'application/javascript', text: 'void 0;' },
+			].map( ( { path, type, contentType, text } ) => {
+				const page = new EventEmitter();
+				let complete!: ( body: Buffer ) => void;
+				const body = new Promise< Buffer >( resolve => { complete = resolve; } );
+				store.observe( page as never );
+				page.emit( 'response', {
+					url: () => origin + path, status: () => 200,
+					headers: () => ( { 'content-type': contentType } ), body: () => body,
+					request: () => ( { resourceType: () => type, method: () => 'GET', redirectedFrom: () => null } ),
+				} );
+				return async () => {
+					complete( Buffer.from( text ) );
+					await store.settle( page as never );
+				};
+			} );
+			for ( const index of completionOrder ) await responses[ index ]!();
+			await store.flush();
+			return readFileSync( join( outputDir, 'resources', 'manifest.json' ) );
+		};
+
+		const cssFirst = await capture( [ 0, 1 ] );
+		const jsFirst = await capture( [ 1, 0 ] );
+		expect( jsFirst ).toEqual( cssFirst );
+		expect( Object.keys( JSON.parse( cssFirst.toString( 'utf8' ) ).resources ) ).toEqual( [ `${ origin }shared.css`, `${ origin }shared.js` ] );
+	} );
 	it( 'keeps independently referenced srcset candidates, including references on later routes', async () => {
 		const outputDir = mkdtempSync( join( tmpdir(), 'liberation-srcset-explicit-' ) );
 		dirs.push( outputDir );
