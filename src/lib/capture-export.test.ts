@@ -568,6 +568,27 @@ describe( 'exportWebsiteCapture', () => {
 		expect( $( '.data-blocks-engine-capture-desktop-document a' ).first().attr( 'href' ) ).toBe( '/index.html#services' );
 	} );
 
+	it( 'ships a font only a captured popup uses', () => {
+		const capture = exportFixture( { directories: [ 'html', 'screenshots', 'resources' ] } );
+		const outputDir = capture.build();
+		const face = ( name: string ) => `@font-face{font-family:${ name };src:url("//fonts.example.net/${ name }.woff2") format("woff2")}`;
+		capture.file( join( 'resources', 'thin.woff2' ), 'wOF2 thin' );
+		capture.json( join( 'resources', 'manifest.json' ), { version: 1, failures: [], resources: { 'https://fonts.example.net/thin.woff2': { path: 'resources/thin.woff2', contentType: 'font/woff2' } } } );
+		capture.file( join( 'html', 'homepage.html' ), '<html><head></head><body><button id="join">Join</button></body></html>' );
+		const html = '<div role="dialog">Form</div>';
+		capture.manifest( { version: 1, entries: { 'https://example.com/': { html: 'html/homepage.html', interactions: {
+			schema: 'blocks-engine-capture/interaction-states/v2', sourceUrl: 'https://example.com/', viewport: { width: 1440, height: 900 }, capturedAt: '',
+			states: [ { status: 'captured', trigger: { id: 'join', selector: '#join', tag: 'button', label: 'Join', ariaHaspopup: 'dialog', dataBindings: {} },
+				dialog: { selector: '[role=dialog]', tag: 'div', ariaModal: true, html, htmlBytes: html.length, htmlTruncated: false, css: face( 'thin' ) + face( 'unused' ) } } ],
+		} } } } );
+		exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'default', summary: {}, failures: [] } );
+		const css = cheerio.load( readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' ) )( 'style[data-blocks-engine-capture-dialog-css]' ).text();
+		const [ font ] = /\/[^"')]*thin\.woff2/.exec( css ) ?? [];
+		expect( font && readFileSync( join( outputDir, 'website', font ), 'utf8' ) ).toBe( 'wOF2 thin' );
+		// A face the browser never fetched still ships no address.
+		expect( css ).not.toContain( 'example.net' );
+	} );
+
 	it( 'resolves cross-page legacy anchor aliases to the visible responsive target', async () => {
 		const capture = exportFixture();
 		const outputDir = capture.build();

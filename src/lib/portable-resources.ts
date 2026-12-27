@@ -18,6 +18,8 @@ import { dirname, join, resolve } from 'node:path';
 import * as cheerio from 'cheerio';
 import { isInlineUrl } from './self-contain.js';
 import type { CapturedResourceManifest } from './screenshot/resource-capture.js';
+import type { InteractionStatesReport } from './screenshot/interaction-capture.js';
+import { componentReplayStates } from './screenshot/component-states.js';
 import { fileHash, materializableInlineImage, pathWithin, portableResourcePath, portableAssetUrl, uniqueAssetPath, TRANSPARENT_IMAGE_DATA_URL } from './portable-assets.js';
 import type { RespellCapturedUrls } from './captured-url-spelling.js';
 import { DEFAULT_MAX_FILE_BYTES } from './export-file-limit.js';
@@ -77,7 +79,7 @@ export interface PortableResourceOptions {
 	/** Capture-owned images must never fall back to an unverified proxy response. */
 	imageUrls?: ReadonlySet<string>;
 	websiteDir: string;
-	entries: ReadonlyArray< { url: string; htmlPath: string } >;
+	entries: ReadonlyArray< { url: string; htmlPath: string; interactions?: InteractionStatesReport } >;
 	resourceManifest: CapturedResourceManifest;
 	mediaReplacements: ReadonlyMap< string, string >;
 	assetPathsByHash: ReadonlyMap< string, string >;
@@ -448,6 +450,12 @@ export function materializePortableResources( options: PortableResourceOptions )
 		// After dependency resolution, so the local paths are not read as captured dependencies.
 		html = rewriteInlineHtmlImages( html, url => localizeInlineImage( url, entry.url ) );
 		if ( html !== originalHtml ) writeFileSync( entry.htmlPath, html );
+	}
+	// A popup's styles can use files no page names, such as its own font.
+	for ( const { interactions, url } of retainedEntries ) {
+		const styles = new Set( [ ...interactions?.states ?? [], ...componentReplayStates( interactions?.components ) ].flatMap( state => state.dialog?.css ?? [] ) );
+		for ( const css of styles ) for ( const dependency of dependencyReferences( css, url, true ) )
+			if ( resourceManifest.resources[ dependency.url ] && ! mediaReplacements.has( dependency.reference ) && ! mediaReplacements.has( dependency.url ) ) copyResource( dependency, url );
 	}
 
 	return {
