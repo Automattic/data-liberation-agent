@@ -30,6 +30,39 @@ export async function withReadOnlyProbes< T >( page: Page, probe: () => Promise<
 }
 
 /**
+ * Drive the page without letting a link leave it. Only a navigation the page's
+ * own handlers leave uncancelled is stopped, so a link the page operates as a
+ * control still works; same-page fragments are not navigations. Returns whether
+ * a link would have left the page.
+ */
+export async function cancelUnhandledLinks( page: Page, drive: () => Promise< void > ): Promise< boolean > {
+	await page.evaluate( () => {
+		const global = globalThis as typeof globalThis & { __dlaLinkGuard?: { listener: EventListener; left: boolean } };
+		const guard = { left: false, listener: ( event: Event ) => {
+			const link = event.composedPath().find( ( node ): node is HTMLAnchorElement => node instanceof HTMLAnchorElement && node.hasAttribute( 'href' ) );
+			if ( event.defaultPrevented || ! link || link.href.split( '#' )[ 0 ] === location.href.split( '#' )[ 0 ] ) return;
+			event.preventDefault();
+			guard.left = true;
+		} };
+		window.addEventListener( 'click', guard.listener );
+		global.__dlaLinkGuard = guard;
+	} );
+	let left = false;
+	try { await drive(); }
+	finally {
+		// A navigation can have destroyed this document along with its guard.
+		left = await page.evaluate( () => {
+			const global = globalThis as typeof globalThis & { __dlaLinkGuard?: { listener: EventListener; left: boolean } };
+			const guard = global.__dlaLinkGuard;
+			if ( guard ) window.removeEventListener( 'click', guard.listener );
+			delete global.__dlaLinkGuard;
+			return guard?.left ?? true;
+		} ).catch( orElse( true ) );
+	}
+	return left;
+}
+
+/**
  * Keep the page on its route while post-baseline probes drive it. A probe can
  * trigger a navigation no click handler can cancel -- a script assigning
  * `location` after a swatch or card is activated -- and a committed navigation

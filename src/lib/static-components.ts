@@ -205,8 +205,8 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 				// Replay the observed content in its authored slot, even if it mounted lazily.
 				for (const { state, panel } of panels) {
 					if (state.id === component.initial) continue;
-					const sibling = region.siblings('[id]').filter((_i, node) => $(node).attr('id') === panel.attr('id'));
-					sibling.replaceWith(panel.attr('hidden', '').toString());
+					const existing = $('[id]').filter((_i, node) => $(node).attr('id') === panel.attr('id')).first();
+					existing.replaceWith(panel.attr('hidden', '').toString());
 				}
 			}
 			region.replaceWith(initial.toString());
@@ -280,6 +280,6 @@ document.addEventListener('keydown',function(event){
 		const selectors = [...tabPanels].map(id => `[id="${id.replace(/[\\"<\n\r\f]/g, char => `\\${char.charCodeAt(0).toString(16)} `)}"][hidden]`);
 		$('head').append(`<style data-blocks-engine-capture-component-visibility>${selectors.join(',')}{display:none!important}</style>`);
 	}
-	if (wired) $('head').append(`<script data-blocks-engine-capture-component-runtime>(function(){function ready(){document.querySelectorAll('[data-blocks-engine-capture-tabs]').forEach(function(root){var tabs=Array.from(root.querySelectorAll('[role="tab"]'));tabs.forEach(function(tab){tab.addEventListener('click',function(){tabs.forEach(function(other){var selected=other===tab;other.setAttribute('aria-selected',String(selected));other.tabIndex=selected?0:-1;var panel=document.getElementById(other.getAttribute('aria-controls'));if(panel)panel.hidden=!selected;});});});});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();</script>`);
+	if (wired) $('head').append(`<script data-blocks-engine-capture-component-runtime>(function(){function ready(){document.querySelectorAll('[data-blocks-engine-capture-tabs]').forEach(function(root){var tabs=Array.from(root.querySelectorAll('[role="tab"]'));tabs.forEach(function(tab){tab.addEventListener('click',function(event){var link=event.target.closest('a[href]');if(link&&link.getAttribute('href').charAt(0)!=='#')event.preventDefault();tabs.forEach(function(other){var selected=other===tab;other.setAttribute('aria-selected',String(selected));other.tabIndex=selected?0:-1;var panel=document.getElementById(other.getAttribute('aria-controls'));if(panel)panel.hidden=!selected;});});});});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();</script>`);
 	return wired || accordions || collections || disclosures.length || carousels.length ? $.html() : html;
 }

@@ -3,6 +3,7 @@ import type { Page } from 'playwright';
 import * as cheerio from 'cheerio';
 import type { CapturedDialogInteraction } from './interaction-capture.js';
 import { activateTrigger } from './interaction-capture.js';
+import { cancelUnhandledLinks } from './probe-guards.js';
 import { srcsetReferences } from '../srcset.js';
 import { settleDocument, withEvaluateTimeout } from './page-helpers.js';
 import { orElse } from '../failure-class.js';
@@ -539,26 +540,11 @@ export async function captureGalleries(page: Page, excludedRoots: string[] = [])
 			// baseline capture. Cancel only a link navigation the page itself leaves
 			// unhandled: a lightbox that preventDefaults its own link click still
 			// opens, and an unhandled album link cannot navigate the route.
-			await page.evaluate(() => {
-				const guard = (event: Event) => {
-					if (event.defaultPrevented) return;
-					if (event.composedPath().some(node => node instanceof Element && node.closest('a[href]'))) event.preventDefault();
-				};
-				window.addEventListener('click', guard);
-				(globalThis as typeof globalThis & { __dlaGalleryLinkGuard?: EventListener }).__dlaGalleryLinkGuard = guard;
-			});
 			try {
-				await activateTrigger(page, opener, async () => { before = await visibleGallerySurfaces(page); });
+				await cancelUnhandledLinks(page, () => activateTrigger(page, opener, async () => { before = await visibleGallerySurfaces(page); }));
 			} catch (error) {
 				state.error = String(error).slice(0, 500);
 				continue;
-			} finally {
-				// A navigation can have destroyed this document along with its guard.
-				await page.evaluate(() => {
-					const global = globalThis as typeof globalThis & { __dlaGalleryLinkGuard?: EventListener };
-					if (global.__dlaGalleryLinkGuard) window.removeEventListener('click', global.__dlaGalleryLinkGuard);
-					delete global.__dlaGalleryLinkGuard;
-				}).catch(orElse( undefined ));
 			}
 			let overlay: string | undefined;
 			for (let sample = 0; !overlay && sample < 30; sample++) {

@@ -3,6 +3,7 @@ import type { Page } from 'playwright';
 import { snapshotCarousels, exploreCarousel, type Slideshow } from './carousel-components.js';
 import { activateTrigger, captureControlledDisclosure, type CapturedDialogInteraction, type InteractionStatesReport } from './interaction-capture.js';
 import { disclosureControlCandidates, proveDisclosureControl, type DisclosureControl } from './disclosure-control.js';
+import { cancelUnhandledLinks } from './probe-guards.js';
 import { orElse } from '../failure-class.js';
 
 /** A route's stateful surfaces, not an inventory of individual trigger clicks. */
@@ -19,9 +20,9 @@ export interface CapturedComponent {
 	collection?: import('./collection-capture.js').CollectionEvidence;
 	kind: 'collection' | 'tabs' | 'disclosure' | 'dialog' | 'listbox' | 'carousel' | 'menu' | 'filter' | 'choice-group' | 'unsupported';
 	initial: string;
-	/** Tabs without `aria-controls`: initial region, either re-rendered or hidden on activation. */
+	/** Tabs whose panels declare no role: initial region, either re-rendered or hidden on activation. */
 	panel?: string;
-	/** The panes already exist and exchange the hidden attribute. */
+	/** Each pane is its own element, and activation exchanges which one shows. */
 	existingPanels?: boolean;
 	/** `boxTree` belongs to a state with no `evidence`, such as an initially open dialog. */
 	states: Array<{ id: string; html: string; evidence?: CapturedDialogInteraction; boxTree?: import('./panel-box-trees.js').PanelBoxTree }>;
@@ -139,6 +140,29 @@ const siblingPanel = ({ selector, panel, before, initial, state, index }: { sele
 	}
 	if (panel && before) return null;
 	return { panel: panel ?? path(region), html: asPanel(region, state), ...(previous.content.firstElementChild ? { initialHtml: asPanel(previous.content.firstElementChild, initial) } : {}) };
+};
+
+/**
+ * Page-side: the panel the selected tab controls, or null until one is classified.
+ * `aria-controls` alone does not make an element a panel: without the role, the
+ * activated tab must be selected and show it in place of every other tab's.
+ */
+const controlledPanel = ({ selector, initial, state }: { selector: string; initial: string; state: string }) => {
+	const root = document.querySelector(selector);
+	const selected = root?.querySelector('[role="tab"][aria-selected="true"]');
+	if (!root || !selected) return null;
+	if (!selected.hasAttribute('aria-controls')) return { unbound: true };
+	const controlled = (tab?: Element) => document.getElementById(tab?.getAttribute('aria-controls') ?? '');
+	const panel = controlled(selected);
+	if (!panel) return null;
+	if (panel.getAttribute('role') === 'tabpanel') return { html: panel.outerHTML.slice(0, 512 * 1024) };
+	const tabs = Array.from(root.querySelectorAll('[role="tab"]'));
+	const first = controlled(tabs[Number(initial.slice(4))]);
+	if (tabs[Number(state.slice(4))] !== selected || panel.contains(root) || !first) return null;
+	if (tabs.some(tab => window.__dlaPage.visible(controlled(tab)) !== (tab === selected))) return null;
+	const clone = panel.cloneNode(true) as Element;
+	clone.setAttribute('role', 'tabpanel');
+	return { html: clone.outerHTML.slice(0, 512 * 1024), panel: window.__dlaPage.selectorPath(first, { stop: document.body, prefix: 'body > ', id: 'unique-target' }) };
 };
 
 /** Record the open state and its transitions of a closed disclosure driven by `trigger`. */
@@ -288,20 +312,14 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 				const compareSiblings = component.existingPanels || (component.kind === 'tabs' && !component.panel && current === component.initial && !await page.locator(control.selector).getAttribute('aria-controls'));
 				const regions = compareSiblings ? await page.evaluate(siblingPanel, { ...probe, panel: undefined }) : null;
 				const unbound = regions && 'regions' in regions ? regions.regions : undefined;
-				await activateTrigger(page, control.selector);
+				const left = await cancelUnhandledLinks(page, () => activateTrigger(page, control.selector));
+				if (left && component.kind === 'tabs') { component.status = 'unsupported'; component.reason = 'activation navigates to another document'; break; }
 				await page.waitForTimeout(150);
-				if (component.kind === 'tabs') await page.waitForFunction(selector => {
-					const tab = document.querySelector(selector)?.querySelector('[role="tab"][aria-selected="true"]');
-					return tab && !tab.hasAttribute('aria-controls') || document.getElementById(tab?.getAttribute('aria-controls') ?? '')?.getAttribute('role') === 'tabpanel';
-				}, component.selector, { timeout: 2_000 }).catch(orElse( undefined ));
-				let observed = await page.evaluate(({ selector, kind, state }) => {
+				if (component.kind === 'tabs') await page.waitForFunction(controlledPanel, probe, { timeout: 2_000 }).catch(orElse( undefined ));
+				const controlled = component.kind === 'tabs' ? await page.evaluate(controlledPanel, probe) : null;
+				let observed = component.kind === 'tabs' ? controlled?.html ? { id: control.state, html: controlled.html } : null : await page.evaluate(({ selector, kind }) => {
 					const root = document.querySelector(selector);
 					if (!root) return null;
-					if (kind === 'tabs') {
-						const tab = root.querySelector('[role="tab"][aria-selected="true"]');
-						const panel = document.getElementById(tab?.getAttribute('aria-controls') ?? '');
-						return panel?.getAttribute('role') === 'tabpanel' ? { id: state, html: panel.outerHTML.slice(0, 512 * 1024) } : null;
-					}
 					if (kind === 'disclosure') {
 						const target = document.getElementById(root.getAttribute('aria-controls') ?? '');
 						return { id: root.hasAttribute('open') || root.getAttribute('aria-expanded') === 'true' ? 'open' : 'closed', html: (root.outerHTML + (target ? target.outerHTML : '')).slice(0, 512 * 1024) };
@@ -309,7 +327,17 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 					const slides = Array.from(root.querySelectorAll('[aria-roledescription="slide"]'));
 					const active = slides.findIndex(slide => !slide.hasAttribute('hidden') && getComputedStyle(slide).display !== 'none');
 					return active >= 0 ? { id: `slide-${active}`, html: root.outerHTML.slice(0, 512 * 1024) } : null;
-				}, { selector: component.selector, kind: component.kind, state: control.state });
+				}, { selector: component.selector, kind: component.kind });
+				if (controlled?.panel && !component.panel) {
+					component.panel = controlled.panel;
+					component.existingPanels = true;
+					component.states[0]!.html = await page.evaluate(html => {
+						const state = document.createElement('template');
+						state.innerHTML = html;
+						state.content.firstElementChild?.setAttribute('role', 'tabpanel');
+						return state.innerHTML;
+					}, component.states[0]!.html);
+				}
 				if (!observed && component.kind === 'tabs' && (component.panel || unbound)) {
 					const bound = await page.evaluate(siblingPanel, { ...probe, ...(unbound ? { before: unbound } : {}) });
 					if (bound?.panel && bound.html) {
