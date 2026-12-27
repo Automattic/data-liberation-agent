@@ -18,6 +18,7 @@ import {
 	type InteractionStatesReport,
 } from './screenshot/interaction-capture.js';
 import type { DiagnosticCode } from './diagnostics/codes.js';
+import { RESPONSIVE_DESKTOP_ONLY_CLASS, RESPONSIVE_MOBILE_ONLY_CLASS } from './viewport-correspondence.js';
 
 // Base summary styling must lose to every author rule on the summary or
 // details — e.g. a responsive `md:hidden` hamburger, or the `display:flex` a
@@ -372,7 +373,7 @@ export function wireCapturedDialogs(
 	let hasMenuDialog = false;
 	let listboxes = 0;
 	const reusedPanels = new Map< AnyNode, string >();
-	const choiceConfigs: Array< { transitions: Record< string, string > } > = [];
+	const choiceConfigs: Array< { transitions: Record< string, string >; scrollChildren?: number[] } > = [];
 	const choiceGroups = new Map< string, NonNullable< CapturedDialogInteraction[ 'choiceGroup' ] >[] >();
 	for ( const state of choiceStates ) {
 		const group = state.choiceGroup!;
@@ -386,20 +387,25 @@ export function wireCapturedDialogs(
 		const key = String( choiceConfigs.length );
 		const transitions: Record< string, string > = {};
 		for ( const group of groups ) transitions[ String( group.transition.selectedIndex ) ] = group.transition.html;
-		const roots = selectByCapturedSelector( $, descriptor.group.selector, descriptor.group.tag );
+		const choices = descriptor.choices;
+		const candidatesIn = ( root: AnyNode ) => $( root )
+			.find( choices[ 0 ]?.tag || '*' )
+			.filter( ( __, candidate ) => ( $( candidate ).attr( 'role' ) || '' ) === ( choices[ 0 ]?.role || '' ) )
+			.toArray();
+		const roots = selectViewportCopies( $, descriptor.group.selector, descriptor.group.tag, root => candidatesIn( root ).length === choices.length );
 		roots.each( ( _, element ) => {
-			const root = $( element );
-			root.attr( 'data-blocks-engine-capture-choice-group', key );
-			const choices = descriptor.choices;
-			const candidates = root
-				.find( choices[ 0 ]?.tag || '*' )
-				.filter( ( __, candidate ) => ( $( candidate ).attr( 'role' ) || '' ) === ( choices[ 0 ]?.role || '' ) )
-				.toArray();
-			candidates.slice( 0, choices.length ).forEach( ( candidate, index ) =>
+			$( element ).attr( 'data-blocks-engine-capture-choice-group', key );
+			candidatesIn( element ).slice( 0, choices.length ).forEach( ( candidate, index ) =>
 				$( candidate ).attr( 'data-blocks-engine-capture-choice-index', String( index ) )
 			);
 		} );
-		if ( roots.length > 0 && Object.keys( transitions ).length > 0 ) choiceConfigs.push( { transitions } );
+		if ( roots.length === 0 || Object.keys( transitions ).length === 0 ) continue;
+		const scroller = descriptor.scroller;
+		const scrollers = scroller
+			? selectViewportCopies( $, scroller.selector, scroller.tag, node => $( node ).children().length > Math.max( ...scroller.children ) )
+			: $( [] );
+		scrollers.attr( 'data-blocks-engine-capture-choice-scroller', key );
+		choiceConfigs.push( { transitions, ...( scroller && scrollers.length > 0 ? { scrollChildren: scroller.children } : {} ) } );
 	}
 	// Resolve every trigger against the same pre-mutation tree. Inserting a
 	// panel and its close button can shift positional selectors used by later
@@ -1216,6 +1222,24 @@ function findTriggers(
 	} ) : $( [] );
 	if ( byLabel.length ) return byLabel;
 	return byId.length ? labelled( byId ) : labelled( bySelector );
+}
+
+/**
+ * Every viewport's copy of a captured element. When the viewports' subtrees
+ * did not pair, the export holds a phone-only copy that retains its capture
+ * address and a desktop-only copy that still sits at it.
+ */
+function selectViewportCopies(
+	$: cheerio.CheerioAPI,
+	selector: string,
+	tag: string | undefined,
+	matches: ( node: AnyNode ) => boolean
+) {
+	const selected = selectByCapturedSelector( $, selector, tag );
+	if ( ! selected.closest( `.${ RESPONSIVE_MOBILE_ONLY_CLASS }` ).length ) return selected;
+	const desktop = $( selector ).filter( ( _, node ) =>
+		( ! tag || ( node as Element ).tagName === tag ) && $( node ).closest( `.${ RESPONSIVE_DESKTOP_ONLY_CLASS }` ).length > 0 && matches( node ) );
+	return selected.add( desktop );
 }
 
 function selectByCapturedSelector(

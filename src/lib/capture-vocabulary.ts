@@ -44,7 +44,7 @@ export const CAPTURE_EVIDENCE_NAMES = {
 	},
 	uploads: { upload: 'a' },
 	listboxAndChoices: {
-		'listbox-trigger': 'a', 'listbox-panel': 'a', 'listbox-runtime': 'a', 'choice-group': 'a', 'choice-index': 'a', 'choice-runtime': 'a',
+		'listbox-trigger': 'a', 'listbox-panel': 'a', 'listbox-runtime': 'a', 'choice-group': 'a', 'choice-scroller': 'a', 'choice-index': 'a', 'choice-runtime': 'a',
 	},
 	documents: {
 		'document-scope': 'a', 'device-document': 'a', 'device-style': 'a', 'device-body': 'a', 'device-selection': 'a',
