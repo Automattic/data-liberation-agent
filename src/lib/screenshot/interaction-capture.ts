@@ -402,6 +402,8 @@ export interface CapturedDialogInteraction {
 		 * serialized styles predate the panel, so without these it renders unstyled.
 		 */
 		css?: string;
+		/** The profile this was captured on: a site can style one popup differently per device. */
+		device?: string;
 		/**
 		 * Rules the page already held before the panel opened that style the open
 		 * panel. They are not part of `css` - they are already in this page's

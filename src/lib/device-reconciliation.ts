@@ -185,6 +185,13 @@ export function deviceGate( key: string, defaultDocument: string ): string {
 	return `html[data-blocks-engine-capture-selected-document="${ key }"]${ key === defaultDocument ? ',html:not([data-blocks-engine-capture-selected-document])' : '' }`;
 }
 
+/** The gate of one device in a page assembled from device documents, if it is one. */
+export function assembledDeviceGate( $: cheerio.CheerioAPI, key: string ): string | undefined {
+	const css = $( 'style[data-blocks-engine-capture-device-visibility]' ).text();
+	if ( ! css.includes( `html[data-blocks-engine-capture-selected-document="${ key }"]` ) ) return undefined;
+	return deviceGate( key, /html:not\([^)]*\) \[data-blocks-engine-capture-device-document="([^"]+)"\]/.exec( css )?.[ 1 ] ?? '' );
+}
+
 export function deviceIslandCss( keys: string[], defaultDocument: string ): string {
 	return keys.map( key => deviceGate( key, defaultDocument ).split( ',' ).map( gate =>
 		`${ gate } [${ ONLY }]:not([${ ONLY }="${ key }"]),${ gate } [${ HIDE }~="${ key }"]{display:none!important}`
