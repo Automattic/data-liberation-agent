@@ -315,6 +315,27 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'portable source-o
 			}
 		}
 	} );
+	it( 'states each learned width condition once and leaves no empty conditions behind', async ({ newPage }) => {
+		const boxes = Array.from( { length: 20 }, ( _, index ) => `[data-blocks-engine-capture-fluid-segment="desktop-${ index }"]` );
+		const rule = ( box: string, declaration: string ) => `:is(#data-blocks-engine-capture-fluid-specificity, ${ box }) { ${ declaration } !important; }`;
+		const learned = boxes.map( box => [ [ '(max-width:799px)', 40 ], [ '(min-width:800px)', 60 ] ].map( ( [ media, size ] ) =>
+			`@media ${ media } {\n${ rule( box, `width: ${ size }px` ) }\n}\n@media ${ media } {\n${ rule( box, `height: ${ Number( size ) / 2 }px` ) }\n}` ).join( '\n' ) ).join( '\n' );
+		const source = fixture( 'desktop' ).replace( '</head>', `<style data-blocks-engine-capture-fluid-rules>${ learned }</style><style>@media (min-width:1px){.box{color:red}}@layer base{}</style></head>` )
+			.replace( '</main>', `${ boxes.map( box => `<div class="box" ${ box.slice( 1, -1 ) }></div>` ).join( '' ) }</main>` );
+		const { html } = assembleDeviceDocuments( { desktop: source }, { ...selection, documents: [ 'desktop' ], rules: [] } );
+		const $ = cheerio.load( html );
+		const css = $( 'style[data-blocks-engine-capture-fluid-rules]' ).text();
+		expect( css.match( /@media/g ) ).toHaveLength( 2 );
+		expect( $( 'style' ).text() ).not.toMatch( /@media[^{]*\{\s*\}/ );
+		expect( $( 'style' ).text() ).toContain( '@layer base' );
+		const page = await newPage( {} );
+		await page.setContent( html.replaceAll( 'media="not all"', '' ) );
+		for ( const [ viewport, size ] of [ [ 700, [ 40, 20 ] ], [ 900, [ 60, 30 ] ] ] as const ) {
+			await page.setViewportSize( { width: viewport, height: 600 } );
+			expect( await page.locator( '.box' ).evaluateAll( nodes => nodes.map( node => [ node.getBoundingClientRect().width, node.getBoundingClientRect().height ] ) ) ).toEqual( boxes.map( () => size ) );
+		}
+	} );
+
 	it( 'preserves class-only body box styling on the real selected body', async ({ newPage }) => {
 		const decorate = ( html: string, key: string ) => {
 			const $ = cheerio.load( html );
