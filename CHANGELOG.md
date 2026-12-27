@@ -15,6 +15,14 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.60.15] - 2026-12-27
+
+### Fixed
+- keep every panel of tabs that are links
+- ship fonts only a popup uses
+- keep popup styles the browser cannot read back
+- release focus a script set before measuring
+
 ## [0.60.14] - 2026-12-27
 
 ### Fixed
