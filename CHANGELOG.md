@@ -15,6 +15,13 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.60.17] - 2026-12-27
+
+### Fixed
+- mount the comments widget before a post is captured
+- clear script focus again before the reference is frozen
+- state each learned width condition once per page
+
 ## [0.60.16] - 2026-12-27
 
 ### Fixed
