@@ -291,6 +291,26 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'portable source-o
 			expect( ( await page.locator( '#signup' ).boundingBox() )?.width, userAgent ).toBe( 280 );
 			await page.close();
 		}
+
+		// The one shared form keeps each device's own placement of its fields.
+		const field = ( id: string, area: string ) => `<div style="grid-area:${ area }"><label for="${ id }">${ id }</label><input id="${ id }" name="${ id }" style="display:block;width:100%;box-sizing:border-box"></div>`;
+		const row = ( cells: string ) => `<div style="display:grid;grid-template-columns:repeat(12,minmax(0,1fr))">${ cells }</div>`;
+		const form = ( rows: string ) => `<div id="signup" style="width:240px"><form id="order"><div>${ rows }</div></form></div>`;
+		const formPopup = ( device: string, html: string ) => {
+			const state = popup( device, '' );
+			return { ...state, dialog: { ...state.dialog, html, htmlBytes: html.length } };
+		};
+		const wide = form( row( field( 'first', '1 / 1 / span 1 / span 6' ) + field( 'last', '1 / 7 / span 1 / span 6' ) ) );
+		const narrow = form( row( field( 'first', '1 / 1 / span 1 / span 12' ) ) + row( field( 'last', '1 / 1 / span 1 / span 12' ) ) );
+		// A phone form with a control of its own cannot share one: the panel stays as captured.
+		const longer = form( row( field( 'first', '1 / 1 / span 1 / span 12' ) ) + row( field( 'last', '1 / 1 / span 1 / span 12' ) ) + row( field( 'phone', '1 / 1 / span 1 / span 12' ) ) );
+		for ( const [ userAgent, phone, width ] of [ [ 'NeutralDesktop', narrow, 120 ], [ 'Neutral iPhone', narrow, 240 ], [ 'Neutral iPhone', longer, 120 ] ] as const ) {
+			const page = await newPage( { userAgent, viewport: { width: 1024, height: 900 } } );
+			await page.setContent( wireCapturedDialogs( installDeviceSelection( assembly.html, assembly ), [ formPopup( 'desktop', wide ), formPopup( 'mobile', phone ) ] ) );
+			await page.locator( '#join' ).click();
+			expect( await page.locator( 'input' ).evaluateAll( nodes => nodes.map( node => [ ( node as HTMLInputElement ).name, node.getBoundingClientRect().width ] ) ), userAgent ).toEqual( [ [ 'first', width ], [ 'last', width ] ] );
+			await page.close();
+		}
 	} );
 
 	it( 'activates shared and device-only styles once for each selected identity', async ({ newPage }) => {
