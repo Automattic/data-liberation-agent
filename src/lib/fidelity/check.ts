@@ -500,6 +500,7 @@ export async function observePage(
 			widestImage: measured.widestImage,
 			layoutWidestImage: decisions.layoutWidestImage,
 			images: observedImages( measured.images ),
+			socialIcons: decisions.socialIcons,
 			backgrounds: measured.backgrounds,
 			typography: measured.typography,
 			animations: measured.animations,
