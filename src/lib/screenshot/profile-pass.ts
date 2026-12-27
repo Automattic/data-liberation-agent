@@ -89,6 +89,7 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 		removeSelectors: args.removeSelectors,
 		prepareCapture: args.prepareCapture,
 		reloadUnwatchedEntrances: args.reloadUnwatchedEntrances,
+		reloadUnfinishedWidgets: args.reloadUnfinishedWidgets,
 	} );
 	if ( ! sourceLoad ) return;
 	const { navigationUrl, releaseBaselineNavigation } = sourceLoad;

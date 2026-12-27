@@ -1,6 +1,6 @@
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
-import { mountWixComments } from './comments-mount.js';
+import { mountWixComments, wixBlogStatsLoaded } from './comments-mount.js';
 
 // The runtime swaps the slot when it is on screen: placeholder, empty provider, widget.
 const post = ( slot: string ) => `<main><div style="height:4000px"></div><div id="slot">${ slot }</div></main>`;
@@ -25,4 +25,12 @@ it( 'stops at the bound when the widget never mounts', async ( { newPage } ) => 
 	const started = Date.now();
 	expect( await mountWixComments( page, 300 ) ).toBe( 'pending' );
 	expect( Date.now() - started ).toBeLessThan( 3_000 );
+} );
+
+it( 'waits for the reactions a post shows a grey bar for', async ( { newPage } ) => {
+	const page = await newPage();
+	await page.setContent( '<div data-hook="skeleton-loader">&nbsp;</div><script>setTimeout(()=>document.querySelector("[data-hook]").remove(),200)</script>' );
+	expect( await wixBlogStatsLoaded( page ) ).toBe( true );
+	await page.setContent( '<div data-hook="skeleton-loader">&nbsp;</div>' );
+	expect( await wixBlogStatsLoaded( page, 200 ) ).toBe( false );
 } );

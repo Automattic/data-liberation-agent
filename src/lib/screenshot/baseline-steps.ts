@@ -80,6 +80,8 @@ export interface CapturePerViewportArgs {
 	refuseSignInGate?: boolean;
 	/** Decides whether a load that never played its entrances is worth another one. */
 	reloadUnwatchedEntrances?: () => boolean;
+	/** Decides whether a load that left a platform widget unfinished is worth another one. */
+	reloadUnfinishedWidgets?: () => boolean;
 	rootClassEvidence: RootClassEvidence;
 	/** The route moment shared by every profile's serialization (#2007). */
 	routeMotion?: RouteMotionEvidence;

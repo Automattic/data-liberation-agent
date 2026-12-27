@@ -9,6 +9,19 @@ const COMMENTS_MOUNT_TIMEOUT_MS = 12_000;
 /** How long the mounted widget must stay unchanged to count as rendered. */
 const COMMENTS_QUIET_MS = 500;
 
+/** Bound for {@link wixBlogStatsLoaded}. */
+const BLOG_STATS_TIMEOUT_MS = 5_000;
+
+/** Wait for the like counts and buttons that Wix Blog shows a grey bar for until they load. */
+export async function wixBlogStatsLoaded( page: Page, timeoutMs = BLOG_STATS_TIMEOUT_MS ): Promise< boolean > {
+	return page.evaluate( async ( timeoutMs ) => {
+		const end = performance.now() + timeoutMs;
+		const loading = () => document.querySelector( '[data-hook="skeleton-loader"]' ) !== null;
+		while ( loading() && performance.now() < end ) await new Promise( ( resolve ) => setTimeout( resolve, 50 ) );
+		return ! loading();
+	}, timeoutMs );
+}
+
 /**
  * Show the comments slot to Wix's runtime and wait for the widget.
  *

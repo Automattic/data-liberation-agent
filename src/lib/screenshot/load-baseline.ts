@@ -28,6 +28,8 @@ import { stylesheetLoadFailure } from './stylesheet-load.js';
 /** Failure reason for a route whose page gave no answer while it settled. */
 export const PAGE_STALLED_FAILURE = 'page stopped responding while settling';
 
+/** Failure reason for a load on which a widget the platform renders itself stayed a placeholder. */
+export const WIDGET_UNFINISHED_FAILURE = 'a platform widget did not finish loading';
 /** Failure reason for a load on which the script that plays the page's entrances never ran. */
 export const ENTRANCES_UNWATCHED_FAILURE = 'entrance animations are held but nothing on the page plays them';
 
@@ -77,6 +79,8 @@ interface SourceLoadInput {
 	prepareCapture?: ( page: Page, ctx: LiberationContext ) => Promise<void>;
 	/** Called when this load never played its entrances; true asks for another load. */
 	reloadUnwatchedEntrances?: () => boolean;
+	/** Called when the adapter reported a widget this load never finished; true asks for another load. */
+	reloadUnfinishedWidgets?: () => boolean;
 }
 
 /** Load and prepare the source document before baseline observation. */
@@ -439,10 +443,11 @@ async function loadSource( args: SourceLoadInput, onConsentResize?: () => void )
 
 	// Seam 1: deterministic adapter-declared removals on the settled page, so they
 	// pollute neither screenshot, carried HTML, mobile carry, nor SectionSpec.
+	const unfinished = new Set<string>();
 	await applyCaptureRemovals( page, {
 		removeSelectors: args.removeSelectors,
 		prepare: args.prepareCapture,
-		ctx: { url, viewport: viewport.id, serverHtml },
+		ctx: { url, viewport: viewport.id, serverHtml, unfinished: widget => { unfinished.add( widget ); } },
 	} );
 
 	// Navigation and lazy-load readiness may have spent their bounds while a
@@ -458,6 +463,16 @@ async function loadSource( args: SourceLoadInput, onConsentResize?: () => void )
 		fail( 'content', stylesheetFailure );
 		await releaseBaselineNavigation();
 		return undefined;
+	}
+
+	if ( unfinished.size && args.reloadUnfinishedWidgets ) {
+		const reason = `${ WIDGET_UNFINISHED_FAILURE }: ${ [ ...unfinished ].join( ', ' ) }`;
+		if ( args.reloadUnfinishedWidgets() ) {
+			fail( 'content', reason );
+			await releaseBaselineNavigation();
+			return undefined;
+		}
+		args.diagnostics?.push( { code: 'platform_widget_unfinished', reason: `${ url } (${ viewport.id }): ${ reason }` } );
 	}
 
 	// A page can settle and hydrate without the script that plays its entrances

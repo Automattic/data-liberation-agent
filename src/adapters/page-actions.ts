@@ -176,4 +176,10 @@ export interface LiberationContext {
    * document before reusing it and derives whatever it cannot confirm.
    */
   preparation?: unknown;
+  /**
+   * `prepare` calls this when a widget the platform renders itself did not
+   * finish loading within its wait. The caller loads the page once more before
+   * it accepts the unfinished widget as what the source shows.
+   */
+  unfinished?: ( widget: string ) => void;
 }

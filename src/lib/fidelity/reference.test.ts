@@ -504,6 +504,44 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 120_000 );
 
+	for ( const { name, finishes, loads, unfinished } of [
+		{ name: 'loads the page again when a platform widget did not finish', finishes: ( load: number ) => load > 1, loads: 2, unfinished: 0 },
+		{ name: 'accepts a platform widget a second load did not finish either', finishes: () => false, loads: 2, unfinished: 1 },
+	] ) it( name, async ( { serve, newPage } ) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-unfinished-' ) );
+		let observing = false;
+		let scripts = 0;
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url !== '/widget.js' ) {
+				response.writeHead( 200, { 'content-type': 'text/html' } );
+				response.end( '<!doctype html><h1>Reference content</h1><p id="widget" data-loading>&nbsp;</p><script src="/widget.js"></script>' );
+				return;
+			}
+			response.writeHead( 200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' } );
+			response.end( ! observing || finishes( ++scripts ) ? `document.getElementById( 'widget' ).outerHTML = '<p id="widget">Widget content</p>'` : '' );
+		} );
+		try {
+			const url = `${ origin }/`;
+			const page = await newPage();
+			await page.goto( url );
+			observing = true;
+			const collector = createReferenceCollector( directory, url, [ url ], { trustedOrigins: [ origin ], prepareCapture: async ( prepared, ctx ) => {
+				if ( await prepared.locator( '#widget[data-loading]' ).count() ) ctx.unfinished?.( 'Example widget' );
+			} } );
+			await collector.observe( page, url, 'desktop', [], { isMobile: false, hasTouch: false },
+				{ id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] }, undefined, 90_000 );
+			const receipt = join( directory, 'receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const [ entry ] = ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries;
+			expect( scripts ).toBe( loads );
+			expect( ( entry.readiness.diagnostics ?? [] ).filter( line => line.includes( 'source widget still loading' ) ) ).toHaveLength( unfinished );
+			expect( entry.readiness ).toMatchObject( { ready: true, reasons: [] } );
+		} finally {
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 120_000 );
+
 	// The source's own script plays the card's held entrance. A load on which that script fails
 	// leaves the card at its first frame, with nothing to say when it should play.
 	const entranceRuntime = `new IntersectionObserver( ( entries, observer ) => entries.forEach( ( { isIntersecting, target } ) => {
