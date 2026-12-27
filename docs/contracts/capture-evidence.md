@@ -99,7 +99,10 @@ replay continues to use the full route evidence, not the shared table.
 Each route's `components` array groups a surface's `initial` state, bounded observed
 `states` (id and HTML), and `transitions` (from/to state ids and a click trigger
 selector). Tabs, disclosures, dialogs, listboxes, carousels and menus are classified
-from semantic roles and ownership. Unclassified surfaces have `status: unsupported`
+from semantic roles and ownership. A tab's `aria-controls` target without
+`role="tabpanel"` is a panel once activating the tab selects it and shows that target in
+place of the others; its states then carry the role. A tab whose link leaves the page is
+`unsupported`. Unclassified surfaces have `status: unsupported`
 and are not materialized as hidden panels. Partial exploration is evidence, not a
 claim of complete coverage. A menu, dialog or listbox whose trigger was activated but
 opened nothing has `status: partial` and a `reason`, and `component_partial_count`
