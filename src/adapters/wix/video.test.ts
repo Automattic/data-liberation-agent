@@ -105,6 +105,13 @@ describe( 'selectWixVideoRendition', () => {
 	it( 'keeps a rendition whose size is unknown eligible', () => {
 		expect( selectWixVideoRendition( renditions, 1448, new Map() )?.width ).toBe( 1920 );
 	} );
+
+	it( 'does not take an unread rendition above one that is already too large', () => {
+		const [ small, medium, ...larger ] = renditions;
+		const read = new Map( [ [ small!.url, 4 * MB ], [ medium!.url, 6 * MB ] ] );
+		expect( larger.length ).toBeGreaterThan( 0 );
+		expect( selectWixVideoRendition( renditions, medium!.width, read ) ).toBe( small );
+	} );
 } );
 
 describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix video player at serialization', () => {
@@ -226,10 +233,13 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix video player 
 describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix background video at serialization', () => {
 	let server: Server;
 	let origin: string;
+	let dropped = 0;
 
 	beforeAll( async () => {
 		server = createServer( ( request, response ) => {
 			const path = new URL( request.url ?? '/', 'http://localhost' ).pathname;
+			// The first size request for the largest file gets no answer.
+			if ( path === '/video/clip/1080p/mp4/file.mp4' && request.method === 'HEAD' && dropped++ === 0 ) { request.socket.destroy(); return; }
 			if ( path in BYTES ) {
 				response.writeHead( 200, { 'content-type': 'video/mp4', 'content-length': String( BYTES[ path ] ) } );
 				response.end();
@@ -285,6 +295,7 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix background vi
 			) );
 			// 1440px wants 1080p, which a portable website cannot carry.
 			expect( attributes.src ).toBe( `${ origin }/video/clip/720p/mp4/file.mp4` );
+			expect( dropped ).toBe( 2 );
 			// Background semantics are untouched: no controls appear.
 			expect( attributes ).toMatchObject( { muted: '', loop: '', autoplay: '', playsinline: '' } );
 			expect( attributes ).not.toHaveProperty( 'controls' );
