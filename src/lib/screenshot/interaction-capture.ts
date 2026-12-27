@@ -15,7 +15,7 @@
  * A landmark constrains the launcher, not the controlled menu's placement.
  */
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
-import type { FileChooser, Page, Request } from 'playwright';
+import type { FileChooser, Page, Request, Response } from 'playwright';
 import { randomUUID } from 'node:crypto';
 import { PORTABLE_WIDGET_OWNERSHIP_SOURCE } from './portable-widget-ownership.js';
 import type { CapturedGallery } from './gallery-capture.js';
@@ -1597,7 +1597,14 @@ function watchActivationLoads( page: Page ): { arm(): void; loading( data: boole
 	const ended = ( request: Request ) => {
 		for ( const loads of [ code, data ] ) if ( loads.pending.delete( request ) ) loads.settledAt = Date.now();
 	};
+	// A script that never reads its response's body leaves the request without
+	// a finished event, so an answered fetch lands on its own shortly after.
+	const answered = ( response: Response ) => {
+		const request = response.request();
+		if ( [ 'fetch', 'xhr' ].includes( request.resourceType() ) ) setTimeout( () => ended( request ), LOAD_SETTLE_MS );
+	};
 	page.on( 'request', started );
+	page.on( 'response', answered );
 	page.on( 'requestfinished', ended );
 	page.on( 'requestfailed', ended );
 	return {
@@ -1607,6 +1614,7 @@ function watchActivationLoads( page: Page ): { arm(): void; loading( data: boole
 		loading: withData => ( withData ? [ code, data ] : [ code ] ).some( loads => loads.pending.size > 0 || Date.now() - loads.settledAt < LOAD_SETTLE_MS ),
 		dispose: () => {
 			page.off( 'request', started );
+			page.off( 'response', answered );
 			page.off( 'requestfinished', ended );
 			page.off( 'requestfailed', ended );
 		},

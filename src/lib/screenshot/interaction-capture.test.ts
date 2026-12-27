@@ -1575,7 +1575,7 @@ describe( 'lazily loaded panels', () => {
 // and the fourth declares the popup but is bound to nothing.
 it.skipIf( skipBrowserTests )( 'records a popup whose handler or form arrives late, and reports one it could not record whole', async ( { newPage, serve } ) => {
 	const { origin } = await serve( ( request, response ) => {
-		const send = ( type: string, body: string, delay: number ) => setTimeout( () => { response.setHeader( 'content-type', type ); response.end( body ); }, delay );
+		const send = ( type: string, body: string, delay: number ) => setTimeout( () => { response.setHeader( 'content-type', type ); response.setHeader( 'cache-control', 'no-store' ); response.end( body ); }, delay );
 		if ( request.url === '/definition.json' ) return void send( 'application/json', '{}', 2_600 );
 		if ( request.url === '/fields.js' ) return void send( 'text/javascript', 'document.querySelector("#popup form").prepend("Which workshop would you like?")', 900 );
 		if ( request.url === '/stalled.js' ) return;
