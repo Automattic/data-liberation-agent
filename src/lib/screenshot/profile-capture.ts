@@ -2,8 +2,9 @@
  * Profile phase: capture one route profile in its own browser context.
  *
  *   attempt: open context → profile pass (profile-pass.ts) → record profile → settle and close context
- *   retry:   a crashed renderer, client error shell, stalled page, failed
- *            stylesheet, empty linked render or document lost to an evaluate timeout gets one fresh context (after a browser relaunch when
+ *   retry:   a crashed renderer, client error shell, stalled page, page that
+ *            never played its entrances, failed stylesheet, empty linked render or phone document lost to an
+ *            evaluate timeout gets one fresh context (after a browser relaunch when
  *            the browser itself disconnected)
  */
 import { rmSync } from 'node:fs';
@@ -18,7 +19,7 @@ import { isSourceCaptureUrl } from './absent-document.js';
 import { CLIENT_ERROR_SHELL_FAILURE, type CapturePerViewportArgs } from './baseline-steps.js';
 import { isRouteDrift } from './document-integrity.js';
 import { sendLog } from './capture-log.js';
-import { PAGE_STALLED_FAILURE } from './load-baseline.js';
+import { ENTRANCES_UNWATCHED_FAILURE, PAGE_STALLED_FAILURE } from './load-baseline.js';
 import { renditionWidths, replayBrowserIdentity } from './capture-profiles.js';
 import type { CaptureRun } from './capture-run.js';
 import { desktopDocumentFrom, servedWidthRange } from './device-mode.js';
@@ -288,6 +289,11 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 			? { loadGeometry: { rules: routeDevice?.loadGeometry?.rules, checked: ! routeDevice?.inheritedFrom, covering: evidence.loadGeometry, from: desktopDocumentFrom( routeDevice ?? run.site.deviceMode ?? { mode: 'dual' }, phoneProfile?.width ) } }
 			: {} ),
 		prepareCapture: pageConfig.prepareCapture,
+		reloadUnwatchedEntrances: () => {
+			if ( ! attempt.retry ) return evidence.heldEntrances.confirmed < HELD_ENTRANCE_CONFIRMATIONS;
+			evidence.heldEntrances.confirmed++;
+			return false;
+		},
 		sharedChrome: run.site.sharedChrome.for( viewport ),
 		consentViewports: run.profiles.viewports,
 		...( routeDevice?.mode === 'reflow-only' && viewport.id === 'desktop' && phoneProfile
@@ -392,7 +398,9 @@ function discardProfileArtifacts( state: ProfileState, slug: string ): void {
 
 const EMPTY_RENDER_FAILURE = 'rendered document is empty';
 /** Failures a second load can clear. A busy machine or a slow widget can stall one page for a few seconds. */
-const RETRIED_FAILURES = [ EMPTY_RENDER_FAILURE, STYLESHEET_LOAD_FAILURE, CLIENT_ERROR_SHELL_FAILURE, PAGE_STALLED_FAILURE ];
+const RETRIED_FAILURES = [ EMPTY_RENDER_FAILURE, STYLESHEET_LOAD_FAILURE, CLIENT_ERROR_SHELL_FAILURE, PAGE_STALLED_FAILURE, ENTRANCES_UNWATCHED_FAILURE ];
+/** Second loads that change nothing before a run accepts that its source holds animations paused. */
+const HELD_ENTRANCE_CONFIRMATIONS = 2;
 
 /** Whether the failed attempt gets one fresh context; relaunches a disconnected browser first. */
 async function retryProfile( run: CaptureRun, route: RouteCapture, state: ProfileState, attempt: ProfileAttempt ): Promise< boolean > {
@@ -400,8 +408,8 @@ async function retryProfile( run: CaptureRun, route: RouteCapture, state: Profil
 	if ( ! failed || attempt.retry || attempt.errorGuard?.stopped() ) return false;
 	if ( ! attempt.browser.isConnected() ) return run.browser.replaceCrashed( attempt.browser );
 	const failures = attemptFailures( state, attempt );
-	const { html, mobileHtml } = state.profileEntry;
-	const lostDocument = ( state.plan.captureHtml || state.plan.captureMobileHtml ) && ! html && ! mobileHtml;
+	// A lost main document fails the route, and route-pool.ts captures that again.
+	const lostDocument = state.plan.captureMobileHtml && ! state.profileEntry.mobileHtml;
 	const reason = attempt.rendererCrashed ? 'renderer crashed'
 		: RETRIED_FAILURES.find( prefix => failures.some( failure => failure.error.startsWith( prefix ) ) ) ??
 			( lostDocument ? failures.find( namesEvaluateTimeout )?.error : undefined );

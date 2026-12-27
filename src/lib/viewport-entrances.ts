@@ -58,6 +58,7 @@ export function observeViewportEntrances(): void {
 		losses: Array<{ id: string; reason: string }>;
 		startupContexts?: Record<string, EntranceState['startupContexts']>;
 		motion: ScriptMotion;
+		unwatched: string[];
 	} };
 	if ( scope.__dlaEntrances || ! window.IntersectionObserver ) return;
 	const native = window.IntersectionObserver;
@@ -497,6 +498,19 @@ export function observeViewportEntrances(): void {
 			}
 			return true;
 		},
+		// Entrances held paused at their first frame while no observer was ever
+		// attached to one: the script that plays them has not run on this load.
+		get unwatched() {
+			if ( withdrawn.size || Array.from( targets.values() ).some( target => target.cssCandidate || target.cssStarted ) ) return [];
+			const held = new Set<Element>();
+			for ( const animation of document.getAnimations() ) {
+				const effect = animation.effect;
+				if ( ! ( animation instanceof CSSAnimation && effect instanceof KeyframeEffect ) || effect.pseudoElement || ! effect.target ) continue;
+				if ( animation.timeline !== document.timeline || animation.playState !== 'paused' || animation.currentTime !== 0 || effect.getComputedTiming().iterations === Infinity ) continue;
+				if ( effect.target.isConnected && effect.target.getClientRects().length ) held.add( effect.target );
+			}
+			return Array.from( held, element => element.id ? `#${ element.id }` : element.localName );
+		},
 		awaitsCssEntry( element ) {
 			const target = targets.get( element );
 			return !! target?.cssCandidate && ! target.cssStarted;
@@ -579,6 +593,29 @@ export async function visitPendingCssEntrances( page: Page, recordReplayLoss = f
 		const observer = ( window as typeof window & { __dlaEntrances?: { visitPendingCss( ms: number, report: boolean ): Promise<boolean> } } ).__dlaEntrances;
 		return observer?.visitPendingCss( budget, recordReplayLoss ) ?? false;
 	}, { budget: recordReplayLoss ? CSS_ENTRANCE_REPLAY_BUDGET_MS : CSS_ENTRANCE_VISIT_BUDGET_MS, recordReplayLoss } ), recordReplayLoss ? CSS_ENTRANCE_REPLAY_BUDGET_MS + 2_000 : CSS_ENTRANCE_VISIT_TIMEOUT_MS );
+}
+
+/** How long a source gets to attach the observer its paused entrances wait for. */
+const ENTRANCE_WATCH_TIMEOUT_MS = 5_000;
+
+/** Whether an observed page has played no CSS entrance; false when the page was not observed. */
+export async function playsNoCssEntrance( page: Page, evaluateTimeoutMs = 5_000 ): Promise<boolean> {
+	return withEvaluateTimeout( page.evaluate( () =>
+		( window as typeof window & { __dlaEntrances?: { startup: unknown[] } } ).__dlaEntrances?.startup.length === 0 ), evaluateTimeoutMs );
+}
+
+/** The paused entrances nothing watches once a bounded wait ends; empty when the source plays its own, or has none. */
+export async function unwatchedCssEntrances( page: Page, evaluateTimeoutMs = 5_000 ): Promise<string[]> {
+	return withEvaluateTimeout( page.evaluate( async timeoutMs => {
+		const read = () => ( window as typeof window & { __dlaEntrances?: { unwatched: string[] } } ).__dlaEntrances?.unwatched ?? [];
+		const deadline = performance.now() + timeoutMs;
+		let unwatched = read();
+		while ( unwatched.length && performance.now() < deadline ) {
+			await new Promise( resolve => setTimeout( resolve, 100 ) );
+			unwatched = read();
+		}
+		return unwatched;
+	}, ENTRANCE_WATCH_TIMEOUT_MS ), ENTRANCE_WATCH_TIMEOUT_MS + evaluateTimeoutMs );
 }
 
 export async function stampViewportEntrances( page: Page, evaluateTimeoutMs = 5_000 ): Promise<void> {

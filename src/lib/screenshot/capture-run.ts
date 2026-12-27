@@ -93,6 +93,8 @@ export interface CaptureEvidence {
 	routeMotion: RouteMotionEvidence;
 	serverLinks: Map< string, Set< string > >;
 	probeOverruns: Map< string, number >;
+	/** Second loads that found the same entrances still held: the source, not the load, holds them. */
+	heldEntrances: { confirmed: number };
 }
 
 /** Run-level artifacts and the sidecars written once at the end. */
@@ -166,7 +168,7 @@ export async function openCaptureRun( config: ScreenshotPhaseConfig, profiles: S
 		queue: new RouteQueue( inventory.urls, inventory.frontier, source.routeScope, inventory.spellings ),
 		evidence: {
 			fluidMemo: new Map(), loadGeometry: new LoadGeometryRules(), classBreakpoints: new Set(), classMemo: new Map(), absentDocumentProbes: new AbsentDocumentProbes(),
-			rootClassEvidence: new RootClassEvidence(), routeMotion: new RouteMotionEvidence(), serverLinks: new Map(), probeOverruns: new Map(),
+			rootClassEvidence: new RootClassEvidence(), routeMotion: new RouteMotionEvidence(), serverLinks: new Map(), probeOverruns: new Map(), heldEntrances: { confirmed: 0 },
 		},
 		tally: { captured: 0, skipped: 0, completed: 0, failedRoutes: new Set(), forbiddenRoutes: new Map(), timedOutRoutes: new Set(), retriedRoutes: new Set(), reusedRoutes: new Set(), deferredRoutes: new Set(), absentRoutes: new Set() },
 		entryLinks: new EntryRenderedLinks(),

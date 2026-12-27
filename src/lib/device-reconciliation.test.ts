@@ -146,6 +146,13 @@ describe( 'device component reconciliation', () => {
 		// An empty style attribute declares nothing, exactly like an absent one.
 		[ undefined, '', false ],
 		[ undefined, 'text-align: left', true ],
+		// Independent declarations in another order are the same style.
+		[ 'position:relative; width:83px; height:30px', 'width: 83px; height: 30px; position: relative', false ],
+		[ 'position:relative; width:83px; height:30px', 'width: 84px; height: 30px; position: relative', true ],
+		// A later shorthand overwrites its longhand, whatever that is called.
+		[ 'margin:0; margin-top:4px', 'margin-top:4px; margin:0', true ],
+		[ 'inset:0; top:4px', 'top:4px; inset:0', true ],
+		[ 'all:unset; color:red', 'color:red; all:unset', true ],
 	] )( 'records device inline style only when declarations differ (%s / %s)', ( desktopStyle, tabletStyle, recorded ) => {
 		const list = ( style: string | undefined ) => `<ul id="menu"${ style === undefined ? '' : ` style="${ style }"` }><li id="item">Item</li></ul>`;
 		const result = reconcileDeviceDocuments( { desktop: document( list( desktopStyle ) ), tablet: document( list( tabletStyle ) ) }, selection );

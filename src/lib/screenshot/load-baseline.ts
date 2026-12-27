@@ -22,10 +22,14 @@ import { sameOriginPageAnchors } from './unscheduled-anchors.js';
 import { ROUTE_ALIAS_CANONICAL, ROUTE_ALIAS_CLIENT_REDIRECT, queryOnlyCanonicalTarget } from '../route-aliases.js';
 import { routeInScope } from '../url/route-scope.js';
 import { orElse } from '../failure-class.js';
+import { unwatchedCssEntrances } from '../viewport-entrances.js';
 import { stylesheetLoadFailure } from './stylesheet-load.js';
 
 /** Failure reason for a route whose page gave no answer while it settled. */
 export const PAGE_STALLED_FAILURE = 'page stopped responding while settling';
+
+/** Failure reason for a load on which the script that plays the page's entrances never ran. */
+export const ENTRANCES_UNWATCHED_FAILURE = 'entrance animations are held but nothing on the page plays them';
 
 export async function renderedQueryAlias( page: Page, url: string, scope: ScreenshotOpts['routeScope'] ): Promise< string | undefined > {
 	const canonical = await page.evaluate( () => ( document.querySelector( 'link[rel~="canonical" i][href]' ) as HTMLLinkElement | null )?.href ).catch( orElse( undefined ) );
@@ -71,6 +75,8 @@ interface SourceLoadInput {
 	learnFluid?: boolean;
 	removeSelectors?: string[];
 	prepareCapture?: ( page: Page, ctx: LiberationContext ) => Promise<void>;
+	/** Called when this load never played its entrances; true asks for another load. */
+	reloadUnwatchedEntrances?: () => boolean;
 }
 
 /** Load and prepare the source document before baseline observation. */
@@ -87,6 +93,7 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 	const size = args.page.viewportSize();
 	if ( size?.width !== width || size.height !== height ) await args.page.setViewportSize( { width, height } );
 	const measured = args.entry.dismissed;
+	await forgetSession( args.page, args.evaluateTimeoutMs );
 	reuseSourceDocument( args.page, args.page );
 	const fresh = await loadSource( { ...args, consentViewports: undefined } );
 	// The fresh pass still dismisses any remounted banner, but its single-width
@@ -96,6 +103,23 @@ export async function loadSourceBaseline( args: SourceLoadInput ): Promise<Sourc
 			!measured.some( prior => prior.kind === next.kind && prior.selector === next.selector && prior.consentBanner?.text === next.consentBanner?.text ) ) ];
 	}
 	return fresh;
+}
+
+/**
+ * Make the next load of this tab a first visit. A source can remember in
+ * sessionStorage what this visitor has already seen, such as entrances that
+ * play once, and leave it out of the next load. The page is about to be left,
+ * so it must not write that memory back either.
+ */
+async function forgetSession( page: Page, evaluateTimeoutMs: number ): Promise<void> {
+	await withEvaluateTimeout( page.evaluate( () => {
+		const session = window.sessionStorage;
+		const setItem = Storage.prototype.setItem;
+		Storage.prototype.setItem = function( key, value ) {
+			if ( this !== session ) setItem.call( this, key, value );
+		};
+		session.clear();
+	} ), evaluateTimeoutMs ).catch( orElse( undefined ) );
 }
 
 async function loadSource( args: SourceLoadInput, onConsentResize?: () => void ): Promise<SourceLoad | undefined> {
@@ -434,6 +458,21 @@ async function loadSource( args: SourceLoadInput, onConsentResize?: () => void )
 		fail( 'content', stylesheetFailure );
 		await releaseBaselineNavigation();
 		return undefined;
+	}
+
+	// A page can settle and hydrate without the script that plays its entrances
+	// ever starting. It looks finished, so only the held entrances show it.
+	if ( args.reloadUnwatchedEntrances ) {
+		const unwatched = await unwatchedCssEntrances( page, evaluateTimeoutMs ).catch( orElse( [] as string[] ) );
+		if ( unwatched.length ) {
+			const reason = `${ ENTRANCES_UNWATCHED_FAILURE }: ${ unwatched.length } element(s), first ${ unwatched.slice( 0, 5 ).join( ', ' ) }`;
+			if ( args.reloadUnwatchedEntrances() ) {
+				fail( 'content', reason );
+				await releaseBaselineNavigation();
+				return undefined;
+			}
+			args.diagnostics?.push( { code: 'viewport_entrances_unwatched', reason: `${ url } (${ viewport.id }): ${ reason }` } );
+		}
 	}
 
 	return { serverHtml, navigationUrl, sourcePolicy, get externalNavigation() { return externalNavigation; }, releaseBaselineNavigation };

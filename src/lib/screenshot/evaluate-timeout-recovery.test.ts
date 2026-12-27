@@ -30,7 +30,7 @@ const skip = Boolean( process.env.SKIP_BROWSER_TESTS );
 
 beforeEach( () => { serialization.visits.length = 0; } );
 
-it.skipIf( skip )( 'loads a profile again when a timeout cost it its document', async ( { serve } ) => {
+it.skipIf( skip )( 'loads the phone profile again when a timeout cost it its document', async ( { serve } ) => {
 	serialization.stalls = ( _path, width ) => width === PHONE.width && visits( '/@390' ) === 1;
 	const { failures, entries } = await capture( serve, [ '/' ], [ DESKTOP, PHONE ] );
 	expect( visits( '/@390' ) ).toBe( 2 );
@@ -48,9 +48,9 @@ it.skipIf( skip )( 'names the timeout when the second load loses the document to
 }, 120_000 );
 
 it.skipIf( skip )( 'captures a route that timeouts failed once more, after every other route', async ( { serve } ) => {
-	serialization.stalls = path => path === '/slow' && visits( '/slow@1440' ) <= 2;
+	serialization.stalls = path => path === '/slow' && visits( '/slow@1440' ) === 1;
 	const { result, failures, entries } = await capture( serve, [ '/', '/slow', '/later', '/last' ], [ DESKTOP ] );
-	expect( serialization.visits.filter( visit => visit === '/slow@1440' ) ).toHaveLength( 3 );
+	expect( serialization.visits.filter( visit => visit === '/slow@1440' ) ).toHaveLength( 2 );
 	expect( serialization.visits.at( -1 ) ).toBe( '/slow@1440' );
 	expect( result ).toMatchObject( { captured: 4, failed: 0 } );
 	expect( failures ).toEqual( [] );
@@ -60,9 +60,9 @@ it.skipIf( skip )( 'captures a route that timeouts failed once more, after every
 it.skipIf( skip )( 'fails a route that times out again, once', async ( { serve } ) => {
 	serialization.stalls = path => path === '/slow';
 	const { result, failures } = await capture( serve, [ '/', '/slow' ], [ DESKTOP ] );
-	expect( visits( '/slow@1440' ) ).toBe( 4 );
+	expect( visits( '/slow@1440' ) ).toBe( 2 );
 	expect( result ).toMatchObject( { captured: 1, failed: 1 } );
-	expect( failures ).toEqual( [ expect.objectContaining( { stage: 'content', attempt: 2 } ) ] );
+	expect( failures ).toEqual( [ expect.objectContaining( { stage: 'content' } ) ] );
 }, 120_000 );
 
 const visits = ( visit: string ): number => serialization.visits.filter( item => item === visit ).length;

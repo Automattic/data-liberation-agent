@@ -15,6 +15,27 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.61.6] - 2026-12-27
+
+### Fixed
+- load a cell again when nothing plays its entrances
+
+## [0.61.5] - 2026-12-27
+
+### Fixed
+- stop waiting on a page that blocks its own main thread
+
+## [0.61.4] - 2026-12-27
+
+### Fixed
+- ignore the order of independent inline declarations across devices
+- take the baseline as a first visit after the consent reload
+
+## [0.61.3] - 2026-12-27
+
+### Fixed
+- load a page again when nothing plays its entrances
+
 ## [0.61.2] - 2026-12-27
 
 ### Fixed
