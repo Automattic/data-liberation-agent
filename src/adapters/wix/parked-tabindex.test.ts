@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { capture } from './capture.js';
 
-// Reduced from alephexperts.com /blog/, whose post gallery parks off-screen slides (Automattic/blocks-engine#9678).
+// Reduced from a Wix blog whose post gallery parks off-screen slides (Automattic/blocks-engine#9678).
 it.each( [
 	[ 'a link with no tabindex of its own', '<a class="t" href="/post/a" tabindex="-1" data-restore-tabindex="null"><h2>S</h2></a>', '<a class="t" href="/post/a"><h2>S</h2></a>' ],
 	[ 'an item that was focusable', '<div data-idx="0" tabindex="-1" aria-label="Plus d\'actions > ici" data-restore-tabindex="0">S</div>', '<div data-idx="0" tabindex="0" aria-label="Plus d\'actions > ici">S</div>' ],
