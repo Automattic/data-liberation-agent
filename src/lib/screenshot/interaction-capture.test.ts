@@ -1078,6 +1078,24 @@ describe( 'captureTriggeredDialogs', () => {
 		for ( const name of [ 'box', 'linked' ] ) expect( await page.locator( `.${ name }` ).evaluate( element => getComputedStyle( element ).border ), name ).toBe( '2px solid rgb(1, 2, 3)' );
 	}, 30_000 );
 
+	it.skipIf( skipBrowserTests )( 'keeps the styles of a stylesheet the popup loads from another origin', async ( { newPage } ) => {
+		const page = await newPage();
+		await page.route( /example\.test/, route => route.request().url().endsWith( '.css' )
+			? route.fulfill( { contentType: 'text/css', headers: { 'access-control-allow-origin': '*' }, body: '.overlay{position:fixed;inset:0;background:rgb(1, 2, 3) url(img/leaf.png)}' } )
+			: route.fulfill( { contentType: 'text/html', body: `<!doctype html><button id="join" aria-haspopup="dialog">Join</button><script>
+				document.querySelector('#join').onclick=()=>{
+					document.head.insertAdjacentHTML('beforeend','<link rel="stylesheet" href="https://cdn.example.test/css/popup.css">');
+					document.body.insertAdjacentHTML('beforeend','<div role="dialog" aria-modal="true"><div class="overlay"><p>Name</p></div></div>');
+				};
+			</script>` } ) );
+		await page.goto( 'https://example.test/' );
+		const { states } = await captureTriggeredDialogs( page, 'https://example.test/' );
+		await page.setContent( wireCapturedDialogs( '<!doctype html><html><head></head><body><button id="join">Join</button></body></html>', states ) );
+		await page.locator( '#join' ).click();
+		expect( await page.locator( '.overlay' ).evaluate( element => { const { position, backgroundColor, backgroundImage } = getComputedStyle( element ); return [ position, backgroundColor, backgroundImage ]; } ) )
+			.toEqual( [ 'fixed', 'rgb(1, 2, 3)', 'url("https://cdn.example.test/css/img/leaf.png")' ] );
+	}, 30_000 );
+
 	it.skipIf( skipBrowserTests )(
 		'dismisses portable triggered dialogs by close control and Escape without handling Escape elsewhere',
 		async ({ newPage }) => {
