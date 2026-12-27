@@ -28,7 +28,7 @@ import { attributeSourceDocuments, requireFreshSourceDocument, shareSourceTraffi
 import { navigateSlowSourceDocument, reuseSourceDocument, routeSourceDocuments, storeExternalBoundary, SOURCE_NAVIGATION_SLOW, boundaryIdentity, type ExternalBoundary } from '../source-navigation.js';
 import { lockMainFrameNavigation } from '../screenshot/probe-guards.js';
 import { publicCaptureProfile, REFERENCE_WIDTHS, replayBrowserIdentity, resolveReferenceWidths, type CaptureProfile } from '../screenshot/capture-profiles.js';
-import { observeViewportEntrances, collectViewportEntranceStartup, hasUnobservedViewportEntrance } from '../viewport-entrances.js';
+import { observeViewportEntrances, collectViewportEntranceStartup, hasUnobservedViewportEntrance, playsNoCssEntrance, unwatchedCssEntrances } from '../viewport-entrances.js';
 import { clearEntranceStartup, missesEntranceStartup, recordEntranceStartup } from '../entrance-startup.js';
 import { observeStylesheetLoadErrors, trackStylesheetLoads, unappliedStylesheets } from '../screenshot/stylesheet-load.js';
 import { watchSourceRuntimeErrors } from '../source-readiness.js';
@@ -62,6 +62,7 @@ const LATE_REFERENCE_BUDGET_MS = 120_000;
 /** A script never arrived in this load, and text the capture page shows is missing. */
 const SOURCE_SCRIPT_STALLED = 'source script still loading';
 const SOURCE_EMBED_STALLED = 'source embed still loading';
+const SOURCE_ENTRANCES_UNWATCHED = 'source entrances held and nothing plays them';
 const SOURCE_UNSETTLED = 'source document did not settle';
 const SOURCE_MOTION_DISAGREES = 'source motion disagrees with capture';
 /** A reference cell whose navigation the source's security service refused; diagnostics.json names it. */
@@ -579,6 +580,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 	const alwaysLoadingEmbeds = new Set<string>();
 	/** Cells already loaded once more for a stalled embed. */
 	const embedRetried = new WeakSet<ReferenceCell>();
+	/** Cells already loaded again because nothing played their entrances. */
+	const entrancesRetried = new WeakSet<ReferenceCell>();
 	const describeFailedFace = ( face: FailedFace ): string =>
 		`source font did not load${ loadsElsewhere( face ) ? ' although this capture loaded it elsewhere' : '' }: ${ face.label }${ face.urls.length ? ` (${ face.urls.join( ', ' ) })` : '' }`;
 	const rejectFonts = ( entry: ReferenceEntry, faces: FailedFace[] ): void => {
@@ -963,6 +966,18 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						}
 						for ( const embed of stalled ) alwaysLoadingEmbeds.add( embed );
 						if ( stalled.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...stalled.map( embed => `${ SOURCE_EMBED_STALLED }: ${ embed }` ) ];
+						// The script that plays the entrances can fail to start on one load.
+						// The frozen page then lacks every pose the copy replays. When the
+						// capture page never played one either, the source holds them itself.
+						if ( referencePage !== page && ! await playsNoCssEntrance( page ) ) {
+							const unwatched = await unwatchedCssEntrances( referencePage );
+							const held = `${ SOURCE_ENTRANCES_UNWATCHED }: ${ unwatched.slice( 0, 5 ).join( ', ' ) }`;
+							if ( unwatched.length && ! entrancesRetried.has( cell ) ) {
+								entrancesRetried.add( cell );
+								throw new Error( held );
+							}
+							if ( unwatched.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], held ];
+						}
 						steps.enter( 'images' );
 						// What paints now; rotation between here and the frozen moment counts too.
 						const capturedMotion = recordedSourceMotion( page );
@@ -1178,6 +1193,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							timing.retries.push( SOURCE_SCRIPT_STALLED );
 						} else if ( reasons.some( reason => reason.startsWith( `Error: ${ SOURCE_EMBED_STALLED }` ) ) ) {
 							timing.retries.push( SOURCE_EMBED_STALLED );
+						} else if ( reasons.some( reason => reason.startsWith( `Error: ${ SOURCE_ENTRANCES_UNWATCHED }` ) ) ) {
+							timing.retries.push( SOURCE_ENTRANCES_UNWATCHED );
 						} else if ( motionRetry && reasons.length === 1 && reasons[ 0 ] === SOURCE_MOTION_DISAGREES ) {
 							motionRetry = false;
 							timing.retries.push( SOURCE_MOTION_DISAGREES );

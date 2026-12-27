@@ -504,6 +504,50 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 120_000 );
 
+	// The source's own script plays the card's held entrance. A load on which that script fails
+	// leaves the card at its first frame, with nothing to say when it should play.
+	const entranceRuntime = `new IntersectionObserver( ( entries, observer ) => entries.forEach( ( { isIntersecting, target } ) => {
+		if ( ! isIntersecting ) return;
+		observer.unobserve( target );
+		target.getAnimations().forEach( animation => { animation.play(); animation.finished.then( () => target.setAttribute( 'data-entered', '' ) ); } );
+	} ), { threshold: [ 0.15 ] } ).observe( document.getElementById( 'card' ) );`;
+	for ( const { name, plays, captured, loads, held } of [
+		{ name: 'loads the page again when nothing plays its entrances', plays: ( load: number ) => load > 1, captured: true, loads: 2, held: 0 },
+		{ name: 'accepts entrances nothing plays on a second load', plays: () => false, captured: true, loads: 2, held: 1 },
+		{ name: 'does not repeat a load when capture saw the source hold its entrances', plays: () => false, captured: false, loads: 1, held: 0 },
+	] ) it( name, async ( { serve, newPage } ) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-unwatched-' ) );
+		const html = `<!doctype html><style>@keyframes rise{from{opacity:0}to{opacity:1}}#card:not([data-entered]){animation:rise 50ms linear backwards paused}</style>
+			<h1>Reference content</h1><div id="card" style="height:200px">Card</div><script src="/runtime.js"></script>`;
+		let observing = false;
+		let scripts = 0;
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url !== '/runtime.js' ) { response.writeHead( 200, { 'content-type': 'text/html' } ); response.end( html ); return; }
+			response.writeHead( 200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' } );
+			response.end( ( observing ? plays( ++scripts ) : captured ) ? entranceRuntime : '' );
+		} );
+		try {
+			const url = `${ origin }/`;
+			const page = await newPage();
+			await page.addInitScript( observeViewportEntrances );
+			await page.goto( url );
+			if ( captured ) await page.waitForSelector( '#card[data-entered]' );
+			observing = true;
+			const collector = createReferenceCollector( directory, url, [ url ], { trustedOrigins: [ origin ] } );
+			await collector.observe( page, url, 'desktop', [], { isMobile: false, hasTouch: false },
+				{ id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] }, undefined, 90_000 );
+			const receipt = join( directory, 'receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const [ entry ] = ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries;
+			expect( entry.readiness ).toMatchObject( { ready: true, reasons: [] } );
+			expect( scripts ).toBe( loads );
+			expect( ( entry.readiness.diagnostics ?? [] ).filter( line => line.includes( 'nothing plays them' ) ) ).toHaveLength( held );
+		} finally {
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 120_000 );
+
 	// Three views in parallel, then two late ones in turn (~80s): each waits out the 10s image bound at least once.
 	it( 'observes a cell again after the browser pass when an image request stalled, but not when the source answered with an error', async ({ serve, newPage }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );
