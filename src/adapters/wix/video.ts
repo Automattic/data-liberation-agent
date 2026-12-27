@@ -159,8 +159,8 @@ export function wixVideoRecord( info: string, base?: string ): WixVideoRecord | 
  * The rendition a static copy should play: the smallest one at least as wide
  * as the rendered player, among those a portable website can carry. When none
  * of the wide-enough renditions fit, the widest one that does. A rendition
- * whose size could not be read stays eligible; the export applies its own
- * limits to the file it downloads.
+ * whose size could not be read stays eligible unless a smaller one is already
+ * too large; the export applies its own limits to the file it downloads.
  */
 export function selectWixVideoRendition(
 	renditions: readonly WixVideoRendition[],
@@ -169,22 +169,28 @@ export function selectWixVideoRendition(
 	maxBytes: number = MAX_PORTABLE_MEDIA_BYTES,
 ): WixVideoRendition | undefined {
 	const ordered = [ ...renditions ].sort( ( a, b ) => a.width - b.width || a.height - b.height );
-	const portable = ordered.filter( ( rendition ) => {
+	const tooLarge = ordered.findIndex( ( { url } ) => ( bytes.get( url ) ?? 0 ) > maxBytes );
+	const portable = ordered.filter( ( rendition, index ) => {
 		const size = bytes.get( rendition.url );
-		return size === undefined || size <= maxBytes;
+		return size === undefined ? tooLarge < 0 || index < tooLarge : size <= maxBytes;
 	} );
 	return portable.find( ( rendition ) => rendition.width >= renderedWidth ) ?? portable[ portable.length - 1 ];
 }
 
 async function renditionBytes( page: Page, url: string ): Promise< number | undefined > {
-	try {
-		const response = await page.request.head( url, { headers: closingConnection(), timeout: HEAD_TIMEOUT_MS, maxRetries: 0 } );
-		if ( ! response.ok() ) return undefined;
-		const length = Number( response.headers()[ 'content-length' ] );
-		return Number.isFinite( length ) && length > 0 ? length : undefined;
-	} catch {
-		return undefined;
+	// Each device document asks separately. One lost answer would give them
+	// different renditions of the same video, so ask a second time.
+	for ( let attempt = 0; attempt < 2; attempt++ ) {
+		try {
+			const response = await page.request.head( url, { headers: closingConnection(), timeout: HEAD_TIMEOUT_MS, maxRetries: 0 } );
+			if ( ! response.ok() ) continue;
+			const length = Number( response.headers()[ 'content-length' ] );
+			return Number.isFinite( length ) && length > 0 ? length : undefined;
+		} catch {
+			// Ask again, then leave the size unread.
+		}
 	}
+	return undefined;
 }
 
 interface CollectedWixVideo {
