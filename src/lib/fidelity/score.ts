@@ -326,6 +326,15 @@ export function matchRenderedImages( source: RenderedImage[], copy: RenderedImag
 		return group.shift()!;
 	};
 
+	// One photo shown large and as a thumbnail can ship as two renditions, so
+	// equal bytes may belong to the other occurrence. A role that names one
+	// occurrence on each side outranks them.
+	const samePicture = ( group: RenderedImage[], image: RenderedImage ) => group.filter( other => other.role === image.role && identityKeys( image ).some( key => key && identityKeys( other ).includes( key ) ) );
+	const partnerByRole = ( image: RenderedImage ): RenderedImage | undefined => {
+		const partners = image.role ? samePicture( copy, image ) : [];
+		return partners.length === 1 && samePicture( source, image ).length === 1 ? partners[ 0 ] : undefined;
+	};
+
 	// Exact bytes precede perceptual identity, which can collide or vary with a
 	// decoded animation frame. Repeated resources use roles, then document order.
 	for ( const identity of [ 'assetHash', 'contentHash' ] as const ) {
@@ -340,6 +349,8 @@ export function matchRenderedImages( source: RenderedImage[], copy: RenderedImag
 		for ( const image of source ) {
 			const hash = image[ identity ];
 			if ( ! hash || pairs.some( pair => pair.source === image ) ) continue;
+			const partner = partnerByRole( image );
+			if ( partner && partner[ identity ] !== hash ) continue;
 			const candidate = correspondingIn( byHash.get( hash ) ?? [], image, identity );
 			if ( ! candidate ) continue;
 			paired.add( candidate );
