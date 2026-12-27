@@ -1085,7 +1085,7 @@ describe( 'captureTriggeredDialogs', () => {
 			: route.fulfill( { contentType: 'text/html', body: `<!doctype html><button id="join" aria-haspopup="dialog">Join</button><script>
 				document.querySelector('#join').onclick=()=>{
 					document.head.insertAdjacentHTML('beforeend','<link rel="stylesheet" href="https://cdn.example.test/css/popup.css">');
-					document.body.insertAdjacentHTML('beforeend','<div role="dialog" aria-modal="true"><div class="overlay"><p>Name</p></div></div>');
+					document.body.insertAdjacentHTML('beforeend','<div role="dialog" aria-modal="true"><h2>Join us</h2><div class="overlay"><p>Name</p></div></div>');
 				};
 			</script>` } ) );
 		await page.goto( 'https://example.test/' );
