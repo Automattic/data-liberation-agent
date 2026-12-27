@@ -81,10 +81,59 @@ function observedCollectionControls(component: CapturedComponent, collection: No
 	return observed;
 }
 
+/**
+ * Put each captured answer in its closed item, hidden, on the local-disclosure
+ * contract: `wireCapturedDialogs` adds the runtime that toggles it.
+ */
+function wireAccordion($: cheerio.CheerioAPI, component: CapturedComponent, { items, exclusive }: NonNullable<CapturedComponent['accordion']>): void {
+	const group = $(component.selector).first();
+	const triggers = group.find('[aria-expanded]');
+	// The document must still be the one observed: same items, same open ones, none wired yet.
+	if (triggers.length !== items.length || triggers.is('[aria-controls]')) return;
+	const planned = items.map((item, index) => {
+		const trigger = triggers.eq(index);
+		const owner = group.children().filter((_i, child) => $(child).find(trigger).length > 0);
+		const parent = item.path.slice(0, -1).reduce((node, step) => node.children().eq(step), owner);
+		const position = item.path[item.path.length - 1]!;
+		const present = item.open || item.slot ? parent.children().eq(position) : undefined;
+		const state = component.states.find(state => state.id === `item-${index}`);
+		const observed = item.open ? undefined : cheerio.load(safeStateHtml(state?.html ?? ''))('body').children().first();
+		const valid = parent.length === 1 && (trigger.attr('aria-expanded') === 'true') === item.open
+			&& (!present || present.length === 1 && !present.is(trigger) && !present.find(trigger).length) && (item.open || observed?.length === 1);
+		return valid ? { item, trigger, parent, position, present, observed } : undefined;
+	});
+	if (planned.some(plan => !plan)) return;
+	let next = 0;
+	const allocate = () => {
+		while ($(`[id="data-blocks-engine-capture-disclosure-panel-${next}"]`).length) next++;
+		return `data-blocks-engine-capture-disclosure-panel-${next}`;
+	};
+	for (const { item, trigger, parent, position, present, observed } of planned.flatMap(plan => plan ? [plan] : [])) {
+		const panel = observed ?? present!;
+		const id = panel.attr('id');
+		// The source may reuse one id for whichever answer is mounted.
+		if (!id || $('[id]').toArray().some(node => node !== panel[0] && $(node).attr('id') === id)) panel.attr('id', allocate());
+		if (!panel.attr('role')) panel.attr('role', 'region');
+		panel.attr('data-blocks-engine-capture-hydrated-disclosure', 'true').attr('data-blocks-engine-capture-local-disclosure', 'true');
+		trigger.attr('aria-controls', panel.attr('id')!);
+		const icons = trigger.find('svg');
+		for (const { index, name, open, closed } of item.icons) {
+			icons.eq(index).attr(`data-blocks-engine-capture-disclosure-open-${name}`, open).attr(`data-blocks-engine-capture-disclosure-closed-${name}`, closed);
+		}
+		if (!observed) continue;
+		observed.attr('hidden', '');
+		if (present) present.replaceWith(observed.toString());
+		else if (position < parent.children().length) parent.children().eq(position).before(observed.toString());
+		else parent.append(observed.toString());
+	}
+	if (exclusive) group.attr('data-blocks-engine-capture-exclusive-disclosures', 'true');
+}
+
 /** Materialize only classified states and collections with observed membership changes. */
 export function wireCapturedComponents(html: string, components: CapturedComponent[] = []): string {
 	const $ = cheerio.load(html);
 	let wired = false;
+	let accordions = false;
 	const tabPanels = new Set<string>();
 	let collections = false;
 	const carousels: Array<{ selector: string; initial: string; states: Record<string, string>; transitions: CapturedComponent['transitions'] }> = [];
@@ -113,6 +162,10 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 		}
 		if (component.kind === 'carousel' && component.status === 'captured' && !component.states.some(state => state.evidence?.gallery)) {
 			carousels.push({ selector: component.selector, initial: component.initial, states: Object.fromEntries(component.states.map(state => [state.id, safeStateHtml(state.html)])), transitions: component.transitions });
+		}
+		if (component.accordion) {
+			if (component.status === 'captured') { wireAccordion($, component, component.accordion); accordions = true; }
+			continue;
 		}
 		if (component.kind === 'disclosure' && component.status === 'captured') {
 			// A proven control ships as authored, without `aria-controls`: a consumer
@@ -228,5 +281,5 @@ document.addEventListener('keydown',function(event){
 		$('head').append(`<style data-blocks-engine-capture-component-visibility>${selectors.join(',')}{display:none!important}</style>`);
 	}
 	if (wired) $('head').append(`<script data-blocks-engine-capture-component-runtime>(function(){function ready(){document.querySelectorAll('[data-blocks-engine-capture-tabs]').forEach(function(root){var tabs=Array.from(root.querySelectorAll('[role="tab"]'));tabs.forEach(function(tab){tab.addEventListener('click',function(){tabs.forEach(function(other){var selected=other===tab;other.setAttribute('aria-selected',String(selected));other.tabIndex=selected?0:-1;var panel=document.getElementById(other.getAttribute('aria-controls'));if(panel)panel.hidden=!selected;});});});});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();</script>`);
-	return wired || collections || disclosures.length || carousels.length ? $.html() : html;
+	return wired || accordions || collections || disclosures.length || carousels.length ? $.html() : html;
 }
