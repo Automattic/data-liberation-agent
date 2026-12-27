@@ -572,6 +572,34 @@ describe( 'captureTriggeredDialogs', () => {
 	);
 
 	it.skipIf( skipBrowserTests )(
+		'captures a dropdown that moves while it is pressed',
+		async ({ newPage }) => {
+			const page = await newPage( { viewport: { width: 1000, height: 700 } } );
+			// Leaving the first field unanswered shows an error message above the second one.
+			await page.setContent( `<!doctype html><form>
+				<button type="button" id="size" role="combobox" aria-label="Size" aria-expanded="false" style="display:block;height:40px">Choose</button>
+				<p id="error" hidden style="height:60px">Choose a size.</p>
+				<button type="button" id="colour" role="combobox" aria-label="Colour" aria-expanded="false" style="display:block;height:40px">Choose</button></form>
+				<script>
+				const choices = { size: [ 'Small', 'Large' ], colour: [ 'Red', 'Blue' ] };
+				const close = () => { document.querySelector('[role=listbox]')?.remove(); document.querySelectorAll('button').forEach( button => button.setAttribute('aria-expanded','false') ); };
+				for ( const button of document.querySelectorAll('button') ) button.addEventListener('click',()=>{
+					const open = button.getAttribute('aria-expanded') === 'true'; close(); if ( open ) return;
+					button.setAttribute('aria-expanded','true');
+					document.body.insertAdjacentHTML('beforeend','<div role="listbox" style="position:absolute;top:300px;width:200px">' + choices[button.id].map( name => '<div role="option">' + name + '</div>' ).join('') + '</div>');
+				});
+				document.getElementById('size').addEventListener('blur',()=>{ document.getElementById('error').hidden = false; });
+				addEventListener('keydown',event=>{ if ( event.key === 'Escape' ) close(); });
+				</script>` );
+			const report = await captureTriggeredDialogs( page, 'https://example.test/form' );
+			const option = ( id: string ) => report.states.find( state => state.trigger.id === id )?.dialog?.html ?? '';
+			expect( option( 'size' ) ).toContain( 'Large' );
+			expect( option( 'colour' ) ).toContain( 'Blue' );
+		},
+		120_000
+	);
+
+	it.skipIf( skipBrowserTests )(
 		'captures a listbox opened by an aria-haspopup=listbox trigger',
 		async ({ newPage }) => {
 

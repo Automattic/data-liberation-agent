@@ -2101,6 +2101,43 @@ async function settleScrollReveals( page: Page ): Promise< void > {
 	}, SCROLL_REVEAL_SETTLE_MS ).catch( orElse( undefined ) );
 }
 
+type PressedTrigger = HTMLElement & { __dlaPress?: { top?: number; left?: number; clicked: boolean; stop: () => void } };
+
+/** Note where the trigger is when the pointer goes down on it, and whether it then gets the click. */
+async function watchPress( page: Page, probeSelector: string ): Promise< void > {
+	await page.locator( probeSelector ).first().evaluate( element => {
+		const trigger = element as PressedTrigger;
+		trigger.__dlaPress?.stop();
+		const down = () => { const { top, left } = trigger.getBoundingClientRect(); Object.assign( press, { top, left } ); };
+		const click = () => { press.clicked = true; };
+		const press: NonNullable< PressedTrigger[ '__dlaPress' ] > = { clicked: false, stop: () => {
+			trigger.removeEventListener( 'pointerdown', down, true );
+			trigger.removeEventListener( 'click', click, true );
+			delete trigger.__dlaPress;
+		} };
+		trigger.addEventListener( 'pointerdown', down, true );
+		trigger.addEventListener( 'click', click, true );
+		trigger.__dlaPress = press;
+	}, undefined, { timeout: DIALOG_WAIT_MS } );
+}
+
+/**
+ * Pressing a trigger takes focus from the field before it. A form that then
+ * shows that field's error message moves the trigger from under the pointer,
+ * and the browser gives the click to their common ancestor. Click the trigger
+ * itself then, unless the press alone already opened it.
+ */
+async function completeMovedPress( page: Page, probeSelector: string ): Promise< void > {
+	await page.locator( probeSelector ).first().evaluate( element => {
+		const trigger = element as PressedTrigger;
+		const press = trigger.__dlaPress;
+		press?.stop();
+		if ( ! press || press.clicked || press.top === undefined ) return;
+		const { top, left } = trigger.getBoundingClientRect();
+		if ( ( top !== press.top || left !== press.left ) && trigger.getAttribute( 'aria-expanded' ) !== 'true' ) trigger.click();
+	}, undefined, { timeout: DIALOG_WAIT_MS } ).catch( orElse( undefined ) );
+}
+
 export async function activateTrigger( page: Page, probeSelector: string, baseline?: () => Promise< void > ): Promise< void > {
 	const locator = page.locator( probeSelector ).first();
 	await locator.scrollIntoViewIfNeeded( { timeout: DIALOG_WAIT_MS } ).catch( orElse( undefined ) );
@@ -2120,8 +2157,10 @@ export async function activateTrigger( page: Page, probeSelector: string, baseli
 	try {
 		if ( ! ( await describeInterceptingElement( page, probeSelector ) ) ) {
 			try {
+				await watchPress( page, probeSelector );
 				if ( await page.evaluate( () => navigator.maxTouchPoints > 0 ) ) await locator.tap( { timeout: DIALOG_WAIT_MS } );
 				else await locator.click( { timeout: DIALOG_WAIT_MS } );
+				await completeMovedPress( page, probeSelector );
 				return;
 			} catch {
 				/* Coordinate click failed; fall through to a node-targeted click. */
