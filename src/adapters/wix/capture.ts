@@ -5,6 +5,7 @@ import { ensurePageHelpers } from '../../lib/browser-kit/page-helpers.js';
 // path: recognising a platform's CDN is exactly what an adapter is for.
 //
 import type { LiberationHooks } from '../page-actions.js';
+import { mountWixComments } from './comments-mount.js';
 import { rewriteWixDerivedMedia } from './derived-media.js';
 import { resolveEventFormRedirect } from './event-forms.js';
 import { providerCreditRules } from '../../lib/source-cleanup.js';
@@ -997,7 +998,12 @@ export const capture: LiberationHooks = {
 			window.scrollTo( originalScroll.x, originalScroll.y );
 			root.style.scrollBehavior = scrollBehavior;
 		}, originalScroll );
-		if ( await loadWixPlaceholderImages( page ) ) await restoreScroll();
+		const images = await loadWixPlaceholderImages( page );
+		const comments = await mountWixComments( page );
+		if ( comments === 'pending' ) {
+			process.stderr.write( `[wix] ${ ctx.url } (${ ctx.viewport }): comments widget not mounted within the wait; captured with an empty slot\n` );
+		}
+		if ( images || comments !== 'none' ) await restoreScroll();
 		for ( const [ index, fragment ] of fragments.entries() ) {
 			// Opening a runtime menu may have replaced every previously marked link.
 			await page.evaluate( collectWixAnchorFragments, WIX_CAPTURE_CHROME_SELECTOR );
