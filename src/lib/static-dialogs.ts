@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { AnyNode, Element } from 'domhandler';
 import { nodePageHelpers } from './browser-kit/page-helpers.js';
 import { DROPDOWN_ANCESTOR_ATTRIBUTE_PATTERN, MAX_DROPDOWN_ANCESTOR_DEPTH, type CapturedDropdownAncestorState } from './screenshot/dropdown-ancestor-state.js';
-import { assembledDeviceGate } from './device-reconciliation.js';
+import { assembledDeviceGate, reconcileDeviceDocuments } from './device-reconciliation.js';
 import { parseCss, projectStylesheet, scopeCss } from './css-scope.js';
 import { wireCapturedCollections } from './static-collections.js';
 import { hasPhrasingContent } from './html-content-model.js';
@@ -268,6 +268,37 @@ function devicePanelCss( $: cheerio.CheerioAPI, cssDevices: Map< string, Set< st
 }
 
 /**
+ * One panel serves every device, so it carries what each other device's own
+ * capture of the popup placed differently, as an assembled page does for its
+ * body. The panel stays as captured unless both hold the same controls and
+ * every control, the observed close control included, keeps its place.
+ */
+function panelForDevices( $: cheerio.CheerioAPI, state: CapturedDialogInteraction, states: readonly CapturedDialogInteraction[] ): CapturedDialogInteraction {
+	const { dialog, trigger } = state;
+	const shared = ( candidate: CapturedDialogInteraction ) => ! candidate.gallery && ! candidate.error && candidate.dialog && ! candidate.dialog.htmlTruncated && candidate.dialog.presentation !== 'dropdown';
+	if ( ! dialog?.device || ! shared( state ) || ! assembledDeviceGate( $, dialog.device )?.includes( ':not(' ) ) return state;
+	const CONTROLS = 'input,select,textarea,button';
+	const controls = ( html: string ) => cheerio.load( html, null, false )( CONTROLS ).length;
+	const closes = ( html: string ) => ! dialog.closeControl || markAuthoredClose( $, $( html ).first(), dialog.closeControl, '' );
+	let html = dialog.html;
+	for ( const device of new Set( states.flatMap( other => other.dialog?.device ?? [] ) ) ) {
+		if ( device === dialog.device || ! assembledDeviceGate( $, device ) ) continue;
+		const others = states.filter( other => other.dialog?.device === device && shared( other ) );
+		const other = others.find( candidate => candidate.trigger.selector === trigger.selector && candidate.trigger.label === trigger.label )?.dialog ?? sharedPopup( trigger, others );
+		if ( ! other || other.html === dialog.html ) continue;
+		const { body, evidence } = reconcileDeviceDocuments(
+			{ [ dialog.device ]: `<body>${ html }</body>`, [ device ]: `<body>${ other.html }</body>` },
+			{ kind: 'device', id: 'panel', rules: [], defaultDocument: dialog.device, documents: [ dialog.device, device ], evidence: 'captured panels' }
+		);
+		const merged = evidence.devices[ device ];
+		const count = controls( html );
+		if ( merged?.outcome === 'collapsed-identity-subset' && ! merged.divergedComponents && ! merged.desktopOnlyElements && ! merged.mobileOnlyElements &&
+			controls( other.html ) === count && controls( body ) === count && ( closes( body ) || ! closes( html ) ) ) html = body;
+	}
+	return html === dialog.html ? state : { ...state, dialog: { ...dialog, html } };
+}
+
+/**
  * One visible loss per popup the copy lacks or holds only in part: a trigger
  * that declares a dialog, or names one another trigger opened, but recorded
  * none, and a panel recorded before its content had arrived.
@@ -323,7 +354,7 @@ export function wireCapturedDialogs(
 	// markup is the observed transition and can be replayed without a source
 	// runtime. Neither shape is a popup, so only dialog/menu-kind states are
 	// wired as disclosures.
-	const captured = states.filter(
+	const recorded = states.filter(
 		( state ) =>
 			state.status === 'captured' &&
 			state.dialog?.html &&
@@ -334,8 +365,9 @@ export function wireCapturedDialogs(
 	);
 	const choiceStates = states.filter( isReplayableChoiceGroup );
 	const localDisclosures = html.includes('data-blocks-engine-capture-local-disclosure');
-	if ( ! address && ! /data-blocks-engine-capture-upload/i.test( html ) && captured.length === 0 && choiceStates.length === 0 && initialDialogs.length === 0 && !localDisclosures && !html.includes( 'data-blocks-engine-capture-source-selector' ) ) return html;
+	if ( ! address && ! /data-blocks-engine-capture-upload/i.test( html ) && recorded.length === 0 && choiceStates.length === 0 && initialDialogs.length === 0 && !localDisclosures && !html.includes( 'data-blocks-engine-capture-source-selector' ) ) return html;
 	const $ = cheerio.load( html );
+	const captured = recorded.map( state => panelForDevices( $, state, recorded ) );
 	let wired = 0;
 	let hasMenuDialog = false;
 	let listboxes = 0;
