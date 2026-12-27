@@ -344,6 +344,13 @@ a held resize checks for responsive swaps first. The cell watches remaining
 candidates within the same 30-second alignment bound, which can span a full
 carousel cycle. Only reversals count as rotation, so static width differences
 do not block agreement.
+An element a script moves every frame (a pendulum, a marquee) is measured,
+frozen and screenshotted at the inline `transform`/`opacity` capture serialized,
+listed as `source scripted motion held at its captured pose: <path>`: each load is
+at another point of the movement, and a decaying swing never returns to it. Only
+motion that leaves layout alone qualifies, judged by untransformed geometry and by
+the page's own frames, however slowly those are painted. An element without a
+captured pose is hidden in both rasters instead (`source perpetual motion excluded`).
 Image geometry and typography use resting authored styles: animation keyframes
 (including ancestor, infinite, and scroll-driven effects) are temporarily removed
 on both sides, with static transforms preserved. Original keyframes are restored
