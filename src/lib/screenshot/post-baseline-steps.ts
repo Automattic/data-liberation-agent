@@ -36,6 +36,8 @@ export interface PostBaselineState {
 	/** Outcomes of this route's unmatched-chrome probe and dialog probe, kept as they complete. */
 	chromeStates: CapturedDialogInteraction[];
 	dialogStates: CapturedDialogInteraction[];
+	/** The popup triggers the dialog probe set out to activate. */
+	popupTriggers: CapturedDialogInteraction[ 'trigger' ][];
 	/** Set once the report has been merged into the route; expiry never merges it twice. */
 	promoted?: boolean;
 	skip: SkipSet;
@@ -66,7 +68,7 @@ export interface PostBaselineContext {
 }
 
 export function createPostBaselineState(): PostBaselineState {
-	return { excluded: { diagnostics: [] }, collections: [], components: [], exploredComponents: [], galleryStates: [], selectableStates: [], chromeProbed: {}, chromeStates: [], dialogStates: [], skip: SkipSet.of() };
+	return { excluded: { diagnostics: [] }, collections: [], components: [], exploredComponents: [], galleryStates: [], selectableStates: [], chromeProbed: {}, chromeStates: [], dialogStates: [], popupTriggers: [], skip: SkipSet.of() };
 }
 
 const phoneOnlyChrome = ( c: PostBaselineContext ) => Boolean( c.isDesktop && c.reflowPhoneViewport && c.state.chrome?.phoneRoots?.length );
@@ -181,14 +183,18 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		const skip = c.state.skip.selector();
 		// Reused chrome stays marked while this route probes: a panel holding it
 		// (a phone drawer around the matched nav) must not record the marks.
-		const states = c.state.dialogStates, opensElsewhere = chromeOpensElsewhere( c.page, c.sharedChrome, c.state.chrome );
+		const states = c.state.dialogStates, popupTriggers = c.state.popupTriggers, opensElsewhere = chromeOpensElsewhere( c.page, c.sharedChrome, c.state.chrome );
 		c.state.interactions = withoutChromeMarks( skip
-			? await captureTriggeredDialogs( c.page, c.url, { skip, navigationSkip: SkipSet.of( c.state.excluded.skip, c.componentBaseline.skip ).selector() ?? '', states, opensElsewhere } )
-			: await captureTriggeredDialogs( c.page, c.url, { states, opensElsewhere } ) );
+			? await captureTriggeredDialogs( c.page, c.url, { skip, navigationSkip: SkipSet.of( c.state.excluded.skip, c.componentBaseline.skip ).selector() ?? '', states, popupTriggers, opensElsewhere } )
+			: await captureTriggeredDialogs( c.page, c.url, { states, popupTriggers, opensElsewhere } ) );
 		if ( c.state.chrome?.states.length ) c.state.interactions.states.push( ...c.state.chrome.states );
 		c.state.chromeProbed.dialogs = true;
 	}, partial: c => {
-		// Outcomes this probe completed before the budget expired are kept.
+		// Outcomes this probe completed before the budget expired are kept, and
+		// every popup it did not get to is named rather than missing.
+		for ( const trigger of c.state.popupTriggers ) {
+			if ( ! c.state.dialogStates.some( state => state.trigger.selector === trigger.selector ) ) c.state.dialogStates.push( { status: 'click-failed', trigger, error: 'The probe budget ended before its popup was recorded.' } );
+		}
 		c.state.interactions = { schema: INTERACTION_STATES_SCHEMA, sourceUrl: c.url, viewport: { width: c.viewport.width, height: c.viewport.height }, capturedAt: new Date().toISOString(), states: withoutChromeMarks( [ ...c.state.dialogStates ] ) };
 		if ( c.state.chrome?.states.length ) c.state.interactions.states.push( ...c.state.chrome.states );
 	} } ),

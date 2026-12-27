@@ -676,7 +676,7 @@ async function watchUpload( page: Page, trigger: TriggerDescriptor ) {
 export async function captureTriggeredDialogs(
 	page: Page,
 	sourceUrl: string,
-	options: { skip?: string; launcherSkip?: string; navigationSkip?: string; states?: CapturedDialogInteraction[]; retryUnopened?: boolean; opensElsewhere?: ( trigger: CapturedDialogInteraction[ 'trigger' ] ) => Promise< boolean > } = {}
+	options: { skip?: string; launcherSkip?: string; navigationSkip?: string; states?: CapturedDialogInteraction[]; popupTriggers?: CapturedDialogInteraction[ 'trigger' ][]; retryUnopened?: boolean; opensElsewhere?: ( trigger: CapturedDialogInteraction[ 'trigger' ] ) => Promise< boolean > } = {}
 ): Promise< InteractionStatesReport > {
 	await ensurePageHelpers(page);
 	const viewport = page.viewportSize() ?? { width: 0, height: 0 };
@@ -886,6 +886,8 @@ export async function captureTriggeredDialogs(
 	// Autoplay and other independent changes are not evidence of a popup opening.
 	if ( triggers.length ) await observeSpontaneousPanelChanges( page );
 	const states: CapturedDialogInteraction[] = options.states ?? [];
+	// Announced up front, so a caller whose budget ends early knows which popups it never reached.
+	options.popupTriggers?.push( ...triggers.filter( trigger => declaresDialog( trigger ) || Object.keys( trigger.dataBindings ).length ).map( triggerRecord ) );
 	const restingPanels: Array< { candidate: number; dialog: NonNullable< CapturedDialogInteraction[ 'dialog' ] > } > = [];
 	// Keep navigation defaults suppressed for the complete popup probe transaction,
 	// including Escape/close-trigger restoration clicks. Source click handlers
@@ -985,7 +987,7 @@ export async function captureTriggeredDialogs(
 				if ( dialog ) break;
 				await page.waitForTimeout( 100 );
 			} while ( Date.now() < deadline || Date.now() < loadingDeadline && loads.loading( awaitsData ) );
-			const incomplete = dialog && await waitForDialogContentStable( page, dialog.selector, () => loads.loading( true ) );
+			const incomplete = dialog && await waitForDialogContentStable( page, dialog.selector, () => loads.pending() );
 			loads.dispose();
 
 			if ( ! dialog ) {
@@ -1581,7 +1583,7 @@ async function pageScrollBlocked( page: Page ): Promise< boolean > {
  * and writes, which the probe guard blocks, never hold a panel.
  */
 const LOAD_SETTLE_MS = 500;
-function watchActivationLoads( page: Page ): { arm(): void; loading( data: boolean ): boolean; dispose(): void } {
+function watchActivationLoads( page: Page ): { arm(): void; loading( data: boolean ): boolean; pending(): boolean; dispose(): void } {
 	const code = { pending: new Set< Request >(), settledAt: 0 };
 	const data = { pending: new Set< Request >(), settledAt: 0 };
 	let armed = false;
@@ -1600,6 +1602,7 @@ function watchActivationLoads( page: Page ): { arm(): void; loading( data: boole
 	page.on( 'requestfailed', ended );
 	return {
 		arm: () => { armed = true; },
+		pending: () => code.pending.size + data.pending.size > 0,
 		// What arrived still has to run (and may request more) before it mounts.
 		loading: withData => ( withData ? [ code, data ] : [ code ] ).some( loads => loads.pending.size > 0 || Date.now() - loads.settledAt < LOAD_SETTLE_MS ),
 		dispose: () => {
@@ -1843,7 +1846,7 @@ async function observeInlineRestingPanels( page: Page, candidates: readonly numb
 }
 
 /** Returns why the panel is incomplete when the bound ended before its content arrived. */
-async function waitForDialogContentStable( page: Page, selector: string, loading: () => boolean = () => false ): Promise< string | undefined > {
+async function waitForDialogContentStable( page: Page, selector: string, pending: () => boolean = () => false ): Promise< string | undefined > {
 	const deadline = Date.now() + DIALOG_CONTENT_MOUNT_MS;
 	// Content is stable once the dialog subtree has not changed for two
 	// 150 ms intervals, the window the previous sampled-size poll required, and
@@ -1856,11 +1859,11 @@ async function waitForDialogContentStable( page: Page, selector: string, loading
 	const content = await page.evaluate( waitForDialogContent, { selector, timeoutMs: DIALOG_CONTENT_MOUNT_MS } ).catch( orElse( 'present' as const ) );
 	if ( content === 'mounted' ) await settleDocument( page, 'dialog-content', { selector, quietMs: 300, timeoutMs: DIALOG_WAIT_MS, animations: true } );
 	// A panel can paint the parts whose code is present and mount the rest when
-	// theirs arrives; its markup is quiet in between. It is not whole while
-	// something the activation requested is still loading.
-	if ( loading() ) {
-		while ( loading() && Date.now() < deadline ) await page.waitForTimeout( 50 );
-		if ( loading() ) return 'Panel recorded while its content was still loading.';
+	// theirs arrives; its markup is quiet in between. It is whole once it is
+	// quiet with nothing the activation requested still on its way.
+	while ( pending() ) {
+		while ( pending() && Date.now() < deadline ) await page.waitForTimeout( 50 );
+		if ( pending() ) return 'Panel recorded while its content was still loading.';
 		await settleDocument( page, 'dialog-content', { selector, quietMs: 300, timeoutMs: DIALOG_WAIT_MS, animations: true } );
 	}
 	return content === 'empty' ? 'Panel recorded without any content.' : undefined;

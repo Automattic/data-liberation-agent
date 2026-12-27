@@ -3,6 +3,9 @@ import { chromium as playwrightChromium } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { captureRouteNavigation, captureTriggeredDialogs } from './interaction-capture.js';
+import { runSteps } from './capture-steps.js';
+import { createPhaseBudget } from './phase-budget.js';
+import { createPostBaselineState, postBaselineSteps, retainPartialPostBaseline } from './post-baseline-steps.js';
 import { popupInteractionLosses, wireCapturedDialogs, wireCapturedRouteNavigation } from '../static-dialogs.js';
 import { INTERACTION_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
@@ -1599,4 +1602,15 @@ it.skipIf( skipBrowserTests )( 'records a popup whose handler or form arrives la
 		[ 'interaction_unreplayable', expect.stringMatching( /^popup trigger "Join stalled" .*data-popupid="signup".*incomplete popup: .*still loading/ ) ],
 		[ 'interaction_unreplayable', expect.stringMatching( /^popup trigger "Join inert" .*has no recorded popup/ ) ],
 	] );
+
+	// A probe budget that ends early names every popup it did not get to.
+	const hurried = await newPage( { viewport: { width: 1280, height: 800 } } );
+	await hurried.goto( origin );
+	const entry: { blockLosses?: Array< { reason: string } > } = {};
+	const context = { page: hurried, url: origin, viewport: { id: 'desktop', width: 1280, height: 800 }, entry, componentBaseline: {}, state: createPostBaselineState(), promote: () => {} } as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ];
+	const budget = createPhaseBudget( hurried, 40_000, () => {} );
+	await runSteps( postBaselineSteps.filter( step => step.id === 'dialogs' && step.guard ), context, { budget, rendererCrashed: () => false } );
+	expect( budget.expired() ).toBe( true );
+	retainPartialPostBaseline( context );
+	for ( const id of [ 'form', 'stalled', 'inert' ] ) expect( entry.blockLosses?.map( loss => loss.reason ) ).toContainEqual( expect.stringMatching( new RegExp( `"Join ${ id }" .*budget ended` ) ) );
 }, 60_000 );
