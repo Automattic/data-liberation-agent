@@ -21,6 +21,7 @@ import { createPhaseLedger, routePhaseBreakdown, type PhaseLedger } from '../scr
 import { observeViewportWork } from '../screenshot/viewport-work.js';
 import { shareResourceReplay } from '../screenshot/resource-capture.js';
 import type { CleanupPolicy } from '../source-cleanup.js';
+import { releaseScriptedFocus } from './scripted-focus.js';
 import { captureFullPageRaster, captureViewportScreenshot } from './viewport-screenshot.js';
 import { holdVideoFrames } from './video-hold.js';
 import { attributeSourceDocuments, requireFreshSourceDocument, shareSourceTraffic } from '../browser-kit/source-traffic.js';
@@ -941,6 +942,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							// A consent banner can mount after the last dismissal.
 							await dismissOverlays( referencePage!, { kinds: COMPARED_OVERLAY_KINDS } );
 							await closeOpenedSurfaces();
+							await releaseScriptedFocus( referencePage! );
 							if ( options.engagementStats ) await emptyEngagementStats( referencePage!, options.engagementStats );
 							// Scripted motion is measured at the pose capture exported.
 							const { poses, moving = [] } = recordedSourceMotion( page ) ?? {};
