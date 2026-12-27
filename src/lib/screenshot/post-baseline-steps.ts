@@ -1,6 +1,6 @@
 import type { Page } from 'playwright';
 import { isIntegrityError } from '../failure-class.js';
-import { choiceGroupInteractionLosses } from '../static-dialogs.js';
+import { choiceGroupInteractionLosses, popupInteractionLosses } from '../static-dialogs.js';
 import { SkipSet, type CaptureStep } from './capture-steps.js';
 import { chromeOpensElsewhere, clearChromeMarks, learnSharedChrome, probeUnmatchedChrome, reuseSharedChrome, SHARED_CHROME_PROBE_MS, withoutChromeMarks, type ChromeReuse, type ChromeLandmark, type SharedChromeProbe } from './chrome-reuse.js';
 import { captureCollections } from './collection-capture.js';
@@ -72,6 +72,12 @@ export function createPostBaselineState(): PostBaselineState {
 const phoneOnlyChrome = ( c: PostBaselineContext ) => Boolean( c.isDesktop && c.reflowPhoneViewport && c.state.chrome?.phoneRoots?.length );
 const collectionSkip = ( s: PostBaselineState ) => s.collections.flatMap( component => component.collection?.controls ?? [] ).join( ',' ) || undefined;
 const step = ( value: Omit<CaptureStep<PostBaselineContext>, 'onFailure'> ): CaptureStep<PostBaselineContext> => ( { onFailure: 'best-effort', ...value } );
+/** Hand the finished report to the route, with a loss for every popup it lacks. */
+function promoteInteractions( c: PostBaselineContext, report: InteractionStatesReport ): void {
+	c.state.promoted = true;
+	for ( const loss of popupInteractionLosses( report.states ) ) ( c.entry.blockLosses ??= [] ).push( { ...loss, unit: 'block', profile: c.viewport.id } );
+	c.promote( report );
+}
 /** Expiry stops browser work but retains the non-browser partial projection. */
 export function retainPartialPostBaseline( c: PostBaselineContext ): void {
 	const s = c.state;
@@ -84,8 +90,7 @@ export function retainPartialPostBaseline( c: PostBaselineContext ): void {
 		s.interactions.states = [ ...s.galleryStates, ...s.interactions.states ];
 	}
 	s.interactions.coverage = 'partial';
-	s.promoted = true;
-	c.promote( s.interactions );
+	promoteInteractions( c, s.interactions );
 }
 
 /** Baseline artifacts are complete before any of these probes may mutate the page.
@@ -228,7 +233,7 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		await clearChromeMarks( c.page );
 		if ( c.state.interactions ) c.state.interactions = withoutChromeMarks( c.state.interactions );
 	} } ),
-	step( { id: 'shared-chrome', continuePhase: true, when: c => Boolean( c.state.interactions ), run: async c => { c.state.promoted = true; c.promote( c.state.interactions! ); } } ),
+	step( { id: 'shared-chrome', continuePhase: true, when: c => Boolean( c.state.interactions ), run: async c => promoteInteractions( c, c.state.interactions! ) } ),
 	step( { id: 'scripted-links', guard: 'read-only', when: c => Boolean( c.scriptedLinkSignatures.length ), run: async c => {
 		const startedAt = Date.now();
 		const evidence = await probeScriptedLinks( c.page, c.scriptedLinkSignatures, Math.min( SCRIPTED_LINK_BUDGET_MS, c.routeRemainingMs() / 4 ) );

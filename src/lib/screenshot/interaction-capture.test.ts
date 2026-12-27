@@ -3,7 +3,7 @@ import { chromium as playwrightChromium } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { captureRouteNavigation, captureTriggeredDialogs } from './interaction-capture.js';
-import { wireCapturedDialogs, wireCapturedRouteNavigation } from '../static-dialogs.js';
+import { popupInteractionLosses, wireCapturedDialogs, wireCapturedRouteNavigation } from '../static-dialogs.js';
 import { INTERACTION_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
 // Browser-backed tests skip — not fail — in checkouts without Playwright's
@@ -1566,3 +1566,37 @@ describe( 'lazily loaded panels', () => {
 		expect( state?.dialog ).toMatchObject( { role: 'dialog', ariaLabel: 'Cart' } );
 	}, 30_000 );
 } );
+
+// One popup, four openers. The first loses the click that loads its handler, the
+// second's fields arrive after the panel's first paint, the third's never do,
+// and the fourth declares the popup but is bound to nothing.
+it.skipIf( skipBrowserTests )( 'records a popup whose handler or form arrives late, and reports one it could not record whole', async ( { newPage, serve } ) => {
+	const { origin } = await serve( ( request, response ) => {
+		const send = ( type: string, body: string, delay: number ) => setTimeout( () => { response.setHeader( 'content-type', type ); response.end( body ); }, delay );
+		if ( request.url === '/definition.json' ) return void send( 'application/json', '{}', 2_600 );
+		if ( request.url === '/fields.js' ) return void send( 'text/javascript', 'document.querySelector("#popup form").prepend("Which workshop would you like?")', 900 );
+		if ( request.url === '/stalled.js' ) return;
+		send( 'text/html', `<!doctype html><main>${ [ 'late', 'form', 'stalled', 'inert' ].map( id => `<p><button id="${ id }" aria-haspopup="dialog" data-popupid="signup">Join ${ id }</button></p>` ).join( '' ) }</main>
+		<script>
+		const close=()=>document.getElementById('popup')?.remove();
+		const open=script=>{close();document.body.insertAdjacentHTML('beforeend','<div id="popup" role="dialog" aria-modal="true" style="position:fixed;inset:0;background:#fff"><form><label>First name <input></label></form></div>');
+		if(script)document.body.append(Object.assign(document.createElement('script'),{src:script}));};
+		const on=(id,run)=>document.getElementById(id).addEventListener('click',run);
+		document.getElementById('late').addEventListener('click',()=>setTimeout(()=>on('late',()=>open()),50),{once:true});
+		on('form',()=>fetch('/definition.json').then(()=>open('/fields.js')));
+		on('stalled',()=>open('/stalled.js'));
+		document.addEventListener('keydown',event=>{if(event.key==='Escape')close();});
+		</script>`, 0 );
+	} );
+	const page = await newPage( { viewport: { width: 1280, height: 800 } } );
+	await page.goto( origin );
+	const { states } = await captureTriggeredDialogs( page, page.url() );
+	const outcome = ( id: string ) => states.filter( state => state.trigger.id === id ).map( state => [ state.status, state.dialog?.html.includes( 'First name' ), state.dialog?.html.includes( 'Which workshop' ) ] );
+	expect( outcome( 'late' ) ).toEqual( [ [ 'captured', true, false ] ] );
+	expect( outcome( 'form' ) ).toEqual( [ [ 'captured', true, true ] ] );
+	expect( outcome( 'stalled' ) ).toEqual( [ [ 'captured', true, false ] ] );
+	expect( popupInteractionLosses( states ).map( loss => [ loss.code, loss.reason ] ) ).toEqual( [
+		[ 'interaction_unreplayable', expect.stringMatching( /^popup trigger "Join stalled" .*data-popupid="signup".*incomplete popup: .*still loading/ ) ],
+		[ 'interaction_unreplayable', expect.stringMatching( /^popup trigger "Join inert" .*has no recorded popup/ ) ],
+	] );
+}, 60_000 );

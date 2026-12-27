@@ -220,6 +220,41 @@ export function choiceGroupInteractionLosses(
 	return losses;
 }
 
+type PopupTrigger = Pick< CapturedDialogInteraction[ 'trigger' ], 'ariaHaspopup' | 'dataBindings' >;
+
+export function declaresDialog( trigger: Pick< PopupTrigger, 'ariaHaspopup' > ): boolean {
+	return trigger.ariaHaspopup.toLowerCase() === 'dialog';
+}
+
+/** Whether two triggers name the same popup (`data-popupid`, `data-modal-target`, …). */
+export function sharesPopupBinding( a: PopupTrigger, b: PopupTrigger ): boolean {
+	return Object.entries( a.dataBindings ).some( ( [ name, value ] ) => b.dataBindings[ name ] === value );
+}
+
+/**
+ * One visible loss per popup the copy lacks or holds only in part: a trigger
+ * that declares a dialog, or names one another trigger opened, but recorded
+ * none, and a panel recorded before its content had arrived.
+ */
+export function popupInteractionLosses(
+	states: readonly CapturedDialogInteraction[]
+): Array< { code: typeof INTERACTION_UNREPLAYABLE_CODE; reason: string; severity: 'warning' } > {
+	const popups = states.filter( state => ( state.kind ?? 'dialog' ) === 'dialog' );
+	const captured = popups.filter( state => state.status === 'captured' );
+	return popups.flatMap( state => {
+		const unopened = [ 'no-dialog', 'click-failed' ].includes( state.status ) &&
+			( declaresDialog( state.trigger ) || captured.some( other => sharesPopupBinding( other.trigger, state.trigger ) ) );
+		if ( ! unopened && ! ( state.status === 'captured' && state.error ) ) return [];
+		const bindings = Object.entries( state.trigger.dataBindings ).map( ( [ name, value ] ) => ` ${ name }="${ value }"` ).join( '' );
+		return [ {
+			code: INTERACTION_UNREPLAYABLE_CODE,
+			reason: `popup trigger "${ state.trigger.label ?? '' }" (${ state.trigger.selector }${ bindings }) ` +
+				( unopened ? `has no recorded popup: ${ state.error ?? 'activating it opened nothing' }` : `has an incomplete popup: ${ state.error }` ),
+			severity: 'warning' as const,
+		} ];
+	} );
+}
+
 export function wireCapturedDialogs(
 	html: string,
 	states: CapturedDialogInteraction[],
