@@ -78,6 +78,8 @@ export interface CapturePerViewportArgs {
 	requireNonEmptyDocument?: boolean;
 	/** The entry must not render only a sign-in prompt for itself (see isSignInGateRender). */
 	refuseSignInGate?: boolean;
+	/** Decides whether a load that never played its entrances is worth another one. */
+	reloadUnwatchedEntrances?: () => boolean;
 	rootClassEvidence: RootClassEvidence;
 	/** The route moment shared by every profile's serialization (#2007). */
 	routeMotion?: RouteMotionEvidence;

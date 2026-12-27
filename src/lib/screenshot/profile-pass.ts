@@ -88,6 +88,7 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 		learnFluid: args.learnFluid,
 		removeSelectors: args.removeSelectors,
 		prepareCapture: args.prepareCapture,
+		reloadUnwatchedEntrances: args.reloadUnwatchedEntrances,
 	} );
 	if ( ! sourceLoad ) return;
 	const { navigationUrl, releaseBaselineNavigation } = sourceLoad;
