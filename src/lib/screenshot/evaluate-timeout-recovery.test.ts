@@ -47,6 +47,24 @@ it.skipIf( skip )( 'names the timeout when the second load loses the document to
 	expect( failures ).toEqual( [ expect.objectContaining( { viewport: 'mobile', stage: 'content', attempt: 2, error: 'evaluate timeout after 50ms' } ) ] );
 }, 120_000 );
 
+it.skipIf( skip )( 'captures a route that timeouts failed once more, after every other route', async ( { serve } ) => {
+	serialization.stalls = path => path === '/slow' && visits( '/slow@1440' ) <= 2;
+	const { result, failures, entries } = await capture( serve, [ '/', '/slow', '/later', '/last' ], [ DESKTOP ] );
+	expect( serialization.visits.filter( visit => visit === '/slow@1440' ) ).toHaveLength( 3 );
+	expect( serialization.visits.at( -1 ) ).toBe( '/slow@1440' );
+	expect( result ).toMatchObject( { captured: 4, failed: 0 } );
+	expect( failures ).toEqual( [] );
+	expect( entries[ '/slow' ]!.html ).toBeDefined();
+}, 120_000 );
+
+it.skipIf( skip )( 'fails a route that times out again, once', async ( { serve } ) => {
+	serialization.stalls = path => path === '/slow';
+	const { result, failures } = await capture( serve, [ '/', '/slow' ], [ DESKTOP ] );
+	expect( visits( '/slow@1440' ) ).toBe( 4 );
+	expect( result ).toMatchObject( { captured: 1, failed: 1 } );
+	expect( failures ).toEqual( [ expect.objectContaining( { stage: 'content', attempt: 2 } ) ] );
+}, 120_000 );
+
 const visits = ( visit: string ): number => serialization.visits.filter( item => item === visit ).length;
 
 async function capture( serve: ( handler: import('node:http').RequestListener ) => Promise<{ origin: string }>, paths: string[], viewports: Viewport[] ) {
@@ -55,6 +73,7 @@ async function capture( serve: ( handler: import('node:http').RequestListener ) 
 	mkdirSync( root, { recursive: true } );
 	const outputDir = mkdtempSync( join( root, 'evaluate-timeout-' ) );
 	const { origin } = await serve( ( request, response ) => {
+		if ( ! paths.includes( request.url! ) ) { response.statusCode = 404; response.end(); return; }
 		response.setHeader( 'Content-Type', 'text/html' );
 		response.end( `<!doctype html><html><head><title>T</title></head><body><h1>Page ${ request.url }</h1></body></html>` );
 	} );

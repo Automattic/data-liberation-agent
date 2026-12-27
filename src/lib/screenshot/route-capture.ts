@@ -21,6 +21,7 @@ import type { CaptureRun } from './capture-run.js';
 import { storePanelBoxTrees } from './panel-box-trees.js';
 import { mergeInteractionReports } from './interaction-report-merge.js';
 import type { FailureEntry, ManifestEntry, ProfileDiagnostic } from './manifest-queue.js';
+import { namesEvaluateTimeout } from './page-helpers.js';
 import { routePhaseBreakdown } from './phase-ledger.js';
 import { captureProfile, type ProfileResult } from './profile-capture.js';
 import { mergeProfile } from './profile-merge.js';
@@ -386,6 +387,7 @@ function classifyRouteOutcome( run: CaptureRun, route: RouteCapture ): void {
 		tally.failedRoutes.add( url );
 		const forbidden = entry.html || entry.mobileHtml || entry.redirectedTo ? undefined : forbiddenDocumentStatus( failures );
 		if ( forbidden ) tally.forbiddenRoutes.set( url, forbidden );
+		if ( ! tally.retriedRoutes.has( url ) && captureFailures.every( namesEvaluateTimeout ) ) tally.timedOutRoutes.add( url );
 		sendLog( server, `[fail] ${ url } (${ captureFailures.length } failures)` );
 	}
 }

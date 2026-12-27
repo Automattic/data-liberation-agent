@@ -206,6 +206,8 @@ export class RouteTimeBudget {
 	start( url: string ): void {
 		this.started.add( url );
 		this.running.add( url );
+		// A second attempt has its own outcome to commit.
+		this.committed.delete( url );
 		this.startTimes.set( url, this.now() );
 	}
 
