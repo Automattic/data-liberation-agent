@@ -263,6 +263,20 @@ describe( 'captureScrollStates', () => {
 	);
 
 	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
+		'records where a control that reacts several sweep steps late appears, on an offset no page length shifts',
+		async ( { newPage } ) => {
+			const page = await newPage( { viewport: { width: 390, height: 844 } } );
+			// Too short for a full sweep, so its steps are no round numbers.
+			await page.setContent( `<!doctype html><body style="margin:0;height:1757px"><style>#top{position:fixed;right:20px;bottom:80px;width:44px;height:44px;visibility:hidden}#top.on{visibility:visible}</style><div id="top">Up</div><script>
+				window.addEventListener('scroll', () => { const on = window.scrollY > 512; setTimeout(() => document.getElementById('top').classList.toggle('on', on), 700); });
+			</script></body>` );
+			const { toggles } = await captureScrollStates( page, 'https://example.test/' );
+			expect( toggles.map( ( toggle ) => toggle.thresholdPx ) ).toEqual( [ 510 ] );
+		},
+		60_000
+	);
+
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
 		'records a control that hides itself seconds after it showed',
 		async ( { newPage } ) => {
 			const page = await newPage( { viewport: { width: 390, height: 844 } } );

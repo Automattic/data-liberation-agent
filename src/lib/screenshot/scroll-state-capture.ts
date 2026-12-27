@@ -32,6 +32,11 @@ const FLOATING_PROBE_SCREENS = 1.5;
 const FLOATING_PROBE_MIN_PX = 1_000;
 const FLOATING_SWEEP_STEPS = 10;
 const FLOATING_SCROLL_PAUSE_MS = 250;
+/** A recorded offset is a multiple of this on every page, so the length of a page does not show in it. */
+const FLOATING_THRESHOLD_GRID_PX = 10;
+/** How long a control may take to show at one offset of the refinement, unless it was seen to take longer. */
+const FLOATING_REVEAL_WAIT_MS = 500;
+const FLOATING_REVEAL_POLL_MS = 50;
 /** Far enough from the top for a scroll listener to notice, too near for a floating control. */
 const FLOATING_RETURN_NUDGE_PX = 40;
 /** Extra looks at a control that is still fading. */
@@ -291,6 +296,39 @@ async function probeFloatingControls( page: Page ): Promise< ScrollToggle[] > {
 		}
 		return now;
 	};
+	/** How long a control took to leave its resting state at an offset, or null when it kept it for the whole wait. */
+	const revealedAfter = async ( before: FloatingSnapshot, y: number, waitMs: number ): Promise< number | null > => {
+		await scrollPage( page, y );
+		for ( const start = performance.now(); ; await page.waitForTimeout( FLOATING_REVEAL_POLL_MS ) ) {
+			// Read the clock first: a slow look must not end the wait before it began.
+			const waited = performance.now() - start;
+			const now = ( await floating() ).get( before.selector );
+			if ( now?.shown || now?.classList.join( ' ' ) !== before.classList.join( ' ' ) ) return waited;
+			if ( waited >= waitMs ) return null;
+		}
+	};
+	/**
+	 * The deepest grid offset a control stays hidden at. The sweep does not wait
+	 * for a late control, so its offset can be steps too deep: step back until
+	 * the control stays hidden for a long wait, then go down the grid. Called
+	 * with the control at rest. Showing it is the expensive part (it may hide
+	 * only seconds later), so a prompt control is shown once.
+	 */
+	const settledThreshold = async ( before: FloatingSnapshot, sweptAt: number ): Promise< number > => {
+		const grid = ( y: number ) => Math.max( 0, Math.floor( y / FLOATING_THRESHOLD_GRID_PX ) * FLOATING_THRESHOLD_GRID_PX );
+		const step = Math.max( FLOATING_THRESHOLD_GRID_PX, offset / FLOATING_SWEEP_STEPS );
+		let hidden = grid( sweptAt ), waitMs = FLOATING_REVEAL_WAIT_MS, end = Math.min( offset, sweptAt + step );
+		while ( hidden > 0 ) {
+			const late = await revealedAfter( before, hidden, SETTLE_MAX_WAIT_MS );
+			if ( late === null ) break;
+			waitMs = Math.max( waitMs, late + FLOATING_SCROLL_PAUSE_MS );
+			end = hidden;
+			hidden = grid( hidden - step );
+			if ( ( await atRest( ( entry ) => entry.selector === before.selector ) ).get( before.selector )?.shown !== false ) return hidden;
+		}
+		for ( let y = hidden + FLOATING_THRESHOLD_GRID_PX; y < end && await revealedAfter( before, y, waitMs ) === null; y += FLOATING_THRESHOLD_GRID_PX ) hidden = y;
+		return hidden;
+	};
 	try {
 		// Capture has scrolled this page before: a control can still be shown from that.
 		const rest = [ ...( await atRest( ( entry ) => entry.scrolledClass ) ).values() ].filter( ( entry ) => ! entry.shown );
@@ -329,7 +367,11 @@ async function probeFloatingControls( page: Page ): Promise< ScrollToggle[] > {
 		for ( const before of revealed ) {
 			if ( reverted.get( before.selector )?.shown !== false ) continue; // irreversible
 			const toggle = scrollToggle( before, scrolled.get( before.selector )!, hiddenAt.get( before.selector ) ?? 0 );
-			if ( toggle ) toggles.push( toggle );
+			if ( ! toggle ) continue;
+			// Refining an earlier control showed this one too.
+			if ( toggles.length > 0 ) await atRest( ( entry ) => entry.selector === before.selector );
+			toggle.thresholdPx = await settledThreshold( before, toggle.thresholdPx );
+			toggles.push( toggle );
 		}
 		await scrollPage( page, offset );
 		await settled();
