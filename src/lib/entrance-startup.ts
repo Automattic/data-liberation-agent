@@ -5,6 +5,8 @@
  * open. A cell observed after that (`reobserveUnready`), or kept while a resumed
  * run recaptures its document, has no page to tell. The saved document is bound
  * to its box tree by hash, so export adds these poses to its own staged copy.
+ * A startup witness can also expose a missing binding, but cannot replace one
+ * or override a saved document's explicitly settled animation pose.
  */
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -48,7 +50,16 @@ export function withRecordedEntranceStartup( directory: string, url: string, pro
  */
 export function missesEntranceStartup( directory: string, url: string, profile: string, html: string, readyWidths: readonly number[] ): boolean {
 	const recorded = readEntranceStartup( directory, url, profile );
-	if ( readyWidths.every( width => recorded[ width ] ) ) return false;
-	const canvases = viewportEntranceStartupCanvases( cheerio.load( html ) );
-	return canvases !== undefined && canvases < readyWidths.length;
+	const $ = cheerio.load( html );
+	const canvases = viewportEntranceStartupCanvases( $ );
+	if ( canvases !== undefined ) return ! readyWidths.every( width => recorded[ width ] ) && canvases < readyWidths.length;
+	// A reference observed a CSS entrance start on this profile, but the
+	// saved document contains no CSS lifecycle to replay. A startup bit is
+	// not enough to recreate that lifecycle; reload the profile on resume.
+	const started = new Set( readyWidths.flatMap( width => ( recorded[ width ]?.states ?? [] ).filter( state => state.started ).map( state => state.id ) ) );
+	// Stamping explicitly disables CSS when the capture observed cancellation
+	// or could not bring a target on screen. A different load may have played
+	// it, but that alone does not make this saved pose incomplete.
+	return started.size > 0 && $( '[id]' ).toArray().some( node => started.has( node.attribs.id ) &&
+		! /(?:^|;)\s*animation-name\s*:\s*none\s*!important\s*(?:;|$)/i.test( node.attribs.style ?? '' ) );
 }
