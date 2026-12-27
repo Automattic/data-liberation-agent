@@ -63,6 +63,7 @@ const LATE_REFERENCE_BUDGET_MS = 120_000;
 const SOURCE_SCRIPT_STALLED = 'source script still loading';
 const SOURCE_EMBED_STALLED = 'source embed still loading';
 const SOURCE_ENTRANCES_UNWATCHED = 'source entrances held and nothing plays them';
+const SOURCE_WIDGET_UNFINISHED = 'source widget still loading';
 const SOURCE_UNSETTLED = 'source document did not settle';
 const SOURCE_MOTION_DISAGREES = 'source motion disagrees with capture';
 /** A reference cell whose navigation the source's security service refused; diagnostics.json names it. */
@@ -582,6 +583,10 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 	const embedRetried = new WeakSet<ReferenceCell>();
 	/** Cells already loaded again because nothing played their entrances. */
 	const entrancesRetried = new WeakSet<ReferenceCell>();
+	/** Platform widgets a second load did not finish either: that is what the source shows. */
+	const alwaysUnfinishedWidgets = new Set<string>();
+	/** Cells already loaded once more for an unfinished platform widget. */
+	const widgetRetried = new WeakSet<ReferenceCell>();
 	const describeFailedFace = ( face: FailedFace ): string =>
 		`source font did not load${ loadsElsewhere( face ) ? ' although this capture loaded it elsewhere' : '' }: ${ face.label }${ face.urls.length ? ` (${ face.urls.join( ', ' ) })` : '' }`;
 	const rejectFonts = ( entry: ReferenceEntry, faces: FailedFace[] ): void => {
@@ -927,11 +932,12 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						releaseSurfaces = () => reopenFixedSurfaces( referencePage! ).catch( () => {} );
 						steps.enter( 'stable' );
 						const pinnedPoses = new Set<string>();
+						const unfinished = new Set<string>();
 						const observation = await observePage( referencePage, url, viewport, 0, null, referencePolicy, async () => {
 							steps.enter( 'late-content' );
 							if ( referencePage !== page ) await loadCapturedText( referencePage!, capturedText, ! retry );
 							steps.enter( 'prepare' );
-							await applyCaptureRemovals( referencePage!, { removeSelectors: options.removeSelectors, prepare: options.prepareCapture, ctx: { url, viewport: device, preparation } } );
+							await applyCaptureRemovals( referencePage!, { removeSelectors: options.removeSelectors, prepare: options.prepareCapture, ctx: { url, viewport: device, preparation, unfinished: widget => { unfinished.add( widget ); } } } );
 							// Scrolling and adapter preparation can swap a decoded image's
 							// rendition. Settle that request before measuring the baseline;
 							// the strict check below still rejects failures/timeouts.
@@ -957,6 +963,12 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							// restores it. A borrowed capture page keeps capture's own mark.
 							onStable: () => { steps.enter( 'clean' ); reportReadinessPart( referencePage!, 'scroll-classes' ); return markInitialScrollClasses( referencePage! ); },
 						} );
+						if ( referencePage !== page && ! widgetRetried.has( cell ) && [ ...unfinished ].some( widget => ! alwaysUnfinishedWidgets.has( widget ) ) ) {
+							widgetRetried.add( cell );
+							throw new Error( `${ SOURCE_WIDGET_UNFINISHED }: ${ [ ...unfinished ].join( ', ' ) }` );
+						}
+						for ( const widget of unfinished ) alwaysUnfinishedWidgets.add( widget );
+						if ( unfinished.size ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...[ ...unfinished ].map( widget => `${ SOURCE_WIDGET_UNFINISHED }: ${ widget }` ) ];
 						// A widget whose load stalled shows its spinner, not the source. Only
 						// another load can tell that from a notice that never goes away.
 						const stalled = await stalledEmbeds( referencePage );
@@ -1195,6 +1207,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							timing.retries.push( SOURCE_EMBED_STALLED );
 						} else if ( reasons.some( reason => reason.startsWith( `Error: ${ SOURCE_ENTRANCES_UNWATCHED }` ) ) ) {
 							timing.retries.push( SOURCE_ENTRANCES_UNWATCHED );
+						} else if ( reasons.some( reason => reason.startsWith( `Error: ${ SOURCE_WIDGET_UNFINISHED }` ) ) ) {
+							timing.retries.push( SOURCE_WIDGET_UNFINISHED );
 						} else if ( motionRetry && reasons.length === 1 && reasons[ 0 ] === SOURCE_MOTION_DISAGREES ) {
 							motionRetry = false;
 							timing.retries.push( SOURCE_MOTION_DISAGREES );

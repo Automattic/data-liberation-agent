@@ -229,6 +229,7 @@ export type CaptureCode =
 	/** A script entrance was still fading in when the bounded script-motion wait ended. */
 	| 'script_entrance_pending'
 	| 'viewport_entrances_unwatched'
+	| 'platform_widget_unfinished'
 	/** The box tree could not be proven for the route. */
 	| 'box_tree_unproven'
 	/** A box-tree viewport was dropped as inconsistent with the capture. */

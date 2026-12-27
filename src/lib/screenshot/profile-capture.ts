@@ -18,7 +18,7 @@ import { isSourceCaptureUrl } from './absent-document.js';
 import { CLIENT_ERROR_SHELL_FAILURE, type CapturePerViewportArgs } from './baseline-steps.js';
 import { isRouteDrift } from './document-integrity.js';
 import { sendLog } from './capture-log.js';
-import { ENTRANCES_UNWATCHED_FAILURE, PAGE_STALLED_FAILURE } from './load-baseline.js';
+import { ENTRANCES_UNWATCHED_FAILURE, PAGE_STALLED_FAILURE, WIDGET_UNFINISHED_FAILURE } from './load-baseline.js';
 import { renditionWidths, replayBrowserIdentity } from './capture-profiles.js';
 import type { CaptureRun } from './capture-run.js';
 import { desktopDocumentFrom, servedWidthRange } from './device-mode.js';
@@ -293,6 +293,11 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 			evidence.heldEntrances.confirmed++;
 			return false;
 		},
+		reloadUnfinishedWidgets: () => {
+			if ( ! attempt.retry ) return evidence.unfinishedWidgets.confirmed < UNFINISHED_WIDGET_CONFIRMATIONS;
+			evidence.unfinishedWidgets.confirmed++;
+			return false;
+		},
 		sharedChrome: run.site.sharedChrome.for( viewport ),
 		consentViewports: run.profiles.viewports,
 		...( routeDevice?.mode === 'reflow-only' && viewport.id === 'desktop' && phoneProfile
@@ -397,9 +402,11 @@ function discardProfileArtifacts( state: ProfileState, slug: string ): void {
 
 const EMPTY_RENDER_FAILURE = 'rendered document is empty';
 /** Failures a second load can clear. A busy machine or a slow widget can stall one page for a few seconds. */
-const RETRIED_FAILURES = [ EMPTY_RENDER_FAILURE, STYLESHEET_LOAD_FAILURE, CLIENT_ERROR_SHELL_FAILURE, PAGE_STALLED_FAILURE, ENTRANCES_UNWATCHED_FAILURE ];
+const RETRIED_FAILURES = [ EMPTY_RENDER_FAILURE, STYLESHEET_LOAD_FAILURE, CLIENT_ERROR_SHELL_FAILURE, PAGE_STALLED_FAILURE, ENTRANCES_UNWATCHED_FAILURE, WIDGET_UNFINISHED_FAILURE ];
 /** Second loads that change nothing before a run accepts that its source holds animations paused. */
 const HELD_ENTRANCE_CONFIRMATIONS = 2;
+/** Second loads that change nothing before a run accepts that its source never finishes a widget. */
+const UNFINISHED_WIDGET_CONFIRMATIONS = 2;
 
 /** Whether the failed attempt gets one fresh context; relaunches a disconnected browser first. */
 async function retryProfile( run: CaptureRun, route: RouteCapture, state: ProfileState, attempt: ProfileAttempt ): Promise< boolean > {
