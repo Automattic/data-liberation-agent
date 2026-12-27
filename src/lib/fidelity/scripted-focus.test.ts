@@ -23,6 +23,16 @@ it.skipIf( skip )( 'releases focus a script set and keeps an autofocus field foc
 	expect( await focused() ).toBe( 'search' );
 } );
 
+it.skipIf( skip )( 'releases focus a script set inside an embedded page', async ( { newPage } ) => {
+	const page = await newPage();
+	await page.route( /embed\.test/, route => route.fulfill( { contentType: 'text/html', body: '<h1 id="title" tabindex="-1">Comments</h1><script>document.getElementById("title").focus()</script>' } ) );
+	await page.setContent( '<iframe src="https://embed.test/"></iframe>', { waitUntil: 'load' } );
+	const ringed = () => page.frames()[ 1 ]!.evaluate( () => document.querySelector( '#title' )!.matches( ':focus-visible' ) );
+	expect( await ringed() ).toBe( true );
+	await releaseScriptedFocus( page );
+	expect( await ringed() ).toBe( false );
+} );
+
 for ( const [ when, again ] of [
 	[ 'on load', '' ],
 	[ 'again after it lost focus', "title.addEventListener('blur',()=>setTimeout(()=>title.focus(),50),{once:true});" ],
