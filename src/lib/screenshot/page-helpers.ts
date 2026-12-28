@@ -2077,6 +2077,9 @@ export async function dismissOverlays(
             const node = document.querySelector(`[data-lib-overlay="${idx}"]`);
             const evidence = JSON.stringify({ kind, selector, method, removable: kind !== 'takeover' });
             node?.setAttribute('data-lib-dismissed-overlay', evidence);
+            // A consent platform swaps its banner for a settings button inside the same
+            // shadow host. Export drops the whole host, so leave it out of rendering too.
+            if (kind === 'consent' && node?.shadowRoot) (node as HTMLElement).style.setProperty('display', 'none', 'important');
             for (const backdrop of document.querySelectorAll(`[data-lib-overlay-backdrop="${idx}"]`)) backdrop.setAttribute('data-lib-dismissed-overlay', evidence);
           }, { idx: t.idx, kind: t.kind, selector: t.selector, method });
           dismissed.push({ selector: t.selector, method, kind: t.kind, score: t.score, signals: t.signals, ...(consentBanner ? { consentBanner } : {}) });
