@@ -6,12 +6,29 @@ import { captureRouteNavigation, captureTriggeredDialogs } from './interaction-c
 import { runSteps } from './capture-steps.js';
 import { createPhaseBudget } from './phase-budget.js';
 import { createPostBaselineState, postBaselineSteps, retainPartialPostBaseline } from './post-baseline-steps.js';
+import { applySourceCleanup, cleanupPolicy } from '../source-cleanup.js';
 import { popupInteractionLosses, wireCapturedDialogs, wireCapturedRouteNavigation } from '../static-dialogs.js';
 import { INTERACTION_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
 // Browser-backed tests skip — not fail — in checkouts without Playwright's
 // Chromium (`npm install` does not download it; `npm run setup:browser` does).
 const skipBrowserTests = Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( playwrightChromium.executablePath() );
+
+it.skipIf( skipBrowserTests )( 'does not record a provider dialog identified only after it opened', async ({ newPage }) => {
+	const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+	await page.setContent( `<!doctype html><header><button id="login" aria-haspopup="dialog">Sign in</button></header><main>Body</main>
+	<script>document.getElementById('login').addEventListener('click',()=>{
+	const dialog=document.createElement('div');dialog.id='signup';dialog.setAttribute('role','dialog');
+	dialog.style.cssText='position:fixed;inset:0;background:#fff';dialog.innerHTML='<p>Create an account</p>';
+	document.body.append(dialog);
+	// Past the sweep that precedes detection; the cleanup observer does not watch this attribute.
+	setTimeout(()=>{dialog.dataset.testid='provider-login';},150);
+	});</script>` );
+	await applySourceCleanup( page, cleanupPolicy( [ { id: 'provider-login', category: 'provider-service', selector: '[data-testid="provider-login"]' } ] ) );
+	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
+	expect( report.states.map( state => [ state.trigger.id, state.status ] ) ).toEqual( [ [ 'login', 'no-dialog' ] ] );
+	expect( await page.locator( '#signup' ).isVisible() ).toBe( false );
+} );
 
 it.skipIf( skipBrowserTests )( 'captures a side drawer as modal when it hides the rest of the page without aria-modal', async ({ newPage }) => {
 	const page = await newPage( { viewport: { width: 1440, height: 900 } } );
