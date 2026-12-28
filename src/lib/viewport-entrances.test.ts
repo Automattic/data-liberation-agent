@@ -320,6 +320,25 @@ addEventListener('scroll', update, { passive: true }); update();
 		await stampViewportEntrances( page );
 		expect( await page.locator( '#next' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance' ) ).toBeNull();
 	}, 20_000 );
+	// About a second: one page. A virtualized gallery reuses a slide's element: it
+	// fades in at another offset, and neither of its resting styles is hidden.
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )( 'does not record a gallery slide moved during a scroll as an entrance', async ( { newPage } ) => {
+		const page = await newPage( { viewport: { width: 1024, height: 700 } } );
+		await page.addInitScript( observeViewportEntrances );
+		await page.goto( `data:text/html,${ encodeURIComponent( `<!doctype html><style>body{margin:0;height:3000px}div{position:absolute;height:100px;transition:opacity .1s}</style>
+			<div id="slide" style="left: 900px; width: 100px; opacity: 1;">Slide</div><div id="card" style="left: 0px; opacity: 0;">Card</div><script>
+			addEventListener('scroll',()=>{
+				slide.setAttribute('data-blocks-engine-capture-fluid-segment','desktop-1');slide.removeAttribute('data-blocks-engine-capture-fluid-segment');
+				slide.style.transition='none';slide.style.opacity='0';slide.offsetTop;slide.style.transition='';slide.style.left='200px';slide.style.width='120px';slide.style.opacity='1';
+				card.style.left='20px';card.style.opacity='1';
+			},{once:true});</script>` ) }` );
+		await page.evaluate( () => scrollTo( 0, 40 ) );
+		await expect.poll( () => page.locator( '#slide' ).evaluate( element => getComputedStyle( element ).left + element.getAnimations().length ) ).toBe( '200px0' );
+		await stampViewportEntrances( page );
+		expect( await page.locator( '#slide' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance' ) ).toBeNull();
+		// A card whose style also shows it did enter.
+		expect( JSON.parse( ( await page.locator( '#card' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance' ) )! ).attributes.style.before ).toContain( 'opacity: 0' );
+	}, 20_000 );
 	// About a second: one page. The hidden pose declares no transition, and the
 	// reveal comes too long after the scroll to be credited to it.
 	it.skipIf( process.env.SKIP_BROWSER_TESTS )( 'records an entrance whose transition only the shown state declares', async ( { newPage } ) => {

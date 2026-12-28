@@ -195,6 +195,18 @@ export function observeViewportEntrances(): void {
 			/^(class|style|data-.+)$/.test( attribute.name ) && ! attribute.name.startsWith( 'data-blocks-engine-capture-' ) && attribute.name !== 'data-blocks-engine-node-id'
 		).map( attribute => [ attribute.name, attribute.value ] )
 	);
+	// A virtualized gallery fades a slide in where it reuses the element. Both of
+	// its resting styles show it, so the switch moves it and reveals nothing.
+	const onlyMoves = ( { attributes: { style, ...switched } }: EntranceState ) => {
+		if ( ! style || Object.keys( switched ).length ) return false;
+		const [ before, after ] = [ style.before, style.after ].map( value => {
+			const { style: inline } = document.createElement( 'div' );
+			inline.cssText = value ?? '';
+			return inline;
+		} );
+		return [ ...before, ...after ].every( name => /^(?:top|right|bottom|left|width|height)$/.test( name ) ||
+			before.getPropertyValue( name ) === after.getPropertyValue( name ) );
+	};
 	window.IntersectionObserver = class extends native {
 		constructor( callback: IntersectionObserverCallback, options?: IntersectionObserverInit ) {
 			super( ( entries, observer ) => {
@@ -338,7 +350,7 @@ export function observeViewportEntrances(): void {
 		// once in a callback. No layout reads for unrelated scroll-time mutations.
 		for ( const mutation of [ ...mutations ].reverse() ) {
 			const pose = before.get( mutation.target as Element );
-			if ( ! pose || ! mutation.attributeName ) continue;
+			if ( ! pose || ! mutation.attributeName || ! /^(class|style|data-.+)$/.test( mutation.attributeName ) || mutation.attributeName.startsWith( 'data-blocks-engine-capture-' ) ) continue;
 			if ( mutation.oldValue === null ) delete pose[ mutation.attributeName ];
 			else pose[ mutation.attributeName ] = mutation.oldValue;
 		}
@@ -563,6 +575,7 @@ export function observeViewportEntrances(): void {
 			for ( const [ element, target ] of targets ) {
 				if ( ! element.isConnected || target.timeDriven || followsScroll( element ) ) continue;
 				captureState( element );
+				if ( target.scrollDriven && onlyMoves( target.state ) ) continue;
 				if ( target.beyondSide && target.cssCandidate && ! target.cssStarted && ! target.loss && ( element instanceof HTMLElement || element instanceof SVGElement ) ) {
 					// There is no entrance to witness. Export it shown rather than paused
 					// on its hidden first frame, in case a wider copy does reach it.
