@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.61.7] - 2026-12-28
+
+### Fixed
+- load a page again when a platform widget did not finish
+
 ## [0.61.6] - 2026-12-27
 
 ### Fixed
