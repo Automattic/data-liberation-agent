@@ -20,6 +20,7 @@ import { expandDeferredLinks, expandLinks } from './link-expansion.js';
 import { captureRoute } from './route-capture.js';
 import { capturedAt } from './route-plan.js';
 import type { RouteKind } from './route-admission.js';
+import { releaseFreedHeap } from './runtime-memory.js';
 
 /** The pool's position in the route queue and its running routes. */
 export interface RoutePool {
@@ -230,7 +231,9 @@ function startRoute( run: CaptureRun, pool: RoutePool, url: string ): void {
 		lifecycle.deadlines.finish( url );
 		logCaptureMemory( 'route-complete', url );
 	} ).then( () => {
-		if ( admission.enabled ) admission.sample();
+		if ( ! admission.enabled ) return;
+		releaseFreedHeap();
+		admission.sample();
 	} );
 	// A deadline frees the slot even while abandoned work unwinds.
 	const slot = Promise.race( [ pending, lifecycle.deadlines.start( url ) ] );

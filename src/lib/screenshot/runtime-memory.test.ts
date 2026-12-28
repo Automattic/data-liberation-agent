@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { availableRuntimeMemory, reclaimableMemoryFromVmStat, vmStatReader } from './runtime-memory.js';
 
@@ -142,3 +143,23 @@ describe( 'vmStatReader', () => {
 		expect( run ).toHaveBeenCalledTimes( 3 );
 	} );
 } );
+
+// An ordinary collection empties the spike's heap pages but keeps them resident.
+it.skipIf( process.platform !== 'linux' )( 'returns the memory of a finished heap spike to the system', () => {
+	const script = `
+		import { releaseFreedHeap } from ${ JSON.stringify( new URL( './runtime-memory.ts', import.meta.url ).href ) };
+		let spike = [];
+		for ( let i = 0; i < 8e6; i++ ) spike.push( { i, list: [ i ] } );
+		spike = undefined;
+		await new Promise( resolve => setTimeout( resolve ) );
+		gc();
+		const before = process.memoryUsage().rss;
+		releaseFreedHeap();
+		console.log( JSON.stringify( { before, after: process.memoryUsage().rss } ) );
+	`;
+	const result = spawnSync( process.execPath, [ '--expose-gc', '--import', 'tsx', '--input-type=module', '--eval', script ], { encoding: 'utf8', timeout: 60_000 } );
+	expect( result.status, result.stderr ).toBe( 0 );
+	const { before, after } = JSON.parse( result.stdout );
+	expect( before ).toBeGreaterThan( 700 * MiB );
+	expect( after ).toBeLessThan( 400 * MiB );
+}, 70_000 );

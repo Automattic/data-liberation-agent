@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 
 type ReadText = ( path: string ) => string;
 /** Returns `vm_stat` output, or undefined when the reading is unavailable. */
@@ -116,4 +118,29 @@ function cgroupWorkingSet( read: ReadText ): number | undefined {
 	} catch {
 		return undefined;
 	}
+}
+
+/** Resident memory outside the V8 heap that is worth a full collection to win back. */
+const FREED_HEAP_BYTES = 512 * 1024 ** 2;
+
+type CollectGarbage = ( options: { type: 'major'; execution: 'sync'; flavor: 'last-resort' } ) => void;
+let collectGarbage: CollectGarbage | undefined;
+
+/**
+ * Return heap pages V8 has emptied to the system. V8 pools the pages of a
+ * shrunken heap and drops the pool only in a memory-reducing collection, which
+ * it schedules for an idle process. A capture is never idle, so one 900 MB
+ * spike stays resident for the rest of the run, and admission counts it
+ * against every later route. An ordinary major collection keeps the pool; the
+ * last-resort one drops it. It pauses the process for a fraction of a second,
+ * so it runs only when there is a large pool to win back.
+ */
+export function releaseFreedHeap(): void {
+	const { rss, heapTotal } = process.memoryUsage();
+	if ( rss - heapTotal < FREED_HEAP_BYTES ) return;
+	if ( ! collectGarbage ) {
+		setFlagsFromString( '--expose-gc' );
+		collectGarbage = runInNewContext( 'gc' ) as CollectGarbage;
+	}
+	collectGarbage( { type: 'major', execution: 'sync', flavor: 'last-resort' } );
 }
