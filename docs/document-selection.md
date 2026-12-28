@@ -259,8 +259,16 @@ from fresh loads (`src/lib/screenshot/load-geometry.ts`).
 
 The decision's `deviceMode.loadGeometry` records the loaded widths, time, and
 sampled values; the route's `loadGeometry.carried` lists the rules in its
-document. The time is part of the `device-check` phase. A write confined to
-widths between the phone and capture widths gives no signal and is not carried.
+document. The time is part of the `device-check` phase. An inline geometry write
+confined to widths between the phone and capture widths gives no signal and is
+not carried by this check.
+
+The separate root-class probe compares a fresh 768px desktop load with the
+resized desktop page. It carries stylesheet-backed classes on `<html>` or
+`<body>` only if they repeat on a second fresh load, and bounds the exported CSS
+by widths where the class was observed. Routes with the same proven runtime
+reuse the result. After three probes find nothing, new runtimes are no longer
+checked for load-only classes.
 
 ## Classic Wix coverage
 

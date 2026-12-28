@@ -23,8 +23,9 @@
  * nothing, so it reuses rules only from a route running the same scripts, for
  * elements with the same place, id, classes and capture-width value.
  *
- * A write confined to widths between the phone and capture widths leaves no
- * signal and is not looked for.
+ * An inline geometry write confined to widths between the phone and capture
+ * widths leaves no signal and is not looked for here. Load-only root classes
+ * have their own tablet probe in `root-class-contracts.ts`.
  */
 import { load } from 'cheerio';
 import type { BrowserContextOptions, Page } from 'playwright';

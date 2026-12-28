@@ -23,6 +23,7 @@ import { ENTRANCES_UNWATCHED_FAILURE, PAGE_STALLED_FAILURE, WIDGET_UNFINISHED_FA
 import { renditionWidths, replayBrowserIdentity } from './capture-profiles.js';
 import type { CaptureRun } from './capture-run.js';
 import { desktopDocumentFrom, servedWidthRange } from './device-mode.js';
+import { freshLoadMeasurement } from './device-mode-probe.js';
 import type { FailureEntry, ManifestEntry, ProfileDiagnostic } from './manifest-queue.js';
 import { observeMotionHold } from './motion-hold.js';
 import { planArtifacts, type ArtifactPlan } from './output-layout.js';
@@ -238,6 +239,12 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		sourceContextOptions: contextOptions,
 		sourceTraffic: { governors: source.governors, sourceUrl: entryUrl, sourceTelemetry: source.sourceTelemetry },
 		rootClassEvidence: evidence.rootClassEvidence,
+		rootClassLoad: viewport.id === 'desktop' && state.plan.captureHtml ? freshLoadMeasurement( {
+			browser: attempt.browser, url, resourceStore: artifacts.resourceStore,
+			publicUrlsOnly: source.publicUrlsOnly, routeScope: source.routeScope, governors: source.governors, sourceTelemetry: source.sourceTelemetry,
+			cleanupPolicy: pageConfig.cleanupPolicy, removeSelectors: pageConfig.removeSelectors, prepareCapture: pageConfig.prepareCapture,
+			initScript: pageConfig.initScript, telemetryRequest: pageConfig.telemetryRequest,
+		} ) : undefined,
 		routeMotion: evidence.routeMotion,
 		expectedPlayers: route.expectedPlayers,
 		onPlayerSwaps: swaps => { state.playerSwaps = swaps; },
