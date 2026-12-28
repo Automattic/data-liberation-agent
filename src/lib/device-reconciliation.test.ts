@@ -36,6 +36,16 @@ describe( 'device component reconciliation', () => {
 			.toEqual( [ [ 'label', 'tablet-email' ], [ 'input', 'tablet-email' ] ] );
 	} );
 
+	it( 'ships one component when only one device links the phone number in its text', () => {
+		const contact = ( first: string, second: string ) => document( `<div id="details"><p>Registration 123456789</p><p>Phone: ${ first }, weekdays</p><p>Phone: ${ second }, weekdays</p></div>` );
+		const link = '<a href="tel:0123456789">0123456789</a>';
+		for ( const [ desktop, tablet ] of [ [ contact( '0123456789', '0123456789' ), contact( '0123456789', link ) ], [ contact( '0123456789', link ), contact( '0123456789', '0123456789' ) ] ] ) {
+			const $ = cheerio.load( reconcileDeviceDocuments( { desktop, tablet }, selection, () => '' ).body );
+			expect( $( '[data-blocks-engine-capture-device-only],[data-blocks-engine-capture-device-hide]' ).length ).toBe( 0 );
+			expect( $( '#details p' ).toArray().map( node => $( node ).html() ) ).toEqual( [ 'Registration 123456789', 'Phone: 0123456789, weekdays', `Phone: ${ link }, weekdays` ] );
+		}
+	} );
+
 	it( 'keeps the grid spacer each device\'s own rules hold open', () => {
 		const grid = ( rows: number, height: number, key = `spacer-${ rows }` ) => `<!doctype html><html><head><style>[data-box="spacer-${ rows }"]{height:${ height }px;grid-area:1/1/${ rows }/2}</style></head><body><main id="content"><div><p id="intro">Shared content</p><div data-box="${ key }"></div></div></main></body></html>`;
 		const rendered = ( tablet: string, device: string ) => {
