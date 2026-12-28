@@ -1363,7 +1363,9 @@ export class CapturedResourceStore {
 		let body = fetched?.body ?? ( await responseBodyWithTimeout( response, timeoutMs ) );
 		if ( decodedFontBody( resourceType, body ) ) {
 			const original = await this.fetchMedia( requestedUrl.href, byteCeiling, timeoutMs );
-			if ( original.status < 200 || original.status >= 300 ) throw new Error( `HTTP ${ original.status }` );
+			if ( original.status < 200 || original.status >= 300 )
+				// failure-class: representability:asset
+				throw new Error( `HTTP ${ original.status }` );
 			body = original.body;
 		}
 		// Empty CSS is valid; other empty render dependencies remain failures.
