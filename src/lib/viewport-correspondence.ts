@@ -508,8 +508,8 @@ function collectKeys( body: Element ): ContentKeys {
  * the merged header. Under each matched pair, remaining children pair in
  * document order when their identity agrees, and otherwise ship for one width
  * only: desktop-only elements stay with width-scoped visibility, mobile-only
- * elements are inserted under their matched parent with it. A permutation of
- * fully identity-matched siblings keeps desktop order. Matched nodes
+ * elements are inserted under their matched parent with it. Reordered
+ * identity-matched siblings keep desktop order. Matched nodes
  * carry their per-viewport presentation as width-scoped rules — inline styles,
  * mobile-only class tokens (aliased so they cannot meet desktop rules) and
  * image `sizes`. Any disagreement correspondence cannot settle — nesting that
@@ -650,9 +650,9 @@ export function correspondenceMerge(
 		adoptPhoneWrapper( pd, pm );
 		const dKids = childElements( pd );
 		const mKids = childElements( pm );
-		// Keep desktop order for a pure permutation. Require a complete
-		// same-parent match established by content anchors (or their ancestry),
-		// before positional fill can pair any of these siblings.
+		// Keep desktop order for siblings the captures list in another order.
+		// Only matches established by content anchors (or their ancestry) count;
+		// positional fill never pairs siblings of a reordered list.
 		let reordered = false;
 		let cursor = -1;
 		for ( const dKid of dKids ) {
@@ -667,12 +667,15 @@ export function correspondenceMerge(
 			cursor = index;
 		}
 		if ( reordered ) {
-			// Matches are one-to-one and each matched child was found under pm.
-			// Equal counts and a match for every desktop child prove a bijection.
-			declined = dKids.length !== mKids.length || dKids.some( dKid => {
+			// Matches are one-to-one and each matched child was found under pm. An
+			// item only one capture lists ships for its own width, unless it holds
+			// content the other capture placed elsewhere.
+			declined = dKids.some( dKid => {
 				const mKid = desktopToMobile.get( dKid );
-				return ! mKid || ! sameIdentity( dKid, mKid );
-			} );
+				return mKid ? ! sameIdentity( dKid, mKid ) : desktopWraps.has( dKid );
+			} ) || mKids.some( mKid => ! mobileToDesktop.has( mKid ) && mobileWraps.has( mKid ) );
+			if ( declined ) return;
+			for ( const element of mKids ) if ( ! mobileToDesktop.has( element ) ) mobileOnlyInsertions.push( { parent: pd, element } );
 			return;
 		}
 		let i = 0;

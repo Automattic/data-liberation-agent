@@ -148,11 +148,11 @@ the browser-free decision test.
 The desktop and phone profiles normally send different user agents. Each must
 keep its own main-document response because the origin can use that identity to
 select different markup or a different URL. To avoid duplicating the whole page
-when those requests merely return a different list order, export accepts a
-permutation only when every sibling on both sides already has a one-to-one
-content match under the same matched parent. The single exported tree keeps
-desktop order; an unmatched or reparented sibling does not qualify for this
-exception.
+when those requests merely return a different list order, export keeps
+one tree in desktop order when the siblings both captures list match one to one
+under the same matched parent. An item only one capture lists ships for that
+capture's width. A reparented sibling, or a one-sided item holding content the
+other capture placed elsewhere, does not qualify.
 
 Device documents (`kind: 'device'`) reconcile one component at a time, so a
 component one tree cannot serve ships once per device and the rest stays shared:
