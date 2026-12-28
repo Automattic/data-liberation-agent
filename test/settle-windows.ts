@@ -4,7 +4,7 @@
  * the shipped waits with `useShippedSettleWindows()`.
  */
 import { onTestFinished } from 'vitest';
-import { SETTLE_WINDOWS } from '../src/lib/screenshot/settle-windows.js';
+import { SOURCE_DEADLINES, SETTLE_WINDOWS } from '../src/lib/screenshot/settle-windows.js';
 
 const shipped = { ...SETTLE_WINDOWS };
 const short: typeof SETTLE_WINDOWS = { resizeQuietMs: 50, rootClassQuietMs: 100, loadGeometryResizeMs: 100, deviceRecheckMs: 200, switchPollMs: 50, switchQuietMs: 300 };
@@ -14,4 +14,11 @@ Object.assign( SETTLE_WINDOWS, short );
 export function useShippedSettleWindows(): void {
 	Object.assign( SETTLE_WINDOWS, shipped );
 	onTestFinished( () => { Object.assign( SETTLE_WINDOWS, short ); } );
+}
+
+/** Call first in a test whose images or embeds never finish, so it does not sit through the shipped deadlines. */
+export function useShortSourceDeadlines(): void {
+	const deadlines = { ...SOURCE_DEADLINES };
+	Object.assign( SOURCE_DEADLINES, { swappedMs: 800, readyMs: 4_000, streamMs: 12_000, embedMs: 3_000 } );
+	onTestFinished( () => { Object.assign( SOURCE_DEADLINES, deadlines ); } );
 }
