@@ -5,6 +5,7 @@ import { expect } from 'vitest';
 import { it } from '../../test/browser.js';
 import * as cheerio from 'cheerio';
 import { observeViewportEntrances, stampViewportEntrances, collectViewportEntranceStartup, visitPendingCssEntrances, withViewportEntrances } from './viewport-entrances.js';
+import { capturePageHtml } from './screenshot/page-serialization.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { observePage } from './fidelity/check.js';
 import { checkMotion } from './fidelity/rendered-contract-checks.js';
@@ -376,8 +377,23 @@ it( 'leaves no entrance marks on content whose menu was closed before the entran
 	await page.waitForFunction( () => ( window as typeof window & { played?: boolean } ).played );
 	await page.evaluate( () => document.querySelector( '#menu' )!.classList.remove( 'open' ) );
 	await page.waitForFunction( () => document.querySelector<HTMLElement>( '#panel' )!.dataset.motionEnter === 'done' );
-	await stampViewportEntrances( page );
-	expect( await page.locator( '#panel' ).evaluate( element => element.outerHTML ) ).toBe( '<div id="panel" data-panel="main">Menu panel</div>' );
+	const live = '<div id="panel" data-panel="main" data-motion-enter="done">Menu panel</div>';
+	const saved = async () => cheerio.load( await capturePageHtml( page ) )( '#panel' );
+	const closed = await saved();
+	expect( closed.attr( 'data-motion-enter' ) ).toBeUndefined();
+	expect( closed.attr( 'data-blocks-engine-capture-viewport-entrance-loss' ) ).toBeUndefined();
+	// The source plays the entrance once. A reopened menu shows its panel by the
+	// mark, so saving the closed page must not take it off the live one.
+	expect( await page.locator( '#panel' ).evaluate( element => {
+		const copy = element.cloneNode( true ) as Element;
+		copy.removeAttribute( 'data-blocks-engine-node-id' );
+		return copy.outerHTML;
+	} ) ).toBe( live );
+	await page.evaluate( () => document.querySelector( '#menu' )!.classList.add( 'open' ) );
+	expect( await page.locator( '#panel' ).evaluate( element => getComputedStyle( element ).opacity ) ).toBe( '1' );
+	const open = await saved();
+	expect( open.attr( 'data-motion-enter' ) ).toBe( 'done' );
+	expect( open.attr( 'data-blocks-engine-capture-viewport-entrance-loss' ) ).toBeUndefined();
 } );
 
 it( 'exports an entrance the source cancelled before it started as its visible resting pose', async ({ newPage }) => {
