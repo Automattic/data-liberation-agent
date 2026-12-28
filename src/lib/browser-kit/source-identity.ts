@@ -163,9 +163,18 @@ export async function installSourceIdentity(context: BrowserContext, options: Br
   });
 }
 
+/**
+ * Playwright leaves calls in flight on a killed renderer (out of memory, say)
+ * pending forever. Closing the page rejects them, so the caller can retry.
+ */
+export function closeCrashedPages(context: BrowserContext): void {
+  context.on('page', page => page.once('crash', () => { void page.close().catch(() => {}); }));
+}
+
 /** Source contexts must use this factory, not just spread identity options. */
 export async function createSourceContext(browser: Browser, options: BrowserContextOptions = {}, traffic?: { governors?: SourceRequestGovernors; sourceUrl: string; sourceTelemetry?: import('../../platform/types.js').Platform['sourceTelemetry'] }): Promise<BrowserContext> {
   const context = await browser.newContext({ ...options, ...SOURCE_CONTEXT_POLICY });
+  closeCrashedPages(context);
   try {
     const governors = traffic?.governors;
     const sourceUrl = traffic?.sourceUrl ?? options.baseURL;
