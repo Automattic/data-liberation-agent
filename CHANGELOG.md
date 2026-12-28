@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.61.12] - 2026-12-28
+
+### Fixed
+- keep a quirks-mode source in quirks mode in the export
+
 ## [0.61.11] - 2026-12-28
 
 ### Fixed
