@@ -14,7 +14,7 @@ import { downloadMedia, existingMediaNames } from '../media-fetch/media.js';
 import { pathWithin } from '../portable-assets.js';
 import { SectionSpecsStore } from '../replicate/section-specs-store.js';
 import { MediaStubStore } from '../resume-state/index.js';
-import { galleryFrameMediaUrls } from '../screenshot/gallery-capture.js';
+import { interactionMediaUrls } from '../screenshot/gallery-capture.js';
 import type { ManifestEntry } from '../screenshot/manifest-queue.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
 import { normalizedUrl } from '../url/route-key.js';
@@ -87,7 +87,7 @@ export async function downloadCaptureSectionMedia(
 	if ( existsSync( manifestPath ) ) {
 		const manifest = JSON.parse( readFileSync( manifestPath, 'utf8' ) ) as { entries?: Record< string, ManifestEntry > };
 		for ( const [ pageUrl, entry ] of Object.entries( manifest.entries ?? {} ) ) {
-			sectionUrls.push( ...galleryFrameMediaUrls( entry.interactions?.states ?? [], pageUrl, entry.interactions?.components ) );
+			sectionUrls.push( ...interactionMediaUrls( entry.interactions, pageUrl ) );
 		}
 	}
 

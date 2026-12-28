@@ -41,7 +41,7 @@ import { COARSE_SWEEP_WIDTHS } from './screenshot/fluid-capture.js';
 import {
 	type CapturedResourceManifest,
 } from './screenshot/resource-capture.js';
-import { galleryFrameMediaUrls } from './screenshot/gallery-capture.js';
+import { interactionMediaUrls } from './screenshot/gallery-capture.js';
 import { materializePortableMedia } from './portable-media.js';
 import { omitDegenerateReplacements, preparePortableReplacements, preparePortableUrlResolver, rewriteAroundText } from './portable-references.js';
 import { pathWithin, portableAssetUrl } from './portable-assets.js';
@@ -473,7 +473,7 @@ function buildExportCapture(
 		outputDir
 	);
 	// Component-only lazy media is evidence even when absent from the initial route.
-	for (const entry of retainedEntries) for (const reference of galleryFrameMediaUrls(entry.interactions?.states ?? [], entry.url, entry.interactions?.components)) {
+	for (const entry of retainedEntries) for (const reference of interactionMediaUrls(entry.interactions, entry.url)) {
 		const indexed = assetReferenceLocations.locations.get(reference);
 		if (indexed) continue;
 		assetReferenceLocations.locations.set(reference, { count: 1, references: [{ route: entry.url, path: routePathOf(entry.url), document: 'component', reference }] });

@@ -24,7 +24,7 @@ import { failuresAreAbsentDocument, isAbsentDocumentRender, isSourceCaptureUrl }
 import type { InteractionStatesReport } from './screenshot/interaction-capture.js';
 import type { ScrollStatesReport } from './screenshot/scroll-state-capture.js';
 import type { CapturedResourceManifest } from './screenshot/resource-capture.js';
-import { galleryFrameMediaUrls } from './screenshot/gallery-capture.js';
+import { interactionMediaUrls } from './screenshot/gallery-capture.js';
 import { NON_DOCUMENT_URL } from './screenshot/linked-frontier.js';
 import { srcsetReferences } from './srcset.js';
 import { declaredFragmentTargets, resolveDocumentReferences, type DocumentReferenceOptions } from './document-resource-base.js';
@@ -816,7 +816,7 @@ export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl:
 	const interactionMediaFamilies = new Set< string >();
 	const interactionMediaReferences = new Map< string, Set< string > >();
 	for ( const entry of retainedEntries ) {
-		for ( const reference of galleryFrameMediaUrls( entry.interactions?.states ?? [], entry.url, entry.interactions?.components ) ) {
+		for ( const reference of interactionMediaUrls( entry.interactions, entry.url ) ) {
 			const family = mediaFamily( reference );
 			interactionMediaFamilies.add( family );
 			const references = interactionMediaReferences.get( family ) ?? new Set< string >();

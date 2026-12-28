@@ -1,7 +1,7 @@
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import * as cheerio from 'cheerio';
-import type { CapturedDialogInteraction } from './interaction-capture.js';
+import type { CapturedDialogInteraction, InteractionStatesReport } from './interaction-capture.js';
 import { activateTrigger } from './interaction-capture.js';
 import { cancelUnhandledLinks } from './probe-guards.js';
 import { srcsetReferences } from '../srcset.js';
@@ -32,26 +32,26 @@ export interface CapturedGallery {
 	failure?: string;
 }
 
-/** Collect every image reference observed in captured gallery frame markup. */
-export function galleryFrameMediaUrls(
-	states: readonly CapturedDialogInteraction[],
+/** Collect every image that captured interactions show: slideshow frames and opened dialogs. */
+export function interactionMediaUrls(
+	interactions: Partial< Pick< InteractionStatesReport, 'states' | 'initialDialogs' | 'components' > > | undefined,
 	baseUrl: string,
-	components: readonly import('./component-states.js').CapturedComponent[] = [],
 ): string[] {
-	const urls = new Set< string >(components.flatMap(component => component.slideshow?.frames.flatMap(frame => frame.media.map(media => media.asset)) ?? []));
-	for ( const state of states ) {
-		for ( const gallery of [ state.gallery?.inline, state.gallery?.lightbox ] ) {
-			for ( const frame of gallery?.frames ?? [] ) {
-				const $ = cheerio.load( frame.html );
-				$( 'img[src],source[src],img[srcset],source[srcset]' ).each( ( _, element ) => {
-					const node = $( element );
-					const references = [ node.attr( 'src' ), ...srcsetReferences( node.attr( 'srcset' ) ?? '' ) ];
-					for ( const reference of references ) {
-						if ( ! reference ) continue;
-						try { urls.add( new URL( reference, baseUrl ).href ); } catch { /* Ignore malformed media references. */ }
-					}
-				} );
-			}
+	const urls = new Set< string >((interactions?.components ?? []).flatMap(component => component.slideshow?.frames.flatMap(frame => frame.media.map(media => media.asset)) ?? []));
+	for ( const state of [ ...interactions?.states ?? [], ...interactions?.initialDialogs ?? [] ] ) {
+		const frames = ! ( 'gallery' in state ) ? [] : [ state.gallery?.inline, state.gallery?.lightbox ].flatMap( gallery => gallery?.frames ?? [] );
+		// A dialog's image is often on no page, so nothing else asks for it.
+		for ( const html of [ ...frames.map( frame => frame.html ), state.dialog?.html ?? '' ] ) {
+			if ( ! html ) continue;
+			const $ = cheerio.load( html );
+			$( 'img[src],source[src],img[srcset],source[srcset]' ).each( ( _, element ) => {
+				const node = $( element );
+				const references = [ node.attr( 'src' ), ...srcsetReferences( node.attr( 'srcset' ) ?? '' ) ];
+				for ( const reference of references ) {
+					if ( ! reference ) continue;
+					try { urls.add( new URL( reference, baseUrl ).href ); } catch { /* Ignore malformed media references. */ }
+				}
+			} );
 		}
 	}
 	return [ ...urls ];
