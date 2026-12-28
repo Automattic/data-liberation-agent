@@ -81,6 +81,19 @@ export const capture: LiberationHooks = {
 	beforeSerialize: async ( page, context ) => {
 		await preserveSquarespaceProductJsonLd( page, context );
 		await page.evaluate( () => {
+			// The map block draws one pin at the location its own settings hold. The
+			// view link only gives the map's centre, which can be somewhere else.
+			for ( const block of document.querySelectorAll( '.sqs-block-map' ) ) {
+				const maps = block.querySelectorAll( '.gm-style' );
+				if ( maps.length !== 1 || ! maps[ 0 ]!.querySelector( 'img[src*="map-marker-pin"]' ) ) continue;
+				try {
+					const { markerLat, markerLng } = JSON.parse( block.querySelector( '[data-context]' )?.getAttribute( 'data-context' ) ?? '{}' ).location ?? {};
+					if ( ! Number.isFinite( markerLat ) || ! Number.isFinite( markerLng ) ) continue;
+					maps[ 0 ]!.setAttribute( 'data-blocks-engine-capture-google-map-marker', JSON.stringify( { lat: String( markerLat ), lng: String( markerLng ) } ) );
+				} catch { /* Unreadable settings leave the map without a pin. */ }
+			}
+		} );
+		await page.evaluate( () => {
 			// Squarespace sizes slideshow contents and video posters from script,
 			// once per activation and never on resize, so serialized inline px would
 			// freeze one width. Restate the runtime's rules relative to their box.
