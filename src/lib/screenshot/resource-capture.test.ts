@@ -1139,6 +1139,22 @@ describe( 'CapturedResourceStore', () => {
 		}
 	} );
 
+	it.each( [ [ 'original first', [ 0, 1 ] ], [ 'rendition first', [ 1, 0 ] ] ] )( 'stores an image and the renditions served below its URL (%s)', async ( _name, order ) => {
+		const outputDir = mkdtempSync( join( tmpdir(), 'liberation-resources-' ) );
+		dirs.push( outputDir );
+		const origin = 'https://example.com/';
+		const store = new CapturedResourceStore( outputDir, origin, async url => ( {
+			finalUrl: url, status: 200, headers: new Headers( { 'content-type': 'image/png' } ), body: Buffer.from( url ),
+		} ) );
+		const urls = [ 'https://cdn.example/media/photo.png', 'https://cdn.example/media/photo.png/v1/fill/photo.png' ];
+		for ( const index of order ) await store.captureDomDependencies( `<img src="${ urls[ index ] }">`, origin );
+		await store.flush();
+		const manifest = JSON.parse( readFileSync( join( outputDir, 'resources', 'manifest.json' ), 'utf8' ) );
+		expect( manifest.failures ).toEqual( [] );
+		for ( const url of urls )
+			expect( readFileSync( join( outputDir, manifest.resources[ url ].path ), 'utf8' ) ).toBe( url );
+	} );
+
 	it( 'uses the response image format when a CDN transcodes a misleading URL extension', async () => {
 		const outputDir = mkdtempSync( join( tmpdir(), 'liberation-resources-' ) );
 		dirs.push( outputDir );

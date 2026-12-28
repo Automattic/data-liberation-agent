@@ -1,6 +1,6 @@
 import { attributeSourceReplay } from '../browser-kit/source-traffic.js';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import * as cheerio from 'cheerio';
@@ -208,6 +208,8 @@ export interface CapturedResourceManifest {
 	failures: CapturedResourceFailure[];
 	/** Renditions deliberately represented by another URL, not failed downloads. */
 	omissions?: Array< { url: string; representative: string; reason: 'redundant-srcset-rendition' } >;
+	/** Files the browser drew in a responsive image slot at the widths a copy is compared at. */
+	selected?: string[];
 }
 
 export interface CapturedResourceReplay {
@@ -784,6 +786,8 @@ export class CapturedResourceStore {
 						new Promise<void>( resolve => setTimeout( resolve, 2000 ) ),
 					] ) );
 				}
+				const drawn = await probe.locator( 'img' ).evaluateAll( images => images.map( image => ( image as HTMLImageElement ).currentSrc ) );
+				this.manifest.selected = [ ...new Set( [ ...this.manifest.selected ?? [], ...drawn.filter( url => /^https?:/i.test( url ) ) ] ) ].sort();
 				await this.settle( probe );
 			} finally { await context.close(); }
 		} ) );
@@ -1408,9 +1412,9 @@ export class CapturedResourceStore {
 		// Two different responses can share one declared-format name (`main.scss`
 		// and `main.css` both served as text/css; two CDN variants transcoded to
 		// WebP). Suffix the later one instead of overwriting the first.
-		const requestedPath = relativePath.replace( /\\/g, '/' );
+		const requestedPath = this.unblockedPath( relativePath.replace( /\\/g, '/' ) );
 		const storedPath = uniqueAssetPath( requestedPath, contentHash, this.storedPaths );
-		const target = storedPath === requestedPath ? destination : resolve( this.resourceDir, storedPath );
+		const target = storedPath === relativePath ? destination : resolve( this.resourceDir, storedPath );
 		this.reserveBytes( body.length, renderCritical );
 		mkdirSync( dirname( target ), { recursive: true } );
 		writeFileSync( target, body );
@@ -1419,6 +1423,20 @@ export class CapturedResourceStore {
 		this.storedContent.set( contentHash, { manifestPath, destination: target, contentType } );
 		this.manifest.resources[ url ] = { path: manifestPath, contentType };
 		this.replayResources.set( url, { path: target, contentType } );
+	}
+
+	/**
+	 * Image CDNs serve an original at `photo.png` and its renditions below it
+	 * (`photo.png/v1/fill/…`), which one disk path cannot be at once. Whichever
+	 * is stored second moves aside.
+	 */
+	private unblockedPath( path: string ): string {
+		const segments = path.split( '/' );
+		for ( let index = 0; index < segments.length - 1; index++ )
+			while ( this.storedPaths.has( segments.slice( 0, index + 1 ).join( '/' ) ) ) segments[ index ] += '-files';
+		const free = segments.join( '/' );
+		return statSync( resolve( this.resourceDir, free ), { throwIfNoEntry: false } )?.isDirectory()
+			? free.replace( /(\.[^./]+)?$/, '-original$1' ) : free;
 	}
 
 	/**

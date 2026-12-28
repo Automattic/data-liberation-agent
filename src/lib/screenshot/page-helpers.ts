@@ -23,12 +23,13 @@ import { chooseConsentControls, chooseConsentProse, consentBannerFromFacts, cons
 import { fluidConsentShapes, mergeConsentLayouts, sameConsentLayout } from '../consent-banner-layout.js';
 import { expandCollapsedContent, waitForAppWidgets } from './dynamic-content.js';
 import { isSourcePromotion } from '../source-cleanup.js';
-import { isConsentNotice } from '../consent-overlay.js';
+import { CONSENT_VENDOR_RE, isConsentNotice } from '../consent-overlay.js';
 import { VIEWPORT_WORK_KEY, type ViewportWork } from './viewport-work.js';
 import { orElse } from '../failure-class.js';
 import { sourceRequestHeld, sourceRequestHeldMs, sourceRequestReleasedAt } from '../browser-kit/source-traffic.js';
 import { watchClosedWorkerRequests } from './closed-worker-requests.js';
 import { HELD_REQUESTS_KEPT, type HeldRequest } from './phase-ledger.js';
+import { SOURCE_DEADLINES } from './settle-windows.js';
 
 /** Slack given to an in-page step beyond its own budget before Node gives up on it. */
 const EVALUATE_GRACE_MS = 5_000;
@@ -435,9 +436,6 @@ export async function waitForDeclaredLoadingState(page: Page, timeoutMs: number 
   }
 }
 
-/** How long an embedded document may show its loading notice, once per document. */
-const EMBEDDED_LOADING_TIMEOUT_MS = 15_000;
-
 /** In-page: whether this document shows a loading notice that is still worth waiting for. */
 const showsLoadingNotice = (expired: boolean | null): boolean => {
   const scope = window as Window & { __dlaLoadingWaited?: boolean };
@@ -469,7 +467,7 @@ export async function stalledEmbeds(page: Page): Promise<string[]> {
  * class on an element with text. A document whose notice never goes away is
  * waited for only once.
  */
-export async function waitForEmbeddedLoadingState(page: Page, timeoutMs: number = EMBEDDED_LOADING_TIMEOUT_MS): Promise<void> {
+export async function waitForEmbeddedLoadingState(page: Page, timeoutMs: number = SOURCE_DEADLINES.embedMs): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   const waited = await Promise.all(page.frames().filter((frame) => frame !== page.mainFrame()).map(async (frame) => {
     let wasLoading = false;
@@ -2009,6 +2007,23 @@ async function readConsentBanner(page: Page, target: OverlayTarget): Promise<imp
 }
 
 /**
+ * Once consent is given, on this page or an earlier one, a consent platform shows
+ * a floating settings button in its shadow host instead of the banner. Export
+ * drops that host, so the rendered source must not show it either. A host that
+ * draws nothing yet, or anything larger, may still be bringing up its banner.
+ */
+async function hideConsentSettingsButton(page: Page): Promise<void> {
+  await page.evaluate(({ source, flags }) => {
+    const vendor = new RegExp(source, flags);
+    for (const host of Array.from(document.querySelectorAll<HTMLElement>('body *'))) {
+      if (!host.shadowRoot || !vendor.test(`${host.id} ${host.className}`)) continue;
+      const boxes = Array.from(host.shadowRoot.querySelectorAll('*'), (node) => node.getBoundingClientRect()).filter((box) => box.width > 0 && box.height > 0);
+      if (boxes.length > 0 && boxes.every((box) => box.width <= 100 && box.height <= 100)) host.style.setProperty('display', 'none', 'important');
+    }
+  }, { source: CONSENT_VENDOR_RE.source, flags: CONSENT_VENDOR_RE.flags });
+}
+
+/**
  * Best-effort: detect and dismiss takeover modals + consent banners before
  * capture. NEVER throws — a dismissal failure must not fail a capture. Bounded
  * by maxRounds; re-detects each round to clear stacked/late overlays.
@@ -2087,6 +2102,7 @@ export async function dismissOverlays(
       await withEvaluateTimeout(cleanupStamps(page), EVALUATE_GRACE_MS);
       if (acted === 0) break; // nothing dismissable left; stop early
     }
+    if (!opts.kinds || opts.kinds.includes('consent')) await withEvaluateTimeout(hideConsentSettingsButton(page), EVALUATE_GRACE_MS);
   } catch {
     /* best-effort — never fail a capture on overlay dismissal */
   } finally {

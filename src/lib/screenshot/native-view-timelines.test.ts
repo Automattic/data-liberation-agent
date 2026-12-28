@@ -9,7 +9,8 @@ import { capturePageHtml } from './page-serialization.js';
 import { sanitizeFrozenHtml } from './freeze.js';
 import { exportWebsiteCapture } from '../capture-export.js';
 import { assembleResponsiveCapture } from '../responsive-assembly.js';
-import { wireNativeViewTimelines } from '../native-view-timelines.js';
+import { nativeViewTimelinesAsCss, wireNativeViewTimelines } from '../native-view-timelines.js';
+import { assembleDeviceDocuments, installDeviceSelection } from '../document-selection.js';
 
 const FIXTURE = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>
 html,body{margin:0} .spacer{height:65vh} #subject{height:55vh;width:80vw;margin:0 auto;position:relative}
@@ -69,7 +70,8 @@ it( 'exports native motion with real scroll/resize parity and authored CSS, reta
 		writeFileSync( join( artifact, 'screenshots', 'manifest.json' ), JSON.stringify( { version: 1, entries: { 'https://neutral.example/': { html: 'html/homepage.html' } } } ) );
 		exportWebsiteCapture( { outputDir: artifact, sourceUrl: 'https://neutral.example/', platform: 'generic', summary: {}, failures: [] } );
 		const portable = readFileSync( join( artifact, 'website', 'index.html' ), 'utf8' );
-		expect( portable ).toContain( 'data-blocks-engine-capture-native-view-timeline-runtime' );
+		// Stylesheet motion needs no script, so it survives a consumer that drops them.
+		expect( portable ).not.toContain( 'data-blocks-engine-capture-native-view-timeline-runtime' );
 		expect( portable ).not.toContain( 'const subject=document' );
 		await copy.setContent( sanitizeFrozenHtml( html ) );
 		await copy.waitForTimeout( 100 );
@@ -87,8 +89,10 @@ it( 'exports native motion with real scroll/resize parity and authored CSS, reta
 				comparisons.push( { size, y, expected, actual } );
 				writeFileSync( join( artifact, 'comparisons.json' ), JSON.stringify( comparisons, null, 2 ) );
 				for ( const id of Object.keys( expected ) ) {
-					for ( const property of [ 'x', 'y', 'width', 'height' ] as const ) expect( actual[ id ][ property ], `${ id } ${ property } at ${ JSON.stringify( size ) } scroll ${ y }` ).toBeCloseTo( expected[ id ][ property ], 2 );
-					expect( actual[ id ].transform ).toBe( expected[ id ].transform );
+					for ( const property of [ 'x', 'y', 'width', 'height' ] as const ) expect( actual[ id ][ property ], `${ id } ${ property } at ${ JSON.stringify( size ) } scroll ${ y }` ).toBeCloseTo( expected[ id ][ property ], 1 );
+					// The source script rounds the subject's height; the cover range does not.
+					const numbers = ( transform: string ) => transform.match( /-?[\d.]+(?:e-?\d+)?/g )!.map( Number );
+					numbers( expected[ id ].transform ).forEach( ( value, index ) => expect( numbers( actual[ id ].transform )[ index ], `${ id } transform ${ index } at ${ JSON.stringify( size ) } scroll ${ y }` ).toBeCloseTo( value, 1 ) );
 				}
 			}
 		}
@@ -144,7 +148,7 @@ it( 'routes public-API motion capture through the owning browser pipeline and re
 		const receipt = JSON.parse( readFileSync( join( outputDir, 'capture-receipt.json' ), 'utf8' ) );
 		expect( receipt.nativeViewTimelines.pages ).toEqual( [ { url, profiles: manifest.entries[ url ].nativeViewTimelines } ] );
 		expect( receipt.nativeViewTimelines.binding.documentScopeAttribute ).toBe( 'data-blocks-engine-capture-document-scope' );
-		expect( readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' ) ).toContain( 'data-blocks-engine-capture-native-view-timeline-runtime' );
+		expect( readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' ) ).toContain( 'animation-timeline:' );
 	}
 }, 60_000 );
 
@@ -248,4 +252,27 @@ it( 'binds duplicate node tokens within generic device document scopes and repor
 		}
 		expect( await page.locator( '[data-blocks-engine-capture-native-profile="missing"]' ).getAttribute( 'data-blocks-engine-capture-native-runtime-loss' ) ).toBe( 'subject or source binding missing or ambiguous' );
 	}
+} );
+
+it( 'gives each selected device its own effects when the documents share elements', async ({ newPage }) => {
+	const effect = ( x: number, cssAnimated = false ) => JSON.stringify( [ { subject: 's', source: 'root', axis: 'block', inset: 'auto', cssAnimated, frames: [ { offset: null, computedOffset: 0, easing: 'linear', composite: 'auto', transform: `translateX(${ x }px)` }, { offset: null, computedOffset: 1, easing: 'linear', composite: 'auto', transform: `translateX(${ x }px)` } ], timing: { delay: 0, endDelay: 0, direction: 'normal', duration: 'auto', easing: 'linear', fill: 'both', iterations: 1, iterationStart: 0 }, composite: 'replace', rangeStart: { value: 'cover 0%' }, rangeEnd: { value: 'cover 960px', coverExtent: true } } ] ).replace( /"/g, '&quot;' );
+	const attributes = ( node: string, effects: string ) => ` data-blocks-engine-capture-native-node="${ node }" data-blocks-engine-capture-native-effects="${ effects }"`;
+	const page = ( panel: string, photo: string ) => nativeViewTimelinesAsCss( `<!doctype html><html><head><meta name="viewport" content="width=device-width"></head><body><section id="hero" data-blocks-engine-capture-native-node="s"><div id="panel"${ panel }><img id="photo"${ photo } alt="Photo" width="100" height="100"></div></section></body></html>` );
+	const selection = { kind: 'device' as const, id: 'neutral', documents: [ 'desktop', 'mobile' ], defaultDocument: 'desktop', rules: [ { userAgent: 'Phone', document: 'mobile' } ], evidence: {} };
+	const assembled = assembleDeviceDocuments( { desktop: page( attributes( 'n8', effect( 40 ) ), '' ), mobile: page( '', attributes( 'n2', effect( 12 ) ) ) }, selection as never );
+	const html = installDeviceSelection( assembled.html, assembled );
+	const offsets = async ( userAgent?: string ) => {
+		const tab = await newPage( { viewport: { width: 800, height: 600 }, ...( userAgent ? { userAgent } : {} ) } );
+		await tab.goto( `data:text/html,${ encodeURIComponent( html ) }` );
+		await tab.waitForTimeout( 100 );
+		return tab.evaluate( () => [ '[id^="panel"]', '[id^="photo"]' ].map( selector => {
+			const node = [ ...document.querySelectorAll( selector ) ].find( candidate => candidate.getClientRects().length )!;
+			const transform = getComputedStyle( node ).transform;
+			return transform === 'none' ? 0 : new DOMMatrix( transform ).m41;
+		} ) );
+	};
+	expect( await offsets() ).toEqual( [ 40, 0 ] );
+	expect( await offsets( 'Phone' ) ).toEqual( [ 0, 12 ] );
+	// An authored CSS animation keeps the property; its element stays with the runtime.
+	expect( page( attributes( 'n8', effect( 40, true ) ), '' ) ).toContain( 'data-blocks-engine-capture-native-effects' );
 } );

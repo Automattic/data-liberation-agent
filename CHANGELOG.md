@@ -15,6 +15,43 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.62.9] - 2026-12-28
+
+### Fixed
+- keep a dismissed consent platform's host hidden
+
+## [0.62.8] - 2026-12-28
+
+### Fixed
+- store an image and the renditions served below its URL
+
+## [0.62.7] - 2026-12-28
+
+### Fixed
+- prefer the organization's spelling over an address label
+- do not click a menu button again when a busy page answers late
+
+## [0.62.6] - 2026-12-28
+
+### Fixed
+- keep every image file the source drew at a compared width
+- say when an expired certificate also belongs to another host
+
+## [0.62.5] - 2026-12-28
+
+### Fixed
+- state script-created scroll timelines as CSS so each device keeps its own
+
+## [0.62.4] - 2026-12-28
+
+### Fixed
+- match downloaded media named by an escaped CSS url()
+
+## [0.62.3] - 2026-12-28
+
+### Fixed
+- record the panel that opened when its id is repeated
+
 ## [0.62.2] - 2026-12-28
 
 ### Changed

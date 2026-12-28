@@ -488,8 +488,9 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 		}
 	}
 	const manifestPath = join( root, 'resources', 'manifest.json' );
-	const resources: CapturedResourceManifest['resources'] = existsSync( manifestPath )
-		? JSON.parse( readFileSync( manifestPath, 'utf8' ) ).resources ?? {} : {};
+	const manifest: Partial<CapturedResourceManifest> = existsSync( manifestPath ) ? JSON.parse( readFileSync( manifestPath, 'utf8' ) ) : {};
+	const resources = manifest.resources ?? {};
+	const drawn = new Set( manifest.selected );
 	// The hint pass, identity collection and metadata references share one parse per document.
 	const images = withParsedDocuments( () => collectAssets( inventory(), resolve, source => Boolean( resources[ source ] ) ) );
 	logCaptureMemory( 'asset-inventory-complete' );
@@ -586,8 +587,10 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 				images.map( record => ( { record, rendition: false } ) );
 			for ( const parent of images ) {
 				if ( parent.kind !== 'image' ) continue;
-				const captured = parent.source_urls.filter( url => url !== parent.resolved_original && resources[ url ] );
-				for ( const url of boundedResponsiveRenditions( captured, parent.rendition_widths ) ) {
+				// A retired rendition is recorded under the representative's file; it is not one of its own.
+				const representative = resources[ parent.resolved_original ]?.path;
+				const captured = parent.source_urls.filter( url => url !== parent.resolved_original && resources[ url ] && resources[ url ].path !== representative );
+				for ( const url of boundedResponsiveRenditions( captured, parent.rendition_widths, drawn ) ) {
 					jobs.push( { record: {
 						kind: 'image', destination_owner: parent.destination_owner,
 						source_urls: [ url ], references: parent.references.filter( reference => reference.source_url === url ),

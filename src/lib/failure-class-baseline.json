@@ -166,7 +166,7 @@
 			"throw new SsrfBlockedError(`loopback hostname not allowed: ${host}`)": 1,
 			"throw new SsrfBlockedError(`mDNS/.local hostname not allowed: ${host}`)": 1,
 			"throw new SsrfBlockedError(`unparseable URL: ${String(rawUrl).slice(0, 200)}`)": 1,
-			"throw withNetworkCause(error)": 2
+			"throw withNetworkCause(error)": 1
 		},
 		"src/lib/media-fetch/svg-raster.ts": {
 			"throw err": 1
