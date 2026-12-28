@@ -176,6 +176,12 @@ rather than silently leaving a live-looking inert filter.
 
 `tabs`, `component-runtime`, `component-disclosure` and
 `component-disclosure-runtime` and `component-carousel-runtime` are portable replay attributes.
+`transform-toggle` marks an element a press turns between two resting transforms,
+showing content that faced away (`backface-visibility: hidden`). Its value is
+`{"poses":[resting, activated]}`. `transform-toggle-trigger` marks the element that is
+pressed: the same one or an ancestor. The relation is proven by pressing twice with a real
+pointer; a card that does not return to its resting pose is reported as `partial` and is not
+marked. `transform-toggle-runtime` marks the script that replays it, by pointer and keyboard.
 `component-visibility` marks the stylesheet that keeps `hidden` effective on panels
 controlled by captured tabs, even when author classes set `display`. `initial-node`
 is private correspondence used during geometry projection and removed before export.

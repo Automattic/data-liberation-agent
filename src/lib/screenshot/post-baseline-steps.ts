@@ -17,6 +17,7 @@ import type { CapturedResourceStore } from './resource-capture.js';
 import { captureScrollStates } from './scroll-state-capture.js';
 import { probeScriptedLinks, SCRIPTED_LINK_BUDGET_MS } from './scripted-links.js';
 import { captureSelectableSetStates } from './selectable-set-capture.js';
+import { exploreTransformToggles } from './transform-toggles.js';
 import { captureTypedSearchStates } from './typed-search-capture.js';
 import type { Viewport } from './types.js';
 import { INTERACTION_STATES_SCHEMA } from '../diagnostics/schemas.js';
@@ -171,9 +172,13 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		captured.push( ...await exploreAccordions( c.page, {
 			skip: SkipSet.of( c.state.excluded.skip, c.state.chrome?.skip, c.componentBaseline.skip ).selector(), deadline, components: c.state.exploredComponents,
 		} ) );
+		// Last: a card still swinging from its entrance is waited for.
+		captured.push( ...await exploreTransformToggles( c.page, {
+			skip: SkipSet.of( c.state.excluded.skip, c.state.chrome?.skip, c.componentBaseline.skip ).selector(), deadline, components: c.state.exploredComponents,
+		} ) );
 		for ( const component of captured ) for ( const state of component.states ) await c.resourceStore.captureDomDependencies( state.html, c.navigationUrl );
-		// A disclosure's proven control, or proven accordion, is as owned as a declared trigger.
-		const controls = captured.map( component => component.control?.selector ?? ( component.accordion && component.selector ) ).flatMap( owned => owned ? [ owned, `${ owned } *` ] : [] );
+		// A disclosure's proven control, proven accordion or proven card is as owned as a declared trigger.
+		const controls = captured.map( component => component.control?.selector ?? ( component.accordion ? component.selector : component.transformToggle && component.transitions[ 0 ]?.trigger.selector ) ).flatMap( owned => owned ? [ owned, `${ owned } *` ] : [] );
 		if ( controls.length ) c.componentBaseline.skip = SkipSet.of( c.componentBaseline.skip, ...controls ).selector();
 		c.state.components = [ ...captured, ...c.state.collections ];
 	}, partial: c => {
