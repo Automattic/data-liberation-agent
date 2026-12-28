@@ -75,10 +75,12 @@ export interface SourceMotion {
 	poses?: ScriptedPoses;
 	/** Selector paths of the elements a script was moving every frame when it was serialized. */
 	moving?: string[];
+	/** Addresses of the images in the serialized document. */
+	stills?: string[];
 }
 
 /** What capture reads from the held document it serializes. */
-export type SerializedMotion = PaintReading & Required<Pick<SourceMotion, 'poses' | 'moving'>>;
+export type SerializedMotion = PaintReading & Required<Pick<SourceMotion, 'poses' | 'moving' | 'stills'>>;
 
 /** Inline `transform` and `opacity` by selector path. */
 export type ScriptedPoses = Record<string, { transform: string; opacity: string }>;
