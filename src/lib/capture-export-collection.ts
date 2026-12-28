@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import * as cheerio from 'cheerio';
+import { nativeViewTimelinesAsCss } from './native-view-timelines.js';
 import { imageSize } from 'image-size';
 import { readAssets, type AssetRecord } from './image-assets.js';
 import { readDocument } from './parsed-documents.js';
@@ -572,7 +573,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 	const portableDocument = ( html: string, painted: PaintedNodes | undefined ): string => {
 		let normalized = normalizedDocuments.get( html );
 		if ( normalized === undefined ) {
-			normalized = normalizedDeclarativeFormEmbeds( renderedHtml( html, painted ) );
+			normalized = nativeViewTimelinesAsCss( normalizedDeclarativeFormEmbeds( renderedHtml( html, painted ) ) );
 			normalizedDocuments.set( html, normalized );
 		}
 		return normalized;
