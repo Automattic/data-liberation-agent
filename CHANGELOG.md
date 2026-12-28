@@ -15,6 +15,19 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.61.9] - 2026-12-28
+
+### Changed
+- Manus host: keep the "Made with Manus" badge out of the frozen reference
+
+### Fixed
+- give a shared element the geometry each device learned for it
+- record controls that scroll a row to one of its children
+- record cards a press turns over, and replay them in the export
+- retry pages that evaluate timeouts damaged
+- move a current-page marking set on the menu item, not only on its link
+- repaint from the final layout before a screenshot
+
 ## [0.61.8] - 2026-12-28
 
 ### Fixed
