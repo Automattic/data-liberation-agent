@@ -15,6 +15,7 @@ import { withRootClassesRestored } from './page-helpers.js';
 import { externalScriptSources, inlineRuntimeHash } from './device-mode.js';
 import { nextLoadWidth } from './load-geometry-decisions.js';
 import { orElse } from '../failure-class.js';
+import { SETTLE_WINDOWS } from './settle-windows.js';
 
 const TABLET_WIDTH = 768;
 const FRUITLESS_LOAD_LIMIT = 3;
@@ -135,7 +136,7 @@ export class RootClassEvidence {
 }
 
 /** Observe sets, not class attribute order. A debounce may leave the old set
- * unchanged for several frames, so require 500ms of quiet, not just two frames.
+ * unchanged for several frames, so require `rootClassQuietMs` of quiet, not just two frames.
  * Node owns the deadline and sleeps: source timers must not control the bound.
  */
 async function stableRootClasses( page: Page ): Promise<RootClassSample | undefined> {
@@ -160,7 +161,7 @@ async function stableRootClasses( page: Page ): Promise<RootClassSample | undefi
 		if ( signature !== previous ) {
 			previous = signature;
 			quietSince = Date.now();
-		} else if ( Date.now() - quietSince >= 500 ) {
+		} else if ( Date.now() - quietSince >= SETTLE_WINDOWS.rootClassQuietMs ) {
 			return sample;
 		}
 		await delay( Math.min( 50, Math.max( 0, deadline - Date.now() ) ) );

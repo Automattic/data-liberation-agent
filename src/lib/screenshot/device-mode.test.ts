@@ -7,6 +7,8 @@ import { chromium, devices } from 'playwright';
 import { captureScreenshots } from './screenshotter.js';
 import { comparisonFailedAlike, probeDeviceMode } from './device-mode-probe.js';
 import { SOURCE_NAVIGATION_LIMITS, SourceNavigationError } from '../source-navigation.js';
+import { SETTLE_WINDOWS } from './settle-windows.js';
+import { useShippedSettleWindows } from '../../../test/settle-windows.js';
 import { exportWebsiteCapture } from '../capture-export.js';
 import { startStaticServer } from '../static-server.js';
 import { createReferenceCollector } from '../fidelity/reference.js';
@@ -608,6 +610,7 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'device-mode captu
 	}, 180_000 );
 
 	it( 'does not take a widget that mounts at a different moment per load for a middle layout', async () => {
+		useShippedSettleWindows();
 		mkdirSync( parent, { recursive: true } );
 		const outputDir = mkdtempSync( join( parent, 'device-mode-late-' ) );
 		directories.push( outputDir );
@@ -850,7 +853,7 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'device-mode captu
 		expect( run.result.deviceMode!.routes!.dual[ 0 ]!.reason ).toContain( 'aside' );
 		expect( run.entries[ home ]!.deviceMode ).toMatchObject( { mode: 'reflow-only' } );
 		expect( run.entries[ promo ]!.deviceMode ).toMatchObject( { mode: 'dual', structure: { differingPaths: 1 }, rechecked: true, switchWidth: 600 } );
-		expect( run.entries[ promo ]!.deviceMode!.checkTimings!.recheck ).toBeGreaterThanOrEqual( 1_500 );
+		expect( run.entries[ promo ]!.deviceMode!.checkTimings!.recheck ).toBeGreaterThanOrEqual( SETTLE_WINDOWS.deviceRecheckMs );
 		expect( Object.keys( run.entries[ home ]!.profiles ?? {} ) ).toEqual( [ 'desktop' ] );
 		expect( run.entries[ home ]!.mobileHtml ).toBeUndefined();
 		expect( Object.keys( run.entries[ promo ]!.profiles ?? {} ).sort() ).toEqual( [ 'desktop', 'mobile' ] );
