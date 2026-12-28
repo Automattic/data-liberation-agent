@@ -24,6 +24,38 @@ const glyphs = ( text: string ) => text.replace( /\s+/g, '' ).length;
 
 describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'capture-session reference replay', () => {
 
+	it( 'freezes the captured access-gate placeholder in the public shell', async ({ serve }) => {
+		const { origin } = await serve( ( request, response ) => {
+			response.setHeader( 'content-type', 'text/html; charset=utf-8' );
+			response.end( request.url === '/' ? `<!doctype html><title>Public home</title>
+				<header style="background:#257;color:white">Public shell header <a href="/members">Member Resources</a></header>
+				<main><h1>Public home content</h1></main>` : `<!doctype html><title>Resource Library</title>
+				<div class="member-login">Sign in</div>` );
+		} );
+		const url = `${ origin }/members`;
+		const sourcePolicy = cleanupPolicy( [ { id: 'fixture-gate', category: 'source-attribution', selector: '.member-login', accessGate: { provider: 'Fixture' } } ] );
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/frozen-gate-' ) );
+		try {
+			const collector = createReferenceCollector( directory, url, [ url ], { cleanupPolicy: sourcePolicy } );
+			const capture = await captureScreenshots( { urls: [ url ], primaryUrl: url, outputDir: directory,
+				viewports: [ { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } ],
+				learnFluid: false, settleMs: 100, cleanupPolicy: sourcePolicy, observeSource: collector.observe } );
+			expect( capture.failed ).toBe( 0 );
+			const receipt = exportWebsiteCapture( { outputDir: directory, sourceUrl: url, platform: 'default', summary: {}, failures: [] } );
+			const { entries: [ entry ] } = JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference;
+			expect( entry.readiness.reasons ).toEqual( [] );
+			expect( entry.readiness.ready ).toBe( true );
+			const html = readReferenceArtifact( directory, entry.document! ).toString();
+			expect( html ).toContain( 'This page was members-only on your Fixture site' );
+			expect( html ).toContain( 'Public shell header' );
+			expect( html ).toContain( '<title>Member Resources | Resource Library</title>' );
+			expect( html ).not.toContain( 'Public home content' );
+			const { data } = PNG.sync.read( readReferenceArtifact( directory, entry.screenshot! ) );
+			expect( data.some( ( channel, index ) => channel !== data[ index % 4 ] ) ).toBe( true );
+		} finally { rmSync( directory, { recursive: true, force: true } ); }
+	}, 60_000 );
+
 	// One page, no capture pipeline (~1s): tile ownership and stable descriptors.
 	it( 'attributes tiles to adapter-named block ancestors, shared blocks, tags and the page', async ({ newContext }) => {
 		const context = await newContext( { viewport: { width: 384, height: 384 } } );

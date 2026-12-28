@@ -558,7 +558,7 @@ export function baselineSteps(
 			// only inline observation opens and measures reference pages.
 			id: args.deferSourceObservation ? 'reference-handoff' : 'observe-source', onFailure: 'throw', run: async () => {
 				await args.observeSource?.( page, url, viewport.id, sourceErrors(), args.browserProfile, viewport, undefined,
-					referenceObservationBudgetMs( Math.min( args.routeDeadlineMs || 600_000, args.routeRemainingMs() ), args.routeProfilesLeft?.() ?? 1 ) );
+					referenceObservationBudgetMs( Math.min( args.routeDeadlineMs || 600_000, args.routeRemainingMs() ), args.routeProfilesLeft?.() ?? 1 ), args.entry.accessGate );
 				if ( args.publishRenderedLinks && state.initialDocument ) {
 					const location = state.documentUrl;
 					if ( location && ! sourceLoad.externalNavigation && ! isRouteDrift( location.url, navigationUrl ) ) args.publishRenderedLinks( { html: state.initialDocument, ...location } );
