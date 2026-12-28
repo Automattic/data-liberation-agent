@@ -65,7 +65,7 @@ import {
 } from './types.js';
 
 import type { CaptureStep } from './capture-steps.js';
-import { readPlayerSwaps, waitForPlayers, type ExpectedPlayers, type PlayerSwaps } from './player-swap.js';
+import { readPlayerSwaps, restoreFramedStills, waitForPlayers, type ExpectedPlayers, type PlayerSwaps } from './player-swap.js';
 import { orElse } from '../failure-class.js';
 import { LAYOUT_GEOMETRY_CAPTURE_SCHEMA } from '../diagnostics/schemas.js';
 
@@ -445,6 +445,7 @@ export function baselineSteps(
 				// Consent managers can mount (or remount) after the load-time checks.
 				// Keep route-local facts even when their copy differs from the entrypoint.
 				await recordLateConsent();
+				await restoreFramedStills( page ).catch( orElse( undefined ) );
 				await waitForMountedMedia();
 				const snapshot = await snapshotComponents( page ).catch ( orElse( undefined ) );
 				state.componentBaseline = snapshot && Array.isArray( snapshot.components ) ? snapshot : { components: [], controls: [] };
@@ -463,9 +464,9 @@ export function baselineSteps(
 					aligned = routeMoment ? await alignSourceMotion( page, routeMoment, paintedLast ? [ paintedLast ] : [], undefined, undefined, { probeWidth: false } ) : undefined;
 					state.initialDocument = await capturePageHtml( page, args.diagnostics, serverHtml,
 						observesBoxes && (plan.captureHtml || plan.captureMobileHtml) ? observation => { boxNodes = observation; } : undefined,
-						args.observeSource ? ( { painted, latent, width, poses, moving } ) => {
+						args.observeSource ? ( { painted, latent, width, poses, moving, stills } ) => {
 							samplePainted( painted );
-							const motion = { painted, latent, width, poses, moving, rotating: [ ...new Set( [ ...rotation.rotating, ...routeMoment?.rotating ?? [] ] ) ].sort() };
+							const motion = { painted, latent, width, poses, moving, stills, rotating: [ ...new Set( [ ...rotation.rotating, ...routeMoment?.rotating ?? [] ] ) ].sort() };
 							recordSourceMotion( page, motion );
 							route?.claim( motion );
 						} : undefined );

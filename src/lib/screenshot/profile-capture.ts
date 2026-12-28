@@ -36,7 +36,7 @@ import { observeAuthoredClasses } from './initial-document.js';
 import { installRuntimeWidgetAttribution } from './runtime-widgets.js';
 import { STYLESHEET_LOAD_FAILURE, observeStylesheetLoadErrors, stylesheetLoadFailure, trackStylesheetLoads } from './stylesheet-load.js';
 import type { Viewport } from './types.js';
-import { observePlayerSwaps, type PlayerSwaps } from './player-swap.js';
+import { observeFramedStills, observePlayerSwaps, type PlayerSwaps } from './player-swap.js';
 import { observeViewportWork } from './viewport-work.js';
 
 export interface ProfileResult {
@@ -178,6 +178,7 @@ async function openProfilePage( run: CaptureRun, url: string, state: ProfileStat
 	await context.addInitScript( observeViewportWork );
 	await context.addInitScript( observeMotionHold );
 	await context.addInitScript( observePlayerSwaps );
+	await context.addInitScript( observeFramedStills );
 	await context.addInitScript( observeStylesheetLoadErrors );
 	const page = await context.newPage();
 	trackStylesheetLoads( page );

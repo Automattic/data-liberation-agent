@@ -20,6 +20,7 @@ import { CSS_SHORTHAND_REPAIR_FACTORY_SOURCE } from './css-shorthand-repair.js';
 import { portStaticShadowContent } from './shadow-content.js';
 import { observeNativeControlState, NATIVE_CONTROL_STATE_ATTRIBUTE, wireNativeControlState } from '../native-control-state.js';
 import { holdSourceMotion, readPaintState, readScriptedMotion, readScriptedPoses, releaseSourceMotion, type SerializedMotion } from './motion-hold.js';
+import { readStills } from './player-swap.js';
 import { cleanPortableScaffolding } from './portable-scaffolding.js';
 import { type ProfileDiagnostic } from './manifest-queue.js';
 import { restoreTopScrollState, settleDocument, waitForFonts } from './page-helpers.js';
@@ -52,7 +53,7 @@ export async function capturePageHtml( page: Page | Frame, diagnostics?: Profile
 	try {
 		await markReplacedFixedElements( page );
 		const result = await serializeDocument( page, Boolean( onBoxTree ), serverHtml );
-		if ( onPainted ) onPainted( { ...await readPaintState( page ), poses: await readScriptedPoses( page ), moving } );
+		if ( onPainted ) onPainted( { ...await readPaintState( page ), poses: await readScriptedPoses( page ), moving, stills: await readStills( page ) } );
 		onBoxTree?.( result.boxNodes );
 		diagnostics?.push( ...result.findings );
 		for ( const overlay of result.omittedOverlays ?? [] ) diagnostics?.push( { code: 'runtime_hidden_overlay_omitted', reason: `Omitted hidden runtime-appended body child ${ overlay } that the server document does not declare` } );

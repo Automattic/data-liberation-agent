@@ -33,6 +33,7 @@ import { clearEntranceStartup, missesEntranceStartup, recordEntranceStartup } fr
 import { observeStylesheetLoadErrors, trackStylesheetLoads, unappliedStylesheets } from '../screenshot/stylesheet-load.js';
 import { watchSourceRuntimeErrors } from '../source-readiness.js';
 import { finishDocumentAnimations } from '../screenshot/capture-state.js';
+import { observeFramedStills, restoreFramedStills } from '../screenshot/player-swap.js';
 import { alignSourceMotion, applyPinnedPoses, MOTION_ALIGN_LIMIT_MS, MOTION_ALIGN_TIMEOUT_MS, observeMotionHold, pinCapturedPoses, readPaintedTokens, readScriptedMotion, recordedSourceMotion, settleTransitions, type SourceMotion } from '../screenshot/motion-hold.js';
 import { FIDELITY_REFERENCE_SCHEMA, REFERENCE_STAGE_SCHEMA } from '../diagnostics/schemas.js';
 import { isSecurityServiceRejection, rejectedNavigationReason } from '../screenshot/navigation-rejection.js';
@@ -893,6 +894,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						referencePage.on( 'crash', rendererCrash );
 						await referencePage.addInitScript( observeViewportEntrances );
 						await referencePage.addInitScript( observeMotionHold );
+						await referencePage.addInitScript( observeFramedStills );
 						await referencePage.addInitScript( observeViewportWork );
 						let referencePolicy = options.cleanupPolicy ?? cleanupPolicy();
 						if ( url !== 'about:blank' ) {
@@ -932,6 +934,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						releaseSurfaces = () => reopenFixedSurfaces( referencePage! ).catch( () => {} );
 						steps.enter( 'stable' );
 						const pinnedPoses = new Set<string>();
+						const capturedStills = recordedSourceMotion( page )?.stills ?? [];
 						const unfinished = new Set<string>();
 						const observation = await observePage( referencePage, url, viewport, 0, null, referencePolicy, async () => {
 							steps.enter( 'late-content' );
@@ -948,6 +951,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							steps.enter( 'fonts' );
 							await timedWait( 'fonts', FONT_READY_TIMEOUT_MS, fontsFinishLoading( referencePage! ) );
 							steps.enter( 'measure' );
+							if ( await restoreFramedStills( referencePage!, capturedStills ) ) await waitForImages( referencePage!, SWAPPED_IMAGES_TIMEOUT_MS );
 							// A consent banner can mount after the last dismissal.
 							await dismissOverlays( referencePage!, { kinds: COMPARED_OVERLAY_KINDS } );
 							await closeOpenedSurfaces();
@@ -1110,6 +1114,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						const motion = await alignSourceMotion( referencePage, capturedMotion, paintedEarlier, MOTION_ALIGN_TIMEOUT_MS, MOTION_ALIGN_TIMEOUT_MS, { limitMs: motionLimit() } );
 						releaseMotion = motion.release;
 						await applyPinnedPoses( referencePage );
+						// A player can replace its still after the measurement too.
+						await restoreFramedStills( referencePage, capturedStills );
 						if ( capturedMotion ) steps.wait( 'motion', { reason: motion.held && motion.disagreement.length ? 'deadline' : 'quiet', ms: Date.now() - alignedFrom } );
 						// The held page cannot reopen what closes now.
 						// A surface closed at the measurement can have reopened since, and one
