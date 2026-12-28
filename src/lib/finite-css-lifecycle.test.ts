@@ -349,6 +349,37 @@ it( 'exports an entrance beyond the side of the page as shown, and still reports
 	} finally { if ( ! process.env.DLA_KEEP_DEVICE_EVIDENCE ) rmSync( directory, { recursive: true, force: true } ); }
 }, 30_000 );
 
+it( 'leaves no entrance marks on content whose menu was closed before the entrance ended', async ( { newPage } ) => {
+	const page = await newPage( { viewport: { width: 390, height: 844 } } );
+	await page.addInitScript( observeViewportEntrances );
+	await page.goto( 'about:blank' );
+	await page.setContent( `<style>
+		#menu{display:none;position:fixed;inset:0} #menu.open{display:block}
+		@keyframes appear{from{opacity:0}to{opacity:1}}
+		#panel:not([data-motion-enter="done"]){animation:appear 1200ms linear backwards paused}
+	</style><p>Page</p><div id="menu"><div id="panel" data-panel="main">Menu panel</div></div><script>
+		const panel = document.querySelector( '#panel' );
+		new IntersectionObserver( entries => entries.forEach( entry => {
+			if ( ! entry.isIntersecting ) return;
+			const effect = panel.getAnimations()[ 0 ];
+			const done = () => { panel.dataset.motionEnter = 'done'; };
+			effect.play(); effect.finished.then( done, done ); window.played = true;
+		} ), { threshold: .15 } ).observe( panel );
+	</script>` );
+	// The observer the page attached while the menu was closed saw no entrance; a
+	// menu script attaches one again whenever it opens.
+	await page.evaluate( () => {
+		document.querySelector( '#menu' )!.classList.add( 'open' );
+		const panel = document.querySelector<HTMLElement>( '#panel' )!;
+		new IntersectionObserver( () => {} , { threshold: .15 } ).observe( panel );
+	} );
+	await page.waitForFunction( () => ( window as typeof window & { played?: boolean } ).played );
+	await page.evaluate( () => document.querySelector( '#menu' )!.classList.remove( 'open' ) );
+	await page.waitForFunction( () => document.querySelector<HTMLElement>( '#panel' )!.dataset.motionEnter === 'done' );
+	await stampViewportEntrances( page );
+	expect( await page.locator( '#panel' ).evaluate( element => element.outerHTML ) ).toBe( '<div id="panel" data-panel="main">Menu panel</div>' );
+} );
+
 it( 'exports an entrance the source cancelled before it started as its visible resting pose', async ({ newPage }) => {
 	mkdirSync( '.tmp-test', { recursive: true } );
 	const directory = mkdtempSync( join( process.cwd(), '.tmp-test/finite-withdrawn-' ) );
