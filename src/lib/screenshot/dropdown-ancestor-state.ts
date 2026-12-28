@@ -106,6 +106,9 @@ export async function observeDropdownAncestors( page: Page, panelSelector: strin
 		if ( !snapshot || snapshot.reason ) {
 			return { ...result, reason: snapshot?.reason ?? 'ancestor-snapshot-unavailable' };
 		}
+		// A framework that mounts another icon component replaces the trigger's
+		// children. Their class deltas are gone with them; the ancestors' are not.
+		if ( snapshot.rows.some( row => row.relativeSelector && !row.node.isConnected ) ) snapshot.rows = snapshot.rows.filter( row => !row.relativeSelector );
 		for ( const row of snapshot.rows ) {
 			if ( !row.node.isConnected ) return { ...result, reason: 'ancestor-replaced' };
 			const opened: Record< string, string | null > = {};
