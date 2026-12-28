@@ -537,7 +537,7 @@ export function identitySubsetMerge(
 	onUnreconciled?: ( reason: string, preserveFieldIds?: ReadonlySet< string > ) => void,
 	defaultKey?: string,
 	readLinkedStylesheet?: LinkedStylesheetReader,
-	relocatedMarkers?: ReadonlySet<string>
+	defaultOnlyMarkers?: ReadonlySet<string>
 ): ViewportTreeReconciliation | undefined {
 	const desktopBody = responsiveBodyContent( desktopHtml );
 	const learnedTransforms = learnedTransformSelectors( desktopHtml );
@@ -590,7 +590,7 @@ export function identitySubsetMerge(
 	const unpaired = state.unpaired.filter( ( { ids } ) => ! ids.some( shippedPerDevice ) );
 	unpaired.forEach( ( { place } ) => place?.() );
 	const unpairedElements = unpaired.filter( ( { place } ) => ! place ).length;
-	const divergedComponents = splitDivergedComponents( $d, $m, divergedRoots, desktopIds, mobileIds, deviceKey, identityOf, state, islands.carried, relocatedMarkers );
+	const divergedComponents = splitDivergedComponents( $d, $m, divergedRoots, desktopIds, mobileIds, deviceKey, identityOf, state, islands.carried, defaultOnlyMarkers );
 	if ( divergedComponents === undefined ) return cannotMerge( 'Divergent component anchor identity or placement cannot be preserved' );
 	$d( '[class]' ).each( ( _index, node ) => {
 		const element = $d( node );
@@ -2466,7 +2466,7 @@ function splitDivergedComponents(
 	identityOf: ( node: Element ) => string | undefined = node => node.attribs.id,
 	{ reordered, reparented }: Pick< IdentityProjectionState, 'reordered' | 'reparented' > = { reordered: new Set(), reparented: new Set() },
 	carried: IslandComponents = new Map(),
-	relocatedMarkers?: ReadonlySet<string>
+	defaultOnlyMarkers?: ReadonlySet<string>
 ): number | undefined {
 	if ( roots.size === 0 ) return 0;
 	const outermostIn = ( $: cheerio.CheerioAPI, ids: Map< string, Element > ) => [ ...roots ].filter( ( id ) => {
@@ -2547,12 +2547,12 @@ function splitDivergedComponents(
 		if ( ! mobileElement ) return undefined;
 		const placed = inIsland.get( id );
 		const mobile = placed ? $d( placed.component ) : $m( mobileElement ).clone();
-		const targeted = ( node: cheerio.Cheerio< Element >, allowRelocated = false ) =>
+		const targeted = ( node: cheerio.Cheerio< Element >, isDefault = false ) =>
 			[ ...node.toArray(), ...node.find( '[id],[data-blocks-engine-capture-anchor-target]' ).toArray() ].some( ( { attribs } ) => {
 				const fragment = attribs[ 'data-blocks-engine-capture-anchor-target' ];
-				// The default marker keeps its id and place; the caller restores
-				// the removed device marker at its independently captured landing.
-				if ( allowRelocated && relocatedMarkers?.has( attribs[ RECONCILE_NODE_ATTRIBUTE ] ?? '' ) ) return false;
+				// This marker keeps its id and place in the default copy. The
+				// device either has a separately captured landing or no target.
+				if ( isDefault && defaultOnlyMarkers?.has( attribs[ RECONCILE_NODE_ATTRIBUTE ] ?? '' ) ) return false;
 				return fragment !== undefined || Boolean( attribs.id && linkedFragments.has( attribs.id ) );
 			} );
 		if ( targeted( desktop, true ) || targeted( $m( mobileElement ) ) ) return undefined;

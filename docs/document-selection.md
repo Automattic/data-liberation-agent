@@ -171,7 +171,9 @@ would make the same chrome differ from route to route.
 A captured fragment marker does not prevent splitting the default component
 around it when the other device's marker lands in shared content. The default
 marker keeps its position and the other device gets its own marker at the
-captured landing. A fragment without a proven landing still prevents the split.
+captured landing. If the other device declares no target for that fragment,
+the default marker stays in the default copy and no landing is added. A native
+target in the other capture is not treated as an absent marker.
 
 A form field whose id is regenerated on each load, with its label in another
 cell, takes the default's id when both forms list the same captioned controls in

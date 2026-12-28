@@ -67,6 +67,30 @@ it.each( [ 'desktop', 'mobile' ] )( 'preserves the %s runtime emoji marker on ex
 	expect( cheerio.load( html )( 'html' ).attr( 'data-blocks-engine-capture-runtime-emoji' ) ).toBe( 'wordpress' );
 } );
 
+it( 'shares split chrome without inventing a landing for a fragment absent from one device', () => {
+	const page = ( key: string, chrome: string, details = '' ) => fixture( key ).replace( /<main[\s\S]*?<\/main>/,
+		`<header id="masthead">${ chrome }</header><main id="content"><section id="details">${ details }<p id="opening">Opening times</p></section></main>` );
+	const marker = ( section: string ) => `<span id="hours" data-blocks-engine-capture-anchor-target="hours" data-blocks-engine-capture-anchor-source-id="${ section }" aria-hidden="true"></span>`;
+	const bar = '<nav class="bar"><a id="hours-link" href="#hours">Hours</a></nav>';
+	const drawer = '<div class="drawer"><span id="hours-link">Menu</span><button id="close">Close</button></div>';
+	const documents = { desktop: page( 'desktop', marker( 'masthead' ) + bar ), mobile: page( 'mobile', drawer ), tablet: page( 'tablet', bar, marker( 'details' ) ) };
+	const assemble = ( input: typeof documents ) => assembleDeviceDocuments( input, selection, undefined, () => linkedCss );
+	const assembly = assemble( documents );
+	expect( assembly.evidence?.devices.mobile, assembly.evidence?.devices.mobile?.reason ).toMatchObject( { outcome: 'collapsed-identity-subset', divergedComponents: 1 } );
+	const $ = cheerio.load( assembly.html );
+	expect( $( '[data-blocks-engine-capture-device-document]' ) ).toHaveLength( 1 );
+	expect( $( '#masthead > #hours' ) ).toHaveLength( 1 );
+	expect( $( '#masthead' ).attr( 'data-blocks-engine-capture-device-hide' )?.split( ' ' ) ).toContain( 'mobile' );
+	const compactHeader = $( '#masthead--data-blocks-engine-capture-mobile' );
+	expect( compactHeader.find( '#close--data-blocks-engine-capture-mobile' ) ).toHaveLength( 1 );
+	expect( compactHeader.find( '[data-blocks-engine-capture-anchor-target]' ) ).toHaveLength( 0 );
+	expect( $( '#details > #hours--data-blocks-engine-capture-tablet' ).attr( 'data-blocks-engine-capture-responsive-fragment' ) ).toBe( 'hours' );
+
+	// A native target on the compact device is not evidence of absence.
+	const nativeTarget = assemble( { ...documents, mobile: page( 'mobile', drawer + '<span id="hours"></span>' ) } );
+	expect( nativeTarget.evidence?.devices.mobile.outcome ).toBe( 'dual-structural' );
+} );
+
 it( 'preserves default-document JSON-LD during device assembly while removing executable scripts', () => {
 	const product = { '@context': 'https://schema.org', '@type': 'Product', name: 'Fixture' };
 	const itemList = { '@context': 'https://schema.org', '@type': 'ItemList', itemListElement: [] };

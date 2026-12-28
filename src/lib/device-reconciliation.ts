@@ -6,6 +6,7 @@ import { identitySubsetMerge, RECONCILE_NODE_ATTRIBUTE as NODE, RECONCILE_SEGMEN
 import { stylesheetsReferenceIds, type LinkedStylesheetReader } from './responsive-stylesheets.js';
 import type { DeviceDocumentSelection } from './document-selection.js';
 import { parseSrcset } from './srcset.js';
+import { declaredFragmentTargets } from './document-resource-base.js';
 import { RESPONSIVE_DESKTOP_ONLY_CLASS, RESPONSIVE_MOBILE_ONLY_CLASS } from './viewport-correspondence.js';
 
 export type { LinkedStylesheetReader } from './responsive-stylesheets.js';
@@ -58,14 +59,21 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 		// re-nested component. Pair without it and place it per device below.
 		const device = readDocument( documents[ key ] );
 		const defaultMarkers = anchorMarkers( base );
-		const relocated = [ ...anchorMarkers( device ) ].filter( ( [ fragment, marker ] ) => {
+		const deviceMarkers = anchorMarkers( device );
+		const deviceTargets = declaredFragmentTargets( device );
+		const relocated = [ ...deviceMarkers ].filter( ( [ fragment, marker ] ) => {
 			const section = defaultMarkers.get( fragment )?.section;
 			return section !== undefined && section !== marker.section;
 		} );
 		if ( relocated.length ) releaseDocument( documents[ key ], device );
 		for ( const [ , marker ] of relocated ) device( marker.node ).remove();
-		const relocatedMarkers = new Set( relocated.map( ( [ fragment ] ) => base( defaultMarkers.get( fragment )!.node ).attr( NODE )! ) );
-		const pair = identitySubsetMerge( original, relocated.length ? device.html() : documents[ key ], undefined, key, failure => { reason = failure; }, selection.defaultDocument, readLinkedStylesheet, relocatedMarkers );
+		const defaultOnlyMarkers = new Set( relocated.map( ( [ fragment ] ) => base( defaultMarkers.get( fragment )!.node ).attr( NODE )! ) );
+		// A capture-inserted marker with no device target can stay inside the
+		// default copy of a split component. There is no landing to transplant.
+		for ( const [ fragment, marker ] of defaultMarkers ) {
+			if ( ! deviceMarkers.has( fragment ) && ! deviceTargets.has( fragment ) ) defaultOnlyMarkers.add( base( marker.node ).attr( NODE )! );
+		}
+		const pair = identitySubsetMerge( original, relocated.length ? device.html() : documents[ key ], undefined, key, failure => { reason = failure; }, selection.defaultDocument, readLinkedStylesheet, defaultOnlyMarkers );
 		if ( ! pair ) {
 			devices[ key ] = { outcome: 'dual-structural', reason };
 			continue;
