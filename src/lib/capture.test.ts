@@ -167,6 +167,19 @@ describe( 'downloadCaptureSectionMedia', () => {
 		expect( MediaStubStore.load( root ).get( 'https://cdn.example.com/frame,one.jpg' )?.status ).toBe( 'success' );
 		expect( MediaStubStore.load( root ).get( 'https://cdn.example.com/frame-two.jpg' )?.status ).toBe( 'success' );
 	} );
+
+	it( 'downloads images shown only inside an opened or first-visit dialog', async () => {
+		mkdirSync( join( root, 'screenshots' ), { recursive: true } );
+		writeFileSync( join( root, 'screenshots', 'manifest.json' ), JSON.stringify( {
+			entries: { [ sourceUrl ]: { interactions: {
+				states: [ { status: 'captured', dialog: { html: '<div role="dialog"><img src="//cdn.example.com/size-chart.jpg"></div>' } }, { status: 'click-failed' } ],
+				initialDialogs: [ { status: 'captured', dialog: { html: '<div role="dialog"><img src="https://cdn.example.com/offer.jpg"></div>' } } ],
+			} } },
+		} ) );
+
+		expect( await downloadCaptureSectionMedia( root, [ sourceUrl ] ) ).toBe( 2 );
+		for ( const name of [ 'size-chart', 'offer' ] ) expect( MediaStubStore.load( root ).get( `https://cdn.example.com/${ name }.jpg` )?.status ).toBe( 'success' );
+	} );
 } );
 
 describe( 'captureWebsite fluid learning', () => {
