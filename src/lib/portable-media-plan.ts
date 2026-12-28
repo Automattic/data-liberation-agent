@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { cssUrlTokens } from './css-url-escapes.js';
 import { IntegrityError } from './failure-class.js';
 import { sameMediaAspectRatio } from './media-aspect-ratio.js';
 import { MAX_PORTABLE_MEDIA_BYTES, MAX_PORTABLE_MEDIA_DIMENSION } from './portable-media-limits.js';
@@ -91,7 +92,8 @@ export function containsMediaReference( content: string, reference: string ): bo
 /**
  * Read each page, record which known references it contains, then drop the page.
  * Match results use `containsMediaReference`, including entity spelling and the
- * query / `&amp;` boundary check.
+ * query / `&amp;` boundary check. CSS may escape a URL, so decoded `url()`
+ * values match too.
  */
 export function indexPortableMediaReferences(
 	htmlPaths: readonly string[],
@@ -110,8 +112,9 @@ export function indexPortableMediaReferences(
 	for ( const htmlPath of htmlPaths ) {
 		if ( pending.size === 0 ) break;
 		const html = readFileSync( htmlPath, 'utf8' );
+		const cssUrls = new Set( [ ...cssUrlTokens( html ) ].map( token => token.url ) );
 		for ( const reference of pending ) {
-			if ( containsMediaReference( html, reference ) ) {
+			if ( cssUrls.has( reference ) || containsMediaReference( html, reference ) ) {
 				matched.add( reference );
 				pending.delete( reference );
 			}

@@ -3458,6 +3458,21 @@ if ( existsSync( ${ JSON.stringify( join( outputDir, '.capture-export-html' ) ) 
 		}
 	} );
 
+	it( 'localizes background images whose CSS url() escapes the source URL', () => {
+		const capture = exportFixture( { directories: [ 'html', 'media' ] } );
+		const outputDir = capture.build();
+		const media = MediaStubStore.load( outputDir );
+		capture.media( 'https://cdn.example/photo', 'media/photo.jpg', 'photo', media );
+		capture.media( 'https://cdn.example/photo=w400', 'media/photo-w400.jpg', 'photo-w400', media );
+		media.save();
+		capture.page( 'https://example.com/', String.raw`<html><head><style>.hero{background-image:url(https\:\/\/cdn.example\/photo)}@media (max-width:400px){.hero{background-image:url(https\:\/\/cdn.example\/photo=w400)}}</style></head><body><main class="hero">Home</main></body></html>` );
+
+		exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'generic', summary: {}, failures: [] } );
+
+		const html = readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' );
+		expect( html.match( /url\([^)]*\)/g ) ).toEqual( [ 'url(/media/photo.jpg)', 'url(/media/photo-w400.jpg)' ] );
+	} );
+
 	it( 'does not treat JavaScript url calls as CSS dependencies', () => {
 		const capture = exportFixture( { directories: [ 'html', 'screenshots' ] } );
 		const outputDir = capture.build();

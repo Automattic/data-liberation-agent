@@ -14,6 +14,7 @@
 // the map are left untouched and reported via the optional `onMissing`
 // callback so the caller can log a warning.
 
+import { cssUrlTokens } from '../css-url-escapes.js';
 import { rewriteMediaReferences, srcsetReferences } from '../srcset.js';
 
 export interface RewriteWarnings {
@@ -57,6 +58,12 @@ export function rewriteMediaUrls(
       const encoded = source.replace(/&/g, '&amp;');
       if (input.includes(encoded)) replacements.set(encoded, local.replace(/&/g, '&amp;'));
     }
+  }
+
+  // CSS may escape a URL (`url(https\:\/\/…)`), so its raw text never matches.
+  for (const { url } of cssUrlTokens(input)) {
+    const local = mapping.get(url);
+    if (local) replacements.set(url, local);
   }
 
   // Resolve complete attribute/list candidates by exact URL identity.
