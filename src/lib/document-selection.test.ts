@@ -356,6 +356,21 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'portable source-o
 		}
 	} );
 
+	it( 'gives a shared box the geometry each device learned for it', async ({ newPage }) => {
+		const source = ( key: string, segment: string, height: number ) => `<!doctype html><html><head><meta name="viewport" content="width=device-width"><style data-blocks-engine-capture-fluid-rules>@media (min-width:1px){:is(#data-blocks-engine-capture-fluid-specificity, [data-blocks-engine-capture-fluid-segment="${ segment }"]) { height: ${ height }px !important; }}</style></head><body class="${ key }"><main id="content"><p id="intro">Shared content</p><div id="gallery" data-blocks-engine-capture-fluid-segment="${ segment }"></div></main></body></html>`;
+		const { html, evidence } = assembleDeviceDocuments( { desktop: source( 'desktop', 'desktop-0', 60 ), mobile: source( 'mobile', 'mobile-4', 25 ) }, { ...selection, documents: [ 'desktop', 'mobile' ], rules: [ { userAgent: 'iPhone', document: 'mobile' } ] } );
+		expect( evidence!.devices.mobile!.outcome ).toBe( 'collapsed-identity-subset' );
+		expect( html ).not.toContain( 'capture-reconcile' );
+		const page = await newPage( {} );
+		for ( const [ key, height ] of [ [ 'desktop', 60 ], [ 'mobile', 25 ] ] as const ) {
+			const $ = cheerio.load( html );
+			$( 'html' ).attr( 'data-blocks-engine-capture-selected-document', key );
+			$( `style[data-blocks-engine-capture-device-style="${ key }"]` ).removeAttr( 'media' );
+			await page.setContent( $.html() );
+			expect( await page.locator( '#gallery' ).evaluateAll( nodes => nodes.map( node => node.getBoundingClientRect().height ) ) ).toEqual( [ height ] );
+		}
+	} );
+
 	it( 'preserves class-only body box styling on the real selected body', async ({ newPage }) => {
 		const decorate = ( html: string, key: string ) => {
 			const $ = cheerio.load( html );
