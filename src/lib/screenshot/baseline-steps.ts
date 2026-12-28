@@ -41,7 +41,7 @@ import { type ArtifactPlan } from './output-layout.js';
 import { dismissOverlays, pageResponds, settleDocument, withEvaluateTimeout } from './page-helpers.js';
 import { type PhaseLedger } from './phase-ledger.js';
 import { CapturedResourceStore } from './resource-capture.js';
-import { projectRootClassContracts, rootClassContracts, RootClassEvidence, sampleLoadRootClasses, sampleRootClassLadder, type RootClassContract } from './root-class-contracts.js';
+import { projectRootClassContracts, rootClassContracts, RootClassEvidence, sampleLoadRootClasses, sampleRootClassLadder, type RootClassContract, type RootClassSample } from './root-class-contracts.js';
 import { removeRuntimeWidgets } from './runtime-widgets.js';
 import { alignSourceMotion, PaintRotation, readPaintedTokens, recordSourceMotion, type RouteMotionEvidence, type SerializedMotion } from './motion-hold.js';
 import { analyzePage } from './site-analysis.js';
@@ -525,7 +525,7 @@ export function baselineSteps(
 				const ladder = () => sampleRootClassLadder( page, undefined, onUnproven );
 				const loadProbe = args.rootClassLoad;
 				const fresh = loadProbe && args.sourceContextOptions && ! sourceLoad.externalNavigation && ! args.browserProfile.isMobile && ! entry.accessGate
-					? ( samples: Parameters<typeof sampleLoadRootClasses>[0] ) => sampleLoadRootClasses( samples,
+					? ( samples: RootClassSample[], known: readonly RootClassContract[] ) => sampleLoadRootClasses( samples, known,
 						width => loadProbe.open( { ...args.sourceContextOptions, viewport: { width, height: viewport.height } }, 'desktop' ),
 						loadProbe.release, loadProbe.stylesheetBoundaries, () => {
 							const $ = load( state.initialDocument );

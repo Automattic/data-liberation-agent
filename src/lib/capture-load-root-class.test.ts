@@ -7,11 +7,11 @@ import { captureWebsite } from '../index.js';
 import { readResolvedPage } from './site-includes.js';
 import { startStaticServer } from './static-server.js';
 
-it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'carries fresh tablet root classes once per runtime, not per route', async () => {
+it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'carries fresh tablet root classes and searches their widths once per site', async () => {
 	mkdirSync( '.tmp-test', { recursive: true } );
 	const root = mkdtempSync( join( process.cwd(), '.tmp-test/load-root-class-' ) );
 	const tabletLoads: string[] = [];
-	const routes = [ '/', '/second', '/random' ];
+	const routes = [ '/', '/second', '/other-scripts', '/random' ];
 	const server = createServer( ( request, response ) => {
 		const url = new URL( request.url ?? '/', 'http://fixture.test' );
 		if ( url.pathname === '/tablet-load' ) {
@@ -19,15 +19,17 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'carries fresh tablet ro
 			response.writeHead( 204 ).end();
 			return;
 		}
+		if ( url.pathname === '/other.js' ) { response.setHeader( 'Content-Type', 'text/javascript' ); response.end( 'window.other = 1;' ); return; }
 		if ( ! routes.includes( url.pathname ) ) { response.writeHead( 404 ).end(); return; }
 		const script = url.pathname === '/random'
 			? `if (innerWidth === 768) document.body.classList.add('random-' + Math.random().toString(36).slice(2))`
 			: `if (innerWidth === 768) fetch('/tablet-load?route=' + encodeURIComponent(location.pathname));
+			   document.body.classList.remove('no-script');
 			   if (innerWidth >= 641 && innerWidth <= 799) document.body.classList.add('force-mobile-nav');`;
 		response.setHeader( 'Content-Type', 'text/html' );
 		response.end( `<!doctype html><html><head><title>Menu ${ url.pathname }</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>
 			.label{color:rgb(10,20,30)} body.force-mobile-nav .label{color:rgb(40,50,60)}
-		</style></head><body><main><h1 class="label">Page ${ url.pathname }</h1><p>Body copy.</p>
+		</style>${ url.pathname === '/other-scripts' ? '<script src="/other.js"></script>' : '' }</head><body class="no-script"><main><h1 class="label">Page ${ url.pathname }</h1><p>Body copy.</p>
 		${ url.pathname === '/random' ? '<aside><blockquote>Separate template</blockquote></aside>' : '' }
 		</main><script>${ script }</script></body></html>` );
 	} );
@@ -56,9 +58,9 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'carries fresh tablet ro
 			await saved.close();
 		}
 		expect( readResolvedPage( website, join( website, 'random/index.html' ) ) ).not.toContain( 'capture-root-class-contracts' );
-		// One route loads at tablet width twice to confirm; the other only reuses the result.
-		expect( tabletLoads ).toHaveLength( 2 );
-		expect( new Set( tabletLoads ).size ).toBe( 1 );
+		// Two loads confirm the class; a route with other scripts needs one, a route with the same scripts none.
+		expect( tabletLoads ).toHaveLength( 3 );
+		expect( new Set( tabletLoads ).size ).toBe( 2 );
 	} finally {
 		await browser.close();
 		await new Promise<void>( resolve => server.close( () => resolve() ) );

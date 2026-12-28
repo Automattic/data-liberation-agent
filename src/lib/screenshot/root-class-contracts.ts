@@ -80,9 +80,11 @@ export class RootClassEvidence {
 	private readonly entries = new Map<string, { url: string; contracts: RootClassContract[] }>();
 	private readonly pending = new Map<string, Promise<{ contracts: RootClassContract[] }>>();
 	private fruitless = 0;
-	private checking = 0;
+	/** Load-only classes proven so far, and the check they are waiting on: one at a time, so each route builds on the last. */
+	private loadOnly: RootClassContract[] = [];
+	private checking: Promise<unknown> = Promise.resolve();
 
-	async contracts( url: string, html: string, initial: RootClassSample, sample: () => Promise<RootClassSample[] | undefined>, fresh?: ( samples: RootClassSample[] ) => Promise<RootClassContract[]> ): Promise<{ contracts: RootClassContract[]; inheritedFrom?: string }> {
+	async contracts( url: string, html: string, initial: RootClassSample, sample: () => Promise<RootClassSample[] | undefined>, fresh?: ( samples: RootClassSample[], known: readonly RootClassContract[] ) => Promise<RootClassContract[]> ): Promise<{ contracts: RootClassContract[]; inheritedFrom?: string }> {
 		const sets = ( observation: RootClassSample ) => ( {
 			width: observation.width,
 			html: [ ...new Set( observation.html ) ].sort(),
@@ -105,19 +107,21 @@ export class RootClassEvidence {
 			const samples = await sample();
 			if ( ! samples ) return { contracts: [] };
 			const contracts = rootClassContracts( samples );
-			// Only stable authored classes and an agreeing capture-width reading
-			// can prove anything about another route.
-			const declaredStable = samples.every( observation => ( [ 'html', 'body' ] as const ).every( root => declared[ root ].every( name => observation[ root ].includes( name ) ) ) );
+			// Only authored classes that keep one state at every width (a script may
+			// drop one everywhere) and an agreeing capture-width reading can prove
+			// anything about another route.
+			const declaredStable = samples.every( observation => ( [ 'html', 'body' ] as const ).every( root => declared[ root ].every( name => observation[ root ].includes( name ) === samples[ 0 ][ root ].includes( name ) ) ) );
 			if ( declaredStable && samples.some( observation => JSON.stringify( sets( observation ) ) === JSON.stringify( sets( initial ) ) ) ) {
-				if ( fresh && samples.some( observation => observation.width === TABLET_WIDTH && observation.width < initial.width ) && this.fruitless + this.checking < FRUITLESS_LOAD_LIMIT ) {
-					this.checking++;
-					try {
-						const loaded = await fresh( samples );
+				if ( fresh && samples.some( observation => observation.width === TABLET_WIDTH && observation.width < initial.width ) ) {
+					const check = this.checking.then( async () => {
+						if ( ! this.loadOnly.length && this.fruitless >= FRUITLESS_LOAD_LIMIT ) return;
+						const loaded = await fresh( samples, this.loadOnly );
 						if ( ! loaded.length ) this.fruitless++;
 						contracts.push( ...loaded );
-					} finally {
-						this.checking--;
-					}
+						this.loadOnly.push( ...loaded.filter( contract => ! this.loadOnly.includes( contract ) ) );
+					} );
+					this.checking = check.catch( orElse( undefined ) );
+					await check;
 				}
 				this.entries.set( key, { url, contracts } );
 			}
@@ -225,8 +229,9 @@ async function sampleLadder( page: Page, widths: readonly number[], onUnproven?:
 	return proven ? samples : undefined;
 }
 
-/** Narrow a load-only class to its first and last observed present widths. */
-export async function sampleLoadRootClasses( ladder: RootClassSample[], open: ( width: number ) => Promise<Page>, release: () => Promise<void>, boundaries: ( page: Page ) => Promise<number[]>, styles: () => string[] ): Promise<RootClassContract[]> {
+/** Narrow a load-only class to its first and last observed present widths.
+ * One another route already proved (`known`) needs only one sighting here. */
+export async function sampleLoadRootClasses( ladder: RootClassSample[], known: readonly RootClassContract[], open: ( width: number ) => Promise<Page>, release: () => Promise<void>, boundaries: ( page: Page ) => Promise<number[]>, styles: () => string[] ): Promise<RootClassContract[]> {
 	const resized = ladder.find( sample => sample.width === TABLET_WIDTH );
 	const wide = ladder[ 0 ];
 	if ( ! resized || ! wide || wide.width <= resized.width ) return [];
@@ -253,11 +258,13 @@ export async function sampleLoadRootClasses( ladder: RootClassSample[], open: ( 
 		.map( name => ( { root, class: name, minWidth: tablet.width, maxWidth: tablet.width, evidence: [ tablet ] } ) ) );
 	if ( ! candidates.length ) return [];
 	const named = candidates.filter( contract => sheets.some( css => css.includes( contract.class ) && projectContractCss( css, [ contract ], true ) ) );
-	if ( ! named.length ) return [];
+	const proven = known.filter( contract => named.some( candidate => candidate.root === contract.root && candidate.class === contract.class ) );
+	const unproven = named.filter( candidate => ! proven.some( contract => candidate.root === contract.root && candidate.class === contract.class ) );
+	if ( ! unproven.length ) return proven;
 	const repeated = await sample( tablet.width );
-	if ( ! repeated ) return [];
-	const confirmed = named.filter( contract => repeated[ contract.root ].includes( contract.class ) );
-	if ( ! confirmed.length ) return [];
+	if ( ! repeated ) return proven;
+	const confirmed = unproven.filter( contract => repeated[ contract.root ].includes( contract.class ) );
+	if ( ! confirmed.length ) return proven;
 	const lower = await sample( 640 );
 	const observations = [ ...( lower ? [ lower ] : [] ), tablet, wide ];
 	for ( let count = 0; count < BOUNDARY_LOAD_LIMIT; count++ ) {
@@ -270,10 +277,10 @@ export async function sampleLoadRootClasses( ladder: RootClassSample[], open: ( 
 		observations.push( observation );
 		observations.sort( ( a, b ) => a.width - b.width );
 	}
-	return rootClassContracts( observations ).filter( contract => confirmed.some( candidate => candidate.root === contract.root && candidate.class === contract.class ) ).map( contract => ( {
+	return [ ...proven, ...rootClassContracts( observations ).filter( contract => confirmed.some( candidate => candidate.root === contract.root && candidate.class === contract.class ) ).map( contract => ( {
 		...contract,
 		maxWidth: observations.filter( observation => observation[ contract.root ].includes( contract.class ) ).at( -1 )!.width,
-	} ) );
+	} ) ) ];
 }
 
 /** Keep rules in cascade position and inside their authored at-rule context.
