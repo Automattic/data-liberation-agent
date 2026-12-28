@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.62.5] - 2026-12-28
+
+### Fixed
+- state script-created scroll timelines as CSS so each device keeps its own
+
 ## [0.62.4] - 2026-12-28
 
 ### Fixed
