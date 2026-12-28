@@ -11,6 +11,7 @@ import { scriptlessHash } from './scriptless-hash.js';
 import { RULE_MATCH_BUDGET, observeRuleMatches } from './rule-match-facts.js';
 import { selectorMatchPlan } from './rule-match-decisions.js';
 import { addRuleMatchViewport, type RuleMatchObservation, type RuleMatchTable } from './rule-matches.js';
+import { SETTLE_WINDOWS } from './settle-windows.js';
 
 export const NODE_ID_ATTRIBUTE = 'data-blocks-engine-node-id';
 
@@ -263,8 +264,9 @@ export function bindBoxTree<T extends BoundTree>(html: string, tree: T | undefin
 	return 'tree' in bound ? bound.tree : undefined;
 }
 
-/** A debounced resize handler's quiet period, and the most a width may wait for one. */
-export const RESIZE_SETTLE = { quietMs: 400, budgetMs: 2_000 };
+/** The most a width may wait for a debounced resize handler's quiet period. */
+const RESIZE_BUDGET_MS = 2_000;
+const resizeSettle = () => ( { quietMs: SETTLE_WINDOWS.resizeQuietMs, budgetMs: RESIZE_BUDGET_MS } );
 
 /**
  * Wait for resize-driven DOM changes to settle before observing another width.
@@ -272,7 +274,7 @@ export const RESIZE_SETTLE = { quietMs: 400, budgetMs: 2_000 };
  * two frames alone capture the previous width's state, not what a visitor sees.
  * Runs entirely in the page, with a budget so continuous mutations cannot stall capture.
  */
-export function settleResize({ quietMs, budgetMs }: typeof RESIZE_SETTLE): Promise<void> {
+export function settleResize({ quietMs, budgetMs }: { quietMs: number; budgetMs: number }): Promise<void> {
 	return new Promise<void>(resolve => {
 		requestAnimationFrame(() => requestAnimationFrame(() => {
 			const deadline = performance.now() + budgetMs;
@@ -297,7 +299,7 @@ export function settleResize({ quietMs, budgetMs }: typeof RESIZE_SETTLE): Promi
 export async function restoreSettledViewport(page: Page, size: { width: number; height: number }): Promise<void> {
 	await page.setViewportSize(size);
 	// Even if the last probe already set this size, its debounce may still be pending.
-	await page.evaluate(settleResize, RESIZE_SETTLE);
+	await page.evaluate(settleResize, resizeSettle());
 }
 
 /** Observe extra widths immediately after serialization, keeping only stable ones. */
@@ -331,7 +333,7 @@ export async function captureBoxTree(page: Page, html: string, viewports: BoxTre
 		for (const [name, size] of Object.entries(viewports)) {
 			if (name === initial?.name) continue;
 			await page.setViewportSize(size);
-			await page.evaluate(settleResize, RESIZE_SETTLE);
+			await page.evaluate(settleResize, resizeSettle());
 			const readObservation = () => page.evaluate(({ attribute, properties, topology, html, observerSource, normalizeDocumentSource, shadowPortSource, ruleMatcherSource, selectorPlanSource, ruleBudget }) => {
 				// A visitor loading at this width sees the end state, not a resize transition mid-flight.
 				for (const animation of document.getAnimations()) if (animation instanceof CSSTransition) animation.finish();

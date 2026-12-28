@@ -36,10 +36,9 @@ import { INITIAL_NODE_ATTRIBUTE, RELEASED_GEOMETRY_ATTRIBUTE } from './initial-d
 import { collectInlineGeometry, type InlineGeometryArgs, type InlineGeometryFacts } from './load-geometry-facts.js';
 import { effective, LOAD_GEOMETRY_PROPERTIES, loadGeometryCss, loadGeometrySegments, loadOnlyDifferences, loadSampleWidth, nextLoadWidth, ruleApplies, sameDeclaration, type LoadGeometryRule } from './load-geometry-decisions.js';
 import { withEvaluateTimeout } from './page-helpers.js';
+import { SETTLE_WINDOWS } from './settle-windows.js';
 
 const READ_TIMEOUT_MS = 10_000;
-/** Lets a debounced resize handler answer before a value counts as unmoved. */
-const RESIZE_SETTLE_MS = 800;
 /** Loads spent locating where values change, beyond the ones that establish the difference. */
 const BOUNDARY_LOAD_LIMIT = 6;
 /** Measurements that carried nothing before the run stops following new signals. */
@@ -66,7 +65,7 @@ const read = ( page: Page, options: Pick< InlineGeometryArgs, 'wanted' | 'effect
 
 async function resizeTo( page: Page, width: number ): Promise< void > {
 	await page.setViewportSize( { width, height: page.viewportSize()?.height ?? 900 } );
-	await new Promise( resolve => setTimeout( resolve, RESIZE_SETTLE_MS ) );
+	await new Promise( resolve => setTimeout( resolve, SETTLE_WINDOWS.loadGeometryResizeMs ) );
 }
 
 /** Declarations two loads wrote differently and a resize does not explain. Resizes `wide` only when the loads differ. */
