@@ -735,12 +735,11 @@ export function baselineSteps(
 			}
 		},
 		{
-			id: 'serialize', when: () => isMobile && plan.captureMobileHtml, onFailure: 'best-effort', run: async () => {
+			id: 'serialize', when: () => isMobile && plan.captureMobileHtml, onFailure: 'best-effort', partial: ( _ctx, error ) => { fail( 'content', error ); }, run: async () => {
 				const { html: mhtml, documentUrl } = await serializeDocument( true );
 				// Same route-identity guard as the desktop HTML write above — best-effort
-				// here too (this carry already silently skips on any other failure), so a
-				// drifted mobile capture just leaves the page desktop-only rather than
-				// recording a failure of its own.
+				// here too, so a drifted mobile capture just leaves the page
+				// desktop-only rather than recording a failure of its own.
 				if ( !sourceLoad.externalNavigation && !isRouteDrift( documentUrl.url, navigationUrl ) && !isRouteDrift( page.url(), navigationUrl ) && !isStackingArtifact( mhtml ) && matchClientErrorShell( mhtml, args.clientErrorShellSelectors ) === undefined ) {
 					mkdirSync( dirname( plan.paths.htmlMobile ), { recursive: true } );
 					const tree = bindSavedBoxTree( mhtml, 'Saved mobile document', true );
