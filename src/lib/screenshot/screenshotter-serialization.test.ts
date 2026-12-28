@@ -751,6 +751,28 @@ describe('capturePageHtml stylesheet serialization', () => {
     await page.close();
   });
 
+  it('fades in a waiting lazy image like its loaded peers without changing the live DOM', async ({ newPage }) => {
+    const page = await newPage();
+    const gif = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+    const loaded = 'data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%2240%22%20height=%2220%22/%3E';
+    const slide = 'data-srcset="https://cdn.example.test/b-480.webp 480w, https://cdn.example.test/b-1920.webp 1920w"';
+    await page.setContent(`<!doctype html><html><head><style>.fade{opacity:0;transition:opacity 1s}.fade.done{opacity:1}.zoom{width:300px}</style></head><body>
+      <img id="a" class="slide lazy fade done zoom" src="${gif}" srcset="${loaded}">
+      <img id="b" class="slide lazy fade" data-src="${gif}" ${slide}>
+      <img id="hover" class="alternate fade" data-src="${gif}" ${slide}>
+    </body></html>`);
+    await page.locator('#a').evaluate((image: HTMLImageElement) => image.decode());
+    const liveBefore = await page.content();
+
+    const doc = load(await capturePageHtml(page));
+
+    expect(await page.content()).toBe(liveBefore);
+    expect(doc('#b').attr('class')).toBe('slide lazy fade done');
+    // No loaded image carries its classes, so nothing shows how it is revealed.
+    expect(doc('#hover').attr('class')).toBe('alternate fade');
+    await page.close();
+  });
+
   it('paints the data-bg image of a lazy background the source never loaded', async ({ newPage }) => {
     const page = await newPage({ viewport: { width: 800, height: 400 } });
     const gif = 'data:image/gif;id=1;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
