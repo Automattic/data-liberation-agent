@@ -18,7 +18,7 @@ import { installReadOnlyProbeGuard, withReadOnlyProbes, lockMainFrameNavigation 
 import { canonicalizeInteractionReport } from './canonicalize-interaction-report.js';
 import { boundSharedChromeProbe, probeChromeOnPage } from './chrome-reuse.js';
 import { orElse } from '../failure-class.js';
-import { loadGeometrySignals, type LoadGeometryDecision, type LoadGeometryRules, type SourceRuntime } from './load-geometry.js';
+import { loadGeometrySignals, type LoadGeometryDecision, type LoadGeometryMeasurement, type LoadGeometryRules, type SourceRuntime } from './load-geometry.js';
 import { decideResponsiveStrategy } from '../responsive-strategy/decisions.js';
 
 /** Marks phone-page controls the desktop pass already probes; removed from evidence. */
@@ -140,7 +140,7 @@ const SWITCH_SETTLE = { pollMs: 500, quietMs: 4_000, timeoutMs: 10_000 };
  * phone-only control probe. Both identities of one comparison always load the
  * same way, so their signatures are comparable.
  */
-export async function loadForComparison( args: DeviceComparisonArgs, options: BrowserContextOptions, viewport: 'desktop' | 'mobile', mode: 'probe' | 'check', contexts: BrowserContext[], timings?: NonNullable< RouteDeviceDecision['checkTimings'] > ) {
+export async function loadForComparison( args: Omit<DeviceComparisonArgs, 'desktop' | 'phone'> & Partial<Pick<DeviceComparisonArgs, 'desktop' | 'phone'>>, options: BrowserContextOptions, viewport: 'desktop' | 'mobile', mode: 'probe' | 'check', contexts: BrowserContext[], timings?: NonNullable< RouteDeviceDecision['checkTimings'] > ) {
 	const startedAt = Date.now();
 	const context = await createSourceContext( args.browser, options, { governors: args.governors, sourceUrl: args.url, sourceTelemetry: args.sourceTelemetry } );
 	contexts.push( context );
@@ -320,12 +320,11 @@ async function inheritedLoadGeometry( args: DeviceComparisonArgs, { externalScri
 	return rules.length ? { status: 'reused', rules } : undefined;
 }
 
-/** Follow load-width signals with fresh, complete loads of the route; nothing loads without a new signal. */
-async function measureLoadGeometry( args: DeviceComparisonArgs, signals: readonly string[], from: number | null ): Promise< LoadGeometryDecision | undefined > {
+/** Fresh, complete loads shared by the load-width probes. */
+export function freshLoadMeasurement( args: Omit<DeviceComparisonArgs, 'desktop' | 'phone'> ): Pick<LoadGeometryMeasurement, 'open' | 'release' | 'runtime' | 'stylesheetBoundaries'> {
 	const contexts: BrowserContext[] = [];
 	let runtime: SourceRuntime | undefined;
-	return args.loadGeometry?.decide( signals, () => ( {
-		desktop: args.desktop, phone: args.phone, from,
+	return {
 		// These loads must not replace the capture-width identity headers.
 		open: async ( options, identity ) => {
 			const { page, html, target } = await loadForComparison( { ...args, identityHeaders: undefined }, options, identity, 'probe', contexts );
@@ -335,7 +334,12 @@ async function measureLoadGeometry( args: DeviceComparisonArgs, signals: readonl
 		runtime: () => runtime,
 		release: async () => { await Promise.all( contexts.splice( 0 ).map( context => context.close().catch( orElse( undefined ) ) ) ); },
 		stylesheetBoundaries: page => withEvaluateTimeout( stylesheetSwitchBoundaries( page ), 10_000 ).catch( orElse( [] ) ),
-	} ) );
+	};
+}
+
+/** Follow load-width signals with fresh, complete loads of the route; nothing loads without a new signal. */
+async function measureLoadGeometry( args: DeviceComparisonArgs, signals: readonly string[], from: number | null ): Promise< LoadGeometryDecision | undefined > {
+	return args.loadGeometry?.decide( signals, () => ( { desktop: args.desktop, phone: args.phone, from, ...freshLoadMeasurement( args ) } ) );
 }
 
 /**

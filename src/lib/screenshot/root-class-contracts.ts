@@ -1,3 +1,8 @@
+/** Root-class contracts come from the resize ladder, plus a bounded fresh
+ * desktop load at 768px for runtimes not yet covered. Load-only classes need
+ * a matching root selector and a repeat observation; other load widths are
+ * only probed to bound a class already seen at 768px.
+ */
 import type { Page } from 'playwright';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as cheerio from 'cheerio';
@@ -8,6 +13,12 @@ import { resolveDocumentReferences } from '../document-resource-base.js';
 import { DEFAULT_SWEEP_WIDTHS } from './fluid-capture.js';
 import { withRootClassesRestored } from './page-helpers.js';
 import { externalScriptSources, inlineRuntimeHash } from './device-mode.js';
+import { nextLoadWidth } from './load-geometry-decisions.js';
+import { orElse } from '../failure-class.js';
+
+const TABLET_WIDTH = 768;
+const FRUITLESS_LOAD_LIMIT = 3;
+const BOUNDARY_LOAD_LIMIT = 6;
 
 // Reuse the fluid ladder's tablet/desktop probes; never pay for its dense
 // transition refinement when observing class sets alone.
@@ -66,9 +77,14 @@ export function declaredRootClasses( html: string ): { html: string[]; body: str
  * shared runtime does not toggle. Classes the runtime added must still match.
  */
 export class RootClassEvidence {
-	private readonly entries = new Map<string, { url: string; samples: RootClassSample[] }>();
+	private readonly entries = new Map<string, { url: string; contracts: RootClassContract[] }>();
+	private readonly pending = new Map<string, Promise<{ contracts: RootClassContract[] }>>();
+	private fruitless = 0;
+	/** Load-only classes proven so far, and the check they are waiting on: one at a time, so each route builds on the last. */
+	private loadOnly: RootClassContract[] = [];
+	private checking: Promise<unknown> = Promise.resolve();
 
-	async contracts( url: string, html: string, initial: RootClassSample, sample: () => Promise<RootClassSample[] | undefined> ): Promise<{ contracts: RootClassContract[]; inheritedFrom?: string }> {
+	async contracts( url: string, html: string, initial: RootClassSample, sample: () => Promise<RootClassSample[] | undefined>, fresh?: ( samples: RootClassSample[], known: readonly RootClassContract[] ) => Promise<RootClassContract[]> ): Promise<{ contracts: RootClassContract[]; inheritedFrom?: string }> {
 		const sets = ( observation: RootClassSample ) => ( {
 			width: observation.width,
 			html: [ ...new Set( observation.html ) ].sort(),
@@ -84,18 +100,37 @@ export class RootClassEvidence {
 			};
 		};
 		const key = JSON.stringify( [ externalScriptSources( html, url ), inlineRuntimeHash( html, url ), runtimeAdded( initial ) ] );
+		while ( this.pending.has( key ) ) await this.pending.get( key )?.catch( orElse( undefined ) );
 		const covered = this.entries.get( key );
-		if ( covered ) return { contracts: rootClassContracts( covered.samples ), inheritedFrom: covered.url };
-		const samples = await sample();
-		// The initial read must also agree with the stable capture-width sample,
-		// and a route whose declared root classes vary with width proves nothing
-		// about other routes. Declared classes never become contracts: they are
-		// present on every rung of a recorded ladder.
-		const declaredStable = samples?.every( observation => [ 'html', 'body' ].every( root => declared[ root as 'html' | 'body' ].every( name => observation[ root as 'html' | 'body' ].includes( name ) ) ) );
-		if ( declaredStable && samples?.some( observation => JSON.stringify( sets( observation ) ) === JSON.stringify( sets( initial ) ) ) ) {
-			this.entries.set( key, { url, samples } );
-		}
-		return { contracts: samples ? rootClassContracts( samples ) : [] };
+		if ( covered ) return { contracts: covered.contracts, inheritedFrom: covered.url };
+		const measure = async () => {
+			const samples = await sample();
+			if ( ! samples ) return { contracts: [] };
+			const contracts = rootClassContracts( samples );
+			// Only authored classes that keep one state at every width (a script may
+			// drop one everywhere) and an agreeing capture-width reading can prove
+			// anything about another route.
+			const declaredStable = samples.every( observation => ( [ 'html', 'body' ] as const ).every( root => declared[ root ].every( name => observation[ root ].includes( name ) === samples[ 0 ][ root ].includes( name ) ) ) );
+			if ( declaredStable && samples.some( observation => JSON.stringify( sets( observation ) ) === JSON.stringify( sets( initial ) ) ) ) {
+				if ( fresh && samples.some( observation => observation.width === TABLET_WIDTH && observation.width < initial.width ) ) {
+					const check = this.checking.then( async () => {
+						if ( ! this.loadOnly.length && this.fruitless >= FRUITLESS_LOAD_LIMIT ) return;
+						const loaded = await fresh( samples, this.loadOnly );
+						if ( ! loaded.length ) this.fruitless++;
+						contracts.push( ...loaded );
+						this.loadOnly.push( ...loaded.filter( contract => ! this.loadOnly.includes( contract ) ) );
+					} );
+					this.checking = check.catch( orElse( undefined ) );
+					await check;
+				}
+				this.entries.set( key, { url, contracts } );
+			}
+			return { contracts };
+		};
+		const measured = measure();
+		this.pending.set( key, measured );
+		try { return await measured; }
+		finally { this.pending.delete( key ); }
 	}
 }
 
@@ -192,6 +227,60 @@ async function sampleLadder( page: Page, widths: readonly number[], onUnproven?:
 		}
 	}
 	return proven ? samples : undefined;
+}
+
+/** Narrow a load-only class to its first and last observed present widths.
+ * One another route already proved (`known`) needs only one sighting here. */
+export async function sampleLoadRootClasses( ladder: RootClassSample[], known: readonly RootClassContract[], open: ( width: number ) => Promise<Page>, release: () => Promise<void>, boundaries: ( page: Page ) => Promise<number[]>, styles: () => string[] ): Promise<RootClassContract[]> {
+	const resized = ladder.find( sample => sample.width === TABLET_WIDTH );
+	const wide = ladder[ 0 ];
+	if ( ! resized || ! wide || wide.width <= resized.width ) return [];
+	// Only a class a stylesheet names is carried; without one the page never saw,
+	// a fresh load has nothing to find.
+	const seen = new Set( ladder.flatMap( observation => [ ...observation.html, ...observation.body ] ) );
+	const sheets = styles();
+	if ( ! sheets.some( css => [ ...css.matchAll( /\.(-?[_a-z][\w-]*)/gi ) ].some( ( [ , name ] ) => ! seen.has( name ) ) ) ) return [];
+	let switches: number[] = [];
+	const sample = async ( width: number, first = false ) => {
+		try {
+			const page = await open( width );
+			const observed = await stableRootClasses( page );
+			if ( first && observed?.width === width ) switches = await boundaries( page );
+			return observed?.width === width ? observed : undefined;
+		} finally {
+			await release();
+		}
+	};
+	const tablet = await sample( resized.width, true );
+	if ( ! tablet ) return [];
+	const candidates = ( [ 'html', 'body' ] as const ).flatMap( root => tablet[ root ]
+		.filter( name => ladder.every( observation => ! observation[ root ].includes( name ) ) )
+		.map( name => ( { root, class: name, minWidth: tablet.width, maxWidth: tablet.width, evidence: [ tablet ] } ) ) );
+	if ( ! candidates.length ) return [];
+	const named = candidates.filter( contract => sheets.some( css => css.includes( contract.class ) && projectContractCss( css, [ contract ], true ) ) );
+	const proven = known.filter( contract => named.some( candidate => candidate.root === contract.root && candidate.class === contract.class ) );
+	const unproven = named.filter( candidate => ! proven.some( contract => candidate.root === contract.root && candidate.class === contract.class ) );
+	if ( ! unproven.length ) return proven;
+	const repeated = await sample( tablet.width );
+	if ( ! repeated ) return proven;
+	const confirmed = unproven.filter( contract => repeated[ contract.root ].includes( contract.class ) );
+	if ( ! confirmed.length ) return proven;
+	const lower = await sample( 640 );
+	const observations = [ ...( lower ? [ lower ] : [] ), tablet, wide ];
+	for ( let count = 0; count < BOUNDARY_LOAD_LIMIT; count++ ) {
+		const width = nextLoadWidth( confirmed.map( contract => ( { samples: observations.map( observation => ( {
+			width: observation.width, value: observation[ contract.root ].includes( contract.class ) ? 'present' : '',
+		} ) ) } ) ), switches );
+		if ( width === undefined ) break;
+		const observation = await sample( width );
+		if ( ! observation ) break;
+		observations.push( observation );
+		observations.sort( ( a, b ) => a.width - b.width );
+	}
+	return [ ...proven, ...rootClassContracts( observations ).filter( contract => confirmed.some( candidate => candidate.root === contract.root && candidate.class === contract.class ) ).map( contract => ( {
+		...contract,
+		maxWidth: observations.filter( observation => observation[ contract.root ].includes( contract.class ) ).at( -1 )!.width,
+	} ) ) ];
 }
 
 /** Keep rules in cascade position and inside their authored at-rule context.

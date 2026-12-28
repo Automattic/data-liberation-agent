@@ -30,7 +30,7 @@ import { GlyphColorCache, recordGlyphColors } from './glyph-color.js';
 import { markInitialDocument, projectInitialDocument, releaseCopiedInitialMarks } from './initial-document.js';
 import { releasableBreakRuns, releaseLineBreaks } from './line-break-decisions.js';
 import { collectLineBreakRuns, verifyReleasedBreaks, type LineBreakRunFacts, type ReleasedBreakRun } from './line-break-facts.js';
-import { projectLoadGeometry, type LoadGeometryRules } from './load-geometry.js';
+import { projectLoadGeometry, type LoadGeometryMeasurement, type LoadGeometryRules } from './load-geometry.js';
 import type { LoadGeometryRule } from './load-geometry-decisions.js';
 import { loadSourceBaseline } from './load-baseline.js';
 import { type FailureEntry, type ManifestEntry, type ProfileDiagnostic } from './manifest-queue.js';
@@ -41,7 +41,7 @@ import { type ArtifactPlan } from './output-layout.js';
 import { dismissOverlays, pageResponds, settleDocument, withEvaluateTimeout } from './page-helpers.js';
 import { type PhaseLedger } from './phase-ledger.js';
 import { CapturedResourceStore } from './resource-capture.js';
-import { projectRootClassContracts, rootClassContracts, RootClassEvidence, sampleRootClassLadder, type RootClassContract } from './root-class-contracts.js';
+import { projectRootClassContracts, rootClassContracts, RootClassEvidence, sampleLoadRootClasses, sampleRootClassLadder, type RootClassContract, type RootClassSample } from './root-class-contracts.js';
 import { removeRuntimeWidgets } from './runtime-widgets.js';
 import { alignSourceMotion, PaintRotation, readPaintedTokens, recordSourceMotion, type RouteMotionEvidence, type SerializedMotion } from './motion-hold.js';
 import { analyzePage } from './site-analysis.js';
@@ -83,6 +83,7 @@ export interface CapturePerViewportArgs {
 	/** Decides whether a load that left a platform widget unfinished is worth another one. */
 	reloadUnfinishedWidgets?: () => boolean;
 	rootClassEvidence: RootClassEvidence;
+	rootClassLoad?: Pick<LoadGeometryMeasurement, 'open' | 'release' | 'stylesheetBoundaries'>;
 	/** The route moment shared by every profile's serialization (#2007). */
 	routeMotion?: RouteMotionEvidence;
 	/** The player state another pass over this route showed; waited for before the baseline (`player-swap.ts`). */
@@ -278,6 +279,11 @@ export function baselineSteps(
 		}
 	};
 
+	const linkedStylesheet = ( href: string ) => {
+		const absolute = new URL( href, state.documentUrl!.baseUrl ).href;
+		const resource = resourceStore.getReplayableResponse( absolute, 'stylesheet' );
+		return resource ? { css: readFileSync( resource.path, 'utf8' ), url: absolute } : undefined;
+	};
 	const serializeDocument = async ( frozen: boolean ): Promise<{ html: string; documentUrl: { url: string; baseUrl: string } }> => {
 		// The live page has been probed. Use it only for capture-owned evidence;
 		// projectInitialDocument keeps the pre-probe content and visibility.
@@ -302,12 +308,7 @@ export function baselineSteps(
 			}
 		}
 		const { baseUrl } = documentUrl;
-		const linkedSheet = ( href: string ) => {
-			const absolute = new URL( href, baseUrl ).href;
-			const resource = resourceStore.getReplayableResponse( absolute, 'stylesheet' );
-			return resource ? { css: readFileSync( resource.path, 'utf8' ), url: absolute } : undefined;
-		};
-		const projected = await resourceStore.withProfileStylesheets( page, projectRootClassContracts( releaseLineBreaks( projectInitialDocument( state.initialDocument, learned, linkedSheet ), state.releasedBreaks ), state.rootClassWidths, linkedSheet ), baseUrl );
+		const projected = await resourceStore.withProfileStylesheets( page, projectRootClassContracts( releaseLineBreaks( projectInitialDocument( state.initialDocument, learned, linkedStylesheet ), state.releasedBreaks ), state.rootClassWidths, linkedStylesheet ), baseUrl );
 		const inlined = contentFrames ? inlineContentFrames( projected, contentFrames ) : projected;
 		const captured = typeof state.initialTitle === 'string' ? withDocumentTitle( inlined, state.initialTitle ) : inlined;
 		state.rawDocument = frozen ? sanitizeFrozenHtml( captured ) : captured;
@@ -522,8 +523,21 @@ export function baselineSteps(
 				// Only the server document separates authored root classes from
 				// runtime-added ones; without it, sample this route and prove nothing.
 				const ladder = () => sampleRootClassLadder( page, undefined, onUnproven );
+				const loadProbe = args.rootClassLoad;
+				const fresh = loadProbe && args.sourceContextOptions && ! sourceLoad.externalNavigation && ! args.browserProfile.isMobile && ! entry.accessGate
+					? ( samples: RootClassSample[], known: readonly RootClassContract[] ) => sampleLoadRootClasses( samples, known,
+						width => loadProbe.open( { ...args.sourceContextOptions, viewport: { width, height: viewport.height } }, 'desktop' ),
+						loadProbe.release, loadProbe.stylesheetBoundaries, () => {
+							const $ = load( state.initialDocument );
+							return [ ...$( 'style' ).map( ( _, style ) => $( style ).text() ).get(),
+								...$( 'link[rel~="stylesheet"]:not([rel~="alternate"]):not([disabled])[href]' ).map( ( _, link ) => linkedStylesheet( $( link ).attr( 'href' )! )?.css ).get() ];
+						} ).catch( error => {
+							onUnproven( `fresh root class load unproven: ${ String( error ) }` );
+							return orElse( [] )( error );
+						} )
+					: undefined;
 				const result = serverHtml
-					? await args.rootClassEvidence.contracts( url, serverHtml, initial, ladder )
+					? await args.rootClassEvidence.contracts( url, serverHtml, initial, ladder, fresh )
 					: { contracts: rootClassContracts( await ladder() ?? [] ), inheritedFrom: undefined };
 				state.rootClassWidths = result.contracts;
 				process.stderr.write( `[timing] root-class ${JSON.stringify( { url, durationMs: Date.now() - startedAt, inheritedFrom: result.inheritedFrom } )}\n` );
