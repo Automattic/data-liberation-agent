@@ -221,6 +221,11 @@ export function assembleDeviceDocuments( documents: Record<string, string>, sele
 							if ( alternatives.length ) node.replaceWith( selectorParser().astSync( `:is(${ [ node.toString(), ...alternatives.map( id => `#${ cssIdentifier( id ) }` ) ].join( ',' ) })` ).first.first! );
 						} );
 						selectors.walkAttributes( node => {
+							if ( node.attribute === 'data-blocks-engine-capture-fluid-segment' && node.value ) {
+								const shared = new Set( sheet.keys.map( key => reconciliation.sharedSegments.get( key )?.get( node.value! ) ).filter( segment => segment && segment !== node.value ) );
+								if ( shared.size ) node.replaceWith( selectorParser().astSync( `:is(${ [ node.toString(), ...[ ...shared ].map( segment => `[${ node.attribute }=${ JSON.stringify( segment ) }]` ) ].join( ',' ) })` ).first.first! );
+								return;
+							}
 							if ( node.attribute !== 'id' || node.operator !== '=' || node.insensitive || ! node.value ) return;
 							const alternatives = islandIds( node.value );
 							if ( alternatives.length ) node.replaceWith( selectorParser().astSync( `:is(${ [ node.toString(), ...alternatives.map( id => `[id=${ JSON.stringify( id ) }]` ) ].join( ',' ) })` ).first.first! );

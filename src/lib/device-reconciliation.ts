@@ -2,7 +2,7 @@ import * as cheerio from 'cheerio';
 import { ownDocument, readDocument, releaseDocument } from './parsed-documents.js';
 import type { Element } from 'domhandler';
 import { mergeViewportEntranceStates, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
-import { identitySubsetMerge, RECONCILE_NODE_ATTRIBUTE as NODE } from './responsive-assembly.js';
+import { identitySubsetMerge, RECONCILE_NODE_ATTRIBUTE as NODE, RECONCILE_SEGMENT_ATTRIBUTE as DEVICE_SEGMENT } from './responsive-assembly.js';
 import { stylesheetsReferenceIds, type LinkedStylesheetReader } from './responsive-stylesheets.js';
 import type { DeviceDocumentSelection } from './document-selection.js';
 import { parseSrcset } from './srcset.js';
@@ -14,6 +14,7 @@ const ONLY = 'data-blocks-engine-capture-device-only';
 const HIDE = 'data-blocks-engine-capture-device-hide';
 const INLINE = 'data-blocks-engine-capture-device-inline';
 const CLASS = 'data-blocks-engine-capture-device-class';
+const SEGMENT = 'data-blocks-engine-capture-fluid-segment';
 const SOURCE_SELECTOR = 'data-blocks-engine-capture-source-selector';
 
 export interface DeviceReconciliationEvidence {
@@ -48,6 +49,7 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 	const original = base.html();
 	const merged = cheerio.load( original );
 	const reconciled = new Set<string>();
+	const sharedSegments = new Map<string, Map<string, string>>();
 	const devices: DeviceReconciliationEvidence['devices'] = {};
 	for ( const key of selection.documents ) {
 		if ( key === selection.defaultDocument || ! documents[ key ] ) continue;
@@ -158,6 +160,13 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 				const replaced = new Set( candidates( own ).filter( candidate => ! paired.includes( candidate ) ) );
 				target.attr( 'srcset', [ ...new Set( [ ...candidates( target.attr( 'srcset' ) ).filter( candidate => ! replaced.has( candidate ) ), ...paired ] ) ].join( ', ' ) );
 			}
+			// Learned geometry is addressed by segment, which each capture numbers
+			// itself. The shared element keeps one name; the device's rules follow it.
+			const deviceSegment = source.attr( DEVICE_SEGMENT );
+			if ( deviceSegment ) {
+				if ( ! target.attr( SEGMENT ) ) target.attr( SEGMENT, deviceSegment );
+				sharedSegments.set( key, ( sharedSegments.get( key ) ?? new Map() ).set( deviceSegment, target.attr( SEGMENT )! ) );
+			}
 			const entrance = entrances.get( source.attr( NODE )! );
 			if ( entrance !== undefined ) target.attr( VIEWPORT_ENTRANCE_ATTRIBUTE, entrance );
 			// A node a row regroup moved keeps the capture address interactions resolve.
@@ -182,7 +191,7 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 		reason: reconciled.size ? 'Stable identities reconciled under source-owned device selection' : Object.values( devices )[ 0 ]?.reason ?? 'No non-default device document captured',
 		devices,
 	};
-	return { body: merged( 'body' ).html() ?? '', reconciled, evidence };
+	return { body: merged( 'body' ).html() ?? '', reconciled, sharedSegments, evidence };
 }
 
 /** Same selected-document predicate as wrapper visibility, including editor fallback. */

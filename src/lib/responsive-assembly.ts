@@ -526,6 +526,8 @@ function adoptAuthoredInlineStyle( d: cheerio.Cheerio< Element >, m: cheerio.Che
 }
 
 export const RECONCILE_NODE_ATTRIBUTE = 'data-blocks-engine-capture-reconcile-node';
+/** While devices are paired: the learned-geometry segment the device capture gave the default element's counterpart. */
+export const RECONCILE_SEGMENT_ATTRIBUTE = 'data-blocks-engine-capture-reconcile-segment';
 
 export function identitySubsetMerge(
 	desktopHtml: string,
@@ -1527,6 +1529,8 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 		}
 		if ( deviceKey ) shareHiddenVideoStill( d, m, deviceInlineRestores );
 		if ( deviceKey && ! projectDeviceAttributes( d, m, path, deviceKey, defaultKey, divergedRoots, deviceInlineRestores ) ) return;
+		const deviceSegment = deviceKey ? m.attr( 'data-blocks-engine-capture-fluid-segment' ) : undefined;
+		if ( deviceSegment ) d.attr( RECONCILE_SEGMENT_ATTRIBUTE, deviceSegment );
 		let artDirected = false;
 		if ( referenceOf( d.get( 0 )! ) !== referenceOf( m.get( 0 )! ) ) {
 			// An image each viewport renders from its own file (a builder that
