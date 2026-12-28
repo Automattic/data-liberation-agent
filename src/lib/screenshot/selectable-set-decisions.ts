@@ -49,6 +49,7 @@ export interface RawSelectableRecord {
 		replayReason?: string;
 		restoration: 'verified' | 'unverified';
 		coverage: 'complete' | 'partial';
+		scroller?: { selector: string; tag: string; children: number[] };
 	};
 	error?: string;
 	restoreSelector?: string;
@@ -294,7 +295,13 @@ export function historyReplay( state: ReplayState, name: string, fact: HistoryRe
  */
 export function finalizeChoiceRecords(
 	records: RawSelectableRecord[],
-	{ replay, restored, coverage, fallback }: { replay: ReplayState; restored: boolean; coverage: 'complete' | 'partial'; fallback: RawSelectableRecord }
+	{ replay, restored, coverage, fallback, scroller }: {
+		replay: ReplayState;
+		restored: boolean;
+		coverage: 'complete' | 'partial';
+		fallback: RawSelectableRecord;
+		scroller?: NonNullable< RawSelectableRecord[ 'choiceGroup' ] >[ 'scroller' ];
+	}
 ): RawSelectableRecord[] {
 	if ( records.length === 0 ) {
 		return [ { ...fallback, error: replay.replayReason ?? 'choice group could not be restored for capture' } ];
@@ -308,6 +315,7 @@ export function finalizeChoiceRecords(
 				replayReason: replay.replayReason,
 				restoration: restored ? 'verified' : 'unverified',
 				coverage,
+				...( scroller ? { scroller } : {} ),
 			},
 		}
 		: record );
@@ -390,6 +398,7 @@ export function selectableInteraction(
 							: {} ),
 						restoration: record.choiceGroup.restoration,
 						coverage: record.choiceGroup.coverage,
+						...( record.choiceGroup.scroller ? { scroller: record.choiceGroup.scroller } : {} ),
 					},
 			  }
 			: {} ),

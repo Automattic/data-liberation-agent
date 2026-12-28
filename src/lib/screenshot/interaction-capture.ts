@@ -477,6 +477,11 @@ export interface CapturedDialogInteraction {
 		restoration: 'verified' | 'unverified';
 		/** Partial drives are evidence only and cannot be replayed as complete groups. */
 		coverage: 'complete' | 'partial';
+		/**
+		 * The scroll container the choices move, when they do: `children[i]` is the
+		 * element child choice `i` scrolls it to. Its content does not change.
+		 */
+		scroller?: { selector: string; tag: string; children: number[] };
 	};
 	/** Why the outcome is not whole. On a `captured` dialog: its recorded panel was still loading or empty at the bound. */
 	error?: string;

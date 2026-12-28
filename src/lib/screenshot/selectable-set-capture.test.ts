@@ -3,6 +3,7 @@ import { describe, expect, beforeAll } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { installReadOnlyProbeGuard, lockMainFrameNavigation, withReadOnlyProbes } from './probe-guards.js';
 import { observeViewportEntrances } from '../viewport-entrances.js';
+import { wireCapturedDialogs } from '../static-dialogs.js';
 import { applySourceCleanup, cleanupPolicy, readSourceCleanup } from '../source-cleanup.js';
 import {
 	captureSelectableSetStates,
@@ -1324,6 +1325,42 @@ describe( 'captureSelectableSetStates', () => {
 		},
 		30_000
 	);
+
+	it.skipIf( skipBrowser )( 'records controls that scroll a row to one of its children and wires every viewport copy', async ({ newPage }) => {
+		const mark = "[...dots.children].forEach((dot, k) => dot.setAttribute('aria-current', String(k === Math.round(row.scrollLeft / row.clientWidth))));";
+		const gallery = ( row = '' ) => `<div class="gallery"><div class="row" style="display:flex;overflow-x:auto;width:300px;${ row }">${
+			[ 'Red', 'Green', 'Blue' ].map( name => `<figure style="flex:0 0 100%;margin:0;height:100px">${ name }</figure>` ).join( '' )
+		}</div><div class="dots">${ [ 1, 2, 3 ].map( n => `<button type="button" aria-label="Photo ${ n }" style="width:24px;height:24px"></button>` ).join( '' ) }</div></div>`;
+		const scripted = ( script: string ) => `<script>{ const row = document.querySelector('.row'), dots = document.querySelector('.dots');${ script } }</script>`;
+		const go = "[...dots.children].forEach((dot, k) => dot.onclick = () => row.scrollTo({ left: k * row.clientWidth, behavior: 'smooth' }));";
+		const cases: Array< [ string, string, string, number[] | undefined ] > = [
+			[ 'current state follows the scroll', gallery(), `${ go }row.onscroll = () => { ${ mark } };${ mark }`, [ 0, 1, 2 ] ],
+			[ 'scrolling is the only effect', gallery(), go, [ 0, 1, 2 ] ],
+			[ 'the step leaves out the gap', gallery( 'gap:8px;' ), go, [ 0, 1, 2 ] ],
+			[ 'the row never moves', gallery(), `${ mark }[...dots.children].forEach((dot, k) => dot.onclick = () => [...dots.children].forEach((other, i) => other.setAttribute('aria-current', String(i === k))));`, undefined ],
+		];
+		const page = await newPage( { viewport: { width: 800, height: 600 } } );
+		for ( const [ name, markup, script, children ] of cases ) {
+			await page.setContent( `<!doctype html><html><body><main>${ markup }</main>${ scripted( script ) }</body></html>` );
+			// Longer than the frames a smooth scroll takes to start.
+			const states = await captureSelectableSetStates( page, { settleMs: 200, maxDriveMs: 15_000 } );
+			expect( states.map( state => state.choiceGroup?.replay ), name ).toEqual( Array( 3 ).fill( 'activation-determined' ) );
+			expect( states.map( state => state.choiceGroup?.scroller?.children ), name ).toEqual( Array( 3 ).fill( children ) );
+			expect( await page.locator( '.row' ).evaluate( row => row.scrollLeft ), name ).toBe( 0 );
+
+			// Viewports whose galleries did not pair ship one copy each; only the phone copy keeps its capture address.
+			const address = 'data-blocks-engine-capture-source-selector';
+			const exported = `<html><head></head><body><main>${ markup.replace( 'class="gallery"', 'class="gallery data-blocks-engine-capture-desktop-only"' ) }${ markup
+				.replace( 'class="gallery"', 'class="gallery data-blocks-engine-capture-mobile-only"' )
+				.replace( 'class="row"', `class="row" ${ address }="body > main > div > div:nth-of-type(1)"` )
+				.replace( 'class="dots"', `class="dots" ${ address }="body > main > div > div:nth-of-type(2)"` ) }</main></body></html>`;
+			await page.setContent( wireCapturedDialogs( exported, states ) );
+			expect( await page.locator( '.dots[data-blocks-engine-capture-choice-group="0"]' ).count(), name ).toBe( 2 );
+			expect( await page.locator( '.row[data-blocks-engine-capture-choice-scroller="0"]' ).count(), name ).toBe( children ? 2 : 0 );
+			const runtime = await page.locator( 'script[data-blocks-engine-capture-choice-runtime]' ).textContent();
+			expect( runtime!.includes( '"scrollChildren":[0,1,2]' ), name ).toBe( children !== undefined );
+		}
+	}, 90_000 );
 
 	it.skipIf( skipBrowser )(
 		'records no-dialog with a reason when a weak button set does not mutate a region',
