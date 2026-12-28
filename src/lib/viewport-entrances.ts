@@ -49,6 +49,7 @@ export function observeViewportEntrances(): void {
 	named.__name ??= fn => fn;
 	const scope = window as typeof window & { __dlaEntrances?: {
 		stamp(): void;
+		withoutCutShortMarks(): () => void;
 		restoredScrollClasses( element: Element ): string | null | undefined;
 		visitPendingCss( budgetMs: number, recordReplayLoss: boolean ): Promise<boolean>;
 		awaitsCssEntry( element: Element ): boolean;
@@ -550,6 +551,24 @@ export function observeViewportEntrances(): void {
 		restoredScrollClasses( element ) {
 			return scrollMoves.has( element ) ? undefined : restoredMoves.get( element )?.classes;
 		},
+		withoutCutShortMarks() {
+			// While what holds it is closed it has not entered: without the marks its entrance
+			// left, it matches the same element where nothing was opened. The live page needs
+			// them back, because the source plays the entrance only once and shows a reopened
+			// menu by those marks.
+			const removed: Array<{ element: Element; name: string; value: string }> = [];
+			for ( const [ element, target ] of targets ) {
+				if ( ! target.cutShort || ! element.isConnected || element.getClientRects().length ) continue;
+				for ( const { name, value } of Array.from( element.attributes ) ) {
+					if ( ! name.startsWith( 'data-' ) || name.startsWith( 'data-blocks-engine-' ) || name in target.before ) continue;
+					removed.push( { element, name, value } );
+					element.removeAttribute( name );
+				}
+			}
+			return () => {
+				for ( const { element, name, value } of removed ) if ( ! element.hasAttribute( name ) ) element.setAttribute( name, value );
+			};
+		},
 		stamp() {
 			for ( const element of restoredMoves.keys() ) {
 				if ( element.isConnected ) element.removeAttribute( 'data-blocks-engine-capture-viewport-entrance' );
@@ -583,13 +602,9 @@ export function observeViewportEntrances(): void {
 					if ( element.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) === 'CSS viewport lifecycle was not observed' ) element.removeAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' );
 					continue;
 				}
-				if ( target.cutShort && ! element.getClientRects().length ) {
+				if ( target.cutShort ) {
 					// It started when a menu or dialog around it opened, and closing that took it
-					// off the page. At rest it has not entered: drop the marks its entrance left,
-					// so it matches the same element where nothing was opened.
-					for ( const { name } of Array.from( element.attributes ) ) {
-						if ( name.startsWith( 'data-' ) && ! name.startsWith( 'data-blocks-engine-' ) && ! ( name in target.before ) ) element.removeAttribute( name );
-					}
+					// off the page. Nothing was lost: it is at rest whether that is open or closed.
 					element.removeAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' );
 					continue;
 				}
