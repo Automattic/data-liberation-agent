@@ -219,10 +219,13 @@ describe( 'route admission calibration', () => {
 		}
 	} );
 
-	it( 'lets host growth during one route inflate the estimate only until the next route calibrates (#2532)', () => {
+	it.each( [
+		{ name: 'forgets a heavy route on a shared machine, where it may be host load (#2532)', isolated: false, expected: 1 },
+		{ name: 'keeps the average of its routes in its own cgroup (#2397)', isolated: true, expected: 2 },
+	] )( '$name', ( { isolated, expected } ) => {
 		const floor = 20 * GiB;
 		let used = floor;
-		const admission = createRouteAdmission( { memoryLimit: 48 * GiB, availableMemory: limit => limit - used } );
+		const admission = createRouteAdmission( { memoryLimit: 48 * GiB, availableMemory: limit => limit - used, isolated } );
 		const run = ( url: string, peak: number ) => {
 			admission.start( 'reference', url );
 			used = floor + peak;
@@ -231,10 +234,10 @@ describe( 'route admission calibration', () => {
 			used = floor;
 		};
 		run( 'a', 1 * GiB );
-		run( 'b', 4 * GiB ); // 3 GiB of host load came and went while b ran.
+		run( 'b', 4 * GiB );
 		expect( admission.estimate( 'reference' ) ).toBe( 4 * GiB );
 		run( 'c', 1 * GiB );
-		expect( admission.estimate( 'reference' ) ).toBe( 1 * GiB );
+		expect( admission.estimate( 'reference' ) ).toBe( expected * GiB );
 	} );
 
 	it( 'runs a route\'s profiles concurrently only with room for another share', () => {
