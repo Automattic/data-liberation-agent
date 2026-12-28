@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
+import { learnAndApplyFluidGeometry } from '../../lib/screenshot/fluid-capture.js';
 import { capture, squarespaceVideoPoster } from './capture.js';
 
 const TEMPLATE = 'https://video.squarespace-cdn.com/content/v1/lib-id/asset-id/{variant}';
@@ -169,6 +170,22 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Squarespace banne
 		// An offset the loader's arithmetic does not explain stays as captured.
 		expect( await page.locator( '#other' ).evaluate( img => [ ( img as HTMLElement ).offsetTop, img.clientWidth ] ) ).toEqual( [ -100, 1440 ] );
 	}, 20_000 );
+	it( 'keeps the restated crop when the loader refits to a passing banner height during the width sweep', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 390, height: 844 } } );
+		await page.setContent( `<style>body{margin:0}.banner{position:relative;height:449px}.content-fill{position:absolute;inset:0;margin:0;overflow:hidden}</style>
+			<div class="banner"><figure class="content-fill"><img data-image-dimensions="1280x853" data-image-focal-point="0.5,0.5"></figure></div>
+			<script>const load=frame=>{const w=Math.max(innerWidth,frame*1280/853),h=w*853/1280;
+				document.querySelector('img').style.cssText='position:relative;width:'+w+'px;height:'+h+'px;left:'+(innerWidth-w)/2+'px;top:'+(frame-h)/2+'px'};
+				addEventListener('resize',()=>load(194));load(449);</script>` );
+		await capture.beforeSerialize!( page, { url: page.url(), viewport: 'mobile' } );
+		await learnAndApplyFluidGeometry( page, { settleMs: 10 } );
+		await page.setContent( ( await page.content() ).replace( /<script>[\s\S]*?<\/script>/g, '' ) );
+		for ( const [ width, box ] of [ [ 390, [ -141.9, 0 ] ], [ 768, [ 0, -31.4 ] ], [ 1440, [ 0, -255.3 ] ] ] as const ) {
+			await page.setViewportSize( { width, height: 844 } );
+			const { x, y } = ( await page.locator( 'img' ).boundingBox() )!;
+			for ( const [ index, value ] of [ x, y ].entries() ) expect( Math.abs( value - box[ index ]! ), `${ width }px` ).toBeLessThan( 1 );
+		}
+	}, 60_000 );
 } );
 
 describe( 'squarespaceVideoPoster', () => {
