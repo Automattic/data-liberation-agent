@@ -183,4 +183,6 @@ Claims about behaviour should come from a command that was actually run. Documen
 
 Ship a fix with the cheapest test that fails when the fix is reverted, usually a unit test of the pure function. Add a real-Chromium end-to-end test when the behavior exists only end to end. Reuse an existing pipeline run in the same file with `beforeAll` where possible, run one browser pass per behavior rather than per parameter value, and state the expected wall time in the PR. This keeps coverage focused: 81 browser-test files accounted for more than 99% of test time, and PR CI grew from about 2 minutes in mid-September to about 19 minutes on Oct 8.
 
+CI adds up the time of every test file and fails when the total passes the budget in `.github/scripts/check-test-time.mjs`; the job summary lists the slowest files. Make the new tests cheaper first. If the coverage is worth the time, raise the budget in the same PR and say why.
+
 Capture waits for sources that react late (`src/lib/screenshot/settle-windows.ts`). `test/settle-windows.ts` shortens those waits in every test, because fixtures answer at once. A test whose fixture reacts late on purpose calls `useShippedSettleWindows()` first. Add new waits of this kind to `SETTLE_WINDOWS`, not as a local constant.
