@@ -167,7 +167,9 @@ export function captureDialogSurface(
 	// The marker names this trigger's panel only: an earlier trigger's id-less
 	// panel would otherwise be the first match and be recorded again.
 	for ( const previous of Array.from( document.querySelectorAll( '[data-lib-interaction-dialog]' ) ) ) previous.removeAttribute( 'data-lib-interaction-dialog' );
-	if ( ! dialog.id ) dialog.setAttribute( 'data-lib-interaction-dialog', 'captured' );
+	// A repeated id finds its first element, which can be another, closed panel.
+	const addressable = dialog.id !== '' && [ null, dialog ].includes( document.getElementById( dialog.id ) );
+	if ( ! addressable ) dialog.setAttribute( 'data-lib-interaction-dialog', 'captured' );
 	const clone = dialog.cloneNode( true ) as HTMLElement;
 	clone.removeAttribute( 'data-lib-interaction-dialog' );
 	clone.removeAttribute( 'data-lib-motion-reveal' );
@@ -206,7 +208,7 @@ export function captureDialogSurface(
 	const drawn = probe.drawn( dialog ) ?? dialog;
 	const rect = drawn.getBoundingClientRect();
 	return {
-		tagName: dialog.tagName, id: dialog.id, escapedId: dialog.id ? window.__dlaPage.cssEscape( dialog.id, 'punctuation' ) : null,
+		tagName: dialog.tagName, id: dialog.id, escapedId: addressable ? window.__dlaPage.cssEscape( dialog.id, 'punctuation' ) : null,
 		semanticRole: semanticSurface?.getAttribute( 'role' ) ?? null, role: dialog.getAttribute( 'role' ),
 		ariaModal: dialog.getAttribute( 'aria-modal' ), ariaLabel: dialog.getAttribute( 'aria-label' ),
 		navigation: dialog.matches( 'nav,[role="navigation"]' ), links: dialog.querySelector( 'a[href]' ) !== null,

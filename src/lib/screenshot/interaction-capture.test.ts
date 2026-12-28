@@ -1166,6 +1166,21 @@ describe( 'captureTriggeredDialogs', () => {
 		expect( await page.locator( '#name' ).isVisible() ).toBe( true );
 	}, 30_000 );
 
+	it.skipIf( skipBrowserTests )( 'records the menu that opened when an earlier closed menu has the same id', async ( { newPage } ) => {
+		const page = await newPage();
+		const bar = '<div><button id="share" aria-haspopup="true" aria-expanded="false" aria-controls="menu">Share</button><ul id="menu" role="menu" class="closed"><li>Copy the link</li></ul></div>';
+		await page.route( 'https://example.test/**', route => route.fulfill( { contentType: 'text/html', body: `<!doctype html><style>.closed { display: none } p ~ div button { visibility: hidden }</style>${ bar }<p>Neutral text</p>${ bar }<script>
+			const button = document.querySelector( '#share' ), menu = document.querySelectorAll( '#menu' )[ 1 ];
+			const show = open => { button.setAttribute( 'aria-expanded', open ); menu.classList.toggle( 'closed', ! open ); };
+			button.onclick = () => show( true );
+			document.onkeydown = event => event.key === 'Escape' && show( false );
+		</script>` } ) );
+		await page.goto( 'https://example.test/' );
+		const captured = ( await captureTriggeredDialogs( page, 'https://example.test/' ) ).states.find( state => state.status === 'captured' );
+		expect( captured?.dialog?.id ).toBe( 'menu' );
+		expect( captured?.dialog?.html ).toMatch( /^<ul(?![^>]*closed)[^>]*display: block[^>]*visibility: visible/ );
+	} );
+
 	it.skipIf( skipBrowserTests )( 'keeps the styles of a stylesheet the popup loads from another origin', async ( { newPage } ) => {
 		const page = await newPage();
 		await page.route( /example\.test/, route => route.request().url().endsWith( '.css' )
