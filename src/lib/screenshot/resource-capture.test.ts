@@ -168,6 +168,19 @@ describe( 'CapturedResourceStore', () => {
 		expect( fallback.storedText( 'https://fonts.example/css?family=Probe' ) ).toContain( '/browser.woff2' );
 		expect( fetched ).toEqual( [] );
 	} );
+	it( 'stores each rendition whose URL segment is longer than a filename may be', async () => {
+		const outputDir = mkdtempSync( join( tmpdir(), 'liberation-long-name-' ) );
+		dirs.push( outputDir );
+		const origin = 'https://example.com/';
+		const urls = [ 'w400', 'w385-h184-p' ].map( size => `https://images.example/proxy/${ 'token'.repeat( 60 ) }=${ size }` );
+		const store = new CapturedResourceStore( outputDir, origin, async url => (
+			{ finalUrl: url, status: 200, headers: new Headers( { 'content-type': 'image/jpeg' } ), body: Buffer.from( url ) } ) );
+		await store.captureDomDependencies( urls.map( url => `<img src="${ url }">` ).join( '' ), origin );
+		await store.flush();
+		const manifest = JSON.parse( readFileSync( join( outputDir, 'resources/manifest.json' ), 'utf8' ) );
+		expect( manifest.failures ).toEqual( [] );
+		expect( urls.map( url => readFileSync( join( outputDir, manifest.resources[ url ].path ), 'utf8' ) ) ).toEqual( urls );
+	} );
 	it( 'retries a referenced image once when its first fetch is transiently unavailable', async () => {
 		const outputDir = mkdtempSync( join( tmpdir(), 'liberation-transient-' ) );
 		dirs.push( outputDir );

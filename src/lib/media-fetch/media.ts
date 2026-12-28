@@ -49,13 +49,13 @@ const MAX_FILENAME_BYTES = 255;
 // Keep a filename within the filesystem's 255-byte name limit. Names that fit
 // are returned unchanged; longer ones keep a truncated base, a short hash of
 // `hashSource` (stable and collision-safe), and the extension.
-function boundFilename(name: string, hashSource: string = name): string {
-  if (Buffer.byteLength(name, 'utf8') <= MAX_FILENAME_BYTES) return name;
+export function boundFilename(name: string, hashSource: string = name, maxBytes: number = MAX_FILENAME_BYTES): string {
+  if (Buffer.byteLength(name, 'utf8') <= maxBytes) return name;
   const ext = extname(name);
   const base = ext ? name.slice(0, -ext.length) : name;
   const suffix = `-${createHash('sha256').update(hashSource).digest('hex').slice(0, 12)}`;
-  const extension = Buffer.byteLength(ext + suffix, 'utf8') < MAX_FILENAME_BYTES ? ext : '';
-  const available = MAX_FILENAME_BYTES - Buffer.byteLength(suffix + extension, 'utf8');
+  const extension = Buffer.byteLength(ext + suffix, 'utf8') < maxBytes ? ext : '';
+  const available = maxBytes - Buffer.byteLength(suffix + extension, 'utf8');
   let truncated = '';
   for (const char of extension ? base : name) {
     if (Buffer.byteLength(truncated + char, 'utf8') > available) break;
