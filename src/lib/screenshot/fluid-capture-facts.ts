@@ -116,7 +116,9 @@ export function collectFluidFinalGeometryFacts( state: FluidBaselineState, ids: 
  */
 export function tagFluidElements( state: FluidBaselineState, { attribute, properties, prefix }: { attribute: string; properties: string[]; prefix: string } ): number {
 	let index = 0;
-	for ( const element of document.querySelectorAll< HTMLElement >( '[style]' ) ) {
+	// An adapter that states an element's geometry at every width owns it. A fit
+	// of what the script writes while the page resizes would override it.
+	for ( const element of document.querySelectorAll< HTMLElement >( '[style]:not([data-blocks-engine-capture-fluid-stated])' ) ) {
 		const ignorePadding = element.hasAttribute( 'data-blocks-engine-capture-fluid-ignore-padding' );
 		element.removeAttribute( 'data-blocks-engine-capture-fluid-ignore-padding' );
 		// Match the declarations the measurement pass can actually learn.

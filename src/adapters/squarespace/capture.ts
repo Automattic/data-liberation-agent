@@ -107,6 +107,7 @@ export const capture: LiberationHooks = {
 				const [ x = 0.5, y = 0.5 ] = ( img.dataset.imageFocalPoint?.split( ',' ) ?? [] ).map( Number ).filter( Number.isFinite );
 				const key = `${ width }x${ height } ${ x } ${ y }`;
 				img.setAttribute( fill, key );
+				img.setAttribute( 'data-blocks-engine-capture-fluid-stated', '' );
 				img.parentElement!.setAttribute( fill, '' );
 				const w = `max(100cqw,100cqh*${ width }/${ height })`;
 				const h = `max(100cqh,100cqw*${ height }/${ width })`;
@@ -149,6 +150,7 @@ export const capture: LiberationHooks = {
 				if ( expected.some( ( value, index ) => Math.abs( value - written[ index ]! ) > 1 ) ) continue;
 				const key = `${ width }x${ height } ${ x } ${ y }`;
 				img.setAttribute( crop, key );
+				img.setAttribute( 'data-blocks-engine-capture-fluid-stated', '' );
 				parent.setAttribute( crop, '' );
 				const w = `max(100cqw,100cqh*${ width }/${ height })`;
 				const h = `max(100cqh,100cqw*${ height }/${ width })`;
