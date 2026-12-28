@@ -187,8 +187,10 @@ export function installAccessGatePlaceholder( args: { route: string; gateTitle: 
 	rest();
 	for ( const link of routeLinks ) link.setAttribute( 'aria-current', 'page' );
 	// A gate titled with the page name already ("News | Site") is not prefixed again.
+	// The name has to be the whole first segment: a site called "Events Hub" does
+	// not name its "Events" page.
 	const title = ! args.gateTitle || args.gateTitle === label ? label
-		: args.gateTitle.startsWith( label ) ? args.gateTitle : `${ label } | ${ args.gateTitle }`;
+		: args.gateTitle.startsWith( label ) && /^\s*[|\-–—·•:]\s/.test( args.gateTitle.slice( label.length ) ) ? args.gateTitle : `${ label } | ${ args.gateTitle }`;
 
 	// The note replaces the content root only. Without one, a new root goes in
 	// before the footer, so the shell's header and footer are never wiped.
