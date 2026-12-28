@@ -224,7 +224,8 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			const other = await run();
 			version.mockRestore();
 			chmodSync( sourceObservations, 0o755 );
-			expect( other.rendered ).toEqual( both );
+			// The missing image fails both cells, so each is checked twice; nothing was stored for the second.
+			expect( [ ...new Set( other.rendered ) ] ).toEqual( both );
 			expect( semantics( other.report ) ).toEqual( semantics( first.report ) );
 			// Root ignores the mode, so its write succeeds.
 			if ( process.getuid?.() !== 0 ) expect( files( sourceObservations ) ).toEqual( entries );
@@ -296,7 +297,8 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		const open = 'document.querySelector("nav").scrollLeft = 900;';
 		const { origin } = await serve( ( _req, res ) => { res.setHeader( 'content-type', 'text/html' ); res.end( menu( open ) ); } );
 		let copy = '';
-		const { origin: candidateUrl } = await serve( ( _req, res ) => { res.setHeader( 'content-type', 'text/html' ); res.end( copy ); } );
+		let badLoads = 0;
+		const { origin: candidateUrl } = await serve( ( req, res ) => { res.setHeader( 'content-type', 'text/html' ); res.end( req.url === '/' && badLoads-- > 0 ? menu() : copy ); } );
 		try {
 			const url = `${ origin }/`;
 			const collector = createReferenceCollector( directory, url, [ url ] );
@@ -312,14 +314,20 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			const receipt = join( directory, 'capture-receipt.json' );
 			writeFileSync( receipt, JSON.stringify( { source: { url }, websiteRoot: 'website', routes: [ { url, path: 'website/index.html' } ] } ) );
 			collector.finalize( receipt );
-			const failures = async ( html: string ) => {
+			const compare = async ( html: string ) => {
 				copy = html;
 				const report = await checkFidelity( { directory, stage: 'materialization', candidateUrl, widths: [ 390 ], settleMs: 500 } );
 				expect( report.pending ).toEqual( [] );
-				return report.scores.flatMap( score => score.failures );
+				return report.scores;
 			};
+			const failures = async ( html: string ) => ( await compare( html ) ).flatMap( score => score.failures );
 			expect( await failures( menu( open ) ) ).toEqual( [] );
 			expect( await failures( menu() ) ).toEqual( expect.arrayContaining( [ expect.stringContaining( 'text position differs' ) ] ) );
+			// One bad load is not a difference, but the report says it happened.
+			badLoads = 1;
+			const scores = await compare( menu( open ) );
+			expect( scores.flatMap( score => score.failures ) ).toEqual( [] );
+			expect( scores.flatMap( score => score.notes ).filter( note => note.startsWith( 'failed once' ) ) ).toEqual( [ expect.stringContaining( 'text position differs' ) ] );
 		} finally { rmSync( directory, { recursive: true, force: true } ); }
 	} );
 } );

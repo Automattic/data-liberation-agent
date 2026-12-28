@@ -62,6 +62,9 @@ import { CANDIDATE_MOTION_SCHEMA, COMPARE_OVERLAYS_SCHEMA, FIDELITY_REFERENCE_SC
 
 const MAX_ROUTE_CHECKS = 32;
 
+/** Failed cells loaded a second time. More than this is a systematic difference, not one bad load. */
+const MAX_RECHECKED_CELLS = 12;
+
 /** Routes compared against the live source by default. Each costs a browser round trip. */
 const BROWSER_ROUTE_SAMPLE = 4;
 /** Sampled drift routes compared at once; each owns one source/copy page. */
@@ -1160,7 +1163,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	const evidenceKeys = required.map( cell => JSON.stringify( [ evidenceSlug( cell.route ), cell.profile ? evidenceSlug( cell.profile ) : null, cell.viewport, cell.state ] ) );
 	const poolSize = new Set( evidenceKeys ).size === evidenceKeys.length ? concurrency : 1;
 	try {
-		const cellResults = await mapPool( required, poolSize, async cell => {
+		const checkCell = async ( cell: typeof required[number] ) => {
 			const { route, viewport, state, profile } = cell;
 			const attribution = { stage, ...cell };
 			let score: RouteScore | undefined;
@@ -1295,7 +1298,20 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					return { score, ...( pixelsUnmeasured ? { pending: { ...attribution, reason: pixelsUnmeasured, evidence: 'pixels' as const } } : {} ) };
 				} finally { await page.context().close(); }
 			} catch ( error ) { return { score, pending: { ...attribution, reason: String( error ) } }; }
-		} );
+		};
+		const cellResults = await mapPool( required, poolSize, checkCell );
+		// A busy machine can leave an image undecoded or part of a page unpainted
+		// in one load. Check failed cells again, alone: only what a second load
+		// shows too is a difference. Many failures are no accident of one load.
+		const failed = cellResults.flatMap( ( result, index ) => result.score?.pass === false ? [ index ] : [] );
+		if ( failed.length <= MAX_RECHECKED_CELLS ) for ( const index of failed ) {
+			const first = cellResults[ index ]!.score!;
+			options.log?.( `[compare] ${ stage } ${ first.route } @ ${ first.viewport }px failed; checking it again` );
+			const again = await checkCell( required[ index ]! );
+			if ( ! again.score || again.pending ) continue;
+			if ( again.score.pass ) again.score.notes.push( `failed once, not on a second load: ${ first.failures.join( '; ' ) }` );
+			cellResults[ index ] = again;
+		}
 		// Publication is input-ordered, never completion-ordered. Every cell catches
 		// its own failure, so the pool drains before shared resources are closed.
 		const entrances = new Map<string, NonNullable<FidelityReport['pending']>[number]>();
