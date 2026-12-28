@@ -122,6 +122,19 @@ it.skipIf(process.env.SKIP_BROWSER_TESTS)('reads a shadow-hosted banner without 
   }
 });
 
+// Accepting replaces the banner with a floating settings button in the same host,
+// which export drops; a source screenshot must not show it either.
+it.skipIf(process.env.SKIP_BROWSER_TESTS)('leaves no settings button behind after a shadow-hosted banner is accepted', async ({ newPage }) => {
+  const page = await newPage({ viewport: { width: 1440, height: 900 } });
+  await page.setContent(`<main><h1>Page title</h1></main><aside id="usercentrics-cmp-ui"></aside><script>const root = document.querySelector('aside').attachShadow({ mode: 'open' }); root.innerHTML = '<div style="position:fixed;left:0;right:0;bottom:0;height:240px;background:#fff"><p>This site uses cookies to analyse traffic.</p><button>Accept All</button></div>'; root.querySelector('button').onclick = () => { root.innerHTML = '<button aria-label="Privacy Settings" style="position:fixed;left:40px;bottom:40px;width:64px;height:64px"></button>'; }</script>`);
+  expect((await dismissOverlays(page)).map(item => item.method)).toEqual(['close-click']);
+  expect(await page.getByRole('button', { name: 'Privacy Settings' }).isVisible()).toBe(false);
+  // The next page remembers the consent: it opens with the button and no banner.
+  await page.setContent(`<main><h1>Next page</h1></main><aside id="usercentrics-cmp-ui"></aside><script>document.querySelector('aside').attachShadow({ mode: 'open' }).innerHTML = '<button aria-label="Privacy Settings" style="position:fixed;left:40px;bottom:40px;width:64px;height:64px"></button>'</script>`);
+  expect(await dismissOverlays(page)).toEqual([]);
+  expect(await page.getByRole('button', { name: 'Privacy Settings' }).isVisible()).toBe(false);
+});
+
 // Regression for builder card banners (GoDaddy): a heading title above block-flow
 // prose, a stretched control, and a card that slides in by transform to rest at
 // one edge on desktop but spans the viewport on mobile.
