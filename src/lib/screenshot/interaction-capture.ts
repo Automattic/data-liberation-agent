@@ -2154,23 +2154,35 @@ async function settleScrollReveals( page: Page ): Promise< void > {
 	}, SCROLL_REVEAL_SETTLE_MS ).catch( orElse( undefined ) );
 }
 
-type PressedTrigger = HTMLElement & { __dlaPress?: { top?: number; left?: number; clicked: boolean; stop: () => void } };
+/** Wait out a page too busy to run anything, so the waits that follow measure the source's response instead. */
+async function pageAnswers( page: Page ): Promise< void > {
+	let timer: NodeJS.Timeout | undefined;
+	await Promise.race( [
+		page.evaluate( () => undefined ).catch( orElse( undefined ) ),
+		new Promise< void >( resolve => { timer = setTimeout( resolve, DIALOG_CONTENT_MOUNT_MS ); } ),
+	] );
+	clearTimeout( timer );
+}
+
+/** The press under way. Kept on the page: a click can replace the trigger's own element. */
+type PressHolder = typeof globalThis & { __dlaPress?: { trigger: Element; top?: number; left?: number; clicked: boolean; stop: () => void } };
 
 /** Note where the trigger is when the pointer goes down on it, and whether it then gets the click. */
 async function watchPress( page: Page, probeSelector: string ): Promise< void > {
 	await page.locator( probeSelector ).first().evaluate( element => {
-		const trigger = element as PressedTrigger;
-		trigger.__dlaPress?.stop();
+		const trigger = element as HTMLElement;
+		const holder = globalThis as PressHolder;
+		holder.__dlaPress?.stop();
 		const down = () => { const { top, left } = trigger.getBoundingClientRect(); Object.assign( press, { top, left } ); };
 		const click = () => { press.clicked = true; };
-		const press: NonNullable< PressedTrigger[ '__dlaPress' ] > = { clicked: false, stop: () => {
+		const press: NonNullable< PressHolder[ '__dlaPress' ] > = { trigger, clicked: false, stop: () => {
 			trigger.removeEventListener( 'pointerdown', down, true );
 			trigger.removeEventListener( 'click', click, true );
-			delete trigger.__dlaPress;
+			delete holder.__dlaPress;
 		} };
 		trigger.addEventListener( 'pointerdown', down, true );
 		trigger.addEventListener( 'click', click, true );
-		trigger.__dlaPress = press;
+		holder.__dlaPress = press;
 	}, undefined, { timeout: DIALOG_WAIT_MS } );
 }
 
@@ -2182,10 +2194,10 @@ async function watchPress( page: Page, probeSelector: string ): Promise< void > 
  */
 async function completeMovedPress( page: Page, probeSelector: string ): Promise< void > {
 	await page.locator( probeSelector ).first().evaluate( element => {
-		const trigger = element as PressedTrigger;
-		const press = trigger.__dlaPress;
+		const trigger = element as HTMLElement;
+		const press = ( globalThis as PressHolder ).__dlaPress;
 		press?.stop();
-		if ( ! press || press.clicked || press.top === undefined ) return;
+		if ( press?.trigger !== trigger || press.clicked || press.top === undefined ) return;
 		const { top, left } = trigger.getBoundingClientRect();
 		if ( ( top !== press.top || left !== press.left ) && trigger.getAttribute( 'aria-expanded' ) !== 'true' ) trigger.click();
 	}, undefined, { timeout: DIALOG_WAIT_MS } ).catch( orElse( undefined ) );
@@ -2213,13 +2225,22 @@ export async function activateTrigger( page: Page, probeSelector: string, baseli
 				await watchPress( page, probeSelector );
 				if ( await page.evaluate( () => navigator.maxTouchPoints > 0 ) ) await locator.tap( { timeout: DIALOG_WAIT_MS } );
 				else await locator.click( { timeout: DIALOG_WAIT_MS } );
+				await pageAnswers( page );
 				await completeMovedPress( page, probeSelector );
 				return;
 			} catch {
 				/* Coordinate click failed; fall through to a node-targeted click. */
 			}
 		}
-		await locator.evaluate( ( element ) => ( element as HTMLElement ).click(), undefined, { timeout: DIALOG_WAIT_MS } );
+		// A busy page can take the press and still outlast its timeout. A second
+		// click would close the menu the first one opened.
+		await pageAnswers( page );
+		await locator.evaluate( element => {
+			const holder = globalThis as PressHolder;
+			const pressed = holder.__dlaPress?.clicked === true;
+			holder.__dlaPress?.stop();
+			if ( ! pressed ) ( element as HTMLElement ).click();
+		}, undefined, { timeout: DIALOG_WAIT_MS } );
 	} finally {
 		await page.evaluate( () => {
 			const documentWithListener = document as Document & { __dlaPreventSubmit?: EventListener };

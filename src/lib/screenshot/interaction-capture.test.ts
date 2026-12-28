@@ -644,6 +644,33 @@ describe( 'captureTriggeredDialogs', () => {
 	);
 
 	it.skipIf( skipBrowserTests )(
+		'does not click a menu button again when a busy page answers the first press late',
+		async ({ newPage }) => {
+			const page = await newPage( { viewport: { width: 390, height: 700 } } );
+			// The action bar is mounted again when the menu closes, so a second
+			// click would leave it as the panel that newly appeared.
+			await page.setContent( `<!doctype html><header>
+				<div id="toggle" role="button" tabindex="0" aria-label="Open the menu" style="width:40px;height:40px">=</div>
+				<div id="menu" role="dialog" aria-modal="true" style="display:none;position:fixed;inset:50px 0 0"><a href="/a">A</a><a href="/b">B</a></div></header>
+				<script>
+				const mountBar = () => document.body.insertAdjacentHTML('beforeend','<div id="bar" role="menu" style="position:fixed;right:0;bottom:0;width:60px;height:60px"><a href="tel:1">Call</a></div>');
+				mountBar();
+				let clicks = 0;
+				document.getElementById('toggle').addEventListener('click',()=>{
+					document.body.dataset.clicks = ++clicks;
+					const menu = document.getElementById('menu');
+					if ( menu.style.display === 'none' ) { menu.style.display = 'block'; document.getElementById('bar').remove(); }
+					else { menu.style.display = 'none'; mountBar(); }
+					if ( clicks === 1 ) for ( const end = performance.now() + 5000; performance.now() < end; );
+				});
+				</script>` );
+			const report = await captureTriggeredDialogs( page, 'https://example.test/' );
+			expect( report.states.map( state => [ state.trigger.id, state.dialog?.id ] ) ).toEqual( [ [ 'toggle', 'menu' ] ] );
+		},
+		60_000
+	);
+
+	it.skipIf( skipBrowserTests )(
 		'captures a listbox opened by an aria-haspopup=listbox trigger',
 		async ({ newPage }) => {
 
