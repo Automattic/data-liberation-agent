@@ -38,4 +38,15 @@ describe('wireCapturedGalleries frame stages', () => {
 		expect(stage).not.toMatch(/transform|translate/);
 		expect(stage).toContain('display:flex;gap:4px');
 	});
+
+	it('drops the track translation the device merge moved into a rule', () => {
+		const frames = [0, 1].map(i => ({ key: `k${i}`, html: `<div class="slide">Quote ${i}</div>`, text: [] }));
+		const state: CapturedDialogInteraction = {
+			status: 'no-dialog', kind: 'gallery', trigger: { selector: '.slider', tag: 'div', ariaHaspopup: '', dataBindings: {} },
+			gallery: { inline: { selector: '.slider', stage: '.track', next: '.next', previous: '.prev', viewport: { width: 1440, height: 900 }, order: [], initial: 0, coverage: 'complete', restoration: 'verified', autoplay: 'unmeasured', frames } },
+		};
+		const css = '@media(min-width:768px){#track-0{transition: all!important;transform: translate3d(-1440px, 0px, 0px)!important}#other{transform: none!important}}@media(max-width:767px){#track-0{transform:translate(-100vw, 0px)!important}}';
+		const html = wireCapturedGalleries(`<html><head><style>${css}</style></head><body><div class="slider"><div class="track" id="track-0">${frames.map(f => f.html).join('')}</div><button class="prev">p</button><button class="next">n</button></div></body></html>`, [state]);
+		expect(html).toContain('<style>@media(min-width:768px){#track-0{transition: all!important}#other{transform: none!important}}@media(max-width:767px){#track-0{}}</style>');
+	});
 });

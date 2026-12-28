@@ -89,6 +89,7 @@ export interface SerializeDocumentProbe {
 	firstUrl( srcset: string ): string;
 	detachRuntimeHooks?(): Restore;
 	omitRuntimeOverlays?( serverHtml: string ): { omitted: string[]; restore: Restore };
+	adoptRevealingClasses?( element: HTMLElement, peerClasses: string[] ): void;
 	writeImageEvidence?( currentSourceAttribute: string ): { restoreSources: Restore; restoreRatios: Restore };
 	revealLazyBackgrounds?(): Restore;
 	insertTextBoundaries?(): Restore;
@@ -179,15 +180,34 @@ export function installSerializeTrials( probe: SerializeDocumentProbe ): void {
 		}
 		return { omitted, restore: () => { for ( const { element, next } of detached.reverse() ) document.body.insertBefore( element, next ); } };
 	};
+	// Adopt only those loaded-peer tokens that measurably reveal this element
+	// without changing its box, whichever stylesheet holds the reveal rule.
+	probe.adoptRevealingClasses = ( element, peerClasses ) => {
+		const before = decide.revealBoxSignature( getComputedStyle( element ) );
+		// Measure end states: a reveal transition would still read its start value.
+		const inline = element.style.cssText;
+		element.style.setProperty( 'transition', 'none', 'important' );
+		for ( const token of peerClasses.filter( ( candidate ) => ! element.classList.contains( candidate ) ) ) {
+			element.classList.add( token );
+			const style = getComputedStyle( element );
+			if ( decide.isHiddenStyle( style ) || decide.revealBoxSignature( style ) !== before ) element.classList.remove( token );
+		}
+		element.style.cssText = inline;
+	};
 	// A lazy loader leaves the 1x1 GIF, or a density list, in the src attribute
 	// while the loaded file is currentSrc (or a data-* / source srcset). An
 	// art-directed <picture> records which candidate this viewport rendered, in
 	// its authored spelling. An authored auto ratio is frozen to the rendered
 	// box so a localized image with different intrinsic dimensions won't resize it.
 	probe.writeImageEvidence = ( currentSourceAttribute ) => {
-		const restoredImages: Array< { image: HTMLImageElement; previous: string | null } > = [];
+		const restoredImages: Array< { image: HTMLImageElement; previous: string | null; classes: string | null; style: string | null } > = [];
 		const currentSourceImages: Array< { image: HTMLImageElement; previous: string | null } > = [];
 		const restoredAspectRatios: Array< { image: HTMLImageElement; previous: string; priority: string } > = [];
+		// Read before any source is rewritten: a loader that only writes srcset
+		// leaves its placeholder in src, so a loaded image can be rewritten too.
+		const loaded = Array.from( document.querySelectorAll( 'img' ) )
+			.filter( ( image ) => image.classList.length > 0 && image.complete && image.naturalWidth > 1 && ! decide.isHiddenStyle( getComputedStyle( image ) ) )
+			.map( ( image ) => Array.from( image.classList ) );
 		for ( const image of document.querySelectorAll( 'img' ) ) {
 			const picture = image.closest( 'picture' );
 			const renderedSource = picture?.querySelector( 'source' ) ? probe.durable( image.currentSrc ) : '';
@@ -220,8 +240,16 @@ export function installSerializeTrials( probe: SerializeDocumentProbe ): void {
 				pictureSrcset: image.closest( 'picture' )?.querySelector( 'source[srcset]' )?.getAttribute( 'srcset' ) ?? null,
 			}, probe.durable, probe.firstUrl );
 			if ( ! next ) continue;
-			restoredImages.push( { image, previous: image.getAttribute( 'src' ) } );
+			restoredImages.push( { image, previous: image.getAttribute( 'src' ), classes: image.getAttribute( 'class' ), style: image.getAttribute( 'style' ) } );
 			image.setAttribute( 'src', next );
+		}
+		// The loader also fades an image in once its file arrives. The copy already
+		// holds the file, so a waiting image takes the class of a loaded peer that
+		// carries every class it has.
+		for ( const { image } of restoredImages ) {
+			if ( image.classList.length === 0 || ! decide.isHiddenStyle( getComputedStyle( image ) ) ) continue;
+			const peer = loaded.find( ( classes ) => Array.from( image.classList ).every( ( token ) => classes.includes( token ) ) );
+			if ( peer ) probe.adoptRevealingClasses!( image, peer );
 		}
 		return {
 			restoreSources: () => {
@@ -229,9 +257,11 @@ export function installSerializeTrials( probe: SerializeDocumentProbe ): void {
 					if ( previous === null ) image.removeAttribute( currentSourceAttribute );
 					else image.setAttribute( currentSourceAttribute, previous );
 				}
-				for ( const { image, previous } of restoredImages.reverse() ) {
-					if ( previous === null ) image.removeAttribute( 'src' );
-					else image.setAttribute( 'src', previous );
+				for ( const { image, previous, classes, style } of restoredImages.reverse() ) {
+					for ( const [ name, value ] of [ [ 'src', previous ], [ 'class', classes ], [ 'style', style ] ] as const ) {
+						if ( value === null ) image.removeAttribute( name );
+						else if ( image.getAttribute( name ) !== value ) image.setAttribute( name, value );
+					}
 				}
 			},
 			restoreRatios: () => {
@@ -264,21 +294,10 @@ export function installSerializeSnapshot( probe: SerializeDocumentProbe ): void 
 			if ( ! next ) continue;
 			restored.push( { element, previous: element.getAttribute( 'style' ), classes: element.getAttribute( 'class' ), status: element.getAttribute( 'data-ll-status' ) } );
 			element.style.setProperty( 'background-image', `url("${ next.replace( /"/g, '%22' ) }")` );
-			// Adopt only those loaded-peer tokens that measurably reveal this element
-			// without changing its box, whichever stylesheet holds the reveal rule.
 			if ( ! decide.isHiddenStyle( getComputedStyle( element ) ) ) continue;
 			const peer = loaded.find( ( candidate ) => candidate.classes.some( ( token ) => element.classList.contains( token ) ) );
 			if ( ! peer ) continue;
-			const before = decide.revealBoxSignature( getComputedStyle( element ) );
-			// Measure end states: a reveal transition would still read its start value.
-			const inline = element.style.cssText;
-			element.style.setProperty( 'transition', 'none', 'important' );
-			for ( const token of peer.classes.filter( ( candidate ) => ! element.classList.contains( candidate ) ) ) {
-				element.classList.add( token );
-				const style = getComputedStyle( element );
-				if ( decide.isHiddenStyle( style ) || decide.revealBoxSignature( style ) !== before ) element.classList.remove( token );
-			}
-			element.style.cssText = inline;
+			probe.adoptRevealingClasses!( element, peer.classes );
 			if ( element.getAttribute( 'class' ) !== restored[ restored.length - 1 ].classes ) element.setAttribute( 'data-ll-status', peer.status );
 		}
 		return () => {

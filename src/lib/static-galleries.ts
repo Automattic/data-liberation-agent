@@ -16,7 +16,7 @@ document.addEventListener('click',activate,true);
  * A frame-wired stage shows its visible frame in the first slot, so the source
  * runtime's track translation (which positioned the original track at its
  * active slide) would push that frame outside the slider. Drop it here, where
- * the stage's role is known, so no later stage can hoist it into a rule.
+ * the stage's role is known.
  */
 const TRANSLATION_PROPERTIES = new Set(['transform', '-webkit-transform', '-ms-transform', 'translate']);
 
@@ -38,13 +38,38 @@ function declarations(style: string): string[] {
 function dropRuntimeTranslation(stage: cheerio.Cheerio<AnyNode>): void {
 	const style = stage.attr('style');
 	if (style === undefined) return;
-	const kept = declarations(style).map(declaration => declaration.trim()).filter(declaration => {
+	const kept = withoutTranslation(style);
+	if (kept) stage.attr('style', kept);
+	else stage.removeAttr('style');
+}
+
+function withoutTranslation(style: string, dropped: (declaration: string) => boolean = () => true): string {
+	return declarations(style).map(declaration => declaration.trim()).filter(declaration => {
 		if (!declaration) return false;
 		const colon = declaration.indexOf(':');
-		return colon < 0 || !TRANSLATION_PROPERTIES.has(declaration.slice(0, colon).trim().toLowerCase());
+		return colon < 0 || !TRANSLATION_PROPERTIES.has(declaration.slice(0, colon).trim().toLowerCase()) || !dropped(declaration);
+	}).join(';');
+}
+
+/**
+ * Combining the desktop and phone documents has already moved a stage's inline
+ * style into `#stage{…!important}` rules, so the same translation is dropped there.
+ */
+function dropHoistedTranslation($: cheerio.CheerioAPI, stage: cheerio.Cheerio<AnyNode>): void {
+	const id = stage.attr('id');
+	if (!id) return;
+	const opening = `#${id}{`;
+	$('style').each((_, element) => {
+		const css = $(element).text();
+		const parts = css.split(opening);
+		if (parts.length === 1) return;
+		const released = parts.slice(1).map(part => {
+			const end = part.indexOf('}');
+			return end < 0 ? part : withoutTranslation(part.slice(0, end), declaration => /!important$/.test(declaration)) + part.slice(end);
+		});
+		const next = [ parts[0], ...released ].join(opening);
+		if (next !== css) $(element).text(next);
 	});
-	if (kept.length > 0) stage.attr('style', kept.join(';'));
-	else stage.removeAttr('style');
 }
 
 function wire($: cheerio.CheerioAPI, gallery: CapturedGallery, fullImages: boolean): boolean {
@@ -87,6 +112,7 @@ function wire($: cheerio.CheerioAPI, gallery: CapturedGallery, fullImages: boole
 		}
 		stage.empty();
 		dropRuntimeTranslation(stage);
+		dropHoistedTranslation($, stage);
 		gallery.frames.forEach((frame, index) => {
 			const fragment = cheerio.load(frame.html, null, false);
 			const child = fragment.root().children().first();
