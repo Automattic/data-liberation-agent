@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.62.1] - 2026-12-28
+
+### Fixed
+- close an in-flow menu the route probe opened so its button is still captured
+
 ## [0.62.0] - 2026-12-28
 
 ### Added
