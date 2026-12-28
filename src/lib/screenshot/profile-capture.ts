@@ -254,7 +254,7 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		rendererCrashed: () => attempt.rendererCrashed || Boolean( attempt.errorGuard?.stopped() ),
 		browserProfile: { isMobile: contextOptions!.isMobile ?? false, hasTouch: contextOptions!.hasTouch ?? false },
 		viewport: { ...viewport, context: identity },
-		renditionWidths: renditionWidths( viewport, run.config.site.referenceWidths ),
+		renditionWidths: renditionWidths( viewport, run.config.site.referenceWidths, routeDevice?.mode === 'reflow-only' ),
 		plan: state.plan,
 		url,
 		slug,

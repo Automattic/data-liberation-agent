@@ -23,6 +23,7 @@ import { MediaStubStore } from './resume-state/index.js';
 import { deferredMediaPath, enqueueMedia } from './media-queue.js';
 import { checkSelfConsistency } from './fidelity/self-consistency.js';
 import { startStaticServer } from './static-server.js';
+import { CURRENT_SOURCE_ATTRIBUTE } from './srcset.js';
 import { cleanupPolicy } from './source-cleanup.js';
 import { inspectSourceInteractivity } from './source-interactivity.js';
 import { documentsDiffer } from './responsive-assembly.js';
@@ -1604,19 +1605,55 @@ describe( 'exportWebsiteCapture', () => {
 			'<span id="section-anchor"></span><div id="comp-root"><button id="comp-a"><i id="icon"></i>A</button><button id="comp-b"><i id="icon"></i>B</button></div>',
 			'collapsed-identity-subset',
 		],
+		[
+			'width-specific picture crops in two documents',
+			'<main id="gallery"><h1>Wide gallery</h1><picture><source srcset="/crop.png?w=1440"><img alt="Crop" src="/crop.png?w=1440" data-blocks-engine-capture-current-src="/crop.png?w=1440"></picture></main>',
+			'<main id="gallery"><nav>Compact navigation</nav><picture><source srcset="/crop.png?w=390"><img alt="Crop" src="/crop.png?w=390" data-blocks-engine-capture-current-src="/crop.png?w=390"></picture></main>',
+			'dual-structural',
+		],
 	] )( 'reconciles %s as expected', ( _label, desktopBody, mobileBody, outcome ) => {
 		const capture = exportFixture( { directories: [ 'html', 'html-mobile', 'screenshots' ] } );
 		const outputDir = capture.build();
-		capture.file( join( 'html', 'homepage.html' ), `<html><body>${ desktopBody }</body></html>` );
-		capture.file( join( 'html-mobile', 'homepage.html' ), `<html><body>${ mobileBody }</body></html>` );
-		capture.manifest( {  version: 1,  entries: { 'https://example.com/': { slug: 'homepage', html: 'html/homepage.html' } },  } );
-		exportWebsiteCapture( {  outputDir,  sourceUrl: 'https://example.com/',  platform: 'weebly',  summary: {},  failures: [],  } );
+		const dual = outcome === 'dual-structural';
+		const head = dual ? '<head><style>body:not(.compact) main{width:980px}</style></head>' : '';
+		capture.file( join( 'html', 'homepage.html' ), `<html>${ head }<body>${ desktopBody }</body></html>` );
+		capture.file( join( 'html-mobile', 'homepage.html' ), `<html>${ head }<body${ dual ? ' class="compact"' : '' }>${ mobileBody }</body></html>` );
+		const sourceUrl = 'https://gallery.test/';
+		const crop = ( width: number ) => `${ sourceUrl }crop.png?w=${ width }`;
+		const pngs = new Map( [ 240, 320, 350, 390, 1440 ].map( width => [ width, PNG.sync.write( new PNG( { width, height: 2 } ) ) ] ) );
+		const samples = ( pairs: number[][] ) => pairs.map( ( [ viewport, width ] ) => ( {
+			viewport, images: [], pictures: [ { ancestorId: 'gallery', position: 0, alt: 'Crop', currentSrc: crop( width ) } ],
+		} ) );
+		const pictureEntry = dual ? {
+			profiles: { desktop: { viewport: { width: 1440, height: 900 } }, mobile: { viewport: { width: 390, height: 844 } } },
+			imageRenditions: { desktop: samples( [ [ 320, 320 ], [ 768, 320 ] ] ), mobile: samples( [ [ 320, 240 ], [ 350, 350 ] ] ) },
+		} : {};
+		if ( dual ) for ( const [ width, png ] of pngs ) capture.resource( crop( width ), png, 'image/png' );
+		capture.manifest( { version: 1, entries: { [ sourceUrl ]: { slug: 'homepage', html: 'html/homepage.html', ...pictureEntry } } } );
+		exportWebsiteCapture( { outputDir, sourceUrl, platform: 'generic', summary: {}, failures: [] } );
 		const receipt = JSON.parse( readFileSync( join( outputDir, 'capture-receipt.json' ), 'utf8' ) );
 		expect( receipt.routes[ 0 ].responsiveVariants.outcome ).toBe( outcome );
+		const website = join( outputDir, 'website' );
+		const $ = cheerio.load( readResolvedPage( website, join( website, 'index.html' ) ) );
 		if ( outcome === 'collapsed-identity-subset' ) {
-			const $ = cheerio.load( readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' ) );
 			expect( $( 'body > #section-anchor.data-blocks-engine-capture-mobile-only' ) ).toHaveLength( 1 );
 			expect( $( '#comp-a #icon, #comp-b #icon' ) ).toHaveLength( 2 );
+		} else {
+			const desktop = $( '#gallery picture' );
+			const mobile = $( '#gallery--data-blocks-engine-capture-mobile picture' );
+			expect( desktop ).toHaveLength( 1 );
+			expect( mobile ).toHaveLength( 1 );
+			for ( const [ picture, expected ] of [ [ desktop, [ [ 768, 320 ] ] ], [ mobile, [ [ 320, 240 ], [ 350, 350 ] ] ] ] as const ) {
+				expect( picture.find( 'img' ).attr( CURRENT_SOURCE_ATTRIBUTE ) ).toBeUndefined();
+				const sources = picture.find( 'source[media]' );
+				expect( sources ).toHaveLength( expected.length );
+				for ( const [ i, [ viewport, width ] ] of expected.entries() ) {
+					const source = sources.eq( i );
+					expect( source.attr( 'media' ) ).toBe( `(max-width: ${ viewport }px)` );
+					const local = source.attr( 'srcset' )!;
+					expect( readFileSync( join( website, decodeURIComponent( local ) ) ) ).toEqual( pngs.get( width ) );
+				}
+			}
 		}
 	} );
 	const exportDualCapture = ( desktopBody: string, mobileBody: string ) => {

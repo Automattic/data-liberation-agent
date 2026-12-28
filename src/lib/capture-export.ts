@@ -23,7 +23,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { imageSize } from 'image-size';
-import { retainObservedImageRenditions } from './observed-image-renditions.js';
+import { retainObservedImageRenditions, retainObservedPictureRenditions } from './observed-image-renditions.js';
 import { recoverLoadingRegions } from './loading-region-recovery.js';
 import * as cheerio from 'cheerio';
 import type { WebsiteInventory } from './website-inventory.js';
@@ -441,16 +441,28 @@ function buildExportCapture(
 		const settled = settleFallbackSources( entry, html );
 		if ( settled !== html ) writeFileSync( entry.htmlPath, settled );
 	}
+	const isCapturedImage = ( url: string ) => {
+		if ( exclusions.assets.has( url ) || exclusions.renditions.has( url ) ) return false;
+		const resource = resourceManifest.resources[ url ];
+		if ( ! resource?.contentType.startsWith( 'image/' ) ) return false;
+		const path = resolve( outputDir, resource.path );
+		return pathWithin( outputDir, path ) && existsSync( path );
+	};
 	for ( const entry of retainedEntries ) {
 		const observed = entry.imageRenditions;
-		// A collapsed phone/desktop pair ships one document, so its phone and
-		// desktop sweeps both describe that document's image slots.
-		if ( ! observed?.length || entry.documentSelection || entry.hasMobileDocument ) continue;
+		if ( ! observed ) continue;
 		const html = readFileSync( entry.htmlPath, 'utf8' );
-		const loaders = observed.flatMap( ( { viewport, loaders } ) => loaders === undefined ? [] : [ { viewport, html: loaders } ] );
-		const recovered = entry.responsiveVariants ? html : recoverLoadingRegions( html, entry.url, loaders, capturedWidth,
-			document => safeCapturedPageHtml( document, embeddedSources, entry.url ).html );
-		const responsiveHtml = retainObservedImageRenditions( recovered, entry.url, observed, capturedWidth );
+		const singleDocument = ! entry.documentSelection && ! entry.hasMobileDocument;
+		let recovered = html;
+		if ( singleDocument ) {
+			// A collapsed pair ships one document: both sweeps describe its slots.
+			const merged = [ ...observed.desktop ?? [], ...observed.mobile ?? [] ];
+			const loaders = merged.flatMap( ( { viewport, loaders } ) => loaders === undefined ? [] : [ { viewport, html: loaders } ] );
+			if ( ! entry.responsiveVariants ) recovered = recoverLoadingRegions( recovered, entry.url, loaders, capturedWidth,
+				document => safeCapturedPageHtml( document, embeddedSources, entry.url ).html );
+			if ( merged.length ) recovered = retainObservedImageRenditions( recovered, entry.url, merged, capturedWidth );
+		}
+		const responsiveHtml = retainObservedPictureRenditions( recovered, entry.url, observed, entry.imageCaptureWidths ?? {}, singleDocument, isCapturedImage );
 		if ( responsiveHtml !== html ) writeFileSync( entry.htmlPath, responsiveHtml );
 	}
 	if ( ! httpInput ) routeCaptureDiagnostics.push( ...writeSemanticEvidence( stageDir, semanticEvidencePages( outputDir, retainedEntries, routePathOf ) ) );

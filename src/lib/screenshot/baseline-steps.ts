@@ -339,7 +339,7 @@ export function baselineSteps(
 	};
 	const sampleMotion = async () => { if ( args.observeSource ) samplePainted( await readPaintedTokens( page ) ); };
 	// Image renditions at each width the class and fluid sweeps visit: export
-	// recovers single-document routes' srcset/sizes from them (see image-rendition-facts.ts).
+	// recovers picture sources and single-document routes' srcset/sizes from them.
 	const renditions = new Map< number, ObservedImageRendition >();
 	let loaderSlotPaths: number[][] | undefined;
 	const observeRenditions = async ( width: number ) => {
@@ -587,6 +587,10 @@ export function baselineSteps(
 		{
 			id: 'fluid', when: () => fluidStrategy() !== 'skip', onFailure: 'throw', run: async () => {
 
+				// Keep the capture-width selection inputs before any sweep resizes the page.
+				const capturePictures = ( isDesktop || isMobile ) && /<picture\b/i.test( state.initialDocument )
+					? ( await withEvaluateTimeout( page.evaluate( collectImageRenditionFacts, { slotPaths: [] } ), evaluateTimeoutMs ).catch( orElse( undefined ) ) )?.pictures
+					: undefined;
 				// Sweep classes before learning: resize-driven ancestor state changes can
 				// suspend fluid authority and remove segment markers. Learn from the
 				// settled post-sweep state, with no class-probe resizes left to undo it.
@@ -649,7 +653,7 @@ export function baselineSteps(
 				const fluidRecord = entry[isDesktop ? 'fluid' : 'fluidMobile'];
 				if ( pose && fluidRecord && ! fluidRecord.diagnostic && fluidRecord.applied === 0 && ! classes?.aliased && ( isDesktop || isMobile ) ) {
 					// Only a document export could recover something from pays for the visit.
-					const recoverable = loadingSlotPaths( state.initialDocument ).length > 0 || ( state.initialDocument.match( /<img\b[^>]*>/gi ) ?? [] ).some( tag => /\ssrcset=["'][^"']*\d(?:\.\d+)?x\b/i.test( tag ) && ! /\ssizes=/i.test( tag ) );
+					const recoverable = /<picture\b/i.test( state.initialDocument ) || loadingSlotPaths( state.initialDocument ).length > 0 || ( state.initialDocument.match( /<img\b[^>]*>/gi ) ?? [] ).some( tag => /\ssrcset=["'][^"']*\d(?:\.\d+)?x\b/i.test( tag ) && ! /\ssizes=/i.test( tag ) );
 					const missing = recoverable ? ( args.renditionWidths ?? [] ).filter( width => width !== pose.width && ! renditions.has( width ) ) : [];
 					await visitWidths( page, missing, pose, Math.max( args.settleMs, 800 ), observeRenditions ).catch ( orElse( undefined ) );
 				}
@@ -657,6 +661,10 @@ export function baselineSteps(
 				if ( releasable.length > 0 ) {
 					state.releasedBreaks = await withEvaluateTimeout( page.evaluate( verifyReleasedBreaks, releasable ), evaluateTimeoutMs ).catch( orElse( [] ) );
 					process.stderr.write( `[fluid] ${ url } line-breaks=${ state.releasedBreaks.length }/${ releasable.length } document=${ documentId }\n` );
+				}
+				if ( capturePictures?.length ) {
+					const original = renditions.get( viewport.width ) ?? { viewport: viewport.width, images: [] };
+					renditions.set( viewport.width, { ...original, pictures: capturePictures } );
 				}
 				if ( renditions.size ) entry.imageRenditions = { ...entry.imageRenditions, [ viewport.id ]: [ ...renditions.values() ] };
 			}

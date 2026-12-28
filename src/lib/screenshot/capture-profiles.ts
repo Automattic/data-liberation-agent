@@ -51,9 +51,9 @@ export function resolveReferenceWidths( profile: CaptureProfile, declared?: Refe
  * the image files either pass loaded. A per-profile declaration therefore still
  * visits every width it names, including those the profile freezes no view at.
  */
-export function renditionWidths( profile: CaptureProfile, declared?: ReferenceWidths ): number[] {
+export function renditionWidths( profile: CaptureProfile, declared?: ReferenceWidths, onlyDocument = false ): number[] {
 	const others = declared && ! isWidthList( declared ) ? Object.values( declared ).flat() : [];
-	return [ ...new Set( [ ...resolveReferenceWidths( profile, declared ), ...others ] ) ];
+	return [ ...new Set( [ ...resolveReferenceWidths( profile, declared, onlyDocument ), ...others ] ) ];
 }
 
 /**
