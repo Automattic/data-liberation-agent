@@ -72,6 +72,26 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'chrome copies und
 		expect( retargetCurrentRoute( html, 'https://fixture/a', `https://fixture/${ route }/` ) ).toBe( expected );
 	} );
 
+	// Some builders put aria-current on the list item that wraps the link. A
+	// submenu's items rest in their own class, so they are no peers of the top level.
+	const marked = ( current?: string ) => {
+		const entry = ( path: string, level: string, submenu = '' ) => `<li class="item ${ level }${ path === current ? ' on" aria-current="page' : '' }"><div><a href="/${ path }">${ path }</a></div>${ submenu }</li>`;
+		return `<ul>${ [ 'a', 'b', 'c' ].map( path => entry( path, 'top' ) ).join( '' ) }${ entry( 'd', 'top', `<ul>${ [ 'e', 'f', 'g' ].map( path => entry( path, 'sub' ) ).join( '' ) }</ul>` ) }</ul>`;
+	};
+
+	it.each( [
+		[ 'moves it to the route\'s item', 'a', 'b', marked( 'b' ) ],
+		[ 'removes it on a route the menu does not list', 'a', 'z', marked() ],
+		[ 'moves it between items of one submenu', 'e', 'f', marked( 'f' ) ],
+		[ 'keeps it on the page it was probed on', 'a', 'a', marked( 'a' ) ],
+		[ 'refuses an item that rests in another look', 'a', 'e', null ],
+		[ 'refuses a submenu parent as the target', 'a', 'd', null ],
+		[ 'refuses to move it off a submenu parent', 'd', 'b', null ],
+		[ 'keeps a submenu parent marked on its own page', 'd', 'd', marked( 'd' ) ],
+	] )( 'a marking on the list item: %s', ( _label, from, route, expected ) => {
+		expect( retargetCurrentRoute( marked( from ), `https://fixture/${ from }`, `https://fixture/${ route }` ) ).toBe( expected );
+	} );
+
 	// One browser pass (~1 s): count actual style reads, not elapsed time.
 	it( 'reads styles only for structural candidates, once per root, and still rejects different paint', async ({ newPage }) => {
 
