@@ -603,6 +603,20 @@ interface CloseControlDescriptor {
 }
 
 /**
+ * The trigger as it is now, marked expanded for a source that never says so.
+ * With `controls`, only while the selector still names that panel's trigger.
+ */
+async function openTriggerMarkup( page: Page, selector: string, controls?: string ): Promise< string | undefined > {
+	return page.evaluate( ( { selector, controls } ) => {
+		const trigger = document.querySelector( selector );
+		if ( ! trigger || controls !== undefined && trigger.getAttribute( 'aria-controls' ) !== controls ) return undefined;
+		const clone = trigger.cloneNode( true ) as Element;
+		clone.setAttribute( 'aria-expanded', 'true' );
+		return clone.outerHTML;
+	}, { selector, controls } );
+}
+
+/**
  * Capture user-triggered dialogs after all baseline page artifacts are complete.
  * `skip` is a selector for controls another probe already owns; they are
  * never clicked, so the trigger budget goes to the rest.
@@ -612,6 +626,8 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 	evidence?: CapturedDialogInteraction;
 	restored: boolean;
 	dismissal?: { selector: string; action: 'click' | 'keyboard' };
+	/** The trigger's markup while the panel was open; present with `evidence`. */
+	openTrigger?: string;
 } > {
 	await ensurePageHelpers(page);
 	await rememberBaselinePanels( page );
@@ -640,6 +656,7 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 	await waitForDialogContentStable( page, revealed.selector );
 	const snapshot = await snapshotDialog( page, revealed.selector );
 	if ( ! snapshot ) return { restored: false };
+	const openMarkup = await openTriggerMarkup( page, selector, trigger.ariaControls );
 	const panelSelector = await page.locator( revealed.selector ).evaluate( element =>
 		( globalThis as unknown as { __dlaPanelSelectors?: WeakMap< Element, string > } ).__dlaPanelSelectors?.get( element ) ?? null );
 	const ancestors = await observeDropdownAncestors( page, revealed.selector, true );
@@ -665,7 +682,10 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 	const restored = await page.locator( selector ).getAttribute( 'aria-expanded' ) === 'false' && await closed();
 	const ancestorState = await verifyDropdownRestoration( page, ancestors, revealed.selector );
 	const rootsRestored = await rootClassesRestored( page, rootClassState, DIALOG_WAIT_MS );
-	return { restored, dismissal, evidence: {
+	// A page can take the trigger away while its panel is open; it is back by now.
+	const openTrigger = openMarkup ?? await openTriggerMarkup( page, selector );
+	if ( openTrigger === undefined ) return { restored: false };
+	return { restored, dismissal, openTrigger, evidence: {
 		status: 'captured', kind: 'disclosure', trigger,
 		dialog: {
 			...snapshot, ...( revealed.role ? { role: revealed.role } : {} ),
