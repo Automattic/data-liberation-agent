@@ -100,6 +100,33 @@ it( 'admits linked routes only as new template seeds, collapsing scheme-only dup
 	} );
 } );
 
+it( 'admits seeds for a new template found after three linked grouping batches', async () => {
+	await templatePlan( async ( plan, config ) => {
+		const hooks = linkedRouteHooks( config.browser, {
+			sourceUrl, adapter: defaultAdapter, entryHtml: '', detection: { platform: 'unknown', confidence: 'low', signals: [] }, scopeDiagnostics: [],
+		}, plan, new SourceRequestGovernors() );
+		const frontier = createLinkedFrontier( { linkedPages: config.browser.linkedPages, templateSample: hooks.templateSample, primaryUrl: sourceUrl }, Date.now() )!;
+		for ( const url of plan.urls ) frontier.admit( url, 0, Date.now(), 'inventory' );
+		const grouping = vi.mocked( extendTemplateGroups ).mockImplementation( async ( report, input, admitNewGroups ) => {
+			if ( admitNewGroups ) report.groups.push( group( [ ...input.urls ], report.groups.length ) );
+		} );
+		try {
+			for ( const url of urls( 'recipes', 'bakery', 'classes' ) ) {
+				await hooks.groupLinkedRoutes!( [ url ] );
+				expect( frontier.admit( url, 1 ) ).toBe( true );
+			}
+			const collection = urls( 'lessons/bread', 'lessons/pastry', 'lessons/cakes' );
+			await hooks.groupLinkedRoutes!( collection );
+			expect( collection.filter( url => frontier.admit( url, 2 ) ) ).toEqual( collection.slice( 0, 2 ) );
+			expect( frontier.coverage().diagnostics ).toEqual( [ {
+				code: ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, url: collection[ 2 ], reason: TEMPLATE_SAMPLE_OMISSION.member,
+			} ] );
+		} finally {
+			grouping.mockReset();
+		}
+	} );
+} );
+
 it( 'groups links found late in a slow capture, and stops once grouping itself used its time', async () => {
 	await templatePlan( async ( plan, config ) => {
 		const hooks = linkedRouteHooks( { ...config.browser, templateClusters: true }, {
