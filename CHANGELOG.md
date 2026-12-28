@@ -15,6 +15,17 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.61.20] - 2026-12-28
+
+### Fixed
+- keep an interrupted entrance's marks on the live page
+- show the slide a lazy autoplaying slider was on
+- download images that appear only inside dialogs
+- name a gated page whose site title only starts with its name
+- stop recording gallery slides moved during a scroll as entrances
+- freeze access-gated routes with their captured placeholder
+- replay captured picture crops at observed viewport widths
+
 ## [0.61.19] - 2026-12-28
 
 ### Fixed
