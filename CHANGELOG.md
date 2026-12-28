@@ -15,6 +15,12 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.62.6] - 2026-12-28
+
+### Fixed
+- keep every image file the source drew at a compared width
+- say when an expired certificate also belongs to another host
+
 ## [0.62.5] - 2026-12-28
 
 ### Fixed
