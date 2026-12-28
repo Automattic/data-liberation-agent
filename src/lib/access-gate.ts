@@ -1,6 +1,9 @@
-import type { Page } from 'playwright';
+import type { Page, Response } from 'playwright';
 import { attributeSourceDocuments } from './browser-kit/source-traffic.js';
 import type { CleanupPolicy } from './source-cleanup.js';
+import { withEvaluateTimeout } from './screenshot/page-helpers.js';
+import { isRouteDrift } from './screenshot/document-integrity.js';
+import { navigateSlowSourceDocument } from './source-navigation.js';
 
 /**
  * Routes whose content the provider withholds behind its own login (a Wix
@@ -25,18 +28,14 @@ export interface AccessGateEvidence {
 	shell?: string;
 	/** Menu name the placeholder was given. */
 	label?: string;
+	/** Title of the gated document before replacing it with the shell. */
+	gateTitle?: string;
 }
 
 export function accessGateNote( provider: string ): string {
 	return `This page was members-only on your ${ provider } site, so its content couldn’t be copied. Add the content here, or protect this page with a password.`;
 }
 
-/**
- * Load the site's public root in place of a gated route, so the placeholder is
- * built inside the owner's real chrome. Returns the shell URL, or undefined
- * when the gated route is the root itself or the root cannot be loaded; the
- * placeholder then goes into the gated document as it is.
- */
 /**
  * A provider can also open its login over a public page (a members pop-up
  * shown on load). Only a page the gate left without any content root is gated.
@@ -81,12 +80,20 @@ export async function awaitAccessGateOrContent( page: Page, policy: CleanupPolic
 	} ), { rules, timeoutMs } );
 }
 
-export async function openAccessGateShell( page: Page, route: string ): Promise< string | undefined > {
-	const shell = new URL( '/', route ).href;
-	if ( shell === new URL( route ).href ) return undefined;
+/** Open the public root during capture, or require the recorded shell during replay. */
+export async function openAccessGateShell( page: Page, route: string, recorded?: { shell: string; publicUrlsOnly?: boolean } ): Promise< { shell: string; response: Response } | undefined > {
+	const shell = recorded?.shell ?? new URL( '/', route ).href;
+	if ( ! recorded && shell === new URL( route ).href ) return undefined;
 	attributeSourceDocuments( page, 'access-gate-shell', route );
+	if ( recorded ) {
+		if ( new URL( shell ).origin !== new URL( route ).origin ) throw new Error( 'public shell is off origin' ); // failure-class: operational
+		// The public root may be outside a subpath capture's route scope.
+		const { response, boundary, redirectedTo } = await navigateSlowSourceDocument( page, shell, { publicUrlsOnly: recorded.publicUrlsOnly } );
+		if ( ! response?.ok() || boundary || redirectedTo || isRouteDrift( page.url(), shell ) ) throw new Error( 'public shell unavailable at its recorded address' ); // failure-class: operational
+		return { shell, response };
+	}
 	const response = await page.goto( shell, { waitUntil: 'load', timeout: 30_000 } ).catch( () => null );
-	return response && response.status() < 400 ? shell : undefined;
+	return response && response.status() < 400 ? { shell, response } : undefined;
 }
 
 /**
@@ -100,8 +107,18 @@ export async function awaitShellContentRoot( page: Page, timeoutMs: number = ACC
 		.then( () => true, () => false );
 }
 
+export async function placeAccessGatePlaceholder( page: Page, route: string, gate: AccessGateEvidence, evaluateTimeoutMs: number, onMissingRoot?: () => void ): Promise< { label: string; title: string } > {
+	if ( gate.shell && ! await awaitShellContentRoot( page ) ) {
+		if ( ! onMissingRoot ) throw new Error( 'public shell has no content root' ); // failure-class: operational
+		onMissingRoot();
+	}
+	return withEvaluateTimeout( page.evaluate( installAccessGatePlaceholder, {
+		route, gateTitle: gate.gateTitle ?? '', note: accessGateNote( gate.provider ), provider: gate.provider, label: gate.label,
+	} ), evaluateTimeoutMs );
+}
+
 /** Serialized into the page. Replaces the main content with the placeholder and restores the route's identity. */
-export function installAccessGatePlaceholder( args: { route: string; gateTitle: string; note: string; provider: string } ): { label: string; title: string } {
+export function installAccessGatePlaceholder( args: { route: string; gateTitle: string; note: string; provider: string; label?: string } ): { label: string; title: string } {
 	// tsx instruments nested functions with __name(); the built bundle does not.
 	const globalWithName = globalThis as typeof globalThis & { __name?: ( fn: unknown ) => unknown };
 	if ( typeof globalWithName.__name === 'undefined' ) globalWithName.__name = ( fn ) => fn;
@@ -122,8 +139,9 @@ export function installAccessGatePlaceholder( args: { route: string; gateTitle: 
 		}
 	};
 	const routeLinks = [ ...document.querySelectorAll< HTMLAnchorElement >( navigation ) ].filter( namesRoute );
-	let label = '';
+	let label = args.label ?? '';
 	for ( const link of routeLinks ) {
+		if ( label ) break;
 		const text = ( link.textContent ?? '' ).replace( /\s+/g, ' ' ).trim();
 		if ( text && text.length <= 80 ) {
 			label = text;
