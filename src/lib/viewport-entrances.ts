@@ -84,6 +84,8 @@ export function observeViewportEntrances(): void {
 		timeDriven?: boolean;
 		/** The last visit could not bring it on screen: it lies beyond a side the page cannot scroll to. */
 		beyondSide?: boolean;
+		/** The entrance was running when its element was taken off the page with whatever holds it. */
+		cutShort?: boolean;
 	}>();
 	// Attribute delivery precedes transitionrun. Keep candidates separate from
 	// entrance state: an exit or unrelated mutation must never acquire an after pose.
@@ -259,7 +261,11 @@ export function observeViewportEntrances(): void {
 						( target.state.cssAnimations ??= [] ).push( { name: this.animationName, timing: effect!.getTiming(), frames } );
 						void this.finished.then( () => {
 							target.finished.add( this ); queueMicrotask( () => captureState( element! ) );
-						}, () => { target.loss = 'Source CSS animation was cancelled before completion'; } );
+						}, () => {
+							// Hiding an element, or anything around it, cancels its CSS animations.
+							if ( ! target.loss && ! element!.getClientRects().length ) target.cutShort = true;
+							target.loss = 'Source CSS animation was cancelled before completion';
+						} );
 					}
 				}
 			}
@@ -562,6 +568,16 @@ export function observeViewportEntrances(): void {
 					// on its hidden first frame, in case a wider copy does reach it.
 					element.style.setProperty( 'animation-name', 'none', 'important' );
 					if ( element.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) === 'CSS viewport lifecycle was not observed' ) element.removeAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' );
+					continue;
+				}
+				if ( target.cutShort && ! element.getClientRects().length ) {
+					// It started when a menu or dialog around it opened, and closing that took it
+					// off the page. At rest it has not entered: drop the marks its entrance left,
+					// so it matches the same element where nothing was opened.
+					for ( const { name } of Array.from( element.attributes ) ) {
+						if ( name.startsWith( 'data-' ) && ! name.startsWith( 'data-blocks-engine-' ) && ! ( name in target.before ) ) element.removeAttribute( name );
+					}
+					element.removeAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' );
 					continue;
 				}
 				// A transparent target that never showed an entrance has none to lose.
