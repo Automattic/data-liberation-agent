@@ -683,6 +683,10 @@ export async function deriveTemplateClusterMembers( input: {
 						html: memberPath,
 						...( memberMobilePath ? { mobileHtml: memberMobilePath } : {} ),
 						capturedAt: capturedAtNow,
+						// As for a captured document: export resolves references against
+						// this base. Without it `//host/font.woff2` stays relative, and a
+						// style every other route shares ships inline in this one.
+						documents: Object.fromEntries( [ 'desktop', ...( memberMobilePath ? [ 'mobile' ] : [] ), ...Object.keys( widthProfiles ) ].map( key => [ key, { url, baseUrl: dependencyBase } ] ) ),
 						...( repProfile ? { profiles: { desktop: { ...repProfile, html: memberPath }, ...( repMobileProfile ? { mobile: { ...repMobileProfile, html: memberMobilePath } } : {} ), ...widthProfiles } } : {} ),
 						...( memberMobilePath && repEntry.deviceMode ? { deviceMode: repEntry.deviceMode } : {} ),
 						...( memberMobilePath && repEntry.fluidMobile ? { fluidMobile: repEntry.fluidMobile } : {} ),
