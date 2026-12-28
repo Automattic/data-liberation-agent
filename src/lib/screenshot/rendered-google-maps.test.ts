@@ -4,6 +4,7 @@ import { load } from 'cheerio';
 
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
+import { capture } from '../../adapters/squarespace/capture.js';
 import { capturePageHtml } from './page-serialization.js';
 import { exportWebsiteCapture } from '../capture-export.js';
 import { sanitizeFrozenHtml } from './freeze.js';
@@ -195,4 +196,21 @@ it('uses each map own observed view and leaves hidden, conflicting and unlocated
       expect(captured(`#${id}`).html()).toBe(await page.locator(`#${id}`).innerHTML());
     }
   }
+});
+
+it('keeps a Squarespace map desaturated and pinned at its own location', async ({ newPage }) => {
+  const page = await newPage();
+  // Real tile styles: only the last rule applies to the whole map.
+  const tile = (rules: string) => `https://maps.googleapis.com/maps/vt?pb=!1m4!2sstyles!2z${Buffer.from(rules).toString('base64url')}!4e0`;
+  const map = (id: string, rules: string) => `<div class="sqs-block-map" id="${id}"><div data-context='{"location":{"mapLat":40.7,"mapLng":-74,"markerLat":40.72,"markerLng":-74.01}}'>
+    <div class="page-map"><div><div class="gm-style"><img src="${tile(rules)}"><img src="/icons/cover-pages-map-marker-pin-dark-2x.png">
+    <a href="https://maps.google.com/maps?ll=40.7,-74&z=12">View map</a></div></div></div></div></div>`;
+  await page.route('**/*', route => route.fulfill({ body: '' }));
+  await page.setContent(`<style>.gm-style{width:640px;height:320px}</style>${map('gray', 's.t:6|p.l:-47,p.s:-100,s.e:l|p.v:on')}${map('water', 's.t:6|p.l:-47|p.s:-100')}`);
+  await capture.beforeSerialize!(page, { url: page.url(), viewport: 'desktop' });
+  const captured = load(await capturePageHtml(page));
+  expect(captured('#gray iframe').attr('src')).toContain('q=40.72%2C-74.01');
+  const gray = 'data-blocks-engine-capture-google-map-grayscale';
+  expect([captured('#gray iframe').hasClass(gray), captured('#water iframe').hasClass(gray)]).toEqual([true, false]);
+  expect(captured('style').text()).toContain(`.${gray}{filter:grayscale(1)}`);
 });
