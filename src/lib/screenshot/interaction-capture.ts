@@ -998,6 +998,16 @@ export async function captureTriggeredDialogs(
 			} while ( Date.now() < deadline || Date.now() < loadingDeadline && loads.loading( awaitsData ) );
 			const incomplete = dialog && await waitForDialogContentStable( page, dialog.selector, () => loads.pending() );
 			loads.dispose();
+			// A provider dialog can mount, or be identified by its content, after the
+			// sweep that preceded its detection. Settled, it can be recognized.
+			if ( dialog ) {
+				await sweepSourceCleanup( page ).catch( orElse( undefined ) );
+				// Cleanup hides, rather than removes, an element its runtime renders again.
+				if ( await page.evaluate( ( { selector, hidden } ) => {
+					const element = document.querySelector( selector );
+					return ! element || element.closest( hidden ) !== null;
+				}, { selector: dialog.selector, hidden: '[data-blocks-engine-capture-cleanup-hidden]' } ).catch( orElse( false ) ) ) dialog = undefined;
+			}
 
 			if ( ! dialog ) {
 				if ( upload && pickers.length === 1 && await pickers[ 0 ]!.element().evaluate( ( input, path ) =>

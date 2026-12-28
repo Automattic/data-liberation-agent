@@ -1171,13 +1171,24 @@ export const capture: LiberationHooks = {
 					return 'no-movement' as const;
 				}
 
+				// A section in pinned chrome is wherever the page is scrolled to, so it
+				// would match every landing exactly. A sticky section of the page itself
+				// can still be one.
+				const isPinned = ( element: HTMLElement ) => {
+					const inHeader = element.closest( 'header,[role="banner"]' ) !== null;
+					for ( let node: Element | null = element; node; node = node.parentElement ) {
+						const position = getComputedStyle( node ).position;
+						if ( position === 'fixed' || ( inHeader && position === 'sticky' ) ) return true;
+					}
+					return false;
+				};
 				const targetTop = scrollY;
 				const candidates = [
 					...document.querySelectorAll< HTMLElement >(
 						'section,article,main,footer,[role="region"],[role="contentinfo"],[data-testid="section-container"]'
 					),
 				]
-					.filter( ( element ) => element.getClientRects().length > 0 )
+					.filter( ( element ) => element.getClientRects().length > 0 && ! isPinned( element ) )
 					.map( ( element ) => ( {
 						element,
 						top: element.getBoundingClientRect().top + scrollY,
