@@ -23,7 +23,7 @@ import { chooseConsentControls, chooseConsentProse, consentBannerFromFacts, cons
 import { fluidConsentShapes, mergeConsentLayouts, sameConsentLayout } from '../consent-banner-layout.js';
 import { expandCollapsedContent, waitForAppWidgets } from './dynamic-content.js';
 import { isSourcePromotion } from '../source-cleanup.js';
-import { isConsentNotice } from '../consent-overlay.js';
+import { CONSENT_VENDOR_RE, isConsentNotice } from '../consent-overlay.js';
 import { VIEWPORT_WORK_KEY, type ViewportWork } from './viewport-work.js';
 import { orElse } from '../failure-class.js';
 import { sourceRequestHeld, sourceRequestHeldMs, sourceRequestReleasedAt } from '../browser-kit/source-traffic.js';
@@ -2007,6 +2007,23 @@ async function readConsentBanner(page: Page, target: OverlayTarget): Promise<imp
 }
 
 /**
+ * Once consent is given, on this page or an earlier one, a consent platform shows
+ * a floating settings button in its shadow host instead of the banner. Export
+ * drops that host, so the rendered source must not show it either. A host that
+ * draws nothing yet, or anything larger, may still be bringing up its banner.
+ */
+async function hideConsentSettingsButton(page: Page): Promise<void> {
+  await page.evaluate(({ source, flags }) => {
+    const vendor = new RegExp(source, flags);
+    for (const host of Array.from(document.querySelectorAll<HTMLElement>('body *'))) {
+      if (!host.shadowRoot || !vendor.test(`${host.id} ${host.className}`)) continue;
+      const boxes = Array.from(host.shadowRoot.querySelectorAll('*'), (node) => node.getBoundingClientRect()).filter((box) => box.width > 0 && box.height > 0);
+      if (boxes.length > 0 && boxes.every((box) => box.width <= 100 && box.height <= 100)) host.style.setProperty('display', 'none', 'important');
+    }
+  }, { source: CONSENT_VENDOR_RE.source, flags: CONSENT_VENDOR_RE.flags });
+}
+
+/**
  * Best-effort: detect and dismiss takeover modals + consent banners before
  * capture. NEVER throws — a dismissal failure must not fail a capture. Bounded
  * by maxRounds; re-detects each round to clear stacked/late overlays.
@@ -2085,6 +2102,7 @@ export async function dismissOverlays(
       await withEvaluateTimeout(cleanupStamps(page), EVALUATE_GRACE_MS);
       if (acted === 0) break; // nothing dismissable left; stop early
     }
+    if (!opts.kinds || opts.kinds.includes('consent')) await withEvaluateTimeout(hideConsentSettingsButton(page), EVALUATE_GRACE_MS);
   } catch {
     /* best-effort — never fail a capture on overlay dismissal */
   } finally {

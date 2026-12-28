@@ -201,6 +201,16 @@ describe( 'translationSegments', () => {
 		] );
 	} );
 
+	it( 'follows a curve between two samples but holds before a layout switch', () => {
+		// A Canva text layer: a bent path to 1024px, then another layout.
+		const x = series( { 390: 104, 414: 114, 500: 153, 600: 199, 1024: 402, 1200: 142 } );
+		const y = series( { 390: 485, 414: 503, 500: 541, 600: 580, 1024: 700, 1200: 736 } );
+		const css = translationSegments( x, y, [] ).map( ( { minWidth, model } ) => [ minWidth, model.css ] as const );
+		const at = ( width: number ) => css.filter( ( [ from ] ) => from === null || from <= width ).at( -1 )![ 1 ];
+		expect( at( 450 ) ).toMatch( /^translate\(calc\(45\./ );
+		expect( at( 1100 ) ).toBe( 'translate(402px, 700px)' );
+	} );
+
 	it( 'never draws a line between two samples a breakpoint may separate', () => {
 		const x = series( { 390: 200, 768: 10, 1024: 400 } );
 		expect( translationSegments( x, flat( x ), [] ).map( segment => segment.model.css ) ).toEqual( [ 'translate(200px, 20px)', 'translate(10px, 20px)', 'translate(400px, 20px)' ] );
