@@ -7,6 +7,7 @@ import * as cheerio from 'cheerio';
 import postcss from 'postcss';
 import { sourceSessionCookieHeader } from '../browser-kit/browser-kit.js';
 import { metadataImageReferences } from '../identity-resources.js';
+import { resourceContentType } from '../image-assets.js';
 import { cssUrlTokens } from '../css-url-escapes.js';
 import { srcsetCandidates } from '../srcset.js';
 import { portableSrcsetRepresentative } from '../portable-media-limits.js';
@@ -320,6 +321,14 @@ async function responseBodyWithTimeout(
 	} finally {
 		if ( timeout ) clearTimeout( timeout );
 	}
+}
+
+/**
+ * A browser hands over a font declared as text or JSON decoded to UTF-8, with
+ * every invalid byte replaced: the file is damaged although the page drew it.
+ */
+function decodedFontBody( resourceType: string, body: Buffer ): boolean {
+	return resourceType === 'font' && body.includes( '\uFFFD' ) && ! resourceContentType( body, 'font' );
 }
 
 function pathWithin( root: string, candidate: string ): boolean {
@@ -1204,6 +1213,7 @@ export class CapturedResourceStore {
 			)
 				return;
 			const body = await responseBodyWithTimeout( response );
+			if ( decodedFontBody( response.request().resourceType(), body ) ) { this.markUncacheableReplay( url ); return; }
 			if (
 				body.length > MAX_CAPTURED_RESOURCE_BYTES ||
 				this.replayBytes + body.length > this.totalByteLimit
@@ -1349,12 +1359,15 @@ export class CapturedResourceStore {
 		if ( ! pathWithin( this.resourceDir, destination ) ) {
 			throw new Error( 'resource path escapes the capture directory' );
 		}
-		const body =
-			fetched?.body ??
-			( await responseBodyWithTimeout(
-				response,
-				resourceTimeoutMs( Number.isFinite( declaredBytes ) ? declaredBytes : byteCeiling )
-			) );
+		const timeoutMs = resourceTimeoutMs( Number.isFinite( declaredBytes ) ? declaredBytes : byteCeiling );
+		let body = fetched?.body ?? ( await responseBodyWithTimeout( response, timeoutMs ) );
+		if ( decodedFontBody( resourceType, body ) ) {
+			const original = await this.fetchMedia( requestedUrl.href, byteCeiling, timeoutMs );
+			if ( original.status < 200 || original.status >= 300 )
+				// failure-class: representability:asset
+				throw new Error( `HTTP ${ original.status }` );
+			body = original.body;
+		}
 		// Empty CSS is valid; other empty render dependencies remain failures.
 		if ( body.length === 0 && contentType !== 'text/css' ) {
 			// failure-class: representability:asset

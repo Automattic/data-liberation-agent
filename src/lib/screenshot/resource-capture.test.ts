@@ -1984,6 +1984,29 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			}
 		} );
 
+		it.for( [ 'text/html; charset=utf-8', 'application/json', 'font/woff2' ] )( 'stores the original bytes of a font served as %s', async ( type, { serve, newPage } ) => {
+			const outputDir = mkdtempSync( join( tmpdir(), 'liberation-font-bytes-' ) );
+			dirs.push( outputDir );
+			const font = readFileSync( new URL( '../../../test/fixtures/resource-assets/roboto-latin-400-normal.woff2', import.meta.url ) );
+			const { server } = await serve( ( req, res ) => {
+				res.setHeader( 'content-type', req.url === '/' ? 'text/html' : type );
+				res.end( req.url === '/' ? '<style>@font-face{font-family:Served;src:url(/l/font?kit=1)}</style><h1 style="font-family:Served">Title</h1>' : font );
+			} );
+			const origin = `http://127.0.0.1:${ ( server.address() as { port: number } ).port }`;
+			const store = new CapturedResourceStore( outputDir, origin, async url => {
+				const response = await fetch( url );
+				return { status: response.status, headers: response.headers, body: Buffer.from( await response.arrayBuffer() ) } as never;
+			} );
+			const page = await newPage();
+			store.observe( page );
+			await page.goto( origin );
+			await page.evaluate( () => document.fonts.ready );
+			await store.settle( page );
+			await store.flush();
+			const { resources } = JSON.parse( readFileSync( join( outputDir, 'resources', 'manifest.json' ), 'utf8' ) );
+			expect( readFileSync( join( outputDir, resources[ `${ origin }/l/font?kit=1` ].path ) ).equals( font ) ).toBe( true );
+		} );
+
 		it( 'probes each responsive image once per capture and keeps every rendition', async ({ serve, newPage, browser }) => {
 			const outputDir = mkdtempSync( join( tmpdir(), 'liberation-srcset-probe-' ) );
 			dirs.push( outputDir );
