@@ -315,9 +315,9 @@ describe( 'viewport URL correspondence', () => {
 
 	it( 'keeps one page when a reordered list also swaps an item', () => {
 		const page = ( list: string ) => `<html><body><main><h1>Shared</h1><ul>${ list }</ul></main></body></html>`;
-		const merged = correspondenceMerge( page( '<li>Amber</li><li>Birch</li><li>Cedar</li>' ), page( '<li>Birch</li><li>Phone only</li><li>Amber</li>' ), 767 );
+		const merged = correspondenceMerge( page( '<li>Amber</li><li>Birch</li><li>Cedar</li>' ), page( '<li>Phone only</li><li>Birch</li><li>Amber</li>' ), 767 );
 		const items = cheerio.load( merged?.body ?? '' )( 'li' ).toArray().map( item => [ cheerio.load( item ).text(), item.attribs.class ] );
-		expect( items ).toEqual( [ [ 'Phone only', RESPONSIVE_MOBILE_ONLY_CLASS ], [ 'Amber', undefined ], [ 'Birch', undefined ], [ 'Cedar', RESPONSIVE_DESKTOP_ONLY_CLASS ] ] );
+		expect( items ).toEqual( [ [ 'Amber', undefined ], [ 'Birch', undefined ], [ 'Phone only', RESPONSIVE_MOBILE_ONLY_CLASS ], [ 'Cedar', RESPONSIVE_DESKTOP_ONLY_CLASS ] ] );
 	} );
 
 	it( 'declines a permutation involving a reparented sibling', () => {

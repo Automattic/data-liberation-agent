@@ -151,7 +151,8 @@ select different markup or a different URL. To avoid duplicating the whole page
 when those requests merely return a different list order, export keeps
 one tree in desktop order when the siblings both captures list match one to one
 under the same matched parent. An item only one capture lists ships for that
-capture's width. A reparented sibling, or a one-sided item holding content the
+capture's width; a phone-only item sits before the last desktop item, so the
+desktop list keeps its first and last item. A reparented sibling, or a one-sided item holding content the
 other capture placed elsewhere, does not qualify.
 
 Device documents (`kind: 'device'`) reconcile one component at a time, so a

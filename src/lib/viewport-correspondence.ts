@@ -589,7 +589,7 @@ export function correspondenceMerge(
 	// order when their identity agrees. One-sided children become width-scoped
 	// visibility on the tree; a mismatch correspondence cannot settle declines
 	// the merge.
-	const mobileOnlyInsertions: Array< { parent: Element; element: Element } > = [];
+	const mobileOnlyInsertions: Array< { parent: Element; element: Element; before?: Element } > = [];
 	let declined = false;
 	// Elements still holding a matched descendant, one set per side. Computed
 	// once: a node hanging under an unmatched element never gains a matched
@@ -675,7 +675,10 @@ export function correspondenceMerge(
 				return mKid ? ! sameIdentity( dKid, mKid ) : desktopWraps.has( dKid );
 			} ) || mKids.some( mKid => ! mobileToDesktop.has( mKid ) && mobileWraps.has( mKid ) );
 			if ( declined ) return;
-			for ( const element of mKids ) if ( ! mobileToDesktop.has( element ) ) mobileOnlyInsertions.push( { parent: pd, element } );
+			// Phone order is gone here. Inside the list, a hidden phone item leaves
+			// desktop first-child, last-child and sibling spacing rules alone.
+			const before = dKids.at( -1 );
+			for ( const element of mKids ) if ( ! mobileToDesktop.has( element ) ) mobileOnlyInsertions.push( { parent: pd, element, before } );
 			return;
 		}
 		let i = 0;
@@ -839,7 +842,7 @@ export function correspondenceMerge(
 		// the next corresponding sibling instead, preserving the phone order.
 		const siblings = childElements( parentOf( insertion.element )! );
 		const following = siblings.slice( siblings.indexOf( insertion.element ) + 1 );
-		const before = following.map( node => mobileToDesktop.get( node ) )
+		const before = insertion.before ?? following.map( node => mobileToDesktop.get( node ) )
 			.find( node => node !== undefined && parentOf( node ) === insertion.parent );
 		insertions.push( {
 			parent: insertion.parent,
