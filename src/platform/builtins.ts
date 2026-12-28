@@ -9,6 +9,8 @@
 // Adding a built-in platform = create src/adapters/<platform>/ (declaring its
 // own detection signals) and add its adapter to the builtins list below.
 // No enum, no switch, no separate detection table.
+// Before any adapter or stage parses HTML.
+import '../lib/bulk-html-text.js';
 import type { Platform } from './types.js';
 import { registerPlatform } from './registry.js';
 import { registerHost } from './host.js';
