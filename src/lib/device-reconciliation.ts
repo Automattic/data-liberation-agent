@@ -1,5 +1,6 @@
 import * as cheerio from 'cheerio';
 import { ownDocument, readDocument, releaseDocument } from './parsed-documents.js';
+import { shareContactLinks } from './shared-contact-links.js';
 import type { Element } from 'domhandler';
 import { mergeViewportEntranceStates, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
 import { identitySubsetMerge, RECONCILE_NODE_ATTRIBUTE as NODE, RECONCILE_SEGMENT_ATTRIBUTE as DEVICE_SEGMENT } from './responsive-assembly.js';
@@ -44,6 +45,7 @@ function anchorMarkers( $: cheerio.CheerioAPI ): Map<string, { node: Element; se
  * device's union. Absence in one pair must not erase another device's nodes.
  */
 export function reconcileDeviceDocuments( documents: Record<string, string>, selection: DeviceDocumentSelection, readLinkedStylesheet?: LinkedStylesheetReader ) {
+	documents = shareContactLinks( documents );
 	const base = ownDocument( documents[ selection.defaultDocument ] );
 	base( 'body *' ).each( ( index, node ) => { base( node ).attr( NODE, String( index ) ); } );
 	const original = base.html();
