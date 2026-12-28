@@ -41,7 +41,7 @@ async function runStage( directory: string, state: ReferenceHandoff, dependencie
 	// Aliased or withdrawn after capture observed it: no declared cell remains.
 	const jobs = state.jobs.filter( job => state.cells.some( cell => cell.sourceUrl === job.url && cell.profile === job.device ) );
 	await replayReferenceJobs( jobs, async ( page, job ) => {
-		await collector.observe( page, job.url, job.device, job.errors, job.browserProfile, job.profile, job.boundary );
+		await collector.observe( page, job.url, job.device, job.errors, job.browserProfile, job.profile, job.boundary, undefined, job.accessGate );
 		collector.checkpoint();
 	} );
 	const ready = state.cells.every( cell => state.entries.some( entry => entry.sourceUrl === cell.sourceUrl && entry.profile === cell.profile && entry.viewport === cell.viewport && entry.readiness.ready ) );

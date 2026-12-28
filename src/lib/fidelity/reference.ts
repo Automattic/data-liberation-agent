@@ -11,7 +11,8 @@ import { COMPARED_OVERLAY_KINDS, observePage, routeSourceMap } from './check.js'
 import { spreadSample } from '../route-budget.js';
 import { TimeoutError, withTimeout } from '../concurrency.js';
 import { orElse } from '../failure-class.js';
-import { cleanupPolicy, cleanupPolicyForResponse, readSourceCleanup, type CleanupReport } from '../source-cleanup.js';
+import { applySourceCleanup, cleanupPolicy, cleanupPolicyForResponse, readSourceCleanup, type CleanupReport } from '../source-cleanup.js';
+import { openAccessGateShell, placeAccessGatePlaceholder, reassertAccessGatePlaceholder, type AccessGateEvidence } from '../access-gate.js';
 import type { LayoutObservation } from './score.js';
 import { isRouteDrift, navigationDocumentUrl, matchClientErrorShell } from '../screenshot/document-integrity.js';
 import { applyCaptureRemovals } from '../screenshot/apply-removals.js';
@@ -264,7 +265,7 @@ function loadDependent( entry: ReferenceEntry ): boolean {
 }
 
 /** One profile's observation of one route, replayable without the page capture used. */
-export interface ReferenceJob { url: string; device: string; errors: string[]; browserProfile?: ReferenceEntry['browserProfile']; profile: CaptureProfile; boundary?: ExternalBoundary; motion?: SourceMotion }
+export interface ReferenceJob { url: string; device: string; errors: string[]; browserProfile?: ReferenceEntry['browserProfile']; profile: CaptureProfile; boundary?: ExternalBoundary; motion?: SourceMotion; accessGate?: AccessGateEvidence }
 
 export interface ReferenceHandoff {
 	schema: typeof REFERENCE_STAGE_SCHEMA;
@@ -634,7 +635,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			for ( const [ key, cell ] of cells ) if ( cell.sourceUrl === url ) cells.delete( key );
 			if ( sampleLimit !== undefined && sampledUrls.delete( url ) ) sampledUrls.add( target );
 		},
-		async observe( page: Page, url: string, device: string, errors: readonly string[] = [], browserProfile?: ReferenceEntry['browserProfile'], profile?: CaptureProfile, expectedBoundary?: ExternalBoundary, budgetMs?: number ): Promise<void> {
+		async observe( page: Page, url: string, device: string, errors: readonly string[] = [], browserProfile?: ReferenceEntry['browserProfile'], profile?: CaptureProfile, expectedBoundary?: ExternalBoundary, budgetMs?: number, accessGate?: AccessGateEvidence ): Promise<void> {
 			// A bounded sample leaves unsampled routes without reference evidence:
 			// no cells, no entries, and no reference page or context is opened.
 			if ( ! options.resume && ! options.handoff && ! reobserving ) clearEntranceStartup( directory, url, device );
@@ -665,7 +666,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 					// Evidence that no longer matches its digest is not worth keeping.
 				}
 			}
-			const job: ReferenceJob = { url, device, errors: [ ...errors ], browserProfile, profile: publicCaptureProfile( recipe ), boundary: expectedBoundary, motion: recordedSourceMotion( page ) };
+			const job: ReferenceJob = { url, device, errors: [ ...errors ], browserProfile, profile: publicCaptureProfile( recipe ), boundary: expectedBoundary, motion: recordedSourceMotion( page ), accessGate };
 			if ( options.defer ) {
 				for ( let index = jobs.length - 1; index >= 0; index-- ) {
 					if ( jobs[ index ].url === url && jobs[ index ].device === device ) jobs.splice( index, 1 );
@@ -785,6 +786,10 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 					let releaseMotion: (() => Promise<void>) | undefined;
 					let releaseSurfaces: (() => Promise<void>) | undefined;
 					let navigationUrl = url;
+					let placingAccessGate = Boolean( accessGate );
+					const checkAccessGate = async () => {
+						if ( ! await withEvaluateTimeout( reassertAccessGatePlaceholder( referencePage! ), 5_000 ).catch( () => false ) ) throw new Error( 'source access-gate placeholder lost' ); // failure-class: operational
+					};
 					try {
 						if ( identity?.screen && ! browser ) throw new Error( 'Preset screen replay requires a source browser context' );
 						if ( browser && supportsSiblingPages && profile ) {
@@ -818,7 +823,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						steps.enter( 'navigate' );
 						attributeSourceDocuments( referencePage, retry ? 'retry' : `reference-${ viewport }`, url );
 						referencePage.on( 'response', documentResponse );
-						if ( retry || expectedBoundary ) requireFreshSourceDocument( referencePage.context(), url );
+						if ( retry || expectedBoundary ) requireFreshSourceDocument( referencePage.context(), accessGate?.shell ?? url );
 						if (expectedBoundary) {
 							const navigation = await navigateSlowSourceDocument(referencePage, url, {publicUrlsOnly: options.publicUrlsOnly, routeScope: options.routeScope ?? expectedBoundary.routeScope});
 							if ( stopped ) return entry;
@@ -906,21 +911,28 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 								reuseSourceDocument( page, referencePage );
 								await shareResourceReplay( page, referencePage );
 							}
-							const navigation = options.routeScope || options.initializePage ? await navigateSlowSourceDocument( referencePage, url, { publicUrlsOnly: options.publicUrlsOnly, routeScope: options.routeScope } ) : undefined;
+							const shell = accessGate?.shell ? await openAccessGateShell( referencePage, url, { shell: accessGate.shell, publicUrlsOnly: options.publicUrlsOnly } ) : undefined;
+							const navigation = ! shell && ( options.routeScope || options.initializePage ) ? await navigateSlowSourceDocument( referencePage, url, { publicUrlsOnly: options.publicUrlsOnly, routeScope: options.routeScope } ) : undefined;
 							if ( navigation?.slow ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], `${ SOURCE_NAVIGATION_SLOW }: document did not arrive within the ${ navigation.slow.budgetMs }ms navigation budget (${ navigation.slow.error }); delivered on the single slow-source retry with a ${ navigation.slow.retryBudgetMs }ms budget` ];
 							if ( navigation?.boundary || navigation?.redirectedTo ) throw new Error( 'Reference document changed its route ownership or identity' );
 							// Match capture navigation: bounded layout, media and font checks
 							// below own readiness, not the load event of every resource.
-							const releaseDocuments = navigation ? undefined : await routeSourceDocuments( referencePage );
-							const response = navigation ? navigation.response : await referencePage.goto( url, { waitUntil: 'domcontentloaded', timeout: 60_000 } ).finally( releaseDocuments );
+							const releaseDocuments = navigation || shell ? undefined : await routeSourceDocuments( referencePage );
+							const response = shell?.response ?? ( navigation ? navigation.response : await referencePage.goto( url, { waitUntil: 'domcontentloaded', timeout: 60_000 } ).finally( releaseDocuments ) );
 							if ( response && ! response.ok() ) throw new Error( `Reference navigation ${ rejectedNavigationReason( response.status(), response.headers() ) }` );
-							navigationUrl = navigationDocumentUrl( url, response?.url() ?? url, Boolean( response?.request().redirectedFrom() ) );
+							if ( ! shell ) navigationUrl = navigationDocumentUrl( url, response?.url() ?? url, Boolean( response?.request().redirectedFrom() ) );
 							// Same host residue capture removed from this response, so the
 							// frozen screenshot and the captured DOM agree.
 							const served = await Promise.resolve().then( () => response?.text() ).catch( () => undefined );
 							referencePolicy = cleanupPolicyForResponse( referencePolicy, response, served ?? '' );
 						}
 						releaseNavigation = await lockMainFrameNavigation(referencePage, () => { entry.readiness.reasons.push('source route drift'); }, true);
+						if ( accessGate ) {
+							await withEvaluateTimeout( applySourceCleanup( referencePage, referencePolicy ), 5_000 );
+							await placeAccessGatePlaceholder( referencePage, url, accessGate, 5_000 );
+							await checkAccessGate();
+							placingAccessGate = false;
+						}
 						entry.userAgent = await referencePage.evaluate( () => navigator.userAgent );
 						entry.deviceScaleFactor = await referencePage.evaluate( () => window.devicePixelRatio );
 						entry.browserProfile = browserProfile;
@@ -960,6 +972,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							// Scripted motion is measured at the pose capture exported.
 							const { poses, moving = [] } = recordedSourceMotion( page ) ?? {};
 							if ( poses ) for ( const path of await pinCapturedPoses( referencePage!, poses, [ ...moving, ...await readScriptedMotion( referencePage! ) ] ) ) pinnedPoses.add( path );
+							if ( accessGate ) await checkAccessGate();
 						}, true, referencePage === page, {
 							visitCssEntrances: referencePage !== page ? 'source' : undefined,
 							// Mark the initial pose where capture marks it, once the document
@@ -1137,11 +1150,13 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							entry.readiness.reasons.push( SOURCE_STYLESHEETS_UNAPPLIED );
 							entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...unapplied.slice( 0, 10 ).map( href => `source stylesheet pending or failed: ${ href }` ) ];
 						}
+						if ( accessGate ) await checkAccessGate();
 						const html = await referencePage.content();
 						const shell = matchClientErrorShell( html, options.clientErrorShellSelectors );
 						if ( shell ) entry.readiness.reasons.push( `source client error shell: ${ shell }` );
 						if ( isRouteDrift( referencePage.url(), navigationUrl ) && ! entry.readiness.reasons.includes( 'source route drift' ) ) entry.readiness.reasons.push( 'source route drift' );
 						steps.enter( 'screenshot' );
+						if ( accessGate ) await checkAccessGate();
 						const screenshot = await captureViewportScreenshot( referencePage );
 						if ( stopped ) return entry;
 						entry.document = freeze( `${ stem }.html`, html );
@@ -1152,6 +1167,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// not the screenshot compositor's transient canvas.
 						recordEntranceStartup( directory, url, device, viewport, await collectViewportEntranceStartup( referencePage, page ) );
 						steps.enter( 'full-page-screenshot' );
+						if ( accessGate ) await checkAccessGate();
 						const fullPage = await captureFullPageRaster( referencePage, excludedMotion, browserProfile?.isMobile );
 						if ( stopped ) return entry;
 						entry.fullPageScreenshot = freeze( `${ stem }-full.png`, fullPage.png );
@@ -1160,7 +1176,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						recordRuntimeErrors();
 						entry.readiness.ready = entry.readiness.reasons.length === 0;
 					} catch ( error ) {
-						entry.readiness.reasons.push( String( error ) );
+						entry.readiness.reasons.push( placingAccessGate ? `source access-gate placeholder could not be installed: ${ error }` : String( error ) );
 					} finally {
 						steps.enter( 'close' );
 						// Idempotent: a failed cell still reports its runtime errors.
@@ -1270,7 +1286,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 				await replayReferenceJobs( retries, ( page, job ) => {
 					const budgetMs = Math.min( LATE_REFERENCE_BUDGET_MS, abandonAt - Date.now() );
 					// An earlier failure outlives a retry the capture has no time for.
-					return budgetMs < 1 ? Promise.resolve() : this.observe( page, job.url, job.device, job.errors, job.browserProfile, job.profile, job.boundary, budgetMs );
+					return budgetMs < 1 ? Promise.resolve() : this.observe( page, job.url, job.device, job.errors, job.browserProfile, job.profile, job.boundary, budgetMs, job.accessGate );
 				} );
 			} finally { reobserving = false; }
 		},

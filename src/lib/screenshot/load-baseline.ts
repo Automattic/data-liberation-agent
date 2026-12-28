@@ -11,7 +11,7 @@ import { externalNavigationMessage, navigateSourceDocument, reuseSourceDocument,
 import { resolveDocumentReferences } from '../document-resource-base.js';
 import { applyCaptureRemovals } from './apply-removals.js';
 import { accessGateRemoval, cleanupPolicyForResponse, applySourceCleanup, readSourceCleanup, cleanupPolicy, type CleanupPolicy } from '../source-cleanup.js';
-import { ACCESS_GATE_SETTLE_MS, accessGateNote, awaitAccessGateOrContent, awaitShellContentRoot, installAccessGatePlaceholder, openAccessGateShell, routeKeptContent, type AccessGateEvidence } from '../access-gate.js';
+import { ACCESS_GATE_SETTLE_MS, awaitAccessGateOrContent, openAccessGateShell, placeAccessGatePlaceholder, routeKeptContent, type AccessGateEvidence } from '../access-gate.js';
 import { navigationDocumentUrl, serverRedirectTarget } from './document-integrity.js';
 import { waitForHiddenEmbeds } from './embed-readiness.js';
 import { nonHtmlDocumentError } from './absent-document.js';
@@ -378,7 +378,7 @@ async function loadSource( args: SourceLoadInput, onConsentResize?: () => void )
 		await releaseBaselineNavigation();
 		let shell: string | undefined;
 		try {
-			shell = await openAccessGateShell( page, url );
+			shell = ( await openAccessGateShell( page, url ) )?.shell;
 		} finally {
 			releaseBaselineNavigation = await lockMainFrameNavigation( page, baselineDrift, true );
 		}
@@ -386,14 +386,11 @@ async function loadSource( args: SourceLoadInput, onConsentResize?: () => void )
 			if ( shell ) {
 				await withEvaluateTimeout( applySourceCleanup( page, sourcePolicy ), evaluateTimeoutMs );
 				await waitForStable( page );
-				// The note goes into the shell's content root, between its header and
-				// footer; a runtime-mounted root must exist before it is placed.
-				if ( ! ( await awaitShellContentRoot( page ) ) ) args.diagnostics?.push( { code: 'access_gate_shell_incomplete', reason: `${ url }: public shell ${ shell } showed no content root within ${ ACCESS_GATE_SETTLE_MS }ms` } );
 			}
-			const accessGate: AccessGateEvidence = { ...gate, ...( shell ? { shell } : {} ) };
-			const placed = await withEvaluateTimeout( page.evaluate( installAccessGatePlaceholder, {
-				route: url, gateTitle, note: accessGateNote( gate.provider ), provider: gate.provider,
-			} ), evaluateTimeoutMs );
+			const accessGate: AccessGateEvidence = { ...gate, gateTitle, ...( shell ? { shell } : {} ) };
+			const placed = await placeAccessGatePlaceholder( page, url, accessGate, evaluateTimeoutMs, () => {
+				args.diagnostics?.push( { code: 'access_gate_shell_incomplete', reason: `${ url }: public shell ${ shell } showed no content root within ${ ACCESS_GATE_SETTLE_MS }ms` } );
+			} );
 			accessGate.label = placed.label;
 			entry.accessGate = accessGate;
 			return 'placed';
