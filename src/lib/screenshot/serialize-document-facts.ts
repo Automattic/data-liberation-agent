@@ -390,7 +390,7 @@ export function installSerializeSnapshot( probe: SerializeDocumentProbe ): void 
 			image.setAttribute( 'src', image.getAttribute( options.sessionImageAttribute )! );
 			image.removeAttribute( options.sessionImageAttribute );
 		}
-		// The copy is always serialized in standards mode; record a quirks-mode source.
+		// WordPress renders in standards mode; Blocks Engine restates the quirks of a source marked here.
 		if ( document.compatMode === 'BackCompat' ) snapshot.setAttribute( 'data-blocks-engine-capture-compat-mode', 'BackCompat' );
 		// Source cleanup hides a match the runtime re-rendered after its removal.
 		// Leave it out. This runs last: the walks above pair nodes by position.
@@ -468,7 +468,9 @@ export async function serializeDocument( probe: SerializeDocumentProbe, options:
 				if ( height > 0 && lineHeight > 0 ) saved.setAttribute( 'data-blocks-engine-capture-text-lines', JSON.stringify( [ height, lineHeight ] ) );
 			}
 		}
-		return { html: `<!DOCTYPE html>${ snapshot.outerHTML }`, boxNodes, findings, omittedOverlays: overlays.omitted, omittedStyles: ( window as typeof window & { __dlaOmittedRuntimeStyles?: Array<{ bytes: number; rules: number }> } ).__dlaOmittedRuntimeStyles ?? [] };
+		// A quirks-mode source keeps its layout rules only in a document without a doctype.
+		const doctype = document.compatMode === 'BackCompat' ? '' : '<!DOCTYPE html>';
+		return { html: `${ doctype }${ snapshot.outerHTML }`, boxNodes, findings, omittedOverlays: overlays.omitted, omittedStyles: ( window as typeof window & { __dlaOmittedRuntimeStyles?: Array<{ bytes: number; rules: number }> } ).__dlaOmittedRuntimeStyles ?? [] };
 	} finally {
 		restoreParagraphs();
 		restoreBoundaries();
