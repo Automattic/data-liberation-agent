@@ -103,6 +103,29 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix runtime ancho
 		}
 	} );
 
+	it.for( [ 'fixed', 'sticky' ] )( 'does not take a section inside the %s header for the landing', async ( position, { newPage } ) => {
+		const page = await newPage();
+		await page.route( 'https://anchor.test/**', ( route ) =>
+			route.fulfill( {
+				contentType: 'text/html',
+				body: `<style>body{margin:0}header{position:${ position };top:0;z-index:5;height:60px}main section{height:1000px}</style>
+					<header><section id="header-strip"><a data-anchor="services" href="https://anchor.test/page">Services</a></section></header>
+					<main><section id="top">Top</section><section id="services-source">Services</section><section>End</section></main>`,
+			} )
+		);
+		await page.goto( 'https://anchor.test/page' );
+		await page.evaluate( () => {
+			document.querySelector( '[data-anchor]' )!.addEventListener( 'click', ( event ) => {
+				event.preventDefault();
+				window.scrollTo( 0, document.getElementById( 'services-source' )!.getBoundingClientRect().top + scrollY - 60 );
+			} );
+		} );
+
+		await capture.prepare!( page, { url: page.url(), viewport: 'desktop' } );
+
+		expect( await page.locator( '#services' ).evaluate( ( marker ) => marker.parentElement?.id ) ).toBe( 'services-source' );
+	} );
+
 	it( 'keeps the runtime landing offset and follows its section when content above it changes height', async ({ newPage }) => {
 
 		{
