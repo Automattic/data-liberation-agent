@@ -20,7 +20,8 @@ export interface CapturedComponent {
 	function?: 'slideshow';
 	slideshow?: Slideshow;
 	collection?: import('./collection-capture.js').CollectionEvidence;
-	kind: 'collection' | 'tabs' | 'disclosure' | 'dialog' | 'listbox' | 'carousel' | 'menu' | 'filter' | 'choice-group' | 'unsupported';
+	steppedFlow?: import('./stepped-flow-capture.js').SteppedFlowEvidence;
+	kind: 'collection' | 'tabs' | 'disclosure' | 'dialog' | 'listbox' | 'carousel' | 'menu' | 'filter' | 'choice-group' | 'stepped-flow' | 'unsupported';
 	initial: string;
 	/** Tabs whose panels declare no role: initial region, either re-rendered or hidden on activation. */
 	panel?: string;

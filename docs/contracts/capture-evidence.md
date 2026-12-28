@@ -195,6 +195,28 @@ scroll/animation/generated identities (point 6), declared motion (point 7), and
 broader filter/pagination and deep-link fixture coverage. This slice does not
 claim those contracts.
 
+### Stepped flows
+
+A component of `kind: "stepped-flow"` in `interaction-states.json` is a region
+that asks one step at a time and replaces its own controls when the visitor
+advances: a quiz, a wizard or a multi-step form. Its `states` hold each step's
+markup and each result screen's; `transitions` link them. The additive
+`steppedFlow` field carries:
+
+- `steps`: per step its headings, controls (label, type, name, required, options),
+  the `advance` control (`enabledByAnswer` when it waited for an answer) or
+  `advancesOnAnswer`, and the `back` control once proven.
+- `ends`: observed endings. `screen` is a result, `submit` names a submit
+  control that was never pressed, `navigation` left the page. `reachedBy` lists
+  the answers of each walk that ended there.
+- `coverage`: `complete` when every alternative was tried and every walk took
+  the same steps to an ending; otherwise `partial`, with the component's `reason`.
+
+`reachedBy` is a sample. It does not state the source's scoring or branching
+rule, and a consumer must not infer one. The exported page keeps the first step
+as markup, `replay` is `unsupported`, and an `interaction_unreplayable` loss
+names the flow.
+
 ## Recognized capture runtimes
 
 A consumer retires or tolerates a capture helper script only when the sha256 of its trimmed body matches a digest the consumer recognizes. The export test hashes the emitted bodies and asserts these values:

@@ -17,6 +17,11 @@ other profiles and routes continue. Cleanup is audited against the authoritative
 baseline before probing. The absolute capture time window is unchanged, but a
 probe overrun is excluded from projected route-duration estimates.
 
+The `stepped-flows` phase searches each route once, not once per viewport. It
+tries no further region after 8 seconds, and closes its own page at 28 seconds or
+95% of its allocation, whichever is less. A walk ended by that bound leaves the
+flow `partial`; it does not expire the phase, so later probes still run.
+
 Server-response HTML links enter the next discovery wave even when a route
 fails before its rendered HTML can be recorded. Normal scope, action-URL,
 frontier, and route-limit checks still govern admission.

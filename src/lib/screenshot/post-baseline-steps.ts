@@ -17,6 +17,7 @@ import type { CapturedResourceStore } from './resource-capture.js';
 import { captureScrollStates } from './scroll-state-capture.js';
 import { probeScriptedLinks, SCRIPTED_LINK_BUDGET_MS } from './scripted-links.js';
 import { captureSelectableSetStates } from './selectable-set-capture.js';
+import { captureSteppedFlows, steppedFlowControls, steppedFlowLoss } from './stepped-flow-capture.js';
 import { exploreTransformToggles } from './transform-toggles.js';
 import { captureTypedSearchStates } from './typed-search-capture.js';
 import type { Viewport } from './types.js';
@@ -26,6 +27,7 @@ export interface PostBaselineState {
 	chrome?: ChromeReuse;
 	excluded: Awaited<ReturnType<typeof resolveProbeExclusions>>;
 	collections: CapturedComponent[];
+	steppedFlows: CapturedComponent[];
 	components: CapturedComponent[];
 	/** Component outcomes, kept as each finishes; one not reached yet is recorded as partial. */
 	exploredComponents: CapturedComponent[];
@@ -70,11 +72,16 @@ export interface PostBaselineContext {
 }
 
 export function createPostBaselineState(): PostBaselineState {
-	return { excluded: { diagnostics: [] }, collections: [], components: [], exploredComponents: [], galleryStates: [], selectableStates: [], chromeProbed: {}, chromeStates: [], dialogStates: [], popupTriggers: [], skip: SkipSet.of() };
+	return { excluded: { diagnostics: [] }, collections: [], steppedFlows: [], components: [], exploredComponents: [], galleryStates: [], selectableStates: [], chromeProbed: {}, chromeStates: [], dialogStates: [], popupTriggers: [], skip: SkipSet.of() };
 }
 
 const phoneOnlyChrome = ( c: PostBaselineContext ) => Boolean( c.isDesktop && c.reflowPhoneViewport && c.state.chrome?.phoneRoots?.length );
 const collectionSkip = ( s: PostBaselineState ) => s.collections.flatMap( component => component.collection?.controls ?? [] ).join( ',' ) || undefined;
+/** Flows this route's passes have recorded: a later pass does not walk them again. */
+const steppedFlowsOf = ( c: PostBaselineContext ) => [ ...c.state.steppedFlows, ...( c.entry.interactions?.components ?? [] ).filter( component => component.steppedFlow ) ];
+const steppedFlowSkip = ( c: PostBaselineContext ) => steppedFlowControls( steppedFlowsOf( c ) ).join( ',' ) || undefined;
+/** Routes already searched for flows: another viewport asks the same questions, so none searches again. */
+const searchedForFlows = new WeakSet<ManifestEntry>();
 const step = ( value: Omit<CaptureStep<PostBaselineContext>, 'onFailure'> ): CaptureStep<PostBaselineContext> => ( { onFailure: 'best-effort', ...value } );
 /** Hand the finished report to the route, with a loss for every popup it lacks. */
 function promoteInteractions( c: PostBaselineContext, report: InteractionStatesReport ): void {
@@ -90,7 +97,7 @@ export function retainPartialPostBaseline( c: PostBaselineContext ): void {
 		s.interactions = { schema: INTERACTION_STATES_SCHEMA, sourceUrl: c.url, viewport: { width: c.viewport.width, height: c.viewport.height }, capturedAt: new Date().toISOString(), states: [ ...( s.chrome?.states ?? [] ) ] };
 	}
 	if ( ! s.interactions.components ) {
-		s.interactions.components = popupComponents( s.interactions.states, s.components.length ? s.components : s.collections );
+		s.interactions.components = popupComponents( s.interactions.states, s.components.length ? s.components : [ ...s.collections, ...s.steppedFlows ] );
 		s.interactions.states = [ ...s.galleryStates, ...s.interactions.states ];
 	}
 	s.interactions.coverage = 'partial';
@@ -158,6 +165,19 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		}
 		c.state.collections = captured;
 	} } ),
+	step( { id: 'stepped-flows', bound: 'probe-budget', when: c => ! searchedForFlows.has( c.entry ) && ! steppedFlowsOf( c ).length, run: async c => {
+		searchedForFlows.add( c.entry );
+		const flows = await captureSteppedFlows( c.page, {
+			skip: SkipSet.of( c.state.excluded.skip, c.state.chrome?.skip ).with( collectionSkip( c.state ) ).selector(), record: diagnostic => c.diagnostics?.push( diagnostic ), resourceStore: c.resourceStore,
+			// Expiry would close the route's page and end every later step.
+			maxDriveMs: ( c.probeRemainingMs?.() ?? Number.POSITIVE_INFINITY ) * 0.95,
+		} );
+		c.state.steppedFlows = flows;
+		for ( const flow of flows ) {
+			( c.entry.blockLosses ??= [] ).push( { ...steppedFlowLoss( flow ), unit: 'block', profile: c.viewport.id } );
+			for ( const state of flow.states ) await c.resourceStore.captureDomDependencies( state.html, c.navigationUrl );
+		}
+	} } ),
 	step( { id: 'components', bound: 'probe-budget', guard: 'read-only', run: async c => {
 		// Stop early enough to capture what the states reference: running into
 		// the budget closes the page and ends every later step.
@@ -180,10 +200,10 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		// A disclosure's proven control, proven accordion or proven card is as owned as a declared trigger.
 		const controls = captured.map( component => component.control?.selector ?? ( component.accordion ? component.selector : component.transformToggle && component.transitions[ 0 ]?.trigger.selector ) ).flatMap( owned => owned ? [ owned, `${ owned } *` ] : [] );
 		if ( controls.length ) c.componentBaseline.skip = SkipSet.of( c.componentBaseline.skip, ...controls ).selector();
-		c.state.components = [ ...captured, ...c.state.collections ];
+		c.state.components = [ ...captured, ...c.state.collections, ...c.state.steppedFlows ];
 	}, partial: c => {
 		// Outcomes finished before the budget expired are kept.
-		c.state.components = [ ...c.state.exploredComponents, ...c.state.collections ];
+		c.state.components = [ ...c.state.exploredComponents, ...c.state.collections, ...c.state.steppedFlows ];
 	} } ),
 	step( { id: 'galleries', bound: 'probe-budget', guard: 'read-only', run: async c => {
 		c.state.galleryStates = await captureGalleries( c.page, c.state.components.filter( component => component.slideshow ).map( component => component.selector ) );
@@ -234,7 +254,7 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		const s = c.state;
 		if ( ! s.interactions ) return;
 		try {
-			s.selectableStates = await captureSelectableSetStates( c.page, { skip: SkipSet.of( s.excluded.skip, c.componentBaseline.skip ).with( collectionSkip( s ), s.chrome?.skip ).selector() } );
+			s.selectableStates = await captureSelectableSetStates( c.page, { skip: SkipSet.of( s.excluded.skip, c.componentBaseline.skip ).with( collectionSkip( s ), steppedFlowSkip( c ), s.chrome?.skip ).selector() } );
 			s.interactions.states.push( ...s.selectableStates );
 			for ( const loss of choiceGroupInteractionLosses( s.selectableStates ) ) ( c.entry.blockLosses ??= [] ).push( { ...loss, unit: 'block', profile: c.viewport.id } );
 		} catch ( error ) {
@@ -246,7 +266,7 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 	} } ),
 	step( { id: 'typed-search', when: c => ! c.state.selectableFailed, bound: 'probe-budget', guard: 'read-only', run: async c => {
 		await dismissOverlays( c.page );
-		c.state.interactions?.states.push( ...await captureTypedSearchStates( c.page, c.state.selectableStates, { skip: SkipSet.of( c.state.excluded.skip, collectionSkip( c.state ), c.state.chrome?.skip ).selector() } ) );
+		c.state.interactions?.states.push( ...await captureTypedSearchStates( c.page, c.state.selectableStates, { skip: SkipSet.of( c.state.excluded.skip, collectionSkip( c.state ), steppedFlowSkip( c ), c.state.chrome?.skip ).selector() } ) );
 	} } ),
 	step( { id: 'shared-chrome', bound: 'probe-budget', when: c => Boolean( c.state.chrome?.skip ), run: async c => {
 		await clearChromeMarks( c.page );
