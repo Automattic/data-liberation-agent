@@ -39,13 +39,8 @@ import { alignSourceMotion, applyPinnedPoses, MOTION_ALIGN_LIMIT_MS, MOTION_ALIG
 import { FIDELITY_REFERENCE_SCHEMA, REFERENCE_STAGE_SCHEMA } from '../diagnostics/schemas.js';
 import { isSecurityServiceRejection, rejectedNavigationReason } from '../screenshot/navigation-rejection.js';
 import type { DiagnosticCode } from '../diagnostics/codes.js';
+import { SOURCE_DEADLINES } from '../screenshot/settle-windows.js';
 
-/** Upper bound for a rendition swapped by scrolling or preparation to load before the baseline is measured. */
-const SWAPPED_IMAGES_TIMEOUT_MS = 4_000;
-/** Upper bound for in-flight source images to settle before the reference is frozen. */
-const MEDIA_READY_TIMEOUT_MS = 10_000;
-/** Upper bound for images whose successful response is still streaming its body. */
-const MEDIA_STREAM_TIMEOUT_MS = 60_000;
 /** Upper bound for the document's linked stylesheets to load before the reference is observed. */
 const STYLESHEET_READY_TIMEOUT_MS = 15_000;
 /** Readiness reason for a reference frozen while a linked stylesheet was unapplied. */
@@ -957,13 +952,13 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							// rendition. Settle that request before measuring the baseline;
 							// the strict check below still rejects failures/timeouts.
 							steps.enter( 'images' );
-							await timedWait( 'swapped-images', SWAPPED_IMAGES_TIMEOUT_MS, waitForImages( referencePage!, SWAPPED_IMAGES_TIMEOUT_MS ) );
+							await timedWait( 'swapped-images', SOURCE_DEADLINES.swappedMs, waitForImages( referencePage!, SOURCE_DEADLINES.swappedMs ) );
 							// Stability bounds its font wait tightly; a face still in
 							// flight for painted text gets longer before it is measured.
 							steps.enter( 'fonts' );
 							await timedWait( 'fonts', FONT_READY_TIMEOUT_MS, fontsFinishLoading( referencePage! ) );
 							steps.enter( 'measure' );
-							if ( await restoreFramedStills( referencePage!, capturedStills ) ) await waitForImages( referencePage!, SWAPPED_IMAGES_TIMEOUT_MS );
+							if ( await restoreFramedStills( referencePage!, capturedStills ) ) await waitForImages( referencePage!, SOURCE_DEADLINES.swappedMs );
 							// A consent banner can mount after the last dismissal.
 							await dismissOverlays( referencePage!, { kinds: COMPARED_OVERLAY_KINDS } );
 							await closeOpenedSurfaces();
@@ -1047,10 +1042,10 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						let unsettled = await unsettledImages();
 						// A lazy image mounted since the last wait has not been requested yet.
 						if ( unsettled.length ) {
-							await timedWait( 'swapped-images', SWAPPED_IMAGES_TIMEOUT_MS, waitForImages( referencePage, SWAPPED_IMAGES_TIMEOUT_MS ) );
+							await timedWait( 'swapped-images', SOURCE_DEADLINES.swappedMs, waitForImages( referencePage, SOURCE_DEADLINES.swappedMs ) );
 							unsettled = await unsettledImages();
 						}
-						while ( unsettled.length && Date.now() < mediaStart + ( streaming( unsettled ) ? MEDIA_STREAM_TIMEOUT_MS : MEDIA_READY_TIMEOUT_MS ) ) {
+						while ( unsettled.length && Date.now() < mediaStart + ( streaming( unsettled ) ? SOURCE_DEADLINES.streamMs : SOURCE_DEADLINES.readyMs ) ) {
 							await referencePage.waitForTimeout( 250 );
 							unsettled = await unsettledImages();
 						}

@@ -16,3 +16,15 @@ export const SETTLE_WINDOWS = {
 	switchPollMs: 500,
 	switchQuietMs: 4_000,
 };
+
+/** The longest capture waits for source content that never finishes. */
+export const SOURCE_DEADLINES = {
+	/** A rendition swapped by scrolling or preparation, before the baseline is measured. */
+	swappedMs: 4_000,
+	/** In-flight images, before the reference is frozen. */
+	readyMs: 10_000,
+	/** Images whose successful response is still streaming its body. */
+	streamMs: 60_000,
+	/** An embedded document that still shows its loading notice, once per document. */
+	embedMs: 15_000,
+};

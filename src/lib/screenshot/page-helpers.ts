@@ -29,6 +29,7 @@ import { orElse } from '../failure-class.js';
 import { sourceRequestHeld, sourceRequestHeldMs, sourceRequestReleasedAt } from '../browser-kit/source-traffic.js';
 import { watchClosedWorkerRequests } from './closed-worker-requests.js';
 import { HELD_REQUESTS_KEPT, type HeldRequest } from './phase-ledger.js';
+import { SOURCE_DEADLINES } from './settle-windows.js';
 
 /** Slack given to an in-page step beyond its own budget before Node gives up on it. */
 const EVALUATE_GRACE_MS = 5_000;
@@ -435,9 +436,6 @@ export async function waitForDeclaredLoadingState(page: Page, timeoutMs: number 
   }
 }
 
-/** How long an embedded document may show its loading notice, once per document. */
-const EMBEDDED_LOADING_TIMEOUT_MS = 15_000;
-
 /** In-page: whether this document shows a loading notice that is still worth waiting for. */
 const showsLoadingNotice = (expired: boolean | null): boolean => {
   const scope = window as Window & { __dlaLoadingWaited?: boolean };
@@ -469,7 +467,7 @@ export async function stalledEmbeds(page: Page): Promise<string[]> {
  * class on an element with text. A document whose notice never goes away is
  * waited for only once.
  */
-export async function waitForEmbeddedLoadingState(page: Page, timeoutMs: number = EMBEDDED_LOADING_TIMEOUT_MS): Promise<void> {
+export async function waitForEmbeddedLoadingState(page: Page, timeoutMs: number = SOURCE_DEADLINES.embedMs): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   const waited = await Promise.all(page.frames().filter((frame) => frame !== page.mainFrame()).map(async (frame) => {
     let wasLoading = false;

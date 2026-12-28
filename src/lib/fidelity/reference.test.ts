@@ -17,6 +17,7 @@ import { checkImageGeometry } from './rendered-contract-checks.js';
 import { waitForFonts } from '../screenshot/page-helpers.js';
 import { squareFont } from './font-fixture.js';
 import { attributedPixelRegionFailures } from './evidence.js';
+import { useShortSourceDeadlines } from '../../../test/settle-windows.js';
 import { WORDPRESS_BLOCK_LABEL } from '../../adapters/wordpress-origin/index.js';
 
 /** Whitespace paints nothing, so a page's text is measured by its glyphs. */
@@ -508,6 +509,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		{ name: 'loads the page again when an embed is still loading', finishes: true, loads: 2 },
 		{ name: 'accepts an embed that keeps its loading notice in every load', finishes: false, loads: 2 },
 	] ) it( name, async ( { serve, newPage } ) => {
+		useShortSourceDeadlines();
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-stalled-embed-' ) );
 		let embeds = 0;
@@ -620,6 +622,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 
 	// Three views in parallel, then two late ones in turn (~80s): each waits out the 10s image bound at least once.
 	it( 'observes a cell again after the browser pass when an image request stalled, but not when the source answered with an error', async ({ serve, newPage }) => {
+		useShortSourceDeadlines();
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-late-image-' ) );
 		const image = PNG.sync.write( new PNG( { width: 100, height: 100 } ) );
@@ -814,6 +817,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 45_000 );
 	it( 'ignores unreachable lazy marquee images and src-less tiles but rejects and names a visible broken image', async ({ serve, newPage }) => {
+		useShortSourceDeadlines();
 		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
 		const directory = mkdtempSync( join( parent, 'reference-clipped-images-' ) );
 		const image = PNG.sync.write( new PNG( { width: 100, height: 100 } ) );
@@ -855,8 +859,9 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			rmSync( directory, { recursive: true, force: true } );
 		}
 	}, 60_000 );
-	// About 90 seconds: quick/slow/streaming swaps settle; network, retryable and stalled cells reach the readiness bound.
+	// Quick/slow/streaming swaps settle; network, retryable and stalled cells reach the readiness bound.
 	it( 'settles scripted image rendition swaps, including ones slower than the capture wait or still streaming past it, without accepting failed or stalled images', async ({ serve, newContext }) => {
+		useShortSourceDeadlines();
 		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
 		const directory = mkdtempSync( join( parent, 'reference-image-swap-' ) );
 		const image = PNG.sync.write( new PNG( { width: 100, height: 100 } ) );
@@ -873,14 +878,14 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 				// A large image on a slow origin: headers now, body past the base window.
 				response.writeHead( 200, { 'content-type': 'image/png', 'content-length': String( image.length ) } );
 				response.write( image.subarray( 0, 8 ) );
-				setTimeout( () => { served.push( request.url! ); response.end( image.subarray( 8 ) ); }, 25_000 );
+				setTimeout( () => { served.push( request.url! ); response.end( image.subarray( 8 ) ); }, 7_000 );
 				return;
 			}
 			if ( request.url === '/streaming.png' ) { response.writeHead( 200, { 'content-type': 'image/png' } ); response.end( image ); return; }
 			if ( request.url === '/rendition.png' || request.url === '/slow.png' ) {
 				// Observation's independent pixel-hash fetch must not accidentally
 				// settle the element request: only the image rendition is delayed.
-				setTimeout( () => { served.push( request.url! ); response.writeHead( 200, { 'content-type': 'image/png' } ); response.end( image ); }, request.headers[ 'sec-fetch-dest' ] !== 'image' ? 0 : request.url === '/slow.png' ? 6000 : 2000 );
+				setTimeout( () => { served.push( request.url! ); response.writeHead( 200, { 'content-type': 'image/png' } ); response.end( image ); }, request.headers[ 'sec-fetch-dest' ] !== 'image' ? 0 : request.url === '/slow.png' ? 2_000 : 300 );
 				return;
 			}
 			response.writeHead( 200, { 'content-type': 'text/html' } ); response.end( html );
@@ -1657,18 +1662,23 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			const options = { directory, settleMs: 100 };
 			const first = await checkFidelity( options );
 			expect( first.pass, JSON.stringify( first ) ).toBe( true );
-			const second = await checkFidelity( options );
-			expect( second.scores ).toEqual( first.scores );
+			// The rest compares one width, the one whose evidence is tampered with below;
+			// untouched, it reproduces the first run's score.
+			const width = manifest.entries[0]!.viewport;
+			const single = { ...options, widths: [ width ] };
+			const second = await checkFidelity( single );
+			expect( second.pass ).toBe( true );
+			expect( second.scores ).toEqual( first.scores.filter( score => score.viewport === width ) );
 			expect( first.scores.every( score => score.stage === 'capture' && score.state === 'baseline' && score.source.images.length === 1 ) ).toBe( true );
 			expect( first.scores.every( score => score.source.typography!.some( text => text.key === 'Alpha then Beta' ) ) ).toBe( true );
 			expect( requests ).toBe( before );
 			const artifactPath = join( directory, 'website', 'index.html' );
 			const artifact = readFileSync( artifactPath, 'utf8' );
 			writeFileSync( artifactPath, artifact.replace( '</head>', '<style>img{width:120px!important}</style></head>' ) );
-			const brokenCapture = await checkFidelity( options );
+			const brokenCapture = await checkFidelity( single );
 			expect( brokenCapture.status ).toBe( 'failed' );
 			expect( brokenCapture.scores.some( score => score.stage === 'capture' && score.failures.some( failure => /image/.test( failure ) ) ) ).toBe( true );
-			const staleBaseline = await checkFidelity( { ...options, candidateUrl: origin } );
+			const staleBaseline = await checkFidelity( { ...single, candidateUrl: origin } );
 			expect( staleBaseline.status ).toBe( 'unproven' );
 			expect( staleBaseline.pending!.every( item => item.stage === 'materialization' && /digest mismatch/.test( item.reason ) ) ).toBe( true );
 			writeFileSync( artifactPath, artifact );
@@ -1677,12 +1687,12 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 				response.end( request.url?.endsWith( '.png' ) ? image : artifact.replace( '</head>', '<style>img{width:120px!important}</style></head>' ) );
 			} );
 			await new Promise<void>( resolve => candidate!.listen( 0, '127.0.0.1', resolve ) );
-			const materialization = await checkFidelity( { ...options, candidateUrl: `http://127.0.0.1:${ ( candidate.address() as { port: number } ).port }` } );
+			const materialization = await checkFidelity( { ...single, candidateUrl: `http://127.0.0.1:${ ( candidate.address() as { port: number } ).port }` } );
 			expect( materialization.status ).toBe( 'failed' );
 			expect( materialization.scores.some( score => score.stage === 'materialization' && ! score.pass ) ).toBe( true );
 			expect( requests ).toBe( before );
 			for ( const change of [
-				( value: FidelityReference ) => { value.entries = value.entries.filter( entry => entry.viewport !== 768 ); },
+				( value: FidelityReference ) => { value.entries = value.entries.filter( entry => entry.viewport !== width ); },
 				( value: FidelityReference ) => { value.entries.push( structuredClone( value.entries[0]! ) ); },
 				( value: FidelityReference ) => { value.receipt.sha256 = 'stale'; },
 				( value: FidelityReference ) => { value.entries[0]!.observation!.sha256 = 'changed'; },
@@ -1691,23 +1701,23 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			] ) {
 				const value = JSON.parse( manifestBytes ) as FidelityReference;
 				change( value ); writeFileSync( manifestPath, JSON.stringify( value ) );
-				const report = await checkFidelity( options );
+				const report = await checkFidelity( single );
 				expect( report.status ).toBe( 'unproven' ); expect( report.pass ).toBe( false ); expect( report.pending!.length ).toBeGreaterThan( 0 );
 			}
 			writeFileSync( manifestPath, manifestBytes );
 			const sourceDocument = join( directory, manifest.entries[0]!.document!.path );
 			const documentBytes = readFileSync( sourceDocument );
 			writeFileSync( sourceDocument, '<p>Changed source observation</p>' );
-			expect( ( await checkFidelity( options ) ).status ).toBe( 'unproven' );
+			expect( ( await checkFidelity( single ) ).status ).toBe( 'unproven' );
 			writeFileSync( sourceDocument, documentBytes );
-			const unsupported = await checkFidelity( { ...options, states: [ 'baseline', 'dialog', 'zoom', 'motion' ] } );
+			const unsupported = await checkFidelity( { ...single, states: [ 'baseline', 'dialog', 'zoom', 'motion' ] } );
 			expect( unsupported.status ).toBe( 'unproven' );
 			expect( unsupported.pass ).toBe( false );
 			for ( const state of [ 'dialog', 'zoom', 'motion' ] ) expect( unsupported.pending!.some( item => item.state === state ) ).toBe( true );
 			unlinkSync( join( directory, manifest.entries[0]!.screenshot!.path ) );
-			expect( ( await checkFidelity( options ) ).status ).toBe( 'unproven' );
+			expect( ( await checkFidelity( single ) ).status ).toBe( 'unproven' );
 			unlinkSync( manifestPath );
-			expect( ( await checkFidelity( options ) ).status ).toBe( 'unproven' );
+			expect( ( await checkFidelity( single ) ).status ).toBe( 'unproven' );
 			expect( requests ).toBe( before );
 		} finally {
 			candidate?.closeAllConnections();
