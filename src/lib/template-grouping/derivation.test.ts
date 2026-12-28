@@ -1,5 +1,5 @@
 import { RouteSpellings } from '../url/route-scope.js';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { connectBrowser, createSourceContext } from '../browser-kit/index.js';
@@ -8,6 +8,7 @@ import { defaultAdapter } from '../../adapters/default/index.js';
 import { selectRoutes } from '../capture/route-plan.js';
 import { deriveTemplateRoutes } from '../capture/template-derivation.js';
 import { deriveTemplateClusterMembers } from './derivation.js';
+import { exportWebsiteCapture } from '../capture-export.js';
 import * as fetching from '../media-fetch/safe-fetch.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
 import { normalizedUrl } from '../url/route-key.js';
@@ -176,7 +177,50 @@ describe( 'failed template cluster HTTP fallback', () => {
 			expect( result.summary ).toMatchObject( { derived: 1, escalated: 0 } );
 			const member = JSON.parse( readFileSync( join( outputDir, 'screenshots/manifest.json' ), 'utf8' ) ).entries[ urls[ 2 ]! ];
 			const shipped = Object.fromEntries( Object.entries( member.profiles as Record< string, { html: string } > ).map( ( [ key, { html } ] ) => [ key, readFileSync( join( outputDir, html ), 'utf8' ) ] ) );
+			expect( member.documents ).toEqual( Object.fromEntries( Object.keys( layouts ).map( key => [ key, { url: urls[ 2 ], baseUrl: urls[ 2 ] } ] ) ) );
 			expect( shipped ).toEqual( { desktop: page( urls[ 2 ]!, layouts.desktop ), mobile: page( urls[ 2 ]!, layouts.mobile ), middle: page( urls[ 2 ]!, layouts.middle ) } );
+		} finally {
+			fetch.mockRestore();
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	} );
+
+	// Export resolves a document's references against its recorded base. A member
+	// without one kept `//cdn` relative, so its copy of a shared style stayed inline.
+	it( 'shares a protocol-relative style between captured and derived routes', async () => {
+		const parent = join( process.cwd(), '.tmp-test' );
+		mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'cluster-shared-style-' ) );
+		mkdirSync( join( outputDir, 'screenshots' ) );
+		const urls = [ 'representative', 'verification', 'member' ].map( slug => `https://fixture.example/${ slug }/` );
+		const page = ( url: string ) => `<html><head><title>Fixture</title><style id="chrome">nav{background:url('//cdn.example/bar.png')}</style></head><body><nav>Menu</nav><article id="post"><h1>${ new URL( url ).pathname }</h1><p>Complete post content.</p></article></body></html>`;
+		const entries = Object.fromEntries( urls.slice( 0, 2 ).map( ( url, i ) => {
+			writeFileSync( join( outputDir, `screenshots/${ i }.html` ), page( url ) );
+			return [ url, { slug: `post-${ i }`, html: `screenshots/${ i }.html`, capturedAt: new Date().toISOString(), documents: { desktop: { url, baseUrl: url } } } ];
+		} ) );
+		writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+		const fetch = vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async url => ( String( url ).startsWith( 'https://fixture.example/' )
+			? { body: Buffer.from( page( String( url ) ) ), status: 200, finalUrl: String( url ), headers: new Headers( { 'content-type': 'text/html' } ) }
+			: { body: Buffer.from( '' ), status: 404, finalUrl: String( url ), headers: new Headers() } ) );
+		try {
+			await deriveTemplateClusterMembers( {
+				sourceUrl: urls[ 0 ]!, outputDir, frontierUrls: [], governors: new SourceRequestGovernors(),
+				report: {
+					schema: TEMPLATE_GROUPS_SCHEMA, sourceUrl: urls[ 0 ]!, fingerprint: { version: 1, maxSkeletonDepth: 8 },
+					limits: { ...TEMPLATE_GROUPING_LIMITS }, throttle: { events: 0 }, unfingerprinted: [],
+					coverage: { routes: 3, fingerprinted: 3, unfingerprinted: 0, groups: 1, singletons: 0 },
+					groups: [ { id: 't1', ...templateFingerprint( page( urls[ 0 ]! ), urls[ 0 ]! ), representative: urls[ 0 ]!, size: 3, members: urls } ],
+				},
+			} );
+			exportWebsiteCapture( { outputDir, sourceUrl: urls[ 0 ]!, platform: 'fake', summary: {}, failures: [] } );
+			const sheets = [ 'representative', 'verification', 'member' ].map( slug => {
+				const file = [ `website/${ slug }/index.html`, 'website/index.html' ].map( path => join( outputDir, path ) ).find( path => existsSync( path ) )!;
+				const html = readFileSync( file, 'utf8' );
+				expect( html ).not.toContain( '<style id="chrome"' );
+				return /assets\/css\/capture-\w+\.css/.exec( html )?.[ 0 ];
+			} );
+			expect( sheets[ 2 ] ).toBeDefined();
+			expect( new Set( sheets ).size ).toBe( 1 );
 		} finally {
 			fetch.mockRestore();
 			rmSync( outputDir, { recursive: true, force: true } );
