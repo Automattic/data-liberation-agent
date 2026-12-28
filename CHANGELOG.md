@@ -15,6 +15,12 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.61.15] - 2026-12-28
+
+### Changed
+- Leave no entrance marks on content whose menu was closed
+- Read consent banners whose text wrapper is display: contents
+
 ## [0.61.14] - 2026-12-28
 
 ### Fixed
