@@ -66,6 +66,38 @@ it('keeps fixed panel widths per breakpoint but merges a panel that follows the 
   }
 });
 
+// On phones the text column gives up its own box (`display: contents`) so its
+// title and body join the banner's grid.
+it.skipIf(process.env.SKIP_BROWSER_TESTS)('reads the layout whose text wrapper is display: contents', async ({ newPage }) => {
+  const page = await newPage({ viewport: { width: 1440, height: 900 } });
+  await page.setContent(`<style>
+    #cookie-banner{position:fixed;left:12px;right:12px;bottom:12px;padding:20px;background:#fff;border-radius:14px}
+    .inner{display:flex;align-items:center;gap:14px}.copy{flex:1}
+    p{margin:0}button{height:40px}
+    @media(max-width:600px){.inner{display:grid;grid-template-columns:1fr}.copy{display:contents}}
+  </style><main><h1>Page title</h1><p>${'Page copy. '.repeat(40)}</p></main>
+  <div id="cookie-banner" role="dialog" aria-label="Cookie consent"><div class="inner">
+    <div class="copy"><p>We value your privacy</p><p>We use cookies to improve your experience and measure traffic.</p></div>
+    <div><button onclick="this.closest('#cookie-banner').remove()">Reject</button><button onclick="this.closest('#cookie-banner').remove()">Accept</button></div>
+  </div></div>`);
+  const [dismissed] = await dismissOverlays(page, { consentViewports: [{ width: 1440, height: 900 }, { width: 768, height: 900 }, { width: 390, height: 844 }] });
+  expect(dismissed?.consentBanner?.position).toBe('bottom');
+  expect(dismissed?.consentBanner?.presentation?.layout).toMatchObject([
+    { max_width: 600, direction: 'column', inline_offset: 12 },
+    { min_width: 601, direction: 'row', inline_offset: 12 },
+  ]);
+});
+
+it.skipIf(process.env.SKIP_BROWSER_TESTS)('reads a bottom banner taller than the viewport as a bottom banner', async ({ newPage }) => {
+  const page = await newPage({ viewport: { width: 1440, height: 900 } });
+  await page.setContent(`<main><h1>Page title</h1><p>${'Page copy. '.repeat(40)}</p></main>
+  <div id="cookie-banner" role="dialog" aria-label="Cookie consent" style="position:fixed;left:12px;right:12px;bottom:12px;height:1100px;background:#fff">
+    <p>We use cookies to improve your experience and measure traffic.</p><button onclick="this.parentNode.remove()">Accept</button>
+  </div>`);
+  const [dismissed] = await dismissOverlays(page);
+  expect(dismissed?.consentBanner).toMatchObject({ position: 'bottom', presentation: { edge_offset: '12px' } });
+});
+
 // A consent platform (Usercentrics) renders its banner in the shadow tree of
 // an empty host placed after the page content: nothing is parked off-screen.
 it.skipIf(process.env.SKIP_BROWSER_TESTS)('reads a shadow-hosted banner without waiting for an entrance', async ({ newPage }) => {

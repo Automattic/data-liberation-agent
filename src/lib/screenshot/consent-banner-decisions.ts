@@ -115,6 +115,8 @@ export function chooseConsentProse( elements: readonly ConsentElementFacts[], co
 		? elements[ heading ]!.innerText.replace( /\s+/g, ' ' ).trim() : undefined;
 	const remove = indexes.filter( index => {
 		const element = elements[ index ]!;
+		// A `display: contents` wrapper draws no box of its own; its children are judged one by one.
+		if ( element.display === 'contents' && ! element.control && ! element.nonProse ) return false;
 		if ( ! shown( index ) || index === controls.accept || index === controls.reject || ( title && index === heading ) || element.nonProse ) return true;
 		if ( element.button ) return ! element.display.startsWith( 'inline' ) || ! proseCandidates.some( parent => consentContains( elements, parent, index ) );
 		return element.anchor && ! element.display.startsWith( 'inline' );
@@ -204,7 +206,10 @@ export function consentBannerFromFacts( input: ConsentBannerInput ): ConsentBann
 	// A panel resting wholly in view is measured; a partly hidden one keeps
 	// its computed inset, since a pending transform still displaces it.
 	const settled = bounds.top >= -1 && bounds.bottom <= innerHeight + 1;
-	const position = bounds.top <= innerHeight * .1 ? 'top' as const : bounds.bottom >= innerHeight * .9 ? 'bottom' as const : 'center' as const;
+	const reachesBottom = bounds.bottom >= innerHeight * .9;
+	// A panel taller than the viewport reaches both edges; the edge it overflows is not the one it is anchored to.
+	const overflowsTop = reachesBottom && style.position === 'fixed' && parseFloat( style.top! ) < -1 && parseFloat( style.bottom! ) >= -1;
+	const position = bounds.top <= innerHeight * .1 && ! overflowsTop ? 'top' as const : reachesBottom ? 'bottom' as const : 'center' as const;
 	// Computed insets ignore slide-in transforms; geometry is only a fallback for auto.
 	const buttonStyle = button.style;
 	const buttonPresentation = cssValues( {
