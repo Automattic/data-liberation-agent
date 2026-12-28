@@ -208,6 +208,8 @@ export interface CapturedResourceManifest {
 	failures: CapturedResourceFailure[];
 	/** Renditions deliberately represented by another URL, not failed downloads. */
 	omissions?: Array< { url: string; representative: string; reason: 'redundant-srcset-rendition' } >;
+	/** Files the browser drew in a responsive image slot at the widths a copy is compared at. */
+	selected?: string[];
 }
 
 export interface CapturedResourceReplay {
@@ -784,6 +786,8 @@ export class CapturedResourceStore {
 						new Promise<void>( resolve => setTimeout( resolve, 2000 ) ),
 					] ) );
 				}
+				const drawn = await probe.locator( 'img' ).evaluateAll( images => images.map( image => ( image as HTMLImageElement ).currentSrc ) );
+				this.manifest.selected = [ ...new Set( [ ...this.manifest.selected ?? [], ...drawn.filter( url => /^https?:/i.test( url ) ) ] ) ].sort();
 				await this.settle( probe );
 			} finally { await context.close(); }
 		} ) );
