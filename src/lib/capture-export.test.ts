@@ -1620,13 +1620,13 @@ describe( 'exportWebsiteCapture', () => {
 		capture.file( join( 'html-mobile', 'homepage.html' ), `<html>${ head }<body${ dual ? ' class="compact"' : '' }>${ mobileBody }</body></html>` );
 		const sourceUrl = 'https://gallery.test/';
 		const crop = ( width: number ) => `${ sourceUrl }crop.png?w=${ width }`;
-		const pngs = new Map( [ 240, 320, 350, 390, 1440 ].map( width => [ width, PNG.sync.write( new PNG( { width, height: 2 } ) ) ] ) );
+		const pngs = new Map( [ 240, 320, 350, 390, 700, 1440 ].map( width => [ width, PNG.sync.write( new PNG( { width, height: 2 } ) ) ] ) );
 		const samples = ( pairs: number[][] ) => pairs.map( ( [ viewport, width ] ) => ( {
 			viewport, images: [], pictures: [ { ancestorId: 'gallery', position: 0, alt: 'Crop', currentSrc: crop( width ) } ],
 		} ) );
 		const pictureEntry = dual ? {
 			profiles: { desktop: { viewport: { width: 1440, height: 900 } }, mobile: { viewport: { width: 390, height: 844 } } },
-			imageRenditions: { desktop: samples( [ [ 320, 320 ], [ 768, 320 ] ] ), mobile: samples( [ [ 320, 240 ], [ 350, 350 ] ] ) },
+			imageRenditions: { desktop: samples( [ [ 320, 320 ], [ 768, 320 ] ] ), mobile: samples( [ [ 320, 240 ], [ 350, 350 ], [ 768, 700 ] ] ) },
 		} : {};
 		if ( dual ) for ( const [ width, png ] of pngs ) capture.resource( crop( width ), png, 'image/png' );
 		capture.manifest( { version: 1, entries: { [ sourceUrl ]: { slug: 'homepage', html: 'html/homepage.html', ...pictureEntry } } } );
@@ -1643,9 +1643,11 @@ describe( 'exportWebsiteCapture', () => {
 			const mobile = $( '#gallery--data-blocks-engine-capture-mobile picture' );
 			expect( desktop ).toHaveLength( 1 );
 			expect( mobile ).toHaveLength( 1 );
-			for ( const [ picture, expected ] of [ [ desktop, [ [ 768, 320 ] ] ], [ mobile, [ [ 320, 240 ], [ 350, 350 ] ] ] ] as const ) {
+			for ( const [ picture, expected ] of [ [ desktop, [ [ 768, 320 ] ] ], [ mobile, [ [ 320, 240 ], [ 350, 350 ], [ 390, 390 ] ] ] ] as const ) {
 				expect( picture.find( 'img' ).attr( CURRENT_SOURCE_ATTRIBUTE ) ).toBeUndefined();
 				const sources = picture.find( 'source[media]' );
+				const widest = picture.find( 'source:not([media])' ).first().attr( 'srcset' )!;
+				expect( readFileSync( join( website, decodeURIComponent( widest ) ) ) ).toEqual( pngs.get( picture === desktop ? 1440 : 700 ) );
 				expect( sources ).toHaveLength( expected.length );
 				for ( const [ i, [ viewport, width ] ] of expected.entries() ) {
 					const source = sources.eq( i );

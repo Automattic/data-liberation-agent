@@ -154,23 +154,22 @@ export function retainObservedPictureRenditions(
 			const byWidth = new Map< number, PictureRenditionFact >();
 			for ( const { viewport, matches } of samples ) {
 				const fact = matches.get( key );
-				if ( ! fact || ! Number.isSafeInteger( viewport ) || viewport < 1 || viewport >= captureWidth ) continue;
+				if ( ! fact || ! Number.isSafeInteger( viewport ) || viewport < 1 || viewport === captureWidth ) continue;
 				const rendition = resolve( fact.currentSrc );
 				const previous = byWidth.get( viewport );
 				if ( previous && previous.currentSrc !== rendition ) return;
 				if ( rendition && isCapturedImage( rendition ) && mediaFamily( rendition ) === family ) byWidth.set( viewport, { ...fact, currentSrc: rendition } );
 			}
-			const narrower = [ ...byWidth ].sort( ( a, b ) => a[ 0 ] - b[ 0 ] );
-			if ( narrower.every( ( [ , fact ] ) => fact.currentSrc === fallback ) ) return;
+			if ( [ ...byWidth.values() ].every( fact => fact.currentSrc === fallback ) ) return;
 			// Constant selection inputs already let the browser choose by media, sizes and DPR.
-			if ( captured?.selection && narrower.every( ( [ , fact ] ) => fact.selection === captured.selection ) ) return;
-			while ( narrower.at( -1 )?.[ 1 ].currentSrc === fallback ) narrower.pop();
-			const sources = narrower.flatMap( ( [ width, fact ], i ) => fact.currentSrc === narrower[ i + 1 ]?.[ 1 ].currentSrc ? [] : [
-				$( '<source>' ).attr( { media: `(max-width: ${ width }px)`, srcset: fact.currentSrc } ),
-			] );
-			// The next wider interval must keep the captured file even if the
-			// snapshot's own sources have media conditions or density candidates.
-			picture.prepend( ...sources, $( '<source>' ).attr( 'srcset', fallback ) );
+			if ( captured?.selection && [ ...byWidth.values() ].every( fact => fact.selection === captured.selection ) ) return;
+			// Each file holds up to the widest width that loaded it, and the last one beyond.
+			const files = [ ...byWidth ].map( ( [ width, fact ] ) => [ width, fact.currentSrc ] as const ).concat( [ [ captureWidth, fallback ] ] ).sort( ( a, b ) => a[ 0 ] - b[ 0 ] );
+			const sources = files.filter( ( [ , file ], i ) => file !== files[ i + 1 ]?.[ 1 ] ).map( ( [ width, file ], i, steps ) =>
+				$( '<source>' ).attr( { ...( i < steps.length - 1 ? { media: `(max-width: ${ width }px)` } : {} ), srcset: file } ) );
+			// These come first, so the snapshot's own media conditions and density
+			// candidates cannot select another file.
+			picture.prepend( ...sources );
 			// Consumers otherwise pin the image to the recorded file instead of replaying its sources.
 			image.removeAttr( CURRENT_SOURCE_ATTRIBUTE );
 			changed = true;
