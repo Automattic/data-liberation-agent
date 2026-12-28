@@ -230,6 +230,11 @@ export async function sampleLoadRootClasses( ladder: RootClassSample[], open: ( 
 	const resized = ladder.find( sample => sample.width === TABLET_WIDTH );
 	const wide = ladder[ 0 ];
 	if ( ! resized || ! wide || wide.width <= resized.width ) return [];
+	// Only a class a stylesheet names is carried; without one the page never saw,
+	// a fresh load has nothing to find.
+	const seen = new Set( ladder.flatMap( observation => [ ...observation.html, ...observation.body ] ) );
+	const sheets = styles();
+	if ( ! sheets.some( css => [ ...css.matchAll( /\.(-?[_a-z][\w-]*)/gi ) ].some( ( [ , name ] ) => ! seen.has( name ) ) ) ) return [];
 	let switches: number[] = [];
 	const sample = async ( width: number, first = false ) => {
 		try {
@@ -247,7 +252,6 @@ export async function sampleLoadRootClasses( ladder: RootClassSample[], open: ( 
 		.filter( name => ladder.every( observation => ! observation[ root ].includes( name ) ) )
 		.map( name => ( { root, class: name, minWidth: tablet.width, maxWidth: tablet.width, evidence: [ tablet ] } ) ) );
 	if ( ! candidates.length ) return [];
-	const sheets = styles();
 	const named = candidates.filter( contract => sheets.some( css => css.includes( contract.class ) && projectContractCss( css, [ contract ], true ) ) );
 	if ( ! named.length ) return [];
 	const repeated = await sample( tablet.width );
