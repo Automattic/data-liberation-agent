@@ -204,11 +204,15 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 				// probing a page it cannot restore.
 				if ( ! await closeOpenedSurfaces( page, candidate.selector ) ) break;
 				if ( await closeOpenedDrawer( page, candidate.selector ) ) continue;
-				if ( after.origin !== original.origin || ! views || candidate.inMain || candidate.href ) continue;
+				if ( after.origin !== original.origin || candidate.href ) continue;
+				if ( ! views || candidate.inMain ) {
+					await closeOpenedMenu( page, candidate.selector );
+					continue;
+				}
 				await settleDocument( page, 'in-place-view', { quietMs: 200, timeoutMs: 1_000 } ).catch( orElse( undefined ) );
 				const view = await views.observe( candidate.label, candidate.selector );
 				if ( view ) observed( candidate, view );
-				else unmoved.push( candidate );
+				else if ( ! await closeOpenedMenu( page, candidate.selector ) ) unmoved.push( candidate );
 				continue;
 			}
 			observed( candidate, after.href );
@@ -267,12 +271,14 @@ async function clickRouteControl( page: Page, selector: string, anchor: true | u
 
 const OPENED_SURFACE_SELECTOR = 'dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
 
-/** Remember which semantic dialog surfaces are visible, and which drawers rest off screen, before a route-probe click. */
+/** Remember which elements and semantic dialog surfaces are visible, and which drawers rest off screen, before a route-probe click. */
 async function markRestingSurfaces( page: Page ): Promise< void > {
 	await page.evaluate( ( { surfaceSelector, mainSelector } ) => {
 		const resting = new WeakSet< Element >( Array.from( document.querySelectorAll( surfaceSelector ) )
 			.filter( element => window.__dlaPage.visible( element, { opacity: 'own' } ) ) );
 		( globalThis as typeof globalThis & { __dlaRouteProbeResting?: WeakSet< Element > } ).__dlaRouteProbeResting = resting;
+		( globalThis as typeof globalThis & { __dlaRouteProbeVisible?: WeakSet< Element > } ).__dlaRouteProbeVisible =
+			new WeakSet( Array.from( document.body.querySelectorAll( '*' ) ).filter( element => window.__dlaPage.visible( element ) ) );
 		const drawers = new Map< Element, string >();
 		for ( const element of Array.from( document.body.querySelectorAll( '*' ) ) ) {
 			const style = getComputedStyle( element );
@@ -322,6 +328,38 @@ async function closeOpenedDrawer( page: Page, triggerSelector: string ): Promise
 			for ( const element of document.querySelectorAll( '[data-lib-route-probe-drawer]' ) ) element.removeAttribute( 'data-lib-route-probe-drawer' );
 			delete ( globalThis as typeof globalThis & { __dlaRouteProbeDrawers?: Map< Element, string > } ).__dlaRouteProbeDrawers;
 		} ).catch( orElse( undefined ) );
+	}
+}
+
+/**
+ * Close a menu a route-probe click showed in the page flow; true when it closed.
+ * A phone menu is often a plain element mounted beside its button, with no
+ * dialog semantics and no resting position. Left open, the popup probe's own
+ * click closes it, so the menu is never recorded.
+ */
+async function closeOpenedMenu( page: Page, triggerSelector: string ): Promise< boolean > {
+	const opened = await page.evaluate( ( { triggerSelector, mainSelector } ) => {
+		const resting = ( globalThis as typeof globalThis & { __dlaRouteProbeVisible?: WeakSet< Element > } ).__dlaRouteProbeVisible;
+		const trigger = document.querySelector( triggerSelector );
+		const chrome = trigger?.closest( 'header,[role="banner"]' ) ?? trigger?.closest( 'nav,[role="navigation"]' )?.parentElement;
+		if ( ! resting || ! trigger || ! chrome ) return false;
+		const menu = Array.from( chrome.querySelectorAll( '*' ) ).find( element =>
+			! resting.has( element ) && element.parentElement !== null && resting.has( element.parentElement ) &&
+			! element.contains( trigger ) && ! trigger.contains( element ) && ! element.closest( mainSelector ) &&
+			element.querySelector( 'a[href],button' ) !== null && window.__dlaPage.visible( element ) );
+		menu?.setAttribute( 'data-lib-route-probe-menu', '' );
+		return menu !== undefined;
+	}, { triggerSelector, mainSelector: MAIN_REGION_SELECTOR } ).catch( orElse( false ) );
+	if ( ! opened ) return false;
+	const menu = '[data-lib-route-probe-menu]';
+	try {
+		await page.locator( triggerSelector ).click( { timeout: 1_000 } );
+		await page.locator( menu ).waitFor( { state: 'hidden', timeout: DIALOG_WAIT_MS } );
+		return true;
+	} catch {
+		return false;
+	} finally {
+		await page.evaluate( menu => document.querySelector( menu )?.removeAttribute( 'data-lib-route-probe-menu' ), menu ).catch( orElse( undefined ) );
 	}
 }
 

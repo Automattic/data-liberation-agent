@@ -116,6 +116,33 @@ it.skipIf( skipBrowserTests )( 'records where script placed a menu against its b
 	expect( wired.match( /data-blocks-engine-capture-dialog-anchor="[^"]*"/g ) ).toEqual( [ 'data-blocks-engine-capture-dialog-anchor="{&quot;x&quot;:-205,&quot;y&quot;:29}"' ] );
 }, 30_000 );
 
+// The header button is also a route candidate, and a framework mounts the menu
+// and swaps the icon component on each press, so nothing rests in the page.
+it.skipIf( skipBrowserTests )( 'captures and replays an in-flow menu whose button was first probed as a route control', async ({ newPage }) => {
+	const page = await newPage( { viewport: { width: 390, height: 844 } } );
+	await page.setContent( `<!doctype html><style>body{margin:0}button{width:48px;height:48px}</style>
+		<div><header><nav><button aria-label="Toggle menu"><svg class="menu" width="24" height="24"><path d="M4 6h16"/></svg></button></nav></header><main>Body</main></div>
+		<script>const header=document.querySelector('header'),button=document.querySelector('button');let menu;
+		button.onclick=()=>{const open=!menu;header.classList.toggle('solid',open);
+		button.innerHTML='<svg class="'+(open?'x':'menu')+'" width="24" height="24"><path d="'+(open?'M18 6 6 18':'M4 6h16')+'"/></svg>';
+		if(open){menu=document.createElement('div');menu.innerHTML='<a href="/about" style="display:block;height:80px">About</a>';header.append(menu);}else{menu.remove();menu=undefined;}};</script>` );
+	const report = await captureTriggeredDialogs( page, page.url() );
+	expect( await page.locator( 'header a' ).count() ).toBe( 0 );
+	const state = report.states.find( item => item.trigger.label === 'Toggle menu' );
+	expect( state ).toMatchObject( { status: 'captured', dialog: { role: 'menu', ancestorState: { status: 'verified' } } } );
+
+	const baseline = ( await page.content() ).replace( /<script>[\s\S]*?<\/script>/g, '' );
+	await page.setContent( wireCapturedDialogs( baseline, report.states ) );
+	const button = page.locator( 'button[aria-label*="menu"]' ).first();
+	const shown = async () => [ await page.locator( 'header' ).getAttribute( 'class' ), await page.getByRole( 'link', { name: 'About' } ).isVisible() ];
+	const closed = await shown();
+	expect( closed[ 1 ] ).toBe( false );
+	await button.click();
+	expect( await shown() ).toEqual( [ 'solid', true ] );
+	await button.click();
+	expect( await shown() ).toEqual( closed );
+} );
+
 // The header button is also a route candidate, and the open drawer covers it.
 it.skipIf( skipBrowserTests )( 'captures an off-canvas menu whose opener was first probed as a route control', async ({ newPage }) => {
 	const page = await newPage( { viewport: { width: 390, height: 844 } } );
