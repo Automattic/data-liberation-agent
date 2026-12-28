@@ -429,7 +429,8 @@ export async function serializeDocument( probe: SerializeDocumentProbe, options:
 	// Entrance poses are read in the serializing task, under the motion hold:
 	// read any earlier, an autoplaying slide can rotate out of the pose it
 	// is stamped with before the document is serialized.
-	( window as typeof window & { __dlaEntrances?: { stamp(): void } } ).__dlaEntrances?.stamp();
+	const entrances = ( window as typeof window & { __dlaEntrances?: { stamp(): void; withoutCutShortMarks?(): () => void } } ).__dlaEntrances;
+	entrances?.stamp();
 	// Independent computed-style sentinels from the styled baseline, before
 	// any serialization-only DOM trials. Never validate evidence against itself.
 	const sentinelProperties = [ 'position', 'display', 'font-family', 'margin-top' ];
@@ -448,6 +449,7 @@ export async function serializeDocument( probe: SerializeDocumentProbe, options:
 	// describe one fully stamped tree (#1924).
 	if ( options.captureBoxes ) probe.helper< typeof assignNodeIds >( probe.sources.assignNodeIds )( document, options.nodeIdAttribute );
 	const restoreParagraphs = probe.repairParagraphDescendants!();
+	const restoreCutShortMarks = entrances?.withoutCutShortMarks?.();
 	try {
 		const snapshot = document.documentElement.cloneNode( true ) as HTMLElement;
 		const findings = probe.portSnapshot!( snapshot, options, runtimeClasses );
@@ -491,6 +493,7 @@ export async function serializeDocument( probe: SerializeDocumentProbe, options:
 		const doctype = document.compatMode === 'BackCompat' ? '' : '<!DOCTYPE html>';
 		return { html: `${ doctype }${ snapshot.outerHTML }`, boxNodes, findings, omittedOverlays: overlays.omitted, omittedStyles: ( window as typeof window & { __dlaOmittedRuntimeStyles?: Array<{ bytes: number; rules: number }> } ).__dlaOmittedRuntimeStyles ?? [] };
 	} finally {
+		restoreCutShortMarks?.();
 		restoreParagraphs();
 		restoreBoundaries();
 		images.restoreSources();
