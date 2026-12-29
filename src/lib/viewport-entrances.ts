@@ -43,7 +43,15 @@ export interface ScriptMotion {
 	resizes: number;
 }
 
-/** Install before hydration. Observe the source's own viewport trigger rather than guessing selectors. */
+/** One named finite CSS effect's phase for the controlled scroll probe. */
+export interface AnimationFact { key: number; name: string; time: string; state: string; clock: boolean }
+
+export interface CssAnimationSnapshot {
+	live: AnimationFact[];
+	names: string[];
+}
+
+/** Install before hydration. Observe native CSS playback and the source's own viewport triggers. */
 export function observeViewportEntrances(): void {
 	const named = globalThis as typeof globalThis & { __name?: ( fn: unknown ) => unknown };
 	named.__name ??= fn => fn;
@@ -55,6 +63,7 @@ export function observeViewportEntrances(): void {
 		awaitsCssEntry( element: Element ): boolean;
 		classTokens( element: Element ): Set<string>;
 		transitions: string[];
+		cssAnimationSnapshot(): CssAnimationSnapshot;
 		startup: Array<{ id: string; started: boolean }>;
 		losses: Array<{ id: string; reason: string }>;
 		startupContexts?: Record<string, EntranceState['startupContexts']>;
@@ -63,6 +72,37 @@ export function observeViewportEntrances(): void {
 	} };
 	if ( scope.__dlaEntrances || ! window.IntersectionObserver ) return;
 	const native = window.IntersectionObserver;
+	// The same element can replay an entrance on scroll with a new Animation
+	// object. Count its name once per element and pseudo-element, not per play.
+	const played = new Map<Element, Map<string, string>>();
+	const identities = new WeakMap<Animation, number>();
+	let nextIdentity = 0;
+	const animationKey = ( pseudo: string, name: string ) => JSON.stringify( [ pseudo, name ] );
+	const finiteCss = ( animation: Animation ): animation is CSSAnimation => animation instanceof CSSAnimation &&
+		!! animation.animationName && animation.animationName !== 'none' && animation.effect instanceof KeyframeEffect &&
+		Number.isFinite( animation.effect.getComputedTiming().iterations );
+	const recordPlayback = ( event: AnimationEvent ) => {
+		const element = event.target;
+		if ( ! event.isTrusted || ! ( element instanceof Element ) || ! event.animationName || event.animationName === 'none' ) return;
+		if ( event.type === 'animationstart' && ! element.getAnimations().some( animation => finiteCss( animation ) &&
+			animation.animationName === event.animationName && ( ( animation.effect as KeyframeEffect ).pseudoElement ?? '' ) === event.pseudoElement &&
+			// Chromium also dispatches animationstart for a held first frame.
+			! ( animation.playState === 'paused' && animation.currentTime === 0 ) ) ) return;
+		// A no-fill effect can be absent by the time either event is delivered.
+		// An end with positive elapsed time proves finite playback; for a zero
+		// elapsed time, exclude infinite zero-duration effects via computed CSS.
+		if ( event.type === 'animationend' && event.elapsedTime === 0 ) {
+			const style = getComputedStyle( element, event.pseudoElement || null );
+			const iterations = style.animationIterationCount.split( ', ' );
+			if ( ! style.animationName.split( ', ' ).some( ( name, index ) =>
+				( name === event.animationName || name === JSON.stringify( event.animationName ) ) && iterations[ index % iterations.length ] !== 'infinite' ) ) return;
+		}
+		const names = played.get( element ) ?? new Map<string, string>();
+		names.set( animationKey( event.pseudoElement, event.animationName ), event.animationName );
+		played.set( element, names );
+	};
+	document.addEventListener( 'animationstart', recordPlayback, true );
+	document.addEventListener( 'animationend', recordPlayback, true );
 	const targets = new Map<Element, {
 		before: Record<string, string>;
 		state: EntranceState;
@@ -547,6 +587,30 @@ export function observeViewportEntrances(): void {
 			const before = new Set( ( poses?.before ?? '' ).split( /\s+/ ).filter( Boolean ) );
 			const after = new Set( ( poses?.after ?? '' ).split( /\s+/ ).filter( Boolean ) );
 			return new Set( [ ...before, ...after ].filter( token => before.has( token ) !== after.has( token ) ) );
+		},
+		cssAnimationSnapshot() {
+			// A startup surface that was dismantled isn't part of the settled
+			// page. Keep history for the elements that the comparison still sees.
+			const names = new Map<Element, Map<string, string>>();
+			for ( const [ element, effects ] of played ) {
+				if ( element.isConnected ) names.set( element, new Map( effects ) );
+				else played.delete( element );
+			}
+			const live: AnimationFact[] = [];
+			for ( const animation of document.getAnimations() ) {
+				if ( ! finiteCss( animation ) ) continue;
+				const effect = animation.effect as KeyframeEffect;
+				if ( ! effect.target ) continue;
+				const name = animation.animationName;
+				const effects = names.get( effect.target ) ?? new Map<string, string>();
+				effects.set( animationKey( effect.pseudoElement ?? '', name ), name );
+				names.set( effect.target, effects );
+				// Scroll responsiveness still compares actual effect instances:
+				// replacing a same-name effect must not alias a paused sibling.
+				if ( ! identities.has( animation ) ) identities.set( animation, nextIdentity++ );
+				live.push( { key: identities.get( animation )!, name, time: animation.currentTime?.toString() ?? 'null', state: animation.playState, clock: animation.timeline === document.timeline } );
+			}
+			return { live, names: Array.from( names.values() ).flatMap( effects => Array.from( effects.values() ) ) };
 		},
 		restoredScrollClasses( element ) {
 			return scrollMoves.has( element ) ? undefined : restoredMoves.get( element )?.classes;

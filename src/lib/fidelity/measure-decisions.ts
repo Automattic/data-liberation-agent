@@ -7,6 +7,7 @@
 // Visible text reconciles innerText with painted control labels, inserts missing
 // input labels as separate text runs, and ignores zero-width format characters.
 //
+import type { AnimationFact } from '../viewport-entrances.js';
 import { srcsetReferences } from '../srcset.js';
 import { materializableInlineImage } from '../portable-assets.js';
 import { normalizeImageKey, type HashTarget, type RenderedImage, type RenderedTextStyle, type SocialIcon } from './score.js';
@@ -80,9 +81,6 @@ export interface TextNodeFact {
 	caseless?: boolean;
 }
 
-/** One named finite animation at one moment. */
-export interface AnimationFact { key: number; name: string; time: string; state: string; clock: boolean }
-
 /** One painted control, in document coordinates. `navigates` is a link to another place. */
 export interface MenuButtonFact extends ImageBox { name: string; navigates: boolean }
 
@@ -101,6 +99,8 @@ export interface PageFacts {
 	textNodes: TextNodeFact[];
 	bodyText: string;
 	title: string;
+	/** Finite CSS animation names played or still present at measurement. */
+	animations: string[];
 	animationsBefore: AnimationFact[];
 	/** Null when the scroll probe was skipped. */
 	animationsAfter: AnimationFact[] | null;
@@ -552,7 +552,7 @@ export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWid
 		images,
 		backgrounds,
 		typography: typographyStyles( facts.typography, facts.fontFaceRules, facts.fontFaces ),
-		animations: facts.animationsBefore.map( animation => animation.name ).sort(),
+		animations: [ ...facts.animations ].sort(),
 		responsiveAnimations: responsiveAnimations( facts.animationsBefore, facts.animationsAfter ),
 		...linkTargets( facts.location, facts.links, facts.anchors ),
 		tabPanels: facts.tabPanels,

@@ -15,6 +15,20 @@ import { defineConfig, configDefaults } from 'vitest/config';
 //     one worker per core would run ~30 browsers at once on a large runner and
 //     exceed a 16 GB memory budget. Six workers keep the suite fast and bounded.
 export default defineConfig({
+  plugins: [{
+    name: 'vitest-brace-list-filters',
+    configureVitest({ project }) {
+      const globTestFiles = project.globTestFiles.bind(project);
+      // A POSIX shell can pass an unexpanded brace list as one argument.
+      // Vitest treats positional filters as substrings, not globs.
+      project.globTestFiles = (filters = []) => globTestFiles(filters.flatMap(filter => {
+        const list = /^([^{}]*)\{([^,{}]+(?:,[^,{}]+)+)\}([^{}]*)$/.exec(filter);
+        if (!list) return [filter];
+        const [, prefix, alternatives, suffix] = list;
+        return alternatives.split(',').map(alternative => `${prefix}${alternative}${suffix}`);
+      }));
+    },
+  }],
   test: {
     maxWorkers: 6,
     globalSetup: ['./vitest.global-setup.ts'],

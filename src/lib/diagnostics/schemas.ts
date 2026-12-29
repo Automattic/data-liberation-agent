@@ -40,7 +40,7 @@ export const ENGAGEMENT_STATS_SCHEMA = 'blocks-engine-capture/engagement-stats/v
 /** Export publication journal / lock. */
 export const EXPORT_PUBLICATION_LOCK_SCHEMA = 'blocks-engine-capture/export-publication-lock/v1';
 /** `fidelity-reference.json`: frozen reference cells. */
-export const FIDELITY_REFERENCE_SCHEMA = 'blocks-engine-capture/fidelity-reference/v1';
+export const FIDELITY_REFERENCE_SCHEMA = 'blocks-engine-capture/fidelity-reference/v2';
 /** Finite collection bootstrap evidence. */
 export const FINITE_BOOTSTRAP_SCHEMA = 'blocks-engine-capture/finite-bootstrap/v1';
 /** HTTP acquisition receipt. */
@@ -58,7 +58,7 @@ export const NATIVE_VIEW_TIMELINES_SCHEMA = 'blocks-engine-capture/native-view-t
 /** Portable motion projection. */
 export const PORTABLE_MOTION_SCHEMA = 'blocks-engine-capture/portable-motion/v1';
 /** `reference-stage.json`: deferred reference handoff. */
-export const REFERENCE_STAGE_SCHEMA = 'blocks-engine-capture/reference-stage/v1';
+export const REFERENCE_STAGE_SCHEMA = 'blocks-engine-capture/reference-stage/v2';
 /** `runtime-observations.json` from HTTP runtime observation. */
 export const RUNTIME_OBSERVATIONS_SCHEMA = 'blocks-engine-capture/runtime-observations/v1';
 /** Third-party runtime-owned regions marked in exported pages. */
@@ -121,7 +121,7 @@ export const CONTENT_INDEX_SCHEMA = 'data-liberation-agent/content-index/v1';
 /** `media-stubs.json` media queue. */
 export const MEDIA_QUEUE_SCHEMA = 'data-liberation-agent/media-queue/v1';
 /** One reusable source observation in a `compare --source-observations` directory. */
-export const SOURCE_OBSERVATION_SCHEMA = 'data-liberation-agent/source-observation/v1';
+export const SOURCE_OBSERVATION_SCHEMA = 'data-liberation-agent/source-observation/v2';
 /** `template-clusters.json` receipt. */
 export const TEMPLATE_CLUSTERS_SCHEMA = 'data-liberation-agent/template-clusters/v1';
 /** Template-group fingerprints. */
