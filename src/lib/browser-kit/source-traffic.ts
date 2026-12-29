@@ -118,6 +118,14 @@ export function requireFreshSourceDocument(context: BrowserContext, url: string)
   forgetSourceDocument(traffic.get(context)?.governors, url);
 }
 
+/**
+ * Session recorders. They draw nothing on the page, but re-serialize it after
+ * every resize and mutation from a debounced timeout, which readiness cannot
+ * tell from the source's own resize work: Clarity's 500 ms debounce was waited
+ * out at every sampled width.
+ */
+const SESSION_RECORDER = /^https:\/\/(?:[\w-]+\.)*clarity\.ms\//;
+
 /** Capture-owned state; contexts outside capture and third-party origins stay unchanged. */
 export async function governSourceContext(context: BrowserContext, governors: SourceRequestGovernors, sourceUrl: string, sourceTelemetry?: import('../../platform/types.js').Platform['sourceTelemetry']): Promise<void> {
   traffic.set(context, { governors, origin: new URL(sourceUrl).origin });
@@ -141,6 +149,10 @@ export async function governSourceContext(context: BrowserContext, governors: So
   };
   context.on('requestfinished', request => finish(request, false));
   context.on('requestfailed', request => finish(request, true));
+  await context.route(SESSION_RECORDER, async route => {
+    governors.forOrigin(sourceUrl).attributeRequest({ ...attribution(context, route.request()), outcome: 'blocked:telemetry' });
+    await route.abort('blockedbyclient').catch(() => {});
+  });
   if (sourceTelemetry?.length) await context.route('**/*', async route => {
     const request = route.request();
     const url = new URL(request.url());
