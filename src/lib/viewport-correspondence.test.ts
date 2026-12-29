@@ -313,13 +313,17 @@ describe( 'viewport URL correspondence', () => {
 		expect( correspondenceMerge( desktop, page( '<div><p>First</p><p>Second</p></div>' ), 767 ) ).toBeUndefined();
 	} );
 
-	it.each( [
-		[ 'unmatched', '<ul><li>Birch</li><li>Amber</li><li>Phone only</li></ul>' ],
-		[ 'reparented', '<ul><li>Birch</li><li>Amber</li></ul><ul><li>Cedar</li></ul>' ],
-	] )( 'declines a permutation involving a sibling that is %s', ( _, mobileList ) => {
+	it( 'keeps one page when a reordered list also swaps an item', () => {
+		const page = ( list: string ) => `<html><body><main><h1>Shared</h1><ul>${ list }</ul></main></body></html>`;
+		const merged = correspondenceMerge( page( '<li>Amber</li><li>Birch</li><li>Cedar</li>' ), page( '<li>Phone only</li><li>Birch</li><li>Amber</li>' ), 767 );
+		const items = cheerio.load( merged?.body ?? '' )( 'li' ).toArray().map( item => [ cheerio.load( item ).text(), item.attribs.class ] );
+		expect( items ).toEqual( [ [ 'Amber', undefined ], [ 'Birch', undefined ], [ 'Phone only', RESPONSIVE_MOBILE_ONLY_CLASS ], [ 'Cedar', RESPONSIVE_DESKTOP_ONLY_CLASS ] ] );
+	} );
+
+	it( 'declines a permutation involving a reparented sibling', () => {
 		const page = ( list: string ) => `<html><body><main><h1>Shared</h1>${ list }</main></body></html>`;
 		const desktop = page( '<ul><li>Amber</li><li>Birch</li><li>Cedar</li></ul>' );
-		expect( correspondenceMerge( desktop, page( mobileList ), 767 ) ).toBeUndefined();
+		expect( correspondenceMerge( desktop, page( '<ul><li>Birch</li><li>Amber</li></ul><ul><li>Cedar</li></ul>' ), 767 ) ).toBeUndefined();
 	} );
 
 	it( 'refuses a mobile-only insertion that introduces a unique source id conflict', () => {
