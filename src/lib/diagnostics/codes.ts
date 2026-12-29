@@ -230,6 +230,8 @@ export type CaptureCode =
 	| 'script_entrance_pending'
 	| 'viewport_entrances_unwatched'
 	| 'platform_widget_unfinished'
+	/** A script the page needs did not arrive on two loads. */
+	| 'source_script_lost'
 	/** The box tree could not be proven for the route. */
 	| 'box_tree_unproven'
 	/** A box-tree viewport was dropped as inconsistent with the capture. */

@@ -97,6 +97,7 @@ export interface CaptureEvidence {
 	heldEntrances: { confirmed: number };
 	/** Second loads that left a platform widget unfinished too: the source never finishes it. */
 	unfinishedWidgets: { confirmed: number };
+	lostScripts: { confirmed: number };
 }
 
 /** Run-level artifacts and the sidecars written once at the end. */
@@ -170,7 +171,7 @@ export async function openCaptureRun( config: ScreenshotPhaseConfig, profiles: S
 		queue: new RouteQueue( inventory.urls, inventory.frontier, source.routeScope, inventory.spellings ),
 		evidence: {
 			fluidMemo: new Map(), loadGeometry: new LoadGeometryRules(), classBreakpoints: new Set(), classMemo: new Map(), absentDocumentProbes: new AbsentDocumentProbes(),
-			rootClassEvidence: new RootClassEvidence(), routeMotion: new RouteMotionEvidence(), serverLinks: new Map(), probeOverruns: new Map(), heldEntrances: { confirmed: 0 }, unfinishedWidgets: { confirmed: 0 },
+			rootClassEvidence: new RootClassEvidence(), routeMotion: new RouteMotionEvidence(), serverLinks: new Map(), probeOverruns: new Map(), heldEntrances: { confirmed: 0 }, unfinishedWidgets: { confirmed: 0 }, lostScripts: { confirmed: 0 },
 		},
 		tally: { captured: 0, skipped: 0, completed: 0, failedRoutes: new Set(), forbiddenRoutes: new Map(), timedOutRoutes: new Set(), retriedRoutes: new Set(), reusedRoutes: new Set(), deferredRoutes: new Set(), absentRoutes: new Set() },
 		entryLinks: new EntryRenderedLinks(),
