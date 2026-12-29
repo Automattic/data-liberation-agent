@@ -14,7 +14,8 @@
  * probe realm.
  *
  * The traffic ledger holds quiet for open media only until the matching
- * element has current data or an error; streaming itself is not render activity.
+ * element has current data or an error. Finishing before readiness is proven
+ * still starts a quiet window so the element has time to decode.
  *
  * Compare runs the same `dismissOverlays` primitive on the live source, and
  * `compare/overlay-evidence.json` records what came off each side.
@@ -747,12 +748,13 @@ function trafficLedger( page: Page, telemetry?: TelemetryRequest ): PageTrafficL
   };
   const settle = ( request: Request, workerClosed = false ) => {
     if ( isTelemetry( request ) ) return;
+    const mediaIssued = ledger.pendingMedia.get( request );
     ledger.pendingMedia.delete( request );
     const settled = Date.now();
     const closed = workerClosed ? { workerClosed } : {};
     // A worker can close because the page left its origin, so ask the ledger, not the page's current URL.
-    if ( workerClosed ? ledger.renderActive.has( request ) : affectsRender( request ) ) {
-      ledger.lastRender = { request, issued: ledger.renderActive.get( request ) ?? settled, settled, until: settled, ...closed };
+    if ( mediaIssued !== undefined || ( workerClosed ? ledger.renderActive.has( request ) : affectsRender( request ) ) ) {
+      ledger.lastRender = { request, issued: mediaIssued ?? ledger.renderActive.get( request ) ?? settled, settled, until: settled, ...closed };
       ledger.renderActive.delete( request );
       ledger.lastRenderActivity = settled;
     }
@@ -864,9 +866,9 @@ async function probeMediaReadiness( ledger: PageTrafficLedger, timeoutMs: number
 }
 
 /**
- * Open media holds only until its element can render (or has failed). Media
- * request events alone do not reopen the quiet window: a playing video can
- * continue fetching ranges after it has a frame.
+ * Open media holds only until its element can render (or has failed). A media
+ * request that settles while still holding starts a quiet window for decoding;
+ * one already released by its element does not.
  *
  * Otherwise quiet needs two things. No render-affecting request event for the quiet
  * window — that includes same-origin fetch/xhr, so a hydration fetch from the

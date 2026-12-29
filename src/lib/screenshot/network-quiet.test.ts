@@ -94,6 +94,12 @@ function chattyOrigin( beaconPort: number ): RequestListener {
 			response.write( video );
 			return;
 		}
+		if ( path === '/late-frame.webm' ) {
+			response.setHeader( 'content-type', 'video/webm' );
+			// Withhold all frame data until the final write.
+			setTimeout( () => response.end( video ), HELD_DATA_MS );
+			return;
+		}
 		if ( path === '/never' ) return;
 		if ( path === '/slow-data' ) {
 			// Held long enough that the response lands well after `load`.
@@ -355,6 +361,37 @@ describe.skipIf( !! process.env.SKIP_BROWSER_TESTS || ! existsSync( chromium.exe
 		expect( await page.locator( 'video' ).evaluate( ( video: HTMLVideoElement ) => ({ ready: video.readyState >= video.HAVE_CURRENT_DATA, error: !! video.error }) ) ).toEqual( { ready: false, error: false } );
 		for ( const wait of [ 'network-quiet', 'render-quiet' ] ) {
 			expect( recorded( waits, wait ) ).toMatchObject( { reason: 'deadline', held: [ { type: 'media', url: `${ origin }/never`, pending: true } ] } );
+		}
+	} );
+
+	it( 'restarts both quiet windows when media finishes before its frame is proven ready', async ({ newPage }) => {
+		const { page, waits } = await settledPage({ newPage });
+		const quietMs = 500;
+		const path = '/late-frame.webm';
+		await page.goto( `${ origin }/still` );
+		let finishedAt: number | undefined;
+		page.on( 'requestfinished', request => {
+			if ( request.url() === `${ origin }${ path }` ) finishedAt = Date.now();
+		} );
+		await Promise.all( [
+			page.waitForRequest( request => request.resourceType() === 'media' ),
+			page.evaluate( src => {
+				const video = document.createElement( 'video' );
+				video.src = src;
+				document.body.append( video );
+			}, path ),
+		] );
+		await Promise.all( [
+			waitForNetworkQuiet( page, 'network-quiet', { quietMs } ),
+			waitForRenderIdle( page, async () => {}, quietMs ),
+		] );
+		expect( finishedAt ).toBeTypeOf( 'number' );
+		for ( const wait of [ 'network-quiet', 'render-quiet' ] ) {
+			const outcome = recorded( waits, wait );
+			expect( outcome?.reason, wait ).toBe( 'quiet' );
+			expect( finishedAt! - ( outcome!.at - outcome!.ms ) ).toBeGreaterThan( quietMs );
+			expect( outcome!.at - finishedAt! ).toBeGreaterThanOrEqual( quietMs );
+			expect( outcome?.held ).toEqual( [ expect.objectContaining( { type: 'media', url: `${ origin }${ path }`, pending: false } ) ] );
 		}
 	} );
 
