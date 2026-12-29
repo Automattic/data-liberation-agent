@@ -5,16 +5,18 @@
 // imported values or outer bindings. They read only what has to be read
 // from the live document — geometry, computed style, painted text ranges and
 // control labels, font checks, fetched bytes, scroll and click responses — and
-// return plain facts. Text paint checks use browser visibility as well as
-// geometry: a closed details panel can have layout rects without painting.
+// return plain facts. Motion reads played and held CSS effects from the
+// pre-navigation entrance observer, retaining effects removed by the scroll probe.
+// Text paint checks use browser visibility as well as geometry: a closed details
+// panel can have layout rects without painting.
 // Text hidden by closed details is omitted from the innerText search stream,
 // unlike text that is present in innerText but clipped by CSS.
 // Text a scroll container can bring into view is painted when the container is.
 // Image opacity is separate from layout visibility so parked slides remain countable.
 // Every decision over these facts is in measure-decisions.ts.
 //
+import type { CssAnimationSnapshot } from '../viewport-entrances.js';
 import type {
-	AnimationFact,
 	BackgroundFact,
 	DocumentFacts,
 	ImageFact,
@@ -472,19 +474,9 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 	} )();
 
 
-	// Animation names are not identities. Removing an earlier same-name effect
-	// must not make a still-paused sibling look scroll-responsive.
-	const identities = new Map< Animation, number >();
-	const animationFacts = (): AnimationFact[] => document.getAnimations()
-		.filter( animation => animation.effect?.getComputedTiming().iterations !== Infinity )
-		.flatMap( animation => {
-			const name = ( animation as Animation & { animationName?: string } ).animationName;
-			if ( ! name || name === 'none' ) return [];
-			if ( ! identities.has( animation ) ) identities.set( animation, identities.size );
-			return [ { key: identities.get( animation )!, name, time: animation.currentTime?.toString() ?? 'null', state: animation.playState, clock: animation.timeline === document.timeline } ];
-		} );
-	const animationsBefore = animationFacts();
-	let animationsAfter: AnimationFact[] | null = null;
+	const observer = ( window as typeof window & { __dlaEntrances?: { cssAnimationSnapshot( beforeProbe?: CssAnimationSnapshot ): CssAnimationSnapshot } } ).__dlaEntrances;
+	const animationsBefore = observer?.cssAnimationSnapshot();
+	let animationsAfter: CssAnimationSnapshot | undefined;
 	if ( ! skipScrollProbe ) {
 		const originalScroll = { x: scrollX, y: scrollY };
 		const root = document.documentElement;
@@ -493,7 +485,7 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		window.scrollTo( 0, Math.min( document.documentElement.scrollHeight - innerHeight, innerHeight * 1.5 ) );
 		await new Promise( resolve => requestAnimationFrame( () => requestAnimationFrame( resolve ) ) );
 		await new Promise( resolve => setTimeout( resolve, 250 ) );
-		animationsAfter = animationFacts();
+		animationsAfter = observer?.cssAnimationSnapshot( animationsBefore );
 		window.scrollTo( originalScroll.x, originalScroll.y );
 		root.style.scrollBehavior = scrollBehavior;
 	}
@@ -515,8 +507,10 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		...atRest,
 		// Read what describes this page before any probe click can change it.
 		title: document.title,
-		animationsBefore,
-		animationsAfter,
+		animations: Array.from( ( animationsAfter ?? animationsBefore )?.names.values() ?? [] )
+			.flatMap( effects => Array.from( effects.values() ) ),
+		animationsBefore: animationsBefore?.live ?? [],
+		animationsAfter: animationsAfter?.live ?? null,
 		location: location.href,
 		links,
 		anchors,

@@ -401,6 +401,10 @@ export async function observePage(
 			if ( response && ! response.ok() ) throw new Error( `Observation HTTP ${ response.status() }: ${ url }` );
 			// Residue of the host serving this response, as capture removed it.
 			if ( cleanup && ! localOrigin ) cleanup = cleanupPolicyForResponse( cleanup, response, await Promise.resolve().then( () => response?.text() ).catch( () => undefined ) ?? '' );
+		} else {
+			// A caller observing its own navigation should install this before load.
+			// If it hasn't, still measure effects the document currently holds.
+			await page.evaluate( observeViewportEntrances );
 		}
 		await waitForStable( page );
 		await measurement.onStable?.();
