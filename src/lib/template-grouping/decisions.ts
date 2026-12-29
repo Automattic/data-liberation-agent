@@ -129,6 +129,7 @@ const always = () => true;
 /** Why a route has no fingerprint. */
 export type UnfingerprintedReason =
 	| 'canonical_alias' // server canonical names a surviving inventory route
+	| 'image_view' // the document only shows one image of the page that links to it (image-views.ts)
 	| 'not_sampled' // over `maxRoutes`
 	| 'throttled' // optional fetch never started because grouping encountered source throttling
 	| 'time_budget' // the pass ran out of time before or while fetching it, throttle waits included

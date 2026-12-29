@@ -157,6 +157,7 @@ export async function deriveTemplateRoutes( config: DerivationConfig, source: En
 				...( browserSample ? { browserSample } : {} ),
 				aliasUrls: new Set( plan.aliases.map( alias => normalizedUrl( alias.url ) ) ),
 				entryIsDocument: entryIsDocument( source ),
+				imageViews: plan.imageViews,
 				governors,
 				maxTotalBytes: config.maxTotalBytes,
 				resolveImageOriginal: adapter.resolveImageOriginal?.bind( adapter ),

@@ -21,15 +21,16 @@ import { normalizedUrl } from '../url/route-key.js';
 import type { SectionMediaConfig } from './config.js';
 import type { BrowserPass } from './browser-pass.js';
 import type { EntrySource } from './entry-source.js';
+import type { RoutePlan } from './route-plan.js';
 import type { CaptureProgressClock } from './progress.js';
 
 /** Runs the section-media phase and returns when it started, for later phase timing. */
-export async function collectSectionMedia( config: SectionMediaConfig, source: EntrySource, pass: BrowserPass, governors: SourceRequestGovernors, progress: CaptureProgressClock ): Promise< number > {
+export async function collectSectionMedia( config: SectionMediaConfig, source: EntrySource, plan: RoutePlan, pass: BrowserPass, governors: SourceRequestGovernors, progress: CaptureProgressClock ): Promise< number > {
 	const { screenshotResult } = pass;
 	progress.emit( { phase: 'media', current: screenshotResult.captured, total: screenshotResult.urls.length } );
 	const mediaStartedAt = Date.now();
 	logCaptureMemory( 'media-start' );
-	const downloadedSectionMedia = governors.forOrigin( source.sourceUrl ).blockedClient ? 0 : await downloadCaptureSectionMedia( config.outputDir, screenshotResult.urls, config.deadline, source.adapter.resolveImageOriginal?.bind( source.adapter ), pass.catalogImages, source.adapter.liberation?.canonicalizeHtml?.bind( source.adapter.liberation ) );
+	const downloadedSectionMedia = governors.forOrigin( source.sourceUrl ).blockedClient ? 0 : await downloadCaptureSectionMedia( config.outputDir, screenshotResult.urls, config.deadline, source.adapter.resolveImageOriginal?.bind( source.adapter ), pass.catalogImages, source.adapter.liberation?.canonicalizeHtml?.bind( source.adapter.liberation ), plan.imageViews?.linkImages.bind( plan.imageViews ) );
 	process.stderr.write(
 		`[timing] section-media ${ Date.now() - mediaStartedAt }ms (${ downloadedSectionMedia } downloaded)\n`
 	);
@@ -50,6 +51,8 @@ export async function downloadCaptureSectionMedia(
 	 * here as export will ship it and the sources it names are acquired.
 	 */
 	canonicalizeHtml?: ( html: string ) => string,
+	/** `ImageViews.linkImages`: the images linked in place of viewer pages are acquired as export will name them. */
+	linkImages: ( html: string, documentUrl: string ) => string = html => html,
 ): Promise< number > {
 	const pageRoutes = new Set(
 		urls.flatMap( ( url ) => {
@@ -115,7 +118,7 @@ export async function downloadCaptureSectionMedia(
 		if (catalogImages.length) yield { url: urls[0]!, html: catalogImageHtml(catalogImages) };
 		for ( const document of documents ) {
 			const text = readFileSync( document.path, 'utf8' );
-			yield { url: document.url, html: document.css ? `<style>${ text }</style>` : canonicalizeHtml ? canonicalizeHtml( text ) : text };
+			yield { url: document.url, html: document.css ? `<style>${ text }</style>` : linkImages( canonicalizeHtml ? canonicalizeHtml( text ) : text, document.url ) };
 		}
 	}
 	// Most of this phase is verifying every captured asset, not section downloads.

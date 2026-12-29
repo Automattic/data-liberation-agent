@@ -355,7 +355,7 @@ async function runCaptureWebsite(
 	if ( config.acquisition === 'http' ) return captureOverHttp( config, source, plan, governors, progress );
 
 	const pass = await runBrowserPass( config.browser, source, plan, governors, progress );
-	const mediaStartedAt = await collectSectionMedia( config.media, source, pass, governors, progress );
+	const mediaStartedAt = await collectSectionMedia( config.media, source, plan, pass, governors, progress );
 	const derivation = await deriveTemplateRoutes( config.derivation, source, plan, pass, governors, mediaStartedAt );
 	await observeRearrangedWidths( config.media );
 	const exportStartedAt = Date.now();

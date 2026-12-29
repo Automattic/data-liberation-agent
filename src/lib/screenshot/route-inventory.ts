@@ -109,13 +109,13 @@ function linkedAliasMap( aliases?: readonly import('../route-aliases.js').Canoni
 }
 
 /** Build linked admission alongside route admission from the same capture window. */
-export function createLinkedFrontier( opts: Pick< RouteInventoryConfig & SourceAccessConfig, 'linkedPages' | 'limit' | 'templateSample' | 'nonDocument' | 'routeScope' | 'routeSpellings' | 'linkedCanonicalAliases' | 'primaryUrl' | 'runtimePaths' | 'timeBudget' >, startTime: number ): LinkedFrontier | undefined {
+export function createLinkedFrontier( opts: Pick< RouteInventoryConfig & SourceAccessConfig, 'linkedPages' | 'limit' | 'templateSample' | 'nonPage' | 'routeScope' | 'routeSpellings' | 'linkedCanonicalAliases' | 'primaryUrl' | 'runtimePaths' | 'timeBudget' >, startTime: number ): LinkedFrontier | undefined {
 	return opts.linkedPages ? new LinkedFrontier( {
 		...opts.linkedPages,
 		timeoutMs: opts.linkedPages.timeoutMs ?? ( opts.timeBudget ? Math.max( 0, opts.timeBudget.admitUntil - startTime ) : undefined ),
 		capturePageLimit: opts.limit !== undefined && opts.limit >= 0 ? opts.limit : undefined,
 		...( opts.templateSample ? { templateSample: opts.templateSample } : {} ),
-		...( opts.nonDocument ? { nonDocument: opts.nonDocument } : {} ),
+		...( opts.nonPage ? { nonPage: opts.nonPage } : {} ),
 	}, startTime, opts.routeScope, linkedAliasMap( opts.linkedCanonicalAliases ), opts.linkedCanonicalAliases ?? [],
 		opts.primaryUrl ? { sourceUrl: opts.primaryUrl, runtimePaths: opts.runtimePaths } : undefined, opts.routeSpellings ) : undefined;
 }

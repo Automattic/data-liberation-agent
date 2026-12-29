@@ -27,6 +27,7 @@ import type { ScrollStatesReport } from './screenshot/scroll-state-capture.js';
 import type { CapturedResourceManifest } from './screenshot/resource-capture.js';
 import { interactionMediaUrls } from './screenshot/gallery-capture.js';
 import { NON_DOCUMENT_URL } from './screenshot/linked-frontier.js';
+import { ROUTE_IMAGE_VIEW } from './template-grouping/image-views.js';
 import { srcsetReferences } from './srcset.js';
 import { declaredFragmentTargets, resolveDocumentReferences, type DocumentReferenceOptions } from './document-resource-base.js';
 import { pathWithin } from './portable-assets.js';
@@ -1073,10 +1074,10 @@ export function collectRouteLinks( { retainedEntries, routePathOf, structuredCon
 	const omittedRouteKeys = new Set( budgetOmittedRoutes( [ ...( discoveryDiagnostics ?? [] ), ...linkedCoverageDiagnostics ] ).map( url => scopedRouteKey( url, routeScope ) ) );
 	// A link to a canonical alias is a link to its canonical route, omitted when that route was.
 	for ( const { url, canonicalUrl } of preCaptureAliases ) if ( omittedRouteKeys.has( scopedRouteKey( canonicalUrl, routeScope ) ) ) omittedRouteKeys.add( scopedRouteKey( url, routeScope ) );
-	// A link to a non-document resource is not a missing page: the capture
+	// A link to a non-document resource or an image view is not a missing page: the capture
 	// downloaded it as media, or discovery already classified it as a resource.
 	const nonDocumentUrls = [ ...( discoveryDiagnostics ?? [] ), ...linkedCoverageDiagnostics ]
-		.flatMap( row => row.code === NON_DOCUMENT_URL && typeof row.url === 'string' ? [ row.url ] : [] );
+		.flatMap( row => ( row.code === NON_DOCUMENT_URL || row.code === ROUTE_IMAGE_VIEW ) && typeof row.url === 'string' ? [ row.url ] : [] );
 	const resourceInputKeys = new Set([
 		...resourceReplacements.keys(), ...mediaReplacements.keys(),
 		...unresolvedDependencies.map(row => row.url), ...downloadedMedia, ...nonDocumentUrls,
