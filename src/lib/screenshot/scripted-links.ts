@@ -80,7 +80,8 @@ export interface ScriptedLinkEvidence {
 /**
  * Browser-side candidate list, shared by stamping and probing so both name the
  * same elements: `[role=link]` without an `href`, in a position an anchor can
- * take, plus eligible plain buttons. Exclude candidates nested in other
+ * take, plus eligible plain buttons outside the site's shared header and footer,
+ * whose controls are probed once for all routes. Exclude candidates nested in other
  * controls or containing interactive content. Of nested scripted links, the
  * outermost is the candidate.
  */
@@ -89,7 +90,7 @@ const CANDIDATES_SOURCE = `(tags, runtimeOwned) => Array.from(document.querySele
 		if (runtimeOwned(element) || element.form && element.type !== 'button') return false;
 		if (element.matches(':disabled,[aria-disabled="true"],[aria-haspopup],[aria-expanded],[aria-controls],[aria-pressed],[aria-selected],[aria-checked],[popovertarget],[commandfor]')) return false;
 		if (element.hasAttribute('role') && !element.matches('[role="button"],[role="link"]')) return false;
-		if (element.closest('header,nav,[role="banner"],[role="navigation"],[role="tablist"],[role="menu"],[role="listbox"],dialog,[role="dialog"],[hidden],[inert]')) return false;
+		if (element.closest('header,nav,footer:not(main footer,article footer),[role="contentinfo"],[role="banner"],[role="navigation"],[role="tablist"],[role="menu"],[role="listbox"],dialog,[role="dialog"],[hidden],[inert]')) return false;
 		const labelled = (element.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean).map(id => document.getElementById(id)?.textContent || '').join(' ').trim();
 		const label = labelled || element.getAttribute('aria-label') || element.textContent.trim() || element.title;
 		if (/\\b(?:log[ -]?in|sign[ -]?in|sign[ -]?up)\\b/i.test(label)) return false;
