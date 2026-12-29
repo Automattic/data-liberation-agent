@@ -56,7 +56,12 @@ browserIt('captures and replays clipped disclosure copies independently at deskt
 		`<div class="data-blocks-engine-capture-${id}-document" data-blocks-engine-capture-document-scope>${body}</div>`).join(''))
 		.replace('</style>', `.data-blocks-engine-capture-mobile-document { display:none }
 		@media(max-width:600px) { .data-blocks-engine-capture-mobile-document { display:contents } .data-blocks-engine-capture-desktop-document { display:none } }</style>`);
-	for (const html of [closed, split]) {
+	// One reconciled tree holding a copy per device, so captured positions name other elements.
+	const spliced = split.replace(/<div class="data-blocks-engine-capture-(\w+)-document" data-blocks-engine-capture-document-scope>/g, '<div class="data-blocks-engine-capture-$1-document">')
+		.replace('<main>', '<main data-copy>').replace(/(<div class="data-blocks-engine-capture-desktop-document">)([\s\S]*?<\/main><\/div>)([\s\S]*?<\/main><\/div>)/, (_all, open, desktop, mobile) =>
+			`<div data-blocks-engine-capture-document-scope class="shared">${mobile.replaceAll('"excerpt"', '"excerpt--data-blocks-engine-capture-mobile"')}${open}${desktop}</div>`);
+	expect(spliced).toContain('excerpt--data-blocks-engine-capture-mobile');
+	for (const html of [closed, split, spliced]) {
 		const output = wireCapturedComponents(html, components);
 		for (const profile of profiles) {
 			await page.setViewportSize(profile);

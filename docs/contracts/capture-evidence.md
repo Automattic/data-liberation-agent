@@ -189,13 +189,12 @@ rather than silently leaving a live-looking inert filter.
 
 `tabs`, `component-runtime`, `component-disclosure` and
 `component-disclosure-runtime` and `component-carousel-runtime` are portable replay attributes.
-Clipped disclosures use the existing component-disclosure runtime. It binds the panel
-in its own document scope, uses the nearest observed width when a trigger shares a
-document across widths, and patches the observed state in place without hiding,
-relocating, or replacing the panel. No new HTML attributes are needed. Importers should
-preserve the existing trigger marker and runtime together; an importer replacing the
-runtime must preserve the scoped target and both state changes, not emulate this as a
-show/hide panel.
+A `component-disclosure` value of `clipped-<n>` marks a control that expands a visible,
+clipped panel in place; several copies of one control can share it. Its panel is the only
+element with the id named by `aria-controls` within their nearest shared ancestor, and
+opening only changes attributes and classes. An importer has to keep the marker,
+`aria-controls`, the panel's `id` and the runtime; the surrounding tree may change. It is
+not a show/hide panel: the closed panel stays partly visible.
 `transform-toggle` marks an element a press turns between two resting transforms,
 showing content that faced away (`backface-visibility: hidden`). Its value is
 `{"poses":[resting, activated]}`. `transform-toggle-trigger` marks the element that is

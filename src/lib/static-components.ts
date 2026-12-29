@@ -1,10 +1,9 @@
 import * as cheerio from 'cheerio';
-import type { AnyNode, Element } from 'domhandler';
+import type { Element } from 'domhandler';
 import type { CapturedComponent } from './screenshot/component-states.js';
 import { resolveDisclosureControl } from './screenshot/disclosure-control.js';
 import { withoutCaptureAttributes } from './interaction-projection.js';
 import { applyWidthClasses } from './screenshot/initial-document.js';
-import { DESKTOP_DOCUMENT_CLASS, MOBILE_DOCUMENT_CLASS, MIDDLE_DOCUMENT_CLASS } from './responsive-assembly.js';
 
 function safeStateHtml(html: string): string {
 	const $ = cheerio.load(html);
@@ -150,6 +149,110 @@ trigger.addEventListener('click',function(event){var control=event.target.closes
 trigger.addEventListener('keydown',function(event){if(event.target!==trigger||trigger.matches('button')||event.key!=='Enter'&&event.key!==' ')return;event.preventDefault();if(!event.repeat)toggle();});
 });}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();`;
 
+/** A clipped panel is the only element its trigger controls within their nearest shared ancestor; ids repeat between copies. */
+const CLIPPED_DISCLOSURE_RUNTIME = `(function(){
+var marker='data-blocks-engine-capture-component-disclosure',groups=__GROUPS__,rested=new WeakMap();
+function panelOf(trigger){
+	var selector='#'+CSS.escape(trigger.getAttribute('aria-controls')||'none');
+	for(var root=trigger.parentElement;root;root=root.parentElement){var found=root.querySelectorAll(selector);if(found.length)return found.length===1?found[0]:null;}
+	return null;
+}
+function change(node,delta){
+	delta.remove.forEach(function(name){node.classList.remove(name);});
+	delta.add.forEach(function(name){node.classList.add(name);});
+	Object.keys(delta.set).forEach(function(name){node.setAttribute(name,delta.set[name]);});
+	delta.unset.forEach(function(name){node.removeAttribute(name);});
+}
+function restore(node,attributes){Object.keys(attributes).forEach(function(name){if(attributes[name]===null)node.removeAttribute(name);else node.setAttribute(name,attributes[name]);});}
+function resting(node,delta){var saved={};['class'].concat(Object.keys(delta.set),delta.unset).forEach(function(name){saved[name]=node.getAttribute(name);});return saved;}
+document.addEventListener('click',function(event){
+	var trigger=event.target instanceof Element&&event.target.closest('['+marker+'^="clipped-"]');
+	if(!trigger)return;
+	var saved=rested.get(trigger);
+	if(saved){
+		restore(trigger,saved.trigger);restore(saved.panel,saved.attributes);
+		if(saved.label!==undefined)trigger.innerHTML=saved.label;
+		rested.delete(trigger);
+		return;
+	}
+	var views=groups[trigger.getAttribute(marker).slice(8)],panel=panelOf(trigger);
+	if(!views||!panel)return;
+	var view=views.reduce(function(best,next){return Math.abs(innerWidth-next.width)<Math.abs(innerWidth-best.width)?next:best;});
+	saved={panel:panel,attributes:resting(panel,view.panel),trigger:resting(trigger,view.trigger)};
+	if(view.label!==undefined){saved.label=trigger.innerHTML;trigger.innerHTML=view.label;}
+	change(trigger,view.trigger);change(panel,view.panel);
+	rested.set(trigger,saved);
+});
+document.addEventListener('keydown',function(event){
+	if(event.defaultPrevented||(event.key!=='Enter'&&event.key!==' ')||!(event.target instanceof Element))return;
+	if(!event.target.matches('['+marker+'^="clipped-"][role="button"]:not(button,a[href],summary,input)'))return;
+	event.preventDefault();
+	event.target.click();
+});
+})();`;
+
+interface ObservedDelta { add: string[]; remove: string[]; set: Record<string, string>; unset: string[] }
+
+function observedDelta(closed: Element, open: Element): ObservedDelta {
+	const tokens = (node: Element) => (node.attribs.class ?? '').split(/\s+/).filter(Boolean);
+	const [before, after] = [tokens(closed), tokens(open)];
+	const portable = (name: string) => !/^(?:id|class|aria-controls|on.*|data-blocks-engine-.*|data-lib-.*)$/i.test(name);
+	return {
+		add: after.filter(name => !before.includes(name)),
+		remove: before.filter(name => !after.includes(name)),
+		set: Object.fromEntries(Object.entries(open.attribs).filter(([name, value]) => portable(name) && closed.attribs[name] !== value)),
+		unset: Object.keys(closed.attribs).filter(name => portable(name) && !(name in open.attribs)),
+	};
+}
+
+/**
+ * An assembled page can hold one copy of a control per device, some of them never
+ * operated, and a consumer rebuilds the tree around them. So a copy is recognized
+ * by the panel it controls and what that panel says, not by where it was captured.
+ */
+function wireClippedDisclosures($: cheerio.CheerioAPI, components: CapturedComponent[]): boolean {
+	const said = (root: cheerio.CheerioAPI, node: Element) => root(node).text().replace(/\s+/g, ' ').trim();
+	const groups = new Map<string, Array<{ width: number; trigger: ObservedDelta; panel: ObservedDelta; label?: string }>>();
+	for (const component of components) {
+		if (!component.clipped || component.status !== 'captured') continue;
+		const states = Object.fromEntries(component.states.map(state => {
+			const root = cheerio.load(safeStateHtml(state.html));
+			const trigger = root('[aria-controls]').get(0) as Element | undefined;
+			const panel = trigger && root('[id]').toArray().find(node => root(node).attr('id') === trigger.attribs['aria-controls']) as Element | undefined;
+			return [state.id, trigger && panel ? { root, trigger, panel, label: withoutCaptureAttributes(root(trigger).html() ?? '') } : undefined];
+		}));
+		const { closed, open } = states;
+		if (!closed || !open) continue;
+		const key = JSON.stringify([closed.panel.attribs.id, said(closed.root, closed.panel)]);
+		groups.set(key, [...groups.get(key) ?? [], {
+			width: component.viewport?.width ?? 0, trigger: observedDelta(closed.trigger, open.trigger), panel: observedDelta(closed.panel, open.panel),
+			...(closed.label !== open.label ? { label: open.label } : {}),
+		}]);
+	}
+	if (!groups.size) return false;
+	const keys = [...groups.keys()];
+	const used = new Set<number>();
+	const byId = new Map<string, Element[]>();
+	for (const node of $('[id]').toArray() as Element[]) byId.set(node.attribs.id!, [...byId.get(node.attribs.id!) ?? [], node]);
+	for (const trigger of $('[aria-controls]').toArray() as Element[]) {
+		const id = trigger.attribs['aria-controls']!;
+		let panel: Element | undefined;
+		for (const root of $(trigger).parents().toArray()) {
+			const found = (byId.get(id) ?? []).filter(node => $.contains(root, node));
+			if (found.length) { if (found.length === 1) panel = found[0]; break; }
+		}
+		if (!panel) continue;
+		const group = keys.indexOf(JSON.stringify([id.replace(/--data-blocks-engine-capture-[\w-]+$/, ''), said($, panel)]));
+		if (group < 0) continue;
+		$(trigger).attr('data-blocks-engine-capture-component-disclosure', `clipped-${group}`);
+		used.add(group);
+	}
+	if (!used.size) return false;
+	const config = JSON.stringify([...groups.values()]).replace(/</g, '\\u003c');
+	$('head').append(`<script data-blocks-engine-capture-component-disclosure-runtime>${CLIPPED_DISCLOSURE_RUNTIME.replace('__GROUPS__', () => config)}</script>`);
+	return true;
+}
+
 /** Materialize only classified states and collections with observed membership changes. */
 export function wireCapturedComponents(html: string, components: CapturedComponent[] = []): string {
 	const $ = cheerio.load(html);
@@ -159,9 +262,7 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 	const tabPanels = new Set<string>();
 	let collections = false;
 	const carousels: Array<{ selector: string; initial: string; states: Record<string, string>; transitions: CapturedComponent['transitions'] }> = [];
-	const disclosures: Array<Array<{ panel: string; panelSelector?: string; width?: number; clipped?: true; relabels?: true; states: Record<string, { trigger: string; panel: string }>; transitions: CapturedComponent['transitions'] }>> = [];
-	const disclosureKeys = new Map<AnyNode, number>();
-	const scopes = $('[data-blocks-engine-capture-document-scope]');
+	const disclosures: Array<{ trigger: string; panel: string; initial: string; relabels?: true; states: Record<string, { trigger: string; panel: string }>; transitions: CapturedComponent['transitions'] }> = [];
 	for (const component of components) {
 		if (component.kind === 'collection' && component.collection) {
 			const observedControls = observedCollectionControls(component, component.collection);
@@ -201,47 +302,28 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 			cards = true;
 			continue;
 		}
-		if (component.kind === 'disclosure' && component.status === 'captured') {
+		if (component.kind === 'disclosure' && component.status === 'captured' && !component.clipped) {
 			// A proven control ships as authored, without `aria-controls`: a consumer
 			// reads the relation from the undisplayed trigger. The runtime binds both.
 			const control = component.control;
-			const profile = component.viewport?.id;
-			const scopeClass = profile === 'mobile' ? MOBILE_DOCUMENT_CLASS : profile === 'middle' ? MIDDLE_DOCUMENT_CLASS : DESKTOP_DOCUMENT_CLASS;
-			const deviceScope = scopes.filter((_i, node) => !!profile && $(node).attr('data-blocks-engine-capture-device-document') === profile);
-			const scope = (deviceScope.length ? deviceScope : scopes.filter((_i, node) => $(node).hasClass(scopeClass))).first();
-			const scopeSelector = deviceScope.length ? `[data-blocks-engine-capture-device-document=${JSON.stringify(profile)}]` : '.' + scopeClass;
-			const inScope = (selector: string) => scope.length ? scope.find(selector.replace(/^body > /, ':scope > ')) : $(selector);
-			const trigger = control ? resolveDisclosureControl($, control) : component.panel ? inScope(component.selector).first() : $(component.selector).first();
+			const trigger = control ? resolveDisclosureControl($, control) : $(component.selector).first();
 			const panelId = control ? control.panel : trigger.attr('aria-controls');
-			const observedId = component.states.find(state => state.evidence?.trigger.ariaControls)?.evidence?.trigger.ariaControls ?? panelId;
 			if (!trigger.length || !panelId || trigger.is('details')) continue;
-			const panelSelector = component.panel && inScope(component.panel).filter((_i, node) => $(node).attr('id') === panelId).length === 1
-				? (scope.length ? `${scopeSelector} ` + component.panel.replace(/^body > /, '> ') : component.panel)
-				: undefined;
-			if (component.clipped && !panelSelector) continue;
 			const states: Record<string, { trigger: string; panel: string }> = {};
 			const labels: Record<string, string> = {};
 			for (const state of component.states) {
 				const parsed = cheerio.load(safeStateHtml(state.html));
-				const panel = parsed('[id]').filter((_i, node) => parsed(node).attr('id') === observedId).first();
-				const control = parsed('[aria-controls]').filter((_i, node) => parsed(node).attr('aria-controls') === observedId).first();
+				const panel = parsed('[id]').filter((_i, node) => parsed(node).attr('id') === panelId).first();
+				const control = parsed('[aria-controls]').filter((_i, node) => parsed(node).attr('aria-controls') === panelId).first();
 				if (!panel.length || !control.length) continue;
 				states[state.id] = { trigger: control.toString(), panel: panel.toString() };
 				labels[state.id] = withoutCaptureAttributes(control.html() ?? '');
 			}
 			if (states.open && states.closed) {
-				const node = trigger[0]!;
-				let key = disclosureKeys.get(node);
-				if (key === undefined) {
-					key = disclosures.length;
-					disclosureKeys.set(node, key);
-					disclosures.push([]);
-					trigger.attr('data-blocks-engine-capture-component-disclosure', String(key));
-				}
-				const transitions = component.transitions.filter(edge => edge.trigger.selector !== (control?.selector ?? component.selector)).map(edge => scope.length ? {
-					...edge, trigger: { ...edge.trigger, selector: `${scopeSelector} ` + edge.trigger.selector.replace(/^body > /, '> ') },
-				} : edge);
-				disclosures[key]!.push({ panel: panelId, panelSelector, width: component.viewport?.width, clipped: component.clipped, ...(labels.open !== labels.closed ? { relabels: true as const } : {}), states, transitions });
+				trigger.attr('data-blocks-engine-capture-component-disclosure', String(disclosures.length));
+				// The marked trigger toggles by itself; its address in the captured
+				// document could match an unrelated element of the assembled one.
+				disclosures.push({ trigger: component.selector, panel: panelId, initial: component.initial, ...(labels.open !== labels.closed ? { relabels: true as const } : {}), states, transitions: control ? component.transitions.filter(edge => edge.trigger.selector !== control.selector) : component.transitions });
 			}
 		}
 
@@ -293,34 +375,25 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 	if (disclosures.length) {
 		const config = JSON.stringify(disclosures).replace(/</g, '\\u003c');
 		$('head').append(`<script data-blocks-engine-capture-component-disclosure-runtime>(function(){
-var configs=${config},openedViews=[];
-function classDelta(node,before,after){
-	before.classList.forEach(function(token){if(!after.classList.contains(token))node.classList.remove(token);});
-	after.classList.forEach(function(token){if(!before.classList.contains(token))node.classList.add(token);});
-	if(!after.hasAttribute('class')&&!node.classList.length)node.removeAttribute('class');
-}
+var configs=${config};
+configs.forEach(function(config){config.current=config.initial;});
 document.addEventListener('click',function(event){
 	if(!(event.target instanceof Element))return;
-	configs.forEach(function(views,key){
-		var config=views.reduce(function(best,view){return Math.abs(innerWidth-view.width)<Math.abs(innerWidth-best.width)?view:best;});
+	configs.forEach(function(config,key){
 		var trigger=document.querySelector('[data-blocks-engine-capture-component-disclosure="'+key+'"]');
 		if(!trigger)return;
-		var current=trigger.getAttribute('aria-expanded')==='true'?'open':'closed';
-		if(current==='open'&&openedViews[key])config=openedViews[key];
 		var next;
 		if(trigger.contains(event.target)){
-			next=current==='open'?'closed':'open';
+			next=trigger.getAttribute('aria-expanded')==='true'?'closed':'open';
 		}else{
 			var edge=config.transitions.find(function(edge){
-				return edge.from===current&&edge.trigger.action==='click'&&event.target.closest(edge.trigger.selector);
+				return edge.from===config.current&&edge.trigger.action==='click'&&event.target.closest(edge.trigger.selector);
 			});
 			if(!edge)return;
 			next=edge.to;
 		}
 		var state=config.states[next];
 		if(!state)return;
-		var panel=config.panelSelector?document.querySelector(config.panelSelector):document.getElementById(config.panel);
-		if(config.clipped&&!panel)return;
 		var holder=document.createElement('div');
 		holder.innerHTML=state.trigger;
 		var observed=holder.firstElementChild;
@@ -328,29 +401,16 @@ document.addEventListener('click',function(event){
 		holder=document.createElement('div');
 		holder.innerHTML=left?left.trigger:'';
 		// What only the state being left sets on the trigger goes with it.
-		var previous=holder.firstElementChild;
-		Array.from(previous.attributes).forEach(function(attr){
-			if(!observed.hasAttribute(attr.name)&&!/^data-blocks-engine-/.test(attr.name)&&(!config.clipped||attr.name!=='class'))trigger.removeAttribute(attr.name);
+		Array.from(holder.firstElementChild?holder.firstElementChild.attributes:[]).forEach(function(attr){
+			if(!observed.hasAttribute(attr.name)&&!/^data-blocks-engine-/.test(attr.name))trigger.removeAttribute(attr.name);
 		});
 		Array.from(observed.attributes).forEach(function(attr){
-			if(attr.name!=='id'&&!/^on/i.test(attr.name)&&(!config.clipped||!['class','aria-controls'].includes(attr.name)&&previous.getAttribute(attr.name)!==attr.value))trigger.setAttribute(attr.name,attr.value);
+			if(attr.name!=='id'&&!/^on/i.test(attr.name))trigger.setAttribute(attr.name,attr.value);
 		});
-		if(config.clipped)classDelta(trigger,previous,observed);
 		if(config.relabels)trigger.innerHTML=observed.innerHTML;
-		if(config.clipped){
-			holder.innerHTML=state.panel;
-			var after=holder.firstElementChild;
-			holder=document.createElement('div');
-			holder.innerHTML=left.panel;
-			var before=holder.firstElementChild;
-			// Keep the panel and its contents in their original slot. Apply only
-			// observed changes so projected responsive classes survive toggling.
-			classDelta(panel,before,after);
-			if(before.getAttribute('style')!==after.getAttribute('style')){
-				if(after.hasAttribute('style'))panel.setAttribute('style',after.getAttribute('style'));else panel.removeAttribute('style');
-			}
-		}else if(panel)panel.outerHTML=state.panel;else trigger.insertAdjacentHTML('afterend',state.panel);
-		openedViews[key]=next==='open'?config:undefined;
+		var panel=document.getElementById(config.panel);
+		if(panel)panel.outerHTML=state.panel;else trigger.insertAdjacentHTML('afterend',state.panel);
+		config.current=next;
 	});
 });
 document.addEventListener('keydown',function(event){
@@ -368,5 +428,6 @@ document.addEventListener('keydown',function(event){
 	}
 	if (wired) $('head').append(`<script data-blocks-engine-capture-component-runtime>(function(){function ready(){document.querySelectorAll('[data-blocks-engine-capture-tabs]').forEach(function(root){var tabs=Array.from(root.querySelectorAll('[role="tab"]'));tabs.forEach(function(tab){tab.addEventListener('click',function(event){var link=event.target.closest('a[href]');if(link&&link.getAttribute('href').charAt(0)!=='#')event.preventDefault();tabs.forEach(function(other){var selected=other===tab;other.setAttribute('aria-selected',String(selected));other.tabIndex=selected?0:-1;var panel=document.getElementById(other.getAttribute('aria-controls'));if(panel)panel.hidden=!selected;});});});});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();</script>`);
 	if (cards) $('head').append(`<script data-blocks-engine-capture-transform-toggle-runtime>${TRANSFORM_TOGGLE_RUNTIME}</script>`);
-	return wired || accordions || cards || collections || disclosures.length || carousels.length ? $.html() : html;
+	const clipped = wireClippedDisclosures($, components);
+	return clipped || wired || accordions || cards || collections || disclosures.length || carousels.length ? $.html() : html;
 }
