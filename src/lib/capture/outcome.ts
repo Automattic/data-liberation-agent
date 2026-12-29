@@ -61,7 +61,7 @@ export function summarizeCapture( { outputDir }: Pick< CompletionConfig, 'output
 	// derivation's own loss row (`route_template_derived`).
 	const derivedUrls = new Set( [ ...derived?.summary.derivedUrls ?? [], ...derived?.summary.httpAcquiredUrls ?? [], ...budgetHttp.acquired ] );
 	const derivedIdentities = new Set( [ ...derivedUrls ].map( normalizedUrl ) );
-	// A confirmed canonical alias is held by its canonical route, never omitted.
+	// A confirmed canonical alias is held by its canonical route, never omitted. An image view derivation proved is no page to omit.
 	const aliasIdentities = new Set( plan.aliases.map( alias => normalizedUrl( alias.url ) ) );
 	const blockedClient = governors.forOrigin( source.sourceUrl ).blockedClient;
 	// Frontier timeouts and late-pass refusals are capture-budget omissions too.
@@ -82,7 +82,7 @@ export function summarizeCapture( { outputDir }: Pick< CompletionConfig, 'output
 		.filter( row => {
 			if ( row.code !== ROUTE_OMITTED_BY_BUDGET && row.code !== ROUTE_OMITTED_BY_TEMPLATE_SAMPLING ) return true;
 			const identity = normalizedUrl( row.url );
-			if ( derivedIdentities.has( identity ) || aliasIdentities.has( identity ) || absentSampledRoutes.has( identity ) || budgetRows.has( identity ) ) return false;
+			if ( derivedIdentities.has( identity ) || aliasIdentities.has( identity ) || plan.imageViews?.get( row.url ) || absentSampledRoutes.has( identity ) || budgetRows.has( identity ) ) return false;
 			budgetRows.add( identity );
 			return true;
 		} );

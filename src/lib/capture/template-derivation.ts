@@ -80,7 +80,7 @@ async function acquireRemaining( { config, source, plan, pass, governors, budget
 	].filter( row => row.code === ROUTE_OMITTED_BY_BUDGET || row.code === 'linked_page_budget_exhausted' ).map( row => row.url ) : [];
 	const documents = new Set( queue.urls().filter( url => queue.getEntry( url )?.html ).map( normalizedUrl ) );
 	const omissions = dedupeRouteInventory( [ ...sampled, ...timed ] )
-		.filter( url => ! escalationIdentities.has( normalizedUrl( url ) ) && ! documents.has( normalizedUrl( url ) ) && ! aliasUrls?.has( normalizedUrl( url ) ) );
+		.filter( url => ! escalationIdentities.has( normalizedUrl( url ) ) && ! documents.has( normalizedUrl( url ) ) && ! aliasUrls?.has( normalizedUrl( url ) ) && ! plan.imageViews?.get( url ) );
 	const omissionReason = config.routeLimit === 'templates' ? 'not selected by template sampling' : 'browser admission closed';
 	try {
 		const fallback = await acquireEscalatedMembers( {
