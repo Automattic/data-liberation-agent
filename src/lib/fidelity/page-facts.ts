@@ -56,6 +56,16 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		}
 		return parts.join( '/' );
 	};
+	// A frame's padding box, taken inward from its painted edges: its layout size
+	// says nothing about where a rotated or scaled frame ends.
+	const paddingBox = ( frame: Element ) => {
+		const rect = frame.getBoundingClientRect();
+		const { offsetWidth = frame.clientWidth, offsetHeight = frame.clientHeight } = frame as Partial< HTMLElement >;
+		return {
+			left: rect.left + frame.clientLeft, right: rect.right - ( offsetWidth - frame.clientLeft - frame.clientWidth ),
+			top: rect.top + frame.clientTop, bottom: rect.bottom - ( offsetHeight - frame.clientTop - frame.clientHeight ),
+		};
+	};
 	const horizontallyVisible = ( element: Element ): boolean => {
 		const rect = element.getBoundingClientRect();
 		let left = Math.max( 0, rect.left ), right = Math.min( window.innerWidth, rect.right );
@@ -63,9 +73,9 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 			// display:contents generates no box, so its computed overflow clips nothing.
 			const style = getComputedStyle( parent );
 			if ( style.display === 'contents' || ! /^(auto|scroll|hidden|clip)$/.test( style.overflowX ) ) continue;
-			const box = parent.getBoundingClientRect();
-			left = Math.max( left, box.left + parent.clientLeft );
-			right = Math.min( right, box.left + parent.clientLeft + parent.clientWidth );
+			const frame = paddingBox( parent );
+			left = Math.max( left, frame.left );
+			right = Math.min( right, frame.right );
 		}
 		return left < right;
 	};
@@ -95,14 +105,14 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 			const cropX = paint || /^(hidden|clip)$/.test( style.overflowX );
 			const cropY = paint || /^(hidden|clip)$/.test( style.overflowY );
 			if ( ! cropX && ! cropY ) continue;
-			const frame = parent.getBoundingClientRect();
+			const frame = paddingBox( parent );
 			if ( cropX ) {
-				left = Math.max( left, frame.left + parent.clientLeft );
-				right = Math.min( right, frame.left + parent.clientLeft + parent.clientWidth );
+				left = Math.max( left, frame.left );
+				right = Math.min( right, frame.right );
 			}
 			if ( cropY ) {
-				top = Math.max( top, frame.top + parent.clientTop );
-				bottom = Math.min( bottom, frame.top + parent.clientTop + parent.clientHeight );
+				top = Math.max( top, frame.top );
+				bottom = Math.min( bottom, frame.bottom );
 			}
 		}
 		return new DOMRect( left, top, Math.max( 0, right - left ), Math.max( 0, bottom - top ) );
