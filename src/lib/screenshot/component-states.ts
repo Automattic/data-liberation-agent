@@ -389,6 +389,10 @@ export function popupComponents(states: CapturedDialogInteraction[], initial: Ca
 		else if (node.initial === 'open') node.states[0].evidence = state;
 		if (!node.transitions.some(edge => edge.to === 'open')) node.transitions.push({ from: 'closed', to: 'open', trigger: { selector, action: 'click' } });
 	}
+	for (const component of result) {
+		if (component.status !== 'captured' || component.transitions.length || component.initial !== 'closed' || !['menu', 'dialog', 'listbox'].includes(component.kind)) continue;
+		component.status = 'partial'; component.reason = 'the trigger was not activated';
+	}
 	return result;
 }
 
