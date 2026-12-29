@@ -903,15 +903,16 @@ describe('triggerLazyLoad', () => {
 });
 
 describe('waitForRenderIdle', () => {
-  it('waits for render resources but not background fetches', async () => {
+  it('waits for render resources but not background fetches', async ({ onTestFinished }) => {
     vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
     vi.setSystemTime( new Date( '2026-08-29T00:00:00Z' ) );
     const page = Object.assign( new EventEmitter(), { url: () => 'https://example.com/page' } );
-    const image = { resourceType: () => 'image' };
-    const analytics = {
-      resourceType: () => 'fetch',
-      url: () => 'https://analytics.example/collect',
-    };
+    const request = (type: string, url: string) => ({
+      resourceType: () => type, url: () => url, method: () => 'GET', headers: () => ({}), existingResponse: () => null,
+    });
+    const image = request('image', 'https://example.com/image.png');
+    const analytics = request('fetch', 'https://analytics.example/collect');
     const waiting = waitForRenderIdle(
       page as never,
       async () => {
@@ -934,7 +935,6 @@ describe('waitForRenderIdle', () => {
     const before = listeners();
     await expect( waitForRenderIdle( page as never, async () => {}, 500, 5_000 ) ).resolves.toBeUndefined();
     expect( listeners() ).toBe( before );
-    vi.useRealTimers();
   });
 });
 

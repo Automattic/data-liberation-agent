@@ -101,6 +101,19 @@ function chattyOrigin( beaconPort: number ): RequestListener {
 			return;
 		}
 		if ( path === '/never' ) return;
+		if ( path === '/headers-only' ) {
+			response.write( 'The body stays open.' );
+			return;
+		}
+		if ( path === '/busy-worker.js' ) {
+			response.setHeader( 'content-type', 'text/javascript' );
+			response.end( `onmessage = () => {
+				fetch( '/never' ).catch( () => {} );
+				const stop = performance.now() + 500;
+				while ( performance.now() < stop ) {}
+			};` );
+			return;
+		}
 		if ( path === '/slow-data' ) {
 			// Held long enough that the response lands well after `load`.
 			holdThenEnd( '/slow-data', () => {
@@ -314,6 +327,33 @@ describe.skipIf( !! process.env.SKIP_BROWSER_TESTS || ! existsSync( chromium.exe
 			expect( waits.at( -1 ) ).not.toHaveProperty( 'held' );
 		}
 		await page.close();
+	} );
+
+	it( 'records headers and live worker attribution for requests still open at the deadline', async ( { newPage } ) => {
+		const { page, waits } = await settledPage( { newPage } );
+		await page.goto( `${ origin }/still` );
+		await Promise.all( [
+			page.waitForResponse( `${ origin }/headers-only` ),
+			page.evaluate( () => { fetch( '/headers-only' ).catch( () => {} ); } ),
+		] );
+		const started = page.waitForEvent( 'worker' );
+		const handle = await page.evaluateHandle( () => new Worker( '/busy-worker.js' ) );
+		const worker = await started;
+		// Let the existing CDP watcher attach before sending the worker's request.
+		for ( let trip = 0; trip < 2; trip++ ) await worker.evaluate( () => 0 );
+		await Promise.all( [
+			page.waitForRequest( `${ origin }/never` ),
+			handle.evaluate( worker => worker.postMessage( 'start' ) ),
+		] );
+		await waitForNetworkQuiet( page, 'network-quiet', { timeoutMs: 100 } );
+		const outcome = recorded( waits, 'network-quiet' );
+		expect( outcome?.reason ).toBe( 'deadline' );
+		const held = ( path: string ) => outcome?.held?.find( request => request.url === `${ origin }${ path }` );
+		expect( held( '/headers-only' ) ).toMatchObject( { pending: true, responseReceived: true } );
+		expect( held( '/headers-only' ) ).not.toHaveProperty( 'worker' );
+		expect( held( '/never' ) ).toMatchObject( {
+			pending: true, responseReceived: false, worker: true, workerAlive: true, workerFinished: false,
+		} );
 	} );
 
 	it( 'lets both quiet waits end while a background video with a frame is still streaming', async ({ newPage }) => {
