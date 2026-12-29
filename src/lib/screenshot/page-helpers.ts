@@ -709,6 +709,10 @@ interface PageTrafficLedger {
   lastRenderActivity: number;
   /** Open media requests not yet proven ready by their element. */
   pendingMedia: Map< Request, number >;
+  /** When a render-affecting data (fetch/xhr) request last started or finished. */
+  lastRenderData?: number;
+  /** When a script or a data read, of any origin, last finished: code that may only now react to scrolling. */
+  lastArrival?: number;
   /** Data (fetch/xhr) responses seen but not yet landed, any origin, with when each started. */
   pendingData: Map< Request, number >;
   /** The render-affecting request that finished last. Evidence only: no wait reads it. */
@@ -750,7 +754,7 @@ function trafficLedger( page: Page, telemetry?: TelemetryRequest ): PageTrafficL
   const onRequest = ( request: Request ) => {
     if ( isTelemetry( request ) ) return;
     if ( request.resourceType() === 'media' ) ledger.pendingMedia.set( request, Date.now() );
-    if ( affectsRender( request ) ) { ledger.lastRenderActivity = Date.now(); ledger.renderActive.set( request, ledger.lastRenderActivity ); }
+    if ( affectsRender( request ) ) { ledger.lastRenderActivity = Date.now(); ledger.renderActive.set( request, ledger.lastRenderActivity ); if ( isDataRequest( request ) ) ledger.lastRenderData = ledger.lastRenderActivity; }
     if ( isDataRequest( request ) ) ledger.pendingData.set( request, Date.now() );
   };
   const settle = ( request: Request, workerClosed = false ) => {
@@ -758,12 +762,14 @@ function trafficLedger( page: Page, telemetry?: TelemetryRequest ): PageTrafficL
     const mediaIssued = ledger.pendingMedia.get( request );
     ledger.pendingMedia.delete( request );
     const settled = Date.now();
+    if ( request.resourceType() === 'script' || ( isDataRequest( request ) && request.method() === 'GET' ) ) ledger.lastArrival = settled;
     const closed = workerClosed ? { workerClosed } : {};
     // A worker can close because the page left its origin, so ask the ledger, not the page's current URL.
     if ( mediaIssued !== undefined || ( workerClosed ? ledger.renderActive.has( request ) : affectsRender( request ) ) ) {
       ledger.lastRender = { request, issued: mediaIssued ?? ledger.renderActive.get( request ) ?? settled, settled, until: settled, ...closed };
       ledger.renderActive.delete( request );
       ledger.lastRenderActivity = settled;
+      if ( isDataRequest( request ) ) ledger.lastRenderData = settled;
     }
     const issued = ledger.pendingData.get( request );
     if ( issued === undefined ) return;
@@ -1060,6 +1066,25 @@ export async function waitForNetworkQuiet(
   sink( wait, { reason, ms, ...( held.length ? { held } : {} ) } );
 }
 
+/** How long a landed response gets to render before the sweep measures what it added. */
+const DATA_RENDER_MS = 200;
+
+/**
+ * Wait for the data the page requested since `since` to land and render, and
+ * resolve whether it requested any. Scrolling to the end of a feed asks for its
+ * next page, which no height or image shows until the response arrives.
+ */
+async function waitForRequestedData( page: Page, since: number, timeoutMs: number ): Promise< boolean > {
+  const ledger = trafficLedgers.get( page );
+  const requested = () => ledger?.lastRenderData !== undefined && ledger.lastRenderData >= since;
+  if ( ! ledger || ! requested() ) return false;
+  reportReadinessPart( page, 'sweep-data' );
+  const landing = () => [ ...ledger.renderActive ].some( ( [ request, issued ] ) => issued >= since && [ 'fetch', 'xhr' ].includes( request.resourceType() ) );
+  const clock = readinessClock( Math.min( timeoutMs, READINESS_BOUND_MS ), () => ledgerHeldByLimiter( ledger ) );
+  while ( ! clock.expired() && ( landing() || Date.now() - ledger.lastRenderData! < DATA_RENDER_MS ) ) await new Promise( resolve => setTimeout( resolve, 50 ) );
+  return true;
+}
+
 /** Page global counting sweeps and restores; only the latest may move the document. */
 const SCROLL_POSE_GENERATION = '__dlaScrollPoseGeneration';
 
@@ -1177,9 +1202,9 @@ export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = 
     // overall budget by a multiple of it.
     // Every in-page step is also bounded from Node: a renderer whose main
     // thread is spinning never answers, so its own budget never fires.
-    const sweepToBottom = (maxMs: number) =>
+    const sweepToBottom = (maxMs: number, from: number) =>
       withEvaluateTimeout(page.evaluate(
-        async ({ step, pauseMs, maxMs, poseKey, workKey }) => {
+        async ({ step, pauseMs, maxMs, from, poseKey, workKey }) => {
           const started = Date.now();
           // Each step waits for what its scroll scheduled, never longer than
           // `pauseMs`: the rendering update that delivers scroll and
@@ -1205,7 +1230,9 @@ export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = 
           const target = (window as LazyScrollWindow).__dlaLazyScroller?.element ?? window;
           const height = () => target === window ? window.innerHeight : (target as HTMLElement).clientHeight;
           const scrollHeight = () => target === window ? document.documentElement.scrollHeight : (target as HTMLElement).scrollHeight;
-          let y = target === window ? window.scrollY : (target as HTMLElement).scrollTop;
+          // Scroll anchoring moves the page past content that arrived since the
+          // last sweep; that sweep's own end is where the unseen part begins.
+          let y = Math.min(from, target === window ? window.scrollY : (target as HTMLElement).scrollTop);
           let total = scrollHeight();
           const initial = total;
           // The viewport already covers the final innerHeight pixels. Walking
@@ -1237,43 +1264,52 @@ export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = 
             }
             total = scrollHeight();
           }
-          return { initial, total };
+          return { initial, total, y };
         },
-        { step: 500, pauseMs: 200, maxMs, poseKey: SCROLL_POSE_GENERATION, workKey: VIEWPORT_WORK_KEY },
+        { step: 500, pauseMs: 200, maxMs, from, poseKey: SCROLL_POSE_GENERATION, workKey: VIEWPORT_WORK_KEY },
       ), maxMs + EVALUATE_GRACE_MS);
-    const settleScroll = async () => {
-      const deadline = Date.now() + 20_000;
+    const deadline = Date.now() + 20_000;
+    const settleScroll = async (from: number) => {
       let previousHeight = -1;
       for (let round = 0; round < 10; round++) {
         const remaining = deadline - Date.now();
         if (remaining <= 0) break;
         reportReadinessPart(page, 'sweep');
-        const sweep = await sweepToBottom(remaining);
+        const swept = Date.now();
+        const sweep = await sweepToBottom(remaining, from);
+        from = sweep?.y ?? from;
+        const fed = await waitForRequestedData(page, swept, Math.max(0, deadline - Date.now()));
         reportReadinessPart(page, 'sweep-images');
         await waitForImages(page);
-        if (sweep?.total === previousHeight) break;
+        const stable = sweep?.total === previousHeight;
+        if (stable && !fed) break;
         // A sweep the document never outgrew, still at that height once its
-        // images settled, revealed no tail for another round to reach.
-        if (sweep && sweep.initial === sweep.total && await withEvaluateTimeout(page.evaluate(
+        // data and images settled, revealed no tail for another round to reach.
+        if (sweep && (stable || sweep.initial === sweep.total) && await withEvaluateTimeout(page.evaluate(
           (expected) => ((window as LazyScrollWindow).__dlaLazyScroller?.element.scrollHeight ?? document.documentElement.scrollHeight) === expected,
           sweep.total,
         ), EVALUATE_GRACE_MS)) break;
         previousHeight = sweep?.total;
       }
     };
-    if ( requireNetworkIdle ) {
-      if ( canScroll || hasInnerScroller ) await settleScroll();
-      // Best-effort hydration window for the responsive geometry sweep: the
-      // same render-affecting quiet [[waitForStable]] waits on, so perpetual
-      // analytics chatter resolves at its first quiet gap instead of always
-      // spending the raw-networkidle bound.
-      reportReadinessPart(page, 'render-quiet');
-      await waitForNetworkQuiet( page, 'render-quiet' );
-    } else {
-      if ( canScroll || hasInnerScroller ) await waitForRenderIdle(page, async () => {
-        await settleScroll();
+    // Best-effort hydration window: the same render-affecting quiet
+    // [[waitForStable]] waits on, so perpetual analytics chatter resolves at
+    // its first quiet gap instead of always spending the raw-networkidle bound.
+    const scrolls = canScroll || hasInnerScroller;
+    for ( let pass = 0; pass < 2 && ( scrolls || requireNetworkIdle ); pass++ ) {
+      let swept = 0;
+      const sweep = async () => {
+        if ( scrolls ) await settleScroll( pass === 0 ? Number.MAX_SAFE_INTEGER : 0 );
+        swept = Date.now();
         reportReadinessPart(page, 'render-quiet');
-      });
+      };
+      if ( requireNetworkIdle ) {
+        await sweep();
+        await waitForNetworkQuiet( page, 'render-quiet' );
+      } else await waitForRenderIdle( page, sweep );
+      // Code that arrived behind the sweep has not seen the page scroll, so a
+      // feed it drives never asked for more: pass it once again from the top.
+      if ( ! scrolls || ( trafficLedgers.get( page )?.lastArrival ?? 0 ) < swept || Date.now() >= deadline ) break;
     }
     // Dynamic / JS-app content: expand statically-collapsed sections, then wait for known
     // content widgets (reviews / FAQ apps) to populate — so the snapshot captures real

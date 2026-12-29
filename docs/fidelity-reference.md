@@ -67,7 +67,7 @@ line on stderr. Every view (width) carries `ready`, its duration `ms`, the `step
 that add up to it over all its attempts, its `waits` (`count`, `ms`, and how many
 ended at their `deadline`), and one reason per entry in `retries`. `parts.clean` splits
 the `clean` step into `scroll-classes`, `source-cleanup`, `overlays` (both passes), the
-lazy-load `sweep`, `sweep-images`, `render-quiet`, `app-widgets`, `late-images`,
+lazy-load `sweep`, `sweep-data` (only when scrolling requested data), `sweep-images`, `render-quiet`, `app-widgets`, `late-images`,
 `scroll-restore` and `entrances`, which add up to it (time before the first part is
 `other`). The `network-quiet` and `render-quiet` waits list in `held` the three requests
 that held them longest: those still blocking when a bound fired, and the last one that kept
