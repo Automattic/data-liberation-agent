@@ -13,6 +13,9 @@
  * browser-free table test; `consent-banner-realm.test.ts` runs it through the
  * probe realm.
  *
+ * The traffic ledger holds quiet for open media only until the matching
+ * element has current data or an error; streaming itself is not render activity.
+ *
  * Compare runs the same `dismissOverlays` primitive on the live source, and
  * `compare/overlay-evidence.json` records what came off each side.
  */
@@ -673,7 +676,7 @@ export async function waitForImages(page: Page, timeoutMs: number = 4_000): Prom
 }
 
 
-const RENDER_RESOURCE_TYPES = new Set( [ 'script', 'stylesheet', 'font', 'image', 'media' ] );
+const RENDER_RESOURCE_TYPES = new Set( [ 'script', 'stylesheet', 'font', 'image' ] );
 
 function requestAffectsRenderedContent( page: Page, request: Request ): boolean {
   const resourceType = request.resourceType();
@@ -700,6 +703,8 @@ interface PageTrafficLedger {
   renderActive: Map< Request, number >;
   /** When a render-affecting request last started or finished. */
   lastRenderActivity: number;
+  /** Open media requests not yet proven ready by their element. */
+  pendingMedia: Map< Request, number >;
   /** Data (fetch/xhr) responses seen but not yet landed, any origin, with when each started. */
   pendingData: Map< Request, number >;
   /** The render-affecting request that finished last. Evidence only: no wait reads it. */
@@ -733,14 +738,16 @@ function trafficLedger( page: Page, telemetry?: TelemetryRequest ): PageTrafficL
   const isTelemetry = ( request: Request ) => {
     try { return telemetry?.( request.url() ) === true; } catch { return false; }
   };
-  const ledger: PageTrafficLedger = { renderActive: new Map(), lastRenderActivity: Date.now(), pendingData: new Map(), isTelemetry };
+  const ledger: PageTrafficLedger = { renderActive: new Map(), lastRenderActivity: Date.now(), pendingMedia: new Map(), pendingData: new Map(), isTelemetry };
   const onRequest = ( request: Request ) => {
     if ( isTelemetry( request ) ) return;
+    if ( request.resourceType() === 'media' ) ledger.pendingMedia.set( request, Date.now() );
     if ( affectsRender( request ) ) { ledger.lastRenderActivity = Date.now(); ledger.renderActive.set( request, ledger.lastRenderActivity ); }
     if ( isDataRequest( request ) ) ledger.pendingData.set( request, Date.now() );
   };
   const settle = ( request: Request, workerClosed = false ) => {
     if ( isTelemetry( request ) ) return;
+    ledger.pendingMedia.delete( request );
     const settled = Date.now();
     const closed = workerClosed ? { workerClosed } : {};
     // A worker can close because the page left its origin, so ask the ledger, not the page's current URL.
@@ -757,7 +764,7 @@ function trafficLedger( page: Page, telemetry?: TelemetryRequest ): PageTrafficL
   };
   // Playwright never settles what a closed worker left open, so the worker's end settles it here.
   const settleClosedWorkers = () => {
-    for ( const request of closedWorkers.take( new Map( [ ...ledger.pendingData, ...ledger.renderActive ] ) ) ) settle( request, true );
+    for ( const request of closedWorkers.take( new Map( [ ...ledger.pendingData, ...ledger.renderActive, ...ledger.pendingMedia ] ) ) ) settle( request, true );
   };
   const closedWorkers = watchClosedWorkerRequests( page, settleClosedWorkers );
   const onSettled = ( request: Request ) => { settle( request ); settleClosedWorkers(); };
@@ -805,24 +812,63 @@ function ledgerHeldByLimiter( ledger: PageTrafficLedger ): boolean {
 }
 
 /**
- * Poll `quiet()` every ≤50ms until it holds or the bound is spent. Time the
+ * Poll the ledger until quiet holds or the bound is spent. Time the
  * capture's own limiter holds the page's data or script requests does not
  * spend the bound (see [[readinessClock]]).
  */
-function awaitQuiet( quiet: () => boolean, timeoutMs: number, held?: () => boolean ): Promise< 'quiet' | 'deadline' > {
-  const clock = readinessClock( timeoutMs, held );
-  return new Promise( ( resolve ) => {
-    const check = () => {
-      if ( clock.expired() ) { resolve( 'deadline' ); return; }
-      if ( quiet() ) { resolve( 'quiet' ); return; }
-      setTimeout( check, Math.min( 50, Math.max( 1, clock.remaining() ) ) );
-    };
-    check();
-  } );
+async function awaitQuiet( ledger: PageTrafficLedger, quietMs: number, timeoutMs: number ): Promise< 'quiet' | 'deadline' > {
+  const clock = readinessClock( timeoutMs, () => ledgerHeldByLimiter( ledger ) );
+  while ( ! clock.expired() ) {
+    if ( ledger.pendingMedia.size ) {
+      await probeMediaReadiness( ledger, Math.max( 1, Math.min( 50, clock.remaining() ) ) );
+      if ( clock.expired() ) break;
+    }
+    if ( networkQuiet( ledger, quietMs ) ) return 'quiet';
+    await new Promise( resolve => setTimeout( resolve, Math.min( 50, Math.max( 1, clock.remaining() ) ) ) );
+  }
+  return 'deadline';
+}
+
+/** Check only frames with open media, within the remaining wait budget. */
+async function probeMediaReadiness( ledger: PageTrafficLedger, timeoutMs: number ): Promise<void> {
+  const byFrame = new Map< Frame, Request[] >();
+  for ( const request of ledger.pendingMedia.keys() ) {
+    let frame: Frame;
+    try { frame = request.frame(); } catch { continue; }
+    const requests = byFrame.get( frame ) ?? [];
+    requests.push( request );
+    byFrame.set( frame, requests );
+  }
+  await Promise.all( [ ...byFrame ].map( async ( [ frame, requests ] ) => {
+    // Use the player-swap first-frame criterion. If the element cannot be
+    // matched (e.g. an inaccessible frame or detached element), keep the
+    // request holding until it settles or the wait reaches its usual bound.
+    const ready = await withEvaluateTimeout( frame.evaluate( () => {
+      const sources = new Map<string, boolean>();
+      for ( const media of document.querySelectorAll<HTMLMediaElement>( 'video, audio' ) ) {
+        if ( ! media.currentSrc ) continue;
+        const url = media.currentSrc.split( '#' )[ 0 ];
+        // A buffering range can lower readyState after playback already showed a frame.
+        const hasFrame = media.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA || media.played.length > 0;
+        sources.set( url, ( sources.get( url ) ?? true ) && ( !! media.error || hasFrame ) );
+      }
+      return [ ...sources ].filter( ( [ , ready ] ) => ready ).map( ( [ url ] ) => url );
+    } ), timeoutMs ).catch( orElse<string[]>( [] ) );
+    const sources = new Set( ready );
+    for ( const request of requests ) {
+      for ( let hop: Request | null = request; hop; hop = hop.redirectedFrom() ) {
+        if ( sources.has( hop.url().split( '#' )[ 0 ] ) ) { ledger.pendingMedia.delete( request ); break; }
+      }
+    }
+  } ) );
 }
 
 /**
- * Quiet needs two things. No render-affecting request event for the quiet
+ * Open media holds only until its element can render (or has failed). Media
+ * request events alone do not reopen the quiet window: a playing video can
+ * continue fetching ranges after it has a frame.
+ *
+ * Otherwise quiet needs two things. No render-affecting request event for the quiet
  * window — that includes same-origin fetch/xhr, so a hydration fetch from the
  * page's own origin holds the wait from its start to its landing. And no
  * `fetch`/`xhr` response of any origin still pending, so a hydration response
@@ -841,7 +887,7 @@ function awaitQuiet( quiet: () => boolean, timeoutMs: number, held?: () => boole
  * hold a beacon open past any bound, and nothing renders from it.
  */
 function networkQuiet( ledger: PageTrafficLedger, quietMs: number ): boolean {
-  if ( ledger.renderActive.size !== 0 ) return false;
+  if ( ledger.renderActive.size !== 0 || ledger.pendingMedia.size !== 0 ) return false;
   const now = Date.now();
   for ( const [ request, issued ] of ledger.pendingData ) if ( now < dataHoldExpiry( request, issued ) ) return false;
   return now - ledger.lastRenderActivity >= quietMs;
@@ -882,7 +928,7 @@ function heldRequests( ledger: PageTrafficLedger, reason: SettleOutcome[ 'reason
     };
   };
   if ( reason === 'deadline' ) {
-    const blocking = new Map( ledger.renderActive );
+    const blocking = new Map( [ ...ledger.renderActive, ...ledger.pendingMedia ] );
     for ( const [ request, issued ] of ledger.pendingData ) if ( now < dataHoldExpiry( request, issued ) ) blocking.set( request, issued );
     if ( blocking.size ) {
       return [ ...blocking ].sort( ( [ , a ], [ , b ] ) => a - b ).slice( 0, HELD_REQUESTS_KEPT ).map( ( [ request, issued ] ) => describe( { request, issued } ) );
@@ -991,7 +1037,7 @@ export async function waitForNetworkQuiet(
          spend the bound rather than race a hydration fetch */
     }
   } else {
-    reason = await awaitQuiet( () => networkQuiet( ledger, quietMs ), timeoutMs, () => ledgerHeldByLimiter( ledger ) );
+    reason = await awaitQuiet( ledger, quietMs, timeoutMs );
   }
   if ( ledger && wait === 'render-quiet' ) ledger.renderDeadline = reason === 'deadline';
   const sink = readinessSinks.get( page );
