@@ -1,6 +1,6 @@
 import type { RequestListener } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
-import { chromium, type Page } from 'playwright';
+import { chromium, type Page, type Request } from 'playwright';
 import { describe, expect, vi } from 'vitest';
 import { it as browserTest, type BrowserFixtures } from '../../../test/browser.js';
 import { continueSourceRoute, governSourceContext } from '../browser-kit/source-traffic.js';
@@ -359,9 +359,9 @@ describe.skipIf( !! process.env.SKIP_BROWSER_TESTS || ! existsSync( chromium.exe
 	it( 'lets both quiet waits end while a background video with a frame is still streaming', async ({ newPage }) => {
 		const { page, waits } = await settledPage({ newPage });
 		const mediaSettled = vi.fn();
-		for ( const event of [ 'requestfinished', 'requestfailed' ] as const ) {
-			page.on( event, request => { if ( request.resourceType() === 'media' ) mediaSettled(); } );
-		}
+		const recordMediaSettled = ( request: Request ) => { if ( request.resourceType() === 'media' ) mediaSettled(); };
+		page.on( 'requestfinished', recordMediaSettled );
+		page.on( 'requestfailed', recordMediaSettled );
 		const requested = page.waitForRequest( request => request.resourceType() === 'media' );
 		await page.goto( `${ origin }/background-video`, { waitUntil: 'commit' } );
 		await requested;
