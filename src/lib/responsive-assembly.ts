@@ -1,3 +1,4 @@
+import { compatibleEmbeddedDocumentFrames } from './embedded-document-assets.js';
 import { stylesheetsReferenceIds, type LinkedStylesheetReader } from './responsive-stylesheets.js';
 import { decideResponsiveStrategy } from './responsive-strategy/decisions.js';
 import { createHash } from 'node:crypto';
@@ -542,6 +543,10 @@ export function identitySubsetMerge(
 	const desktopBody = responsiveBodyContent( desktopHtml );
 	const learnedTransforms = learnedTransformSelectors( desktopHtml );
 	const mobileBody = responsiveBodyContent( mobileHtml );
+	if ( ! compatibleEmbeddedDocumentFrames( desktopHtml, mobileHtml ) ) {
+		onUnreconciled?.( 'Site-authored frame documents differ by device' );
+		return undefined;
+	}
 	if ( desktopBody === undefined || mobileBody === undefined ) return undefined;
 	const indexed = indexResponsiveIdentities( desktopBody, mobileBody, { desktop: desktopHtml, mobile: mobileHtml }, readLinkedStylesheet );
 	const cannotMerge = ( reason: string ): undefined => { onUnreconciled?.( reason, indexed.preserveFieldIds ); return undefined; };
@@ -3934,7 +3939,7 @@ function resolveResponsivePair(
 	const pairHtml = desktopHtml + mobileHtml;
 	const rootClasses = ( html: string ) => ( readDocument( html )( 'body' ).attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean ).sort().join( ' ' );
 	let merge: ViewportTreeReconciliation | undefined;
-	const fieldsCompatible = compatibleRangeFields( [ desktopHtml, mobileHtml ] );
+	const fieldsCompatible = compatibleRangeFields( [ desktopHtml, mobileHtml ] ) && compatibleEmbeddedDocumentFrames( desktopHtml, mobileHtml );
 	const decision = decideResponsiveStrategy( 'pair', {
 		gate,
 		missingBody: desktopBody === undefined || mobileBody === undefined,

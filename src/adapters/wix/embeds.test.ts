@@ -32,6 +32,18 @@ const APP_WIDGET = `https://dev-wix-languages.appspot.com/widget?pageId=vt13i&co
 const APP_MAP = `https://events.wixapps.net/events-server/html/google-map-v2?locale=de&lat=51.3396955&lng=12.3730747&instance=${ INSTANCE }`;
 const HTML_EMBED = 'https://www-example-hoa-test.filesusr.com/html/cf2dfb_0123456789abcdef0123456789abcdef.html';
 
+it( 'recognizes site-authored documents only at the parsed Wix file host and HTML path', () => {
+	const page = new URL( 'https://studio.example/' );
+	const matches = wixAdapter.liberation!.isEmbeddedDocument!;
+	expect( matches( new URL( 'https://synthetic.filesusr.com/html/viewer' ), page ) ).toBe( true );
+	for ( const src of [
+		'https://synthetic.filesusr.com/media/viewer',
+		'https://synthetic.filesusr.com.example/html/viewer',
+		'https://filesusr.com/html/viewer',
+		'https://video.example/embed?src=https://synthetic.filesusr.com/html/viewer',
+	] ) expect( matches( new URL( src ), page ) ).toBe( false );
+} );
+
 describe( 'isWixGoogleMapFrame', () => {
 	it( 'recognises the Wix map wrapper page', () => {
 		expect( isWixGoogleMapFrame( MAP_WRAPPER ) ).toBe( true );

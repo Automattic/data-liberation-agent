@@ -245,6 +245,16 @@ A consumer retires or tolerates a capture helper script only when the sha256 of 
 | Disclosure interpreter (`script[data-blocks-engine-capture-disclosure-runtime]`) | `5dd2db81c39f8f39c3756df8f8588fec6fe84e4a2ea2186fdf81b019f1aa2d6e` | Changed by #1194: replays class-token deltas on the trigger and its descendants. Supersedes the #1097 body (`086fc824…`). Blocks Engine must publish this body before recognizing it. Until then Blocks Engine keeps the captured runtime. |
 | Gallery helper (`script[data-blocks-engine-capture-gallery-runtime]`) | `456af76323601e51d851d3a4d6fe4ff6e3989c9969562f425fd72103c5c57c6b` | This producer's current helper, which includes the src-swap sequence cycle from #711. Blocks Engine's `capture-gallery-runtime.js` (`0a6bf62a…`) is the renamed pre-#711 helper. Before #787, Blocks Engine's digest `1321b380…` was also the pre-#711 body, so the two never matched after #711. To recognize the current helper, Blocks Engine should publish this body and digest. |
 
+## Site-authored iframe documents
+
+An iframe with the empty `data-blocks-engine-capture-embedded-document` attribute
+and `src="/embedded-documents/<sha256>.html"` references an opaque asset under
+`website/embedded-documents/`, named by the SHA-256 of its unchanged served
+bytes. It is not listed as a route. Its sandbox is exactly
+`allow-scripts allow-forms allow-popups allow-downloads` (never `allow-same-origin`).
+If capture cannot copy the document, including when it detects a dependency on a
+relative file, the iframe keeps its source URL and capture records a diagnostic.
+
 ## Migration
 
 This producer previously wrote these names. Consumers read only the new ones. Producer and consumers were released in lockstep (#787 option A), so there is no compatibility path in either direction.

@@ -327,6 +327,7 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		beforeFluid: pageConfig.beforeFluid,
 		beforeSerialize: pageConfig.beforeSerialize,
 		contentFrameSelectors: pageConfig.contentFrameSelectors,
+		isEmbeddedDocument: pageConfig.isEmbeddedDocument,
 		restoreRuntimeEmoji: pageConfig.restoreRuntimeEmoji,
 		observeSource: pageConfig.observeSource,
 		deferSourceObservation: pageConfig.deferSourceObservation,
