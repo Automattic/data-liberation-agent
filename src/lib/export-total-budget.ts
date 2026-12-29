@@ -1,4 +1,5 @@
 import { WebsiteInventory } from './website-inventory.js';
+import { isEmbeddedDocumentPath } from './embedded-document-path.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { extname, join, posix } from 'node:path';
 import type { RouteDiagnostic } from './capture-export-routes.js';
@@ -232,7 +233,7 @@ function referenceClosure( root: string, files: ReadonlyMap< string, WebsiteFile
 	for ( const path of queue ) reached.add( path );
 	while ( queue.length ) {
 		const path = queue.shift()!;
-		if ( ! TEXT_EXTENSIONS.has( extname( path ).toLowerCase() ) ) continue;
+		if ( isEmbeddedDocumentPath( path ) || ! TEXT_EXTENSIONS.has( extname( path ).toLowerCase() ) ) continue;
 		let names = namesOf.get( path );
 		if ( ! names ) {
 			names = referencedNames( readFileSync( join( websiteDir, path ), 'utf8' ) );
@@ -265,7 +266,7 @@ function redundantRenditionDrops( input: ExportBudgetPlanInput, filesByPath: Rea
 	const droppableByPath = new Map( input.assets.map( asset => [ asset.path, asset ] ) );
 	const scanned: Array< { lists: RenditionCandidateList[]; remainder: string } > = [];
 	for ( const [ path ] of filesByPath ) {
-		if ( ! RENDITION_SCAN_EXTENSIONS.has( extname( path ).toLowerCase() ) ) continue;
+		if ( isEmbeddedDocumentPath( path ) || ! RENDITION_SCAN_EXTENSIONS.has( extname( path ).toLowerCase() ) ) continue;
 		let content: string;
 		try {
 			content = readFileSync( join( websiteDir, path ), 'utf8' );
@@ -444,7 +445,7 @@ export function planExportBudget( input: ExportBudgetPlanInput ): ExportBudgetPl
 	}
 
 	const assets = input.assets
-		.filter( asset => files.has( asset.path ) && ! entryNeeds.has( asset.path ) && asset.sourceUrls.some( url => ! next.assets.has( url ) && ! next.renditions.has( url ) ) )
+		.filter( asset => files.has( asset.path ) && ( ! entryNeeds.has( asset.path ) || isEmbeddedDocumentPath( asset.path ) ) && asset.sourceUrls.some( url => ! next.assets.has( url ) && ! next.renditions.has( url ) ) )
 		.map( asset => ( { ...asset, bytes: files.get( asset.path )!.bytes, rank: assetRank( asset.path ) } ) )
 		.sort( ( a, b ) => a.rank.font - b.rank.font || b.bytes - a.bytes || a.rank.kind - b.rank.kind || compare( a.path, b.path ) );
 	for ( const asset of assets ) {

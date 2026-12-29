@@ -42,9 +42,8 @@ export interface LiberationHooks {
    * Captured markup is retained; undeclared content and verification stay strict.
    */
   runtimeWidgetSelectors?: readonly string[];
-  /** CSS selectors for iframes that contain the site's own authored content.
-   * Capture snapshots these documents in place; leave third-party embeds undeclared. */
-  contentFrameSelectors?: readonly string[];
+  /** Recognize parsed iframe URLs holding site-authored HTML, not third-party embeds. */
+  isEmbeddedDocument?(url: URL, pageUrl: URL): boolean;
   /** The platform's per-post counters (see `lib/engagement-stats.ts`): capture
    * leaves their values out of the copy, so the frozen reference does too. */
   engagementStats?: import('../lib/engagement-stats.js').EngagementStats;

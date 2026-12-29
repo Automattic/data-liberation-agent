@@ -920,6 +920,7 @@ export function installWixGallerySlideshow( { compId, markup, stylesheet }: { co
 }
 
 export const capture: LiberationHooks = {
+	isEmbeddedDocument: url => /^https?:$/.test( url.protocol ) && url.hostname.endsWith( '.filesusr.com' ) && url.pathname.startsWith( '/html/' ),
 	initScript: async ( page ) => {
 		await page.addInitScript( () => {
 			document.addEventListener( 'DOMContentLoaded', () => {

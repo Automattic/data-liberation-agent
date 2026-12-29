@@ -16,10 +16,10 @@ it( 'detects Canva website exports on hosted and custom domains', () => {
 } );
 
 it( 'declares only the Canva Code codelet as an owner-content frame', () => {
-	const $ = cheerio.load( `<iframe title="Code content" src="https://owner.my.canva.site/story/_assets/remote/embed/codelet/abc/index.html"></iframe>
-		<iframe title="Video" src="https://www.youtube.com/embed/abc"></iframe>` );
-	const declared = $( canvaAdapter.liberation!.contentFrameSelectors!.join( ',' ) );
-	expect( declared.map( ( _, frame ) => $( frame ).attr( 'title' ) ).get() ).toEqual( [ 'Code content' ] );
+	const page = new URL( 'https://studio.example/story' );
+	const recognize = canvaAdapter.liberation!.isEmbeddedDocument!;
+	expect( recognize( new URL( '/story/_assets/remote/embed/codelet/abc/index.html', page ), page ) ).toBe( true );
+	expect( recognize( new URL( 'https://video.example/embed/abc' ), page ) ).toBe( false );
 } );
 
 // Reduced from a Canva website export: the viewer runtime appends its footer

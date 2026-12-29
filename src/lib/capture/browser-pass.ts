@@ -150,7 +150,7 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 		resolveClientRedirect: liberation?.resolveClientRedirect,
 		beforeFluid: liberation?.beforeFluid,
 		beforeSerialize: liberation?.beforeSerialize,
-		contentFrameSelectors: liberation?.contentFrameSelectors,
+		isEmbeddedDocument: liberation?.isEmbeddedDocument?.bind( liberation ),
 		restoreRuntimeEmoji: liberation?.runtimeEmoji?.restore,
 		deferSourceObservation: config.deferReference,
 		observeSource: async ( ...args ) => {

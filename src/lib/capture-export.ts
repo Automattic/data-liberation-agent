@@ -52,6 +52,7 @@ import { assetExceedsTotalBudget, emptyExportBudgetExclusions, planExportBudget,
 import { collectAssetEvidenceReferences, writeCaptureEvidence, writeSemanticEvidence, type SemanticEvidencePage } from './capture-export-evidence.js';
 import { loadHttpExportInput, type HttpExportInput } from './http-export-input.js';
 import { loadEmbeddedDocuments, projectEmbeddedRegions } from './embedded-documents.js';
+import { writeEmbeddedDocumentAssets, type EmbeddedDocumentAssets } from './embedded-document-assets.js';
 import {
 	EXPORT_PUBLICATION_BOUNDARIES,
 	exportPublicationBoundary,
@@ -94,6 +95,8 @@ export interface ExportCaptureOptions {
 	resolveDocumentSelection?: ( documents: Readonly<Record<string, string>> ) => DocumentSelection | undefined;
 	input?: HttpExportInput;
 	embeddedDocuments?: boolean;
+	/** Site-authored frame documents acquired before synchronous export. */
+	embeddedDocumentAssets?: EmbeddedDocumentAssets;
 	/**
 	 * `reflow-only`: the site's phone view is CSS reflow of the desktop document
 	 * (see `screenshot/device-mode.ts`). Only routes whose own phone check kept
@@ -386,7 +389,11 @@ function buildExportCapture(
 	// rejected leaves through, rather than a parallel reporting mechanism.
 	const routeFailureReasons = groupFailureReasonsByUrl( options.failures );
 	const routeCaptureDiagnostics: RouteDiagnostic[] = [];
-	const { capturedEntries, interactionPages, scrollStatesPages, excludedRoutes, redirectAliases, switchWidths, deviceSelections, widthSelections, fluidReports, responsiveBodyClassProjections, collapsedBodyClassProjections, diagnostics: capturedRouteDiagnostics } = collectCapturedRoutes( { entries: capture.entries, sourceUrl: options.sourceUrl, routeScope: options.routeScope, failures: options.failures, structuredEntries: options.structuredContent?.entries, deviceMode: options.deviceMode, input: options.input, resolveDocumentSelection: options.resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput: Boolean( httpInput ), siteSwitchWidth, phoneSwitchWidth, stagedHtmlDir, resourceManifest, routeFailureReasons, maxFileBytes, budget, exclusions, precollected: options.precollectedRoutes } );
+	const documentAssets = options.embeddedDocumentAssets;
+	const embeddedDocumentLookup = documentAssets && new Map( [ ...documentAssets.byUrl ].map( ( [ url, value ] ) => [ url,
+		exclusions.assets.has( url ) ? { reason: 'Embedded document dropped by the export budget' } : value,
+	] ) );
+	const { capturedEntries, interactionPages, scrollStatesPages, excludedRoutes, redirectAliases, switchWidths, deviceSelections, widthSelections, fluidReports, responsiveBodyClassProjections, collapsedBodyClassProjections, diagnostics: capturedRouteDiagnostics } = collectCapturedRoutes( { entries: capture.entries, sourceUrl: options.sourceUrl, routeScope: options.routeScope, failures: options.failures, structuredEntries: options.structuredContent?.entries, deviceMode: options.deviceMode, input: options.input, resolveDocumentSelection: options.resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput: Boolean( httpInput ), siteSwitchWidth, phoneSwitchWidth, stagedHtmlDir, resourceManifest, routeFailureReasons, maxFileBytes, budget, exclusions, precollected: options.precollectedRoutes, embeddedDocumentLookup } );
 	routeCaptureDiagnostics.push( ...capturedRouteDiagnostics );
 
 	const {
@@ -459,7 +466,7 @@ function buildExportCapture(
 			const merged = [ ...observed.desktop ?? [], ...observed.mobile ?? [] ];
 			const loaders = merged.flatMap( ( { viewport, loaders } ) => loaders === undefined ? [] : [ { viewport, html: loaders } ] );
 			if ( ! entry.responsiveVariants ) recovered = recoverLoadingRegions( recovered, entry.url, loaders, capturedWidth,
-				document => safeCapturedPageHtml( document, embeddedSources, entry.url ).html );
+				document => safeCapturedPageHtml( document, embeddedSources, entry.url, embeddedDocumentLookup ).html );
 			if ( merged.length ) recovered = retainObservedImageRenditions( recovered, entry.url, merged, capturedWidth );
 		}
 		const responsiveHtml = retainObservedPictureRenditions( recovered, entry.url, observed, entry.imageCaptureWidths ?? {}, singleDocument, isCapturedImage );
@@ -587,6 +594,9 @@ function buildExportCapture(
 	projectWidthGatedFontFaces( websiteDir, routes.map( route => join( websiteDir, route.path.replace( /^website\//, '' ) ) ) );
 	const { inventory, diagnostics: projectionDiagnostics } = projectPortableWebsite( { websiteDir, stageDir, sourceUrl: options.sourceUrl, responsiveIdentities: rendered.responsiveIdentities, responsiveBodyClassProjections, collapsedBodyClassProjections, sourceHashesByPortablePath: resourceStage.sourceHashesByPortablePath, retainedEntries, routePathOf, interactionPages, scrollStatesPages, structuredContent: options.structuredContent, routes, portableRedirects, productMediaPaths: portablePathsBySource, retainedSourceUrls } );
 	routeCaptureDiagnostics.push( ...projectionDiagnostics );
+	const framedAssets = documentAssets && embeddedDocumentLookup
+		? writeEmbeddedDocumentAssets( inventory, retainedEntries.map( entry => routePathOf( entry.url ) ), embeddedDocumentLookup, documentAssets.bytesByPath )
+		: [];
 	exportPublicationBoundary( EXPORT_PUBLICATION_BOUNDARIES.afterHtml );
 
 	// Box-tree evidence's computed `url(...)` values resolve through the same media and resource
@@ -648,6 +658,6 @@ function buildExportCapture(
 		inventory,
 		entrypointPath: routePathOf( entrypointUrl ).replace( /\\/g, '/' ),
 		routes: routes.map( route => ( { url: route.url, path: websiteRelative( route.path ) } ) ),
-		assets: [ ...droppable ].map( ( [ path, sourceUrls ] ) => ( { path: websiteRelative( path ), sourceUrls: sourceUrls.sort(), ...( plannedMedia.has( path ) ? { media: true } : {} ) } ) ).sort( ( a, b ) => ( a.path < b.path ? -1 : a.path > b.path ? 1 : 0 ) ),
+		assets: framedAssets.concat( [ ...droppable ].map( ( [ path, sourceUrls ] ) => ( { path: websiteRelative( path ), sourceUrls: sourceUrls.sort(), ...( plannedMedia.has( path ) ? { media: true } : {} ) } ) ) ).sort( ( a, b ) => ( a.path < b.path ? -1 : a.path > b.path ? 1 : 0 ) ),
 	};
 }
