@@ -7,6 +7,7 @@
  *            evaluate timeout gets one fresh context (after a browser relaunch when
  *            the browser itself disconnected)
  */
+import { observeWindowOpens } from './probe-guards.js';
 import { rmSync } from 'node:fs';
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright';
 import { createSourceContext, sourceContextOptions } from '../browser-kit/index.js';
@@ -177,6 +178,7 @@ async function openProfilePage( run: CaptureRun, url: string, state: ProfileStat
 	await context.addInitScript( observeViewportEntrances );
 	await context.addInitScript( observeRuntimeStyleWrites );
 	await context.addInitScript( observeAuthoredClasses );
+	await context.addInitScript( observeWindowOpens );
 	await context.addInitScript( observeViewportWork );
 	await context.addInitScript( observeMotionHold );
 	await context.addInitScript( observePlayerSwaps );

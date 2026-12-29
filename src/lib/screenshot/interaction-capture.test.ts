@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { chromium as playwrightChromium } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
-import { captureRouteNavigation, captureTriggeredDialogs } from './interaction-capture.js';
+import { captureRouteNavigation, captureTriggeredDialogs, type CapturedDialogInteraction } from './interaction-capture.js';
 import { runSteps } from './capture-steps.js';
 import { createPhaseBudget } from './phase-budget.js';
 import { createPostBaselineState, postBaselineSteps, retainPartialPostBaseline } from './post-baseline-steps.js';
