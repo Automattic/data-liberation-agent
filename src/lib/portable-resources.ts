@@ -20,7 +20,7 @@ import { isInlineUrl } from './self-contain.js';
 import type { CapturedResourceManifest } from './screenshot/resource-capture.js';
 import type { InteractionStatesReport } from './screenshot/interaction-capture.js';
 import { componentReplayStates } from './screenshot/component-states.js';
-import { fileHash, materializableInlineImage, pathWithin, portableResourcePath, portableAssetUrl, uniqueAssetPath, TRANSPARENT_IMAGE_DATA_URL } from './portable-assets.js';
+import { fileHash, materializableInlineImage, pathWithin, portableResourcePath, portableAssetUrl, uniqueAssetPath, isImagePlaceholder } from './portable-assets.js';
 import type { RespellCapturedUrls } from './captured-url-spelling.js';
 import { DEFAULT_MAX_FILE_BYTES } from './export-file-limit.js';
 import { dependencyReferences, isExcludedRendition, preparePortableReplacements, replaceDanglingCssUrls, removeDanglingMediaSources, removeDanglingResourceReference, rewriteInlineCssImages, rewriteInlineHtmlImages, stripExcludedRenditionReferences, type DanglingMediaSource, type PortableDependency } from './portable-references.js';
@@ -201,7 +201,7 @@ export function materializePortableResources( options: PortableResourceOptions )
 	};
 	// What the media stage leaves for an image it has no file for.
 	const isMediaFallback = ( replacement: string | undefined ): boolean =>
-		replacement !== undefined && ( replacement === TRANSPARENT_IMAGE_DATA_URL || Boolean( options.retainedSourceUrls?.has( replacement ) ) );
+		replacement !== undefined && ( isImagePlaceholder( replacement ) || Boolean( options.retainedSourceUrls?.has( replacement ) ) );
 	const promoteCapturedMediaReplacement = ( dependencyUrl: string, documentUrl: string ) => {
 		const portablePath = resourceReplacements.get( dependencyUrl );
 		if ( ! portablePath ) return;
@@ -333,7 +333,7 @@ export function materializePortableResources( options: PortableResourceOptions )
 					const mediaReplacement = mediaReplacements.get( nested.url );
 					if (
 						mediaReplacement &&
-						mediaReplacement !== TRANSPARENT_IMAGE_DATA_URL &&
+						! isImagePlaceholder( mediaReplacement ) &&
 						! /^(?:https?:)?\/\//i.test( mediaReplacement )
 					) {
 						stylesheetReplacements.set( nested.reference, mediaReplacement );
@@ -412,13 +412,13 @@ export function materializePortableResources( options: PortableResourceOptions )
 			const mediaReplacement = mediaReplacements.get( dependency.reference ) ?? mediaReplacements.get( dependency.url );
 			// Queued media keeps its deterministic path; the file lands after export.
 			const deferred = resourceManifest.resources[ dependency.url ] ? undefined : options.deferredMedia?.get( dependency.url );
-			if ( deferred && ( ! mediaReplacement || mediaReplacement === TRANSPARENT_IMAGE_DATA_URL || /^(?:https?:)?\/\//i.test( mediaReplacement ) || options.queuedOutsizes?.( dependency.url, mediaReplacement ) ) ) {
+			if ( deferred && ( ! mediaReplacement || isImagePlaceholder( mediaReplacement ) || /^(?:https?:)?\/\//i.test( mediaReplacement ) || options.queuedOutsizes?.( dependency.url, mediaReplacement ) ) ) {
 				mediaReplacements.set( dependency.reference, deferred );
 				continue;
 			}
 			if (
 				mediaReplacement &&
-				mediaReplacement !== TRANSPARENT_IMAGE_DATA_URL &&
+				! isImagePlaceholder( mediaReplacement ) &&
 				! /^(?:https?:)?\/\//i.test( mediaReplacement )
 			) {
 				mediaReplacements.set( dependency.reference, mediaReplacement );
@@ -435,7 +435,7 @@ export function materializePortableResources( options: PortableResourceOptions )
 					const retained = mediaReplacement !== undefined && Boolean( options.retainedSourceUrls?.has( mediaReplacement ) );
 					// Another page may spell the URL differently: page rewriting looks up this spelling.
 					if ( retained ) mediaReplacements.set( dependency.reference, mediaReplacement );
-					danglingMedia.push( { ...dependency, retained, mediaReplacements: new Map( mediaReplacements ) } );
+					danglingMedia.push( { ...dependency, retained, placeholder: isImagePlaceholder( mediaReplacement ) ? mediaReplacement : undefined, mediaReplacements: new Map( mediaReplacements ) } );
 				} else if ( dependency.kind === 'css' ) {
 					if ( danglingMedia.length ) flushDangling();
 					danglingCss.push( dependency.reference );

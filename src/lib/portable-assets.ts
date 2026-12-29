@@ -2,6 +2,10 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { basename, extname, relative, resolve, sep } from 'node:path';
 export const TRANSPARENT_IMAGE_DATA_URL = 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
+/** An image no browser can decode, for one the source itself cannot load: the
+ * copy draws its alt text at the size the source does, and requests nothing. */
+export const BROKEN_IMAGE_DATA_URL = 'data:image/gif;base64,AA==';
+export const isImagePlaceholder = ( url: string | undefined ): boolean => url === TRANSPARENT_IMAGE_DATA_URL || url === BROKEN_IMAGE_DATA_URL;
 
 /**
  * Inline images smaller than this stay inline: a file and its request cost
