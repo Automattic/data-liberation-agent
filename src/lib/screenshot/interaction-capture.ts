@@ -1493,10 +1493,20 @@ async function findCloseControl(
 	} ).catch( orElse( undefined ) );
 }
 
+/** Rules an earlier opening of a dialog left in a style element, taken out so the page was serialized at rest. */
+export interface DroppedDialogRules { style: HTMLStyleElement; resting: string; opened: string; rules: string[] }
+
 /** Rules present now that were not present when the trigger was activated. */
 async function rulesAddedSinceActivation( page: Page ): Promise< string > {
 	const sheets = await page.evaluate( async () => {
 		const before = new Set( ( globalThis as unknown as { __dlaRulesBefore?: string[] } ).__dlaRulesBefore ?? [] );
+		// A rule an earlier opening left belongs to the dialog it styles, not to whichever opens first.
+		const elsewhere = new Set( ( ( globalThis as unknown as { __dlaDroppedDialogRules?: DroppedDialogRules[] } ).__dlaDroppedDialogRules ?? [] ).flatMap( dropped => {
+			const shown = dropped.rules.filter( rule => Array.from( dropped.style.sheet?.cssRules ?? [] ).some( present => present.cssText === rule && present instanceof CSSStyleRule &&
+				Array.from( document.querySelectorAll( present.selectorText ) ).some( element => window.__dlaPage.visible( element ) ) ) );
+			dropped.rules = dropped.rules.filter( rule => ! shown.includes( rule ) );
+			return dropped.rules;
+		} ) );
 		return Promise.all( Array.from( document.styleSheets ).map( async sheet => {
 			let rules: string[];
 			let text = '';
@@ -1513,7 +1523,7 @@ async function rulesAddedSinceActivation( page: Page ): Promise< string > {
 				rules = Array.from( readable.cssRules, rule => rule.cssText );
 				if ( sheet.media.mediaText && rules.length ) rules = [ `@media ${ sheet.media.mediaText }{${ rules.join( '\n' ) }}` ];
 			}
-			const added = rules.flatMap( ( rule, index ) => before.has( rule ) ? [] : [ index ] );
+			const added = rules.flatMap( ( rule, index ) => before.has( rule ) || elsewhere.has( rule ) ? [] : [ index ] );
 			// The CSSOM blanks a shorthand holding var() once a longhand overrides it; only the authored text still has it.
 			const blanked = added.some( index => /[{;]\s*[a-z-]+:\s*;/i.test( rules[ index ] ) );
 			const source = ! blanked ? '' : text ? text : sheet.href
@@ -1605,7 +1615,11 @@ async function markVisibleBeforeActivation( page: Page ): Promise< void > {
 				if ( sheet.href ) rules.push( sheet.href );
 			}
 		}
-		( globalThis as unknown as { __dlaRulesBefore?: string[] } ).__dlaRulesBefore = rules;
+		// The runtime that wrote a dropped rule does not write it again: it goes back in for the opening, as one that opening added.
+		const dropped = ( globalThis as unknown as { __dlaDroppedDialogRules?: DroppedDialogRules[] } ).__dlaDroppedDialogRules ?? [];
+		for ( const { style, resting, opened } of dropped ) if ( style.textContent === resting ) style.textContent = opened;
+		const pending = new Set( dropped.flatMap( entry => entry.rules ) );
+		( globalThis as unknown as { __dlaRulesBefore?: string[] } ).__dlaRulesBefore = rules.filter( rule => ! pending.has( rule ) );
 		for ( const element of document.querySelectorAll( '[data-lib-visible-before],[data-lib-offscreen-pos]' ) ) {
 			element.removeAttribute( 'data-lib-visible-before' );
 			element.removeAttribute( 'data-lib-offscreen-pos' );

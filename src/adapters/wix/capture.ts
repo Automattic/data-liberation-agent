@@ -10,6 +10,7 @@ import { rewriteWixDerivedMedia } from './derived-media.js';
 import { resolveEventFormRedirect } from './event-forms.js';
 import { providerCreditRules } from '../../lib/source-cleanup.js';
 import type { Locator, Page } from 'playwright';
+import type { DroppedDialogRules } from '../../lib/screenshot/interaction-capture.js';
 import { canonicalizeWixCapturedHtml } from './instance-ids.js';
 import { wixDocumentSelection, wixAdditionalProfiles } from './document-selection.js';
 import { preserveWixCollections } from './collections.js';
@@ -616,12 +617,19 @@ export function snapshotInteractionAttributes(): void {
 		values.style = element.getAttribute( 'style' );
 		store.set( element, values );
 	}
-	( window as unknown as { __dlaInteractionAttributes?: typeof store } ).__dlaInteractionAttributes = store;
+	const state = window as unknown as { __dlaInteractionAttributes?: typeof store; __dlaInteractionStyles?: Map< Element, string > };
+	state.__dlaInteractionAttributes = store;
+	state.__dlaInteractionStyles = new Map( [ ...document.querySelectorAll( 'style' ) ].map( ( style ) => [ style, style.textContent ?? '' ] ) );
 }
 
 /**
  * Put back the interaction state attributes the capture's own clicks changed,
- * and drop the ones they added, so the page is captured at rest.
+ * and drop the ones they added, so the page is captured at rest. A rule the
+ * page wrote meanwhile for its dialogs alone (the opened menu's height) is
+ * dropped as well. Runtimes write it once, so it is handed to the interaction
+ * capture, which records it with the opened panel, as it does on a route whose
+ * menu stayed closed. Any other new rule stays: a
+ * component or dialog that loaded late brings its own.
  */
 export function restoreInteractionAttributes(): void {
 	const store = ( window as unknown as { __dlaInteractionAttributes?: Map< Element, Record< string, string | null > > } ).__dlaInteractionAttributes;
@@ -637,7 +645,32 @@ export function restoreInteractionAttributes(): void {
 			else element.setAttribute( name, value );
 		}
 	}
-	delete ( window as unknown as { __dlaInteractionAttributes?: unknown } ).__dlaInteractionAttributes;
+	const state = window as unknown as { __dlaInteractionAttributes?: unknown; __dlaInteractionStyles?: Map< Element, string > };
+	const dialogOnly = ( rule: CSSRule ) => {
+		if ( ! ( rule instanceof CSSStyleRule ) ) return false;
+		const matched = [ ...document.querySelectorAll( rule.selectorText ) ];
+		return matched.length > 0 && matched.every( ( element ) => store.has( element.closest( '[role="dialog"]' ) as Element ) );
+	};
+	const dropped: DroppedDialogRules[] = [];
+	for ( const style of document.querySelectorAll( 'style' ) ) {
+		const before = state.__dlaInteractionStyles?.get( style );
+		const text = style.textContent ?? '';
+		if ( text === before || text.trim() === '' || ! style.sheet ) continue;
+		const parsed = new CSSStyleSheet();
+		parsed.replaceSync( before ?? '' );
+		const known = new Set( [ ...parsed.cssRules ].map( ( rule ) => rule.cssText ) );
+		const rules = [ ...style.sheet.cssRules ];
+		const kept = rules.filter( ( rule ) => known.has( rule.cssText ) || ! dialogOnly( rule ) );
+		if ( kept.length === rules.length ) continue;
+		// The runtime may keep its style element, so it stays in the page, emptied.
+		style.textContent = before !== undefined && kept.length === known.size && kept.every( ( rule ) => known.has( rule.cssText ) )
+			? before
+			: kept.map( ( rule ) => rule.cssText ).join( '\n' );
+		dropped.push( { style, resting: style.textContent, opened: text, rules: rules.filter( ( rule ) => ! kept.includes( rule ) ).map( ( rule ) => rule.cssText ) } );
+	}
+	if ( dropped.length ) ( window as unknown as { __dlaDroppedDialogRules?: DroppedDialogRules[] } ).__dlaDroppedDialogRules = dropped;
+	delete state.__dlaInteractionAttributes;
+	delete state.__dlaInteractionStyles;
 }
 
 /** Close a menu opened for anchor observation, so the capture records the closed page. */
