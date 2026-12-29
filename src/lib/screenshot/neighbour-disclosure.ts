@@ -39,8 +39,9 @@ function collectNeighbours({ skip, limit }: { skip?: string; limit: number }) {
 		if (panels.length) candidates.push({ trigger: path(button), button, panels });
 	}
 	const markup = (node: Element) => node.outerHTML.slice(0, 512 * 1024);
-	const intact = ({ trigger, button, panels }: typeof candidates[number]) => document.querySelector(trigger) === button &&
-		panels.every(({ selector, node }) => document.querySelector(selector) === node);
+	// Node identity, not the resting address: a page can mount siblings while
+	// the panel is open, which shifts every positional selector after them.
+	const intact = ({ button, panels }: typeof candidates[number]) => button.isConnected && panels.every(({ node }) => node.isConnected);
 	const wait = async (index: number, open: boolean, ms: number) => {
 		const candidate = candidates[index];
 		const until = performance.now() + ms;
@@ -53,6 +54,7 @@ function collectNeighbours({ skip, limit }: { skip?: string; limit: number }) {
 	};
 	return {
 		triggers: candidates.map(({ trigger }) => trigger), wait,
+		address: (index: number) => path(candidates[index].button),
 		closed(index: number) {
 			const candidate = candidates[index];
 			if (!intact(candidate) || !eligible(candidate.button) || candidate.panels.some(({ node }) => visible(node))) return null;
@@ -99,8 +101,8 @@ export async function exploreNeighbourDisclosures(page: Page, viewport: Captured
 				resting.snapshot = await probe.evaluate((state, index) => state.closed(index), index);
 				return resting.snapshot !== null;
 			};
-			const press = (ready?: () => Promise<boolean>) => cancelUnhandledLinks(page, () => activateTrigger(page, trigger, ready));
-			if (await press(baseline) || left || page.url() !== url) return 'stop';
+			const press = (address: string, ready?: () => Promise<boolean>) => cancelUnhandledLinks(page, () => activateTrigger(page, address, ready));
+			if (await press(trigger, baseline) || left || page.url() !== url) return 'stop';
 			const closed = resting.snapshot;
 			if (!closed) return;
 			const timing = { index, ms: SETTLE_WINDOWS.neighbourDisclosureMs };
@@ -109,7 +111,8 @@ export async function exploreNeighbourDisclosures(page: Page, viewport: Captured
 			if (!shown.length) return;
 			const open = await probe.evaluate((state, { index, panel }) => state.opened(index, panel), { index, panel: shown[0] });
 			if (!open) return 'stop';
-			if (await press() || left || page.url() !== url) return 'stop';
+			const address = await probe.evaluate((state, index) => state.address(index), index);
+			if (await press(address) || left || page.url() !== url) return 'stop';
 			const restored = await probe.evaluate((state, { index, ms }) => state.wait(index, false, ms), timing);
 			if (!restored || restored.length || left || page.url() !== url) return 'stop';
 			if (shown.length !== 1) return;

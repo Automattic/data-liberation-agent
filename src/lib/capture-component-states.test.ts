@@ -149,3 +149,25 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('captures the initial route b
 		  rmSync(root, { recursive: true, force: true });
 	}
 }, 180_000);
+
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('proves a neighbour disclosure whose page mounts an element while the panel is open', async ({ newPage }) => {
+	const phone = { id: 'mobile', width: 390, height: 844 };
+	const page = await newPage({ viewport: phone });
+	await page.setContent(`<!doctype html><style>.actions{display:none}.bar.open .actions{display:flex}</style>
+		<main><div>Intro</div><div class="bar"><button aria-label="Quick actions">+</button>
+		<div class="actions"><a href="tel:+100">Phone</a></div></div></main>`);
+	await page.evaluate(() => {
+		const button = document.querySelector('button')!;
+		button.addEventListener('click', () => {
+			// Every positional address after the backdrop moves by one while it is mounted.
+			if (button.parentElement!.classList.toggle('open')) document.querySelector('main')!.prepend(Object.assign(document.createElement('div'), { id: 'backdrop' }));
+			else document.querySelector('#backdrop')!.remove();
+		});
+	});
+	const components = await exploreComponents(page, await snapshotComponents(page), undefined, [phone]);
+	expect(components).toMatchObject([{ kind: 'disclosure', status: 'captured', initial: 'closed' }]);
+	expect(await page.locator('#backdrop').count()).toBe(0);
+	// The recorded addresses belong to the resting page.
+	expect(await page.locator(components[0].selector).getAttribute('aria-label')).toBe('Quick actions');
+	expect(await page.locator(components[0].panel!).getAttribute('class')).toBe('actions');
+});
