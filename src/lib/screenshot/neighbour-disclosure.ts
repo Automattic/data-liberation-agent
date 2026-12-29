@@ -39,9 +39,25 @@ function collectNeighbours({ skip, limit }: { skip?: string; limit: number }) {
 		if (panels.length) candidates.push({ trigger: path(button), button, panels });
 	}
 	const markup = (node: Element) => node.outerHTML.slice(0, 512 * 1024);
-	// Node identity, not the resting address: a page can mount siblings while
-	// the panel is open, which shifts every positional selector after them.
-	const intact = ({ button, panels }: typeof candidates[number]) => button.isConnected && panels.every(({ node }) => node.isConnected);
+	// Node identity comes first: a page can mount siblings while the panel is
+	// open, which shifts positional addresses. A framework can also rebuild the
+	// pair on each press. Follow a rebuilt node only when the original is gone
+	// and its address holds the same element with the same name and text, so a
+	// panel mounted by the press never counts as a revealed one.
+	const follow = <T extends HTMLElement>(node: T, selector: string): T | null => {
+		if (node.isConnected) return node;
+		const next = document.querySelector<T>(selector);
+		return next && next.tagName === node.tagName && next.id === node.id && next.getAttribute('aria-label') === node.getAttribute('aria-label') &&
+			next.textContent === node.textContent && next.children.length === node.children.length ? next : null;
+	};
+	const intact = (candidate: typeof candidates[number]) => {
+		const button = follow(candidate.button, candidate.trigger);
+		const nodes = candidate.panels.map(({ node, selector }) => follow(node, selector));
+		if (!button || nodes.some(node => !node)) return false;
+		candidate.button = button;
+		candidate.panels.forEach((panel, i) => { panel.node = nodes[i]!; });
+		return true;
+	};
 	const wait = async (index: number, open: boolean, ms: number) => {
 		const candidate = candidates[index];
 		const until = performance.now() + ms;
@@ -54,7 +70,7 @@ function collectNeighbours({ skip, limit }: { skip?: string; limit: number }) {
 	};
 	return {
 		triggers: candidates.map(({ trigger }) => trigger), wait,
-		address: (index: number) => path(candidates[index].button),
+		address: (index: number) => intact(candidates[index]) ? path(candidates[index].button) : null,
 		closed(index: number) {
 			const candidate = candidates[index];
 			if (!intact(candidate) || !eligible(candidate.button) || candidate.panels.some(({ node }) => visible(node))) return null;
@@ -112,7 +128,7 @@ export async function exploreNeighbourDisclosures(page: Page, viewport: Captured
 			const open = await probe.evaluate((state, { index, panel }) => state.opened(index, panel), { index, panel: shown[0] });
 			if (!open) return 'stop';
 			const address = await probe.evaluate((state, index) => state.address(index), index);
-			if (await press(address) || left || page.url() !== url) return 'stop';
+			if (!address || await press(address) || left || page.url() !== url) return 'stop';
 			const restored = await probe.evaluate((state, { index, ms }) => state.wait(index, false, ms), timing);
 			if (!restored || restored.length || left || page.url() !== url) return 'stop';
 			if (shown.length !== 1) return;

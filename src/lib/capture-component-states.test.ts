@@ -171,3 +171,22 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('proves a neighbour disclosur
 	expect(await page.locator(components[0].selector).getAttribute('aria-label')).toBe('Quick actions');
 	expect(await page.locator(components[0].panel!).getAttribute('class')).toBe('actions');
 });
+
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('follows a neighbour disclosure its framework rebuilds on every press, but not a panel the press mounts', async ({ newPage }) => {
+	const phone = { id: 'mobile', width: 390, height: 844 };
+	const page = await newPage({ viewport: phone });
+	const drive = async (openPanel: string) => {
+		await page.setContent('<!doctype html><main><p>Intro</p><div class="host"></div></main>');
+		await page.evaluate(openPanel => {
+			const host = document.querySelector('.host')!;
+			const render = (open: boolean) => {
+				host.innerHTML = `<div class="bar"><button aria-label="Quick actions"><i></i></button>${open ? openPanel : '<div class="actions" style="display:none"><a href="tel:+100">Phone</a></div>'}</div>`;
+				host.querySelector('button')!.onclick = () => render(!open);
+			};
+			render(false);
+		}, openPanel);
+		return exploreComponents(page, await snapshotComponents(page), undefined, [phone]);
+	};
+	expect(await drive('<div class="actions"><a href="tel:+100">Phone</a></div>')).toMatchObject([{ kind: 'disclosure', status: 'captured' }]);
+	expect(await drive('<div class="other"><a href="/a">Something else</a></div>')).toEqual([]);
+});
