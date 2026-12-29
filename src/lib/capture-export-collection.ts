@@ -790,9 +790,10 @@ export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failure
 	return { capturedEntries, interactionPages, scrollStatesPages, excludedRoutes, redirectAliases, switchWidths, deviceSelections, widthSelections, fluidReports, responsiveBodyClassProjections, collapsedBodyClassProjections, diagnostics: routeCaptureDiagnostics };
 }
 
-export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl: siteUrl, mediaStubs, exclusions, maxFileBytes, catalogImages = [] }: {
- retainedEntries: CaptureEntry[]; outputDir: string; sourceUrl: string; mediaStubs: MediaStubStore; exclusions: ExportBudgetExclusions; maxFileBytes: number; catalogImages?: string[];
+export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl: siteUrl, mediaStubs, resourceManifest, exclusions, maxFileBytes, catalogImages = [] }: {
+ retainedEntries: CaptureEntry[]; outputDir: string; sourceUrl: string; mediaStubs: MediaStubStore; resourceManifest: CapturedResourceManifest; exclusions: ExportBudgetExclusions; maxFileBytes: number; catalogImages?: string[];
 } ): MediaCandidates {
+	const sourceDenied = new Set( resourceManifest.failures.filter( failure => failure.error === 'HTTP 403' ).map( failure => failure.url ) );
 	const routeCaptureDiagnostics: RouteDiagnostic[] = [];
 	const { rendered: renderedMediaReferences, retained: retainedMediaFamilies, dimensions: renderedMediaDimensions } =
 		retainedMediaReferenceInventory( retainedEntries );
@@ -871,7 +872,14 @@ export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl:
 		}
 		if ( ( stub.status === 'error' || ( imageAsset && ! imageAsset.original ) ) && isReferenced ) {
 			const error = stub.error ?? imageAsset?.error ?? 'media download failed';
-			failedMedia.push( { reason: failedDownloadReason( error ), family, sourceUrl, nonImage: imageAsset?.kind !== undefined && imageAsset.kind !== 'image', error, references } );
+			// A standalone download can be forbidden even when the page's browser
+			// can load the image. Require the resource capture to also record a
+			// denial for every known rendition, with no successful retrieval.
+			const renditions = imageAsset?.source_urls ?? [ sourceUrl ];
+			const deniedOnSource = renditions.length > 0 && renditions.every( url =>
+				sourceDenied.has( url ) && ! resourceManifest.resources[ url ] && mediaStubs.get( url )?.status !== 'success'
+			);
+			failedMedia.push( { reason: deniedOnSource ? 'source-denied' : failedDownloadReason( error ), family, sourceUrl, nonImage: imageAsset?.kind !== undefined && imageAsset.kind !== 'image', error, references } );
 			continue;
 		}
 		const localPath = imageAsset?.local_path ?? stub.localPath;
