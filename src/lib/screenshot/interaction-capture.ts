@@ -28,7 +28,7 @@ import { rememberDropdownAncestors, observeDropdownAncestors, verifyDropdownRest
 import { orElse } from '../failure-class.js';
 import { parseCss, projectStylesheet } from '../css-scope.js';
 import { repairShorthandVarCollapse } from './css-shorthand-repair.js';
-import { declaresDialog, sharesPopupBinding } from '../static-dialogs.js';
+import { declaresDialog, declaresOptions, sharesPopupBinding } from '../static-dialogs.js';
 import { declaresPopup } from './chrome-reuse-decisions.js';
 import { captureDialogSurface, collectDialogSurfaceFacts, createDialogSurfaceProbe } from './dialog-surface-facts.js';
 import { chooseDialogSurface, dialogDescriptor, slidIntoView } from './dialog-surface-decisions.js';
@@ -912,7 +912,14 @@ export async function captureTriggeredDialogs(
 		for ( const element of [ ...pointerMenus, ...navDropdowns, ...plain ] ) {
 			if ( ! ordered.includes( element ) ) ordered.push( element );
 		}
-		return ordered.slice( 0, limit ).map( ( element, index ) => {
+		// A form cannot be answered without a dropdown's options, so when the
+		// time budget is short those come before every popup but the site menus.
+		const probed = ordered.slice( 0, limit );
+		const dropdowns = probed.filter( element => element.matches( 'form [role="combobox"],form [aria-haspopup="listbox"]' ) );
+		const others = probed.filter( element => ! dropdowns.includes( element ) );
+		const chrome = others.findIndex( element => ! element.closest( chromeSelector ) );
+		others.splice( chrome < 0 ? others.length : chrome, 0, ...dropdowns );
+		return others.map( ( element, index ) => {
 			const dataBindings: Record< string, string > = {};
 			for ( const attribute of Array.from( element.attributes ) ) {
 				if (
@@ -954,7 +961,7 @@ export async function captureTriggeredDialogs(
 	if ( triggers.length ) await observeSpontaneousPanelChanges( page );
 	const states: CapturedDialogInteraction[] = options.states ?? [];
 	// Announced up front, so a caller whose budget ends early knows which popups it never reached.
-	options.popupTriggers?.push( ...triggers.filter( trigger => declaresDialog( trigger ) || Object.keys( trigger.dataBindings ).length ).map( triggerRecord ) );
+	options.popupTriggers?.push( ...triggers.filter( trigger => declaresDialog( trigger ) || declaresOptions( trigger ) || Object.keys( trigger.dataBindings ).length ).map( triggerRecord ) );
 	const restingPanels: Array< { candidate: number; dialog: NonNullable< CapturedDialogInteraction[ 'dialog' ] > } > = [];
 	// Keep navigation defaults suppressed for the complete popup probe transaction,
 	// including Escape/close-trigger restoration clicks. Source click handlers
