@@ -559,6 +559,9 @@ export function wireCapturedDialogs(
 			if ( bindings.length ) trigger.attr( 'data-blocks-engine-capture-dialog-ancestor-state', JSON.stringify( bindings ) );
 			const triggerState = resolveTriggerState( trigger, state.dialog?.ancestorState );
 			if ( triggerState?.length ) trigger.attr( 'data-blocks-engine-capture-dialog-trigger-state', JSON.stringify( triggerState ) );
+			// The label at rest must still be this control's own text.
+			const triggerLabel = state.dialog?.ancestorState?.status === 'verified' ? state.dialog.ancestorState.triggerLabel : undefined;
+			if ( triggerLabel && normalizedText( trigger.text() ) === triggerLabel.closed ) trigger.attr( 'data-blocks-engine-capture-dialog-trigger-label', JSON.stringify( triggerLabel ) );
 			// Correspondence can retain the other viewport's opened tokens. The
 			// authoring tree, not just the runtime's first apply(), must be closed.
 			for ( const binding of bindings ) {
@@ -1093,7 +1096,7 @@ function resolveObservedAncestors(
 	dropdown: boolean
 ): { state: CapturedDropdownAncestorState; parent?: Element; before?: Element } | undefined {
 	if ( state?.status !== 'verified' || dropdown && !state.placement || !Array.isArray( state.ancestors ) || state.ancestors.length > 8 || JSON.stringify( state ).length > 32768 ) return undefined;
-	if ( !dropdown && state.ancestors.length === 0 && !state.trigger?.length ) return undefined;
+	if ( !dropdown && state.ancestors.length === 0 && !state.trigger?.length && !state.triggerLabel ) return undefined;
 	const parents = trigger.parents().toArray();
 	for ( const row of state.ancestors ) {
 		if ( !row || !row.closed || !row.opened ) return undefined;

@@ -1137,7 +1137,7 @@ export async function captureTriggeredDialogs(
 			const dropdown = dialog.presentation === 'dropdown';
 			const anchor = dropdown ? await observeDropdownAnchor( page, dialog.selector, trigger.probeSelector ) : undefined;
 			const observedAncestors = await observeDropdownAncestors( page, dialog.selector, dropdown );
-			const ancestorState = dropdown || observedAncestors.ancestors.length > 0 || observedAncestors.trigger?.length ? observedAncestors : undefined;
+			const ancestorState = dropdown || observedAncestors.ancestors.length > 0 || observedAncestors.trigger?.length || observedAncestors.triggerLabel ? observedAncestors : undefined;
 			const openRoots = await rootClasses( page );
 			let rootClassState = rootClassDelta( closedRoots, openRoots );
 			// Classes the page took before this opening (a surface that never
