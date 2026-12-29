@@ -1,4 +1,6 @@
 import { RouteSpellings } from '../url/route-scope.js';
+import { readMediaQueue } from '../media-queue.js';
+import { ImageViews } from './image-views.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
@@ -579,6 +581,42 @@ describe( 'post-capture linked route derivation', () => {
 			const omitted = ( code: string ) => result.diagnostics.filter( row => row.code === code ).map( row => row.url );
 			expect( omitted( 'route_omitted_by_template_sampling' ) ).toEqual( [ late ] );
 			expect( omitted( 'route_omitted_by_budget' ) ).toEqual( [ unmatched ] );
+		} finally {
+			fetch.mockRestore();
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	} );
+
+	it( 'queues the image of a late image view instead of deriving or omitting the route', async () => {
+		const parent = join( process.cwd(), '.tmp-test' );
+		mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'late-image-view-' ) );
+		mkdirSync( join( outputDir, 'screenshots' ) );
+		const at = ( path: string ) => `https://fixture.example${ path }`;
+		const posts = [ '/post/1/', '/post/2/' ].map( at );
+		const document = ( url: string ) => `<html><head><title>Fixture</title></head><body>${ url === at( '/photo/' ) ? '<div><img src="/full.jpg"></div>'
+			: `<article id="post"><h1>${ url }</h1><a href="/photo/"><img src="/thumb.jpg"></a></article>` }</body></html>`;
+		const entries = Object.fromEntries( posts.map( ( url, i ) => {
+			writeFileSync( join( outputDir, `screenshots/${ i }.html` ), document( url ) );
+			return [ url, { slug: `post-${ i }`, html: `screenshots/${ i }.html`, capturedAt: new Date().toISOString() } ];
+		} ) );
+		writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+		const fetch = vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async url => ( { body: Buffer.from( document( String( url ) ) ), status: 200, finalUrl: String( url ), headers: new Headers( { 'content-type': 'text/html' } ) } ) );
+		const imageViews = new ImageViews( [ posts[ 0 ]! ] );
+		for ( const url of posts ) imageViews.observe( url, document( url ) );
+		try {
+			const result = await deriveTemplateClusterMembers( {
+				sourceUrl: posts[ 0 ]!, outputDir, frontierUrls: [], governors: new SourceRequestGovernors(), imageViews,
+				report: {
+					schema: TEMPLATE_GROUPS_SCHEMA, sourceUrl: posts[ 0 ]!, fingerprint: { version: 1, maxSkeletonDepth: 8 },
+					limits: { ...TEMPLATE_GROUPING_LIMITS }, throttle: { events: 0 }, unfingerprinted: [],
+					coverage: { routes: 2, fingerprinted: 2, unfingerprinted: 0, groups: 1, singletons: 0 },
+					groups: [ { id: 't1', ...templateFingerprint( document( posts[ 0 ]! ), posts[ 0 ]! ), representative: posts[ 0 ]!, size: 2, members: [ ...posts ] } ],
+				},
+			} );
+			expect( result.summary.derivedUrls ).toEqual( [] );
+			expect( result.diagnostics.map( row => [ row.code, row.url ] ) ).toEqual( [ [ 'route_image_view', at( '/photo/' ) ] ] );
+			expect( readMediaQueue( outputDir ).entries.map( entry => entry.url ) ).toEqual( [ at( '/full.jpg' ) ] );
 		} finally {
 			fetch.mockRestore();
 			rmSync( outputDir, { recursive: true, force: true } );

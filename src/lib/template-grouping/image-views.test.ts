@@ -78,6 +78,15 @@ describe( 'image views', () => {
 		expect( viewOf( first, { '/album.html': album, '/next.html': page( '<img src="/photos/n.jpg">' ) } ) ).toBeUndefined();
 	} );
 
+	it( 'lists images whose address names no image file', () => {
+		const views = new ImageViews( [ url( '/' ) ] );
+		views.observe( url( '/album.html' ), album );
+		views.observe( url( '/a.html' ), page( photo ) );
+		views.observe( url( '/b.html' ), page( '<img src="/image?id=2">' ) );
+		expect( views.prove( [ url( '/a.html' ), url( '/b.html' ) ] ) ).toHaveLength( 2 );
+		expect( views.unnamedImages() ).toEqual( [ url( '/image?id=2' ) ] );
+	} );
+
 	it( 'points links to a view at its image', () => {
 		const views = new ImageViews( [ url( '/' ) ] );
 		views.observe( url( '/album.html' ), album );
@@ -85,7 +94,7 @@ describe( 'image views', () => {
 		expect( views.linkImages( album, url( '/album.html' ) ) ).toBe( album );
 		expect( views.prove( [ url( '/a.html' ) ] ) ).toEqual( [ url( '/a.html' ) ] );
 		const linked = views.linkImages( album, url( '/album.html' ) );
-		expect( linked ).toContain( `<a href="${ url( '/photos/a.jpg' ) }" data-lightbox="image"><img src="/thumbs/a.jpg"></a>` );
+		expect( linked ).toContain( `<a href="${ url( '/photos/a.jpg' ) }"><img src="/thumbs/a.jpg"></a>` );
 		expect( linked ).toContain( '<a href="/b.html"><img src="/thumbs/b.jpg"></a>' );
 		expect( views.diagnostic( url( '/a.html' ) ) ).toMatchObject( { code: 'route_image_view', url: url( '/a.html' ) } );
 		expect( views.diagnostic( url( '/b.html' ) ) ).toBeUndefined();

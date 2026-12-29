@@ -11,6 +11,7 @@
 import { join } from 'node:path';
 import type { PlatformAdapter } from '../../types.js';
 import { AssetAcquisitionQueue } from '../asset-acquisition-queue.js';
+import { dequeueMedia, enqueueMedia } from '../media-queue.js';
 import { catalogImageSources } from '../product-row.js';
 import type { ScreenshotOpts, ScreenshotResult } from '../screenshot/types.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
@@ -111,7 +112,6 @@ async function openTemplateDeferral( config: BrowserPassConfig, source: EntrySou
  */
 async function forgetStoredImageViews( outputDir: string, imageViews: ImageViews ): Promise< void > {
 	const { ManifestQueue } = await import( '../screenshot/manifest-queue.js' );
-	const { dequeueMedia } = await import( '../media-queue.js' );
 	const manifest = new ManifestQueue( join( outputDir, 'screenshots', 'manifest.json' ) );
 	await manifest.init();
 	const stored = manifest.urls().filter( url => imageViews.get( url ) );
@@ -211,6 +211,7 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 	} );
 	await assetQueue.drain();
 	if ( config.resume && plan.imageViews ) await forgetStoredImageViews( outputDir, plan.imageViews );
+	enqueueMedia( outputDir, plan.imageViews?.unnamedImages() ?? [], adapter.resolveImageOriginal?.bind( adapter ) );
 	if ( ! config.deferReference ) await reference.reobserveUnready( timeBudget?.abandonAt );
 	process.stderr.write(
 		`[timing] browser-capture ${ screenshotResult.durationMs }ms (${ screenshotResult.captured } captured, ${ screenshotResult.failed } failed)\n`

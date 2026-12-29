@@ -34,8 +34,8 @@ client-rendered app serves one shell and reads the query in the browser.
 A gallery without scripts can link each thumbnail to a document of its own: the
 site's shell around the larger image. With template grouping (the browser
 default), such a route is not captured, derived or counted as omitted. It is
-recorded as `route_image_view`, and each link to it opens the image it showed,
-marked `data-lightbox` when the link holds an image.
+recorded as `route_image_view`, and each link to it opens the image it showed.
+The image ships as other linked images do.
 
 The proof (`src/lib/template-grouping/image-views.ts`) compares the server HTML of
 the route with that of a page whose image links to it. Next to that page the

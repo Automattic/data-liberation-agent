@@ -62,7 +62,6 @@ it( 'ships a gallery\'s photos behind its thumbnails instead of one page per pho
 		const links = $( 'main li a' ).toArray();
 		expect( $( links[ 3 ] ).attr( 'href' ) ).toBe( '/captioned.html' );
 		for ( const link of links.slice( 0, 3 ) ) {
-			expect( $( link ).attr( 'data-lightbox' ) ).toBe( 'image' );
 			expect( PNG.sync.read( readFileSync( join( outputDir, 'website', $( link ).attr( 'href' )! ) ) ).width ).toBe( 600 );
 		}
 	} finally {

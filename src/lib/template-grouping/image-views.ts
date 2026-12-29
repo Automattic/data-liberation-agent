@@ -183,6 +183,11 @@ export class ImageViews {
 		return this.views.get( normalizedUrl( url ) );
 	}
 
+	/** Images whose address does not end in an image extension: asset acquisition does not take a link to one for an image. */
+	unnamedImages(): string[] {
+		return [ ...this.views.values() ].map( view => view.imageUrl ).filter( url => ! IMAGE_FILE.test( new URL( url ).pathname ) );
+	}
+
 	/** The finding for a proven view, or undefined for a page. */
 	diagnostic( url: string ): { code: typeof ROUTE_IMAGE_VIEW; url: string; reason: string } | undefined {
 		const view = this.get( url );
@@ -190,10 +195,9 @@ export class ImageViews {
 	}
 
 	/**
-	 * Point a captured document's links to views at the image each one shows. A
-	 * link that holds an image is marked `data-lightbox`: media acquisition then
-	 * pairs the thumbnail with its full size, and an importer can open the image
-	 * in place.
+	 * Point a captured document's links to views at the image each one shows. They
+	 * stay plain links: a lightbox marker would let an importer open the thumbnail
+	 * in place and drop the link, and the full size with it.
 	 */
 	linkImages( html: string, documentUrl: string ): string {
 		if ( ! this.views.size ) return html;
@@ -205,7 +209,6 @@ export class ImageViews {
 			const view = target && this.views.get( routeKey( target, documentUrl ) );
 			if ( ! view ) return;
 			element.attribs.href = view.imageUrl;
-			if ( $( element ).is( ':has(img):not([data-lightbox],[data-fancybox])' ) ) element.attribs[ 'data-lightbox' ] = 'image';
 			changed = true;
 		} );
 		return changed ? $.html() : html;
