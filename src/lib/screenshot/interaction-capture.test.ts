@@ -722,6 +722,21 @@ describe( 'captureTriggeredDialogs', () => {
 		30_000
 	);
 
+	it.skipIf( skipBrowserTests )( 'keeps the values a panel reads from custom properties its wrapper declares', async ( { newPage } ) => {
+		const page = await newPage( { viewport: { width: 390, height: 844 } } );
+		await page.setContent( `<style>:root{--ink:rgb(1,2,3)}.portal{--paper:var(--brand,rgb(250,240,230));--unused:1px}.main{--gap:8px}
+			.panel{--own:4px;position:fixed;bottom:0;width:100%;height:300px;background:var(--paper);color:var(--ink);padding:var(--own)}.panel li{margin:var(--gap,2px);border-color:var(--paper)}</style>
+			<div class="main"><button type="button" id="open" aria-haspopup="dialog">Categories</button></div><div class="portal"></div>
+			<script>document.getElementById('open').onclick=()=>document.querySelector('.portal').innerHTML='<div class="panel" role="dialog"><ul><li><a href="/a">All posts</a></li></ul></div>';
+			document.onkeydown=event=>{if(event.key==='Escape')document.querySelector('.portal').innerHTML=''};</script>` );
+		const authored = await page.content();
+		const { states } = await captureTriggeredDialogs( page, 'https://example.com/' );
+		expect( states[ 0 ]!.dialog!.html.match( /--[\w-]+:[^;]+/g ) ).toEqual( [ '--paper: rgb(250,240,230)' ] );
+		await page.setContent( wireCapturedDialogs( authored.replace( /<script>[\s\S]*?<\/script>/, '' ), states ) );
+		await page.locator( '#open' ).click();
+		expect( await page.locator( '.panel' ).evaluate( panel => getComputedStyle( panel ).backgroundColor ) ).toBe( 'rgb(250, 240, 230)' );
+	}, 30_000 );
+
 	it.skipIf( skipBrowserTests )(
 		'preserves an event-created navigation dialog without claiming a menu-shaped no-op',
 		async ({ newPage }) => {
