@@ -6,8 +6,9 @@
 // from the live document — geometry, computed style, painted text ranges and
 // control labels, font checks, fetched bytes, scroll and click responses — and
 // return plain facts. Motion reads played and held CSS effects from the
-// pre-navigation entrance observer. Text paint checks use browser visibility as well as
-// geometry: a closed details panel can have layout rects without painting.
+// pre-navigation entrance observer, retaining effects removed by the scroll probe.
+// Text paint checks use browser visibility as well as geometry: a closed details
+// panel can have layout rects without painting.
 // Text hidden by closed details is omitted from the innerText search stream,
 // unlike text that is present in innerText but clipped by CSS.
 // Text a scroll container can bring into view is painted when the container is.
@@ -473,7 +474,7 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 	} )();
 
 
-	const observer = ( window as typeof window & { __dlaEntrances?: { cssAnimationSnapshot(): CssAnimationSnapshot } } ).__dlaEntrances;
+	const observer = ( window as typeof window & { __dlaEntrances?: { cssAnimationSnapshot( beforeProbe?: CssAnimationSnapshot ): CssAnimationSnapshot } } ).__dlaEntrances;
 	const animationsBefore = observer?.cssAnimationSnapshot();
 	let animationsAfter: CssAnimationSnapshot | undefined;
 	if ( ! skipScrollProbe ) {
@@ -484,7 +485,7 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		window.scrollTo( 0, Math.min( document.documentElement.scrollHeight - innerHeight, innerHeight * 1.5 ) );
 		await new Promise( resolve => requestAnimationFrame( () => requestAnimationFrame( resolve ) ) );
 		await new Promise( resolve => setTimeout( resolve, 250 ) );
-		animationsAfter = observer?.cssAnimationSnapshot();
+		animationsAfter = observer?.cssAnimationSnapshot( animationsBefore );
 		window.scrollTo( originalScroll.x, originalScroll.y );
 		root.style.scrollBehavior = scrollBehavior;
 	}
@@ -506,7 +507,8 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		...atRest,
 		// Read what describes this page before any probe click can change it.
 		title: document.title,
-		animations: ( animationsAfter ?? animationsBefore )?.names ?? [],
+		animations: Array.from( ( animationsAfter ?? animationsBefore )?.names.values() ?? [] )
+			.flatMap( effects => Array.from( effects.values() ) ),
 		animationsBefore: animationsBefore?.live ?? [],
 		animationsAfter: animationsAfter?.live ?? null,
 		location: location.href,

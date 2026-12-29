@@ -48,7 +48,7 @@ export interface AnimationFact { key: number; name: string; time: string; state:
 
 export interface CssAnimationSnapshot {
 	live: AnimationFact[];
-	names: string[];
+	names: Map<Element, Map<string, string>>;
 }
 
 /** Install before hydration. Observe native CSS playback and the source's own viewport triggers. */
@@ -63,7 +63,7 @@ export function observeViewportEntrances(): void {
 		awaitsCssEntry( element: Element ): boolean;
 		classTokens( element: Element ): Set<string>;
 		transitions: string[];
-		cssAnimationSnapshot(): CssAnimationSnapshot;
+		cssAnimationSnapshot(beforeProbe?: CssAnimationSnapshot): CssAnimationSnapshot;
 		startup: Array<{ id: string; started: boolean }>;
 		losses: Array<{ id: string; reason: string }>;
 		startupContexts?: Record<string, EntranceState['startupContexts']>;
@@ -588,13 +588,20 @@ export function observeViewportEntrances(): void {
 			const after = new Set( ( poses?.after ?? '' ).split( /\s+/ ).filter( Boolean ) );
 			return new Set( [ ...before, ...after ].filter( token => before.has( token ) !== after.has( token ) ) );
 		},
-		cssAnimationSnapshot() {
-			// A startup surface that was dismantled isn't part of the settled
-			// page. Keep history for the elements that the comparison still sees.
-			const names = new Map<Element, Map<string, string>>();
+		cssAnimationSnapshot( beforeProbe ) {
+			const names: CssAnimationSnapshot['names'] = new Map();
+			// Keep what was present before the probe even if scrolling removes it.
+			for ( const [ element, effects ] of beforeProbe?.names ?? [] ) names.set( element, new Map( effects ) );
 			for ( const [ element, effects ] of played ) {
-				if ( element.isConnected ) names.set( element, new Map( effects ) );
-				else played.delete( element );
+				// Discard dismantled startup surfaces at the first snapshot, not
+				// entrances that played and disappeared during the probe.
+				if ( ! beforeProbe && ! element.isConnected ) {
+					played.delete( element );
+					continue;
+				}
+				const observed = names.get( element ) ?? new Map<string, string>();
+				for ( const [ key, name ] of effects ) observed.set( key, name );
+				names.set( element, observed );
 			}
 			const live: AnimationFact[] = [];
 			for ( const animation of document.getAnimations() ) {
@@ -610,7 +617,7 @@ export function observeViewportEntrances(): void {
 				if ( ! identities.has( animation ) ) identities.set( animation, nextIdentity++ );
 				live.push( { key: identities.get( animation )!, name, time: animation.currentTime?.toString() ?? 'null', state: animation.playState, clock: animation.timeline === document.timeline } );
 			}
-			return { live, names: Array.from( names.values() ).flatMap( effects => Array.from( effects.values() ) ) };
+			return { live, names };
 		},
 		restoredScrollClasses( element ) {
 			return scrollMoves.has( element ) ? undefined : restoredMoves.get( element )?.classes;
