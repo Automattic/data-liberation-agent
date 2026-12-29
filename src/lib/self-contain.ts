@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import * as cheerio from 'cheerio';
 import { cssUrlTokens } from './css-url-escapes.js';
 import { rewriteSrcset, srcsetReferences } from './srcset.js';
+import { isImagePlaceholder } from './portable-assets.js';
 
 // An empty data: URL is a *valid, zero-byte resource*: the browser loads it
 // successfully, so a stylesheet that lost its asset still reports a clean load
@@ -187,7 +188,7 @@ export function stripRemoteAssetRequests( html: string, retainedImages: Readonly
 			const value = node.attr( attribute );
 			// A successful 1x1 poster suppresses the video frame and introduces a
 			// square intrinsic ratio. A failed source poster has neither behavior.
-			if (tag === 'video' && attribute === 'poster' && value === TRANSPARENT_IMAGE) { node.removeAttr(attribute); continue; }
+			if (tag === 'video' && attribute === 'poster' && isImagePlaceholder( value )) { node.removeAttr(attribute); continue; }
 			if ( ! value || ! isRemoteAssetUrl( value ) ) continue;
 			if ( tag === 'img' && attribute === 'src' ) {
 				if ( retainedImages.has( value ) ) continue;

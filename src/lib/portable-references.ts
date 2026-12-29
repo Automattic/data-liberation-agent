@@ -358,6 +358,8 @@ export interface DanglingMediaSource {
 	url: string;
 	/** A failed download that keeps its source URL: only a captured rendition replaces it. */
 	retained?: boolean;
+	/** The image shown in its place. */
+	placeholder?: string;
 	/** Replacement state when this dependency failed, before later copies promote renditions. */
 	mediaReplacements: Map< string, string >;
 }
@@ -376,9 +378,9 @@ export function removeDanglingMediaSources(
 	// naming the same page).
 	const nonImageSources = nonImageMediaSources( html );
 	return rewriteAroundMetadataImages( html, content => {
-		for ( const { reference, url, retained, mediaReplacements } of dependencies ) {
+		for ( const { reference, url, retained, placeholder, mediaReplacements } of dependencies ) {
 			const nonImageSource = nonImageSources.has( reference.replace( /&amp;/g, '&' ) );
-			content = removeDanglingVisualMediaSource( content, reference, url, mediaReplacements, rejectedKeys, nonImageSource, retained );
+			content = removeDanglingVisualMediaSource( content, reference, url, mediaReplacements, rejectedKeys, nonImageSource, retained, placeholder );
 		}
 		return content;
 	} );
@@ -400,7 +402,8 @@ function removeDanglingVisualMediaSource(
 	mediaReplacements: Map<string, string>,
 	rejectedKeys?: Set<string>,
 	nonImageSource = false,
-	retained = false
+	retained = false,
+	placeholder = TRANSPARENT_IMAGE_DATA_URL
 ): string {
 	const normalizedReference = reference.replace( /&amp;/g, '&' );
 	// A video/source/audio `src` that could not be localized must keep naming
@@ -430,7 +433,7 @@ function removeDanglingVisualMediaSource(
 				);
 			}
 			if ( retained ) return tag;
-			return tag.replace( /\s+src\s*=\s*(["'])([\s\S]*?)\1/i, ` src="${ TRANSPARENT_IMAGE_DATA_URL }"` );
+			return tag.replace( /\s+src\s*=\s*(["'])([\s\S]*?)\1/i, ` src="${ placeholder }"` );
 		}
 		strippedNonImageSrc = true;
 		return tag.replace( /\s+src\s*=\s*(["'])([\s\S]*?)\1/i, ` src="${ resolvedUrl }"` );
@@ -469,8 +472,8 @@ function removeDanglingVisualMediaSource(
 	);
 	return rewriteMediaReferences(
 		withoutSources,
-		url => variants.includes( url ) ? TRANSPARENT_IMAGE_DATA_URL : url,
-		other => other.replace( pattern, TRANSPARENT_IMAGE_DATA_URL )
+		url => variants.includes( url ) ? placeholder : url,
+		other => other.replace( pattern, placeholder )
 	);
 }
 

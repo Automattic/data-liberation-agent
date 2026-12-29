@@ -10,7 +10,7 @@ import { basename, dirname, extname, join, relative } from 'node:path';
 import { copyExclusive } from './media-fetch/exclusive-file.js';
 import { safeFilename } from './media-fetch/media.js';
 import { canStandInFor, hasMeasuredCrop, type PortableMediaCandidate, type PortableMediaPlan } from './portable-media-plan.js';
-import { portableAssetUrl, uniqueAssetPath, TRANSPARENT_IMAGE_DATA_URL } from './portable-assets.js';
+import { portableAssetUrl, uniqueAssetPath, isImagePlaceholder, BROKEN_IMAGE_DATA_URL, TRANSPARENT_IMAGE_DATA_URL } from './portable-assets.js';
 
 export interface FailedPortableMedia {
 	nonImage?: boolean;
@@ -231,7 +231,7 @@ export function materializePortableMedia( input: PortableMediaMaterializationInp
 			}
 			for ( const source of familySources ) {
 				const replacement = mediaReplacements.get( source ) ?? portableAssetUrl( fallbackAssetPath );
-				if ( replacement === TRANSPARENT_IMAGE_DATA_URL ) continue;
+				if ( isImagePlaceholder( replacement ) ) continue;
 				const owner = admitted.find( entry => portableAssetUrl( assetPathsByHash.get( entry.contentHash )! ) === replacement );
 				const path = assetPathsByHash.get( owner?.contentHash ?? admitted[ 0 ].contentHash )!;
 				portablePathsBySource.set( source, `website/${ path.replace( /\\/g, '/' ) }` );
@@ -293,10 +293,9 @@ export function materializePortableMedia( input: PortableMediaMaterializationInp
 			continue;
 		}
 		blankedFamilies.add( family );
-		for ( const reference of retainedReferences.get( family ) ?? [] )
-			mediaReplacements.set( reference, TRANSPARENT_IMAGE_DATA_URL );
-		for ( const reference of references )
-			mediaReplacements.set( reference, TRANSPARENT_IMAGE_DATA_URL );
+		const placeholder = failed.reason === 'absent' ? BROKEN_IMAGE_DATA_URL : TRANSPARENT_IMAGE_DATA_URL;
+		for ( const reference of [ ...( retainedReferences.get( family ) ?? [] ), ...references ] )
+			mediaReplacements.set( reference, placeholder );
 		unresolvedMedia.push( { url: sourceUrl, error } );
 	}
 	portableMedia.retained_external_count = retainedExternalMediaCount;
