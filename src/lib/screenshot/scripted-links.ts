@@ -101,10 +101,11 @@ const CANDIDATES_SOURCE = `(tags, runtimeOwned) => Array.from(document.querySele
 	return !element.querySelector('a[href],area[href],button,input,select,textarea,iframe,label,summary,[role="button"],[tabindex]');
 })`;
 
+// An open popup takes the rest of the page out of the tab order, so that is no part of a button's identity.
 const SIGNATURE_SOURCE = `(element) => {
 	if (element.localName !== 'button') return element.localName + '|' + (element.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
 	const identity = (node) => node.nodeType === 1 ? [node.localName,
-		Array.from(node.attributes).filter(({name}) => !name.startsWith('data-blocks-engine-') && !name.startsWith('data-lib-')).map(({name, value}) => [name, value]).sort(),
+		Array.from(node.attributes).filter(({name}) => !name.startsWith('data-blocks-engine-') && !name.startsWith('data-lib-') && !name.includes('tabindex')).map(({name, value}) => [name, value]).sort(),
 		Array.from(node.childNodes, identity)] : node.nodeValue;
 	return 'button|' + JSON.stringify(identity(element));
 }`;
@@ -300,15 +301,27 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 			observer.observe( document.body, { subtree: true, childList: true, attributes: true } );
 			function done() { observer.disconnect(); clearTimeout( timer ); clearTimeout( cap ); resolve(); }
 		} );
-		const buttonStyle = ( element: Element ) => {
+		const restingStyle = ( element: Element ) => {
 			const style = getComputedStyle( element );
 			// Capture resting styles, not a fixed rectangle: auto dimensions and
 			// flex/grid participation should still follow the surrounding layout.
 			const box = [ 'display', 'box-sizing', 'appearance', 'padding', 'margin', 'border-width', 'border-style', 'border-color', 'border-radius', 'background', 'box-shadow', 'color', 'font-family', 'font-size', 'font-style', 'font-weight', 'line-height', 'letter-spacing', 'text-align', 'text-decoration', 'text-transform', 'white-space', 'vertical-align', 'cursor', 'align-items', 'justify-content', 'gap' ];
 			const sizing = [ 'width', 'height', 'min-width', 'min-height', 'max-width', 'max-height', 'flex', 'align-self' ];
 			const typed = element.computedStyleMap();
-			return [ ...box.map( name => [ name, style.getPropertyValue( name ) ] ), ...sizing.map( name => [ name, typed.get( name )?.toString() ] ) ]
-				.filter( ( [ , value ] ) => value ).map( ( [ name, value ] ) => `${ name }:${ value };` ).join( '' );
+			return [ ...box.map( name => [ name, style.getPropertyValue( name ) ] ), ...sizing.map( name => [ name, typed.get( name )?.toString() ] ) ];
+		};
+		// Only what the button would lose as a link in its place: rules that name
+		// the tag, and the browser's own button styles.
+		const buttonStyle = ( element: Element ) => {
+			const link = document.createElement( 'a' );
+			for ( const { name, value } of Array.from( element.attributes ) ) link.setAttribute( name, value );
+			link.href = location.href;
+			link.append( ...Array.from( element.childNodes, node => node.cloneNode( true ) ) );
+			const own = restingStyle( element );
+			element.after( link );
+			const lowered = new Map( restingStyle( link ) as Array< [ string, string | undefined ] > );
+			link.remove();
+			return own.filter( ( [ name, value ] ) => value && lowered.get( name! ) !== value ).map( ( [ name, value ] ) => `${ name }:${ value };` ).join( '' );
 		};
 		// A quiet route link may be retried after the document settles. Do not
 		// retry speculative button clicks, which may be real page controls.
@@ -321,6 +334,7 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 				windows = 0;
 				popupUrl = undefined;
 				pageEffect = false;
+				let ownEffect = false;
 				const mutations = new MutationObserver( markEffect );
 				const focus = document.activeElement;
 				const state = history.state;
@@ -331,6 +345,8 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 				try {
 					const until = Math.min( deadline, performance.now() + navigationWaitMs );
 					try { ( element as HTMLElement ).click(); } catch { markEffect(); }
+					if ( mutations.takeRecords().length ) markEffect();
+					ownEffect = pageEffect;
 					while ( ! destination && performance.now() < until && ( windows || ! pageEffect || ! button ) ) await sleep( 25 );
 					if ( mutations.takeRecords().length || focus !== document.activeElement || history.state !== state || scroll[ 0 ] !== scrollX || scroll[ 1 ] !== scrollY ) markEffect();
 				} finally {
@@ -338,6 +354,13 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 					mutations.disconnect();
 				}
 				const seen = destination as { url: string; type: string; sameDocument: boolean } | undefined;
+				// What an earlier press started can still end during this one. A button
+				// that opened an address and changed nothing as it was pressed gets a
+				// second press once the page is quiet.
+				if ( button && windows && pageEffect && ! ownEffect && attempt === 0 && performance.now() + navigationWaitMs + 1_000 < deadline ) {
+					await quiet( performance.now() + 1_000 );
+					continue;
+				}
 				if ( button || seen || windows || attempt > 0 || performance.now() + navigationWaitMs + 300 > deadline ) return { element, seen, styles };
 				await quiet( performance.now() + 300 );
 			}
@@ -356,12 +379,13 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 			window.addEventListener( 'submit', stopSubmit, true );
 			// An earlier probe may have left the router showing another route
 			// under the captured address.
-			if ( ! find( 0 ) && ! ( await restore( 0 ) ) ) return { links, reasons: { 'restore-failed': signatures.length } };
+			if ( ! signatures.some( ( _value, index ) => find( index ) ) && ! ( await restore( 0 ) ) ) return { links, reasons: { 'restore-failed': signatures.length } };
 			for ( let index = 0; index < signatures.length; index++ ) {
 				if ( performance.now() + navigationWaitMs > deadline ) { count( 'budget', signatures.length - index ); break; }
 				const button = signatures[ index ].startsWith( 'button|' );
 				const candidate = find( index );
 				if ( candidate && button && ( runtimeOwned( candidate ) || skip && candidate.closest( skip ) ) ) { count( 'owned' ); continue; }
+				if ( button ) await quiet( Math.min( deadline, performance.now() + 1_000 ) );
 				const { element, seen, styles } = await click( index, button );
 				if ( ! element ) { count( 'missing' ); continue; }
 				if ( windows ) {

@@ -148,6 +148,10 @@ browserTest( 'captures only popup links, without opening a window or losing butt
 	await page.setContent( lowerScriptedLinks( html, evidence ) );
 	expect( await measure() ).toEqual( before );
 	const link = page.getByRole( 'link', { name: 'Share via Example' } );
+	// The rules that name the button are carried over; what a link gets anyway is not.
+	const style = await link.getAttribute( 'style' );
+	expect( style ).toContain( 'width:52px' );
+	expect( style ).not.toMatch( /margin|vertical-align|align-self/ );
 	expect( await link.getAttribute( 'href' ) ).toBe( `${ origin }/external?from=button` );
 	expect( await link.getAttribute( 'target' ) ).toBe( '_blank' );
 	expect( await link.getAttribute( 'rel' ) ).toBe( 'noopener' );
@@ -177,6 +181,27 @@ browserTest( 'reads the address when the source froze window.open before the pro
 	const opened = page.waitForEvent( 'popup' );
 	await page.locator( 'button' ).click();
 	await ( await opened ).close();
+}, 20_000 );
+
+browserTest( 'judges each button on its own press, on a page an earlier popup left out of the tab order', async ( { newPage, serve } ) => {
+	const { origin } = await serve( ( _request, response ) => {
+		response.setHeader( 'Content-Type', 'text/html' );
+		// The first button is gone at probe time; the second leaves an effect that ends during the next press.
+		response.end( `<!doctype html><main><button id="gone">Gone</button>
+			<button id="lingers" onclick="setTimeout(() => document.body.dataset.late = '1', 1500)">Lingers</button>
+			<button id="share" onclick="window.open('/external', '_blank')">Share</button>
+			<button id="both" onclick="window.open('/external', '_blank'); this.dataset.count = Number(this.dataset.count || 0) + 1">Both</button></main>` );
+	} );
+	const page = await newPage();
+	await page.goto( origin );
+	const signatures = await stampScriptedLinkCandidates( page );
+	await page.evaluate( () => {
+		document.querySelector( '#gone' )!.remove();
+		for ( const button of document.querySelectorAll( 'button' ) ) button.tabIndex = -1;
+	} );
+	const evidence = await probeScriptedLinks( page, signatures );
+	expect( evidence.links ).toEqual( { 2: `${ origin }/external` } );
+	expect( evidence.reasons ).toMatchObject( { missing: 1, 'no-navigation': 1, 'page-effect': 1 } );
 }, 20_000 );
 
 browserTest( 'only stamps a bounded number of distinct plain buttons', async ( { newPage } ) => {
