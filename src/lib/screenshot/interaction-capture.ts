@@ -792,15 +792,17 @@ export async function captureTriggeredDialogs(
 		const owned = ( element: Element ): boolean => excluded( element ) || launcherSkip !== undefined && element.matches( launcherSkip );
 		const ownedDisclosed = ( element: Element ): boolean => runtimeOwned( element ) || disclosedSkip !== undefined && element.matches( disclosedSkip ) || launcherSkip !== undefined && element.matches( launcherSkip );
 		const visible = (element: Element) => window.__dlaPage.visible(element, { opacity: 'own' });
-		const sourceSelector = (element: Element) => window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ', id: 'target', index: 'if-repeated', escape: 'punctuation' });
+		const sourceSelector = (element: Element) => window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ', id: 'unique-target', index: 'if-repeated', escape: 'punctuation' });
 		const probeTriggers = new Map< string, Element >();
 		( globalThis as typeof globalThis & { __dlaProbeTriggers?: Map< string, Element > } ).__dlaProbeTriggers = probeTriggers;
 		for ( const input of document.querySelectorAll( 'form input[type=file]:enabled:not([form])' ) ) {
 			probeTriggers.set( 'file:' + window.__dlaPage.selectorPath( input, { stop: document.body, prefix: 'body > ' } ), input );
 		}
 		const probeSelector = ( element: Element, index: number ): string => {
-			if ( ! element.id ) element.setAttribute( 'data-lib-interaction-trigger', String( index ) );
-			const selector = element.id ? `#${ window.__dlaPage.cssEscape(element.id, 'punctuation') }` : `[data-lib-interaction-trigger="${ index }"]`;
+			const byId = element.id ? `#${ window.__dlaPage.cssEscape(element.id, 'punctuation') }` : '';
+			const named = byId !== '' && document.querySelectorAll( byId ).length === 1;
+			if ( ! named ) element.setAttribute( 'data-lib-interaction-trigger', String( index ) );
+			const selector = named ? byId : `[data-lib-interaction-trigger="${ index }"]`;
 			probeTriggers.set( selector, element );
 			return selector;
 		};
@@ -1771,8 +1773,10 @@ async function rememberBaselinePanels( page: Page ): Promise< void > {
 		// Temporary probe attributes are absent from the serialized baseline.
 		const selectors = new WeakMap< Element, string >();
 		selectors.set( document.body, 'body' );
+		const seen = new Set< string >(), repeated = new Set< string >();
+		for ( const { id } of document.querySelectorAll( '[id]' ) ) ( seen.has( id ) ? repeated : seen ).add( id );
 		for ( const element of document.body.querySelectorAll( '*' ) ) {
-			selectors.set( element, element.id ? `#${ window.__dlaPage.cssEscape( element.id ) }` :
+			selectors.set( element, element.id && ! repeated.has( element.id ) ? `#${ window.__dlaPage.cssEscape( element.id ) }` :
 				`${ selectors.get( element.parentElement! ) } > ${ window.__dlaPage.selectorStep(element) }` );
 		}
 		( globalThis as unknown as { __dlaPanelSelectors?: WeakMap< Element, string > } ).__dlaPanelSelectors = selectors;
