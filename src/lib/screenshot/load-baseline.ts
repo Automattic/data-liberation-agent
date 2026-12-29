@@ -23,6 +23,7 @@ import { ROUTE_ALIAS_CANONICAL, ROUTE_ALIAS_CLIENT_REDIRECT, queryOnlyCanonicalT
 import { routeInScope } from '../url/route-scope.js';
 import { orElse } from '../failure-class.js';
 import { unwatchedCssEntrances } from '../viewport-entrances.js';
+import { scriptLoadFailure } from './script-load.js';
 import { stylesheetLoadFailure } from './stylesheet-load.js';
 
 /** Failure reason for a route whose page gave no answer while it settled. */
@@ -81,6 +82,8 @@ interface SourceLoadInput {
 	reloadUnwatchedEntrances?: () => boolean;
 	/** Called when the adapter reported a widget this load never finished; true asks for another load. */
 	reloadUnfinishedWidgets?: () => boolean;
+	/** Called when this load lost a script its page needs; true asks for another load. */
+	reloadLostScripts?: () => boolean;
 }
 
 /** Load and prepare the source document before baseline observation. */
@@ -460,6 +463,16 @@ async function loadSource( args: SourceLoadInput, onConsentResize?: () => void )
 		fail( 'content', stylesheetFailure );
 		await releaseBaselineNavigation();
 		return undefined;
+	}
+
+	const scriptFailure = args.reloadLostScripts && scriptLoadFailure( page );
+	if ( scriptFailure ) {
+		if ( args.reloadLostScripts!() ) {
+			fail( 'content', scriptFailure );
+			await releaseBaselineNavigation();
+			return undefined;
+		}
+		args.diagnostics?.push( { code: 'source_script_lost', reason: `${ url } (${ viewport.id }): ${ scriptFailure }` } );
 	}
 
 	if ( unfinished.size && args.reloadUnfinishedWidgets ) {

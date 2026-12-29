@@ -91,6 +91,7 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 		prepareCapture: args.prepareCapture,
 		reloadUnwatchedEntrances: args.reloadUnwatchedEntrances,
 		reloadUnfinishedWidgets: args.reloadUnfinishedWidgets,
+		reloadLostScripts: args.reloadLostScripts,
 	} );
 	if ( ! sourceLoad ) return;
 	const { navigationUrl, releaseBaselineNavigation } = sourceLoad;

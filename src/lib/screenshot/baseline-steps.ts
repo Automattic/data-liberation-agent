@@ -82,6 +82,8 @@ export interface CapturePerViewportArgs {
 	reloadUnwatchedEntrances?: () => boolean;
 	/** Decides whether a load that left a platform widget unfinished is worth another one. */
 	reloadUnfinishedWidgets?: () => boolean;
+	/** Decides whether a load that lost a script its page needs is worth another one. */
+	reloadLostScripts?: () => boolean;
 	rootClassEvidence: RootClassEvidence;
 	rootClassLoad?: Pick<LoadGeometryMeasurement, 'open' | 'release' | 'stylesheetBoundaries'>;
 	/** The route moment shared by every profile's serialization (#2007). */
