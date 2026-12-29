@@ -442,11 +442,26 @@ const showsLoadingNotice = (expired: boolean | null): boolean => {
   // `null` asks after the wait: does the notice it gave up on still show?
   if (expired === null ? !scope.__dlaLoadingWaited : scope.__dlaLoadingWaited) return false;
   if (innerWidth < 50 || innerHeight < 50) return false;
+  // A row of small empty siblings that repeat one animation without end.
+  const pulsingDots = () => {
+    const rows = new Map<Element, Map<string, Set<Element>>>();
+    for (const animation of document.getAnimations()) {
+      const effect = animation.effect;
+      if (!(animation instanceof CSSAnimation) || !(effect instanceof KeyframeEffect) || effect.pseudoElement || effect.getTiming().iterations !== Infinity) continue;
+      const dot = effect.target, row = dot?.parentElement;
+      if (!dot || !row || dot.childElementCount || dot.textContent?.trim()) continue;
+      const box = dot.getBoundingClientRect();
+      if (!(box.width > 0 && box.height > 0 && box.width <= 24 && box.height <= 24)) continue;
+      const names = rows.get(row) ?? new Map<string, Set<Element>>();
+      rows.set(row, names.set(animation.animationName, (names.get(animation.animationName) ?? new Set()).add(dot)));
+    }
+    return [...rows].some(([row, names]) => [...names.values()].some((dots) => dots.size >= 3) && row.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+  };
   const loading = [...document.querySelectorAll<HTMLElement>('[aria-busy="true"], .loading')].some((element) => {
     const box = element.getBoundingClientRect();
     return box.width > 0 && box.height > 0 && element.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
       (element.getAttribute('aria-busy') === 'true' || !!element.innerText.trim());
-  });
+  }) || pulsingDots();
   if (loading && expired) scope.__dlaLoadingWaited = true;
   return loading && !expired;
 };
@@ -463,8 +478,8 @@ export async function stalledEmbeds(page: Page): Promise<string[]> {
  *
  * A widget in its own frame (a 3D viewer, a configurator) can spend seconds
  * preparing after its files arrived, so network quiet does not cover it. It
- * shows its notice inside itself, on any element: `aria-busy`, or a `loading`
- * class on an element with text. A document whose notice never goes away is
+ * shows its notice inside itself, on any element: `aria-busy`, a `loading`
+ * class on an element with text, or a row of dots that pulse without end. A document whose notice never goes away is
  * waited for only once.
  */
 export async function waitForEmbeddedLoadingState(page: Page, timeoutMs: number = SOURCE_DEADLINES.embedMs): Promise<void> {
