@@ -1,4 +1,4 @@
-import type { Page } from 'playwright';
+import type { CDPSession, Page } from 'playwright';
 import { PNG } from 'pngjs';
 import { holdVideoFrames } from './video-hold.js';
 
@@ -6,6 +6,21 @@ import { holdVideoFrames } from './video-hold.js';
 const PIN_RELOAD_TIMEOUT_MS = 5_000;
 
 /** A full-page frame and the whole number its raster's density was divided by. */
+/** Sessions left open by full-page rasters, which still hold that raster's emulation. */
+const rasterSessions = new WeakMap<Page, CDPSession[]>();
+
+/**
+ * Resize a page that may already have been rastered. After a navigation the
+ * emulation of the session attached last wins, so a raster session left open
+ * would return the page to the size it was rastered at (#3137).
+ */
+export async function setObservationViewport( page: Page, viewport: { width: number; height: number } ): Promise<void> {
+	const sessions = rasterSessions.get( page ) ?? [];
+	rasterSessions.delete( page );
+	for ( const session of sessions ) await session.detach();
+	await page.setViewportSize( viewport );
+}
+
 export interface FullPageRaster { png: Buffer; reduction: number }
 
 export async function captureFullPageScreenshot( page: Page, excludedMotion: string[] = [], mobile = false ): Promise<Buffer> {
@@ -151,8 +166,9 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 	try {
 		await repaintCurrentLayout( page );
 		// Never detached: that would drop the emulation declared below from the page
-		// itself. The session closes with the page instead.
+		// itself. The session closes with the page, or when the page is resized.
 		const session = await page.context().newCDPSession( page );
+		rasterSessions.set( page, [ ...rasterSessions.get( page ) ?? [], session ] );
 		// A phone page can be left zoomed in: Wix, for one, briefly declares an
 		// initial-scale taken from the screen, and the zoom outlives it. A page
 		// that declares none loads zoomed out to its whole width (Chromium clamps

@@ -33,7 +33,6 @@
 
 import type { Page } from 'playwright';
 import { MAX_PORTABLE_MEDIA_BYTES } from '../../lib/portable-media-limits.js';
-import { closingConnection } from '../../lib/browser-kit/api-request-connection.js';
 
 const VIDEO_MARKER = 'data-blocks-engine-capture-wix-video';
 /** Class on a player root whose source play affordance was kept. */
@@ -182,7 +181,7 @@ async function renditionBytes( page: Page, url: string ): Promise< number | unde
 	// different renditions of the same video, so ask a second time.
 	for ( let attempt = 0; attempt < 2; attempt++ ) {
 		try {
-			const response = await page.request.head( url, { headers: closingConnection(), timeout: HEAD_TIMEOUT_MS, maxRetries: 0 } );
+			const response = await page.request.head( url, { timeout: HEAD_TIMEOUT_MS, maxRetries: 0 } );
 			if ( ! response.ok() ) continue;
 			const length = Number( response.headers()[ 'content-length' ] );
 			return Number.isFinite( length ) && length > 0 ? length : undefined;

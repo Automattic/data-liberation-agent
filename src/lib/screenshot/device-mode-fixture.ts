@@ -46,7 +46,7 @@ fit();addEventListener('resize',fit);
  * Two runtime-rendered layouts switching at 768, plus a widget that mounts at
  * every width, but later at some than at others: late network work, not layout.
  */
-const LATE_WIDGET_FIXTURE = `<!doctype html><html><head><title>Late widget</title><style>
+const LATE_WIDGET_FIXTURE = `<!doctype html><html><head><meta name="viewport" content="width=device-width"><title>Late widget</title><style>
 @media(min-width:768px){main{padding:24px}}@media(min-width:1024px){main{padding:32px}}</style></head><body><main id="root"></main><script>
 var wide=matchMedia('(min-width:768px)').matches;
 document.getElementById('root').innerHTML=wide?'<section class="desk"><h1>Desk</h1><p>Body</p></section>':'<div class="hand"><h1>Hand</h1></div>';
