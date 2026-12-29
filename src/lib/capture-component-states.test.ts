@@ -190,3 +190,22 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('follows a neighbour disclosu
 	expect(await drive('<div class="actions"><a href="tel:+100">Phone</a></div>')).toMatchObject([{ kind: 'disclosure', status: 'captured' }]);
 	expect(await drive('<div class="other"><a href="/a">Something else</a></div>')).toEqual([]);
 });
+
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('replays what a container class shows inside a neighbour panel', async ({ newPage }) => {
+	const phone = { id: 'mobile', width: 390, height: 844 };
+	const page = await newPage({ viewport: phone });
+	const html = `<!doctype html><style>.actions a{display:block;transition:opacity .2s .2s}.rest .actions{display:none}.rest .actions a{opacity:0}</style>
+		<main><p>Intro</p><div class="bar rest"><button aria-label="Quick actions">+</button><div class="actions"><a href="tel:+100">Phone</a></div></div></main>`;
+	await page.setContent(html);
+	await page.evaluate(() => { document.querySelector('button')!.onclick = () => document.querySelector('.bar')!.classList.toggle('rest'); });
+	const components = await exploreComponents(page, await snapshotComponents(page), undefined, [phone]);
+	await page.setContent(wireCapturedComponents(html, components));
+	await page.getByRole('button', { name: 'Quick actions' }).click();
+	const link = page.locator('.actions a');
+	expect(await link.isVisible()).toBe(true);
+	await expect.poll(() => link.evaluate(node => getComputedStyle(node).opacity)).toBe('1');
+	expect(await page.locator('.bar').getAttribute('class')).toBe('bar');
+	await page.getByRole('button', { name: 'Quick actions' }).click();
+	expect(await link.isVisible()).toBe(false);
+	expect(await page.locator('.bar').getAttribute('class')).toBe('bar rest');
+});

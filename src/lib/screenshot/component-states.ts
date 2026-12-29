@@ -26,6 +26,8 @@ export interface CapturedComponent {
 	initial: string;
 	/** Initial region for unlabelled tabs, or the resolved panel of a disclosure. */
 	panel?: string;
+	/** Classes the press adds to and removes from the panel's parent, which its stylesheet may open the panel through. */
+	container?: { add: string[]; remove: string[] };
 	/** An in-place disclosure whose resting panel clips unchanged content. */
 	clipped?: true;
 	/** Each pane is its own element, and activation exchanges which one shows. */

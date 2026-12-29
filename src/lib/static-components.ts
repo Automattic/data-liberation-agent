@@ -270,7 +270,7 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 	const tabPanels = new Set<string>();
 	let collections = false;
 	const carousels: Array<{ selector: string; initial: string; states: Record<string, string>; transitions: CapturedComponent['transitions'] }> = [];
-	const disclosures: Array<{ trigger: string; panel: string; initial: string; relabels?: true; states: Record<string, { trigger: string; panel: string }>; transitions: CapturedComponent['transitions'] }> = [];
+	const disclosures: Array<{ trigger: string; panel: string; initial: string; relabels?: true; container?: CapturedComponent['container']; states: Record<string, { trigger: string; panel: string }>; transitions: CapturedComponent['transitions'] }> = [];
 	for (const component of components) {
 		if (component.kind === 'collection' && component.collection) {
 			const observedControls = observedCollectionControls(component, component.collection);
@@ -358,7 +358,7 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 				trigger.attr('data-blocks-engine-capture-component-disclosure', String(disclosures.length));
 				// The marked trigger toggles by itself; its address in the captured
 				// document could match an unrelated element of the assembled one.
-				disclosures.push({ trigger: component.selector, panel: panelId, initial: component.initial, ...(labels.open !== labels.closed ? { relabels: true as const } : {}), states, transitions: local ? [] : control ? component.transitions.filter(edge => edge.trigger.selector !== control.selector) : component.transitions });
+				disclosures.push({ trigger: component.selector, panel: panelId, initial: component.initial, ...(neighbour && component.container ? { container: component.container } : {}), ...(labels.open !== labels.closed ? { relabels: true as const } : {}), states, transitions: local ? [] : control ? component.transitions.filter(edge => edge.trigger.selector !== control.selector) : component.transitions });
 			}
 		}
 
@@ -444,6 +444,11 @@ document.addEventListener('click',function(event){
 		});
 		if(config.relabels)trigger.innerHTML=observed.innerHTML;
 		var panel=document.getElementById(config.panel);
+		var classes=config.container&&panel&&panel.parentElement&&panel.parentElement.classList;
+		if(classes){
+			classes.remove.apply(classes,config.container[next==='open'?'remove':'add']);
+			classes.add.apply(classes,config.container[next==='open'?'add':'remove']);
+		}
 		if(panel)panel.outerHTML=state.panel;else trigger.insertAdjacentHTML('afterend',state.panel);
 		config.current=next;
 	});

@@ -17,7 +17,7 @@ function collectNeighbours({ skip, limit }: { skip?: string; limit: number }) {
 	const eligible = (button: HTMLButtonElement) => !button.form &&
 		!button.matches(':disabled,[type="submit" i],[type="reset" i],[aria-controls],[aria-expanded],[aria-haspopup],[aria-pressed],[aria-checked],[aria-selected],[role]:not([role="button"]),[command],[commandfor],[popovertarget],[formaction],[data-href],[data-url]') &&
 		!button.closest('a,form,label,details,dialog,[aria-disabled="true"],[inert]') && !(skip && button.matches(skip)) && visible(button);
-	const candidates: Array<{ trigger: string; button: HTMLButtonElement; panels: Array<{ selector: string; node: HTMLElement }> }> = [];
+	const candidates: Array<{ trigger: string; button: HTMLButtonElement; panels: Array<{ selector: string; node: HTMLElement; resting?: string[] }> }> = [];
 	for (const button of document.querySelectorAll<HTMLButtonElement>('button')) {
 		if (candidates.length >= limit) break;
 		if (!eligible(button)) continue;
@@ -74,19 +74,22 @@ function collectNeighbours({ skip, limit }: { skip?: string; limit: number }) {
 		closed(index: number) {
 			const candidate = candidates[index];
 			if (!intact(candidate) || !eligible(candidate.button) || candidate.panels.some(({ node }) => visible(node))) return null;
+			for (const panel of candidate.panels) panel.resting = [...panel.node.parentElement!.classList];
 			return { trigger: markup(candidate.button), panels: candidate.panels.map(({ node }) => markup(node)) };
 		},
 		opened(index: number, panelIndex: number) {
 			const candidate = candidates[index];
 			if (!intact(candidate)) return null;
-			const { node, selector } = candidate.panels[panelIndex];
+			const { node, selector, resting = [] } = candidate.panels[panelIndex];
+			const classes = [...node.parentElement!.classList];
 			const open = node.cloneNode(true) as HTMLElement;
 			open.removeAttribute('hidden');
 			const style = getComputedStyle(node);
 			// The authored stylesheet can depend on a class on the container.
-			// Materialize the opened pose without needing to toggle that class.
+			// Replay toggles it; the panel's own pose holds without it too.
 			for (const property of ['display', 'visibility', 'opacity']) open.style.setProperty(property, style.getPropertyValue(property), 'important');
-			return { selector, panel: markup(open), trigger: markup(candidate.button) };
+			return { selector, panel: markup(open), trigger: markup(candidate.button),
+				container: { add: classes.filter(name => !resting.includes(name)), remove: resting.filter(name => !classes.includes(name)) } };
 		},
 	};
 }
@@ -132,7 +135,8 @@ export async function exploreNeighbourDisclosures(page: Page, viewport: Captured
 			const restored = await probe.evaluate((state, { index, ms }) => state.wait(index, false, ms), timing);
 			if (!restored || restored.length || left || page.url() !== url) return 'stop';
 			if (shown.length !== 1) return;
-			return { selector: trigger, panel: open.selector, viewport, kind: 'disclosure', initial: 'closed', status: 'captured',
+			const { add, remove } = open.container;
+			return { selector: trigger, panel: open.selector, ...(add.length || remove.length ? { container: open.container } : {}), viewport, kind: 'disclosure', initial: 'closed', status: 'captured',
 				states: [{ id: 'closed', html: closed.trigger + closed.panels[shown[0]] }, { id: 'open', html: open.trigger + open.panel }],
 				transitions: [{ from: 'closed', to: 'open', trigger: { selector: trigger, action: 'click' } }, { from: 'open', to: 'closed', trigger: { selector: trigger, action: 'click' } }],
 			};

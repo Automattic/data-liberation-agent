@@ -194,6 +194,8 @@ component. Capture checks a bounded shortlist with non-empty concealed panels in
 local container. It records the observed viewport, panel selector, and closed/open markup
 only when two presses reveal and re-conceal the same existing panel. Form-associated
 buttons, link descendants, and controls already owned by another component are excluded.
+`container` lists the classes the press adds to and removes from the panel's parent, when any;
+replay toggles them with the panel.
 Export binds the two states to the panel's existing slot using the same component replay runtime.
 A `component-disclosure` value of `clipped-<n>` marks a control that expands a visible,
 clipped panel in place; several copies of one control can share it. Its panel is the only
