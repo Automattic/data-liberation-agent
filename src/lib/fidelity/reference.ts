@@ -615,6 +615,27 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			}
 		}
 	};
+	/** Runtime faults capture itself met on a route, on any device. */
+	const capturedFaults = new Map<string, Set<string>>();
+	const recordCapturedFaults = ( url: string, errors: readonly string[] ): void => {
+		const faults = capturedFaults.get( url ) ?? new Set<string>();
+		for ( const error of errors ) if ( error.startsWith( 'source runtime error: ' ) ) faults.add( error );
+		capturedFaults.set( url, faults );
+	};
+	for ( const job of jobs ) recordCapturedFaults( job.url, job.errors );
+	// A source can throw on one load and not on the next. A reference view that
+	// failed only on faults capture met on the same route, on another device, is
+	// as complete as the views that inherit them. Devices finish in any order, so
+	// this is settled once all of them have been observed.
+	const admitCapturedFaults = (): void => {
+		for ( const { sourceUrl: url, readiness, observation, document } of entries ) {
+			const faults = capturedFaults.get( url );
+			if ( readiness.ready || ! observation || ! document || ! readiness.reasons.length || ! readiness.reasons.every( reason => faults?.has( reason ) ) ) continue;
+			readiness.diagnostics = [ ...new Set( [ ...readiness.diagnostics ?? [], ...readiness.reasons ] ) ];
+			readiness.reasons = [];
+			readiness.ready = true;
+		}
+	};
 	const store = ( name: string, bytes: string | Buffer ): ReferenceArtifact => {
 		const path = `reference/${ captureId }/${ name }`;
 		mkdirSync( dirname( join( directory, path ) ), { recursive: true } );
@@ -671,6 +692,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 					// Evidence that no longer matches its digest is not worth keeping.
 				}
 			}
+			recordCapturedFaults( url, errors );
 			const job: ReferenceJob = { url, device, errors: [ ...errors ], browserProfile, profile: publicCaptureProfile( recipe ), boundary: expectedBoundary, motion: recordedSourceMotion( page ), accessGate };
 			if ( options.defer ) {
 				for ( let index = jobs.length - 1; index >= 0; index-- ) {
@@ -1304,6 +1326,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			} finally { reobserving = false; }
 		},
 		checkpoint(): void {
+			admitCapturedFaults();
 			withdrawContradictedFonts();
 			checkpoint();
 		},
@@ -1313,6 +1336,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			return true;
 		},
 		finalize( receiptPath: string ): string {
+			admitCapturedFaults();
 			withdrawContradictedFonts();
 			if ( options.defer ) {
 				checkpoint( { path: relative( directory, receiptPath ), sha256: digest( readFileSync( receiptPath ) ) } );
