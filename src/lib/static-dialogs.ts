@@ -223,10 +223,19 @@ export function choiceGroupInteractionLosses(
 	return losses;
 }
 
-type PopupTrigger = Pick< CapturedDialogInteraction[ 'trigger' ], 'ariaHaspopup' | 'dataBindings' >;
+type PopupTrigger = Pick< CapturedDialogInteraction[ 'trigger' ], 'ariaHaspopup' | 'dataBindings' | 'role' | 'tag' >;
 
 export function declaresDialog( trigger: Pick< PopupTrigger, 'ariaHaspopup' > ): boolean {
 	return trigger.ariaHaspopup.toLowerCase() === 'dialog';
+}
+
+/**
+ * Whether a trigger promises content the page holds nowhere else: a dialog, or
+ * the options of a select-like control. A combobox the visitor types into still
+ * works as a field without its suggestions.
+ */
+export function holdsPopupContent( trigger: Pick< PopupTrigger, 'ariaHaspopup' | 'role' | 'tag' > ): boolean {
+	return declaresDialog( trigger ) || trigger.tag !== 'input' && ( trigger.role === 'combobox' || trigger.ariaHaspopup.toLowerCase() === 'listbox' );
 }
 
 /** Whether two triggers name the same popup (`data-popupid`, `data-modal-target`, …). */
@@ -311,7 +320,7 @@ export function popupInteractionLosses(
 	const captured = popups.filter( state => state.status === 'captured' );
 	return popups.flatMap( state => {
 		const unopened = [ 'no-dialog', 'click-failed' ].includes( state.status ) &&
-			( declaresDialog( state.trigger ) || captured.some( other => sharesPopupBinding( other.trigger, state.trigger ) ) );
+			( holdsPopupContent( state.trigger ) || captured.some( other => sharesPopupBinding( other.trigger, state.trigger ) ) );
 		if ( ! unopened && ! ( state.status === 'captured' && state.error ) ) return [];
 		const bindings = Object.entries( state.trigger.dataBindings ).map( ( [ name, value ] ) => ` ${ name }="${ value }"` ).join( '' );
 		return [ {

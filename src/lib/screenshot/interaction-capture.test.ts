@@ -1776,7 +1776,7 @@ it.skipIf( skipBrowserTests )( 'records a popup whose handler or form arrives la
 	await hurried.evaluate( () => document.querySelectorAll( 'button' ).forEach( button => { button.dataset.popupid = button.id; } ) );
 	const entry: { blockLosses?: Array< { reason: string } > } = {};
 	const context = { page: hurried, url: origin, viewport: { id: 'desktop', width: 1280, height: 800 }, entry, componentBaseline: {}, state: createPostBaselineState(), promote: () => {} } as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ];
-	const budget = createPhaseBudget( hurried, 40_000, () => {} );
+	const budget = createPhaseBudget( hurried, 16_000, () => {} );
 	await runSteps( postBaselineSteps.filter( step => step.id === 'dialogs' && step.guard ), context, { budget, rendererCrashed: () => false } );
 	expect( budget.expired() ).toBe( true );
 	retainPartialPostBaseline( context );
@@ -1791,4 +1791,40 @@ it.skipIf( skipBrowserTests )( 'records a popup whose handler or form arrives la
 		[ late!.trigger.selector, 'captured', late!.dialog!.html, 'verified' ], [ '#second', 'captured', late!.dialog!.html, undefined ],
 		[ '#other', 'click-failed', undefined, undefined ], [ '#flag', 'click-failed', undefined, undefined ],
 	] );
+}, 60_000 );
+
+// A slow form page can spend the whole probe budget on calendars and menus
+// before its dropdowns, whose options are nowhere else in the copy.
+it.skipIf( skipBrowserTests )( 'records a form\'s dropdown options before other popups, and names each dropdown the budget missed', async ( { newPage, serve } ) => {
+	const { origin } = await serve( ( _request, response ) => {
+		response.setHeader( 'content-type', 'text/html' );
+		response.end( `<!doctype html><main><form>${ Array.from( { length: 8 }, ( _, index ) => `<p><button type="button" aria-haspopup="dialog" aria-label="Calendar ${ index }">Pick</button></p>` ).join( '' ) }
+		${ [ 'Destination', 'Days' ].map( name => `<p><button type="button" id="${ name }" role="combobox" aria-expanded="false" aria-controls="${ name }-list" aria-label="${ name }">Choose an option</button></p>` ).join( '' ) }</form></main>
+		<script>for(const button of document.querySelectorAll('[role=combobox]')){
+			const close=()=>{document.getElementById(button.id+'-list')?.remove();button.setAttribute('aria-expanded','false');};
+			button.addEventListener('click',()=>{if(document.getElementById(button.id+'-list'))return close();
+				button.setAttribute('aria-expanded','true');
+				button.insertAdjacentHTML('afterend','<ul role="listbox" id="'+button.id+'-list" style="position:absolute;background:#fff"><li role="option">'+button.id+' one</li><li role="option">'+button.id+' two</li></ul>');});
+			document.addEventListener('keydown',event=>{if(event.key==='Escape')close();});
+		}</script>` );
+	} );
+	const page = await newPage( { viewport: { width: 1280, height: 800 } } );
+	await page.goto( origin );
+	const { states } = await captureTriggeredDialogs( page, page.url() );
+	expect( states.slice( 0, 2 ).map( state => [ state.trigger.label, state.status, state.dialog?.html.includes( `${ state.trigger.id } two` ) ] ) )
+		.toEqual( [ [ 'Destination', 'captured', true ], [ 'Days', 'captured', true ] ] );
+
+	const hurried = await newPage( { viewport: { width: 1280, height: 800 } } );
+	await hurried.goto( origin );
+	const entry: { blockLosses?: Array< { reason: string } > } = {};
+	const context = { page: hurried, url: origin, viewport: { id: 'desktop', width: 1280, height: 800 }, entry, componentBaseline: {}, state: createPostBaselineState(), promote: () => {} } as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ];
+	const announced = context.state.popupTriggers;
+	const budget = createPhaseBudget( hurried, 600_000, () => {} );
+	const push = announced.push.bind( announced );
+	// End the budget as soon as the probe has announced what it will open.
+	announced.push = ( ...triggers ) => { const length = push( ...triggers ); void hurried.close(); return length; };
+	await runSteps( postBaselineSteps.filter( step => step.id === 'dialogs' && step.guard ), context, { budget, rendererCrashed: () => false } ).catch( () => {} );
+	postBaselineSteps.find( step => step.id === 'dialogs' && step.guard )!.partial!( context );
+	retainPartialPostBaseline( context );
+	for ( const name of [ 'Destination', 'Days' ] ) expect( entry.blockLosses?.map( loss => loss.reason ) ).toContainEqual( expect.stringMatching( new RegExp( `"${ name }" .*has no recorded popup` ) ) );
 }, 60_000 );
