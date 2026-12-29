@@ -212,7 +212,8 @@ export const MISSING_IMAGE_TOLERANCE = 1;
  *   `sanitizeMediaFilename` of the source basename: percent-decoded, with
  *   spaces and punctuation (`~`, parentheses) folded to hyphens. WordPress
  *   and our own collision handling also append numeric and generated-size
- *   suffixes.
+ *   suffixes. An image service can name the size in the last segment
+ *   (`photo=w1400`), and capture downloads the original (`photo=s0`).
  *
  * So `…~mv2.png` on wixstatic and `…-mv2-2.avif` in the copy are one image,
  * as are `hero.jpg`, `hero-2.jpg`, `hero-1024x576.jpg` and `hero-scaled.jpg`.
@@ -239,7 +240,7 @@ export function normalizeImageKey( src: string ): string {
 	}
 	const slugged = sanitizeMediaFilename( name ).toLowerCase();
 	const stem = slugged.replace( /\.[a-z0-9]+$/, '' );
-	const stripped = stem.replace( /-(?:\d+x\d+|scaled|\d+)$/, '' );
+	const stripped = stem.replace( /-(?:\d+x\d+|scaled|\d+|[swh](?:0|\d{2,4}))$/, '' );
 	return stripped || stem || slugged;
 }
 
