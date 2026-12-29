@@ -51,11 +51,11 @@ it('records an unclassified surface as unsupported and never materializes it', (
 	expect(wireCapturedComponents(initial, nodes)).toBe(initial);
 });
 
-it.each([['#open'], ['body > div:nth-of-type(1) > button:nth-of-type(1)']])('reports a menu %s whose trigger opened nothing as partial', selector => {
+it.each([['#open'], ['body > div:nth-of-type(1) > button:nth-of-type(1)']])('reports a menu %s whose trigger opened nothing, or was not activated, as partial', selector => {
 	const menu = { selector, kind: 'menu' as const, initial: 'closed', states: [{ id: 'closed', html: '' }], transitions: [], status: 'captured' as const };
 	const other = { ...menu, selector: 'body > div:nth-of-type(2) > button:nth-of-type(1)' };
 	const state: CapturedDialogInteraction = { status: 'no-dialog', trigger: { selector: 'body > div:nth-of-type(1) > button', id: 'open', tag: 'button', ariaHaspopup: 'menu', dataBindings: {} } };
-	expect(popupComponents([state], [menu, other])).toEqual([{ ...menu, status: 'partial', reason: 'the trigger was activated but opened no panel' }, other]);
+	expect(popupComponents([state], [menu, other])).toEqual([{ ...menu, status: 'partial', reason: 'the trigger was activated but opened no panel' }, { ...other, status: 'partial', reason: 'the trigger was not activated' }]);
 });
 
 it('projects repeated popup evidence into one node without replacing its initial state', () => {

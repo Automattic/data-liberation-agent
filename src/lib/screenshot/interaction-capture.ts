@@ -37,6 +37,8 @@ import { MAX_PANEL_BOX_NODES, panelBoxTree, type PanelBoxTree } from './panel-bo
 import { INTERACTION_STATES_SCHEMA, LEGACY_INTERACTION_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
 const MAX_TRIGGERS = 8;
+/** Triggers probed when those past `MAX_TRIGGERS` each name a panel of their own already in the page, as the share menus of a post listing do. With the initially open dialogs, this is what Blocks Engine projects per page. */
+const MAX_PANEL_TRIGGERS = 40;
 /** Plain buttons with no popup semantics that may still open a dialog; probed last. */
 const MAX_PLAIN_BUTTON_PROBES = 4;
 /** Labelled header/nav buttons that may reveal a link panel on activation; probed after declared popups. */
@@ -760,7 +762,7 @@ export async function captureTriggeredDialogs(
 	const routeNavigation = await captureRouteNavigation( page, sourceUrl, { skip: options.navigationSkip ?? launcherSkip } ).catch( orElse( [] ) );
 	const skip = [ options.skip, ...routeNavigation.map( route => route.selector ) ].filter( Boolean ).join( ',' ) || undefined;
 	await rememberBaselinePanels( page );
-	const triggers = ( await page.evaluate( ( { limit, popupTypes, plainLimit, navLimit, iconMax, skip, launcherSkip, runtimeRoots }: { limit: number; popupTypes: string[]; plainLimit: number; navLimit: number; iconMax: number; skip?: string; launcherSkip?: string; runtimeRoots: string } ) => {
+	const triggers = ( await page.evaluate( ( { limit, panelLimit, popupTypes, plainLimit, navLimit, iconMax, skip, launcherSkip, runtimeRoots }: { limit: number; panelLimit: number; popupTypes: string[]; plainLimit: number; navLimit: number; iconMax: number; skip?: string; launcherSkip?: string; runtimeRoots: string } ) => {
 		const runtimeOwned = new Function( 'return (' + runtimeRoots + ')' )() as (element: Element) => boolean;
 		const excluded = ( element: Element ): boolean => runtimeOwned( element ) || skip !== undefined && element.matches( skip );
 		const owned = ( element: Element ): boolean => excluded( element ) || launcherSkip !== undefined && element.matches( launcherSkip );
@@ -912,9 +914,15 @@ export async function captureTriggeredDialogs(
 		for ( const element of [ ...pointerMenus, ...navDropdowns, ...plain ] ) {
 			if ( ! ordered.includes( element ) ) ordered.push( element );
 		}
+		const panels = new Set< Element >();
+		const probed = ordered.filter( ( element, index ) => {
+			const panel = document.getElementById( element.getAttribute( 'aria-controls' ) ?? '' );
+			const own = panel?.matches( '[role="menu"],[role="listbox"],[role="dialog"],dialog' ) && element.hasAttribute( 'aria-haspopup' ) && ! panels.has( panel );
+			if ( panel ) panels.add( panel );
+			return index < limit || own;
+		} ).slice( 0, panelLimit );
 		// A form cannot be answered without a dropdown's options, so when the
 		// time budget is short those come before every popup but the site menus.
-		const probed = ordered.slice( 0, limit );
 		const dropdowns = probed.filter( element => element.matches( 'form [role="combobox"],form [aria-haspopup="listbox"]' ) );
 		const others = probed.filter( element => ! dropdowns.includes( element ) );
 		const chrome = others.findIndex( element => ! element.closest( chromeSelector ) );
@@ -954,7 +962,7 @@ export async function captureTriggeredDialogs(
 				dataBindings,
 			};
 		} );
-	}, { limit: MAX_TRIGGERS, popupTypes: POPUP_HASPOPUP, plainLimit: MAX_PLAIN_BUTTON_PROBES, navLimit: MAX_NAV_DROPDOWN_PROBES, iconMax: MAX_ICON_OPENER_PX, skip, launcherSkip: options.launcherSkip, runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE } ) ) as TriggerDescriptor[];
+	}, { limit: MAX_TRIGGERS, panelLimit: MAX_PANEL_TRIGGERS, popupTypes: POPUP_HASPOPUP, plainLimit: MAX_PLAIN_BUTTON_PROBES, navLimit: MAX_NAV_DROPDOWN_PROBES, iconMax: MAX_ICON_OPENER_PX, skip, launcherSkip: options.launcherSkip, runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE } ) ) as TriggerDescriptor[];
 
 	// Observe one equivalent wait window without activation, not once per button.
 	// Autoplay and other independent changes are not evidence of a popup opening.

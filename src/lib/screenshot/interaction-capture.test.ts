@@ -1639,6 +1639,27 @@ describe( 'captureTriggeredDialogs', () => {
 	);
 } );
 
+it.skipIf( skipBrowserTests )( 'opens the share menu of every card in a listing', async ({ newPage }) => {
+
+	const page = await newPage( { viewport: { width: 1200, height: 800 } } );
+	try {
+		await page.setContent( `<!doctype html><style>ul{display:none}ul.open{display:block}</style><main></main><script>
+			for (let index = 0; index < 12; index++) {
+				const card = document.createElement('article');
+				card.innerHTML = '<button aria-haspopup="true" aria-expanded="false" aria-controls="menu-' + index + '">Share</button><ul id="menu-' + index + '" role="menu"><li><a href="/post-' + index + '">Copy link</a></li></ul>';
+				const button = card.querySelector('button');
+				const toggle = open => { button.setAttribute('aria-expanded', open); card.querySelector('ul').classList.toggle('open', open); };
+				button.addEventListener('click', () => toggle(button.getAttribute('aria-expanded') !== 'true'));
+				addEventListener('keydown', event => { if (event.key === 'Escape') toggle(false); });
+				document.querySelector('main').append(card);
+			}</script>` );
+		const { states } = await captureTriggeredDialogs( page, 'https://example.test/' );
+		expect( states.map( state => [ state.status, state.dialog?.id ] ) ).toEqual( Array.from( { length: 12 }, ( _, index ) => [ 'captured', `menu-${ index }` ] ) );
+	} finally {
+		await page.close();
+	}
+}, 60_000 );
+
 it.skipIf( skipBrowserTests )( 'reports a load-more listing as unsupported without observing replay evidence for it', async ({ newPage }) => {
 
 	const page = await newPage( { viewport: { width: 1440, height: 900 } } );
