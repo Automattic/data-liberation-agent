@@ -2,9 +2,11 @@ import { createServer } from 'node:http';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import * as cheerio from 'cheerio';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { captureWebsite } from '../index.js';
 import { readResolvedPage } from './site-includes.js';
+import { it as browserTest } from '../../test/browser.js';
+import { lowerScriptedLinks, probeScriptedLinks, stampScriptedLinkCandidates } from './screenshot/scripted-links.js';
 
 // A client-routed site whose links are scripted click targets (#1465): the
 // router renders from its own state, so a cancelled pushState still replaces
@@ -26,6 +28,19 @@ function render() {
 }
 addEventListener('popstate', () => { current = location.pathname; render(); });
 render();
+</script><div class="shares">
+	<button id="share-one" aria-label="Share via One"><svg width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6"/></svg></button>
+	<button id="share-two" aria-label="Share via Two"><svg width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6"/></svg></button>
+	<button id="share-three" aria-label="Share via Three"><svg width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6"/></svg></button>
+</div><script>
+document.addEventListener('click', event => {
+	const button = event.target.closest('.shares button');
+	if (!button) return;
+	const href = 'https://share.example/send?u=' + encodeURIComponent(location.href) + '&channel=' + button.id;
+	if (button.id === 'share-one') window.open(href, 'share', 'width=400,height=300');
+	if (button.id === 'share-two') { const handle = window.open('', '_blank'); setTimeout(() => handle.location = href, 50); }
+	if (button.id === 'share-three') window.open('about:blank').location.href = href;
+});
 </script></body></html>`;
 
 it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'exports scripted role=link destinations as anchors to the portable routes through the public capture API', async () => {
@@ -67,9 +82,88 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'exports scripted role=l
 			scriptedLinks?: { pages: Array< { url: string; profiles: Record< string, { candidates: number; resolved: number; unresolved: number } > } > };
 		};
 		const home = receipt.scriptedLinks?.pages.find( page => page.url === url );
-		expect( home?.profiles.desktop ).toMatchObject( { candidates: 3, resolved: 2, unresolved: 1 } );
+		for ( const [ id, label ] of [ [ 'share-one', 'One' ], [ 'share-two', 'Two' ], [ 'share-three', 'Three' ] ] ) {
+			const link = $( `#${ id }` ).first();
+			expect( link.is( 'a' ) ).toBe( true );
+			expect( link.attr() ).toMatchObject( {
+				href: `https://share.example/send?u=${ encodeURIComponent( url ) }&channel=${ id }`,
+				target: '_blank', rel: 'noopener', 'aria-label': `Share via ${ label }`,
+			} );
+			expect( link.find( 'svg' ).length ).toBe( 1 );
+		}
+		expect( home?.profiles.desktop ).toMatchObject( { candidates: 6, resolved: 5, unresolved: 1 } );
 	} finally {
 		await new Promise< void >( resolve => server.close( () => resolve() ) );
 		rmSync( root, { recursive: true, force: true } );
 	}
 }, 180_000 );
+
+browserTest( 'captures only popup links, without opening a window or losing button presentation', async ( { newPage, serve } ) => {
+	const fixture = `<!doctype html><style>
+		button { display:inline-flex; width:52px; height:34px; border:2px solid #345; background:#def; border-radius:5px; align-items:center; justify-content:center }
+	</style><main>
+		<button aria-label="Share via Example" id="share"><svg width="12" height="12" aria-hidden="true"></svg></button>
+		<div role="link" tabindex="0" id="role">Other destination</div>
+		<button aria-label="Dialog" id="modal"></button><dialog>Dialog</dialog>
+		<form><button id="submit">Submit</button></form>
+		<button aria-label="Copy" id="copy"></button>
+		<button id="login" aria-label="Sign in"></button>
+		<button aria-label="Change" id="change"></button>
+		<button aria-label="Navigate" id="navigate"></button>
+		<button aria-label="Unsafe" id="unsafe"></button>
+		<button aria-label="Owned" id="owned"></button>
+		<script>
+			const open = () => window.open('/external?from=button', '_blank');
+			const on = (id, handler) => document.getElementById(id).onclick = handler;
+			on('share', open);
+			on('role', () => window.open().location.replace(new URL('/other', location.href)));
+			on('modal', () => { open(); document.querySelector('dialog').show(); });
+			on('submit', open);
+			on('copy', () => { open(); navigator.clipboard.writeText('copied'); });
+			on('login', open);
+			on('change', () => { open(); setTimeout(() => document.body.dataset.changed = 'yes', 40); });
+			on('navigate', () => { open(); history.pushState({}, '', '/not-a-popup'); });
+			on('unsafe', () => window.open('javascript:void(0)'));
+			on('owned', () => { window.ownedClicked = true; open(); });
+		</script></main>`;
+	const { origin } = await serve( ( _request, response ) => { response.setHeader( 'Content-Type', 'text/html' ); response.end( fixture ); } );
+	const page = await newPage();
+	const popup = vi.fn();
+	page.on( 'popup', popup );
+	await page.goto( origin );
+	const measure = () => page.locator( '#share' ).evaluate( element => {
+		const { width, height } = element.getBoundingClientRect();
+		const { backgroundColor, borderRadius, display } = getComputedStyle( element );
+		return { width, height, backgroundColor, borderRadius, display };
+	} );
+	const before = await measure();
+	const signatures = await stampScriptedLinkCandidates( page );
+	const html = ( await page.content() ).replace( /<script>[\s\S]*?<\/script>/g, '' );
+	const evidence = await probeScriptedLinks( page, signatures, 15_000, '#owned' );
+	expect( evidence ).toMatchObject( { resolved: 2, reasons: { 'page-effect': 4, 'new-window': 1, owned: 1 } } );
+	expect( popup ).not.toHaveBeenCalled();
+	expect( page.url() ).toBe( `${ origin }/` );
+	expect( await page.evaluate( () => 'ownedClicked' in window ) ).toBe( false );
+	await page.setContent( lowerScriptedLinks( html, evidence ) );
+	expect( await measure() ).toEqual( before );
+	const link = page.getByRole( 'link', { name: 'Share via Example' } );
+	expect( await link.getAttribute( 'href' ) ).toBe( `${ origin }/external?from=button` );
+	expect( await link.getAttribute( 'target' ) ).toBe( '_blank' );
+	expect( await link.getAttribute( 'rel' ) ).toBe( 'noopener' );
+	expect( await page.getByRole( 'link', { name: 'Other destination' } ).getAttribute( 'href' ) ).toBe( `${ origin }/other` );
+	for ( const id of [ 'modal', 'submit', 'copy', 'login', 'change', 'navigate', 'unsafe', 'owned' ] ) {
+		expect( await page.locator( `button#${ id }` ).count() ).toBe( 1 );
+	}
+}, 20_000 );
+
+browserTest( 'only stamps a bounded number of distinct plain buttons', async ( { newPage } ) => {
+	const page = await newPage();
+	await page.setContent( '<button aria-label="Repeated"></button>'.repeat( 30 ) +
+		Array.from( { length: 20 }, ( _, i ) => `<button aria-label="Action ${ i }"></button>` ).join( '' ) +
+		'<span role="link">Destination</span>' );
+	const signatures = await stampScriptedLinkCandidates( page );
+	expect( signatures ).toHaveLength( 9 );
+	const stamp = 'data-blocks-engine-capture-scripted-link';
+	expect( await page.locator( `button[aria-label="Repeated"][${ stamp }]` ).count() ).toBe( 1 );
+	expect( await page.locator( `[role="link"][${ stamp }]` ).count() ).toBe( 1 );
+} );

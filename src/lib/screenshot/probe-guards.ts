@@ -29,6 +29,26 @@ export async function withReadOnlyProbes< T >( page: Page, probe: () => Promise<
 	finally { state.active--; }
 }
 
+/** Suppress popups during general interaction discovery. Scripted-link probing
+ * temporarily replaces this stub with a recorder when it owns the click. */
+export async function suppressProbeWindows( page: Page ): Promise< () => Promise< void > > {
+	const guard = await page.evaluateHandle( () => {
+		const descriptor = Object.getOwnPropertyDescriptor( window, 'open' );
+		try {
+			Object.defineProperty( window, 'open', descriptor && ! descriptor.configurable
+				? { value: () => null } : { configurable: true, writable: true, value: () => null } );
+			return () => {
+				if ( descriptor ) Object.defineProperty( window, 'open', descriptor );
+				else Reflect.deleteProperty( window, 'open' );
+			};
+		} catch { return null; }
+	} );
+	return async () => {
+		await guard.evaluate( restore => restore?.() ).catch( orElse( undefined ) );
+		await guard.dispose();
+	};
+}
+
 /**
  * Drive the page without letting a link leave it. Only a navigation the page's
  * own handlers leave uncancelled is stopped, so a link the page operates as a
