@@ -15,6 +15,15 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.63.0] - 2026-12-29
+
+### Added
+- record what a request that held a wait was doing
+
+### Fixed
+- preserve scripted links that open new windows
+- stop retrying image renditions denied by the source
+
 ## [0.62.30] - 2026-12-29
 
 ### Changed
