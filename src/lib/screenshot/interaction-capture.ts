@@ -392,6 +392,17 @@ const POPUP_SURFACE_SELECTOR =
 const SEMANTIC_POPUP_SELECTOR =
 	'dialog,[role="dialog"],[aria-modal="true"],[role="listbox"],[role="menu"],[role="tree"],[role="grid"]';
 
+/**
+ * An element outside a choice group whose state follows the selection:
+ * entry `i` is its `hidden` attribute, or its text, after choice `i`.
+ */
+export interface ChoiceEffect {
+	selector: string;
+	tag: string;
+	hidden?: boolean[];
+	text?: string[];
+}
+
 export interface CapturedDialogInteraction {
 	/** An opened surface whose bounded interaction proof is incomplete is not an absent dialog. */
 	status: 'captured' | 'observed-incomplete' | 'no-dialog' | 'click-failed' | 'unsupported';
@@ -520,6 +531,8 @@ export interface CapturedDialogInteraction {
 		 * element child choice `i` scrolls it to. Its content does not change.
 		 */
 		scroller?: { selector: string; tag: string; children: number[] };
+		/** Elements outside the group that the choices hide, show or relabel. */
+		effects?: ChoiceEffect[];
 	};
 	/** Why the outcome is not whole. On a `captured` dialog: its recorded panel was still loading or empty at the bound. */
 	error?: string;

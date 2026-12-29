@@ -12,6 +12,7 @@
 // an argument object, because the capture's probe realm resolves handles only
 // at the top level.
 //
+import type { ChoiceEffect } from './interaction-capture.js';
 import type {
 	HistoryReplayFact,
 	MemberProbeFact,
@@ -285,6 +286,9 @@ export function createSelectableProbe( options: SelectableProbeOptions ) {
 export type SelectableProbeCore = ReturnType< typeof createSelectableProbe >;
 
 type Observation = { fps: string[]; groupHtml: string; selected: Array< boolean | null > };
+/** An outside element's `hidden` attribute, and its text when it has no child elements. */
+type OutsideState = { hidden: boolean; text: string | null };
+
 type GroupState = {
 	root: Element;
 	members: Element[];
@@ -314,6 +318,12 @@ type GroupState = {
 	scrollers: Array< { element: Element; left: number; top: number; child: number } >;
 	/** Per activated member, the child each scroller was left at (see `scrolledChild`). */
 	scrolled: Map< number, number[] >;
+	/** Elements outside the group that a choice may hide, show or relabel. */
+	outside: Element[];
+	/** Per activated member, the state it left each outside element in (see `outsideStates`). */
+	outsideStates: Map< number, OutsideState[] >;
+	/** Outside elements that did not reach the same state on every activation. */
+	unstableOutside: Set< number >;
 	region?: Element;
 	regionIdx: number;
 	afterRegion?: Element;
@@ -430,6 +440,10 @@ export function extendSelectableProbe( core: SelectableProbeCore ) {
 		// Scripts often step by the container's width, so each step leaves out one more gap.
 		return offsets[ nearest ]!.x <= boxes[ nearest ]!.width / 4 && offsets[ nearest ]!.y <= boxes[ nearest ]!.height / 4 ? nearest : -1;
 	};
+	const outsideStates = (): OutsideState[] => current().outside.map( ( element ) => ( {
+		hidden: element.hasAttribute( 'hidden' ),
+		text: element.childElementCount === 0 ? element.textContent : null,
+	} ) );
 	const scrolledChildren = () => current().scrollers.map( ( { element } ) => scrolledChild( element ) );
 	/** The ordinal of a candidate's fingerprint among those it has shown. */
 	const fpId = ( candidateIndex: number, fp: string ) => {
@@ -518,7 +532,7 @@ export function extendSelectableProbe( core: SelectableProbeCore ) {
 	};
 	return Object.assign( probe, {
 		controlledPanel, observedSelection, stripUnsafe, snapshotRegion, snapshotChoiceGroup, snapshotGroup, fpId, outcome,
-		waitForChoiceState, restoreChoiceGroup, scrolledChild, scrolledChildren,
+		waitForChoiceState, restoreChoiceGroup, scrolledChild, scrolledChildren, outsideStates,
 	} );
 }
 
@@ -743,6 +757,7 @@ export function beginSelectableGroup( probe: SelectableProbe, { index, original 
 	const { root, members } = probe.groups[ index ]!;
 	const { isChrome, visible, visibleTextOf, fingerprint, observedSelection, snapshotChoiceGroup } = probe;
 	const candidates: Element[] = [];
+	let scope: Element = root;
 	let node: Element | null = root;
 	for ( let depth = 0; depth < 8 && node && node !== document.body; depth++ ) {
 		for ( const child of Array.from( node.children ) ) {
@@ -752,8 +767,13 @@ export function beginSelectableGroup( probe: SelectableProbe, { index, original 
 			if ( ! visible( child ) ) continue;
 			candidates.push( child );
 		}
+		scope = node;
 		node = node.parentElement;
 	}
+	// Includes elements hidden now, which a choice may show.
+	const outside = Array.from( scope.querySelectorAll( '*' ) ).filter( ( element ) =>
+		! root.contains( element ) && ! element.contains( root ) && ! isChrome( element ) &&
+		! element.closest( 'script,style,noscript,iframe,svg' ) );
 	const initialFp = candidates.map( fingerprint );
 	const scrollers = candidates
 		.flatMap( ( candidate ) => [ candidate, ...Array.from( candidate.querySelectorAll( '*' ) ) ] )
@@ -769,7 +789,8 @@ export function beginSelectableGroup( probe: SelectableProbe, { index, original 
 		...( original !== undefined ? { original: members[ original ] } : {} ),
 		fpSeen: initialFp.map( ( fp ) => [ fp ] ),
 		initialHtml: [], toggleGroup: false, initialGroupHtml: '', initialSelected: [],
-		observations: [], navigated: false, restorationExhausted: false, transitions: new Map(), scrollers, scrolled: new Map(), regionIdx: -1,
+		observations: [], navigated: false, restorationExhausted: false, transitions: new Map(), scrollers, scrolled: new Map(),
+		outside, outsideStates: new Map(), unstableOutside: new Set(), regionIdx: -1,
 	};
 	if ( probe.expired() ) return { expired: probe.outcome( 'no-dialog', 0, { error: 'time budget spent' } ) };
 	const group = probe.group;
@@ -824,6 +845,7 @@ export async function probeSelectableMember( probe: SelectableProbe, index: numb
 	group.observations.push( { fps, groupHtml, selected } );
 	const scrolled = probe.scrolledChildren();
 	group.scrolled.set( index, scrolled );
+	group.outsideStates.set( index, probe.outsideStates() );
 	return {
 		kind: 'observed',
 		external: result.external,
@@ -926,6 +948,7 @@ export async function driveChoiceMember( probe: SelectableProbe, index: number )
 	const selected = group.members.map( probe.observedSelection );
 	group.transitions.set( index, after );
 	group.scrolled.set( index, probe.scrolledChildren() );
+	group.outsideStates.set( index, probe.outsideStates() );
 	return {
 		kind: 'captured',
 		record: probe.outcome( 'captured', index, {
@@ -955,12 +978,18 @@ export async function replayChoiceHistory( probe: SelectableProbe, history: numb
 		// A row that also moves on its own is not driven by the group.
 		const scrolled = group.scrolled.get( index )!;
 		probe.scrolledChildren().forEach( ( child, scrollerIndex ) => { if ( child !== scrolled[ scrollerIndex ] ) scrolled[ scrollerIndex ] = -1; } );
+		// Neither is an element that changes on its own, such as a clock.
+		const outside = group.outsideStates.get( index )!;
+		probe.outsideStates().forEach( ( { hidden, text }, outsideIndex ) => {
+			if ( hidden !== outside[ outsideIndex ]!.hidden || text !== outside[ outsideIndex ]!.text ) group.unstableOutside.add( outsideIndex );
+		} );
 	}
 	return { kind: 'ok' };
 }
 
 /**
- * Put the choice group back, name the container its members scroll and
+ * Put the choice group back, name the container its members scroll and the
+ * outside elements they hide, show or relabel, and
  * describe the fallback failure record. `inert`: no member changed anything.
  */
 export async function finishChoiceGroup( probe: SelectableProbe ): Promise< {
@@ -968,9 +997,10 @@ export async function finishChoiceGroup( probe: SelectableProbe ): Promise< {
 	fallback: RawSelectableRecord;
 	inert: boolean;
 	scroller?: NonNullable< RawSelectableRecord[ 'choiceGroup' ] >[ 'scroller' ];
+	effects: ChoiceEffect[];
 } > {
 	const restored = await probe.restoreChoiceGroup();
-	const { members, scrollers, scrolled, transitions, initialGroupHtml } = probe.group!;
+	const { members, scrollers, scrolled, transitions, initialGroupHtml, outside, outsideStates, unstableOutside } = probe.group!;
 	const scroller = scrollers
 		.map( ( { element }, scrollerIndex ) => ( {
 			selector: probe.sourceSelector( element ),
@@ -978,10 +1008,22 @@ export async function finishChoiceGroup( probe: SelectableProbe ): Promise< {
 			children: members.map( ( _, index ) => scrolled.get( index )?.[ scrollerIndex ] ?? -1 ),
 		} ) )
 		.find( ( { children } ) => ! children.includes( -1 ) && new Set( children ).size > 1 );
-	const inert = ! scroller && [ ...transitions.values() ].every( ( html ) => html === initialGroupHtml );
+	const complete = members.every( ( _, index ) => outsideStates.has( index ) );
+	const effects = ! complete ? [] : outside.flatMap( ( element, outsideIndex ): ChoiceEffect[] => {
+		if ( unstableOutside.has( outsideIndex ) || ! element.isConnected ) return [];
+		const states = members.map( ( _, index ) => outsideStates.get( index )![ outsideIndex ]! );
+		const hidden = states.map( ( state ) => state.hidden );
+		const text = states.map( ( state ) => state.text ).filter( ( value ) => value !== null );
+		const hides = new Set( hidden ).size > 1;
+		const relabels = text.length === states.length && new Set( text ).size > 1;
+		return hides || relabels
+			? [ { selector: probe.sourceSelector( element ), tag: element.tagName.toLowerCase(), ...( hides ? { hidden } : {} ), ...( relabels ? { text } : {} ) } ]
+			: [];
+	} );
+	const inert = ! scroller && effects.length === 0 && [ ...transitions.values() ].every( ( html ) => html === initialGroupHtml );
 	const fallback = probe.outcome( 'click-failed', 0 );
 	probe.group!.root.removeAttribute( 'data-lib-selectable-region' );
-	return { restored, fallback, inert, ...( scroller ? { scroller } : {} ) };
+	return { restored, fallback, inert, effects, ...( scroller ? { scroller } : {} ) };
 }
 
 /** Mark the confirmed shared region so later reads find its live element. */

@@ -282,7 +282,7 @@ async function driveChoiceGroup(
 			replay = historyReplay( replay, name, await probe.evaluate( replayChoiceHistory, history ) );
 		}
 	}
-	const { restored, fallback, inert, scroller } = await probe.evaluate( finishChoiceGroup );
+	const { restored, fallback, inert, scroller, effects } = await probe.evaluate( finishChoiceGroup );
 	if ( inert ) return [ await probe.evaluate( selectableOutcome, { status: 'no-dialog' as const, index: 0, error: 'shared region did not vary' } ) ];
 	return finalizeChoiceRecords( records, {
 		replay,
@@ -290,6 +290,7 @@ async function driveChoiceGroup(
 		coverage: captured === memberCount ? 'complete' : 'partial',
 		fallback,
 		scroller,
+		effects,
 	} );
 }
 
