@@ -224,7 +224,7 @@ export type CaptureCode =
 	| 'source_hosted_content_frame'
 	/** A declared owner-content iframe was left at its source address. */
 	| 'embedded_document_unavailable'
-	/** Historical finding for a content-frame snapshot. */
+	/** A declared owner-content iframe or its stylesheet could not be projected. */
 	| 'content_frame_unproven'
 	/** Shared chrome had not finished hydrating when serialized. */
 	| 'chrome_hydration_pending'

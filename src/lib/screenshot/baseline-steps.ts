@@ -14,6 +14,7 @@ import { captureChromeFidelity } from './capture-chrome-fidelity.js';
 import { CHROME_HYDRATION_LANDMARKS, CHROME_HYDRATION_TIMEOUT_MS, waitForChromePlaceholderLinks } from './chrome-hydration.js';
 import { normalizeCaptureState, normalizeGeneratedIds, CSS_ENTRANCE_SETTLE_TIMEOUT_MS, SCRIPT_FADE_EXTENSION_MS, SCRIPT_MOTION_BUDGET_MS, settleScriptMotion } from './capture-state.js';
 import { snapshotComponents, type ComponentBaseline } from './component-states.js';
+import { captureContentFrames, inlineContentFrames } from './content-frames.js';
 import {
 	countBodyTags,
 	isRouteDrift,
@@ -130,6 +131,7 @@ export interface CapturePerViewportArgs {
 	canonicalQueryAlias?: boolean;
 	initScript?: ScreenshotOpts['initScript'];
 	beforeFluid?: ScreenshotOpts['beforeFluid'];
+	contentFrameSelectors?: ScreenshotOpts['contentFrameSelectors'];
 	isEmbeddedDocument?: ScreenshotOpts['isEmbeddedDocument'];
 	beforeSerialize?: (
 		page: import( 'playwright' ).Page,
@@ -252,6 +254,7 @@ export function baselineSteps(
 	// The middle document is only ever served whole at its own widths, where export keeps it unobserved.
 	const observesBoxes = viewport.id !== MIDDLE_PROFILE_ID;
 	const canonicalize = ( html: string ) => args.canonicalizeHtml ? args.canonicalizeHtml( html ) : html;
+	let contentFrames: ReadonlyMap<string, string> | undefined;
 	const settleScriptEntrances = async () => {
 		const outcome = await settleScriptMotion( page );
 		if ( outcome?.swept || outcome?.fading ) process.stderr.write( `[timing] script-motion ${JSON.stringify( { url, viewport: viewport.id, ...outcome } )}\n` );
@@ -309,7 +312,8 @@ export function baselineSteps(
 		}
 		const { baseUrl } = documentUrl;
 		const projected = await resourceStore.withProfileStylesheets( page, projectRootClassContracts( releaseLineBreaks( projectInitialDocument( state.initialDocument, learned, linkedStylesheet ), state.releasedBreaks ), state.rootClassWidths, linkedStylesheet ), baseUrl );
-		const captured = typeof state.initialTitle === 'string' ? withDocumentTitle( projected, state.initialTitle ) : projected;
+		const inlined = contentFrames ? inlineContentFrames( projected, contentFrames ) : projected;
+		const captured = typeof state.initialTitle === 'string' ? withDocumentTitle( inlined, state.initialTitle ) : inlined;
 		const isAuthoredFrame = args.isEmbeddedDocument && ( ( src: string ) => {
 			let url: URL;
 			try { url = new URL( src, baseUrl ); } catch { return false; }
@@ -480,6 +484,9 @@ export function baselineSteps(
 					await aligned?.release();
 				}
 				playerSwaps = await readPlayerSwaps( page, state.initialDocument ).catch( orElse( undefined ) );
+				if ( args.contentFrameSelectors?.length && ( plan.captureHtml || plan.captureMobileHtml ) ) {
+					contentFrames = await captureContentFrames( page, args.contentFrameSelectors, resourceStore, args.diagnostics );
+				}
 				if ( await args.absentDocument?.( state.initialDocument ) ) {
 					fail( 'goto', 'HTTP 404 (render matches absent nonce sibling)' );
 					state.stopped = true;

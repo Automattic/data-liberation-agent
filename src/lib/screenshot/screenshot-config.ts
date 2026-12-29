@@ -75,7 +75,8 @@ export function screenshotPhaseConfig( opts: ScreenshotOpts ): ScreenshotPhaseCo
 			removeSelectors: opts.removeSelectors, initScript: opts.initScript, clientErrorShellSelectors: opts.clientErrorShellSelectors,
 			cleanupPolicy: opts.cleanupPolicy, prepareCapture: opts.prepareCapture, resolveClientRedirect: opts.resolveClientRedirect,
 			telemetryRequest: opts.telemetryRequest, canonicalizeHtml: opts.canonicalizeHtml, probeExclusions: opts.probeExclusions,
-			collectResponsiveImages: opts.collectResponsiveImages, beforeFluid: opts.beforeFluid, beforeSerialize: opts.beforeSerialize, isEmbeddedDocument: opts.isEmbeddedDocument,
+			collectResponsiveImages: opts.collectResponsiveImages, beforeFluid: opts.beforeFluid, beforeSerialize: opts.beforeSerialize, 
+			contentFrameSelectors: opts.contentFrameSelectors, isEmbeddedDocument: opts.isEmbeddedDocument,
 			restoreRuntimeEmoji: opts.restoreRuntimeEmoji, observeSource: opts.observeSource, deferSourceObservation: opts.deferSourceObservation,
 		},
 		profile: {

@@ -326,6 +326,7 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		canonicalQueryAlias: ! primaryRef || documentRequestUrl( url ) !== documentRequestUrl( primaryRef ),
 		beforeFluid: pageConfig.beforeFluid,
 		beforeSerialize: pageConfig.beforeSerialize,
+		contentFrameSelectors: pageConfig.contentFrameSelectors,
 		isEmbeddedDocument: pageConfig.isEmbeddedDocument,
 		restoreRuntimeEmoji: pageConfig.restoreRuntimeEmoji,
 		observeSource: pageConfig.observeSource,
