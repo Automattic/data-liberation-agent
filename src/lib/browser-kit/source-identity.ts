@@ -73,9 +73,9 @@ export async function installSourceIdentity(context: BrowserContext, options: Br
   // After a navigation Chromium applies the overrides of the session attached
   // last, so every session on this context declares the identity. One that did
   // not would return the page to the browser's own platform (#3137).
-  const newCDPSession = context.newCDPSession.bind(context);
+  const { newCDPSession } = context;
   context.newCDPSession = async target => {
-    const session = await newCDPSession(target);
+    const session = await newCDPSession.call(context, target);
     await session.send('Network.setUserAgentOverride', {
       userAgent,
       acceptLanguage: options.locale ?? 'en-US',
