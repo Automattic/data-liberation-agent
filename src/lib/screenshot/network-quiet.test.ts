@@ -447,4 +447,25 @@ describe.skipIf( !! process.env.SKIP_BROWSER_TESTS || ! existsSync( chromium.exe
 		expect( elapsed ).toBeLessThan( 6_000 );
 		await page.close();
 	}, 30_000 );
+
+	it( 'gives code a worker fetched from another origin time to run', async ({ newPage, serve }) => {
+		const cdn = await serve( ( _request, response ) => {
+			response.setHeader( 'access-control-allow-origin', '*' );
+			setTimeout( () => response.end( 'setTimeout( () => postMessage( "moved" ), 300 )' ), HELD_DATA_MS );
+		} );
+		const site = await serve( ( request, response ) => {
+			if ( request.url === '/worker.js' ) {
+				response.setHeader( 'content-type', 'text/javascript' );
+				response.end( `fetch( '${ cdn.origin }/router.min.js' ).then( r => r.text() ).then( code => ( 0, eval )( code ) );` );
+				return;
+			}
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( `<!doctype html><link rel="icon" href="data:,"><h1>Group</h1>
+				<script>new Worker( '/worker.js' ).onmessage = () => history.pushState( {}, '', '/group/about' );</script>` );
+		} );
+		const { page } = await settledPage({ newPage });
+		await page.goto( `${ site.origin }/group` );
+		await waitForStable( page );
+		expect( new URL( page.url() ).pathname ).toBe( '/group/about' );
+	} );
 } );

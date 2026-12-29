@@ -110,4 +110,19 @@ describe( 'resolveCanonicalSiteUrl', () => {
 			'https://blacksheepbikes.com'
 		);
 	} );
+
+	it( 'loads a page that stalled once again, and stops at the first that stays unreachable', async () => {
+		const calls: string[] = [];
+		const loadLinks = async ( url: string ) => {
+			const path = new URL( url ).pathname;
+			calls.push( path );
+			if ( path === '/' ) return [ '/stalled', '/dead', '/dead-too' ];
+			if ( path === '/stalled' && calls.filter( ( call ) => call === path ).length > 1 ) return [ '/only-linked-there' ];
+			throw new Error( 'Timeout 15000ms exceeded' );
+		};
+		const result = await discoverLinkedRoutes( { siteUrl: 'https://example.com/', initialUrls: [], loadLinks, maxPages: 4 } );
+		expect( result.urls ).toContain( 'https://example.com/only-linked-there' );
+		expect( result.failures.map( ( { url } ) => new URL( url ).pathname ) ).toEqual( [ '/dead', '/dead-too' ] );
+		expect( calls ).toEqual( [ '/', '/stalled', '/dead', '/dead-too', '/stalled', '/dead' ] );
+	} );
 } );
