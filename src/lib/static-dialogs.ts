@@ -410,6 +410,10 @@ export function wireCapturedDialogs(
 			? selectViewportCopies( $, scroller.selector, scroller.tag, node => $( node ).children().length > Math.max( ...scroller.children ) )
 			: $( [] );
 		scrollers.attr( 'data-blocks-engine-capture-choice-scroller', key );
+		for ( const { selector, tag, hidden, text } of descriptor.effects ?? [] ) {
+			selectViewportCopies( $, selector, tag, () => true ).attr( 'data-blocks-engine-capture-choice-effect',
+				JSON.stringify( { group: Number( key ), hidden, text } ) );
+		}
 		choiceConfigs.push( { transitions, ...( scroller && scrollers.length > 0 ? { scrollChildren: scroller.children } : {} ) } );
 	}
 	// Resolve every trigger against the same pre-mutation tree. Inserting a
