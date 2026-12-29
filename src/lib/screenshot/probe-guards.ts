@@ -29,19 +29,40 @@ export async function withReadOnlyProbes< T >( page: Page, probe: () => Promise<
 	finally { state.active--; }
 }
 
+/** Set by `observeWindowOpens`: while a handler is present it answers `window.open()` instead of the browser. */
+export interface WindowOpenSeam { handler?: ( ...args: unknown[] ) => unknown }
+
+/**
+ * Page-side. Install with `addInitScript` before the source runs: some runtimes
+ * freeze `window.open` while they start, after which no probe can replace it.
+ */
+export function observeWindowOpens(): void {
+	const native = window.open;
+	const seam: WindowOpenSeam = {};
+	Object.defineProperty( window, '__dlaWindowOpen', { value: seam } );
+	window.open = function open( this: unknown, ...args: unknown[] ) {
+		return seam.handler ? seam.handler( ...args ) : Reflect.apply( native, window, args );
+	} as typeof window.open;
+}
+
 /** Suppress popups during general interaction discovery. Scripted-link probing
  * temporarily replaces this stub with a recorder when it owns the click. */
 export async function suppressProbeWindows( page: Page ): Promise< () => Promise< void > > {
 	const guard = await page.evaluateHandle( () => {
+		const seam = ( window as unknown as { __dlaWindowOpen?: WindowOpenSeam } ).__dlaWindowOpen;
+		const previous = seam?.handler;
+		if ( seam ) seam.handler = () => null;
+		const release = () => { if ( seam ) seam.handler = previous; };
 		const descriptor = Object.getOwnPropertyDescriptor( window, 'open' );
 		try {
 			Object.defineProperty( window, 'open', descriptor && ! descriptor.configurable
 				? { value: () => null } : { configurable: true, writable: true, value: () => null } );
 			return () => {
+				release();
 				if ( descriptor ) Object.defineProperty( window, 'open', descriptor );
 				else Reflect.deleteProperty( window, 'open' );
 			};
-		} catch { return null; }
+		} catch { return release; }
 	} );
 	return async () => {
 		await guard.evaluate( restore => restore?.() ).catch( orElse( undefined ) );

@@ -30,6 +30,7 @@ import * as cheerio from 'cheerio';
 import type { Page } from 'playwright';
 import { withEvaluateTimeout } from './page-helpers.js';
 import { orElse } from '../failure-class.js';
+import type { WindowOpenSeam } from './probe-guards.js';
 import { PORTABLE_WIDGET_OWNERSHIP_SOURCE } from './portable-widget-ownership.js';
 
 /** Stamp naming a candidate in the captured document; on a lowered anchor, its original tag. */
@@ -343,7 +344,14 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 			return { element: null, seen: undefined };
 		};
 		try {
-			if ( ! trap( window, 'open', open ) || ! trapEffects() ) return { links, reasons: { unsupported: signatures.length } };
+			// A runtime may have frozen `window.open`; the seam installed before it started still answers.
+			const seam = ( window as unknown as { __dlaWindowOpen?: WindowOpenSeam } ).__dlaWindowOpen;
+			if ( seam ) {
+				const previous = seam.handler;
+				seam.handler = open as WindowOpenSeam[ 'handler' ];
+				undo.push( () => { seam.handler = previous; } );
+			}
+			if ( ! trap( window, 'open', open ) && ! seam || ! trapEffects() ) return { links, reasons: { unsupported: signatures.length } };
 			navigation.addEventListener( 'navigate', onNavigate );
 			window.addEventListener( 'submit', stopSubmit, true );
 			// An earlier probe may have left the router showing another route

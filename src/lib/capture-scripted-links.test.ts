@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { observeWindowOpens, suppressProbeWindows } from './screenshot/probe-guards.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import * as cheerio from 'cheerio';
@@ -154,6 +155,28 @@ browserTest( 'captures only popup links, without opening a window or losing butt
 	for ( const id of [ 'modal', 'submit', 'copy', 'login', 'change', 'navigate', 'unsafe', 'owned' ] ) {
 		expect( await page.locator( `button#${ id }` ).count() ).toBe( 1 );
 	}
+}, 20_000 );
+
+browserTest( 'reads the address when the source froze window.open before the probe', async ( { newPage, serve } ) => {
+	const { origin } = await serve( ( _request, response ) => {
+		response.setHeader( 'Content-Type', 'text/html' );
+		response.end( `<!doctype html><script>const opener = window.open; Object.defineProperty(window, 'open', { value: (...args) => opener(...args), writable: false, configurable: false });</script>
+			<main><button aria-label="Share via Example" onclick="window.open('/external', '_blank')"></button></main>` );
+	} );
+	const page = await newPage();
+	const popup = vi.fn();
+	page.on( 'popup', popup );
+	await page.addInitScript( observeWindowOpens );
+	await page.goto( origin );
+	const signatures = await stampScriptedLinkCandidates( page );
+	const release = await suppressProbeWindows( page );
+	await page.locator( 'button' ).click();
+	await release();
+	expect( await probeScriptedLinks( page, signatures ) ).toMatchObject( { resolved: 1, links: { 0: `${ origin }/external` } } );
+	expect( popup ).not.toHaveBeenCalled();
+	const opened = page.waitForEvent( 'popup' );
+	await page.locator( 'button' ).click();
+	await ( await opened ).close();
 }, 20_000 );
 
 browserTest( 'only stamps a bounded number of distinct plain buttons', async ( { newPage } ) => {
