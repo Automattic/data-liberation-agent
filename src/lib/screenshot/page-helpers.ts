@@ -689,7 +689,10 @@ function requestAffectsRenderedContent( page: Page, request: Request ): boolean 
     // vouch for the request's origin; a data response landing there may still
     // hydrate the document, so classify it conservatively as render-affecting.
     if ( pageOrigin === 'null' ) return true;
-    return new URL( request.url() ).origin === pageOrigin;
+    const url = new URL( request.url() );
+    // A worker that runs a site's code fetches it from the platform's CDN. That
+    // is a script by another route: what it renders or redirects is still to come.
+    return url.origin === pageOrigin || ( request.method() === 'GET' && /\.m?js$/i.test( url.pathname ) );
   } catch {
     return false;
   }
