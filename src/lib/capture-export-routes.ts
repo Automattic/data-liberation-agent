@@ -220,7 +220,9 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 	preCaptureAliases: ReadonlyArray< CanonicalRouteAlias > = [],
 	/** Adapter-declared asset-loader or bookkeeping attributes, not page content. */
 	nonContentAttributes: readonly string[] = [],
-	routeScope?: SiteRouteScope
+	routeScope?: SiteRouteScope,
+	/** What the browser measured a captured route showing (`shownContentDigest`); undefined when nothing was measured. */
+	shownContent: ( url: string ) => string | undefined = () => undefined
 ): RouteStage<T> {
 	const normalizedSourceUrl = normalizedUrl( sourceUrl );
 	const requestedEntrypointCandidates = capturedEntries.filter( ( { url } ) => documentRequestUrl( url ) === documentRequestUrl( sourceUrl ) );
@@ -315,14 +317,18 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 	// numbered per capture, so one document captured twice differs by them).
 	// Cache only digests, rather than holding every parsed document in memory.
 	const ignoredAttributes = new Set( nonContentAttributes.map( name => name.toLowerCase() ) );
-	const contentDigests = new Map< T, string >();
-	const contentDigest = ( entry: T ): string => {
-		const cached = contentDigests.get( entry );
+	const contentDigests = { full: new Map< T, string >(), unstyled: new Map< T, string >() };
+	const contentDigest = ( entry: T, kind: 'full' | 'unstyled' = 'full' ): string => {
+		const cached = contentDigests[ kind ].get( entry );
 		if ( cached !== undefined ) return cached;
 		const $ = cheerio.load( readFileSync( entry.htmlPath, 'utf8' ) );
 		$( 'script,style,link,meta,title' ).remove();
 		$( '*' ).each( ( _, element ) => {
 			if ( element.type !== 'tag' ) return;
+			if ( kind === 'unstyled' ) {
+				delete element.attribs.class;
+				delete element.attribs.style;
+			}
 			// Whitespace runs inside an attribute value are serialization, not
 			// content: a server can indent one embedded JSON value differently per route.
 			for ( const name of Object.keys( element.attribs ) ) {
@@ -339,17 +345,30 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 					// any copy of that document, whichever route URL it was captured at.
 					const self = new URL( entry.url );
 					self.pathname = self.pathname.replace( /\/index\.html$/, '/' );
-					self.hash = target.hash;
-					const selfFragment = target.href === self.href && ( !! target.hash || element.attribs.href.startsWith( '#' ) );
-					element.attribs.href = selfFragment ? target.hash || '#' : target.href;
+					// `#` alone parses to an empty hash that `href` still spells.
+					const { hash } = target;
+					target.hash = self.hash = '';
+					const selfFragment = target.href === self.href && ( !! hash || element.attribs.href.startsWith( '#' ) );
+					target.hash = hash;
+					element.attribs.href = selfFragment ? hash || '#' : target.href;
 				} catch {
 					// Leave malformed authored links unchanged.
 				}
 			}
 		} );
 		const digest = createHash( 'sha256' ).update( $( 'body' ).html()?.trim() ?? '' ).digest( 'hex' );
-		contentDigests.set( entry, digest );
+		contentDigests[ kind ].set( entry, digest );
 		return digest;
+	};
+	// A builder can publish one page twice with a class name or an inline style
+	// that differs. A class can also open another section of the same markup, so
+	// classes and styles are left out only when the browser measured both routes
+	// showing the same elements.
+	const showsSameContent = ( left: T, right: T ): boolean => {
+		if ( contentDigest( left ) === contentDigest( right ) ) return true;
+		if ( contentDigest( left, 'unstyled' ) !== contentDigest( right, 'unstyled' ) ) return false;
+		const shown = shownContent( left.url );
+		return shown !== undefined && shown === shownContent( right.url );
 	};
 	const contentAliasPartners = new Map< string, string >();
 	// A directory and its default document (`/` and `/index.html`) share one
@@ -481,7 +500,7 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 		if ( entry.url === entrypointUrl || ! entry.canonicalLinkUrl ) continue;
 		if ( new URL( entry.canonicalLinkUrl ).origin !== new URL( entry.url ).origin ) continue;
 		const target = entryForAddress( entry.canonicalLinkUrl );
-		if ( target && target !== entry && retained.has( target ) && contentDigest( entry ) === contentDigest( target ) ) canonicalTargets.set( entry, target );
+		if ( target && target !== entry && retained.has( target ) && showsSameContent( entry, target ) ) canonicalTargets.set( entry, target );
 	}
 	for ( const [ entry, target ] of canonicalTargets ) {
 		if ( canonicalTargets.has( target ) ) continue;
