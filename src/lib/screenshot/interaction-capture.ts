@@ -1090,7 +1090,7 @@ export async function captureTriggeredDialogs(
 			// Content that removed itself is not a dialog this trigger opened, and an
 			// unbounded wait for it would discard every state this page captured.
 			// Both reads are bounded; either one finding the panel gone means it was.
-			const snapshot = await snapshotDialog( page, dialog.selector );
+			const snapshot = await snapshotDialog( page, dialog.selector, trigger.probeSelector );
 			const baselineSelector = snapshot && await page.locator( dialog.selector ).first().evaluate( element =>
 				( globalThis as unknown as { __dlaPanelSelectors?: WeakMap< Element, string > } ).__dlaPanelSelectors?.get( element ) ?? null,
 			undefined, { timeout: DIALOG_WAIT_MS } ).catch( orElse( undefined ) );
@@ -2019,12 +2019,13 @@ async function observeDropdownAnchor( page: Page, selector: string, triggerSelec
 
 async function snapshotDialog(
 	page: Page,
-	selector: string
+	selector: string,
+	triggerSelector?: string
 ): Promise< DialogDescriptor | undefined > {
 	const snapshot = await page
 		.locator( selector )
 		.first()
-		.evaluate( ( dialog, { capturedSelector, attribute, properties, observerSource, maxNodes } ) => {
+		.evaluate( ( dialog, { capturedSelector, triggerSelector, attribute, properties, observerSource, maxNodes } ) => {
 			const clone = dialog.cloneNode( true ) as HTMLElement;
 			// A fresh clone pairs with its source by position until nodes are removed below.
 			const sources = [ dialog, ...Array.from( dialog.querySelectorAll( '*' ) ) ];
@@ -2060,6 +2061,43 @@ async function snapshotDialog(
 			// Preserve the observed opened root, just as we preserve its display;
 			// portable hidden/resting state still owns closing the captured panel.
 			clone.style.setProperty( 'visibility', getComputedStyle( dialog ).visibility, 'important' );
+			// The copy sits beside its trigger, outside the wrappers it opened in.
+			// Keep the values its styles read from custom properties they declare.
+			const wrapper = dialog.parentElement;
+			const destination = ( triggerSelector && document.querySelector( triggerSelector )?.parentElement ) || document.body;
+			if ( wrapper && ! wrapper.contains( destination ) ) {
+				const read = new Set< string >();
+				const readFrom = ( css: string ) => { for ( const [ , name ] of css.matchAll( /var\(\s*(--[\w-]+)/g ) ) read.add( name! ); };
+				const readRules = ( rules: CSSRuleList ): void => {
+					for ( const rule of Array.from( rules ) ) {
+						if ( rule instanceof CSSStyleRule ) {
+							if ( ! rule.cssText.includes( 'var(' ) ) continue;
+							const plain = rule.selectorText.replace( /::?(?:before|after|hover|focus-visible|focus-within|focus|active)\b/g, '' );
+							try {
+								if ( dialog.matches( plain ) || dialog.querySelector( plain ) ) readFrom( rule.cssText );
+							} catch {
+								// A bare pseudo-element leaves no selector to match.
+							}
+						} else if ( 'cssRules' in rule ) readRules( rule.cssRules as CSSRuleList );
+					}
+				};
+				for ( const sheet of Array.from( document.styleSheets ) ) {
+					try {
+						readRules( sheet.cssRules );
+					} catch {
+						// A cross-origin sheet cannot be read.
+					}
+				}
+				for ( const element of sources ) readFrom( element.getAttribute( 'style' ) ?? '' );
+				const opened = getComputedStyle( wrapper );
+				const moved = getComputedStyle( destination );
+				const own = getComputedStyle( dialog );
+				for ( const name of read ) {
+					const value = opened.getPropertyValue( name );
+					// A value the panel sets for itself moves with it.
+					if ( value && value !== moved.getPropertyValue( name ) && value === own.getPropertyValue( name ) ) clone.style.setProperty( name, value );
+				}
+			}
 			for ( const unsafe of Array.from( clone.querySelectorAll( 'script,style,noscript,iframe' ) ) )
 				unsafe.remove();
 			const retained = [ clone, ...Array.from( clone.querySelectorAll( '*' ) ) ];
@@ -2104,7 +2142,7 @@ async function snapshotDialog(
 					: {} ),
 				html,
 			};
-		}, { capturedSelector: selector, attribute: NODE_ID_ATTRIBUTE, properties: BOX_TREE_STYLES, observerSource: observeBoxTree.toString(), maxNodes: MAX_PANEL_BOX_NODES }, { timeout: DIALOG_WAIT_MS } )
+		}, { capturedSelector: selector, triggerSelector, attribute: NODE_ID_ATTRIBUTE, properties: BOX_TREE_STYLES, observerSource: observeBoxTree.toString(), maxNodes: MAX_PANEL_BOX_NODES }, { timeout: DIALOG_WAIT_MS } )
 		.catch( orElse( undefined ) );
 	if ( ! snapshot ) return undefined;
 	const { boxes, ...dialog } = snapshot;
