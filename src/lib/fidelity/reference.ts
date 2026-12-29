@@ -23,7 +23,7 @@ import { observeViewportWork } from '../screenshot/viewport-work.js';
 import { shareResourceReplay } from '../screenshot/resource-capture.js';
 import type { CleanupPolicy } from '../source-cleanup.js';
 import { releaseScriptedFocus } from './scripted-focus.js';
-import { captureFullPageRaster, captureViewportScreenshot } from './viewport-screenshot.js';
+import { captureFullPageRaster, captureViewportScreenshot, setObservationViewport } from './viewport-screenshot.js';
 import { holdVideoFrames } from './video-hold.js';
 import { attributeSourceDocuments, requireFreshSourceDocument, shareSourceTraffic } from '../browser-kit/source-traffic.js';
 import { navigateSlowSourceDocument, reuseSourceDocument, routeSourceDocuments, storeExternalBoundary, SOURCE_NAVIGATION_SLOW, boundaryIdentity, type ExternalBoundary } from '../source-navigation.js';
@@ -823,7 +823,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 								if ( stopped ) return entry;
 								reportReadiness( referencePage, readiness, options.telemetryRequest );
 							}
-							await referencePage.setViewportSize( { width: viewport, height: 900 } );
+							await setObservationViewport( referencePage, { width: viewport, height: 900 } );
 						}
 						steps.enter( 'navigate' );
 						attributeSourceDocuments( referencePage, retry ? 'retry' : `reference-${ viewport }`, url );
