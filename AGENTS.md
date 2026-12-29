@@ -108,6 +108,8 @@ To add a built-in platform: create `src/adapters/<platform>/` with an `index.ts`
 
 `src/lib/fidelity/refused-images.ts` — a picture the source's own request was refused but the copy shows: accepted only where the reference recorded the refusal, with that one image broken as on the source for the comparison.
 
+`src/lib/fidelity/reordered-lists.ts` — a shared list the export kept in desktop order: compared in the phone order the export recorded (`src/lib/reordered-lists.ts`), up to the recorded width.
+
 `src/lib/fidelity/source-observations.ts` — the reusable source observations of `--source-observations`; its key must hold every input that can change an observation.
 
 An observation splits page work from decisions: `src/lib/fidelity/page-facts.ts` holds self-contained in-page collectors that only read the live document (geometry, computed style, painted ranges, font checks, fetched image bytes, scroll and click responses) and return plain facts; `src/lib/fidelity/measure-decisions.ts` turns those facts into the measured observation in Node (thresholds, filters, text reconciliation, link targets, hashes). Put new thresholds and comparisons in the decision module, where a fixture test covers them without a browser.
