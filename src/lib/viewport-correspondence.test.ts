@@ -1,5 +1,6 @@
 import * as cheerio from 'cheerio';
 
+import { listItemDigest } from './reordered-lists.js';
 import { wireCapturedDialogs } from './static-dialogs.js';
 import { describe, expect } from 'vitest';
 import { it } from '../../test/browser.js';
@@ -318,6 +319,9 @@ describe( 'viewport URL correspondence', () => {
 		const merged = correspondenceMerge( page( '<li>Amber</li><li>Birch</li><li>Cedar</li>' ), page( '<li>Phone only</li><li>Birch</li><li>Amber</li>' ), 767 );
 		const items = cheerio.load( merged?.body ?? '' )( 'li' ).toArray().map( item => [ cheerio.load( item ).text(), item.attribs.class ] );
 		expect( items ).toEqual( [ [ 'Amber', undefined ], [ 'Birch', undefined ], [ 'Phone only', RESPONSIVE_MOBILE_ONLY_CLASS ], [ 'Cedar', RESPONSIVE_DESKTOP_ONLY_CLASS ] ] );
+		// Compare reads the phone order from here; nothing is recorded for a list both captures order alike.
+		expect( merged?.reorderedLists ).toEqual( [ { maxWidth: 767, phoneOrder: [ 'Phone only', 'Birch', 'Amber' ].map( listItemDigest ) } ] );
+		expect( correspondenceMerge( page( '<li>Amber</li><li>Birch</li>' ), page( '<li>Amber</li><li>Birch</li><li>Phone only</li>' ), 767 )?.reorderedLists ).toBeUndefined();
 	} );
 
 	it( 'declines a permutation involving a reparented sibling', () => {

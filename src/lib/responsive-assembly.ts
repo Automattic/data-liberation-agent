@@ -12,6 +12,7 @@ import type { AnyNode, Element } from 'domhandler';
 import { escapeHtmlAttr } from './html-escape.js';
 import { renditionDensity, srcsetCandidates, type SrcsetCandidate } from './srcset.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
+import type { ReorderedList } from './reordered-lists.js';
 import { RUNTIME_STATE_CLASSES } from './screenshot/initial-document.js';
 import { positionalSelectorPath } from './positional-selector.js';
 import { appendScrollDrivenAnimations } from './scroll-driven-animations.js';
@@ -280,6 +281,8 @@ export interface ResponsiveVariantEvidence {
 	matchedNodes?: number;
 	/** Shared components the phone layout re-parents, shipped once per viewport inside the collapsed document. */
 	divergedComponents?: number;
+	/** Lists the phone orders differently, shipped in desktop order. Compare checks these in the phone's order. */
+	reorderedLists?: ReorderedList[];
 	/** Shared elements whose per-viewport inline styles were projected into width-scoped rules. Present only when an equivalent collapse found differing inline styles. */
 	projectedInlineStyles?: number;
 	/**
@@ -3880,6 +3883,7 @@ function identitySubsetEvidence(
 		desktopOnlyElements: merge.desktopOnlyElements,
 		mobileOnlyElements: merge.mobileOnlyElements,
 		...( merge.divergedComponents > 0 ? { divergedComponents: merge.divergedComponents } : {} ),
+		...( merge.reorderedLists ? { reorderedLists: merge.reorderedLists } : {} ),
 	};
 }
 
