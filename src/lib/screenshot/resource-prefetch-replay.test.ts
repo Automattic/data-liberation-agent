@@ -56,7 +56,7 @@ it.skipIf(skipBrowser)('replays immutable prefetches across routes and identitie
             const request = route.request();
             types.set(new URL(request.url()).pathname, request.resourceType());
             // Images go out with DLA's own Accept header, as in installResourceReplay.
-            const headers = { ...request.headers(), ...(request.resourceType() === 'image' ? { accept: BROWSER_IMAGE_ACCEPT } : {}) };
+            const headers: Record<string, string> = { ...request.headers(), ...(request.resourceType() === 'image' ? { accept: BROWSER_IMAGE_ACCEPT } : {}) };
             const replay = request.method() === 'GET' && !headers.range && !headers.authorization
               ? store.getReplayableResponse(request.url(), request.resourceType(), headers, outcome => {
                 if (request.resourceType() !== 'document') attributeSourceReplay(context, request, outcome);
