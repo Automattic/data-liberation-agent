@@ -82,8 +82,10 @@ function wire($: cheerio.CheerioAPI, gallery: CapturedGallery, fullImages: boole
 		if (width && Number(width) !== gallery.viewport?.width) return;
 		const select = (selector: string) => selector === ':scope' ? root : root.find(selector);
 		const stage = select(gallery.stage);
-		const next = select(gallery.next), previous = select(gallery.previous);
-		if (stage.length !== 1 || next.length !== 1 || previous.length !== 1) return;
+		// A pager control states its slide's index, which is all Blocks Engine needs to rebuild it.
+		const pager = gallery.pager?.map(select);
+		const next = pager ? null : select(gallery.next), previous = pager ? null : select(gallery.previous);
+		if (stage.length !== 1 || [next, previous, ...pager ?? []].some(control => control && control.length !== 1)) return;
 		// Only proven edges become portable actions.
 		const inverse = gallery.controls === 'unrendered' ? null : previous;
 		const initial = gallery.initial;
@@ -98,14 +100,14 @@ function wire($: cheerio.CheerioAPI, gallery: CapturedGallery, fullImages: boole
 		});
 		const slots = stage.find('img').toArray();
 		const srcSwap = frameImages.length >= 2 && frameImages.every(images => images.length === slots.length && images.every(Boolean)) && frameStructures.every(structure => structure === frameStructures[0]);
-		if (srcSwap && slots.length >= 2) {
+		if (!pager && srcSwap && slots.length >= 2) {
 			const primary = Math.floor(slots.length / 2);
 			const sequence = gallery.frames.map((_, index) => frameImages[(initial + index) % frameImages.length]![primary]!);
 			const offsets = frameImages[0]!.map((_, slot) => sequence.findIndex((_, offset) => frameImages.every((images, index) => images[slot] === sequence[(index + offset + initial) % sequence.length])));
 			if (new Set(sequence).size === sequence.length && offsets.every(offset => offset >= 0)) {
 				root.attr('data-blocks-engine-capture-gallery', '').attr('data-blocks-engine-capture-gallery-source', gallery.selector).attr('data-blocks-engine-capture-gallery-sequence', JSON.stringify(sequence)).attr('data-blocks-engine-capture-gallery-index', '0');
 				slots.forEach((image, slot) => { const offset = offsets[slot]!; $(image).attr('data-blocks-engine-capture-gallery-slot', String(offset <= sequence.length / 2 ? offset : offset - sequence.length)); });
-				next.attr('data-blocks-engine-capture-gallery-direction', '1'); inverse?.attr('data-blocks-engine-capture-gallery-direction', '-1');
+				next?.attr('data-blocks-engine-capture-gallery-direction', '1'); inverse?.attr('data-blocks-engine-capture-gallery-direction', '-1');
 				wired = true;
 				return;
 			}
@@ -131,8 +133,9 @@ function wire($: cheerio.CheerioAPI, gallery: CapturedGallery, fullImages: boole
 		root.attr('data-blocks-engine-capture-gallery', '').attr('data-blocks-engine-capture-gallery-source', gallery.selector).attr('data-blocks-engine-capture-gallery-index', String(initial));
 		for (const record of gallery.frames[initial]!.text) root.find(record.selector.replace(':scope', '')).text(record.value);
 		stage.attr('data-blocks-engine-capture-gallery-stage', '').attr('data-blocks-engine-capture-gallery-initial', String(initial));
-		next.attr('data-blocks-engine-capture-gallery-direction', '1');
+		next?.attr('data-blocks-engine-capture-gallery-direction', '1');
 		inverse?.attr('data-blocks-engine-capture-gallery-direction', '-1');
+		pager?.forEach((control, index) => control.attr('data-slide-index', String(index)));
 		if (fullImages) root.find('[aria-label*="Close" i]').attr('data-blocks-engine-capture-gallery-close', '');
 		wired = true;
 	});

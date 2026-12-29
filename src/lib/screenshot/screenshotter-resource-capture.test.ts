@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { devices } from 'playwright';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { connectBrowser } from '../browser-kit/index.js';
 import { __resetSourceSessionsForTests } from '../browser-kit/browser-kit.js';
@@ -178,8 +179,7 @@ describe( 'screenshot resource capture', () => {
 				deviceScaleFactor: 3,
 				isMobile: true,
 				hasTouch: true,
-				userAgent:
-					'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Mobile/15E148 Safari/604.1',
+				userAgent: devices[ 'iPhone 17' ].userAgent,
 			} );
 		} finally {
 			rmSync( outputDir, { recursive: true, force: true } );
