@@ -48,6 +48,7 @@ import { attributedPixelRegionFailures, writePixelEvidence } from './evidence.js
 import { captureFullPageRaster, captureViewportScreenshot, mayBePartlyUnpainted } from './viewport-screenshot.js';
 import { holdVideoFrames } from './video-hold.js';
 import { checkSelfConsistency, type SelfConsistencyReport } from './self-consistency.js';
+import { RefusedImages, refusedImages } from './refused-images.js';
 import { restoreObservedScrollOffsets } from './replay-scroll-offsets.js';
 import { readFrozenObservation, readReferenceArtifact, type FidelityReference, type FidelityStage } from './reference.js';
 import {
@@ -260,6 +261,7 @@ interface CaptureReceipt {
 	websiteRoot?: string;
 	routes?: Array< { url?: string; path?: string; documentSelection?: { kind: string }; accessGate?: unknown } >;
 	duplicateRoutes?: Array< { url?: string; canonicalUrl?: string; path?: string } >;
+	assets?: Array< { path?: string; source_urls?: string[] } >;
 }
 
 /**
@@ -1232,8 +1234,11 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					const measure = async ( url: string, target = page, onBaseline?: () => Promise<void> ): Promise<LayoutObservation> => {
 						return observePage( target, url, viewport, settleMs, new URL( url ).origin, undefined, onBaseline, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay', routeChecks: { checks: routeChecks, identity: JSON.stringify( [ entry.context, entry.userAgent, entry.browserProfile ] ) } } );
 					};
+					const refusals = refusedImages( entry.readiness.sourceBrokenImages, receipt.assets, receipt.websiteRoot );
+					const refused = refusals.length ? new RefusedImages( refusals ) : undefined;
 					if ( stage === 'materialization' ) {
-						const cellKey = observations?.key( { route, sourceUrl: entry.sourceUrl, profile: entry.profile ?? entry.device, state, viewport, contextOptions, settleMs, runtimeEmoji } );
+						// Pairing a refused image needs the source page itself, so its cell is never reused.
+						const cellKey = refused ? undefined : observations?.key( { route, sourceUrl: entry.sourceUrl, profile: entry.profile ?? entry.device, state, viewport, contextOptions, settleMs, runtimeEmoji } );
 						const stored = cellKey && observations!.read( cellKey );
 						if ( stored ) ( { source, sourceViewport } = stored );
 						else {
@@ -1242,7 +1247,10 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 							// cookies, storage and unload requests of the source stay behind.
 							const sourcePage = cellKey ? await openPage() : page;
 							try {
-								source = await measure( local, sourcePage, () => sourcePage.evaluate( restoreObservedScrollOffsets, frozen.observation.typography ) );
+								source = await measure( local, sourcePage, async () => {
+									await sourcePage.evaluate( restoreObservedScrollOffsets, frozen.observation.typography );
+									await refused?.breakInCapture( sourcePage, true );
+								} );
 								if ( ! source.entranceUnrevealed?.length ) sourceViewport = await readViewport( sourcePage );
 							} finally { if ( sourcePage !== page ) await sourcePage.context().close(); }
 							if ( cellKey ) observations!.write( cellKey, { source, sourceViewport } );
@@ -1251,7 +1259,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 						// pending pose, the copy would be scored against content no visitor sees.
 						if ( source.entranceUnrevealed?.length ) return { entranceLosses: source.entranceUnrevealed };
 					}
-					const liberated = await measure( candidate );
+					const liberated = await measure( candidate, page, refused && ( () => stage === 'capture' ? refused.breakInCapture( page ) : refused.breakInImport( page ) ) );
 					if ( ambiguousRenderedImages( imageGeometry( source, liberated ).images, imageGeometry( liberated, source ).images ).length ) throw new Error( 'Repeated image correspondence ambiguous: structural role/state does not uniquely identify occurrences' );
 					// The reference rests a slider that plays by itself on its first slide.
 					await alignSourceMotion( page, undefined );
@@ -1289,7 +1297,8 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 						const retained = await applySourceCleanup( page, receipt.cleanup.policy );
 						if ( retained.removed || retained.residual || retained.failures.length ) checked.failures.push( 'Rendered artifact retains source attribution/advertising or cleanup audit failed' );
 					}
-					checked.failures.push( ...pixelFailures );
+					checked.failures.push( ...pixelFailures, ...refused?.failures ?? [] );
+					checked.notes.push( ...refused?.notes ?? [] );
 					if ( candidatePng && ( options.screenshots || checked.failures.length ) ) {
 						const pixels = writePixelEvidence( evidenceDir, sourcePng, candidatePng );
 						checked.notes.push( 'score' in pixels ? `pixel evidence → ${ pixels.diffPath }` : pixels.error );

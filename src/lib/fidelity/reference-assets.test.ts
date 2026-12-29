@@ -52,6 +52,69 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			rmSync( directory, { recursive: true, force: true } );
 		}
 	}, 45_000 );
+	// One reference cell, then offline replays and imports of it.
+	it( 'accepts a picture the source host refused only where the reference recorded it, and nothing else on the page', async ({ serve, newContext }) => {
+		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
+		const directory = mkdtempSync( join( parent, 'reference-source-refused-' ) );
+		const picture = new PNG( { width: 300, height: 400 } );
+		for ( let at = 0; at < picture.data.length; at += 4 ) picture.data.set( [ at / 4 % 300 < 150 ? 200 : 20, at % 251, 90, 255 ], at );
+		const bytes = PNG.sync.write( picture );
+		const { origin: photoOrigin } = await serve( ( _request, response ) => { response.writeHead( 403, { 'content-type': 'image/png' } ); response.end(); } );
+		const html = ( src: string, text = 'Text below the picture.' ) => `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><main><h1>Recipe</h1><p><img src="${ src }" alt="Spread"></p><p>${ text }</p></main>`;
+		const { origin } = await serve( ( _request, response ) => { response.writeHead( 200, { 'content-type': 'text/html' } ); response.end( html( `${ photoOrigin }/spread.png` ) ); } );
+		const url = `${ origin }/`;
+		const page = join( directory, 'website', 'index.html' ), file = join( directory, 'website', 'media', 'spread.png' );
+		mkdirSync( join( directory, 'website', 'media' ), { recursive: true } );
+		writeFileSync( page, html( '/media/spread.png' ) );
+		writeFileSync( file, bytes );
+		const context = await newContext();
+		try {
+			const collector = createReferenceCollector( directory, url, [ url ] );
+			await collector.observe( await context.newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+			const receipt = join( directory, 'capture-receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { source: { url }, websiteRoot: 'website', routes: [ { url, path: 'website/index.html' } ], assets: [ { path: 'website/media/spread.png', source_urls: [ `${ photoOrigin }/spread.png` ] } ] } ) );
+			collector.finalize( receipt );
+			const compare = async ( candidateUrl?: string ) => {
+				const report = await checkFidelity( { directory, widths: [ 1440 ], ...( candidateUrl ? { candidateUrl } : {} ) } );
+				expect( report.pending ).toEqual( [] );
+				return report.scores[ 0 ]!;
+			};
+			const shown = `shown in the copy, refused on the source (HTTP 403): ${ photoOrigin }/spread.png`;
+			const accepted = await compare();
+			expect( accepted.failures ).toEqual( [] );
+			expect( accepted.notes ).toContain( shown );
+
+			// The import names the file itself; one that lost the picture still fails.
+			const imported = async ( body: string ) => ( await serve( ( request, response ) => {
+				const image = request.url === '/uploads/2026/renamed.png';
+				response.writeHead( 200, { 'content-type': image ? 'image/png' : 'text/html' } ); response.end( image ? bytes : body );
+			} ) ).origin;
+			const materialized = await compare( await imported( html( '/uploads/2026/renamed.png' ) ) );
+			expect( materialized.failures ).toEqual( [] );
+			expect( materialized.notes ).toContain( shown );
+			expect( ( await compare( await imported( html( '/uploads/2026/renamed.png' ).replace( /<img[^>]*>/, 'Spread' ) ) ) ).failures.join() ).toContain( 'does not load in the copy' );
+
+			writeFileSync( page, html( '/media/spread.png', 'Another text, much longer than the one the source shows below its picture.' ) );
+			expect( ( await compare() ).pass ).toBe( false );
+			writeFileSync( page, html( '/media/spread.png' ) );
+			writeFileSync( file, 'not an image' );
+			expect( ( await compare() ).failures.join() ).toContain( 'does not load in the copy' );
+			writeFileSync( file, bytes );
+
+			// The same difference without the record, and a file the source no longer has.
+			const manifestPath = join( directory, 'fidelity-reference.json' );
+			const manifest = JSON.parse( readFileSync( manifestPath, 'utf8' ) ) as FidelityReference;
+			manifest.entries[ 0 ]!.readiness.sourceBrokenImages![ 0 ]!.status = 404;
+			writeFileSync( manifestPath, JSON.stringify( manifest ) );
+			expect( ( await compare() ).pass ).toBe( false );
+			delete manifest.entries[ 0 ]!.readiness.sourceBrokenImages;
+			writeFileSync( manifestPath, JSON.stringify( manifest ) );
+			expect( ( await compare() ).pass ).toBe( false );
+		} finally {
+			await context.close();
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 180_000 );
 	it( 'ignores unreachable lazy marquee images and src-less tiles but rejects and names a visible broken image', async ({ serve, newPage }) => {
 		useShortSourceDeadlines();
 		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
