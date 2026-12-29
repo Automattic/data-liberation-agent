@@ -3,6 +3,7 @@ import { exploreAccordions } from './accordion-components.js';
 import { isIntegrityError } from '../failure-class.js';
 import { choiceGroupInteractionLosses, popupInteractionLosses, sharedPopup } from '../static-dialogs.js';
 import { SkipSet, type CaptureStep } from './capture-steps.js';
+import { PROBE_WINDOW_MS } from './phase-budget.js';
 import { chromeOpensElsewhere, clearChromeMarks, learnSharedChrome, probeUnmatchedChrome, reuseSharedChrome, SHARED_CHROME_PROBE_MS, withoutChromeMarks, type ChromeReuse, type ChromeLandmark, type SharedChromeProbe } from './chrome-reuse.js';
 import { captureCollections } from './collection-capture.js';
 import { COMPONENT_EXPLORATION_MS, exploreComponents, popupComponents, type ComponentBaseline, type CapturedComponent } from './component-states.js';
@@ -208,7 +209,9 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 	step( { id: 'galleries', bound: 'probe-budget', guard: 'read-only', run: async c => {
 		c.state.galleryStates = await captureGalleries( c.page, c.state.components.filter( component => component.slideshow ).map( component => component.selector ) );
 	} } ),
-	step( { id: 'dialogs', bound: 'probe-budget', guard: 'read-only', run: async c => {
+	// Running out here ends every later probe too, so this phase may use all the
+	// time that is left: a form can hold many popups, each slow on a busy page.
+	step( { id: 'dialogs', bound: { probeBudgetMs: PROBE_WINDOW_MS }, guard: 'read-only', run: async c => {
 		c.state.skip = SkipSet.of( c.state.chrome?.skip, c.state.excluded.skip ).with( c.componentBaseline.skip );
 		const skip = c.state.skip.selector();
 		// Reused chrome stays marked while this route probes: a panel holding it

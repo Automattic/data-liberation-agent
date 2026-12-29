@@ -1807,7 +1807,7 @@ it.skipIf( skipBrowserTests )( 'records a popup whose handler or form arrives la
 	await hurried.evaluate( () => document.querySelectorAll( 'button' ).forEach( button => { button.dataset.popupid = button.id; } ) );
 	const entry: { blockLosses?: Array< { reason: string } > } = {};
 	const context = { page: hurried, url: origin, viewport: { id: 'desktop', width: 1280, height: 800 }, entry, componentBaseline: {}, state: createPostBaselineState(), promote: () => {} } as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ];
-	const budget = createPhaseBudget( hurried, 40_000, () => {} );
+	const budget = createPhaseBudget( hurried, 16_000, () => {} );
 	await runSteps( postBaselineSteps.filter( step => step.id === 'dialogs' && step.guard ), context, { budget, rendererCrashed: () => false } );
 	expect( budget.expired() ).toBe( true );
 	retainPartialPostBaseline( context );
@@ -1822,4 +1822,24 @@ it.skipIf( skipBrowserTests )( 'records a popup whose handler or form arrives la
 		[ late!.trigger.selector, 'captured', late!.dialog!.html, 'verified' ], [ '#second', 'captured', late!.dialog!.html, undefined ],
 		[ '#other', 'click-failed', undefined, undefined ], [ '#flag', 'click-failed', undefined, undefined ],
 	] );
+}, 60_000 );
+
+// Five popups that each take seconds to load outlast one phase's usual tenth of the route deadline.
+it.skipIf( skipBrowserTests )( 'gives a page of slow popups the rest of the probe window', async ( { newPage, serve } ) => {
+	const { origin } = await serve( ( request, response ) => {
+		if ( request.url === '/definition.json' ) return void setTimeout( () => { response.setHeader( 'content-type', 'application/json' ); response.setHeader( 'cache-control', 'no-store' ); response.end( '{}' ); }, 2_600 );
+		response.setHeader( 'content-type', 'text/html' );
+		response.end( `<!doctype html><main>${ [ 1, 2, 3, 4, 5 ].map( id => `<p><button id="b${ id }" aria-haspopup="dialog">Open ${ id }</button></p>` ).join( '' ) }</main><script>
+		const close=()=>document.getElementById('popup')?.remove();
+		for(const button of document.querySelectorAll('button'))button.addEventListener('click',()=>fetch('/definition.json').then(()=>{close();document.body.insertAdjacentHTML('beforeend','<div id="popup" role="dialog" aria-modal="true" style="position:fixed;inset:0;background:#fff">Panel '+button.id+'</div>');}));
+		document.addEventListener('keydown',event=>{if(event.key==='Escape')close();});
+		</script>` );
+	} );
+	const page = await newPage( { viewport: { width: 1280, height: 800 } } );
+	await page.goto( origin );
+	const context = { page, url: origin, viewport: { id: 'desktop', width: 1280, height: 800 }, entry: {}, componentBaseline: {}, state: createPostBaselineState(), promote: () => {} } as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ];
+	const budget = createPhaseBudget( page, 120_000, () => {} );
+	await runSteps( postBaselineSteps.filter( step => step.id === 'dialogs' && step.guard ), context, { budget, rendererCrashed: () => false } );
+	expect( budget.expired() ).toBe( false );
+	expect( context.state.dialogStates.map( state => state.status ) ).toEqual( Array( 5 ).fill( 'captured' ) );
 }, 60_000 );
