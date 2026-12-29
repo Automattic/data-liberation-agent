@@ -15,6 +15,11 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.62.13] - 2026-12-29
+
+### Fixed
+- store responses whose URL segment is longer than a filename
+
 ## [0.62.12] - 2026-12-28
 
 ### Fixed
