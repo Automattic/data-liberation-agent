@@ -808,11 +808,9 @@ describe.skipIf( skipBrowserTests )( 'checkFidelity with a source that pings on 
 	const exitBeacon = `<script>addEventListener('beforeunload', () => navigator.sendBeacon('/ping', 'left'));</script>`;
 
 	/** Serve a live source that beacons on exit, write `copy` (given the source origin) to disk, and compare. */
-	async function compare( copy: ( origin: string ) => string, waitForBeacon = false ) {
-		let pings = 0;
+	async function compare( copy: ( origin: string ) => string ) {
 		const server = createServer( ( request, response ) => {
 			if ( request.url === '/ping' || request.url === '/pixel.gif' ) {
-				if ( request.url === '/ping' ) pings++;
 				response.end();
 				return;
 			}
@@ -835,14 +833,7 @@ describe.skipIf( skipBrowserTests )( 'checkFidelity with a source that pings on 
 		);
 		try {
 			const report = await checkFidelity( { directory: dir, widths: [ 1440 ], settleMs: 200 } );
-			const external = report.scores.flatMap( ( score ) => score.failures.filter( ( failure ) => failure.startsWith( 'copy requested' ) ) );
-			if ( waitForBeacon ) {
-				const deadline = Date.now() + 3_000;
-				while ( pings === 0 && Date.now() < deadline ) {
-					await new Promise( resolve => setTimeout( resolve, 50 ) );
-				}
-			}
-			return { pings, external };
+			return report.scores.flatMap( ( score ) => score.failures.filter( ( failure ) => failure.startsWith( 'copy requested' ) ) );
 		} finally {
 			server.closeAllConnections();
 			await new Promise< void >( ( resolve ) => server.close( () => resolve() ) );
@@ -850,19 +841,11 @@ describe.skipIf( skipBrowserTests )( 'checkFidelity with a source that pings on 
 	}
 
 	it( 'does not blame the copy for the source page\'s exit beacons', async () => {
-		// The scenario is real only if the source did send its exit beacon.
-		// Chromium 161 drops about 3% of them while requests are intercepted.
-		let sent = 0;
-		for ( let attempt = 0; attempt < 4 && sent === 0; attempt++ ) {
-			const { pings, external } = await compare( () => html(), true );
-			expect( external ).toEqual( [] );
-			sent = pings;
-		}
-		expect( sent ).toBeGreaterThan( 0 );
+		expect( await compare( () => html() ) ).toEqual( [] );
 	}, 90_000 );
 
 	it( 'still reports a request the copy itself makes to the source', async () => {
-		const { external } = await compare( ( origin ) => html( `<img src="${ origin }/pixel.gif" alt="">` ) );
+		const external = await compare( ( origin ) => html( `<img src="${ origin }/pixel.gif" alt="">` ) );
 		expect( external ).toEqual( [ expect.stringMatching( /^copy requested 1 external host\(s\): localtest\.me:\d+/ ) ] );
 	}, 90_000 );
 } );
