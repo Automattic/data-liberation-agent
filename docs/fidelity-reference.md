@@ -295,6 +295,11 @@ Comparison replays the recorded emulation options; references without that profi
 This is an integrity record, not a signature: preserve/hash the manifest itself in
 the caller's immutable evidence store with the rest of the run.
 
+A cell whose load lacks more than half of the text the capture page holds is
+loaded once more: an application can answer one load with its own error page, at the
+right address and with a 200. If the second load lacks it too, the cell is kept and
+carries the diagnostic `source view lacks most of the captured text`.
+
 A cell never freezes fallback text for a web font the source can serve. Faces that
 painted text uses get up to 10 seconds to finish loading; `unicode-range` faces no
 text uses are neither loaded nor waited for. If such a face is still loading or

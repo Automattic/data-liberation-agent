@@ -15,6 +15,35 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.62.17] - 2026-12-29
+
+### Fixed
+- wait for an embedded widget whose spinner is a row of pulsing dots
+
+## [0.62.16] - 2026-12-29
+
+### Fixed
+- report form dropdowns recorded without their options
+- keep an opened menu's own rule out of the page saved at rest
+
+## [0.62.15] - 2026-12-29
+
+### Fixed
+- measure a rotated or scaled frame where it is painted
+
+## [0.62.14] - 2026-12-29
+
+### Fixed
+- load a view again when the source answered with its error page
+- record a disclosure trigger while its panel is open
+- keep one document when a reordered list also swaps an item
+- ignore cleaned-up elements when deriving members
+
+## [0.62.13] - 2026-12-29
+
+### Fixed
+- store responses whose URL segment is longer than a filename
+
 ## [0.62.12] - 2026-12-28
 
 ### Fixed

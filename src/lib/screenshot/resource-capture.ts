@@ -12,6 +12,7 @@ import { cssUrlTokens } from '../css-url-escapes.js';
 import { srcsetCandidates } from '../srcset.js';
 import { portableSrcsetRepresentative } from '../portable-media-limits.js';
 import { BROWSER_IMAGE_ACCEPT, BROWSER_USER_AGENT, createSourceContext } from '../browser-kit/source-identity.js';
+import { boundFilename } from '../media-fetch/media.js';
 import { MAX_REDIRECTS, assertPublicHttpUrl, safeFetch, type SafeFetchResult } from '../media-fetch/safe-fetch.js';
 import { uniqueAssetPath } from '../portable-assets.js';
 import type { BrowserContext, Page, Request, Response } from 'playwright';
@@ -363,6 +364,9 @@ function originRequestUrl( request: Request, fallback: URL ): URL {
 	}
 }
 
+/** Leaves room under the 255-byte name limit for the content hash `uniqueAssetPath` may add. */
+const MAX_SEGMENT_BYTES = 240;
+
 function resourcePath( url: URL, contentType = '', sourceOrigin?: string ): string {
 	let pathname: string;
 	try {
@@ -399,11 +403,13 @@ function resourcePath( url: URL, contentType = '', sourceOrigin?: string ): stri
 	const pathWithSuffix = /\.[a-z0-9]+$/i.test( cleanPath )
 		? cleanPath.replace( /(\.[a-z0-9]+)$/i, `${ querySuffix }${ extension ?? '$1' }` )
 		: undefined;
-	const path =
+	const fullPath =
 		pathWithSuffix ??
 		( extension
 			? `${ cleanPath }${ querySuffix }${ extension }`
 			: `${ cleanPath }${ querySuffix }` );
+	// A URL segment can exceed the filesystem's name limit, as image proxy tokens do.
+	const path = fullPath.split( '/' ).map( segment => boundFilename( segment, segment, MAX_SEGMENT_BYTES ) ).join( '/' );
 	return sourceOrigin && url.origin !== sourceOrigin
 		? `external/${ createHash( 'sha256' )
 				.update( url.origin )

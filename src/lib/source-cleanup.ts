@@ -1,3 +1,4 @@
+import * as cheerio from 'cheerio';
 import { ensurePageHelpers } from './browser-kit/page-helpers.js';
 import type { Browser, Page } from 'playwright';
 import { documentRequestUrl } from './url/route-key.js';
@@ -139,6 +140,23 @@ const TRACKING_FRAME_RULE: CleanupRule = {
 export function cleanupPolicy(rules: CleanupRule[] = []): CleanupPolicy {
   return { schema: CLEANUP_SCHEMA, rules: [...AD_RULES, CAPTCHA_WIDGET_RULE, TRACKING_IMAGE_RULE, TRACKING_FRAME_RULE, ...rules, BUILDER_CHROME_RULE],
     promotion: { ...PROMOTION_PATTERNS }, builderChrome: { ...BUILDER_CHROME_PATTERNS } };
+}
+
+const UNCONDITIONAL_RULE_KEYS = new Set(['id', 'category', 'selector', 'evidence', 'reclaimVariables', 'accessGate']);
+
+/**
+ * Drop from server HTML what cleanup removes from every captured document by
+ * selector alone, so the two can be compared element for element. Rules that
+ * also need a host, text, layout or shadow root are left to the page.
+ */
+export function withoutCleanedElements(html: string, policy: CleanupPolicy): string {
+  const $ = cheerio.load(html);
+  let removed = 0;
+  for (const rule of policy.rules) {
+    if (!Object.entries(rule).every(([key, value]) => value === undefined || UNCONDITIONAL_RULE_KEYS.has(key))) continue;
+    removed += $(rule.selector).remove().length;
+  }
+  return removed ? $.html() : html;
 }
 
 /** Only the hosts serving this document contribute attribution cleanup. */

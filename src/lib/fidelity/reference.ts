@@ -61,6 +61,7 @@ const SOURCE_SCRIPT_STALLED = 'source script still loading';
 const SOURCE_EMBED_STALLED = 'source embed still loading';
 const SOURCE_ENTRANCES_UNWATCHED = 'source entrances held and nothing plays them';
 const SOURCE_WIDGET_UNFINISHED = 'source widget still loading';
+const SOURCE_TEXT_ABSENT = 'source view lacks most of the captured text';
 const SOURCE_UNSETTLED = 'source document did not settle';
 const SOURCE_MOTION_DISAGREES = 'source motion disagrees with capture';
 /** A reference cell whose navigation the source's security service refused; diagnostics.json names it. */
@@ -456,8 +457,13 @@ function documentTexts(): string[] {
  * Text that never comes differs between loads and is not expected again, unless
  * a script of the page is still in flight: then this load is not the whole
  * page, and with `refuseStalled` it is refused.
+ *
+ * Returns whether this load is short of most of the text: an application can
+ * answer one load with its own error page, at the right address and with a 200.
+ * That text stays expected until `acceptAbsent` says another load lacked it too.
  */
-async function loadCapturedText( page: Page, expected: Set< string >, refuseStalled: boolean ): Promise< void > {
+async function loadCapturedText( page: Page, expected: Set< string >, refuseStalled: boolean, acceptAbsent: boolean ): Promise< boolean > {
+	const length = ( texts: Iterable< string > ) => [ ...texts ].reduce( ( total, text ) => total + text.length, 0 );
 	const absent = async () => {
 		const present = new Set( await page.evaluate( documentTexts ) );
 		return [ ...expected ].filter( text => ! present.has( text ) );
@@ -470,7 +476,9 @@ async function loadCapturedText( page: Page, expected: Set< string >, refuseStal
 	}
 	const stalled = missing.length && refuseStalled ? pendingScripts( page ) : [];
 	if ( stalled.length ) throw new Error( `${ SOURCE_SCRIPT_STALLED }: ${ stalled.join( ', ' ) }` );
-	for ( const text of missing ) expected.delete( text );
+	const mostlyAbsent = length( missing ) * 2 > length( expected );
+	if ( ! mostlyAbsent || acceptAbsent ) for ( const text of missing ) expected.delete( text );
+	return mostlyAbsent;
 }
 
 /** A single capture invocation owns this collector. Resume never invents evidence for skipped sessions. */
@@ -584,6 +592,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 	const alwaysUnfinishedWidgets = new Set<string>();
 	/** Cells already loaded once more for an unfinished platform widget. */
 	const widgetRetried = new WeakSet<ReferenceCell>();
+	/** Cells already loaded once more because most of the captured text was absent. */
+	const textRetried = new WeakSet<ReferenceCell>();
 	const describeFailedFace = ( face: FailedFace ): string =>
 		`source font did not load${ loadsElsewhere( face ) ? ' although this capture loaded it elsewhere' : '' }: ${ face.label }${ face.urls.length ? ` (${ face.urls.join( ', ' ) })` : '' }`;
 	const rejectFonts = ( entry: ReferenceEntry, faces: FailedFace[] ): void => {
@@ -945,7 +955,13 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						const unfinished = new Set<string>();
 						const observation = await observePage( referencePage, url, viewport, 0, null, referencePolicy, async () => {
 							steps.enter( 'late-content' );
-							if ( referencePage !== page ) await loadCapturedText( referencePage!, capturedText, ! retry );
+							if ( referencePage !== page && await loadCapturedText( referencePage!, capturedText, ! retry, textRetried.has( cell ) ) ) {
+								if ( ! textRetried.has( cell ) ) {
+									textRetried.add( cell );
+									throw new Error( SOURCE_TEXT_ABSENT );
+								}
+								entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], SOURCE_TEXT_ABSENT ];
+							}
 							steps.enter( 'prepare' );
 							await applyCaptureRemovals( referencePage!, { removeSelectors: options.removeSelectors, prepare: options.prepareCapture, ctx: { url, viewport: device, preparation, unfinished: widget => { unfinished.add( widget ); } } } );
 							// Scrolling and adapter preparation can swap a decoded image's
@@ -1226,6 +1242,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							timing.retries.push( SOURCE_ENTRANCES_UNWATCHED );
 						} else if ( reasons.some( reason => reason.startsWith( `Error: ${ SOURCE_WIDGET_UNFINISHED }` ) ) ) {
 							timing.retries.push( SOURCE_WIDGET_UNFINISHED );
+						} else if ( reasons.includes( `Error: ${ SOURCE_TEXT_ABSENT }` ) ) {
+							timing.retries.push( SOURCE_TEXT_ABSENT );
 						} else if ( motionRetry && reasons.length === 1 && reasons[ 0 ] === SOURCE_MOTION_DISAGREES ) {
 							motionRetry = false;
 							timing.retries.push( SOURCE_MOTION_DISAGREES );

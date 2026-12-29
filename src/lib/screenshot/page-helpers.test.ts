@@ -355,6 +355,26 @@ describe('waitForEmbeddedLoadingState', () => {
     expect(await page.frameLocator('iframe').locator('p').count()).toBe(1);
   });
 
+  // A member page's widget: three dots pulse until its list arrives and the frame grows.
+  const dots = (iterations: string, count = 3) => `<style>@keyframes pulse{0%,to{opacity:0}60%{opacity:1}}i{display:inline-block;width:10px;height:10px;background:#000;animation:pulse 1s ${ iterations }}i+i{animation-delay:.33s}</style><div class="row">${ '<i></i>'.repeat(count) }</div>`;
+
+  it('waits for a widget whose spinner is a row of dots that pulse without end', async ({ newPage }) => {
+    const page = await newPage();
+    await page.setContent(embed(`${ dots('infinite') }<script>setTimeout(() => { document.querySelector(".row").outerHTML = "<p>List</p>"; }, 1200)</script>`));
+    await waitForEmbeddedLoadingState(page, 5_000);
+    expect(await page.frameLocator('iframe').locator('p').count()).toBe(1);
+  });
+
+  it('does not take dots that stop, or a single one, for a spinner', async ({ newPage }) => {
+    const page = await newPage();
+    for (const body of [dots('2'), dots('infinite', 1)]) {
+      await page.setContent(embed(body));
+      const started = Date.now();
+      await waitForEmbeddedLoadingState(page, 10_000);
+      expect(Date.now() - started).toBeLessThan(1_500);
+    }
+  });
+
   it('waits only once for a notice that never leaves', async ({ newPage }) => {
     const page = await newPage();
     await page.setContent(embed('<div aria-busy="true">Loading</div>'));

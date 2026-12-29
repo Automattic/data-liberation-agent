@@ -155,6 +155,40 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 120_000 );
 
+	for ( const { name, broken, loads, reported } of [
+		{ name: 'loads the page again when the application answered one load with its own error page', broken: [ 2 ], loads: 3, reported: 0 },
+		{ name: 'reports a view whose second load lacks the captured text too', broken: [ 2, 3 ], loads: 3, reported: 1 },
+	] ) it( name, async ({ serve, newContext }) => {
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-error-page-' ) );
+		let documents = 0;
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url !== '/' ) return void response.writeHead( 404 ).end();
+			// The address and the 200 are those of the real page.
+			const content = broken.includes( ++documents ) ? '<h1>This page could not be loaded</h1><button>Retry</button>' : `<h1>Profile</h1><p>${ 'A long description of the member. '.repeat( 5 ) }</p>`;
+			response.writeHead( 200, { 'content-type': 'text/html', 'cache-control': 'no-store' } );
+			response.end( `<!doctype html><header>Site name</header><main>${ content }</main>` );
+		} );
+		const url = `${ origin }/`;
+		const context = await newContext();
+		try {
+			const capturePage = await context.newPage();
+			await capturePage.goto( url );
+			const collector = createReferenceCollector( directory, url, [ url ] );
+			await collector.observe( capturePage, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+			const receipt = join( directory, 'receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+			const entry = ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries[ 0 ];
+			expect( entry.readiness.ready, entry.readiness.reasons.join( ', ' ) ).toBe( true );
+			expect( documents ).toBe( loads );
+			expect( readFileSync( join( directory, entry.document!.path ), 'utf8' ).includes( 'could not be loaded' ) ).toBe( reported > 0 );
+			expect( ( entry.readiness.diagnostics ?? [] ).filter( line => line === 'source view lacks most of the captured text' ) ).toHaveLength( reported );
+		} finally {
+			await context.close();
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 120_000 );
+
 	it( 'dismisses a banner that mounts after the page is measured', async ({ serve, newContext }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-late-banner-' ) );

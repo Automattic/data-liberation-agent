@@ -22,6 +22,19 @@ describe.skipIf( skipped )( 'image visibility', () => {
 		expect( copy.widestImage ).toBe( 274 );
 		expect( checkImageGeometry( source, copy ).failures?.[ 0 ] ).toContain( 'source 274x198 at (8,8), copy 274x212 at (8,8)' );
 	} );
+	it( 'crops an image by its frame where the frame is painted, rotated or not', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		const asset = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='380' height='430'%3E%3Crect width='380' height='430'/%3E%3C/svg%3E";
+		const observe = async ( transform: string, figure: string ) => {
+			await page.setContent( `<div style="width:400px;height:480px;margin:80px;overflow:hidden;transform:${ transform }"><figure style="margin:10px;width:380px;${ figure }"><img style="display:block" src="${ asset }"></figure></div>` );
+			return observePage( page, page.url(), 1440, 0, null, undefined, undefined, true, true );
+		};
+		for ( const transform of [ 'none', 'rotate(-3deg)', 'scale(1.1)' ] ) {
+			const source = await observe( transform, 'height:430px' );
+			expect( checkImageGeometry( source, await observe( transform, 'height:430px;overflow:hidden' ) ).failures ?? [], transform ).toEqual( [] );
+			expect( checkImageGeometry( source, await observe( transform, 'height:300px;overflow:hidden' ) ).failures ?? [], transform ).toHaveLength( 1 );
+		}
+	} );
 	it( 'counts parked slides as missing even when the visible slide survives', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 390, height: 900 } } );
 		const slide = ( color: string ) => `<img width="240" height="120" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='240' height='120' fill='${ color }'/%3E%3C/svg%3E">`;

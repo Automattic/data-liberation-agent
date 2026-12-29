@@ -16,6 +16,7 @@ import type { SourceRequestGovernors } from '../source-request-governor.js';
 import { DEFAULT_CAPTURE_TIME_BUDGET_MS } from '../route-budget.js';
 import { extractNavigationLandmarkLinks } from '../html-extract/index.js';
 import { sourceAbsentStatus } from '../template-grouping/decisions.js';
+import { cleanupPolicy, withoutCleanedElements } from '../source-cleanup.js';
 import { normalizedUrl } from '../url/route-key.js';
 import type { BrowserPassConfig } from './config.js';
 import type { EntrySource } from './entry-source.js';
@@ -42,13 +43,19 @@ export interface BrowserPass {
  * Deferral and post-capture derivation derive members under one contract:
  * a member the deferral check accepts must derive after capture too.
  */
-function derivationContract( adapter: PlatformAdapter ) {
+export function derivationContract( adapter: PlatformAdapter ) {
+	const { liberation } = adapter;
+	const policy = cleanupPolicy( liberation?.cleanupRules );
 	return {
 		templateIdentity: adapter.templateIdentity,
 		styleNormalization: adapter.templateStyleNormalization,
 		rewriteDerivedMedia: adapter.liberation?.rewriteDerivedMedia?.bind( adapter.liberation ),
 		runtimeWidgetSelectors: adapter.liberation?.runtimeWidgetSelectors,
-		canonicalizeHtml: adapter.liberation?.canonicalizeHtml?.bind( adapter.liberation ),
+		// The captured documents were cleaned; the server documents were not.
+		canonicalizeHtml: ( html: string ): string => {
+			const cleaned = withoutCleanedElements( html, policy );
+			return liberation?.canonicalizeHtml ? liberation.canonicalizeHtml( cleaned ) : cleaned;
+		},
 		runtimeStateClasses: adapter.runtimeStateClasses,
 	};
 }

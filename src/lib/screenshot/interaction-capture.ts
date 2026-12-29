@@ -28,7 +28,7 @@ import { rememberDropdownAncestors, observeDropdownAncestors, verifyDropdownRest
 import { orElse } from '../failure-class.js';
 import { parseCss, projectStylesheet } from '../css-scope.js';
 import { repairShorthandVarCollapse } from './css-shorthand-repair.js';
-import { declaresDialog, holdsPopupContent, sharesPopupBinding } from '../static-dialogs.js';
+import { declaresDialog, declaresOptions, sharesPopupBinding } from '../static-dialogs.js';
 import { declaresPopup } from './chrome-reuse-decisions.js';
 import { captureDialogSurface, collectDialogSurfaceFacts, createDialogSurfaceProbe } from './dialog-surface-facts.js';
 import { chooseDialogSurface, dialogDescriptor, slidIntoView } from './dialog-surface-decisions.js';
@@ -603,6 +603,20 @@ interface CloseControlDescriptor {
 }
 
 /**
+ * The trigger as it is now, marked expanded for a source that never says so.
+ * With `controls`, only while the selector still names that panel's trigger.
+ */
+async function openTriggerMarkup( page: Page, selector: string, controls?: string ): Promise< string | undefined > {
+	return page.evaluate( ( { selector, controls } ) => {
+		const trigger = document.querySelector( selector );
+		if ( ! trigger || controls !== undefined && trigger.getAttribute( 'aria-controls' ) !== controls ) return undefined;
+		const clone = trigger.cloneNode( true ) as Element;
+		clone.setAttribute( 'aria-expanded', 'true' );
+		return clone.outerHTML;
+	}, { selector, controls } );
+}
+
+/**
  * Capture user-triggered dialogs after all baseline page artifacts are complete.
  * `skip` is a selector for controls another probe already owns; they are
  * never clicked, so the trigger budget goes to the rest.
@@ -612,6 +626,8 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 	evidence?: CapturedDialogInteraction;
 	restored: boolean;
 	dismissal?: { selector: string; action: 'click' | 'keyboard' };
+	/** The trigger's markup while the panel was open; present with `evidence`. */
+	openTrigger?: string;
 } > {
 	await ensurePageHelpers(page);
 	await rememberBaselinePanels( page );
@@ -640,6 +656,7 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 	await waitForDialogContentStable( page, revealed.selector );
 	const snapshot = await snapshotDialog( page, revealed.selector );
 	if ( ! snapshot ) return { restored: false };
+	const openMarkup = await openTriggerMarkup( page, selector, trigger.ariaControls );
 	const panelSelector = await page.locator( revealed.selector ).evaluate( element =>
 		( globalThis as unknown as { __dlaPanelSelectors?: WeakMap< Element, string > } ).__dlaPanelSelectors?.get( element ) ?? null );
 	const ancestors = await observeDropdownAncestors( page, revealed.selector, true );
@@ -665,7 +682,10 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 	const restored = await page.locator( selector ).getAttribute( 'aria-expanded' ) === 'false' && await closed();
 	const ancestorState = await verifyDropdownRestoration( page, ancestors, revealed.selector );
 	const rootsRestored = await rootClassesRestored( page, rootClassState, DIALOG_WAIT_MS );
-	return { restored, dismissal, evidence: {
+	// A page can take the trigger away while its panel is open; it is back by now.
+	const openTrigger = openMarkup ?? await openTriggerMarkup( page, selector );
+	if ( openTrigger === undefined ) return { restored: false };
+	return { restored, dismissal, openTrigger, evidence: {
 		status: 'captured', kind: 'disclosure', trigger,
 		dialog: {
 			...snapshot, ...( revealed.role ? { role: revealed.role } : {} ),
@@ -892,11 +912,14 @@ export async function captureTriggeredDialogs(
 		for ( const element of [ ...pointerMenus, ...navDropdowns, ...plain ] ) {
 			if ( ! ordered.includes( element ) ) ordered.push( element );
 		}
-		// A select-like control's options exist only in its popup, so they are
-		// recorded before the budget or the trigger limit can end the probe.
-		const holdsOptions = ( element: Element ) => element.matches( 'form [role="combobox"]:not(input)' );
-		ordered.sort( ( a, b ) => Number( holdsOptions( b ) ) - Number( holdsOptions( a ) ) );
-		return ordered.slice( 0, limit ).map( ( element, index ) => {
+		// A form cannot be answered without a dropdown's options, so when the
+		// time budget is short those come before every popup but the site menus.
+		const probed = ordered.slice( 0, limit );
+		const dropdowns = probed.filter( element => element.matches( 'form [role="combobox"],form [aria-haspopup="listbox"]' ) );
+		const others = probed.filter( element => ! dropdowns.includes( element ) );
+		const chrome = others.findIndex( element => ! element.closest( chromeSelector ) );
+		others.splice( chrome < 0 ? others.length : chrome, 0, ...dropdowns );
+		return others.map( ( element, index ) => {
 			const dataBindings: Record< string, string > = {};
 			for ( const attribute of Array.from( element.attributes ) ) {
 				if (
@@ -938,7 +961,7 @@ export async function captureTriggeredDialogs(
 	if ( triggers.length ) await observeSpontaneousPanelChanges( page );
 	const states: CapturedDialogInteraction[] = options.states ?? [];
 	// Announced up front, so a caller whose budget ends early knows which popups it never reached.
-	options.popupTriggers?.push( ...triggers.filter( trigger => holdsPopupContent( trigger ) || Object.keys( trigger.dataBindings ).length ).map( triggerRecord ) );
+	options.popupTriggers?.push( ...triggers.filter( trigger => declaresDialog( trigger ) || declaresOptions( trigger ) || Object.keys( trigger.dataBindings ).length ).map( triggerRecord ) );
 	const restingPanels: Array< { candidate: number; dialog: NonNullable< CapturedDialogInteraction[ 'dialog' ] > } > = [];
 	// Keep navigation defaults suppressed for the complete popup probe transaction,
 	// including Escape/close-trigger restoration clicks. Source click handlers
@@ -1067,7 +1090,7 @@ export async function captureTriggeredDialogs(
 			// Content that removed itself is not a dialog this trigger opened, and an
 			// unbounded wait for it would discard every state this page captured.
 			// Both reads are bounded; either one finding the panel gone means it was.
-			const snapshot = await snapshotDialog( page, dialog.selector );
+			const snapshot = await snapshotDialog( page, dialog.selector, trigger.probeSelector );
 			const baselineSelector = snapshot && await page.locator( dialog.selector ).first().evaluate( element =>
 				( globalThis as unknown as { __dlaPanelSelectors?: WeakMap< Element, string > } ).__dlaPanelSelectors?.get( element ) ?? null,
 			undefined, { timeout: DIALOG_WAIT_MS } ).catch( orElse( undefined ) );
@@ -1477,10 +1500,20 @@ async function findCloseControl(
 	} ).catch( orElse( undefined ) );
 }
 
+/** Rules an earlier opening of a dialog left in a style element, taken out so the page was serialized at rest. */
+export interface DroppedDialogRules { style: HTMLStyleElement; resting: string; opened: string; rules: string[] }
+
 /** Rules present now that were not present when the trigger was activated. */
 async function rulesAddedSinceActivation( page: Page ): Promise< string > {
 	const sheets = await page.evaluate( async () => {
 		const before = new Set( ( globalThis as unknown as { __dlaRulesBefore?: string[] } ).__dlaRulesBefore ?? [] );
+		// A rule an earlier opening left belongs to the dialog it styles, not to whichever opens first.
+		const elsewhere = new Set( ( ( globalThis as unknown as { __dlaDroppedDialogRules?: DroppedDialogRules[] } ).__dlaDroppedDialogRules ?? [] ).flatMap( dropped => {
+			const shown = dropped.rules.filter( rule => Array.from( dropped.style.sheet?.cssRules ?? [] ).some( present => present.cssText === rule && present instanceof CSSStyleRule &&
+				Array.from( document.querySelectorAll( present.selectorText ) ).some( element => window.__dlaPage.visible( element ) ) ) );
+			dropped.rules = dropped.rules.filter( rule => ! shown.includes( rule ) );
+			return dropped.rules;
+		} ) );
 		return Promise.all( Array.from( document.styleSheets ).map( async sheet => {
 			let rules: string[];
 			let text = '';
@@ -1497,7 +1530,7 @@ async function rulesAddedSinceActivation( page: Page ): Promise< string > {
 				rules = Array.from( readable.cssRules, rule => rule.cssText );
 				if ( sheet.media.mediaText && rules.length ) rules = [ `@media ${ sheet.media.mediaText }{${ rules.join( '\n' ) }}` ];
 			}
-			const added = rules.flatMap( ( rule, index ) => before.has( rule ) ? [] : [ index ] );
+			const added = rules.flatMap( ( rule, index ) => before.has( rule ) || elsewhere.has( rule ) ? [] : [ index ] );
 			// The CSSOM blanks a shorthand holding var() once a longhand overrides it; only the authored text still has it.
 			const blanked = added.some( index => /[{;]\s*[a-z-]+:\s*;/i.test( rules[ index ] ) );
 			const source = ! blanked ? '' : text ? text : sheet.href
@@ -1589,7 +1622,11 @@ async function markVisibleBeforeActivation( page: Page ): Promise< void > {
 				if ( sheet.href ) rules.push( sheet.href );
 			}
 		}
-		( globalThis as unknown as { __dlaRulesBefore?: string[] } ).__dlaRulesBefore = rules;
+		// The runtime that wrote a dropped rule does not write it again: it goes back in for the opening, as one that opening added.
+		const dropped = ( globalThis as unknown as { __dlaDroppedDialogRules?: DroppedDialogRules[] } ).__dlaDroppedDialogRules ?? [];
+		for ( const { style, resting, opened } of dropped ) if ( style.textContent === resting ) style.textContent = opened;
+		const pending = new Set( dropped.flatMap( entry => entry.rules ) );
+		( globalThis as unknown as { __dlaRulesBefore?: string[] } ).__dlaRulesBefore = rules.filter( rule => ! pending.has( rule ) );
 		for ( const element of document.querySelectorAll( '[data-lib-visible-before],[data-lib-offscreen-pos]' ) ) {
 			element.removeAttribute( 'data-lib-visible-before' );
 			element.removeAttribute( 'data-lib-offscreen-pos' );
@@ -1982,12 +2019,13 @@ async function observeDropdownAnchor( page: Page, selector: string, triggerSelec
 
 async function snapshotDialog(
 	page: Page,
-	selector: string
+	selector: string,
+	triggerSelector?: string
 ): Promise< DialogDescriptor | undefined > {
 	const snapshot = await page
 		.locator( selector )
 		.first()
-		.evaluate( ( dialog, { capturedSelector, attribute, properties, observerSource, maxNodes } ) => {
+		.evaluate( ( dialog, { capturedSelector, triggerSelector, attribute, properties, observerSource, maxNodes } ) => {
 			const clone = dialog.cloneNode( true ) as HTMLElement;
 			// A fresh clone pairs with its source by position until nodes are removed below.
 			const sources = [ dialog, ...Array.from( dialog.querySelectorAll( '*' ) ) ];
@@ -2023,6 +2061,43 @@ async function snapshotDialog(
 			// Preserve the observed opened root, just as we preserve its display;
 			// portable hidden/resting state still owns closing the captured panel.
 			clone.style.setProperty( 'visibility', getComputedStyle( dialog ).visibility, 'important' );
+			// The copy sits beside its trigger, outside the wrappers it opened in.
+			// Keep the values its styles read from custom properties they declare.
+			const wrapper = dialog.parentElement;
+			const destination = ( triggerSelector && document.querySelector( triggerSelector )?.parentElement ) || document.body;
+			if ( wrapper && ! wrapper.contains( destination ) ) {
+				const read = new Set< string >();
+				const readFrom = ( css: string ) => { for ( const [ , name ] of css.matchAll( /var\(\s*(--[\w-]+)/g ) ) read.add( name! ); };
+				const readRules = ( rules: CSSRuleList ): void => {
+					for ( const rule of Array.from( rules ) ) {
+						if ( rule instanceof CSSStyleRule ) {
+							if ( ! rule.cssText.includes( 'var(' ) ) continue;
+							const plain = rule.selectorText.replace( /::?(?:before|after|hover|focus-visible|focus-within|focus|active)\b/g, '' );
+							try {
+								if ( dialog.matches( plain ) || dialog.querySelector( plain ) ) readFrom( rule.cssText );
+							} catch {
+								// A bare pseudo-element leaves no selector to match.
+							}
+						} else if ( 'cssRules' in rule ) readRules( rule.cssRules as CSSRuleList );
+					}
+				};
+				for ( const sheet of Array.from( document.styleSheets ) ) {
+					try {
+						readRules( sheet.cssRules );
+					} catch {
+						// A cross-origin sheet cannot be read.
+					}
+				}
+				for ( const element of sources ) readFrom( element.getAttribute( 'style' ) ?? '' );
+				const opened = getComputedStyle( wrapper );
+				const moved = getComputedStyle( destination );
+				const own = getComputedStyle( dialog );
+				for ( const name of read ) {
+					const value = opened.getPropertyValue( name );
+					// A value the panel sets for itself moves with it.
+					if ( value && value !== moved.getPropertyValue( name ) && value === own.getPropertyValue( name ) ) clone.style.setProperty( name, value );
+				}
+			}
 			for ( const unsafe of Array.from( clone.querySelectorAll( 'script,style,noscript,iframe' ) ) )
 				unsafe.remove();
 			const retained = [ clone, ...Array.from( clone.querySelectorAll( '*' ) ) ];
@@ -2067,7 +2142,7 @@ async function snapshotDialog(
 					: {} ),
 				html,
 			};
-		}, { capturedSelector: selector, attribute: NODE_ID_ATTRIBUTE, properties: BOX_TREE_STYLES, observerSource: observeBoxTree.toString(), maxNodes: MAX_PANEL_BOX_NODES }, { timeout: DIALOG_WAIT_MS } )
+		}, { capturedSelector: selector, triggerSelector, attribute: NODE_ID_ATTRIBUTE, properties: BOX_TREE_STYLES, observerSource: observeBoxTree.toString(), maxNodes: MAX_PANEL_BOX_NODES }, { timeout: DIALOG_WAIT_MS } )
 		.catch( orElse( undefined ) );
 	if ( ! snapshot ) return undefined;
 	const { boxes, ...dialog } = snapshot;

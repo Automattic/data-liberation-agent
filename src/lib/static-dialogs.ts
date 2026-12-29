@@ -223,19 +223,15 @@ export function choiceGroupInteractionLosses(
 	return losses;
 }
 
-type PopupTrigger = Pick< CapturedDialogInteraction[ 'trigger' ], 'ariaHaspopup' | 'dataBindings' | 'role' | 'tag' >;
+type PopupTrigger = Pick< CapturedDialogInteraction[ 'trigger' ], 'ariaHaspopup' | 'dataBindings' >;
 
 export function declaresDialog( trigger: Pick< PopupTrigger, 'ariaHaspopup' > ): boolean {
 	return trigger.ariaHaspopup.toLowerCase() === 'dialog';
 }
 
-/**
- * Whether a trigger promises content the page holds nowhere else: a dialog, or
- * the options of a select-like control. A combobox the visitor types into still
- * works as a field without its suggestions.
- */
-export function holdsPopupContent( trigger: Pick< PopupTrigger, 'ariaHaspopup' | 'role' | 'tag' > ): boolean {
-	return declaresDialog( trigger ) || trigger.tag !== 'input' && ( trigger.role === 'combobox' || trigger.ariaHaspopup.toLowerCase() === 'listbox' );
+/** A dropdown field. One the visitor types into can rest without options, so it declares none. */
+export function declaresOptions( trigger: Pick< CapturedDialogInteraction[ 'trigger' ], 'ariaHaspopup' | 'role' | 'tag' > ): boolean {
+	return trigger.tag !== 'input' && ( trigger.role?.toLowerCase() === 'combobox' || trigger.ariaHaspopup.toLowerCase() === 'listbox' );
 }
 
 /** Whether two triggers name the same popup (`data-popupid`, `data-modal-target`, …). */
@@ -310,7 +306,7 @@ function panelForDevices( $: cheerio.CheerioAPI, state: CapturedDialogInteractio
 
 /**
  * One visible loss per popup the copy lacks or holds only in part: a trigger
- * that declares a dialog, or names one another trigger opened, but recorded
+ * that declares a dialog or a field's options, or names one another trigger opened, but recorded
  * none, and a panel recorded before its content had arrived.
  */
 export function popupInteractionLosses(
@@ -320,7 +316,7 @@ export function popupInteractionLosses(
 	const captured = popups.filter( state => state.status === 'captured' );
 	return popups.flatMap( state => {
 		const unopened = [ 'no-dialog', 'click-failed' ].includes( state.status ) &&
-			( holdsPopupContent( state.trigger ) || captured.some( other => sharesPopupBinding( other.trigger, state.trigger ) ) );
+			( declaresDialog( state.trigger ) || declaresOptions( state.trigger ) || captured.some( other => sharesPopupBinding( other.trigger, state.trigger ) ) );
 		if ( ! unopened && ! ( state.status === 'captured' && state.error ) ) return [];
 		const bindings = Object.entries( state.trigger.dataBindings ).map( ( [ name, value ] ) => ` ${ name }="${ value }"` ).join( '' );
 		return [ {

@@ -722,6 +722,21 @@ describe( 'captureTriggeredDialogs', () => {
 		30_000
 	);
 
+	it.skipIf( skipBrowserTests )( 'keeps the values a panel reads from custom properties its wrapper declares', async ( { newPage } ) => {
+		const page = await newPage( { viewport: { width: 390, height: 844 } } );
+		await page.setContent( `<style>:root{--ink:rgb(1,2,3)}.portal{--paper:var(--brand,rgb(250,240,230));--unused:1px}.main{--gap:8px}
+			.panel{--own:4px;position:fixed;bottom:0;width:100%;height:300px;background:var(--paper);color:var(--ink);padding:var(--own)}.panel li{margin:var(--gap,2px);border-color:var(--paper)}</style>
+			<div class="main"><button type="button" id="open" aria-haspopup="dialog">Categories</button></div><div class="portal"></div>
+			<script>document.getElementById('open').onclick=()=>document.querySelector('.portal').innerHTML='<div class="panel" role="dialog"><ul><li><a href="/a">All posts</a></li></ul></div>';
+			document.onkeydown=event=>{if(event.key==='Escape')document.querySelector('.portal').innerHTML=''};</script>` );
+		const authored = await page.content();
+		const { states } = await captureTriggeredDialogs( page, 'https://example.com/' );
+		expect( states[ 0 ]!.dialog!.html.match( /--[\w-]+:[^;]+/g ) ).toEqual( [ '--paper: rgb(250,240,230)' ] );
+		await page.setContent( wireCapturedDialogs( authored.replace( /<script>[\s\S]*?<\/script>/, '' ), states ) );
+		await page.locator( '#open' ).click();
+		expect( await page.locator( '.panel' ).evaluate( panel => getComputedStyle( panel ).backgroundColor ) ).toBe( 'rgb(250, 240, 230)' );
+	}, 30_000 );
+
 	it.skipIf( skipBrowserTests )(
 		'preserves an event-created navigation dialog without claiming a menu-shaped no-op',
 		async ({ newPage }) => {
@@ -1737,6 +1752,22 @@ describe( 'lazily loaded panels', () => {
 	}, 30_000 );
 } );
 
+it.skipIf( skipBrowserTests )( 'records form dropdowns before other popups and names one whose options it lacks', async ( { newPage } ) => {
+	const page = await newPage( { viewport: { width: 1280, height: 800 } } );
+	const button = ( id: string, attributes: string ) => `<button type="button" id="${ id }" ${ attributes }>${ id }</button>`;
+	await page.setContent( `<header>${ button( 'site', 'aria-haspopup="menu"' ) }</header><main>${ button( 'offer', 'aria-haspopup="dialog"' ) }
+		<form>${ button( 'size', 'role="combobox"' ) }${ button( 'colour', 'role="combobox"' ) }<input id="town" role="combobox"></form></main>
+		<script>const close=()=>document.querySelector('[data-open]')?.remove();
+		for(const [id,role] of [['site','menu'],['offer','dialog'],['size','listbox']])document.getElementById(id).onclick=()=>{close();document.body.insertAdjacentHTML('beforeend','<div data-open id="'+id+'-panel" role="'+role+'"><div role="option">Small</div><div role="option">Large</div></div>')};
+		document.onkeydown=event=>{if(event.key==='Escape')close()};</script>` );
+	const popupTriggers: CapturedDialogInteraction[ 'trigger' ][] = [];
+	const { states } = await captureTriggeredDialogs( page, 'https://example.com/', { popupTriggers } );
+	expect( states.map( state => [ state.trigger.id, state.status ] ) ).toEqual( [ [ 'site', 'captured' ], [ 'size', 'captured' ], [ 'colour', 'no-dialog' ], [ 'town', 'no-dialog' ], [ 'offer', 'captured' ] ] );
+	expect( popupInteractionLosses( states ).map( loss => loss.reason ) ).toEqual( [ expect.stringMatching( /^popup trigger "colour" .*has no recorded popup/ ) ] );
+	// A budget that ends early reports the ones announced here.
+	expect( popupTriggers.map( trigger => trigger.id ) ).toEqual( [ 'size', 'colour', 'offer' ] );
+}, 30_000 );
+
 // One popup, four openers. The first loses the click that loads its handler, the
 // second's fields arrive after the panel's first paint, the third's never do,
 // and the fourth declares the popup but is bound to nothing.
@@ -1793,38 +1824,22 @@ it.skipIf( skipBrowserTests )( 'records a popup whose handler or form arrives la
 	] );
 }, 60_000 );
 
-// A slow form page can spend the whole probe budget on calendars and menus
-// before its dropdowns, whose options are nowhere else in the copy.
-it.skipIf( skipBrowserTests )( 'records a form\'s dropdown options before other popups, and names each dropdown the budget missed', async ( { newPage, serve } ) => {
-	const { origin } = await serve( ( _request, response ) => {
+// Five popups that each take seconds to load outlast one phase's usual tenth of the route deadline.
+it.skipIf( skipBrowserTests )( 'gives a page of slow popups the rest of the probe window', async ( { newPage, serve } ) => {
+	const { origin } = await serve( ( request, response ) => {
+		if ( request.url === '/definition.json' ) return void setTimeout( () => { response.setHeader( 'content-type', 'application/json' ); response.setHeader( 'cache-control', 'no-store' ); response.end( '{}' ); }, 2_600 );
 		response.setHeader( 'content-type', 'text/html' );
-		response.end( `<!doctype html><main><form>${ Array.from( { length: 8 }, ( _, index ) => `<p><button type="button" aria-haspopup="dialog" aria-label="Calendar ${ index }">Pick</button></p>` ).join( '' ) }
-		${ [ 'Destination', 'Days' ].map( name => `<p><button type="button" id="${ name }" role="combobox" aria-expanded="false" aria-controls="${ name }-list" aria-label="${ name }">Choose an option</button></p>` ).join( '' ) }</form></main>
-		<script>for(const button of document.querySelectorAll('[role=combobox]')){
-			const close=()=>{document.getElementById(button.id+'-list')?.remove();button.setAttribute('aria-expanded','false');};
-			button.addEventListener('click',()=>{if(document.getElementById(button.id+'-list'))return close();
-				button.setAttribute('aria-expanded','true');
-				button.insertAdjacentHTML('afterend','<ul role="listbox" id="'+button.id+'-list" style="position:absolute;background:#fff"><li role="option">'+button.id+' one</li><li role="option">'+button.id+' two</li></ul>');});
-			document.addEventListener('keydown',event=>{if(event.key==='Escape')close();});
-		}</script>` );
+		response.end( `<!doctype html><main>${ [ 1, 2, 3, 4, 5 ].map( id => `<p><button id="b${ id }" aria-haspopup="dialog">Open ${ id }</button></p>` ).join( '' ) }</main><script>
+		const close=()=>document.getElementById('popup')?.remove();
+		for(const button of document.querySelectorAll('button'))button.addEventListener('click',()=>fetch('/definition.json').then(()=>{close();document.body.insertAdjacentHTML('beforeend','<div id="popup" role="dialog" aria-modal="true" style="position:fixed;inset:0;background:#fff">Panel '+button.id+'</div>');}));
+		document.addEventListener('keydown',event=>{if(event.key==='Escape')close();});
+		</script>` );
 	} );
 	const page = await newPage( { viewport: { width: 1280, height: 800 } } );
 	await page.goto( origin );
-	const { states } = await captureTriggeredDialogs( page, page.url() );
-	expect( states.slice( 0, 2 ).map( state => [ state.trigger.label, state.status, state.dialog?.html.includes( `${ state.trigger.id } two` ) ] ) )
-		.toEqual( [ [ 'Destination', 'captured', true ], [ 'Days', 'captured', true ] ] );
-
-	const hurried = await newPage( { viewport: { width: 1280, height: 800 } } );
-	await hurried.goto( origin );
-	const entry: { blockLosses?: Array< { reason: string } > } = {};
-	const context = { page: hurried, url: origin, viewport: { id: 'desktop', width: 1280, height: 800 }, entry, componentBaseline: {}, state: createPostBaselineState(), promote: () => {} } as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ];
-	const announced = context.state.popupTriggers;
-	const budget = createPhaseBudget( hurried, 600_000, () => {} );
-	const push = announced.push.bind( announced );
-	// End the budget as soon as the probe has announced what it will open.
-	announced.push = ( ...triggers ) => { const length = push( ...triggers ); void hurried.close(); return length; };
-	await runSteps( postBaselineSteps.filter( step => step.id === 'dialogs' && step.guard ), context, { budget, rendererCrashed: () => false } ).catch( () => {} );
-	postBaselineSteps.find( step => step.id === 'dialogs' && step.guard )!.partial!( context );
-	retainPartialPostBaseline( context );
-	for ( const name of [ 'Destination', 'Days' ] ) expect( entry.blockLosses?.map( loss => loss.reason ) ).toContainEqual( expect.stringMatching( new RegExp( `"${ name }" .*has no recorded popup` ) ) );
+	const context = { page, url: origin, viewport: { id: 'desktop', width: 1280, height: 800 }, entry: {}, componentBaseline: {}, state: createPostBaselineState(), promote: () => {} } as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ];
+	const budget = createPhaseBudget( page, 120_000, () => {} );
+	await runSteps( postBaselineSteps.filter( step => step.id === 'dialogs' && step.guard ), context, { budget, rendererCrashed: () => false } );
+	expect( budget.expired() ).toBe( false );
+	expect( context.state.dialogStates.map( state => state.status ) ).toEqual( Array( 5 ).fill( 'captured' ) );
 }, 60_000 );
