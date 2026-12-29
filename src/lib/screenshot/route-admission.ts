@@ -21,13 +21,10 @@ export function createRouteAdmission( {
 	memoryLimit,
 	referenceRoutes,
 	availableMemory = availableRuntimeMemory,
-	isolated = memoryLimit < totalmem(),
 }: {
 	memoryLimit: number;
 	referenceRoutes?: Set<string>;
 	availableMemory?: ( limit: number ) => number;
-	/** The limit is this capture's own cgroup, so no other program's memory is in the samples. */
-	isolated?: boolean;
 } ) {
 	const enabled = memoryLimit > 0 && typeof process.availableMemory === 'function';
 	// Admission reserves memory per route, so it needs a per-route estimate:
@@ -59,12 +56,6 @@ export function createRouteAdmission( {
 	// A run-long maximum would ratchet upward with every bit of host noise
 	// (#2532).
 	//
-	// In its own cgroup the group has no host noise, and forgetting that fast
-	// is what hurts: a few light pages dropped the estimate from 1.2 GB to
-	// 380 MB, admission let five routes into 4 GB, and the kernel killed their
-	// renderers (#2397). There the estimate also never falls below the average
-	// of the run's calibrations.
-	//
 	// Concurrency ramps: after each admission the next waits until a sample
 	// shows the group has grown by the admitted route's measured working set
 	// since it started, its growth has peaked (risen, then not risen for
@@ -79,9 +70,7 @@ export function createRouteAdmission( {
 	let idleFloor: number | undefined;
 	const committedWorkingSet: Record< RouteKind, number > = { reference: 0, plain: 0 };
 	const windowWorkingSet: Record< RouteKind, number > = { reference: 0, plain: 0 };
-	const calibrations: Record< RouteKind, { total: number; count: number } > = { reference: { total: 0, count: 0 }, plain: { total: 0, count: 0 } };
-	const averageWorkingSet = ( kind: RouteKind ): number => isolated && calibrations[ kind ].count ? calibrations[ kind ].total / calibrations[ kind ].count : 0;
-	const workingSet = ( kind: RouteKind ): number => Math.max( committedWorkingSet[ kind ], windowWorkingSet[ kind ], averageWorkingSet( kind ) );
+	const workingSet = ( kind: RouteKind ): number => Math.max( committedWorkingSet[ kind ], windowWorkingSet[ kind ] );
 	const activeRoutes: Record< RouteKind, number > = { reference: 0, plain: 0 };
 	const calibrated: Record< RouteKind, boolean > = { reference: false, plain: false };
 	let ramp: { url: string; startUsed: number; growth: number; peakUsed: number; peakAt: number; settled: Promise< void >; settle: () => void } | undefined;
@@ -182,8 +171,6 @@ export function createRouteAdmission( {
 			// A route that completed without a sample attributed to its kind leaves the last window in place.
 			if ( windowWorkingSet[ kind ] > 0 ) {
 				committedWorkingSet[ kind ] = windowWorkingSet[ kind ];
-				calibrations[ kind ].total += windowWorkingSet[ kind ];
-				calibrations[ kind ].count++;
 				windowWorkingSet[ kind ] = 0;
 			}
 			if ( kind === 'reference' || committedWorkingSet.plain > 0 ) calibrated[ kind ] = true;
