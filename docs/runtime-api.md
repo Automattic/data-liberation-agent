@@ -55,7 +55,9 @@ The CLI runs capture, export and the media stage (unless `--defer-media`), then 
 | Exit | stdout | Meaning |
 | --- | --- | --- |
 | `0` | the result object | An importable capture: the entrypoint was captured. `complete` may be `false`. |
-| `1` | empty | No importable capture, or invalid usage. The last stderr line is `{"error": "…", "code": "…", "evidence": {…}}`; `code` and `evidence` are present when the failure has them. A missing entrypoint is `code: "entrypoint_not_captured"` with `evidence.sourceUrl`; a refused source is `source_blocked_client`; a blank source is `source_has_no_content`. |
+| `1` | empty | No importable capture, or invalid usage. The last stderr line is `{"error": "…", "code": "…", "evidence": {…}}`; `code` and `evidence` are present when the failure has them. A missing entrypoint is `code: "entrypoint_not_captured"` with `evidence.sourceUrl` and `evidence.cause`; a refused source is `source_blocked_client`; a blank source is `source_has_no_content`. |
+
+**Entrypoint failure causes.** Group `entrypoint_not_captured` failures by `evidence.cause`, not by the human-readable `error` message. The values are `security_service_rejection`, `login_required` (HTTP 401), `sign_in_page` (a rendered sign-in gate), `http_forbidden`, `http_not_found`, `http_server_error`, `non_html`, `dns_failure`, `connection_refused`, `connection_dropped`, `certificate_error`, `timeout`, and `unknown`. An unrecognized or unrecorded reason is `unknown`.
 
 **Progress.** `--progress=json` writes each capture progress event (the events `captureWebsite`'s `onProgress` receives) to stderr as one JSON line: `{"phase", "current", "total", "url", "unit", "urls"}`. `phase` is `discovering`, `capturing`, `media`, `finalizing` or `complete`; the other keys are omitted when the event lacks them (`unit` is `routes` or `documents`, the unit of `current`/`total`; `urls`, the routes selected for capture in capture order, arrives once on the first `capturing` event). It replaces the human `[liberate] n/m` progress lines; other stderr lines remain, so a host keeps the lines that parse as objects with a `phase` key and ignores the rest.
 

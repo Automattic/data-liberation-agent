@@ -88,12 +88,12 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('data-liberation <url> 
   }, 240_000);
 
   it('exits non-zero with the JSON error shape and empty stdout when the entrypoint is not captured', async () => {
-    const url = await serve((_request, response) => { response.statusCode = 404; response.setHeader('Content-Type', 'text/html'); response.end('<h1>Not found</h1>'); });
+    const url = await serve((_request, response) => { response.statusCode = 401; response.setHeader('Content-Type', 'text/html'); response.end('<h1>Login required</h1>'); });
     const result = await runCli([url, '--json', '--output', outputBase(), '--trusted-origin', url, ...FAST]);
     expect(result.code).toBe(1);
     expect(result.stdout).toBe('');
     const error = JSON.parse(result.stderr.trim().split('\n').at(-1)!);
-    expect(error).toMatchObject({ error: expect.stringContaining('HTTP 404'), code: 'entrypoint_not_captured', evidence: { sourceUrl: url } });
+    expect(error).toMatchObject({ error: expect.stringContaining('HTTP 401'), code: 'entrypoint_not_captured', evidence: { sourceUrl: url, cause: 'login_required' } });
   }, 240_000);
 
   it('rejects --json with --serve or --checkpoint before any request', async () => {
