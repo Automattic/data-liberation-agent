@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import * as cheerio from 'cheerio';
 import { expect, it, vi } from 'vitest';
 // @ts-ignore TS6059: test fixture lives outside production rootDir.
 import { exportFixture } from '../../test/export-fixture.js';
@@ -8,6 +9,8 @@ import { exportWebsiteCapture } from './capture-export.js';
 import type { BoxTree } from './screenshot/box-tree.js';
 import { scriptlessHash } from './screenshot/scriptless-hash.js';
 import { compactBoxTree, namespaceExportBoxTreeIds, projectExportBoxTree, writeExportBoxTrees, type CompactExportBoxTree, type ExportBoxTree } from './export-box-trees.js';
+import type { CapturedDialogInteraction } from './screenshot/interaction-capture.js';
+import { wireCapturedDialogs } from './static-dialogs.js';
 import { WebsiteInventory } from './website-inventory.js';
 import type { ScrollStatesReport } from './screenshot/scroll-state-capture.js';
 import { BOX_TREE_SCHEMA, RULE_MATCH_SCHEMA, SCROLL_STATES_SCHEMA } from './diagnostics/schemas.js';
@@ -257,6 +260,32 @@ it('namespaces reconciled device-only islands so the default document keeps its 
 	const tree = readSidecar(join(root, 'website/box-tree/index.json'));
 	expect(Object.keys(tree.nodes).sort()).toEqual(['n0', 'n1', 'n2', 'n3', 'n4']);
 	expect(tree.nodes.n2.children).toEqual(['n3']);
+});
+
+it('gives every copy of a dialog that several buttons open the evidence of the captured dialog', () => {
+	const dialog = '<dialog id="contact" data-blocks-engine-node-id="n4"><p data-blocks-engine-node-id="n5">Ask us</p></dialog>';
+	const page = (buttons: string) => `<html data-blocks-engine-node-id="n0"><body data-blocks-engine-node-id="n1">${buttons}</body></html>`;
+	const button = (id: string) => `<button data-blocks-engine-node-id="${id}">Contact</button>`;
+	const state = (nth: number): CapturedDialogInteraction => ({
+		kind: 'dialog', status: 'captured',
+		trigger: { selector: `body > button:nth-of-type(${nth})`, tag: 'button', label: 'Contact', ariaHaspopup: '', dataBindings: {} },
+		dialog: { selector: '#contact', id: 'contact', role: 'dialog', tag: 'dialog', ariaModal: true, ariaLabel: '', html: dialog.replace('<dialog', '<dialog open'), htmlBytes: 100, htmlTruncated: false },
+	});
+	const wired = wireCapturedDialogs(page(button('n2') + button('n3') + dialog), [state(1), state(2)]);
+	const html = namespaceExportBoxTreeIds(wired);
+	const $ = cheerio.load(html);
+	const copies = $('[data-blocks-engine-capture-dialog-panel] p').toArray().map(element => $(element).attr('data-blocks-engine-node-id'));
+	expect(copies).toEqual(['n5', 'n5.copy2']);
+	// The markup saved for replay names the same elements as the copy it opens.
+	expect($('[data-blocks-engine-capture-dialog-panel-state]').toArray().map(element => $(element).attr('data-blocks-engine-capture-dialog-panel-state')!.match(/node-id=\\"(n5[^\\]*)/)![1])).toEqual(copies);
+	expect(namespaceExportBoxTreeIds(html)).toBe(html);
+	const fixture = exportFixture();
+	const root = fixture.build();
+	fixture.file('website/index.html', html);
+	fixture.json('box-tree/home.json', captured('html/home.html', 'desktop', { width: 1440, height: 900 }, { n0: ['n1'], n1: ['n2', 'n3', 'n4'], n2: [], n3: [], n4: ['n5'], n5: [] }, 100));
+	writeExportBoxTrees(root, join(root, 'website'), [{ sourcePath: 'html/home.html', path: 'index.html' }], new WebsiteInventory(join(root, 'website')));
+	const tree = readSidecar(join(root, 'website/box-tree/index.json'));
+	for (const id of copies) expect(tree.nodes[id!]?.viewports).toEqual({ desktop: observation(100) });
 });
 
 it('observes grafted phone-only fragments with the phone capture\'s evidence of the same element', () => {
