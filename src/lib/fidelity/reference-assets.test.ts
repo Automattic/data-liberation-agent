@@ -92,7 +92,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			const materialized = await compare( await imported( html( '/uploads/2026/renamed.png' ) ) );
 			expect( materialized.failures ).toEqual( [] );
 			expect( materialized.notes ).toContain( shown );
-			expect( ( await compare( await imported( html( '/uploads/2026/renamed.png' ).replace( /<img[^>]*>/, 'Spread' ) ) ) ).failures.join() ).toContain( 'does not load in the copy' );
+			expect( ( await compare( await imported( html( '/uploads/2026/renamed.png' ).replace( /<img[^>]*>/, 'Spread' ) ) ) ).failures.join() ).toContain( 'image' );
 
 			writeFileSync( page, html( '/media/spread.png', 'Another text, much longer than the one the source shows below its picture.' ) );
 			expect( ( await compare() ).pass ).toBe( false );

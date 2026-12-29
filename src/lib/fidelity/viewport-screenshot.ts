@@ -1,5 +1,6 @@
 import type { Page } from 'playwright';
 import { PNG } from 'pngjs';
+import { BROKEN_IMAGE_DATA_URL } from '../portable-assets.js';
 import { holdVideoFrames } from './video-hold.js';
 
 /** Bound on a pinned responsive image's reload before the full-page raster. */
@@ -69,21 +70,29 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 	// Rewriting srcset reloads the candidate for the same reason, so the raster
 	// waits (bounded) for each pinned image to decode again. A pin whose reload
 	// fails is undone, so the authored selection paints instead of a broken image.
-	const responsive = await page.evaluateHandle( pinWaitMs => Promise.all( [ ...document.images ]
+	//
+	// An image whose request failed is pinned to a broken one: reselecting asks the
+	// host again, and while that is pending the image takes its full size.
+	const responsive = await page.evaluateHandle( ( { pinWaitMs, broken } ) => Promise.all( [ ...document.images ]
 		.filter( image => image.currentSrc && ( image.hasAttribute( 'srcset' ) || image.parentElement instanceof HTMLPictureElement ) )
 		.map( async image => {
-			if ( ! image.complete || ! image.naturalWidth ) return [];
+			if ( ! image.complete ) return [];
+			const sources = image.parentElement instanceof HTMLPictureElement ? [ ...image.parentElement.querySelectorAll( 'source' ) ] : [];
+			const entries = [ image, ...sources ].map( node => ( { node, attributes: [ 'srcset', 'sizes' ].map( name => [ name, node.getAttribute( name ) ] as const ) } ) );
+			if ( ! image.naturalWidth ) {
+				for ( const { node } of entries ) node.setAttribute( 'srcset', `${ broken } 1w` );
+				await image.decode().catch( () => {} );
+				return entries;
+			}
 			const bitmap = await createImageBitmap( image ).catch( () => undefined );
 			const resourceWidth = bitmap?.width ?? 0;
 			bitmap?.close();
 			const density = resourceWidth / image.naturalWidth;
 			if ( ! Number.isFinite( density ) || density <= 0 ) return [];
-			const sources = image.parentElement instanceof HTMLPictureElement ? [ ...image.parentElement.querySelectorAll( 'source' ) ] : [];
 			// Beside a density descriptor src is an implicit 1x candidate that could
 			// outrank the pin; beside a width descriptor it is no candidate at all.
 			// So pin the same density as a width over a fixed size and leave src in
 			// place: sites hide images without one (`img:not([src])`).
-			const entries = [ image, ...sources ].map( node => ( { node, attributes: [ 'srcset', 'sizes' ].map( name => [ name, node.getAttribute( name ) ] as const ) } ) );
 			const pinned = entries.map( ( { node } ) => ( { node, attributes: [ [ 'srcset', `${ image.currentSrc } ${ resourceWidth }w` ], [ 'sizes', `${ image.naturalWidth }px` ] ] as const } ) );
 			// Pin, then undo the pin if its reload does not decode in time.
 			for ( const attempt of [ pinned, entries ] ) {
@@ -98,7 +107,7 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 				if ( attempt === pinned && decoded ) return entries;
 			}
 			return [];
-		} ) ).then( groups => groups.flat() ), PIN_RELOAD_TIMEOUT_MS );
+		} ) ).then( groups => groups.flat() ), { pinWaitMs: PIN_RELOAD_TIMEOUT_MS, broken: BROKEN_IMAGE_DATA_URL } );
 	// The same transient layout can flip a width media query and back, which
 	// starts every transition the flipped rules declare: the raster would catch
 	// a header partway between its two sizes. Hold transitions off for this frame.

@@ -48,7 +48,7 @@ import { attributedPixelRegionFailures, writePixelEvidence } from './evidence.js
 import { captureFullPageRaster, captureViewportScreenshot, mayBePartlyUnpainted } from './viewport-screenshot.js';
 import { holdVideoFrames } from './video-hold.js';
 import { checkSelfConsistency, type SelfConsistencyReport } from './self-consistency.js';
-import { RefusedImages, refusedImages } from './refused-images.js';
+import { breakRefusedImages, refusedImages } from './refused-images.js';
 import { restoreObservedScrollOffsets } from './replay-scroll-offsets.js';
 import { readFrozenObservation, readReferenceArtifact, type FidelityReference, type FidelityStage } from './reference.js';
 import {
@@ -1235,23 +1235,42 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 						return observePage( target, url, viewport, settleMs, new URL( url ).origin, undefined, onBaseline, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay', routeChecks: { checks: routeChecks, identity: JSON.stringify( [ entry.context, entry.userAgent, entry.browserProfile ] ) } } );
 					};
 					const refusals = refusedImages( entry.readiness.sourceBrokenImages, receipt.assets, receipt.websiteRoot );
-					const refused = refusals.length ? new RefusedImages( refusals ) : undefined;
+					const accepted: { notes: string[]; failures: string[] } = { notes: [], failures: [] };
+					// Puts the replayed capture in the state its source was in.
+					const alignCapture = refusals.length ? async ( target: Page ) => {
+						const { notes, failures } = await breakRefusedImages( target, refusals );
+						accepted.notes.push( ...notes );
+						accepted.failures.push( ...failures );
+					} : undefined;
+					const reduction = entry.fullPageReduction ?? 1;
+					// Take the candidate the way its reference was taken, so an older
+					// reference is still compared with a raster of the same layout, and
+					// text of both sides is drawn at one density.
+					const raster = ( target: Page ) => captureFullPageRaster( target, excludedMotion, entry.browserProfile!.isMobile && entry.fullPageDeviceLayout, reduction );
+					let expectedPng = sourcePng;
 					if ( stage === 'materialization' ) {
-						// Pairing a refused image needs the source page itself, so its cell is never reused.
-						const cellKey = refused ? undefined : observations?.key( { route, sourceUrl: entry.sourceUrl, profile: entry.profile ?? entry.device, state, viewport, contextOptions, settleMs, runtimeEmoji } );
+						// An aligned cell needs the capture's own page, so it is never reused.
+						const cellKey = alignCapture ? undefined : observations?.key( { route, sourceUrl: entry.sourceUrl, profile: entry.profile ?? entry.device, state, viewport, contextOptions, settleMs, runtimeEmoji } );
 						const stored = cellKey && observations!.read( cellKey );
 						if ( stored ) ( { source, sourceViewport } = stored );
 						else {
 							// The candidate is measured in a page that never loaded the source, so
 							// a cell that stores its source and one that reuses it measure alike:
 							// cookies, storage and unload requests of the source stay behind.
-							const sourcePage = cellKey ? await openPage() : page;
+							const sourcePage = cellKey || alignCapture ? await openPage() : page;
 							try {
-								source = await measure( local, sourcePage, async () => {
-									await sourcePage.evaluate( restoreObservedScrollOffsets, frozen.observation.typography );
-									await refused?.breakInCapture( sourcePage, true );
-								} );
+								source = await measure( local, sourcePage, () => sourcePage.evaluate( restoreObservedScrollOffsets, frozen.observation.typography ) );
 								if ( ! source.entranceUnrevealed?.length ) sourceViewport = await readViewport( sourcePage );
+								// The reference shows the aligned capture; the candidate must show the
+								// capture as shipped. Prove the first here and compare with the second.
+								if ( alignCapture && sourceFullPage && ! unpainted ) {
+									const shipped = await raster( sourcePage );
+									await alignCapture( sourcePage );
+									if ( accepted.notes.length && shipped.reduction === reduction ) {
+										accepted.failures.push( ...( await attributedPixelRegionFailures( sourcePage, sourcePng, ( await raster( sourcePage ) ).png, regionLabel ) ).map( failure => `portable capture: ${ failure }` ) );
+										expectedPng = shipped.png;
+									}
+								}
 							} finally { if ( sourcePage !== page ) await sourcePage.context().close(); }
 							if ( cellKey ) observations!.write( cellKey, { source, sourceViewport } );
 						}
@@ -1259,20 +1278,16 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 						// pending pose, the copy would be scored against content no visitor sees.
 						if ( source.entranceUnrevealed?.length ) return { entranceLosses: source.entranceUnrevealed };
 					}
-					const liberated = await measure( candidate, page, refused && ( () => stage === 'capture' ? refused.breakInCapture( page ) : refused.breakInImport( page ) ) );
+					const liberated = await measure( candidate, page, stage === 'capture' && alignCapture ? () => alignCapture( page ) : undefined );
 					if ( ambiguousRenderedImages( imageGeometry( source, liberated ).images, imageGeometry( liberated, source ).images ).length ) throw new Error( 'Repeated image correspondence ambiguous: structural role/state does not uniquely identify occurrences' );
 					// The reference rests a slider that plays by itself on its first slide.
 					await alignSourceMotion( page, undefined );
 					const evidenceDir = join( directory, 'compare', stage, evidenceSlug( route ), ...( profile ? [ evidenceSlug( profile ) ] : [] ), String( viewport ), state );
-					// Take the candidate the way its reference was taken, so an older
-					// reference is still compared with a raster of the same layout, and
-					// text of both sides is drawn at one density.
-					const reduction = entry.fullPageReduction ?? 1;
-					const candidateFullPage = sourceFullPage ? await captureFullPageRaster( page, excludedMotion, entry.browserProfile.isMobile && entry.fullPageDeviceLayout, reduction ) : undefined;
+					const candidateFullPage = sourceFullPage ? await raster( page ) : undefined;
 					const candidatePng = candidateFullPage?.png ?? ( options.screenshots ? await captureViewportScreenshot( page ) : undefined );
 					const pixelsUnmeasured = unpainted ? 'Full-page pixels unmeasured: this older reference may be missing parts of a page this tall; capture the source again to compare them'
 						: candidateFullPage && candidateFullPage.reduction !== reduction ? `Full-page pixels unmeasured: the candidate could not be rastered at the reference's density (reduced ${ candidateFullPage.reduction }x, reference ${ reduction }x)` : undefined;
-					const pixelFailures = candidateFullPage && ! pixelsUnmeasured ? await attributedPixelRegionFailures( page, sourcePng, candidateFullPage.png, regionLabel ) : [];
+					const pixelFailures = candidateFullPage && ! pixelsUnmeasured ? await attributedPixelRegionFailures( page, expectedPng, candidateFullPage.png, regionLabel ) : [];
 					const checked = await runFidelityChecks( { ...attribution, sourceUrl: stage === 'capture' ? `frozen:${ entries[0]!.observation!.path }` : local, candidateUrl: candidate, source, candidate: liberated, evidenceDir } );
 					// The foreign document is outside scope, but authored links to the
 					// requested source route must retain their query/hash meaning in both stages.
@@ -1297,10 +1312,10 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 						const retained = await applySourceCleanup( page, receipt.cleanup.policy );
 						if ( retained.removed || retained.residual || retained.failures.length ) checked.failures.push( 'Rendered artifact retains source attribution/advertising or cleanup audit failed' );
 					}
-					checked.failures.push( ...pixelFailures, ...refused?.failures ?? [] );
-					checked.notes.push( ...refused?.notes ?? [] );
+					checked.failures.push( ...pixelFailures, ...accepted.failures );
+					checked.notes.push( ...accepted.notes );
 					if ( candidatePng && ( options.screenshots || checked.failures.length ) ) {
-						const pixels = writePixelEvidence( evidenceDir, sourcePng, candidatePng );
+						const pixels = writePixelEvidence( evidenceDir, expectedPng, candidatePng );
 						checked.notes.push( 'score' in pixels ? `pixel evidence → ${ pixels.diffPath }` : pixels.error );
 					}
 					score = { ...attribution, source, liberated, pass: ! checked.failures.length, failures: checked.failures, notes: checked.notes };

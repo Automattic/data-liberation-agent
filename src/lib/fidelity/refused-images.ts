@@ -11,25 +11,18 @@
 // - The picture must be found exactly once and must load before it is broken.
 //   An image that is not found is measured as it is.
 // - Only that element changes. Everything around it is measured as usual.
+// - Only the replayed capture is broken. An import is compared with the capture
+//   as shipped, so it must show the picture, in the same place and size.
 //
 import type { Page } from 'playwright';
 import { BROKEN_IMAGE_DATA_URL } from '../portable-assets.js';
 import { srcsetReferences } from '../srcset.js';
-import { identifiedImages, imageHashRequests, measuredImages, observedImages } from './measure-decisions.js';
-import { collectPageFacts, hashImageSources } from './page-facts.js';
-import { IMAGE_SIZE_TOLERANCE_PX, matchRenderedImages, type RenderedImage } from './score.js';
 
 export interface RefusedImage {
 	url: string;
 	status: number;
 	/** URL path of the file the copy ships for it. */
 	path: string;
-}
-
-interface PageImages {
-	images: RenderedImage[];
-	/** Position of each image's element among the document's `<img>` elements. */
-	indexes: number[];
 }
 
 /** The refusals recorded for one view whose picture the capture shipped as a file. */
@@ -44,89 +37,33 @@ export function refusedImages(
 	} );
 }
 
-async function readImages( page: Page ): Promise< PageImages > {
-	const facts = await page.evaluate( collectPageFacts, { skipScrollProbe: true } );
-	const measured = facts.images.flatMap( ( fact, index ) =>
-		measuredImages( [ fact ], facts.innerHeight, facts.location ).map( image => ( { image, index } ) ) );
-	const images = measured.map( ( { image } ) => image );
-	const requests = imageHashRequests( images );
-	const hashes = requests.length ? await page.evaluate( hashImageSources, requests ) : [];
-	return { images: observedImages( identifiedImages( images, requests.map( request => request.src ), hashes ) ), indexes: measured.map( ( { index } ) => index ) };
-}
-
-/** Whether the image at `index` loads; a lazy one is asked to. */
-const loads = ( page: Page, index: number ): Promise< boolean > => page.evaluate( async at => {
-	const image = document.querySelectorAll( 'img' )[ at ]!;
-	image.loading = 'eager';
-	return Promise.race( [ image.decode().then( () => image.naturalWidth > 0, () => false ), new Promise< boolean >( resolve => setTimeout( resolve, 5_000, false ) ) ] );
-}, index );
-
-const breakImages = ( page: Page, indexes: number[] ): Promise< void > => page.evaluate( async ( { indexes, broken } ) => {
-	const images = [ ...document.querySelectorAll( 'img' ) ];
-	await Promise.all( indexes.map( index => {
-		const image = images[ index ]!;
-		for ( const source of image.closest( 'picture' )?.querySelectorAll( 'source' ) ?? [] ) source.removeAttribute( 'srcset' );
-		image.removeAttribute( 'srcset' );
-		image.src = broken;
-		return image.decode().catch( () => {} );
-	} ) );
-}, { indexes, broken: BROKEN_IMAGE_DATA_URL } );
-
-/** One view's refused images: broken in the replayed capture, then in the page imported from it. */
-export class RefusedImages {
-	readonly failures: string[] = [];
-	readonly notes: string[] = [];
-	private portable: PageImages | undefined;
-	private shown: Array< { refused: RefusedImage; index: number } > = [];
-
-	constructor( private readonly refused: RefusedImage[] ) {}
-
-	/** Break them in the captured website, where the receipt names each file. */
-	async breakInCapture( page: Page, imported = false ): Promise< void > {
-		if ( imported ) this.portable = await readImages( page );
-		const declared = await page.evaluate( () => [ ...document.querySelectorAll( 'img' ) ].map( image => ( {
-			urls: [ image.currentSrc, image.src ],
-			srcsets: [ image, ...image.closest( 'picture' )?.querySelectorAll( 'source' ) ?? [] ].map( element => element.srcset ),
-			base: document.baseURI,
-		} ) ) );
-		const paths = declared.map( ( { urls, srcsets, base } ) => new Set( [ ...urls, ...srcsets.flatMap( srcsetReferences ) ].flatMap( url => {
-			try { return url ? [ decodeURIComponent( new URL( url, base ).pathname ) ] : []; } catch { return []; }
-		} ) ) );
-		for ( const refused of this.refused ) {
-			const found = paths.flatMap( ( set, index ) => set.has( refused.path ) ? [ index ] : [] );
-			if ( found.length !== 1 || this.portable && ! this.portable.indexes.includes( found[ 0 ]! ) ) continue;
-			if ( await loads( page, found[ 0 ]! ) ) this.shown.push( { refused, index: found[ 0 ]! } );
-			else this.failures.push( `image refused on the source does not load in the copy: ${ refused.url }` );
-		}
-		await breakImages( page, this.shown.map( ( { index } ) => index ) );
-		if ( ! imported ) for ( const { refused } of this.shown ) this.report( refused );
+/** Breaks the refused images of a replayed capture. Reports what it accepted, and any picture that does not load. */
+export async function breakRefusedImages( page: Page, refusals: RefusedImage[] ): Promise< { notes: string[]; failures: string[] } > {
+	const notes: string[] = [], failures: string[] = [];
+	const declared = await page.evaluate( () => [ ...document.querySelectorAll( 'img' ) ].map( image => ( {
+		urls: [ image.currentSrc, image.src ],
+		srcsets: [ image, ...image.closest( 'picture' )?.querySelectorAll( 'source' ) ?? [] ].map( element => element.srcset ),
+		base: document.baseURI,
+	} ) ) );
+	const paths = declared.map( ( { urls, srcsets, base } ) => new Set( [ ...urls, ...srcsets.flatMap( srcsetReferences ) ].flatMap( url => {
+		try { return url ? [ decodeURIComponent( new URL( url, base ).pathname ) ] : []; } catch { return []; }
+	} ) ) );
+	for ( const { url, status, path } of refusals ) {
+		const found = paths.flatMap( ( set, index ) => set.has( path ) ? [ index ] : [] );
+		if ( found.length !== 1 ) continue;
+		const loaded = await page.evaluate( async ( { index, broken } ) => {
+			const image = document.querySelectorAll( 'img' )[ index ]!;
+			image.loading = 'eager';
+			const loads = await Promise.race( [ image.decode().then( () => image.naturalWidth > 0, () => false ), new Promise< boolean >( resolve => setTimeout( resolve, 5_000, false ) ) ] );
+			if ( ! loads ) return false;
+			for ( const source of image.closest( 'picture' )?.querySelectorAll( 'source' ) ?? [] ) source.removeAttribute( 'srcset' );
+			image.removeAttribute( 'srcset' );
+			image.src = broken;
+			await image.decode().catch( () => {} );
+			return true;
+		}, { index: found[ 0 ]!, broken: BROKEN_IMAGE_DATA_URL } );
+		if ( loaded ) notes.push( `shown in the copy, refused on the source (HTTP ${ status }): ${ url }` );
+		else failures.push( `image refused on the source does not load in the copy: ${ url }` );
 	}
-
-	/** Break their counterparts in an imported page, which names its files itself. */
-	async breakInImport( page: Page ): Promise< void > {
-		if ( ! this.portable || ! this.shown.length ) return;
-		const imported = await readImages( page );
-		const pairs = matchRenderedImages( this.portable.images, imported.images );
-		const broken: number[] = [];
-		for ( const { refused, index } of this.shown ) {
-			const image = this.portable.images[ this.portable.indexes.indexOf( index ) ]!;
-			const candidate = pairs.find( pair => pair.source === image )?.candidate;
-			const at = candidate && imported.indexes[ imported.images.indexOf( candidate ) ]!;
-			if ( ! candidate || at === undefined || ! await loads( page, at ) ) {
-				this.failures.push( `image refused on the source does not load in the copy: ${ refused.url }` );
-				continue;
-			}
-			// Broken, the picture's own size is gone: compare it while it shows.
-			if ( Math.abs( candidate.width - image.width ) > IMAGE_SIZE_TOLERANCE_PX || Math.abs( candidate.height - image.height ) > IMAGE_SIZE_TOLERANCE_PX ) {
-				this.failures.push( `image refused on the source is ${ candidate.width }x${ candidate.height } in the import, ${ image.width }x${ image.height } in the capture: ${ refused.url }` );
-			}
-			broken.push( at );
-			this.report( refused );
-		}
-		await breakImages( page, broken );
-	}
-
-	private report( { url, status }: RefusedImage ): void {
-		this.notes.push( `shown in the copy, refused on the source (HTTP ${ status }): ${ url }` );
-	}
+	return { notes, failures };
 }
