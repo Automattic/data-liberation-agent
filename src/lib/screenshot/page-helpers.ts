@@ -31,7 +31,7 @@ import { CONSENT_VENDOR_RE, isConsentNotice } from '../consent-overlay.js';
 import { VIEWPORT_WORK_KEY, type ViewportWork } from './viewport-work.js';
 import { orElse } from '../failure-class.js';
 import { sourceRequestHeld, sourceRequestHeldMs, sourceRequestReleasedAt } from '../browser-kit/source-traffic.js';
-import { watchClosedWorkerRequests } from './closed-worker-requests.js';
+import { watchClosedWorkerRequests, type ClosedWorkerRequests } from './closed-worker-requests.js';
 import { HELD_REQUESTS_KEPT, type HeldRequest } from './phase-ledger.js';
 import { SOURCE_DEADLINES } from './settle-windows.js';
 
@@ -715,6 +715,7 @@ interface PageTrafficLedger {
   /** Whether the last render-readiness wait ran out of time. */
   renderDeadline?: boolean;
   isTelemetry( request: Request ): boolean;
+  workerEvidence: ClosedWorkerRequests[ 'evidence' ];
 }
 
 const trafficLedgers = new WeakMap< Page, PageTrafficLedger >();
@@ -739,7 +740,10 @@ function trafficLedger( page: Page, telemetry?: TelemetryRequest ): PageTrafficL
   const isTelemetry = ( request: Request ) => {
     try { return telemetry?.( request.url() ) === true; } catch { return false; }
   };
-  const ledger: PageTrafficLedger = { renderActive: new Map(), lastRenderActivity: Date.now(), pendingMedia: new Map(), pendingData: new Map(), isTelemetry };
+  const ledger: PageTrafficLedger = {
+    renderActive: new Map(), lastRenderActivity: Date.now(), pendingMedia: new Map(), pendingData: new Map(), isTelemetry,
+    workerEvidence: request => closedWorkers.evidence( request ),
+  };
   const onRequest = ( request: Request ) => {
     if ( isTelemetry( request ) ) return;
     if ( request.resourceType() === 'media' ) ledger.pendingMedia.set( request, Date.now() );
@@ -924,7 +928,11 @@ function heldRequests( ledger: PageTrafficLedger, reason: SettleOutcome[ 'reason
   const now = Date.now();
   const describe = ( { request, issued, settled, workerClosed }: { request: Request; issued: number; settled?: number; workerClosed?: boolean } ): HeldRequest => {
     const limiterMs = sourceRequestHeldMs( request );
+    const worker = settled === undefined ? ledger.workerEvidence( request ) : undefined;
+    // existingResponse() reads Playwright's local state, without waiting or sending a command.
+    const responseReceived = settled === undefined ? ( worker?.responseReceived || !! request.existingResponse() ) : undefined;
     return {
+      ...worker, ...( responseReceived !== undefined ? { responseReceived } : {} ),
       method: request.method(), type: request.resourceType(), url: recordedRequestUrl( request.url() ),
       ms: ( settled ?? now ) - issued, pending: settled === undefined, ...( limiterMs > 0 ? { limiterMs } : {} ), ...( workerClosed ? { workerClosed } : {} ),
     };
