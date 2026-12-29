@@ -850,10 +850,15 @@ describe.skipIf( skipBrowserTests )( 'checkFidelity with a source that pings on 
 	}
 
 	it( 'does not blame the copy for the source page\'s exit beacons', async () => {
-		const { pings, external } = await compare( () => html(), true );
-		// The scenario is real: the source did send its exit beacon.
-		expect( pings ).toBeGreaterThan( 0 );
-		expect( external ).toEqual( [] );
+		// The scenario is real only if the source did send its exit beacon.
+		// Chromium 161 drops about 3% of them while requests are intercepted.
+		let sent = 0;
+		for ( let attempt = 0; attempt < 4 && sent === 0; attempt++ ) {
+			const { pings, external } = await compare( () => html(), true );
+			expect( external ).toEqual( [] );
+			sent = pings;
+		}
+		expect( sent ).toBeGreaterThan( 0 );
 	}, 90_000 );
 
 	it( 'still reports a request the copy itself makes to the source', async () => {
