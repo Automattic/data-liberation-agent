@@ -87,6 +87,19 @@ describe.skipIf( skipped )( 'image visibility', () => {
 		expect( scoreViewport( legacy, copy ).failures ).toEqual( [] );
 		expect( checkLayoutGeometry( legacy, copy ).failures ?? [] ).toEqual( [] );
 	} );
+	it( 'expects a CSS background only where its file loads', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 390, height: 900 } } );
+		const loads = 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=', dead = 'data:image/gif;base64,AA==';
+		const observe = async ( ...urls: string[] ) => {
+			await page.setContent( `<div style="width:300px;height:180px;background-image:${ urls.map( url => `url(${ url })` ).join() || 'none' }"></div>` );
+			return observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
+		};
+		const without = await observe();
+		expect( checkLayoutGeometry( await observe( dead ), without ).failures ?? [] ).toEqual( [] );
+		for ( const source of [ await observe( loads ), await observe( dead, loads ) ] )
+			for ( const copy of [ without, await observe( dead ) ] )
+				expect( checkLayoutGeometry( source, copy ).failures ).toEqual( [ expect.stringContaining( 'background geometry differs for 1' ) ] );
+	} );
 	it( 'compares CSS hero backgrounds with native cover images and detects a dropped or shrunken hero', async ({ newPage }) => {
 
 		const page = await newPage();
