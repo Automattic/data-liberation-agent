@@ -45,7 +45,7 @@ import { completeMeasurement, decidePageFacts, imageHashRequests, MAX_FRAGMENT_C
 import { openSourceObservations, type SourceObservations } from './source-observations.js';
 import { checkInternalRoute, InternalRouteChecks, type InternalRouteOutcome } from './internal-route.js';
 import { attributedPixelRegionFailures, writePixelEvidence } from './evidence.js';
-import { captureFullPageRaster, captureViewportScreenshot, mayBePartlyUnpainted } from './viewport-screenshot.js';
+import { captureFullPageRaster, captureViewportScreenshot, mayBePartlyUnpainted, setObservationViewport } from './viewport-screenshot.js';
 import { holdVideoFrames } from './video-hold.js';
 import { checkSelfConsistency, type SelfConsistencyReport } from './self-consistency.js';
 import { breakRefusedImages, refusedImages } from './refused-images.js';
@@ -587,7 +587,7 @@ async function verifyCapturedRouteTabs(
 	if ( ! tabs.size ) return [];
 	const failures: string[] = [];
 	const origin = new URL( localHref ).origin;
-	await page.setViewportSize( { width, height: 900 } );
+	await setObservationViewport( page, { width, height: 900 } );
 	for ( const [ label, target ] of [ ...tabs ].slice( 0, 4 ) ) {
 		await page.goto( localHref );
 		// Editable-block destination conversions nest each observed tab inside
@@ -761,7 +761,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 	const observeFor = ( page: Page | null, cleanupSink: CleanupReport[] ): ObservePair => options.observe ?? (
 		async ( sourceHref, localHref, viewport, sourceSettleMs = 0 ) => {
 			if ( ! page ) throw new Error( 'browser page missing' );
-			await page.setViewportSize( { width: viewport, height: 900 } );
+			await setObservationViewport( page, { width: viewport, height: 900 } );
 			let sourcePng: Buffer | undefined;
 			let liberatedPng: Buffer | undefined;
 			const source = await observePage( page, sourceHref, viewport, Math.max( settleMs, sourceSettleMs ), null, receipt.cleanup?.policy,

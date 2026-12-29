@@ -422,7 +422,9 @@ export function routeComponents(report: InteractionStatesReport): CapturedCompon
 			const gallery = evidence.gallery.inline;
 			component.states = gallery.frames.map((frame, index) => ({ id: `slide-${index}`, html: frame.html, ...(index === gallery.initial ? { evidence } : {}) }));
 			component.status = gallery.coverage === 'complete' ? 'captured' : 'partial';
-			component.transitions = gallery.frames.flatMap((_frame, index) => [
+			component.transitions = gallery.pager ? gallery.frames.flatMap((_frame, index) => gallery.pager!.slice(0, gallery.frames.length).flatMap((control, target) =>
+				target === index ? [] : [{ from: `slide-${index}`, to: `slide-${target}`, trigger: { selector: gallery.selector + ' ' + control.replace(/^:scope\s*/, ''), action: 'click' as const } }]
+			)) : gallery.frames.flatMap((_frame, index) => [
 				{ from: `slide-${index}`, to: `slide-${(index + 1) % gallery.frames.length}`, trigger: { selector: gallery.selector + ' ' + gallery.next.replace(/^:scope\s*/, ''), action: 'click' as const } },
 				{ from: `slide-${index}`, to: `slide-${(index + gallery.frames.length - 1) % gallery.frames.length}`, trigger: { selector: gallery.selector + ' ' + gallery.previous.replace(/^:scope\s*/, ''), action: 'click' as const } },
 			]);

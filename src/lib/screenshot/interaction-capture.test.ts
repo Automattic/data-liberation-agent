@@ -904,7 +904,7 @@ describe( 'captureTriggeredDialogs', () => {
 			{
 				await page.setContent( `<!doctype html><body>
 					<header>
-						<div class="mx-auto flex h-20" style="position:relative;z-index:0;width:320px;height:80px;background:#fff">
+						<div class="mx-auto flex h-20" style="position:relative;width:320px;height:80px;background:#fff">
 							<button type="button" aria-label="Open menu" style="position:relative;z-index:-1">Menu</button>
 						</div>
 					</header>
