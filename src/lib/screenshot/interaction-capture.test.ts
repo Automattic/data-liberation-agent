@@ -1737,6 +1737,22 @@ describe( 'lazily loaded panels', () => {
 	}, 30_000 );
 } );
 
+it.skipIf( skipBrowserTests )( 'records form dropdowns before other popups and names one whose options it lacks', async ( { newPage } ) => {
+	const page = await newPage( { viewport: { width: 1280, height: 800 } } );
+	const button = ( id: string, attributes: string ) => `<button type="button" id="${ id }" ${ attributes }>${ id }</button>`;
+	await page.setContent( `<header>${ button( 'site', 'aria-haspopup="menu"' ) }</header><main>${ button( 'offer', 'aria-haspopup="dialog"' ) }
+		<form>${ button( 'size', 'role="combobox"' ) }${ button( 'colour', 'role="combobox"' ) }<input id="town" role="combobox"></form></main>
+		<script>const close=()=>document.querySelector('[data-open]')?.remove();
+		for(const [id,role] of [['site','menu'],['offer','dialog'],['size','listbox']])document.getElementById(id).onclick=()=>{close();document.body.insertAdjacentHTML('beforeend','<div data-open id="'+id+'-panel" role="'+role+'"><div role="option">Small</div><div role="option">Large</div></div>')};
+		document.onkeydown=event=>{if(event.key==='Escape')close()};</script>` );
+	const popupTriggers: CapturedDialogInteraction[ 'trigger' ][] = [];
+	const { states } = await captureTriggeredDialogs( page, 'https://example.com/', { popupTriggers } );
+	expect( states.map( state => [ state.trigger.id, state.status ] ) ).toEqual( [ [ 'site', 'captured' ], [ 'size', 'captured' ], [ 'colour', 'no-dialog' ], [ 'town', 'no-dialog' ], [ 'offer', 'captured' ] ] );
+	expect( popupInteractionLosses( states ).map( loss => loss.reason ) ).toEqual( [ expect.stringMatching( /^popup trigger "colour" .*has no recorded popup/ ) ] );
+	// A budget that ends early reports the ones announced here.
+	expect( popupTriggers.map( trigger => trigger.id ) ).toEqual( [ 'size', 'colour', 'offer' ] );
+}, 30_000 );
+
 // One popup, four openers. The first loses the click that loads its handler, the
 // second's fields arrive after the panel's first paint, the third's never do,
 // and the fourth declares the popup but is bound to nothing.
