@@ -1,9 +1,10 @@
 import * as cheerio from 'cheerio';
-import type { Element } from 'domhandler';
+import type { AnyNode, Element } from 'domhandler';
 import type { CapturedComponent } from './screenshot/component-states.js';
 import { resolveDisclosureControl } from './screenshot/disclosure-control.js';
 import { withoutCaptureAttributes } from './interaction-projection.js';
 import { applyWidthClasses } from './screenshot/initial-document.js';
+import { DESKTOP_DOCUMENT_CLASS, MOBILE_DOCUMENT_CLASS, MIDDLE_DOCUMENT_CLASS } from './responsive-assembly.js';
 
 function safeStateHtml(html: string): string {
 	const $ = cheerio.load(html);
@@ -158,7 +159,9 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 	const tabPanels = new Set<string>();
 	let collections = false;
 	const carousels: Array<{ selector: string; initial: string; states: Record<string, string>; transitions: CapturedComponent['transitions'] }> = [];
-	const disclosures: Array<{ trigger: string; panel: string; initial: string; relabels?: true; states: Record<string, { trigger: string; panel: string }>; transitions: CapturedComponent['transitions'] }> = [];
+	const disclosures: Array<Array<{ panel: string; panelSelector?: string; width?: number; clipped?: true; relabels?: true; states: Record<string, { trigger: string; panel: string }>; transitions: CapturedComponent['transitions'] }>> = [];
+	const disclosureKeys = new Map<AnyNode, number>();
+	const scopes = $('[data-blocks-engine-capture-document-scope]');
 	for (const component of components) {
 		if (component.kind === 'collection' && component.collection) {
 			const observedControls = observedCollectionControls(component, component.collection);
@@ -202,24 +205,43 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 			// A proven control ships as authored, without `aria-controls`: a consumer
 			// reads the relation from the undisplayed trigger. The runtime binds both.
 			const control = component.control;
-			const trigger = control ? resolveDisclosureControl($, control) : $(component.selector).first();
+			const profile = component.viewport?.id;
+			const scopeClass = profile === 'mobile' ? MOBILE_DOCUMENT_CLASS : profile === 'middle' ? MIDDLE_DOCUMENT_CLASS : DESKTOP_DOCUMENT_CLASS;
+			const deviceScope = scopes.filter((_i, node) => !!profile && $(node).attr('data-blocks-engine-capture-device-document') === profile);
+			const scope = (deviceScope.length ? deviceScope : scopes.filter((_i, node) => $(node).hasClass(scopeClass))).first();
+			const scopeSelector = deviceScope.length ? `[data-blocks-engine-capture-device-document=${JSON.stringify(profile)}]` : '.' + scopeClass;
+			const inScope = (selector: string) => scope.length ? scope.find(selector.replace(/^body > /, ':scope > ')) : $(selector);
+			const trigger = control ? resolveDisclosureControl($, control) : component.panel ? inScope(component.selector).first() : $(component.selector).first();
 			const panelId = control ? control.panel : trigger.attr('aria-controls');
+			const observedId = component.states.find(state => state.evidence?.trigger.ariaControls)?.evidence?.trigger.ariaControls ?? panelId;
 			if (!trigger.length || !panelId || trigger.is('details')) continue;
+			const panelSelector = component.panel && inScope(component.panel).filter((_i, node) => $(node).attr('id') === panelId).length === 1
+				? (scope.length ? `${scopeSelector} ` + component.panel.replace(/^body > /, '> ') : component.panel)
+				: undefined;
+			if (component.clipped && !panelSelector) continue;
 			const states: Record<string, { trigger: string; panel: string }> = {};
 			const labels: Record<string, string> = {};
 			for (const state of component.states) {
 				const parsed = cheerio.load(safeStateHtml(state.html));
-				const panel = parsed('[id]').filter((_i, node) => parsed(node).attr('id') === panelId).first();
-				const control = parsed('[aria-controls]').filter((_i, node) => parsed(node).attr('aria-controls') === panelId).first();
+				const panel = parsed('[id]').filter((_i, node) => parsed(node).attr('id') === observedId).first();
+				const control = parsed('[aria-controls]').filter((_i, node) => parsed(node).attr('aria-controls') === observedId).first();
 				if (!panel.length || !control.length) continue;
 				states[state.id] = { trigger: control.toString(), panel: panel.toString() };
 				labels[state.id] = withoutCaptureAttributes(control.html() ?? '');
 			}
 			if (states.open && states.closed) {
-				trigger.attr('data-blocks-engine-capture-component-disclosure', String(disclosures.length));
-				// The marked trigger toggles by itself; its address in the captured
-				// document could match an unrelated element of the assembled one.
-				disclosures.push({ trigger: component.selector, panel: panelId, initial: component.initial, ...(labels.open !== labels.closed ? { relabels: true as const } : {}), states, transitions: control ? component.transitions.filter(edge => edge.trigger.selector !== control.selector) : component.transitions });
+				const node = trigger[0]!;
+				let key = disclosureKeys.get(node);
+				if (key === undefined) {
+					key = disclosures.length;
+					disclosureKeys.set(node, key);
+					disclosures.push([]);
+					trigger.attr('data-blocks-engine-capture-component-disclosure', String(key));
+				}
+				const transitions = component.transitions.filter(edge => edge.trigger.selector !== (control?.selector ?? component.selector)).map(edge => scope.length ? {
+					...edge, trigger: { ...edge.trigger, selector: `${scopeSelector} ` + edge.trigger.selector.replace(/^body > /, '> ') },
+				} : edge);
+				disclosures[key]!.push({ panel: panelId, panelSelector, width: component.viewport?.width, clipped: component.clipped, ...(labels.open !== labels.closed ? { relabels: true as const } : {}), states, transitions });
 			}
 		}
 
@@ -271,25 +293,34 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 	if (disclosures.length) {
 		const config = JSON.stringify(disclosures).replace(/</g, '\\u003c');
 		$('head').append(`<script data-blocks-engine-capture-component-disclosure-runtime>(function(){
-var configs=${config};
-configs.forEach(function(config){config.current=config.initial;});
+var configs=${config},openedViews=[];
+function classDelta(node,before,after){
+	before.classList.forEach(function(token){if(!after.classList.contains(token))node.classList.remove(token);});
+	after.classList.forEach(function(token){if(!before.classList.contains(token))node.classList.add(token);});
+	if(!after.hasAttribute('class')&&!node.classList.length)node.removeAttribute('class');
+}
 document.addEventListener('click',function(event){
 	if(!(event.target instanceof Element))return;
-	configs.forEach(function(config,key){
+	configs.forEach(function(views,key){
+		var config=views.reduce(function(best,view){return Math.abs(innerWidth-view.width)<Math.abs(innerWidth-best.width)?view:best;});
 		var trigger=document.querySelector('[data-blocks-engine-capture-component-disclosure="'+key+'"]');
 		if(!trigger)return;
+		var current=trigger.getAttribute('aria-expanded')==='true'?'open':'closed';
+		if(current==='open'&&openedViews[key])config=openedViews[key];
 		var next;
 		if(trigger.contains(event.target)){
-			next=trigger.getAttribute('aria-expanded')==='true'?'closed':'open';
+			next=current==='open'?'closed':'open';
 		}else{
 			var edge=config.transitions.find(function(edge){
-				return edge.from===config.current&&edge.trigger.action==='click'&&event.target.closest(edge.trigger.selector);
+				return edge.from===current&&edge.trigger.action==='click'&&event.target.closest(edge.trigger.selector);
 			});
 			if(!edge)return;
 			next=edge.to;
 		}
 		var state=config.states[next];
 		if(!state)return;
+		var panel=config.panelSelector?document.querySelector(config.panelSelector):document.getElementById(config.panel);
+		if(config.clipped&&!panel)return;
 		var holder=document.createElement('div');
 		holder.innerHTML=state.trigger;
 		var observed=holder.firstElementChild;
@@ -297,16 +328,29 @@ document.addEventListener('click',function(event){
 		holder=document.createElement('div');
 		holder.innerHTML=left?left.trigger:'';
 		// What only the state being left sets on the trigger goes with it.
-		Array.from(holder.firstElementChild?holder.firstElementChild.attributes:[]).forEach(function(attr){
-			if(!observed.hasAttribute(attr.name)&&!/^data-blocks-engine-/.test(attr.name))trigger.removeAttribute(attr.name);
+		var previous=holder.firstElementChild;
+		Array.from(previous.attributes).forEach(function(attr){
+			if(!observed.hasAttribute(attr.name)&&!/^data-blocks-engine-/.test(attr.name)&&(!config.clipped||attr.name!=='class'))trigger.removeAttribute(attr.name);
 		});
 		Array.from(observed.attributes).forEach(function(attr){
-			if(attr.name!=='id'&&!/^on/i.test(attr.name))trigger.setAttribute(attr.name,attr.value);
+			if(attr.name!=='id'&&!/^on/i.test(attr.name)&&(!config.clipped||!['class','aria-controls'].includes(attr.name)&&previous.getAttribute(attr.name)!==attr.value))trigger.setAttribute(attr.name,attr.value);
 		});
+		if(config.clipped)classDelta(trigger,previous,observed);
 		if(config.relabels)trigger.innerHTML=observed.innerHTML;
-		var panel=document.getElementById(config.panel);
-		if(panel)panel.outerHTML=state.panel;else trigger.insertAdjacentHTML('afterend',state.panel);
-		config.current=next;
+		if(config.clipped){
+			holder.innerHTML=state.panel;
+			var after=holder.firstElementChild;
+			holder=document.createElement('div');
+			holder.innerHTML=left.panel;
+			var before=holder.firstElementChild;
+			// Keep the panel and its contents in their original slot. Apply only
+			// observed changes so projected responsive classes survive toggling.
+			classDelta(panel,before,after);
+			if(before.getAttribute('style')!==after.getAttribute('style')){
+				if(after.hasAttribute('style'))panel.setAttribute('style',after.getAttribute('style'));else panel.removeAttribute('style');
+			}
+		}else if(panel)panel.outerHTML=state.panel;else trigger.insertAdjacentHTML('afterend',state.panel);
+		openedViews[key]=next==='open'?config:undefined;
 	});
 });
 document.addEventListener('keydown',function(event){

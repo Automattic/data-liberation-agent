@@ -115,7 +115,13 @@ opened nothing has `status: partial` and a `reason`, and `component_partial_coun
 includes it. A disclosure whose declared trigger is not rendered may carry `control`: the
 visible button proven, by operating it, to toggle the panel (`selector` in the captured
 document, the `panel` id, and `depth`/`path` from that panel). Its states and transitions
-then describe that button. A disclosure may instead describe a whole `accordion`, whose
+then describe that button. For a repeated `aria-controls` id, the nearest ancestor
+containing a single matching target establishes the panel; ambiguous peers are not
+interchangeable. A visible, vertically clipped panel is recorded with `clipped: true`
+only when activation expands the same content through a panel class or style change
+and dismissal restores the resting pose. Its `panel` selector identifies the authored
+slot, and observations from different viewport widths are retained separately.
+A disclosure may instead describe a whole `accordion`, whose
 items name no panel and mount it only while open: `selector` is the group, `item-<n>` is
 the panel observed for item `n`, and `accordion` records each item's resting state and
 panel position, and whether opening one was observed to close another (`exclusive`).
@@ -183,6 +189,13 @@ rather than silently leaving a live-looking inert filter.
 
 `tabs`, `component-runtime`, `component-disclosure` and
 `component-disclosure-runtime` and `component-carousel-runtime` are portable replay attributes.
+Clipped disclosures use the existing component-disclosure runtime. It binds the panel
+in its own document scope, uses the nearest observed width when a trigger shares a
+document across widths, and patches the observed state in place without hiding,
+relocating, or replacing the panel. No new HTML attributes are needed. Importers should
+preserve the existing trigger marker and runtime together; an importer replacing the
+runtime must preserve the scoped target and both state changes, not emulate this as a
+show/hide panel.
 `transform-toggle` marks an element a press turns between two resting transforms,
 showing content that faced away (`backface-visibility: hidden`). Its value is
 `{"poses":[resting, activated]}`. `transform-toggle-trigger` marks the element that is
