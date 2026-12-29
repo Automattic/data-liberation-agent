@@ -4,6 +4,7 @@ import { snapshotCarousels, exploreCarousel, type Slideshow } from './carousel-c
 import { activateTrigger, captureControlledDisclosure, type CapturedDialogInteraction, type InteractionStatesReport } from './interaction-capture.js';
 import { disclosureControlCandidates, proveDisclosureControl, type DisclosureControl } from './disclosure-control.js';
 import { cancelUnhandledLinks } from './probe-guards.js';
+import { exploreNeighbourDisclosures } from './neighbour-disclosure.js';
 import { orElse } from '../failure-class.js';
 
 /** A route's stateful surfaces, not an inventory of individual trigger clicks. */
@@ -23,7 +24,7 @@ export interface CapturedComponent {
 	steppedFlow?: import('./stepped-flow-capture.js').SteppedFlowEvidence;
 	kind: 'collection' | 'tabs' | 'disclosure' | 'dialog' | 'listbox' | 'carousel' | 'menu' | 'filter' | 'choice-group' | 'stepped-flow' | 'unsupported';
 	initial: string;
-	/** Initial region for unlabelled tabs, or the resolved panel of a controlled disclosure. */
+	/** Initial region for unlabelled tabs, or the resolved panel of a disclosure. */
 	panel?: string;
 	/** An in-place disclosure whose resting panel clips unchanged content. */
 	clipped?: true;
@@ -221,7 +222,7 @@ const EXPLORATION_LIMIT = 'component exploration limit';
  * keeps the finished ones. No component starts that would, at the pace of the
  * slowest so far, run past `options.deadline`.
  */
-export async function exploreComponents(page: Page, baseline: ComponentBaseline, skip?: string, viewports: Array<{ id?: string; width: number; height: number }> = [], options: { deadline?: number; components?: CapturedComponent[] } = {}): Promise<CapturedComponent[]> {
+export async function exploreComponents(page: Page, baseline: ComponentBaseline, skip?: string, viewports: Array<{ id?: string; width: number; height: number }> = [], options: { deadline?: number; components?: CapturedComponent[]; neighbourSkip?: string } = {}): Promise<CapturedComponent[]> {
 	await ensurePageHelpers(page);
 	const components = structuredClone(baseline.components);
 	const deadline = options.deadline ?? Date.now() + COMPONENT_EXPLORATION_MS;
@@ -239,6 +240,18 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 		await explore(index, component, started + slowest > deadline);
 		slowest = Math.max(slowest, Date.now() - started);
 		recorded[index] = component;
+	}
+	const owned = [skip, options.neighbourSkip, baseline.skip, ...components.map(component => component.selector)].filter(Boolean).join(',');
+	const attempted = new Set<string>();
+	for (const viewport of candidates) {
+		if (Date.now() >= deadline) break;
+		const size = page.viewportSize();
+		if (size?.width !== viewport.width || size?.height !== viewport.height) await page.setViewportSize({ width: viewport.width, height: viewport.height });
+		const canContinue = await exploreNeighbourDisclosures(page, viewport, owned, deadline, component => {
+			components.push(component);
+			recorded.push(component);
+		}, attempted).catch(orElse(false));
+		if (!canContinue) break;
 	}
 	return components;
 	} finally {

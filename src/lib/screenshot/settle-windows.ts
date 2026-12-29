@@ -4,6 +4,8 @@
  * see `test/settle-windows.ts`.
  */
 export const SETTLE_WINDOWS = {
+	/** Wait for a neighbouring disclosure panel to answer a press. */
+	neighbourDisclosureMs: 500,
 	/** A debounced resize handler's quiet period before a box-tree width is read. */
 	resizeQuietMs: 400,
 	/** Unchanged root classes needed before a width counts as observed. */

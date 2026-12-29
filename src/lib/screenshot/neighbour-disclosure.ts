@@ -1,0 +1,122 @@
+import type { Page } from 'playwright';
+import { orElse } from '../failure-class.js';
+import type { CapturedComponent } from './component-states.js';
+import { activateTrigger } from './interaction-capture.js';
+import { cancelUnhandledLinks, lockMainFrameNavigation } from './probe-guards.js';
+import { SETTLE_WINDOWS } from './settle-windows.js';
+
+const MAX_PROBES = 4;
+
+/**
+ * Retain the original nodes in the probe realm: mounting a lookalike is not
+ * revealing an existing panel. Only visibility observation polls in-page.
+ */
+function collectNeighbours({ skip, limit }: { skip?: string; limit: number }) {
+	const path = (node: Element) => window.__dlaPage.selectorPath(node, { stop: document.body, prefix: 'body > ', id: 'unique-target', index: 'if-repeated' });
+	const visible = (node: Element) => window.__dlaPage.visible(node, { opacity: 'ancestors', visibility: 'include-collapse' });
+	const eligible = (button: HTMLButtonElement) => !button.form &&
+		!button.matches(':disabled,[type="submit" i],[type="reset" i],[aria-controls],[aria-expanded],[aria-haspopup],[aria-pressed],[aria-checked],[aria-selected],[role]:not([role="button"]),[command],[commandfor],[popovertarget],[formaction],[data-href],[data-url]') &&
+		!button.closest('a,form,label,details,dialog,[aria-disabled="true"],[inert]') && !(skip && button.matches(skip)) && visible(button);
+	const candidates: Array<{ trigger: string; button: HTMLButtonElement; panels: Array<{ selector: string; node: HTMLElement }> }> = [];
+	for (const button of document.querySelectorAll<HTMLButtonElement>('button')) {
+		if (candidates.length >= limit) break;
+		if (!eligible(button)) continue;
+		const labelled = button.getAttribute('aria-labelledby')?.split(/\s+/).map(id => document.getElementById(id)?.textContent).join(' ');
+		if (![labelled, button.getAttribute('aria-label'), button.textContent, button.title].some(value => value?.trim())) continue;
+		const panels: typeof candidates[number]['panels'] = [];
+		for (let member: Element = button, depth = 0; depth < 2; depth++) {
+			const parent = member.parentElement;
+			if (!parent || parent.matches('body,main,header,footer,nav') || parent.children.length > 8) break;
+			if (Array.from(parent.querySelectorAll('button,[role="button"]')).some(other => other !== button && visible(other))) break;
+			for (const node of parent.children) {
+				if (node === member || !(node instanceof HTMLElement) || node.matches('script,style,template,noscript,dialog,[popover],[role="dialog"],[role="menu"],[role="listbox"],[data-blocks-engine-capture-hydrated-disclosure]') || skip && node.matches(skip)) continue;
+				if ((!node.textContent?.trim() && !node.querySelector('img[alt]:not([alt=""]),a[href][aria-label]')) || visible(node)) continue;
+				panels.push({ selector: path(node), node });
+			}
+			if (panels.length) break;
+			member = parent;
+		}
+		if (panels.length) candidates.push({ trigger: path(button), button, panels });
+	}
+	const markup = (node: Element) => node.outerHTML.slice(0, 512 * 1024);
+	const intact = ({ trigger, button, panels }: typeof candidates[number]) => document.querySelector(trigger) === button &&
+		panels.every(({ selector, node }) => document.querySelector(selector) === node);
+	const wait = async (index: number, open: boolean, ms: number) => {
+		const candidate = candidates[index];
+		const until = performance.now() + ms;
+		while (intact(candidate)) {
+			const shown = candidate.panels.flatMap(({ node }, i) => visible(node) ? [i] : []);
+			if (open === Boolean(shown.length) || performance.now() >= until) return shown;
+			await new Promise(resolve => setTimeout(resolve, 25));
+		}
+		return null;
+	};
+	return {
+		triggers: candidates.map(({ trigger }) => trigger), wait,
+		closed(index: number) {
+			const candidate = candidates[index];
+			if (!intact(candidate) || !eligible(candidate.button) || candidate.panels.some(({ node }) => visible(node))) return null;
+			return { trigger: markup(candidate.button), panels: candidate.panels.map(({ node }) => markup(node)) };
+		},
+		opened(index: number, panelIndex: number) {
+			const candidate = candidates[index];
+			if (!intact(candidate)) return null;
+			const { node, selector } = candidate.panels[panelIndex];
+			const open = node.cloneNode(true) as HTMLElement;
+			open.removeAttribute('hidden');
+			const style = getComputedStyle(node);
+			// The authored stylesheet can depend on a class on the container.
+			// Materialize the opened pose without needing to toggle that class.
+			for (const property of ['display', 'visibility', 'opacity']) open.style.setProperty(property, style.getPropertyValue(property), 'important');
+			return { selector, panel: markup(open), trigger: markup(candidate.button) };
+		},
+	};
+}
+
+/** Drive only a small local shortlist, after declared components have had priority. */
+export async function exploreNeighbourDisclosures(page: Page, viewport: CapturedComponent['viewport'], skip: string | undefined, deadline: number, append: (component: CapturedComponent) => void, attempted: Set<string>): Promise<boolean> {
+	if (attempted.size >= MAX_PROBES || Date.now() >= deadline) return false;
+	const probe = await page.evaluateHandle(collectNeighbours, { skip: [skip, ...attempted].filter(Boolean).join(','), limit: MAX_PROBES - attempted.size });
+	try {
+		const triggers = await probe.evaluate(state => state.triggers);
+		for (const [index, trigger] of triggers.entries()) {
+			if (Date.now() >= deadline) break;
+			attempted.add(trigger);
+			const drive = await exploreNeighbour(index, trigger).catch(orElse('stop' as const));
+			if (drive === 'stop') return false;
+			if (drive) append(drive);
+		}
+		return true;
+	} finally { await probe.dispose().catch(orElse(undefined)); }
+
+	async function exploreNeighbour(index: number, trigger: string): Promise<CapturedComponent | 'stop' | undefined> {
+		let left = false;
+		const url = page.url();
+		const unlock = await lockMainFrameNavigation(page, () => { left = true; });
+		try {
+			const resting: { snapshot?: ReturnType<ReturnType<typeof collectNeighbours>['closed']> } = {};
+			const baseline = async () => {
+				resting.snapshot = await probe.evaluate((state, index) => state.closed(index), index);
+				return resting.snapshot !== null;
+			};
+			const press = (ready?: () => Promise<boolean>) => cancelUnhandledLinks(page, () => activateTrigger(page, trigger, ready));
+			if (await press(baseline) || left || page.url() !== url) return 'stop';
+			const closed = resting.snapshot;
+			if (!closed) return;
+			const timing = { index, ms: SETTLE_WINDOWS.neighbourDisclosureMs };
+			const shown = await probe.evaluate((state, { index, ms }) => state.wait(index, true, ms), timing);
+			if (!shown) return 'stop';
+			if (!shown.length) return;
+			const open = await probe.evaluate((state, { index, panel }) => state.opened(index, panel), { index, panel: shown[0] });
+			if (!open) return 'stop';
+			if (await press() || left || page.url() !== url) return 'stop';
+			const restored = await probe.evaluate((state, { index, ms }) => state.wait(index, false, ms), timing);
+			if (!restored || restored.length || left || page.url() !== url) return 'stop';
+			if (shown.length !== 1) return;
+			return { selector: trigger, panel: open.selector, viewport, kind: 'disclosure', initial: 'closed', status: 'captured',
+				states: [{ id: 'closed', html: closed.trigger + closed.panels[shown[0]] }, { id: 'open', html: open.trigger + open.panel }],
+				transitions: [{ from: 'closed', to: 'open', trigger: { selector: trigger, action: 'click' } }, { from: 'open', to: 'closed', trigger: { selector: trigger, action: 'click' } }],
+			};
+		} finally { await unlock(); }
+	}
+}

@@ -8,6 +8,58 @@ import { it } from '../../test/browser.js';
 import { captureWebsite } from '../index.js';
 import { readResolvedPage } from './site-includes.js';
 import type { InteractionStatesReport } from './screenshot/interaction-capture.js';
+import { exploreComponents, snapshotComponents } from './screenshot/component-states.js';
+import { wireCapturedComponents } from './static-components.js';
+
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('proves an unannotated phone disclosure through an overlay and replays it offline', async ({ newPage }) => {
+	const phone = { id: 'mobile', width: 390, height: 844 };
+	const desktop = { id: 'desktop', width: 1440, height: 900 };
+	const page = await newPage({ viewport: desktop });
+	const html = `<!doctype html><style>
+		.bar{display:none;position:fixed;bottom:12px;right:12px}.bar ul{margin:0;padding:8px}
+		.actions{display:none}.bar.open .actions{display:flex}.actions a{display:block;padding:8px}
+		#cookie-cover{position:fixed;inset:0;background:#fff;z-index:100}
+		@media(max-width:600px){.bar{display:block}}
+	</style><main><div class="bar"><div class="shade"></div>
+		<button id="quick" aria-label="Quick actions"><ul aria-hidden="true"><li></li><li></li><li></li></ul></button>
+		<div class="actions"><a href="tel:+100">Phone</a><a href="mailto:a@example.com">Email</a></div>
+	</div><div><button id="plain">Plain action</button><div>Visible neighbour</div></div>
+	<div><button id="empty">Empty panel</button><div hidden></div></div>
+	<div><form id="form"></form><button id="submit" form="form">Submit</button><div hidden>Hidden neighbour</div></div>
+	<div><a href="/other"><button id="navigate">Navigate</button></a><div hidden>Hidden neighbour</div></div>
+	<div id="cookie-cover">Cookies</div></main>`;
+	await page.setContent(html);
+	await page.evaluate(() => {
+		for (const id of ['plain', 'empty', 'submit', 'navigate']) document.getElementById(id)!.onclick = () => document.body.setAttribute('data-unexpected-press', id);
+		const button = document.querySelector('#quick')!;
+		button.addEventListener('click', () => {
+			const open = button.parentElement!.classList.toggle('open');
+			button.firstElementChild!.classList.toggle('cross', open);
+		});
+	});
+	const components = await exploreComponents(page, await snapshotComponents(page), undefined, [desktop, phone]);
+	expect(components).toHaveLength(1);
+	expect(components[0]).toMatchObject({ selector: '#quick', kind: 'disclosure', status: 'captured', initial: 'closed', viewport: phone });
+	expect(components[0].transitions.map(({ from, to }) => [from, to])).toEqual([['closed', 'open'], ['open', 'closed']]);
+	expect(await page.locator('body').getAttribute('data-unexpected-press')).toBeNull();
+	expect(await page.locator('.bar').getAttribute('class')).toBe('bar');
+	expect(page.viewportSize()).toEqual({ width: desktop.width, height: desktop.height });
+
+	await page.setContent(wireCapturedComponents(html.replace('<div id="cookie-cover">Cookies</div>', ''), components));
+	const trigger = page.getByRole('button', { name: 'Quick actions' });
+	expect(await trigger.isVisible()).toBe(false);
+	await page.setViewportSize(phone);
+	const panel = page.locator('.bar > .actions');
+	expect(await panel.isVisible()).toBe(false);
+	await trigger.click();
+	expect(await panel.isVisible()).toBe(true);
+	expect(await panel.locator('a').count()).toBe(2);
+	expect(await trigger.locator('.cross').count()).toBe(1);
+	await trigger.click();
+	expect(await panel.isVisible()).toBe(false);
+	expect(await trigger.locator('.cross').count()).toBe(0);
+	expect(await panel.count()).toBe(1);
+});
 
 const source = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{padding:20px}button{padding:10px}[hidden]{display:none}.excerpt{max-height:120px;overflow:hidden}.excerpt.expanded{max-height:none;overflow:visible}.excerpt p{height:240px;margin:0}</style></head><body><main>
 <section id="tabs"><div role="tablist" id="tablist"><button id="first" role="tab" aria-selected="true" aria-controls="panel-first">First</button><button id="second" role="tab" aria-selected="false" aria-controls="panel-second">Second</button></div><div id="panel-first" role="tabpanel">Initially mounted</div></section>

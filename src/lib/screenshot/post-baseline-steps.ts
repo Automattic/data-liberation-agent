@@ -189,7 +189,11 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		], {
 			deadline,
 			components: c.state.exploredComponents,
+			neighbourSkip: SkipSet.of( collectionSkip( c.state ), steppedFlowSkip( c ) ).selector(),
 		} );
+		// Successful neighbour proofs own their trigger before the shape-based probes run.
+		const neighbours = captured.filter( component => component.kind === 'disclosure' && component.panel && !component.states.some( state => state.evidence ) );
+		if ( neighbours.length ) c.componentBaseline.skip = SkipSet.of( c.componentBaseline.skip, ...neighbours.flatMap( component => [ component.selector, `${ component.selector } *` ] ) ).selector();
 		captured.push( ...await exploreAccordions( c.page, {
 			skip: SkipSet.of( c.state.excluded.skip, c.state.chrome?.skip, c.componentBaseline.skip ).selector(), deadline, components: c.state.exploredComponents,
 		} ) );

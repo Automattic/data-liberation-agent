@@ -189,6 +189,12 @@ rather than silently leaving a live-looking inert filter.
 
 `tabs`, `component-runtime`, `component-disclosure` and
 `component-disclosure-runtime` and `component-carousel-runtime` are portable replay attributes.
+A named button without a declared disclosure relationship can also produce a `disclosure`
+component. Capture checks a bounded shortlist with non-empty concealed panels in a small
+local container. It records the observed viewport, panel selector, and closed/open markup
+only when two presses reveal and re-conceal the same existing panel. Form-associated
+buttons, link descendants, and controls already owned by another component are excluded.
+Export binds the two states to the panel's existing slot using the same component replay runtime.
 A `component-disclosure` value of `clipped-<n>` marks a control that expands a visible,
 clipped panel in place; several copies of one control can share it. Its panel is the only
 element with the id named by `aria-controls` within their nearest shared ancestor, and
