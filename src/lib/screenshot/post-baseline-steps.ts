@@ -213,12 +213,12 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 	// time that is left: a form can hold many popups, each slow on a busy page.
 	step( { id: 'dialogs', bound: { probeBudgetMs: PROBE_WINDOW_MS }, guard: 'read-only', run: async c => {
 		c.state.skip = SkipSet.of( c.state.chrome?.skip, c.state.excluded.skip ).with( c.componentBaseline.skip );
-		const skip = c.state.skip.selector();
+		const skip = c.state.skip.selector(), disclosedSkip = SkipSet.of( c.state.chrome?.skip, c.state.excluded.skip ).selector() ?? '';
 		// Reused chrome stays marked while this route probes: a panel holding it
 		// (a phone drawer around the matched nav) must not record the marks.
 		const states = c.state.dialogStates, popupTriggers = c.state.popupTriggers, opensElsewhere = chromeOpensElsewhere( c.page, c.sharedChrome, c.state.chrome );
 		c.state.interactions = withoutChromeMarks( skip
-			? await captureTriggeredDialogs( c.page, c.url, { skip, navigationSkip: SkipSet.of( c.state.excluded.skip, c.componentBaseline.skip ).selector() ?? '', states, popupTriggers, opensElsewhere } )
+			? await captureTriggeredDialogs( c.page, c.url, { skip, disclosedSkip, navigationSkip: SkipSet.of( c.state.excluded.skip, c.componentBaseline.skip ).selector() ?? '', states, popupTriggers, opensElsewhere } )
 			: await captureTriggeredDialogs( c.page, c.url, { states, popupTriggers, opensElsewhere } ) );
 		if ( c.state.chrome?.states.length ) c.state.interactions.states.push( ...c.state.chrome.states );
 		c.state.chromeProbed.dialogs = true;
@@ -227,7 +227,7 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		// trigger it did not get to takes the popup another trigger of the same
 		// name opened; every other one is named rather than missing.
 		for ( const trigger of c.state.popupTriggers ) {
-			if ( c.state.dialogStates.some( state => state.trigger.selector === trigger.selector ) ) continue;
+			if ( c.state.dialogStates.some( state => [ state.trigger, ...state.sharedTriggers ?? [] ].some( known => known.selector === trigger.selector ) ) ) continue;
 			const dialog = sharedPopup( trigger, c.state.dialogStates );
 			c.state.dialogStates.push( dialog ? { status: 'captured', trigger, dialog } : { status: 'click-failed', trigger, error: 'The probe budget ended before its popup was recorded.' } );
 		}

@@ -20,6 +20,9 @@ import {
 import type { DiagnosticCode } from './diagnostics/codes.js';
 import { RESPONSIVE_DESKTOP_ONLY_CLASS, RESPONSIVE_MOBILE_ONLY_CLASS } from './viewport-correspondence.js';
 
+/** Blocks Engine adopts at most this many triggers for one panel, and drops the whole group beyond it. */
+export const MAX_TRIGGERS_PER_PANEL = 8;
+
 // Base summary styling must lose to every author rule on the summary or
 // details — e.g. a responsive `md:hidden` hamburger, or the `display:flex` a
 // converted button had. Zero specificity (`:where(...)`) is not enough on its
@@ -428,6 +431,7 @@ export function wireCapturedDialogs(
 	const capturedTriggers = captured.map( state => state.trigger.menuTriggerSelector
 		? selectByCapturedSelector( $, state.trigger.menuTriggerSelector, undefined )
 		: findTriggers( $, state.trigger ) );
+	const sharedTriggers = captured.map( state => ( state.sharedTriggers ?? [] ).map( trigger => findTriggers( $, trigger ) ) );
 	const capturedPanels = captured.map( ( { dialog } ) => {
 		const source = selectByCapturedSelector( $, dialog?.selector, dialog?.tag );
 		// Reconciliation can rename the resting panel inside a device island.
@@ -725,10 +729,15 @@ export function wireCapturedDialogs(
 			wired++;
 		} );
 	}
-	let fragmentLinks = 0;
-	for ( const [ index, state ] of captured.entries() ) if ( ! state.trigger.menuTriggerSelector ) fragmentLinks += wireDialogFragmentLinks( $, state, capturedTriggers[ index ]! );
-	if ( ( fragmentLinks > 0 || hasMenuDialog ) && $( 'script[data-blocks-engine-capture-shared-panel-runtime]' ).length === 0 )
-		$( 'head' ).append( `<script data-blocks-engine-capture-shared-panel-runtime="true">${ fragmentLinks ? SHARED_PANEL_RUNTIME : '' }${ hasMenuDialog ? MENU_DIALOG_RUNTIME : '' }</script>` );
+	let sharedOpeners = 0;
+	for ( const [ index, controls ] of sharedTriggers.entries() ) {
+		const owners = capturedTriggers[ index ]!.filter( '[data-blocks-engine-capture-dialog-trigger]' );
+		for ( const control of controls ) control.not( '[data-blocks-engine-capture-dialog-trigger],[data-blocks-engine-capture-dialog-panel] *' )
+			.each( ( _, element ) => { if ( joinPanel( $, $( element ), owners ) ) sharedOpeners++; } );
+	}
+	for ( const [ index, state ] of captured.entries() ) if ( ! state.trigger.menuTriggerSelector ) sharedOpeners += wireDialogFragmentLinks( $, state, capturedTriggers[ index ]! );
+	if ( ( sharedOpeners > 0 || hasMenuDialog ) && $( 'script[data-blocks-engine-capture-shared-panel-runtime]' ).length === 0 )
+		$( 'head' ).append( `<script data-blocks-engine-capture-shared-panel-runtime="true">${ sharedOpeners ? SHARED_PANEL_RUNTIME : '' }${ hasMenuDialog ? MENU_DIALOG_RUNTIME : '' }</script>` );
 	if ( listboxes > 0 && $( 'script[data-blocks-engine-capture-listbox-runtime]' ).length === 0 )
 		$( 'head' ).append( `<script data-blocks-engine-capture-listbox-runtime="true">${ LISTBOX_RUNTIME }</script>` );
 	if ( choiceConfigs.length > 0 && $( 'script[data-blocks-engine-capture-choice-runtime]' ).length === 0 ) {
@@ -838,9 +847,6 @@ function applyUploadEvidence( $: cheerio.CheerioAPI, targets: ReturnType< typeof
 }
 
 const DEVICE_DOCUMENT = '.data-blocks-engine-capture-desktop-document,.data-blocks-engine-capture-mobile-document,.data-blocks-engine-capture-middle-document';
-/** Blocks Engine adopts at most this many triggers for one panel, and drops the whole group beyond it. */
-const MAX_PANEL_TRIGGERS = 8;
-
 /**
  * Same-page links naming a captured modal by its id (`<a href="#dialog-id">`)
  * open the panel its observed trigger opens. The modal rests hidden, so the
@@ -860,35 +866,37 @@ function wireDialogFragmentLinks(
 ): number {
 	const dialog = state.dialog;
 	if ( ! dialog?.id || state.gallery || dialog.presentation !== 'modal' || dialog.restingInline ) return 0;
-	const documentOf = ( node: cheerio.Cheerio< AnyNode > ) => node.closest( DEVICE_DOCUMENT ).get( 0 );
 	const owners = observedTriggers.filter( '[data-blocks-engine-capture-dialog-trigger]' );
 	if ( ! owners.length ) return 0;
 	let wired = 0;
 	const links = $( 'a[href^="#"]' )
 		.not( '[data-blocks-engine-capture-dialog-trigger],[data-blocks-engine-capture-dialog-panel] *' )
 		.filter( ( _, element ) => fragmentNames( $( element ).attr( 'href' )!, dialog.id! ) );
-	links.each( ( _, element ) => {
-		const link = $( element );
-		const owner = owners.filter( ( _, candidate ) => documentOf( $( candidate ) ) === documentOf( link ) ).first();
-		const panelId = owner.attr( 'data-blocks-engine-capture-dialog-trigger' );
-		if ( ! panelId || $( `[data-blocks-engine-capture-dialog-trigger="${ panelId }"]` ).length >= MAX_PANEL_TRIGGERS ) return;
-		// Ancestor bindings are addressed by depth from the trigger, so each one
-		// is re-addressed to the same node from the link.
-		const ownerParents = owner.parents().toArray();
-		const linkParents = link.parents().toArray();
-		const bindings = ( JSON.parse( owner.attr( 'data-blocks-engine-capture-dialog-ancestor-state' ) ?? '[]' ) as Array< { depth: number } > )
-			.map( binding => ( { ...binding, depth: linkParents.indexOf( ownerParents[ binding.depth - 1 ]! ) + 1 } ) );
-		if ( bindings.some( binding => binding.depth === 0 ) ) return;
-		if ( bindings.length ) link.attr( 'data-blocks-engine-capture-dialog-ancestor-state', JSON.stringify( bindings ) );
-		const panelState = owner.attr( 'data-blocks-engine-capture-dialog-panel-state' );
-		if ( panelState ) link.attr( 'data-blocks-engine-capture-dialog-panel-state', panelState );
-		const label = link.attr( 'aria-label' ) || normalizedText( link.text() );
-		if ( label ) link.attr( 'data-blocks-engine-capture-disclosure-label', label );
-		link.attr( 'data-blocks-engine-capture-dialog-trigger', panelId ).attr( 'aria-controls', panelId ).attr( 'aria-expanded', 'false' );
-		if ( ! link.attr( 'aria-haspopup' ) ) link.attr( 'aria-haspopup', 'dialog' );
-		wired++;
-	} );
+	links.each( ( _, element ) => { if ( joinPanel( $, $( element ), owners ) ) wired++; } );
 	return wired;
+}
+
+/** Make a control one more trigger of the panel an observed trigger in its own document opens. */
+function joinPanel( $: cheerio.CheerioAPI, control: cheerio.Cheerio< AnyNode >, owners: cheerio.Cheerio< AnyNode > ): boolean {
+	const documentOf = ( node: cheerio.Cheerio< AnyNode > ) => node.closest( DEVICE_DOCUMENT ).get( 0 );
+	const owner = owners.filter( ( _, candidate ) => documentOf( $( candidate ) ) === documentOf( control ) ).first();
+	const panelId = owner.attr( 'data-blocks-engine-capture-dialog-trigger' );
+	if ( ! panelId || $( `[data-blocks-engine-capture-dialog-trigger="${ panelId }"]` ).length >= MAX_TRIGGERS_PER_PANEL ) return false;
+	// Ancestor bindings are addressed by depth from the trigger, so each one
+	// is re-addressed to the same node from the control.
+	const ownerParents = owner.parents().toArray();
+	const controlParents = control.parents().toArray();
+	const bindings = ( JSON.parse( owner.attr( 'data-blocks-engine-capture-dialog-ancestor-state' ) ?? '[]' ) as Array< { depth: number } > )
+		.map( binding => ( { ...binding, depth: controlParents.indexOf( ownerParents[ binding.depth - 1 ]! ) + 1 } ) );
+	if ( bindings.some( binding => binding.depth === 0 ) ) return false;
+	if ( bindings.length ) control.attr( 'data-blocks-engine-capture-dialog-ancestor-state', JSON.stringify( bindings ) );
+	const panelState = owner.attr( 'data-blocks-engine-capture-dialog-panel-state' );
+	if ( panelState ) control.attr( 'data-blocks-engine-capture-dialog-panel-state', panelState );
+	const label = control.attr( 'aria-label' ) || normalizedText( control.text() );
+	if ( label ) control.attr( 'data-blocks-engine-capture-disclosure-label', label );
+	control.attr( 'data-blocks-engine-capture-dialog-trigger', panelId ).attr( 'aria-controls', panelId ).attr( 'aria-expanded', 'false' );
+	if ( ! control.attr( 'aria-haspopup' ) ) control.attr( 'aria-haspopup', 'dialog' );
+	return true;
 }
 
 /**
