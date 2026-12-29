@@ -869,6 +869,7 @@ describe('captcha widget cleanup', () => {
         <section id="comments"><h4>Comments</h4>
           <iframe id="comment-frame" src="https://www.blogger.com/comment/frame/123?po=456"></iframe>
           <a id="comment-editor-src" href="https://www.blogger.com/comment/frame/123?po=456">Comment</a>
+          <p>Lovely recipe</p><a class="comment-reply" target="_self" data-comment-id="7" href="#">Reply</a>
         </section>
         <iframe id="followers-frame" src="https://www.blogger.com/followers/frame/123#rpctoken=random"></iframe>
         <iframe id="youtube" src="https://www.youtube.com/embed/video"></iframe>
@@ -876,10 +877,11 @@ describe('captcha widget cleanup', () => {
         <iframe id="other-host" src="https://example.com/comment/frame/123"></iframe>
       </body></html>`);
       const report = await applySourceCleanup(page, cleanupPolicy(bloggerAdapter.liberation?.cleanupRules));
-      expect(await page.locator('#comment-frame,#comment-editor-src,#followers-frame').count()).toBe(0);
-      expect(report.records).toHaveLength(3);
+      expect(await page.locator('#comment-frame,#comment-editor-src,#followers-frame,.comment-reply').count()).toBe(0);
+      expect(report.records).toHaveLength(4);
       expect(report.records.every((record) => record.category === 'provider-service' && record.action === 'remove')).toBe(true);
       expect(await page.locator('#comments > h4').textContent()).toBe('Comments');
+      expect(await page.locator('#comments > p').textContent()).toBe('Lovely recipe');
       expect(await page.locator('#youtube,#other-blogger,#other-host').count()).toBe(3);
       expect(report.failures).toEqual([]);
     } finally { await page.close(); }
