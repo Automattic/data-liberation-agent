@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as fetching from './media-fetch/safe-fetch.js';
-import { REFERENCE_STAGE_SCHEMA } from './diagnostics/schemas.js';
 import { enforceWebsiteBudget, enqueueMedia } from './media-queue.js';
 import { digest, readReferenceArtifact } from './fidelity/reference.js';
 // The job runs through the package entry, as library callers of `captureWebsite` run it.
@@ -185,7 +184,7 @@ describe( 'media queue job', () => {
 		const pin = ( path: string ) => ( { path, sha256: digest( readFileSync( join( outputDir, path ) ) ) } );
 		const receipt = pin( 'capture-receipt.json' );
 		const [ index, other ] = [ pin( 'website/index.html' ), pin( 'website/other.html' ) ];
-		writeFileSync( join( outputDir, 'reference-stage.json' ), JSON.stringify( { schema: REFERENCE_STAGE_SCHEMA, status: 'pending', receipt } ) );
+		writeFileSync( join( outputDir, 'reference-stage.json' ), JSON.stringify( { schema: 'blocks-engine-capture/reference-stage/v1', status: 'pending', receipt } ) );
 		writeFileSync( join( outputDir, 'fidelity-reference.json' ), JSON.stringify( { receipt, capture: [ index, other ] } ) );
 		vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async requested => String( requested ).endsWith( '.png' )
 			? response( String( requested ), 404 ) : response( String( requested ), 200, { 'content-type': 'image/png' } ) );

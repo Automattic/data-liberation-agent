@@ -40,7 +40,7 @@ export const ENGAGEMENT_STATS_SCHEMA = 'blocks-engine-capture/engagement-stats/v
 /** Export publication journal / lock. */
 export const EXPORT_PUBLICATION_LOCK_SCHEMA = 'blocks-engine-capture/export-publication-lock/v1';
 /** `fidelity-reference.json`: frozen reference cells. */
-export const FIDELITY_REFERENCE_SCHEMA = 'blocks-engine-capture/fidelity-reference/v2';
+export const FIDELITY_REFERENCE_SCHEMA = 'blocks-engine-capture/fidelity-reference/v1';
 /** Finite collection bootstrap evidence. */
 export const FINITE_BOOTSTRAP_SCHEMA = 'blocks-engine-capture/finite-bootstrap/v1';
 /** HTTP acquisition receipt. */
@@ -58,7 +58,7 @@ export const NATIVE_VIEW_TIMELINES_SCHEMA = 'blocks-engine-capture/native-view-t
 /** Portable motion projection. */
 export const PORTABLE_MOTION_SCHEMA = 'blocks-engine-capture/portable-motion/v1';
 /** `reference-stage.json`: deferred reference handoff. */
-export const REFERENCE_STAGE_SCHEMA = 'blocks-engine-capture/reference-stage/v2';
+export const REFERENCE_STAGE_SCHEMA = 'blocks-engine-capture/reference-stage/v1';
 /** `runtime-observations.json` from HTTP runtime observation. */
 export const RUNTIME_OBSERVATIONS_SCHEMA = 'blocks-engine-capture/runtime-observations/v1';
 /** Third-party runtime-owned regions marked in exported pages. */

@@ -50,7 +50,7 @@ path (#2416); the receipt's `captureOptions.deferReference` is `true`. Capture s
 source motion (painted, latent and rotating tokens), browser profile, external
 boundary and runtime errors, the cleanup policy, route scope, sample and trusted
 origins, and extracts entrypoint navigation landmarks. It writes them to
-`reference-stage.json` (`blocks-engine-capture/reference-stage/v2`), exports `website/`,
+`reference-stage.json` (`blocks-engine-capture/reference-stage/v1`), exports `website/`,
 and reports `reference: { status: 'pending' }` in the result and receipt. Memory
 admission reserves no reference contexts. No `fidelity-reference.json` is written.
 
@@ -281,7 +281,7 @@ rastered at the reference's density. A materialization pass proves only that
 relationship; callers compose both stage results for their acceptance policy.
 
 The exported `FidelityReference`, `ReferenceEntry`, `ReferenceArtifact`, and
-`FidelityStage` types describe `blocks-engine-capture/fidelity-reference/v2`. The manifest
+`FidelityStage` types describe `blocks-engine-capture/fidelity-reference/v1`. The manifest
 contains a fresh capture ID, source URL, timestamp, receipt SHA-256, portable-file
 SHA-256s, declared source-route/width/state scope, unknowns and entries. Each entry
 contains portable route, source URL, device/user agent, viewport dimensions,
@@ -359,8 +359,8 @@ captured pose is hidden in both rasters instead (`source perpetual motion exclud
 Motion coverage counts finite named CSS animations that ran before measurement
 or are still held, including those paused at the first frame after the scroll
 probe. Replaying an animation on the same element does not increase coverage.
-Older frozen references and deferred handoffs need a fresh capture; older cached
-source measurements are ignored and measured again.
+Older frozen references and deferred handoffs remain valid because their source
+is measured again. Older cached source measurements are ignored.
 
 Image geometry and typography use resting authored styles: animation keyframes
 (including ancestor, infinite, and scroll-driven effects) are temporarily removed

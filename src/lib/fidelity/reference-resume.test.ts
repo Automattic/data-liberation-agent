@@ -2,7 +2,6 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { FIDELITY_REFERENCE_SCHEMA } from '../diagnostics/schemas.js';
 import { recordEntranceStartup } from '../entrance-startup.js';
 import { createReferenceCollector, priorFidelityReference, type FidelityReference } from './reference.js';
 
@@ -14,7 +13,7 @@ describe( 'resumed reference collection', () => {
 		writeFileSync( receipt, JSON.stringify( { routes: [ { url: sourceUrl, path: 'website/index.html' } ] } ) );
 		const cell = { sourceUrl, profile: 'desktop', viewport: 1440, state: 'baseline' };
 		const entry = { sourceUrl, viewport: 1440, viewportHeight: 900, device: 'desktop', profile: 'desktop', state: 'baseline', readiness: { ready: true, reasons: [] }, document: { path: 'reference/first/1440.html', sha256: 'abc' } };
-		writeFileSync( join( directory, 'fidelity-reference.json' ), JSON.stringify( { schema: FIDELITY_REFERENCE_SCHEMA, captureId: 'first', sourceUrl, scope: { cells: [ cell ] }, entries: [ entry ] } ) );
+		writeFileSync( join( directory, 'fidelity-reference.json' ), JSON.stringify( { schema: 'blocks-engine-capture/fidelity-reference/v1', captureId: 'first', sourceUrl, scope: { cells: [ cell ] }, entries: [ entry ] } ) );
 		const resumed = createReferenceCollector( directory, sourceUrl, [ sourceUrl ], { resume: priorFidelityReference( directory, sourceUrl ) } );
 		const manifest = JSON.parse( readFileSync( resumed.finalize( receipt ), 'utf8' ) ) as FidelityReference;
 		expect( manifest ).toMatchObject( { captureId: 'first', scope: { cells: [ cell ] }, entries: [ { ...entry } ] } );
@@ -31,7 +30,7 @@ describe( 'resumed reference collection', () => {
 			{ sourceUrl, viewport: 768, viewportHeight: 900, device: 'mobile', profile: 'mobile', state: 'baseline', readiness: { ready: false, reasons: [ 'reference observation exceeded its budget' ] } },
 		];
 		const cells = entries.map( ( { sourceUrl, profile, viewport, state } ) => ( { sourceUrl, profile, viewport, state } ) );
-		writeFileSync( join( directory, 'fidelity-reference.json' ), JSON.stringify( { schema: FIDELITY_REFERENCE_SCHEMA, captureId: 'first', sourceUrl, scope: { cells }, entries } ) );
+		writeFileSync( join( directory, 'fidelity-reference.json' ), JSON.stringify( { schema: 'blocks-engine-capture/fidelity-reference/v1', captureId: 'first', sourceUrl, scope: { cells }, entries } ) );
 		const resumed = createReferenceCollector( directory, sourceUrl, [ sourceUrl ], { resume: priorFidelityReference( directory, sourceUrl ) } );
 		expect( resumed.incompleteSavedProfile( sourceUrl, { id: 'mobile', width: 390, height: 844 }, htmlPath ) ).toBe( true );
 		expect( resumed.incompleteSavedProfile( sourceUrl, { id: 'desktop', width: 1440, height: 900 }, htmlPath ) ).toBe( false );
@@ -53,7 +52,7 @@ describe( 'resumed reference collection', () => {
 		const directory = mkdtempSync( join( tmpdir(), 'reference-resume-startup-' ) );
 		const sourceUrl = 'https://example.com/';
 		const entries = [ 390, 768 ].map( viewport => ( { sourceUrl, viewport, viewportHeight: 900, device: 'desktop', profile: 'desktop', state: 'baseline', readiness: { ready: true, reasons: [] }, document: { path: `reference/${ viewport }.html`, sha256: 'abc' } } ) );
-		writeFileSync( join( directory, 'fidelity-reference.json' ), JSON.stringify( { schema: FIDELITY_REFERENCE_SCHEMA, captureId: 'first', sourceUrl, scope: { cells: [] }, entries } ) );
+		writeFileSync( join( directory, 'fidelity-reference.json' ), JSON.stringify( { schema: 'blocks-engine-capture/fidelity-reference/v1', captureId: 'first', sourceUrl, scope: { cells: [] }, entries } ) );
 		const resumed = createReferenceCollector( directory, sourceUrl, [ sourceUrl ], { resume: priorFidelityReference( directory, sourceUrl ) } );
 		const html = join( directory, 'index.html' );
 		const save = ( widths: number[] ) => writeFileSync( html, `<p id="a" data-blocks-engine-capture-viewport-entrance='${ JSON.stringify( {
@@ -73,7 +72,7 @@ describe( 'resumed reference collection', () => {
 		const profile = { id: 'desktop', width: 1440, height: 900 };
 		const cell = { sourceUrl, profile: profile.id, viewport: profile.width, state: 'baseline' };
 		const entry = { ...cell, device: profile.id, viewportHeight: profile.height, readiness: { ready: true, reasons: [] }, document: { path: 'reference/desktop.html', sha256: 'abc' } };
-		writeFileSync( join( directory, 'fidelity-reference.json' ), JSON.stringify( { schema: FIDELITY_REFERENCE_SCHEMA, captureId: 'first', sourceUrl, scope: { cells: [ cell ] }, entries: [ entry ] } ) );
+		writeFileSync( join( directory, 'fidelity-reference.json' ), JSON.stringify( { schema: 'blocks-engine-capture/fidelity-reference/v1', captureId: 'first', sourceUrl, scope: { cells: [ cell ] }, entries: [ entry ] } ) );
 		const resumed = createReferenceCollector( directory, sourceUrl, [ sourceUrl ], { resume: priorFidelityReference( directory, sourceUrl ) } );
 		const html = join( directory, 'saved.html' );
 		writeFileSync( html, '<p id="loaf">Fresh bread</p>' );
@@ -96,7 +95,7 @@ describe( 'resumed reference collection', () => {
 		const sourceUrl = 'https://example.com/';
 		const cell = ( profile: string, viewport: number ) => ( { sourceUrl, profile, viewport, state: 'baseline' } );
 		const entry = ( profile: string, viewport: number, reasons: string[] ) => ( { ...cell( profile, viewport ), viewportHeight: 900, device: profile, readiness: { ready: reasons.length === 0, reasons } } );
-		writeFileSync( join( directory, 'fidelity-reference.json' ), JSON.stringify( { schema: FIDELITY_REFERENCE_SCHEMA, captureId: 'first', sourceUrl,
+		writeFileSync( join( directory, 'fidelity-reference.json' ), JSON.stringify( { schema: 'blocks-engine-capture/fidelity-reference/v1', captureId: 'first', sourceUrl,
 			scope: { cells: [ cell( 'desktop', 1440 ), cell( 'mobile', 390 ), cell( 'tablet', 768 ) ] },
 			entries: [ entry( 'desktop', 1440, [ `TimeoutError: route.fetch: Timeout 29997ms exceeded.\nCall log:\n  - GET ${ sourceUrl }` ] ), entry( 'mobile', 390, [] ), entry( 'tablet', 768, [ 'source fonts pending or failed' ] ) ] } ) );
 		const resumed = createReferenceCollector( directory, sourceUrl, [ sourceUrl ], { resume: priorFidelityReference( directory, sourceUrl ) } );

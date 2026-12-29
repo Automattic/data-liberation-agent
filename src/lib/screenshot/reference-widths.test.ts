@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { LiberationHooks } from '../../adapters/page-actions.js';
 import { capture as wixCapture } from '../../adapters/wix/capture.js';
 import { createReferenceCollector, priorFidelityReference, type FidelityReference, type ReferenceEntry } from '../fidelity/reference.js';
-import { FIDELITY_REFERENCE_SCHEMA } from '../diagnostics/schemas.js';
 import { cleanupPolicy } from '../source-cleanup.js';
 import { renditionWidths } from './capture-profiles.js';
 import type { CaptureRun } from './capture-run.js';
@@ -91,7 +90,7 @@ describe( 'reference widths per source document', () => {
 			return { sourceUrl: url, profile, device: profile, viewport, viewportHeight: 900, state: 'baseline', readiness: { ready: ! reasons.length, reasons } } satisfies ReferenceEntry;
 		} ) );
 		const cells = entries.map( ( { sourceUrl, profile, viewport, state } ) => ( { sourceUrl, profile, viewport, state } ) );
-		writeFileSync( join( outputDir, 'fidelity-reference.json' ), JSON.stringify( { schema: FIDELITY_REFERENCE_SCHEMA, captureId: 'first', sourceUrl: url, scope: { cells }, entries } ) );
+		writeFileSync( join( outputDir, 'fidelity-reference.json' ), JSON.stringify( { schema: 'blocks-engine-capture/fidelity-reference/v1', captureId: 'first', sourceUrl: url, scope: { cells }, entries } ) );
 
 		const { profiles, manifest, cells: kept } = await planRoute( outputDir, classic, { liberation: wixCapture, existing } );
 		expect( profiles.profiles.map( profile => [ profile.id, profiles.planFor( profile ).needsLoad ] ) ).toEqual( [ [ 'desktop', false ], [ 'mobile', false ], [ 'tablet', false ] ] );
