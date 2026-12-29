@@ -15,6 +15,14 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.62.14] - 2026-12-29
+
+### Fixed
+- load a view again when the source answered with its error page
+- record a disclosure trigger while its panel is open
+- keep one document when a reordered list also swaps an item
+- ignore cleaned-up elements when deriving members
+
 ## [0.62.13] - 2026-12-29
 
 ### Fixed
