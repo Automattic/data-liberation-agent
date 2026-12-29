@@ -149,6 +149,110 @@ trigger.addEventListener('click',function(event){var control=event.target.closes
 trigger.addEventListener('keydown',function(event){if(event.target!==trigger||trigger.matches('button')||event.key!=='Enter'&&event.key!==' ')return;event.preventDefault();if(!event.repeat)toggle();});
 });}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();`;
 
+/** A clipped panel is the only element its trigger controls within their nearest shared ancestor; ids repeat between copies. */
+const CLIPPED_DISCLOSURE_RUNTIME = `(function(){
+var marker='data-blocks-engine-capture-component-disclosure',groups=__GROUPS__,rested=new WeakMap();
+function panelOf(trigger){
+	var selector='#'+CSS.escape(trigger.getAttribute('aria-controls')||'none');
+	for(var root=trigger.parentElement;root;root=root.parentElement){var found=root.querySelectorAll(selector);if(found.length)return found.length===1?found[0]:null;}
+	return null;
+}
+function change(node,delta){
+	delta.remove.forEach(function(name){node.classList.remove(name);});
+	delta.add.forEach(function(name){node.classList.add(name);});
+	Object.keys(delta.set).forEach(function(name){node.setAttribute(name,delta.set[name]);});
+	delta.unset.forEach(function(name){node.removeAttribute(name);});
+}
+function restore(node,attributes){Object.keys(attributes).forEach(function(name){if(attributes[name]===null)node.removeAttribute(name);else node.setAttribute(name,attributes[name]);});}
+function resting(node,delta){var saved={};['class'].concat(Object.keys(delta.set),delta.unset).forEach(function(name){saved[name]=node.getAttribute(name);});return saved;}
+document.addEventListener('click',function(event){
+	var trigger=event.target instanceof Element&&event.target.closest('['+marker+'^="clipped-"]');
+	if(!trigger)return;
+	var saved=rested.get(trigger);
+	if(saved){
+		restore(trigger,saved.trigger);restore(saved.panel,saved.attributes);
+		if(saved.label!==undefined)trigger.innerHTML=saved.label;
+		rested.delete(trigger);
+		return;
+	}
+	var views=groups[trigger.getAttribute(marker).slice(8)],panel=panelOf(trigger);
+	if(!views||!panel)return;
+	var view=views.reduce(function(best,next){return Math.abs(innerWidth-next.width)<Math.abs(innerWidth-best.width)?next:best;});
+	saved={panel:panel,attributes:resting(panel,view.panel),trigger:resting(trigger,view.trigger)};
+	if(view.label!==undefined){saved.label=trigger.innerHTML;trigger.innerHTML=view.label;}
+	change(trigger,view.trigger);change(panel,view.panel);
+	rested.set(trigger,saved);
+});
+document.addEventListener('keydown',function(event){
+	if(event.defaultPrevented||(event.key!=='Enter'&&event.key!==' ')||!(event.target instanceof Element))return;
+	if(!event.target.matches('['+marker+'^="clipped-"][role="button"]:not(button,a[href],summary,input)'))return;
+	event.preventDefault();
+	event.target.click();
+});
+})();`;
+
+interface ObservedDelta { add: string[]; remove: string[]; set: Record<string, string>; unset: string[] }
+
+function observedDelta(closed: Element, open: Element): ObservedDelta {
+	const tokens = (node: Element) => (node.attribs.class ?? '').split(/\s+/).filter(Boolean);
+	const [before, after] = [tokens(closed), tokens(open)];
+	const portable = (name: string) => !/^(?:id|class|aria-controls|on.*|data-blocks-engine-.*|data-lib-.*)$/i.test(name);
+	return {
+		add: after.filter(name => !before.includes(name)),
+		remove: before.filter(name => !after.includes(name)),
+		set: Object.fromEntries(Object.entries(open.attribs).filter(([name, value]) => portable(name) && closed.attribs[name] !== value)),
+		unset: Object.keys(closed.attribs).filter(name => portable(name) && !(name in open.attribs)),
+	};
+}
+
+/**
+ * An assembled page can hold one copy of a control per device, some of them never
+ * operated, and a consumer rebuilds the tree around them. So a copy is recognized
+ * by the panel it controls and what that panel says, not by where it was captured.
+ */
+function wireClippedDisclosures($: cheerio.CheerioAPI, components: CapturedComponent[]): boolean {
+	const said = (root: cheerio.CheerioAPI, node: Element) => root(node).text().replace(/\s+/g, ' ').trim();
+	const groups = new Map<string, Array<{ width: number; trigger: ObservedDelta; panel: ObservedDelta; label?: string }>>();
+	for (const component of components) {
+		if (!component.clipped || component.status !== 'captured') continue;
+		const states = Object.fromEntries(component.states.map(state => {
+			const root = cheerio.load(safeStateHtml(state.html));
+			const trigger = root('[aria-controls]').get(0) as Element | undefined;
+			const panel = trigger && root('[id]').toArray().find(node => root(node).attr('id') === trigger.attribs['aria-controls']) as Element | undefined;
+			return [state.id, trigger && panel ? { root, trigger, panel, label: withoutCaptureAttributes(root(trigger).html() ?? '') } : undefined];
+		}));
+		const { closed, open } = states;
+		if (!closed || !open) continue;
+		const key = JSON.stringify([closed.panel.attribs.id, said(closed.root, closed.panel)]);
+		groups.set(key, [...groups.get(key) ?? [], {
+			width: component.viewport?.width ?? 0, trigger: observedDelta(closed.trigger, open.trigger), panel: observedDelta(closed.panel, open.panel),
+			...(closed.label !== open.label ? { label: open.label } : {}),
+		}]);
+	}
+	if (!groups.size) return false;
+	const keys = [...groups.keys()];
+	const used = new Set<number>();
+	const byId = new Map<string, Element[]>();
+	for (const node of $('[id]').toArray() as Element[]) byId.set(node.attribs.id!, [...byId.get(node.attribs.id!) ?? [], node]);
+	for (const trigger of $('[aria-controls]').toArray() as Element[]) {
+		const id = trigger.attribs['aria-controls']!;
+		let panel: Element | undefined;
+		for (const root of $(trigger).parents().toArray()) {
+			const found = (byId.get(id) ?? []).filter(node => $.contains(root, node));
+			if (found.length) { if (found.length === 1) panel = found[0]; break; }
+		}
+		if (!panel) continue;
+		const group = keys.indexOf(JSON.stringify([id.replace(/--data-blocks-engine-capture-[\w-]+$/, ''), said($, panel)]));
+		if (group < 0) continue;
+		$(trigger).attr('data-blocks-engine-capture-component-disclosure', `clipped-${group}`);
+		used.add(group);
+	}
+	if (!used.size) return false;
+	const config = JSON.stringify([...groups.values()]).replace(/</g, '\\u003c');
+	$('head').append(`<script data-blocks-engine-capture-component-disclosure-runtime>${CLIPPED_DISCLOSURE_RUNTIME.replace('__GROUPS__', () => config)}</script>`);
+	return true;
+}
+
 /** Materialize only classified states and collections with observed membership changes. */
 export function wireCapturedComponents(html: string, components: CapturedComponent[] = []): string {
 	const $ = cheerio.load(html);
@@ -198,7 +302,7 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 			cards = true;
 			continue;
 		}
-		if (component.kind === 'disclosure' && component.status === 'captured') {
+		if (component.kind === 'disclosure' && component.status === 'captured' && !component.clipped) {
 			// A proven control ships as authored, without `aria-controls`: a consumer
 			// reads the relation from the undisplayed trigger. The runtime binds both.
 			const control = component.control;
@@ -324,5 +428,6 @@ document.addEventListener('keydown',function(event){
 	}
 	if (wired) $('head').append(`<script data-blocks-engine-capture-component-runtime>(function(){function ready(){document.querySelectorAll('[data-blocks-engine-capture-tabs]').forEach(function(root){var tabs=Array.from(root.querySelectorAll('[role="tab"]'));tabs.forEach(function(tab){tab.addEventListener('click',function(event){var link=event.target.closest('a[href]');if(link&&link.getAttribute('href').charAt(0)!=='#')event.preventDefault();tabs.forEach(function(other){var selected=other===tab;other.setAttribute('aria-selected',String(selected));other.tabIndex=selected?0:-1;var panel=document.getElementById(other.getAttribute('aria-controls'));if(panel)panel.hidden=!selected;});});});});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();</script>`);
 	if (cards) $('head').append(`<script data-blocks-engine-capture-transform-toggle-runtime>${TRANSFORM_TOGGLE_RUNTIME}</script>`);
-	return wired || accordions || cards || collections || disclosures.length || carousels.length ? $.html() : html;
+	const clipped = wireClippedDisclosures($, components);
+	return clipped || wired || accordions || cards || collections || disclosures.length || carousels.length ? $.html() : html;
 }

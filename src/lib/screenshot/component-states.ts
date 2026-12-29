@@ -23,8 +23,10 @@ export interface CapturedComponent {
 	steppedFlow?: import('./stepped-flow-capture.js').SteppedFlowEvidence;
 	kind: 'collection' | 'tabs' | 'disclosure' | 'dialog' | 'listbox' | 'carousel' | 'menu' | 'filter' | 'choice-group' | 'stepped-flow' | 'unsupported';
 	initial: string;
-	/** Tabs whose panels declare no role: initial region, either re-rendered or hidden on activation. */
+	/** Initial region for unlabelled tabs, or the resolved panel of a controlled disclosure. */
 	panel?: string;
+	/** An in-place disclosure whose resting panel clips unchanged content. */
+	clipped?: true;
 	/** Each pane is its own element, and activation exchanges which one shows. */
 	existingPanels?: boolean;
 	/** `boxTree` belongs to a state with no `evidence`, such as an initially open dialog. */
@@ -50,7 +52,7 @@ export async function snapshotComponents(page: Page): Promise<ComponentBaseline>
 		const controls: ComponentBaseline['controls'] = [];
 		const roots: string[] = carousels.map(node => node.selector);
 		for (const root of Array.from(document.querySelectorAll('[role="tablist"],details,[aria-roledescription="carousel"],[aria-expanded][aria-controls]:not([role="tab"]),[aria-haspopup]')).slice(0, 64)) {
-			const target = document.getElementById(root.getAttribute('aria-controls') ?? '');
+			const target = window.__dlaPage.controlledPanel(root, root.getAttribute('aria-controls') ?? '');
 			if (carousels.some(node => document.querySelector(node.selector)?.contains(root))) continue;
 			const surface = target?.matches('[role="dialog"],[role="listbox"],[role="menu"],dialog') ? target : target?.querySelector('[role="dialog"],[role="listbox"],[role="menu"],dialog');
 			const role = surface?.getAttribute('role') ?? (surface?.tagName === 'DIALOG' ? 'dialog' : root.getAttribute('aria-haspopup'));
@@ -171,8 +173,11 @@ const controlledPanel = ({ selector, initial, state }: { selector: string; initi
 /** Record the open state and its transitions of a closed disclosure driven by `trigger`. `provenTrigger` is its open markup when already observed. */
 async function exploreDisclosure(page: Page, component: CapturedComponent, trigger: string, provenTrigger?: string): Promise<void> {
 	try {
-		const { evidence, restored, dismissal, openTrigger } = await captureControlledDisclosure(page, trigger);
+		const { evidence, restored, dismissal, openTrigger, closedHtml, panel, clipped } = await captureControlledDisclosure(page, trigger);
 		if (evidence?.dialog) {
+			if (closedHtml && !provenTrigger) component.states[0] = { id: 'closed', html: closedHtml };
+			if (panel) component.panel = panel;
+			if (clipped) component.clipped = true;
 			component.states.push({ id: 'open', html: (provenTrigger ?? openTrigger ?? '') + evidence.dialog.html, evidence });
 			component.transitions.push({ from: 'closed', to: 'open', trigger: { selector: trigger, action: 'click' } });
 			if (restored && dismissal) component.transitions.push({ from: 'open', to: 'closed', trigger: dismissal });

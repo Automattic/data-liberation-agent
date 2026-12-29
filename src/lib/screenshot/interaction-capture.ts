@@ -639,11 +639,6 @@ async function openTriggerMarkup( page: Page, selector: string, controls?: strin
 	}, { selector, controls } );
 }
 
-/**
- * Capture user-triggered dialogs after all baseline page artifacts are complete.
- * `skip` is a selector for controls another probe already owns; they are
- * never clicked, so the trigger budget goes to the rest.
- */
 /** Explore an authored aria-controls disclosure using the popup evidence contract. */
 export async function captureControlledDisclosure( page: Page, selector: string ): Promise< {
 	evidence?: CapturedDialogInteraction;
@@ -651,10 +646,12 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 	dismissal?: { selector: string; action: 'click' | 'keyboard' };
 	/** The trigger's markup while the panel was open; present with `evidence`. */
 	openTrigger?: string;
+	closedHtml?: string;
+	panel?: string;
+	clipped?: true;
 } > {
 	await ensurePageHelpers(page);
 	await rememberBaselinePanels( page );
-	await markVisibleBeforeActivation( page );
 	await rememberDropdownAncestors( page, selector );
 	const closedRoots = await rootClasses( page );
 	const trigger = await page.locator( selector ).evaluate( element => ( {
@@ -666,18 +663,42 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 		dataBindings: Object.fromEntries( Array.from( element.attributes ).filter( attr => attr.name.startsWith( 'data-' ) && !attr.name.startsWith( 'data-lib-' ) ).map( attr => [ attr.name, attr.value ] ) ),
 	} ) );
 	trigger.selector = selector;
-	const baselinePanel = await page.locator( selector ).evaluate( element => {
-		const id = element.getAttribute( 'aria-controls' );
-		return id ? '#' + window.__dlaPage.cssEscape( id ) : undefined;
+	const baseline = await page.locator( selector ).evaluate( element => {
+		const panel = window.__dlaPage.controlledPanel( element, element.getAttribute( 'aria-controls' ) ?? '' );
+		if ( ! panel ) return null;
+		const path = window.__dlaPage.selectorPath( panel, { stop: document.body, prefix: 'body > ', id: 'unique-target' } );
+		return { selector: path, repeatedId: ! path.startsWith( '#' ), html: ( element.outerHTML + panel.outerHTML )
+			.replace( / data-lib-(?:visible-before|offscreen-pos|interaction-dialog)="[^"]*"/g, '' ).slice( 0, 512 * 1024 ) };
 	} );
-	await activateTrigger( page, selector, async () => {
-		if ( baselinePanel ) await panelFootprintRestored( page, baselinePanel, true );
-	} );
+	const baselinePanel = baseline?.selector;
+	const resting: { panel?: Awaited< ReturnType< typeof readDisclosurePanel > > } = {};
+	const remember = async () => {
+		await markVisibleBeforeActivation( page );
+		if ( baselinePanel ) {
+			await panelFootprintRestored( page, baselinePanel, true );
+			resting.panel = await readDisclosurePanel( page, baselinePanel );
+		}
+	};
+	await activateTrigger( page, selector, remember );
 	await page.waitForTimeout( 150 );
-	const revealed = await firstNewVisibleDialog( page, [], selector, true );
+	const before = resting.panel;
+	const clipped = before?.visible && before.clipped ? before : undefined;
+	const revealed = clipped && baselinePanel ? { selector: baselinePanel, role: undefined } : await firstNewVisibleDialog( page, [], selector, true );
 	if ( ! revealed ) return { restored: false };
 	await waitForDialogContentStable( page, revealed.selector );
-	const snapshot = await snapshotDialog( page, revealed.selector );
+	const closedClipping = async () => {
+		const current = await readDisclosurePanel( page, revealed.selector );
+		return Boolean( clipped && current?.visible && current.clipped && current.height === clipped.height &&
+			current.pose === clipped.pose && current.content === clipped.content && await page.locator( selector ).getAttribute( 'aria-expanded' ) === 'false' );
+	};
+	if ( clipped ) {
+		const opened = await readDisclosurePanel( page, revealed.selector );
+		if ( ! opened?.visible || opened.height <= clipped.height || opened.content !== clipped.content || opened.pose === clipped.pose || await page.locator( selector ).getAttribute( 'aria-expanded' ) !== 'true' ) {
+			if ( ! await closedClipping() ) await closeCapturedDialog( page, revealed.selector, selector, closedClipping );
+			return { restored: false };
+		}
+	}
+	const snapshot = await snapshotDialog( page, revealed.selector, undefined, Boolean( clipped ) );
 	if ( ! snapshot ) return { restored: false };
 	const openMarkup = await openTriggerMarkup( page, selector, trigger.ariaControls );
 	const panelSelector = await page.locator( revealed.selector ).evaluate( element =>
@@ -697,8 +718,8 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 	} );
 	// A panel that opened below the fold changes nothing inside the viewport, so
 	// that footprint would call it closed at once. Watch its rendered boxes then.
-	const offscreen = Boolean( baselinePanel ) && await panelFootprintRestored( page, baselinePanel! );
-	const closed = () => baselinePanel
+	const offscreen = ! clipped && baselinePanel !== undefined && await panelFootprintRestored( page, baselinePanel );
+	const closed = clipped ? closedClipping : () => baselinePanel
 		? panelFootprintRestored( page, baselinePanel, false, offscreen )
 		: panelIntersectsViewport( page, revealed.selector ).then( visible => ! visible );
 	const dismissal = await closeCapturedDialog( page, revealed.selector, selector, closed );
@@ -708,15 +729,31 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 	// A page can take the trigger away while its panel is open; it is back by now.
 	const openTrigger = openMarkup ?? await openTriggerMarkup( page, selector );
 	if ( openTrigger === undefined ) return { restored: false };
-	return { restored, dismissal, openTrigger, evidence: {
+	const panel = snapshot.id === trigger.ariaControls ? baselinePanel : undefined;
+	return { restored, dismissal, openTrigger, ...( panel && baseline && ( clipped || baseline.repeatedId ) ? { panel, closedHtml: baseline.html } : {} ), ...( clipped ? { clipped: true as const } : {} ), evidence: {
 		status: 'captured', kind: 'disclosure', trigger,
 		dialog: {
 			...snapshot, ...( revealed.role ? { role: revealed.role } : {} ),
-			selector: panelSelector ?? revealed.selector, presentation,
+			selector: panel ?? panelSelector ?? revealed.selector, presentation,
 			html: bounded.html, htmlBytes: bounded.bytes, htmlTruncated: bounded.truncated,
 			ancestorState, ...( rootsRestored ? { rootClassState } : {} ), ...( css ? { css } : {} ), ...( baselineRules.length ? { baselineRules } : {} ),
 		},
 	} };
+}
+
+async function readDisclosurePanel( page: Page, selector: string ) {
+	return page.evaluate( selector => {
+		const panel = document.querySelector( selector );
+		if ( ! panel ) return null;
+		const style = getComputedStyle( panel );
+		return {
+			visible: window.__dlaPage.visible( panel, { opacity: 'ancestors' } ),
+			clipped: /^(hidden|clip|auto|scroll)$/.test( style.overflowY ) && panel.scrollHeight > panel.clientHeight + 1,
+			height: panel.getBoundingClientRect().height,
+			pose: JSON.stringify( [ panel.getAttribute( 'class' ), panel.getAttribute( 'style' ) ] ),
+			content: panel.innerHTML.replace( / data-lib-(?:visible-before|offscreen-pos)="[^"]*"/g, '' ),
+		};
+	}, selector );
 }
 
 // Keep node identities in the probe realm. Only a file click nested in this
@@ -1950,6 +1987,7 @@ async function firstNewVisibleDialog(
 	const probe = await page.evaluateHandle( createDialogSurfaceProbe, {
 		runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE,
 		triggerSelector,
+		controlledDisclosure,
 		surfaceSelector: POPUP_SURFACE_SELECTOR,
 		semanticSelector: SEMANTIC_POPUP_SELECTOR,
 	} );
@@ -2192,12 +2230,13 @@ async function observeDropdownAnchor( page: Page, selector: string, triggerSelec
 async function snapshotDialog(
 	page: Page,
 	selector: string,
-	triggerSelector?: string
+	triggerSelector?: string,
+	inPlace = false
 ): Promise< DialogDescriptor | undefined > {
 	const snapshot = await page
 		.locator( selector )
 		.first()
-		.evaluate( ( dialog, { capturedSelector, triggerSelector, attribute, properties, observerSource, maxNodes } ) => {
+		.evaluate( ( dialog, { capturedSelector, triggerSelector, attribute, properties, observerSource, maxNodes, inPlace } ) => {
 			const clone = dialog.cloneNode( true ) as HTMLElement;
 			// A fresh clone pairs with its source by position until nodes are removed below.
 			const sources = [ dialog, ...Array.from( dialog.querySelectorAll( '*' ) ) ];
@@ -2228,16 +2267,16 @@ async function snapshotDialog(
 			}
 			// The portable disclosure's block fallback must not collapse flex/grid
 			// layouts whose descendants rely on the opened root's layout mode.
-			clone.style.setProperty( 'display', getComputedStyle( dialog ).display, 'important' );
+			if ( ! inPlace ) clone.style.setProperty( 'display', getComputedStyle( dialog ).display, 'important' );
 			// A runtime-owned ancestor can gate the root's visibility in CSS.
 			// Preserve the observed opened root, just as we preserve its display;
 			// portable hidden/resting state still owns closing the captured panel.
-			clone.style.setProperty( 'visibility', getComputedStyle( dialog ).visibility, 'important' );
+			if ( ! inPlace ) clone.style.setProperty( 'visibility', getComputedStyle( dialog ).visibility, 'important' );
 			// The copy sits beside its trigger, outside the wrappers it opened in.
 			// Keep the values its styles read from custom properties they declare.
 			const wrapper = dialog.parentElement;
 			const destination = ( triggerSelector && document.querySelector( triggerSelector )?.parentElement ) || document.body;
-			if ( wrapper && ! wrapper.contains( destination ) ) {
+			if ( ! inPlace && wrapper && ! wrapper.contains( destination ) ) {
 				const read = new Set< string >();
 				const readFrom = ( css: string ) => { for ( const [ , name ] of css.matchAll( /var\(\s*(--[\w-]+)/g ) ) read.add( name! ); };
 				const readRules = ( rules: CSSRuleList ): void => {
@@ -2314,7 +2353,7 @@ async function snapshotDialog(
 					: {} ),
 				html,
 			};
-		}, { capturedSelector: selector, triggerSelector, attribute: NODE_ID_ATTRIBUTE, properties: BOX_TREE_STYLES, observerSource: observeBoxTree.toString(), maxNodes: MAX_PANEL_BOX_NODES }, { timeout: DIALOG_WAIT_MS } )
+		}, { capturedSelector: selector, triggerSelector, attribute: NODE_ID_ATTRIBUTE, properties: BOX_TREE_STYLES, observerSource: observeBoxTree.toString(), maxNodes: MAX_PANEL_BOX_NODES, inPlace }, { timeout: DIALOG_WAIT_MS } )
 		.catch( orElse( undefined ) );
 	if ( ! snapshot ) return undefined;
 	const { boxes, ...dialog } = snapshot;
