@@ -82,6 +82,11 @@ function shape( element: Element ): string {
 	return [ element.tagName, element.attribs.class, element.attribs.role, element.attribs[ 'data-hook' ] ].join( '|' );
 }
 
+/** An element's text and nested tags: what attribute changes alone cannot turn into another state. */
+function wording( $: cheerio.CheerioAPI, root: Element ): string {
+	return JSON.stringify( [ $( root ).text(), elementPaths( root ).map( ( [ path, element ] ) => [ path, element.tagName ] ) ] );
+}
+
 /**
  * One observed component state replayed on the member's own markup. The
  * state is serialized source elements (the trigger, then the panel it
@@ -101,7 +106,11 @@ function replayState( html: string, rep: cheerio.CheerioAPI, repRoot: Element, m
 		if ( ! source || ! target ) return undefined;
 		const clone = cheerio.load( member.html( target ), null, false );
 		const cloneRoot = elementChildren( clone.root()[ 0 ]! )[ 0 ]!;
-		for ( const [ path, before ] of elementPaths( source ) ) {
+		// An open trigger can carry another label or icon. A member with the same
+		// resting content shows that one; any other keeps its own.
+		const relabelled = index === 0 && wording( rep, source ) !== wording( state, observed );
+		if ( relabelled && withoutCaptureAttributes( rep( source ).html() ?? '' ) === withoutCaptureAttributes( member( target ).html() ?? '' ) ) clone( cloneRoot ).html( state( observed ).html() ?? '' );
+		for ( const [ path, before ] of relabelled ? [ [ [], source ] as [ number[], Element ] ] : elementPaths( source ) ) {
 			const after = atPath( observed, path );
 			if ( ! after || after.tagName !== before.tagName ) return undefined;
 			const from = pageAttributes( before );

@@ -83,6 +83,57 @@ it('explores responsive disclosures where they render and restores the capture v
 	}
 });
 
+// One browser pass, approximately three seconds.
+it('records a disclosure trigger as it is while its panel is open, and replays it', async ({ newPage }) => {
+	const page = await newPage({ viewport: { width: 1440, height: 900 } });
+	await page.setContent(`<style>#samples > :nth-child(n+3) { display:none } #samples.every > * { display:block }</style>
+		<main><div id="samples"><p>One</p><p>Two</p><p>Three</p><p>Four</p></div>
+		<button id="relabelled" aria-expanded="false" aria-controls="samples">See every sample</button>
+		<button id="plain" aria-expanded="false" aria-controls="notes">Notes</button><div id="notes" hidden>Notes text</div>
+		<button id="rerendered" aria-expanded="false" aria-controls="extras">Show extras</button><div id="extras" hidden>Extras text</div></main>
+		<script>
+			const press = (button, apply) => button.addEventListener('click', () => {
+				const open = button.getAttribute('aria-expanded') !== 'true';
+				button.setAttribute('aria-expanded', String(open));
+				apply(open);
+			});
+			const relabelled = document.getElementById('relabelled');
+			press(relabelled, open => {
+				document.getElementById('samples').classList.toggle('every', open);
+				relabelled.toggleAttribute('data-pressed', open);
+				relabelled.innerHTML = open ? 'See <b>fewer</b> samples' : 'See every sample';
+			});
+			press(document.getElementById('plain'), open => { document.getElementById('notes').hidden = !open; });
+			// Each press puts a new element in this trigger's place.
+			const rerender = button => press(button, open => {
+				document.getElementById('extras').hidden = !open;
+				const next = button.cloneNode();
+				next.textContent = open ? 'Hide extras' : 'Show extras';
+				button.replaceWith(next);
+				rerender(next);
+			});
+			rerender(document.getElementById('rerendered'));
+		</script>`);
+	const baseline = await snapshotComponents(page);
+	const components = await withReadOnlyProbes(page, () => exploreComponents(page, baseline));
+	const trigger = (selector: string, id: string) => components.find(node => node.selector === selector)!.states.find(state => state.id === id)!.html.split('</button>')[0]!.replace(/ data-lib-[\w-]+="[^"]*"/g, '');
+	expect(components.map(node => node.status)).toEqual(['captured', 'captured', 'captured']);
+	expect(trigger('#relabelled', 'closed')).toBe('<button id="relabelled" aria-expanded="false" aria-controls="samples">See every sample');
+	expect(trigger('#relabelled', 'open')).toBe('<button id="relabelled" aria-expanded="true" aria-controls="samples" data-pressed="">See <b>fewer</b> samples');
+	expect(trigger('#plain', 'open')).toBe('<button id="plain" aria-expanded="true" aria-controls="notes">Notes');
+	expect(trigger('#rerendered', 'open')).toBe('<button id="rerendered" aria-expanded="true" aria-controls="extras">Hide extras');
+
+	await page.locator('script').evaluateAll(scripts => scripts.forEach(script => script.remove()));
+	await page.setContent(wireCapturedComponents(await page.content(), components));
+	const relabelled = page.locator('#relabelled');
+	const shown = async () => [await relabelled.textContent(), await relabelled.getAttribute('data-pressed'), await page.locator('#samples p:visible').count()];
+	const seen = [await shown()];
+	for (let press = 0; press < 3; press++) { await relabelled.click(); seen.push(await shown()); }
+	const closed = ['See every sample', null, 2];
+	const open = ['See fewer samples', '', 4];
+	expect(seen).toEqual([closed, open, closed, open]);
+});
+
 it('does not wait for missing baseline controls before exploring the next component', async ({ newPage }) => {
 	const page = await newPage({ viewport: { width: 1440, height: 900 } });
 	page.setDefaultTimeout(5_000);

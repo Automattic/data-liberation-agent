@@ -142,7 +142,8 @@ of it is additive and optional; the report schema stays v3.
   carry no author-rule matches.
 - **What it describes.** The state's `evidence.dialog.html`, or the state's own `html`
   when it has no `evidence.dialog` (a panel open on load). A disclosure's state `html`
-  is its trigger followed by the same stamped panel markup.
+  is its trigger followed by the same stamped panel markup. The trigger is recorded while
+  the panel is open, so its label, icon and attributes can differ between states.
 - **Binding.** `source_hash` is the SHA-256 of that exact markup string as parsed from
   the report, `data-blocks-engine-node-id` attributes included; `scriptless_source_hash`
   is the page sidecars' scriptless digest of it. Ignore the entry when neither matches.

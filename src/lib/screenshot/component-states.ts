@@ -168,12 +168,12 @@ const controlledPanel = ({ selector, initial, state }: { selector: string; initi
 	return { html: clone.outerHTML.slice(0, 512 * 1024), panel: window.__dlaPage.selectorPath(first, { stop: document.body, prefix: 'body > ', id: 'unique-target' }) };
 };
 
-/** Record the open state and its transitions of a closed disclosure driven by `trigger`. */
-async function exploreDisclosure(page: Page, component: CapturedComponent, trigger: string, openTrigger: () => Promise<string>): Promise<void> {
+/** Record the open state and its transitions of a closed disclosure driven by `trigger`. `provenTrigger` is its open markup when already observed. */
+async function exploreDisclosure(page: Page, component: CapturedComponent, trigger: string, provenTrigger?: string): Promise<void> {
 	try {
-		const { evidence, restored, dismissal } = await captureControlledDisclosure(page, trigger);
+		const { evidence, restored, dismissal, openTrigger } = await captureControlledDisclosure(page, trigger);
 		if (evidence?.dialog) {
-			component.states.push({ id: 'open', html: await openTrigger() + evidence.dialog.html, evidence });
+			component.states.push({ id: 'open', html: (provenTrigger ?? openTrigger ?? '') + evidence.dialog.html, evidence });
 			component.transitions.push({ from: 'closed', to: 'open', trigger: { selector: trigger, action: 'click' } });
 			if (restored && dismissal) component.transitions.push({ from: 'open', to: 'closed', trigger: dismissal });
 		}
@@ -201,7 +201,7 @@ async function exploreDisclosureControl(page: Page, component: CapturedComponent
 			return state.innerHTML;
 		}, { html: component.states[0].html, closed });
 		await relate(control.panel);
-		await exploreDisclosure(page, component, control.selector, async () => open);
+		await exploreDisclosure(page, component, control.selector, open);
 	} catch { component.status = 'partial'; component.reason = 'disclosure exploration failed'; }
 	finally { await relate(null).catch(orElse( undefined )); }
 }
@@ -297,11 +297,7 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 			return;
 		}
 		if (component.kind === 'disclosure' && component.initial === 'closed' && await page.locator(component.selector).getAttribute('aria-controls')) {
-			await exploreDisclosure(page, component, component.selector, () => page.locator(component.selector).evaluate(root => {
-				const clone = root.cloneNode(true) as Element;
-				clone.setAttribute('aria-expanded', 'true');
-				return clone.outerHTML;
-			}));
+			await exploreDisclosure(page, component, component.selector);
 			return;
 		}
 		// Legacy caches without slideshow observations retain bounded exploration.

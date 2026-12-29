@@ -2,6 +2,7 @@ import * as cheerio from 'cheerio';
 import type { Element } from 'domhandler';
 import type { CapturedComponent } from './screenshot/component-states.js';
 import { resolveDisclosureControl } from './screenshot/disclosure-control.js';
+import { withoutCaptureAttributes } from './interaction-projection.js';
 import { applyWidthClasses } from './screenshot/initial-document.js';
 
 function safeStateHtml(html: string): string {
@@ -157,7 +158,7 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 	const tabPanels = new Set<string>();
 	let collections = false;
 	const carousels: Array<{ selector: string; initial: string; states: Record<string, string>; transitions: CapturedComponent['transitions'] }> = [];
-	const disclosures: Array<{ trigger: string; panel: string; initial: string; states: Record<string, { trigger: string; panel: string }>; transitions: CapturedComponent['transitions'] }> = [];
+	const disclosures: Array<{ trigger: string; panel: string; initial: string; relabels?: true; states: Record<string, { trigger: string; panel: string }>; transitions: CapturedComponent['transitions'] }> = [];
 	for (const component of components) {
 		if (component.kind === 'collection' && component.collection) {
 			const observedControls = observedCollectionControls(component, component.collection);
@@ -205,17 +206,20 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 			const panelId = control ? control.panel : trigger.attr('aria-controls');
 			if (!trigger.length || !panelId || trigger.is('details')) continue;
 			const states: Record<string, { trigger: string; panel: string }> = {};
+			const labels: Record<string, string> = {};
 			for (const state of component.states) {
 				const parsed = cheerio.load(safeStateHtml(state.html));
 				const panel = parsed('[id]').filter((_i, node) => parsed(node).attr('id') === panelId).first();
 				const control = parsed('[aria-controls]').filter((_i, node) => parsed(node).attr('aria-controls') === panelId).first();
-				if (panel.length && control.length) states[state.id] = { trigger: control.toString(), panel: panel.toString() };
+				if (!panel.length || !control.length) continue;
+				states[state.id] = { trigger: control.toString(), panel: panel.toString() };
+				labels[state.id] = withoutCaptureAttributes(control.html() ?? '');
 			}
 			if (states.open && states.closed) {
 				trigger.attr('data-blocks-engine-capture-component-disclosure', String(disclosures.length));
 				// The marked trigger toggles by itself; its address in the captured
 				// document could match an unrelated element of the assembled one.
-				disclosures.push({ trigger: component.selector, panel: panelId, initial: component.initial, states, transitions: control ? component.transitions.filter(edge => edge.trigger.selector !== control.selector) : component.transitions });
+				disclosures.push({ trigger: component.selector, panel: panelId, initial: component.initial, ...(labels.open !== labels.closed ? { relabels: true as const } : {}), states, transitions: control ? component.transitions.filter(edge => edge.trigger.selector !== control.selector) : component.transitions });
 			}
 		}
 
@@ -289,9 +293,17 @@ document.addEventListener('click',function(event){
 		var holder=document.createElement('div');
 		holder.innerHTML=state.trigger;
 		var observed=holder.firstElementChild;
+		var left=config.states[next==='open'?'closed':'open'];
+		holder=document.createElement('div');
+		holder.innerHTML=left?left.trigger:'';
+		// What only the state being left sets on the trigger goes with it.
+		Array.from(holder.firstElementChild?holder.firstElementChild.attributes:[]).forEach(function(attr){
+			if(!observed.hasAttribute(attr.name)&&!/^data-blocks-engine-/.test(attr.name))trigger.removeAttribute(attr.name);
+		});
 		Array.from(observed.attributes).forEach(function(attr){
 			if(attr.name!=='id'&&!/^on/i.test(attr.name))trigger.setAttribute(attr.name,attr.value);
 		});
+		if(config.relabels)trigger.innerHTML=observed.innerHTML;
 		var panel=document.getElementById(config.panel);
 		if(panel)panel.outerHTML=state.panel;else trigger.insertAdjacentHTML('afterend',state.panel);
 		config.current=next;
