@@ -434,6 +434,14 @@ describe( 'normalizeImageKey', () => {
 		expect( normalizeImageKey( 'https://a.example.com/img/HERO-scaled.jpg' ) ).toBe( 'hero' );
 	} );
 
+	it( 'pairs a sized rendition with the original the copy saved', () => {
+		// Without a picture hash the name is the only identity left.
+		const source = [ 'plum-tart=w1400', 'fig-cake=w1400' ].map( ( name, index ) => img( normalizeImageKey( `https://images.example.com/${ name }` ), 15, 100 + index * 300, 360, 152 ) );
+		const copy = [ 'plum-tart-s0.webp', 'fig-cake-s0.webp' ].map( ( name, index ) => img( normalizeImageKey( `/media/${ name }` ), 15, 100 + index * 300, 360, 152 ) );
+		expect( scoreViewport( at( 390, { images: source } ), at( 390, { images: copy } ) ).failures ).toEqual( [] );
+		expect( normalizeImageKey( '/media/galaxy-s9.jpg' ) ).toBe( 'galaxy-s9' );
+	} );
+
 	it( 'survives a re-encoded, tilde-folded Wix media id', () => {
 		// Measured on a live liberation: the source serves `~mv2.png` from
 		// wixstatic and the copy serves `-mv2-2.avif` from its own media

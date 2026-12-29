@@ -15,6 +15,30 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.62.23] - 2026-12-29
+
+### Fixed
+- give a page's popups the rest of the probe window
+- do not sweep again for a lazy image that is still downloading
+
+## [0.62.22] - 2026-12-29
+
+### Fixed
+- match a sized image to the original the copy saved
+
+## [0.62.21] - 2026-12-29
+
+### Fixed
+- accept a source fault capture met on another device of the same route
+- draw an image that is dead on the source as broken, not as blank space
+- expect a CSS background only where its file loads
+- install the same browser with every copy of one client version
+
+## [0.62.20] - 2026-12-29
+
+### Fixed
+- keep box-tree evidence for a dialog several buttons open
+
 ## [0.62.19] - 2026-12-29
 
 ### Fixed

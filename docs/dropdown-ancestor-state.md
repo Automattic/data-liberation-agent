@@ -82,6 +82,14 @@ runtime applies these deltas on open and reverses them on close, preserving
 unrelated classes. Downstream consumers may implement this same contract or
 retain the captured runtime; no source-specific icon logic is needed.
 
+`ancestorState.triggerLabel` is `{ closed, opened }`: the trigger's whole text,
+with whitespace collapsed, at rest and while its panel is open. A menu button
+that swaps `☰` for `×` changes no class, so only this records it. It is present
+when both texts are non-empty, at most 512 bytes and different, and closing
+restored the first one. Export writes it to
+`data-blocks-engine-capture-dialog-trigger-label` on a trigger that still shows
+the closed text. Consumers replay it; the captured runtime does not.
+
 The screenshot pipeline restores its canonical top-scroll state before
 interaction probes. A preceding scrolled screenshot therefore cannot hide the
 top-state transition that the portable baseline must replay.

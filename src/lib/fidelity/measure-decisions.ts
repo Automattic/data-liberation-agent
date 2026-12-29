@@ -46,6 +46,8 @@ export interface VectorFact extends ImageBox {
 /** One element whose computed background-image is not `none`. */
 export interface BackgroundFact extends ImageBox {
 	backgroundImage: string;
+	/** No url() layer could be loaded, so the box shows no picture. */
+	failed?: boolean;
 	hidden: boolean;
 }
 
@@ -328,11 +330,11 @@ function roundedImageBox( { x, y, width, height, transparent }: ImageBox ): Imag
 
 /**
  * Layout boxes of elements with a CSS url() background. Gradients alone are
- * decoration, not image candidates.
+ * decoration, not image candidates, and a file that cannot be loaded paints none.
  */
 export function paintedBackgrounds( backgrounds: BackgroundFact[] ): ImageBox[] {
 	return backgrounds
-		.filter( fact => fact.width > MIN_IMAGE_SIDE && fact.height > MIN_IMAGE_SIDE && ! fact.hidden && /url\(\s*["']?[^\s"')]/i.test( fact.backgroundImage ) )
+		.filter( fact => fact.width > MIN_IMAGE_SIDE && fact.height > MIN_IMAGE_SIDE && ! fact.hidden && ! fact.failed && /url\(\s*["']?[^\s"')]/i.test( fact.backgroundImage ) )
 		.map( roundedImageBox );
 }
 

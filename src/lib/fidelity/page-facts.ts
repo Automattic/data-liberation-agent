@@ -48,6 +48,19 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		}
 		return values;
 	};
+	// CSS never says whether a background file loaded, so ask the image loader.
+	// One that gives no answer in time is not known to have failed.
+	const backgroundUrls = ( value: string ) => [ ...value.matchAll( /url\("((?:[^"\\]|\\.)*)"\)/g ) ].map( match => match[ 1 ].replace( /\\(.)/g, '$1' ) );
+	const failedBackgrounds = new Set< string >();
+	await Promise.race( [
+		new Promise( resolve => setTimeout( resolve, 3_000 ) ),
+		Promise.all( [ ...new Set( [ ...document.querySelectorAll( '*' ) ].flatMap( element => backgroundUrls( getComputedStyle( element ).backgroundImage ) ) ) ].map( url => new Promise< void >( resolve => {
+			const probe = new Image();
+			probe.onload = () => resolve();
+			probe.onerror = () => { failedBackgrounds.add( url ); resolve(); };
+			probe.src = url;
+		} ) ) ),
+	] );
 	const semanticRole = ( image: HTMLImageElement ): string => {
 		const parts: string[] = [];
 		for ( let element: Element | null = image; element; element = element.parentElement ) {
@@ -426,7 +439,9 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 			for ( const element of document.querySelectorAll( '*' ) ) {
 				const style = getComputedStyle( element );
 				if ( style.backgroundImage === 'none' ) continue;
+				const urls = backgroundUrls( style.backgroundImage );
 				backgrounds.push( { ...box( element.getBoundingClientRect() ), backgroundImage: style.backgroundImage,
+					failed: urls.length > 0 && urls.every( url => failedBackgrounds.has( url ) ),
 					transparent: transparent( element ),
 					hidden: style.visibility === 'hidden' || ! horizontallyVisible( element ) } );
 			}
