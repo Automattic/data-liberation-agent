@@ -9,6 +9,7 @@ import { selectRoutes } from '../capture/route-plan.js';
 import { deriveTemplateRoutes } from '../capture/template-derivation.js';
 import { deriveTemplateClusterMembers } from './derivation.js';
 import { exportWebsiteCapture } from '../capture-export.js';
+import { deferredMediaReferences } from '../media-queue.js';
 import * as fetching from '../media-fetch/safe-fetch.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
 import { normalizedUrl } from '../url/route-key.js';
@@ -93,6 +94,39 @@ describe( 'failed template cluster HTTP fallback', () => {
 			rmSync( outputDir, { recursive: true, force: true } );
 		}
 	}, 30_000 );
+
+	it( 'queues the member\'s own file named in a script-owned attribute', async () => {
+		const parent = join( process.cwd(), '.tmp-test' );
+		mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'cluster-references-' ) );
+		mkdirSync( join( outputDir, 'screenshots' ) );
+		const urls = [ 'one', 'two', 'three' ].map( slug => `https://fixture.example/${ slug }` );
+		const page = ( url: string ) => `<html><head><title>Photo</title></head><body><main id="photo"><a data-full="img${ new URL( url ).pathname }-large.jpg"><img src="img${ new URL( url ).pathname }.jpg"></a></main></body></html>`;
+		const entries = Object.fromEntries( urls.slice( 0, 2 ).map( ( url, i ) => {
+			writeFileSync( join( outputDir, `screenshots/${ i }.html` ), page( url ) );
+			return [ url, { slug: `photo-${ i }`, html: `screenshots/${ i }.html`, capturedAt: new Date().toISOString() } ];
+		} ) );
+		writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+		const fetch = vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async url => ( {
+			body: Buffer.from( page( String( url ) ) ), status: 200, finalUrl: String( url ), headers: new Headers( { 'content-type': 'text/html' } ),
+		} ) );
+		try {
+			const result = await deriveTemplateClusterMembers( {
+				sourceUrl: urls[ 0 ]!, outputDir, frontierUrls: [], governors: new SourceRequestGovernors(),
+				report: {
+					schema: TEMPLATE_GROUPS_SCHEMA, sourceUrl: urls[ 0 ]!, fingerprint: { version: 1, maxSkeletonDepth: 8 },
+					limits: { ...TEMPLATE_GROUPING_LIMITS }, throttle: { events: 0 }, unfingerprinted: [],
+					coverage: { routes: 3, fingerprinted: 3, unfingerprinted: 0, groups: 1, singletons: 0 },
+					groups: [ { id: 't1', ...templateFingerprint( page( urls[ 0 ]! ), urls[ 0 ]! ), representative: urls[ 0 ]!, size: 3, members: urls } ],
+				},
+			} );
+			expect( result.summary.derivedUrls ).toEqual( [ urls[ 2 ] ] );
+			expect( [ ...deferredMediaReferences( outputDir ).keys() ].sort() ).toEqual( [ 'https://fixture.example/img/three-large.jpg', 'https://fixture.example/img/three.jpg' ] );
+		} finally {
+			fetch.mockRestore();
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	} );
 
 	it.each( [ 'gate', 'comparison', 'missing', 'representative' ] )( 'acquires every uncaptured member after %s verification failure', async failure => {
 		const parent = join( process.cwd(), '.tmp-test' );
