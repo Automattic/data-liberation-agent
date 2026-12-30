@@ -58,7 +58,7 @@ import { readRestingChrome, type ChromeLandmark, type SharedChromeProbe } from '
 import { externalScriptSources, inlineRuntimeHash, MIDDLE_PROFILE_ID } from './device-mode.js';
 import type { GeometryCapture } from './layout-geometry-proof.js';
 import { captureLayoutGeometry } from './layout-geometry-capture.js';
-import { stampScriptedLinkCandidates } from './scripted-links.js';
+import { markInertFooterButtons, stampScriptedLinkCandidates } from './scripted-links.js';
 import {
 	type ScreenshotOpts,
 	type Viewport
@@ -462,6 +462,7 @@ export function baselineSteps(
 				// Scripted links are numbered in the serialized document; their destinations
 				// are observed after the baseline, with the other interaction probes.
 				state.scriptedLinkSignatures = plan.captureHtml || plan.captureMobileHtml ? await stampScriptedLinkCandidates( page, evaluateTimeoutMs ) : [];
+				if ( args.sharedChrome?.inertFooterButtons ) await markInertFooterButtons( page, args.sharedChrome.inertFooterButtons, evaluateTimeoutMs ).catch( orElse( undefined ) );
 				await markInitialDocument( page );
 				await stampNodeIds( page );
 				// Another profile of this route owns its moment: wait for it, then wait

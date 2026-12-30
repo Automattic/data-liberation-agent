@@ -133,6 +133,8 @@ export interface SharedChromeProbe {
 	 * entrypoint evidence. Shared by every route of the profile.
 	 */
 	learned?: SharedChromeEvidence[];
+	/** Signatures of the entrypoint's footer buttons that did nothing (`probeInertFooterButtons`). */
+	inertFooterButtons?: string[];
 }
 
 /** Recorded per route and profile on the manifest. */

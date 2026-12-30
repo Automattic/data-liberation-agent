@@ -10,7 +10,7 @@ import { captureScreenshots } from './screenshot/screenshotter.js';
 import { readResolvedPage } from './site-includes.js';
 import { it as browserTest } from '../../test/browser.js';
 import { useShippedSettleWindows } from '../../test/settle-windows.js';
-import { lowerScriptedLinks, probeScriptedLinks, stampScriptedLinkCandidates } from './screenshot/scripted-links.js';
+import { lowerScriptedLinks, markInertFooterButtons, probeInertFooterButtons, probeScriptedLinks, stampScriptedLinkCandidates } from './screenshot/scripted-links.js';
 
 // A client-routed site whose links are scripted click targets (#1465): the
 // router renders from its own state, so a cancelled pushState still replaces
@@ -345,6 +345,36 @@ browserTest( 'does not mark buttons with observable effects, even when a request
 		expect( await page.evaluate( () => Reflect.get( window, 'effects' ) ) ).toBe( 7 );
 	}
 	expect( blocked ).toHaveBeenCalledWith( expect.objectContaining( { code: 'interaction_request_blocked' } ) );
+}, 30_000 );
+
+browserTest( 'finds inert footer buttons once and marks only identical, unambiguous copies without a press', async ( { newPage, serve } ) => {
+	const { origin } = await serve( ( request, response ) => {
+		response.setHeader( 'Content-Type', 'text/html' );
+		response.end( `<!doctype html><main style="height:${ request.url === '/short' ? 0 : 300 }vh"></main><footer>
+			<section><input type="email"><button class="join" type="button">Join</button></section><section>
+			<button class="place">Harbor Street</button>
+			<button class="top" onclick="window.scrollTo(0, 0)">Back to top</button>
+			<button class="up" onclick="window.scrollTo({ top: 0, behavior: 'smooth' })">Up</button>
+			<button class="menu" onclick="document.body.dataset.open = '1'">Menu</button>
+			<button class="skipped">Skipped</button>
+			${ request.url === '/twice' ? '<button class="place">Harbor Street</button>' : '' }
+		</section></footer><script>window.presses = 0; addEventListener('click', () => { window.presses++; });</script>` );
+	} );
+	const page = await newPage();
+	await page.goto( origin );
+	const dead = await probeInertFooterButtons( page, 15_000, '.skipped' );
+	expect( dead ).toEqual( [ expect.stringContaining( 'Harbor Street' ) ] );
+	for ( const [ path, marked ] of [ [ '/', [ 'place' ] ], [ '/twice', [] ] ] as const ) {
+		await page.goto( origin + path );
+		await markInertFooterButtons( page, dead );
+		expect( await page.locator( '[data-blocks-engine-capture-inert-control="true"]' ).evaluateAll( nodes => nodes.map( node => node.className ) ) ).toEqual( marked );
+		// The route's own probe leaves footer buttons alone.
+		expect( await stampScriptedLinkCandidates( page ) ).toEqual( [] );
+		expect( await page.evaluate( () => Reflect.get( window, 'presses' ) ) ).toBe( 0 );
+	}
+	// Too short to scroll: "back to top" cannot be told from a dead button.
+	await page.goto( `${ origin }/short` );
+	expect( await probeInertFooterButtons( page, 15_000 ) ).toEqual( [] );
 }, 30_000 );
 
 it( 'applies observed button actions to their matching device documents', () => {

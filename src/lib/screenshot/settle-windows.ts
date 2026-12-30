@@ -10,6 +10,8 @@ export const SETTLE_WINDOWS = {
 	lateNavigationTotalMs: 5_000,
 	/** Observe a scripted link or button through delayed effects and page transitions. */
 	scriptedPressMs: 1_200,
+	/** Lets a page finish what scrolling it started before a footer button is pressed; a "back to top" control can hide itself 3 s later. */
+	footerScrollMs: 4_000,
 	/** Wait for a neighbouring disclosure panel to answer a press. */
 	neighbourDisclosureMs: 500,
 	/** Unchanged markup needed before an opened neighbouring panel counts as at rest. */
