@@ -422,6 +422,7 @@ export function popupComponents(states: CapturedDialogInteraction[], initial: Ca
 		node.kind = kind;
 		node.status = 'captured';
 		if (state.status !== 'captured') { node.status = 'partial'; node.reason = state.error ?? state.status; continue; }
+		delete node.reason;
 		if (node.initial !== 'open' && !node.states.some(item => item.id === 'open')) node.states.push({ id: 'open', html: state.dialog?.html ?? '', evidence: state });
 		else if (node.initial === 'open') node.states[0].evidence = state;
 		if (!node.transitions.some(edge => edge.to === 'open')) node.transitions.push({ from: 'closed', to: 'open', trigger: { selector, action: 'click' } });
