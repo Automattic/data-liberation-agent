@@ -3,7 +3,7 @@ import type { AnyNode, Element } from 'domhandler';
 import { positionalSelectorPath } from './positional-selector.js';
 import { resolveDisclosureControl } from './screenshot/disclosure-control.js';
 import type { CapturedComponent } from './screenshot/component-states.js';
-import type { InteractionStatesReport } from './screenshot/interaction-capture.js';
+import type { CapturedDialogInteraction, InteractionStatesReport } from './screenshot/interaction-capture.js';
 
 /** Capture marks every serialized element with its node id; derivation keeps the representative's skeleton ids. */
 const NODE_ID = 'data-blocks-engine-node-id';
@@ -44,15 +44,6 @@ function renameTokens( json: string, renames: ReadonlyMap< string, string > ): s
 	if ( ! renames.size ) return json;
 	const pattern = new RegExp( `(?<![\\w-])(?:${ [ ...renames.keys() ].map( escapeRegExp ).join( '|' ) })(?![\\w-])`, 'g' );
 	return json.replace( pattern, token => renames.get( token ) ?? token );
-}
-
-function skeletonIds( html: string ): Map< string, string > {
-	const $ = cheerio.load( html );
-	const ids = new Map< string, string >();
-	$( `[id][${ NODE_ID }]` ).each( ( _, element ) => {
-		ids.set( $( element ).attr( NODE_ID )!, $( element ).attr( 'id' )! );
-	} );
-	return ids;
 }
 
 function elementChildren( node: AnyNode ): Element[] {
@@ -179,13 +170,14 @@ function pageMarkup( $: cheerio.CheerioAPI, root: Element ): string {
  * representative's corresponding instance, addressed where it sits in the
  * member's document.
  */
-function projectComponents( components: readonly CapturedComponent[], rep: cheerio.CheerioAPI, member: cheerio.CheerioAPI ): CapturedComponent[] {
-	const projected: CapturedComponent[] = [];
-	const widgets = new Map< string, Array< { component: CapturedComponent; root: Element } > >();
-	for ( const component of components ) {
+function projectComponents( components: readonly CapturedComponent[], rep: cheerio.CheerioAPI, member: cheerio.CheerioAPI, panels: PanelPairs ): Array< Projected< CapturedComponent > > {
+	const projected: Array< Projected< CapturedComponent > > = [];
+	const widgets = new Map< string, Array< { index: number; component: CapturedComponent; root: Element } > >();
+	for ( const [ index, component ] of components.entries() ) {
+		const push = ( item: CapturedComponent ) => projected.push( { index, item } );
 		if ( component.existingPanels && component.status === 'captured' ) {
 			const projectedTabs = projectTabPanes( component, rep, member );
-			if ( projectedTabs ) projected.push( projectedTabs );
+			if ( projectedTabs ) push( projectedTabs );
 			continue;
 		}
 		let root: Element | undefined;
@@ -195,9 +187,20 @@ function projectComponents( components: readonly CapturedComponent[], rep: cheer
 			root = undefined;
 		}
 		// An opened popup is recorded as its panel alone, without the trigger.
-		const panel = POPUP_KINDS.has( component.kind ) && component.states.some( state => state.id === 'open' && state.html );
-		if ( ! root || panel ) {
-			projected.push( panel ? { ...component, states: component.states.map( state => state.html ? { ...state, html: withMemberValues( state.html, rep, member ) } : state ) } : component );
+		if ( isOpenedPopup( component ) ) {
+			// Export replays the evidence, so it holds the member's values too.
+			const states = component.states.map( state => {
+				const html = state.html && withMemberValues( state.html, panels );
+				const evidence = state.evidence && projectPopup( state.evidence, panels );
+				return html === undefined || state.evidence && ! evidence ? undefined : { ...state, html, ...( evidence ? { evidence } : {} ) };
+			} );
+			if ( states.every( state => state !== undefined ) ) push( { ...component, states } );
+			continue;
+		}
+		// A popup nobody opened records only the representative's own markup.
+		if ( POPUP_KINDS.has( component.kind ) && component.status !== 'captured' ) continue;
+		if ( ! root ) {
+			push( component );
 			continue;
 		}
 		const node = root.attribs[ NODE_ID ];
@@ -205,18 +208,18 @@ function projectComponents( components: readonly CapturedComponent[], rep: cheer
 		if ( component.accordion ) {
 			// Unmounted answers are in neither document, so only identical questions show they agree.
 			const shared = memberRoot && pageMarkup( rep, root ) === pageMarkup( member, memberRoot );
-			projected.push( shared ? component : { selector: component.selector, kind: component.kind, initial: component.initial, states: [ { id: component.initial, html: '' } ], transitions: [], status: 'partial', reason: 'answers were not observed on this page' } );
+			push( shared ? component : { selector: component.selector, kind: component.kind, initial: component.initial, states: [ { id: component.initial, html: '' } ], transitions: [], status: 'partial', reason: 'answers were not observed on this page' } );
 			continue;
 		}
 		if ( memberRoot ) {
 			// A proven control does not name its panel, so its own markup alone never shows the panels agree.
 			const kept = ! component.control && pageMarkup( rep, root ) === pageMarkup( member, memberRoot ) ? component : replayComponent( component, rep, root, member, memberRoot, component.selector );
-			if ( kept ) projected.push( kept );
+			if ( kept ) push( kept );
 			continue;
 		}
 		if ( positionalSelector( root ) !== component.selector ) continue;
 		const key = `${ component.kind } ${ shape( root ) }`;
-		widgets.set( key, [ ...( widgets.get( key ) ?? [] ), { component, root } ] );
+		widgets.set( key, [ ...( widgets.get( key ) ?? [] ), { index, component, root } ] );
 	}
 	for ( const instances of widgets.values() ) {
 		// The nearest skeleton ancestor bounds where the member's instances are.
@@ -224,40 +227,151 @@ function projectComponents( components: readonly CapturedComponent[], rep: cheer
 		if ( ! anchor ) continue;
 		const key = shape( instances[ 0 ]!.root );
 		member( anchor ).find( '*' ).toArray().filter( element => shape( element as Element ) === key ).forEach( ( element, index ) => {
-			const { component, root } = instances[ Math.min( index, instances.length - 1 ) ]!;
+			const { index: source, component, root } = instances[ Math.min( index, instances.length - 1 ) ]!;
 			const replayed = replayComponent( component, rep, root, member, element as Element, positionalSelector( element as Element ) );
-			if ( replayed ) projected.push( replayed );
+			if ( replayed ) projected.push( { index: source, item: replayed } );
 		} );
 	}
 	return projected;
 }
 
+/** The words an element holds itself, split where its child elements sit. */
+function ownText( element: Element ): string[] {
+	const texts = [ '' ];
+	for ( const child of element.children ) {
+		if ( child.type === 'text' ) texts[ texts.length - 1 ] += child.data;
+		else if ( child.type !== 'comment' ) texts.push( '' );
+	}
+	return texts.map( text => text.replace( /\s+/g, ' ' ).trim() );
+}
+
+/** Both pages' resting panel for the id a projected popup gives its own. */
+type PanelPairs = ( id: string | undefined ) => { source: Element; target?: Element } | undefined;
+
 /**
- * A dialog observed on the representative, holding the member's own values
+ * A panel observed on the representative, holding the member's own values
  * where opening it changed nothing: a share menu names its page's address and
- * post number. Only a panel that both documents hold at rest shows them.
+ * post number. A panel the representative does not hold at rest has none to
+ * compare; verification proves that it is the same on another page. Undefined
+ * when the member's own panel is missing or built differently, because the
+ * observed one then still holds the representative's values.
  */
-function withMemberValues( html: string, rep: cheerio.CheerioAPI, member: cheerio.CheerioAPI ): string {
+function withMemberValues( html: string, panels: PanelPairs ): string | undefined {
 	const state = cheerio.load( html, null, false );
-	const observed = elementChildren( state.root()[ 0 ]! )[ 0 ];
-	const target = byId( member, observed?.attribs.id );
-	const node = target?.attribs[ NODE_ID ];
-	const source = node ? rep( `[${ NODE_ID }="${ node }"]` ).get( 0 ) as Element | undefined : undefined;
-	if ( ! observed || ! target || ! source ) return html;
 	let changed = false;
-	for ( const [ path, before ] of elementPaths( source ) ) {
+	for ( const observed of elementChildren( state.root()[ 0 ]! ) ) {
+		const pair = panels( observed.attribs.id );
+		if ( ! pair ) continue;
+		const written = pair.target && writeMemberValues( observed, pair.source, pair.target );
+		if ( written === undefined ) return undefined;
+		changed ||= written;
+	}
+	return changed ? state.html() : html;
+}
+
+/** Whether `observed` changed, or undefined when the resting panels do not correspond. */
+function writeMemberValues( observed: Element, source: Element, target: Element ): boolean | undefined {
+	const own = new Map( elementPaths( target ).map( ( [ path, element ] ) => [ path.join(), element ] ) );
+	const resting = elementPaths( source );
+	if ( own.size !== resting.length ) return undefined;
+	let changed = false;
+	for ( const [ path, before ] of resting ) {
+		const after = own.get( path.join() );
+		if ( after?.tagName !== before.tagName ) return undefined;
+		const [ from, to ] = [ pageAttributes( before ), pageAttributes( after ) ];
+		const names = [ ...new Set( [ ...Object.keys( from ), ...Object.keys( to ) ] ) ].filter( name => from[ name ] !== to[ name ] );
+		const [ label, text ] = [ ownText( before ), ownText( after ) ];
+		const reworded = text.join( '\n' ) !== label.join( '\n' );
+		if ( ! names.length && ! reworded ) continue;
 		const opened = atPath( observed, path );
-		const own = atPath( target, path );
-		if ( opened?.tagName !== before.tagName || own?.tagName !== before.tagName ) return html;
-		const [ from, to ] = [ pageAttributes( before ), pageAttributes( own ) ];
-		for ( const name of new Set( [ ...Object.keys( from ), ...Object.keys( to ) ] ) ) {
-			if ( from[ name ] === to[ name ] || opened.attribs[ name ] !== from[ name ] ) continue;
+		if ( opened?.tagName !== before.tagName ) return undefined;
+		if ( reworded ) {
+			// Only a plain label can be exchanged without guessing where its words belong.
+			if ( text.length > 1 || ownText( opened ).join( '\n' ) !== label[ 0 ] ) return undefined;
+			cheerio.load( '' )( opened ).text( text[ 0 ]! );
+			changed = true;
+		}
+		for ( const name of names ) {
+			// The id was renamed with its references. A value that opening wrote stays; verification judges it.
+			if ( opened.attribs[ name ] !== from[ name ] ) continue;
 			if ( name in to ) opened.attribs[ name ] = to[ name ]!;
 			else delete opened.attribs[ name ];
 			changed = true;
 		}
 	}
-	return changed ? state.html() : html;
+	return changed;
+}
+
+function projectPopup( state: CapturedDialogInteraction, panels: PanelPairs ): CapturedDialogInteraction | undefined {
+	if ( ! state.dialog ) return state;
+	const html = withMemberValues( state.dialog.html, panels );
+	return html === undefined ? undefined : { ...state, dialog: { ...state.dialog, html } };
+}
+
+/** An opened popup is recorded as its panel alone, without the trigger. */
+function isOpenedPopup( component: CapturedComponent ): boolean {
+	return POPUP_KINDS.has( component.kind ) && component.states.some( state => state.id === 'open' && state.html );
+}
+
+/** Every observed press of the report, the ones its components hold included. */
+function observations( report: InteractionStatesReport ): CapturedDialogInteraction[] {
+	return [ ...report.states, ...( report.components ?? [] ).flatMap( component => component.states.flatMap( state => state.evidence ?? [] ) ) ];
+}
+
+/**
+ * The member's id for each id of the representative that a popup uses.
+ * Skeleton nodes keep their number in a derived page. Content the member
+ * supplies as a whole has no numbers: there a popup's button is the one of the
+ * same kind and name at the same address, and it names its own panel.
+ */
+function memberIds( rep: cheerio.CheerioAPI, member: cheerio.CheerioAPI, report: InteractionStatesReport ): Map< string, string > {
+	const ids = new Map< string, string >();
+	const derived = new Map( member( `[id][${ NODE_ID }]` ).toArray().map( element => [ member( element ).attr( NODE_ID )!, member( element ).attr( 'id' )! ] ) );
+	rep( `[id][${ NODE_ID }]` ).each( ( _, element ) => {
+		const id = derived.get( rep( element ).attr( NODE_ID )! );
+		if ( id !== undefined ) ids.set( rep( element ).attr( 'id' )!, id );
+	} );
+	const name = ( $: cheerio.CheerioAPI, element: Element ) => ( element.attribs[ 'aria-label' ] || $( element ).text() ).replace( /\s+/g, ' ' ).trim();
+	for ( const { trigger, dialog } of observations( report ) ) {
+		if ( ! dialog || ! trigger.id || ! /^body > /.test( trigger.selector ) ) continue;
+		const source = rep( trigger.selector ).get( 0 ) as Element | undefined;
+		const target = member( trigger.selector ).get( 0 ) as Element | undefined;
+		if ( ! source || ! target || source.attribs.id !== trigger.id || target.attribs[ NODE_ID ] !== undefined || shape( source ) !== shape( target ) || name( rep, source ) !== name( member, target ) ) continue;
+		for ( const attribute of [ 'id', 'aria-controls' ] ) {
+			const [ from, to ] = [ source.attribs[ attribute ], target.attribs[ attribute ] ];
+			if ( from && to && ! ids.has( from ) ) ids.set( from, to );
+		}
+	}
+	return ids;
+}
+
+interface Projected< T > { index: number; item: T }
+
+/** The representative's report on the derived page, each item with the index it was recorded at. */
+function project( repHtml: string, derivedHtml: string, report: InteractionStatesReport ): { states: Array< Projected< CapturedDialogInteraction > >; components: Array< Projected< CapturedComponent > >; rest: InteractionStatesReport } {
+	const rep = cheerio.load( repHtml );
+	const member = cheerio.load( derivedHtml );
+	const ids = memberIds( rep, member, report );
+	const renames = new Map( [ ...ids ].filter( ( [ from, to ] ) => from !== to ) );
+	const renamed = renames.size ? JSON.parse( renameTokens( JSON.stringify( report ), renames ) ) as InteractionStatesReport : report;
+	const sources = new Map( [ ...ids ].map( ( [ from, to ] ) => [ to, from ] ) );
+	const pairs = new Map< string, ReturnType< PanelPairs > >();
+	const panels: PanelPairs = id => {
+		if ( ! id ) return undefined;
+		if ( ! pairs.has( id ) ) {
+			const source = byId( rep, sources.get( id ) ?? id );
+			pairs.set( id, source && { source, target: byId( member, id ) } );
+		}
+		return pairs.get( id );
+	};
+	return {
+		rest: renamed,
+		states: renamed.states.flatMap( ( state, index ) => {
+			const item = projectPopup( state, panels );
+			return item ? [ { index, item } ] : [];
+		} ),
+		components: projectComponents( renamed.components ?? [], rep, member, panels ),
+	};
 }
 
 /**
@@ -266,25 +380,14 @@ function withMemberValues( html: string, rep: cheerio.CheerioAPI, member: cheeri
  * now carries the member's own id (a per-post control id), every reference to
  * the representative's id in the report names the member's id instead, a
  * dialog takes the values the member's own panel holds at rest, and
- * components inside member markup replay their states on it.
+ * components inside member markup replay their states on it. A dialog whose
+ * panel the member does not hold is left out, never shown with the
+ * representative's values.
  */
 export function projectInteractionReport( repHtml: string, derivedHtml: string, report: InteractionStatesReport | undefined ): InteractionStatesReport | undefined {
 	if ( ! report ) return undefined;
-	const derived = skeletonIds( derivedHtml );
-	const renames = new Map< string, string >();
-	for ( const [ node, id ] of skeletonIds( repHtml ) ) {
-		const memberId = derived.get( node );
-		if ( memberId !== undefined && memberId !== id ) renames.set( id, memberId );
-	}
-	const projected = renames.size ? JSON.parse( renameTokens( JSON.stringify( report ), renames ) ) as InteractionStatesReport : report;
-	if ( ! projected.states.some( state => state.dialog ) && ! projected.components?.length ) return projected;
-	const rep = cheerio.load( repHtml );
-	const member = cheerio.load( derivedHtml );
-	return {
-		...projected,
-		states: projected.states.map( state => state.dialog ? { ...state, dialog: { ...state.dialog, html: withMemberValues( state.dialog.html, rep, member ) } } : state ),
-		...( projected.components?.length ? { components: projectComponents( projected.components, rep, member ) } : {} ),
-	};
+	const { states, components, rest } = project( repHtml, derivedHtml, report );
+	return { ...rest, states: states.map( state => state.item ), ...( rest.components ? { components: components.map( component => component.item ) } : {} ) };
 }
 
 /**
@@ -312,6 +415,27 @@ function describe( item: string ): string {
 	return parsed.trigger?.label || parsed.trigger?.selector || `${ parsed.kind ?? 'item' } ${ parsed.selector ?? '' }`.trim();
 }
 
+/** What export replays of a component. A popup is replayed from its observation. */
+function canonicalComponent( component: CapturedComponent ): string {
+	const popup = isOpenedPopup( component );
+	return canonical( { ...component, states: component.states.map( state => ( { id: state.id, html: popup ? withoutPlacement( state.html ) : state.html, ...( popup && state.evidence ? { evidence: state.evidence } : {} ) } ) ) } );
+}
+
+function evidence( report: InteractionStatesReport | undefined ) {
+	return {
+		states: ( report?.states ?? [] ).filter( state => state.status === 'captured' ).map( canonical ).sort(),
+		components: ( report?.components ?? [] ).filter( component => component.status === 'captured' ).map( canonicalComponent ).sort(),
+		// Compare both ends of the association by position. Export still checks the exact trigger and input IDs.
+		uploads: ( report?.uploads ?? [] ).map( canonicalUpload ).sort(),
+		'initial dialogs': ( report?.initialDialogs ?? [] ).map( canonical ).sort(),
+		'route navigation': ( report?.routeNavigation ?? [] ).map( canonical ).sort(),
+	};
+}
+
+function canonicalUpload( field: NonNullable< InteractionStatesReport[ 'uploads' ] >[ number ] ): string {
+	return canonical( { ...field, id: undefined, triggerId: undefined } );
+}
+
 /**
  * Why a projected report differs from the member's own capture, comparing the
  * evidence export replays: captured states, captured components' states and
@@ -319,18 +443,11 @@ function describe( item: string ): string {
  * they agree.
  */
 export function interactionReportMismatch( projected: InteractionStatesReport | undefined, captured: InteractionStatesReport | undefined ): string | undefined {
-	const evidence = ( report: InteractionStatesReport | undefined ): Record< string, string[] > => ( {
-		states: ( report?.states ?? [] ).filter( state => state.status === 'captured' ).map( canonical ).sort(),
-		components: ( report?.components ?? [] ).filter( component => component.status === 'captured' ).map( component => canonical( { ...component, states: component.states.map( state => ( { id: state.id, html: POPUP_KINDS.has( component.kind ) ? withoutPlacement( state.html ) : state.html } ) ) } ) ).sort(),
-		// Compare both ends of the association by position. Export still checks the exact trigger and input IDs.
-		uploads: ( report?.uploads ?? [] ).map( field => canonical( { ...field, id: undefined, triggerId: undefined } ) ).sort(),
-		'initial dialogs': ( report?.initialDialogs ?? [] ).map( canonical ).sort(),
-		'route navigation': ( report?.routeNavigation ?? [] ).map( canonical ).sort(),
-	} );
 	const expected = evidence( projected );
 	const actual = evidence( captured );
-	for ( const [ kind, items ] of Object.entries( expected ) ) {
-		const capturedItems = actual[ kind ]!;
+	for ( const kind of Object.keys( expected ) as Array< keyof typeof expected > ) {
+		const items = expected[ kind ];
+		const capturedItems = actual[ kind ];
 		const projectedOnly = items.filter( item => ! capturedItems.includes( item ) );
 		const capturedOnly = capturedItems.filter( item => ! items.includes( item ) );
 		if ( ! projectedOnly.length && ! capturedOnly.length && items.length === capturedItems.length ) continue;
@@ -338,4 +455,66 @@ export function interactionReportMismatch( projected: InteractionStatesReport | 
 		return `${ kind }: ${ items.length } projected, ${ capturedItems.length } captured (${ named })`;
 	}
 	return undefined;
+}
+
+/** A popup without its button's address and its place next to it. */
+function popupContent( { kind, trigger, dialog }: CapturedDialogInteraction ): string {
+	return `${ dialog?.id } ` + canonical( { kind, trigger: { ...trigger, id: undefined, selector: undefined, menuTriggerSelector: undefined }, dialog: { ...dialog, selector: undefined, anchor: undefined, device: undefined, html: withoutPlacement( dialog?.html ?? '' ) } } );
+}
+
+/**
+ * The representative's report, parted by what the verification page proves of
+ * each interaction. `verified` ones hold on every page of the cluster:
+ *
+ * - The verification page recorded the same interaction.
+ * - It holds the control but never pressed it, because a page can hide one of
+ *   two buttons for the same popup, and the popup is the one that another
+ *   button opened there.
+ *
+ * Every other one is `unverified`. Undefined parts hold nothing.
+ */
+export function partitionInteractions( repHtml: string, verifiedHtml: string, report: InteractionStatesReport | undefined, captured: InteractionStatesReport | undefined ): { mismatch?: string; verified?: InteractionStatesReport; unverified?: InteractionStatesReport } {
+	const mismatch = interactionReportMismatch( projectInteractionReport( repHtml, verifiedHtml, report ), captured );
+	if ( ! report || ! mismatch ) return { mismatch, verified: report };
+	const projected = project( repHtml, verifiedHtml, report );
+	const actual = evidence( captured );
+	const proven = < T >( items: Array< Projected< T > >, index: number, matches: ( item: T ) => boolean ) => {
+		const own = items.filter( item => item.index === index );
+		return own.length > 0 && own.every( ( { item } ) => matches( item ) );
+	};
+	const matched = {
+		states: report.states.map( ( state, index ) => state.status !== 'captured' || proven( projected.states, index, item => actual.states.includes( canonical( item ) ) ) ),
+		components: ( report.components ?? [] ).map( ( component, index ) => component.status !== 'captured' || proven( projected.components, index, item => actual.components.includes( canonicalComponent( item ) ) ) ),
+	};
+	const popups = new Set( observations( {
+		...report,
+		states: projected.states.filter( ( { index } ) => matched.states[ index ] ).map( ( { item } ) => item ),
+		components: projected.components.filter( ( { index } ) => matched.components[ index ] ).map( ( { item } ) => item ),
+	} ).filter( state => state.status === 'captured' && state.dialog ).map( popupContent ) );
+	const pressed = new Set( ( captured ? observations( captured ) : [] ).map( state => state.trigger.selector ) );
+	const verifier = cheerio.load( verifiedHtml );
+	const secondButton = ( state: CapturedDialogInteraction ) => Boolean( state.dialog ) && ! pressed.has( state.trigger.selector ) && popups.has( popupContent( state ) ) && byId( verifier, state.trigger.id ) !== undefined;
+	const keep = {
+		states: matched.states.map( ( match, index ) => match || proven( projected.states, index, secondButton ) ),
+		components: matched.components.map( ( match, index ) => match || proven( projected.components, index, item => isOpenedPopup( item ) && item.states.every( state => state.id !== 'open' || Boolean( state.evidence && secondButton( state.evidence ) ) ) ) ),
+	};
+	const part = ( kept: boolean ): InteractionStatesReport => ( {
+		...report,
+		states: report.states.filter( ( _, index ) => keep.states[ index ] === kept ),
+		...( report.components ? { components: report.components.filter( ( _, index ) => keep.components[ index ] === kept ) } : {} ),
+		...( report.uploads ? { uploads: report.uploads.filter( ( _, index ) => actual.uploads.includes( canonicalUpload( projected.rest.uploads![ index ]! ) ) === kept ) } : {} ),
+		...( report.initialDialogs ? { initialDialogs: report.initialDialogs.filter( ( _, index ) => actual[ 'initial dialogs' ].includes( canonical( projected.rest.initialDialogs![ index ] ) ) === kept ) } : {} ),
+		...( report.routeNavigation ? { routeNavigation: report.routeNavigation.filter( ( _, index ) => actual[ 'route navigation' ].includes( canonical( projected.rest.routeNavigation![ index ] ) ) === kept ) } : {} ),
+	} );
+	return { mismatch, verified: part( true ), unverified: part( false ) };
+}
+
+/**
+ * The representative's opened popups that a derived page does not get, by
+ * button. Positions count, because a page's own ids replace the representative's.
+ */
+export function omittedInteractions( report: InteractionStatesReport | undefined, member: InteractionStatesReport | undefined ): string[] {
+	const opened = ( source: InteractionStatesReport | undefined ) => new Map( ( source ? observations( source ) : [] ).filter( state => state.status === 'captured' && state.dialog ).map( state => [ state.trigger.selector, state.trigger ] ) );
+	const kept = opened( member );
+	return [ ...opened( report ) ].filter( ( [ selector ] ) => ! kept.has( selector ) ).map( ( [ selector, { label } ] ) => `popup "${ label ?? '' }" (${ selector })` );
 }

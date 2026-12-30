@@ -216,8 +216,8 @@ export async function deriveTemplateClusterMembers( input: {
 		await import( './transplant.js' );
 	const deriveMemberDocument: typeof derive = options => derive( { ...options, runtimeWidgetSelectors: input.runtimeWidgetSelectors, canonicalizeHtml: input.canonicalizeHtml } );
 	const compareDerivedWithCapture: typeof compare = options => compare( { ...options, runtimeWidgetSelectors: input.runtimeWidgetSelectors } );
-	const { chromeInteractionStates } = await import( '../static-dialogs.js' );
-	const { interactionReportMismatch, projectInteractionReport } = await import( '../interaction-projection.js' );
+	const { chromeInteractionStates, INTERACTION_UNREPLAYABLE_CODE } = await import( '../static-dialogs.js' );
+	const { partitionInteractions, projectInteractionReport, omittedInteractions } = await import( '../interaction-projection.js' );
 	const { compareServerHtml } = await import( '../screenshot/device-mode.js' );
 	const memberShape = structuredMemberShape( input.contentSource, input.contentEntries );
 	// Derivation documents go through the run's source governors, as grouping
@@ -461,9 +461,9 @@ export async function deriveTemplateClusterMembers( input: {
 				// The server-document check and the light-render check the verdict reads.
 				let serverCheck: { gate: TemplateGateCode } | { equal: boolean; failing: string[] } | undefined;
 				let renderedEqual = false;
-				// Whether the representative's interaction report, projected onto the
-				// verification member's derived document, reproduces its capture.
-				let interactionsVerified = false;
+				// The representative's interactions that the verification member's
+				// capture reproduces on its derived document, and the others.
+				let interactions: Omit< ReturnType< typeof partitionInteractions >, 'mismatch' > = { unverified: repEntry.interactions };
 				let failureReason: string | undefined;
 				let verificationRecord: TemplateClusterRecord['verification'] =
 					{ url: verificationUrl ?? group.representative, captured: verificationCaptured };
@@ -531,9 +531,9 @@ export async function deriveTemplateClusterMembers( input: {
 					}
 					if ( ! verified && failureReason ) diagnostics.push( { code: ROUTE_TEMPLATE_ESCALATED, url: verificationUrl, reason: failureReason, metrics: { clusterSize: group.size } } );
 					if ( verified ) {
-						const mismatch = interactionReportMismatch( projectInteractionReport( repProcessedHtml, verifiedHtml, repEntry.interactions ), realEntry.interactions );
-						interactionsVerified = mismatch === undefined;
-						if ( mismatch ) process.stderr.write( `[template-clusters] ${ group.representative } interaction states did not verify (${ mismatch }); derived members keep site-chrome states only\n` );
+						const { mismatch, ...parts } = partitionInteractions( repProcessedHtml, verifiedHtml, repEntry.interactions, realEntry.interactions );
+						interactions = parts;
+						if ( mismatch ) process.stderr.write( `[template-clusters] ${ group.representative } interaction states verified in part (${ mismatch }); of the others, derived members keep site-chrome states only\n` );
 					}
 				}
 				if ( missing && ! verified ) {
@@ -678,14 +678,15 @@ export async function deriveTemplateClusterMembers( input: {
 					const slug = await queue.claimSlug( memberFeed?.slug ?? slugify( url ) );
 					const capturedAtNow = new Date().toISOString();
 					const repProfile = repEntry.profiles?.desktop;
-					// A verified projection carries every observed menu and dialog
-					// over to the member; otherwise only site chrome identical to the
-					// representative's keeps its dropdowns and menus. Either report is
+					// Each menu and dialog the verification member confirmed carries over
+					// to the member; of the others, only site chrome identical to the
+					// representative's keeps its dropdowns and menus. The report is
 					// the member's own: consumers key reports by `sourceUrl`, so the
 					// representative's would stack every member's states onto it (#2481).
-					const projectedInteractions = decide( TEMPLATE_DECISION_TABLE.derivation.memberInteractions, { projectionVerified: interactionsVerified } ).outcome === 'projected'
-						? projectInteractionReport( repProcessedHtml, derivation.html, repEntry.interactions )
-						: chromeInteractionStates( repProcessedHtml, derivation.html, repEntry.interactions );
+					const kept = [ { report: interactions.verified, projectionVerified: true }, { report: interactions.unverified, projectionVerified: false } ].flatMap( ( { report, projectionVerified } ) =>
+						( decide( TEMPLATE_DECISION_TABLE.derivation.memberInteractions, { projectionVerified } ).outcome === 'projected' ? projectInteractionReport : chromeInteractionStates )( repProcessedHtml, derivation.html, report ) ?? [] );
+					const projectedInteractions = kept.length ? { ...kept[ 0 ]!, states: kept.flatMap( report => report.states ) } : undefined;
+					for ( const popup of omittedInteractions( repEntry.interactions, projectedInteractions ) ) diagnostics.push( { code: INTERACTION_UNREPLAYABLE_CODE, url, unit: 'block', severity: 'warning', reason: `${ popup } is left out: nothing proves that it is this page's own` } );
 					const memberInteractions = projectedInteractions && { ...projectedInteractions, sourceUrl: url };
 					const repMobileProfile = memberMobilePath ? repEntry.profiles?.mobile : undefined;
 					await queue.updateEntry( url, {
