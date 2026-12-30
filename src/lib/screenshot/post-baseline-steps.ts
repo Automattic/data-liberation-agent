@@ -77,6 +77,13 @@ export function createPostBaselineState(): PostBaselineState {
 	return { excluded: { diagnostics: [] }, collections: [], steppedFlows: [], components: [], exploredComponents: [], galleryStates: [], selectableStates: [], chromeProbed: {}, chromeStates: [], dialogStates: [], popupTriggers: [], skip: SkipSet.of() };
 }
 
+/**
+ * A speculative press can permanently remove a player's poster. The
+ * selectable probe leaves the stamped covers, and everything in them, for the
+ * final scripted press (the dialog probe skips the cover buttons the same way).
+ */
+const mediaCoverSkip = ( c: PostBaselineContext ) => hasCoveredMediaCandidate( c.scriptedLinkSignatures ) ? `[${ MEDIA_COVER_STAMP }], [${ MEDIA_COVER_STAMP }] *` : undefined;
+
 const phoneOnlyChrome = ( c: PostBaselineContext ) => Boolean( c.isDesktop && c.reflowPhoneViewport && c.state.chrome?.phoneRoots?.length );
 const collectionSkip = ( s: PostBaselineState ) => s.collections.flatMap( component => component.collection?.controls ?? [] ).join( ',' ) || undefined;
 /** Flows this route's passes have recorded: a later pass does not walk them again. */
@@ -223,8 +230,7 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		// (a phone drawer around the matched nav) must not record the marks.
 		const states = c.state.dialogStates, popupTriggers = c.state.popupTriggers, opensElsewhere = chromeOpensElsewhere( c.page, c.sharedChrome, c.state.chrome );
 		const onRoutesIncomplete = ( diagnostic: ProfileDiagnostic ) => c.diagnostics?.push( diagnostic );
-		// A speculative dialog click can permanently remove a player's poster.
-		// Leave these stamped cover buttons for the final scripted press.
+		// Leave cover buttons for the final scripted press, see `mediaCoverSkip`.
 		const mediaButtons = hasCoveredMediaCandidate( c.scriptedLinkSignatures ) ? `button[${ MEDIA_COVER_STAMP }]` : undefined;
 		c.state.interactions = withoutChromeMarks( await captureTriggeredDialogs( c.page, c.url, {
 			states, popupTriggers, opensElsewhere, onRoutesIncomplete,
@@ -271,7 +277,7 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		const s = c.state;
 		if ( ! s.interactions ) return;
 		try {
-			s.selectableStates = await captureSelectableSetStates( c.page, { skip: SkipSet.of( s.excluded.skip, c.componentBaseline.skip ).with( collectionSkip( s ), steppedFlowSkip( c ), s.chrome?.skip ).selector() } );
+			s.selectableStates = await captureSelectableSetStates( c.page, { skip: SkipSet.of( s.excluded.skip, c.componentBaseline.skip ).with( collectionSkip( s ), steppedFlowSkip( c ), s.chrome?.skip, mediaCoverSkip( c ) ).selector() } );
 			s.interactions.states.push( ...s.selectableStates );
 			for ( const loss of choiceGroupInteractionLosses( s.selectableStates ) ) ( c.entry.blockLosses ??= [] ).push( { ...loss, unit: 'block', profile: c.viewport.id } );
 		} catch ( error ) {

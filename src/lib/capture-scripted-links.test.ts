@@ -410,7 +410,8 @@ browserTest( 'exports lazy covered playback with the same key in three device do
 		response.setHeader( 'Content-Type', 'text/html' );
 		response.end( `<!doctype html><meta name="viewport" content="width=device-width">${ playerStyles }
 			<main><h1></h1>${ Array.from( { length: 9 }, ( _, i ) => `<button type="button" aria-label="Copy ${ i }"></button>` ).join( '' ) }
-			<div style="height:110vh"></div><div id="mount" style="height:120px"></div></main><script>
+			<div style="height:110vh"></div><div><div><div id="mount" style="height:120px"></div>
+			<button type="button">Another choice</button></div><p>Shared text</p></div></main><script>
 			const width = innerWidth;
 			document.querySelector('h1').textContent = width > 1000 ? 'Desktop' : width > 550 ? 'Tablet' : 'Phone';
 			const mount = document.querySelector('#mount');
