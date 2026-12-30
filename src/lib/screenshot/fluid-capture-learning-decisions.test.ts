@@ -147,7 +147,7 @@ describe( 'learnFluidDeclarations', () => {
 		expect( matching, `rules at ${ width }` ).toHaveLength( 1 );
 		const js = matching[ 0 ]![ 2 ]!.replace( /([\d.]+)vw/g, ( _, share ) => `(${ share } * ${ width } / 100)` )
 			.replace( /([\d.]+)px/g, '$1' ).replace( /\b(min|max)\(/g, 'Math.$1(' ).replace( /calc\(/g, '(' );
-		return Number( new Function( `return ${ js }` )() );
+		return Number( new Function( 'clamp', `return ${ js }` )( ( low: number, value: number, high: number ) => Math.max( low, Math.min( value, high ) ) ) );
 	};
 	const steppedBar: Array< [ number, number ] > = [ [ 320, 260 ], [ 390, 260 ], [ 414, 260 ], [ 600, 207 ], [ 768, 198 ], [ 900, 199 ], [ 1024, 154 ], [ 1200, 114.4 ], [ 1280, 120 ], [ 1440, 121 ], [ 1536, 121 ], [ 1840, 121 ], [ 1920, 121 ] ];
 
@@ -164,6 +164,24 @@ describe( 'learnFluidDeclarations', () => {
 		}
 		expect( decision.unmodelled ).toBe( 0 );
 		expect( decision.byKind ).toEqual( { segmented: 1 } );
+	} );
+
+	// A layout scaled to the space beside a fixed gutter follows a curve, which
+	// one line or cap per regime only approximates.
+	const curve = ( width: number ) => 900 * width / ( width + 1200 );
+	const curveWidths = [ 320, 360, 390, 414, 500, 600, 767, 768, 800, 900, 1024, 1200, 1280, 1366, 1440, 1536, 1840, 1920 ];
+	it( 'follows a curve at every sampled width without adding rules', () => {
+		const samples = curveWidths.map( viewport => ( { viewport, value: curve( viewport ) } ) );
+		const decision = learnFluidDeclarations( input( { 'a:width': samples }, { positioned: new Set( [ 'a' ] ) } ) );
+		const css = decision.learned[ 0 ]!.segmentedCss!;
+		for ( const width of curveWidths ) {
+			expect( Math.abs( ruleValue( css, width, 'width' ) - curve( width ) ), `width at ${ width }` ).toBeLessThanOrEqual( 0.6 );
+		}
+		// Between sampled widths it stays close to the curve too.
+		for ( const width of [ 440, 550, 680, 850, 960, 1100, 1700 ] ) {
+			expect( Math.abs( ruleValue( css, width, 'width' ) - curve( width ) ), `width at ${ width }` ).toBeLessThanOrEqual( 4 );
+		}
+		expect( css.match( /@media/g ) ).toHaveLength( 3 );
 	} );
 
 	it( 'keeps one rule for a custom property a single relationship reproduces', () => {
