@@ -102,6 +102,17 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 	// clips on that axis (or that contains paint). A frame crops an oversized
 	// element box to what renders. Scroll containers are not crops: their
 	// content stays reachable, as scrolled text stays content.
+	// The viewport a fixed box is placed in. On a phone it grows with a page wider
+	// than the screen, so it is part of where the box is.
+	const fixedViewport = ( element: Element ): { width: number; height: number } | undefined => {
+		for ( let current: Element | null = element, fixed = false; current; current = current.parentElement ) {
+			const style = getComputedStyle( current );
+			if ( fixed && containsFixed( style ) ) return undefined;
+			fixed ||= style.position === 'fixed';
+			if ( ! current.parentElement && fixed ) return { width: window.innerWidth, height: window.innerHeight };
+		}
+		return undefined;
+	};
 	const croppedRect = ( element: Element, rect: DOMRect ): DOMRect => {
 		let left = rect.left, top = rect.top, right = rect.right, bottom = rect.bottom;
 		const root = document.documentElement;
@@ -448,6 +459,7 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 					link: image.closest( 'a[href]' )?.getAttribute( 'href' ) ?? undefined,
 					picture: { width: image.naturalWidth, height: image.naturalHeight, content: box( content ), objectFit: style.objectFit, objectPosition: style.objectPosition },
 					transparent: transparent( image ),
+					fixedViewport: fixedViewport( image ),
 					hidden: style.visibility === 'hidden' || ! horizontallyVisible( image ),
 				};
 			} );
@@ -553,9 +565,59 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
  * as SVG, and that must not discard byte identity. Each requested region is
  * averaged from a larger downscale: sampling a big original straight to 8x8
  * aliases, and flips bits against a rendition the server already resized.
+ *
+ * A file with a plain margin also reports its subject. Servers pad and trim
+ * that margin per rendition, which moves the subject across the 8x8 grid. The
+ * window is two standard deviations either side of the subject's centre of
+ * mass: a bounding box would jump with the faint edge of a soft shadow.
+ *
  * A read that ran out of time is `unread`: it says nothing about the image.
  */
 export function hashImageSources( requests: ImageHashRequest[] ): Promise< ImageHashFact[] > {
+	const pictureSubject = ( bitmap: ImageBitmap ) => {
+		const side = 256, margin = side, small = 64;
+		const surface = ( size: number ) => {
+			const context = new OffscreenCanvas( size, size ).getContext( '2d', { willReadFrequently: true } )!;
+			context.imageSmoothingQuality = 'high';
+			context.fillStyle = '#fff';
+			context.fillRect( 0, 0, size, size );
+			return context;
+		};
+		const whole = surface( side );
+		whole.drawImage( bitmap, 0, 0, side, side );
+		const { data } = whole.getImageData( 0, 0, side, side );
+		const contrast = ( index: number ) => Math.max( Math.abs( data[ index * 4 ] - data[ 0 ] ), Math.abs( data[ index * 4 + 1 ] - data[ 1 ] ), Math.abs( data[ index * 4 + 2 ] - data[ 2 ] ) );
+		let edge = 0, mass = 0, sumX = 0, sumY = 0, squareX = 0, squareY = 0;
+		for ( let index = 0; index < side * side; index++ ) {
+			const ink = contrast( index ), x = index % side, y = Math.floor( index / side );
+			if ( ink < 8 ) continue;
+			if ( ink > 16 && ( x === 0 || y === 0 || x === side - 1 || y === side - 1 ) ) edge++;
+			mass += ink;
+			sumX += ink * ( x + 0.5 );
+			sumY += ink * ( y + 0.5 );
+			squareX += ink * ( x + 0.5 ) ** 2;
+			squareY += ink * ( y + 0.5 ) ** 2;
+		}
+		// A photo that fills its file has no margin to disregard. A subject may
+		// touch an edge where its rendition was trimmed.
+		if ( ! mass || edge > side * 2 ) return null;
+		const centreX = sumX / mass, centreY = sumY / mass;
+		const reachX = 2 * Math.sqrt( Math.max( 0, squareX / mass - centreX ** 2 ) ), reachY = 2 * Math.sqrt( Math.max( 0, squareY / mass - centreY ** 2 ) );
+		if ( reachX < 1 || reachY < 1 ) return null;
+		const padded = surface( side + margin * 2 );
+		padded.fillStyle = `rgb(${ data[ 0 ] } ${ data[ 1 ] } ${ data[ 2 ] })`;
+		padded.fillRect( 0, 0, side + margin * 2, side + margin * 2 );
+		padded.drawImage( whole.canvas, margin, margin );
+		const scaled = surface( small );
+		scaled.drawImage( padded.canvas, margin + centreX - reachX, margin + centreY - reachY, reachX * 2, reachY * 2, 0, 0, small, small );
+		const pixels = scaled.getImageData( 0, 0, small, small ).data;
+		const grays: number[] = Array( 64 ).fill( 0 );
+		for ( let index = 0; index < small * small; index++ ) {
+			const cell = Math.floor( index / small / 8 ) * 8 + Math.floor( ( index % small ) / 8 );
+			grays[ cell ] += ( 0.299 * pixels[ index * 4 ] + 0.587 * pixels[ index * 4 + 1 ] + 0.114 * pixels[ index * 4 + 2 ] ) / 64;
+		}
+		return { grays, window: { x: ( centreX - reachX ) / side, y: ( centreY - reachY ) / side, width: reachX * 2 / side, height: reachY * 2 / side } };
+	};
 	return Promise.all( requests.map( async ( { src, regions } ): Promise< ImageHashFact > => {
 		let blob: Blob, assetHash: string | null;
 		const signal = AbortSignal.timeout( 5000 );
@@ -588,8 +650,9 @@ export function hashImageSources( requests: ImageHashRequest[] ): Promise< Image
 				}
 				return cells;
 			} );
+			const subject = pictureSubject( bitmap );
 			bitmap.close();
-			return { assetHash, grays, regionGrays };
+			return { assetHash, grays, regionGrays, ...( subject && { subject } ) };
 		} catch {
 			return { assetHash, grays: null };
 		}

@@ -1,5 +1,5 @@
 import type { FidelityCheckResult } from './checks.js';
-import { imageGeometry, matchImagesAndIcons, ambiguousRenderedImages, IMAGE_SIZE_TOLERANCE_PX } from './score.js';
+import { imageGeometry, matchImagesAndIcons, ambiguousRenderedImages, subjectDrawnElsewhere, IMAGE_SIZE_TOLERANCE_PX } from './score.js';
 import type { LayoutObservation, RenderedImage, RenderedTextStyle } from './score.js';
 
 export { IMAGE_SIZE_TOLERANCE_PX } from './score.js';
@@ -9,6 +9,22 @@ export const MENU_BUTTON_POSITION_TOLERANCE_PX = 24;
 export const TYPOGRAPHY_METRIC_TOLERANCE_PX = 1;
 export const TYPOGRAPHY_COVERAGE_FLOOR = 0.8;
 export const MOTION_COVERAGE_FLOOR = 0.8;
+
+type PlacedBox = Pick< RenderedImage, 'x' | 'y' | 'width' | 'height' | 'fixedViewport' >;
+
+/**
+ * How far a matched image moved along one axis. A phone lays fixed boxes out in
+ * a viewport that grows with a page wider than the screen, so a button at the
+ * bottom of the screen has another distance from the top once the copy keeps a
+ * wide table inside its column. A fixed image is where it was when it keeps its
+ * distance from either edge.
+ */
+function offset( source: PlacedBox, candidate: PlacedBox, start: 'x' | 'y', size: 'width' | 'height' ): number {
+	const fromStart = Math.abs( source[ start ] - candidate[ start ] );
+	if ( ! source.fixedViewport || ! candidate.fixedViewport ) return fromStart;
+	const toEnd = ( image: PlacedBox ) => ( image.fixedViewport?.[ size ] ?? 0 ) - image[ start ] - image[ size ];
+	return Math.min( fromStart, Math.abs( toEnd( source ) - toEnd( candidate ) ) );
+}
 
 export function checkImageGeometry(
 	source: LayoutObservation,
@@ -21,22 +37,29 @@ export function checkImageGeometry(
 	const moved = [ ...pairs, ...iconPairs ].filter( ( pair ) => {
 		const { source: left, candidate: right } = pair;
 		return (
-			Math.abs( left.x - right.x ) > IMAGE_POSITION_TOLERANCE_PX ||
-			Math.abs( left.y - right.y ) > IMAGE_POSITION_TOLERANCE_PX ||
+			offset( left, right, 'x', 'width' ) > IMAGE_POSITION_TOLERANCE_PX ||
+			offset( left, right, 'y', 'height' ) > IMAGE_POSITION_TOLERANCE_PX ||
 			Math.abs( left.width - right.width ) > IMAGE_SIZE_TOLERANCE_PX ||
 			Math.abs( left.height - right.height ) > IMAGE_SIZE_TOLERANCE_PX
 		);
 	} );
-	if ( moved.length === 0 ) return {};
+	const redrawn = pairs.filter( pair => ! moved.includes( pair ) && subjectDrawnElsewhere( pair.source, pair.candidate ) );
+	if ( moved.length === 0 && redrawn.length === 0 ) return {};
 
 	return {
 		failures: [
-			`image geometry differs for ${ moved.length } matched image(s): ${ moved
+			...( moved.length ? [ `image geometry differs for ${ moved.length } matched image(s): ${ moved
 				.slice( 0, 3 )
 				.map( ( { source: left, candidate: right } ) =>
 					`${ left.key } source ${ left.width }x${ left.height } at (${ left.x },${ left.y }), copy ${ right.width }x${ right.height } at (${ right.x },${ right.y })`
 				)
-				.join( '; ' ) }`,
+				.join( '; ' ) }` ] : [] ),
+			...( redrawn.length ? [ `image geometry differs inside ${ redrawn.length } matched image box(es), picture drawn at another size or place: ${ redrawn
+				.slice( 0, 3 )
+				.map( ( { source: { key, x, y, subject: left }, candidate: { subject: right } } ) =>
+					`${ key } at (${ x },${ y }) source ${ left!.width }x${ left!.height } at +${ left!.x },+${ left!.y }, copy ${ right!.width }x${ right!.height } at +${ right!.x },+${ right!.y }`
+				)
+				.join( '; ' ) }` ] : [] ),
 		],
 	};
 }

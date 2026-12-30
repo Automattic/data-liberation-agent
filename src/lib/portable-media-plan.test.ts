@@ -281,6 +281,19 @@ describe( 'planPortableMediaFamilies', () => {
 		expect( adequate.families[ 0 ].admitted[ 0 ].candidate.dimension ).toBe( 1000 );
 	} );
 
+	it( 'keeps every thumbnail when the photos behind them do not all fit', () => {
+		const dir = tempDir( 'media-plan-thumbnails-' );
+		const homepage = join( dir, 'home.html' );
+		writeFileSync( homepage, '<p>Home</p>' );
+		// Each photo is shown large as well, so its large file is the family's rendered size.
+		const families = [ 'a', 'b', 'c', 'd' ].map( ( name, index ) => ( { family: name, candidates: [
+			candidate( dir, `${ name }-thumb.jpg`, `https://example.com/${ name }-thumb.jpg`, 20, 360, index ),
+			{ ...candidate( dir, `${ name }.jpg`, `https://example.com/${ name }.jpg`, 100, 1280, 10 + index ), renderedDimension: 700 },
+		] } ) );
+		const plan = planPortableMediaFamilies( families, 215, homepage );
+		expect( plan.families.map( family => family.admitted.map( ( { candidate: file } ) => file.dimension ) ) ).toEqual( [ [ 1280, 360 ], [ 360 ], [ 360 ], [ 360 ] ] );
+	} );
+
 	it( 'ships a verified raster original above the dimension ceiling within the byte cap', () => {
 		const dir = tempDir( 'media-dimension-ceiling-' );
 		const homepage = join( dir, 'home.html' );

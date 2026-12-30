@@ -56,6 +56,8 @@ export type RouteAdmissionCode =
 	| 'route_excluded_platform_runtime'
 	/** A linked URL is not an HTML document. */
 	| 'non_document_url'
+	/** A route only shows one image of the page that links to it; its links open that image (`template-grouping/image-views.ts`). */
+	| 'route_image_view'
 	/** A route's rendered canonical points at another route; captured once there. */
 	| 'route_alias_canonical'
 	/** A query variant's script-free server HTML is byte-identical to its query-less route; captured once there. */

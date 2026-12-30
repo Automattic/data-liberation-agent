@@ -5,6 +5,7 @@ import type { Element } from 'domhandler';
 import { mergeViewportEntranceStates, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
 import { identitySubsetMerge, RECONCILE_NODE_ATTRIBUTE as NODE, RECONCILE_SEGMENT_ATTRIBUTE as DEVICE_SEGMENT } from './responsive-assembly.js';
 import { stylesheetsReferenceIds, type LinkedStylesheetReader } from './responsive-stylesheets.js';
+import { standsInForSelect } from './device-select-choices.js';
 import type { DeviceDocumentSelection } from './document-selection.js';
 import { deviceSources, mergeDeviceCopies } from './device-copy-merge.js';
 import { placeMovedComponent, type DeviceBoxes } from './device-moved-component.js';
@@ -164,7 +165,7 @@ function reconcileDevices( documents: Record<string, string>, selection: DeviceD
 		$( `[${ NODE }]` ).each( ( _i, node ) => {
 			const source = $( node );
 			const target = merged( `[${ NODE }="${ source.attr( NODE ) }"]` );
-			if ( source.hasClass( RESPONSIVE_DESKTOP_ONLY_CLASS ) ) {
+			if ( source.hasClass( RESPONSIVE_DESKTOP_ONLY_CLASS ) && ! standsInForSelect( base, base( `[${ NODE }="${ source.attr( NODE ) }"]` ).get( 0 )!, device, $ ) ) {
 				target.attr( HIDE, [ target.attr( HIDE ), key ].filter( Boolean ).join( ' ' ) );
 			}
 			// Density candidates the pair added serve every device from one image;

@@ -130,6 +130,13 @@ export function enqueueMedia( outputDir: string, urls: Iterable< string >, resol
 	return added;
 }
 
+/** Take references out of the queue: another stage acquires them. */
+export function dequeueMedia( outputDir: string, urls: ReadonlySet< string > ): void {
+	const queue = readMediaQueue( outputDir );
+	const entries = queue.entries.filter( entry => ! urls.has( entry.url ) );
+	if ( entries.length < queue.entries.length ) writeMediaQueue( outputDir, { ...queue, entries } );
+}
+
 /** Referenced URL → portable URL, for the export. */
 export function deferredMediaReferences( outputDir: string ): Map< string, string > {
 	return new Map( readMediaQueue( outputDir ).entries.map( entry => [ entry.url, `/${ entry.path }` ] ) );

@@ -176,7 +176,24 @@ function createPageHelpers() {
     return null;
   }
 
-  return { cssEscape, nthOfType, selectorStep, selectorPath, visible, hiddenBodyFrame, controlledPanel };
+  /**
+   * Leaves a detached copy with replay content only, and returns its elements.
+   * Baseline serialization numbers the page's elements for the box tree, and
+   * capture probes can leave empty presentation attributes behind.
+   */
+  function replayContent(copy: Element): Element[] {
+    for (const unsafe of Array.from(copy.querySelectorAll('script,style,noscript,iframe'))) unsafe.remove();
+    const retained = [copy, ...Array.from(copy.querySelectorAll('*'))];
+    for (const element of retained) {
+      element.removeAttribute('data-blocks-engine-node-id');
+      for (const attribute of Array.from(element.attributes)) {
+        if (/^on/i.test(attribute.name) || (['style', 'class'].includes(attribute.name) && !attribute.value.trim())) element.removeAttribute(attribute.name);
+      }
+    }
+    return retained;
+  }
+
+  return { cssEscape, nthOfType, selectorStep, selectorPath, visible, hiddenBodyFrame, controlledPanel, replayContent };
 }
 
 /**

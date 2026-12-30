@@ -329,14 +329,14 @@ export function planPortableMediaFamilies(
 		}
 		return hash;
 	};
-	const admit = ( candidate: PortableMediaCandidate, replace?: PortableMediaCandidate ): boolean => {
+	const admit = ( candidate: PortableMediaCandidate, replace?: PortableMediaCandidate, heldBytes = 0 ): boolean => {
 		if ( admitted.has( candidate ) ) return true;
 		const contentHash = hashOf( candidate );
 		const previous = replace && admitted.get( replace );
 		const previousFile = previous && hashes.get( previous.contentHash );
 		const releasedBytes = previousFile?.count === 1 ? previousFile.bytes : 0;
 		const extraBytes = hashes.has( contentHash ) && ! ( previous?.contentHash === contentHash && previousFile?.count === 1 ) ? 0 : candidate.bytes;
-		if ( selectedBytes - releasedBytes + extraBytes > budget ) return false;
+		if ( selectedBytes - releasedBytes + extraBytes + heldBytes > budget ) return false;
 		if ( previous && replace ) {
 			admitted.delete( replace );
 			if ( --previousFile!.count === 0 ) {
@@ -365,9 +365,14 @@ export function planPortableMediaFamilies(
 	const everythingFits = [ ...selectionBytes.values() ].reduce( ( total, bytes ) => total + bytes, 0 ) <= budget;
 	if ( everythingFits ) for ( const candidate of selections ) admit( candidate );
 
+	// Bytes the families still to be reserved need for their smallest file. A
+	// family takes its rendered size only from what is left: a gallery's large
+	// photos would otherwise spend the budget its last thumbnails need.
+	const smallestBytes = ( { eligible }: ( typeof ranked )[ number ] ): number => eligible.length ? Math.min( ...eligible.map( candidate => candidate.bytes ) ) : 0;
+	let heldBytes = admissionOrder.reduce( ( total, family ) => total + smallestBytes( family ), 0 );
 	const reserve = ( candidates: readonly PortableMediaCandidate[] ): PortableMediaCandidate | undefined => {
 		const baseline = baselineRendition( candidates );
-		return baseline && admit( baseline ) ? baseline : smallestFirst( candidates ).find( candidate => admit( candidate ) );
+		return baseline && admit( baseline, undefined, heldBytes ) ? baseline : smallestFirst( candidates ).find( candidate => admit( candidate ) );
 	};
 	const reserveCrops = ( family: ( typeof ranked )[ number ] ): CropReservation[] => {
 		const crops: CropReservation[] = [];
@@ -393,7 +398,10 @@ export function planPortableMediaFamilies(
 		return crops;
 	};
 	// Reserve every referenced crop before spending anything on resolution.
-	const reservations = everythingFits ? [] : admissionOrder.map( family => ( { family, crops: reserveCrops( family ) } ) );
+	const reservations = everythingFits ? [] : admissionOrder.map( family => {
+		heldBytes -= smallestBytes( family );
+		return { family, crops: reserveCrops( family ) };
+	} );
 	// Upgrades replace the reservation of their own crop and pay only the
 	// incremental, hash-deduplicated cost. Additional responsive renditions use
 	// spare bytes.

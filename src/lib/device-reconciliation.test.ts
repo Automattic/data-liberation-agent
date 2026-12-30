@@ -439,6 +439,22 @@ describe( 'device component reconciliation', () => {
 		}
 	} );
 
+	it.each( [
+		[ 'is not shipped', 'Colour', '<select aria-labelledby="caption"><option>Red</option></select><span class="arrow"></span>', undefined ],
+		[ 'is missing', 'Colour', '<span class="arrow"></span>', 'tablet' ],
+		[ 'belongs to another field', 'Finish', '<select aria-labelledby="caption"><option>Matt</option></select><span class="arrow"></span>', 'tablet' ],
+	] )( 'keeps a scripted dropdown on a device whose own select for the field is not shipped: select %s', ( _name, caption, control, hidden ) => {
+		const page = ( label: string, content: string ) => document( `<form id="order"><div><div id="caption">${ label }</div><div class="field"><div>${ content }</div></div></div></form>` );
+		const result = reconcileDeviceDocuments( {
+			desktop: page( 'Colour', '<div class="popover"><button type="button" id="drop" role="combobox" aria-labelledby="caption">Choose</button></div>' ),
+			tablet: page( caption, control ),
+		}, selection, () => '' );
+		const $ = cheerio.load( result.body );
+		expect( result.evidence.devices.tablet.outcome ).toBe( 'collapsed-identity-subset' );
+		expect( $( 'select' ) ).toHaveLength( 0 );
+		expect( $( '#drop' ).attr( 'data-blocks-engine-capture-device-hide' ) ).toBe( hidden );
+	} );
+
 	it( 'keeps each device\'s anchor landing as its own copy of the fragment target', () => {
 		const marker = '<span id="story" data-blocks-engine-capture-anchor-target="story" data-blocks-engine-capture-anchor-source-id="SECTION" aria-hidden="true"></span>';
 		const sections = ( landing: string ) => [ 'first', 'second' ].map( id => `<section id="${ id }">${ id === landing ? marker.replace( 'SECTION', id ) : '' }<p id="${ id }-text">${ id }</p></section>` ).join( '' );
