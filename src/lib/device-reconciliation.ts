@@ -6,6 +6,7 @@ import { mergeViewportEntranceStates, VIEWPORT_ENTRANCE_ATTRIBUTE } from './view
 import { identitySubsetMerge, RECONCILE_NODE_ATTRIBUTE as NODE, RECONCILE_SEGMENT_ATTRIBUTE as DEVICE_SEGMENT } from './responsive-assembly.js';
 import { stylesheetsReferenceIds, type LinkedStylesheetReader } from './responsive-stylesheets.js';
 import type { DeviceDocumentSelection } from './document-selection.js';
+import { deviceSources, mergeDeviceCopies } from './device-copy-merge.js';
 import { parseSrcset } from './srcset.js';
 import { RESPONSIVE_DESKTOP_ONLY_CLASS, RESPONSIVE_MOBILE_ONLY_CLASS } from './viewport-correspondence.js';
 
@@ -23,6 +24,9 @@ export interface DeviceReconciliationEvidence {
 	reason: string;
 	devices: Record<string, { outcome: 'collapsed-identity-subset' | 'dual-structural'; reason?: string; matchedNodes?: number; desktopOnlyElements?: number; mobileOnlyElements?: number; projectedElements?: number; divergedComponents?: number; unpairedElements?: number }>;
 }
+
+/** The id a device's own copy of a shared component takes. */
+const copyId = ( id: string, key: string ): string => `${ id }--data-blocks-engine-capture-${ key }`;
 
 const ANCHOR_MARKER = '[data-blocks-engine-capture-anchor-target][data-blocks-engine-capture-anchor-source-id]';
 export const RESPONSIVE_FRAGMENT = 'data-blocks-engine-capture-responsive-fragment';
@@ -44,7 +48,18 @@ function anchorMarkers( $: cheerio.CheerioAPI ): Map<string, { node: Element; se
 /** Every pairing starts from the unmodified default, never from another
  * device's union. Absence in one pair must not erase another device's nodes.
  */
-export function reconcileDeviceDocuments( documents: Record<string, string>, selection: DeviceDocumentSelection, readLinkedStylesheet?: LinkedStylesheetReader ) {
+export function reconcileDeviceDocuments( documents: Record<string, string>, selection: DeviceDocumentSelection, readLinkedStylesheet?: LinkedStylesheetReader ): ReturnType< typeof reconcileDevices > {
+	// A device whose copies name ids a linked stylesheet selects ships its own
+	// document, unless merging the copies leaves none of those ids renamed.
+	const separate = new Map<string, string>();
+	for ( ;; ) {
+		const known = separate.size;
+		const result = reconcileDevices( documents, selection, readLinkedStylesheet, separate );
+		if ( separate.size === known ) return result;
+	}
+}
+
+function reconcileDevices( documents: Record<string, string>, selection: DeviceDocumentSelection, readLinkedStylesheet: LinkedStylesheetReader | undefined, separate: Map<string, string> ) {
 	documents = shareContactLinks( documents );
 	const base = ownDocument( documents[ selection.defaultDocument ] );
 	base( 'body *' ).each( ( index, node ) => { base( node ).attr( NODE, String( index ) ); } );
@@ -53,8 +68,13 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 	const reconciled = new Set<string>();
 	const sharedSegments = new Map<string, Map<string, string>>();
 	const devices: DeviceReconciliationEvidence['devices'] = {};
+	const apart = new Set<string>();
 	for ( const key of selection.documents ) {
 		if ( key === selection.defaultDocument || ! documents[ key ] ) continue;
+		if ( separate.has( key ) ) {
+			devices[ key ] = { outcome: 'dual-structural', reason: separate.get( key ) };
+			continue;
+		}
 		let reason = 'Device body is unavailable';
 		// A marker the device landed in another section would read as a
 		// re-nested component. Pair without it and place it per device below.
@@ -70,12 +90,6 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 		const pair = identitySubsetMerge( original, relocated.length ? device.html() : documents[ key ], undefined, key, failure => { reason = failure; }, selection.defaultDocument, readLinkedStylesheet, relocatedMarkers );
 		if ( ! pair ) {
 			devices[ key ] = { outcome: 'dual-structural', reason };
-			continue;
-		}
-		const suffix = `--data-blocks-engine-capture-${ key }`;
-		const renamed = new Set( cheerio.load( `<body>${ pair.body }</body>` )( `[id$="${ suffix }"]` ).toArray().map( node => node.attribs.id.slice( 0, -suffix.length ) ) );
-		if ( pair.divergedComponents && stylesheetsReferenceIds( [ documents[ selection.defaultDocument ], documents[ key ] ], renamed, readLinkedStylesheet, 'linked' ) ) {
-			devices[ key ] = { outcome: 'dual-structural', reason: 'Divergent component ids require rewriting a linked stylesheet; native selector cascade retained as a separate document' };
 			continue;
 		}
 		const $ = cheerio.load( `<body>${ pair.body }</body>` );
@@ -138,6 +152,7 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 			landing( marker.section ).prepend( device.html( copy ) );
 		}
 		reconciled.add( key );
+		pair.keptApart?.forEach( id => apart.add( id ) );
 		devices[ key ] = { outcome: 'collapsed-identity-subset', matchedNodes: pair.matchedNodes, desktopOnlyElements: pair.desktopOnlyElements, mobileOnlyElements: pair.mobileOnlyElements, projectedElements: pair.projectedElements, divergedComponents: pair.divergedComponents, ...( pair.unpairedElements ? { unpairedElements: pair.unpairedElements } : {} ) };
 		// Variant clones inherit source markers; only their default-side copies
 		// may update the shared tree. New islands are inserted at their pair's
@@ -186,6 +201,34 @@ export function reconcileDeviceDocuments( documents: Record<string, string>, sel
 			if ( next !== undefined ) parent.children( `[${ NODE }="${ next }"]` ).before( $.html( island ) );
 			else parent.append( $.html( island ) );
 		} );
+	}
+	const sources = deviceSources( documents, readLinkedStylesheet );
+	for ( const node of merged( `[${ HIDE }][id]` ).toArray() ) {
+		const component = merged( node ), id = node.attribs.id!;
+		// A header or footer has to take the same shape on every route.
+		if ( apart.has( id ) || component.closest( `[${ ONLY }],header,footer` ).length ) continue;
+		const copies = new Map( [ ...reconciled ].flatMap( key => {
+			const copy = component.siblings( `[${ ONLY }="${ key }"]` ).filter( ( _i, other ) => other.attribs.id === copyId( id, key ) );
+			return copy.length === 1 ? [ [ key, copy ] as const ] : [];
+		} ) );
+		const hidden = ( node.attribs[ HIDE ] ?? '' ).split( ' ' );
+		if ( ! copies.size || hidden.some( key => ! copies.has( key ) ) ) continue;
+		const union = mergeDeviceCopies( base, id, selection.defaultDocument, [ ...reconciled ], new Set( [ ...reconciled ].filter( key => ! copies.has( key ) ) ), sources );
+		if ( ! union ) continue;
+		component.replaceWith( union.html );
+		const left = hidden.filter( key => ! union.devices.includes( key ) );
+		if ( left.length ) merged( `[id="${ id }"]` ).attr( HIDE, left.join( ' ' ) );
+		for ( const key of union.devices ) {
+			copies.get( key )?.remove();
+			if ( copies.has( key ) ) devices[ key ]!.divergedComponents = ( devices[ key ]!.divergedComponents ?? 1 ) - 1;
+			for ( const [ from, to ] of union.segments.get( key ) ?? [] ) sharedSegments.set( key, ( sharedSegments.get( key ) ?? new Map() ).set( from, to ) );
+		}
+	}
+	for ( const key of reconciled ) {
+		const suffix = copyId( '', key );
+		const renamed = new Set( merged( `[id$="${ suffix }"]` ).not( `[${ RESPONSIVE_FRAGMENT }]` ).toArray().map( node => node.attribs.id!.slice( 0, -suffix.length ) ) );
+		if ( renamed.size && stylesheetsReferenceIds( [ documents[ selection.defaultDocument ]!, documents[ key ]! ], renamed, readLinkedStylesheet, 'linked' ) )
+			separate.set( key, 'Divergent component ids require rewriting a linked stylesheet; native selector cascade retained as a separate document' );
 	}
 	merged( `[${ NODE }]` ).removeAttr( NODE );
 	const evidence: DeviceReconciliationEvidence = {
