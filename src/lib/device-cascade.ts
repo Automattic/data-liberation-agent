@@ -234,3 +234,24 @@ export function restoredCascade( styles: DeviceStyles, own: cheerio.CheerioAPI, 
 	}
 	return restored;
 }
+
+/** The value an element's rules give `property`: undefined when none does, null when a condition or a wider property decides. */
+export function cascadedValue( styles: DeviceStyles, $: cheerio.CheerioAPI, element: Element, property: string ): string | null | undefined {
+	const inline = inlineOf( element.attribs.style ?? '' ).filter( declared => touches( declared.property, property ) );
+	if ( inline.length ) return inline.length === 1 && inline[ 0 ]!.property === property ? inline[ 0 ]!.value : null;
+	const names = [ element.attribs.id ?? '', ...( element.attribs.class ?? '' ).split( /\s+/ ) ].filter( Boolean );
+	let winner: { rule: StyleRule; declared: Declared } | undefined;
+	for ( const rule of styles ) {
+		const declared = rule.declarations.filter( other => touches( other.property, property ) );
+		if ( ! declared.length || rule.state ) continue;
+		let matched: boolean | undefined;
+		try { matched = rule.selector === undefined ? undefined : $( element ).is( rule.selector ); } catch { /* Unreadable here: below. */ }
+		// An unreadable rule that names nothing of the element cannot single it out.
+		if ( matched === undefined ) matched = rule.names.some( name => names.includes( name ) ) ? undefined : false;
+		if ( matched === false ) continue;
+		if ( ! matched || rule.conditional || declared.some( other => other.property !== property ) ) return null;
+		const last = declared.at( -1 )!;
+		if ( ! winner || outranks( rule, last.important, winner.rule, winner.declared.important ) ) winner = { rule, declared: last };
+	}
+	return winner?.declared.value;
+}

@@ -7,6 +7,7 @@ import { identitySubsetMerge, RECONCILE_NODE_ATTRIBUTE as NODE, RECONCILE_SEGMEN
 import { stylesheetsReferenceIds, type LinkedStylesheetReader } from './responsive-stylesheets.js';
 import type { DeviceDocumentSelection } from './document-selection.js';
 import { deviceSources, mergeDeviceCopies } from './device-copy-merge.js';
+import { placeMovedComponent, type DeviceBoxes } from './device-moved-component.js';
 import { parseSrcset } from './srcset.js';
 import { RESPONSIVE_DESKTOP_ONLY_CLASS, RESPONSIVE_MOBILE_ONLY_CLASS } from './viewport-correspondence.js';
 
@@ -48,18 +49,18 @@ function anchorMarkers( $: cheerio.CheerioAPI ): Map<string, { node: Element; se
 /** Every pairing starts from the unmodified default, never from another
  * device's union. Absence in one pair must not erase another device's nodes.
  */
-export function reconcileDeviceDocuments( documents: Record<string, string>, selection: DeviceDocumentSelection, readLinkedStylesheet?: LinkedStylesheetReader ): ReturnType< typeof reconcileDevices > {
+export function reconcileDeviceDocuments( documents: Record<string, string>, selection: DeviceDocumentSelection, readLinkedStylesheet?: LinkedStylesheetReader, boxes?: DeviceBoxes ): ReturnType< typeof reconcileDevices > {
 	// A device whose copies name ids a linked stylesheet selects ships its own
 	// document, unless merging the copies leaves none of those ids renamed.
 	const separate = new Map<string, string>();
 	for ( ;; ) {
 		const known = separate.size;
-		const result = reconcileDevices( documents, selection, readLinkedStylesheet, separate );
+		const result = reconcileDevices( documents, selection, readLinkedStylesheet, separate, boxes );
 		if ( separate.size === known ) return result;
 	}
 }
 
-function reconcileDevices( documents: Record<string, string>, selection: DeviceDocumentSelection, readLinkedStylesheet: LinkedStylesheetReader | undefined, separate: Map<string, string> ) {
+function reconcileDevices( documents: Record<string, string>, selection: DeviceDocumentSelection, readLinkedStylesheet: LinkedStylesheetReader | undefined, separate: Map<string, string>, boxes: DeviceBoxes | undefined ) {
 	documents = shareContactLinks( documents );
 	const base = ownDocument( documents[ selection.defaultDocument ] );
 	base( 'body *' ).each( ( index, node ) => { base( node ).attr( NODE, String( index ) ); } );
@@ -223,6 +224,27 @@ function reconcileDevices( documents: Record<string, string>, selection: DeviceD
 			if ( copies.has( key ) ) devices[ key ]!.divergedComponents = ( devices[ key ]!.divergedComponents ?? 1 ) - 1;
 			for ( const [ from, to ] of union.segments.get( key ) ?? [] ) sharedSegments.set( key, ( sharedSegments.get( key ) ?? new Map() ).set( from, to ) );
 		}
+	}
+	for ( const node of merged( `[${ HIDE }][id]` ).toArray() ) {
+		const component = merged( node ), id = node.attribs.id!, hidden = ( node.attribs[ HIDE ] ?? '' ).split( ' ' );
+		if ( apart.has( id ) || component.closest( `[${ ONLY }],header,footer` ).length ) continue;
+		const copies = hidden.map( key => merged( `[${ ONLY }="${ key }"]` ).filter( ( _i, other ) => other.attribs.id === copyId( id, key ) ) );
+		if ( copies.some( copy => copy.length !== 1 || copy.parent().get( 0 ) === component.parent().get( 0 ) ) ) continue;
+		const placed = hidden.map( key => placeMovedComponent( base, id, key, sources, boxes ) );
+		if ( placed.some( styles => ! styles ) ) continue;
+		const union = mergeDeviceCopies( base, id, selection.defaultDocument, [ ...reconciled ], reconciled, sources );
+		if ( ! union ) continue;
+		component.replaceWith( union.html );
+		copies.forEach( copy => copy.remove() );
+		hidden.forEach( ( key, index ) => {
+			devices[ key ]!.divergedComponents = ( devices[ key ]!.divergedComponents ?? 1 ) - 1;
+			for ( const [ element, style ] of placed[ index ]! ) {
+				const target = merged( `[${ NODE }="${ element.attribs[ NODE ] }"]` );
+				const inline: Record<string, string> = JSON.parse( target.attr( INLINE ) ?? '{}' );
+				inline[ key ] = [ ( inline[ key ] ?? target.attr( 'style' ) ?? '' ).trim().replace( /;+$/, '' ), style ].filter( Boolean ).join( ';' );
+				target.attr( INLINE, JSON.stringify( inline ) );
+			}
+		} );
 	}
 	for ( const key of reconciled ) {
 		const suffix = copyId( '', key );

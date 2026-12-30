@@ -259,6 +259,33 @@ describe( 'device component reconciliation', () => {
 	} );
 
 	it.each( [
+		[ 'once when the phone stacks the two columns', {}, 1 ],
+		[ 'per device when the phone\'s first column has a height of its own', { 'min-height': '200px' }, 2 ],
+	] )( 'stores a heading that ends one column on a phone and opens the next on a desktop %s', ( _case, firstColumn, copies ) => {
+		const rules = ( questionRow: string, photoRow: string ) => `<style>#left,#right{display:grid;grid-template-rows:auto}#question{grid-area:${ questionRow }}#photo{grid-area:${ photoRow }}</style>`;
+		const page = ( css: string, left: string, right: string ) => `<html><head>${ css }</head><body><main id="content"><div id="left" data-blocks-engine-node-id="n1"><p id="question" data-blocks-engine-node-id="n2">Question</p>${ left }</div><div id="right" data-blocks-engine-node-id="n4">${ right }<p id="photo" data-blocks-engine-node-id="n5">Photo</p></div></main></body></html>`;
+		const heading = '<h2 id="heading" data-blocks-engine-node-id="n3">Discover</h2>';
+		const measured = ( y: number, height: number, styles: Record<string, string> = {} ) => ( { children: [], viewports: { phone: { border_box: { x: 0, y, width: 320, height }, used_styles: { display: 'block', position: 'static', ...styles } } } } );
+		const grid = { display: 'grid', 'grid-template-columns': '320px' };
+		const nodes = { n1: measured( 0, 80, { ...grid, ...firstColumn } ), n2: measured( 0, 50 ), n3: measured( 50, 30 ), n4: measured( 81, 100, grid ), n5: measured( 81, 100 ) };
+		const { body } = reconcileDeviceDocuments( {
+			desktop: page( rules( '1/1/2/2', '2/1/3/2' ), '', heading ),
+			phone: page( `${ rules( '1/1/2/2', '1/1/2/2' ) }<style>#left > #heading{grid-area:2/1/3/2;left:5px}</style>`, heading, '' ),
+		}, { ...selection, documents: [ 'desktop', 'phone' ] }, undefined, () => ( { nodes, viewport: 'phone' } ) as never );
+		const $ = cheerio.load( body );
+		expect( $( 'h2' ) ).toHaveLength( copies );
+		if ( copies === 2 ) return;
+		expect( $( 'h2' ).parent().attr( 'id' ) ).toBe( 'right' );
+		const phone = ( id: string ) => shownOn( body, 'phone' )( `#${ id }` ).attr( 'style' );
+		// The first column keeps the 30px the heading had, and the heading is
+		// pulled up over it from the second, 1px below.
+		expect( phone( 'left' ) ).toBe( 'padding-bottom:30px' );
+		expect( phone( 'right' ) ).toBe( 'grid-template-rows:min-content auto' );
+		expect( phone( 'photo' ) ).toBe( 'grid-area:2 / 1 / 3 / 2' );
+		expect( phone( 'heading' ) ).toMatch( /left:5px.*grid-area:1 \/ 1 \/ 2 \/ 2;align-self:start;margin-top:-31px;margin-bottom:1px$/ );
+	} );
+
+	it.each( [
 		{
 			kind: 'into a card only it has, in another section',
 			desktop: '<section id="welcome"><h2 id="greeting">Fresh bread</h2><div class="cell"><a id="order" href="/order/">Order</a></div></section><section id="breads"><p id="list">Our breads</p></section>',
