@@ -36,15 +36,20 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		} );
 		const html = await page.locator( 'video' ).evaluate( video => video.outerHTML );
 		await page.waitForTimeout( 600 );
-		// A busy machine can keep painting the last played frame after one rewind,
-		// so the hold leaves the first frame and returns to it.
+		// A busy machine can keep painting the last played frame after the rewind,
+		// so the hold hides the video for a frame, which draws the current one.
 		await page.locator( 'video' ).evaluate( video => {
-			const seeks: number[] = [];
-			video.addEventListener( 'seeked', () => seeks.push( ( video as HTMLVideoElement ).currentTime ) );
-			Object.assign( window, { seeks } );
+			const visibility: string[] = [];
+			const sample = () => {
+				const now = getComputedStyle( video ).visibility;
+				if ( now !== visibility.at( -1 ) ) visibility.push( now );
+				requestAnimationFrame( sample );
+			};
+			sample();
+			Object.assign( window, { visibility } );
 		} );
 		const reference = PNG.sync.read( await captureViewportScreenshot( page ) );
-		expect( await page.evaluate( () => ( window as unknown as { seeks: number[] } ).seeks ) ).toEqual( [ 0, 0.05, 0 ] );
+		expect( await page.evaluate( () => ( window as unknown as { visibility: string[] } ).visibility ) ).toEqual( [ 'visible', 'hidden', 'visible' ] );
 		await page.locator( 'video' ).evaluate( video => ( video as HTMLVideoElement ).play() );
 		await page.waitForTimeout( 1_000 );
 		const candidate = PNG.sync.read( await captureFullPageScreenshot( page ) );
