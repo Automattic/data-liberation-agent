@@ -1,7 +1,7 @@
 import type { Page } from 'playwright';
 import { exploreAccordions } from './accordion-components.js';
 import { isIntegrityError } from '../failure-class.js';
-import { choiceGroupInteractionLosses, popupInteractionLosses, sharedPopup } from '../static-dialogs.js';
+import { choiceGroupInteractionLosses, popupInteractionLosses, repeatedMenu, sharedPopup, type AnnouncedTrigger } from '../static-dialogs.js';
 import { SkipSet, type CaptureStep } from './capture-steps.js';
 import { PROBE_WINDOW_MS } from './phase-budget.js';
 import { chromeOpensElsewhere, clearChromeMarks, learnSharedChrome, probeUnmatchedChrome, reuseSharedChrome, SHARED_CHROME_PROBE_MS, withoutChromeMarks, type ChromeReuse, type ChromeLandmark, type SharedChromeProbe } from './chrome-reuse.js';
@@ -17,6 +17,7 @@ import { withReadOnlyProbes } from './probe-guards.js';
 import type { CapturedResourceStore } from './resource-capture.js';
 import { captureScrollStates } from './scroll-state-capture.js';
 import { probeScriptedLinks, SCRIPTED_LINK_BUDGET_MS } from './scripted-links.js';
+import { hasCoveredMediaCandidate, MEDIA_COVER_STAMP } from './scripted-media.js';
 import { captureSelectableSetStates } from './selectable-set-capture.js';
 import { captureSteppedFlows, steppedFlowControls, steppedFlowLoss } from './stepped-flow-capture.js';
 import { exploreTransformToggles } from './transform-toggles.js';
@@ -42,7 +43,7 @@ export interface PostBaselineState {
 	chromeStates: CapturedDialogInteraction[];
 	dialogStates: CapturedDialogInteraction[];
 	/** The popup triggers the dialog probe set out to activate. */
-	popupTriggers: CapturedDialogInteraction[ 'trigger' ][];
+	popupTriggers: AnnouncedTrigger[];
 	/** Set once the report has been merged into the route; expiry never merges it twice. */
 	promoted?: boolean;
 	skip: SkipSet;
@@ -75,6 +76,13 @@ export interface PostBaselineContext {
 export function createPostBaselineState(): PostBaselineState {
 	return { excluded: { diagnostics: [] }, collections: [], steppedFlows: [], components: [], exploredComponents: [], galleryStates: [], selectableStates: [], chromeProbed: {}, chromeStates: [], dialogStates: [], popupTriggers: [], skip: SkipSet.of() };
 }
+
+/**
+ * A speculative press can permanently remove a player's poster. The
+ * selectable probe leaves the stamped covers, and everything in them, for the
+ * final scripted press (the dialog probe skips the cover buttons the same way).
+ */
+const mediaCoverSkip = ( c: PostBaselineContext ) => hasCoveredMediaCandidate( c.scriptedLinkSignatures ) ? `[${ MEDIA_COVER_STAMP }], [${ MEDIA_COVER_STAMP }] *` : undefined;
 
 const phoneOnlyChrome = ( c: PostBaselineContext ) => Boolean( c.isDesktop && c.reflowPhoneViewport && c.state.chrome?.phoneRoots?.length );
 const collectionSkip = ( s: PostBaselineState ) => s.collections.flatMap( component => component.collection?.controls ?? [] ).join( ',' ) || undefined;
@@ -189,7 +197,11 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		], {
 			deadline,
 			components: c.state.exploredComponents,
+			neighbourSkip: SkipSet.of( collectionSkip( c.state ), steppedFlowSkip( c ) ).selector(),
 		} );
+		// Successful neighbour proofs own their trigger before the shape-based probes run.
+		const neighbours = captured.filter( component => component.kind === 'disclosure' && component.panel && !component.states.some( state => state.evidence ) );
+		if ( neighbours.length ) c.componentBaseline.skip = SkipSet.of( c.componentBaseline.skip, ...neighbours.flatMap( component => [ component.selector, `${ component.selector } *` ] ) ).selector();
 		captured.push( ...await exploreAccordions( c.page, {
 			skip: SkipSet.of( c.state.excluded.skip, c.state.chrome?.skip, c.componentBaseline.skip ).selector(), deadline, components: c.state.exploredComponents,
 		} ) );
@@ -217,18 +229,26 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		// Reused chrome stays marked while this route probes: a panel holding it
 		// (a phone drawer around the matched nav) must not record the marks.
 		const states = c.state.dialogStates, popupTriggers = c.state.popupTriggers, opensElsewhere = chromeOpensElsewhere( c.page, c.sharedChrome, c.state.chrome );
-		c.state.interactions = withoutChromeMarks( skip
-			? await captureTriggeredDialogs( c.page, c.url, { skip, disclosedSkip, navigationSkip: SkipSet.of( c.state.excluded.skip, c.componentBaseline.skip ).selector() ?? '', states, popupTriggers, opensElsewhere } )
-			: await captureTriggeredDialogs( c.page, c.url, { states, popupTriggers, opensElsewhere } ) );
+		const onRoutesIncomplete = ( diagnostic: ProfileDiagnostic ) => c.diagnostics?.push( diagnostic );
+		// Leave cover buttons for the final scripted press, see `mediaCoverSkip`.
+		const mediaButtons = hasCoveredMediaCandidate( c.scriptedLinkSignatures ) ? `button[${ MEDIA_COVER_STAMP }]` : undefined;
+		c.state.interactions = withoutChromeMarks( await captureTriggeredDialogs( c.page, c.url, {
+			states, popupTriggers, opensElsewhere, onRoutesIncomplete,
+			...( skip ? { skip, disclosedSkip } : {} ),
+			...( mediaButtons ? { launcherSkip: mediaButtons } : {} ),
+			...( skip || mediaButtons ? { navigationSkip: SkipSet.of( c.state.excluded.skip, c.componentBaseline.skip, mediaButtons ).selector() ?? '' } : {} ),
+		} ) );
 		if ( c.state.chrome?.states.length ) c.state.interactions.states.push( ...c.state.chrome.states );
 		c.state.chromeProbed.dialogs = true;
 	}, partial: c => {
 		// Outcomes this probe completed before the budget expired are kept. A
 		// trigger it did not get to takes the popup another trigger of the same
-		// name opened; every other one is named rather than missing.
-		for ( const trigger of c.state.popupTriggers ) {
+		// name opened, and one of a listing's repeated menus opens as an observed
+		// copy did; every other one is named rather than missing.
+		for ( const announced of c.state.popupTriggers ) {
+			const { closedMenu: _closedMenu, ...trigger } = announced;
 			if ( c.state.dialogStates.some( state => [ state.trigger, ...state.sharedTriggers ?? [] ].some( known => known.selector === trigger.selector ) ) ) continue;
-			const dialog = sharedPopup( trigger, c.state.dialogStates );
+			const dialog = sharedPopup( trigger, c.state.dialogStates ) ?? repeatedMenu( announced, c.state.popupTriggers, c.state.dialogStates );
 			c.state.dialogStates.push( dialog ? { status: 'captured', trigger, dialog } : { status: 'click-failed', trigger, error: 'The probe budget ended before its popup was recorded.' } );
 		}
 		c.state.interactions = { schema: INTERACTION_STATES_SCHEMA, sourceUrl: c.url, viewport: { width: c.viewport.width, height: c.viewport.height }, capturedAt: new Date().toISOString(), states: withoutChromeMarks( [ ...c.state.dialogStates ] ) };
@@ -257,7 +277,7 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		const s = c.state;
 		if ( ! s.interactions ) return;
 		try {
-			s.selectableStates = await captureSelectableSetStates( c.page, { skip: SkipSet.of( s.excluded.skip, c.componentBaseline.skip ).with( collectionSkip( s ), steppedFlowSkip( c ), s.chrome?.skip ).selector() } );
+			s.selectableStates = await captureSelectableSetStates( c.page, { skip: SkipSet.of( s.excluded.skip, c.componentBaseline.skip ).with( collectionSkip( s ), steppedFlowSkip( c ), s.chrome?.skip, mediaCoverSkip( c ) ).selector() } );
 			s.interactions.states.push( ...s.selectableStates );
 			for ( const loss of choiceGroupInteractionLosses( s.selectableStates ) ) ( c.entry.blockLosses ??= [] ).push( { ...loss, unit: 'block', profile: c.viewport.id } );
 		} catch ( error ) {
@@ -278,7 +298,13 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 	step( { id: 'shared-chrome', continuePhase: true, when: c => Boolean( c.state.interactions ), run: async c => promoteInteractions( c, c.state.interactions! ) } ),
 	step( { id: 'scripted-links', guard: 'read-only', when: c => Boolean( c.scriptedLinkSignatures.length ), run: async c => {
 		const startedAt = Date.now();
-		const evidence = await probeScriptedLinks( c.page, c.scriptedLinkSignatures, Math.min( SCRIPTED_LINK_BUDGET_MS, c.routeRemainingMs() / 4 ) );
+		const s = c.state;
+		const owned = s.interactions?.states.filter( state => state.status === 'captured' ).flatMap( state => [ state.trigger, ...state.sharedTriggers ?? [] ].map( trigger => trigger.selector ) ) ?? [];
+		const routes = s.interactions?.routeNavigation?.map( route => route.selector ) ?? [];
+		const uploads = s.interactions?.uploads?.map( upload => upload.trigger ) ?? [];
+		const scrollActions = c.entry.scrollStates?.toggles.filter( toggle => toggle.activate ).map( toggle => toggle.target.selector ) ?? [];
+		const skip = SkipSet.of( s.skip.selector(), s.excluded.skip, c.componentBaseline.skip, collectionSkip( s ), steppedFlowSkip( c ), ...owned, ...routes, ...uploads, ...scrollActions ).selector();
+		const evidence = await probeScriptedLinks( c.page, c.scriptedLinkSignatures, Math.min( SCRIPTED_LINK_BUDGET_MS, c.routeRemainingMs() / 4 ), skip );
 		( c.entry.scriptedLinks ??= {} )[ c.viewport.id ] = evidence;
 		process.stderr.write( `[timing] scripted-links ${ JSON.stringify( { url: c.url, profile: c.viewport.id, durationMs: Date.now() - startedAt, candidates: evidence.candidates, resolved: evidence.resolved } ) }\n` );
 	} } ),

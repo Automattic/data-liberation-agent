@@ -1,4 +1,7 @@
 import { RouteSpellings } from '../url/route-scope.js';
+import { readMediaQueue } from '../media-queue.js';
+import { summarizeCapture } from '../capture/outcome.js';
+import type { BrowserPass } from '../capture/browser-pass.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
@@ -9,6 +12,7 @@ import { selectRoutes } from '../capture/route-plan.js';
 import { deriveTemplateRoutes } from '../capture/template-derivation.js';
 import { deriveTemplateClusterMembers } from './derivation.js';
 import { exportWebsiteCapture } from '../capture-export.js';
+import { deferredMediaReferences } from '../media-queue.js';
 import * as fetching from '../media-fetch/safe-fetch.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
 import { normalizedUrl } from '../url/route-key.js';
@@ -93,6 +97,39 @@ describe( 'failed template cluster HTTP fallback', () => {
 			rmSync( outputDir, { recursive: true, force: true } );
 		}
 	}, 30_000 );
+
+	it( 'queues the member\'s own file named in a script-owned attribute', async () => {
+		const parent = join( process.cwd(), '.tmp-test' );
+		mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'cluster-references-' ) );
+		mkdirSync( join( outputDir, 'screenshots' ) );
+		const urls = [ 'one', 'two', 'three' ].map( slug => `https://fixture.example/${ slug }` );
+		const page = ( url: string ) => `<html><head><title>Photo</title></head><body><main id="photo"><a data-full="img${ new URL( url ).pathname }-large.jpg"><img src="img${ new URL( url ).pathname }.jpg"></a></main></body></html>`;
+		const entries = Object.fromEntries( urls.slice( 0, 2 ).map( ( url, i ) => {
+			writeFileSync( join( outputDir, `screenshots/${ i }.html` ), page( url ) );
+			return [ url, { slug: `photo-${ i }`, html: `screenshots/${ i }.html`, capturedAt: new Date().toISOString() } ];
+		} ) );
+		writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+		const fetch = vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async url => ( {
+			body: Buffer.from( page( String( url ) ) ), status: 200, finalUrl: String( url ), headers: new Headers( { 'content-type': 'text/html' } ),
+		} ) );
+		try {
+			const result = await deriveTemplateClusterMembers( {
+				sourceUrl: urls[ 0 ]!, outputDir, frontierUrls: [], governors: new SourceRequestGovernors(),
+				report: {
+					schema: TEMPLATE_GROUPS_SCHEMA, sourceUrl: urls[ 0 ]!, fingerprint: { version: 1, maxSkeletonDepth: 8 },
+					limits: { ...TEMPLATE_GROUPING_LIMITS }, throttle: { events: 0 }, unfingerprinted: [],
+					coverage: { routes: 3, fingerprinted: 3, unfingerprinted: 0, groups: 1, singletons: 0 },
+					groups: [ { id: 't1', ...templateFingerprint( page( urls[ 0 ]! ), urls[ 0 ]! ), representative: urls[ 0 ]!, size: 3, members: urls } ],
+				},
+			} );
+			expect( result.summary.derivedUrls ).toEqual( [ urls[ 2 ] ] );
+			expect( [ ...deferredMediaReferences( outputDir ).keys() ].sort() ).toEqual( [ 'https://fixture.example/img/three-large.jpg', 'https://fixture.example/img/three.jpg' ] );
+		} finally {
+			fetch.mockRestore();
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	} );
 
 	it.each( [ 'gate', 'comparison', 'missing', 'representative' ] )( 'acquires every uncaptured member after %s verification failure', async failure => {
 		const parent = join( process.cwd(), '.tmp-test' );
@@ -560,7 +597,7 @@ describe( 'post-capture linked route derivation', () => {
 		} ) );
 		writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
 		const fetch = vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async url => ( { body: Buffer.from( document( String( url ) ) ), status: 200, finalUrl: String( url ), headers: new Headers( { 'content-type': 'text/html' } ) } ) );
-		const report = {
+		const report: Parameters< typeof deriveTemplateClusterMembers >[ 0 ][ 'report' ] = {
 			schema: TEMPLATE_GROUPS_SCHEMA, sourceUrl: posts[ 0 ]!, fingerprint: { version: 1, maxSkeletonDepth: 8 },
 			limits: { ...TEMPLATE_GROUPING_LIMITS }, throttle: { events: 0 }, unfingerprinted: [],
 			coverage: { routes: 4, fingerprinted: 4, unfingerprinted: 0, groups: 2, singletons: 1 },
@@ -579,6 +616,46 @@ describe( 'post-capture linked route derivation', () => {
 			const omitted = ( code: string ) => result.diagnostics.filter( row => row.code === code ).map( row => row.url );
 			expect( omitted( 'route_omitted_by_template_sampling' ) ).toEqual( [ late ] );
 			expect( omitted( 'route_omitted_by_budget' ) ).toEqual( [ unmatched ] );
+		} finally {
+			fetch.mockRestore();
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	} );
+
+	it( 'queues the image of a late image view and neither derives, acquires nor omits the route', async () => {
+		const parent = join( process.cwd(), '.tmp-test' );
+		mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'late-image-view-' ) );
+		const at = ( path: string ) => `https://fixture.example${ path }`;
+		const urls = [ '/', '/second/' ].map( at );
+		const photo = at( '/photo/' );
+		const document = ( url: string ) => `<html><head><title>Fixture</title></head><body>${ url === photo ? '<div><img src="/full.jpg"></div>'
+			: `<article id="post"><h1>${ url }</h1><a href="/photo/"><img src="/thumb.jpg"></a></article>` }</body></html>`;
+		const fetch = vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async url => ( { body: Buffer.from( document( String( url ) ) ), status: 200, finalUrl: String( url ), headers: new Headers( { 'content-type': 'text/html' } ) } ) );
+		const governors = new SourceRequestGovernors();
+		try {
+			const config = await captureRunConfig( { url: urls[ 0 ]!, outputDir, routeLimit: 'templates' } );
+			const source = {
+				sourceUrl: urls[ 0 ]!, entryHtml: '<nav><a href="/second/">Second</a></nav>', scopeDiagnostics: [],
+				detection: { platform: 'unknown', confidence: 'low' as const, signals: [] },
+				adapter: { ...defaultAdapter, acquisition: { id: 'fixture', variants: [ { id: 'desktop' } ], prepare: ( html: string ) => ( { html } ) } },
+			};
+			const plan = await selectRoutes( config.routes, source, { inventoryUrls: urls, prunedInventoryUrls: urls, aliases: [], spellings: new RouteSpellings(), contentEntries: [], diagnostics: [] }, governors );
+			mkdirSync( join( outputDir, 'screenshots' ), { recursive: true } );
+			const entries = Object.fromEntries( urls.map( ( url, i ) => {
+				writeFileSync( join( outputDir, `screenshots/${ i }.html` ), document( url ) );
+				return [ url, { slug: `page-${ i }`, html: `screenshots/${ i }.html`, capturedAt: new Date().toISOString() } ];
+			} ) );
+			writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+			// The browser frontier sampled the route out before anything read its document.
+			const linkedPageCoverage = { limits: { maxPages: 1, maxDepth: 1, timeoutMs: 1 }, requiredUrls: [ photo ], scheduled: 2, diagnostics: [ { code: 'route_omitted_by_template_sampling' as const, url: photo, reason: 'sampled out' } ] };
+			const pass = { screenshotResult: { urls, captured: 2, skipped: 0, failed: 0, durationMs: 0, linkedPageCoverage }, derivationContract: {} };
+			const derivation = await deriveTemplateRoutes( config.derivation, source, plan, pass, governors, Date.now() );
+			const outcome = summarizeCapture( { outputDir }, source, plan, pass as unknown as BrowserPass, derivation, governors );
+			expect( JSON.parse( readFileSync( join( outputDir, 'screenshots/manifest.json' ), 'utf8' ) ).entries ).not.toHaveProperty( [ photo ] );
+			expect( outcome.captureDiagnostics.filter( row => row.url === photo ).map( row => row.code ) ).toEqual( [ 'route_image_view' ] );
+			expect( outcome.summary ).toMatchObject( { routesCaptured: 2, routesOmitted: 0 } );
+			expect( readMediaQueue( outputDir ).entries.map( entry => entry.url ) ).toEqual( [ at( '/full.jpg' ) ] );
 		} finally {
 			fetch.mockRestore();
 			rmSync( outputDir, { recursive: true, force: true } );

@@ -19,6 +19,14 @@ const RUN_FIELDS = new Set( [ 'capturedAt', 'sourceUrl', 'coverage', 'reusedFrom
 const CAPTURE_ATTRIBUTE = /^data-(?:blocks-engine-[\w-]+|lib-(?:visible-before|offscreen-pos|motion-reveal))$/;
 const CAPTURE_ATTRIBUTE_MARKUP = / data-(?:blocks-engine-[\w-]+|lib-(?:visible-before|offscreen-pos|motion-reveal))="[^"]*"/g;
 
+/** Components whose panel opens on top of the page. */
+const POPUP_KINDS = new Set< string >( [ 'menu', 'dialog', 'listbox' ] );
+
+/** A panel without the page position its script wrote on it. */
+function withoutPlacement( html: string ): string {
+	return html.replace( /^(<[^>]*?\sstyle=")([^"]*)/, ( _, before: string, style: string ) => before + style.replace( /(^|;)\s*(?:top|right|bottom|left)\s*:\s*-?[\d.]+px\s*(?=;|$)/g, '$1' ) );
+}
+
 /** Captured markup without its per-document capture bookkeeping. */
 export function withoutCaptureAttributes( html: string ): string {
 	return html.replace( CAPTURE_ATTRIBUTE_MARKUP, '' );
@@ -186,8 +194,10 @@ function projectComponents( components: readonly CapturedComponent[], rep: cheer
 		} catch {
 			root = undefined;
 		}
-		if ( ! root ) {
-			projected.push( component );
+		// An opened popup is recorded as its panel alone, without the trigger.
+		const panel = POPUP_KINDS.has( component.kind ) && component.states.some( state => state.id === 'open' && state.html );
+		if ( ! root || panel ) {
+			projected.push( panel ? { ...component, states: component.states.map( state => state.html ? { ...state, html: withMemberValues( state.html, rep, member ) } : state ) } : component );
 			continue;
 		}
 		const node = root.attribs[ NODE_ID ];
@@ -223,10 +233,39 @@ function projectComponents( components: readonly CapturedComponent[], rep: cheer
 }
 
 /**
+ * A dialog observed on the representative, holding the member's own values
+ * where opening it changed nothing: a share menu names its page's address and
+ * post number. Only a panel that both documents hold at rest shows them.
+ */
+function withMemberValues( html: string, rep: cheerio.CheerioAPI, member: cheerio.CheerioAPI ): string {
+	const state = cheerio.load( html, null, false );
+	const observed = elementChildren( state.root()[ 0 ]! )[ 0 ];
+	const target = byId( member, observed?.attribs.id );
+	const node = target?.attribs[ NODE_ID ];
+	const source = node ? rep( `[${ NODE_ID }="${ node }"]` ).get( 0 ) as Element | undefined : undefined;
+	if ( ! observed || ! target || ! source ) return html;
+	let changed = false;
+	for ( const [ path, before ] of elementPaths( source ) ) {
+		const opened = atPath( observed, path );
+		const own = atPath( target, path );
+		if ( opened?.tagName !== before.tagName || own?.tagName !== before.tagName ) return html;
+		const [ from, to ] = [ pageAttributes( before ), pageAttributes( own ) ];
+		for ( const name of new Set( [ ...Object.keys( from ), ...Object.keys( to ) ] ) ) {
+			if ( from[ name ] === to[ name ] || opened.attribs[ name ] !== from[ name ] ) continue;
+			if ( name in to ) opened.attribs[ name ] = to[ name ]!;
+			else delete opened.attribs[ name ];
+			changed = true;
+		}
+	}
+	return changed ? state.html() : html;
+}
+
+/**
  * The representative's interaction report as it holds on a document derived
  * from it. Derivation keeps the representative's skeleton nodes; where one
  * now carries the member's own id (a per-post control id), every reference to
- * the representative's id in the report names the member's id instead, and
+ * the representative's id in the report names the member's id instead, a
+ * dialog takes the values the member's own panel holds at rest, and
  * components inside member markup replay their states on it.
  */
 export function projectInteractionReport( repHtml: string, derivedHtml: string, report: InteractionStatesReport | undefined ): InteractionStatesReport | undefined {
@@ -238,10 +277,14 @@ export function projectInteractionReport( repHtml: string, derivedHtml: string, 
 		if ( memberId !== undefined && memberId !== id ) renames.set( id, memberId );
 	}
 	const projected = renames.size ? JSON.parse( renameTokens( JSON.stringify( report ), renames ) ) as InteractionStatesReport : report;
-	if ( ! projected.components?.length ) return projected;
+	if ( ! projected.states.some( state => state.dialog ) && ! projected.components?.length ) return projected;
 	const rep = cheerio.load( repHtml );
 	const member = cheerio.load( derivedHtml );
-	return { ...projected, components: projectComponents( projected.components, rep, member ) };
+	return {
+		...projected,
+		states: projected.states.map( state => state.dialog ? { ...state, dialog: { ...state.dialog, html: withMemberValues( state.dialog.html, rep, member ) } } : state ),
+		...( projected.components?.length ? { components: projectComponents( projected.components, rep, member ) } : {} ),
+	};
 }
 
 /**
@@ -253,6 +296,8 @@ export function projectInteractionReport( repHtml: string, derivedHtml: string, 
 function canonical( item: unknown ): string {
 	const json = JSON.stringify( item, ( key, value ) => {
 		if ( RUN_FIELDS.has( key ) ) return undefined;
+		// The offset from its trigger places the panel; the page position follows from the content above it.
+		if ( value?.anchor && typeof value.html === 'string' ) return { ...value, html: withoutPlacement( value.html ) };
 		return typeof value === 'string' ? value.replace( CAPTURE_ATTRIBUTE_MARKUP, '' ) : value;
 	} );
 	const refs = new Map< string, string >();
@@ -276,7 +321,7 @@ function describe( item: string ): string {
 export function interactionReportMismatch( projected: InteractionStatesReport | undefined, captured: InteractionStatesReport | undefined ): string | undefined {
 	const evidence = ( report: InteractionStatesReport | undefined ): Record< string, string[] > => ( {
 		states: ( report?.states ?? [] ).filter( state => state.status === 'captured' ).map( canonical ).sort(),
-		components: ( report?.components ?? [] ).filter( component => component.status === 'captured' ).map( component => canonical( { ...component, states: component.states.map( state => ( { id: state.id, html: state.html } ) ) } ) ).sort(),
+		components: ( report?.components ?? [] ).filter( component => component.status === 'captured' ).map( component => canonical( { ...component, states: component.states.map( state => ( { id: state.id, html: POPUP_KINDS.has( component.kind ) ? withoutPlacement( state.html ) : state.html } ) ) } ) ).sort(),
 		// Compare both ends of the association by position. Export still checks the exact trigger and input IDs.
 		uploads: ( report?.uploads ?? [] ).map( field => canonical( { ...field, id: undefined, triggerId: undefined } ) ).sort(),
 		'initial dialogs': ( report?.initialDialogs ?? [] ).map( canonical ).sort(),

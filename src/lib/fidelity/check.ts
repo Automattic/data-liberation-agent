@@ -17,7 +17,8 @@ import type { RuntimeEmojiHooks } from '../../adapters/page-actions.js';
 import { REFERENCE_WIDTHS, replayBrowserIdentity } from '../screenshot/capture-profiles.js';
 import { createSourcePage, launchChromium, sourceContextOptions } from '../browser-kit/browser-kit.js';
 import { load } from 'cheerio';
-import { documentRequestUrl } from '../url/route-key.js';
+import { documentRequestUrl, normalizedUrl as sourceRouteKey } from '../url/route-key.js';
+import { platformOmittedRoutes } from '../capture-usability.js';
 import { spreadSample } from '../route-budget.js';
 import { boundaryIdentity, validateExternalBoundary, type ExternalBoundary } from '../source-navigation.js';
 import type { CapturedRouteNavigation } from '../screenshot/interaction-capture.js';
@@ -47,6 +48,7 @@ import { checkInternalRoute, InternalRouteChecks, type InternalRouteOutcome } fr
 import { attributedPixelRegionFailures, writePixelEvidence } from './evidence.js';
 import { captureFullPageRaster, captureViewportScreenshot, mayBePartlyUnpainted, setObservationViewport } from './viewport-screenshot.js';
 import { holdVideoFrames } from './video-hold.js';
+import { settleSameFileDensities } from './same-file-densities.js';
 import { checkSelfConsistency, type SelfConsistencyReport } from './self-consistency.js';
 import { applyPhoneOrder } from './reordered-lists.js';
 import type { ReorderedList } from '../reordered-lists.js';
@@ -58,8 +60,10 @@ import {
 	scoreViewport,
 	ambiguousRenderedImages,
 	imageGeometry,
+	missingOnlyUnread,
 	type LayoutObservation,
 	type ViewportScore,
+	normalizeImageKey,
 } from './score.js';
 import { CANDIDATE_MOTION_SCHEMA, COMPARE_OVERLAYS_SCHEMA, FIDELITY_REFERENCE_SCHEMA, SOURCE_INTERACTIVITY_SCHEMA } from '../diagnostics/schemas.js';
 
@@ -257,13 +261,30 @@ export interface FidelityReport {
 
 interface CaptureReceipt {
 	sourceOutcomes?: ExternalBoundary[];
+	discoveryDiagnostics?: Array< { code?: unknown; url?: unknown } >;
 	cleanup?: { policy: CleanupPolicy; complete: boolean; evidencePath?: string };
 	sourceInteractivity?: { schema: string; path: string; unreproduced_route_count: number };
 	source?: { url?: string; platform?: string };
 	websiteRoot?: string;
 	routes?: Array< { url?: string; path?: string; documentSelection?: { kind: string }; accessGate?: unknown; responsiveVariants?: { reorderedLists?: ReorderedList[] } } >;
 	duplicateRoutes?: Array< { url?: string; canonicalUrl?: string; path?: string } >;
-	assets?: Array< { path?: string; source_urls?: string[] } >;
+	assets?: Array< { kind?: string; path?: string; source_urls?: string[] } >;
+}
+
+/**
+ * The export saves images with equal bytes once, under one of their names.
+ * Path in the copy → every normalized source name of that file, for the files
+ * that have more than one.
+ */
+export function mergedImageNames( receipt: CaptureReceipt ): Map< string, string[] > {
+	const websiteRoot = `${ ( receipt.websiteRoot ?? 'website' ).replace( /\\/g, '/' ).replace( /\/*$/, '' ) }/`;
+	const merged = new Map< string, string[] >();
+	for ( const asset of receipt.assets ?? [] ) {
+		if ( asset?.kind !== 'image' || ! asset.path?.startsWith( websiteRoot ) ) continue;
+		const names = [ ...new Set( ( asset.source_urls ?? [] ).map( normalizeImageKey ).filter( name => name && ! /^(?:data|blob):/.test( name ) ) ) ];
+		if ( names.length > 1 ) merged.set( new URL( `/${ asset.path.slice( websiteRoot.length ) }`, 'http://copy.invalid' ).pathname, names );
+	}
+	return merged;
 }
 
 /**
@@ -375,6 +396,8 @@ export async function observePage(
 		routeChecks?: { checks: InternalRouteChecks; identity: string };
 		/** Runs once the document is stable, before cleanup and overlay dismissal: where capture marks the initial pose. */
 		onStable?: () => Promise<void>;
+		/** Source names of the copy's merged image files; see {@link mergedImageNames}. */
+		mergedImageNames?: ReadonlyMap<string, readonly string[]>;
 	} = {}
 ): Promise< LayoutObservation > {
 	const requests: Array<{ url: string; image: boolean }> = [];
@@ -405,6 +428,10 @@ export async function observePage(
 			if ( response && ! response.ok() ) throw new Error( `Observation HTTP ${ response.status() }: ${ url }` );
 			// Residue of the host serving this response, as capture removed it.
 			if ( cleanup && ! localOrigin ) cleanup = cleanupPolicyForResponse( cleanup, response, await Promise.resolve().then( () => response?.text() ).catch( () => undefined ) ?? '' );
+		} else {
+			// A caller observing its own navigation should install this before load.
+			// If it hasn't, still measure effects the document currently holds.
+			await page.evaluate( observeViewportEntrances );
 		}
 		await waitForStable( page );
 		await measurement.onStable?.();
@@ -412,6 +439,8 @@ export async function observePage(
 		// DOM and finite animations are already quiet is observed immediately,
 		// while a source still mutating keeps the full budget.
 		if ( settleMs > 0 ) await settleDocument( page, 'observation', { quietMs: OBSERVATION_QUIET_MS, timeoutMs: settleMs, animations: true } );
+		// A borrowed capture page is serialized later, so its markup stays as authored.
+		if ( ! skipScrollProbe ) await settleSameFileDensities( page );
 		if (cleanup) {
 			reportReadinessPart( page, 'source-cleanup' );
 			const report = await applySourceCleanup(page, cleanup);
@@ -478,6 +507,14 @@ export async function observePage(
 		const decisions = decidePageFacts( await page.evaluate( collectPageFacts, { skipScrollProbe } ) );
 		const imageRequests = imageHashRequests( decisions.images );
 		const imageHashes = imageRequests.length ? await page.evaluate( hashImageSources, imageRequests ) : [];
+		// Every request passes through this process when the page is routed, so a
+		// busy moment here can time out all of a page's reads at once. It is over
+		// by the time the page answers: read those once more.
+		const unread = imageRequests.filter( ( _request, index ) => imageHashes[ index ]?.unread );
+		if ( unread.length ) {
+			const reread = await page.evaluate( hashImageSources, unread );
+			unread.forEach( ( request, index ) => { imageHashes[ imageRequests.indexOf( request ) ] = reread[ index ]!; } );
+		}
 		const fragments = clickUnresolved ? unresolvedFragments( decisions.hashTargets ) : [];
 		const clicked = fragments.length ? await page.evaluate( followFragments, { fragments, maxClicks: MAX_FRAGMENT_CLICKS } ) : [];
 		const measured = completeMeasurement( decisions, { sources: imageRequests.map( request => request.src ), hashes: imageHashes }, clicked, await page.evaluate( collectDocumentFacts ) );
@@ -504,9 +541,10 @@ export async function observePage(
 			viewport,
 			title: measured.title,
 			textChars: measured.textChars,
+			drawnTextChars: decisions.drawnTextChars,
 			widestImage: measured.widestImage,
 			layoutWidestImage: decisions.layoutWidestImage,
-			images: observedImages( measured.images ),
+			images: observedImages( measured.images, measurement.mergedImageNames ),
 			socialIcons: decisions.socialIcons,
 			menuButtons: decisions.menuButtons,
 			backgrounds: measured.backgrounds,
@@ -929,6 +967,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 					...observation,
 					title: 'x',
 					textChars: 0,
+					drawnTextChars: 0,
 					widestImage: null,
 					layoutWidestImage: null,
 					images: [],
@@ -1051,6 +1090,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	const candidateRoutes = candidateRouteMap( options, sources );
 	// The source adapter names the components pixel regions are attributed to.
 	const regionLabel = findAdapter( receipt.source?.platform ?? '' )?.liberation?.regionLabel;
+	const mergedNames = mergedImageNames( receipt );
 	let widths = options.widths ?? [ ...REFERENCE_WIDTHS ];
 	const states = options.states ?? [ 'baseline' ];
 	const selfConsistency = checkSelfConsistency( websiteDir, routeFiles( receipt ) );
@@ -1117,8 +1157,9 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	}
 	// Discovery failures cannot disappear simply because no portable route was written.
 	let missingRequired = 0;
+	const omitted = new Set( invalid ? [] : platformOmittedRoutes( receipt.discoveryDiagnostics ).map( sourceRouteKey ) );
 	for ( const url of options.routes ? [] : manifest?.scope?.sourceUrls ?? [] ) {
-		if ( [ ...sources.values() ].includes( url ) || receiptCoversSourceUrl( receipt, url ) ) continue;
+		if ( [ ...sources.values() ].includes( url ) || receiptCoversSourceUrl( receipt, url ) || omitted.has( sourceRouteKey( url ) ) ) continue;
 		// A bounded reference sample deliberately leaves unsampled source URLs
 		// without frozen evidence; they are uncompared scope, not unproven failures.
 		if ( manifest?.scope.referenceSample !== undefined && ! manifest.scope.cells?.some( cell => cell.sourceUrl === url ) ) continue;
@@ -1234,7 +1275,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					const settleMs = options.settleMs ?? 800;
 					const excludedMotion = ( entry.readiness.diagnostics ?? [] ).filter( diagnostic => diagnostic.startsWith( 'source perpetual motion excluded: ' ) ).map( diagnostic => diagnostic.slice( 'source perpetual motion excluded: '.length ) );
 					const measure = async ( url: string, target = page, onBaseline?: () => Promise<void> ): Promise<LayoutObservation> => {
-						return observePage( target, url, viewport, settleMs, new URL( url ).origin, undefined, onBaseline, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay', routeChecks: { checks: routeChecks, identity: JSON.stringify( [ entry.context, entry.userAgent, entry.browserProfile ] ) } } );
+						return observePage( target, url, viewport, settleMs, new URL( url ).origin, undefined, onBaseline, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay', routeChecks: { checks: routeChecks, identity: JSON.stringify( [ entry.context, entry.userAgent, entry.browserProfile ] ) }, ...( stage === 'capture' ? { mergedImageNames: mergedNames } : {} ) } );
 					};
 					const refusals = refusedImages( entry.readiness.sourceBrokenImages, receipt.assets, receipt.websiteRoot );
 					const reordered = receipt.routes?.find( row => row.url === sources.get( route ) )?.responsiveVariants?.reorderedLists?.filter( list => viewport <= list.maxWidth ) ?? [];
@@ -1284,13 +1325,16 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					}
 					const liberated = await measure( candidate, page, stage === 'capture' && alignCapture ? () => alignCapture( page ) : undefined );
 					if ( ambiguousRenderedImages( imageGeometry( source, liberated ).images, imageGeometry( liberated, source ).images ).length ) throw new Error( 'Repeated image correspondence ambiguous: structural role/state does not uniquely identify occurrences' );
+					const unreadImages = missingOnlyUnread( source, liberated );
+					if ( unreadImages ) throw new Error( `Images unmeasured: ${ unreadImages } image file(s) could not be read in time, so the images without a match cannot be called missing` );
 					// The reference rests a slider that plays by itself on its first slide.
 					await alignSourceMotion( page, undefined );
 					const evidenceDir = join( directory, 'compare', stage, evidenceSlug( route ), ...( profile ? [ evidenceSlug( profile ) ] : [] ), String( viewport ), state );
 					const candidateFullPage = sourceFullPage ? await raster( page ) : undefined;
 					const candidatePng = candidateFullPage?.png ?? ( options.screenshots ? await captureViewportScreenshot( page ) : undefined );
 					const pixelsUnmeasured = unpainted ? 'Full-page pixels unmeasured: this older reference may be missing parts of a page this tall; capture the source again to compare them'
-						: candidateFullPage && candidateFullPage.reduction !== reduction ? `Full-page pixels unmeasured: the candidate could not be rastered at the reference's density (reduced ${ candidateFullPage.reduction }x, reference ${ reduction }x)` : undefined;
+						: candidateFullPage && candidateFullPage.reduction !== reduction ? `Full-page pixels unmeasured: the candidate could not be rastered at the reference's density (reduced ${ candidateFullPage.reduction }x, reference ${ reduction }x)`
+						: candidateFullPage?.lateVideos.length ? `Full-page pixels unmeasured: video still loading: ${ candidateFullPage.lateVideos.join( ', ' ) }` : undefined;
 					const pixelFailures = candidateFullPage && ! pixelsUnmeasured ? await attributedPixelRegionFailures( page, expectedPng, candidateFullPage.png, regionLabel ) : [];
 					const checked = await runFidelityChecks( { ...attribution, sourceUrl: stage === 'capture' ? `frozen:${ entries[0]!.observation!.path }` : local, candidateUrl: candidate, source, candidate: liberated, evidenceDir } );
 					// The foreign document is outside scope, but authored links to the
@@ -1323,7 +1367,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 						checked.notes.push( 'score' in pixels ? `pixel evidence → ${ pixels.diffPath }` : pixels.error );
 					}
 					score = { ...attribution, source, liberated, pass: ! checked.failures.length, failures: checked.failures, notes: checked.notes };
-					return { score, ...( pixelsUnmeasured ? { pending: { ...attribution, reason: pixelsUnmeasured, evidence: 'pixels' as const } } : {} ) };
+					return { score, ...( pixelsUnmeasured ? { pending: { ...attribution, reason: pixelsUnmeasured, evidence: 'pixels' as const } } : {} ), ...( candidateFullPage?.lateVideos.length ? { lateVideo: true } : {} ) };
 				} finally { await page.context().close(); }
 			} catch ( error ) { return { score, pending: { ...attribution, reason: String( error ) } }; }
 		};
@@ -1331,13 +1375,13 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 		// A busy machine can leave an image undecoded or part of a page unpainted
 		// in one load. Check failed cells again, alone: only what a second load
 		// shows too is a difference. Many failures are no accident of one load.
-		const failed = cellResults.flatMap( ( result, index ) => result.score?.pass === false ? [ index ] : [] );
+		const failed = cellResults.flatMap( ( result, index ) => result.score?.pass === false || 'lateVideo' in result ? [ index ] : [] );
 		if ( failed.length <= MAX_RECHECKED_CELLS ) for ( const index of failed ) {
 			const first = cellResults[ index ]!.score!;
 			options.log?.( `[compare] ${ stage } ${ first.route } @ ${ first.viewport }px failed; checking it again` );
 			const again = await checkCell( required[ index ]! );
 			if ( ! again.score || again.pending ) continue;
-			if ( again.score.pass ) again.score.notes.push( `failed once, not on a second load: ${ first.failures.join( '; ' ) }` );
+			if ( again.score.pass ) again.score.notes.push( `failed once, not on a second load: ${ first.failures.join( '; ' ) || cellResults[ index ]!.pending!.reason }` );
 			cellResults[ index ] = again;
 		}
 		// Publication is input-ordered, never completion-ordered. Every cell catches

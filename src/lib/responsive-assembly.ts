@@ -1,3 +1,4 @@
+import { compatibleEmbeddedDocumentFrames } from './embedded-document-assets.js';
 import { stylesheetsReferenceIds, type LinkedStylesheetReader } from './responsive-stylesheets.js';
 import { decideResponsiveStrategy } from './responsive-strategy/decisions.js';
 import { createHash } from 'node:crypto';
@@ -22,7 +23,7 @@ import { cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss
 import { FLUID_RULES_STYLE_ATTRIBUTE } from './screenshot/fluid-capture.js';
 import { documentElementTags } from './screenshot/document-integrity.js';
 import { projectViewportClassRules, VIEWPORT_CLASS_PREFIX, VIEWPORT_CLASS_RULES_ATTRIBUTE, VIEWPORT_CLASS_SOURCE_ATTRIBUTE } from './screenshot/viewport-class-states.js';
-import { isElementNode, isYuiRuntimeId } from './html-nodes.js';
+import { ID_REFERENCE_ATTRIBUTES, isElementNode, isYuiRuntimeId } from './html-nodes.js';
 import { CONSENT_OVERLAY_DIALOG_SELECTOR, CONSENT_VENDOR_RE, isConsentOverlayRoot } from './consent-overlay.js';
 import {
 	correspondenceMerge,
@@ -545,6 +546,10 @@ export function identitySubsetMerge(
 	const desktopBody = responsiveBodyContent( desktopHtml );
 	const learnedTransforms = learnedTransformSelectors( desktopHtml );
 	const mobileBody = responsiveBodyContent( mobileHtml );
+	if ( ! compatibleEmbeddedDocumentFrames( desktopHtml, mobileHtml ) ) {
+		onUnreconciled?.( 'Site-authored frame documents differ by device' );
+		return undefined;
+	}
 	if ( desktopBody === undefined || mobileBody === undefined ) return undefined;
 	const indexed = indexResponsiveIdentities( desktopBody, mobileBody, { desktop: desktopHtml, mobile: mobileHtml }, readLinkedStylesheet );
 	const cannotMerge = ( reason: string ): undefined => { onUnreconciled?.( reason, indexed.preserveFieldIds ); return undefined; };
@@ -1423,6 +1428,13 @@ function identityProjection( options: IdentityProjectionOptions ) {
 	const reparented = new Set< string >();
 	const reordered = new Set< string >();
 	if ( deviceKey ) {
+		// A component library renames its generated classes in every release, and
+		// one can land between two device captures. Inside a form both render, a
+		// class only one capture uses therefore names no different container; the
+		// pair walk carries each device's own classes.
+		const classesIn = ( $: cheerio.CheerioAPI ) => new Set( $( '[class]' ).toArray().flatMap( node => node.attribs.class!.split( /\s+/ ) ) );
+		const desktopClasses = classesIn( $d ), mobileClasses = classesIn( $m );
+		const commonClasses = ( node: Element ) => ( node.attribs.class ?? '' ).split( /\s+/ ).filter( name => desktopClasses.has( name ) && mobileClasses.has( name ) ).join( ' ' );
 		// A wrapper with an identity only one device renders (a desktop page
 		// transition layer) stays in the tree and keeps rendering around the
 		// shared components it wraps, so it is not a placement difference.
@@ -1431,7 +1443,7 @@ function identityProjection( options: IdentityProjectionOptions ) {
 			for ( let parent = node.parent; parent && isElementNode( parent ) && parent.tagName !== 'body'; parent = parent.parent ) {
 				const parentId = identityOf( parent );
 				if ( parentId && ! shared( parentId ) ) continue;
-				steps.unshift( parentId ?? `${ parent.tagName }.${ $( parent ).attr( 'class' ) ?? '' }` );
+				steps.unshift( parentId ?? `${ parent.tagName }.${ $( parent ).parents( 'form' ).toArray().some( form => shared( identityOf( form ) ?? '' ) ) ? commonClasses( parent ) : parent.attribs.class ?? '' }` );
 			}
 			return steps.join( '/' );
 		};
@@ -2426,9 +2438,6 @@ function projectDesktopClassAliases( html: string, aliases: ReadonlyMap<string, 
 		return projected === undefined ? match : `${ open }${ projected }${ close }`;
 	} );
 }
-
-/** Attributes that name other elements by id, so a renamed subtree keeps its own references. */
-const ID_REFERENCE_ATTRIBUTES = [ 'for', 'aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-activedescendant', 'aria-details', 'aria-errormessage', 'list', 'form', 'headers' ];
 
 /**
  * Ship each re-parented shared component once per viewport: the desktop
@@ -3938,7 +3947,7 @@ function resolveResponsivePair(
 	const pairHtml = desktopHtml + mobileHtml;
 	const rootClasses = ( html: string ) => ( readDocument( html )( 'body' ).attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean ).sort().join( ' ' );
 	let merge: ViewportTreeReconciliation | undefined;
-	const fieldsCompatible = compatibleRangeFields( [ desktopHtml, mobileHtml ] );
+	const fieldsCompatible = compatibleRangeFields( [ desktopHtml, mobileHtml ] ) && compatibleEmbeddedDocumentFrames( desktopHtml, mobileHtml );
 	const decision = decideResponsiveStrategy( 'pair', {
 		gate,
 		missingBody: desktopBody === undefined || mobileBody === undefined,

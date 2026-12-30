@@ -13,7 +13,7 @@ import type { HttpCaptureConfig } from '../capture-http.js';
 import { captureTimeBudgetWindow, validateRouteDeadlineMs, validateRouteReserveMs, validateTimeBudgetMs, type CaptureTimeBudgetWindow } from '../capture-time-budget.js';
 import { validateProducerPackage, type CaptureProvenanceOptions } from '../capture-provenance.js';
 import { validateMaxFileBytes } from '../export-file-limit.js';
-import { captureExportLimits, validateMaxFiles, validateMaxTotalBytes } from '../export-total-budget.js';
+import { captureExportLimits, resolvePortableMediaTotalBytes, validateMaxFiles, validateMaxTotalBytes } from '../export-total-budget.js';
 import { DEFAULT_CAPTURE_TIME_BUDGET_MS, validateRouteLimit, validateRouteSelection, type RouteSelection } from '../route-budget.js';
 
 /**
@@ -73,6 +73,7 @@ export interface BrowserPassConfig {
 	captureImages: boolean;
 	learnFluid: boolean;
 	maxTotalBytes?: number;
+	portableMediaTotalBytes: number;
 	routeLimit?: number | 'templates';
 	templateClusters: boolean;
 	timeBudgetMs?: number;
@@ -171,6 +172,7 @@ export async function captureRunConfig( options: CaptureOptions ): Promise< Capt
 	const timeBudget: CaptureTimeBudget | undefined = timeBudgetMs === undefined ? undefined : { ...captureTimeBudgetWindow( startedAt, timeBudgetMs, options.routeReserveMs ), projectAdmission: options.routeLimit === undefined, checkpoint: options.checkpoint };
 	const templateClusters = options.templateClusters ?? acquisition !== 'http';
 	const { outputDir } = options;
+	const limits = captureExportLimits( options );
 	return {
 		startedAt,
 		templateClustersDecision: { enabled: templateClusters, source: options.templateClusters !== undefined ? 'explicit' : 'default' },
@@ -198,12 +200,13 @@ export async function captureRunConfig( options: CaptureOptions ): Promise< Capt
 			// no page cap and, unless a time budget applies, no wall-clock deadline.
 			referenceSample, linkedPages: options.routeLimit === 'all' ? { maxPages: Number.MAX_SAFE_INTEGER, ...( timeBudget ? {} : { timeoutMs: Number.MAX_SAFE_INTEGER } ), ...options.linkedPages } : options.linkedPages ?? {}, deviceMode: options.deviceMode ?? 'auto',
 			captureImages: options.captureImages === true, learnFluid: options.learnFluid !== false, maxTotalBytes: options.maxTotalBytes,
+			portableMediaTotalBytes: resolvePortableMediaTotalBytes( limits ),
 			routeLimit, templateClusters, timeBudgetMs, timeBudget, routeDeadlineMs: options.routeDeadlineMs,
 		},
 		derivation: { outputDir, templateClusters, routeLimit, allRoutes: options.routeLimit === 'all' || options.routeLimit === 'templates', requestedTimeBudgetMs: options.timeBudgetMs, maxTotalBytes: options.maxTotalBytes, timeBudget },
 		completion: {
 			outputDir, entryUrl: options.url, checkpoint: options.checkpoint, deferReference,
-			timeBudget, limits: captureExportLimits( options ),
+			timeBudget, limits,
 		},
 	};
 }

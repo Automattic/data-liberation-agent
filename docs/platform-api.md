@@ -117,6 +117,10 @@ interface LiberationHooks {
    * scoped under the class `data-blocks-engine-capture-content-frame-<node id>`
    * on the inlined wrapper, so they survive destinations that keep classes. */
   contentFrameSelectors?: readonly string[];
+  /** Recognize parsed iframe URLs holding site-authored HTML, not third-party
+   * embeds. Capture copies each served document whole, so its scripts keep
+   * working. Prefer this unless the document loads files relative to itself. */
+  isEmbeddedDocument?(url: URL, pageUrl: URL): boolean;
   /** A source runtime that swaps emoji text for images. Capture restores the
    * text and the runtime writes `declaration` as
    * `data-blocks-engine-capture-runtime-emoji` on `<html>`; compare restores
@@ -189,6 +193,8 @@ registerPlatform({
 });
 ```
 
+`liberation.routeOmission` can exclude platform-generated pages before route selection, including routes found later through links. `candidate(url)` limits server-HTML probes; only `inspect(html, url)` returning a reason for the requested document excludes it. The hook may offer related URLs for independent confirmation, such as tabs linked only from an omitted page. An unsuccessful probe keeps the document eligible for capture, and the entrypoint is never excluded by this hook.
+
 `liberation.runtimeWidgetSelectors` optionally declares platform-owned runtime
 islands for template-cluster derivation. Matching server islands must map to both
 the representative capture and member document through the existing slot anchors.
@@ -199,10 +205,15 @@ representative's by construction, so the member's own hydration state there
 (a mounted widget, a per-post count) can never match it. A derived member
 therefore ships the representative's captured island state, so an island must
 not carry per-member values. Capture removes them first: Wix empties its Blog
-view/comment counters and drops its like counts in `canonicalizeHtml`, so no
-post shows another post's numbers. Declare only
-runtime-owned regions, never authored content. Undeclared changes, fingerprints
-and real-member verification outside the islands remain strict.
+view/comment counters and omits its source-account like controls. Capture and
+its frozen reference replace those controls with inert layout space;
+`canonicalizeHtml` removes any remaining controls from serialized documents.
+Source counts remain in the receipt, not in the page. Wix also omits its
+native chat launcher and quick-action rows from capture and the frozen reference.
+These rows leave no spacer, so the remaining actions reflow; links with a real
+`href` to other messaging services stay. Declare only runtime-owned regions,
+never authored content. Undeclared changes, fingerprints and real-member
+verification outside the islands remain strict.
 Derivation also applies the adapter's existing `canonicalizeHtml` to both server
 documents before comparing and mapping them, so capture-normalized control IDs
 have the same identity on both sides.

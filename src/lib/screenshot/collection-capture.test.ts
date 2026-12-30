@@ -301,3 +301,18 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS)).for([1, 2])('isolates control
 		expect(evidence.states.filter(state => state.trigger?.selector === '#filter').map(state => [state.trigger?.value, state.members.length])).toEqual([['all', 2], ['a', 1]]);
 	}
 });
+
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('keeps cards in the source language when a language switch sits beside a growing list', async ({ newContext }) => {
+	const page = await (await newContext()).newPage();
+	const html = `<meta charset="utf-8"><main><section><div class="lang"><button data-lang="pt">PT</button><button data-lang="en">EN</button></div><h2>Serviços</h2><div id="grid"></div><button id="more">Load more</button></section></main><script>
+		const words = { pt: ['Um', 'Dois', 'Três'], en: ['One', 'Two', 'Three'] }; let lang = 'pt', shown = 2;
+		const draw = () => { document.querySelector('#grid').innerHTML = words[lang].slice(0, shown).map((word, i) => '<article><a href="/' + i + '">' + word + '</a></article>').join(''); };
+		document.querySelectorAll('[data-lang]').forEach(button => { button.onclick = () => { lang = button.dataset.lang; draw(); }; });
+		document.querySelector('#more').onclick = () => { shown = 3; draw(); }; draw();</script>`;
+	await page.context().route('https://list.test/**', route => route.fulfill({ contentType: 'text/html', body: html }));
+	await page.goto('https://list.test/');
+	const components = await captureCollections(page);
+	expect(components[0]?.collection?.members.map(member => member.text)).toContain('Three');
+	const $ = load(wireCapturedComponents(await page.content(), components));
+	expect($('#grid a').map((_, link) => $(link).text()).get()).toEqual(['Um', 'Dois', 'Três']);
+}, 30_000);

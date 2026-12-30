@@ -72,6 +72,8 @@ export const CAPTURED_RESOURCE_TIMEOUT_MS = 10_000;
 // allowed to be — a stalled connection must not hang a capture run
 // indefinitely just because the resource was permitted a wide byte ceiling.
 export const CAPTURED_RESOURCE_TIMEOUT_CEILING_MS = 90_000;
+// How long a large media body may go without a byte before it counts as stalled.
+export const CAPTURED_MEDIA_IDLE_MS = 10_000;
 // Conservative assumed minimum throughput used to scale a resource's read
 // timeout with the bytes it may need to transfer. This only sets an UPPER
 // bound on patience — a fast response still returns as soon as it arrives.
@@ -567,6 +569,12 @@ export class CapturedResourceStore {
 				attribution: { phase: 'media' },
 				maxBytes,
 				timeoutMs,
+				// A resource allowed more than the flat timeout is large media. A
+				// video that arrives slower than the assumed throughput is still
+				// arriving: only a stall, or the hard ceiling, ends it.
+				...( timeoutMs > CAPTURED_RESOURCE_TIMEOUT_MS
+					? { body: { idleMs: CAPTURED_MEDIA_IDLE_MS, maxMs: CAPTURED_RESOURCE_TIMEOUT_CEILING_MS } }
+					: {} ),
 				headers: resourceRequestHeaders( url ),
 				headersForOrigin: async ( origin ) => {
 					const cookie = await sourceSessionCookieHeader( origin );
@@ -844,7 +852,7 @@ export class CapturedResourceStore {
 	 * posters) and metadata images are reported instead of downloaded, unless
 	 * already captured; stylesheets, fonts and other dependencies still capture.
 	 */
-	async captureDomDependencies( html: string, documentUrl: string, options: { deferMedia?: ( url: string ) => void } = {} ): Promise< void > {
+	async captureDomDependencies( html: string, documentUrl: string, options: { deferMedia?: ( url: string ) => void; references?: readonly string[] } = {} ): Promise< void > {
 		const { deferMedia } = options;
 		const pending = new Map< string, string >();
 		const renditions = new Map< string, string >();
@@ -944,8 +952,9 @@ export class CapturedResourceStore {
 				if ( ! deferMedia ) add( reference, baseUrl, true, true );
 				else if ( url && ! this.manifest.resources[ url ] ) deferMedia( url );
 			}
-			$( 'a[href],area[href]' ).each( ( _, element ) => {
-				const href = $( element ).attr( 'href' ) ?? '';
+			// `references`: addresses the document names outside `href`, read like links.
+			const links = $( 'a[href],area[href]' ).toArray().map( element => $( element ).attr( 'href' ) ?? '' );
+			for ( const href of cssOnly ? links : [ ...links, ...( options.references ?? [] ) ] ) {
 				if ( isAudioLink( href, baseUrl ) || isDocumentDownloadLink( href, baseUrl ) ||
 					MEDIA_EXTENSION_RE.test( absolute( href, baseUrl )?.split( /[?#]/, 1 )[ 0 ] ?? '' ) ||
 					renditions.has( absolute( href, baseUrl ) ?? '' ) ) {
@@ -953,7 +962,7 @@ export class CapturedResourceStore {
 					if ( ! deferMedia ) add( href, baseUrl );
 					else if ( url && ! this.manifest.resources[ url ] ) deferMedia( url );
 				}
-			} );
+			}
 			if ( deferMedia && ! cssOnly ) $( '[style]' ).each( ( _, element ) => {
 				for ( const token of cssUrlTokens( $( element ).attr( 'style' ) ?? '' ) ) {
 					if ( ! token.url.trim() || token.url.startsWith( '#' ) ) continue;

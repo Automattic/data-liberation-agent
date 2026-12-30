@@ -14,6 +14,7 @@ import { budgetOmittedRoutes, missingRoutes } from '../capture-usability.js';
 import { pathWithin } from '../portable-assets.js';
 import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
 import { NON_DOCUMENT_URL } from '../screenshot/linked-frontier.js';
+import { ROUTE_IMAGE_VIEW } from '../template-grouping/image-views.js';
 import type { ManifestEntry } from '../screenshot/manifest-queue.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
 import { ROUTE_EXCLUDED_ACTION_URL } from '../url/action-url.js';
@@ -44,10 +45,10 @@ export function summarizeCapture( { outputDir }: Pick< CompletionConfig, 'output
 	const failures = existsSync( failuresPath )
 		? ( JSON.parse( readFileSync( failuresPath, 'utf8' ) ) as CaptureResult['failures'] )
 		: [];
-	// One diagnostic per budget-omitted, action-excluded or non-document route:
+	// One diagnostic per budget-omitted, action-excluded, non-document or image-view route:
 	// initial inventory selection refused it, or the linked frontier did.
 	const initialRefusals = new Set( plan.discoveryDiagnostics
-		.filter( row => row.code === ROUTE_OMITTED_BY_BUDGET || row.code === ROUTE_EXCLUDED_ACTION_URL || row.code === NON_DOCUMENT_URL )
+		.filter( row => row.code === ROUTE_OMITTED_BY_BUDGET || row.code === ROUTE_EXCLUDED_ACTION_URL || row.code === NON_DOCUMENT_URL || row.code === ROUTE_IMAGE_VIEW )
 		.map( row => `${ row.code } ${ row.url }` ) );
 	// Template-sample refusals, by initial selection or by the linked frontier.
 	const sampledOut = new Set( [ ...plan.discoveryDiagnostics, ...screenshotResult.linkedPageCoverage?.diagnostics ?? [] ]
@@ -60,7 +61,7 @@ export function summarizeCapture( { outputDir }: Pick< CompletionConfig, 'output
 	// derivation's own loss row (`route_template_derived`).
 	const derivedUrls = new Set( [ ...derived?.summary.derivedUrls ?? [], ...derived?.summary.httpAcquiredUrls ?? [], ...budgetHttp.acquired ] );
 	const derivedIdentities = new Set( [ ...derivedUrls ].map( normalizedUrl ) );
-	// A confirmed canonical alias is held by its canonical route, never omitted.
+	// A confirmed canonical alias is held by its canonical route, never omitted. An image view derivation proved is no page to omit.
 	const aliasIdentities = new Set( plan.aliases.map( alias => normalizedUrl( alias.url ) ) );
 	const blockedClient = governors.forOrigin( source.sourceUrl ).blockedClient;
 	// Frontier timeouts and late-pass refusals are capture-budget omissions too.
@@ -81,7 +82,7 @@ export function summarizeCapture( { outputDir }: Pick< CompletionConfig, 'output
 		.filter( row => {
 			if ( row.code !== ROUTE_OMITTED_BY_BUDGET && row.code !== ROUTE_OMITTED_BY_TEMPLATE_SAMPLING ) return true;
 			const identity = normalizedUrl( row.url );
-			if ( derivedIdentities.has( identity ) || aliasIdentities.has( identity ) || absentSampledRoutes.has( identity ) || budgetRows.has( identity ) ) return false;
+			if ( derivedIdentities.has( identity ) || aliasIdentities.has( identity ) || plan.imageViews?.get( row.url ) || absentSampledRoutes.has( identity ) || budgetRows.has( identity ) ) return false;
 			budgetRows.add( identity );
 			return true;
 		} );

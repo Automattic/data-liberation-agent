@@ -50,8 +50,8 @@ export interface RouteInventoryConfig {
 	 * undefined to capture it. Refusals record `route_omitted_by_template_sampling`.
 	 */
 	templateSample?: ( url: string ) => string | undefined;
-	/** A route whose server response already proved it a file, not a page: refused as `non_document_url`, like a link with a file extension. */
-	nonDocument?: ( url: string ) => boolean;
+	/** A route whose server response already proved it no page: a file, refused as `non_document_url` like a link with a file extension, or an image view (`route_image_view`). */
+	nonPage?: ( url: string ) => import('./linked-frontier.js').NonPage | undefined;
 	/** Expand rendered same-origin links through the normal capture queue. */
 	linkedPages?: import('./linked-frontier.js').LinkedPageLimits;
 	/** Routes whose rel=canonical is another inventory route; links to them count as links to that route. */
@@ -152,6 +152,8 @@ export interface SourcePageConfig {
 	) => Promise< void >;
 	/** Adapter-declared iframes containing authored page content. */
 	contentFrameSelectors?: readonly string[];
+	/** Preserve adapter-declared frame surfaces when freezing mobile HTML. */
+	isEmbeddedDocument?: import('../../adapters/page-actions.js').LiberationHooks['isEmbeddedDocument'];
 	/** Adapter hook run before the baseline snapshot, without resizing. Best-effort. */
 	beforeSerialize?: (
 		page: import('playwright').Page,
@@ -233,6 +235,8 @@ export interface RoutePoolConfig {
 	waitForPendingRoute?: () => Promise< void > | undefined;
 	/** Group newly discovered links before frontier admission, then rank pending work. */
 	groupLinkedRoutes?: ( urls: string[] ) => Promise< readonly import('../route-aliases.js').CanonicalRouteAlias[] | void >;
+	/** Filter proven platform-generated pages before linked-route admission. */
+	filterLinkedRouteOmissions?: ( urls: string[] ) => Promise< string[] >;
 	/** Prove frontier aliases before budget admission, independently of grouping. */
 	probeLinkedRouteAliases?: ( urls: string[] ) => Promise< readonly import('../route-aliases.js').CanonicalRouteAlias[] >;
 }

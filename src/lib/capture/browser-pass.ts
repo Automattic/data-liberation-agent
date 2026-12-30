@@ -8,8 +8,11 @@
  * queue and the deferral as they finish; the queue drains before the phase
  * returns.
  */
+import { join } from 'node:path';
+import type { ImageAcquisition } from '../../platform/types.js';
 import type { PlatformAdapter } from '../../types.js';
 import { AssetAcquisitionQueue } from '../asset-acquisition-queue.js';
+import { dequeueMedia, enqueueMedia } from '../media-queue.js';
 import { catalogImageSources } from '../product-row.js';
 import type { ScreenshotOpts, ScreenshotResult } from '../screenshot/types.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
@@ -19,6 +22,7 @@ import { sourceAbsentStatus } from '../template-grouping/decisions.js';
 import { cleanupPolicy, withoutCleanedElements } from '../source-cleanup.js';
 import { normalizedUrl } from '../url/route-key.js';
 import type { BrowserPassConfig } from './config.js';
+import type { ImageViews } from '../template-grouping/image-views.js';
 import type { EntrySource } from './entry-source.js';
 import { linkedRouteHooks } from './linked-routes.js';
 import type { CaptureProgressClock } from './progress.js';
@@ -36,6 +40,8 @@ export interface BrowserPass {
 	deferral?: TemplateClusterDeferral;
 	/** Structured-content product images, verified with page images. */
 	catalogImages: string[];
+	imageAcquisition?: ImageAcquisition;
+	catalogImagesOmitted: ReadonlySet< string >;
 	derivationContract: DerivationContract;
 }
 
@@ -86,6 +92,7 @@ async function adapterPageOptions( adapter: PlatformAdapter ) {
 		prepareCapture: liberation?.prepare,
 		readPreparation: liberation?.readPreparation?.bind( liberation ),
 		engagementStats: liberation?.engagementStats,
+		contentFrameSelectors: liberation?.contentFrameSelectors,
 		initializePage: sourcePageInitializer( adapter ),
 		clientErrorShellSelectors: liberation?.clientErrorShellSelectors,
 	};
@@ -100,6 +107,22 @@ async function openTemplateDeferral( config: BrowserPassConfig, source: EntrySou
 		// Light renders stop with the capture window, or the default one without a time budget.
 		deadline: config.timeBudget?.abandonAt ?? config.startedAt + DEFAULT_CAPTURE_TIME_BUDGET_MS,
 	}, () => plan.clusterRankingGroups );
+}
+
+/**
+ * A capture resumed from a release that captured image views holds them as
+ * routes, and may hold their images in the media queue. Export ships every
+ * stored route, and section media now acquires the images with their thumbnails.
+ */
+async function forgetStoredImageViews( outputDir: string, imageViews: ImageViews ): Promise< void > {
+	const { ManifestQueue } = await import( '../screenshot/manifest-queue.js' );
+	const manifest = new ManifestQueue( join( outputDir, 'screenshots', 'manifest.json' ) );
+	await manifest.init();
+	const stored = manifest.urls().filter( url => imageViews.get( url ) );
+	if ( ! stored.length ) return;
+	for ( const url of stored ) await manifest.removeEntry( url );
+	await manifest.flush();
+	dequeueMedia( outputDir, new Set( stored.map( url => imageViews.get( url )!.imageUrl ) ) );
 }
 
 export async function runBrowserPass( config: BrowserPassConfig, source: EntrySource, plan: RoutePlan, governors: SourceRequestGovernors, progress: CaptureProgressClock ): Promise< BrowserPass > {
@@ -120,7 +143,9 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 		...page,
 		referenceSample: config.referenceSample,
 	} );
-	const assetQueue = new AssetAcquisitionQueue( outputDir, timeBudget?.abandonAt, adapter.resolveImageOriginal?.bind( adapter ), undefined, timeBudget?.admitUntil );
+	const imageAcquisition = plan.structuredContent?.imageAcquisition;
+	const resolveOriginal = imageAcquisition?.resolveOriginal ?? adapter.resolveImageOriginal?.bind( adapter );
+	const assetQueue = new AssetAcquisitionQueue( outputDir, timeBudget?.abandonAt, resolveOriginal, undefined, timeBudget?.admitUntil, config.portableMediaTotalBytes, imageAcquisition?.preferredUrl );
 	const catalogImages = catalogImageSources( plan.contentEntries.map( entry => entry.product ) ).sources;
 	assetQueue.enqueueCatalog( sourceUrl, catalogImages );
 	const contract = derivationContract( adapter );
@@ -150,7 +175,8 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 		resolveClientRedirect: liberation?.resolveClientRedirect,
 		beforeFluid: liberation?.beforeFluid,
 		beforeSerialize: liberation?.beforeSerialize,
-		contentFrameSelectors: liberation?.contentFrameSelectors,
+		contentFrameSelectors: page.contentFrameSelectors,
+		isEmbeddedDocument: liberation?.isEmbeddedDocument?.bind( liberation ),
 		restoreRuntimeEmoji: liberation?.runtimeEmoji?.restore,
 		deferSourceObservation: config.deferReference,
 		observeSource: async ( ...args ) => {
@@ -190,10 +216,12 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 			waitForPendingRoute: () => deferral.waitForCheck(),
 		} : {} ),
 	} );
-	await assetQueue.drain();
+	const catalogImagesOmitted = await assetQueue.drain();
+	if ( config.resume && plan.imageViews ) await forgetStoredImageViews( outputDir, plan.imageViews );
+	enqueueMedia( outputDir, plan.imageViews?.unnamedImages() ?? [], adapter.resolveImageOriginal?.bind( adapter ) );
 	if ( ! config.deferReference ) await reference.reobserveUnready( timeBudget?.abandonAt );
 	process.stderr.write(
 		`[timing] browser-capture ${ screenshotResult.durationMs }ms (${ screenshotResult.captured } captured, ${ screenshotResult.failed } failed)\n`
 	);
-	return { screenshotResult, reference, deferral, catalogImages, derivationContract: contract };
+	return { screenshotResult, reference, deferral, catalogImages, catalogImagesOmitted, imageAcquisition, derivationContract: contract };
 }

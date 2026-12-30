@@ -41,6 +41,10 @@ export async function expandLinks( run: CaptureRun, pool: RoutePool, completedUr
 	// Do not spend more source requests on link inspection after a stall.
 	if ( run.lifecycle.deadlines.stalled || run.inventory.urls.every( url => run.config.source.governors?.forOrigin( url ).blockedClient ) ) return;
 	const candidates = collectLinkCandidates( run, completedUrls, rendered );
+	const { filterLinkedRouteOmissions } = run.config.pool;
+	if ( filterLinkedRouteOmissions && candidates.urls.size ) {
+		candidates.urls = new Set( await filterLinkedRouteOmissions( [ ...candidates.urls ] ) );
+	}
 	if ( run.inventory.frontier ) await admitLinkCandidates( run, pool, candidates );
 	else if ( candidates.urls.size ) await inspectLinkCandidates( run, candidates.urls );
 }

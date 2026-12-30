@@ -11,6 +11,9 @@ import { onSiteOrigin } from './same-origin.js';
 /** A link target that names a resource, never a page: owned by media or resource acquisition, not route capture. */
 export const NON_DOCUMENT_URL = 'non_document_url' as const satisfies DiagnosticCode;
 
+/** Why a route whose server response was read is no page of its own. */
+export type NonPage = Pick<FrontierDiagnostic, 'code' | 'reason'>;
+
 export interface LinkedPageLimits {
 	maxPages?: number;
 	maxDepth?: number;
@@ -44,9 +47,9 @@ export class LinkedFrontier {
 	private readonly routeIdentities = new Map<string, string>();
 	private readonly capturePageLimit?: number;
 	private readonly templateSample?: (url: string) => string | undefined;
-	private readonly nonDocument?: (url: string) => boolean;
+	private readonly nonPage?: (url: string) => NonPage | undefined;
 
-	constructor(limits: LinkedPageLimits & {capturePageLimit?: number; templateSample?: (url: string) => string | undefined; nonDocument?: (url: string) => boolean} = {}, now = Date.now(), private readonly routeScope?: SiteRouteScope,
+	constructor(limits: LinkedPageLimits & {capturePageLimit?: number; templateSample?: (url: string) => string | undefined; nonPage?: (url: string) => NonPage | undefined} = {}, now = Date.now(), private readonly routeScope?: SiteRouteScope,
 		/** Routes dropped before capture because their rel=canonical is another inventory route. */
 		private aliases: ReadonlyMap<string, string> = new Map(),
 		private aliasRecords: readonly CanonicalRouteAlias[] = [],
@@ -54,7 +57,7 @@ export class LinkedFrontier {
 		private readonly spellings = new RouteSpellings(routeScope)) {
 		this.capturePageLimit = limits.capturePageLimit;
 		this.templateSample = limits.templateSample;
-		this.nonDocument = limits.nonDocument;
+		this.nonPage = limits.nonPage;
 		if (routeScope) validateRouteScope(routeScope);
 		this.limits = {
 			maxPages: limits.maxPages ?? 256,
@@ -101,8 +104,9 @@ export class LinkedFrontier {
 			this.omit(url, NON_DOCUMENT_URL, 'URL identifies a non-document resource');
 			return false;
 		}
-		if (this.nonDocument?.(url)) {
-			this.omit(url, NON_DOCUMENT_URL, 'source response is not an HTML document');
+		const nonPage = this.nonPage?.(url);
+		if (nonPage) {
+			this.omit(url, nonPage.code, nonPage.reason);
 			return false;
 		}
 		const owner = this.routeIdentities.get(this.identity(url));

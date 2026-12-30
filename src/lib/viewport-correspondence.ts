@@ -506,6 +506,39 @@ function collectKeys( body: Element ): ContentKeys {
 	return { keys: all };
 }
 
+/** Selectors that depend on an element's siblings, as `:first-child` and `.card + .card` do. */
+function siblingSelectors( html: string ): string[] {
+	const selectors = new Set< string >();
+	for ( const [ , css ] of html.matchAll( /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi ) ) {
+		try {
+			postcss.parse( css ?? '' ).walkRules( rule => {
+				for ( const selector of rule.selectors ) if ( /[+~](?!=)|:(?:first|last|only|nth)-/i.test( selector ) ) selectors.add( selector.replace( /::[\w-]+|:(?:before|after)\b/gi, '' ) );
+			} );
+		} catch { /* Invalid CSS selects nothing. */ }
+	}
+	return [ ...selectors ];
+}
+
+/** Whether placing the other capture's items in a list changes which selectors its own elements match. */
+function siblingRulesChange( $: cheerio.CheerioAPI, list: Element, counterparts: ReadonlyMap< Element, Element >, foreign: Element[], selectors: string[] ): boolean {
+	const own = new Set< unknown >( $( list ).find( '*' ).toArray() );
+	const matched = () => selectors.map( selector => {
+		try { return $( selector ).toArray().filter( node => own.has( node ) ); } catch { return []; }
+	} );
+	const before = matched();
+	const placed = foreign.map( element => {
+		const siblings = childElements( parentOf( element )! );
+		const next = siblings.slice( siblings.indexOf( element ) + 1 ).map( node => counterparts.get( node ) ).find( node => node !== undefined && parentOf( node ) === list );
+		const copy = $( element ).clone();
+		if ( next ) $( next ).before( copy );
+		else $( list ).append( copy );
+		return copy;
+	} );
+	const after = matched();
+	for ( const copy of placed ) copy.remove();
+	return before.some( ( nodes, index ) => nodes.length !== after[ index ]!.length || nodes.some( ( node, at ) => node !== after[ index ]![ at ] ) );
+}
+
 /**
  * Reconciles two responsive captures into one body by node correspondence.
  *
@@ -654,6 +687,8 @@ export function correspondenceMerge(
 		}
 	};
 
+	/** Lists whose one-sided items were kept apart by the shared items between them. */
+	const splitLists = new Set< Element >();
 	const reconcileChildren = ( pd: Element, pm: Element ): void => {
 		adoptPhoneWrapper( pd, pm );
 		const dKids = childElements( pd );
@@ -690,6 +725,16 @@ export function correspondenceMerge(
 			for ( const element of mKids ) if ( ! mobileToDesktop.has( element ) ) mobileOnlyInsertions.push( { parent: pd, element, before } );
 			return;
 		}
+		// How many matched siblings come before each child. Children with another
+		// count lie on different sides of a shared sibling, so they are not the
+		// same item: fusing them would move one capture's content past it.
+		const placesOf = ( kids: Element[], matched: Set< Element > ): Map< Element, number > => {
+			let place = 0;
+			return new Map( kids.map( kid => [ kid, matched.has( kid ) ? place++ : place ] ) );
+		};
+		const matchedKids = dKids.filter( dKid => desktopToMobile.has( dKid ) );
+		const dPlaces = placesOf( dKids, new Set( matchedKids ) );
+		const mPlaces = placesOf( mKids, new Set( matchedKids.map( dKid => desktopToMobile.get( dKid )! ) ) );
 		let i = 0;
 		let j = 0;
 		while ( i < dKids.length || j < mKids.length ) {
@@ -708,7 +753,11 @@ export function correspondenceMerge(
 			if ( j >= mKids.length ) return; // remaining desktop children are one-sided; the classification pass marks them
 			const dKid = dKids[ i ];
 			const mKid = mKids[ j ];
-			if ( ! protectedField( dKid ) && ! protectedField( mKid ) && ( sameIdentity( dKid, mKid ) || reconcileTruncatedText( dKid, mKid ) ) ) {
+			const offset = dPlaces.get( dKid )! - mPlaces.get( mKid )!;
+			// A wrapper of shared content cannot ship once per viewport, so it still pairs.
+			const apart = offset !== 0 && ! desktopWraps.has( dKid ) && ! mobileWraps.has( mKid );
+			if ( apart && sameIdentity( dKid, mKid ) ) splitLists.add( pd );
+			if ( ! apart && ! protectedField( dKid ) && ! protectedField( mKid ) && ( sameIdentity( dKid, mKid ) || reconcileTruncatedText( dKid, mKid ) ) ) {
 				pair( dKid, mKid );
 				i++;
 				j++;
@@ -726,11 +775,11 @@ export function correspondenceMerge(
 				i++;
 				continue;
 			}
-			if ( dKids.length - i > mKids.length - j ) {
+			if ( offset < 0 || ( offset === 0 && dKids.length - i > mKids.length - j ) ) {
 				i++;
 				continue;
 			}
-			if ( dKids.length - i < mKids.length - j ) {
+			if ( offset > 0 || dKids.length - i < mKids.length - j ) {
 				mobileOnlyInsertions.push( { parent: pd, element: mKid } );
 				j++;
 				continue;
@@ -756,17 +805,10 @@ export function correspondenceMerge(
 	}
 	if ( declined ) return undefined;
 
-	// One element replays one scroll entrance. When the captures switch it
-	// between different classes, it ships once per viewport, each with its own.
-	for ( const [ desktopElement, mobileElement ] of [ ...desktopToMobile ] ) {
-		if ( ! desktopToMobile.has( desktopElement ) ) continue;
-		if ( ! entrancePosesDiffer( desktopElement.attribs, mobileElement.attribs ) ) {
-			const entrance = adoptableEntrance( desktopElement.attribs, mobileElement.attribs );
-			if ( entrance !== undefined ) desktopElement.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ] = entrance;
-			continue;
-		}
+	/** Ships a matched element, and everything matched in it, once per viewport. */
+	const shipPerViewport = ( desktopElement: Element, mobileElement: Element ): boolean => {
 		const parent = mobileToDesktop.get( parentOf( mobileElement )! );
-		if ( ! parent ) return undefined;
+		if ( ! parent ) return false;
 		for ( const node of [ desktopElement, ...$d( desktopElement ).find( '*' ).toArray().filter( isElementNode ) ] ) {
 			const counterpart = desktopToMobile.get( node );
 			if ( counterpart ) mobileToDesktop.delete( counterpart );
@@ -776,6 +818,29 @@ export function correspondenceMerge(
 			for ( let index = mobileOnlyInsertions.length - 1; index >= 0; index-- ) if ( mobileOnlyInsertions[ index ].parent === node ) mobileOnlyInsertions.splice( index, 1 );
 		}
 		mobileOnlyInsertions.push( { parent, element: mobileElement } );
+		return true;
+	};
+
+	// A hidden item still counts as a sibling. Where that would change which
+	// rules a shared item meets (`.card + .card`), the list ships per viewport.
+	for ( const list of splitLists ) {
+		const phoneList = desktopToMobile.get( list );
+		if ( ! phoneList || $m( phoneList ).find( '[id]' ).addBack( '[id]' ).length ) continue;
+		const inserted = new Set( mobileOnlyInsertions.filter( ( { parent } ) => parent === list ).map( ( { element } ) => element ) );
+		if ( siblingRulesChange( $d, list, mobileToDesktop, childElements( phoneList ).filter( kid => inserted.has( kid ) ), siblingSelectors( desktopHtml ) ) ||
+			siblingRulesChange( $m, phoneList, desktopToMobile, childElements( list ).filter( kid => ! desktopToMobile.has( kid ) ), siblingSelectors( mobileHtml ) ) ) shipPerViewport( list, phoneList );
+	}
+
+	// One element replays one scroll entrance. When the captures switch it
+	// between different classes, it ships once per viewport, each with its own.
+	for ( const [ desktopElement, mobileElement ] of [ ...desktopToMobile ] ) {
+		if ( ! desktopToMobile.has( desktopElement ) ) continue;
+		if ( ! entrancePosesDiffer( desktopElement.attribs, mobileElement.attribs ) ) {
+			const entrance = adoptableEntrance( desktopElement.attribs, mobileElement.attribs );
+			if ( entrance !== undefined ) desktopElement.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ] = entrance;
+			continue;
+		}
+		if ( ! shipPerViewport( desktopElement, mobileElement ) ) return undefined;
 	}
 	/** Shows an element at one viewport only, also while its entrance replays. */
 	const showOnly = ( node: cheerio.Cheerio< Element >, token: string ): void => {

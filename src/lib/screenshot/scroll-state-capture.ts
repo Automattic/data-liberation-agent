@@ -331,7 +331,9 @@ async function probeFloatingControls( page: Page ): Promise< ScrollToggle[] > {
 	};
 	try {
 		// Capture has scrolled this page before: a control can still be shown from that.
-		const rest = [ ...( await atRest( ( entry ) => entry.scrolledClass ) ).values() ].filter( ( entry ) => ! entry.shown );
+		// The sweep could only find a closed menu or its full-screen overlay to discard it.
+		// Anything else without a box yet measures zero and stays in.
+		const rest = [ ...( await atRest( ( entry ) => entry.scrolledClass ) ).values() ].filter( ( entry ) => ! entry.shown && entry.control );
 		if ( rest.length === 0 ) return [];
 		selectors = rest.map( ( entry ) => entry.selector );
 		// One sweep down, as a visitor scrolls. A control appears promptly but
@@ -423,7 +425,7 @@ async function scrollsToTop( page: Page, selector: string ): Promise< boolean > 
 
 interface FloatingSnapshot extends ContainerSnapshot {
 	shown: boolean;
-	/** Control-sized: a banner or a full-screen layer is not a button. */
+	/** Control-sized: a banner or a full-screen layer is not a button. Nor is a modal site menu, which measures zero while closed. */
 	control: boolean;
 	/** Its classes are not the ones recorded at load. */
 	scrolledClass: boolean;
@@ -453,7 +455,8 @@ async function snapshotFloating( page: Page, selectors?: string[] ): Promise< Fl
 					styleTargets: [],
 					shown: style.display !== 'none' && style.visibility === 'visible' && Number( style.opacity ) > 0.01
 						&& rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight && rect.left < innerWidth,
-					control: rect.width <= innerWidth / 2 && rect.height <= innerHeight / 2,
+					control: rect.width <= innerWidth / 2 && rect.height <= innerHeight / 2
+						&& ! element.matches( '[aria-modal="true"]:has(nav, [role="navigation"], [role="menu"])' ),
 					scrolledClass: element.hasAttribute( attribute ) && JSON.parse( element.getAttribute( attribute )! ) !== element.getAttribute( 'class' ),
 				};
 			} );

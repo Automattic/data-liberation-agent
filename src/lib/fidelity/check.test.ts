@@ -15,6 +15,7 @@ import {
 	externalRequestHost,
 	receiptCoversSourceUrl,
 	observePage,
+	mergedImageNames,
 	routeSourceMap,
 } from './check.js';
 import type { LayoutObservation } from './score.js';
@@ -98,6 +99,19 @@ describe( 'routeSourceMap', () => {
 			[ '/', 'https://example.com/docs/start' ],
 			[ '/api/', 'https://example.com/docs/api' ],
 		] );
+	} );
+} );
+
+describe( 'mergedImageNames', () => {
+	it( 'names every source upload of a file the export saved once', () => {
+		const media = 'https://cdn.example.com/media';
+		expect( [ ...mergedImageNames( { assets: [
+			{ kind: 'image', path: 'website/media/first-2.avif', source_urls: [ `${ media }/first.jpg`, `${ media }/first-300x200.jpg`, `${ media }/second.jpg` ] },
+			// Renditions of one upload share its name.
+			{ kind: 'image', path: 'website/media/third.avif', source_urls: [ `${ media }/third.jpg`, `${ media }/third-300x200.jpg` ] },
+			{ kind: 'font', path: 'website/media/a.woff2', source_urls: [ `${ media }/a.woff2`, `${ media }/b.woff2` ] },
+		] } ) ] ).toEqual( [ [ '/media/first-2.avif', [ 'first', 'second' ] ] ] );
+		expect( mergedImageNames( {} ).size ).toBe( 0 );
 	} );
 } );
 
@@ -227,6 +241,23 @@ describe( 'checkFidelity', () => {
 			expect( score.source.textChars ).toBe( score.liberated.textChars );
 			expect( score.failures.filter( ( failure ) => failure.startsWith( 'text' ) ) ).toEqual( [] );
 		}
+	}, 90_000 );
+
+	it.skipIf( skipBrowserTests )( 'accepts a carousel whose link controls became buttons, but not a lost link to a place', async ({ serve }) => {
+		const page = ( controls: string, top: string ) => `<!doctype html><html><head><title>Home</title></head><body><main id="top"><h1>Home</h1><div id="slides"><p>First slide</p>${ controls }</div><p>${ top }</p></main></body></html>`;
+		const source = page( '<a href="#slides" role="button" data-slide="next">Next</a>', '<a href="#top">Back to top</a>' );
+		const candidate = page( '<button type="button">Next</button>', 'Back to top' );
+		const { server } = await serve(( request, response ) => {
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( request.headers.host?.startsWith( 'localhost' ) ? candidate : source );
+		});
+
+		const port = ( server.address() as { port: number } ).port;
+		const directory = liberatedRun();
+		writeFileSync( join( directory, 'website', 'index.html' ), source );
+		writeFileSync( join( directory, 'capture-receipt.json' ), JSON.stringify( { source: { url: `http://127.0.0.1:${ port }/` }, websiteRoot: 'website', routes: [ { url: `http://127.0.0.1:${ port }/`, path: 'website/index.html' } ] } ) );
+		const report = await checkFidelity( { directory, candidateUrl: `http://localhost:${ port }`, widths: [ 1600 ], settleMs: 0 } );
+		expect( report.scores[ 0 ].failures.filter( ( failure ) => failure.startsWith( 'nav' ) ) ).toEqual( [ 'nav 1 same-page anchor(s) missing: #top' ] );
 	}, 90_000 );
 
 	it.skipIf( skipBrowserTests )( 'accepts tab links that became tab buttons, but not a lost tab, panel or ordinary link', async ({ serve }) => {

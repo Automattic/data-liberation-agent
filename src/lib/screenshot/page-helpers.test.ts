@@ -861,6 +861,40 @@ describe('triggerLazyLoad', () => {
     }
   }, 30_000);
 
+  for (const [when, codeMs] of [['is ready', 0], ['arrives behind the sweep', 1200]] as const) it(`loads every page of a feed whose code ${when}`, async ({ newPage, serve }) => {
+    const { origin } = await serve((req, res) => {
+      if (req.url === '/feed') return void setTimeout(() => res.end('[]'), 500);
+      if (req.url === '/feed.js') {
+        res.setHeader('Content-Type', 'text/javascript');
+        return void setTimeout(() => res.end(`
+          let pages = 1, loading = false;
+          new IntersectionObserver(async ([entry]) => {
+            if (!entry.isIntersecting || loading || pages === 6) return;
+            loading = true;
+            await fetch('/feed');
+            append();
+            pages++;
+            loading = false;
+          }).observe(document.getElementById('end'));`), codeMs);
+      }
+      res.setHeader('Content-Type', 'text/html');
+      res.end(`<style>body{margin:0}article{height:330px}#end{height:40px}footer{height:1200px}</style>
+        <main></main><div id="end"></div><footer>Footer</footer>
+        <script>
+          const append = () => { for (let i = 0; i < 5; i++) document.querySelector('main').append(document.createElement('article')); };
+          append();
+          document.head.append(Object.assign(document.createElement('script'), { src: '/feed.js' }));
+        </script>`);
+    });
+    const page = await newPage({ viewport: { width: 402, height: 874 } });
+    await page.addInitScript(observeViewportWork);
+    reportReadiness(page, () => {});
+    await page.goto(origin, { waitUntil: codeMs ? 'commit' : 'load' });
+    await page.locator('footer').waitFor();
+    await triggerLazyLoad(page);
+    expect(await page.locator('article').count()).toBe(30);
+  }, 30_000);
+
   it('terminates on a page that grows without bound (infinite scroll)', async ({ newPage }) => {
     // A sentinel at the bottom that appends more content every time it is
     // observed never lets the document finish growing. triggerLazyLoad must
@@ -903,15 +937,20 @@ describe('triggerLazyLoad', () => {
 });
 
 describe('waitForRenderIdle', () => {
-  it('waits for render resources but not background fetches', async () => {
+  it('waits for render resources but not background fetches', async ({ onTestFinished }) => {
     vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
     vi.setSystemTime( new Date( '2026-08-29T00:00:00Z' ) );
-    const page = Object.assign( new EventEmitter(), { url: () => 'https://example.com/page' } );
-    const image = { resourceType: () => 'image' };
-    const analytics = {
-      resourceType: () => 'fetch',
-      url: () => 'https://analytics.example/collect',
-    };
+    const context = {};
+    const page = Object.assign( new EventEmitter(), {
+      context: () => context,
+      url: () => 'https://example.com/page',
+    } );
+    const request = (type: string, url: string) => ({
+      resourceType: () => type, url: () => url, method: () => 'GET', headers: () => ({}), existingResponse: () => null,
+    });
+    const image = request('image', 'https://example.com/image.png');
+    const analytics = request('fetch', 'https://analytics.example/collect');
     const waiting = waitForRenderIdle(
       page as never,
       async () => {
@@ -934,7 +973,6 @@ describe('waitForRenderIdle', () => {
     const before = listeners();
     await expect( waitForRenderIdle( page as never, async () => {}, 500, 5_000 ) ).resolves.toBeUndefined();
     expect( listeners() ).toBe( before );
-    vi.useRealTimers();
   });
 });
 

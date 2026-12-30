@@ -19,7 +19,7 @@ import { capture as wix } from './capture.js';
 describe( 'Wix background fill frames', () => {
 	const uri = 'c837a6_0123456789abcdef0123456789abcdef~mv2.png';
 	const crop = ( width: number, height: number ) => `https://static.wixstatic.com/media/${ uri }/v1/fill/w_${ width },h_${ height },fp_0.50_0.50,q_90,enc_auto/hero.png`;
-	const frame = `https://static.wixstatic.com/media/${ uri }/v1/fill/w_1920,h_1280,fp_0.50_0.50,q_90/hero.avif`;
+	const frame = `https://static.wixstatic.com/media/${ uri }/v1/fit/w_1920,h_1920,fp_0.50_0.50,q_90/hero.avif`;
 	const info = ( container: string ) => JSON.stringify( { containerId: container, displayMode: 'fill', isSEOBot: false, imageData: { width: 1920, height: 1280, uri, name: 'hero.png', displayMode: 'fill', quality: {}, focalPoint: { x: 50, y: 50 } } } ).replace( /"/g, '&quot;' );
 	const background = ( container: string, src: string ) =>
 		`<wow-image id="bgImg_${ container }" data-image-info="${ info( container ) }"><img alt="hero" style="object-fit: cover;width: 100%;height: 100%" src="${ src }"></wow-image>`;

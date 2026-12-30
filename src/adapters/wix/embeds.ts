@@ -25,6 +25,7 @@
 
 import type { ElementHandle, Frame, Page } from 'playwright';
 import { portWixPlainTextFrame } from './plain-text-frames.js';
+import { WIX_CHAT_LAUNCHER_LAYER } from './chat-controls.js';
 
 /** Marks a Wix map that was pointed at a portable Google Maps embed. */
 export const WIX_PORTED_MAP_ATTRIBUTE = 'data-blocks-engine-capture-ported-embed';
@@ -35,7 +36,6 @@ export const WIX_UNPORTED_EMBED_ATTRIBUTE = 'data-blocks-engine-capture-unported
 // The assistant opens itself a few seconds after load and can be minimized to
 // a launcher; either state is the same provider service.
 export const WIX_AI_ASSISTANT_LAYER = '#pinnedBottomLeft > [id$="-pinned-layer"]:has([data-hook="AiAssistantWidgetContainer"], [data-hook="minimizedChat"])';
-export const WIX_CHAT_LAUNCHER_LAYER = '#pinnedBottomRight > [id$="-pinned-layer"]:has(iframe[title*="chat" i])';
 const WIX_PINNED_CHAT_SELECTOR = `${ WIX_AI_ASSISTANT_LAYER }, ${ WIX_CHAT_LAUNCHER_LAYER }`;
 
 const MAP_LOCATION_WAIT_MILLISECONDS = 5_000;

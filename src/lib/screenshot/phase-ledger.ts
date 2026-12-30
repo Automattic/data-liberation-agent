@@ -62,8 +62,16 @@ export interface HeldRequest {
 	url: string;
 	/** How long it had been pending when the wait ended, or until it landed. */
 	ms: number;
-	/** Still unanswered when the wait ended. */
+	/** Still open in the traffic ledger when the wait ended. */
 	pending: boolean;
+	/** Whether Playwright or the matched worker session had observed headers when the wait ended. */
+	responseReceived?: boolean;
+	/** Attributed to a web worker by the existing CDP session. */
+	worker?: true;
+	/** Whether the attributed worker's target was still attached. */
+	workerAlive?: boolean;
+	/** Whether the worker session saw a successful finish while Playwright still had it open. */
+	workerFinished?: boolean;
 	/** Part of `ms` this capture's own origin limiter held it for, when it did. */
 	limiterMs?: number;
 	/** Its web worker closed with it unanswered; `ms` ends there. */
@@ -78,6 +86,11 @@ export interface HeldRequestTally extends Pick< HeldRequest, 'method' | 'type' |
 	deadline: number;
 	/** Of those, waits it stopped holding because its web worker closed, when any. */
 	workerClosed?: number;
+	/** Positive observations among deadline holds; omitted if never known. */
+	responseReceived?: number;
+	worker?: number;
+	workerAlive?: number;
+	workerFinished?: number;
 }
 
 export interface PhaseLedger {
@@ -159,7 +172,8 @@ export function createPhaseLedger( now: () => number = Date.now, onEnter?: ( pha
 			tally.count++;
 			tally.ms += outcome.ms;
 			if ( outcome.reason === 'deadline' ) tally.deadline++;
-			for ( const { method, type, url, ms, limiterMs, workerClosed } of outcome.held ?? [] ) {
+			for ( const hold of outcome.held ?? [] ) {
+				const { method, type, url, ms, limiterMs, workerClosed } = hold;
 				const requests = holds.get( name ) ?? new Map< string, HeldRequestTally >();
 				holds.set( name, requests );
 				const key = `${ method } ${ type } ${ url }`;
@@ -167,7 +181,13 @@ export function createPhaseLedger( now: () => number = Date.now, onEnter?: ( pha
 				requests.set( key, request );
 				request.count++;
 				request.ms += ms;
-				if ( outcome.reason === 'deadline' ) request.deadline++;
+				if ( outcome.reason === 'deadline' ) {
+					request.deadline++;
+					for ( const fact of [ 'responseReceived', 'worker', 'workerAlive', 'workerFinished' ] as const ) {
+						const observed = hold[ fact ];
+						if ( observed !== undefined ) request[ fact ] = ( request[ fact ] ?? 0 ) + Number( observed );
+					}
+				}
 				if ( limiterMs ) request.limiterMs = ( request.limiterMs ?? 0 ) + limiterMs;
 				if ( workerClosed ) request.workerClosed = ( request.workerClosed ?? 0 ) + 1;
 			}

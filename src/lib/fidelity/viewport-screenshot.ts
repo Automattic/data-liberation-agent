@@ -22,7 +22,11 @@ export async function setObservationViewport( page: Page, viewport: { width: num
 	await page.setViewportSize( viewport );
 }
 
-export interface FullPageRaster { png: Buffer; reduction: number }
+/**
+ * `lateVideos` names the media of videos whose first frame did not arrive in time,
+ * `lostImages` the loaded pictures that pinning them for this raster left unloaded.
+ */
+export interface FullPageRaster { png: Buffer; reduction: number; lateVideos: string[]; lostImages: string[] }
 
 export async function captureFullPageScreenshot( page: Page, excludedMotion: string[] = [], mobile = false ): Promise<Buffer> {
 	return ( await captureFullPageRaster( page, excludedMotion, mobile ) ).png;
@@ -37,7 +41,7 @@ export async function captureFullPageScreenshot( page: Page, excludedMotion: str
  * requested one means the host or the page's size did not allow it.
  */
 export async function captureFullPageRaster( page: Page, excludedMotion: string[] = [], mobile = false, requested?: number ): Promise<FullPageRaster> {
-	await holdVideoFrames( page );
+	const lateVideos = await holdVideoFrames( page );
 	// Use the same authored-rest/terminal-entrance pose as geometry measurement.
 	const hidden = await page.evaluateHandle( selectors => selectors.flatMap( selector => [ ...document.querySelectorAll<HTMLElement>( selector ) ] ).map( element => {
 		const visibility = element.style.visibility;
@@ -85,6 +89,8 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 	// Rewriting srcset reloads the candidate for the same reason, so the raster
 	// waits (bounded) for each pinned image to decode again. A pin whose reload
 	// fails is undone, so the authored selection paints instead of a broken image.
+	// Undoing it asks the host once more; the picture is lost when that fails too.
+	const loaded = await page.evaluateHandle( () => [ ...document.images ].filter( image => image.complete && image.naturalWidth > 0 && image.checkVisibility() ).map( image => ( { image, url: image.currentSrc } ) ) );
 	//
 	// An image whose request failed is pinned to a broken one: reselecting asks the
 	// host again, and while that is pending the image takes its full size.
@@ -123,6 +129,8 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 			}
 			return [];
 		} ) ).then( groups => groups.flat() ), { pinWaitMs: PIN_RELOAD_TIMEOUT_MS, broken: BROKEN_IMAGE_DATA_URL } );
+	const lostImages = await loaded.evaluate( entries => entries.filter( ( { image } ) => image.isConnected && ! ( image.complete && image.naturalWidth > 0 ) ).map( ( { url } ) => url ) );
+	await loaded.dispose();
 	// The same transient layout can flip a width media query and back, which
 	// starts every transition the flipped rules declare: the raster would catch
 	// a header partway between its two sizes. Hold transitions off for this frame.
@@ -268,7 +276,7 @@ export async function captureFullPageRaster( page: Page, excludedMotion: string[
 				raster.data.copy( normalized.data, ( y * viewport.width + x ) * 4, source, source + 4 );
 			}
 		}
-		return { png: PNG.sync.write( normalized ), reduction };
+		return { png: PNG.sync.write( normalized ), reduction, lateVideos, lostImages };
 	} finally {
 		await unrenderedNoscript.evaluate( entries => {
 			for ( const { element, display, priority } of entries ) element.style.setProperty( 'display', display, priority );

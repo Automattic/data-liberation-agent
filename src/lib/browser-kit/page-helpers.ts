@@ -164,7 +164,36 @@ function createPageHelpers() {
     return rect.width <= 1 || rect.height <= 1 || !visible(element, { geometry: 'none', display: false });
   }
 
-  return { cssEscape, nthOfType, selectorStep, selectorPath, visible, hiddenBodyFrame };
+  // A repeated id is meaningful only where the trigger has one unambiguous
+  // local target. Do not guess between peers at the same ancestor level.
+  function controlledPanel(trigger: Element, id: string): Element | null {
+    if (!id) return null;
+    const selector = '#' + cssEscape(id);
+    for (let root = trigger.parentElement; root; root = root.parentElement) {
+      const matches = root.querySelectorAll(selector);
+      if (matches.length) return matches.length === 1 && !matches[0]!.contains(trigger) && !trigger.contains(matches[0]!) ? matches[0]! : null;
+    }
+    return null;
+  }
+
+  /**
+   * Leaves a detached copy with replay content only, and returns its elements.
+   * Baseline serialization numbers the page's elements for the box tree, and
+   * capture probes can leave empty presentation attributes behind.
+   */
+  function replayContent(copy: Element): Element[] {
+    for (const unsafe of Array.from(copy.querySelectorAll('script,style,noscript,iframe'))) unsafe.remove();
+    const retained = [copy, ...Array.from(copy.querySelectorAll('*'))];
+    for (const element of retained) {
+      element.removeAttribute('data-blocks-engine-node-id');
+      for (const attribute of Array.from(element.attributes)) {
+        if (/^on/i.test(attribute.name) || (['style', 'class'].includes(attribute.name) && !attribute.value.trim())) element.removeAttribute(attribute.name);
+      }
+    }
+    return retained;
+  }
+
+  return { cssEscape, nthOfType, selectorStep, selectorPath, visible, hiddenBodyFrame, controlledPanel, replayContent };
 }
 
 /**

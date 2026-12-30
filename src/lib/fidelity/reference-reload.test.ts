@@ -7,8 +7,11 @@ import { load } from 'cheerio';
 import { describe, expect, vi } from 'vitest';
 import { exportWebsiteCapture } from '../capture-export.js';
 import { observeViewportEntrances, stampViewportEntrances } from '../viewport-entrances.js';
+import { checkFidelity } from './check.js';
 import { createReferenceCollector, readFrozenObservation, type FidelityReference } from './reference.js';
 import { useShortSourceDeadlines } from '../../../test/settle-windows.js';
+
+const REFERENCE_TIMING_PREFIX = '[timing] reference-views ';
 
 describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'frozen reference loading and reloading', () => {
 
@@ -74,7 +77,20 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 				readPreparation: async page => { read.push( page ); return page.evaluate( () => document.body.dataset.prepared ); },
 				prepareCapture: async ( _cell, ctx ) => { handed.push( ctx.preparation ); },
 			} );
-			await collector.observe( capturePage, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 768, 1440 ] } );
+			const stderr = vi.spyOn( process.stderr, 'write' );
+			try {
+				await collector.observe( capturePage, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 768, 1440 ] } );
+				const lines = stderr.mock.calls.map( ( [ text ] ) => String( text ) ).filter( text => text.startsWith( REFERENCE_TIMING_PREFIX ) );
+				expect( lines ).toHaveLength( 1 );
+				const { views } = JSON.parse( lines[ 0 ].slice( REFERENCE_TIMING_PREFIX.length ) );
+				expect( views ).toHaveLength( 2 );
+				for ( const view of views ) {
+					expect( view ).not.toHaveProperty( 'capturedTextWaits' );
+					expect( view.parts[ 'late-content' ] ).toBeUndefined();
+				}
+			} finally {
+				stderr.mockRestore();
+			}
 			expect( read ).toEqual( [ capturePage ] );
 			expect( handed ).toEqual( [ 'capture', 'capture' ] );
 		} finally {
@@ -106,9 +122,27 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		try {
 			const capturePage = await context.newPage();
 			await capturePage.goto( url );
-			await capturePage.evaluate( () => { document.getElementById( 'thread' )!.innerHTML = '<h2>Comments</h2>'; } );
+			await capturePage.evaluate( () => {
+				document.getElementById( 'thread' )!.innerHTML = '<h2>Comments</h2><p data-testid="empty" class="ignored" title="Private title" aria-label="Private label">Not here</p>';
+			} );
 			const collector = createReferenceCollector( directory, url, [ url ] );
-			await collector.observe( capturePage, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+			const stderr = vi.spyOn( process.stderr, 'write' );
+			try {
+				await collector.observe( capturePage, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+				const lines = stderr.mock.calls.map( ( [ text ] ) => String( text ) ).filter( text => text.startsWith( REFERENCE_TIMING_PREFIX ) );
+				expect( lines ).toHaveLength( 1 );
+				for ( const privateText of [ 'Comments', 'Not here', 'Private title', 'Private label' ] ) expect( lines[ 0 ] ).not.toContain( privateText );
+				const { views: [ view ] } = JSON.parse( lines[ 0 ].slice( REFERENCE_TIMING_PREFIX.length ) );
+				expect( view.capturedTextWaits ).toEqual( [ {
+					attempt: 1, missingBefore: 2, missingAfterSweeps: [ 2, 1 ], samples: [
+						{ path: 'html > body > section#thread > h2', length: 8, appearedAfterSweep: 2 },
+						{ path: 'html > body > section#thread > p[data-testid=empty]', length: 8, appearedAfterSweep: 'never' },
+					],
+				} ] );
+				expect( view.parts[ 'late-content' ][ 'captured-text-poll' ] ).toBeGreaterThanOrEqual( 6_000 );
+			} finally {
+				stderr.mockRestore();
+			}
 			const receipt = join( directory, 'receipt.json' );
 			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
 			const entry = ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries[ 0 ];
@@ -222,17 +256,17 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 60_000 );
 
-	it( 'leaves the platform post counters out of the frozen reference as capture does', async ({ serve, newContext }) => {
+	it( 'leaves platform counters and account-only controls out of the frozen reference as capture does', async ({ serve, newContext }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-counters-' ) );
 		const { origin } = await serve( ( _request, response ) => {
 			response.writeHead( 200, { 'content-type': 'text/html' } );
-			response.end( '<!doctype html><h1>Post</h1><div class="stats"></div><button>Like</button><script>addEventListener("load", () => { document.querySelector(".stats").innerHTML = "<span>87 views</span>"; });</script>' );
+			response.end( '<!doctype html><h1>Post</h1><div class="stats"></div><button class="source-reaction">Like</button><button>Share</button><script>addEventListener("load", () => { document.querySelector(".stats").innerHTML = "<span>87 views</span>"; });</script>' );
 		} );
 		const url = `${ origin }/`;
 		const context = await newContext();
 		try {
-			const collector = createReferenceCollector( directory, url, [ url ], { engagementStats: { provider: 'acme', selector: '.stats' } } );
+			const collector = createReferenceCollector( directory, url, [ url ], { engagementStats: { provider: 'acme', selector: '.stats', omitControlSelector: '.source-reaction' } } );
 			await collector.observe( await context.newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
 			const receipt = join( directory, 'receipt.json' );
 			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
@@ -241,7 +275,8 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			const frozen = readFileSync( join( directory, entry.document!.path ), 'utf8' );
 			expect( frozen ).toContain( 'data-blocks-engine-capture-engagement-stats="acme"></div>' );
 			expect( JSON.stringify( readFrozenObservation( directory, entry ) ) ).not.toContain( '87 views' );
-			expect( frozen ).toContain( '<button>Like</button>' );
+			expect( frozen ).not.toContain( 'source-reaction' );
+			expect( frozen ).toContain( '<button>Share</button>' );
 		} finally {
 			await context.close();
 			rmSync( directory, { recursive: true, force: true } );
@@ -566,6 +601,58 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			rmSync( directory, { recursive: true, force: true } );
 		}
 	}, 180_000 );
+
+	// A failed picture shrinks to its alt text, so its own box no longer says how much of the page it lost.
+	for ( const { name, captured, dies, ready, loads } of [
+		{ name: 'observes a cell again when its connection lost a picture capture has', captured: true, dies: ( view: number ) => view === 1, ready: true, loads: 2 },
+		{ name: 'observes a cell again when the screenshot itself lost a picture', captured: true, dies: ( view: number, request: number ) => view === 1 && request > 1, ready: true, loads: 2 },
+		{ name: 'does not freeze a cell that loses a picture capture has on both loads', captured: true, dies: () => true, ready: false, loads: 2 },
+		{ name: 'accepts a picture no load of the source ever got', captured: false, dies: () => true, ready: true, loads: 1 },
+	] ) it( name, async ( { serve, newPage } ) => {
+		useShortSourceDeadlines();
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-lost-picture-' ) );
+		const picture = new PNG( { width: 200, height: 300 } );
+		for ( let index = 0; index < picture.data.length; index += 4 ) picture.data.set( [ 200, 80, 40, 255 ], index );
+		const image = PNG.sync.write( picture );
+		const html = ( src: string ) => `<!doctype html><meta name="viewport" content="width=device-width"><h1>Harbour news</h1><img src="${ src }" srcset="${ src } 200w" sizes="200px" width="200" height="300" style="height:auto" alt="Boats at dusk"><p>Text below the picture.</p>`;
+		// 1 is the page capture itself loaded; each reference view adds one.
+		let view = 0;
+		let requests = 0;
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url !== '/boats.png' ) {
+				if ( request.headers[ 'sec-fetch-dest' ] === 'document' ) { view++; requests = 0; }
+				response.writeHead( 200, { 'content-type': 'text/html' } ).end( html( '/boats.png' ) );
+			} else if ( request.headers[ 'sec-fetch-dest' ] === 'image' && ( view > 1 ? dies( view - 1, ++requests ) : ! captured ) ) request.socket.destroy();
+			else response.writeHead( 200, { 'content-type': 'image/png', 'cache-control': 'no-store' } ).end( image );
+		} );
+		try {
+			const url = `${ origin }/`;
+			const page = await newPage();
+			await page.goto( url );
+			const collector = createReferenceCollector( directory, url, [ url ], { trustedOrigins: [ origin ] } );
+			await collector.observe( page, url, 'desktop', [], { isMobile: false, hasTouch: false },
+				{ id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] }, undefined, 60_000 );
+			await collector.reobserveUnready();
+			expect( view - 1 ).toBe( loads );
+			mkdirSync( join( directory, 'website' ) );
+			const receipt = join( directory, 'capture-receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { source: { url }, websiteRoot: 'website', routes: [ { url, path: 'website/index.html' } ] } ) );
+			writeFileSync( join( directory, 'website/boats.png' ), image );
+			writeFileSync( join( directory, 'website/index.html' ), html( '/boats.png' ) );
+			const [ entry ] = ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries;
+			expect( entry.readiness.ready ).toBe( ready );
+			if ( ! ready ) expect( entry.readiness ).toMatchObject( { reasons: [ 'source images pending or failed' ], diagnostics: [ `source image did not load although this capture loaded it elsewhere: ${ origin }/boats.png` ] } );
+			if ( ! ready || ! captured ) return;
+			const compare = () => checkFidelity( { directory, stage: 'capture', widths: [ 1440 ] } );
+			expect( ( await compare() ).status ).toBe( 'proven' );
+			// The copy that really lost the picture still fails.
+			rmSync( join( directory, 'website/boats.png' ) );
+			expect( ( await compare() ).scores[ 0 ]!.pass ).toBe( false );
+		} finally {
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 120_000 );
 
 	it( 'exports the entrance startup pose of a cell observed again after its document was saved', async ({ serve, newPage }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );

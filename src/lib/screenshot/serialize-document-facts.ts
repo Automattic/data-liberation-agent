@@ -161,6 +161,7 @@ export function installSerializeTrials( probe: SerializeDocumentProbe ): void {
 	// declared, and that CSS hides entirely now, is runtime chrome rather than
 	// page content: leave it out of the copy, then restore it so later
 	// probes still see the live page. Without the server document, keep it.
+	// A node a script moved here from elsewhere in the page is content too: keep it.
 	// Only a container is an overlay shell: a childless hidden node (a stats
 	// pixel, an inert placeholder) is left to source cleanup's own policy.
 	probe.omitRuntimeOverlays = ( serverHtml ) => {
@@ -169,10 +170,11 @@ export function installSerializeTrials( probe: SerializeDocumentProbe ): void {
 		if ( serverHtml && document.body ) {
 			const key = ( element: Element ) => `${ element.localName }#${ element.id }`;
 			const declared = new Set( Array.from( new DOMParser().parseFromString( serverHtml, 'text/html' ).body.children, key ) );
+			const strayed = ( window as typeof window & { __dlaEntrances?: { strayed?: Element[] } } ).__dlaEntrances?.strayed ?? [];
 			const shown = ( element: Element ) => element.checkVisibility( { checkOpacity: true, checkVisibilityCSS: true } );
 			for ( const element of Array.from( document.body.children ) ) {
 				if ( element.namespaceURI !== 'http://www.w3.org/1999/xhtml' || /^(?:script|style|link|meta|template|noscript)$/.test( element.localName ) ) continue;
-				if ( !element.firstElementChild || declared.has( key( element ) ) || shown( element ) || Array.from( element.querySelectorAll( '*' ) ).some( shown ) ) continue;
+				if ( !element.firstElementChild || declared.has( key( element ) ) || strayed.includes( element ) || shown( element ) || Array.from( element.querySelectorAll( '*' ) ).some( shown ) ) continue;
 				detached.push( { element, next: element.nextSibling } );
 				omitted.push( key( element ) );
 				element.remove();

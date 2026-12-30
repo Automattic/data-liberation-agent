@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { AnimationFact } from '../viewport-entrances.js';
 import {
 	completeMeasurement,
 	decidePageFacts,
@@ -20,7 +21,6 @@ import {
 	unresolvedFragments,
 	visibleTextChars,
 	widestImage,
-	type AnimationFact,
 	type DocumentFacts,
 	type ImageFact,
 	type PageFacts,
@@ -282,8 +282,10 @@ describe( 'decidePageFacts → completeMeasurement', () => {
 		fontFaces: [],
 		textNodes: [],
 		bodyText: ' Title  text ',
+		drawnText: '',
 		title: 'Home',
-		animationsBefore: [ { key: 0, name: 'b', time: '0', state: 'paused', clock: true }, { key: 1, name: 'a', time: '0', state: 'paused', clock: true } ],
+		animations: [ 'b', 'a' ],
+		animationsBefore: [],
 		animationsAfter: null,
 		location: 'https://example.com/',
 		links: [ { href: '#gone', rendered: true } ],

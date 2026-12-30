@@ -316,6 +316,33 @@ describe('network failures', () => {
     }
   });
 
+  it('lets a body that keeps arriving outlast the request timeout, and ends one that stalls', async () => {
+    const server = createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': '8' });
+      let sent = 0;
+      const timer = setInterval(() => {
+        if (req.url === '/stalled' && sent === 2) return;
+        res.write('x');
+        if (++sent === 8) { clearInterval(timer); res.end(); }
+      }, 100);
+      res.on('close', () => clearInterval(timer));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const origin = `http://localtest.me:${(server.address() as AddressInfo).port}`;
+      const fetchBody = (path: string, body?: { idleMs: number; maxMs: number }) =>
+        safeFetch(`${origin}${path}`, { timeoutMs: 400, body }).then((result) => result.body.toString(), (error: Error) => error.name);
+      expect(await fetchBody('/slow', { idleMs: 300, maxMs: 5_000 })).toBe('xxxxxxxx');
+      expect(await fetchBody('/stalled', { idleMs: 300, maxMs: 5_000 })).toBe('TimeoutError');
+      // The hard limit still ends a body that never stops trickling.
+      expect(await fetchBody('/slow', { idleMs: 300, maxMs: 500 })).toBe('TimeoutError');
+      expect(await fetchBody('/slow')).toBe('TimeoutError');
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it('does not repeat a code the cause message already names', async () => {
     const cause = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
     const fakeFetch = (async () => { throw new TypeError('fetch failed', { cause }); }) as unknown as typeof fetch;

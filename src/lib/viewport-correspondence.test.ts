@@ -324,6 +324,36 @@ describe( 'viewport URL correspondence', () => {
 		expect( correspondenceMerge( page( '<li>Amber</li><li>Birch</li>' ), page( '<li>Amber</li><li>Birch</li><li>Phone only</li>' ), 767 )?.reorderedLists ).toBeUndefined();
 	} );
 
+	// Each server response lists other cards around the shared one.
+	it.each( [
+		[ 'between shared cards', [ 'Amber', 'Cedar', 'Dogwood' ], [ 'Amber', 'Birch', 'Cedar' ] ],
+		[ 'before the shared card', [ 'Cedar', 'Dogwood' ], [ 'Birch', 'Cedar' ] ],
+	] )( 'keeps a phone-only card %s apart from a desktop-only card after them', ( _place, desktop, phone ) => {
+		const page = ( names: string[] ) => `<html><body><main><h1>Shared</h1><div>${ names.map( name => `<article><h3><a href="/${ name }/">${ name }</a></h3><div><p>About ${ name }</p></div></article>` ).join( '' ) }</div></main></body></html>`;
+		const merged = correspondenceMerge( page( desktop ), page( phone ), 767 );
+		const shown = ( hidden: string ) => {
+			const $ = cheerio.load( merged?.body ?? '' );
+			$( `.${ hidden }` ).remove();
+			return $( 'article' ).toArray().map( card => $( card ).text() );
+		};
+		const texts = ( names: string[] ) => names.map( name => `${ name }About ${ name }` );
+		expect( shown( RESPONSIVE_MOBILE_ONLY_CLASS ) ).toEqual( texts( desktop ) );
+		expect( shown( RESPONSIVE_DESKTOP_ONLY_CLASS ) ).toEqual( texts( phone ) );
+	} );
+
+	it( 'keeps sibling spacing rules on the cards each viewport shows', () => {
+		const page = ( names: string[], css: string ) => `<html><head><style>${ css }</style></head><body><main class="feed"><h1>Shared</h1><div>${ names.map( name => `<article class="card"><h3><a href="/${ name }/">${ name }</a></h3><div><p>About ${ name }</p></div></article>` ).join( '' ) }</div></main></body></html>`;
+		const spaced = ( css: string, hidden: string ) => {
+			const $ = cheerio.load( correspondenceMerge( page( [ 'Cedar', 'Dogwood' ], css ), page( [ 'Birch', 'Cedar' ], css ), 767 )?.body ?? '' );
+			return { copies: $( 'h3:contains(Cedar)' ).length, spaced: $( '.card + .card' ).filter( ( _i, card ) => $( card ).closest( `.${ hidden }` ).length === 0 ).find( 'h3' ).toArray().map( title => $( title ).text() ) };
+		};
+		// A hidden phone card before the shared one would push it down on desktop.
+		expect( spaced( '.feed .card + .card { padding-top: 1em }', RESPONSIVE_MOBILE_ONLY_CLASS ) ).toEqual( { copies: 2, spaced: [ 'Dogwood' ] } );
+		expect( spaced( '.feed .card + .card { padding-top: 1em }', RESPONSIVE_DESKTOP_ONLY_CLASS ) ).toEqual( { copies: 2, spaced: [ 'Cedar' ] } );
+		// Without such a rule the shared card still ships once.
+		expect( spaced( '.card { padding-top: 1em }', RESPONSIVE_MOBILE_ONLY_CLASS ).copies ).toBe( 1 );
+	} );
+
 	it( 'declines a permutation involving a reparented sibling', () => {
 		const page = ( list: string ) => `<html><body><main><h1>Shared</h1>${ list }</main></body></html>`;
 		const desktop = page( '<ul><li>Amber</li><li>Birch</li><li>Cedar</li></ul>' );

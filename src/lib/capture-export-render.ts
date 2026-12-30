@@ -31,7 +31,6 @@ import * as cheerio from 'cheerio';
 import type { Element } from 'domhandler';
 import type { SiteRouteScope } from '../platform/types.js';
 import { normalizedUrl, documentRequestUrl } from './url/route-key.js';
-import { OMITTED_ROUTE_REASON } from './route-budget.js';
 import { routeInScope, scopedRouteKey } from './url/route-scope.js';
 import { pathWithin } from './portable-assets.js';
 import { IntegrityError } from './failure-class.js';
@@ -626,7 +625,7 @@ function uncapturedRouteAnchors(
 	sourceUrl: string,
 	capturedRoutes: Set< string >,
 	absentRoutes: Set< string >,
-	omittedRoutes: Set< string >,
+	omittedRoutes: Map< string, string >,
 	resourceInputs: Set< string >,
 	routeScope?: SiteRouteScope,
 	boundaryRoutes: Set<string> = new Set()
@@ -644,7 +643,7 @@ function uncapturedRouteAnchors(
 		.map( ( { url, key } ) => ( {
 		sourceUrl,
 		url,
-		reason: absentRoutes.has( key ) ? 'target route is absent at source' : omittedRoutes.has( key ) ? OMITTED_ROUTE_REASON : stateChangingAction( url ) ? ACTION_URL_REASON : UNCAPTURED_ROUTE_REASON,
+		reason: absentRoutes.has( key ) ? 'target route is absent at source' : omittedRoutes.get( key ) ?? ( stateChangingAction( url ) ? ACTION_URL_REASON : UNCAPTURED_ROUTE_REASON ),
 	} ) );
 }
 
@@ -654,7 +653,7 @@ export function renderRoutePages( { retainedEntries, capturedEntries, respell, w
  /** Every collected route, including aliases that ship no page but do ship interaction evidence. */
  capturedEntries: CaptureEntry[]; respell: RespellCapturedUrls; websiteDir: string; resourceReplacements: Map<string, string>; portableUrlByFamily: Map<string, string>; queuedOutsizes: QueuedOutsizes; mixedSrcsetReferences: MediaCandidates['mixedSrcsetReferences']; portableMediaReplacements: Map<string, string>;
  replaceResources: ReturnType<typeof preparePortableReplacements>; replaceMedia: ReturnType<typeof preparePortableReplacements>; mediaMetadataPathsBySource: Map<string, string>; portablePathsBySource: Map<string, string>; routePathOf: (url: string) => string;
- capturedRouteKeys: Set<string>; absentRouteKeys: Set<string>; omittedRouteKeys: Set<string>; resourceInputKeys: Set<string>; routeScope?: SiteRouteScope; boundaryRoutes: Set<string>; verifiedRouteObservations: RouteLinks['verifiedRouteObservations']; sourceRouteLinks: Map<string, string>; portableServedPaths: Set<string>;
+ capturedRouteKeys: Set<string>; absentRouteKeys: Set<string>; omittedRouteKeys: Map<string, string>; resourceInputKeys: Set<string>; routeScope?: SiteRouteScope; boundaryRoutes: Set<string>; verifiedRouteObservations: RouteLinks['verifiedRouteObservations']; sourceRouteLinks: Map<string, string>; portableServedPaths: Set<string>;
 } ): RenderedRoutes {
  const unresolvedAnchors: RouteLinks['unresolvedAnchors'] = [], diagnostics: RouteDiagnostic[] = [];
 	const responsiveIdentities = { ids: new Map<string, string | string[]>(), namedAliases: false, svgIds: new Set<string>() };
@@ -827,9 +826,9 @@ export function renderRoutePages( { retainedEntries, capturedEntries, respell, w
 	return { unresolvedAnchors, diagnostics, responsiveIdentities };
 }
 
-export function projectPortableWebsite( { websiteDir, stageDir, sourceUrl, responsiveIdentities, responsiveBodyClassProjections, collapsedBodyClassProjections, sourceHashesByPortablePath, retainedEntries, routePathOf, interactionPages, scrollStatesPages, structuredContent, routes, portableRedirects, productMediaPaths, retainedSourceUrls }: {
+export function projectPortableWebsite( { websiteDir, stageDir, sourceUrl, responsiveIdentities, responsiveBodyClassProjections, collapsedBodyClassProjections, sourceHashesByPortablePath, retainedEntries, routePathOf, interactionPages, scrollStatesPages, structuredContent, routes, portableRedirects, productMediaPaths, catalogImagesOmitted, retainedSourceUrls }: {
  websiteDir: string; stageDir: string; sourceUrl: string; responsiveIdentities: RenderedRoutes['responsiveIdentities']; responsiveBodyClassProjections: CapturedRoutes['responsiveBodyClassProjections']; collapsedBodyClassProjections: CapturedRoutes['collapsedBodyClassProjections']; sourceHashesByPortablePath: Map<string, string>;
- retainedEntries: CaptureEntry[]; routePathOf: (url: string) => string; interactionPages: CapturedRoutes['interactionPages']; scrollStatesPages: CapturedRoutes['scrollStatesPages']; structuredContent?: { source: StructuredContentSource; entries: StructuredContentEntry[]; categories?: CatalogCategory[]; brands?: CatalogBrand[] }; routes: RouteLinks['routes']; portableRedirects: Array<{ from: string; to: string }>; productMediaPaths?: Map<string, string>;
+ retainedEntries: CaptureEntry[]; routePathOf: (url: string) => string; interactionPages: CapturedRoutes['interactionPages']; scrollStatesPages: CapturedRoutes['scrollStatesPages']; structuredContent?: { source: StructuredContentSource; entries: StructuredContentEntry[]; categories?: CatalogCategory[]; brands?: CatalogBrand[] }; routes: RouteLinks['routes']; portableRedirects: Array<{ from: string; to: string }>; productMediaPaths?: Map<string, string>; catalogImagesOmitted?: ReadonlySet<string>;
  /** Failed image downloads whose source URL stays in the pages. */
  retainedSourceUrls?: ReadonlySet<string>;
 } ): { inventory: WebsiteInventory; diagnostics: RouteDiagnostic[] } {
@@ -877,7 +876,7 @@ export function projectPortableWebsite( { websiteDir, stageDir, sourceUrl, respo
 	if ( structuredContent?.entries.length ) {
 		const { source, entries, categories, brands } = structuredContent;
 		const entrypoint = join( websiteDir, 'index.html' );
-		const content = structuredContentIndex( entries, routes, source, sourceUrl, productMediaPaths, (url, reason) => diagnostics.push({ code: 'product_image_omitted', url, reason, unit: 'asset', severity: 'warning' }), categories, brands, existsSync( entrypoint ) ? readFileSync( entrypoint, 'utf8' ) : '' );
+		const content = structuredContentIndex( entries, routes, source, sourceUrl, productMediaPaths, (url, reason) => diagnostics.push({ code: 'product_image_omitted', url, reason, unit: 'asset', severity: 'warning' }), categories, brands, existsSync( entrypoint ) ? readFileSync( entrypoint, 'utf8' ) : '', catalogImagesOmitted );
 		for ( const term of content.terms ) {
 			if ( routes.some( route => route.url === term.sourceUrl ) ) continue;
 			const page = cheerio.load( '<!doctype html><html><head><meta charset="utf-8"><title></title></head><body><main><h1></h1><ul></ul></main></body></html>' );

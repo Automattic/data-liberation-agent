@@ -54,8 +54,11 @@ export type RouteAdmissionCode =
 	| 'route_excluded_action_url'
 	/** A platform runtime path was excluded from routes. */
 	| 'route_excluded_platform_runtime'
+	| 'route_omitted_platform_page'
 	/** A linked URL is not an HTML document. */
 	| 'non_document_url'
+	/** A route only shows one image of the page that links to it; its links open that image (`template-grouping/image-views.ts`). */
+	| 'route_image_view'
 	/** A route's rendered canonical points at another route; captured once there. */
 	| 'route_alias_canonical'
 	/** A query variant's script-free server HTML is byte-identical to its query-less route; captured once there. */
@@ -222,6 +225,8 @@ export type CaptureCode =
 	| 'player_video_unmounted'
 	/** The saved page's main visible content is still a frame served by the source (`content-frame-decisions.ts`). */
 	| 'source_hosted_content_frame'
+	/** A declared owner-content iframe was left at its source address. */
+	| 'embedded_document_unavailable'
 	/** A declared owner-content iframe or its stylesheet could not be projected. */
 	| 'content_frame_unproven'
 	/** Shared chrome had not finished hydrating when serialized. */
@@ -257,6 +262,8 @@ export type CaptureCode =
 export type InteractionCode =
 	/** A probing phase exceeded its budget; remaining probes were skipped. */
 	| 'interaction_phase_budget_exceeded'
+	/** Navigation controls were left unprobed, so routes only they reach may be missing. */
+	| 'route_probe_incomplete'
 	/** A platform-runtime region was excluded from probing. */
 	| 'interaction_probe_region_excluded'
 	/** A state-changing request was blocked during probing. */
@@ -346,6 +353,22 @@ export type RouteOutcomeCode =
 	| 'device_document_uncaptured'
 	/** The source entrypoint was not captured (error `code`). */
 	| 'entrypoint_not_captured';
+
+/** Recorded cause of `entrypoint_not_captured`, serialized as `evidence.cause`. */
+export type EntrypointNotCapturedCause =
+	| 'security_service_rejection'
+	| 'login_required'
+	| 'sign_in_page'
+	| 'http_forbidden'
+	| 'http_not_found'
+	| 'http_server_error'
+	| 'non_html'
+	| 'dns_failure'
+	| 'connection_refused'
+	| 'connection_dropped'
+	| 'certificate_error'
+	| 'timeout'
+	| 'unknown';
 
 /** Export: assets, stylesheets, forms and budgets (`capture-export*.ts`, `portable-*`, `url/form-action.ts`). */
 export type ExportCode =

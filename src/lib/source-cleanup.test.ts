@@ -626,6 +626,20 @@ it('removes the split-wordmark acquisition bar at every viewport, keeping owner 
   }
 }, 30_000);
 
+it('removes a builder badge nested in the app tree, keeping owner chrome and content around it', async ({ newPage }) => {
+  const page = await newPage({ viewport: { width: 390, height: 900 } });
+  await page.setContent(`<!doctype html><html><body><div id="app"><div id="shell" style="position:fixed;inset:0;overflow:auto">
+    <main><h1>Owner portfolio</h1><p id="prose">Made with <a href="https://framecraft.example/">Framecraft</a>, and a lot of patience. ${'Real owner content. '.repeat(12)}</p></main>
+    <div id="partner">Built with <a href="https://framecraft.example/partners">Framecraft</a></div>
+    <div id="cta" style="position:fixed;left:0;bottom:0"><a href="https://calendly.example/owner">Book a site made with care</a></div>
+    <div><div id="badge" style="position:fixed;right:0;bottom:0"><div><a href="https://framecraft.example/?ref=badge"><span>Made with</span> <span>Framecraft</span></a></div></div></div>
+  </div></div></body></html>`);
+  const report = await applySourceCleanup(page, cleanupPolicy());
+  expect(await page.locator('#badge').count()).toBe(0);
+  for (const id of ['#shell', '#prose a', '#partner a', '#cta a']) expect(await page.locator(id).count()).toBe(1);
+  expect(report.records).toMatchObject([{ rule: 'builder-chrome', selector: '#badge', action: 'remove' }]);
+}, 20_000);
+
 it('removes a fixed trial badge and provider credit text without removing owner content', async ({ serve, newPage }) => {
 
   {
@@ -700,6 +714,24 @@ it('reports invalid rules rather than silently certifying cleanup', async ({ ser
     expect(report.failures).toContain('invalid');
   }
 });
+
+it('removes the Wix mobile app invitation its script inserts after load, as a bar or a drawer', async ({ newPage }) => {
+  const bar = '<div style="position:fixed;top:0;width:100%;height:60px" data-hook="wix-app-banner"><button>X</button><strong>Join us on the App</strong><span>Go to App</span></div>';
+  const drawer = '<div id="drawerBackdrop" style="position:fixed;width:100%;height:100%"><div id="drawerMain" data-hook="wix-app-banner"><strong>Open in the app</strong><button>Open</button></div></div>';
+  for (const invitation of [bar, drawer]) {
+    const page = await newPage({ viewport: { width: 390, height: 660 } });
+    await page.setContent('<!doctype html><style>body{margin:0}</style><div id="SITE_CONTAINER"><header><a id="logo" href="/">Owner logo</a></header><main><h1>Owner page</h1></main></div>');
+    await applySourceCleanup(page, policy);
+    // The script renders once the page's own runtime is ready, after cleanup is installed.
+    await page.evaluate((html) => document.body.insertAdjacentHTML('afterbegin', html), invitation);
+    await page.waitForTimeout(100);
+    const report = await readSourceCleanup(page);
+    expect(await page.evaluate(() => [...document.body.children].map((element) => element.id))).toEqual(['SITE_CONTAINER']);
+    expect(await page.evaluate(() => document.elementFromPoint(5, 5)?.id)).toBe('logo');
+    expect(report.records.map((record) => record.rule)).toEqual(['wix-app-banner']);
+    await page.close();
+  }
+}, 20_000);
 
 it('reclaims the space a removed provider bar reserved in custom properties, at every viewport', async ({ serve, newPage }) => {
   // The provider's own runtime measures its bar and publishes the height as
@@ -869,6 +901,7 @@ describe('captcha widget cleanup', () => {
         <section id="comments"><h4>Comments</h4>
           <iframe id="comment-frame" src="https://www.blogger.com/comment/frame/123?po=456"></iframe>
           <a id="comment-editor-src" href="https://www.blogger.com/comment/frame/123?po=456">Comment</a>
+          <p>Lovely recipe</p><a class="comment-reply" target="_self" data-comment-id="7" href="#">Reply</a>
         </section>
         <iframe id="followers-frame" src="https://www.blogger.com/followers/frame/123#rpctoken=random"></iframe>
         <iframe id="youtube" src="https://www.youtube.com/embed/video"></iframe>
@@ -876,10 +909,11 @@ describe('captcha widget cleanup', () => {
         <iframe id="other-host" src="https://example.com/comment/frame/123"></iframe>
       </body></html>`);
       const report = await applySourceCleanup(page, cleanupPolicy(bloggerAdapter.liberation?.cleanupRules));
-      expect(await page.locator('#comment-frame,#comment-editor-src,#followers-frame').count()).toBe(0);
-      expect(report.records).toHaveLength(3);
+      expect(await page.locator('#comment-frame,#comment-editor-src,#followers-frame,.comment-reply').count()).toBe(0);
+      expect(report.records).toHaveLength(4);
       expect(report.records.every((record) => record.category === 'provider-service' && record.action === 'remove')).toBe(true);
       expect(await page.locator('#comments > h4').textContent()).toBe('Comments');
+      expect(await page.locator('#comments > p').textContent()).toBe('Lovely recipe');
       expect(await page.locator('#youtube,#other-blogger,#other-host').count()).toBe(3);
       expect(report.failures).toEqual([]);
     } finally { await page.close(); }

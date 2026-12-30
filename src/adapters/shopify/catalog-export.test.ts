@@ -7,6 +7,11 @@ import { downloadCaptureSectionMedia } from '../../lib/capture/section-media.js'
 import { exportWebsiteCapture } from '../../lib/capture-export.js';
 import { catalogImageSources } from '../../lib/product-row.js';
 import { shopifyAdapter } from './index.js';
+import { it as fixtureTest } from '../../../test/browser.js';
+import { AssetAcquisitionQueue } from '../../lib/asset-acquisition-queue.js';
+import { runWithTrustedOrigins } from '../../lib/media-fetch/safe-fetch.js';
+import { readAssets } from '../../lib/image-assets.js';
+import { MAX_PORTABLE_MEDIA_DIMENSION } from '../../lib/portable-media-limits.js';
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`./fixtures/catalog/${name}.json`, import.meta.url), 'utf8'));
 afterEach(() => vi.unstubAllGlobals());
@@ -92,42 +97,87 @@ it.each(['PEN', undefined])('falls back to meta currency %s or omits currency wi
 	expect(requests.filter(path => path === '/meta.json')).toHaveLength(1);
 });
 
-it('downloads and emits one file for a page srcset and the catalog row naming its cdn.shopify.com alias (#2142)', async () => {
-	mkdirSync('.tmp-test', { recursive: true });
-	const directory = mkdtempSync(join(process.cwd(), '.tmp-test/catalog-alias-'));
-	const source = 'https://example.com/';
-	const images: string[] = [];
-	vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
-		const url = new URL(String(input));
-		if (url.pathname.endsWith('.svg')) {
-			images.push(url.href);
-			// Every rendition has its own bytes, as Shopify's resizer serves them.
-			return new Response(`<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><!-- ${url.href} --><rect width="20" height="20"/></svg>`, { headers: { 'Content-Type': 'image/svg+xml' } });
+fixtureTest('uses the listed CDN for catalog originals without changing page reuse or exported files', async ({ serve }) => {
+	const cdn = 'https://cdn.shopify.com';
+	const cdnPath = '/s/files/1/1234/5678/files/';
+	const storePath = '/cdn/shop/files/';
+	const names = ['bean.svg', 'bag.svg', 'scoop.svg'];
+	const svg = (name: string) => `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><!-- ${name} --><rect width="20" height="20"/></svg>`;
+	const hits: string[] = [];
+	let listCdn = false;
+	const { origin: store } = await serve((request, response) => {
+		const url = new URL(request.url!, 'https://example.test');
+		if (url.pathname.startsWith(storePath)) {
+			hits.push(`store:${request.url}`);
+			response.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end(svg(url.pathname.slice(storePath.length)));
+			return;
 		}
-		const data = url.pathname === '/products.json' && url.searchParams.get('page') === '1' ? { products: [{
-			handle: 'beans', title: 'Beans', body_html: '<p>Beans</p>', vendor: 'Shop', published_at: '2026-01-01', updated_at: '2026-01-02', tags: [],
-			options: [{ name: 'Title', values: ['Default Title'] }], variants: [{ price: '8.00', available: true }],
-			images: [{ src: 'https://cdn.shopify.com/s/files/1/0629/5971/4366/files/bean.svg?v=7', alt: 'Beans' }],
-		}] } : { products: [], collections: [] };
-		return new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } });
-	}));
-	try {
-		for (const folder of ['html', 'screenshots', 'resources']) mkdirSync(join(directory, folder));
-		const file = (width: number) => `https://example.com/cdn/shop/files/bean.svg?v=7&amp;width=${width}`;
-		writeFileSync(join(directory, 'html/home.html'), `<!doctype html><html><head><title>Shop</title></head><body><img src="${file(800)}" srcset="${file(400)} 400w, ${file(800)} 800w, ${file(1200)} 1200w"></body></html>`);
-		writeFileSync(join(directory, 'screenshots/manifest.json'), JSON.stringify({ version: 1, entries: { [source]: { html: 'html/home.html' } } }));
+		const data = url.pathname === '/cart.js' ? { currency: 'USD' } :
+			url.pathname === '/products.json' && url.searchParams.get('page') === '1' ? { products: [{
+				handle: 'beans', title: 'Beans', body_html: '<p>Beans</p>', vendor: 'Shop', published_at: '2026-01-01', updated_at: '2026-01-02', tags: [],
+				options: [{ name: 'Title', values: ['Default Title'] }], variants: [{ price: '8.00', available: true }],
+				images: names.map(name => ({ src: `${listCdn ? cdn + cdnPath : store + storePath}${name}?v=7`, alt: name })),
+			}] } : { products: [], collections: [] };
+		response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+	});
+	const { origin: cdnFixture } = await serve((request, response) => {
+		hits.push(`cdn:${request.url}`);
+		const name = new URL(request.url!, cdn).pathname.slice(cdnPath.length);
+		if (name === 'bag.svg') response.writeHead(403).end('refused');
+		else response.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end(svg(name));
+	});
+	// Route only the CDN hostname to the fixture, after the normal governor and URL checks.
+	const fetchOriginal = globalThis.fetch;
+	vi.stubGlobal('fetch', (input: string | URL | Request, init?: RequestInit) => {
+		const url = new URL(String(input));
+		return fetchOriginal(url.origin === cdn ? `${cdnFixture}${url.pathname}${url.search}` : input, init);
+	});
+	const source = `${store}/`;
+	mkdirSync('.tmp-test', { recursive: true });
+	const run = async (useCdn: boolean, early: boolean) => {
+		listCdn = useCdn;
+		hits.length = 0;
+		const directory = mkdtempSync(join(process.cwd(), '.tmp-test/catalog-cdn-'));
 		const governors = new SourceRequestGovernors();
-		const result = await enumerateShopifyProducts(source, { governors });
-		const catalog = catalogImageSources(result.entries.map(entry => entry.product));
-		await sourceRequestContext.run(governors, () => downloadCaptureSectionMedia(directory, [source], undefined, shopifyAdapter.resolveImageOriginal?.bind(shopifyAdapter), catalog.sources));
-		exportWebsiteCapture({ outputDir: directory, sourceUrl: source, platform: 'shopify', summary: {}, failures: [], structuredContent: { source: shopifyStructuredContent, entries: result.entries } });
-		expect(images).toEqual(['https://example.com/cdn/shop/files/bean.svg?width=2048']);
-		expect(readdirSync(join(directory, 'website/media'))).toHaveLength(1);
-		const [emitted] = readdirSync(join(directory, 'website/media'));
-		const content = JSON.parse(readFileSync(join(directory, 'website/content-index.json'), 'utf8'));
-		expect(content.products[0].images).toEqual([{ src: `media/${emitted}`, alt: 'Beans' }]);
-		const home = readFileSync(join(directory, 'website/index.html'), 'utf8');
-		expect(home).not.toContain('cdn/shop/files');
-		expect(home).toContain(`media/${emitted}`);
-	} finally { rmSync(directory, { recursive: true, force: true }); }
-});
+		try {
+			return await runWithTrustedOrigins([source], () => sourceRequestContext.run(governors, async () => {
+				for (const folder of ['html', 'screenshots', 'resources']) mkdirSync(join(directory, folder));
+				const file = (width: number) => `${storePath}bean.svg?v=7&amp;width=${width}`;
+				const small = useCdn ? `${cdn}${cdnPath}bean.svg?v=7&amp;width=400` : file(400);
+				writeFileSync(join(directory, 'html/home.html'), `<!doctype html><html><head><title>Shop</title></head><body><img src="${file(800)}" srcset="${small} 400w, ${file(800)} 800w"></body></html>`);
+				writeFileSync(join(directory, 'screenshots/manifest.json'), JSON.stringify({ version: 1, entries: { [source]: { html: 'html/home.html' } } }));
+				const result = await enumerateShopifyProducts(source, { governors });
+				const catalog = catalogImageSources(result.entries.map(entry => entry.product));
+				const resolve = result.imageAcquisition?.resolveOriginal ?? shopifyAdapter.resolveImageOriginal;
+				const preferredUrl = result.imageAcquisition?.preferredUrl;
+				if (early) {
+					const queue = new AssetAcquisitionQueue(directory, undefined, resolve, 1, undefined, undefined, preferredUrl);
+					queue.enqueueRoute(source, ['html/home.html']);
+					queue.enqueueCatalog(source, catalog.sources);
+					await queue.drain();
+				}
+				await downloadCaptureSectionMedia(directory, [source], undefined, resolve, catalog.sources, undefined, undefined, preferredUrl);
+				exportWebsiteCapture({ outputDir: directory, sourceUrl: source, platform: 'shopify', summary: {}, failures: [], structuredContent: { source: shopifyStructuredContent, entries: result.entries } });
+				const content = JSON.parse(readFileSync(join(directory, 'website/content-index.json'), 'utf8'));
+				expect(readAssets(directory).map(record => record.error)).toEqual([undefined, undefined, undefined]);
+				const files = readdirSync(join(directory, 'website/media')).map(name => [name, readFileSync(join(directory, 'website/media', name))]);
+				const originalWidth = `?width=${MAX_PORTABLE_MEDIA_DIMENSION}`;
+				const storeHit = (name: string) => `store:${storePath}${name}${originalWidth}`;
+				const cdnHit = (name: string) => `cdn:${cdnPath}${name}${originalWidth}`;
+				expect([...hits].sort()).toEqual((useCdn ? [...names.map(cdnHit), storeHit('bag.svg')] : names.map(storeHit)).sort());
+				expect(governors.forOrigin(cdn).stats().requestCounts['asset-original']).toBe(useCdn ? 3 : 0);
+				expect(readAssets(directory).map(record => record.resolved_original).sort()).toEqual(names.map(name => `${store}${storePath}${name}${originalWidth}`).sort());
+				expect(files).toHaveLength(3);
+				expect(content.products[0].images).toEqual(names.map(name => ({ src: `media/${name}`, alt: name })));
+				const home = readFileSync(join(directory, 'website/index.html'), 'utf8');
+				expect(home).not.toContain(storePath);
+				expect(home).not.toContain(cdn);
+				expect(home).toContain('media/bean.svg');
+				return { products: content.products, files };
+			}));
+		} finally { rmSync(directory, { recursive: true, force: true }); }
+	};
+	const baseline = await run(false, true);
+	expect(await run(true, true)).toEqual(baseline);
+	expect(await run(true, false)).toEqual(baseline);
+}, 30000);

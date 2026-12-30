@@ -15,8 +15,8 @@ import { portableAssetUrl, uniqueAssetPath, isImagePlaceholder, BROKEN_IMAGE_DAT
 export interface FailedPortableMedia {
 	nonImage?: boolean;
 	/** Only a failed `download` keeps its source URL; every other failed image is blanked.
-	 * `absent`: the source answered 404 or 410, so its URL has no image to show. */
-	reason: 'download' | 'absent' | 'missing-file' | 'total-budget' | 'file-limit';
+	 * `absent`: the source answered 404 or 410. `source-denied`: the browser received 403 for the named image URLs. */
+	reason: 'download' | 'absent' | 'source-denied' | 'missing-file' | 'total-budget' | 'file-limit';
 	family: string;
 	sourceUrl: string;
 	error: string;
@@ -293,8 +293,10 @@ export function materializePortableMedia( input: PortableMediaMaterializationInp
 			continue;
 		}
 		blankedFamilies.add( family );
-		const placeholder = failed.reason === 'absent' ? BROKEN_IMAGE_DATA_URL : TRANSPARENT_IMAGE_DATA_URL;
-		for ( const reference of [ ...( retainedReferences.get( family ) ?? [] ), ...references ] )
+		const sourceDenied = failed.reason === 'source-denied';
+		const placeholder = failed.reason === 'absent' || sourceDenied ? BROKEN_IMAGE_DATA_URL : TRANSPARENT_IMAGE_DATA_URL;
+		// A denial applies to the requested URLs, not other URLs in their family.
+		for ( const reference of sourceDenied ? references : [ ...( retainedReferences.get( family ) ?? [] ), ...references ] )
 			mediaReplacements.set( reference, placeholder );
 		unresolvedMedia.push( { url: sourceUrl, error } );
 	}

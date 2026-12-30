@@ -14,6 +14,7 @@ import { probeCanonicalRouteAliases, type CanonicalRouteAlias } from '../route-a
 import { routeInScope } from '../url/route-scope.js';
 import { decide, progressiveOrder, TEMPLATE_DECISION_TABLE, TEMPLATE_GROUPING_LIMITS, type TemplateGroupingLimits, type TemplateGroupsSelection, type UnfingerprintedReason } from './decisions.js';
 import { TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
+import type { ImageViews } from './image-views.js';
 import { isHtmlFragment, nonHtmlDocumentError } from '../screenshot/absent-document.js';
 
 /**
@@ -367,6 +368,8 @@ export interface TemplateGroupingInput {
 	governors?: SourceRequestGovernors;
 	/** The site's entry page is a document, so a response that is only a fragment is no page (`isHtmlFragment`). */
 	entryIsDocument?: boolean;
+	/** Reads every fetched document and takes the routes it proves to be image views out of the groups. */
+	imageViews?: ImageViews;
 	/** Known routes against which frontier aliases can be excluded. */
 	canonicalAliasInventory?: readonly string[];
 }
@@ -386,8 +389,9 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 	const timer = setTimeout( () => deadline.abort(), limits.timeBudgetMs );
 	// Cancel queued admissions on throttle without aborting requests already on the wire.
 	const stop = new AbortController();
-	const admissionSignal = AbortSignal.any( [ deadline.signal, stop.signal ] );
 	const governor = input.governors?.forOrigin( input.sourceUrl, { concurrency: limits.concurrency } ) ?? new SourceRequestGovernor( new URL( input.sourceUrl ).origin, { concurrency: limits.concurrency } );
+	const stopped = AbortSignal.any( [ stop.signal, governor.throttlePauseSignal ] );
+	const admissionSignal = AbortSignal.any( [ deadline.signal, stopped ] );
 	const byteUsage = input.byteUsage ?? { spent: 0 };
 	let throttleEvents = 0;
 	let completedFetches = 0;
@@ -412,7 +416,7 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 
 	function fetchAdmission() {
 		return decide( TEMPLATE_DECISION_TABLE.grouping.routeFetch, {
-			stopped: stop.signal.aborted, deadlinePassed: deadline.signal.aborted, bytesSpent: byteUsage.spent, maxTotalBytes: limits.maxTotalBytes,
+			stopped: stopped.aborted, deadlinePassed: deadline.signal.aborted, bytesSpent: byteUsage.spent, maxTotalBytes: limits.maxTotalBytes,
 			completedFetches, completedFingerprints, minFetchesBeforeYieldCheck: limits.minFetchesBeforeYieldCheck, minFingerprintShare: limits.minFingerprintShare,
 		} ).outcome;
 	}
@@ -438,7 +442,7 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 			} ) );
 		} catch ( error ) {
 			if ( error === lowYield ) return { reason: 'low_yield' };
-			const reason = decide( TEMPLATE_DECISION_TABLE.grouping.routeFetchError, { stoppedBeforeStart: ! started && stop.signal.aborted, deadlinePassed: deadline.signal.aborted, tooLarge: error instanceof BodyTooLargeError } ).outcome;
+			const reason = decide( TEMPLATE_DECISION_TABLE.grouping.routeFetchError, { stoppedBeforeStart: ! started && stopped.aborted, deadlinePassed: deadline.signal.aborted, tooLarge: error instanceof BodyTooLargeError } ).outcome;
 			if ( started && reason !== 'time_budget' ) completedFetches++;
 			return { reason };
 		}
@@ -461,6 +465,7 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 			const html = decoder.decode( response.body );
 			const fingerprint = templateFingerprint( html, documentUrl, input.styleNormalization, input.templateIdentity, input.runtimeStateClasses );
 			completedFingerprints++;
+			input.imageViews?.observe( url, html );
 			return { fingerprint };
 		} catch {
 			return { reason: 'fetch_failed' };
@@ -480,6 +485,10 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 	const aliased = new Set( surviving.map( alias => alias.url ) );
 	urls.forEach( ( url, index ) => {
 		if ( aliased.has( url ) ) outcomes[ index ] = { reason: 'canonical_alias' };
+	} );
+	const views = new Set( input.imageViews?.prove( urls.filter( url => ! aliased.has( url ) ) ) );
+	urls.forEach( ( url, index ) => {
+		if ( views.has( url ) ) outcomes[ index ] = { reason: 'image_view' };
 	} );
 	const report = groupTemplates( input.sourceUrl, urls, outcomes, limits, throttleEvents );
 	if ( surviving.length ) report.canonicalAliases = surviving;
