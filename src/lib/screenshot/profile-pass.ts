@@ -104,7 +104,7 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 	} ) || baseline.stopped ) return;
 	let probesExpired = false;
 	await releaseBaselineNavigation();
-	if ( isDesktop || isMobile ) {
+	if ( isDesktop || isMobile || baseline.scriptedLinkSignatures.length ) {
 		const releaseNavigationLock = await lockMainFrameNavigation( page );
 		try {
 			const releaseWindows = baseline.scriptedLinkSignatures.length ? await suppressProbeWindows( page ) : undefined;
@@ -137,8 +137,11 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 			diagnostics: args.diagnostics, scriptedLinkSignatures: baseline.scriptedLinkSignatures, routeRemainingMs: args.routeRemainingMs,
 			probeRemainingMs: budget.remainingMs, state, promote,
 		};
-		await runSteps( postBaselineSteps, context, { ledger: args.phases, budget, rendererCrashed: args.rendererCrashed, onTimeout } );
-		if ( budget.expired() && ! args.rendererCrashed() ) retainPartialPostBaseline( context );
+		// Extra device documents need their own scripted-button evidence, but
+		// do not repeat the primary profiles' interaction discovery.
+		const primary = isDesktop || isMobile;
+		await runSteps( primary ? postBaselineSteps : postBaselineSteps.filter( step => step.id === 'scripted-links' ), context, { ledger: args.phases, budget, rendererCrashed: args.rendererCrashed, onTimeout } );
+		if ( primary && budget.expired() && ! args.rendererCrashed() ) retainPartialPostBaseline( context );
 	}
 
 }

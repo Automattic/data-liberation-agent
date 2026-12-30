@@ -1900,7 +1900,7 @@ it.skipIf( skipBrowserTests )( 'records a popup whose handler or form arrives la
 	await hurried.goto( origin );
 	await hurried.evaluate( () => document.querySelectorAll( 'button' ).forEach( button => { button.dataset.popupid = button.id; } ) );
 	const entry: { blockLosses?: Array< { reason: string } > } = {};
-	const context = { page: hurried, url: origin, viewport: { id: 'desktop', width: 1280, height: 800 }, entry, componentBaseline: {}, state: createPostBaselineState(), promote: () => {} } as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ];
+	const context = { page: hurried, url: origin, viewport: { id: 'desktop', width: 1280, height: 800 }, entry, componentBaseline: {}, scriptedLinkSignatures: [], state: createPostBaselineState(), promote: () => {} } as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ];
 	const budget = createPhaseBudget( hurried, 16_000, () => {} );
 	await runSteps( postBaselineSteps.filter( step => step.id === 'dialogs' && step.guard ), context, { budget, rendererCrashed: () => false } );
 	expect( budget.expired() ).toBe( true );
@@ -1966,7 +1966,7 @@ it.skipIf( skipBrowserTests )( 'gives a page of slow popups the rest of the prob
 	} );
 	const page = await newPage( { viewport: { width: 1280, height: 800 } } );
 	await page.goto( origin );
-	const context = { page, url: origin, viewport: { id: 'desktop', width: 1280, height: 800 }, entry: {}, componentBaseline: {}, state: createPostBaselineState(), promote: () => {} } as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ];
+	const context = { page, url: origin, viewport: { id: 'desktop', width: 1280, height: 800 }, entry: {}, componentBaseline: {}, scriptedLinkSignatures: [], state: createPostBaselineState(), promote: () => {} } as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ];
 	const budget = createPhaseBudget( page, 120_000, () => {} );
 	await runSteps( postBaselineSteps.filter( step => step.id === 'dialogs' && step.guard ), context, { budget, rendererCrashed: () => false } );
 	expect( budget.expired() ).toBe( false );

@@ -17,6 +17,7 @@ import { withReadOnlyProbes } from './probe-guards.js';
 import type { CapturedResourceStore } from './resource-capture.js';
 import { captureScrollStates } from './scroll-state-capture.js';
 import { probeScriptedLinks, SCRIPTED_LINK_BUDGET_MS } from './scripted-links.js';
+import { hasCoveredMediaCandidate, MEDIA_COVER_STAMP } from './scripted-media.js';
 import { captureSelectableSetStates } from './selectable-set-capture.js';
 import { captureSteppedFlows, steppedFlowControls, steppedFlowLoss } from './stepped-flow-capture.js';
 import { exploreTransformToggles } from './transform-toggles.js';
@@ -75,6 +76,13 @@ export interface PostBaselineContext {
 export function createPostBaselineState(): PostBaselineState {
 	return { excluded: { diagnostics: [] }, collections: [], steppedFlows: [], components: [], exploredComponents: [], galleryStates: [], selectableStates: [], chromeProbed: {}, chromeStates: [], dialogStates: [], popupTriggers: [], skip: SkipSet.of() };
 }
+
+/**
+ * A speculative press can permanently remove a player's poster. The
+ * selectable probe leaves the stamped covers, and everything in them, for the
+ * final scripted press (the dialog probe skips the cover buttons the same way).
+ */
+const mediaCoverSkip = ( c: PostBaselineContext ) => hasCoveredMediaCandidate( c.scriptedLinkSignatures ) ? `[${ MEDIA_COVER_STAMP }], [${ MEDIA_COVER_STAMP }] *` : undefined;
 
 const phoneOnlyChrome = ( c: PostBaselineContext ) => Boolean( c.isDesktop && c.reflowPhoneViewport && c.state.chrome?.phoneRoots?.length );
 const collectionSkip = ( s: PostBaselineState ) => s.collections.flatMap( component => component.collection?.controls ?? [] ).join( ',' ) || undefined;
@@ -222,9 +230,14 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		// (a phone drawer around the matched nav) must not record the marks.
 		const states = c.state.dialogStates, popupTriggers = c.state.popupTriggers, opensElsewhere = chromeOpensElsewhere( c.page, c.sharedChrome, c.state.chrome );
 		const onRoutesIncomplete = ( diagnostic: ProfileDiagnostic ) => c.diagnostics?.push( diagnostic );
-		c.state.interactions = withoutChromeMarks( skip
-			? await captureTriggeredDialogs( c.page, c.url, { skip, disclosedSkip, navigationSkip: SkipSet.of( c.state.excluded.skip, c.componentBaseline.skip ).selector() ?? '', states, popupTriggers, opensElsewhere, onRoutesIncomplete } )
-			: await captureTriggeredDialogs( c.page, c.url, { states, popupTriggers, opensElsewhere, onRoutesIncomplete } ) );
+		// Leave cover buttons for the final scripted press, see `mediaCoverSkip`.
+		const mediaButtons = hasCoveredMediaCandidate( c.scriptedLinkSignatures ) ? `button[${ MEDIA_COVER_STAMP }]` : undefined;
+		c.state.interactions = withoutChromeMarks( await captureTriggeredDialogs( c.page, c.url, {
+			states, popupTriggers, opensElsewhere, onRoutesIncomplete,
+			...( skip ? { skip, disclosedSkip } : {} ),
+			...( mediaButtons ? { launcherSkip: mediaButtons } : {} ),
+			...( skip || mediaButtons ? { navigationSkip: SkipSet.of( c.state.excluded.skip, c.componentBaseline.skip, mediaButtons ).selector() ?? '' } : {} ),
+		} ) );
 		if ( c.state.chrome?.states.length ) c.state.interactions.states.push( ...c.state.chrome.states );
 		c.state.chromeProbed.dialogs = true;
 	}, partial: c => {
@@ -264,7 +277,7 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		const s = c.state;
 		if ( ! s.interactions ) return;
 		try {
-			s.selectableStates = await captureSelectableSetStates( c.page, { skip: SkipSet.of( s.excluded.skip, c.componentBaseline.skip ).with( collectionSkip( s ), steppedFlowSkip( c ), s.chrome?.skip ).selector() } );
+			s.selectableStates = await captureSelectableSetStates( c.page, { skip: SkipSet.of( s.excluded.skip, c.componentBaseline.skip ).with( collectionSkip( s ), steppedFlowSkip( c ), s.chrome?.skip, mediaCoverSkip( c ) ).selector() } );
 			s.interactions.states.push( ...s.selectableStates );
 			for ( const loss of choiceGroupInteractionLosses( s.selectableStates ) ) ( c.entry.blockLosses ??= [] ).push( { ...loss, unit: 'block', profile: c.viewport.id } );
 		} catch ( error ) {

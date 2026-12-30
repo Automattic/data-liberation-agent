@@ -14,6 +14,7 @@ import { join, resolve } from 'node:path';
 import type { MediaStubStore } from './resume-state/index.js';
 import type { CapturedResourceManifest } from './screenshot/resource-capture.js';
 import type { ManifestEntry } from './screenshot/manifest-queue.js';
+import type { ScriptedButtonAction } from './screenshot/scripted-links.js';
 import { buildLayoutGeometryProof, type GeometryCapture } from './screenshot/layout-geometry-proof.js';
 import type { SourceInteractivityPage } from './source-interactivity.js';
 import type { InteractionStatesReport } from './screenshot/interaction-capture.js';
@@ -776,7 +777,7 @@ export function writeCaptureEvidence( input: CaptureEvidenceInput ): string {
 	const scriptedLinkPages = Object.entries( capture.entries ).flatMap( ( [ url, entry ] ) => {
 		const profiles = Object.entries( entry.scriptedLinks ?? {} ).filter( ( [ , row ] ) => row.candidates > 0 );
 		return profiles.length ? [ { url, profiles: Object.fromEntries( profiles.map( ( [ id, row ] ) => {
-			const actions: Partial< Record< 'copy-page-address' | 'copy-text' | 'print', number > > = {};
+			const actions: Partial< Record< ScriptedButtonAction['kind'], number > > = {};
 			for ( const { kind } of Object.values( row.actions ?? {} ) ) actions[ kind ] = ( actions[ kind ] ?? 0 ) + 1;
 			return [ id, {
 				candidates: row.candidates, resolved: row.resolved, unresolved: row.unresolved,
