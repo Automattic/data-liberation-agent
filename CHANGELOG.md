@@ -15,6 +15,22 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.66.6] - 2026-12-30
+
+### Changed
+- Ship a form once when its component library changes between device captures
+- look for Google Map owners from the maps on the page
+
+### Fixed
+- give a scripted dropdown the choices of its phone select
+- open repeated menus the probe had no time to press
+- record a button that shows and focuses a field already in the page
+- keep a phone-only list item where the phone shows it
+- bring back a header its script left hidden in body
+- export order and feedback forms instead of an empty iframe
+- step oversized Playable videos down to an exportable quality
+- learn layers the page corrects while it loads
+
 ## [0.66.5] - 2026-12-30
 
 ### Fixed
