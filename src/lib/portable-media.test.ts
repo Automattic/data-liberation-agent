@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as cheerio from 'cheerio';
-import { expect, it } from 'vitest';
+import { expect } from 'vitest';
+import { it } from '../../test/browser.js';
 import { exportFixture } from '../../test/export-fixture.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { MediaStubStore } from './resume-state/index.js';
@@ -174,10 +175,15 @@ it( 'keeps the source URL of an image whose download failed beside a localized i
 	const failedUrl = "https://example.com/media/Happy%20Women's%20Day.jpg?w=640&q=75";
 	const failedLarge = failedUrl.replace( 'w=640', 'w=1280' );
 	const localUrl = 'https://cdn.example/logo.png';
+	// An app-root marker the source never resolved: its own page shows a broken image.
+	const absentUrl = 'https://example.com/shop/~/images/brand.svg?quality=90';
+	const goneUrl = 'https://cdn.example/retired.png';
 	const reference = ( url: string ) => url.replace( 'https://example.com', '' ).replace( /&/g, '&amp;' );
-	capture.page( '/', `<main><h1>Home</h1><img id="failed" src="${ reference( failedUrl ) }" srcset="${ reference( failedUrl ) } 1x,\n${ reference( failedLarge ) } 2x"><img id="missing" src="https://cdn.example/lost.png"><img id="local" src="${ localUrl }" srcset="${ localUrl } 1x"></main>` );
+	capture.page( '/', `<main><h1>Home</h1><img id="failed" src="${ reference( failedUrl ) }" srcset="${ reference( failedUrl ) } 1x,\n${ reference( failedLarge ) } 2x"><img id="missing" src="https://cdn.example/lost.png"><img id="absent" src="${ absentUrl }"><img id="gone" src="${ goneUrl }" srcset="${ goneUrl } 1x"><img id="local" src="${ localUrl }" srcset="${ localUrl } 1x"></main>` );
 	const stubs = MediaStubStore.load( outputDir );
 	for ( const url of [ failedUrl, failedLarge ] ) stubs.markFailure( url, 'HTTP 503' );
+	stubs.markFailure( absentUrl, 'Error: HTTP 404' );
+	stubs.markFailure( goneUrl, 'HTTP 410' );
 	stubs.markSuccess( 'https://cdn.example/lost.png', join( outputDir, 'media/lost.png' ) );
 	capture.media( localUrl, 'media/logo.png', 'logo', stubs );
 	stubs.flush();
@@ -187,9 +193,39 @@ it( 'keeps the source URL of an image whose download failed beside a localized i
 	expect( $( '#failed' ).attr( 'srcset' ) ).toBe( `${ failedUrl } 1x,\n${ failedLarge } 2x` );
 	// Only a failed download keeps its URL: a file missing from disk is still blanked.
 	expect( $( '#missing' ).attr( 'src' ) ).toMatch( /^data:image\/gif;base64,/ );
+	// The source has no such image, so the copy must not ask it for one.
+	expect( $( '#absent' ).attr( 'src' ) ).toMatch( /^data:image\/gif;base64,/ );
+	expect( $( '#gone' ).attr( 'src' ) ).toMatch( /^data:image\/gif;base64,/ );
+	expect( $.html() ).not.toContain( 'brand.svg' );
+	expect( $.html() ).not.toContain( 'retired.png' );
 	expect( $( '#local' ).attr( 'src' ) ).toBe( '/media/logo.png' );
 	expect( $( '#local' ).attr( 'srcset' ) ).toBe( '/media/logo.png 1x' );
-	expect( receipt.portableMedia ).toMatchObject( { selected_count: 1, retained_external_count: 2, blanked_count: 1 } );
+	expect( receipt.portableMedia ).toMatchObject( { selected_count: 1, retained_external_count: 2, blanked_count: 3 } );
 	const { unresolvedMedia } = JSON.parse( readFileSync( join( outputDir, 'diagnostics.json' ), 'utf8' ) );
 	for ( const url of [ failedUrl, failedLarge ] ) expect( unresolvedMedia ).toContainEqual( { url, error: 'HTTP 503' } );
+	expect( unresolvedMedia ).toContainEqual( { url: absentUrl, error: 'Error: HTTP 404' } );
+	expect( unresolvedMedia ).toContainEqual( { url: goneUrl, error: 'HTTP 410' } );
+} );
+
+// A source page with a dead image shows its alt text, one line high. A copy that
+// kept the declared size there would push everything below it down the page.
+it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'gives an image that is dead on the source the room it takes there', async ( { serve, newPage } ) => {
+	const { server } = await serve( ( _, response ) => { response.writeHead( 404 ).end(); } );
+	const deadUrl = `http://127.0.0.1:${ ( server.address() as { port: number } ).port }/cake.jpg`;
+	const page = ( src: string ) => `<!doctype html><html><head><title>Cake</title></head><body><main><h1>Cake</h1><img id="dead" alt="A plate of cake" width="770" height="513" style="height:auto;max-width:100%" src="${ src }"></main></body></html>`;
+	const capture = exportFixture();
+	const outputDir = capture.build();
+	capture.page( '/', page( deadUrl ) );
+	const stubs = MediaStubStore.load( outputDir );
+	stubs.markFailure( deadUrl, 'HTTP 404' );
+	stubs.flush();
+	exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'generic', summary: {}, failures: [] } );
+	const browserPage = await newPage( { viewport: { width: 390, height: 800 } } );
+	const height = async ( html: string ) => {
+		await browserPage.setContent( html, { waitUntil: 'load' } );
+		return browserPage.locator( '#dead' ).evaluate( image => image.getBoundingClientRect().height );
+	};
+	const source = await height( page( deadUrl ) );
+	expect( source ).toBeLessThan( 40 );
+	expect( await height( readFileSync( join( outputDir, 'website/index.html' ), 'utf8' ) ) ).toBe( source );
 } );

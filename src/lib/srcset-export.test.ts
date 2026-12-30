@@ -9,6 +9,7 @@ import * as cheerio from 'cheerio';
 import { describe, expect, vi } from 'vitest';
 import { it, type BrowserFixtures } from '../../test/browser.js';
 import { exportWebsiteCapture } from './capture-export.js';
+import { captureAssets } from './image-assets.js';
 import { MediaStubStore } from './resume-state/index.js';
 import { startStaticServer } from './static-server.js';
 import { observePage } from './fidelity/check.js';
@@ -269,6 +270,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 				for ( const folder of [ 'html', 'screenshots' ] ) mkdirSync( join( directory, folder ) );
 				writeFileSync( join( directory, 'html/home.html' ), html );
 				writeFileSync( join( directory, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries: { [ url ]: { html: 'html/home.html' } } } ) );
+				await captureAssets( directory, [ { html, url } ] );
 				exportWebsiteCapture( { outputDir: directory, sourceUrl: url, platform: 'generic', summary: {}, failures: [] } );
 				const $ = cheerio.load( readFileSync( join( directory, 'website/index.html' ), 'utf8' ) );
 				expect( $( 'img' ).attr( 'sizes' ) ).toBe( 'auto, 50vw' );
@@ -277,7 +279,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 				expect( new Set( Object.values( manifest.resources ).map( ( entry: any ) => entry.path ) ).size ).toBe( 4 );
 				expect( manifest.omissions.map( ( entry: { url: string } ) => new URL( entry.url ).pathname ) ).toEqual( [ '/photo-100.png' ] );
 				server = await startStaticServer( join( directory, 'website' ) );
-				for ( const width of [ 390, 1440 ] ) {
+				for ( const [ width, photo ] of [ [ 390, 200 ], [ 768, 400 ], [ 1440, 800 ] ] ) {
 					const selected: Buffer[] = [];
 					for ( const address of [ url, server.url ] ) {
 						const fresh = await newContext( { viewport: { width, height: 900 }, deviceScaleFactor: 1 } );
@@ -290,7 +292,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 						} finally { await fresh.close(); }
 					}
 					expect( selected[ 1 ] ).toEqual( selected[ 0 ] );
-					expect( selected[ 0 ] ).toEqual( images.get( `/photo-${ width === 390 ? 200 : 800 }.png` ) );
+					expect( selected[ 0 ] ).toEqual( images.get( `/photo-${ photo }.png` ) );
 				}
 			}
 		} finally { await server?.close();  rmSync( directory, { recursive: true, force: true } ); }

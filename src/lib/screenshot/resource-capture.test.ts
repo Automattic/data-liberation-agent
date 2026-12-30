@@ -38,6 +38,40 @@ afterEach( () => {
 } );
 
 describe( 'CapturedResourceStore', () => {
+	it( 'writes identical manifest bytes for different response completion orders', async () => {
+		const origin = 'https://example.com/';
+		const capture = async ( completionOrder: number[] ) => {
+			const outputDir = mkdtempSync( join( tmpdir(), 'liberation-manifest-order-' ) );
+			dirs.push( outputDir );
+			const store = new CapturedResourceStore( outputDir, origin );
+			const responses = [
+				{ path: 'shared.css', type: 'stylesheet', contentType: 'text/css', text: 'p{}' },
+				{ path: 'shared.js', type: 'script', contentType: 'application/javascript', text: 'void 0;' },
+			].map( ( { path, type, contentType, text } ) => {
+				const page = new EventEmitter();
+				let complete!: ( body: Buffer ) => void;
+				const body = new Promise< Buffer >( resolve => { complete = resolve; } );
+				store.observe( page as never );
+				page.emit( 'response', {
+					url: () => origin + path, status: () => 200,
+					headers: () => ( { 'content-type': contentType } ), body: () => body,
+					request: () => ( { resourceType: () => type, method: () => 'GET', redirectedFrom: () => null } ),
+				} );
+				return async () => {
+					complete( Buffer.from( text ) );
+					await store.settle( page as never );
+				};
+			} );
+			for ( const index of completionOrder ) await responses[ index ]!();
+			await store.flush();
+			return readFileSync( join( outputDir, 'resources', 'manifest.json' ) );
+		};
+
+		const cssFirst = await capture( [ 0, 1 ] );
+		const jsFirst = await capture( [ 1, 0 ] );
+		expect( jsFirst ).toEqual( cssFirst );
+		expect( Object.keys( JSON.parse( cssFirst.toString( 'utf8' ) ).resources ) ).toEqual( [ `${ origin }shared.css`, `${ origin }shared.js` ] );
+	} );
 	it( 'keeps independently referenced srcset candidates, including references on later routes', async () => {
 		const outputDir = mkdtempSync( join( tmpdir(), 'liberation-srcset-explicit-' ) );
 		dirs.push( outputDir );
@@ -133,6 +167,19 @@ describe( 'CapturedResourceStore', () => {
 		await fallback.flush();
 		expect( fallback.storedText( 'https://fonts.example/css?family=Probe' ) ).toContain( '/browser.woff2' );
 		expect( fetched ).toEqual( [] );
+	} );
+	it( 'stores each rendition whose URL segment is longer than a filename may be', async () => {
+		const outputDir = mkdtempSync( join( tmpdir(), 'liberation-long-name-' ) );
+		dirs.push( outputDir );
+		const origin = 'https://example.com/';
+		const urls = [ 'w400', 'w385-h184-p' ].map( size => `https://images.example/proxy/${ 'token'.repeat( 60 ) }=${ size }` );
+		const store = new CapturedResourceStore( outputDir, origin, async url => (
+			{ finalUrl: url, status: 200, headers: new Headers( { 'content-type': 'image/jpeg' } ), body: Buffer.from( url ) } ) );
+		await store.captureDomDependencies( urls.map( url => `<img src="${ url }">` ).join( '' ), origin );
+		await store.flush();
+		const manifest = JSON.parse( readFileSync( join( outputDir, 'resources/manifest.json' ), 'utf8' ) );
+		expect( manifest.failures ).toEqual( [] );
+		expect( urls.map( url => readFileSync( join( outputDir, manifest.resources[ url ].path ), 'utf8' ) ) ).toEqual( urls );
 	} );
 	it( 'retries a referenced image once when its first fetch is transiently unavailable', async () => {
 		const outputDir = mkdtempSync( join( tmpdir(), 'liberation-transient-' ) );
@@ -1064,8 +1111,8 @@ describe( 'CapturedResourceStore', () => {
 			readFileSync( join( outputDir, 'resources', 'manifest.json' ), 'utf8' )
 		);
 		expect( Object.keys( manifest.resources ) ).toEqual( [
-			'https://cdn.example/styles/site.css',
 			'https://cdn.example/fonts/site.woff2',
+			'https://cdn.example/styles/site.css',
 		] );
 		expect( existsSync( scriptReplay!.path ) ).toBe( false );
 		for ( const resource of Object.values( manifest.resources ) as Array< { path: string } > ) {
@@ -1103,6 +1150,22 @@ describe( 'CapturedResourceStore', () => {
 		for ( const resourcePath of paths ) {
 			expect( existsSync( join( outputDir, resourcePath ) ) ).toBe( true );
 		}
+	} );
+
+	it.each( [ [ 'original first', [ 0, 1 ] ], [ 'rendition first', [ 1, 0 ] ] ] )( 'stores an image and the renditions served below its URL (%s)', async ( _name, order ) => {
+		const outputDir = mkdtempSync( join( tmpdir(), 'liberation-resources-' ) );
+		dirs.push( outputDir );
+		const origin = 'https://example.com/';
+		const store = new CapturedResourceStore( outputDir, origin, async url => ( {
+			finalUrl: url, status: 200, headers: new Headers( { 'content-type': 'image/png' } ), body: Buffer.from( url ),
+		} ) );
+		const urls = [ 'https://cdn.example/media/photo.png', 'https://cdn.example/media/photo.png/v1/fill/photo.png' ];
+		for ( const index of order ) await store.captureDomDependencies( `<img src="${ urls[ index ] }">`, origin );
+		await store.flush();
+		const manifest = JSON.parse( readFileSync( join( outputDir, 'resources', 'manifest.json' ), 'utf8' ) );
+		expect( manifest.failures ).toEqual( [] );
+		for ( const url of urls )
+			expect( readFileSync( join( outputDir, manifest.resources[ url ].path ), 'utf8' ) ).toBe( url );
 	} );
 
 	it( 'uses the response image format when a CDN transcodes a misleading URL extension', async () => {
@@ -1948,6 +2011,29 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 				await store.settle( page );
 				await store.flush();
 			}
+		} );
+
+		it.for( [ 'text/html; charset=utf-8', 'application/json', 'font/woff2' ] )( 'stores the original bytes of a font served as %s', async ( type, { serve, newPage } ) => {
+			const outputDir = mkdtempSync( join( tmpdir(), 'liberation-font-bytes-' ) );
+			dirs.push( outputDir );
+			const font = readFileSync( new URL( '../../../test/fixtures/resource-assets/roboto-latin-400-normal.woff2', import.meta.url ) );
+			const { server } = await serve( ( req, res ) => {
+				res.setHeader( 'content-type', req.url === '/' ? 'text/html' : type );
+				res.end( req.url === '/' ? '<style>@font-face{font-family:Served;src:url(/l/font?kit=1)}</style><h1 style="font-family:Served">Title</h1>' : font );
+			} );
+			const origin = `http://127.0.0.1:${ ( server.address() as { port: number } ).port }`;
+			const store = new CapturedResourceStore( outputDir, origin, async url => {
+				const response = await fetch( url );
+				return { status: response.status, headers: response.headers, body: Buffer.from( await response.arrayBuffer() ) } as never;
+			} );
+			const page = await newPage();
+			store.observe( page );
+			await page.goto( origin );
+			await page.evaluate( () => document.fonts.ready );
+			await store.settle( page );
+			await store.flush();
+			const { resources } = JSON.parse( readFileSync( join( outputDir, 'resources', 'manifest.json' ), 'utf8' ) );
+			expect( readFileSync( join( outputDir, resources[ `${ origin }/l/font?kit=1` ].path ) ).equals( font ) ).toBe( true );
 		} );
 
 		it( 'probes each responsive image once per capture and keeps every rendition', async ({ serve, newPage, browser }) => {

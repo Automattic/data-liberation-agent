@@ -117,6 +117,10 @@ interface LiberationHooks {
    * scoped under the class `data-blocks-engine-capture-content-frame-<node id>`
    * on the inlined wrapper, so they survive destinations that keep classes. */
   contentFrameSelectors?: readonly string[];
+  /** Recognize parsed iframe URLs holding site-authored HTML, not third-party
+   * embeds. Capture copies each served document whole, so its scripts keep
+   * working. Prefer this unless the document loads files relative to itself. */
+  isEmbeddedDocument?(url: URL, pageUrl: URL): boolean;
   /** A source runtime that swaps emoji text for images. Capture restores the
    * text and the runtime writes `declaration` as
    * `data-blocks-engine-capture-runtime-emoji` on `<html>`; compare restores

@@ -9,6 +9,8 @@
  *
  * Each hook records into the shared route plan: canonical aliases and their
  * diagnostics, and the cluster ranking groups a frontier round admitted.
+ * In template sampling, grouping shares work limits across batches so a late
+ * link can still seed its template while those limits allow.
  */
 import { actionUrlExclusion, platformRuntimeExclusion } from '../url/action-url.js';
 import { documentRequestUrl, normalizedUrl } from '../url/route-key.js';
@@ -20,7 +22,7 @@ import { decide, frontierGroupingLimits as templateFrontierLimits, frontierRound
 import { structuredMemberShape } from '../template-grouping/derivation.js';
 import type { BrowserPassConfig } from './config.js';
 import type { EntrySource } from './entry-source.js';
-import { canonicalAliasDiagnostic, provenNonDocument, type RoutePlan } from './route-plan.js';
+import { canonicalAliasDiagnostic, entryIsDocument, provenNonDocument, type RoutePlan } from './route-plan.js';
 
 type LinkedRouteHooks = Pick< ScreenshotOpts, 'probeLinkedRouteAliases' | 'linkedCanonicalAliases' | 'limit' | 'templateSample' | 'nonDocument' | 'groupLinkedRoutes' | 'prioritizePendingRoutes' >;
 
@@ -86,6 +88,10 @@ function frontierGrouping( config: BrowserPassConfig, source: EntrySource, plan:
 	const offered = new Set< string >();
 	let rounds = 0;
 	let remaining = frontierRouteAllowance( limits );
+	// In a template sample each new fingerprint can require a browser seed.
+	// Bound grouping by the work it spends, not by how many batches the browser
+	// happens to deliver: a fourth batch can contain the first links to a template.
+	const sampleBytes = config.routeLimit === 'templates' ? { spent: 0 } : undefined;
 	// Time spent grouping. Pages render between rounds, so elapsed time would
 	// refuse a link only because the capture was slow to reach it.
 	let spentMs = 0;
@@ -95,16 +101,24 @@ function frontierGrouping( config: BrowserPassConfig, source: EntrySource, plan:
 			const urls = candidates.filter( url => ! plan.aliases.some( alias => alias.url === url ) && ! grouped.has( url ) && ! offered.has( url ) && ! actionUrlExclusion( url ) && ! platformRuntimeExclusion( url, sourceUrl, adapter.runtimePaths ) ).slice( 0, remaining );
 			const startedAt = Date.now();
 			const deadline = startedAt + limits.timeBudgetMs - spentMs;
-			if ( decide( TEMPLATE_DECISION_TABLE.grouping.frontierRound, { candidates: urls.length, round: rounds, now: startedAt, deadline, requiresCluster: false, hasCluster: true } ).outcome !== 'extend' ) return;
+			if ( sampleBytes && sampleBytes.spent >= limits.maxTotalBytes ) return;
+			if ( decide( TEMPLATE_DECISION_TABLE.grouping.frontierRound, {
+				candidates: urls.length, round: rounds, maxRounds: sampleBytes ? Number.POSITIVE_INFINITY : undefined,
+				now: startedAt, deadline, requiresCluster: false, hasCluster: true,
+			} ).outcome !== 'extend' ) return;
 			rounds++;
 			remaining -= urls.length;
 			for ( const url of urls ) offered.add( url );
 			try {
 				const { extendTemplateGroups } = await import( '../template-grouping/fingerprint.js' );
 				await extendTemplateGroups( report, {
-					sourceUrl, urls, routeScope, governors,
+					sourceUrl, urls, routeScope, governors, entryIsDocument: entryIsDocument( source ),
 					styleNormalization: adapter.templateStyleNormalization, templateIdentity: adapter.templateIdentity, runtimeStateClasses: adapter.runtimeStateClasses,
-					limits: frontierRoundLimits( limits, urls.length, deadline, Date.now() ),
+					limits: {
+						...frontierRoundLimits( limits, urls.length, deadline, Date.now() ),
+						...( sampleBytes ? { maxTotalBytes: limits.maxTotalBytes } : {} ),
+					},
+					byteUsage: sampleBytes,
 				}, true );
 				const aliases = report.frontier?.canonicalAliases ?? [];
 				plan.aliases.push( ...aliases );

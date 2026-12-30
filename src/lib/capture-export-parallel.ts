@@ -42,8 +42,8 @@ export function routeWorkerScript( moduleUrl: string, runningFile: string ): { u
  * did not return is collected inline by the export as before.
  */
 export async function precollectCapturedRoutes( options: ExportCaptureOptions ): Promise< PrecollectedRoutes | undefined > {
-	// HTTP input and runtime attachments carry state the worker does not rebuild.
-	if ( options.input || options.embeddedDocuments ) return undefined;
+	// HTTP input and embedded documents carry state the worker does not rebuild.
+	if ( options.input || options.embeddedDocuments || options.embeddedDocumentAssets ) return undefined;
 	const selection = findAdapter( options.platform )?.liberation?.documentSelection;
 	if ( options.resolveDocumentSelection && options.resolveDocumentSelection !== selection ) return undefined;
 	const manifestPath = join( options.outputDir, 'screenshots', 'manifest.json' );

@@ -117,4 +117,23 @@ describe.skipIf( ! supported )( 'capture/tls-incomplete-chain-aia', () => {
 		expect( issuerRequests ).toBeGreaterThan( before );
 		expect( await ( await fetch( origin ) ).text() ).toBe( 'verified' );
 	} );
+
+	// Last: it trusts the intermediate, which the tests above must find by themselves.
+	it.each( [
+		{ name: 'another host', san: 'DNS:old-host.example', expected: 'certificate has expired (CERT_HAS_EXPIRED). The HTTPS certificate was issued to old-host.example, not 127.0.0.1, so renewing it will not help; install a certificate for 127.0.0.1 or send an export.' },
+		{ name: 'this host', san: 'IP:127.0.0.1', expected: "certificate has expired (CERT_HAS_EXPIRED). The site's HTTPS certificate is invalid (expired or self-signed); fix the certificate or send an export." },
+	] )( 'says whether an expired certificate belongs to $name', async ( { san, expected } ) => {
+		writeFileSync( join( dir, 'other.ext' ), `basicConstraints=critical,CA:FALSE\nsubjectAltName=${ san }\n` );
+		writeFileSync( join( dir, 'index.txt' ), '' );
+		openssl( 'ca', '-batch', '-config', 'ca.cnf', '-rand_serial', '-in', 'leaf.csr', '-out', 'other.pem', '-notext', '-startdate', '20000101000000Z', '-enddate', '20000102000000Z', '-extfile', 'other.ext' );
+		tls.setDefaultCACertificates( [ ...defaults, pem( 'root.pem' ), pem( 'intermediate.pem' ) ] );
+		source.setSecureContext( { key: pem( 'leaf.key' ), cert: pem( 'other.pem' ) } );
+		source.closeAllConnections();
+		try {
+			const failure = await runWithTrustedOrigins( [ origin ], () => safeFetch( origin ) ).catch( error => error );
+			expect( failure.message ).toBe( `fetch failed: ${ expected }` );
+		} finally {
+			source.setSecureContext( { key: pem( 'leaf.key' ), cert: pem( 'leaf.pem' ) } );
+		}
+	} );
 } );

@@ -14,12 +14,13 @@ import { type ScreenshotOpts } from './types.js';
 import { carrySelectors, recordedSelectors, withCarriedSelectors, inlineRuntimeHash, externalScriptSources, observeSwitchWidth, RouteDeviceEvidence, retryRouteDeviceCheck, compareBodyClasses, compareServerHtml, compareStructure, decideRouteMode, decideSiteMode, replayableRequestHeaders, resampleSiteServerHtml, renderedBodyClasses, renderedElementPaths, renderedElementStructure, SERVER_HTML_IGNORED, shortScroll, STRUCTURE_IGNORED, stylesheetSwitchBoundaries, type ObservedSwitch, visibleControlPaths, type DeviceModeDecision, type DeviceModeRequest, type RouteDeviceDecision, switchProbeIdentity, type SwitchRendering, desktopDocumentFrom } from './device-mode.js';
 import { CHROME_ROOT_ATTRIBUTE, CHROME_REUSED_ATTRIBUTE, OUTSIDE_CHROME, type ChromeOpensElsewhere, type SharedChromeProbe } from './chrome-reuse.js';
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright';
-import { installReadOnlyProbeGuard, withReadOnlyProbes, lockMainFrameNavigation } from './probe-guards.js';
+import { installReadOnlyProbeGuard, lockMainFrameNavigation, observeWindowOpens, withReadOnlyProbes } from './probe-guards.js';
 import { canonicalizeInteractionReport } from './canonicalize-interaction-report.js';
 import { boundSharedChromeProbe, probeChromeOnPage } from './chrome-reuse.js';
 import { orElse } from '../failure-class.js';
-import { loadGeometrySignals, type LoadGeometryDecision, type LoadGeometryRules, type SourceRuntime } from './load-geometry.js';
+import { loadGeometrySignals, type LoadGeometryDecision, type LoadGeometryMeasurement, type LoadGeometryRules, type SourceRuntime } from './load-geometry.js';
 import { decideResponsiveStrategy } from '../responsive-strategy/decisions.js';
+import { SETTLE_WINDOWS } from './settle-windows.js';
 
 /** Marks phone-page controls the desktop pass already probes; removed from evidence. */
 const DESKTOP_CONTROL_ATTRIBUTE = 'data-lib-desktop-control';
@@ -123,14 +124,11 @@ interface DeviceModeProbeArgs extends DeviceComparisonArgs {
 /** Resource types a structure check does without: no decode, little memory. */
 const CHECK_BLOCKED_RESOURCES = new Set( [ 'image', 'media', 'font' ] );
 const CHECK_LOAD_WAIT_MS = 2_000;
-/** Extra wait before a differing route is read a second time. */
-const CHECK_RECHECK_MS = 1_500;
 /**
- * Bounds for reading a rendering the switch probe classifies. Widgets a runtime
- * mounts after `load` arrive seconds apart, so a rendering counts as finished
- * once it held still for `quietMs`; one that keeps changing is read at `timeoutMs`.
+ * A rendering the switch probe classifies counts as finished once it held still
+ * for `switchQuietMs`; one that keeps changing is read at this bound.
  */
-const SWITCH_SETTLE = { pollMs: 500, quietMs: 4_000, timeoutMs: 10_000 };
+const SWITCH_TIMEOUT_MS = 10_000;
 
 /**
  * Load one identity of a route for a desktop/phone comparison and read its
@@ -140,7 +138,7 @@ const SWITCH_SETTLE = { pollMs: 500, quietMs: 4_000, timeoutMs: 10_000 };
  * phone-only control probe. Both identities of one comparison always load the
  * same way, so their signatures are comparable.
  */
-export async function loadForComparison( args: DeviceComparisonArgs, options: BrowserContextOptions, viewport: 'desktop' | 'mobile', mode: 'probe' | 'check', contexts: BrowserContext[], timings?: NonNullable< RouteDeviceDecision['checkTimings'] > ) {
+export async function loadForComparison( args: Omit<DeviceComparisonArgs, 'desktop' | 'phone'> & Partial<Pick<DeviceComparisonArgs, 'desktop' | 'phone'>>, options: BrowserContextOptions, viewport: 'desktop' | 'mobile', mode: 'probe' | 'check', contexts: BrowserContext[], timings?: NonNullable< RouteDeviceDecision['checkTimings'] > ) {
 	const startedAt = Date.now();
 	const context = await createSourceContext( args.browser, options, { governors: args.governors, sourceUrl: args.url, sourceTelemetry: args.sourceTelemetry } );
 	contexts.push( context );
@@ -148,6 +146,7 @@ export async function loadForComparison( args: DeviceComparisonArgs, options: Br
 	attributeSourceDocuments( context, `device-${ mode }-${ viewport }`, args.url );
 	if ( args.resourceStore ) await installResourceReplay( context, args.resourceStore, args.publicUrlsOnly );
 	await context.addInitScript( "if(typeof globalThis.__name==='undefined')globalThis.__name=function(fn){return fn;};" );
+	if ( mode === 'probe' ) await context.addInitScript( observeWindowOpens );
 	const page = await context.newPage();
 	args.resourceStore?.observe( page, { replayOnly: true } );
 	await args.initScript?.(page);
@@ -320,12 +319,11 @@ async function inheritedLoadGeometry( args: DeviceComparisonArgs, { externalScri
 	return rules.length ? { status: 'reused', rules } : undefined;
 }
 
-/** Follow load-width signals with fresh, complete loads of the route; nothing loads without a new signal. */
-async function measureLoadGeometry( args: DeviceComparisonArgs, signals: readonly string[], from: number | null ): Promise< LoadGeometryDecision | undefined > {
+/** Fresh, complete loads shared by the load-width probes. */
+export function freshLoadMeasurement( args: Omit<DeviceComparisonArgs, 'desktop' | 'phone'> ): Pick<LoadGeometryMeasurement, 'open' | 'release' | 'runtime' | 'stylesheetBoundaries'> {
 	const contexts: BrowserContext[] = [];
 	let runtime: SourceRuntime | undefined;
-	return args.loadGeometry?.decide( signals, () => ( {
-		desktop: args.desktop, phone: args.phone, from,
+	return {
 		// These loads must not replace the capture-width identity headers.
 		open: async ( options, identity ) => {
 			const { page, html, target } = await loadForComparison( { ...args, identityHeaders: undefined }, options, identity, 'probe', contexts );
@@ -335,7 +333,12 @@ async function measureLoadGeometry( args: DeviceComparisonArgs, signals: readonl
 		runtime: () => runtime,
 		release: async () => { await Promise.all( contexts.splice( 0 ).map( context => context.close().catch( orElse( undefined ) ) ) ); },
 		stylesheetBoundaries: page => withEvaluateTimeout( stylesheetSwitchBoundaries( page ), 10_000 ).catch( orElse( [] ) ),
-	} ) );
+	};
+}
+
+/** Follow load-width signals with fresh, complete loads of the route; nothing loads without a new signal. */
+async function measureLoadGeometry( args: DeviceComparisonArgs, signals: readonly string[], from: number | null ): Promise< LoadGeometryDecision | undefined > {
+	return args.loadGeometry?.decide( signals, () => ( { desktop: args.desktop, phone: args.phone, from, ...freshLoadMeasurement( args ) } ) );
 }
 
 /**
@@ -349,8 +352,8 @@ async function finishedRendering( page: Page, done: ( rendering: SwitchRendering
 	};
 	const startedAt = Date.now();
 	let rendering = await read(), changedAt = Date.now();
-	while ( ! done( rendering ) && Date.now() - changedAt < SWITCH_SETTLE.quietMs && Date.now() - startedAt < SWITCH_SETTLE.timeoutMs ) {
-		await new Promise( resolve => setTimeout( resolve, SWITCH_SETTLE.pollMs ) );
+	while ( ! done( rendering ) && Date.now() - changedAt < SETTLE_WINDOWS.switchQuietMs && Date.now() - startedAt < SWITCH_TIMEOUT_MS ) {
+		await new Promise( resolve => setTimeout( resolve, SETTLE_WINDOWS.switchPollMs ) );
 		const next = await read();
 		if ( JSON.stringify( next ) !== JSON.stringify( rendering ) ) { rendering = next; changedAt = Date.now(); }
 	}
@@ -395,7 +398,7 @@ async function renderedRouteDeviceMode( args: DeviceComparisonArgs, onSwitchCand
 			rechecked = true;
 			const recheckStartedAt = Date.now();
 			const reread = async ( page: Page ) => {
-				await new Promise( resolve => setTimeout( resolve, CHECK_RECHECK_MS ) );
+				await new Promise( resolve => setTimeout( resolve, SETTLE_WINDOWS.deviceRecheckMs ) );
 				await settleDocument( page, 'stable', { quietMs: 300, timeoutMs: 1_000 } ).catch( orElse( undefined ) );
 				const structure = await withEvaluateTimeout( renderedElementStructure( page ), 10_000 );
 				return { paths: structure.paths, classTokens: structure.classTokens, bodyClasses: await withEvaluateTimeout( renderedBodyClasses( page ), 10_000 ) };
@@ -526,7 +529,7 @@ export async function probeDeviceMode( args: DeviceModeProbeArgs ): Promise< { d
 				if ( args.canonicalizeHtml ) report = canonicalizeInteractionReport( report, args.canonicalizeHtml );
 				// Initially visible dialogs are not phone-only; the desktop pass owns them.
 				const { initialDialogs: _initial, routeNavigation: _routes, ...phoneReport } = report;
-				const captured = phoneReport.states.filter( state => state.status === 'captured' ).length;
+				const captured = phoneReport.states.filter( state => state.status === 'captured' || state.fieldReveal ).length;
 				decision.phoneProbe = { status: captured ? 'captured' : 'none', triggers: phoneReport.states.length, captured };
 				if ( captured ) phoneInteractions = phoneReport;
 			} catch ( error ) {

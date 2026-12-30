@@ -28,19 +28,23 @@ export function portableSrcsetRepresentative(candidates: readonly SrcsetCandidat
 	);
 }
 
-/** Captured responsive renditions kept per image beside its representative. */
+/** Captured responsive renditions kept per image beside its representative, when fewer were drawn. */
 export const MAX_PORTABLE_CAPTURED_RENDITIONS = 3;
 
 /**
- * Bound an image's captured responsive renditions: renditions above the
- * dimension ceiling are never portable, and the rest keep a width-spread set of
- * at most `limit`. Aliases without a known width (independent crops or files)
- * are kept. Dropped renditions fall back to the image's representative.
+ * Bound an image's captured responsive renditions. Renditions above the
+ * dimension ceiling are never portable. Those the source drew at a compared
+ * width (`drawn`) are all kept; the rest fill up to `limit` with a width-spread
+ * set. Aliases without a known width (independent crops or files) are kept.
+ * Dropped renditions fall back to the image's representative.
  */
-export function boundedResponsiveRenditions(urls: readonly string[], widths: Readonly<Record<string, number>> = {}, limit = MAX_PORTABLE_CAPTURED_RENDITIONS): string[] {
+export function boundedResponsiveRenditions(urls: readonly string[], widths: Readonly<Record<string, number>> = {}, drawn: ReadonlySet<string> = new Set(), limit = MAX_PORTABLE_CAPTURED_RENDITIONS): string[] {
 	const sized = urls.filter(url => widths[url] !== undefined && widths[url] <= MAX_PORTABLE_MEDIA_DIMENSION)
 		.sort((a, b) => widths[a] - widths[b] || a.localeCompare(b));
-	const step = sized.length > limit ? (sized.length - 1) / Math.max(1, limit - 1) : 1;
-	const kept = new Set(sized.length > limit ? Array.from({ length: limit }, (_, index) => sized[Math.round(index * step)]) : sized);
+	const kept = new Set(sized.filter(url => drawn.has(url)));
+	const rest = sized.filter(url => !kept.has(url));
+	const free = Math.min(rest.length, Math.max(0, limit - kept.size));
+	const step = (rest.length - 1) / Math.max(1, free - 1);
+	for (let index = 0; index < free; index++) kept.add(rest[Math.round(index * step)]);
 	return urls.filter(url => widths[url] === undefined || kept.has(url));
 }

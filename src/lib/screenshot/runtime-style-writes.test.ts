@@ -98,6 +98,27 @@ describe( 'runtime style writes gate the responsive sweep', () => {
 		} finally { await page.close(); }
 	}, 60_000 );
 
+	it( 'learns a layer corrected while the page loads, but not a slide that advances afterwards', async ({ browser, newPage }) => {
+		// The layout runs again once a late font or image has changed its measurements.
+		const page = await served({ newPage },  browser, `<div id="layer" style="width:200px;height:40px">Neutral text</div><div id="slide" style="width:200px;height:40px">Slide</div>
+			<script>const move = (id, x, y) => { document.getElementById(id).style.transform = 'translate(' + x + 'px, ' + y + 'px)'; };
+				const place = y => { move('layer', innerWidth / 4, y); move('slide', innerWidth / 4, 0); };
+				addEventListener('resize', () => place(20)); place(25);
+				setTimeout(() => move('layer', innerWidth / 4, 20), 300);
+				addEventListener('load', () => setTimeout(() => { move('slide', innerWidth / 2, 0); document.title = 'advanced'; }, 1500));</script>` );
+		try {
+			await page.waitForFunction( () => document.title === 'advanced' );
+			await learnAndApplyFluidGeometry( page, sweep );
+			const transformRule = ( id: string ) => page.evaluate( id => {
+				const segment = document.getElementById( id )!.getAttribute( 'data-blocks-engine-capture-fluid-segment' );
+				const css = [ ...document.querySelectorAll( 'style[data-blocks-engine-capture-fluid-rules]' ) ].map( style => style.textContent ).join( '' );
+				return segment !== null && css.split( '}' ).some( rule => rule.includes( `"${ segment }"` ) && rule.includes( 'transform:' ) );
+			}, id );
+			expect( await transformRule( 'layer' ) ).toBe( true );
+			expect( await transformRule( 'slide' ) ).toBe( false );
+		} finally { await page.close(); }
+	}, 30_000 );
+
 	it( 'probes without the sampling sweep readiness', async ({ browser, newPage }) => {
 		const page = await served({ newPage },  browser, `<div id="box" style="width:720px;height:40px">Neutral text</div>
 			<script>addEventListener('resize', () => {});</script>` );

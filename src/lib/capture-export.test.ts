@@ -23,6 +23,7 @@ import { MediaStubStore } from './resume-state/index.js';
 import { deferredMediaPath, enqueueMedia } from './media-queue.js';
 import { checkSelfConsistency } from './fidelity/self-consistency.js';
 import { startStaticServer } from './static-server.js';
+import { CURRENT_SOURCE_ATTRIBUTE } from './srcset.js';
 import { cleanupPolicy } from './source-cleanup.js';
 import { inspectSourceInteractivity } from './source-interactivity.js';
 import { documentsDiffer } from './responsive-assembly.js';
@@ -566,6 +567,75 @@ describe( 'exportWebsiteCapture', () => {
 		// A fragment with no phone target is left as the route rebased it.
 		expect( panelLinks.eq( 1 ).attr( 'href' ) ).toBe( '/index.html#unknown' );
 		expect( $( '.data-blocks-engine-capture-desktop-document a' ).first().attr( 'href' ) ).toBe( '/index.html#services' );
+	} );
+
+	it( 'ships a font only a captured popup uses', () => {
+		const capture = exportFixture( { directories: [ 'html', 'screenshots', 'resources' ] } );
+		const outputDir = capture.build();
+		const face = ( name: string ) => `@font-face{font-family:${ name };src:url("//fonts.example.net/${ name }.woff2") format("woff2")}`;
+		capture.file( join( 'resources', 'thin.woff2' ), 'wOF2 thin' );
+		capture.json( join( 'resources', 'manifest.json' ), { version: 1, failures: [], resources: { 'https://fonts.example.net/thin.woff2': { path: 'resources/thin.woff2', contentType: 'font/woff2' } } } );
+		capture.file( join( 'html', 'homepage.html' ), '<html><head></head><body><button id="join">Join</button></body></html>' );
+		const html = '<div role="dialog">Form</div>';
+		capture.manifest( { version: 1, entries: { 'https://example.com/': { html: 'html/homepage.html', interactions: {
+			schema: 'blocks-engine-capture/interaction-states/v2', sourceUrl: 'https://example.com/', viewport: { width: 1440, height: 900 }, capturedAt: '',
+			states: [ { status: 'captured', trigger: { id: 'join', selector: '#join', tag: 'button', label: 'Join', ariaHaspopup: 'dialog', dataBindings: {} },
+				dialog: { selector: '[role=dialog]', tag: 'div', ariaModal: true, html, htmlBytes: html.length, htmlTruncated: false, css: face( 'thin' ) + face( 'unused' ) } } ],
+		} } } } );
+		exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'default', summary: {}, failures: [] } );
+		const css = cheerio.load( readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' ) )( 'style[data-blocks-engine-capture-dialog-css]' ).text();
+		const [ font ] = /\/[^"')]*thin\.woff2/.exec( css ) ?? [];
+		expect( font && readFileSync( join( outputDir, 'website', font ), 'utf8' ) ).toBe( 'wOF2 thin' );
+		// A face the browser never fetched still ships no address.
+		expect( css ).not.toContain( 'example.net' );
+	} );
+
+	it( 'gives a scripted dropdown the choices of the same field\'s native select on a phone', () => {
+		const capture = exportFixture();
+		const outputDir = capture.build();
+		const field = ( id: string, caption: string, control: string ) => `<div><div id="caption-${ id }">${ caption }</div>${ control }</div>`;
+		const dropdown = ( id: string, name = `caption-${ id }` ) => `<button type="button" id="drop-${ id }" role="combobox" aria-expanded="false" aria-controls="popup-${ id }" aria-label="${ id }" aria-labelledby="${ name }"><span>Choose</span></button>`;
+		const select = ( id: string, options: string ) => `<select name="${ id }" aria-labelledby="caption-${ id }"><option value="" disabled selected></option>${ options }</select>`;
+		const page = ( fields: string ) => `<html><head></head><body><main><form>${ fields }<button type="submit">Send</button></form></main></body></html>`;
+		const colours = '<option value="r">Red</option><option value="b">Blue &amp; green</option>';
+		const trigger = ( id: string ) => ( { id: `drop-${ id }`, selector: `#drop-${ id }`, tag: 'button', role: 'combobox', label: id, ariaHaspopup: '', dataBindings: {} } );
+		const error = 'The probe budget ended before its popup was recorded.';
+		const recorded = '<div role="listbox"><div role="option" aria-selected="false">Recorded</div></div>';
+		const loss = ( id: string ) => ( { code: 'interaction_unreplayable', severity: 'warning', unit: 'block', profile: 'desktop', reason: `popup trigger "${ id }" (#drop-${ id }) has no recorded popup: ${ error }` } );
+		capture.page( 'https://example.com/', page(
+			field( 'colour', 'Colour', dropdown( 'colour' ) ) + field( 'size', 'Size', dropdown( 'size' ) ) + field( 'shape', 'Shape', dropdown( 'shape' ) ) +
+			// Another field took this caption's id on the phone, and two controls share the last caption.
+			field( 'moved', 'Finish', dropdown( 'moved' ) ) + field( 'shared', 'Shared', dropdown( 'shared' ) + dropdown( 'second', 'caption-shared' ) )
+		), { entry: {
+			mobileHtml: 'html-mobile/page-0.html', blockLosses: [ loss( 'colour' ), loss( 'moved' ) ],
+			interactions: { schema: 'blocks-engine-capture/interaction-states/v2', sourceUrl: 'https://example.com/', viewport: { width: 1440, height: 900 }, capturedAt: '', states: [
+				{ status: 'click-failed', trigger: trigger( 'colour' ), error },
+				{ status: 'click-failed', trigger: trigger( 'moved' ), error },
+				{ status: 'captured', trigger: trigger( 'shape' ), dialog: { selector: '[role=listbox]', tag: 'div', role: 'listbox', ariaModal: false, html: recorded, htmlBytes: recorded.length, htmlTruncated: false } },
+			] },
+		}, mobile: page(
+			field( 'colour', 'Colour', select( 'colour', colours ) ) + field( 'size', 'Size', select( 'size', '<option>Small</option><option disabled>Large</option>' ) ) + field( 'shape', 'Shape', select( 'shape', colours ) ) +
+			field( 'moved', 'Material', select( 'moved', colours ) ) + field( 'shared', 'Shared', select( 'shared', colours ) )
+		) } );
+		const receipt = JSON.parse( readFileSync( exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'default', summary: {}, failures: [] } ), 'utf8' ) );
+		const $ = cheerio.load( readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' ) );
+		const choices = ( id: string ) => {
+			const key = $( `#drop-${ id }` ).attr( 'data-blocks-engine-capture-listbox-trigger' );
+			return key === undefined ? undefined : $( `[data-blocks-engine-capture-listbox-panel="${ key }"][hidden] [role="option"]` ).toArray().map( option => $( option ).text() );
+		};
+		expect( Object.fromEntries( [ 'colour', 'size', 'shape', 'moved', 'shared', 'second' ].map( id => [ id, choices( id ) ] ) ) ).toEqual( {
+			colour: [ 'Red', 'Blue & green' ], size: [ 'Small', 'Large' ], shape: [ 'Recorded' ], moved: undefined, shared: undefined, second: undefined,
+		} );
+		// The choices are no longer reported lost; a dropdown still without them is.
+		const losses = JSON.stringify( receipt );
+		expect( losses ).not.toContain( '(#drop-colour) has no recorded popup' );
+		expect( losses ).toContain( '(#drop-moved) has no recorded popup' );
+
+		// A route whose probes recorded nothing has no interaction report to add them to.
+		capture.manifest( { version: 1, entries: { 'https://example.com/': { html: 'html/page-0.html', mobileHtml: 'html-mobile/page-0.html' } } } );
+		exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'default', summary: {}, failures: [] } );
+		const unprobed = cheerio.load( readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' ) );
+		expect( unprobed( '#drop-colour + [data-blocks-engine-capture-listbox-panel] [role="option"]' ).length ).toBe( 2 );
 	} );
 
 	it( 'resolves cross-page legacy anchor aliases to the visible responsive target', async () => {
@@ -1583,19 +1653,57 @@ describe( 'exportWebsiteCapture', () => {
 			'<span id="section-anchor"></span><div id="comp-root"><button id="comp-a"><i id="icon"></i>A</button><button id="comp-b"><i id="icon"></i>B</button></div>',
 			'collapsed-identity-subset',
 		],
+		[
+			'width-specific picture crops in two documents',
+			'<main id="gallery"><h1>Wide gallery</h1><picture><source srcset="/crop.png?w=1440"><img alt="Crop" src="/crop.png?w=1440" data-blocks-engine-capture-current-src="/crop.png?w=1440"></picture></main>',
+			'<main id="gallery"><nav>Compact navigation</nav><picture><source srcset="/crop.png?w=390"><img alt="Crop" src="/crop.png?w=390" data-blocks-engine-capture-current-src="/crop.png?w=390"></picture></main>',
+			'dual-structural',
+		],
 	] )( 'reconciles %s as expected', ( _label, desktopBody, mobileBody, outcome ) => {
 		const capture = exportFixture( { directories: [ 'html', 'html-mobile', 'screenshots' ] } );
 		const outputDir = capture.build();
-		capture.file( join( 'html', 'homepage.html' ), `<html><body>${ desktopBody }</body></html>` );
-		capture.file( join( 'html-mobile', 'homepage.html' ), `<html><body>${ mobileBody }</body></html>` );
-		capture.manifest( {  version: 1,  entries: { 'https://example.com/': { slug: 'homepage', html: 'html/homepage.html' } },  } );
-		exportWebsiteCapture( {  outputDir,  sourceUrl: 'https://example.com/',  platform: 'weebly',  summary: {},  failures: [],  } );
+		const dual = outcome === 'dual-structural';
+		const head = dual ? '<head><style>body:not(.compact) main{width:980px}</style></head>' : '';
+		capture.file( join( 'html', 'homepage.html' ), `<html>${ head }<body>${ desktopBody }</body></html>` );
+		capture.file( join( 'html-mobile', 'homepage.html' ), `<html>${ head }<body${ dual ? ' class="compact"' : '' }>${ mobileBody }</body></html>` );
+		const sourceUrl = 'https://gallery.test/';
+		const crop = ( width: number ) => `${ sourceUrl }crop.png?w=${ width }`;
+		const pngs = new Map( [ 240, 320, 350, 390, 700, 1440 ].map( width => [ width, PNG.sync.write( new PNG( { width, height: 2 } ) ) ] ) );
+		const samples = ( pairs: number[][] ) => pairs.map( ( [ viewport, width ] ) => ( {
+			viewport, images: [], pictures: [ { ancestorId: 'gallery', position: 0, alt: 'Crop', currentSrc: crop( width ) } ],
+		} ) );
+		const pictureEntry = dual ? {
+			profiles: { desktop: { viewport: { width: 1440, height: 900 } }, mobile: { viewport: { width: 390, height: 844 } } },
+			imageRenditions: { desktop: samples( [ [ 320, 320 ], [ 768, 320 ] ] ), mobile: samples( [ [ 320, 240 ], [ 350, 350 ], [ 768, 700 ] ] ) },
+		} : {};
+		if ( dual ) for ( const [ width, png ] of pngs ) capture.resource( crop( width ), png, 'image/png' );
+		capture.manifest( { version: 1, entries: { [ sourceUrl ]: { slug: 'homepage', html: 'html/homepage.html', ...pictureEntry } } } );
+		exportWebsiteCapture( { outputDir, sourceUrl, platform: 'generic', summary: {}, failures: [] } );
 		const receipt = JSON.parse( readFileSync( join( outputDir, 'capture-receipt.json' ), 'utf8' ) );
 		expect( receipt.routes[ 0 ].responsiveVariants.outcome ).toBe( outcome );
+		const website = join( outputDir, 'website' );
+		const $ = cheerio.load( readResolvedPage( website, join( website, 'index.html' ) ) );
 		if ( outcome === 'collapsed-identity-subset' ) {
-			const $ = cheerio.load( readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' ) );
 			expect( $( 'body > #section-anchor.data-blocks-engine-capture-mobile-only' ) ).toHaveLength( 1 );
 			expect( $( '#comp-a #icon, #comp-b #icon' ) ).toHaveLength( 2 );
+		} else {
+			const desktop = $( '#gallery picture' );
+			const mobile = $( '#gallery--data-blocks-engine-capture-mobile picture' );
+			expect( desktop ).toHaveLength( 1 );
+			expect( mobile ).toHaveLength( 1 );
+			for ( const [ picture, expected ] of [ [ desktop, [ [ 768, 320 ] ] ], [ mobile, [ [ 320, 240 ], [ 350, 350 ], [ 390, 390 ] ] ] ] as const ) {
+				expect( picture.find( 'img' ).attr( CURRENT_SOURCE_ATTRIBUTE ) ).toBeUndefined();
+				const sources = picture.find( 'source[media]' );
+				const widest = picture.find( 'source:not([media])' ).first().attr( 'srcset' )!;
+				expect( readFileSync( join( website, decodeURIComponent( widest ) ) ) ).toEqual( pngs.get( picture === desktop ? 1440 : 700 ) );
+				expect( sources ).toHaveLength( expected.length );
+				for ( const [ i, [ viewport, width ] ] of expected.entries() ) {
+					const source = sources.eq( i );
+					expect( source.attr( 'media' ) ).toBe( `(max-width: ${ viewport }px)` );
+					const local = source.attr( 'srcset' )!;
+					expect( readFileSync( join( website, decodeURIComponent( local ) ) ) ).toEqual( pngs.get( width ) );
+				}
+			}
 		}
 	} );
 	const exportDualCapture = ( desktopBody: string, mobileBody: string ) => {
@@ -3398,6 +3506,21 @@ if ( existsSync( ${ JSON.stringify( join( outputDir, '.capture-export-html' ) ) 
 		}
 	} );
 
+	it( 'localizes background images whose CSS url() escapes the source URL', () => {
+		const capture = exportFixture( { directories: [ 'html', 'media' ] } );
+		const outputDir = capture.build();
+		const media = MediaStubStore.load( outputDir );
+		capture.media( 'https://cdn.example/photo', 'media/photo.jpg', 'photo', media );
+		capture.media( 'https://cdn.example/photo=w400', 'media/photo-w400.jpg', 'photo-w400', media );
+		media.save();
+		capture.page( 'https://example.com/', String.raw`<html><head><style>.hero{background-image:url(https\:\/\/cdn.example\/photo)}@media (max-width:400px){.hero{background-image:url(https\:\/\/cdn.example\/photo=w400)}}</style></head><body><main class="hero">Home</main></body></html>` );
+
+		exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'generic', summary: {}, failures: [] } );
+
+		const html = readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' );
+		expect( html.match( /url\([^)]*\)/g ) ).toEqual( [ 'url(/media/photo.jpg)', 'url(/media/photo-w400.jpg)' ] );
+	} );
+
 	it( 'does not treat JavaScript url calls as CSS dependencies', () => {
 		const capture = exportFixture( { directories: [ 'html', 'screenshots' ] } );
 		const outputDir = capture.build();
@@ -5163,6 +5286,68 @@ if ( existsSync( ${ JSON.stringify( join( outputDir, '.capture-export-html' ) ) 
 		} );
 	} );
 
+	describe( 'captured URLs the page spells with another percent-encoding', () => {
+		const origin = 'https://example.com';
+		const png = ( width: number, height: number ) => PNG.sync.write( new PNG( { width, height } ) );
+		const encoded = ( name: string ) => new URL( `/uploads/${ name }`, origin ).href;
+		const lower = ( url: string ) => url.replace( /%[\dA-F]{2}/g, escape => escape.toLowerCase() );
+		/** Export one page with a crop and its original captured; `files` maps each captured URL to its local name. */
+		const exportPage = ( files: Record< string, [ name: string, width: number, height: number ] >, body: string, as: 'media' | 'resource' | 'record' = 'media' ) => {
+			const capture = exportFixture();
+			const outputDir = capture.build();
+			capture.page( '/', `<main><h1>Home</h1><p>Text</p>${ body }</main>` );
+			for ( const [ url, [ name, width, height ] ] of Object.entries( files ) ) {
+				if ( as === 'resource' ) capture.resource( url, png( width, height ), 'image/png', `resources/media/${ name }` );
+				else capture.media( url, `media/${ name }`, png( width, height ) );
+			}
+			if ( as === 'record' ) capture.json( 'image-assets.json', { version: 1, images: [ Object.entries( files ).map( ( [ url, [ name, width, height ] ] ) => ( {
+				kind: 'image', source_urls: [ url ], references: [], resolved_original: url, local_path: join( outputDir, 'media', name ),
+				original: { source_url: url, content_type: 'image/png', width, height, sha256: createHash( 'sha256' ).update( png( width, height ) ).digest( 'hex' ) },
+			} ) ) ].map( ( [ first, ...renditions ] ) => ( { ...first, source_urls: Object.keys( files ), renditions } ) ) } );
+			exportWebsiteCapture( { outputDir, sourceUrl: `${ origin }/`, platform: 'fake', summary: {}, failures: [] } );
+			return cheerio.load( readFileSync( join( outputDir, 'website/index.html' ), 'utf8' ) );
+		};
+		const crop = encoded( 'تصميم-300x200.png' );
+		const original = encoded( 'تصميم.png' );
+		const files: Parameters< typeof exportPage >[ 0 ] = { [ original ]: [ 'full.png', 600, 338 ], [ crop ]: [ 'crop.png', 300, 200 ] };
+
+		it.each( [ 'media', 'resource', 'record' ] as const )( 'keeps the crop captured as %s on every surface', as => {
+			const raw = decodeURI( crop );
+			for ( const url of [ raw, lower( crop ), new URL( raw ).pathname.toLowerCase(), raw.slice( origin.length ) ] ) {
+				const $ = exportPage( files, `<img id="src" src="${ url }"><img id="set" src="${ decodeURI( original ) }" srcset="${ url } 300w, ${ decodeURI( original ) } 600w"><div style="background-image:url('${ url }')" data-full="${ url }"></div><p id="text">${ url }</p>`, as );
+				const local = '/media/crop.png';
+				expect( $( '#src' ).attr( 'src' ) ).toBe( local );
+				expect( $( '#set' ).attr( 'src' ) ).toBe( '/media/full.png' );
+				expect( $( '#set' ).attr( 'srcset' ) ).toBe( `${ local } 300w, /media/full.png 600w` );
+				expect( $( 'main div' ).attr( 'style' ) ).toContain( local );
+				expect( $( 'main div' ).attr( 'data-full' ) ).toBe( local );
+				// An address the visitor reads is content, not a reference.
+				expect( $( '#text' ).text() ).toBe( url );
+			}
+		} );
+
+		it( 'finds a file captured under lower-case escapes from a raw or upper-case reference', () => {
+			const captured = Object.fromEntries( Object.entries( files ).map( ( [ url, file ] ) => [ lower( url ), file ] ) );
+			const $ = exportPage( captured, `<img src="${ decodeURI( crop ) }"><img src="${ crop }">` );
+			expect( $( 'main img' ).map( ( _, image ) => $( image ).attr( 'src' ) ).get() ).toEqual( [ '/media/crop.png', '/media/crop.png' ] );
+		} );
+
+		it( 'keeps a literal or invalid percent sign apart from an escaped one', () => {
+			const $ = exportPage( {
+				[ encoded( 'ت-50%-300x200.png' ) ]: [ 'literal.png', 300, 200 ],
+				[ encoded( 'ت-50%.png' ) ]: [ 'literal-full.png', 600, 338 ],
+				[ encoded( 'ت-50%25-300x200.png' ) ]: [ 'escaped.png', 300, 210 ],
+				[ encoded( 'ت-%zz-300x200.png' ) ]: [ 'invalid.png', 300, 220 ],
+			}, [ 'ت-50%-300x200.png', 'ت-50%25-300x200.png', 'ت-%zz-300x200.png' ].map( name => `<img src="/uploads/${ name }">` ).join( '' ) );
+			expect( $( 'main img' ).map( ( _, image ) => $( image ).attr( 'src' ) ).get() ).toEqual( [ '/media/literal.png', '/media/escaped.png', '/media/invalid.png' ] );
+		} );
+
+		it( 'keeps the family fallback for a size without a captured file', () => {
+			const $ = exportPage( { [ original ]: files[ original ] }, `<img src="${ decodeURI( crop ) }">` );
+			expect( $( 'main img' ).attr( 'src' ) ).toBe( '/media/full.png' );
+		} );
+	} );
+
 	it( 'localizes independently verified responsive bytes before budget blanking, or counts a blank when unavailable', () => {
 		for ( const budget of [ 600, 3000 ] ) for ( const available of [ true, false ] ) {
 			const capture = exportFixture( { directories: [ 'html', 'screenshots', 'media' ] } );
@@ -5466,6 +5651,19 @@ describe( 'exportWebsiteCapture per-route containment', () => {
 		const html = readFileSync( join( outputDir, 'website/index.html' ), 'utf8' );
 		expect( html ).toContain( 'Phone header' );
 		expect( html ).toContain( invalid );
+	} );
+
+	it( 'keeps the rest of a device stylesheet that holds an invalid declaration', () => {
+		const sheet = ( color: string ) => `<style id="site">#nav{--tone -hover:1;--tone:${ color };color:var(--tone)}.shell{margin:0}</style>`;
+		const { outputDir, options } = fixture( { home: {
+			desktop: `<html><head>${ sheet( 'red' ) }</head><body><nav id="nav">Menu</nav><main><h1>Desktop</h1></main></body></html>`,
+			mobile: `<html><head>${ sheet( 'blue' ) }</head><body><header id="nav">Phone menu</header><main><h1>Phone</h1></main></body></html>`,
+		} } );
+		const receipt = JSON.parse( readFileSync( exportWebsiteCapture( options ), 'utf8' ) );
+		expect( receipt.discoveryDiagnostics.some( ( row: { code: string } ) => row.code === 'stylesheet_unparseable' ) ).toBe( false );
+		const html = readFileSync( join( outputDir, 'website/index.html' ), 'utf8' );
+		expect( html ).toContain( '--tone:red' );
+		expect( html ).toContain( '--tone:blue' );
 	} );
 
 	it( 'leaves an unparseable author stylesheet unprojected and still exports the page', () => {

@@ -1,7 +1,8 @@
 
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
-import { captureScrollStates } from './scroll-state-capture.js';
+import { markInitialScrollClasses } from './initial-document.js';
+import { captureScrollStates, type ScrollStatesReport } from './scroll-state-capture.js';
 import { SCROLL_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
 const STICKY_HEADER_FIXTURE = `<!doctype html><html><head><style>
@@ -39,6 +40,23 @@ const IRREVERSIBLE_FIXTURE = `<!doctype html><html><head><style>
 	<script>
 		window.addEventListener('scroll', () => {
 			if (window.scrollY > 50) document.getElementById('header').classList.add('seen');
+		});
+	</script>
+</body></html>`;
+
+/** An image loader restates its crop on scroll, but a stylesheet rule sizes the photo. */
+const OVERRIDDEN_WRITE_FIXTURE = `<!doctype html><html><head><style>
+	body { margin: 0; height: 3000px; }
+	#header { position: relative; height: 300px; overflow: hidden; }
+	#photo { position: relative; top: -40px !important; }
+</style></head>
+<body>
+	<div id="header"><div><img id="photo" alt="" style="width: 600px; height: 400px;" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBTAA7"><b style="opacity: 1;">Title</b></div></div>
+	<script>
+		window.addEventListener('scroll', () => {
+			const scrolled = window.scrollY > 0;
+			document.getElementById('photo').style.top = scrolled ? '-40px' : '';
+			document.querySelector('b').style.opacity = FADE && scrolled ? '0.5' : '1';
 		});
 	</script>
 </body></html>`;
@@ -102,7 +120,189 @@ const SCROLL_PROGRESS_HEADER_FIXTURE = `<!doctype html><html><head><style>
 	</script>
 </body></html>`;
 
+const BACK_TO_TOP_FIXTURE = ( press: string ) => `<!doctype html><html><head><style>
+	html { scroll-behavior: smooth; }
+	body { margin: 0; height: 6000px; }
+	#top { position: fixed; right: 20px; bottom: 80px; width: 44px; height: 44px; visibility: hidden; opacity: 0; transition: opacity .2s; }
+	#top.on { visibility: visible; opacity: 1; }
+	#bar { position: fixed; left: 0; right: 0; bottom: 0; height: 60px; display: none; }
+	#never { position: fixed; left: 0; bottom: 0; width: 40px; height: 40px; visibility: hidden; }
+</style></head>
+<body><div id="top"><svg width="44" height="44"><path d="M0 0h44v44H0z"></path></svg></div><div id="bar">Offer</div><div id="never">x</div>
+	<div style="position:sticky;z-index:9;top:calc(100vh - 200px);height:200px;background:#fff">Cookies</div>
+	<script>
+		// A throttled listener: it reads the position on the first event of each burst only.
+		var last = 0;
+		window.addEventListener('scroll', () => {
+			if (performance.now() - last < 100) return;
+			last = performance.now();
+			setTimeout(() => {
+				document.getElementById('top').classList.toggle('on', window.scrollY > 600);
+				document.getElementById('bar').style.display = window.scrollY > 600 ? 'block' : 'none';
+			}, 100);
+		});
+		document.getElementById('top').addEventListener('click', () => { ${ press } });
+	</script>
+</body></html>`;
+
+/**
+ * Shows at the first scroll past 500 px and fades out while the page is still
+ * being scrolled, as a control that hides on a timer does on a slow machine.
+ * Further scrolling at the same depth shows it again.
+ */
+const FADING_OUT_FIXTURE = `<!doctype html><html><head><style>
+	body { margin: 0; height: 6000px; }
+	#top { position: fixed; right: 20px; bottom: 80px; width: 44px; height: 44px; visibility: hidden; opacity: 0; transition: opacity 6s linear, visibility 6s; }
+	#top.on { visibility: visible; opacity: 1; transition: none; }
+</style></head>
+<body><div id="top">Up</div>
+	<script>
+		const control = document.getElementById('top');
+		let deepest = 0;
+		window.addEventListener('scroll', () => {
+			if (window.scrollY <= 500) { deepest = 0; control.classList.remove('on'); return; }
+			// The last stretch of the way down finds the timer already run out.
+			control.classList.toggle('on', window.scrollY < 1000 || deepest >= 1000);
+			deepest = Math.max(deepest, window.scrollY);
+		});
+		control.addEventListener('click', () => window.scrollTo(0, 0));
+	</script>
+</body></html>`;
+
+/** Shows past 500 px and hides itself some time later, wherever the page is by then. */
+const SELF_HIDING_FIXTURE = `<!doctype html><html><head><style>
+	body { margin: 0; height: 6000px; }
+	#top { position: fixed; right: 20px; bottom: 80px; width: 44px; height: 44px; visibility: hidden; }
+	#top.on { visibility: visible; }
+</style></head>
+<body><div id="top">Up</div>
+	<script>
+		const control = document.getElementById('top');
+		let pending;
+		window.addEventListener('scroll', () => { pending ??= setTimeout(() => {
+			pending = undefined;
+			if (window.scrollY <= 500 || control.classList.contains('on')) return;
+			control.classList.add('on');
+			setTimeout(() => control.classList.remove('on'), 4_000);
+		}, 100); });
+		control.addEventListener('click', () => window.scrollTo({ top: 0, behavior: 'smooth' }));
+	</script>
+</body></html>`;
+
+/**
+ * Two controls show at the first scroll past 500 px and the next scroll hides
+ * them, so they are hidden again when the probe goes back to look. The class fades both in; the script also
+ * writes the values on the second itself.
+ */
+const BRIEFLY_SHOWN_FIXTURE = `<!doctype html><html><head><style>
+	body { margin: 0; height: 6000px; }
+	div { position: fixed; bottom: 80px; width: 44px; height: 44px; visibility: hidden; opacity: 0; }
+	#classed { right: 20px; transition: opacity 1s, visibility 1s; }
+	#scripted { left: 20px; }
+	.on { visibility: visible; opacity: 1; }
+</style></head>
+<body><div id="classed">Up</div><div id="scripted">Up</div>
+	<script>
+		const scripted = document.getElementById('scripted');
+		const show = (on) => {
+			for (const control of document.querySelectorAll('div')) control.classList.toggle('on', on);
+			scripted.style.visibility = on ? 'visible' : '';
+			scripted.style.opacity = on ? '1' : '';
+		};
+		let armed = true;
+		window.addEventListener('scroll', () => {
+			if (window.scrollY <= 500) { armed = true; show(false); return; }
+			show(armed);
+			armed = false;
+		});
+	</script>
+</body></html>`;
+
 describe( 'captureScrollStates', () => {
+	it(
+		'does not scroll the page looking for a control when all it hides is a full-screen layer and a closed menu',
+		async ( { newPage } ) => {
+			const page = await newPage( { viewport: { width: 390, height: 844 } } );
+			await page.setContent( `<!doctype html><body style="margin:0;height:6000px"><div style="position:fixed;inset:0;visibility:hidden">Overlay</div>
+				<div role="dialog" aria-modal="true" style="position:fixed;inset:0;display:none"><nav><a href="/about">About</a></nav></div>
+				<script>window.deepest = 0; addEventListener('scroll', () => { window.deepest = Math.max(window.deepest, scrollY); });</script></body>` );
+			expect( ( await captureScrollStates( page, 'https://example.test/' ) ).toggles ).toEqual( [] );
+			expect( await page.evaluate( () => ( window as unknown as { deepest: number } ).deepest ) ).toBeLessThan( 844 );
+		}
+	);
+
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
+		'waits for a floating control that fades slowly and misses the last scroll of the return',
+		async ( { newPage } ) => {
+			const page = await newPage( { viewport: { width: 390, height: 844 } } );
+			// Painted by script, as a runtime animation is: no CSS transition reports it as running.
+			await page.setContent( `<!doctype html><body style="margin:0;height:6000px"><div id="top" style="position:fixed;right:20px;bottom:80px;width:44px;height:44px;visibility:hidden;opacity:0"></div><script>
+				const top_ = document.getElementById('top'); let shown = false, dropped = false;
+				window.addEventListener('scroll', () => {
+					const next = window.scrollY > 600;
+					if (next === shown) return;
+					if (!next && !dropped) { if (window.scrollY === 0) dropped = true; return; }
+					shown = next;
+					if (!next) { top_.style.visibility = 'hidden'; top_.style.opacity = '0'; top_.classList.remove('on'); return; }
+					top_.classList.add('on'); top_.style.visibility = 'visible'; top_.style.opacity = '0.0006';
+					setTimeout(() => { top_.style.opacity = '1'; }, 2500);
+				});
+			</script></body>` );
+			const { toggles } = await captureScrollStates( page, 'https://example.test/' );
+			expect( toggles.map( ( toggle ) => toggle.target.id ) ).toEqual( [ 'top' ] );
+		},
+		60_000
+	);
+
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
+		'records a floating control that waits for about a screenful of scroll, and what pressing it does',
+		async ({ newPage }) => {
+			const page = await newPage( { viewport: { width: 390, height: 844 } } );
+			await page.setContent( BACK_TO_TOP_FIXTURE( 'window.scrollTo({ top: 0, behavior: "smooth" })' ) );
+			const { toggles } = await captureScrollStates( page, 'https://example.test/' );
+			// The full-width bar is not a control, and the hidden one never shows.
+			expect( toggles.map( ( toggle ) => toggle.target.id ) ).toEqual( [ 'top' ] );
+			expect( toggles[ 0 ] ).toMatchObject( { classes: { add: [ 'on' ], remove: [] }, styleTargets: [], activate: 'scroll-top' } );
+			expect( toggles[ 0 ]!.thresholdPx ).toBeGreaterThanOrEqual( 450 );
+			expect( toggles[ 0 ]!.thresholdPx ).toBeLessThanOrEqual( 600 );
+			expect( await page.evaluate( () => window.scrollY ) ).toBe( 0 );
+
+			await page.setContent( BACK_TO_TOP_FIXTURE( 'void 0' ) );
+			const other = await captureScrollStates( page, 'https://example.test/' );
+			expect( other.toggles.map( ( toggle ) => [ toggle.target.id, toggle.activate ] ) ).toEqual( [ [ 'top', undefined ] ] );
+		},
+		60_000
+	);
+
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
+		'records where a control that reacts several sweep steps late appears, on an offset no page length shifts',
+		async ( { newPage } ) => {
+			const page = await newPage( { viewport: { width: 390, height: 844 } } );
+			// Too short for a full sweep, so its steps are no round numbers.
+			await page.setContent( `<!doctype html><body style="margin:0;height:1757px"><style>#top{position:fixed;right:20px;bottom:80px;width:44px;height:44px;visibility:hidden}#top.on{visibility:visible}</style><div id="top">Up</div><script>
+				window.addEventListener('scroll', () => { const on = window.scrollY > 512; setTimeout(() => document.getElementById('top').classList.toggle('on', on), 700); });
+			</script></body>` );
+			const { toggles } = await captureScrollStates( page, 'https://example.test/' );
+			expect( toggles.map( ( toggle ) => toggle.thresholdPx ) ).toEqual( [ 510 ] );
+		},
+		60_000
+	);
+
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
+		'records a control that hides itself seconds after it showed',
+		async ( { newPage } ) => {
+			const page = await newPage( { viewport: { width: 390, height: 844 } } );
+			await page.setContent( SELF_HIDING_FIXTURE );
+			await markInitialScrollClasses( page );
+			// Still shown from an earlier sweep when the probe starts, and again when the probe is back at the top.
+			await page.evaluate( () => window.scrollTo( 0, 1_000 ) );
+			await page.waitForSelector( '#top.on' );
+			const { toggles } = await captureScrollStates( page, 'https://example.test/' );
+			expect( toggles ).toMatchObject( [ { target: { id: 'top' }, classes: { add: [ 'on' ], remove: [] }, styleTargets: [], activate: 'scroll-top' } ] );
+		},
+		60_000
+	);
+
 	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
 		'records the settled scrolled value of scroll-progress chrome, not the value at its threshold',
 		async ({ newPage }) => {
@@ -252,6 +452,20 @@ describe( 'captureScrollStates', () => {
 	);
 
 	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
+		'leaves out an inline write the stylesheet overrides',
+		async ({ newPage }) => {
+			const page = await newPage( { viewport: { width: 1200, height: 800 } } );
+			await page.setContent( OVERRIDDEN_WRITE_FIXTURE.replace( 'FADE', 'false' ) );
+			expect( ( await captureScrollStates( page, 'https://example.test/' ) ).toggles ).toEqual( [] );
+			await page.setContent( OVERRIDDEN_WRITE_FIXTURE.replace( 'FADE', 'true' ) );
+			const [ toggle ] = ( await captureScrollStates( page, 'https://example.test/' ) ).toggles;
+			expect( toggle?.styleTargets.map( ( target ) => target.properties ) ).toEqual( [ { opacity: { rest: '1', scrolled: '0.5' } } ] );
+			expect( await page.getAttribute( '#photo', 'style' ) ).not.toContain( 'top' );
+		},
+		30_000
+	);
+
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
 		'captures computed restyle of a nested header bar driven by a body scroll class',
 		async ({ newPage }) => {
 
@@ -268,5 +482,30 @@ describe( 'captureScrollStates', () => {
 			}
 		},
 		30_000
+	);
+
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
+		'records a floating control as it was shown, not as it fades out on its own timer',
+		async ( { newPage } ) => {
+			const page = await newPage( { viewport: { width: 402, height: 681 } } );
+			await page.setContent( FADING_OUT_FIXTURE );
+			const { toggles } = await captureScrollStates( page, 'https://example.test/' );
+			expect( toggles ).toMatchObject( [ { target: { selector: '#top' }, classes: { add: [ 'on' ], remove: [] }, styleTargets: [], activate: 'scroll-top' } ] );
+		},
+		60_000
+	);
+
+	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
+		'leaves a fade to the class that causes it when the control is hidden again, and keeps what the script writes',
+		async ( { newPage } ) => {
+			const page = await newPage( { viewport: { width: 390, height: 844 } } );
+			await page.setContent( BRIEFLY_SHOWN_FIXTURE );
+			const { toggles } = await captureScrollStates( page, 'https://example.test/' );
+			expect( toggles.map( ( toggle ) => [ toggle.target.id, toggle.classes.add, toggle.styleTargets.map( ( target ) => target.properties ) ] ) ).toEqual( [
+				[ 'classed', [ 'on' ], [] ],
+				[ 'scripted', [ 'on' ], [ { visibility: { rest: 'hidden', scrolled: 'visible' }, opacity: { rest: '0', scrolled: '1' } } ] ],
+			] );
+		},
+		60_000
 	);
 } );

@@ -15,14 +15,15 @@ import { safeCapturedPageHtml } from './captured-page-html.js';
 import { captureCanonicalHost, capturedDocumentReferences, collectCapturedRoutes, collectMediaCandidates, collectRouteLinks, coversNamedRendition, mediaFamily, type CollectedRoute, type FailedRouteCollection, type RouteCollectionContext, type ScreenshotManifest } from './capture-export-collection.js';
 import { deferredMediaReferences, linkDeferredMedia, recordMediaLedger } from './media-queue.js';
 import { withParsedDocuments } from './parsed-documents.js';
+import { respellCapturedUrls } from './captured-url-spelling.js';
 import { resolveFallbackSources } from './fallback-sources.js';
 import { readAssets } from './image-assets.js';
 import { type DocumentSelection } from './document-selection.js';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { imageSize } from 'image-size';
-import { retainObservedImageRenditions } from './observed-image-renditions.js';
+import { retainObservedImageRenditions, retainObservedPictureRenditions } from './observed-image-renditions.js';
 import { recoverLoadingRegions } from './loading-region-recovery.js';
 import * as cheerio from 'cheerio';
 import type { WebsiteInventory } from './website-inventory.js';
@@ -40,24 +41,27 @@ import { COARSE_SWEEP_WIDTHS } from './screenshot/fluid-capture.js';
 import {
 	type CapturedResourceManifest,
 } from './screenshot/resource-capture.js';
-import { galleryFrameMediaUrls } from './screenshot/gallery-capture.js';
+import { interactionMediaUrls } from './screenshot/gallery-capture.js';
 import { materializePortableMedia } from './portable-media.js';
-import { omitDegenerateReplacements, preparePortableReplacements, preparePortableUrlResolver } from './portable-references.js';
+import { omitDegenerateReplacements, preparePortableReplacements, preparePortableUrlResolver, rewriteAroundText } from './portable-references.js';
 import { pathWithin, portableAssetUrl } from './portable-assets.js';
 import { materializePortableResources } from './portable-resources.js';
 import { projectWidthGatedFontFaces } from './width-gated-font-faces.js';
 import { assetExceedsFileLimit, DEFAULT_MAX_FILE_BYTES, validateMaxFileBytes } from './export-file-limit.js';
-import { assetExceedsTotalBudget, emptyExportBudgetExclusions, planExportBudget, redundantRenditionDropped, resolveExportTotalBudget, type DroppableAsset, type ExportBudgetExclusions, type ExportTotalBudget } from './export-total-budget.js';
+import { assetExceedsTotalBudget, emptyExportBudgetExclusions, planExportBudget, redundantRenditionDropped, resolveExportTotalBudget, resolvePortableMediaTotalBytes, type DroppableAsset, type ExportBudgetExclusions, type ExportTotalBudget } from './export-total-budget.js';
 import { collectAssetEvidenceReferences, writeCaptureEvidence, writeSemanticEvidence, type SemanticEvidencePage } from './capture-export-evidence.js';
 import { loadHttpExportInput, type HttpExportInput } from './http-export-input.js';
 import { loadEmbeddedDocuments, projectEmbeddedRegions } from './embedded-documents.js';
+import { writeEmbeddedDocumentAssets, type EmbeddedDocumentAssets } from './embedded-document-assets.js';
 import {
 	EXPORT_PUBLICATION_BOUNDARIES,
+	EXPORT_PUBLICATION_SCRATCH,
 	exportPublicationBoundary,
 	publishExportGeneration,
 } from './export-publication.js';
 import { extractSharedChrome } from './shared-chrome.js';
 import { writeExportBoxTrees } from './export-box-trees.js';
+import { shownContentDigest } from './painted-box-evidence.js';
 import type { DiagnosticCode } from './diagnostics/codes.js';
 
 export interface ExportLimits {
@@ -87,12 +91,16 @@ interface ExportBuild {
 export interface ExportCaptureOptions {
 	/** Adapter structured content (#1701): entry slugs, term archives, content index and redirects. */
 	structuredContent?: { source: import('../platform/types.js').StructuredContentSource; entries: import('../platform/types.js').StructuredContentEntry[]; categories?: import('../platform/types.js').CatalogCategory[]; brands?: import('../platform/types.js').CatalogBrand[] };
+	/** Catalog-only references skipped during byte acquisition. */
+	catalogImagesOmitted?: ReadonlySet< string >;
 	routeScope?: SiteRouteScope;
 	/** Adapter-declared non-content attributes for route alias proofs only. */
 	nonContentAttributes?: readonly string[];
 	resolveDocumentSelection?: ( documents: Readonly<Record<string, string>> ) => DocumentSelection | undefined;
 	input?: HttpExportInput;
 	embeddedDocuments?: boolean;
+	/** Site-authored frame documents acquired before synchronous export. */
+	embeddedDocumentAssets?: EmbeddedDocumentAssets;
 	/**
 	 * `reflow-only`: the site's phone view is CSS reflow of the desktop document
 	 * (see `screenshot/device-mode.ts`). Only routes whose own phone check kept
@@ -172,8 +180,6 @@ function* semanticEvidencePages( outputDir: string, entries: ReadonlyArray< { ur
 		};
 	}
 }
-
-const MAX_PORTABLE_MEDIA_TOTAL_BYTES = 160 * 1024 * 1024;
 
 const DESKTOP_CAPTURE_WIDTH = 1440;
 
@@ -309,18 +315,44 @@ export function exportWebsiteCapture( options: ExportCaptureOptions ): string {
 	const phoneSwitchWidth = httpInput ? undefined : fallbackResponsiveSwitchWidth( outputDir, COARSE_SWEEP_WIDTHS[ 2 ] );
 	const budget = resolveExportTotalBudget( options.limits );
 	const receiptPath = publishExportGeneration( outputDir, ( stageDir ) => {
+		const websiteDir = join( stageDir, 'website' );
+		// The publication owns the scratch directory on success and on failure.
+		const scratchDir = join( stageDir, EXPORT_PUBLICATION_SCRATCH );
+		const collectionCacheDir = join( scratchDir, 'collected' );
+		const stagedHtmlDir = join( scratchDir, 'build' );
+		mkdirSync( collectionCacheDir, { recursive: true } );
 		let exclusions = emptyExportBudgetExclusions();
-		for ( let pass = 1; ; pass++ ) {
-			if ( pass > 1 ) {
-				for ( const name of readdirSync( stageDir ) ) rmSync( join( stageDir, name ), { recursive: true, force: true } );
-				capture.entries = loadCapture().entries;
-				if ( httpInput ) httpInput.entries = capture.entries as typeof httpInput.entries;
+		let passes = 0;
+		let built: ExportBuild | undefined;
+		for ( ; ; ) {
+			if ( ! built ) {
+				if ( passes ) {
+					for ( const name of readdirSync( stageDir ) ) {
+						if ( name !== EXPORT_PUBLICATION_SCRATCH ) rmSync( join( stageDir, name ), { recursive: true, force: true } );
+					}
+					rmSync( stagedHtmlDir, { recursive: true, force: true } );
+					capture.entries = loadCapture().entries;
+					if ( httpInput ) httpInput.entries = capture.entries as typeof httpInput.entries;
+				}
+				built = withParsedDocuments( () => buildExportCapture( options, outputDir, capture, httpInput, embedded, embeddedSources, siteSwitchWidth, phoneSwitchWidth, stageDir, stagedHtmlDir, collectionCacheDir, budget, exclusions ) );
+				passes++;
 			}
-			const built = withParsedDocuments( () => buildExportCapture( options, outputDir, capture, httpInput, embedded, embeddedSources, siteSwitchWidth, phoneSwitchWidth, stageDir, budget, exclusions ) );
-			const plan = planExportBudget( { websiteDir: join( stageDir, 'website' ), budget, ...built, exclusions } );
-			if ( plan.withinBudget || ! plan.next ) {
-				recordExportBudget( stageDir, budget, plan, exclusions, pass );
+			const plan = planExportBudget( { websiteDir, budget, ...built, exclusions } );
+			if ( ! plan.next ) {
+				recordExportBudget( stageDir, budget, plan, exclusions, passes );
 				break;
+			}
+			if ( plan.boxTreesOnly ) {
+				// Nothing in the staged website or reports depends on these files.
+				for ( const path of plan.next.boxTrees.keys() ) {
+					if ( exclusions.boxTrees.has( path ) ) continue;
+					const file = join( websiteDir, path );
+					unlinkSync( file );
+					built.inventory.remove( path );
+					for ( let dir = dirname( file ); dir !== websiteDir && readdirSync( dir ).length === 0; dir = dirname( dir ) ) rmdirSync( dir );
+				}
+			} else {
+				built = undefined;
 			}
 			exclusions = plan.next;
 		}
@@ -357,21 +389,15 @@ function buildExportCapture(
 	siteSwitchWidth: number | undefined,
 	phoneSwitchWidth: number | undefined,
 	stageDir: string,
+	stagedHtmlDir: string,
+	collectionCacheDir: string,
 	budget: ExportTotalBudget,
 	exclusions: ExportBudgetExclusions,
 ): ExportBuild {
-	// An explicit run budget (`--max-total-bytes`) is the single budget: media
-	// may spend all of it, and the export total budget still bounds the site.
-	const portableMediaTotalBytesLimit = Math.max(
-		0,
-		Math.min( Math.floor( options.limits?.portableMediaTotalBytes ?? (
-			options.limits?.maxTotalBytes !== undefined ? budget.maxTotalBytes - budget.reservedBytes : MAX_PORTABLE_MEDIA_TOTAL_BYTES
-		) ), exclusions.mediaBytes ?? Infinity )
-	);
+	const portableMediaTotalBytesLimit = Math.max( 0, Math.min( resolvePortableMediaTotalBytes( options.limits, budget ), exclusions.mediaBytes ?? Infinity ) );
 	validateMaxFileBytes( options.limits?.maxFileBytes );
 	const maxFileBytes = options.limits?.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
 	const websiteDir = join( stageDir, 'website' );
-	const stagedHtmlDir = join( stageDir, '.capture-export-html' );
 	mkdirSync( websiteDir, { recursive: true } );
 	mkdirSync( stagedHtmlDir, { recursive: true } );
 
@@ -385,7 +411,11 @@ function buildExportCapture(
 	// rejected leaves through, rather than a parallel reporting mechanism.
 	const routeFailureReasons = groupFailureReasonsByUrl( options.failures );
 	const routeCaptureDiagnostics: RouteDiagnostic[] = [];
-	const { capturedEntries, interactionPages, scrollStatesPages, excludedRoutes, redirectAliases, switchWidths, deviceSelections, widthSelections, fluidReports, responsiveBodyClassProjections, collapsedBodyClassProjections, diagnostics: capturedRouteDiagnostics } = collectCapturedRoutes( { entries: capture.entries, sourceUrl: options.sourceUrl, routeScope: options.routeScope, failures: options.failures, structuredEntries: options.structuredContent?.entries, deviceMode: options.deviceMode, input: options.input, resolveDocumentSelection: options.resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput: Boolean( httpInput ), siteSwitchWidth, phoneSwitchWidth, stagedHtmlDir, resourceManifest, routeFailureReasons, maxFileBytes, budget, exclusions, precollected: options.precollectedRoutes } );
+	const documentAssets = options.embeddedDocumentAssets;
+	const embeddedDocumentLookup = documentAssets && new Map( [ ...documentAssets.byUrl ].map( ( [ url, value ] ) => [ url,
+		exclusions.assets.has( url ) ? { reason: 'Embedded document dropped by the export budget' } : value,
+	] ) );
+	const { capturedEntries, interactionPages, scrollStatesPages, excludedRoutes, redirectAliases, switchWidths, deviceSelections, widthSelections, fluidReports, responsiveBodyClassProjections, collapsedBodyClassProjections, diagnostics: capturedRouteDiagnostics } = collectCapturedRoutes( { entries: capture.entries, sourceUrl: options.sourceUrl, routeScope: options.routeScope, failures: options.failures, structuredEntries: options.structuredContent?.entries, deviceMode: options.deviceMode, input: options.input, resolveDocumentSelection: options.resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput: Boolean( httpInput ), siteSwitchWidth, phoneSwitchWidth, stagedHtmlDir, resourceManifest, routeFailureReasons, maxFileBytes, budget, exclusions, precollected: options.precollectedRoutes, collectionCacheDir, embeddedDocumentLookup } );
 	routeCaptureDiagnostics.push( ...capturedRouteDiagnostics );
 
 	const {
@@ -398,7 +428,8 @@ function buildExportCapture(
 		[ ...routeCaptureDiagnostics, ...( options.discoveryDiagnostics ?? [] ) ],
 		options.canonicalAliases ?? [],
 		options.nonContentAttributes,
-		options.routeScope
+		options.routeScope,
+		url => capture.entries[ url ]?.html ? shownContentDigest( outputDir, resolve( outputDir, capture.entries[ url ].html ) ) : undefined
 	);
 	// Like a route_export_failed route, a path-dropped route keeps only its allocation finding.
 	const droppedUrls = new Set( pathDiagnostics.map( diagnostic => diagnostic.url ) );
@@ -440,20 +471,43 @@ function buildExportCapture(
 		const settled = settleFallbackSources( entry, html );
 		if ( settled !== html ) writeFileSync( entry.htmlPath, settled );
 	}
+	const isCapturedImage = ( url: string ) => {
+		if ( exclusions.assets.has( url ) || exclusions.renditions.has( url ) ) return false;
+		const resource = resourceManifest.resources[ url ];
+		if ( ! resource?.contentType.startsWith( 'image/' ) ) return false;
+		const path = resolve( outputDir, resource.path );
+		return pathWithin( outputDir, path ) && existsSync( path );
+	};
 	for ( const entry of retainedEntries ) {
 		const observed = entry.imageRenditions;
-		// A collapsed phone/desktop pair ships one document, so its phone and
-		// desktop sweeps both describe that document's image slots.
-		if ( ! observed?.length || entry.documentSelection || entry.hasMobileDocument ) continue;
+		if ( ! observed ) continue;
 		const html = readFileSync( entry.htmlPath, 'utf8' );
-		const loaders = observed.flatMap( ( { viewport, loaders } ) => loaders === undefined ? [] : [ { viewport, html: loaders } ] );
-		const recovered = entry.responsiveVariants ? html : recoverLoadingRegions( html, entry.url, loaders, capturedWidth,
-			document => safeCapturedPageHtml( document, embeddedSources, entry.url ).html );
-		const responsiveHtml = retainObservedImageRenditions( recovered, entry.url, observed, capturedWidth );
+		const singleDocument = ! entry.documentSelection && ! entry.hasMobileDocument;
+		let recovered = html;
+		if ( singleDocument ) {
+			// A collapsed pair ships one document: both sweeps describe its slots.
+			const merged = [ ...observed.desktop ?? [], ...observed.mobile ?? [] ];
+			const loaders = merged.flatMap( ( { viewport, loaders } ) => loaders === undefined ? [] : [ { viewport, html: loaders } ] );
+			if ( ! entry.responsiveVariants ) recovered = recoverLoadingRegions( recovered, entry.url, loaders, capturedWidth,
+				document => safeCapturedPageHtml( document, embeddedSources, entry.url, embeddedDocumentLookup ).html );
+			if ( merged.length ) recovered = retainObservedImageRenditions( recovered, entry.url, merged, capturedWidth );
+		}
+		const responsiveHtml = retainObservedPictureRenditions( recovered, entry.url, observed, entry.imageCaptureWidths ?? {}, singleDocument, isCapturedImage );
 		if ( responsiveHtml !== html ) writeFileSync( entry.htmlPath, responsiveHtml );
 	}
 	if ( ! httpInput ) routeCaptureDiagnostics.push( ...writeSemanticEvidence( stageDir, semanticEvidencePages( outputDir, retainedEntries, routePathOf ) ) );
 	const mediaStubs = MediaStubStore.load( outputDir );
+	const deferredMedia = deferredMediaReferences( outputDir );
+	// Every lookup below compares spellings, so a page first names each captured URL as capture stored it.
+	const respell = respellCapturedUrls( new Set( [
+		...mediaStubs.list().flatMap( ( [ url, stub ] ) => stub.status === 'success' ? [ url ] : [] ),
+		...Object.entries( resourceManifest.resources ).flatMap( ( [ url, { contentType } ] ) => /^text\/html(?:;|$)/i.test( contentType ) ? [] : [ url ] ),
+	] ), deferredMedia.keys() );
+	for ( const entry of retainedEntries ) {
+		const html = readFileSync( entry.htmlPath, 'utf8' );
+		const respelled = rewriteAroundText( html, markup => respell( markup, entry.url ) );
+		if ( respelled !== html ) writeFileSync( entry.htmlPath, respelled );
+	}
 	const assetReferenceLocations = collectAssetEvidenceReferences(
 		retainedEntries,
 		routePathOf,
@@ -461,7 +515,7 @@ function buildExportCapture(
 		outputDir
 	);
 	// Component-only lazy media is evidence even when absent from the initial route.
-	for (const entry of retainedEntries) for (const reference of galleryFrameMediaUrls(entry.interactions?.states ?? [], entry.url, entry.interactions?.components)) {
+	for (const entry of retainedEntries) for (const reference of interactionMediaUrls(entry.interactions, entry.url)) {
 		const indexed = assetReferenceLocations.locations.get(reference);
 		if (indexed) continue;
 		assetReferenceLocations.locations.set(reference, { count: 1, references: [{ route: entry.url, path: routePathOf(entry.url), document: 'component', reference }] });
@@ -473,7 +527,7 @@ function buildExportCapture(
 	// before rendering and building the portable/identity geometry indexes.
 	for ( const entry of capturedEntries ) entry.evidenceDocuments.length = 0;
 	const catalogImages = catalogImageSources( options.structuredContent?.entries.map( entry => entry.product ) ?? [] );
-	const { mediaFamilies, failedMedia, mixedSrcsetReferences, interactionMediaReferences, retainedMediaFamilies, referencedImageAssets, imageByUrl, diagnostics: mediaCandidateDiagnostics } = collectMediaCandidates( { retainedEntries, outputDir, sourceUrl: options.sourceUrl, mediaStubs, exclusions, maxFileBytes, catalogImages: catalogImages.sources } );
+	const { mediaFamilies, failedMedia, mixedSrcsetReferences, interactionMediaReferences, retainedMediaFamilies, referencedImageAssets, imageByUrl, diagnostics: mediaCandidateDiagnostics } = collectMediaCandidates( { retainedEntries, outputDir, sourceUrl: options.sourceUrl, mediaStubs, resourceManifest, exclusions, maxFileBytes, catalogImages: catalogImages.sources.filter( url => ! options.catalogImagesOmitted?.has( url ) ) } );
 	routeCaptureDiagnostics.push( ...mediaCandidateDiagnostics );
 	const portableMediaBudget = portableMediaTotalBytesLimit;
 	const portableMediaPlan = planPortableMediaFamilies(
@@ -496,7 +550,6 @@ function buildExportCapture(
 	const mediaAssetPaths = mediaStage.assets.map( asset => asset.path );
 	const { portableUrlByFamily, assetPathsByHash, assetHashesByPath, assets, unresolvedMedia, retainedSourceUrls, portableMedia } = mediaStage;
 
-	const deferredMedia = deferredMediaReferences( outputDir );
 	const outsizedStandIns = new Map< string, boolean >();
 	// A family fallback smaller than the queued file would be drawn scaled up, so
 	// the queued reference keeps its own file. A URL capture fetched is no fallback.
@@ -524,6 +577,7 @@ function buildExportCapture(
 		projectEmbeddedHtml: ( html ) => safeCapturedPageHtml( html ).html,
 		deferredMedia,
 		queuedOutsizes,
+		respell,
 	} );
 	for ( const { url, bytes } of resourceStage.oversizedResources ) routeCaptureDiagnostics.push( assetExceedsFileLimit( url, bytes, maxFileBytes ) );
 	// Every asset the budget dropped is reported, including one no retained page reaches any more.
@@ -556,13 +610,16 @@ function buildExportCapture(
 	const portableMediaReplacements = omitDegenerateReplacements( mediaReplacements, rejectedReplacementKeys );
 
 	const { routes, sourceRouteLinks, portableServedPaths, unresolvedAnchors, boundaryRoutes, capturedRouteKeys, absentRoutes, absentRouteKeys, omittedRouteKeys, resourceInputKeys, verifiedRouteObservations } = collectRouteLinks( { retainedEntries, routePathOf, structuredContent: options.structuredContent, sourceUrl: options.sourceUrl, routeScope: options.routeScope, canonicalRouteAliases, mediaReplacements, resourceReplacements, downloadedMedia: mediaStubs.list().flatMap( ( [ url, stub ] ) => stub.status === 'success' ? [ url ] : [] ), stylesheetServedPaths: stylesheetStage.servedPaths, entries: capture.entries, routeCaptureDiagnostics, outputDir, discoveryDiagnostics: options.discoveryDiagnostics, unresolvedDependencies, preCaptureAliases: options.canonicalAliases } );
-	const rendered = renderRoutePages( { retainedEntries, capturedEntries, websiteDir, resourceReplacements, portableUrlByFamily, queuedOutsizes, mixedSrcsetReferences, portableMediaReplacements, replaceResources, replaceMedia, mediaMetadataPathsBySource: mediaStage.metadataPathsBySource, portablePathsBySource, routePathOf, capturedRouteKeys, absentRouteKeys, omittedRouteKeys, resourceInputKeys, routeScope: options.routeScope, boundaryRoutes, verifiedRouteObservations, sourceRouteLinks, portableServedPaths } );
+	const rendered = renderRoutePages( { retainedEntries, capturedEntries, respell, websiteDir, resourceReplacements, portableUrlByFamily, queuedOutsizes, mixedSrcsetReferences, portableMediaReplacements, replaceResources, replaceMedia, mediaMetadataPathsBySource: mediaStage.metadataPathsBySource, portablePathsBySource, routePathOf, capturedRouteKeys, absentRouteKeys, omittedRouteKeys, resourceInputKeys, routeScope: options.routeScope, boundaryRoutes, verifiedRouteObservations, sourceRouteLinks, portableServedPaths } );
 	unresolvedAnchors.push( ...rendered.unresolvedAnchors );
 	routeCaptureDiagnostics.push( ...rendered.diagnostics );
 	// Variant face sets stay selectable by width once a consumer drops the import gate.
 	projectWidthGatedFontFaces( websiteDir, routes.map( route => join( websiteDir, route.path.replace( /^website\//, '' ) ) ) );
-	const { inventory, diagnostics: projectionDiagnostics } = projectPortableWebsite( { websiteDir, stageDir, sourceUrl: options.sourceUrl, responsiveIdentities: rendered.responsiveIdentities, responsiveBodyClassProjections, collapsedBodyClassProjections, sourceHashesByPortablePath: resourceStage.sourceHashesByPortablePath, retainedEntries, routePathOf, interactionPages, scrollStatesPages, structuredContent: options.structuredContent, routes, portableRedirects, productMediaPaths: portablePathsBySource, retainedSourceUrls } );
+	const { inventory, diagnostics: projectionDiagnostics } = projectPortableWebsite( { websiteDir, stageDir, sourceUrl: options.sourceUrl, responsiveIdentities: rendered.responsiveIdentities, responsiveBodyClassProjections, collapsedBodyClassProjections, sourceHashesByPortablePath: resourceStage.sourceHashesByPortablePath, retainedEntries, routePathOf, interactionPages, scrollStatesPages, structuredContent: options.structuredContent, routes, portableRedirects, productMediaPaths: portablePathsBySource, catalogImagesOmitted: options.catalogImagesOmitted, retainedSourceUrls } );
 	routeCaptureDiagnostics.push( ...projectionDiagnostics );
+	const framedAssets = documentAssets && embeddedDocumentLookup
+		? writeEmbeddedDocumentAssets( inventory, retainedEntries.map( entry => routePathOf( entry.url ) ), embeddedDocumentLookup, documentAssets.bytesByPath )
+		: [];
 	exportPublicationBoundary( EXPORT_PUBLICATION_BOUNDARIES.afterHtml );
 
 	// Box-tree evidence's computed `url(...)` values resolve through the same media and resource
@@ -624,6 +681,6 @@ function buildExportCapture(
 		inventory,
 		entrypointPath: routePathOf( entrypointUrl ).replace( /\\/g, '/' ),
 		routes: routes.map( route => ( { url: route.url, path: websiteRelative( route.path ) } ) ),
-		assets: [ ...droppable ].map( ( [ path, sourceUrls ] ) => ( { path: websiteRelative( path ), sourceUrls: sourceUrls.sort(), ...( plannedMedia.has( path ) ? { media: true } : {} ) } ) ).sort( ( a, b ) => ( a.path < b.path ? -1 : a.path > b.path ? 1 : 0 ) ),
+		assets: framedAssets.concat( [ ...droppable ].map( ( [ path, sourceUrls ] ) => ( { path: websiteRelative( path ), sourceUrls: sourceUrls.sort(), ...( plannedMedia.has( path ) ? { media: true } : {} ) } ) ) ).sort( ( a, b ) => ( a.path < b.path ? -1 : a.path > b.path ? 1 : 0 ) ),
 	};
 }

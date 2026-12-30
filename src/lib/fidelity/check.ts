@@ -45,21 +45,27 @@ import { completeMeasurement, decidePageFacts, imageHashRequests, MAX_FRAGMENT_C
 import { openSourceObservations, type SourceObservations } from './source-observations.js';
 import { checkInternalRoute, InternalRouteChecks, type InternalRouteOutcome } from './internal-route.js';
 import { attributedPixelRegionFailures, writePixelEvidence } from './evidence.js';
-import { captureFullPageRaster, captureViewportScreenshot, mayBePartlyUnpainted } from './viewport-screenshot.js';
+import { captureFullPageRaster, captureViewportScreenshot, mayBePartlyUnpainted, setObservationViewport } from './viewport-screenshot.js';
 import { holdVideoFrames } from './video-hold.js';
+import { settleSameFileDensities } from './same-file-densities.js';
 import { checkSelfConsistency, type SelfConsistencyReport } from './self-consistency.js';
+import { restoreObservedScrollOffsets } from './replay-scroll-offsets.js';
 import { readFrozenObservation, readReferenceArtifact, type FidelityReference, type FidelityStage } from './reference.js';
 import {
 	scoreReport,
 	scoreViewport,
 	ambiguousRenderedImages,
 	imageGeometry,
+	missingOnlyUnread,
 	type LayoutObservation,
 	type ViewportScore,
 } from './score.js';
 import { CANDIDATE_MOTION_SCHEMA, COMPARE_OVERLAYS_SCHEMA, FIDELITY_REFERENCE_SCHEMA, SOURCE_INTERACTIVITY_SCHEMA } from '../diagnostics/schemas.js';
 
 const MAX_ROUTE_CHECKS = 32;
+
+/** Failed cells loaded a second time. More than this is a systematic difference, not one bad load. */
+const MAX_RECHECKED_CELLS = 12;
 
 /** Routes compared against the live source by default. Each costs a browser round trip. */
 const BROWSER_ROUTE_SAMPLE = 4;
@@ -93,7 +99,7 @@ const DEFAULT_CAPTURE_WIDTHS_FOR_CHECK = [ 390, 600, 768, 1024, 1280, 1440, 1920
  * still retains is counted by running that policy over it — dismissing the
  * same chrome first would eat the evidence that check exists to report.
  */
-const COMPARED_OVERLAY_KINDS: ReadonlyArray< OverlayTarget[ 'kind' ] > = [ 'takeover', 'consent' ];
+export const COMPARED_OVERLAY_KINDS: ReadonlyArray< OverlayTarget[ 'kind' ] > = [ 'takeover', 'consent' ];
 
 /** What one side dismissed before it was measured, for the compare evidence. */
 export interface OverlayRecord {
@@ -397,6 +403,10 @@ export async function observePage(
 			if ( response && ! response.ok() ) throw new Error( `Observation HTTP ${ response.status() }: ${ url }` );
 			// Residue of the host serving this response, as capture removed it.
 			if ( cleanup && ! localOrigin ) cleanup = cleanupPolicyForResponse( cleanup, response, await Promise.resolve().then( () => response?.text() ).catch( () => undefined ) ?? '' );
+		} else {
+			// A caller observing its own navigation should install this before load.
+			// If it hasn't, still measure effects the document currently holds.
+			await page.evaluate( observeViewportEntrances );
 		}
 		await waitForStable( page );
 		await measurement.onStable?.();
@@ -404,6 +414,8 @@ export async function observePage(
 		// DOM and finite animations are already quiet is observed immediately,
 		// while a source still mutating keeps the full budget.
 		if ( settleMs > 0 ) await settleDocument( page, 'observation', { quietMs: OBSERVATION_QUIET_MS, timeoutMs: settleMs, animations: true } );
+		// A borrowed capture page is serialized later, so its markup stays as authored.
+		if ( ! skipScrollProbe ) await settleSameFileDensities( page );
 		if (cleanup) {
 			reportReadinessPart( page, 'source-cleanup' );
 			const report = await applySourceCleanup(page, cleanup);
@@ -442,7 +454,13 @@ export async function observePage(
 		// viewport-relative, so a page still parked where an interrupted sweep
 		// left it would be scored as every image having moved.
 		if ( ! skipScrollProbe ) {
-			const pose = await page.evaluate( lazyLoadScrollPose );
+			let pose = await page.evaluate( lazyLoadScrollPose );
+			// A page can scroll itself once, late (a member page brings its panel
+			// into view when it mounts). Only one that keeps doing so is refused.
+			if ( pose.x || pose.y || pose.innerY ) {
+				await restoreTopScrollState( page );
+				pose = await page.evaluate( lazyLoadScrollPose );
+			}
 			if ( pose.x || pose.y || pose.innerY ) throw new Error( `Observation pose unproven: lazy-load sweep left the document scrolled to (${ pose.x }, ${ pose.y }), inner scroller at ${ pose.innerY }${ sweepInterruption ? ` after it was interrupted: ${ sweepInterruption }` : '' }` );
 		}
 		if ( onBaseline ) {
@@ -464,6 +482,14 @@ export async function observePage(
 		const decisions = decidePageFacts( await page.evaluate( collectPageFacts, { skipScrollProbe } ) );
 		const imageRequests = imageHashRequests( decisions.images );
 		const imageHashes = imageRequests.length ? await page.evaluate( hashImageSources, imageRequests ) : [];
+		// Every request passes through this process when the page is routed, so a
+		// busy moment here can time out all of a page's reads at once. It is over
+		// by the time the page answers: read those once more.
+		const unread = imageRequests.filter( ( _request, index ) => imageHashes[ index ]?.unread );
+		if ( unread.length ) {
+			const reread = await page.evaluate( hashImageSources, unread );
+			unread.forEach( ( request, index ) => { imageHashes[ imageRequests.indexOf( request ) ] = reread[ index ]!; } );
+		}
 		const fragments = clickUnresolved ? unresolvedFragments( decisions.hashTargets ) : [];
 		const clicked = fragments.length ? await page.evaluate( followFragments, { fragments, maxClicks: MAX_FRAGMENT_CLICKS } ) : [];
 		const measured = completeMeasurement( decisions, { sources: imageRequests.map( request => request.src ), hashes: imageHashes }, clicked, await page.evaluate( collectDocumentFacts ) );
@@ -490,9 +516,12 @@ export async function observePage(
 			viewport,
 			title: measured.title,
 			textChars: measured.textChars,
+			drawnTextChars: decisions.drawnTextChars,
 			widestImage: measured.widestImage,
 			layoutWidestImage: decisions.layoutWidestImage,
 			images: observedImages( measured.images ),
+			socialIcons: decisions.socialIcons,
+			menuButtons: decisions.menuButtons,
 			backgrounds: measured.backgrounds,
 			typography: measured.typography,
 			animations: measured.animations,
@@ -573,7 +602,7 @@ async function verifyCapturedRouteTabs(
 	if ( ! tabs.size ) return [];
 	const failures: string[] = [];
 	const origin = new URL( localHref ).origin;
-	await page.setViewportSize( { width, height: 900 } );
+	await setObservationViewport( page, { width, height: 900 } );
 	for ( const [ label, target ] of [ ...tabs ].slice( 0, 4 ) ) {
 		await page.goto( localHref );
 		// Editable-block destination conversions nest each observed tab inside
@@ -747,7 +776,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 	const observeFor = ( page: Page | null, cleanupSink: CleanupReport[] ): ObservePair => options.observe ?? (
 		async ( sourceHref, localHref, viewport, sourceSettleMs = 0 ) => {
 			if ( ! page ) throw new Error( 'browser page missing' );
-			await page.setViewportSize( { width: viewport, height: 900 } );
+			await setObservationViewport( page, { width: viewport, height: 900 } );
 			let sourcePng: Buffer | undefined;
 			let liberatedPng: Buffer | undefined;
 			const source = await observePage( page, sourceHref, viewport, Math.max( settleMs, sourceSettleMs ), null, receipt.cleanup?.policy,
@@ -913,6 +942,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 					...observation,
 					title: 'x',
 					textChars: 0,
+					drawnTextChars: 0,
 					widestImage: null,
 					layoutWidestImage: null,
 					images: [],
@@ -1151,7 +1181,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	const evidenceKeys = required.map( cell => JSON.stringify( [ evidenceSlug( cell.route ), cell.profile ? evidenceSlug( cell.profile ) : null, cell.viewport, cell.state ] ) );
 	const poolSize = new Set( evidenceKeys ).size === evidenceKeys.length ? concurrency : 1;
 	try {
-		const cellResults = await mapPool( required, poolSize, async cell => {
+		const checkCell = async ( cell: typeof required[number] ) => {
 			const { route, viewport, state, profile } = cell;
 			const attribution = { stage, ...cell };
 			let score: RouteScore | undefined;
@@ -1217,8 +1247,8 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					const readViewport = ( target = page ) => target.evaluate( () => document.querySelector( 'meta[name="viewport"]' )?.getAttribute( 'content' ) ?? undefined );
 					const settleMs = options.settleMs ?? 800;
 					const excludedMotion = ( entry.readiness.diagnostics ?? [] ).filter( diagnostic => diagnostic.startsWith( 'source perpetual motion excluded: ' ) ).map( diagnostic => diagnostic.slice( 'source perpetual motion excluded: '.length ) );
-					const measure = async ( url: string, target = page ): Promise<LayoutObservation> => {
-						return observePage( target, url, viewport, settleMs, new URL( url ).origin, undefined, undefined, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay', routeChecks: { checks: routeChecks, identity: JSON.stringify( [ entry.context, entry.userAgent, entry.browserProfile ] ) } } );
+					const measure = async ( url: string, target = page, onBaseline?: () => Promise<void> ): Promise<LayoutObservation> => {
+						return observePage( target, url, viewport, settleMs, new URL( url ).origin, undefined, onBaseline, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay', routeChecks: { checks: routeChecks, identity: JSON.stringify( [ entry.context, entry.userAgent, entry.browserProfile ] ) } } );
 					};
 					if ( stage === 'materialization' ) {
 						const cellKey = observations?.key( { route, sourceUrl: entry.sourceUrl, profile: entry.profile ?? entry.device, state, viewport, contextOptions, settleMs, runtimeEmoji } );
@@ -1230,7 +1260,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 							// cookies, storage and unload requests of the source stay behind.
 							const sourcePage = cellKey ? await openPage() : page;
 							try {
-								source = await measure( local, sourcePage );
+								source = await measure( local, sourcePage, () => sourcePage.evaluate( restoreObservedScrollOffsets, frozen.observation.typography ) );
 								if ( ! source.entranceUnrevealed?.length ) sourceViewport = await readViewport( sourcePage );
 							} finally { if ( sourcePage !== page ) await sourcePage.context().close(); }
 							if ( cellKey ) observations!.write( cellKey, { source, sourceViewport } );
@@ -1241,6 +1271,8 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					}
 					const liberated = await measure( candidate );
 					if ( ambiguousRenderedImages( imageGeometry( source, liberated ).images, imageGeometry( liberated, source ).images ).length ) throw new Error( 'Repeated image correspondence ambiguous: structural role/state does not uniquely identify occurrences' );
+					const unreadImages = missingOnlyUnread( source, liberated );
+					if ( unreadImages ) throw new Error( `Images unmeasured: ${ unreadImages } image file(s) could not be read in time, so the images without a match cannot be called missing` );
 					// The reference rests a slider that plays by itself on its first slide.
 					await alignSourceMotion( page, undefined );
 					const evidenceDir = join( directory, 'compare', stage, evidenceSlug( route ), ...( profile ? [ evidenceSlug( profile ) ] : [] ), String( viewport ), state );
@@ -1286,7 +1318,20 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					return { score, ...( pixelsUnmeasured ? { pending: { ...attribution, reason: pixelsUnmeasured, evidence: 'pixels' as const } } : {} ) };
 				} finally { await page.context().close(); }
 			} catch ( error ) { return { score, pending: { ...attribution, reason: String( error ) } }; }
-		} );
+		};
+		const cellResults = await mapPool( required, poolSize, checkCell );
+		// A busy machine can leave an image undecoded or part of a page unpainted
+		// in one load. Check failed cells again, alone: only what a second load
+		// shows too is a difference. Many failures are no accident of one load.
+		const failed = cellResults.flatMap( ( result, index ) => result.score?.pass === false ? [ index ] : [] );
+		if ( failed.length <= MAX_RECHECKED_CELLS ) for ( const index of failed ) {
+			const first = cellResults[ index ]!.score!;
+			options.log?.( `[compare] ${ stage } ${ first.route } @ ${ first.viewport }px failed; checking it again` );
+			const again = await checkCell( required[ index ]! );
+			if ( ! again.score || again.pending ) continue;
+			if ( again.score.pass ) again.score.notes.push( `failed once, not on a second load: ${ first.failures.join( '; ' ) }` );
+			cellResults[ index ] = again;
+		}
 		// Publication is input-ordered, never completion-ordered. Every cell catches
 		// its own failure, so the pool drains before shared resources are closed.
 		const entrances = new Map<string, NonNullable<FidelityReport['pending']>[number]>();

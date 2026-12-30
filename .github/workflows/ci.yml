@@ -49,11 +49,11 @@ jobs:
 
   test-shard:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -69,7 +69,27 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - run: npx playwright install chromium
       - run: npm run build
-      - run: npx vitest run --shard=${{ matrix.shard }}/4
+      - run: npx vitest run --shard=${{ matrix.shard }}/5 --reporter=default --reporter=github-actions --reporter=json --outputFile.json=test-time/shard-${{ matrix.shard }}.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-time-${{ matrix.shard }}
+          path: test-time/
+          retention-days: 7
+
+  test-time:
+    needs: test-shard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: test-time-*
+          path: test-time
+      - run: node .github/scripts/check-test-time.mjs test-time
 
   importer-device-scripts:
     name: Static Site Importer device scripts
@@ -106,16 +126,17 @@ jobs:
 
   test:
     if: always()
-    needs: [checks, test-shard, importer-device-scripts]
+    needs: [checks, test-shard, test-time, importer-device-scripts]
     runs-on: ubuntu-latest
     steps:
       - name: Require all CI jobs to succeed
         env:
           CHECKS_RESULT: ${{ needs.checks.result }}
           SHARDS_RESULT: ${{ needs.test-shard.result }}
+          TIME_RESULT: ${{ needs.test-time.result }}
           IMPORTER_RESULT: ${{ needs.importer-device-scripts.result }}
         run: |
-          if [[ "$CHECKS_RESULT" != "success" || "$SHARDS_RESULT" != "success" || "$IMPORTER_RESULT" != "success" ]]; then
-            echo "checks: $CHECKS_RESULT; test shards: $SHARDS_RESULT; importer device scripts: $IMPORTER_RESULT"
+          if [[ "$CHECKS_RESULT" != "success" || "$SHARDS_RESULT" != "success" || "$TIME_RESULT" != "success" || "$IMPORTER_RESULT" != "success" ]]; then
+            echo "checks: $CHECKS_RESULT; test shards: $SHARDS_RESULT; test time: $TIME_RESULT; importer device scripts: $IMPORTER_RESULT"
             exit 1
           fi

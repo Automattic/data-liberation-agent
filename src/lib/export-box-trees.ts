@@ -36,6 +36,61 @@ const mentionsAlternateDocument = (html: string): boolean =>
  * which costs both elements their evidence.
  */
 export function namespaceExportBoxTreeIds(html: string): string {
+	return numberDialogCopies(namespaceDeviceIds(html));
+}
+
+const DIALOG_PANEL = 'data-blocks-engine-capture-dialog-panel';
+const DIALOG_TRIGGER = 'data-blocks-engine-capture-dialog-trigger';
+/** Dialog markup saved for replay: the opened state on a trigger, the resting one on its panel. */
+const PANEL_STATE = 'data-blocks-engine-capture-dialog-panel-state';
+const EXISTING_PANEL = 'data-blocks-engine-capture-existing-panel';
+/** `n5.copy2` is the second copy of captured node `n5`. */
+const DIALOG_COPY = /^(.+)\.copy(\d+)$/;
+
+/**
+ * Every button of a modal gets its own panel holding a copy of the same captured
+ * dialog, so the copies repeat its IDs. The first keeps them; number the others,
+ * in the panel and in the replay markup saved for it, which consumers build the
+ * dialog from.
+ */
+function numberDialogCopies(html: string): string {
+	if (!html.includes(DIALOG_PANEL + '=')) return html;
+	const $ = cheerio.load(html);
+	const owned = new Map<Element | undefined, Element[]>();
+	for (const element of $(`[${NODE_ID_ATTRIBUTE}]`).toArray() as Element[]) {
+		const panel = $(element).closest(`[${DIALOG_PANEL}]`).get(0) as Element | undefined;
+		const elements = owned.get(panel);
+		if (elements) elements.push(element);
+		else owned.set(panel, [element]);
+	}
+	const idOf = (element: Element): string => element.attribs[NODE_ID_ATTRIBUTE];
+	const taken = new Set((owned.get(undefined) ?? []).map(idOf));
+	let changed = false;
+	for (const panel of $(`[${DIALOG_PANEL}]`).toArray() as Element[]) {
+		const elements = owned.get(panel) ?? [];
+		if (elements.some(element => taken.has(idOf(element)))) {
+			let copy = 2;
+			while (elements.some(element => taken.has(`${idOf(element)}.copy${copy}`))) copy++;
+			const numbered = new Map(elements.map(element => [idOf(element), `${idOf(element)}.copy${copy}`]));
+			for (const element of elements) element.attribs[NODE_ID_ATTRIBUTE] = numbered.get(idOf(element))!;
+			const renumber = (element: Element, attribute: string): void => {
+				const state = element.attribs[attribute];
+				if (state) element.attribs[attribute] = state.replace(SAVED_NODE_ID, (match, before: string, id: string) => numbered.has(id) ? before + numbered.get(id) : match);
+			};
+			renumber(panel, EXISTING_PANEL);
+			$(`[${DIALOG_TRIGGER}]`).filter((_i, trigger) => $(trigger).attr(DIALOG_TRIGGER) === panel.attribs[DIALOG_PANEL])
+				.each((_i, trigger) => renumber(trigger as Element, PANEL_STATE));
+			changed = true;
+		}
+		for (const element of elements) taken.add(idOf(element));
+	}
+	return changed ? $.html() : html;
+}
+
+/** A node ID inside markup that is itself a JSON string. */
+const SAVED_NODE_ID = new RegExp(`(${NODE_ID_ATTRIBUTE}=\\\\?["'])([^"'\\\\]+)`, 'g');
+
+function namespaceDeviceIds(html: string): string {
 	if (!html.includes(NODE_ID_ATTRIBUTE)) return html;
 	if (!mentionsAlternateDocument(html) && !html.includes('data-blocks-engine-capture-mobile-only') && !html.includes(DEVICE_ISLAND)) return html;
 	const $ = cheerio.load(html);
@@ -355,6 +410,29 @@ export function graftDeviceObservations(tree: BoxTree, html: string, device: str
 	return { ...tree, nodes, ...(rule_matches ? { rule_matches } : {}) };
 }
 
+/** A numbered dialog copy is the captured dialog again, so it carries the original's evidence. */
+export function graftDialogCopies(tree: BoxTree, html: string): BoxTree {
+	if (!html.includes(DIALOG_PANEL + '=')) return tree;
+	const $ = cheerio.load(html);
+	const declared = Object.keys(tree.viewports);
+	const nodes: BoxTree['nodes'] = { ...tree.nodes };
+	const copies = new Map<string, Array<[string, string]>>();
+	$(`[${DIALOG_PANEL}] [${NODE_ID_ATTRIBUTE}], [${DIALOG_PANEL}][${NODE_ID_ATTRIBUTE}]`).each((_i, element) => {
+		const id = $(element).attr(NODE_ID_ATTRIBUTE)!;
+		const [, original, copy] = DIALOG_COPY.exec(id) ?? [];
+		if (!original || !Object.hasOwn(tree.nodes, original) || Object.hasOwn(nodes, id)) return;
+		nodes[id] = { children: [], viewports: tree.nodes[original].viewports };
+		const pairs = copies.get(copy);
+		if (pairs) pairs.push([original, id]);
+		else copies.set(copy, [[original, id]]);
+	});
+	if (!copies.size) return tree;
+	let { rule_matches } = tree;
+	// One element maps to one new ID per call, so graft each copy on its own.
+	if (rule_matches) for (const pairs of copies.values()) rule_matches = graftRuleMatches(rule_matches, tree.rule_matches!, pairs, declared);
+	return { ...tree, nodes, ...(rule_matches ? { rule_matches } : {}) };
+}
+
 /**
  * Called after all HTML rewrites, including shared-part extraction, inside publication.
  * Sidecars are website files (`website/box-tree/<route>.json`), not receipt reports:
@@ -423,6 +501,7 @@ export function writeExportBoxTrees(captureRoot: string, websiteDir: string, pag
 			const device = profile === 'mobile' ? mobile! : JSON.parse(readFileSync(deviceSource, 'utf8')) as BoxTree;
 			captured = graftDeviceObservations(captured, projectedHtml, profile, device, capturedHtml(device));
 		}
+		captured = graftDialogCopies(captured, projectedHtml);
 		const includes: Record<string, string> = {};
 		for (const part of resolved.files.filter(path => path !== resolve(file)).map(path => relative(resolve(websiteDir), path).split('\\').join('/')).sort())
 			includes[`website/${part}`] = sha256(readFileSync(join(websiteDir, part)));

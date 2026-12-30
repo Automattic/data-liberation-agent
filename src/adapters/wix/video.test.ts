@@ -105,6 +105,13 @@ describe( 'selectWixVideoRendition', () => {
 	it( 'keeps a rendition whose size is unknown eligible', () => {
 		expect( selectWixVideoRendition( renditions, 1448, new Map() )?.width ).toBe( 1920 );
 	} );
+
+	it( 'does not take an unread rendition above one that is already too large', () => {
+		const [ small, medium, ...larger ] = renditions;
+		const read = new Map( [ [ small!.url, 4 * MB ], [ medium!.url, 6 * MB ] ] );
+		expect( larger.length ).toBeGreaterThan( 0 );
+		expect( selectWixVideoRendition( renditions, medium!.width, read ) ).toBe( small );
+	} );
 } );
 
 describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix video player at serialization', () => {
@@ -226,10 +233,13 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix video player 
 describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix background video at serialization', () => {
 	let server: Server;
 	let origin: string;
+	let dropped = 0;
 
 	beforeAll( async () => {
 		server = createServer( ( request, response ) => {
 			const path = new URL( request.url ?? '/', 'http://localhost' ).pathname;
+			// The first size request for the largest file gets no answer.
+			if ( path === '/video/clip/1080p/mp4/file.mp4' && request.method === 'HEAD' && dropped++ === 0 ) { request.socket.destroy(); return; }
 			if ( path in BYTES ) {
 				response.writeHead( 200, { 'content-type': 'video/mp4', 'content-length': String( BYTES[ path ] ) } );
 				response.end();
@@ -285,9 +295,63 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix background vi
 			) );
 			// 1440px wants 1080p, which a portable website cannot carry.
 			expect( attributes.src ).toBe( `${ origin }/video/clip/720p/mp4/file.mp4` );
+			expect( dropped ).toBe( 2 );
 			// Background semantics are untouched: no controls appear.
 			expect( attributes ).toMatchObject( { muted: '', loop: '', autoplay: '', playsinline: '' } );
 			expect( attributes ).not.toHaveProperty( 'controls' );
 		}
+	}, 30_000 );
+} );
+
+describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'Wix Playable video player at serialization', () => {
+	let server: Server;
+	let origin: string;
+	/** Sizes the host declares; a quality missing here was never published. */
+	const sizes: Record< string, number > = {
+		'/video/long/1080p/mp4/file.mp4': 180 * MB,
+		'/video/long/720p/mp4/file.mp4': 80 * MB,
+		'/video/long/480p/mp4/file.mp4': 40 * MB,
+		'/video/long/360p/mp4/file.mp4': 20 * MB,
+		'/video/short/720p/mp4/file.mp4': 30 * MB,
+		'/video/short/480p/mp4/file.mp4': 15 * MB,
+		'/video/huge/1080p/mp4/file.mp4': 400 * MB,
+		'/video/huge/480p/mp4/file.mp4': 90 * MB,
+	};
+
+	beforeAll( async () => {
+		server = createServer( ( request, response ) => {
+			const size = sizes[ new URL( request.url ?? '/', 'http://localhost' ).pathname ];
+			response.writeHead( size ? 200 : 403, size ? { 'content-type': 'video/mp4', 'content-length': String( size ) } : {} );
+			response.end();
+		} );
+		await new Promise< void >( ( resolve ) => server.listen( 0, '127.0.0.1', resolve ) );
+		origin = `http://127.0.0.1:${ ( server.address() as AddressInfo ).port }`;
+	} );
+
+	afterAll( async () => {
+		await new Promise( ( resolve ) => server.close( resolve ) );
+	} );
+
+	it( 'steps a file over the export limit down to the largest published quality within it', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		const player = ( id: string, src: string ) => `<div id="${ id }" class="VideoPlayer1__root wixui-video-player">
+			<div data-player-name="Playable"><div data-playable-hook="player-container">
+				<video preload="none" playsinline src="${ origin }${ src }"></video>
+			</div></div></div>`;
+		await page.setContent( `<!doctype html><body>
+			${ player( 'long', '/video/long/1080p/mp4/file.mp4' ) }
+			${ player( 'short', '/video/short/720p/mp4/file.mp4' ) }
+			${ player( 'huge', '/video/huge/1080p/mp4/file.mp4' ) }
+			<video id="outside" preload="none" src="${ origin }/video/long/1080p/mp4/file.mp4"></video>
+		</body>` );
+		await capture.beforeSerialize!( page, { url: page.url(), viewport: 'desktop' } );
+
+		const src = ( selector: string ) => page.locator( selector ).getAttribute( 'src' );
+		expect( await src( '#long video' ) ).toBe( `${ origin }/video/long/480p/mp4/file.mp4` );
+		// A file the export can carry stays the one the source plays.
+		expect( await src( '#short video' ) ).toBe( `${ origin }/video/short/720p/mp4/file.mp4` );
+		// No published quality fits, so the limit still applies.
+		expect( await src( '#huge video' ) ).toBe( `${ origin }/video/huge/1080p/mp4/file.mp4` );
+		expect( await src( '#outside' ) ).toBe( `${ origin }/video/long/1080p/mp4/file.mp4` );
 	}, 30_000 );
 } );

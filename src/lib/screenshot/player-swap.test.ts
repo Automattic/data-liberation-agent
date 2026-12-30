@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { load } from 'cheerio';
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
+import { useShippedSettleWindows } from '../../../test/settle-windows.js';
 import { observePlayerSwaps } from './player-swap.js';
 import { captureScreenshots } from './screenshotter.js';
 
@@ -23,6 +24,8 @@ const cases = [
 
 // One capture of all seven routes, about 35 s: a delayed swap is real time.
 it( 'holds one player state in both device documents of a route, or reports the difference', async ( { serve } ) => {
+	// A late swap lands while capture is still on the page, reading its widths.
+	useShippedSettleWindows();
 	const movie = readFileSync( 'test/fixtures/resource-assets/movie.webm' );
 	const image = readFileSync( 'test/fixtures/resource-assets/tall-1920x2880.jpg' );
 	const passes = new Map< string, number >();

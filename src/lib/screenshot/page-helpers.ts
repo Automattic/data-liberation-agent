@@ -13,6 +13,10 @@
  * browser-free table test; `consent-banner-realm.test.ts` runs it through the
  * probe realm.
  *
+ * The traffic ledger holds quiet for open media only until the matching
+ * element has current data or an error. Finishing before readiness is proven
+ * still starts a quiet window so the element has time to decode.
+ *
  * Compare runs the same `dismissOverlays` primitive on the live source, and
  * `compare/overlay-evidence.json` records what came off each side.
  */
@@ -23,12 +27,13 @@ import { chooseConsentControls, chooseConsentProse, consentBannerFromFacts, cons
 import { fluidConsentShapes, mergeConsentLayouts, sameConsentLayout } from '../consent-banner-layout.js';
 import { expandCollapsedContent, waitForAppWidgets } from './dynamic-content.js';
 import { isSourcePromotion } from '../source-cleanup.js';
-import { isConsentNotice } from '../consent-overlay.js';
+import { CONSENT_VENDOR_RE, isConsentNotice } from '../consent-overlay.js';
 import { VIEWPORT_WORK_KEY, type ViewportWork } from './viewport-work.js';
 import { orElse } from '../failure-class.js';
 import { sourceRequestHeld, sourceRequestHeldMs, sourceRequestReleasedAt } from '../browser-kit/source-traffic.js';
-import { watchClosedWorkerRequests } from './closed-worker-requests.js';
+import { watchClosedWorkerRequests, type ClosedWorkerRequests } from './closed-worker-requests.js';
 import { HELD_REQUESTS_KEPT, type HeldRequest } from './phase-ledger.js';
+import { SETTLE_WINDOWS, SOURCE_DEADLINES } from './settle-windows.js';
 
 /** Slack given to an in-page step beyond its own budget before Node gives up on it. */
 const EVALUATE_GRACE_MS = 5_000;
@@ -135,14 +140,28 @@ export async function settleDocument(
             const started = performance.now();
             const deadline = started + timeoutMs;
             let lastMutation = started;
+            let finished = false;
             // Transform, opacity and compositor hints never move a layout box; the
             // box check below still rejects any candidate whose geometry changes.
-            const candidates = new Map<HTMLElement, { start: number; last: number; frames: number; box: string; excluded: boolean }>();
+            const candidates = new Map<HTMLElement, { start: number; last: number; firstFrame: number; lastFrame: number; frames: number; box: string; excluded: boolean }>();
+            // The page's own frames, counted once a candidate exists. A page that
+            // is slow to paint, or a busy machine, stretches every frame alike.
+            let frame = 0, counting = false;
+            const countFrames = () => {
+              if (finished) return;
+              frame++;
+              requestAnimationFrame(countFrames);
+            };
+            // Offset geometry only: client rects and scroll extents also move
+            // with a transform, the element's own or a swinging ancestor's.
             const layoutBox = (element: HTMLElement) => {
-              const parent = element.parentElement?.getBoundingClientRect();
-              return [element.offsetLeft, element.offsetTop, element.offsetWidth, element.offsetHeight,
-                parent?.x, parent?.y, parent?.width, parent?.height,
-                document.documentElement.scrollWidth, document.documentElement.scrollHeight].join(',');
+              let left = 0, top = 0;
+              for (let node: Element | null = element; node instanceof HTMLElement; node = node.offsetParent) {
+                left += node.offsetLeft;
+                top += node.offsetTop;
+              }
+              return [left, top, ...[element, element.parentElement, document.body, document.documentElement]
+                .flatMap((node) => [node?.offsetWidth, node?.offsetHeight])].join(',');
             };
             const withoutMotion = (css: string) => {
               const style = document.createElement('span').style;
@@ -181,16 +200,22 @@ export async function settleDocument(
                 let candidate = candidates.get(element);
                 // A proven loop keeps its standing through main-thread stalls; an
                 // unproven one must show an unbroken second of frame cadence.
-                if (!candidate || candidate.box !== box || (!candidate.excluded && now - candidate.last > 100)) {
+                if (!candidate || candidate.box !== box ||
+                  (!candidate.excluded && now - candidate.last > 100 && frame - candidate.lastFrame > 2)) {
                   if (candidates.size >= 64) candidates.clear();
-                  candidate = { start: now, last: now, frames: 0, box, excluded: false };
+                  candidate = { start: now, last: now, firstFrame: frame, lastFrame: frame, frames: 0, box, excluded: false };
                   candidates.set(element, candidate);
+                  if (!counting) requestAnimationFrame(countFrames);
+                  counting = true;
                 }
                 if (now > candidate.last) candidate.frames++;
                 candidate.last = now;
+                candidate.lastFrame = frame;
                 // Observe a full second of frame-cadence changes before allowing
                 // a normal quiet window. Sparse timers and hydration do not qualify.
-                candidate.excluded = now - candidate.start >= 1_000 && candidate.frames >= 20;
+                // Below 20 frames a second, cadence is a change in nearly every frame.
+                candidate.excluded ||= now - candidate.start >= 1_000 && (candidate.frames >= 20 ||
+                  (candidate.frames >= 5 && candidate.frames >= 0.8 * (frame - candidate.firstFrame)));
                 if (!candidate.excluded) lastMutation = now;
               }
             });
@@ -228,7 +253,6 @@ export async function settleDocument(
               return pending.map(element => window.__dlaPage.selectorPath(element, { id: 'target', tag: 'localName', index: 'child', detachedIndex: 1 }));
             };
             const settled = () => performance.now() - lastMutation >= quietMs && !animating() && pendingMedia().length === 0;
-            let finished = false;
             let deadlineTimer: ReturnType<typeof setTimeout>;
             const finish = (reason: 'quiet' | 'deadline') => {
               if (finished) return;
@@ -416,6 +440,70 @@ export async function waitForDeclaredLoadingState(page: Page, timeoutMs: number 
   }
 }
 
+/** In-page: whether this document shows a loading notice that is still worth waiting for. */
+const showsLoadingNotice = (expired: boolean | null): boolean => {
+  const scope = window as Window & { __dlaLoadingWaited?: boolean };
+  // `null` asks after the wait: does the notice it gave up on still show?
+  if (expired === null ? !scope.__dlaLoadingWaited : scope.__dlaLoadingWaited) return false;
+  if (innerWidth < 50 || innerHeight < 50) return false;
+  // A row of small empty siblings that repeat one animation without end.
+  const pulsingDots = () => {
+    const rows = new Map<Element, Map<string, Set<Element>>>();
+    for (const animation of document.getAnimations()) {
+      const effect = animation.effect;
+      if (!(animation instanceof CSSAnimation) || !(effect instanceof KeyframeEffect) || effect.pseudoElement || effect.getTiming().iterations !== Infinity) continue;
+      const dot = effect.target, row = dot?.parentElement;
+      if (!dot || !row || dot.childElementCount || dot.textContent?.trim()) continue;
+      const box = dot.getBoundingClientRect();
+      if (!(box.width > 0 && box.height > 0 && box.width <= 24 && box.height <= 24)) continue;
+      const names = rows.get(row) ?? new Map<string, Set<Element>>();
+      rows.set(row, names.set(animation.animationName, (names.get(animation.animationName) ?? new Set()).add(dot)));
+    }
+    return [...rows].some(([row, names]) => [...names.values()].some((dots) => dots.size >= 3) && row.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+  };
+  const loading = [...document.querySelectorAll<HTMLElement>('[aria-busy="true"], .loading')].some((element) => {
+    const box = element.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && element.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+      (element.getAttribute('aria-busy') === 'true' || !!element.innerText.trim());
+  }) || pulsingDots();
+  if (loading && expired) scope.__dlaLoadingWaited = true;
+  return loading && !expired;
+};
+
+/** Embedded documents whose loading notice outlasted {@link waitForEmbeddedLoadingState} and still shows. */
+export async function stalledEmbeds(page: Page): Promise<string[]> {
+  const stalled = await Promise.all(page.frames().filter((frame) => frame !== page.mainFrame()).map(async (frame) =>
+    await withEvaluateTimeout(frame.evaluate(showsLoadingNotice, null), 2_000).catch(orElse( false )) ? [frame.url()] : []));
+  return stalled.flat();
+}
+
+/**
+ * Wait while a visible embedded document says it is still loading.
+ *
+ * A widget in its own frame (a 3D viewer, a configurator) can spend seconds
+ * preparing after its files arrived, so network quiet does not cover it. It
+ * shows its notice inside itself, on any element: `aria-busy`, a `loading`
+ * class on an element with text, or a row of dots that pulse without end. A document whose notice never goes away is
+ * waited for only once.
+ */
+export async function waitForEmbeddedLoadingState(page: Page, timeoutMs: number = SOURCE_DEADLINES.embedMs): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  const waited = await Promise.all(page.frames().filter((frame) => frame !== page.mainFrame()).map(async (frame) => {
+    let wasLoading = false;
+    try {
+      // Each read is bounded on its own, so a frame that stops answering costs one read.
+      while (await withEvaluateTimeout(frame.evaluate(showsLoadingNotice, Date.now() >= deadline), 2_000)) {
+        wasLoading = true;
+        await page.waitForTimeout(100);
+      }
+    } catch {
+      // A frame detached or unresponsive mid-read says nothing about loading.
+    }
+    return wasLoading;
+  }));
+  // Let the finished widget draw, and let the page answer a new frame height.
+  if (waited.includes(true)) await settleDocument(page, 'embedded-loading', { quietMs: 500, timeoutMs: 2_000 });
+}
 
 /**
  * Settle the declared stacks of painted text, not only the faces layout chose.
@@ -563,6 +651,14 @@ export async function waitForImages(page: Page, timeoutMs: number = 4_000): Prom
               waited.add(image);
               while (first && image.isConnected && holdsPlaceholder(image) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
             } else if (!image.complete) {
+              // A section mounted after the sweep passed holds lazy images no
+              // scroll will reach again. Leaving lazy mode starts the load at
+              // once; the document keeps the loading mode the source declared.
+              if (image.loading === 'lazy') {
+                const declared = image.getAttribute('loading')!;
+                image.loading = 'eager';
+                image.setAttribute('loading', declared);
+              }
               await new Promise<void>((resolve) => {
                 image.addEventListener('load', () => resolve(), { once: true });
                 image.addEventListener('error', () => resolve(), { once: true });
@@ -581,7 +677,7 @@ export async function waitForImages(page: Page, timeoutMs: number = 4_000): Prom
 }
 
 
-const RENDER_RESOURCE_TYPES = new Set( [ 'script', 'stylesheet', 'font', 'image', 'media' ] );
+const RENDER_RESOURCE_TYPES = new Set( [ 'script', 'stylesheet', 'font', 'image' ] );
 
 function requestAffectsRenderedContent( page: Page, request: Request ): boolean {
   const resourceType = request.resourceType();
@@ -593,7 +689,10 @@ function requestAffectsRenderedContent( page: Page, request: Request ): boolean 
     // vouch for the request's origin; a data response landing there may still
     // hydrate the document, so classify it conservatively as render-affecting.
     if ( pageOrigin === 'null' ) return true;
-    return new URL( request.url() ).origin === pageOrigin;
+    const url = new URL( request.url() );
+    // A worker that runs a site's code fetches it from the platform's CDN. That
+    // is a script by another route: what it renders or redirects is still to come.
+    return url.origin === pageOrigin || ( request.method() === 'GET' && /\.m?js$/i.test( url.pathname ) );
   } catch {
     return false;
   }
@@ -608,6 +707,12 @@ interface PageTrafficLedger {
   renderActive: Map< Request, number >;
   /** When a render-affecting request last started or finished. */
   lastRenderActivity: number;
+  /** Open media requests not yet proven ready by their element. */
+  pendingMedia: Map< Request, number >;
+  /** When a render-affecting data (fetch/xhr) request last started or finished. */
+  lastRenderData?: number;
+  /** When a script or a data read, of any origin, last finished: code that may only now react to scrolling. */
+  lastArrival?: number;
   /** Data (fetch/xhr) responses seen but not yet landed, any origin, with when each started. */
   pendingData: Map< Request, number >;
   /** The render-affecting request that finished last. Evidence only: no wait reads it. */
@@ -616,6 +721,8 @@ interface PageTrafficLedger {
   lastData?: SettledRequest;
   /** Whether the last render-readiness wait ran out of time. */
   renderDeadline?: boolean;
+  isTelemetry( request: Request ): boolean;
+  workerEvidence: ClosedWorkerRequests[ 'evidence' ];
 }
 
 const trafficLedgers = new WeakMap< Page, PageTrafficLedger >();
@@ -635,26 +742,34 @@ function trafficLedger( page: Page, telemetry?: TelemetryRequest ): PageTrafficL
   if ( ! page.on || ! page.off ) return null;
   const existing = trafficLedgers.get( page );
   if ( existing ) return existing;
-  const ledger: PageTrafficLedger = { renderActive: new Map(), lastRenderActivity: Date.now(), pendingData: new Map() };
   const affectsRender = ( request: Request ) => requestAffectsRenderedContent( page, request );
   const isDataRequest = ( request: Request ) => [ 'fetch', 'xhr' ].includes( request.resourceType() );
   const isTelemetry = ( request: Request ) => {
     try { return telemetry?.( request.url() ) === true; } catch { return false; }
   };
+  const ledger: PageTrafficLedger = {
+    renderActive: new Map(), lastRenderActivity: Date.now(), pendingMedia: new Map(), pendingData: new Map(), isTelemetry,
+    workerEvidence: request => closedWorkers.evidence( request ),
+  };
   const onRequest = ( request: Request ) => {
     if ( isTelemetry( request ) ) return;
-    if ( affectsRender( request ) ) { ledger.lastRenderActivity = Date.now(); ledger.renderActive.set( request, ledger.lastRenderActivity ); }
+    if ( request.resourceType() === 'media' ) ledger.pendingMedia.set( request, Date.now() );
+    if ( affectsRender( request ) ) { ledger.lastRenderActivity = Date.now(); ledger.renderActive.set( request, ledger.lastRenderActivity ); if ( isDataRequest( request ) ) ledger.lastRenderData = ledger.lastRenderActivity; }
     if ( isDataRequest( request ) ) ledger.pendingData.set( request, Date.now() );
   };
   const settle = ( request: Request, workerClosed = false ) => {
     if ( isTelemetry( request ) ) return;
+    const mediaIssued = ledger.pendingMedia.get( request );
+    ledger.pendingMedia.delete( request );
     const settled = Date.now();
+    if ( request.resourceType() === 'script' || ( isDataRequest( request ) && request.method() === 'GET' ) ) ledger.lastArrival = settled;
     const closed = workerClosed ? { workerClosed } : {};
     // A worker can close because the page left its origin, so ask the ledger, not the page's current URL.
-    if ( workerClosed ? ledger.renderActive.has( request ) : affectsRender( request ) ) {
-      ledger.lastRender = { request, issued: ledger.renderActive.get( request ) ?? settled, settled, until: settled, ...closed };
+    if ( mediaIssued !== undefined || ( workerClosed ? ledger.renderActive.has( request ) : affectsRender( request ) ) ) {
+      ledger.lastRender = { request, issued: mediaIssued ?? ledger.renderActive.get( request ) ?? settled, settled, until: settled, ...closed };
       ledger.renderActive.delete( request );
       ledger.lastRenderActivity = settled;
+      if ( isDataRequest( request ) ) ledger.lastRenderData = settled;
     }
     const issued = ledger.pendingData.get( request );
     if ( issued === undefined ) return;
@@ -664,7 +779,7 @@ function trafficLedger( page: Page, telemetry?: TelemetryRequest ): PageTrafficL
   };
   // Playwright never settles what a closed worker left open, so the worker's end settles it here.
   const settleClosedWorkers = () => {
-    for ( const request of closedWorkers.take( new Map( [ ...ledger.pendingData, ...ledger.renderActive ] ) ) ) settle( request, true );
+    for ( const request of closedWorkers.take( new Map( [ ...ledger.pendingData, ...ledger.renderActive, ...ledger.pendingMedia ] ) ) ) settle( request, true );
   };
   const closedWorkers = watchClosedWorkerRequests( page, settleClosedWorkers );
   const onSettled = ( request: Request ) => { settle( request ); settleClosedWorkers(); };
@@ -712,24 +827,63 @@ function ledgerHeldByLimiter( ledger: PageTrafficLedger ): boolean {
 }
 
 /**
- * Poll `quiet()` every ≤50ms until it holds or the bound is spent. Time the
+ * Poll the ledger until quiet holds or the bound is spent. Time the
  * capture's own limiter holds the page's data or script requests does not
  * spend the bound (see [[readinessClock]]).
  */
-function awaitQuiet( quiet: () => boolean, timeoutMs: number, held?: () => boolean ): Promise< 'quiet' | 'deadline' > {
-  const clock = readinessClock( timeoutMs, held );
-  return new Promise( ( resolve ) => {
-    const check = () => {
-      if ( clock.expired() ) { resolve( 'deadline' ); return; }
-      if ( quiet() ) { resolve( 'quiet' ); return; }
-      setTimeout( check, Math.min( 50, Math.max( 1, clock.remaining() ) ) );
-    };
-    check();
-  } );
+async function awaitQuiet( ledger: PageTrafficLedger, quietMs: number, timeoutMs: number ): Promise< 'quiet' | 'deadline' > {
+  const clock = readinessClock( timeoutMs, () => ledgerHeldByLimiter( ledger ) );
+  while ( ! clock.expired() ) {
+    if ( ledger.pendingMedia.size ) {
+      await probeMediaReadiness( ledger, Math.max( 1, Math.min( 50, clock.remaining() ) ) );
+      if ( clock.expired() ) break;
+    }
+    if ( networkQuiet( ledger, quietMs ) ) return 'quiet';
+    await new Promise( resolve => setTimeout( resolve, Math.min( 50, Math.max( 1, clock.remaining() ) ) ) );
+  }
+  return 'deadline';
+}
+
+/** Check only frames with open media, within the remaining wait budget. */
+async function probeMediaReadiness( ledger: PageTrafficLedger, timeoutMs: number ): Promise<void> {
+  const byFrame = new Map< Frame, Request[] >();
+  for ( const request of ledger.pendingMedia.keys() ) {
+    let frame: Frame;
+    try { frame = request.frame(); } catch { continue; }
+    const requests = byFrame.get( frame ) ?? [];
+    requests.push( request );
+    byFrame.set( frame, requests );
+  }
+  await Promise.all( [ ...byFrame ].map( async ( [ frame, requests ] ) => {
+    // Use the player-swap first-frame criterion. If the element cannot be
+    // matched (e.g. an inaccessible frame or detached element), keep the
+    // request holding until it settles or the wait reaches its usual bound.
+    const ready = await withEvaluateTimeout( frame.evaluate( () => {
+      const sources = new Map<string, boolean>();
+      for ( const media of document.querySelectorAll<HTMLMediaElement>( 'video, audio' ) ) {
+        if ( ! media.currentSrc ) continue;
+        const url = media.currentSrc.split( '#' )[ 0 ];
+        // A buffering range can lower readyState after playback already showed a frame.
+        const hasFrame = media.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA || media.played.length > 0;
+        sources.set( url, ( sources.get( url ) ?? true ) && ( !! media.error || hasFrame ) );
+      }
+      return [ ...sources ].filter( ( [ , ready ] ) => ready ).map( ( [ url ] ) => url );
+    } ), timeoutMs ).catch( orElse<string[]>( [] ) );
+    const sources = new Set( ready );
+    for ( const request of requests ) {
+      for ( let hop: Request | null = request; hop; hop = hop.redirectedFrom() ) {
+        if ( sources.has( hop.url().split( '#' )[ 0 ] ) ) { ledger.pendingMedia.delete( request ); break; }
+      }
+    }
+  } ) );
 }
 
 /**
- * Quiet needs two things. No render-affecting request event for the quiet
+ * Open media holds only until its element can render (or has failed). A media
+ * request that settles while still holding starts a quiet window for decoding;
+ * one already released by its element does not.
+ *
+ * Otherwise quiet needs two things. No render-affecting request event for the quiet
  * window — that includes same-origin fetch/xhr, so a hydration fetch from the
  * page's own origin holds the wait from its start to its landing. And no
  * `fetch`/`xhr` response of any origin still pending, so a hydration response
@@ -748,7 +902,7 @@ function awaitQuiet( quiet: () => boolean, timeoutMs: number, held?: () => boole
  * hold a beacon open past any bound, and nothing renders from it.
  */
 function networkQuiet( ledger: PageTrafficLedger, quietMs: number ): boolean {
-  if ( ledger.renderActive.size !== 0 ) return false;
+  if ( ledger.renderActive.size !== 0 || ledger.pendingMedia.size !== 0 ) return false;
   const now = Date.now();
   for ( const [ request, issued ] of ledger.pendingData ) if ( now < dataHoldExpiry( request, issued ) ) return false;
   return now - ledger.lastRenderActivity >= quietMs;
@@ -783,13 +937,17 @@ function heldRequests( ledger: PageTrafficLedger, reason: SettleOutcome[ 'reason
   const now = Date.now();
   const describe = ( { request, issued, settled, workerClosed }: { request: Request; issued: number; settled?: number; workerClosed?: boolean } ): HeldRequest => {
     const limiterMs = sourceRequestHeldMs( request );
+    const worker = settled === undefined ? ledger.workerEvidence( request ) : undefined;
+    // existingResponse() reads Playwright's local state, without waiting or sending a command.
+    const responseReceived = settled === undefined ? ( worker?.responseReceived || !! request.existingResponse() ) : undefined;
     return {
+      ...worker, ...( responseReceived !== undefined ? { responseReceived } : {} ),
       method: request.method(), type: request.resourceType(), url: recordedRequestUrl( request.url() ),
       ms: ( settled ?? now ) - issued, pending: settled === undefined, ...( limiterMs > 0 ? { limiterMs } : {} ), ...( workerClosed ? { workerClosed } : {} ),
     };
   };
   if ( reason === 'deadline' ) {
-    const blocking = new Map( ledger.renderActive );
+    const blocking = new Map( [ ...ledger.renderActive, ...ledger.pendingMedia ] );
     for ( const [ request, issued ] of ledger.pendingData ) if ( now < dataHoldExpiry( request, issued ) ) blocking.set( request, issued );
     if ( blocking.size ) {
       return [ ...blocking ].sort( ( [ , a ], [ , b ] ) => a - b ).slice( 0, HELD_REQUESTS_KEPT ).map( ( [ request, issued ] ) => describe( { request, issued } ) );
@@ -803,6 +961,16 @@ function heldRequests( ledger: PageTrafficLedger, reason: SettleOutcome[ 'reason
   for ( const [ request, issued ] of ledger.pendingData ) last.push( { request, issued, until: dataHoldExpiry( request, issued ) } );
   const held = last.filter( ( { until } ) => until > started ).sort( ( a, b ) => b.until - a.until )[ 0 ];
   return held ? [ describe( held ) ] : [];
+}
+
+/** Whether the page's adapter declared this request telemetry (see [[observePageTraffic]]). */
+export function isTelemetryRequest( page: Page, request: Request ): boolean {
+  return trafficLedgers.get( page )?.isTelemetry( request ) ?? false;
+}
+
+/** The page's scripts still in flight. Code behind one has not run, so what it renders is not on the page. */
+export function pendingScripts( page: Page ): string[] {
+  return [ ...trafficLedgers.get( page )?.renderActive.keys() ?? [] ].filter( request => request.resourceType() === 'script' ).map( request => recordedRequestUrl( request.url() ) );
 }
 
 /** Give in-flight data reads one last bounded chance to populate form choices. */
@@ -888,7 +1056,7 @@ export async function waitForNetworkQuiet(
          spend the bound rather than race a hydration fetch */
     }
   } else {
-    reason = await awaitQuiet( () => networkQuiet( ledger, quietMs ), timeoutMs, () => ledgerHeldByLimiter( ledger ) );
+    reason = await awaitQuiet( ledger, quietMs, timeoutMs );
   }
   if ( ledger && wait === 'render-quiet' ) ledger.renderDeadline = reason === 'deadline';
   const sink = readinessSinks.get( page );
@@ -896,6 +1064,25 @@ export async function waitForNetworkQuiet(
   const ms = Date.now() - started;
   const held = ledger ? heldRequests( ledger, reason, started, quietMs ) : [];
   sink( wait, { reason, ms, ...( held.length ? { held } : {} ) } );
+}
+
+/** How long a landed response gets to render before the sweep measures what it added. */
+const DATA_RENDER_MS = 200;
+
+/**
+ * Wait for the data the page requested since `since` to land and render, and
+ * resolve whether it requested any. Scrolling to the end of a feed asks for its
+ * next page, which no height or image shows until the response arrives.
+ */
+async function waitForRequestedData( page: Page, since: number, timeoutMs: number ): Promise< boolean > {
+  const ledger = trafficLedgers.get( page );
+  const requested = () => ledger?.lastRenderData !== undefined && ledger.lastRenderData >= since;
+  if ( ! ledger || ! requested() ) return false;
+  reportReadinessPart( page, 'sweep-data' );
+  const landing = () => [ ...ledger.renderActive ].some( ( [ request, issued ] ) => issued >= since && [ 'fetch', 'xhr' ].includes( request.resourceType() ) );
+  const clock = readinessClock( Math.min( timeoutMs, READINESS_BOUND_MS ), () => ledgerHeldByLimiter( ledger ) );
+  while ( ! clock.expired() && ( landing() || Date.now() - ledger.lastRenderData! < DATA_RENDER_MS ) ) await new Promise( resolve => setTimeout( resolve, 50 ) );
+  return true;
 }
 
 /** Page global counting sweeps and restores; only the latest may move the document. */
@@ -981,6 +1168,7 @@ export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = 
   let interruption: string | null = null;
   try {
     reportReadinessPart(page, 'sweep');
+    await withEvaluateTimeout(page.evaluate(rememberHiddenAtTop, HIDDEN_AT_TOP_KEY), EVALUATE_GRACE_MS).catch(orElse( undefined ));
     const canScroll = await documentCanScroll(page);
     const hasInnerScroller = await withEvaluateTimeout(page.evaluate((documentScrolls) => {
       const owner = window as LazyScrollWindow;
@@ -1014,9 +1202,9 @@ export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = 
     // overall budget by a multiple of it.
     // Every in-page step is also bounded from Node: a renderer whose main
     // thread is spinning never answers, so its own budget never fires.
-    const sweepToBottom = (maxMs: number) =>
+    const sweepToBottom = (maxMs: number, from: number) =>
       withEvaluateTimeout(page.evaluate(
-        async ({ step, pauseMs, maxMs, poseKey, workKey }) => {
+        async ({ step, pauseMs, maxMs, from, poseKey, workKey }) => {
           const started = Date.now();
           // Each step waits for what its scroll scheduled, never longer than
           // `pauseMs`: the rendering update that delivers scroll and
@@ -1042,7 +1230,9 @@ export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = 
           const target = (window as LazyScrollWindow).__dlaLazyScroller?.element ?? window;
           const height = () => target === window ? window.innerHeight : (target as HTMLElement).clientHeight;
           const scrollHeight = () => target === window ? document.documentElement.scrollHeight : (target as HTMLElement).scrollHeight;
-          let y = target === window ? window.scrollY : (target as HTMLElement).scrollTop;
+          // Scroll anchoring moves the page past content that arrived since the
+          // last sweep; that sweep's own end is where the unseen part begins.
+          let y = Math.min(from, target === window ? window.scrollY : (target as HTMLElement).scrollTop);
           let total = scrollHeight();
           const initial = total;
           // The viewport already covers the final innerHeight pixels. Walking
@@ -1074,43 +1264,52 @@ export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = 
             }
             total = scrollHeight();
           }
-          return { initial, total };
+          return { initial, total, y };
         },
-        { step: 500, pauseMs: 200, maxMs, poseKey: SCROLL_POSE_GENERATION, workKey: VIEWPORT_WORK_KEY },
+        { step: 500, pauseMs: 200, maxMs, from, poseKey: SCROLL_POSE_GENERATION, workKey: VIEWPORT_WORK_KEY },
       ), maxMs + EVALUATE_GRACE_MS);
-    const settleScroll = async () => {
-      const deadline = Date.now() + 20_000;
+    const deadline = Date.now() + 20_000;
+    const settleScroll = async (from: number) => {
       let previousHeight = -1;
       for (let round = 0; round < 10; round++) {
         const remaining = deadline - Date.now();
         if (remaining <= 0) break;
         reportReadinessPart(page, 'sweep');
-        const sweep = await sweepToBottom(remaining);
+        const swept = Date.now();
+        const sweep = await sweepToBottom(remaining, from);
+        from = sweep?.y ?? from;
+        const fed = await waitForRequestedData(page, swept, Math.max(0, deadline - Date.now()));
         reportReadinessPart(page, 'sweep-images');
         await waitForImages(page);
-        if (sweep?.total === previousHeight) break;
+        const stable = sweep?.total === previousHeight;
+        if (stable && !fed) break;
         // A sweep the document never outgrew, still at that height once its
-        // images settled, revealed no tail for another round to reach.
-        if (sweep && sweep.initial === sweep.total && await withEvaluateTimeout(page.evaluate(
+        // data and images settled, revealed no tail for another round to reach.
+        if (sweep && (stable || sweep.initial === sweep.total) && await withEvaluateTimeout(page.evaluate(
           (expected) => ((window as LazyScrollWindow).__dlaLazyScroller?.element.scrollHeight ?? document.documentElement.scrollHeight) === expected,
           sweep.total,
         ), EVALUATE_GRACE_MS)) break;
         previousHeight = sweep?.total;
       }
     };
-    if ( requireNetworkIdle ) {
-      if ( canScroll || hasInnerScroller ) await settleScroll();
-      // Best-effort hydration window for the responsive geometry sweep: the
-      // same render-affecting quiet [[waitForStable]] waits on, so perpetual
-      // analytics chatter resolves at its first quiet gap instead of always
-      // spending the raw-networkidle bound.
-      reportReadinessPart(page, 'render-quiet');
-      await waitForNetworkQuiet( page, 'render-quiet' );
-    } else {
-      if ( canScroll || hasInnerScroller ) await waitForRenderIdle(page, async () => {
-        await settleScroll();
+    // Best-effort hydration window: the same render-affecting quiet
+    // [[waitForStable]] waits on, so perpetual analytics chatter resolves at
+    // its first quiet gap instead of always spending the raw-networkidle bound.
+    const scrolls = canScroll || hasInnerScroller;
+    for ( let pass = 0; pass < 2 && ( scrolls || requireNetworkIdle ); pass++ ) {
+      let swept = 0;
+      const sweep = async () => {
+        if ( scrolls ) await settleScroll( pass === 0 ? Number.MAX_SAFE_INTEGER : 0 );
+        swept = Date.now();
         reportReadinessPart(page, 'render-quiet');
-      });
+      };
+      if ( requireNetworkIdle ) {
+        await sweep();
+        await waitForNetworkQuiet( page, 'render-quiet' );
+      } else await waitForRenderIdle( page, sweep );
+      // Code that arrived behind the sweep has not seen the page scroll, so a
+      // feed it drives never asked for more: pass it once again from the top.
+      if ( ! scrolls || ( trafficLedgers.get( page )?.lastArrival ?? 0 ) < swept || Date.now() >= deadline ) break;
     }
     // Dynamic / JS-app content: expand statically-collapsed sections, then wait for known
     // content widgets (reviews / FAQ apps) to populate — so the snapshot captures real
@@ -1124,6 +1323,8 @@ export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = 
     await withEvaluateTimeout(waitForAppWidgets(page), 8_000 + EVALUATE_GRACE_MS);
     reportReadinessPart(page, 'late-images');
     await waitForImages(page);
+    reportReadinessPart(page, 'embedded-loading');
+    await waitForEmbeddedLoadingState(page);
   } catch (error) {
     /* if the page crashes or blocks our script, don't fail the capture */
     interruption = error instanceof Error ? error.message : String(error);
@@ -1148,8 +1349,70 @@ export async function triggerLazyLoad(page: Page, requireNetworkIdle: boolean = 
   return interruption;
 }
 
-/** Restore the same top-of-document state used by baseline artifacts and probes. */
+/** Fixed controls hidden at the top of the page before it was first scrolled, such as a "back to top" button. */
+const HIDDEN_AT_TOP_KEY = '__dlaHiddenAtTop';
+const HIDDEN_AT_TOP_TIMEOUT_MS = 4_000;
+
+/** In-page: note the fixed elements that do not paint while the page rests at its top. */
+function rememberHiddenAtTop(key: string): void {
+  const owner = window as unknown as Record<string, Element[] | undefined>;
+  if (owner[key] || window.scrollY !== 0) return;
+  owner[key] = [...document.body.querySelectorAll('*')].filter((element) => {
+    const style = getComputedStyle(element);
+    return style.position === 'fixed' && (style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) === 0);
+  });
+}
+
+/**
+ * In-page: wait until those elements are hidden again. Such a control can
+ * answer the return to the top most of a second late and then fade, longer
+ * than the quiet window. One that stays shown opened for another reason, so
+ * it is waited for only once.
+ */
+async function untilHiddenAtTop({ key, timeoutMs }: { key: string; timeoutMs: number }): Promise<void> {
+  const owner = window as unknown as Record<string, Element[] | undefined>;
+  const shown = () => (owner[key] ?? []).filter((element) => element.isConnected && element.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+  const deadline = performance.now() + timeoutMs;
+  while (window.scrollY === 0 && shown().length > 0 && performance.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+  const stuck = new Set(shown());
+  if (stuck.size > 0) owner[key] = owner[key]!.filter((element) => !stuck.has(element));
+}
+
+/**
+ * Restore the same top-of-document state used by baseline artifacts and probes.
+ *
+ * A compact header that a script moves into <body> goes home when its fade ends.
+ * On a busy page the top is reached before the header was painted, so no fade
+ * runs and it stays there, hidden, until the visitor scrolls again. Scroll once
+ * more at a pace its script can follow (down, a step up, back to the top).
+ */
 export async function restoreTopScrollState(page: Page | Frame): Promise<void> {
+  await returnToTop(page);
+  for (const pose of ['down', 'up'] as const) {
+    if (!await page.evaluate(scrollForStrayed, { pose }).catch(orElse(false))) return;
+    await settleDocument(page, 'scroll-restore', { quietMs: SCROLL_REACTION_MS, timeoutMs: 2_000, animations: true });
+  }
+  await returnToTop(page);
+  await page.evaluate(scrollForStrayed, { pose: 'done' as const }).catch(orElse(false));
+}
+
+/**
+ * In-page: scroll for the elements a script left hidden outside their parent.
+ * Those a scroll did not bring home (`done`) rest there and are not tried again.
+ */
+function scrollForStrayed({ pose }: { pose: 'down' | 'up' | 'done' }): boolean {
+  const scope = window as typeof window & { __dlaEntrances?: { strayed: Element[] }; __dlaRestsAway?: WeakSet<Element> };
+  const restsAway = scope.__dlaRestsAway ??= new WeakSet();
+  const strayed = pose === 'up' ? [] : (scope.__dlaEntrances?.strayed ?? []).filter((element) => !restsAway.has(element));
+  if (pose === 'done') for (const element of strayed) restsAway.add(element);
+  const bottom = document.documentElement.scrollHeight - window.innerHeight;
+  if (pose === 'done' || bottom <= 0 || (pose === 'down' && strayed.length === 0)) return false;
+  window.scrollTo({ top: pose === 'down' ? bottom : Math.max(bottom - window.innerHeight / 2, bottom / 2), behavior: 'instant' });
+  return true;
+}
+
+/** Scroll to the top and wait for what the page's scroll handlers do about it. */
+async function returnToTop(page: Page | Frame): Promise<void> {
   // One evaluate, issued first: if the driver stops waiting for it, the page
   // still runs it, in order, before any later measurement.
   const quietMs = await withEvaluateTimeout(page.evaluate(({ poseKey, reactionMs }) => {
@@ -1181,13 +1444,19 @@ export async function restoreTopScrollState(page: Page | Frame): Promise<void> {
     // Source libraries (e.g. MooTools) replace window.Event; use the native factory.
     const scrolled = document.createEvent('Event');
     scrolled.initEvent('scroll', false, false);
+    // A handler can mark the page as scrolling and take the mark off once
+    // scrolling stops (a hover guard on the body): the bare event is enough.
+    const pageClasses = () => `${document.documentElement.className}\n${document.body?.className ?? ''}`;
+    const before = pageClasses();
     window.dispatchEvent(scrolled);
+    const reacted = pageClasses() !== before;
     if (inner) {
       inner.element.scrollTo({ top: inner.top, behavior: 'instant' });
       const event = document.createEvent('Event');
       event.initEvent('scroll', false, false);
       inner.element.dispatchEvent(event);
     }
+    if (reacted) return reactionMs;
     if (!overflow && !inner) return 0;
     return moved ? reactionMs : 200;
   }, { poseKey: SCROLL_POSE_GENERATION, reactionMs: SCROLL_REACTION_MS }), EVALUATE_GRACE_MS);
@@ -1196,9 +1465,11 @@ export async function restoreTopScrollState(page: Page | Frame): Promise<void> {
   // scrolled class 250-400 ms after the page reaches the top, so a document
   // that scrolled within SCROLL_REACTION_MS (moved by this restore, or parked
   // at the top by the caller just before it) gets a window that outlasts such
-  // a handler. One already at rest only has the bare event to answer, and one
-  // that cannot scroll gave its handlers nothing new to react to.
+  // a handler. So does one whose handler answered the bare event by changing
+  // the page's classes. One already at rest only has that event to answer, and
+  // one that cannot scroll gave its handlers nothing new to react to.
   await settleDocument(page, 'scroll-restore', { quietMs, timeoutMs: 2_000, animations: true });
+  await withEvaluateTimeout(page.evaluate(untilHiddenAtTop, { key: HIDDEN_AT_TOP_KEY, timeoutMs: HIDDEN_AT_TOP_TIMEOUT_MS }), HIDDEN_AT_TOP_TIMEOUT_MS + EVALUATE_GRACE_MS).catch(orElse( undefined ));
   await waitForFonts(page);
 }
 
@@ -1215,9 +1486,16 @@ export async function pageResponds(page: Page, ms: number = EVALUATE_GRACE_MS): 
   }
 }
 
+const EVALUATE_TIMEOUT = 'evaluate timeout after';
+
 /** True when `withEvaluateTimeout` gave up waiting, not when the evaluate itself failed. */
 export function isEvaluateTimeout(error: unknown): boolean {
-  return error instanceof Error && error.message.startsWith('evaluate timeout after');
+  return error instanceof Error && error.message.startsWith(EVALUATE_TIMEOUT);
+}
+
+/** `isEvaluateTimeout` for a recorded failure, whose text may name the step before the error. */
+export function namesEvaluateTimeout(failure: { error: string }): boolean {
+  return failure.error.includes(EVALUATE_TIMEOUT);
 }
 
 /**
@@ -1872,6 +2150,23 @@ async function readConsentBanner(page: Page, target: OverlayTarget): Promise<imp
 }
 
 /**
+ * Once consent is given, on this page or an earlier one, a consent platform shows
+ * a floating settings button in its shadow host instead of the banner. Export
+ * drops that host, so the rendered source must not show it either. A host that
+ * draws nothing yet, or anything larger, may still be bringing up its banner.
+ */
+async function hideConsentSettingsButton(page: Page): Promise<void> {
+  await page.evaluate(({ source, flags }) => {
+    const vendor = new RegExp(source, flags);
+    for (const host of Array.from(document.querySelectorAll<HTMLElement>('body *'))) {
+      if (!host.shadowRoot || !vendor.test(`${host.id} ${host.className}`)) continue;
+      const boxes = Array.from(host.shadowRoot.querySelectorAll('*'), (node) => node.getBoundingClientRect()).filter((box) => box.width > 0 && box.height > 0);
+      if (boxes.length > 0 && boxes.every((box) => box.width <= 100 && box.height <= 100)) host.style.setProperty('display', 'none', 'important');
+    }
+  }, { source: CONSENT_VENDOR_RE.source, flags: CONSENT_VENDOR_RE.flags });
+}
+
+/**
  * Best-effort: detect and dismiss takeover modals + consent banners before
  * capture. NEVER throws — a dismissal failure must not fail a capture. Bounded
  * by maxRounds; re-detects each round to clear stacked/late overlays.
@@ -1905,7 +2200,20 @@ export async function dismissOverlays(
             resizes++;
             opts.onConsentResize?.();
             await withEvaluateTimeout(page.setViewportSize(viewport), Math.max(1, deadline - Date.now()));
-            const sample = await withEvaluateTimeout(readConsentBanner(page, t), Math.max(1, deadline - Date.now()));
+            // A framework can move the banner to its new layout a few frames after
+            // the resize event, which is dispatched with the next frame: a sample
+            // counts once a later read agrees with it.
+            await withEvaluateTimeout(page.evaluate(() => new Promise<void>((resolve) => {
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            })), Math.max(1, deadline - Date.now()));
+            const read = () => withEvaluateTimeout(readConsentBanner(page, t), Math.max(1, deadline - Date.now()));
+            let sample = await read();
+            for (let settled = false; !settled && Date.now() < deadline;) {
+              await page.waitForTimeout(SETTLE_WINDOWS.consentLayoutQuietMs);
+              const next = await read();
+              settled = JSON.stringify(next) === JSON.stringify(sample);
+              sample = next;
+            }
             const layout = sample?.presentation?.layout?.[0];
             if (layout) layouts.push(layout);
             return layout;
@@ -1950,6 +2258,7 @@ export async function dismissOverlays(
       await withEvaluateTimeout(cleanupStamps(page), EVALUATE_GRACE_MS);
       if (acted === 0) break; // nothing dismissable left; stop early
     }
+    if (!opts.kinds || opts.kinds.includes('consent')) await withEvaluateTimeout(hideConsentSettingsButton(page), EVALUATE_GRACE_MS);
   } catch {
     /* best-effort — never fail a capture on overlay dismissal */
   } finally {

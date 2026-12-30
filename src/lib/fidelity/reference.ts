@@ -7,42 +7,40 @@ import { installProbeIntrinsics } from '../browser-kit/probe-intrinsics.js';
 import { SOURCE_CONTEXT_POLICY } from '../browser-kit/source-identity.js';
 import { PNG } from 'pngjs';
 import { load } from 'cheerio';
-import { observePage, routeSourceMap } from './check.js';
+import { COMPARED_OVERLAY_KINDS, observePage, routeSourceMap } from './check.js';
 import { spreadSample } from '../route-budget.js';
 import { TimeoutError, withTimeout } from '../concurrency.js';
 import { orElse } from '../failure-class.js';
-import { cleanupPolicy, cleanupPolicyForResponse, readSourceCleanup, type CleanupReport } from '../source-cleanup.js';
+import { applySourceCleanup, cleanupPolicy, cleanupPolicyForResponse, readSourceCleanup, type CleanupReport } from '../source-cleanup.js';
+import { openAccessGateShell, placeAccessGatePlaceholder, reassertAccessGatePlaceholder, type AccessGateEvidence } from '../access-gate.js';
 import type { LayoutObservation } from './score.js';
 import { isRouteDrift, navigationDocumentUrl, matchClientErrorShell } from '../screenshot/document-integrity.js';
 import { applyCaptureRemovals } from '../screenshot/apply-removals.js';
-import { installImageReachability, reportReadiness, reportReadinessPart, settleDocument, waitForImages, withEvaluateTimeout, type TelemetryRequest } from '../screenshot/page-helpers.js';
+import { dismissOverlays, installImageReachability, pendingScripts, stalledEmbeds, triggerLazyLoad, reportReadiness, reportReadinessPart, settleDocument, waitForImages, withEvaluateTimeout, type TelemetryRequest } from '../screenshot/page-helpers.js';
 import { closeOpenedFixedSurfaces, INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, reopenFixedSurfaces } from '../screenshot/initial-document.js';
 import { createPhaseLedger, routePhaseBreakdown, type PhaseLedger } from '../screenshot/phase-ledger.js';
 import { observeViewportWork } from '../screenshot/viewport-work.js';
 import { shareResourceReplay } from '../screenshot/resource-capture.js';
 import type { CleanupPolicy } from '../source-cleanup.js';
-import { captureFullPageRaster, captureViewportScreenshot } from './viewport-screenshot.js';
+import { releaseScriptedFocus } from './scripted-focus.js';
+import { captureFullPageRaster, captureViewportScreenshot, setObservationViewport } from './viewport-screenshot.js';
 import { holdVideoFrames } from './video-hold.js';
 import { attributeSourceDocuments, requireFreshSourceDocument, shareSourceTraffic } from '../browser-kit/source-traffic.js';
 import { navigateSlowSourceDocument, reuseSourceDocument, routeSourceDocuments, storeExternalBoundary, SOURCE_NAVIGATION_SLOW, boundaryIdentity, type ExternalBoundary } from '../source-navigation.js';
 import { lockMainFrameNavigation } from '../screenshot/probe-guards.js';
 import { publicCaptureProfile, REFERENCE_WIDTHS, replayBrowserIdentity, resolveReferenceWidths, type CaptureProfile } from '../screenshot/capture-profiles.js';
-import { observeViewportEntrances, collectViewportEntranceStartup, hasUnobservedViewportEntrance } from '../viewport-entrances.js';
+import { observeViewportEntrances, collectViewportEntranceStartup, hasUnobservedViewportEntrance, playsNoCssEntrance, unwatchedCssEntrances } from '../viewport-entrances.js';
 import { clearEntranceStartup, missesEntranceStartup, recordEntranceStartup } from '../entrance-startup.js';
 import { observeStylesheetLoadErrors, trackStylesheetLoads, unappliedStylesheets } from '../screenshot/stylesheet-load.js';
 import { watchSourceRuntimeErrors } from '../source-readiness.js';
 import { finishDocumentAnimations } from '../screenshot/capture-state.js';
-import { alignSourceMotion, MOTION_ALIGN_LIMIT_MS, MOTION_ALIGN_TIMEOUT_MS, observeMotionHold, readPaintedTokens, recordedSourceMotion, settleTransitions, type SourceMotion } from '../screenshot/motion-hold.js';
+import { observeFramedStills, restoreFramedStills } from '../screenshot/player-swap.js';
+import { alignSourceMotion, applyPinnedPoses, MOTION_ALIGN_LIMIT_MS, MOTION_ALIGN_TIMEOUT_MS, observeMotionHold, pinCapturedPoses, readPaintedTokens, readScriptedMotion, recordedSourceMotion, settleTransitions, type SourceMotion } from '../screenshot/motion-hold.js';
 import { FIDELITY_REFERENCE_SCHEMA, REFERENCE_STAGE_SCHEMA } from '../diagnostics/schemas.js';
 import { isSecurityServiceRejection, rejectedNavigationReason } from '../screenshot/navigation-rejection.js';
 import type { DiagnosticCode } from '../diagnostics/codes.js';
+import { SOURCE_DEADLINES } from '../screenshot/settle-windows.js';
 
-/** Upper bound for a rendition swapped by scrolling or preparation to load before the baseline is measured. */
-const SWAPPED_IMAGES_TIMEOUT_MS = 4_000;
-/** Upper bound for in-flight source images to settle before the reference is frozen. */
-const MEDIA_READY_TIMEOUT_MS = 10_000;
-/** Upper bound for images whose successful response is still streaming its body. */
-const MEDIA_STREAM_TIMEOUT_MS = 60_000;
 /** Upper bound for the document's linked stylesheets to load before the reference is observed. */
 const STYLESHEET_READY_TIMEOUT_MS = 15_000;
 /** Readiness reason for a reference frozen while a linked stylesheet was unapplied. */
@@ -58,6 +56,12 @@ const FONT_CELL_RETRIES = 2;
 const REFERENCE_BUDGET_EXCEEDED = 'reference observation exceeded its budget';
 /** Upper bound for one route profile observed again after the browser pass. */
 const LATE_REFERENCE_BUDGET_MS = 120_000;
+/** A script never arrived in this load, and text the capture page shows is missing. */
+const SOURCE_SCRIPT_STALLED = 'source script still loading';
+const SOURCE_EMBED_STALLED = 'source embed still loading';
+const SOURCE_ENTRANCES_UNWATCHED = 'source entrances held and nothing plays them';
+const SOURCE_WIDGET_UNFINISHED = 'source widget still loading';
+const SOURCE_TEXT_ABSENT = 'source view lacks most of the captured text';
 const SOURCE_UNSETTLED = 'source document did not settle';
 const SOURCE_MOTION_DISAGREES = 'source motion disagrees with capture';
 /** A reference cell whose navigation the source's security service refused; diagnostics.json names it. */
@@ -211,17 +215,25 @@ function sourceFontLimits( { families, broken, sheets }: { families: string[]; b
 }
 
 /** Wall-clock steps of one reference view, all its attempts included. Log-only: never part of a {@link ReferenceEntry}. */
-interface ViewTiming { ledger: PhaseLedger; startedAt: number; endedAt?: number; retries: string[] }
+interface ViewTiming { ledger: PhaseLedger; startedAt: number; endedAt?: number; retries: string[]; capturedTextWaits?: CapturedTextWait[] }
+
+interface MissingTextSample {
+	path: string;
+	length: number;
+	/** First sweep whose poll saw this text; omitted if the wait stopped before a verdict. */
+	appearedAfterSweep?: number | 'never';
+}
+interface CapturedTextWait { attempt: number; missingBefore: number; missingAfterSweeps: number[]; samples: MissingTextSample[] }
 
 /** Print where one profile's views spent their time. A view stopped by its budget reports the step it was in. */
 function logReferenceViews( url: string, profile: string, timings: ReadonlyMap<ReferenceCell, ViewTiming>, finished: ReadonlyMap<ReferenceCell, ReferenceEntry> ): void {
 	if ( ! timings.size ) return;
-	const views = [ ...timings ].map( ( [ cell, { ledger, startedAt, endedAt, retries } ] ) => {
+	const views = [ ...timings ].map( ( [ cell, { ledger, startedAt, endedAt, retries, capturedTextWaits } ] ) => {
 		const phases = ledger.finish();
 		const ms = ( endedAt ?? Date.now() ) - startedAt;
 		const held = ledger.held();
 		const waits = Object.fromEntries( Object.entries( ledger.readiness() ).map( ( [ name, tally ] ) => [ name, held[ name ] ? { ...tally, held: held[ name ] } : tally ] ) );
-		return { width: cell.viewport, ready: finished.get( cell )?.readiness.ready ?? false, ms, steps: routePhaseBreakdown( [ phases ], ms ), parts: ledger.parts(), waits, retries };
+		return { width: cell.viewport, ready: finished.get( cell )?.readiness.ready ?? false, ms, steps: routePhaseBreakdown( [ phases ], ms ), parts: ledger.parts(), waits, retries, capturedTextWaits };
 	} );
 	process.stderr.write( `[timing] reference-views ${ JSON.stringify( { url, profile, views } ) }\n` );
 }
@@ -257,7 +269,7 @@ function loadDependent( entry: ReferenceEntry ): boolean {
 }
 
 /** One profile's observation of one route, replayable without the page capture used. */
-export interface ReferenceJob { url: string; device: string; errors: string[]; browserProfile?: ReferenceEntry['browserProfile']; profile: CaptureProfile; boundary?: ExternalBoundary; motion?: SourceMotion }
+export interface ReferenceJob { url: string; device: string; errors: string[]; browserProfile?: ReferenceEntry['browserProfile']; profile: CaptureProfile; boundary?: ExternalBoundary; motion?: SourceMotion; accessGate?: AccessGateEvidence }
 
 export interface ReferenceHandoff {
 	schema: typeof REFERENCE_STAGE_SCHEMA;
@@ -431,6 +443,88 @@ function formSelectCount( html: string ): number {
 	} ).length;
 }
 
+/** Extra scroll-throughs a view gets to load text the capture page has. */
+const LATE_TEXT_SWEEPS = 2;
+const LATE_TEXT_TIMEOUT_MS = 3_000;
+const MISSING_TEXT_SAMPLES_PER_VIEW = 3;
+
+/** In-page: the texts in the document, whether or not this width shows them. One with a digit is a count, a date or a clock. */
+function documentTexts( capturePaths: boolean ): { texts: string[]; paths: string[] } {
+	const texts = new Set< string >();
+	const paths: string[] = [];
+	// First occurrence of each distinct text. Keep only a few bounded steps and
+	// never include labels, URLs or text content in the path sent to the log.
+	const pathOf = ( element: Element | null ): string => {
+		const steps: string[] = [];
+		const token = ( value: string | null ) => value && /^[\w-]+$/.test( value ) ? value.slice( 0, 32 ) : '';
+		for ( let el = element; el && steps.length < 4; el = el.parentElement ) {
+			const tag = el.localName.slice( 0, 32 );
+			const id = token( el.id );
+			const testId = token( el.getAttribute( 'data-testid' ) );
+			const firstClass = token( el.classList.item( 0 ) );
+			const hint = id ? `#${ id }` : testId ? `[data-testid=${ testId }]` : firstClass ? `.${ firstClass }` : '';
+			steps.unshift( tag + hint );
+		}
+		return steps.join( ' > ' );
+	};
+	const walker = document.createTreeWalker( document.body, NodeFilter.SHOW_TEXT );
+	while ( walker.nextNode() ) {
+		const text = walker.currentNode.textContent!.replace( /\s+/g, ' ' ).trim();
+		const parent = walker.currentNode.parentElement;
+		if ( text.length >= 3 && ! /\d/.test( text ) && ! parent?.closest( 'script,style,noscript,template' ) ) {
+			if ( capturePaths && ! texts.has( text ) ) paths.push( pathOf( parent ) );
+			texts.add( text );
+		}
+	}
+	return { texts: [ ...texts ], paths };
+}
+
+/**
+ * A section that mounts once it is scrolled into view (a comment thread) can
+ * still be missing after the sweep on a busy machine. The capture page shows
+ * what the document holds, so scroll through again while some of it is absent.
+ * Text that never comes differs between loads and is not expected again, unless
+ * a script of the page is still in flight: then this load is not the whole
+ * page, and with `refuseStalled` it is refused.
+ *
+ * Returns whether this load is short of most of the text: an application can
+ * answer one load with its own error page, at the right address and with a 200.
+ * That text stays expected until `acceptAbsent` says another load lacked it too.
+ */
+async function loadCapturedText( page: Page, expected: Set< string >, paths: ReadonlyMap< string, string >, refuseStalled: boolean, acceptAbsent: boolean, timing: ViewTiming ): Promise< boolean > {
+	const length = ( texts: Iterable< string > ) => [ ...texts ].reduce( ( total, text ) => total + text.length, 0 );
+	const sampled = new Map< string, MissingTextSample >();
+	const absent = async ( afterSweep?: number ) => {
+		const present = new Set( ( await page.evaluate( documentTexts, false ) ).texts );
+		if ( afterSweep !== undefined ) for ( const [ text, sample ] of sampled ) {
+			if ( sample.appearedAfterSweep === undefined && present.has( text ) ) sample.appearedAfterSweep = afterSweep;
+		}
+		return [ ...expected ].filter( text => ! present.has( text ) );
+	};
+	let missing = await absent();
+	if ( missing.length ) {
+		const waits = timing.capturedTextWaits ??= [];
+		const remaining = MISSING_TEXT_SAMPLES_PER_VIEW - waits.reduce( ( total, wait ) => total + wait.samples.length, 0 );
+		for ( const text of missing.slice( 0, remaining ) ) sampled.set( text, { path: paths.get( text ) ?? '', length: text.length } );
+		const wait: CapturedTextWait = { attempt: timing.retries.length + 1, missingBefore: missing.length, missingAfterSweeps: [], samples: [ ...sampled.values() ] };
+		waits.push( wait );
+		for ( let sweep = 0; sweep < LATE_TEXT_SWEEPS && missing.length; sweep++ ) {
+			await triggerLazyLoad( page, false, { expandContent: false } );
+			timing.ledger.part( 'captured-text-poll' );
+			const deadline = Date.now() + LATE_TEXT_TIMEOUT_MS;
+			while ( ( missing = await absent( sweep + 1 ) ).length && Date.now() < deadline ) await page.waitForTimeout( 200 );
+			wait.missingAfterSweeps.push( missing.length );
+		}
+		// An interrupted wait has no verdict for unseen samples, rather than 'never'.
+		for ( const sample of wait.samples ) sample.appearedAfterSweep ??= 'never';
+	}
+	const stalled = missing.length && refuseStalled ? pendingScripts( page ) : [];
+	if ( stalled.length ) throw new Error( `${ SOURCE_SCRIPT_STALLED }: ${ stalled.join( ', ' ) }` );
+	const mostlyAbsent = length( missing ) * 2 > length( expected );
+	if ( ! mostlyAbsent || acceptAbsent ) for ( const text of missing ) expected.delete( text );
+	return mostlyAbsent;
+}
+
 /** A single capture invocation owns this collector. Resume never invents evidence for skipped sessions. */
 export function createReferenceCollector( directory: string, sourceUrl: string, sourceUrls: string[], options: ReferenceCollectorOptions = {} ) {
 	const captureId = options.handoff?.captureId ?? options.resume?.captureId ?? randomUUID();
@@ -532,6 +626,18 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 	const failedFaces = new WeakMap<ReferenceEntry, FailedFace[]>();
 	/** Cells whose images only waited on requests the source never answered: a fresh connection may get them. */
 	const stalledImages = new WeakSet<ReferenceEntry>();
+	/** Embeds that kept their loading notice in a second load too: that is what the source shows. */
+	const alwaysLoadingEmbeds = new Set<string>();
+	/** Cells already loaded once more for a stalled embed. */
+	const embedRetried = new WeakSet<ReferenceCell>();
+	/** Cells already loaded again because nothing played their entrances. */
+	const entrancesRetried = new WeakSet<ReferenceCell>();
+	/** Platform widgets a second load did not finish either: that is what the source shows. */
+	const alwaysUnfinishedWidgets = new Set<string>();
+	/** Cells already loaded once more for an unfinished platform widget. */
+	const widgetRetried = new WeakSet<ReferenceCell>();
+	/** Cells already loaded once more because most of the captured text was absent. */
+	const textRetried = new WeakSet<ReferenceCell>();
 	const describeFailedFace = ( face: FailedFace ): string =>
 		`source font did not load${ loadsElsewhere( face ) ? ' although this capture loaded it elsewhere' : '' }: ${ face.label }${ face.urls.length ? ` (${ face.urls.join( ', ' ) })` : '' }`;
 	const rejectFonts = ( entry: ReferenceEntry, faces: FailedFace[] ): void => {
@@ -551,6 +657,27 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 				if ( entry[ name ] ) rmSync( join( directory, entry[ name ].path ), { force: true } );
 				delete entry[ name ];
 			}
+		}
+	};
+	/** Runtime faults capture itself met on a route, on any device. */
+	const capturedFaults = new Map<string, Set<string>>();
+	const recordCapturedFaults = ( url: string, errors: readonly string[] ): void => {
+		const faults = capturedFaults.get( url ) ?? new Set<string>();
+		for ( const error of errors ) if ( error.startsWith( 'source runtime error: ' ) ) faults.add( error );
+		capturedFaults.set( url, faults );
+	};
+	for ( const job of jobs ) recordCapturedFaults( job.url, job.errors );
+	// A source can throw on one load and not on the next. A reference view that
+	// failed only on faults capture met on the same route, on another device, is
+	// as complete as the views that inherit them. Devices finish in any order, so
+	// this is settled once all of them have been observed.
+	const admitCapturedFaults = (): void => {
+		for ( const { sourceUrl: url, readiness, observation, document } of entries ) {
+			const faults = capturedFaults.get( url );
+			if ( readiness.ready || ! observation || ! document || ! readiness.reasons.length || ! readiness.reasons.every( reason => faults?.has( reason ) ) ) continue;
+			readiness.diagnostics = [ ...new Set( [ ...readiness.diagnostics ?? [], ...readiness.reasons ] ) ];
+			readiness.reasons = [];
+			readiness.ready = true;
 		}
 	};
 	const store = ( name: string, bytes: string | Buffer ): ReferenceArtifact => {
@@ -578,7 +705,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			for ( const [ key, cell ] of cells ) if ( cell.sourceUrl === url ) cells.delete( key );
 			if ( sampleLimit !== undefined && sampledUrls.delete( url ) ) sampledUrls.add( target );
 		},
-		async observe( page: Page, url: string, device: string, errors: readonly string[] = [], browserProfile?: ReferenceEntry['browserProfile'], profile?: CaptureProfile, expectedBoundary?: ExternalBoundary, budgetMs?: number ): Promise<void> {
+		async observe( page: Page, url: string, device: string, errors: readonly string[] = [], browserProfile?: ReferenceEntry['browserProfile'], profile?: CaptureProfile, expectedBoundary?: ExternalBoundary, budgetMs?: number, accessGate?: AccessGateEvidence ): Promise<void> {
 			// A bounded sample leaves unsampled routes without reference evidence:
 			// no cells, no entries, and no reference page or context is opened.
 			if ( ! options.resume && ! options.handoff && ! reobserving ) clearEntranceStartup( directory, url, device );
@@ -609,7 +736,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 					// Evidence that no longer matches its digest is not worth keeping.
 				}
 			}
-			const job: ReferenceJob = { url, device, errors: [ ...errors ], browserProfile, profile: publicCaptureProfile( recipe ), boundary: expectedBoundary, motion: recordedSourceMotion( page ) };
+			recordCapturedFaults( url, errors );
+			const job: ReferenceJob = { url, device, errors: [ ...errors ], browserProfile, profile: publicCaptureProfile( recipe ), boundary: expectedBoundary, motion: recordedSourceMotion( page ), accessGate };
 			if ( options.defer ) {
 				for ( let index = jobs.length - 1; index >= 0; index-- ) {
 					if ( jobs[ index ].url === url && jobs[ index ].device === device ) jobs.splice( index, 1 );
@@ -678,9 +806,13 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 				// Capture already prepared this document under this profile. Read
 				// what that established before any cell can borrow (and navigate)
 				// the capture page, so each width confirms it instead of redoing it.
+				const { texts, paths } = await withEvaluateTimeout( page.evaluate( documentTexts, true ), 5_000 ).catch( orElse( { texts: [], paths: [] } ) );
+				const capturedText = new Set( texts );
+				const capturedTextPaths = new Map( texts.map( ( text, index ) => [ text, paths[ index ]! ] ) );
 				const preparation = options.readPreparation ? await options.readPreparation( page ).catch( orElse( undefined ) ) : undefined;
 				if ( stopped ) return;
-				const observeCell = async ( cell: ReferenceCell, steps: PhaseLedger, retry = false ): Promise<ReferenceEntry> => {
+				const observeCell = async ( cell: ReferenceCell, timing: ViewTiming, retry = false ): Promise<ReferenceEntry> => {
+					const steps = timing.ledger;
 					steps.enter( 'context' );
 					// Waits that keep their own bound; settleDocument and its siblings report through the page.
 					const timedWait = async <T>( name: string, boundMs: number, wait: Promise<T> ): Promise<T> => {
@@ -728,6 +860,10 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 					let releaseMotion: (() => Promise<void>) | undefined;
 					let releaseSurfaces: (() => Promise<void>) | undefined;
 					let navigationUrl = url;
+					let placingAccessGate = Boolean( accessGate );
+					const checkAccessGate = async () => {
+						if ( ! await withEvaluateTimeout( reassertAccessGatePlaceholder( referencePage! ), 5_000 ).catch( () => false ) ) throw new Error( 'source access-gate placeholder lost' ); // failure-class: operational
+					};
 					try {
 						if ( identity?.screen && ! browser ) throw new Error( 'Preset screen replay requires a source browser context' );
 						if ( browser && supportsSiblingPages && profile ) {
@@ -756,12 +892,12 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 								if ( stopped ) return entry;
 								reportReadiness( referencePage, readiness, options.telemetryRequest );
 							}
-							await referencePage.setViewportSize( { width: viewport, height: 900 } );
+							await setObservationViewport( referencePage, { width: viewport, height: 900 } );
 						}
 						steps.enter( 'navigate' );
 						attributeSourceDocuments( referencePage, retry ? 'retry' : `reference-${ viewport }`, url );
 						referencePage.on( 'response', documentResponse );
-						if ( retry || expectedBoundary ) requireFreshSourceDocument( referencePage.context(), url );
+						if ( retry || expectedBoundary ) requireFreshSourceDocument( referencePage.context(), accessGate?.shell ?? url );
 						if (expectedBoundary) {
 							const navigation = await navigateSlowSourceDocument(referencePage, url, {publicUrlsOnly: options.publicUrlsOnly, routeScope: options.routeScope ?? expectedBoundary.routeScope});
 							if ( stopped ) return entry;
@@ -837,6 +973,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						referencePage.on( 'crash', rendererCrash );
 						await referencePage.addInitScript( observeViewportEntrances );
 						await referencePage.addInitScript( observeMotionHold );
+						await referencePage.addInitScript( observeFramedStills );
 						await referencePage.addInitScript( observeViewportWork );
 						let referencePolicy = options.cleanupPolicy ?? cleanupPolicy();
 						if ( url !== 'about:blank' ) {
@@ -848,21 +985,28 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 								reuseSourceDocument( page, referencePage );
 								await shareResourceReplay( page, referencePage );
 							}
-							const navigation = options.routeScope || options.initializePage ? await navigateSlowSourceDocument( referencePage, url, { publicUrlsOnly: options.publicUrlsOnly, routeScope: options.routeScope } ) : undefined;
+							const shell = accessGate?.shell ? await openAccessGateShell( referencePage, url, { shell: accessGate.shell, publicUrlsOnly: options.publicUrlsOnly } ) : undefined;
+							const navigation = ! shell && ( options.routeScope || options.initializePage ) ? await navigateSlowSourceDocument( referencePage, url, { publicUrlsOnly: options.publicUrlsOnly, routeScope: options.routeScope } ) : undefined;
 							if ( navigation?.slow ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], `${ SOURCE_NAVIGATION_SLOW }: document did not arrive within the ${ navigation.slow.budgetMs }ms navigation budget (${ navigation.slow.error }); delivered on the single slow-source retry with a ${ navigation.slow.retryBudgetMs }ms budget` ];
 							if ( navigation?.boundary || navigation?.redirectedTo ) throw new Error( 'Reference document changed its route ownership or identity' );
 							// Match capture navigation: bounded layout, media and font checks
 							// below own readiness, not the load event of every resource.
-							const releaseDocuments = navigation ? undefined : await routeSourceDocuments( referencePage );
-							const response = navigation ? navigation.response : await referencePage.goto( url, { waitUntil: 'domcontentloaded', timeout: 60_000 } ).finally( releaseDocuments );
+							const releaseDocuments = navigation || shell ? undefined : await routeSourceDocuments( referencePage );
+							const response = shell?.response ?? ( navigation ? navigation.response : await referencePage.goto( url, { waitUntil: 'domcontentloaded', timeout: 60_000 } ).finally( releaseDocuments ) );
 							if ( response && ! response.ok() ) throw new Error( `Reference navigation ${ rejectedNavigationReason( response.status(), response.headers() ) }` );
-							navigationUrl = navigationDocumentUrl( url, response?.url() ?? url, Boolean( response?.request().redirectedFrom() ) );
+							if ( ! shell ) navigationUrl = navigationDocumentUrl( url, response?.url() ?? url, Boolean( response?.request().redirectedFrom() ) );
 							// Same host residue capture removed from this response, so the
 							// frozen screenshot and the captured DOM agree.
 							const served = await Promise.resolve().then( () => response?.text() ).catch( () => undefined );
 							referencePolicy = cleanupPolicyForResponse( referencePolicy, response, served ?? '' );
 						}
 						releaseNavigation = await lockMainFrameNavigation(referencePage, () => { entry.readiness.reasons.push('source route drift'); }, true);
+						if ( accessGate ) {
+							await withEvaluateTimeout( applySourceCleanup( referencePage, referencePolicy ), 5_000 );
+							await placeAccessGatePlaceholder( referencePage, url, accessGate, 5_000 );
+							await checkAccessGate();
+							placingAccessGate = false;
+						}
 						entry.userAgent = await referencePage.evaluate( () => navigator.userAgent );
 						entry.deviceScaleFactor = await referencePage.evaluate( () => window.devicePixelRatio );
 						entry.browserProfile = browserProfile;
@@ -875,21 +1019,40 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						const closeOpenedSurfaces = async () => { for ( const surface of await closeOpenedFixedSurfaces( referencePage! ) ) closedSurfaces.add( surface ); };
 						releaseSurfaces = () => reopenFixedSurfaces( referencePage! ).catch( () => {} );
 						steps.enter( 'stable' );
+						const pinnedPoses = new Set<string>();
+						const capturedStills = recordedSourceMotion( page )?.stills ?? [];
+						const unfinished = new Set<string>();
 						const observation = await observePage( referencePage, url, viewport, 0, null, referencePolicy, async () => {
+							steps.enter( 'late-content' );
+							if ( referencePage !== page && await loadCapturedText( referencePage!, capturedText, capturedTextPaths, ! retry, textRetried.has( cell ), timing ) ) {
+								if ( ! textRetried.has( cell ) ) {
+									textRetried.add( cell );
+									throw new Error( SOURCE_TEXT_ABSENT );
+								}
+								entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], SOURCE_TEXT_ABSENT ];
+							}
 							steps.enter( 'prepare' );
-							await applyCaptureRemovals( referencePage!, { removeSelectors: options.removeSelectors, prepare: options.prepareCapture, ctx: { url, viewport: device, preparation } } );
+							await applyCaptureRemovals( referencePage!, { removeSelectors: options.removeSelectors, prepare: options.prepareCapture, ctx: { url, viewport: device, preparation, unfinished: widget => { unfinished.add( widget ); } } } );
 							// Scrolling and adapter preparation can swap a decoded image's
 							// rendition. Settle that request before measuring the baseline;
 							// the strict check below still rejects failures/timeouts.
 							steps.enter( 'images' );
-							await timedWait( 'swapped-images', SWAPPED_IMAGES_TIMEOUT_MS, waitForImages( referencePage!, SWAPPED_IMAGES_TIMEOUT_MS ) );
+							await timedWait( 'swapped-images', SOURCE_DEADLINES.swappedMs, waitForImages( referencePage!, SOURCE_DEADLINES.swappedMs ) );
 							// Stability bounds its font wait tightly; a face still in
 							// flight for painted text gets longer before it is measured.
 							steps.enter( 'fonts' );
 							await timedWait( 'fonts', FONT_READY_TIMEOUT_MS, fontsFinishLoading( referencePage! ) );
 							steps.enter( 'measure' );
+							if ( await restoreFramedStills( referencePage!, capturedStills ) ) await waitForImages( referencePage!, SOURCE_DEADLINES.swappedMs );
+							// A consent banner can mount after the last dismissal.
+							await dismissOverlays( referencePage!, { kinds: COMPARED_OVERLAY_KINDS } );
 							await closeOpenedSurfaces();
+							await releaseScriptedFocus( referencePage! );
 							if ( options.engagementStats ) await emptyEngagementStats( referencePage!, options.engagementStats );
+							// Scripted motion is measured at the pose capture exported.
+							const { poses, moving = [] } = recordedSourceMotion( page ) ?? {};
+							if ( poses ) for ( const path of await pinCapturedPoses( referencePage!, poses, [ ...moving, ...await readScriptedMotion( referencePage! ) ] ) ) pinnedPoses.add( path );
+							if ( accessGate ) await checkAccessGate();
 						}, true, referencePage === page, {
 							visitCssEntrances: referencePage !== page ? 'source' : undefined,
 							// Mark the initial pose where capture marks it, once the document
@@ -897,6 +1060,33 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							// restores it. A borrowed capture page keeps capture's own mark.
 							onStable: () => { steps.enter( 'clean' ); reportReadinessPart( referencePage!, 'scroll-classes' ); return markInitialScrollClasses( referencePage! ); },
 						} );
+						if ( referencePage !== page && ! widgetRetried.has( cell ) && [ ...unfinished ].some( widget => ! alwaysUnfinishedWidgets.has( widget ) ) ) {
+							widgetRetried.add( cell );
+							throw new Error( `${ SOURCE_WIDGET_UNFINISHED }: ${ [ ...unfinished ].join( ', ' ) }` );
+						}
+						for ( const widget of unfinished ) alwaysUnfinishedWidgets.add( widget );
+						if ( unfinished.size ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...[ ...unfinished ].map( widget => `${ SOURCE_WIDGET_UNFINISHED }: ${ widget }` ) ];
+						// A widget whose load stalled shows its spinner, not the source. Only
+						// another load can tell that from a notice that never goes away.
+						const stalled = await stalledEmbeds( referencePage );
+						if ( ! embedRetried.has( cell ) && stalled.some( embed => ! alwaysLoadingEmbeds.has( embed ) ) ) {
+							embedRetried.add( cell );
+							throw new Error( `${ SOURCE_EMBED_STALLED }: ${ stalled.join( ', ' ) }` );
+						}
+						for ( const embed of stalled ) alwaysLoadingEmbeds.add( embed );
+						if ( stalled.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...stalled.map( embed => `${ SOURCE_EMBED_STALLED }: ${ embed }` ) ];
+						// The script that plays the entrances can fail to start on one load.
+						// The frozen page then lacks every pose the copy replays. When the
+						// capture page never played one either, the source holds them itself.
+						if ( referencePage !== page && ! await playsNoCssEntrance( page ) ) {
+							const unwatched = await unwatchedCssEntrances( referencePage );
+							const held = `${ SOURCE_ENTRANCES_UNWATCHED }: ${ unwatched.slice( 0, 5 ).join( ', ' ) }`;
+							if ( unwatched.length && ! entrancesRetried.has( cell ) ) {
+								entrancesRetried.add( cell );
+								throw new Error( held );
+							}
+							if ( unwatched.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], held ];
+						}
 						steps.enter( 'images' );
 						// What paints now; rotation between here and the frozen moment counts too.
 						const capturedMotion = recordedSourceMotion( page );
@@ -935,7 +1125,12 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						const isUnanswered = ( image: { requests: string[] } ) => image.requests.some( request => unansweredImages.has( request ) );
 						const streaming = ( images: { url: string; requests: string[] }[] ) => images.some( image => image.url ) && images.every( image => ! image.url || isStreaming( image ) );
 						let unsettled = await unsettledImages();
-						while ( unsettled.length && Date.now() < mediaStart + ( streaming( unsettled ) ? MEDIA_STREAM_TIMEOUT_MS : MEDIA_READY_TIMEOUT_MS ) ) {
+						// A lazy image mounted since the last wait has not been requested yet.
+						if ( unsettled.length ) {
+							await timedWait( 'swapped-images', SOURCE_DEADLINES.swappedMs, waitForImages( referencePage, SOURCE_DEADLINES.swappedMs ) );
+							unsettled = await unsettledImages();
+						}
+						while ( unsettled.length && Date.now() < mediaStart + ( streaming( unsettled ) ? SOURCE_DEADLINES.streamMs : SOURCE_DEADLINES.readyMs ) ) {
 							await referencePage.waitForTimeout( 250 );
 							unsettled = await unsettledImages();
 						}
@@ -994,20 +1189,33 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						if ( options.engagementStats ) await emptyEngagementStats( referencePage, options.engagementStats );
 						// Match capture's finite end pose without masking perpetual motion.
 						await referencePage.evaluate( finishDocumentAnimations, false );
-						const stability = await settleDocument( referencePage, 'reference-admission', { quietMs: 500, timeoutMs: 5_000, animations: true } );
+						const admission = { quietMs: 500, timeoutMs: 5_000, animations: true };
+						let stability = await settleDocument( referencePage, 'reference-admission', admission );
+						// A consent banner can also mount after the measurement, while the page settles.
+						if ( ( await dismissOverlays( referencePage, { kinds: COMPARED_OVERLAY_KINDS } ) ).length ) stability = await settleDocument( referencePage, 'reference-admission', admission );
 						if ( stability.reason !== 'quiet' ) entry.readiness.reasons.push( SOURCE_UNSETTLED );
-						if ( stability.excludedMotion?.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...stability.excludedMotion.map( selector => `source perpetual motion excluded: ${ selector }` ) ];
+						for ( const path of await pinCapturedPoses( referencePage, capturedMotion?.poses, stability.excludedMotion ?? [] ) ) pinnedPoses.add( path );
+						// Motion with no pose to share is left out of the rasters instead.
+						const excludedMotion = stability.excludedMotion?.filter( selector => ! pinnedPoses.has( selector ) ) ?? [];
+						if ( pinnedPoses.size || excludedMotion.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [],
+							...[ ...pinnedPoses ].map( selector => `source scripted motion held at its captured pose: ${ selector }` ),
+							...excludedMotion.map( selector => `source perpetual motion excluded: ${ selector }` ) ];
 						// Document and screenshots describe one held moment, the one capture
 						// serialized: an autoplaying carousel shows the captured slide (#2007).
 						steps.enter( 'motion' );
 						const alignedFrom = Date.now();
 						const motion = await alignSourceMotion( referencePage, capturedMotion, paintedEarlier, MOTION_ALIGN_TIMEOUT_MS, MOTION_ALIGN_TIMEOUT_MS, { limitMs: motionLimit() } );
 						releaseMotion = motion.release;
+						await applyPinnedPoses( referencePage );
+						// A player can replace its still after the measurement too.
+						await restoreFramedStills( referencePage, capturedStills );
 						if ( capturedMotion ) steps.wait( 'motion', { reason: motion.held && motion.disagreement.length ? 'deadline' : 'quiet', ms: Date.now() - alignedFrom } );
 						// The held page cannot reopen what closes now.
 						// A surface closed at the measurement can have reopened since, and one
 						// the page closed itself can still be fading, so always let the fade end.
 						await closeOpenedSurfaces();
+						// A script can also have set focus again since the measurement.
+						await releaseScriptedFocus( referencePage );
 						await settleTransitions( referencePage );
 						if ( closedSurfaces.size ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...[ ...closedSurfaces ].map( surface => `source surface opened after load closed as exported: ${ surface }` ) ];
 						// The mark's attributes are capture bookkeeping, not source markup.
@@ -1022,11 +1230,13 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							entry.readiness.reasons.push( SOURCE_STYLESHEETS_UNAPPLIED );
 							entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...unapplied.slice( 0, 10 ).map( href => `source stylesheet pending or failed: ${ href }` ) ];
 						}
+						if ( accessGate ) await checkAccessGate();
 						const html = await referencePage.content();
 						const shell = matchClientErrorShell( html, options.clientErrorShellSelectors );
 						if ( shell ) entry.readiness.reasons.push( `source client error shell: ${ shell }` );
 						if ( isRouteDrift( referencePage.url(), navigationUrl ) && ! entry.readiness.reasons.includes( 'source route drift' ) ) entry.readiness.reasons.push( 'source route drift' );
 						steps.enter( 'screenshot' );
+						if ( accessGate ) await checkAccessGate();
 						const screenshot = await captureViewportScreenshot( referencePage );
 						if ( stopped ) return entry;
 						entry.document = freeze( `${ stem }.html`, html );
@@ -1037,7 +1247,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// not the screenshot compositor's transient canvas.
 						recordEntranceStartup( directory, url, device, viewport, await collectViewportEntranceStartup( referencePage, page ) );
 						steps.enter( 'full-page-screenshot' );
-						const fullPage = await captureFullPageRaster( referencePage, stability.excludedMotion, browserProfile?.isMobile );
+						if ( accessGate ) await checkAccessGate();
+						const fullPage = await captureFullPageRaster( referencePage, excludedMotion, browserProfile?.isMobile );
 						if ( stopped ) return entry;
 						entry.fullPageScreenshot = freeze( `${ stem }-full.png`, fullPage.png );
 						entry.fullPageDeviceLayout = true;
@@ -1045,7 +1256,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						recordRuntimeErrors();
 						entry.readiness.ready = entry.readiness.reasons.length === 0;
 					} catch ( error ) {
-						entry.readiness.reasons.push( String( error ) );
+						entry.readiness.reasons.push( placingAccessGate ? `source access-gate placeholder could not be installed: ${ error }` : String( error ) );
 					} finally {
 						steps.enter( 'close' );
 						// Idempotent: a failed cell still reports its runtime errors.
@@ -1053,6 +1264,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						stopImageRequests?.();
 						try {
 							await releaseSurfaces?.();
+							// A cell that failed early can leave the capture page pinned.
+							if ( referencePage ) await applyPinnedPoses( referencePage ).catch( () => {} );
 							await releaseMotion?.();
 							await releaseNavigation?.();
 						} finally {
@@ -1075,8 +1288,9 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 					let fontRetries = FONT_CELL_RETRIES;
 					let evaluateRetry = true;
 					let motionRetry = true;
+					let scriptRetry = true;
 					for ( let retry = false; ! stopped; retry = true ) {
-						const entry = await observeCell( cell, timing.ledger, retry );
+						const entry = await observeCell( cell, timing, retry );
 						if ( stopped ) return;
 						const { reasons } = entry.readiness;
 						if ( reasons.includes( SOURCE_STYLESHEETS_UNAPPLIED ) && stylesheetRetries > 0 ) {
@@ -1088,6 +1302,17 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						} else if ( evaluateRetry && evaluateTimedOut( entry ) ) {
 							evaluateRetry = false;
 							timing.retries.push( 'evaluate timeout' );
+						} else if ( scriptRetry && reasons.some( reason => reason.startsWith( `Error: ${ SOURCE_SCRIPT_STALLED }` ) ) ) {
+							scriptRetry = false;
+							timing.retries.push( SOURCE_SCRIPT_STALLED );
+						} else if ( reasons.some( reason => reason.startsWith( `Error: ${ SOURCE_EMBED_STALLED }` ) ) ) {
+							timing.retries.push( SOURCE_EMBED_STALLED );
+						} else if ( reasons.some( reason => reason.startsWith( `Error: ${ SOURCE_ENTRANCES_UNWATCHED }` ) ) ) {
+							timing.retries.push( SOURCE_ENTRANCES_UNWATCHED );
+						} else if ( reasons.some( reason => reason.startsWith( `Error: ${ SOURCE_WIDGET_UNFINISHED }` ) ) ) {
+							timing.retries.push( SOURCE_WIDGET_UNFINISHED );
+						} else if ( reasons.includes( `Error: ${ SOURCE_TEXT_ABSENT }` ) ) {
+							timing.retries.push( SOURCE_TEXT_ABSENT );
 						} else if ( motionRetry && reasons.length === 1 && reasons[ 0 ] === SOURCE_MOTION_DISAGREES ) {
 							motionRetry = false;
 							timing.retries.push( SOURCE_MOTION_DISAGREES );
@@ -1143,11 +1368,12 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 				await replayReferenceJobs( retries, ( page, job ) => {
 					const budgetMs = Math.min( LATE_REFERENCE_BUDGET_MS, abandonAt - Date.now() );
 					// An earlier failure outlives a retry the capture has no time for.
-					return budgetMs < 1 ? Promise.resolve() : this.observe( page, job.url, job.device, job.errors, job.browserProfile, job.profile, job.boundary, budgetMs );
+					return budgetMs < 1 ? Promise.resolve() : this.observe( page, job.url, job.device, job.errors, job.browserProfile, job.profile, job.boundary, budgetMs, job.accessGate );
 				} );
 			} finally { reobserving = false; }
 		},
 		checkpoint(): void {
+			admitCapturedFaults();
 			withdrawContradictedFonts();
 			checkpoint();
 		},
@@ -1157,6 +1383,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 			return true;
 		},
 		finalize( receiptPath: string ): string {
+			admitCapturedFaults();
 			withdrawContradictedFonts();
 			if ( options.defer ) {
 				checkpoint( { path: relative( directory, receiptPath ), sha256: digest( readFileSync( receiptPath ) ) } );

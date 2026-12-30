@@ -79,8 +79,8 @@ export interface PlatformDetection {
 export interface Platform {
 	/** Opaque, stable, unique id (e.g. 'wix', 'godaddy-wm', 'acme-builder'). */
 	id: string;
-	/** Adapter-owned document namespaces on a shared origin. Omitted means the whole site; never an asset policy. */
-	routeScope?( sourceUrl: string ): SiteRouteScope;
+	/** Adapter-owned document namespaces on a shared origin. Omitted or undefined means the whole site; never an asset policy. */
+	routeScope?( sourceUrl: string ): SiteRouteScope | undefined;
 	/** Segment-bounded path prefixes on the source origin that are runtime, never site documents. */
 	runtimePaths?: string[];
 	/** Source-origin telemetry to abort before network admission. Strings are pathname prefixes;
@@ -187,11 +187,20 @@ export interface CatalogBrand {
 
 export interface StructuredContentEnumeration {
 	entries: StructuredContentEntry[];
+	/** Capture-local image aliases and download preferences learned from the catalog. */
+	imageAcquisition?: ImageAcquisition;
 	/** Every catalog category the source lists, including those without captured pages. */
 	categories?: CatalogCategory[];
 	/** Every catalog brand a product names with its listing route. */
 	brands?: CatalogBrand[];
 	diagnostics: Array< { code: DiagnosticCode; url: string; reason: string } >;
+}
+
+export interface ImageAcquisition {
+	/** Extends the adapter's image resolver with catalog alias identities. */
+	resolveOriginal: NonNullable< Platform['resolveImageOriginal'] >;
+	/** Try this address first for the resolved original; fall back to the original URL. */
+	preferredUrl: ( original: string ) => string | undefined;
 }
 
 /**

@@ -4,6 +4,7 @@ import {
 	isAbsentDocumentRender,
 	isEmptyDocumentRender,
 	isSignInGateRender,
+	isHtmlFragment,
 	nonHtmlDocumentError,
 } from './absent-document.js';
 
@@ -138,6 +139,23 @@ describe( 'nonHtmlDocumentError', () => {
 		// An empty body proves nothing either way.
 		expect( nonHtmlDocumentError( undefined, '' ) ).toBeUndefined();
 		expect( nonHtmlDocumentError( 'unknown/unknown', '<?xml version="1.0"?><rss/>' ) ).toBe( 'Not an HTML document (no content type)' );
+	} );
+} );
+
+describe( 'isHtmlFragment', () => {
+	it( 'finds a response that is only a piece of a page', () => {
+		for ( const body of [ '\n\n<div class="drawer"><h1>Your basket</h1><a href="/">Go on</a></div>', '<ul><li>One</li></ul><script>ready()</script>', '<header><h2>Results</h2></header>' ] ) {
+			expect( isHtmlFragment( 'text/html; charset=utf-8', body ) ).toBe( true );
+			expect( isHtmlFragment( 'text/html', new TextEncoder().encode( body ) ) ).toBe( true );
+		}
+	} );
+
+	it( 'keeps every page that declares something of a document, however sparse', () => {
+		for ( const body of [ '<!doctype html><p>Hi', '<html><p>Hi</html>', '<title>Hi</title><p>Hi', '<body><p>Hi', '<meta charset="utf-8"><p>Hi', '<link rel="stylesheet" href="a.css"><p>Hi', '<style>p{}</style><p>Hi', '<nav><a href="/">Home</a></nav><p>Hi' ] ) {
+			expect( isHtmlFragment( 'text/html', body ) ).toBe( false );
+		}
+		// No markup, no body or no HTML type proves nothing.
+		for ( const [ type, body ] of [ [ 'text/html', '' ], [ 'text/html', 'plain words' ], [ undefined, '<p>Hi' ] ] as const ) expect( isHtmlFragment( type, body ) ).toBe( false );
 	} );
 } );
 

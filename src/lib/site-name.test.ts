@@ -35,6 +35,17 @@ describe( 'declaredSiteName', () => {
 		expect( declaredSiteName( '<script type="application/ld+json">[{"@type":"Organization","name":"Acme LLC"},{"@type":["WebSite"],"name":"Acme"}]</script>' ) ).toBe( 'Acme' );
 	} );
 
+	it.each( [
+		[ 'acmebakery', 'Acme Bakery', 'Acme Bakery' ],
+		[ 'lepaindemie', 'Le Pain de Mie', 'Le Pain de Mie' ],
+		[ 'grandduc', 'Grand Duc', 'Grand Duc' ],
+		[ 'lepaindor', "Le pain d'Dor", "Le pain d'Dor" ],
+		[ 'acme', 'Acme Bakery', 'acme' ],
+		[ 'AcmeBakery', 'Acme Bakery', 'AcmeBakery' ],
+	] )( 'names a site declared as %s by an organization spelled %s as %s', ( site, organization, name ) => {
+		expect( declaredSiteName( `<script type="application/ld+json">[{"@type":"LocalBusiness","name":"${ organization }"},{"@type":"WebSite","name":"${ site }"}]</script>` ) ).toBe( name );
+	} );
+
 	it( 'ignores empty or non-string organization names', () => {
 		expect( declaredSiteName( '<script type="application/ld+json">[{"@type":"Organization","name":" "},{"@type":"LocalBusiness","name":42}]</script>' ) ).toBeUndefined();
 	} );

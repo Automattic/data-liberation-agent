@@ -5,6 +5,7 @@ import { expect } from 'vitest';
 import { it } from '../../test/browser.js';
 import * as cheerio from 'cheerio';
 import { observeViewportEntrances, stampViewportEntrances, collectViewportEntranceStartup, visitPendingCssEntrances, withViewportEntrances } from './viewport-entrances.js';
+import { capturePageHtml } from './screenshot/page-serialization.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { observePage } from './fidelity/check.js';
 import { checkMotion } from './fidelity/rendered-contract-checks.js';
@@ -44,7 +45,8 @@ it( 'retains each device document’s observed CSS entrance startup contexts thr
 			const collector = createReferenceCollector( directory, url, [ url ] );
 			await collector.observe( source, url, key, [], { isMobile: key === 'tablet', hasTouch: key === 'tablet' }, { id: key, width: 1440, height: 900, ...( key === 'tablet' ? { device: 'iPad (gen 7)' } : {} ), context: { userAgent: key === 'tablet' ? 'NeutralTablet' : 'NeutralDesktop' }, referenceWidths: [ 390, 768, 1440 ] } );
 			await source.evaluate( () => scrollTo( 0, 1100 ) );
-			await source.waitForTimeout( 1200 );
+			// A slow machine can take longer than any fixed wait to finish the entrance.
+			await source.waitForFunction( () => document.getElementById( 'entrance' )!.dataset.state === 'complete' );
 			await source.evaluate( () => scrollTo( 0, 0 ) );
 			await stampViewportEntrances( source );
 			mkdirSync( join( directory, `html-${ key }` ) );
@@ -73,8 +75,7 @@ it( 'retains each device document’s observed CSS entrance startup contexts thr
 				await copy.waitForTimeout( 100 );
 				expect( await copy.locator( '[data-blocks-engine-capture-viewport-entrance-loss]' ).evaluateAll( elements => elements.map( element => element.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) ) ), `${ key } at ${ width }` ).toEqual( [] );
 				await copy.evaluate( () => scrollTo( 0, 1100 ) );
-				await copy.waitForTimeout( 1000 );
-				expect( await pose( copy ), `${ key } at ${ width }` ).toMatchObject( { state: 'complete', opacity: '1', effects: [] } );
+				await expect.poll( () => pose( copy ), { message: `${ key } at ${ width }`, timeout: 10_000 } ).toMatchObject( { state: 'complete', opacity: '1', effects: [] } );
 			}
 			await copy.close();
 		}
@@ -260,6 +261,20 @@ p{height:80px;margin:1500px 0}p:not([data-enter=done]){animation:glide 50ms line
 	expect( await page.locator( '#lost6' ).getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) ).toBe( 'authored paused CSS animation binding changed' );
 }, 15_000 );
 
+it( 'sees every entrance of a slowly rendering copy start', async ({ newPage }) => {
+	const timing = { delay: 0, direction: 'normal', duration: 50, easing: 'linear', endDelay: 0, fill: 'backwards', iterationStart: 0, iterations: 1 };
+	const evidence = JSON.stringify( { attributes: { 'data-enter': { before: null, after: 'done' } }, threshold: [ 0.15 ], rootMargin: '0px', repeat: false, cssAnimations: [ { name: 'glide', timing, frames: [ { offset: 0, easing: 'linear', composite: 'auto', transform: 'translate(5px)', computedOffset: 0 }, { offset: 1, easing: 'linear', composite: 'auto', transform: 'translate(0px)', computedOffset: 1 } ] } ] } );
+	const entrances = Array.from( { length: 8 }, ( _, index ) => `<p id="e${ index }" data-blocks-engine-capture-viewport-entrance='${ evidence }'>Entrance</p>` ).join( '' );
+	const page = await newPage( { viewport: { width: 1000, height: 700 } } );
+	await page.addInitScript( observeViewportEntrances );
+	await page.goto( `data:text/html,${ encodeURIComponent( withViewportEntrances( `<!doctype html><html><head><style>@keyframes glide{from{transform:translate(5px)}to{transform:translate(0px)}}
+p{height:80px;margin:1500px 0}p:not([data-enter=done]){animation:glide 50ms linear backwards paused}</style></head><body>${ entrances }</body></html>` ) ) }` );
+	// Every frame costs 350ms, so a 500ms visit covers one or two.
+	await page.evaluate( () => { const slow = () => { const until = performance.now() + 350; while ( performance.now() < until ); requestAnimationFrame( slow ); }; requestAnimationFrame( slow ); } );
+	await visitPendingCssEntrances( page, true );
+	expect( await page.locator( 'p' ).evaluateAll( nodes => nodes.map( node => node.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) ).filter( Boolean ) ) ).toEqual( [] );
+}, 40_000 );
+
 it( 'replays entrances once a stylesheet switched on by script has applied', async ({ newPage }) => {
 	const timing = { delay: 0, direction: 'normal', duration: 50, easing: 'linear', endDelay: 0, fill: 'backwards', iterationStart: 0, iterations: 1 };
 	const evidence = JSON.stringify( { attributes: { 'data-enter': { before: null, after: 'done' } }, threshold: [ 0.15 ], rootMargin: '0px', repeat: false, cssAnimations: [ { name: 'glide', timing, frames: [ { offset: 0, easing: 'linear', composite: 'auto', transform: 'translate(5px)', computedOffset: 0 }, { offset: 1, easing: 'linear', composite: 'auto', transform: 'translate(0px)', computedOffset: 1 } ] } ] } );
@@ -334,6 +349,52 @@ it( 'exports an entrance beyond the side of the page as shown, and still reports
 		expect( await page.locator( '#entrance' ).evaluate( element => [ getComputedStyle( element ).opacity, element.getAnimations().length ] ) ).toEqual( [ '1', 0 ] );
 	} finally { if ( ! process.env.DLA_KEEP_DEVICE_EVIDENCE ) rmSync( directory, { recursive: true, force: true } ); }
 }, 30_000 );
+
+it( 'leaves no entrance marks on content whose menu was closed before the entrance ended', async ( { newPage } ) => {
+	const page = await newPage( { viewport: { width: 390, height: 844 } } );
+	await page.addInitScript( observeViewportEntrances );
+	await page.goto( 'about:blank' );
+	await page.setContent( `<style>
+		#menu{display:none;position:fixed;inset:0} #menu.open{display:block}
+		@keyframes appear{from{opacity:0}to{opacity:1}}
+		#panel:not([data-motion-enter="done"]){animation:appear 1200ms linear backwards paused}
+	</style><p>Page</p><div id="menu"><div id="panel" data-panel="main">Menu panel</div></div><script>
+		const panel = document.querySelector( '#panel' );
+		new IntersectionObserver( entries => entries.forEach( entry => {
+			if ( ! entry.isIntersecting ) return;
+			const effect = panel.getAnimations()[ 0 ];
+			const done = () => { panel.dataset.motionEnter = 'done'; };
+			effect.play(); effect.finished.then( done, done ); window.played = true;
+		} ), { threshold: .15 } ).observe( panel );
+	</script>` );
+	// The observer the page attached while the menu was closed saw no entrance; a
+	// menu script attaches one again whenever it opens.
+	await page.evaluate( () => {
+		document.querySelector( '#menu' )!.classList.add( 'open' );
+		const panel = document.querySelector<HTMLElement>( '#panel' )!;
+		new IntersectionObserver( () => {} , { threshold: .15 } ).observe( panel );
+	} );
+	await page.waitForFunction( () => ( window as typeof window & { played?: boolean } ).played );
+	await page.evaluate( () => document.querySelector( '#menu' )!.classList.remove( 'open' ) );
+	await page.waitForFunction( () => document.querySelector<HTMLElement>( '#panel' )!.dataset.motionEnter === 'done' );
+	const live = '<div id="panel" data-panel="main" data-motion-enter="done">Menu panel</div>';
+	const saved = async () => cheerio.load( await capturePageHtml( page ) )( '#panel' );
+	const closed = await saved();
+	expect( closed.attr( 'data-motion-enter' ) ).toBeUndefined();
+	expect( closed.attr( 'data-blocks-engine-capture-viewport-entrance-loss' ) ).toBeUndefined();
+	// The source plays the entrance once. A reopened menu shows its panel by the
+	// mark, so saving the closed page must not take it off the live one.
+	expect( await page.locator( '#panel' ).evaluate( element => {
+		const copy = element.cloneNode( true ) as Element;
+		copy.removeAttribute( 'data-blocks-engine-node-id' );
+		return copy.outerHTML;
+	} ) ).toBe( live );
+	await page.evaluate( () => document.querySelector( '#menu' )!.classList.add( 'open' ) );
+	expect( await page.locator( '#panel' ).evaluate( element => getComputedStyle( element ).opacity ) ).toBe( '1' );
+	const open = await saved();
+	expect( open.attr( 'data-motion-enter' ) ).toBe( 'done' );
+	expect( open.attr( 'data-blocks-engine-capture-viewport-entrance-loss' ) ).toBeUndefined();
+} );
 
 it( 'exports an entrance the source cancelled before it started as its visible resting pose', async ({ newPage }) => {
 	mkdirSync( '.tmp-test', { recursive: true } );

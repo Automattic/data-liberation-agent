@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import * as cheerio from 'cheerio';
 import { chromium } from 'playwright';
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
@@ -271,3 +272,61 @@ it.skipIf( skipBrowser )( 'adds no ancestor evidence to a modal that leaves its 
 		expect( state?.dialog ).not.toHaveProperty( 'ancestorState' );
 	}
 }, 30_000 );
+
+it.skipIf( skipBrowser )( 'opens a menu that the page mounts in a shared slot beside its content where the source showed it', async ({ newPage }) => {
+
+	const page = await newPage( { viewport: { width: 1000, height: 800 } } );
+	await page.setContent( `<!doctype html><style>body{margin:0}#app{position:relative;margin:50px}#slot{position:relative}
+	article{position:relative;height:150px;overflow:hidden}article button{position:absolute;right:20px;top:20px}
+	.menu{position:absolute;width:200px;height:60px;background:#eee}</style>
+	<div id="app"><div id="slot"></div><article><button id="a" aria-haspopup="menu" aria-expanded="false" aria-label="More A">A</button></article><article><button id="b" aria-haspopup="menu" aria-expanded="false" aria-label="More B">B</button></article></div><script>
+	const slot=document.getElementById('slot');for(const button of document.querySelectorAll('button'))button.onclick=()=>{
+	const open=button.getAttribute('aria-expanded')==='true';slot.replaceChildren();button.setAttribute('aria-expanded',String(!open));if(open)return;
+	const at=button.getBoundingClientRect(),from=slot.getBoundingClientRect();
+	slot.innerHTML='<div class="menu" role="menu" style="top:'+(at.bottom-from.top)+'px;right:20px"><button role="menuitem">Share '+button.id+'</button></div>';};</script>` );
+	const opened = async ( id: string ) => {
+		await page.locator( `#${ id }` ).click();
+		const box = await page.getByRole( 'menuitem', { name: `Share ${ id }` } ).locator( '..' ).boundingBox();
+		await page.locator( `#${ id }` ).click();
+		return box;
+	};
+	const source = [ await opened( 'a' ), await opened( 'b' ) ];
+	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
+	await page.setContent( wireCapturedDialogs( ( await page.content() ).replace( /<script>[\s\S]*?<\/script>/g, '' ), report.states ) );
+	expect( [ await opened( 'a' ), await opened( 'b' ) ] ).toEqual( source );
+}, 30_000 );
+
+// The menu button swaps its glyph, not a class. `label` is what it shows open.
+const glyphMenu = ( label: string, close = '☰' ) => `<!doctype html><style>
+body{margin:0}.links{display:none}.links.shown{display:grid;position:absolute;top:60px;left:0;right:0;padding:20px}
+</style><header style="position:relative;height:60px"><button id="toggle" aria-label="Menu" aria-expanded="false" aria-controls="links">☰</button>
+<nav id="links" class="links"><a href="#work">Work</a></nav></header><main>Body</main><script>
+const button=document.getElementById('toggle'),panel=document.getElementById('links');
+function set(open){panel.classList.toggle('shown',open);button.setAttribute('aria-expanded',String(open));button.textContent=open?${ JSON.stringify( label ) }:${ JSON.stringify( close ) };}
+button.onclick=()=>set(button.getAttribute('aria-expanded')!=='true');addEventListener('keydown',event=>{if(event.key==='Escape')set(false);});</script>`;
+
+it.skipIf( skipBrowser )( 'records the label a menu button shows while its panel is open', async ({ newPage }) => {
+	const LABEL = 'data-blocks-engine-capture-dialog-trigger-label';
+	const capture = async ( html: string ) => {
+		const page = await newPage( { viewport: { width: 390, height: 844 } } );
+		await page.setContent( html );
+		const baseline = ( await page.content() ).replace( /<script>[\s\S]*?<\/script>/g, '' );
+		const evidence = ( await captureTriggeredDialogs( page, 'https://fixture.test/' ) ).states.find( state => state.trigger.selector === '#toggle' );
+		expect( evidence?.dialog?.ancestorState?.status ).toBe( 'verified' );
+		const load = cheerio.load( wireCapturedDialogs( baseline, [ evidence! ] ) );
+		return { state: evidence!.dialog!.ancestorState!, trigger: load( '#toggle' ) };
+	};
+	const swapped = await capture( glyphMenu( '×' ) );
+	expect( swapped.state.triggerLabel ).toEqual( { closed: '☰', opened: '×' } );
+	expect( JSON.parse( swapped.trigger.attr( LABEL )! ) ).toEqual( { closed: '☰', opened: '×' } );
+	expect( swapped.trigger.text() ).toBe( '☰' );
+
+	const constant = await capture( glyphMenu( '☰' ) );
+	expect( constant.state ).not.toHaveProperty( 'triggerLabel' );
+	expect( constant.trigger.attr( LABEL ) ).toBeUndefined();
+
+	// Closing left another label, so the pair is not a state of this menu.
+	const unrestored = await capture( glyphMenu( '×', 'Menu' ) );
+	expect( unrestored.state ).not.toHaveProperty( 'triggerLabel' );
+	expect( unrestored.trigger.attr( LABEL ) ).toBeUndefined();
+}, 60_000 );

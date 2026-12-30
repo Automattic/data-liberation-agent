@@ -725,6 +725,36 @@ describe( 'responsive readiness contract', () => {
 		} finally { await page.close(); }
 	}, 30_000 );
 
+	it( 'does not resweep while an image its sweep started is still downloading', async ({ newPage, serve }) => {
+		// The header names the size at once, so the browser reports the image's
+		// source, but the image stays incomplete until the rest arrives.
+		const bmp = Buffer.alloc( 54 + 40 * 40 * 3 );
+		bmp.write( 'BM' );
+		for ( const [ offset, value ] of [ [ 2, bmp.length ], [ 10, 54 ], [ 14, 40 ], [ 18, 40 ], [ 22, 40 ] ] ) bmp.writeUInt32LE( value, offset );
+		bmp.writeUInt16LE( 1, 26 );
+		bmp.writeUInt16LE( 24, 28 );
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url !== '/late.bmp' ) return response.writeHead( 200, { 'content-type': 'text/html' } ).end( `<style>body{margin:0}img{display:block}</style>
+				<div id="box" style="width:50vw;height:40px">Neutral text</div><div style="height:4960px"></div>
+				<script>
+				window.positions = [];
+				const scroll = window.scrollTo.bind(window);
+				window.scrollTo = options => { if (options.top > 0) positions.push(options.top); scroll(options); };
+				</script>
+				<img id="late" loading="lazy" width="40" height="40" src="/late.bmp">` );
+			response.writeHead( 200, { 'content-type': 'image/bmp', 'content-length': bmp.length } );
+			response.write( bmp.subarray( 0, 2000 ) );
+			setTimeout( () => response.end( bmp.subarray( 2000 ) ), 1000 );
+		} );
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		try {
+			await page.goto( origin );
+			await learnAndApplyFluidGeometry( page, { widths: [ 390, 768, 1440 ], settleMs: 1200 } );
+			expect( await page.locator( '#late' ).evaluate( image => ( image as HTMLImageElement ).complete ) ).toBe( true );
+			expect( await page.evaluate( () => ( window as unknown as { positions: number[] } ).positions ) ).toEqual( [ 900, 1800, 2700, 3600, 4500 ] );
+		} finally { await page.close(); }
+	}, 30_000 );
+
 	it( 'does not resweep for a perpetual rotator that toggles already-loaded images within the swept extent', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
 		try {

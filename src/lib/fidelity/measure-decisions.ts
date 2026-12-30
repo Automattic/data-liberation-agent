@@ -7,9 +7,10 @@
 // Visible text reconciles innerText with painted control labels, inserts missing
 // input labels as separate text runs, and ignores zero-width format characters.
 //
+import type { AnimationFact } from '../viewport-entrances.js';
 import { srcsetReferences } from '../srcset.js';
 import { materializableInlineImage } from '../portable-assets.js';
-import { normalizeImageKey, type HashTarget, type RenderedImage, type RenderedSubject, type RenderedTextStyle } from './score.js';
+import { normalizeImageKey, type HashTarget, type RenderedImage, type RenderedSubject, type RenderedTextStyle, type SocialIcon } from './score.js';
 
 export interface Box { x: number; y: number; width: number; height: number }
 
@@ -25,6 +26,8 @@ export interface ImageFact extends ImageBox {
 	decoded: boolean;
 	/** Raw srcset/data-srcset values of the image and its <picture> sources. */
 	srcsets: string[];
+	/** Authored href of the enclosing link. */
+	link?: string;
 	/** How the file is fitted to its content box; the box above is the part of it left by clipping frames. */
 	picture?: PictureFact;
 	/** visibility:hidden, or clipped out of the horizontal viewport. */
@@ -37,11 +40,15 @@ export interface PictureFact { width: number; height: number; content: Box; obje
 /** One outermost inline `<svg>`: drawn artwork a copy may save as an image file. */
 export interface VectorFact extends ImageBox {
 	hidden: boolean;
+	/** Authored href when this is the icon of a WordPress Social Icons link. */
+	socialLink?: string;
 }
 
 /** One element whose computed background-image is not `none`. */
 export interface BackgroundFact extends ImageBox {
 	backgroundImage: string;
+	/** No url() layer could be loaded, so the box shows no picture. */
+	failed?: boolean;
 	hidden: boolean;
 }
 
@@ -74,8 +81,8 @@ export interface TextNodeFact {
 	caseless?: boolean;
 }
 
-/** One named finite animation at one moment. */
-export interface AnimationFact { key: number; name: string; time: string; state: string; clock: boolean }
+/** One painted control, in document coordinates. `navigates` is a link to another place. */
+export interface MenuButtonFact extends ImageBox { name: string; navigates: boolean }
 
 export interface LinkFact { href: string; rendered: boolean; tab?: boolean }
 export interface AnchorFact { id: string; name: string | null }
@@ -85,12 +92,17 @@ export interface PageFacts {
 	images: ImageFact[];
 	backgrounds: BackgroundFact[];
 	vectors: VectorFact[];
+	menuButtons: MenuButtonFact[];
 	typography: TypographyFact[];
 	fontFaceRules: FontFaceRuleFact[];
 	fontFaces: FontFaceFact[];
 	textNodes: TextNodeFact[];
+	/** Text drawn with CSS `content`, which innerText leaves out. */
+	drawnText: string;
 	bodyText: string;
 	title: string;
+	/** Finite CSS animation names played or still present at measurement. */
+	animations: string[];
 	animationsBefore: AnimationFact[];
 	/** Null when the scroll probe was skipped. */
 	animationsAfter: AnimationFact[] | null;
@@ -110,8 +122,8 @@ export interface PageFacts {
 export interface SubjectFact { grays: number[]; window: Box }
 export interface ImageHashRequest { src: string; regions: Box[] }
 
-/** Fetched bytes of one image: their digest, an 8x8 grayscale downscale, and one of each requested region. */
-export type ImageHashFact = { assetHash: string | null; grays: number[] | null; regionGrays?: number[][]; subject?: SubjectFact } | null;
+/** Fetched bytes of one image: their digest, an 8x8 grayscale downscale, and one of each requested region. `unread` when time ran out. */
+export type ImageHashFact = { assetHash: string | null; grays: number[] | null; regionGrays?: number[][]; subject?: SubjectFact; unread?: true } | null;
 
 export interface EntranceAnimationFact { css: boolean; documentTimeline: boolean; state: string; currentTime: number | null; infinite: boolean }
 export interface EntranceTargetFact { id: string; loss: string; animations: EntranceAnimationFact[] }
@@ -133,6 +145,7 @@ export interface MeasuredImage extends ImageBox {
 	decoded: boolean;
 	inViewport: boolean;
 	srcsets: string[];
+	link?: string;
 	/** The part of the file this image paints, as fractions of its size. */
 	region?: Box;
 	contentHash: string | null;
@@ -142,6 +155,8 @@ export interface MeasuredImage extends ImageBox {
 	/** How the whole file is drawn, to place its subject on the page. */
 	picture?: PictureFact;
 	subject?: RenderedSubject;
+	/** Reading the file timed out. */
+	unread?: true;
 }
 
 export interface PageDecisions {
@@ -182,22 +197,48 @@ export const MAX_FRAGMENT_CLICKS = 8;
  * fold images stay for whole-page geometry; cards parked outside the
  * horizontal viewport in lazy rails arrive as hidden.
  */
-export function measuredImages( images: ImageFact[], innerHeight: number ): PageDecisions[ 'images' ] {
+export function measuredImages( images: ImageFact[], innerHeight: number, location?: string ): PageDecisions[ 'images' ] {
 	return images
 		.filter( ( { hidden, width, height } ) => ! hidden && width > MIN_IMAGE_SIDE && height > MIN_IMAGE_SIDE )
-		.map( ( { src, role, decoded, srcsets, picture, ...box } ) => {
+		.map( ( { src, role, decoded, srcsets, picture, link: href, ...box } ) => {
 			const region = picture && paintedRegion( box, picture );
+			const link = linkDestination( href, location );
 			return {
 				key: src,
 				role,
 				decoded,
 				inViewport: box.y + box.height > 0 && box.y < innerHeight,
 				srcsets,
+				...( link && { link } ),
 				...( region && { region } ),
 				...( region && isWholeFile( region ) && { picture } ),
 				...roundedImageBox( box ),
 			};
 		} );
+}
+
+/**
+ * Where a link leads, comparable between two hosts of one page: absolute, except
+ * that the page's own origin is dropped, and without a trailing slash. Undefined
+ * when the href names no destination.
+ */
+export function linkDestination( href: string | undefined, location: string | undefined ): string | undefined {
+	if ( ! href?.trim() || href.trim() === '#' || ! location || ! URL.canParse( href, location ) ) return undefined;
+	const target = new URL( href, location );
+	const path = `${ target.pathname.replace( /\/+$/, '' ) }${ target.search }${ target.hash }`;
+	if ( target.host && target.origin === new URL( location ).origin ) return path || '/';
+	return `${ target.protocol }${ target.host && `//${ target.host }` }${ path }`;
+}
+
+/**
+ * Visible WordPress Social Icons. The image floor does not apply: an icon may
+ * be drawn slightly smaller than the image it replaced.
+ */
+export function socialIcons( vectors: VectorFact[], location: string ): SocialIcon[] {
+	return vectors.flatMap( ( { hidden, socialLink, ...box } ) => {
+		const link = linkDestination( socialLink, location );
+		return link && ! hidden && box.width > 0 && box.height > 0 ? [ { ...roundedImageBox( box ), link } ] : [];
+	} );
 }
 
 /** One computed object-position component as the picture's offset in `space` spare pixels. */
@@ -314,7 +355,7 @@ export function identifiedImages( images: PageDecisions[ 'images' ], sources: st
 		const grays = image.region && fact?.regionGrays?.[ paintedRegions( images, image.key ).findIndex( other => JSON.stringify( other ) === region ) ];
 		const paintedHash = grays && Math.max( ...grays ) - Math.min( ...grays ) >= MIN_PAINTED_CONTRAST ? perceptualHash( grays ) : null;
 		const subject = renderedSubject( image, fact?.subject );
-		return { ...image, ...imageIdentity( fact ), ...( paintedHash && { paintedHash } ), ...( subject && { subject } ) };
+		return { ...image, ...imageIdentity( fact ), ...( paintedHash && { paintedHash } ), ...( subject && { subject } ), ...( fact?.unread && { unread: true as const } ) };
 	} );
 }
 
@@ -324,11 +365,11 @@ function roundedImageBox( { x, y, width, height, transparent }: ImageBox ): Imag
 
 /**
  * Layout boxes of elements with a CSS url() background. Gradients alone are
- * decoration, not image candidates.
+ * decoration, not image candidates, and a file that cannot be loaded paints none.
  */
 export function paintedBackgrounds( backgrounds: BackgroundFact[] ): ImageBox[] {
 	return backgrounds
-		.filter( fact => fact.width > MIN_IMAGE_SIDE && fact.height > MIN_IMAGE_SIDE && ! fact.hidden && /url\(\s*["']?[^\s"')]/i.test( fact.backgroundImage ) )
+		.filter( fact => fact.width > MIN_IMAGE_SIDE && fact.height > MIN_IMAGE_SIDE && ! fact.hidden && ! fact.failed && /url\(\s*["']?[^\s"')]/i.test( fact.backgroundImage ) )
 		.map( roundedImageBox );
 }
 
@@ -522,20 +563,32 @@ export function unresolvedFragments( hashTargets: HashTarget[] ): string[] {
 	return hashTargets.filter( target => ! target.resolved ).map( target => target.fragment );
 }
 
-export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWidestImage: number | null } {
-	const images = measuredImages( facts.images, facts.innerHeight );
+/** A control that says it opens the site menu, and nothing else: not a submenu, a close button or a page called Menu. */
+const MENU_BUTTON_NAME = /^(?:(?:open|toggle|show|the|site|main|primary|mobile|navigation|nav|hamburger)\s+)*(?:menu|navigation|nav|hamburger)(?:\s+(?:button|toggle|icon))?$/i;
+
+export function menuButtons( controls: MenuButtonFact[] ): ImageBox[] {
+	return controls
+		.filter( control => ! control.navigates && MENU_BUTTON_NAME.test( control.name.replace( /\s+/g, ' ' ).trim() ) )
+		.map( ( { x, y, width, height } ) => ( { x: Math.round( x ), y: Math.round( y ), width: Math.round( width ), height: Math.round( height ) } ) );
+}
+
+export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWidestImage: number | null; socialIcons: SocialIcon[]; menuButtons: ImageBox[]; drawnTextChars: number } {
+	const images = measuredImages( facts.images, facts.innerHeight, facts.location );
 	const backgrounds = paintedBackgrounds( facts.backgrounds );
 	const vectors = paintedVectors( facts.vectors );
 	const painted = ( box: ImageBox ) => ! box.transparent;
 	return {
 		title: facts.title,
 		textChars: visibleTextChars( facts.bodyText, facts.textNodes ),
+		drawnTextChars: visibleTextChars( facts.drawnText, [] ),
 		widestImage: widestImage( images.filter( painted ), backgrounds.filter( painted ), vectors.filter( painted ) ),
 		layoutWidestImage: widestImage( images, backgrounds, vectors ),
+		socialIcons: socialIcons( facts.vectors, facts.location ),
+		menuButtons: menuButtons( facts.menuButtons ),
 		images,
 		backgrounds,
 		typography: typographyStyles( facts.typography, facts.fontFaceRules, facts.fontFaces ),
-		animations: facts.animationsBefore.map( animation => animation.name ).sort(),
+		animations: [ ...facts.animations ].sort(),
 		responsiveAnimations: responsiveAnimations( facts.animationsBefore, facts.animationsAfter ),
 		...linkTargets( facts.location, facts.links, facts.anchors ),
 		tabPanels: facts.tabPanels,

@@ -1,9 +1,11 @@
 import type { FidelityCheckResult } from './checks.js';
-import { imageGeometry, matchRenderedImages, ambiguousRenderedImages, subjectDrawnElsewhere, IMAGE_SIZE_TOLERANCE_PX } from './score.js';
+import { imageGeometry, matchImagesAndIcons, ambiguousRenderedImages, subjectDrawnElsewhere, IMAGE_SIZE_TOLERANCE_PX } from './score.js';
 import type { LayoutObservation, RenderedImage, RenderedTextStyle } from './score.js';
 
 export { IMAGE_SIZE_TOLERANCE_PX } from './score.js';
 export const IMAGE_POSITION_TOLERANCE_PX = 8;
+/** Builders give the same icon click areas of different sizes, so their middles may differ more than an image's. */
+export const MENU_BUTTON_POSITION_TOLERANCE_PX = 24;
 export const TYPOGRAPHY_METRIC_TOLERANCE_PX = 1;
 export const TYPOGRAPHY_COVERAGE_FLOOR = 0.8;
 export const MOTION_COVERAGE_FLOOR = 0.8;
@@ -15,8 +17,8 @@ export function checkImageGeometry(
 	const leftImages = imageGeometry( source, candidate ).images;
 	const rightImages = imageGeometry( candidate, source ).images;
 	if ( ambiguousRenderedImages( leftImages, rightImages ).length ) return { failures: [ 'image correspondence unproven: repeated media has no unique match' ] };
-	const pairs = matchRenderedImages( leftImages, rightImages );
-	const moved = pairs.filter( ( pair ) => {
+	const { pairs, iconPairs } = matchImagesAndIcons( { ...source, images: leftImages }, { ...candidate, images: rightImages } );
+	const moved = [ ...pairs, ...iconPairs ].filter( ( pair ) => {
 		const { source: left, candidate: right } = pair;
 		return (
 			Math.abs( left.x - right.x ) > IMAGE_POSITION_TOLERANCE_PX ||
@@ -47,14 +49,34 @@ export function checkImageGeometry(
 }
 
 /**
+ * A visitor at this width needs the menu button, and its few thin bars are too
+ * small for the pixel comparison to notice.
+ */
+export function checkMenuButton( source: LayoutObservation, candidate: LayoutObservation ): FidelityCheckResult {
+	if ( ! candidate.menuButtons ) return {};
+	const middle = ( box: { x: number; y: number; width: number; height: number } ) => [ box.x + box.width / 2, box.y + box.height / 2 ] as const;
+	const at = ( box: { x: number; y: number } ) => `(${ box.x },${ box.y })`;
+	const unused = [ ...candidate.menuButtons ];
+	const failures: string[] = [];
+	for ( const button of source.menuButtons ?? [] ) {
+		const [ x, y ] = middle( button );
+		const offset = ( box: typeof button ) => Math.max( Math.abs( middle( box )[ 0 ] - x ), Math.abs( middle( box )[ 1 ] - y ) );
+		const nearest = unused.sort( ( left, right ) => offset( left ) - offset( right ) ).shift();
+		if ( ! nearest ) failures.push( `menu button missing: source shows one at ${ at( button ) }` );
+		else if ( offset( nearest ) > MENU_BUTTON_POSITION_TOLERANCE_PX ) failures.push( `menu button moved: source at ${ at( button ) }, copy at ${ at( nearest ) }` );
+	}
+	return { failures };
+}
+
+/**
  * Layout drift that content checks cannot see: a page that renders shorter,
  * text runs that moved, and CSS background boxes the copy paints at another
  * size. A source background is matched by box against any painted image box
  * in the copy, background or `<img>`, because a copy may render it either way.
  *
- * Capture serializes every copy in standards mode and records a quirks-mode
- * source for the transform to honor, so a quirks source and a standards copy
- * lay out flow by different rules; their geometry is noted, not compared.
+ * WordPress renders every page in standards mode, so a quirks source and its
+ * imported copy lay out flow by different rules; their geometry is noted, not
+ * compared.
  */
 export function checkLayoutGeometry(
 	source: LayoutObservation,
@@ -225,9 +247,11 @@ function matchedAnimationCount( source: string[], candidate: string[] ): number 
 	return matched;
 }
 
+type MotionObservation = Pick< LayoutObservation, 'animations' | 'responsiveAnimations' | 'entranceTransitions' | 'entranceLosses' >;
+
 export function checkMotion(
-	source: LayoutObservation,
-	candidate: LayoutObservation
+	source: MotionObservation,
+	candidate: MotionObservation
 ): FidelityCheckResult {
 	const sourceAnimations = source.animations ?? [];
 	if ( candidate.entranceLosses?.length ) return { failures: candidate.entranceLosses.map( loss => `viewport animation lifecycle unproven: ${ loss }` ) };
@@ -250,7 +274,7 @@ export function checkMotion(
 			coverage < MOTION_COVERAGE_FLOOR
 				? `animation coverage ${ matched } of ${ sourceAnimations.length } (${ Math.round(
 					coverage * 100
-				) }%) is below ${ Math.round( MOTION_COVERAGE_FLOOR * 100 ) }%; copy registered ${ candidateAnimations.length } finite CSS animation(s)`
+				) }%) is below ${ Math.round( MOTION_COVERAGE_FLOOR * 100 ) }%; copy played or held ${ candidateAnimations.length } finite CSS animation(s)`
 				: responsiveCoverage < MOTION_COVERAGE_FLOOR ? `responsive animation coverage ${ responsiveMatched } of ${ sourceResponsive.length } (${ Math.round(
 					responsiveCoverage * 100
 				) }%) is below ${ Math.round( MOTION_COVERAGE_FLOOR * 100 ) }% after controlled scroll`

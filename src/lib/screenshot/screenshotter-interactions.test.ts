@@ -36,6 +36,7 @@ vi.mock( './interaction-capture.js', async ( importOriginal ) => ( {
 vi.mock( './collection-capture.js', () => ( { captureCollections: vi.fn().mockResolvedValue( [] ) } ) );
 
 // Typed search drives real inputs; this file is about dialog evidence.
+vi.mock( './scroll-state-capture.js', () => ( { captureScrollStates: vi.fn().mockResolvedValue( undefined ) } ) );
 vi.mock( './typed-search-capture.js', () => ( { captureTypedSearchStates: vi.fn().mockResolvedValue( [] ) } ) );
 
 const LOCAL_TMP = join( process.cwd(), '.tmp-test' );
@@ -217,7 +218,7 @@ describe( 'captureScreenshots interactions', () => {
 				} );
 				expect( result.failed ).toBe( 0 );
 				expect( captureDialogs ).toHaveBeenCalledTimes( expectedCalls );
-				expect( captureDialogs ).toHaveBeenCalledWith( mobilePage, 'https://example.com/tianna', { states: expect.any( Array ) } );
+				expect( captureDialogs ).toHaveBeenCalledWith( mobilePage, 'https://example.com/tianna', { states: expect.any( Array ), popupTriggers: [], onRoutesIncomplete: expect.any( Function ) } );
 				expect( triggerClicks ).toBe( 1 );
 				expect( mobilePage.screenshot.mock.invocationCallOrder.at( -1 ) ).toBeLessThan(
 					captureDialogs.mock.invocationCallOrder.at( -1 )!
@@ -371,8 +372,8 @@ describe( 'captureScreenshots interactions', () => {
 			} );
 			expect( result.failed ).toBe( 0 );
 			expect( captureDialogs ).toHaveBeenCalledTimes( 2 );
-			expect( captureDialogs ).toHaveBeenCalledWith( desktopPage, 'https://example.com/third-document', { states: expect.any( Array ) } );
-			expect( captureDialogs ).toHaveBeenCalledWith( mobilePage, 'https://example.com/third-document', { states: expect.any( Array ) } );
+			expect( captureDialogs ).toHaveBeenCalledWith( desktopPage, 'https://example.com/third-document', { states: expect.any( Array ), popupTriggers: [], onRoutesIncomplete: expect.any( Function ) } );
+			expect( captureDialogs ).toHaveBeenCalledWith( mobilePage, 'https://example.com/third-document', { states: expect.any( Array ), popupTriggers: [], onRoutesIncomplete: expect.any( Function ) } );
 			const manifest = JSON.parse(
 				readFileSync( join( outputDir, 'screenshots', 'manifest.json' ), 'utf8' )
 			) as { entries: Record<string, { interactions?: unknown; profiles: Record<string, { interactions?: unknown; html?: string }> }> };

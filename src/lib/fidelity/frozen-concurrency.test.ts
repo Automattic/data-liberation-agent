@@ -224,7 +224,8 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			const other = await run();
 			version.mockRestore();
 			chmodSync( sourceObservations, 0o755 );
-			expect( other.rendered ).toEqual( both );
+			// The missing image fails both cells, so each is checked twice; nothing was stored for the second.
+			expect( [ ...new Set( other.rendered ) ] ).toEqual( both );
 			expect( semantics( other.report ) ).toEqual( semantics( first.report ) );
 			// Root ignores the mode, so its write succeeds.
 			if ( process.getuid?.() !== 0 ) expect( files( sourceObservations ) ).toEqual( entries );
@@ -284,6 +285,49 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( await failures( slider( [ ...colors.slice( 1 ), colors[ 0 ] ], { script: autoplay } ) ) ).toEqual( region );
 			expect( await failures( slider( colors, { width: 384, script: autoplay } ) ) ).toEqual( region );
 			expect( await failures( slider( colors, { script: `document.querySelector(".view").scrollTo({ left: 480, behavior: "instant" }); ${ autoplay.replace( 'at = 0', 'at = 1' ) }` } ) ) ).toEqual( region );
+		} finally { rmSync( directory, { recursive: true, force: true } ); }
+	} );
+
+	// About 15 seconds: one frozen cell compared with two copies of a scrolled menu.
+	it( 'compares a sideways menu where the source page was seen to open it', { timeout: 120_000 }, async ( { serve, newPage } ) => {
+		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
+		const directory = mkdtempSync( join( parent, 'frozen-menu-' ) );
+		const menu = ( script = '' ) => `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;font:20px Arial}nav{display:flex;overflow-x:auto;scrollbar-width:none}nav a{flex:0 0 260px}</style>
+			<nav>${ [ 'Home', 'Rooms', 'Garden', 'Prices', 'Travel', 'Contact' ].map( text => `<a href="/">${ text }</a>` ).join( '' ) }</nav><h1>Contact the hotel</h1><script>${ script }</script>`;
+		const open = 'document.querySelector("nav").scrollLeft = 900;';
+		const { origin } = await serve( ( _req, res ) => { res.setHeader( 'content-type', 'text/html' ); res.end( menu( open ) ); } );
+		let copy = '';
+		let badLoads = 0;
+		const { origin: candidateUrl } = await serve( ( req, res ) => { res.setHeader( 'content-type', 'text/html' ); res.end( req.url === '/' && badLoads-- > 0 ? menu() : copy ); } );
+		try {
+			const url = `${ origin }/`;
+			const collector = createReferenceCollector( directory, url, [ url ] );
+			for ( const device of [ 'mobile', 'desktop' ] ) {
+				const mobile = device === 'mobile';
+				const page = await newPage( { isMobile: mobile, hasTouch: mobile } );
+				await collector.observe( page, url, device, [], { isMobile: mobile, hasTouch: mobile } );
+				await page.context().close();
+			}
+			// The captured site holds no scripts, so its menu rests at the origin.
+			mkdirSync( join( directory, 'website' ), { recursive: true } );
+			writeFileSync( join( directory, 'website/index.html' ), menu() );
+			const receipt = join( directory, 'capture-receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { source: { url }, websiteRoot: 'website', routes: [ { url, path: 'website/index.html' } ] } ) );
+			collector.finalize( receipt );
+			const compare = async ( html: string ) => {
+				copy = html;
+				const report = await checkFidelity( { directory, stage: 'materialization', candidateUrl, widths: [ 390 ], settleMs: 500 } );
+				expect( report.pending ).toEqual( [] );
+				return report.scores;
+			};
+			const failures = async ( html: string ) => ( await compare( html ) ).flatMap( score => score.failures );
+			expect( await failures( menu( open ) ) ).toEqual( [] );
+			expect( await failures( menu() ) ).toEqual( expect.arrayContaining( [ expect.stringContaining( 'text position differs' ) ] ) );
+			// One bad load is not a difference, but the report says it happened.
+			badLoads = 1;
+			const scores = await compare( menu( open ) );
+			expect( scores.flatMap( score => score.failures ) ).toEqual( [] );
+			expect( scores.flatMap( score => score.notes ).filter( note => note.startsWith( 'failed once' ) ) ).toEqual( [ expect.stringContaining( 'text position differs' ) ] );
 		} finally { rmSync( directory, { recursive: true, force: true } ); }
 	} );
 } );

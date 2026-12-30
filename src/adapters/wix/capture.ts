@@ -5,18 +5,20 @@ import { ensurePageHelpers } from '../../lib/browser-kit/page-helpers.js';
 // path: recognising a platform's CDN is exactly what an adapter is for.
 //
 import type { LiberationHooks } from '../page-actions.js';
+import { mountWixComments, wixBlogStatsLoaded } from './comments-mount.js';
 import { rewriteWixDerivedMedia } from './derived-media.js';
 import { resolveEventFormRedirect } from './event-forms.js';
 import { providerCreditRules } from '../../lib/source-cleanup.js';
 import type { Locator, Page } from 'playwright';
+import type { DroppedDialogRules } from '../../lib/screenshot/interaction-capture.js';
 import { canonicalizeWixCapturedHtml } from './instance-ids.js';
 import { wixDocumentSelection, wixAdditionalProfiles } from './document-selection.js';
 import { preserveWixCollections } from './collections.js';
 import { markMemberLoginControls, MEMBER_LOGIN_ATTRIBUTE, MEMBER_LOGIN_CLASS_PREFIX } from '../../lib/member-login.js';
 import { emptyEngagementStats } from '../../lib/engagement-stats.js';
 import { portWixRuntimeEmbeds, WIX_AI_ASSISTANT_LAYER, WIX_CHAT_LAUNCHER_LAYER } from './embeds.js';
-import { portWixVideoPlayers, portWixBackgroundVideos } from './video.js';
-import { frameWixFillRenditions, normalizeWixImageGeometry, normalizeWixImageSources, ORIGINAL_SRC_ATTRIBUTE, restoreWixBlurredImageSources } from './image-geometry.js';
+import { portWixVideoPlayers, portWixBackgroundVideos, portWixPlayableVideos } from './video.js';
+import { frameWixFillRenditions, loadWixPlaceholderImages, normalizeWixImageGeometry, normalizeWixImageSources, ORIGINAL_SRC_ATTRIBUTE, restoreWixBlurredImageSources, revealWixLoadedImages } from './image-geometry.js';
 import { normalizeWixGalleryStrips } from './gallery-strip-geometry.js';
 import { staticWixRepeaters } from './repeater-grid.js';
 import { annotateWixInteractionEvidence } from './interaction-evidence.js';
@@ -43,20 +45,21 @@ export const WIX_MEMBER_LOGIN = {
 	controls: '.wixui-login-social-bar [data-testid="handle-button"]',
 };
 
+/** The path a free `<user>.wixsite.com/<site>` serves its whole site under; undefined on a connected domain. */
+export function wixFreeSitePath( url: string ): string | undefined {
+	if ( ! URL.canParse( url ) ) return undefined;
+	const { hostname, pathname } = new URL( url );
+	const site = pathname.split( '/' ).filter( Boolean )[ 0 ];
+	return site && /(?:^|\.)wixsite\.com$/i.test( hostname ) ? `/${ site }` : undefined;
+}
+
 /**
  * Where the Wix members area lives for a captured route. A connected domain
  * serves it at `/account/`; a free `<user>.wixsite.com/<site>/` serves the
  * whole site under its first path segment, members area included.
  */
 export function wixMemberPaths( url: string ): string[] {
-	try {
-		const parsed = new URL( url );
-		const site = parsed.pathname.split( '/' ).filter( Boolean )[ 0 ];
-		if ( /(?:^|\.)wixsite\.com$/i.test( parsed.hostname ) && site ) return [ `/${ site }/account/` ];
-	} catch {
-		/* fall through to the connected-domain layout */
-	}
-	return [ '/account/' ];
+	return [ `${ wixFreeSitePath( url ) ?? '' }/account/` ];
 }
 
 /** Wix media ids look like `8e80e7_a1b2…`, stable across crops of one asset. */
@@ -615,12 +618,19 @@ export function snapshotInteractionAttributes(): void {
 		values.style = element.getAttribute( 'style' );
 		store.set( element, values );
 	}
-	( window as unknown as { __dlaInteractionAttributes?: typeof store } ).__dlaInteractionAttributes = store;
+	const state = window as unknown as { __dlaInteractionAttributes?: typeof store; __dlaInteractionStyles?: Map< Element, string > };
+	state.__dlaInteractionAttributes = store;
+	state.__dlaInteractionStyles = new Map( [ ...document.querySelectorAll( 'style' ) ].map( ( style ) => [ style, style.textContent ?? '' ] ) );
 }
 
 /**
  * Put back the interaction state attributes the capture's own clicks changed,
- * and drop the ones they added, so the page is captured at rest.
+ * and drop the ones they added, so the page is captured at rest. A rule the
+ * page wrote meanwhile for its dialogs alone (the opened menu's height) is
+ * dropped as well. Runtimes write it once, so it is handed to the interaction
+ * capture, which records it with the opened panel, as it does on a route whose
+ * menu stayed closed. Any other new rule stays: a
+ * component or dialog that loaded late brings its own.
  */
 export function restoreInteractionAttributes(): void {
 	const store = ( window as unknown as { __dlaInteractionAttributes?: Map< Element, Record< string, string | null > > } ).__dlaInteractionAttributes;
@@ -636,7 +646,32 @@ export function restoreInteractionAttributes(): void {
 			else element.setAttribute( name, value );
 		}
 	}
-	delete ( window as unknown as { __dlaInteractionAttributes?: unknown } ).__dlaInteractionAttributes;
+	const state = window as unknown as { __dlaInteractionAttributes?: unknown; __dlaInteractionStyles?: Map< Element, string > };
+	const dialogOnly = ( rule: CSSRule ) => {
+		if ( ! ( rule instanceof CSSStyleRule ) ) return false;
+		const matched = [ ...document.querySelectorAll( rule.selectorText ) ];
+		return matched.length > 0 && matched.every( ( element ) => store.has( element.closest( '[role="dialog"]' ) as Element ) );
+	};
+	const dropped: DroppedDialogRules[] = [];
+	for ( const style of document.querySelectorAll( 'style' ) ) {
+		const before = state.__dlaInteractionStyles?.get( style );
+		const text = style.textContent ?? '';
+		if ( text === before || text.trim() === '' || ! style.sheet ) continue;
+		const parsed = new CSSStyleSheet();
+		parsed.replaceSync( before ?? '' );
+		const known = new Set( [ ...parsed.cssRules ].map( ( rule ) => rule.cssText ) );
+		const rules = [ ...style.sheet.cssRules ];
+		const kept = rules.filter( ( rule ) => known.has( rule.cssText ) || ! dialogOnly( rule ) );
+		if ( kept.length === rules.length ) continue;
+		// The runtime may keep its style element, so it stays in the page, emptied.
+		style.textContent = before !== undefined && kept.length === known.size && kept.every( ( rule ) => known.has( rule.cssText ) )
+			? before
+			: kept.map( ( rule ) => rule.cssText ).join( '\n' );
+		dropped.push( { style, resting: style.textContent, opened: text, rules: rules.filter( ( rule ) => ! kept.includes( rule ) ).map( ( rule ) => rule.cssText ) } );
+	}
+	if ( dropped.length ) ( window as unknown as { __dlaDroppedDialogRules?: DroppedDialogRules[] } ).__dlaDroppedDialogRules = dropped;
+	delete state.__dlaInteractionAttributes;
+	delete state.__dlaInteractionStyles;
 }
 
 /** Close a menu opened for anchor observation, so the capture records the closed page. */
@@ -886,6 +921,7 @@ export function installWixGallerySlideshow( { compId, markup, stylesheet }: { co
 }
 
 export const capture: LiberationHooks = {
+	isEmbeddedDocument: url => /^https?:$/.test( url.protocol ) && url.hostname.endsWith( '.filesusr.com' ) && url.pathname.startsWith( '/html/' ),
 	initScript: async ( page ) => {
 		await page.addInitScript( () => {
 			document.addEventListener( 'DOMContentLoaded', () => {
@@ -912,7 +948,7 @@ export const capture: LiberationHooks = {
   canonicalizeHtml: ( html, document ) => {
 		const cleaned = withRestoredTabindex( withoutWixLikeCounts( withoutWixMenuA11yIndication( html ) ) );
 		// Background crops become the original's whole frame (see image-geometry.ts).
-		const restored = frameWixFillRenditions( restoreWixBlurredImageSources( preserveWixCollections( cleaned ) ) );
+		const restored = frameWixFillRenditions( revealWixLoadedImages( restoreWixBlurredImageSources( preserveWixCollections( cleaned ) ) ) );
 		return annotateWixInteractionEvidence( canonicalizeWixCapturedHtml( restored, document ) );
 	},
   cleanupRules: [
@@ -922,6 +958,12 @@ export const capture: LiberationHooks = {
     { id: 'wix-free-banner', category: 'source-attribution', selector: '#WIX_ADS',
       reclaimVariables: ['--wix-ads-height', '--wix-ads-top-height', '--sticky-offset'] },
     ...providerCreditRules('wix', ['wix.com'], 'Wix'),
+    // Wix's own invitation to open the site in its mobile app: a fixed bar over
+    // the header on phones, or a drawer inside a full-screen click catcher. The
+    // script inserts it after load and hides the bar again 18 seconds later, so
+    // whether a view shows it depends on when the view is recorded.
+    { id: 'wix-app-banner', category: 'advertisement',
+      selector: '#drawerBackdrop:has(> [data-hook="wix-app-banner"]), [data-hook="wix-app-banner"]' },
     // Wix Members login. It only works against Wix's own member accounts, so a
     // copy can only ship it as a dead form. On a members-only page the runtime
     // replaces the whole site container with it behind a blocking layer: that
@@ -997,6 +1039,14 @@ export const capture: LiberationHooks = {
 			window.scrollTo( originalScroll.x, originalScroll.y );
 			root.style.scrollBehavior = scrollBehavior;
 		}, originalScroll );
+		const images = await loadWixPlaceholderImages( page );
+		const comments = await mountWixComments( page );
+		if ( comments === 'pending' ) {
+			process.stderr.write( `[wix] ${ ctx.url } (${ ctx.viewport }): comments widget not mounted within the wait\n` );
+			ctx.unfinished?.( 'Wix Blog comments' );
+		}
+		if ( ! await wixBlogStatsLoaded( page ) ) ctx.unfinished?.( 'Wix Blog reactions' );
+		if ( images || comments !== 'none' ) await restoreScroll();
 		for ( const [ index, fragment ] of fragments.entries() ) {
 			// Opening a runtime menu may have replaced every previously marked link.
 			await page.evaluate( collectWixAnchorFragments, WIX_CAPTURE_CHROME_SELECTOR );
@@ -1162,13 +1212,24 @@ export const capture: LiberationHooks = {
 					return 'no-movement' as const;
 				}
 
+				// A section in pinned chrome is wherever the page is scrolled to, so it
+				// would match every landing exactly. A sticky section of the page itself
+				// can still be one.
+				const isPinned = ( element: HTMLElement ) => {
+					const inHeader = element.closest( 'header,[role="banner"]' ) !== null;
+					for ( let node: Element | null = element; node; node = node.parentElement ) {
+						const position = getComputedStyle( node ).position;
+						if ( position === 'fixed' || ( inHeader && position === 'sticky' ) ) return true;
+					}
+					return false;
+				};
 				const targetTop = scrollY;
 				const candidates = [
 					...document.querySelectorAll< HTMLElement >(
 						'section,article,main,footer,[role="region"],[role="contentinfo"],[data-testid="section-container"]'
 					),
 				]
-					.filter( ( element ) => element.getClientRects().length > 0 )
+					.filter( ( element ) => element.getClientRects().length > 0 && ! isPinned( element ) )
 					.map( ( element ) => ( {
 						element,
 						top: element.getBoundingClientRect().top + scrollY,
@@ -1356,6 +1417,9 @@ export const capture: LiberationHooks = {
 		// `<video>`'s rendition is re-pointed at one a portable website can
 		// carry (see video.ts).
 		await portWixBackgroundVideos( page ).catch( () => 0 );
+		// The Playable player publishes no rendition list; a file too large to
+		// export steps down to a quality that is not (see video.ts).
+		await portWixPlayableVideos( page ).catch( () => 0 );
 		// Revealing a slideshow scrolls, so the chrome is settled after it.
 		await settleScrollReactiveChrome( page );
 		// Horizontal gallery strips re-lay out too late for the sweep to learn

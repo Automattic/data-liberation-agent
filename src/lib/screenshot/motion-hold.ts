@@ -71,7 +71,19 @@ export interface SourceMotion {
 	latent?: string[];
 	/** Viewport width the capture document was read at. */
 	width?: number;
+	/** Inline poses of the serialized document. */
+	poses?: ScriptedPoses;
+	/** Selector paths of the elements a script was moving every frame when it was serialized. */
+	moving?: string[];
+	/** Addresses of the images in the serialized document. */
+	stills?: string[];
 }
+
+/** What capture reads from the held document it serializes. */
+export type SerializedMotion = PaintReading & Required<Pick<SourceMotion, 'poses' | 'moving' | 'stills'>>;
+
+/** Inline `transform` and `opacity` by selector path. */
+export type ScriptedPoses = Record<string, { transform: string; opacity: string }>;
 
 /** One reading of a page: what paints, what is present but hidden, at which width. */
 export interface PaintReading {
@@ -367,7 +379,7 @@ export function observeMotionHold(): void {
 			const movers = list instanceof HTMLElement && OFFSET.test( list.style.transform ) ? [ list ]
 				: slides.every( slide => OFFSET.test( slide.style.transform ) && slide.style.transform === slides[ 0 ].style.transform ) ? slides : [];
 			if ( ! movers.length ) continue;
-			const saved = movers.map( mover => ( { transform: mover.style.transform, transition: mover.style.getPropertyValue( 'transition' ), priority: mover.style.getPropertyPriority( 'transition' ) } ) );
+			const saved = movers.map( mover => ( { transform: mover.style.transform, inline: mover.getAttribute( 'style' )! } ) );
 			// Without transitions, a slide still moving is measured where it is going.
 			for ( const mover of movers ) mover.style.setProperty( 'transition', 'none', 'important' );
 			const place = slides[ at ].getBoundingClientRect().left;
@@ -378,8 +390,9 @@ export function observeMotionHold(): void {
 			// Lay out at the final offset before transitions return, so nothing animates.
 			list.getBoundingClientRect();
 			movers.forEach( ( mover, index ) => {
-				mover.style.removeProperty( 'transition' );
-				if ( saved[ index ].transition ) mover.style.setProperty( 'transition', saved[ index ].transition, saved[ index ].priority );
+				const { transform } = mover.style;
+				mover.setAttribute( 'style', saved[ index ].inline );
+				mover.style.transform = transform;
 			} );
 			if ( ! rests ) continue;
 			rotateState( slides, at );
@@ -609,6 +622,80 @@ function swaps( captured: SourceMotion, observed: PaintReading ): string[] {
 	const shown = observed.painted.filter( token => wasLatent.has( token ) );
 	const hidden = observed.latent.filter( token => wasPainted.has( token ) );
 	return shown.length && hidden.length ? [ ...shown, ...hidden ].sort() : [];
+}
+
+const MAX_POSES = 500;
+const PINNED_POSE_ATTRIBUTE = 'data-lib-pinned-pose';
+const PINNED_POSE_SHEET = 'data-liberation.pinned-pose';
+
+/** The inline pose of every element that has one. */
+export async function readScriptedPoses( page: Page | Frame ): Promise<ScriptedPoses> {
+	await ensurePageHelpers( page );
+	return await page.evaluate( max => Object.fromEntries( [ ...document.querySelectorAll<HTMLElement>( '[style*="transform"],[style*="opacity"]' ) ]
+		.filter( element => element.style?.transform || element.style?.opacity ).slice( 0, max )
+		.map( element => [ window.__dlaPage.selectorPath( element, { tag: 'localName', index: 'child', detachedIndex: 1 } ), { transform: element.style.transform, opacity: element.style.opacity } ] ) ), MAX_POSES ).catch( orElse( {} ) ) ?? {};
+}
+
+/** Elements whose inline pose a script is changing right now. */
+export async function readScriptedMotion( page: Page | Frame ): Promise<string[]> {
+	const before = await readScriptedPoses( page );
+	if ( ! Object.keys( before ).length ) return [];
+	await page.waitForTimeout( 100 );
+	// A busy machine paints less often than that: compare across real frames.
+	await page.evaluate( () => new Promise<void>( resolve => {
+		setTimeout( resolve, 1_000 );
+		requestAnimationFrame( () => requestAnimationFrame( () => resolve() ) );
+	} ) ).catch( orElse( undefined ) );
+	return Object.entries( await readScriptedPoses( page ) )
+		.filter( ( [ path, pose ] ) => before[ path ] && ( before[ path ].transform !== pose.transform || before[ path ].opacity !== pose.opacity ) )
+		.map( ( [ path ] ) => path );
+}
+
+/**
+ * Paint `moving` elements at their captured pose, whatever the source keeps
+ * writing to them. A pendulum or marquee is at another point of its path on
+ * every load, and waiting cannot bring back a swing that decays. Returns the
+ * paths that were pinned: an element without a captured pose is left alone.
+ */
+export async function pinCapturedPoses( page: Page, poses: ScriptedPoses | undefined, moving: Iterable<string> ): Promise<string[]> {
+	const wanted = [ ...new Set( moving ) ].flatMap( path => poses?.[ path ] ? [ { path, ...poses[ path ] } ] : [] );
+	if ( ! wanted.length ) return [];
+	return await page.evaluate( ( { wanted, attribute, key } ) => {
+		const scope = window as unknown as Record<symbol, CSSStyleSheet | undefined>;
+		const sheet = scope[ Symbol.for( key ) ] ??= new CSSStyleSheet();
+		if ( ! document.adoptedStyleSheets.includes( sheet ) ) document.adoptedStyleSheets = [ ...document.adoptedStyleSheets, sheet ];
+		return wanted.flatMap( ( { path, transform, opacity } ) => {
+			const element = document.querySelector<HTMLElement>( path );
+			if ( ! element ) return [];
+			if ( ! element.hasAttribute( attribute ) ) {
+				const id = String( sheet.cssRules.length );
+				const rule = sheet.cssRules[ sheet.insertRule( `[${ attribute }="${ id }"]{transition:none!important}`, sheet.cssRules.length ) ] as CSSStyleRule;
+				if ( transform ) rule.style.setProperty( 'transform', transform, 'important' );
+				if ( opacity ) rule.style.setProperty( 'opacity', opacity, 'important' );
+				element.setAttribute( attribute, id );
+			}
+			return [ path ];
+		} );
+	}, { wanted, attribute: PINNED_POSE_ATTRIBUTE, key: PINNED_POSE_SHEET } );
+}
+
+/** On a held page, make the pinned poses the elements' own inline styles and drop the pins. */
+export async function applyPinnedPoses( page: Page ): Promise<void> {
+	await page.evaluate( ( { attribute, key } ) => {
+		const scope = window as unknown as Record<symbol, CSSStyleSheet | undefined>;
+		const sheet = scope[ Symbol.for( key ) ];
+		if ( ! sheet ) return;
+		for ( const element of document.querySelectorAll<HTMLElement>( `[${ attribute }]` ) ) {
+			const { style } = sheet.cssRules[ Number( element.getAttribute( attribute ) ) ] as CSSStyleRule;
+			if ( style.transform ) element.style.transform = style.transform;
+			if ( style.opacity ) element.style.opacity = style.opacity;
+			// Rest at the new inline pose before a source transition can animate to it.
+			getComputedStyle( element ).transform;
+			element.removeAttribute( attribute );
+		}
+		document.adoptedStyleSheets = document.adoptedStyleSheets.filter( adopted => adopted !== sheet );
+		delete scope[ Symbol.for( key ) ];
+	}, { attribute: PINNED_POSE_ATTRIBUTE, key: PINNED_POSE_SHEET } );
 }
 
 /** Rotating tokens whose painted state differs between capture and the observed page. */

@@ -116,7 +116,7 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		const context = await newContext( { ...iphone, viewport: { width: 390, height: 300 } } );
 		const page = await context.newPage();
 		await page.setContent( `<meta name="viewport" content="width=device-width, initial-scale=1">
-			<style>body{margin:0} header{background:navy} nav,aside{height:60px} main{height:900px;background:lime}</style>
+			<style>body{margin:0} header{background:navy;color:transparent} nav,aside{height:60px} span{display:inline-block;width:60px;height:20px;background:white} main{height:900px;background:lime}</style>
 			<header><aside>MORE…</aside><nav><span>HOME</span> <span>ABOUT</span></nav></header><main></main>
 			<script>
 				const nav = document.querySelector('nav'), menu = document.querySelector('aside');
@@ -126,10 +126,11 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 					nav.hidden = true;
 				}));
 			</script>` );
+		// The tabs are boxes: text is smoothed differently in the two rasters.
 		const viewport = PNG.sync.read( await captureViewportScreenshot( page ) );
 		// Arm after the initial compositor frame so navigation's resize events do not collapse the fixture.
 		await page.evaluate( () => document.dispatchEvent( new Event( 'arm-overflow' ) ) );
-		const full = PNG.sync.read( await captureFullPageScreenshot( page ) );
+		const full = PNG.sync.read( await captureFullPageScreenshot( page, [], true ) );
 		expect( full.height ).toBe( 1020 );
 		expect( full.data.subarray( 0, viewport.data.length ).equals( viewport.data ) ).toBe( true );
 		expect( await page.locator( 'nav span' ).count() ).toBe( 2 );
@@ -162,6 +163,23 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			duration: getComputedStyle( document.querySelector( 'header' )! ).transitionDuration, sheets: document.adoptedStyleSheets.length } ) ) )
 			.toEqual( { height: 60, duration: '10s', sheets: 0 } );
 	}, 30_000 );
+	it( 'keeps an ended entrance animation at its end while the full-page frame crosses a width query', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		await page.setContent( `<style>body{margin:0}main{height:4000px}@keyframes in{0%,72%{opacity:0}}
+			header,div::before{display:block;content:"";height:60px;background:rgb(200,40,90);animation:in .2s}@media (max-width:991px){header,div{display:none}}</style><header></header><div></div><main></main>` );
+		await page.waitForTimeout( 500 );
+		const raster = PNG.sync.read( await captureFullPageScreenshot( page ) );
+		for ( const y of [ 30, 90 ] ) expect( [ ...raster.data.subarray( y * 1440 * 4, y * 1440 * 4 + 3 ) ] ).toEqual( [ 200, 40, 90 ] );
+		expect( await page.evaluate( () => [ getComputedStyle( document.querySelector( 'header' )! ).animationDelay, document.querySelector( 'header' )!.attributes.length ] ) ).toEqual( [ '0s', 0 ] );
+	}, 30_000 );
+	it( 'keeps the declared desktop screen in the full-page frame and after it', async ({ newContext }) => {
+		const page = await ( await newContext( { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 } ) ).newPage();
+		await page.setContent( '<style>body{margin:0;height:3000px;background:rgb(20,90,40)}@media(max-device-height:768px){body{background:rgb(200,40,90)}}</style>' );
+		const raster = PNG.sync.read( await captureFullPageScreenshot( page ) );
+		expect( [ raster.width, raster.height, ...raster.data.subarray( 0, 3 ) ] ).toEqual( [ 1440, 3000, 20, 90, 40 ] );
+		expect( await page.evaluate( () => [ innerWidth, innerHeight, screen.width, screen.height, devicePixelRatio ] ) ).toEqual( [ 1440, 900, 1440, 900, 2 ] );
+	}, 30_000 );
+
 	it( 'paints every image synchronously in the full-page frame and restores authored decoding', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 400, height: 300 } } );
 		const pixel = new PNG( { width: 4, height: 4 } );
@@ -352,6 +370,29 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( await page.content() ).toBe( markup );
 			await context.close();
 		}
+	}, 30_000 );
+	it( 'paints a composited section from its final layout, however the page reached it', async ({ newContext }) => {
+		const lines = [ 10.1, 40.35, 70.6, 100.86, 130.99 ].map( top => `<p style="top:${ top }px">Neutral line</p>` ).join( '' );
+		const frames = async ( loadedAt: number, settledAt: number, firstLine = 10.1 ) => {
+			const context = await newContext( { viewport: { width: 768, height: 900 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 } );
+			const page = await context.newPage();
+			await page.setContent( `<!doctype html><meta name="viewport" content="width=320"><style>body{margin:0;font:16px/22px Arial}header{height:${ loadedAt }px}
+				section{position:relative;height:1500px;transform:translateZ(0)}p{margin:0;position:absolute;left:20px}</style><header></header><section>${ lines }</section>` );
+			await captureViewportScreenshot( page );
+			await page.evaluate( ( { height, top } ) => {
+				document.querySelector( 'header' )!.style.height = `${ height }px`;
+				document.querySelector( 'p' )!.style.top = `${ top }px`;
+			}, { height: settledAt, top: firstLine } );
+			const evidence = { viewport: await captureViewportScreenshot( page ), full: ( await captureFullPageRaster( page, [], true, 3 ) ).png };
+			expect( await page.evaluate( () => [ document.adoptedStyleSheets.length, getComputedStyle( document.querySelector( 'p' )! ).paintOrder ] ) ).toEqual( [ 0, 'normal' ] );
+			return evidence;
+		};
+		const direct = await frames( 50.56, 50.56 );
+		const moved = await frames( 50.9, 50.56 );
+		expect( { viewport: moved.viewport.equals( direct.viewport ), full: moved.full.equals( direct.full ) } ).toEqual( { viewport: true, full: true } );
+		// One line really placed a pixel lower is still a different frame.
+		const lower = await frames( 50.9, 50.56, 11.1 );
+		expect( { viewport: lower.viewport.equals( direct.viewport ), full: lower.full.equals( direct.full ) } ).toEqual( { viewport: false, full: false } );
 	}, 30_000 );
 	it( 'captures desktop CSS dimensions with the fractional capture DPR', async ({ newPage }) => {
 

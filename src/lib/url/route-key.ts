@@ -46,6 +46,15 @@ export function sameDocumentPath( address: string, intended: string ): boolean {
 	}
 }
 
+/**
+ * Resource identity: `URL` escapes raw characters but keeps the hex case of
+ * authored escapes. Nothing is decoded, so `%2B` and `+`, or a literal `%` and
+ * `%25`, stay different files. Unlike `normalizedUrl`, no route alias applies.
+ */
+export function urlSpellingKey( url: string ): string {
+	return new URL( url ).href.replace( /%[\da-f]{2}/gi, escape => escape.toUpperCase() );
+}
+
 /** Discovery identity: path encoding, slash and query parameter order variants share a route; origin and document queries do not. */
 export function normalizedUrl( url: string ): string {
 	const parsed = new URL( documentRequestUrl( url ) );

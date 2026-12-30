@@ -6,25 +6,17 @@ import { createServer as httpsServer, type Server } from 'node:https';
 import { TLSSocket } from 'node:tls';
 import { chromium, type Browser } from 'playwright';
 import { fetchSourceRoute, getSourceResponse } from './source-traffic.js';
-import { closingConnection } from './api-request-connection.js';
 
 const skipBrowser = Boolean(process.env.SKIP_BROWSER_TESTS) || !existsSync(chromium.executablePath());
-
-it('replaces any caller Connection header with close', () => {
-  expect(closingConnection({ Connection: 'keep-alive', accept: 'text/html' })).toEqual({ accept: 'text/html', connection: 'close' });
-  expect(closingConnection()).toEqual({ connection: 'close' });
-});
 
 /**
  * Playwright's APIRequestContext pools keep-alive TLS sockets in one
  * process-wide agent. A reused socket whose peer has gone reports an empty
  * peer certificate, and playwright-core < 1.63 throws reading `subject.CN`
- * inside a socket event handler: an uncaught TypeError that ended a
- * loremipsum.io liberation. The peer-gone state is simulated after the first
- * request; without `Connection: close` the second request reuses the socket.
- * One browser, about 1 s.
+ * inside a socket event handler: an uncaught TypeError that ends the capture
+ * (#3137). The peer-gone state is simulated after the first request.
  */
-describe.skipIf(skipBrowser)('source requests never reuse a pooled TLS socket', () => {
+describe.skipIf(skipBrowser)('a reused TLS socket whose peer has gone', () => {
   let dir: string;
   let server: Server;
   let origin: string;
@@ -33,7 +25,7 @@ describe.skipIf(skipBrowser)('source requests never reuse a pooled TLS socket', 
   beforeAll(async () => {
     const root = resolve('.tmp-test');
     mkdirSync(root, { recursive: true });
-    dir = mkdtempSync(join(root, 'api-request-connection-'));
+    dir = mkdtempSync(join(root, 'reused-tls-socket-'));
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'key.pem', '-out', 'cert.pem', '-subj', '/CN=127.0.0.1', '-days', '2'], { cwd: dir, stdio: 'pipe' });
     server = httpsServer({ key: readFileSync(join(dir, 'key.pem')), cert: readFileSync(join(dir, 'cert.pem')), keepAlive: true }, (_req, res) => {
       res.setHeader('content-type', 'text/html');

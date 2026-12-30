@@ -5,10 +5,16 @@ export function isGoogleMapHost(element: Element): boolean {
   ) && element.querySelectorAll('.gm-style').length === 1;
 }
 
-/** Maps owns its style root and the contents of a verified host. */
+/**
+ * Maps owns its style root and the contents of a verified host. Probes ask this
+ * of every element after every press, so it starts from the maps the document
+ * holds (usually none): a host is always its map's grandparent.
+ */
 export function isGoogleMapRuntimeOwned(element: Element, isHost: (element: Element) => boolean): boolean {
-  for (let root: Element | null = element; root; root = root.parentElement) {
-    if (root.matches('.gm-style') || isHost(root)) return true;
+  if (element.closest('.gm-style')) return true;
+  for (const map of (element.getRootNode() as ParentNode).querySelectorAll('.gm-style')) {
+    const host = map.parentElement?.parentElement;
+    if (host?.contains(element) && isHost(host)) return true;
   }
   return false;
 }
@@ -30,6 +36,17 @@ export function portRenderedGoogleMaps(
   const maps = source.querySelectorAll('.gm-style');
   const copies = snapshot.querySelectorAll('.gm-style');
   let ported = false;
+  // An embed takes no map style. A tile's address carries the site's own, base64
+  // encoded; a rule without a feature or element selector applies to the whole map.
+  const isGrayscale = (map: Element): boolean => [...map.querySelectorAll('img[src*="/maps/vt?"]')].some(tile =>
+    [...(tile.getAttribute('src') ?? '').matchAll(/!2z([\w-]+)/g)].some(match => {
+      try {
+        return atob(match[1]!.replace(/-/g, '+').replace(/_/g, '/')).split(',')
+          .some(rule => rule.split('|').includes('p.s:-100') && !/(?:^|\|)s\./.test(rule));
+      } catch {
+        return false;
+      }
+    }));
   for (let index = 0; index < maps.length; index++) {
     const map = maps[index]!;
     const copy = copies[index];
@@ -83,6 +100,7 @@ export function portRenderedGoogleMaps(
     frame.src = embed.href;
     frame.title = 'Google Maps';
     frame.className = 'data-blocks-engine-capture-google-map-embed';
+    if (isGrayscale(map)) frame.classList.add('data-blocks-engine-capture-google-map-grayscale');
     frame.setAttribute('data-blocks-engine-capture-google-map-embed', '');
     frame.width = String(Math.max(1, Math.round(bounds.width)));
     frame.height = String(Math.max(1, Math.round(bounds.height)));
@@ -108,7 +126,8 @@ export function portRenderedGoogleMaps(
     // surface filling its original responsive owner after that sanitization.
     const style = source.createElement('style');
     style.setAttribute('data-blocks-engine-capture-google-map-rules', '');
-    style.textContent = '.data-blocks-engine-capture-google-map-embed{display:block;width:100%;height:100%;border:0}';
+    style.textContent = '.data-blocks-engine-capture-google-map-embed{display:block;width:100%;height:100%;border:0}'
+      + '.data-blocks-engine-capture-google-map-grayscale{filter:grayscale(1)}';
     snapshot.querySelector('head')?.appendChild(style);
   }
 }

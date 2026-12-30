@@ -28,6 +28,7 @@
 import { sourceRequestContext, type SourceRequestGovernors, type SourceRequestCategory } from '../source-request-governor.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isIP } from 'node:net';
+import { checkServerIdentity, connect as tlsConnect } from 'node:tls';
 import { sourceUserAgent } from '../browser-kit/source-identity.js';
 
 /** The empty trust set every run starts with. Never mutated. */
@@ -306,7 +307,9 @@ export async function safeFetch(rawUrl: string, opts: SafeFetchOpts = {}): Promi
       const governor = (opts.governors === null ? undefined : opts.governors ?? sourceRequestContext.getStore())?.forOrigin(currentUrl);
       res = governor ? (await governor.run(request, { category: opts.category ?? 'document', signal: requestSignal, attribution: { ...opts.attribution, url: currentUrl } })).response : await request();
     } catch (error) {
-      throw withNetworkCause(error);
+      const expired = !opts.fetchImpl && error instanceof TypeError && (error.cause as TlsFailureCause | undefined)?.code === 'CERT_HAS_EXPIRED';
+      const failure = withNetworkCause(error, expired ? await otherHostCertificate(currentUrl, requestSignal) : undefined);
+      throw failure; // failure-class: operational
     }
 
     // Defensive header accessor — real fetch always supplies `headers`, but
@@ -386,15 +389,43 @@ function shownHost(value: unknown): string | undefined {
   return value.length > MAX_SHOWN_HOST ? `…${value.slice(1 - MAX_SHOWN_HOST)}` : value;
 }
 
-/** Name both hosts: a certificate for another host often means the domain moved. */
-function certificateMismatchGuidance(cause: TlsFailureCause | undefined): string {
+/**
+ * Node checks a certificate's dates before its names, so an expired certificate
+ * hides that it also belongs to another host. Read the served certificate on a
+ * connection that sends no request, and return the mismatch Node would report.
+ */
+function otherHostCertificate(url: string, signal: AbortSignal): Promise<TlsFailureCause | undefined> {
+  const { hostname, port } = new URL(url);
+  const host = hostname.replace(/^\[|\]$/g, '');
+  return new Promise((resolve) => {
+    const socket = tlsConnect({ host, port: Number(port || 443), servername: isIP(host) ? undefined : host, rejectUnauthorized: false, timeout: 5000 });
+    const finish = (found?: TlsFailureCause) => {
+      signal.removeEventListener('abort', abort);
+      socket.destroy();
+      resolve(found);
+    };
+    const abort = () => finish();
+    signal.addEventListener('abort', abort, { once: true });
+    socket.on('error', abort).once('timeout', abort);
+    socket.once('secureConnect', () => finish(checkServerIdentity(host, socket.getPeerCertificate())));
+    if (signal.aborted) abort();
+  });
+}
+
+/** Name both hosts of a mismatch, as far as they are fit to show. */
+function certificateMismatch(cause: TlsFailureCause | undefined): { statement: string; requested: string } {
   const altNames = typeof cause?.cert?.subjectaltname === 'string' ? cause.cert.subjectaltname.split(', ') : [];
   const issuedTo = [...altNames.map((name) => name.replace(/^(?:DNS|IP Address):/, '')), cause?.cert?.subject?.CN]
     .map(shownHost)
     .find(Boolean);
   const requested = shownHost(cause?.host) ?? 'the requested host';
-  const mismatch = issuedTo ? `was issued to ${issuedTo}, not ${requested}` : `does not cover ${requested}`;
-  return `. The HTTPS certificate ${mismatch}; the domain may have moved to a new host, so send the site's address on its original platform or an export.`;
+  return { statement: `The HTTPS certificate ${issuedTo ? `was issued to ${issuedTo}, not ${requested}` : `does not cover ${requested}`}`, requested };
+}
+
+/** Renewing a certificate that belongs to another host would not fix the site. */
+function expiredForOtherHost(cause: TlsFailureCause): string {
+  const { statement, requested } = certificateMismatch(cause);
+  return `. ${statement}, so renewing it will not help; install a certificate for ${requested} or send an export.`;
 }
 
 /**
@@ -404,7 +435,7 @@ function certificateMismatchGuidance(cause: TlsFailureCause | undefined): string
  * `message` lose it, so name it there too. The error stays a TypeError with
  * the same cause; other errors pass through.
  */
-function withNetworkCause(error: unknown): unknown {
+function withNetworkCause(error: unknown, otherHost?: TlsFailureCause): unknown {
   if (!(error instanceof TypeError) || (error.message !== 'fetch failed' && error.message !== 'terminated')) return error;
   const cause = error.cause as TlsFailureCause | undefined;
   const code = typeof cause?.code === 'string' ? cause.code : '';
@@ -417,9 +448,10 @@ function withNetworkCause(error: unknown): unknown {
   const reason = readable && code && !readable.includes(code) ? `${readable} (${code})` : readable || code;
   const invalid = ". The site's HTTPS certificate is invalid (expired or self-signed); fix the certificate or send an export.";
   const guidance = mismatch
-    ? certificateMismatchGuidance(cause)
+    // A certificate for another host often means the domain moved.
+    ? `. ${certificateMismatch(cause).statement}; the domain may have moved to a new host, so send the site's address on its original platform or an export.`
     : code === 'CERT_HAS_EXPIRED'
-      ? invalid
+      ? otherHost ? expiredForOtherHost(otherHost) : invalid
       : ['DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN'].includes(code)
         ? `${invalid} A recent domain move to a new host can also cause this.`
         : '';

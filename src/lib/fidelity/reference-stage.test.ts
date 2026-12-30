@@ -96,7 +96,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 			expect( view.ms ).toBeLessThanOrEqual( wallMs );
 			expect( view.waits.stable ).toEqual( { count: expect.any( Number ), ms: expect.any( Number ), deadline: 0 } );
 		}
-		const cleanParts = [ 'scroll-classes', 'source-cleanup', 'overlays', 'sweep', 'sweep-images', 'render-quiet', 'app-widgets', 'late-images', 'scroll-restore', 'entrances' ].sort();
+		const cleanParts = [ 'scroll-classes', 'source-cleanup', 'overlays', 'sweep', 'sweep-images', 'render-quiet', 'app-widgets', 'late-images', 'embedded-loading', 'scroll-restore', 'entrances' ].sort();
 		for ( const view of lines[ 0 ].views ) {
 			expect( Object.keys( view.parts ) ).toEqual( [ 'clean' ] );
 			const { other = 0, ...parts } = view.parts.clean as Record<string, number>;
@@ -107,7 +107,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 		}
 		// The page's own stylesheet is the last request that kept the first wait open.
 		expect( ready.waits[ 'network-quiet' ].held ).toEqual( [ expect.objectContaining( { method: 'GET', type: 'stylesheet', url: `${ origin }/site.css`, count: 1, deadline: 0 } ) ] );
-		const complete = [ 'context', 'navigate', 'stylesheets', 'stable', 'clean', 'prepare', 'images', 'fonts', 'measure', 'settle', 'motion', 'document', 'screenshot', 'entrances', 'full-page-screenshot', 'close', 'other' ].sort();
+		const complete = [ 'context', 'navigate', 'stylesheets', 'stable', 'clean', 'late-content', 'prepare', 'images', 'fonts', 'measure', 'settle', 'motion', 'document', 'screenshot', 'entrances', 'full-page-screenshot', 'close', 'other' ].sort();
 		expect( ready ).toMatchObject( { width: 1440, ready: true, retries: [], waits: { stylesheets: { count: 1, deadline: 0 }, 'reference-admission': { count: 1, deadline: 0 } } } );
 		expect( Object.keys( ready.steps ).sort() ).toEqual( complete );
 		expect( retried ).toMatchObject( { width: 768, ready: true, retries: [ 'source stylesheets pending or failed' ], waits: { 'reference-admission': { count: 2, deadline: 0 } } } );

@@ -14,19 +14,72 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  # A queued run releases the latest main, including earlier queued merges.
+  # Every job below uses this one commit, so what is released is what was tested.
+  source:
     runs-on: ubuntu-latest
-    # Measured worst case (#2533): ~12.5 min uncached browser install, ~1 min
-    # package tests and ~22.5 min unit tests, about 38 min with setup. Step
-    # timeouts below name the step that ran out before this job limit does.
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+      - id: source
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  # The same shards as ci.yml. As one step the suite outgrew its 35 minute
+  # limit and stopped releases.
+  test-shard:
+    needs: source
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npx playwright install chromium
+      - run: npm run build
+      - run: npx vitest run --shard=${{ matrix.shard }}/5
+
+  release:
+    needs: [source, test-shard]
+    runs-on: ubuntu-latest
+    # Measured worst case (#2533): ~12.5 min uncached browser install and ~1 min
+    # package tests. Step timeouts below name the step that ran out before this
+    # job limit does.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
         with:
-          # A queued run builds the latest main, including earlier queued merges.
           ref: main
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
+      # main may have moved while the shards ran. Stay on the tested commit; the
+      # bundle step below releases it and merges the release into the newer main.
+      - name: Use the tested commit
+        env:
+          SOURCE_SHA: ${{ needs.source.outputs.sha }}
+        run: git reset --hard "$SOURCE_SHA"
 
       - uses: actions/setup-node@v4
         with:
@@ -57,8 +110,6 @@ jobs:
         timeout-minutes: 10
       - run: npm run test:package
         timeout-minutes: 10
-      - run: npm test
-        timeout-minutes: 35
 
       - name: Commit verified plugin bundles
         id: bundles
