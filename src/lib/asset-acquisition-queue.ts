@@ -1,7 +1,9 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
-import { collectAssets } from './image-assets.js';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join, relative, resolve as resolvePath } from 'node:path';
+import { resolvePortableMediaTotalBytes } from './export-total-budget.js';
+import { collectAssets, resolvedImageOriginal } from './image-assets.js';
 import { downloadMedia, existingMediaNames } from './media-fetch/media.js';
+import { pathWithin } from './portable-assets.js';
 import { MediaStubStore } from './resume-state/index.js';
 import { SOURCE_REQUEST_GOVERNOR_DEFAULTS } from './source-request-governor.js';
 
@@ -19,8 +21,9 @@ export function catalogImageHtml( sources: readonly string[] ): string {
  * origin's governor and land in the MediaStubStore under media/, where
  * `captureAssets()` reuses URL-owned local bytes. At most `concurrency`
  * fetches run at once, below the governor's limit, so route navigation keeps
- * priority on the source. Verification, decoding and
- * portability stay with `captureAssets()`; this queue only fetches.
+ * priority on the source. Once stored catalog bytes reach the media allowance,
+ * the queue drops only the remaining catalog references. Verification, decoding
+ * and portability stay with `captureAssets()`; this queue only fetches.
  */
 export class AssetAcquisitionQueue {
 	private readonly mediaDir: string;
@@ -28,9 +31,13 @@ export class AssetAcquisitionQueue {
 	private readonly stubs: MediaStubStore;
 	private readonly seen = new Set< string >();
 	private readonly waiting: string[] = [];
-	/** Catalog sources: fetched only when no route asset waits, and outside `backlog()`, so they never delay route admission. */
-	private readonly catalog: string[] = [];
-	private readonly pending = new Set< Promise< void > >();
+	/** Catalog originals in priority order, with the row source URLs that named them. */
+	private readonly catalog = new Map< string, Set< string > >();
+	private readonly catalogOmitted = new Set< string >();
+	private readonly countedCatalogPaths = new Set< string >();
+	private catalogBytes = 0;
+	private catalogPending = false;
+	private readonly pending = new Map< string, Promise< void > >();
 	private fetched = 0;
 	private failed = 0;
 	private bytes = 0;
@@ -45,7 +52,8 @@ export class AssetAcquisitionQueue {
 		private readonly resolve?: Parameters< typeof collectAssets >[ 1 ],
 		private readonly concurrency = 2,
 		/** Epoch ms after which no route starts: downloads then take the origin's full concurrency. */
-		private readonly admissionClosesAt?: number
+		private readonly admissionClosesAt?: number,
+		private readonly catalogByteLimit = resolvePortableMediaTotalBytes()
 	) {
 		this.mediaDir = join( outputDir, 'media' );
 		this.names = existingMediaNames( this.mediaDir );
@@ -69,19 +77,29 @@ export class AssetAcquisitionQueue {
 	 * capture rather than in the asset-verification tail of the budget.
 	 */
 	enqueueCatalog( pageUrl: string, sources: readonly string[] ): void {
-		if ( ! sources.length ) return;
-		this.enqueue( [ { url: pageUrl, html: catalogImageHtml( sources ) } ], undefined, this.catalog );
+		// Keep the caller's primary-first order even when several URLs name one original.
+		for ( const source of sources ) {
+			let original: string;
+			try {
+				const url = new URL( source, pageUrl );
+				if ( ! /^https?:$/.test( url.protocol ) ) continue;
+				original = resolvedImageOriginal( url.href, this.resolve );
+			} catch { continue; }
+			const aliases = this.catalog.get( original ) ?? new Set< string >();
+			aliases.add( source );
+			this.catalog.set( original, aliases );
+		}
 		this.pump();
 	}
 
-	private enqueue( documents: Array< { url: string; html: string } >, stored: ( resourceUrl: string ) => boolean = () => false, lane = this.waiting ): void {
+	private enqueue( documents: Array< { url: string; html: string } >, stored: ( resourceUrl: string ) => boolean ): void {
 		for ( const record of collectAssets( documents, this.resolve, stored ) ) {
 			const source = record.resolved_original;
 			if ( this.seen.has( source ) ) continue;
 			this.seen.add( source );
 			if ( stored( source ) || this.stubs.get( source )?.status === 'success' ) continue;
-			lane.push( source );
-			if ( lane === this.waiting ) this.queued++;
+			this.waiting.push( source );
+			this.queued++;
 		}
 	}
 
@@ -90,13 +108,51 @@ export class AssetAcquisitionQueue {
 		const limit = this.admissionClosesAt !== undefined && Date.now() >= this.admissionClosesAt
 			? Math.max( this.concurrency, SOURCE_REQUEST_GOVERNOR_DEFAULTS.concurrency )
 			: this.concurrency;
-		while ( this.pending.size < limit && ( this.waiting.length || this.catalog.length ) ) {
-			const task = this.fetch( ( this.waiting.shift() ?? this.catalog.shift() )! ).finally( () => {
-				this.pending.delete( task );
-				this.pump();
-			} );
-			this.pending.add( task );
+		while ( this.pending.size < limit && this.waiting.length ) {
+			this.start( this.waiting.shift()! );
 		}
+		// Don't speculate about sizes: one catalog fetch can cross the limit,
+		// but no next catalog fetch starts until its stored size is known.
+		if ( this.catalogPending || this.pending.size >= limit ) return;
+		for ( const [ source, aliases ] of this.catalog ) {
+			// A route fetch of this same original may already be in flight.
+			if ( this.catalogBytes < this.catalogByteLimit && this.pending.has( source ) ) return;
+			this.catalog.delete( source );
+			if ( this.catalogBytes >= this.catalogByteLimit ) {
+				for ( const alias of aliases ) this.catalogOmitted.add( alias );
+				continue;
+			}
+			if ( this.seen.has( source ) || this.stubs.get( source )?.status === 'success' ) {
+				this.countStoredCatalogBytes( source );
+				continue;
+			}
+			this.seen.add( source );
+			this.catalogPending = true;
+			this.start( source, true );
+			break;
+		}
+	}
+
+	private start( source: string, catalog = false ): void {
+		const task = this.fetch( source ).then( () => {
+			if ( catalog ) this.countStoredCatalogBytes( source );
+		} ).finally( () => {
+			if ( catalog ) this.catalogPending = false;
+			this.pending.delete( source );
+			this.pump();
+		} );
+		this.pending.set( source, task );
+	}
+
+	private countStoredCatalogBytes( source: string ): void {
+		const stub = this.stubs.get( source );
+		if ( stub?.status !== 'success' || ! stub.localPath ) return;
+		const path = resolvePath( this.outputDir, stub.localPath );
+		if ( ! pathWithin( this.outputDir, path ) || this.countedCatalogPaths.has( path ) ) return;
+		const stat = statSync( path, { throwIfNoEntry: false } );
+		if ( ! stat?.isFile() ) return;
+		this.countedCatalogPaths.add( path );
+		this.catalogBytes += stat.size;
 	}
 
 	private async fetch( source: string ): Promise< void > {
@@ -126,13 +182,14 @@ export class AssetAcquisitionQueue {
 		return { queuedMs: ( this.waiting.length + this.pending.size ) * slotMs, perRouteMs: this.routes ? ( this.queued / this.routes ) * slotMs : 0 };
 	}
 
-	/** Wait for fetches already queued; persist the store `captureAssets()` reads. */
-	async drain(): Promise< void > {
+	/** Persist the fetched files' stubs and return the catalog references skipped for budget. */
+	async drain(): Promise< ReadonlySet< string > > {
 		const startedAt = Date.now();
-		while ( this.pending.size ) await Promise.all( [ ...this.pending ] );
+		while ( this.pending.size ) await Promise.all( this.pending.values() );
 		this.stubs.flush();
 		process.stderr.write(
-			`[timing] asset-queue ${ JSON.stringify( { enqueued: this.seen.size, fetched: this.fetched, failed: this.failed, bytes: this.bytes, drainMs: Date.now() - startedAt } ) }\n`
+			`[timing] asset-queue ${ JSON.stringify( { enqueued: this.seen.size, fetched: this.fetched, failed: this.failed, bytes: this.bytes, catalogOmitted: this.catalogOmitted.size, drainMs: Date.now() - startedAt } ) }\n`
 		);
+		return this.catalogOmitted;
 	}
 }

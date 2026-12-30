@@ -40,7 +40,7 @@ export function structuredTermArchiveUrls( entries: StructuredContentEntry[], so
  * Paths come from the exporter's allocated routes; a term without a captured
  * archive gets a deterministic generated path and is marked `generated`.
  */
-export function structuredContentIndex( entries: StructuredContentEntry[], routes: Array< { url: string; path: string } >, source: Pick< StructuredContentSource, 'termArchiveUrl' | 'termName' | 'storePages' >, sourceUrl: string, mediaPaths: ReadonlyMap<string, string> = new Map(), diagnostic: (url: string, reason: string) => void = () => {}, categories: CatalogCategory[] = [], brands: CatalogBrand[] = [], entrypointHtml = '' ): ContentIndex {
+export function structuredContentIndex( entries: StructuredContentEntry[], routes: Array< { url: string; path: string } >, source: Pick< StructuredContentSource, 'termArchiveUrl' | 'termName' | 'storePages' >, sourceUrl: string, mediaPaths: ReadonlyMap<string, string> = new Map(), diagnostic: (url: string, reason: string) => void = () => {}, categories: CatalogCategory[] = [], brands: CatalogBrand[] = [], entrypointHtml = '', catalogImagesOmitted?: ReadonlySet< string > ): ContentIndex {
 	const paths = new Map( routes.map( route => [ route.url, `/${ route.path.replace( /^website\//, '' ) }` ] ) );
 	// A term's archive belongs to the collection of the entries carrying it.
 	const archiveUrl = ( name: string ) => source.termArchiveUrl( name, entries.find( entry => entry.terms.includes( name ) )?.permalink ?? sourceUrl );
@@ -66,7 +66,14 @@ export function structuredContentIndex( entries: StructuredContentEntry[], route
 		const seen = new Set<string>();
 		const localized = images?.flatMap(image => {
 			const path = mediaPaths.get(image.src);
-			if (!path) { diagnostic(image.src, 'Catalog image could not be materialized within portable limits'); return []; }
+			if (!path) {
+				if ( catalogImagesOmitted?.has( image.src ) ) {
+					diagnostic( image.src, 'Catalog image was not acquired because the portable media budget was reached' );
+					return [ image ];
+				}
+				diagnostic(image.src, 'Catalog image could not be materialized within portable limits');
+				return [];
+			}
 			const src = path.replace(/^\/?website\//, '').replace(/^\//, '');
 			if (seen.has(src)) return [];
 			seen.add(src);

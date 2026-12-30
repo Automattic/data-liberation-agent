@@ -40,6 +40,7 @@ async function writeWebsite( config: CompletionConfig, source: EntrySource, plan
 		: undefined;
 	const exportOptions: ExportCaptureOptions = {
 		embeddedDocumentAssets,
+		catalogImagesOmitted: pass.catalogImagesOmitted,
 		...( contentSource && contentEntries.length ? { structuredContent: { source: contentSource, entries: contentEntries, categories: structuredContent?.categories, brands: structuredContent?.brands } } : {} ),
 		outputDir: config.outputDir,
 		sourceUrl,
