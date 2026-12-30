@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { chromium as playwrightChromium } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
+import { useShippedSettleWindows } from '../../../test/settle-windows.js';
 import { captureRouteNavigation, captureTriggeredDialogs, type CapturedDialogInteraction } from './interaction-capture.js';
 import { runSteps } from './capture-steps.js';
 import { createPhaseBudget } from './phase-budget.js';
@@ -290,6 +291,29 @@ it.skipIf( skipBrowserTests )( 'probes router-driven nav anchors that name no ot
 	] );
 	expect( page.url() ).toBe( `${ origin }/` );
 	expect( await page.evaluate( () => ( window as typeof window & { prepared?: boolean } ).prepared ) ).toBe( true );
+}, 30_000 );
+
+it.skipIf( skipBrowserTests )( 'finds every route of a menu whose router changes the URL late, and reports controls it could not probe', async ({ newPage }) => {
+	useShippedSettleWindows();
+	const origin = 'https://late-router.test';
+	const page = await newPage();
+	await page.route( `${ origin }/**`, route => route.fulfill( { contentType: 'text/html', body: '' } ) );
+	const probe = async ( push: string ) => {
+		await page.goto( `${ origin }/` );
+		// The router renders its menu again on every navigation.
+		await page.setContent( `<nav></nav><script>
+			const render = () => { document.querySelector('nav').innerHTML = ['About', 'Work', 'Contact'].map(name => '<button>' + name + '</button>').join(''); };
+			document.querySelector('nav').onclick = e => { const path = '/' + e.target.textContent.toLowerCase(); setTimeout(() => { ${ push }; render(); }, 900); };
+			addEventListener('popstate', () => setTimeout(render, 300)); render();</script>` );
+		const incomplete: string[] = [];
+		const routes = await captureRouteNavigation( page, `${ origin }/`, { onIncomplete: diagnostic => incomplete.push( `${ diagnostic.code }: ${ diagnostic.reason }` ) } );
+		return { routes: routes.map( route => [ route.label, new URL( route.url ).pathname ] ), incomplete };
+	};
+	expect( await probe( `history.pushState({}, '', path)` ) ).toEqual( { routes: [ [ 'About', '/about' ], [ 'Work', '/work' ], [ 'Contact', '/contact' ] ], incomplete: [] } );
+	expect( page.url() ).toBe( `${ origin }/` );
+	// This router refuses to go back, so the probe has to stop.
+	expect( await probe( `history.pushState({}, '', path); history.back = () => {}` ) ).toEqual( { routes: [ [ 'About', '/about' ] ],
+		incomplete: [ 'route_probe_incomplete: 2 of 3 navigation controls were not probed for routes: the page did not return to its source URL (Work, Contact)' ] } );
 }, 30_000 );
 
 describe( 'captureTriggeredDialogs', () => {

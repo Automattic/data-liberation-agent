@@ -4,6 +4,8 @@
  * see `test/settle-windows.ts`.
  */
 export const SETTLE_WINDOWS = {
+	/** Further wait for a navigation control's click to change the URL before the next control is clicked. */
+	lateNavigationMs: 1_000,
 	/** Wait for a neighbouring disclosure panel to answer a press. */
 	neighbourDisclosureMs: 500,
 	/** A debounced resize handler's quiet period before a box-tree width is read. */
