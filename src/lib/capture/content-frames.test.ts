@@ -171,5 +171,8 @@ it( 'ships one document when a frame mints new field ids and names on every load
 	expect( [ $( 'header' ).length, $( 'form' ).length, $( 'input,textarea' ).length ] ).toEqual( [ 1, 1, 4 ] );
 	expect( new Set( $( 'input[type="radio"]' ).toArray().map( node => $( node ).attr( 'name' ) ) ).size ).toBe( 1 );
 	expect( $( 'label' ).toArray().every( label => $( `[id="${ $( label ).attr( 'for' ) }"]` ).length === 1 ) ).toBe( true );
-	expect( load( desktop )( 'input[type="radio"]' ).attr( 'name' ) ).toBe( load( phone )( 'input[type="radio"]' ).attr( 'name' ) );
+	// The form names a heading the frame does not render, and that id changes too.
+	for ( const [ selector, name ] of [ [ 'input[type="radio"]', 'name' ], [ 'form', 'aria-labelledby' ] ] as const ) {
+		expect( load( desktop )( selector ).attr( name ) ).toBe( load( phone )( selector ).attr( name ) );
+	}
 } );

@@ -112,6 +112,7 @@ function restoreFormElements( $: CheerioAPI ): void {
  * form runtime can mint new ones on every load, so the desktop and the phone
  * capture of one frame would not match. Name every id after the frame and the
  * element's place among its tag, and let everything that refers to it follow.
+ * A reference to nothing in the frame must not find an element of the page.
  * Field names stay, unless a framework's counter makes them differ per load.
  */
 function nameFrameIds( content: string, prefix: string ): string {
@@ -154,7 +155,7 @@ function nameFrameIds( content: string, prefix: string ): string {
 	for ( const node of elements ) {
 		for ( const [ name, value ] of Object.entries( node.attribs ) ) {
 			if ( name === 'id' ) node.attribs.id = ids.get( node ) ?? value;
-			else if ( ID_REFERENCES.includes( name ) ) node.attribs[ name ] = value.replace( /\S+/g, token => targets.get( token ) ?? token );
+			else if ( ID_REFERENCES.includes( name ) ) node.attribs[ name ] = value.replace( /\S+/g, token => targets.get( token ) ?? `${ prefix }missing` );
 			else if ( ( name === 'href' || name === 'xlink:href' ) && value.startsWith( '#' ) ) node.attribs[ name ] = fragment( value );
 			else if ( name === 'name' && GENERATED_NAME.test( value ) ) {
 				if ( !names.has( value ) ) names.set( value, next( 'name' ) );
