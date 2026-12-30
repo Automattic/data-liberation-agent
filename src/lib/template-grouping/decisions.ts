@@ -233,7 +233,7 @@ export interface ClusterVerificationFacts {
 	renderedEqual?: boolean;
 }
 
-/** Post-capture derivation: which interaction evidence a derived member's manifest entry carries. */
+/** Post-capture derivation: how a derived member gets an interaction, by whether the verification member proved that one. */
 export interface MemberInteractionFacts { projectionVerified: boolean }
 
 /** Fallback: an escalated or budget-omitted member's acquisition priority. */

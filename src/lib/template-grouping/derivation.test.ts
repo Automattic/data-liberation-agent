@@ -20,6 +20,7 @@ import { TemplateClusterDeferral, templateFingerprint, TEMPLATE_GROUPING_LIMITS 
 import { INTERACTION_STATES_SCHEMA, TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
 import { captureRunConfig } from '../capture/config.js';
 import type { InteractionStatesReport } from '../screenshot/interaction-capture.js';
+import { popupComponents } from '../screenshot/component-states.js';
 
 describe( 'failed template cluster HTTP fallback', () => {
 	// One Chromium pass, no full route capture/fluid sweep (~3s).
@@ -308,6 +309,59 @@ describe( 'failed template cluster HTTP fallback', () => {
 			expect( reports.map( report => report?.sourceUrl ) ).toEqual( urls );
 			// The derived members still carry the representative's cart drawer.
 			expect( reports.slice( 2 ).map( report => report?.states.map( state => state.trigger.label ) ) ).toEqual( [ [ 'Cart' ], [ 'Cart' ] ] );
+		} finally {
+			fetch.mockRestore();
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	} );
+
+	// One popup the verification page does not confirm took every popup of the
+	// derived pages; the share menus that agree are proved one by one (#3313).
+	it( 'ships a derived page its own share menu and reports the popup it cannot prove', async () => {
+		const parent = join( process.cwd(), '.tmp-test' );
+		mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'cluster-own-popups-' ) );
+		mkdirSync( join( outputDir, 'screenshots' ) );
+		const urls = [ 'post-101', 'post-102', 'post-103' ].map( slug => `https://fixture.example/${ slug }/` );
+		const id = ( url: string ) => /\d+/.exec( url )![ 0 ];
+		const menu = ( url: string, attributes: string ) => `<ul id="share-${ id( url ) }" role="menu" ${ attributes }><li><a href="https://share.example/?post=${ id( url ) }">Mail</a></li></ul>`;
+		const page = ( url: string, numbered = false ) => {
+			const node = ( name: string ) => numbered ? ` data-blocks-engine-node-id="${ name }"` : '';
+			return `<html><head><title>Fixture</title></head><body><article id="post"><h1>${ new URL( url ).pathname }</h1><p>Complete post content.</p><div><button id="button-${ id( url ) }" aria-haspopup="menu" aria-controls="share-${ id( url ) }"${ node( 'n1' ) }>Share</button>${ menu( url, `hidden=""${ node( 'n2' ) }` ) }</div><button id="related" aria-haspopup="dialog">Related</button></article></body></html>`;
+		};
+		const popup = ( trigger: { id: string; label: string; selector: string }, html: string, panel?: string ): InteractionStatesReport[ 'states' ][ number ] => ( {
+			status: 'captured', trigger: { ...trigger, tag: 'button', ariaHaspopup: 'menu', dataBindings: {} },
+			dialog: { selector: panel ? `#${ panel }` : '#mounted', tag: panel ? 'ul' : 'div', ...( panel ? { id: panel } : {} ), role: 'menu', ariaModal: false, presentation: 'dropdown', html, htmlBytes: html.length, htmlTruncated: false },
+		} );
+		const entries = Object.fromEntries( urls.slice( 0, 2 ).map( ( url, i ) => {
+			writeFileSync( join( outputDir, `screenshots/${ i }.html` ), page( url, true ) );
+			const states = [
+				popup( { id: `button-${ id( url ) }`, label: 'Share', selector: 'body > article > div > button' }, menu( url, 'class="open"' ), `share-${ id( url ) }` ),
+				popup( { id: 'related', label: 'Related', selector: 'body > article > button' }, `<div role="menu"><a href="https://fixture.example/post-${ id( url ) }/related">Related to ${ id( url ) }</a></div>` ),
+			];
+			return [ url, { slug: `post-${ i }`, html: `screenshots/${ i }.html`, capturedAt: new Date().toISOString(), interactions: { schema: INTERACTION_STATES_SCHEMA, sourceUrl: url, viewport: { width: 1440, height: 900 }, capturedAt: '', states, components: popupComponents( states ) } } ];
+		} ) );
+		writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+		const fetch = vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async url => ( {
+			body: Buffer.from( page( String( url ) ) ), status: 200, finalUrl: String( url ), headers: new Headers( { 'content-type': 'text/html' } ),
+		} ) );
+		try {
+			const result = await deriveTemplateClusterMembers( {
+				sourceUrl: urls[ 0 ]!, outputDir, frontierUrls: [], governors: new SourceRequestGovernors(),
+				report: {
+					schema: TEMPLATE_GROUPS_SCHEMA, sourceUrl: urls[ 0 ]!, fingerprint: { version: 1, maxSkeletonDepth: 8 },
+					limits: { ...TEMPLATE_GROUPING_LIMITS }, throttle: { events: 0 }, unfingerprinted: [],
+					coverage: { routes: 3, fingerprinted: 3, unfingerprinted: 0, groups: 1, singletons: 0 },
+					groups: [ { id: 't1', ...templateFingerprint( page( urls[ 0 ]! ), urls[ 0 ]! ), representative: urls[ 0 ]!, size: 3, members: urls } ],
+				},
+			} );
+			expect( result.summary.derivedUrls ).toEqual( [ urls[ 2 ] ] );
+			expect( result.diagnostics.filter( diagnostic => diagnostic.code === 'interaction_unreplayable' ) ).toEqual( [ expect.objectContaining( { url: urls[ 2 ], reason: expect.stringContaining( 'popup "Related"' ) } ) ] );
+			exportWebsiteCapture( { outputDir, sourceUrl: urls[ 0 ]!, platform: 'fake', summary: {}, failures: [] } );
+			const shipped = readFileSync( join( outputDir, 'website/post-103/index.html' ), 'utf8' );
+			expect( shipped ).toContain( 'data-blocks-engine-capture-dialog-trigger="share-103"' );
+			expect( new Set( [ ...shipped.matchAll( /share\.example\/\?post=(\d+)/g ) ].map( match => match[ 1 ] ) ) ).toEqual( new Set( [ '103' ] ) );
+			expect( shipped ).not.toMatch( /post-101|share-101/ );
 		} finally {
 			fetch.mockRestore();
 			rmSync( outputDir, { recursive: true, force: true } );
