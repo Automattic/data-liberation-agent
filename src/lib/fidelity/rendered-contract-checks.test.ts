@@ -216,6 +216,28 @@ describe( 'checkTypography', () => {
 		).toEqual( {} );
 	} );
 
+	describe( 'a label and its asterisk that are one run in the copy', () => {
+		const label = text( { key: 'Amount', fontSize: 14, lineHeight: 20, advance: 53.69, top: 599, left: 40 } );
+		const source = [ label, text( { ...label, key: '*', advance: 6.22, left: 98 } ) ];
+		const whole = text( { ...label, key: 'Amount *', advance: 63.55 } );
+		it.each( [
+			[ 'the same text', whole, undefined ],
+			[ 'another size', { ...whole, fontSize: 18 }, 'size 18px !== 14px' ],
+			[ 'a wide gap', { ...whole, advance: 90 }, 'advance' ],
+			[ 'other text', { ...whole, key: 'Amount (required)' }, 'typography coverage 0 of 2' ],
+			[ 'the asterisk lost', { ...label }, 'typography coverage 1 of 2' ],
+		] as Array< [ string, RenderedTextStyle, string | undefined ] > )( '%s', ( _label, copy, failure ) => {
+			const result = checkTypography( observation( { typography: source } ), observation( { typography: [ copy ] } ) );
+			if ( failure ) expect( result.failures?.join( ' ' ) ).toContain( failure );
+			else expect( result ).toEqual( {} );
+		} );
+
+		it( 'does not join runs of two lines', () => {
+			const lines = [ label, { ...source[ 1 ], top: 640 } ];
+			expect( checkTypography( observation( { typography: lines } ), observation( { typography: [ whole ] } ) ).failures?.[ 0 ] ).toContain( 'coverage 0 of 2' );
+		} );
+	} );
+
 	it( 'fails when too few source text runs can be matched', () => {
 		const source = Array.from( { length: 10 }, ( _, index ) => text( { key: `run-${ index }` } ) );
 		const result = checkTypography(
