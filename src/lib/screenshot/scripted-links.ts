@@ -24,6 +24,10 @@
 // captured document; the export's ordinary route-link rewriting then maps the
 // destination to its portable path.
 //
+// Buttons in the shared footer are left out of that route probe. The one-time
+// chrome probe presses the entrypoint's (`probeInertFooterButtons`), and routes
+// mark their own copy of one that did nothing without pressing it.
+//
 // Probing is bounded per route profile; per-profile counts go to the manifest
 // and the receipt's `scriptedLinks`. Lowering keeps the candidate's attributes
 // and drops `role`; unresolved candidates stay as authored.
@@ -103,18 +107,22 @@ export interface ScriptedLinkEvidence {
  * controls or containing interactive content. Of nested scripted links, the
  * outermost is the candidate.
  */
-const BUTTON_ELIGIBLE_SOURCE = `(element, runtimeOwned) => {
+const SHARED_FOOTER = 'footer:not(main footer,article footer),[role="contentinfo"]';
+/** Beside a field, a press that does nothing may be waiting for its value (a newsletter form). */
+const FOOTER_SCOPE_SOURCE = `!element.closest('${ SHARED_FOOTER }') || element.closest('form,fieldset,section,footer,[role="contentinfo"]').querySelector('input:not([type="hidden"]),select,textarea,[contenteditable]')`;
+const buttonEligibleSource = ( footer: boolean ) => `(element, runtimeOwned) => {
 	if (runtimeOwned(element) || element.closest(${ JSON.stringify( RECORDED_ACTION_SELECTOR ) }) || element.form && element.type !== 'button') return false;
 	if (element.matches(':disabled,[aria-disabled="true"],[aria-haspopup],[aria-expanded],[aria-controls],[aria-pressed],[aria-selected],[aria-checked],[popovertarget],[commandfor]')) return false;
 	if (element.hasAttribute('role') && !element.matches('[role="button"],[role="link"]')) return false;
-	if (element.closest('header,nav,footer:not(main footer,article footer),[role="contentinfo"],[role="banner"],[role="navigation"],[role="tablist"],[role="menu"],[role="listbox"],dialog,[role="dialog"],[hidden],[inert]')) return false;
+	if (${ footer ? FOOTER_SCOPE_SOURCE : `element.closest('${ SHARED_FOOTER }')` }) return false;
+	if (element.closest('header,nav,[role="banner"],[role="navigation"],[role="tablist"],[role="menu"],[role="listbox"],dialog,[role="dialog"],[hidden],[inert]')) return false;
 	const labelled = (element.getAttribute('aria-labelledby') || '').split(/\\s+/).map(id => document.getElementById(id)?.textContent).join(' ');
 	const labels = [labelled, element.getAttribute('aria-label'), element.textContent, element.title];
 	if (labels.some(label => /\\b(?:submit|delete|buy|send|log[ -]?in|sign[ -]?in|sign[ -]?up)\\b/i.test(label))) return false;
 	return element.getClientRects().length > 0 && element.checkVisibility({visibilityProperty: true, opacityProperty: true}) && getComputedStyle(element).pointerEvents !== 'none';
 }`;
-const CANDIDATES_SOURCE = `(tags, runtimeOwned) => Array.from(document.querySelectorAll('[role="link"],button')).filter((element) => {
-	if (element.localName === 'button' && !(${ BUTTON_ELIGIBLE_SOURCE })(element, runtimeOwned)) return false;
+const candidatesSource = ( footer: boolean ) => `(tags, runtimeOwned) => Array.from(document.querySelectorAll('${ footer ? 'button' : '[role="link"],button' }')).filter((element) => {
+	if (element.localName === 'button' && !(${ buttonEligibleSource( footer ) })(element, runtimeOwned)) return false;
 	if (!tags.includes(element.localName)) return false;
 	if (element.hasAttribute('href')) return false;
 	if (element.parentElement && element.parentElement.closest('a[href],area[href],button,label,summary,[role="link"],[role="button"]')) return false;
@@ -139,7 +147,7 @@ const SIGNATURE_SOURCE = `(element) => {
  * still name an element with the same signature keep their number, and
  * candidates rendered since (scroll reveals, width changes) are appended.
  */
-export async function stampScriptedLinkCandidates( page: Page, timeoutMs = 5_000, previous: readonly string[] = [] ): Promise< string[] > {
+export async function stampScriptedLinkCandidates( page: Page, timeoutMs = 5_000, previous: readonly string[] = [], footer = false ): Promise< string[] > {
 	try {
 		return await withEvaluateTimeout( page.evaluate( ( { attribute, tags, candidatesSource, signatureSource, runtimeSource, limit, buttonLimit, previous, stampMediaSource, mediaStamp, coverStamp, coversSource } ) => {
 			const media = Array.from( document.querySelectorAll< HTMLMediaElement >( 'video,audio' ) );
@@ -214,7 +222,7 @@ export async function stampScriptedLinkCandidates( page: Page, timeoutMs = 5_000
 				for ( const node of nodes ) if ( ! node.hasAttribute( coverStamp ) ) node.setAttribute( coverStamp, String( coverId++ ) );
 			}
 			return known;
-		}, { attribute: SCRIPTED_LINK_ATTRIBUTE, tags: LOWERABLE_TAGS, candidatesSource: CANDIDATES_SOURCE, signatureSource: SIGNATURE_SOURCE, runtimeSource: PORTABLE_WIDGET_OWNERSHIP_SOURCE, limit: SCRIPTED_LINK_LIMIT, buttonLimit: SCRIPTED_BUTTON_LIMIT, previous: [ ...previous ], stampMediaSource: STAMP_MEDIA_SOURCE, mediaStamp: MEDIA_STAMP, coverStamp: MEDIA_COVER_STAMP, coversSource: MEDIA_COVERS_SOURCE } ), timeoutMs );
+		}, { attribute: SCRIPTED_LINK_ATTRIBUTE, tags: LOWERABLE_TAGS, candidatesSource: candidatesSource( footer ), signatureSource: SIGNATURE_SOURCE, runtimeSource: PORTABLE_WIDGET_OWNERSHIP_SOURCE, limit: SCRIPTED_LINK_LIMIT, buttonLimit: SCRIPTED_BUTTON_LIMIT, previous: [ ...previous ], stampMediaSource: STAMP_MEDIA_SOURCE, mediaStamp: MEDIA_STAMP, coverStamp: MEDIA_COVER_STAMP, coversSource: MEDIA_COVERS_SOURCE } ), timeoutMs );
 	} catch {
 		return [ ...previous ];
 	}
@@ -225,7 +233,7 @@ export async function stampScriptedLinkCandidates( page: Page, timeoutMs = 5_000
  * clipboard and print actions without performing them. Buttons are never lowered for an in-page
  * navigation. Bounded by `budgetMs`; unvisited candidates report `budget`.
  */
-export async function probeScriptedLinks( page: Page, signatures: readonly string[], budgetMs = SCRIPTED_LINK_BUDGET_MS, skip?: string ): Promise< ScriptedLinkEvidence > {
+export async function probeScriptedLinks( page: Page, signatures: readonly string[], budgetMs = SCRIPTED_LINK_BUDGET_MS, skip?: string, footer = false ): Promise< ScriptedLinkEvidence > {
 	const empty = ( reason?: ScriptedLinkUnresolvedReason ): ScriptedLinkEvidence => ( {
 		candidates: signatures.length, resolved: 0, unresolved: signatures.length, links: {},
 		...( reason && signatures.length ? { reasons: { [ reason ]: signatures.length } } : {} ),
@@ -684,7 +692,7 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 		}
 		return { links, reasons, newWindows, buttonStyles, buttonActions, inertControls, route };
 	}, {
-		attribute: SCRIPTED_LINK_ATTRIBUTE, tags: LOWERABLE_TAGS, candidatesSource: CANDIDATES_SOURCE, buttonSource: BUTTON_ELIGIBLE_SOURCE, signatureSource: SIGNATURE_SOURCE,
+		attribute: SCRIPTED_LINK_ATTRIBUTE, tags: LOWERABLE_TAGS, candidatesSource: candidatesSource( footer ), buttonSource: buttonEligibleSource( footer ), signatureSource: SIGNATURE_SOURCE,
 		requestBinding: binding ? requestBinding : undefined, mediaStamp: MEDIA_STAMP, coverStamp: MEDIA_COVER_STAMP, coversSource: MEDIA_COVERS_SOURCE,
 		runtimeSource: PORTABLE_WIDGET_OWNERSHIP_SOURCE, skip, signatures: [ ...signatures ], budgetMs, navigationWaitMs, restoreWaitMs: RESTORE_WAIT_MS,
 	} ), budgetMs + navigationWaitMs + RESTORE_WAIT_MS + 5_000 ).catch( orElse( undefined ) ).finally( async () => {
@@ -713,6 +721,48 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 		...( observed.buttonStyles && Object.keys( observed.buttonStyles ).length ? { buttonStyles: observed.buttonStyles } : {} ),
 		...( Object.keys( observed.reasons ).length ? { reasons: observed.reasons as ScriptedLinkEvidence[ 'reasons' ] } : {} ),
 	};
+}
+
+/**
+ * Press the shared footer's plain buttons on the chrome probe's page and return
+ * the signatures of those that do nothing. Each is pressed away from both ends
+ * of the page, where "back to top" would do nothing; a page too short for that
+ * proves nothing.
+ */
+export async function probeInertFooterButtons( page: Page, budgetMs: number, skip?: string ): Promise< string[] > {
+	const deadline = Date.now() + budgetMs;
+	const signatures = await stampScriptedLinkCandidates( page, undefined, [], true );
+	const inert: string[] = [];
+	for ( const [ index, signature ] of signatures.entries() ) {
+		const scroll = await page.evaluate( () => {
+			const from = scrollY;
+			const end = document.documentElement.scrollHeight - innerHeight;
+			window.scrollTo( { top: end / 2, behavior: 'instant' } );
+			return { moved: scrollY !== from, between: scrollY > 0 && scrollY < end };
+		} );
+		if ( ! scroll.between ) break;
+		if ( scroll.moved ) await page.waitForTimeout( SETTLE_WINDOWS.footerScrollMs );
+		const others = `[${ SCRIPTED_LINK_ATTRIBUTE }]:not([${ SCRIPTED_LINK_ATTRIBUTE }="${ index }"])`;
+		const evidence = await probeScriptedLinks( page, signatures, deadline - Date.now(), skip ? `${ skip },${ others }` : others, true );
+		if ( evidence.inertControls?.includes( String( index ) ) ) inert.push( signature );
+	}
+	return inert;
+}
+
+/**
+ * Mark this document's copies of the entrypoint's inert footer buttons, before
+ * it is serialized. Indistinguishable buttons may have different listeners, so
+ * a signature the document holds twice marks neither.
+ */
+export async function markInertFooterButtons( page: Page, signatures: readonly string[], timeoutMs = 5_000 ): Promise< void > {
+	await withEvaluateTimeout( page.evaluate( ( { signatures, signatureSource, footer, recorded, attribute } ) => {
+		const signature = new Function( `return (${ signatureSource })` )() as ( element: Element ) => string;
+		const buttons = Array.from( document.querySelectorAll( 'button' ), element => ( { element, value: signature( element ) } ) );
+		for ( const wanted of signatures ) {
+			const same = buttons.filter( button => button.value === wanted );
+			if ( same.length === 1 && same[ 0 ].element.closest( footer ) && ! same[ 0 ].element.closest( recorded ) ) same[ 0 ].element.setAttribute( attribute, 'true' );
+		}
+	}, { signatures: [ ...signatures ], signatureSource: SIGNATURE_SOURCE, footer: SHARED_FOOTER, recorded: RECORDED_ACTION_SELECTOR, attribute: INERT_CONTROL_ATTRIBUTE } ), timeoutMs );
 }
 
 /**
