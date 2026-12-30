@@ -215,17 +215,25 @@ function sourceFontLimits( { families, broken, sheets }: { families: string[]; b
 }
 
 /** Wall-clock steps of one reference view, all its attempts included. Log-only: never part of a {@link ReferenceEntry}. */
-interface ViewTiming { ledger: PhaseLedger; startedAt: number; endedAt?: number; retries: string[] }
+interface ViewTiming { ledger: PhaseLedger; startedAt: number; endedAt?: number; retries: string[]; capturedTextWaits?: CapturedTextWait[] }
+
+interface MissingTextSample {
+	path: string;
+	length: number;
+	/** First sweep whose poll saw this text; omitted if the wait stopped before a verdict. */
+	appearedAfterSweep?: number | 'never';
+}
+interface CapturedTextWait { attempt: number; missingBefore: number; missingAfterSweeps: number[]; samples: MissingTextSample[] }
 
 /** Print where one profile's views spent their time. A view stopped by its budget reports the step it was in. */
 function logReferenceViews( url: string, profile: string, timings: ReadonlyMap<ReferenceCell, ViewTiming>, finished: ReadonlyMap<ReferenceCell, ReferenceEntry> ): void {
 	if ( ! timings.size ) return;
-	const views = [ ...timings ].map( ( [ cell, { ledger, startedAt, endedAt, retries } ] ) => {
+	const views = [ ...timings ].map( ( [ cell, { ledger, startedAt, endedAt, retries, capturedTextWaits } ] ) => {
 		const phases = ledger.finish();
 		const ms = ( endedAt ?? Date.now() ) - startedAt;
 		const held = ledger.held();
 		const waits = Object.fromEntries( Object.entries( ledger.readiness() ).map( ( [ name, tally ] ) => [ name, held[ name ] ? { ...tally, held: held[ name ] } : tally ] ) );
-		return { width: cell.viewport, ready: finished.get( cell )?.readiness.ready ?? false, ms, steps: routePhaseBreakdown( [ phases ], ms ), parts: ledger.parts(), waits, retries };
+		return { width: cell.viewport, ready: finished.get( cell )?.readiness.ready ?? false, ms, steps: routePhaseBreakdown( [ phases ], ms ), parts: ledger.parts(), waits, retries, capturedTextWaits };
 	} );
 	process.stderr.write( `[timing] reference-views ${ JSON.stringify( { url, profile, views } ) }\n` );
 }
@@ -438,16 +446,37 @@ function formSelectCount( html: string ): number {
 /** Extra scroll-throughs a view gets to load text the capture page has. */
 const LATE_TEXT_SWEEPS = 2;
 const LATE_TEXT_TIMEOUT_MS = 3_000;
+const MISSING_TEXT_SAMPLES_PER_VIEW = 3;
 
 /** In-page: the texts in the document, whether or not this width shows them. One with a digit is a count, a date or a clock. */
-function documentTexts(): string[] {
+function documentTexts( capturePaths: boolean ): { texts: string[]; paths: string[] } {
 	const texts = new Set< string >();
+	const paths: string[] = [];
+	// First occurrence of each distinct text. Keep only a few bounded steps and
+	// never include labels, URLs or text content in the path sent to the log.
+	const pathOf = ( element: Element | null ): string => {
+		const steps: string[] = [];
+		const token = ( value: string | null ) => value && /^[\w-]+$/.test( value ) ? value.slice( 0, 32 ) : '';
+		for ( let el = element; el && steps.length < 4; el = el.parentElement ) {
+			const tag = el.localName.slice( 0, 32 );
+			const id = token( el.id );
+			const testId = token( el.getAttribute( 'data-testid' ) );
+			const firstClass = token( el.classList.item( 0 ) );
+			const hint = id ? `#${ id }` : testId ? `[data-testid=${ testId }]` : firstClass ? `.${ firstClass }` : '';
+			steps.unshift( tag + hint );
+		}
+		return steps.join( ' > ' );
+	};
 	const walker = document.createTreeWalker( document.body, NodeFilter.SHOW_TEXT );
 	while ( walker.nextNode() ) {
 		const text = walker.currentNode.textContent!.replace( /\s+/g, ' ' ).trim();
-		if ( text.length >= 3 && ! /\d/.test( text ) && ! walker.currentNode.parentElement?.closest( 'script,style,noscript,template' ) ) texts.add( text );
+		const parent = walker.currentNode.parentElement;
+		if ( text.length >= 3 && ! /\d/.test( text ) && ! parent?.closest( 'script,style,noscript,template' ) ) {
+			if ( capturePaths && ! texts.has( text ) ) paths.push( pathOf( parent ) );
+			texts.add( text );
+		}
 	}
-	return [ ...texts ];
+	return { texts: [ ...texts ], paths };
 }
 
 /**
@@ -462,17 +491,32 @@ function documentTexts(): string[] {
  * answer one load with its own error page, at the right address and with a 200.
  * That text stays expected until `acceptAbsent` says another load lacked it too.
  */
-async function loadCapturedText( page: Page, expected: Set< string >, refuseStalled: boolean, acceptAbsent: boolean ): Promise< boolean > {
+async function loadCapturedText( page: Page, expected: Set< string >, paths: ReadonlyMap< string, string >, refuseStalled: boolean, acceptAbsent: boolean, timing: ViewTiming ): Promise< boolean > {
 	const length = ( texts: Iterable< string > ) => [ ...texts ].reduce( ( total, text ) => total + text.length, 0 );
-	const absent = async () => {
-		const present = new Set( await page.evaluate( documentTexts ) );
+	const sampled = new Map< string, MissingTextSample >();
+	const absent = async ( afterSweep?: number ) => {
+		const present = new Set( ( await page.evaluate( documentTexts, false ) ).texts );
+		if ( afterSweep !== undefined ) for ( const [ text, sample ] of sampled ) {
+			if ( sample.appearedAfterSweep === undefined && present.has( text ) ) sample.appearedAfterSweep = afterSweep;
+		}
 		return [ ...expected ].filter( text => ! present.has( text ) );
 	};
 	let missing = await absent();
-	for ( let sweep = 0; sweep < LATE_TEXT_SWEEPS && missing.length; sweep++ ) {
-		await triggerLazyLoad( page, false, { expandContent: false } );
-		const deadline = Date.now() + LATE_TEXT_TIMEOUT_MS;
-		while ( ( missing = await absent() ).length && Date.now() < deadline ) await page.waitForTimeout( 200 );
+	if ( missing.length ) {
+		const waits = timing.capturedTextWaits ??= [];
+		const remaining = MISSING_TEXT_SAMPLES_PER_VIEW - waits.reduce( ( total, wait ) => total + wait.samples.length, 0 );
+		for ( const text of missing.slice( 0, remaining ) ) sampled.set( text, { path: paths.get( text ) ?? '', length: text.length } );
+		const wait: CapturedTextWait = { attempt: timing.retries.length + 1, missingBefore: missing.length, missingAfterSweeps: [], samples: [ ...sampled.values() ] };
+		waits.push( wait );
+		for ( let sweep = 0; sweep < LATE_TEXT_SWEEPS && missing.length; sweep++ ) {
+			await triggerLazyLoad( page, false, { expandContent: false } );
+			timing.ledger.part( 'captured-text-poll' );
+			const deadline = Date.now() + LATE_TEXT_TIMEOUT_MS;
+			while ( ( missing = await absent( sweep + 1 ) ).length && Date.now() < deadline ) await page.waitForTimeout( 200 );
+			wait.missingAfterSweeps.push( missing.length );
+		}
+		// An interrupted wait has no verdict for unseen samples, rather than 'never'.
+		for ( const sample of wait.samples ) sample.appearedAfterSweep ??= 'never';
 	}
 	const stalled = missing.length && refuseStalled ? pendingScripts( page ) : [];
 	if ( stalled.length ) throw new Error( `${ SOURCE_SCRIPT_STALLED }: ${ stalled.join( ', ' ) }` );
@@ -762,10 +806,13 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 				// Capture already prepared this document under this profile. Read
 				// what that established before any cell can borrow (and navigate)
 				// the capture page, so each width confirms it instead of redoing it.
-				const capturedText = new Set( await withEvaluateTimeout( page.evaluate( documentTexts ), 5_000 ).catch( orElse( [] as string[] ) ) );
+				const { texts, paths } = await withEvaluateTimeout( page.evaluate( documentTexts, true ), 5_000 ).catch( orElse( { texts: [], paths: [] } ) );
+				const capturedText = new Set( texts );
+				const capturedTextPaths = new Map( texts.map( ( text, index ) => [ text, paths[ index ]! ] ) );
 				const preparation = options.readPreparation ? await options.readPreparation( page ).catch( orElse( undefined ) ) : undefined;
 				if ( stopped ) return;
-				const observeCell = async ( cell: ReferenceCell, steps: PhaseLedger, retry = false ): Promise<ReferenceEntry> => {
+				const observeCell = async ( cell: ReferenceCell, timing: ViewTiming, retry = false ): Promise<ReferenceEntry> => {
+					const steps = timing.ledger;
 					steps.enter( 'context' );
 					// Waits that keep their own bound; settleDocument and its siblings report through the page.
 					const timedWait = async <T>( name: string, boundMs: number, wait: Promise<T> ): Promise<T> => {
@@ -977,7 +1024,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						const unfinished = new Set<string>();
 						const observation = await observePage( referencePage, url, viewport, 0, null, referencePolicy, async () => {
 							steps.enter( 'late-content' );
-							if ( referencePage !== page && await loadCapturedText( referencePage!, capturedText, ! retry, textRetried.has( cell ) ) ) {
+							if ( referencePage !== page && await loadCapturedText( referencePage!, capturedText, capturedTextPaths, ! retry, textRetried.has( cell ), timing ) ) {
 								if ( ! textRetried.has( cell ) ) {
 									textRetried.add( cell );
 									throw new Error( SOURCE_TEXT_ABSENT );
@@ -1243,7 +1290,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 					let motionRetry = true;
 					let scriptRetry = true;
 					for ( let retry = false; ! stopped; retry = true ) {
-						const entry = await observeCell( cell, timing.ledger, retry );
+						const entry = await observeCell( cell, timing, retry );
 						if ( stopped ) return;
 						const { reasons } = entry.readiness;
 						if ( reasons.includes( SOURCE_STYLESHEETS_UNAPPLIED ) && stylesheetRetries > 0 ) {

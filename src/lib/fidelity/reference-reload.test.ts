@@ -10,6 +10,8 @@ import { observeViewportEntrances, stampViewportEntrances } from '../viewport-en
 import { createReferenceCollector, readFrozenObservation, type FidelityReference } from './reference.js';
 import { useShortSourceDeadlines } from '../../../test/settle-windows.js';
 
+const REFERENCE_TIMING_PREFIX = '[timing] reference-views ';
+
 describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'frozen reference loading and reloading', () => {
 
 	// One reference cell (~20s): a non-visible image never finishes its response,
@@ -74,7 +76,20 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 				readPreparation: async page => { read.push( page ); return page.evaluate( () => document.body.dataset.prepared ); },
 				prepareCapture: async ( _cell, ctx ) => { handed.push( ctx.preparation ); },
 			} );
-			await collector.observe( capturePage, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 768, 1440 ] } );
+			const stderr = vi.spyOn( process.stderr, 'write' );
+			try {
+				await collector.observe( capturePage, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 768, 1440 ] } );
+				const lines = stderr.mock.calls.map( ( [ text ] ) => String( text ) ).filter( text => text.startsWith( REFERENCE_TIMING_PREFIX ) );
+				expect( lines ).toHaveLength( 1 );
+				const { views } = JSON.parse( lines[ 0 ].slice( REFERENCE_TIMING_PREFIX.length ) );
+				expect( views ).toHaveLength( 2 );
+				for ( const view of views ) {
+					expect( view ).not.toHaveProperty( 'capturedTextWaits' );
+					expect( view.parts[ 'late-content' ] ).toBeUndefined();
+				}
+			} finally {
+				stderr.mockRestore();
+			}
 			expect( read ).toEqual( [ capturePage ] );
 			expect( handed ).toEqual( [ 'capture', 'capture' ] );
 		} finally {
@@ -106,9 +121,27 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		try {
 			const capturePage = await context.newPage();
 			await capturePage.goto( url );
-			await capturePage.evaluate( () => { document.getElementById( 'thread' )!.innerHTML = '<h2>Comments</h2>'; } );
+			await capturePage.evaluate( () => {
+				document.getElementById( 'thread' )!.innerHTML = '<h2>Comments</h2><p data-testid="empty" class="ignored" title="Private title" aria-label="Private label">Not here</p>';
+			} );
 			const collector = createReferenceCollector( directory, url, [ url ] );
-			await collector.observe( capturePage, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+			const stderr = vi.spyOn( process.stderr, 'write' );
+			try {
+				await collector.observe( capturePage, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+				const lines = stderr.mock.calls.map( ( [ text ] ) => String( text ) ).filter( text => text.startsWith( REFERENCE_TIMING_PREFIX ) );
+				expect( lines ).toHaveLength( 1 );
+				for ( const privateText of [ 'Comments', 'Not here', 'Private title', 'Private label' ] ) expect( lines[ 0 ] ).not.toContain( privateText );
+				const { views: [ view ] } = JSON.parse( lines[ 0 ].slice( REFERENCE_TIMING_PREFIX.length ) );
+				expect( view.capturedTextWaits ).toEqual( [ {
+					attempt: 1, missingBefore: 2, missingAfterSweeps: [ 2, 1 ], samples: [
+						{ path: 'html > body > section#thread > h2', length: 8, appearedAfterSweep: 2 },
+						{ path: 'html > body > section#thread > p[data-testid=empty]', length: 8, appearedAfterSweep: 'never' },
+					],
+				} ] );
+				expect( view.parts[ 'late-content' ][ 'captured-text-poll' ] ).toBeGreaterThanOrEqual( 6_000 );
+			} finally {
+				stderr.mockRestore();
+			}
 			const receipt = join( directory, 'receipt.json' );
 			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
 			const entry = ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries[ 0 ];
