@@ -40,11 +40,16 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		// so the hold hides the video for a frame, which draws the current one.
 		await page.locator( 'video' ).evaluate( video => {
 			const visibility: string[] = [];
-			new MutationObserver( () => visibility.push( getComputedStyle( video ).visibility ) ).observe( video, { attributeFilter: [ 'style' ] } );
+			const sample = () => {
+				const now = getComputedStyle( video ).visibility;
+				if ( now !== visibility.at( -1 ) ) visibility.push( now );
+				requestAnimationFrame( sample );
+			};
+			sample();
 			Object.assign( window, { visibility } );
 		} );
 		const reference = PNG.sync.read( await captureViewportScreenshot( page ) );
-		expect( await page.evaluate( () => ( window as unknown as { visibility: string[] } ).visibility ) ).toEqual( [ 'hidden', 'visible' ] );
+		expect( await page.evaluate( () => ( window as unknown as { visibility: string[] } ).visibility ) ).toEqual( [ 'visible', 'hidden', 'visible' ] );
 		await page.locator( 'video' ).evaluate( video => ( video as HTMLVideoElement ).play() );
 		await page.waitForTimeout( 1_000 );
 		const candidate = PNG.sync.read( await captureFullPageScreenshot( page ) );

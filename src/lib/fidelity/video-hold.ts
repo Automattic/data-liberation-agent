@@ -46,17 +46,11 @@ export async function holdVideoFrames( page: Page ): Promise<void> {
 		// help a file served without byte ranges, whose every seek lands on 0.
 		// Hiding the video for a frame makes the browser draw the current one.
 		if ( ! rewound.length ) return;
-		const styles = rewound.map( video => video.getAttribute( 'style' ) );
-		for ( const video of rewound ) {
-			video.style.setProperty( 'transition', 'none', 'important' );
-			video.style.setProperty( 'visibility', 'hidden', 'important' );
-		}
+		const sheet = new CSSStyleSheet();
+		sheet.replaceSync( 'video{visibility:hidden!important;transition:none!important}' );
+		document.adoptedStyleSheets.push( sheet );
 		await presented();
-		rewound.forEach( ( video, index ) => {
-			const style = styles[ index ];
-			if ( style === null ) video.removeAttribute( 'style' );
-			else video.setAttribute( 'style', style );
-		} );
+		document.adoptedStyleSheets = document.adoptedStyleSheets.filter( adopted => adopted !== sheet );
 		await presented();
 	} );
 }
