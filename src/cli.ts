@@ -27,7 +27,7 @@ if (!isMcp) {
     // Act as Node's fatal fallback, not as a second handler when a library
     // already handles this event (for example, tolerating a socket error).
     process.prependListener(event, (error: unknown) => {
-      if (process.listenerCount(event) === 1) reportFailure(error);
+      if (process.listenerCount(event) === 1) reportFailure(error, true);
     });
   }
 }
@@ -38,7 +38,7 @@ try {
   reportFailure(error);
 }
 
-function reportFailure(error: unknown): void {
+function reportFailure(error: unknown, includeStack = jsonOutput): void {
   if (reportingFailure) return;
   reportingFailure = true;
   const failure = error as { message?: string; code?: string; evidence?: unknown; stack?: string } | null | undefined;
@@ -46,7 +46,7 @@ function reportFailure(error: unknown): void {
   const code = typeof failure?.code === 'string' && failure.code ? failure.code : undefined;
   const message = failure?.message ?? String(error);
   const evidence = failure?.evidence;
-  const stack = !isMcp && !code && failure?.stack ? `${failure.stack}\n` : '';
+  const stack = includeStack && !code && failure?.stack ? `${failure.stack}\n` : '';
   const line = jsonOutput || code || evidence
     ? JSON.stringify({ error: message, ...(code ? { code } : {}), ...(evidence ? { evidence } : {}) })
     : message;
