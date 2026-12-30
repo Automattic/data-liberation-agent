@@ -1,4 +1,5 @@
 import * as cheerio from 'cheerio';
+import type { Element } from 'domhandler';
 import { devices } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../test/browser.js';
@@ -222,7 +223,7 @@ describe( 'device component reconciliation', () => {
 	const shownOn = ( body: string, device: string ) => {
 		const $ = cheerio.load( body, null, false );
 		$( `[data-blocks-engine-capture-device-hide~="${ device }"],[data-blocks-engine-capture-device-only]:not([data-blocks-engine-capture-device-only="${ device }"])` ).remove();
-		for ( const node of $( '*' ).toArray() ) {
+		for ( const node of $( '*' ).toArray() as Element[] ) {
 			const classes = JSON.parse( node.attribs[ 'data-blocks-engine-capture-device-class' ] ?? '{}' ), styles = JSON.parse( node.attribs[ 'data-blocks-engine-capture-device-inline' ] ?? '{}' );
 			node.attribs = { ...( node.attribs.id ? { id: node.attribs.id.split( '--' )[ 0 ]! } : {} ), class: classes[ device ] ?? node.attribs.class ?? '', style: styles[ device ] ?? node.attribs.style ?? '' };
 			for ( const name of [ 'class', 'style' ] ) if ( ! node.attribs[ name ] ) delete node.attribs[ name ];
