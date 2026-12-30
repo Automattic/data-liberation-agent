@@ -8,6 +8,7 @@
  * queue and the deferral as they finish; the queue drains before the phase
  * returns.
  */
+import type { ImageAcquisition } from '../../platform/types.js';
 import type { PlatformAdapter } from '../../types.js';
 import { AssetAcquisitionQueue } from '../asset-acquisition-queue.js';
 import { catalogImageSources } from '../product-row.js';
@@ -36,6 +37,7 @@ export interface BrowserPass {
 	deferral?: TemplateClusterDeferral;
 	/** Structured-content product images, verified with page images. */
 	catalogImages: string[];
+	imageAcquisition?: ImageAcquisition;
 	catalogImagesOmitted: ReadonlySet< string >;
 	derivationContract: DerivationContract;
 }
@@ -121,7 +123,9 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 		...page,
 		referenceSample: config.referenceSample,
 	} );
-	const assetQueue = new AssetAcquisitionQueue( outputDir, timeBudget?.abandonAt, adapter.resolveImageOriginal?.bind( adapter ), undefined, timeBudget?.admitUntil, config.portableMediaTotalBytes );
+	const imageAcquisition = plan.structuredContent?.imageAcquisition;
+	const resolveOriginal = imageAcquisition?.resolveOriginal ?? adapter.resolveImageOriginal?.bind( adapter );
+	const assetQueue = new AssetAcquisitionQueue( outputDir, timeBudget?.abandonAt, resolveOriginal, undefined, timeBudget?.admitUntil, config.portableMediaTotalBytes, imageAcquisition?.preferredUrl );
 	const catalogImages = catalogImageSources( plan.contentEntries.map( entry => entry.product ) ).sources;
 	assetQueue.enqueueCatalog( sourceUrl, catalogImages );
 	const contract = derivationContract( adapter );
@@ -197,5 +201,5 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 	process.stderr.write(
 		`[timing] browser-capture ${ screenshotResult.durationMs }ms (${ screenshotResult.captured } captured, ${ screenshotResult.failed } failed)\n`
 	);
-	return { screenshotResult, reference, deferral, catalogImages, catalogImagesOmitted, derivationContract: contract };
+	return { screenshotResult, reference, deferral, catalogImages, catalogImagesOmitted, imageAcquisition, derivationContract: contract };
 }

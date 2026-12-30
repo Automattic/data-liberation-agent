@@ -5,7 +5,7 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { Platform } from '../../platform/types.js';
+import type { ImageAcquisition, Platform } from '../../platform/types.js';
 import { catalogImageHtml } from '../asset-acquisition-queue.js';
 import { logCaptureMemory } from '../capture-memory.js';
 import { captureAssets } from '../image-assets.js';
@@ -29,7 +29,8 @@ export async function collectSectionMedia( config: SectionMediaConfig, source: E
 	progress.emit( { phase: 'media', current: screenshotResult.captured, total: screenshotResult.urls.length } );
 	const mediaStartedAt = Date.now();
 	logCaptureMemory( 'media-start' );
-	const downloadedSectionMedia = governors.forOrigin( source.sourceUrl ).blockedClient ? 0 : await downloadCaptureSectionMedia( config.outputDir, screenshotResult.urls, config.deadline, source.adapter.resolveImageOriginal?.bind( source.adapter ), pass.catalogImages, source.adapter.liberation?.canonicalizeHtml?.bind( source.adapter.liberation ), pass.catalogImagesOmitted );
+	const resolveOriginal = pass.imageAcquisition?.resolveOriginal ?? source.adapter.resolveImageOriginal?.bind( source.adapter );
+	const downloadedSectionMedia = governors.forOrigin( source.sourceUrl ).blockedClient ? 0 : await downloadCaptureSectionMedia( config.outputDir, screenshotResult.urls, config.deadline, resolveOriginal, pass.catalogImages, source.adapter.liberation?.canonicalizeHtml?.bind( source.adapter.liberation ), pass.catalogImagesOmitted, pass.imageAcquisition?.preferredUrl );
 	process.stderr.write(
 		`[timing] section-media ${ Date.now() - mediaStartedAt }ms (${ downloadedSectionMedia } downloaded)\n`
 	);
@@ -51,6 +52,7 @@ export async function downloadCaptureSectionMedia(
 	 */
 	canonicalizeHtml?: ( html: string ) => string,
 	catalogImagesOmitted?: ReadonlySet< string >,
+	preferredUrl?: ImageAcquisition['preferredUrl'],
 ): Promise< number > {
 	const pageRoutes = new Set(
 		urls.flatMap( ( url ) => {
@@ -125,7 +127,7 @@ export async function downloadCaptureSectionMedia(
 	// Most of this phase is verifying every captured asset, not section downloads.
 	const verificationStartedAt = Date.now();
 	logCaptureMemory( 'asset-verification-start' );
-	const imageAssets = await captureAssets( outputDir, imageDocuments(), deadline, resolveImageOriginal );
+	const imageAssets = await captureAssets( outputDir, imageDocuments(), deadline, resolveImageOriginal, preferredUrl );
 	logCaptureMemory( 'asset-verification-complete' );
 	process.stderr.write(
 		`[timing] asset-verification ${ Date.now() - verificationStartedAt }ms (${ imageAssets.filter( record => record.original ).length } of ${ imageAssets.length } verified)\n`
