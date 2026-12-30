@@ -941,7 +941,11 @@ describe('waitForRenderIdle', () => {
     vi.useFakeTimers();
     onTestFinished(() => { vi.useRealTimers(); });
     vi.setSystemTime( new Date( '2026-08-29T00:00:00Z' ) );
-    const page = Object.assign( new EventEmitter(), { url: () => 'https://example.com/page' } );
+    const context = {};
+    const page = Object.assign( new EventEmitter(), {
+      context: () => context,
+      url: () => 'https://example.com/page',
+    } );
     const request = (type: string, url: string) => ({
       resourceType: () => type, url: () => url, method: () => 'GET', headers: () => ({}), existingResponse: () => null,
     });
