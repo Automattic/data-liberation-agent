@@ -12,14 +12,18 @@ const skipBrowser = Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( c
 it.skipIf( skipBrowser )( 'collects image slots and a loader skeleton recovery accepts', async ( { newPage } ) => {
 	const page = await newPage();
 	await page.route( '**/*', route => route.abort() );
-	const baseline = '<!doctype html><html><head></head><body><main><h1>Catalog</h1><div><span role="progressbar"></span></div><p>Contact us</p></main><footer>Long footer text</footer></body></html>';
-	await page.setContent( `<!doctype html><html><head></head><body><main><h1>Catalog</h1><div data-blocks-engine-node="7"><h2>Products</h2><img src="https://example.com/a.png" srcset="https://example.com/a.png 1x, https://example.com/a2.png 2x" alt="A" class="cover"></div><p>Contact us</p></main><footer>Long footer text</footer></body></html>`, { waitUntil: 'domcontentloaded' } );
+	const baseline = '<!doctype html><html><head></head><body><main><h1>Catalog</h1><div><span role="progressbar"></span></div><p>Contact us</p></main><footer>Long footer text</footer><aside id="gallery"></aside><aside id="gallery"></aside></body></html>';
+	await page.setContent( `<!doctype html><html><head></head><body><main><h1>Catalog</h1><div data-blocks-engine-node="7"><h2>Products</h2><img src="https://example.com/a.png" srcset="https://example.com/a.png 1x, https://example.com/a2.png 2x" alt="A" class="cover"></div><p>Contact us</p></main><footer>Long footer text</footer><aside id="gallery"><picture></picture><div><picture><img alt="Crop" src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'/%3E"></picture></div></aside><aside id="gallery"></aside></body></html>`, { waitUntil: 'load' } );
 	const facts = [];
 	for ( const width of [ 390, 1440 ] ) {
 		await page.setViewportSize( { width, height: 900 } );
 		facts.push( { viewport: width, ...await page.evaluate( collectImageRenditionFacts, { slotPaths: loadingSlotPaths( baseline ) } ) } );
 	}
 	expect( facts[ 0 ].images ).toEqual( [ { src: 'https://example.com/a.png', srcset: 'https://example.com/a.png 1x, https://example.com/a2.png 2x', alt: 'A', class: 'cover' } ] );
+	expect( facts[ 0 ].pictures ).toEqual( [ expect.objectContaining( {
+		ancestorId: 'gallery', position: 1, alt: 'Crop', currentSrc: expect.stringMatching( /^data:image\/svg\+xml,/ ), ambiguous: true,
+	} ) ] );
+	expect( ( await page.evaluate( collectImageRenditionFacts, { slotPaths: [], maxImages: 1 } ) ).pictures ).toBeUndefined();
 	// Shells off the slot's ancestry carry no text; capture markers are stripped.
 	expect( facts[ 0 ].loaders ).not.toContain( 'Long footer text' );
 	expect( facts[ 0 ].loaders ).not.toContain( 'data-blocks-engine' );

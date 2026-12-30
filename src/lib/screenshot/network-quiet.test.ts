@@ -1,9 +1,11 @@
 import type { RequestListener } from 'node:http';
-import { existsSync } from 'node:fs';
-import { chromium, type Page } from 'playwright';
-import { describe, expect } from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import { chromium, type Page, type Request } from 'playwright';
+import { describe, expect, vi } from 'vitest';
 import { it as browserTest, type BrowserFixtures } from '../../../test/browser.js';
-import { reportReadiness, triggerLazyLoad, waitForStable, type SettleOutcome, type TelemetryRequest } from './page-helpers.js';
+import { continueSourceRoute, governSourceContext } from '../browser-kit/source-traffic.js';
+import { SourceRequestGovernors } from '../source-request-governor.js';
+import { reportReadiness, triggerLazyLoad, waitForNetworkQuiet, waitForRenderIdle, waitForStable, type SettleOutcome, type TelemetryRequest } from './page-helpers.js';
 
 // A source whose analytics beacon never stops: a cross-origin fetch every
 // 250ms leaves no 500ms request-free gap, so raw Playwright `networkidle` —
@@ -16,6 +18,9 @@ import { reportReadiness, triggerLazyLoad, waitForStable, type SettleOutcome, ty
 
 const BEACON_EVERY_MS = 250;
 const HELD_DATA_MS = 1_200;
+// Silent VP8, generated with ffmpeg from testsrc2 (160x90, 10 fps, 3 seconds).
+// Live WebM with short clusters lets Chromium decode before the socket ends.
+const video = readFileSync( new URL( './fixtures/background-video.webm', import.meta.url ) );
 
 // When each held response was handed to the socket, keyed by request path.
 // Both servers run in this process, so these share a clock with the readiness
@@ -71,7 +76,45 @@ function chattyOrigin( beaconPort: number ): RequestListener {
 		} ).catch( () => {} );
 	</script>`;
 	return ( request, response ) => {
-		if ( request.url === '/slow-data' ) {
+		const path = request.url!.split( '?' )[ 0 ];
+		if ( path === '/still' ) {
+			// No traffic of its own: a test starts the one request it is about.
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( '<!doctype html><title>Still</title><link rel="icon" href="data:,"><h1>Still</h1>' );
+			return;
+		}
+		if ( path === '/background-video' ) {
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( '<!doctype html><link rel="icon" href="data:,"><video muted autoplay loop preload="auto" src="/background.webm"></video>' );
+			return;
+		}
+		if ( path === '/background.webm' ) {
+			response.setHeader( 'content-type', 'video/webm' );
+			// Send decodable frames, but leave the streaming response in flight.
+			response.write( video );
+			return;
+		}
+		if ( path === '/late-frame.webm' ) {
+			response.setHeader( 'content-type', 'video/webm' );
+			// Withhold all frame data until the final write.
+			setTimeout( () => response.end( video ), HELD_DATA_MS );
+			return;
+		}
+		if ( path === '/never' ) return;
+		if ( path === '/headers-only' ) {
+			response.write( 'The body stays open.' );
+			return;
+		}
+		if ( path === '/busy-worker.js' ) {
+			response.setHeader( 'content-type', 'text/javascript' );
+			response.end( `onmessage = () => {
+				fetch( '/never' ).catch( () => {} );
+				const stop = performance.now() + 500;
+				while ( performance.now() < stop ) {}
+			};` );
+			return;
+		}
+		if ( path === '/slow-data' ) {
 			// Held long enough that the response lands well after `load`.
 			holdThenEnd( '/slow-data', () => {
 				response.setHeader( 'content-type', 'application/json' );
@@ -79,7 +122,7 @@ function chattyOrigin( beaconPort: number ): RequestListener {
 			} );
 			return;
 		}
-		if ( request.url === '/data' ) {
+		if ( path === '/data' ) {
 			response.setHeader( 'content-type', 'application/json' );
 			response.end( '{"ok":true}' );
 			return;
@@ -246,6 +289,152 @@ describe.skipIf( !! process.env.SKIP_BROWSER_TESTS || ! existsSync( chromium.exe
 		await page.close();
 	}, 30_000 );
 
+	// The render wait runs beside the stable wait, so each row costs one wait (~5s, ~2s, ~2s).
+	it.for( [
+		{ name: 'a request that never answers', path: '/never', limiterHoldMs: 0, reason: 'deadline', pending: true, atLeastMs: 4_900 },
+		{ name: 'a request that ends just before quiet', path: '/slow-data', limiterHoldMs: 0, reason: 'quiet', pending: false, atLeastMs: HELD_DATA_MS - 50 },
+		{ name: 'a request this capture\'s own limiter held', path: '/data', limiterHoldMs: 1_000, reason: 'quiet', pending: false, atLeastMs: 950 },
+	] )( 'names $name as what held the network and render waits', { timeout: 30_000 }, async ( { path, limiterHoldMs, reason, pending, atLeastMs }, { newPage } ) => {
+		const { page, waits } = await settledPage( { newPage } );
+		await page.goto( `${ origin }/still`, { waitUntil: 'load', timeout: 15_000 } );
+		if ( limiterHoldMs ) {
+			const governors = new SourceRequestGovernors();
+			governSourceContext( page.context(), governors, origin );
+			vi.spyOn( governors.forOrigin( origin ), 'admitSourceRequest' ).mockImplementation( () => new Promise( resolve => setTimeout( resolve, limiterHoldMs ) ) );
+			await page.context().route( '**/*', route => continueSourceRoute( route, page.context(), {} ) );
+		}
+		await Promise.all( [
+			page.waitForEvent( 'request' ),
+			page.evaluate( target => { fetch( target ).catch( () => {} ); }, `${ path }?token=secret#part` ),
+		] );
+		await Promise.all( [ waitForStable( page ), waitForRenderIdle( page, async () => {} ) ] );
+		for ( const wait of [ 'network-quiet', 'render-quiet' ] ) {
+			const outcome = recorded( waits, wait );
+			expect( outcome, wait ).toMatchObject( { reason, held: [ { method: 'GET', type: 'fetch', url: `${ origin }${ path }`, pending } ] } );
+			expect( outcome!.held ).toHaveLength( 1 );
+			const [ held ] = outcome!.held!;
+			expect( held.ms ).toBeGreaterThanOrEqual( atLeastMs );
+			if ( limiterHoldMs ) {
+				expect( held.limiterMs ).toBeGreaterThanOrEqual( limiterHoldMs - 50 );
+				expect( held.limiterMs ).toBeLessThanOrEqual( held.ms + 50 );
+			} else expect( held ).not.toHaveProperty( 'limiterMs' );
+		}
+		// The next wait finds nothing left of a request that ended before it began.
+		if ( ! pending ) {
+			await page.waitForTimeout( 500 );
+			await waitForRenderIdle( page, async () => {} );
+			expect( waits.at( -1 ) ).toMatchObject( { wait: 'render-quiet', reason: 'quiet' } );
+			expect( waits.at( -1 ) ).not.toHaveProperty( 'held' );
+		}
+		await page.close();
+	} );
+
+	it( 'records headers and live worker attribution for requests still open at the deadline', async ( { newPage } ) => {
+		const { page, waits } = await settledPage( { newPage } );
+		await page.goto( `${ origin }/still` );
+		await Promise.all( [
+			page.waitForResponse( `${ origin }/headers-only` ),
+			page.evaluate( () => { fetch( '/headers-only' ).catch( () => {} ); } ),
+		] );
+		const started = page.waitForEvent( 'worker' );
+		const handle = await page.evaluateHandle( () => new Worker( '/busy-worker.js' ) );
+		const worker = await started;
+		// Let the existing CDP watcher attach before sending the worker's request.
+		for ( let trip = 0; trip < 2; trip++ ) await worker.evaluate( () => 0 );
+		await Promise.all( [
+			page.waitForRequest( `${ origin }/never` ),
+			handle.evaluate( worker => worker.postMessage( 'start' ) ),
+		] );
+		await waitForNetworkQuiet( page, 'network-quiet', { timeoutMs: 100 } );
+		const outcome = recorded( waits, 'network-quiet' );
+		expect( outcome?.reason ).toBe( 'deadline' );
+		const held = ( path: string ) => outcome?.held?.find( request => request.url === `${ origin }${ path }` );
+		expect( held( '/headers-only' ) ).toMatchObject( { pending: true, responseReceived: true } );
+		expect( held( '/headers-only' ) ).not.toHaveProperty( 'worker' );
+		expect( held( '/never' ) ).toMatchObject( {
+			pending: true, responseReceived: false, worker: true, workerAlive: true, workerFinished: false,
+		} );
+	} );
+
+	it( 'lets both quiet waits end while a background video with a frame is still streaming', async ({ newPage }) => {
+		const { page, waits } = await settledPage({ newPage });
+		const mediaSettled = vi.fn();
+		const recordMediaSettled = ( request: Request ) => { if ( request.resourceType() === 'media' ) mediaSettled(); };
+		page.on( 'requestfinished', recordMediaSettled );
+		page.on( 'requestfailed', recordMediaSettled );
+		const requested = page.waitForRequest( request => request.resourceType() === 'media' );
+		await page.goto( `${ origin }/background-video`, { waitUntil: 'commit' } );
+		await requested;
+		await Promise.all( [ waitForNetworkQuiet( page, 'network-quiet' ), waitForRenderIdle( page, async () => {} ) ] );
+		expect( await page.locator( 'video' ).evaluate( ( video: HTMLVideoElement ) => ({ ready: video.readyState >= video.HAVE_CURRENT_DATA, error: !! video.error }) ) ).toEqual( { ready: true, error: false } );
+		expect( mediaSettled ).not.toHaveBeenCalled();
+		for ( const wait of [ 'network-quiet', 'render-quiet' ] ) {
+			const outcome = recorded( waits, wait );
+			expect( outcome?.reason, wait ).toBe( 'quiet' );
+			expect( outcome?.held?.map( request => request.type ) ?? [] ).not.toContain( 'media' );
+		}
+		// When other traffic forces a deadline, only the actual blocker is named.
+		await Promise.all( [
+			page.waitForRequest( request => request.url() === `${ origin }/never` ),
+			page.evaluate( () => { fetch( '/never' ).catch( () => {} ); } ),
+		] );
+		await waitForNetworkQuiet( page, 'network-quiet', { quietMs: 50, timeoutMs: 250 } );
+		expect( waits.at( -1 ) ).toMatchObject( { reason: 'deadline', held: [ { type: 'fetch', url: `${ origin }/never`, pending: true } ] } );
+		expect( waits.at( -1 )?.held ).toHaveLength( 1 );
+	} );
+
+	it( 'keeps both quiet waits held while a video is still waiting for its first frame', async ({ newPage }) => {
+		const { page, waits } = await settledPage({ newPage });
+		await page.goto( `${ origin }/still` );
+		await Promise.all( [
+			page.waitForRequest( request => request.resourceType() === 'media' ),
+			page.evaluate( () => {
+				const video = document.createElement( 'video' );
+				video.src = '/never';
+				document.body.append( video );
+			} ),
+		] );
+		await Promise.all( [
+			waitForNetworkQuiet( page, 'network-quiet', { quietMs: 50, timeoutMs: 250 } ),
+			waitForRenderIdle( page, async () => {}, 50, 250 ),
+		] );
+		expect( await page.locator( 'video' ).evaluate( ( video: HTMLVideoElement ) => ({ ready: video.readyState >= video.HAVE_CURRENT_DATA, error: !! video.error }) ) ).toEqual( { ready: false, error: false } );
+		for ( const wait of [ 'network-quiet', 'render-quiet' ] ) {
+			expect( recorded( waits, wait ) ).toMatchObject( { reason: 'deadline', held: [ { type: 'media', url: `${ origin }/never`, pending: true } ] } );
+		}
+	} );
+
+	it( 'restarts both quiet windows when media finishes before its frame is proven ready', async ({ newPage }) => {
+		const { page, waits } = await settledPage({ newPage });
+		const quietMs = 500;
+		const path = '/late-frame.webm';
+		await page.goto( `${ origin }/still` );
+		let finishedAt: number | undefined;
+		page.on( 'requestfinished', request => {
+			if ( request.url() === `${ origin }${ path }` ) finishedAt = Date.now();
+		} );
+		await Promise.all( [
+			page.waitForRequest( request => request.resourceType() === 'media' ),
+			page.evaluate( src => {
+				const video = document.createElement( 'video' );
+				video.src = src;
+				document.body.append( video );
+			}, path ),
+		] );
+		await Promise.all( [
+			waitForNetworkQuiet( page, 'network-quiet', { quietMs } ),
+			waitForRenderIdle( page, async () => {}, quietMs ),
+		] );
+		expect( finishedAt ).toBeTypeOf( 'number' );
+		for ( const wait of [ 'network-quiet', 'render-quiet' ] ) {
+			const outcome = recorded( waits, wait );
+			expect( outcome?.reason, wait ).toBe( 'quiet' );
+			expect( finishedAt! - ( outcome!.at - outcome!.ms ) ).toBeGreaterThan( quietMs );
+			expect( outcome!.at - finishedAt! ).toBeGreaterThanOrEqual( quietMs );
+			expect( outcome?.held ).toEqual( [ expect.objectContaining( { type: 'media', url: `${ origin }${ path }`, pending: false } ) ] );
+		}
+	} );
+
 	it( 'bounds the lazy-load hydration window by quiet, not by raw networkidle', async ({ newPage }) => {
 		const { page, waits } = await settledPage({ newPage });
 		await page.goto( `${ origin }/`, { waitUntil: 'load', timeout: 15_000 } );
@@ -258,4 +447,25 @@ describe.skipIf( !! process.env.SKIP_BROWSER_TESTS || ! existsSync( chromium.exe
 		expect( elapsed ).toBeLessThan( 6_000 );
 		await page.close();
 	}, 30_000 );
+
+	it( 'gives code a worker fetched from another origin time to run', async ({ newPage, serve }) => {
+		const cdn = await serve( ( _request, response ) => {
+			response.setHeader( 'access-control-allow-origin', '*' );
+			setTimeout( () => response.end( 'setTimeout( () => postMessage( "moved" ), 300 )' ), HELD_DATA_MS );
+		} );
+		const site = await serve( ( request, response ) => {
+			if ( request.url === '/worker.js' ) {
+				response.setHeader( 'content-type', 'text/javascript' );
+				response.end( `fetch( '${ cdn.origin }/router.min.js' ).then( r => r.text() ).then( code => ( 0, eval )( code ) );` );
+				return;
+			}
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( `<!doctype html><link rel="icon" href="data:,"><h1>Group</h1>
+				<script>new Worker( '/worker.js' ).onmessage = () => history.pushState( {}, '', '/group/about' );</script>` );
+		} );
+		const { page } = await settledPage({ newPage });
+		await page.goto( `${ site.origin }/group` );
+		await waitForStable( page );
+		expect( new URL( page.url() ).pathname ).toBe( '/group/about' );
+	} );
 } );

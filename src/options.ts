@@ -70,6 +70,7 @@ export const options: Record<Verb, OptionDescriptor[]> = {
     { key: 'profiles', flag: 'profiles', type: 'strings', help: 'Frozen document identities, comma-separated; default all declared cells.', metavar: 'ids' },
     { key: 'candidateUrl', flag: 'candidate', type: 'string', help: 'Compare the portable capture to another rendered copy.', metavar: 'url' },
     { key: 'candidateRoutes', flag: 'candidate-routes', type: 'json', help: 'With --candidate, map source routes to the candidate URLs that serve them: {"/route/": "https://candidate.example/permalink/"}. Unmapped routes are appended to --candidate.' },
+    { key: 'sourceObservations', flag: 'source-observations', type: 'string', help: 'With --candidate, reuse source observations stored in this directory by an earlier compare of the same capture, and store new ones.', metavar: 'dir' },
     { key: 'motionContract', flag: 'motion-contract', type: 'json', help: 'With --stage drift --candidate, verify text, canvas-pointer and click behavior at named widths.' },
   ],
   publish: [

@@ -11,7 +11,7 @@ import { summariseFindings } from '../lib/fidelity/self-consistency.js';
 
 export async function runCompare(
 	directory: string,
-	options: { screenshots?: boolean; candidateUrl?: string; candidateRoutes?: Record<string, string>; motionContract?: MotionContract; profiles?: string[]; stage?: import('../lib/fidelity/reference.js').FidelityStage; log?: (message: string) => void; write?: (message: string) => void } = {}
+	options: { screenshots?: boolean; candidateUrl?: string; candidateRoutes?: Record<string, string>; sourceObservations?: string; motionContract?: MotionContract; profiles?: string[]; stage?: import('../lib/fidelity/reference.js').FidelityStage; log?: (message: string) => void; write?: (message: string) => void } = {}
 ): Promise< FidelityReport > {
 	const write = options.write ?? ((message: string) => { process.stdout.write(message); });
 	const report = await checkFidelity( {
@@ -19,6 +19,7 @@ export async function runCompare(
 		screenshots: options.screenshots,
 		candidateUrl: options.candidateUrl,
 		candidateRoutes: options.candidateRoutes,
+		sourceObservations: options.sourceObservations,
 		motionContract: options.motionContract,
 		stage: options.stage,
 		profiles: options.profiles,

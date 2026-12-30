@@ -136,8 +136,13 @@ export function createFluidBaselineProbe( { attribute }: { attribute: string } )
 		const transform = /(?:^|;)\s*transform\s*:\s*([^;]+)/i.exec( literal )?.[ 1 ]?.trim();
 		const position = getComputedStyle( node ).position;
 		const inset = position === 'absolute' ? /(?:^|;)\s*inset\s*:\s*(-?\d+(?:\.\d+)?)px\s+auto\s+auto\s+(-?\d+(?:\.\d+)?)px\s*(?:;|$)/.exec( literal ) : null;
+		// A cover-image script sizes an image past its box and shifts it to keep
+		// the crop centred. The shift follows the width exactly as the size does.
+		const crop = node.tagName === 'IMG' && position === 'relative' && pixel( node.style.width ) !== null && pixel( node.style.height ) !== null
+			? { top: pixel( node.style.top ), left: pixel( node.style.left ) } : null;
 		return { literal, style: node.style, position, parent: node.parentElement,
-			inset: inset ? { top: Number( inset[ 1 ] ), left: Number( inset[ 2 ] ) } : null,
+			inset: inset ? { top: Number( inset[ 1 ] ), left: Number( inset[ 2 ] ) }
+				: crop && crop.top !== null && crop.left !== null ? { top: crop.top, left: crop.left } : null,
 			translation: transform ? rigidTranslation( transform ) : null };
 	};
 	const translation = ( id: string ) => {
@@ -186,11 +191,17 @@ export function installFluidBaselineProjection( state: FluidBaselineState, { att
 				role.children.length === 0 && element.textContent !== role.text ) ) ) return;
 		// Export projects learned geometry back onto the initial tree. A
 		// proven replacement must retain that correspondence as well.
-		if ( role.initialIdentity !== null ) element.setAttribute( 'data-blocks-engine-capture-initial-node', role.initialIdentity );
+		// Write a mark only when it differs. The authority projects after every
+		// observed style write, and a source that re-renders on any attribute
+		// mutation (Squarespace text shapes) answers a rewritten mark with new style
+		// writes: the two then drive each other every frame, on every element, and
+		// no wait for a quiet document ever ends.
+		const mark = ( name: string, value: string ) => { if ( element.getAttribute( name ) !== value ) element.setAttribute( name, value ); };
+		if ( role.initialIdentity !== null ) mark( 'data-blocks-engine-capture-initial-node', role.initialIdentity );
 		matched.add( element );
 		role.current = element;
 		if ( ! roles.marking || role.identity === null ) element.removeAttribute( attribute );
-		else element.setAttribute( attribute, role.identity );
+		else mark( attribute, role.identity );
 		const style = ( element as HTMLElement ).style;
 		if ( restore && style && ( ! unlearnedOnly || role.identity === null ) ) {
 			// Keep the final transform matrix for the learner's translation checks.

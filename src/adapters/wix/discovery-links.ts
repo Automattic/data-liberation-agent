@@ -116,5 +116,18 @@ export async function discoverLinkedRoutes(
 		}
 	}
 
+	// A page that stalled once usually loads later, and routes only it links to
+	// are otherwise missing. Stop at the first that fails again, so an
+	// unresponsive site costs one more timeout instead of one per page.
+	while ( failures.length > 0 ) {
+		const { url } = failures[ 0 ];
+		try {
+			for ( const value of await options.loadLinks( url ) ) retain( value, url );
+		} catch {
+			break;
+		}
+		failures.shift();
+	}
+
 	return { urls, failures };
 }

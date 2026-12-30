@@ -2,6 +2,7 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { orElse } from '../failure-class.js';
 import { SOURCE_BEHAVIOR_SCHEMA } from '../diagnostics/schemas.js';
+import { suppressProbeWindows } from './probe-guards.js';
 
 export interface BehaviorTrace {
 	text: Record< string, Array< { at: number; text: string } > >;
@@ -187,8 +188,10 @@ export async function captureSourceBehavior( page: Page, url: string, options: {
 	await page.waitForTimeout( Math.min( startupMs, 1000 ) );
 	await page.waitForFunction( ( quiet ) => ( window as unknown as { __dlaBehavior: { idle: () => number } } ).__dlaBehavior.idle() > quiet, quietMs, { timeout: Math.max( 1, startupMs - 1000 ), polling: 100 } ).catch( orElse( undefined ) );
 	const startup = await snapshot( page );
-	const clockSamples = await page.evaluate( () => {
-		const now = new Date();
+	// Probe code keeps the native `Date` saved before source scripts, so it cannot see the
+	// controlled clock; pass the controlled time in. Native dates still use the page's timezone.
+	const clockSamples = await page.evaluate( ( fixedTime ) => {
+		const now = fixedTime === null ? new Date() : new Date( fixedTime );
 		const two = ( value: number ) => String( value ).padStart( 2, '0' );
 		const locale = document.documentElement.lang || 'en-US';
 		const parts = new Intl.DateTimeFormat( locale, { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' } ).formatToParts( now );
@@ -200,7 +203,7 @@ export async function captureSourceBehavior( page: Page, url: string, options: {
 			gmtOffset: `(GMT ${ offset >= 0 ? '+' : '' }${ offset })`,
 			dateUpper: `${ part( 'weekday' ) }, ${ part( 'month' ) } ${ part( 'day' ) }, ${ part( 'year' ) }`.toUpperCase(),
 		};
-	} );
+	}, options.fixedTime || null );
 	const bitmap = () => page.evaluate( () => Object.fromEntries( Array.from( document.querySelectorAll( 'canvas' ) ).slice( 0, 8 ).map( ( canvas, index ) => {
 		let image = '';
 		try { image = canvas.toDataURL(); } catch { image = 'unreadable'; }
@@ -214,19 +217,24 @@ export async function captureSourceBehavior( page: Page, url: string, options: {
 	await page.waitForTimeout( 200 );
 	const pointer = { before, after: await bitmap(), trace: await snapshot( page ) };
 	const replays: SourceBehavior[ 'replays' ] = [];
-	for ( const listener of startup.events.filter( ( row ) => row.event === 'click' && ! [ 'window', 'document' ].includes( row.selector ) ).slice( 0, maxClicks ) ) {
-		const target = page.locator( listener.selector );
-		if ( await target.count() !== 1 || ! await target.isVisible() ) continue;
-		// Restrict probing to same-document handlers; navigation/submit controls
-		// remain owned by the established interaction capture primitives.
-		if ( await target.evaluate( ( element ) => !! element.closest( 'a[href],form' ) ) ) continue;
-		// Start each replay from a settled page so earlier phases do not leak into its trace.
-		await page.waitForFunction( () => ( window as unknown as { __dlaBehavior: { idle: () => number } } ).__dlaBehavior.idle() > 700, null, { timeout: replayMs } ).catch( orElse( undefined ) );
-		await page.evaluate( () => ( window as unknown as { __dlaBehavior: { reset: () => void } } ).__dlaBehavior.reset() );
-		await target.click( { force: true, timeout: 3000 } );
-		await page.waitForTimeout( replayMs );
-		if ( page.url() !== url ) break;
-		replays.push( { selector: listener.selector, trace: await snapshot( page ) } );
+	const releaseWindows = await suppressProbeWindows( page );
+	try {
+		for ( const listener of startup.events.filter( ( row ) => row.event === 'click' && ! [ 'window', 'document' ].includes( row.selector ) ).slice( 0, maxClicks ) ) {
+			const target = page.locator( listener.selector );
+			if ( await target.count() !== 1 || ! await target.isVisible() ) continue;
+			// Restrict probing to same-document handlers; navigation/submit controls
+			// remain owned by the established interaction capture primitives.
+			if ( await target.evaluate( ( element ) => !! element.closest( 'a[href],form' ) ) ) continue;
+			// Start each replay from a settled page so earlier phases do not leak into its trace.
+			await page.waitForFunction( () => ( window as unknown as { __dlaBehavior: { idle: () => number } } ).__dlaBehavior.idle() > 700, null, { timeout: replayMs } ).catch( orElse( undefined ) );
+			await page.evaluate( () => ( window as unknown as { __dlaBehavior: { reset: () => void } } ).__dlaBehavior.reset() );
+			await target.click( { force: true, timeout: 3000 } );
+			await page.waitForTimeout( replayMs );
+			if ( page.url() !== url ) break;
+			replays.push( { selector: listener.selector, trace: await snapshot( page ) } );
+		}
+	} finally {
+		await releaseWindows();
 	}
 	const locale = await page.evaluate( () => document.documentElement.lang || 'en-US' );
 	return { schema: SOURCE_BEHAVIOR_SCHEMA, url, viewport: viewport.width, startup, clockSamples, locale, pointer, replays, status: 'observed_untranslated' };

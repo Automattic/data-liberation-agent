@@ -3,7 +3,7 @@ import { chromium, devices } from 'playwright';
 import { PNG } from 'pngjs';
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
-import { captureFullPageScreenshot, captureViewportScreenshot } from './viewport-screenshot.js';
+import { captureFullPageRaster, captureFullPageScreenshot, captureViewportScreenshot } from './viewport-screenshot.js';
 
 describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'compositor viewport evidence', () => {
 	it( 'captures the complete fixed-width mobile frame without changing its viewport or raster', async ({ newContext }) => {
@@ -15,8 +15,6 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			await page.setViewportSize( { width: 390, height: 900 } );
 			await page.setContent( '<meta name="viewport" content="width=320,user-scalable=yes"><style>body{margin:0;background:rgb(11,22,33)}main{height:2000px}</style><main>Neutral mobile frame</main>' );
 			const before = await page.evaluate( () => ( { width: innerWidth, height: innerHeight, scale: visualViewport!.scale } ) );
-			const clipped = PNG.sync.read( await page.screenshot( { scale: 'css' } ) );
-			expect( [ clipped.width, clipped.height ] ).toEqual( [ 390, 899 ] );
 			const complete = PNG.sync.read( await captureViewportScreenshot( page ) );
 			expect( [ complete.width, complete.height ] ).toEqual( [ 390, 900 ] );
 			expect( [ ...complete.data.subarray( ( 899 * 390 ) * 4, ( 899 * 390 ) * 4 + 4 ) ] ).toEqual( [ 11, 22, 33, 255 ] );
@@ -25,12 +23,100 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( before.scale ).toBe( 1.21875 );
 		}
 	}, 30_000 );
+	it( 'keeps a phone page\'s own layout in the full-page frame and after it', async ({ newContext }) => {
+		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
+		for ( const [ content, scale, contentWidth ] of [ [ 'width=320,user-scalable=yes', 390 / 320, 320 ], [ 'width=device-width,initial-scale=1', 1, 390 ], [ 'width=980', 390 / 980, 980 ] ] as const ) {
+			const context = await newContext( { ...iphone, viewport: { width: 390, height: 900 } } );
+			const page = await context.newPage();
+			// Red shows a layout at any other width; white, a page moved off the edge.
+			await page.setContent( `<meta name="viewport" content="${ content }"><style>body{margin:0;background:white}
+				main{width:${ contentWidth }px;height:4000px;margin:0 auto;background:red}@media(width:${ contentWidth }px){main{background:blue}}</style><main></main>` );
+			const layout = () => page.evaluate( () => [ innerWidth, innerHeight, visualViewport!.scale, document.documentElement.clientWidth, screen.width, devicePixelRatio ] );
+			const before = await layout();
+			const full = PNG.sync.read( await captureFullPageScreenshot( page, [], true ) );
+			expect( full.width ).toBe( 390 );
+			expect( Math.abs( full.height - 4000 * scale ) ).toBeLessThanOrEqual( 1 );
+			for ( const x of [ 1, 195, 388 ] ) for ( const y of [ 10, Math.round( full.height / 2 ) ] ) {
+				expect( [ content, x, y, ...full.data.subarray( ( y * 390 + x ) * 4, ( y * 390 + x ) * 4 + 3 ) ] ).toEqual( [ content, x, y, 0, 0, 255 ] );
+			}
+			expect( await layout() ).toEqual( before );
+		}
+	}, 30_000 );
+	it( 'frames the whole width of a phone page left zoomed in', async ({ newContext }) => {
+		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
+		const context = await newContext( { ...iphone, viewport: { width: 390, height: 900 } } );
+		const page = await context.newPage();
+		await page.setContent( `<meta name="viewport" content="width=320, user-scalable=yes"><style>body{margin:0;background:white}
+			main{width:300px;height:2000px;background:blue;border-right:20px solid lime}</style><main></main>` );
+		await page.evaluate( async () => {
+			const meta = document.querySelector( 'meta' )!, authored = meta.content;
+			meta.content = `${ authored }, initial-scale=${ screen.width / 320 }`;
+			await new Promise( resolve => requestAnimationFrame( () => requestAnimationFrame( resolve ) ) );
+			meta.content = authored;
+		} );
+		const zoom = () => page.evaluate( () => visualViewport!.scale );
+		expect( await zoom() ).toBeCloseTo( 402 / 320, 3 );
+		const full = PNG.sync.read( await captureFullPageScreenshot( page, [], true ) );
+		expect( full.width ).toBe( 390 );
+		expect( Math.abs( full.height - 2000 * 390 / 320 ) ).toBeLessThanOrEqual( 1 );
+		const pixel = ( x: number, y: number ) => [ ...full.data.subarray( ( y * 390 + x ) * 4, ( y * 390 + x ) * 4 + 3 ) ];
+		for ( const y of [ 10, full.height - 10 ] ) expect( [ pixel( 5, y ), pixel( 360, y ), pixel( 372, y ), pixel( 387, y ) ] ).toEqual( [ [ 0, 0, 255 ], [ 0, 0, 255 ], [ 0, 255, 0 ], [ 0, 255, 0 ] ] );
+	}, 30_000 );
+	it( 'paints every part of a phone page too tall to raster at once', async ({ newContext }) => {
+		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
+		const context = await newContext( { ...iphone, viewport: { width: 768, height: 900 } } );
+		const page = await context.newPage();
+		// Every 40px cell has its own colour and text: one flat fill would hide
+		// missing tiles. At the density asked for in the second frame the page is
+		// joined from parts; the fixed box must stay in the first viewport only.
+		const color = ( row: number, column: number ) => [ row % 200, ( row * 7 + column * 23 ) % 200, column * 25 ];
+		const rows = Array.from( { length: 230 }, ( _, row ) => `<p>${ Array.from( { length: 8 }, ( _, column ) => `<i style="background:rgb(${ color( row, column ) })">${ row }.${ column }</i>` ).join( '' ) }</p>` );
+		await page.setContent( `<meta name="viewport" content="width=320"><style>body{margin:0;font:9px sans-serif}p{margin:0;display:flex}i{flex:none;width:32px;height:28px;padding:12px 0 0 8px}
+			aside{position:fixed;left:280px;bottom:0;width:40px;height:15px;background:white}</style>${ rows.join( '' ) }<aside></aside>` );
+		for ( const requested of [ undefined, 2 ] ) {
+			const { png, reduction } = await captureFullPageRaster( page, [], true, requested );
+			const full = PNG.sync.read( png );
+			expect( [ full.width, full.height, reduction ] ).toEqual( [ 768, 9200 * 768 / 320, requested ?? 3 ] );
+			const unpainted: string[] = [];
+			for ( let row = 0; row < 230; row++ ) for ( let column = 0; column < 8; column++ ) {
+				const at = ( ( row * 96 + 7 ) * 768 + column * 96 + 7 ) * 4;
+				if ( color( row, column ).some( ( value, channel ) => Math.abs( value - full.data[ at + channel ]! ) > 1 ) ) unpainted.push( `${ row }.${ column }` );
+			}
+			expect( unpainted ).toEqual( [ '9.7' ] );
+		}
+	}, 60_000 );
+	it( 'gives up density, then waits, before giving up a page the host refuses to raster', async ({ newContext }) => {
+		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
+		const context = await newContext( { ...iphone, viewport: { width: 390, height: 600 } } );
+		const page = await context.newPage();
+		await page.setContent( `<meta name="viewport" content="width=device-width"><style>body{margin:0}main{height:1960px;background:blue}footer{height:40px;background:lime}</style><main></main><footer></footer>` );
+		const scales: number[] = [];
+		const open = context.newCDPSession.bind( context );
+		context.newCDPSession = async target => {
+			const session = await open( target );
+			const send = session.send.bind( session ) as ( method: string, params?: unknown ) => Promise<unknown>;
+			( session as unknown as { send: typeof send } ).send = async ( method, params ) => {
+				if ( method === 'Page.captureScreenshot' ) {
+					const { scale } = ( params as { clip: { scale: number } } ).clip;
+					scales.push( scale );
+					if ( scale > 0.4 || scales.length === 3 ) throw new Error( 'Protocol error (Page.captureScreenshot): Unable to capture screenshot' );
+				}
+				return send( method, params );
+			};
+			return session;
+		};
+		const full = PNG.sync.read( await captureFullPageScreenshot( page, [], true ) );
+		expect( scales.slice( 0, 4 ).map( scale => Math.round( scale * 100 ) / 100 ) ).toEqual( [ 1, 0.5, 0.33, 0.33 ] );
+		expect( [ full.width, full.height ] ).toEqual( [ 390, 2000 ] );
+		const pixel = ( y: number ) => [ ...full.data.subarray( ( y * 390 + 195 ) * 4, ( y * 390 + 195 ) * 4 + 3 ) ];
+		expect( [ 10, 1950, 1970 ].map( pixel ) ).toEqual( [ [ 0, 0, 255 ], [ 0, 0, 255 ], [ 0, 255, 0 ] ] );
+	}, 30_000 );
 	it( 'keeps overflow tabs in the visitor pose during full-page capture', async ({ newContext }) => {
 		const { defaultBrowserType: _browserType, ...iphone } = devices[ 'iPhone 17' ];
 		const context = await newContext( { ...iphone, viewport: { width: 390, height: 300 } } );
 		const page = await context.newPage();
 		await page.setContent( `<meta name="viewport" content="width=device-width, initial-scale=1">
-			<style>body{margin:0} header{background:navy} nav,aside{height:60px} main{height:900px;background:lime}</style>
+			<style>body{margin:0} header{background:navy;color:transparent} nav,aside{height:60px} span{display:inline-block;width:60px;height:20px;background:white} main{height:900px;background:lime}</style>
 			<header><aside>MORE…</aside><nav><span>HOME</span> <span>ABOUT</span></nav></header><main></main>
 			<script>
 				const nav = document.querySelector('nav'), menu = document.querySelector('aside');
@@ -40,10 +126,11 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 					nav.hidden = true;
 				}));
 			</script>` );
+		// The tabs are boxes: text is smoothed differently in the two rasters.
 		const viewport = PNG.sync.read( await captureViewportScreenshot( page ) );
 		// Arm after the initial compositor frame so navigation's resize events do not collapse the fixture.
 		await page.evaluate( () => document.dispatchEvent( new Event( 'arm-overflow' ) ) );
-		const full = PNG.sync.read( await captureFullPageScreenshot( page ) );
+		const full = PNG.sync.read( await captureFullPageScreenshot( page, [], true ) );
 		expect( full.height ).toBe( 1020 );
 		expect( full.data.subarray( 0, viewport.data.length ).equals( viewport.data ) ).toBe( true );
 		expect( await page.locator( 'nav span' ).count() ).toBe( 2 );
@@ -76,6 +163,23 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			duration: getComputedStyle( document.querySelector( 'header' )! ).transitionDuration, sheets: document.adoptedStyleSheets.length } ) ) )
 			.toEqual( { height: 60, duration: '10s', sheets: 0 } );
 	}, 30_000 );
+	it( 'keeps an ended entrance animation at its end while the full-page frame crosses a width query', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		await page.setContent( `<style>body{margin:0}main{height:4000px}@keyframes in{0%,72%{opacity:0}}
+			header,div::before{display:block;content:"";height:60px;background:rgb(200,40,90);animation:in .2s}@media (max-width:991px){header,div{display:none}}</style><header></header><div></div><main></main>` );
+		await page.waitForTimeout( 500 );
+		const raster = PNG.sync.read( await captureFullPageScreenshot( page ) );
+		for ( const y of [ 30, 90 ] ) expect( [ ...raster.data.subarray( y * 1440 * 4, y * 1440 * 4 + 3 ) ] ).toEqual( [ 200, 40, 90 ] );
+		expect( await page.evaluate( () => [ getComputedStyle( document.querySelector( 'header' )! ).animationDelay, document.querySelector( 'header' )!.attributes.length ] ) ).toEqual( [ '0s', 0 ] );
+	}, 30_000 );
+	it( 'keeps the declared desktop screen in the full-page frame and after it', async ({ newContext }) => {
+		const page = await ( await newContext( { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 } ) ).newPage();
+		await page.setContent( '<style>body{margin:0;height:3000px;background:rgb(20,90,40)}@media(max-device-height:768px){body{background:rgb(200,40,90)}}</style>' );
+		const raster = PNG.sync.read( await captureFullPageScreenshot( page ) );
+		expect( [ raster.width, raster.height, ...raster.data.subarray( 0, 3 ) ] ).toEqual( [ 1440, 3000, 20, 90, 40 ] );
+		expect( await page.evaluate( () => [ innerWidth, innerHeight, screen.width, screen.height, devicePixelRatio ] ) ).toEqual( [ 1440, 900, 1440, 900, 2 ] );
+	}, 30_000 );
+
 	it( 'paints every image synchronously in the full-page frame and restores authored decoding', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 400, height: 300 } } );
 		const pixel = new PNG( { width: 4, height: 4 } );
@@ -176,6 +280,30 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			expect( await page.evaluate( () => [ document.images[ 0 ]!.getAttribute( 'src' ), document.images[ 0 ]!.getAttribute( 'srcset' ) ] ) ).toEqual( [ 'http://fixture.test/logo.png?s=224', srcset ] );
 		}
 	}, 30_000 );
+	it.each( [ 1, 2 ] )( 'paints responsive images a site hides while they have no src (device ratio %i)', async deviceScaleFactor => {
+		// Wix ships `img:not([src])` as its not-yet-loaded state.
+		const browser = await chromium.launch();
+		try {
+			const page = await browser.newPage( { viewport: { width: 200, height: 100 }, deviceScaleFactor } );
+			const solid = ( size: number, color: number[] ) => {
+				const png = new PNG( { width: size, height: size } );
+				for ( let i = 0; i < size * size; i++ ) png.data.set( [ ...color, 255 ], i * 4 );
+				return PNG.sync.write( png );
+			};
+			const small = solid( 40, [ 0, 0, 255 ] ), large = solid( 80, [ 0, 0, 255 ] );
+			await page.route( '**/*', route => {
+				const path = new URL( route.request().url() ).pathname;
+				if ( path === '/' ) return route.fulfill( { contentType: 'text/html', body: '<!doctype html><style>body{margin:0;background:#fff}img{display:block}img:not([src]){visibility:hidden}main{height:400px}</style><img src="/small.png" srcset="/small.png 1x, /large.png 2x"><main></main>' } );
+				return route.fulfill( { contentType: 'image/png', body: path === '/large.png' ? large : small } );
+			} );
+			await page.goto( 'http://fixture.test/' );
+			const raster = PNG.sync.read( await captureFullPageScreenshot( page ) );
+			const at = ( x: number, y: number ) => [ ...raster.data.subarray( ( y * raster.width + x ) * 4, ( y * raster.width + x ) * 4 + 3 ) ];
+			expect( [ raster.width, raster.height ] ).toEqual( [ 200, 440 ] );
+			expect( [ at( 2, 2 ), at( 37, 37 ), at( 43, 20 ), at( 20, 43 ) ] ).toEqual( [ [ 0, 0, 255 ], [ 0, 0, 255 ], [ 255, 255, 255 ], [ 255, 255, 255 ] ] );
+			expect( await page.evaluate( () => [ 'src', 'srcset', 'sizes' ].map( name => document.images[ 0 ]!.getAttribute( name ) ) ) ).toEqual( [ '/small.png', '/small.png 1x, /large.png 2x', null ] );
+		} finally { await browser.close(); }
+	}, 30_000 );
 	it( 'undoes a pin whose reload fails instead of rastering a broken image', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 390, height: 300 }, deviceScaleFactor: 3 } );
 		const file = new PNG( { width: 224, height: 50 } );
@@ -221,6 +349,50 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		const raster = PNG.sync.read( await captureFullPageScreenshot( page ) );
 		expect( [ raster.width, raster.height ] ).toEqual( [ 400, 2000 ] );
 		expect( [ ...raster.data.subarray( ( 1000 * 400 + 200 ) * 4, ( 1000 * 400 + 200 ) * 4 + 4 ) ] ).toEqual( [ 20, 160, 60, 255 ] );
+	}, 30_000 );
+	it( 'keeps a scrolled carousel on its slide in the full-page frame and after it', async ({ newContext }) => {
+		// Slides sized by the page, as a copied slider has them: red, then blue.
+		for ( const [ mobile, slide, box ] of [ [ false, '50%', '' ], [ true, '100%', '' ], [ false, '50vw', '' ], [ false, '50%', 'scroll-snap-type:x mandatory' ], [ false, '50%', 'direction:rtl' ] ] as const ) {
+			const width = mobile ? 390 : 768;
+			const context = await newContext( { viewport: { width, height: 900 }, isMobile: mobile, hasTouch: mobile } );
+			const page = await context.newPage();
+			await page.setContent( `<meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0}main{height:2000px}.view{overflow:hidden;${ box }}
+				.track{display:grid;grid-auto-flow:column;grid-auto-columns:${ slide }}.track>*{height:100px;background:blue;scroll-snap-align:start}.track>:first-child{background:red}</style>
+				<div class="view"><div class="track">${ '<p style="margin:0"></p>'.repeat( 5 ) }</div></div><main></main>` );
+			const offset = () => page.evaluate( () => document.querySelector( '.view' )!.scrollLeft );
+			await page.evaluate( () => { const view = document.querySelector( '.view' )!; view.scrollLeft = document.querySelector<HTMLElement>( '.track>*' )!.offsetWidth * ( getComputedStyle( view ).direction === 'rtl' ? -1 : 1 ); } );
+			const before = await offset(), markup = await page.content();
+			expect( before ).not.toBe( 0 );
+			const raster = PNG.sync.read( await captureFullPageScreenshot( page, [], mobile ) );
+			const label = `${ width } ${ slide } ${ box }`;
+			for ( const x of [ 10, width - 10 ] ) expect( [ ...raster.data.subarray( ( 50 * width + x ) * 4, ( 50 * width + x ) * 4 + 3 ) ], label ).toEqual( [ 0, 0, 255 ] );
+			expect( await offset(), label ).toBe( before );
+			expect( await page.content() ).toBe( markup );
+			await context.close();
+		}
+	}, 30_000 );
+	it( 'paints a composited section from its final layout, however the page reached it', async ({ newContext }) => {
+		const lines = [ 10.1, 40.35, 70.6, 100.86, 130.99 ].map( top => `<p style="top:${ top }px">Neutral line</p>` ).join( '' );
+		const frames = async ( loadedAt: number, settledAt: number, firstLine = 10.1 ) => {
+			const context = await newContext( { viewport: { width: 768, height: 900 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 } );
+			const page = await context.newPage();
+			await page.setContent( `<!doctype html><meta name="viewport" content="width=320"><style>body{margin:0;font:16px/22px Arial}header{height:${ loadedAt }px}
+				section{position:relative;height:1500px;transform:translateZ(0)}p{margin:0;position:absolute;left:20px}</style><header></header><section>${ lines }</section>` );
+			await captureViewportScreenshot( page );
+			await page.evaluate( ( { height, top } ) => {
+				document.querySelector( 'header' )!.style.height = `${ height }px`;
+				document.querySelector( 'p' )!.style.top = `${ top }px`;
+			}, { height: settledAt, top: firstLine } );
+			const evidence = { viewport: await captureViewportScreenshot( page ), full: ( await captureFullPageRaster( page, [], true, 3 ) ).png };
+			expect( await page.evaluate( () => [ document.adoptedStyleSheets.length, getComputedStyle( document.querySelector( 'p' )! ).paintOrder ] ) ).toEqual( [ 0, 'normal' ] );
+			return evidence;
+		};
+		const direct = await frames( 50.56, 50.56 );
+		const moved = await frames( 50.9, 50.56 );
+		expect( { viewport: moved.viewport.equals( direct.viewport ), full: moved.full.equals( direct.full ) } ).toEqual( { viewport: true, full: true } );
+		// One line really placed a pixel lower is still a different frame.
+		const lower = await frames( 50.9, 50.56, 11.1 );
+		expect( { viewport: lower.viewport.equals( direct.viewport ), full: lower.full.equals( direct.full ) } ).toEqual( { viewport: false, full: false } );
 	}, 30_000 );
 	it( 'captures desktop CSS dimensions with the fractional capture DPR', async ({ newPage }) => {
 

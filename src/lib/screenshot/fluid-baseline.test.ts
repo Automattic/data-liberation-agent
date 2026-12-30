@@ -27,6 +27,26 @@ it( 'restores unlearned replacement roles without replacing the returned learned
 	}
 } );
 
+// #401: a source answering any attribute mutation with a style write would
+// otherwise trade writes with the authority every frame.
+it( 'does not rewrite unchanged marks when the source writes a style', async ( { newPage } ) => {
+	const page = await newPage( { viewport: { width: 400, height: 900 } } );
+	await page.setContent( '<div id="fitted" style="width:400px" data-blocks-engine-capture-initial-node="0"></div><p data-blocks-engine-capture-initial-node="1">Text</p>' );
+	const baseline = await captureFluidBaseline( page, 'data-blocks-engine-capture-fluid-id' );
+	await page.locator( '#fitted' ).evaluate( node => node.setAttribute( 'data-blocks-engine-capture-fluid-id', 'desktop-0' ) );
+	await baseline.evaluate( state => state.bind() );
+	await baseline.evaluate( state => state.activate( [ { id: 'desktop-0', property: 'width', css: '400px', segmented: false } ], 'data-blocks-engine-capture-fluid-segment', 400 ) );
+	const written = await page.evaluate( async () => {
+		const names: Array< string | null > = [];
+		new MutationObserver( records => names.push( ...records.map( record => record.attributeName ) ) ).observe( document, { subtree: true, attributes: true } );
+		document.querySelector( 'p' )!.style.color = 'red';
+		await new Promise( resolve => setTimeout( resolve, 50 ) );
+		return names;
+	} );
+	expect( written ).toEqual( [ 'style' ] );
+	await baseline.dispose();
+} );
+
 it( 'gives up learned authority over the properties an element is released for, and consumes the marker', async ({ newPage }) => {
 
 	{

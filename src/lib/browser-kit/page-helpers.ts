@@ -164,7 +164,19 @@ function createPageHelpers() {
     return rect.width <= 1 || rect.height <= 1 || !visible(element, { geometry: 'none', display: false });
   }
 
-  return { cssEscape, nthOfType, selectorStep, selectorPath, visible, hiddenBodyFrame };
+  // A repeated id is meaningful only where the trigger has one unambiguous
+  // local target. Do not guess between peers at the same ancestor level.
+  function controlledPanel(trigger: Element, id: string): Element | null {
+    if (!id) return null;
+    const selector = '#' + cssEscape(id);
+    for (let root = trigger.parentElement; root; root = root.parentElement) {
+      const matches = root.querySelectorAll(selector);
+      if (matches.length) return matches.length === 1 && !matches[0]!.contains(trigger) && !trigger.contains(matches[0]!) ? matches[0]! : null;
+    }
+    return null;
+  }
+
+  return { cssEscape, nthOfType, selectorStep, selectorPath, visible, hiddenBodyFrame, controlledPanel };
 }
 
 /**

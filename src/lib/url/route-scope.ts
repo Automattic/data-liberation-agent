@@ -1,5 +1,5 @@
 import type { SiteRouteScope } from '../../platform/types.js';
-import { documentRequestUrl, withoutQueryParams } from './route-key.js';
+import { documentRequestUrl, orderQueryParams, withoutQueryParams } from './route-key.js';
 
 /** Validate once at the owning boundary; malformed ownership must not widen capture. */
 export function validateRouteScope( scope: SiteRouteScope ): void {
@@ -16,11 +16,13 @@ export function validateRouteScope( scope: SiteRouteScope ): void {
 }
 
 /**
- * Route identity inside an adapter scope: the document request with platform-specific parameters and spellings normalized.
+ * Route identity inside an adapter scope: the document request with query parameter order, platform-specific parameters and spellings normalized.
  * A key compares routes; it can be a spelling the source never published, so request `RouteSpellings.of( url )` instead.
  */
 export function scopedRouteKey( url: string, scope?: SiteRouteScope ): string {
-	return scopedAddress( url, scope, true );
+	const key = new URL( scopedAddress( url, scope, true ) );
+	orderQueryParams( key );
+	return key.href;
 }
 
 /** `foldSpaces` spells `%20` as `+` where the scope reads them alike; without it the path keeps the spelling `url` has. */

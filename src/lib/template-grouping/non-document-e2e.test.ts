@@ -19,6 +19,9 @@ const page = ( heading: string, links: string[] = [] ): string =>
 		links.map( href => `<li><a href="${ href }">${ href }</a></li>` ).join( '' ) }</ul></main></body></html>`;
 const SCRIPT_SOURCE = '<?php\n// Sends the named file to the browser.\n$name = basename( $_GET["name"] );\nreadfile( $name );\n';
 
+/** What the site's script loads into the page: linked, answered as HTML, and no page. */
+const FRAGMENT = '\n\n<div class="drawer"><h1>Your basket</h1><p>It is empty.</p><a href="/">Go on</a></div>\n';
+
 const requests: Array< { path: string; userAgent: string } > = [];
 let server: import('node:http').Server;
 let origin = '';
@@ -36,7 +39,19 @@ beforeAll( async () => {
 			response.setHeader( 'Content-Type', 'text/x-tex' );
 			response.end( '\\documentclass{article}\n\\begin{document}Notes\\end{document}\n' );
 		} else if ( path === '/plain/' ) response.end( page( 'Page with no content type' ) );
-		else {
+		else if ( path === '/shop/' ) {
+			response.setHeader( 'Content-Type', 'text/html' );
+			response.end( page( 'Shop', [ '/basket/drawer', '/sparse/', '/deeper/' ] ) );
+		} else if ( path === '/deeper/' ) {
+			response.setHeader( 'Content-Type', 'text/html' );
+			response.end( page( 'Deeper', [ '/basket/lines' ] ) );
+		} else if ( [ '/bare/', '/basket/drawer', '/basket/lines' ].includes( path ) ) {
+			response.setHeader( 'Content-Type', 'text/html; charset=utf-8' );
+			response.end( path === '/bare/' ? '<h1>Bare site</h1><a href="/basket/drawer">Basket</a>' : FRAGMENT );
+		} else if ( path === '/sparse/' ) {
+			response.setHeader( 'Content-Type', 'text/html' );
+			response.end( '<title>Sparse</title><p>One line.</p>' );
+		} else {
 			response.statusCode = 404;
 			response.end( 'not found' );
 		}
@@ -105,4 +120,30 @@ describe( 'template coverage with links to files (#2598)', () => {
 			rmSync( outputDir, { recursive: true, force: true } );
 		}
 	}, 240_000 );
+
+	it( 'captures no page for a fragment the site loads into its pages, and keeps sparse pages', async () => {
+		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
+		const capture = async ( entry: string ) => {
+			const outputDir = mkdtempSync( join( parent, 'fragment-' ) );
+			try {
+				const captured = await captureWebsite( { url: `${ origin }${ entry }`, outputDir, captureImages: false, learnFluid: false, templateClusters: true, routeSelection: 'template-coverage', routeLimit: 'all' }, {
+					findAdapter: () => ( { id: 'neutral-links', detect: () => true, discover: ( source: string, opts: Record< string, unknown > ) => discoverGeneric( source, opts ) } ),
+				} );
+				const receipt = JSON.parse( readFileSync( captured.captureReceiptPath, 'utf8' ) );
+				const html = readFileSync( join( outputDir, 'website', receipt.routes.find( ( route: { url: string } ) => route.url === `${ origin }${ entry }` ).path.replace( /^website\//, '' ) ), 'utf8' );
+				return { receipt, html, summary: captured.summary, routes: receipt.routes.map( ( route: { url: string } ) => new URL( route.url ).pathname ).sort() };
+			} finally {
+				rmSync( outputDir, { recursive: true, force: true } );
+			}
+		};
+		const shop = await capture( '/shop/' );
+		expect( shop.routes ).toEqual( expect.arrayContaining( [ '/shop/', '/sparse/', '/deeper/' ] ) );
+		expect( shop.routes.filter( ( path: string ) => path.startsWith( '/basket/' ) ) ).toEqual( [] );
+		for ( const path of [ '/basket/drawer', '/basket/lines' ] ) expect( shop.receipt.discoveryDiagnostics ).toContainEqual( expect.objectContaining( { code: 'non_document_url', url: `${ origin }${ path }` } ) );
+		// The link stays a link to the source.
+		expect( shop.html ).toContain( `href="${ origin }/basket/drawer"` );
+		expect( shop.summary ).toMatchObject( { routesFailed: 0 } );
+		// A site whose own entry page declares no document proves nothing about the rest.
+		expect( ( await capture( '/bare/' ) ).routes ).toContain( '/basket/drawer' );
+	}, 480_000 );
 } );

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { deriveMemberDocument } from '../lib/template-grouping/index.js';
 import { wixAdapter } from './wix/index.js';
+import { bloggerAdapter } from './blogger/index.js';
+import { derivationContract } from '../lib/capture/browser-pass.js';
 import { shopifyAdapter } from './shopify/index.js';
 import { canonicalizeWixCapturedHtml } from './wix/instance-ids.js';
 
@@ -31,6 +33,12 @@ describe( 'platform runtime widget declarations', () => {
 			expect( result.html ).toContain( 'id="checkbox-dla' );
 			expect( result.html ).not.toContain( 'checkbox-312' );
 		}
+	} );
+
+	it( 'derives past elements source cleanup removed from the captured representative', () => {
+		const page = ( title: string, post: number, captured = false ) => `<body><main><h1>${ title }</h1><div id="comments"><h4>Comments</h4>${ captured ? '' : `<a id="comment-editor-src" href="https://www.blogger.com/comment/frame/1?po=${ post }"></a>` }</div></main></body>`;
+		const result = deriveMemberDocument( { ...derivationContract( bloggerAdapter ), baseUrl, repServerHtml: page( 'First', 1 ), repProcessedHtml: page( 'First', 1, true ), memberServerHtml: page( 'Second', 2 ) } );
+		expect( result ).toMatchObject( { ok: true, html: expect.stringContaining( page( 'Second', 2, true ) ) } );
 	} );
 
 	it( 'declares Shopify app blocks, not arbitrary shopify-prefixed elements', () => {

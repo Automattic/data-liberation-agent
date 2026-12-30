@@ -18,8 +18,10 @@ import { incompleteDeviceDocument } from '../responsive-assembly.js';
 import { forbiddenDocumentStatus, isAbsentDocumentError, isSourceCaptureUrl } from './absent-document.js';
 import { sendLog } from './capture-log.js';
 import type { CaptureRun } from './capture-run.js';
+import { storePanelBoxTrees } from './panel-box-trees.js';
 import { mergeInteractionReports } from './interaction-report-merge.js';
 import type { FailureEntry, ManifestEntry, ProfileDiagnostic } from './manifest-queue.js';
+import { namesEvaluateTimeout } from './page-helpers.js';
 import { routePhaseBreakdown } from './phase-ledger.js';
 import { captureProfile, type ProfileResult } from './profile-capture.js';
 import { mergeProfile } from './profile-merge.js';
@@ -266,6 +268,7 @@ function joinPhoneOnlyStates( run: CaptureRun, route: RouteCapture ): void {
 	const { entry } = route;
 	const { phoneInteractions } = run.site;
 	if ( phoneInteractions && route.device.decision?.mode !== 'dual' && entry.html && ! entry.redirectedTo && documentRequestUrl( route.claim.url ) === documentRequestUrl( phoneInteractions.url ) ) {
+		storePanelBoxTrees( run.config.run.outputDir, phoneInteractions.report, run.profiles.viewports );
 		entry.interactions = mergeInteractionReports( entry.interactions, phoneInteractions.report );
 		run.site.phoneInteractions = undefined;
 	}
@@ -306,6 +309,7 @@ async function recordRoute( run: CaptureRun, route: RouteCapture ): Promise< voi
 	if ( failures.some( failure => failure.error.startsWith( STYLESHEET_LOAD_FAILURE ) ) ) {
 		for ( const viewport of route.profiles.profiles ) {
 			for ( const path of Object.values( route.profiles.planFor( viewport ).paths ) ) rmSync( path, { force: true } );
+			rmSync( join( outputDir, 'box-tree', `${ slug }.${ viewport.id }.json` ), { force: true } );
 		}
 		rmSync( join( outputDir, 'box-tree', `${ slug }.json` ), { force: true } );
 		rmSync( join( outputDir, 'box-tree', `${ slug }.mobile.json` ), { force: true } );
@@ -383,6 +387,7 @@ function classifyRouteOutcome( run: CaptureRun, route: RouteCapture ): void {
 		tally.failedRoutes.add( url );
 		const forbidden = entry.html || entry.mobileHtml || entry.redirectedTo ? undefined : forbiddenDocumentStatus( failures );
 		if ( forbidden ) tally.forbiddenRoutes.set( url, forbidden );
+		if ( ! tally.retriedRoutes.has( url ) && captureFailures.every( namesEvaluateTimeout ) ) tally.timedOutRoutes.add( url );
 		sendLog( server, `[fail] ${ url } (${ captureFailures.length } failures)` );
 	}
 }

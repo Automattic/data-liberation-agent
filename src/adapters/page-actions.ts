@@ -15,8 +15,10 @@ export interface LiberationHooks {
    * Geometry floors and unrelated CSS breakpoints are not document selection. */
   documentSelection?(documents: Readonly<Record<string, string>>): import('../lib/document-selection.js').DocumentSelection | undefined;
   /** Recognize an observed client-side navigation as a source-declared alias.
+   * `destination` is a navigation the page just requested, to be judged at once;
+   * without it the page may be watched for one.
    * Return only a same-origin target; uncertainty leaves the route to normal capture. */
-  resolveClientRedirect?(page: Page, url: string): Promise<string | undefined>;
+  resolveClientRedirect?(page: Page, url: string, destination?: string): Promise<string | undefined>;
   /** Source branding rules shared by capture and comparison. */
   cleanupRules?: import('../lib/source-cleanup.js').CleanupRule[];
   /**
@@ -40,9 +42,16 @@ export interface LiberationHooks {
    * Captured markup is retained; undeclared content and verification stay strict.
    */
   runtimeWidgetSelectors?: readonly string[];
-  /** CSS selectors for iframes that contain the site's own authored content.
+  /** CSS selectors for iframes that contain the site's own authored content and
+   * cannot be copied whole, because they load files relative to themselves.
    * Capture snapshots these documents in place; leave third-party embeds undeclared. */
   contentFrameSelectors?: readonly string[];
+  /** Recognize parsed iframe URLs holding site-authored HTML, not third-party embeds.
+   * Capture copies the served document whole, so its scripts keep working. */
+  isEmbeddedDocument?(url: URL, pageUrl: URL): boolean;
+  /** The platform's per-post counters (see `lib/engagement-stats.ts`): capture
+   * leaves their values out of the copy, so the frozen reference does too. */
+  engagementStats?: import('../lib/engagement-stats.js').EngagementStats;
   /** CSS selectors removed from the DOM before portable artifacts are produced. */
   removeSelectors?: string[];
   /** Acquire a platform-declared virtual route under its requested URL.
@@ -171,4 +180,10 @@ export interface LiberationContext {
    * document before reusing it and derives whatever it cannot confirm.
    */
   preparation?: unknown;
+  /**
+   * `prepare` calls this when a widget the platform renders itself did not
+   * finish loading within its wait. The caller loads the page once more before
+   * it accepts the unfinished widget as what the source shows.
+   */
+  unfinished?: ( widget: string ) => void;
 }

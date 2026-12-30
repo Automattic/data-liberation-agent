@@ -103,7 +103,7 @@ export function fluidMeasurement( facts: FluidMeasurementFacts, properties: read
 	}
 	for ( const property of elementProperties ) {
 		if ( TRANSFORM_OR_INSET.has( property ) ) continue;
-		if ( property === 'left' && ! facts.relative ) {
+		if ( property === 'left' && ( ! facts.relative || facts.inset ) ) {
 			values[ property ] = null;
 			continue;
 		}
@@ -262,10 +262,34 @@ export function constantAcross( observations: ReadonlyMap< string, readonly Geom
 	return true;
 }
 
+/**
+ * Whether the step from `at` to the next sample continues the curve beside it:
+ * the line through a neighbouring step meets this one's far end to within a
+ * quarter of its movement. A layout switch between the two samples does not.
+ */
+function continuesCurve( samples: readonly GeometrySample[], at: number ): boolean {
+	const from = samples[ at ]!, to = samples[ at + 1 ]!;
+	const slope = ( a: GeometrySample, b: GeometrySample ) => ( b.value - a.value ) / ( b.viewport - a.viewport );
+	const allowed = Math.max( 2, Math.abs( to.value - from.value ) / 4 );
+	const neighbours = [ [ samples[ at - 1 ], from ], [ to, samples[ at + 2 ] ] ] as const;
+	return neighbours.some( ( [ a, b ] ) => a && b && Math.abs( slope( a, b ) - slope( from, to ) ) * ( to.viewport - from.viewport ) <= allowed );
+}
+
+/** The line through two samples, as an offset. */
+function offsetBetween( from: GeometrySample, to: GeometrySample ): string {
+	const slope = ( to.value - from.value ) / ( to.viewport - from.viewport );
+	return `calc(${ Number( ( slope * 100 ).toFixed( 4 ) ) }vw + ${ Number( ( from.value - slope * from.viewport ).toFixed( 4 ) ) }px)`;
+}
+
 /** Fit paired translations only inside shared regimes, never across a wrap. */
 export function translationSegments( x: GeometrySample[], y: GeometrySample[], cuts: number[], rotation?: string ): FluidModelSegment[] {
 	const suffix = rotation ? ` ${ rotation }` : '';
 	const result: FluidModelSegment[] = [];
+	const paired = ( horizontals: GeometrySample[] ) => horizontals.flatMap( horizontal => {
+		const vertical = y.find( entry => entry.viewport === horizontal.viewport );
+		return vertical ? [ { horizontal, vertical } ] : [];
+	} );
+	const observed = paired( x );
 	const bounds = [ null, ...cuts, null ];
 	for ( let index = 0; index < bounds.length - 1; index++ ) {
 		const minWidth = bounds[ index ]!;
@@ -282,10 +306,7 @@ export function translationSegments( x: GeometrySample[], y: GeometrySample[], c
 		// No single fit: follow each stretch whose samples share a line, and hold
 		// the other bands' own measured pair, not desktop inline geometry. Even a
 		// single observation must have a complete declaration.
-		const pairs = xs.flatMap( horizontal => {
-			const vertical = ys.find( entry => entry.viewport === horizontal.viewport );
-			return vertical ? [ { horizontal, vertical } ] : [];
-		} );
+		const pairs = paired( xs );
 		for ( let start = 0, end = 0; start < pairs.length; start = end ) {
 			let css: string | undefined;
 			for ( end = pairs.length; end > start + 1; end-- ) {
@@ -297,6 +318,12 @@ export function translationSegments( x: GeometrySample[], y: GeometrySample[], c
 				break;
 			}
 			const { horizontal, vertical } = pairs[ start ]!;
+			// A curve has no line of its own at a lone sample; the next one shows
+			// where it goes, also past a cut a sibling's wrap put there.
+			const at = observed.findIndex( pair => pair.horizontal === horizontal );
+			const next = css === undefined ? observed[ at + 1 ] : undefined;
+			if ( next && [ 'horizontal' as const, 'vertical' as const ].every( axis => continuesCurve( observed.map( pair => pair[ axis ] ), at ) ) )
+				css = `translate(${ offsetBetween( horizontal, next.horizontal ) }, ${ offsetBetween( vertical, next.vertical ) })${ suffix }`;
 			result.push( {
 				minWidth: start === 0 ? minWidth : horizontal.viewport,
 				maxWidth: end === pairs.length ? maxWidth : pairs[ end ]!.horizontal.viewport - 1,
@@ -632,7 +659,7 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 		}
 		// Absolute insets share one offset owner with runtime-written sheet offsets.
 		if ( insetAxis ) {
-			const segments = offsetSegments( modelSamples );
+			const segments = offsetSegments( modelSamples, modelSamples.some( sample => sample.value < 0 ) );
 			if ( segments === null ) continue;
 			learned.push( {
 				id,

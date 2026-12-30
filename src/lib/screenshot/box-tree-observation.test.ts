@@ -70,6 +70,32 @@ it.skipIf(process.env.SKIP_BROWSER_TESTS)('records the used SVG paint of artwork
 	}
 });
 
+// One Chromium pass (~1 second). Chromium 151 and later compute no style for a media
+// element's children; the page answers that way on older builds too (#2952).
+it.skipIf(process.env.SKIP_BROWSER_TESTS)('keeps the page tree when an element that never renders has no computed style', async () => {
+	const browser = await chromium.launch({ headless: true });
+	try {
+		const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+		await page.setContent('<html><body><main><h1>Tools</h1><video><source src="a.mp4" type="video/mp4"></video></main></body></html>');
+		await page.evaluate(() => {
+			const computed = window.getComputedStyle.bind(window);
+			const empty = new Proxy({} as CSSStyleDeclaration, { get: (_, name) => name === 'getPropertyValue' ? () => '' : '' });
+			window.getComputedStyle = (element, pseudo) => element.localName === 'source' ? empty : computed(element, pseudo);
+		});
+		await stampNodeIds(page);
+		let observation: BoxTreeObservation | undefined;
+		const html = await capturePageHtml(page, [], undefined, observed => { observation = observed; });
+		expect(observation).toHaveProperty('nodes');
+		const nodes = observation && 'nodes' in observation ? observation.nodes : {};
+		const id = html.match(/<source[^>]*data-blocks-engine-node-id="([^"]+)"/)![1];
+		expect(nodes[id].viewports.capture).toMatchObject({ used_styles: { display: 'none' }, border_box: { width: 0, height: 0 } });
+		const tree = await captureBoxTree(page, html, { desktop: { width: 1440, height: 900 } }, { name: 'desktop', nodes });
+		expect(bindBoxTree(html, tree)).toEqual(tree);
+	} finally {
+		await browser.close();
+	}
+});
+
 // One Chromium pass (~1 second). Normalize only the snapshot: source scripts
 // may place flow content outside body even though serialized HTML cannot.
 it.skipIf(process.env.SKIP_BROWSER_TESTS)('binds a snapshot with runtime elements before head and around body', async () => {

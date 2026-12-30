@@ -1,7 +1,9 @@
+import { compatibleEmbeddedDocumentFrames } from './embedded-document-assets.js';
+import { stylesheetsReferenceIds, type LinkedStylesheetReader } from './responsive-stylesheets.js';
 import { decideResponsiveStrategy } from './responsive-strategy/decisions.js';
 import { createHash } from 'node:crypto';
 import { buildEquivalentClassRenames, renameClassTokensInDocument } from './build-equivalent-classes.js';
-import { mergeViewportEntranceStates, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
+import { mergeViewportEntranceStates, usableViewportEntrance, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
 import * as cheerio from 'cheerio';
 import { withoutCarouselClones } from './carousel-clones.js';
 import { ownDocument, readDocument } from './parsed-documents.js';
@@ -9,21 +11,22 @@ import postcss from 'postcss';
 import selectorParser from 'postcss-selector-parser';
 import type { AnyNode, Element } from 'domhandler';
 import { escapeHtmlAttr } from './html-escape.js';
-import { renditionDensity } from './srcset.js';
+import { renditionDensity, srcsetCandidates, type SrcsetCandidate } from './srcset.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
 import { RUNTIME_STATE_CLASSES } from './screenshot/initial-document.js';
 import { positionalSelectorPath } from './positional-selector.js';
 import { appendScrollDrivenAnimations } from './scroll-driven-animations.js';
 import { flatRowPlacement, withDeclaration } from './row-regroup-placement.js';
-import type { Root } from 'postcss';
+import type { Root, Rule } from 'postcss';
 import { cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './css-scope.js';
 import { FLUID_RULES_STYLE_ATTRIBUTE } from './screenshot/fluid-capture.js';
 import { documentElementTags } from './screenshot/document-integrity.js';
-import { VIEWPORT_CLASS_PREFIX, VIEWPORT_CLASS_RULES_ATTRIBUTE, VIEWPORT_CLASS_SOURCE_ATTRIBUTE } from './screenshot/viewport-class-states.js';
+import { projectViewportClassRules, VIEWPORT_CLASS_PREFIX, VIEWPORT_CLASS_RULES_ATTRIBUTE, VIEWPORT_CLASS_SOURCE_ATTRIBUTE } from './screenshot/viewport-class-states.js';
 import { isElementNode, isYuiRuntimeId } from './html-nodes.js';
 import { CONSENT_OVERLAY_DIALOG_SELECTOR, CONSENT_VENDOR_RE, isConsentOverlayRoot } from './consent-overlay.js';
 import {
 	correspondenceMerge,
+	RESPONSIVE_MOBILE_GROUP_CLASS,
 	hasLearnedTransform,
 	importantRule,
 	inlineDeclarations,
@@ -60,8 +63,10 @@ import {
  * already normalized; a raw collapse is normalized after assembly. A missing
  * body ships the desktop document alone and records that, even when the source
  * pair had a binding gate. Middle width-range documents (`portableMiddleHtml`)
- * always take the structural dual path and ship as further wrappers between the
- * mobile and desktop documents, never collapsed.
+ * can fold into one document only when every pair reconciles. Preserve
+ * separate documents when captions, instructions or label targets conflict.
+ * A labelled input can share one id only when both captures' stylesheets
+ * leave both ids unreferenced.
  */
 
 /**
@@ -454,18 +459,52 @@ function discoverIdentityAttributes( desktop: cheerio.CheerioAPI, mobile: cheeri
  */
 /**
  * Inline styles are equal when their declarations are, regardless of
- * serialization whitespace and of number precision past what CSSOM keeps: a
- * runtime writing a style through CSSOM (a client-rendered page) serializes
- * `119.5260663507109%` as `119.526%`, the same declaration.
+ * serialization whitespace, of the order of independent declarations and of
+ * number precision past what CSSOM keeps: a runtime writing a style through
+ * CSSOM (a client-rendered page) serializes `119.5260663507109%` as `119.526%`, the same declaration.
  */
 function sameInlineStyle( a: string | undefined, b: string | undefined ): boolean {
 	if ( a === b ) return true;
 	// An absent style attribute and an empty one declare nothing alike.
-	const normalized = ( style: string ) => inlineDeclarations( style ).map( ( declaration ) => {
-		const colon = declaration.indexOf( ':' );
-		return colon < 0 ? declaration : `${ declaration.slice( 0, colon ).trim().toLowerCase() }:${ cssomPrecision( declaration.slice( colon + 1 ).trim() ) }`;
-	} ).join( ';' );
-	return normalized( a ?? '' ) === normalized( b ?? '' );
+	// `all` resets nearly every other property, so beside it the whole order counts.
+	const ordered = /(?:^|;)\s*all\s*:/i.test( `${ a };${ b }` );
+	const byFamily = ( style: string ) => {
+		const families = new Map< string, string[] >();
+		for ( const declaration of inlineDeclarations( style ) ) {
+			const colon = declaration.indexOf( ':' );
+			const property = declaration.slice( 0, Math.max( 0, colon ) ).trim();
+			const name = property.startsWith( '--' ) ? property : property.toLowerCase();
+			const family = ordered ? '' : declarationFamily( name );
+			families.set( family, [ ...families.get( family ) ?? [], colon < 0 ? declaration : `${ name }:${ cssomPrecision( declaration.slice( colon + 1 ).trim() ) }` ] );
+		}
+		return families;
+	};
+	const left = byFamily( a ?? '' ), right = byFamily( b ?? '' );
+	return left.size === right.size && [ ...left ].every( ( [ family, declarations ] ) => declarations.join( ';' ) === right.get( family )?.join( ';' ) );
+}
+
+/** Properties outside their shorthand's name prefix, by the family they can overwrite. */
+const DECLARATION_FAMILIES: Record< string, string > = {
+	'line-height': 'font',
+	top: 'inset', right: 'inset', bottom: 'inset', left: 'inset',
+	align: 'place', justify: 'place',
+	row: 'gap', column: 'gap', columns: 'gap', grid: 'gap',
+	width: 'size', height: 'size', inline: 'size', block: 'size', min: 'size', max: 'size', contain: 'size',
+	page: 'break',
+	'white-space': 'text', word: 'overflow',
+};
+
+/**
+ * Declarations of different families never set the same property, so their
+ * order in one style says nothing: a script writing the same declarations in
+ * another order writes the same style. Within a family a later shorthand
+ * overwrites an earlier longhand, so there the order is kept.
+ */
+function declarationFamily( property: string ): string {
+	if ( property.startsWith( '--' ) ) return property;
+	const name = property.replace( /^-(?:webkit|moz|ms|o)-/, '' );
+	const prefix = name.split( '-', 1 )[ 0 ]!;
+	return DECLARATION_FAMILIES[ name ] ?? DECLARATION_FAMILIES[ prefix ] ?? prefix;
 }
 
 /** Numbers rounded to the six significant digits CSSOM serializes. */
@@ -487,21 +526,46 @@ function adoptAuthoredInlineStyle( d: cheerio.Cheerio< Element >, m: cheerio.Che
 	m.attr( 'style', authored );
 }
 
+export const RECONCILE_NODE_ATTRIBUTE = 'data-blocks-engine-capture-reconcile-node';
+/** While devices are paired: the learned-geometry segment the device capture gave the default element's counterpart. */
+export const RECONCILE_SEGMENT_ATTRIBUTE = 'data-blocks-engine-capture-reconcile-segment';
+
 export function identitySubsetMerge(
 	desktopHtml: string,
 	mobileHtml: string,
 	switchWidth: number = DEFAULT_SWITCH_WIDTH,
 	deviceKey?: string,
-	onUnreconciled?: ( reason: string ) => void,
-	defaultKey?: string
+	onUnreconciled?: ( reason: string, preserveFieldIds?: ReadonlySet< string > ) => void,
+	defaultKey?: string,
+	readLinkedStylesheet?: LinkedStylesheetReader,
+	relocatedMarkers?: ReadonlySet<string>
 ): ViewportTreeReconciliation | undefined {
-	const cannotMerge = ( reason: string ): undefined => { onUnreconciled?.( reason ); return undefined; };
 	const desktopBody = responsiveBodyContent( desktopHtml );
 	const learnedTransforms = learnedTransformSelectors( desktopHtml );
 	const mobileBody = responsiveBodyContent( mobileHtml );
+	if ( ! compatibleEmbeddedDocumentFrames( desktopHtml, mobileHtml ) ) {
+		onUnreconciled?.( 'Site-authored frame documents differ by device' );
+		return undefined;
+	}
 	if ( desktopBody === undefined || mobileBody === undefined ) return undefined;
-	const indexed = indexResponsiveIdentities( desktopBody, mobileBody, { desktop: desktopHtml, mobile: mobileHtml } );
+	const indexed = indexResponsiveIdentities( desktopBody, mobileBody, { desktop: desktopHtml, mobile: mobileHtml }, readLinkedStylesheet );
+	const cannotMerge = ( reason: string ): undefined => { onUnreconciled?.( reason, indexed.preserveFieldIds ); return undefined; };
 	const { desktop: { $: $d, ids: desktopIds }, mobile: { $: $m, ids: mobileIds }, identityOf } = indexed;
+	// A shared label cannot point at two device-specific controls. Keep the
+	// layouts separate if matching the inputs did not also align their ids.
+	const conflictingTargets = indexed.conflictingTargets;
+	for ( const [ id, label ] of desktopIds ) {
+		if ( label.tagName !== 'label' || ! label.attribs.for ) continue;
+		const other = mobileIds.get( id );
+		if ( other?.tagName !== 'label' || ! other.attribs.for || label.attribs.for === other.attribs.for ) continue;
+		conflictingTargets.add( label.attribs.for );
+		conflictingTargets.add( other.attribs.for );
+	}
+	if ( conflictingTargets.size ) {
+		indexed.preserveFieldIds?.forEach( id => conflictingTargets.add( id ) );
+		onUnreconciled?.( 'Field targets or sibling order require separate layouts', conflictingTargets );
+		return undefined;
+	}
 	const aliases = responsiveClassAliases( $d, desktopHtml, mobileHtml, deviceKey );
 	const ancestry = reconcileIdentityAncestry( indexed, deviceKey, cannotMerge );
 	if ( ! ancestry ) return undefined;
@@ -521,9 +585,17 @@ export function identitySubsetMerge(
 		const mobileElement = mobileIds.get( id );
 		if ( mobileElement ) projectPair( $d( desktopElement ), $m( mobileElement ), id );
 	}
-	if ( state.incompatibleEntrance ) return cannotMerge( 'Viewport entrance evidence is invalid or incompatible across device documents' );
+	if ( state.incompatibleEntrance ) return cannotMerge( 'Viewport entrance evidence is invalid' );
 	deviceInlineRestores.forEach( restore => restore() );
-	const divergedComponents = splitDivergedComponents( $d, $m, divergedRoots, desktopIds, mobileIds, deviceKey, identityOf );
+	// A component shipped per device keeps its own copy of everything inside.
+	const shippedPerDevice = ( id: string ) => {
+		const node = mobileIds.get( id );
+		return divergedRoots.has( id ) || ( node !== undefined && indexed.identityChain( node ).some( ancestor => divergedRoots.has( ancestor ) ) );
+	};
+	const unpaired = state.unpaired.filter( ( { ids } ) => ! ids.some( shippedPerDevice ) );
+	unpaired.forEach( ( { place } ) => place?.() );
+	const unpairedElements = unpaired.filter( ( { place } ) => ! place ).length;
+	const divergedComponents = splitDivergedComponents( $d, $m, divergedRoots, desktopIds, mobileIds, deviceKey, identityOf, state, islands.carried, relocatedMarkers );
 	if ( divergedComponents === undefined ) return cannotMerge( 'Divergent component anchor identity or placement cannot be preserved' );
 	$d( '[class]' ).each( ( _index, node ) => {
 		const element = $d( node );
@@ -547,11 +619,12 @@ export function identitySubsetMerge(
 		retainedClassTokens,
 		desktopClassAliases,
 		divergedComponents,
+		...( unpairedElements > 0 ? { unpairedElements } : {} ),
 		identityBasis: 'ids',
 	};
 }
 
-function indexResponsiveIdentities( desktopBody: string, mobileBody: string, documents?: { desktop: string; mobile: string } ) {
+function responsiveIdentitySources( desktopBody: string, mobileBody: string, documents: { desktop: string; mobile: string } ) {
 	// An id a document repeats (a builder's per-instance icon id) names a
 	// component template, not one element, so like a runtime id it carries no
 	// identity: those elements pair by position under their identified parent.
@@ -571,8 +644,17 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string, doc
 	const desktop = load( desktopBody );
 	const mobile = load( mobileBody );
 	const renamed = perRenderIds( desktop, mobile, documents );
-	const isIdentityId = ( id: string ): boolean => isStableIdentityId( id ) && ! repeated.has( id ) && ! renamed.has( id );
 	const { names: attributes, repeated: repeatedAttributes } = discoverIdentityAttributes( desktop.$, mobile.$ );
+	const isIdentityId = ( id: string ): boolean => isStableIdentityId( id ) && ! repeated.has( id ) && ! renamed.has( id );
+	const attributeOf = ( node: Element ) => attributes.find( name => Boolean( node.attribs[ name ]?.trim() ) && ! repeatedAttributes.has( JSON.stringify( [ name, node.attribs[ name ] ] ) ) );
+	return { desktop, mobile, repeated, isIdentityId, attributeOf };
+}
+
+function indexResponsiveIdentities( desktopBody: string, mobileBody: string, documents: { desktop: string; mobile: string }, readLinkedStylesheet?: LinkedStylesheetReader ) {
+	const { desktop, mobile, repeated, isIdentityId, attributeOf } = responsiveIdentitySources( desktopBody, mobileBody, documents );
+	const conflictingTargets = new Set< string >();
+	adoptRegeneratedFieldIds( desktop, mobile, documents, repeated, readLinkedStylesheet );
+	const { labelledInputs, pairedNodes, preserveFieldIds } = reconcileLabelledInputIds( desktop, mobile, documents, repeated, conflictingTargets, readLinkedStylesheet );
 	const identities = new WeakMap<Element, string>();
 	// An id only one capture renders (a runtime marking its active component)
 	// proves nothing about the counterpart; a discovered attribute both
@@ -586,9 +668,18 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string, doc
 			// component identity that could require per-device splitting.
 			if ( isUnrenderedElement( node ) ) continue;
 			const id = node.attribs.id;
-			const attribute = attributes.find( name => Boolean( node.attribs[ name ]?.trim() ) && ! repeatedAttributes.has( JSON.stringify( [ name, node.attribs[ name ] ] ) ) );
+			const attribute = attributeOf( node );
+			// The label travels with its input, whether shared or device-only.
+			// Its internal key never replaces an authored id in the output.
 			const ownId = id && isIdentityId( id ) ? id : undefined;
-			const identity = ownId && ( otherIds.has( ownId ) || ! attribute ) ? ownId : attribute
+			// One-sided fields are inserted before anonymous siblings. A hint
+			// before or between them would move to the end of the pair.
+			if ( pairedNodes.has( node ) ) {
+				const previous = document.$( node ).prev().get( 0 );
+				if ( previous && ! pairedNodes.has( previous ) ) conflictingTargets.add( node.tagName === 'label' ? node.attribs.for : id );
+			}
+			const identity = pairedNodes.has( node ) ? ownId ?? `label:${ node.attribs.for }` :
+				ownId && ( otherIds.has( ownId ) || ! attribute ) ? ownId : attribute
 				? `attribute-${ createHash( 'sha256' ).update( JSON.stringify( [ attribute, node.attribs[ attribute ] ] ) ).digest( 'hex' ) }` : undefined;
 			if ( ! identity ) continue;
 			identities.set( node, identity );
@@ -613,7 +704,197 @@ function indexResponsiveIdentities( desktopBody: string, mobileBody: string, doc
 		}
 		return chain;
 	};
-	return { desktop, mobile, identityOf, isIdentityId, nearestIdentityId, identityChain };
+	return { desktop, mobile, identityOf, isIdentityId, nearestIdentityId, identityChain, labelledInputs, preserveFieldIds, conflictingTargets };
+}
+
+/** Include sibling positions: equal tag chains can lead to different containers. */
+function fieldPath( $: cheerio.CheerioAPI, field: Element ): string {
+	const parents = $( field ).parents().toArray().map( parent => [ parent.tagName, parent.attribs.id, $( parent ).index() ] );
+	return JSON.stringify( [ field.tagName, $( field ).index(), parents ] );
+}
+
+/**
+ * A form runtime can mint a field's id on every load, so each device's capture
+ * names the same control differently. When the label sits in a cell of its own,
+ * the device's input would join the default's under one label. Both forms list
+ * the same captioned controls in the same places, so the device's field and
+ * label take the default's ids. Uncaptioned controls (a popup's search box one
+ * capture opened) are ignored. Sibling pairs keep `reconcileLabelledInputIds`.
+ */
+function adoptRegeneratedFieldIds(
+	desktop: { $: cheerio.CheerioAPI; ids: Map< string, Element > },
+	mobile: { $: cheerio.CheerioAPI; ids: Map< string, Element > },
+	documents: { desktop: string; mobile: string },
+	repeated: ReadonlySet< string >,
+	readLinkedStylesheet?: LinkedStylesheetReader
+): void {
+	const place = ( $: cheerio.CheerioAPI, node: Element ) => $( node ).parentsUntil( 'form' ).addBack().toArray().filter( isElementNode ).map( step => [ step.tagName, $( step ).index() ] );
+	const fields = ( { $ }: typeof desktop ) => {
+		const labels = $( 'label[for]' ).toArray();
+		return $( 'form' ).find( 'input,select,textarea' ).toArray().filter( node => ! isUnrenderedElement( node ) ).flatMap( input => {
+			const [ label, ...others ] = labels.filter( node => node.attribs.for === input.attribs.id );
+			const caption = label && $( label ).text().trim();
+			return caption && ! others.length ? [ { input, label, control: JSON.stringify( [ input.tagName, input.attribs.name, input.attribs.type, caption ] ) } ] : [];
+		} );
+	};
+	const wide = fields( desktop ), narrow = fields( mobile );
+	if ( wide.length !== narrow.length || wide.some( ( { control }, index ) => control !== narrow[ index ]!.control ) ) return;
+	const oneSided = ( id: string | undefined, node: Element, own: typeof desktop, other: typeof desktop ) => Boolean( id ) && ! repeated.has( id! ) && own.ids.get( id! ) === node && ! other.ids.has( id! );
+	const renames = new Map< string, string >();
+	for ( const [ index, left ] of wide.entries() ) {
+		const right = narrow[ index ]!;
+		if ( left.input.attribs.id === right.input.attribs.id ) continue;
+		// An id another control carries on the other device proves no pairing.
+		if ( ! oneSided( left.input.attribs.id, left.input, desktop, mobile ) || ! oneSided( right.input.attribs.id, right.input, mobile, desktop ) ) return;
+		if ( left.label.parent === left.input.parent || right.label.parent === right.input.parent ) continue;
+		if ( JSON.stringify( [ place( desktop.$, left.input ), place( desktop.$, left.label ) ] ) !== JSON.stringify( [ place( mobile.$, right.input ), place( mobile.$, right.label ) ] ) ) continue;
+		renames.set( right.input.attribs.id!, left.input.attribs.id! );
+		if ( oneSided( left.label.attribs.id, left.label, desktop, mobile ) && oneSided( right.label.attribs.id, right.label, mobile, desktop ) )
+			renames.set( right.label.attribs.id!, left.label.attribs.id! );
+	}
+	if ( ! renames.size || stylesheetsReferenceIds( [ documents.desktop, documents.mobile ], new Set( [ ...renames.keys(), ...renames.values() ] ), readLinkedStylesheet, 'all' ) ) return;
+	for ( const [ from, to ] of renames ) {
+		const node = mobile.ids.get( from )!;
+		mobile.ids.delete( from );
+		mobile.ids.set( to, node );
+	}
+	for ( const node of mobile.$( '[id],[for],[aria-labelledby],[aria-describedby]' ).toArray() ) for ( const name of [ 'id', 'for', 'aria-labelledby', 'aria-describedby' ] ) {
+		const value = node.attribs[ name ];
+		if ( value ) node.attribs[ name ] = value.split( /(\s+)/ ).map( token => renames.get( token ) ?? token ).join( '' );
+	}
+}
+
+function reconcileLabelledInputIds(
+	desktop: { $: cheerio.CheerioAPI; ids: Map< string, Element > },
+	mobile: { $: cheerio.CheerioAPI; ids: Map< string, Element > },
+	documents: { desktop: string; mobile: string },
+	repeated: ReadonlySet< string >,
+	conflictingTargets: Set< string >,
+	readLinkedStylesheet?: LinkedStylesheetReader
+) {
+	const labelledInputs = new Set< string >();
+	const pairedNodes = new WeakSet< Element >();
+	// A generated id can shift between controls, even across forms. Leave
+	// the original component identities intact if the captures disagree.
+	const controls = ( { $, ids }: typeof desktop ) => {
+		const fields = new Map< string, string >();
+		const elements = $( 'input,select,textarea' ).toArray().filter( node => ! isUnrenderedElement( node ) );
+		if ( ! elements.length ) return fields;
+		const labels = new Map< string, string[] >();
+		for ( const label of $( 'label[for]' ).toArray() ) {
+			const id = label.attribs.for!;
+			// Splitting a sibling pair can displace another field's label
+			// when the label and input travel under separate parents.
+			const field = ids.get( id );
+			if ( field?.tagName === 'input' && field.parent !== label.parent ) return undefined;
+			const texts = labels.get( id ) ?? [];
+			const markup = $( label ).clone();
+			markup.find( '*' ).removeAttr( NODE_ID_ATTRIBUTE ).removeAttr( RECONCILE_NODE_ATTRIBUTE );
+			texts.push( markup.html() ?? '' );
+			labels.set( id, texts );
+		}
+		for ( const [ index, field ] of elements.entries() ) {
+			const { id, name, type } = field.attribs;
+			// Positional keys cannot collide with stable ids and never enter the DOM.
+			const key = id && ids.get( id ) === field ? id : `:${ index }`;
+			const caption = ( id && labels.get( id ) ) || $( field ).closest( 'label' ).text();
+			fields.set( key, JSON.stringify( [ index, field.tagName, name, type, caption ] ) );
+		}
+		return fields;
+	};
+	const wide = controls( desktop ), narrow = controls( mobile );
+	if ( ! wide || ! narrow || wide.size !== narrow.size ) return { labelledInputs, pairedNodes, preserveFieldIds: undefined };
+	// Compare the fields in document order, independent of generated ids.
+	const narrowFields = narrow.values();
+	for ( const field of wide.values() ) {
+		if ( field !== narrowFields.next().value ) return { labelledInputs, pairedNodes, preserveFieldIds: undefined };
+	}
+	for ( const id of new Set( [ ...wide.keys(), ...narrow.keys() ] ) ) {
+		if ( desktop.ids.has( id ) && mobile.ids.has( id ) && ( repeated.has( id ) || wide.get( id ) !== narrow.get( id ) ) ) {
+			return { labelledInputs, pairedNodes, preserveFieldIds: undefined };
+		}
+	}
+	// One-sided identities move independently. If a row changes wrappers,
+	// even marking the pair without renaming it can reorder or duplicate fields.
+	const targets = ( $: cheerio.CheerioAPI ) => $( 'form label[for]' ).toArray().map( label => label.attribs.for! );
+	const leftTargets = targets( desktop.$ ), rightTargets = targets( mobile.$ );
+	if ( JSON.stringify( leftTargets ) !== JSON.stringify( rightTargets ) ) {
+		const structure = ( $: cheerio.CheerioAPI ) => $( 'form,label,input,textarea,select,button' ).toArray().map( node => fieldPath( $, node ) );
+		if ( JSON.stringify( structure( desktop.$ ) ) !== JSON.stringify( structure( mobile.$ ) ) ) {
+			for ( const id of [ ...leftTargets, ...rightTargets ] ) conflictingTargets.add( id );
+			return { labelledInputs, pairedNodes, preserveFieldIds: undefined };
+		}
+	}
+	const candidates = ( side: typeof desktop, other: typeof desktop, html: string, otherHtml: string ) => {
+		const { $, ids } = side;
+		const fields = new Map< string, { id: string; input: Element; label: Element; safe: boolean; positions: number[] }[] >();
+		for ( const input of $( 'form input[id]' ).toArray() ) {
+			const id = input.attribs.id!;
+			if ( ! id || repeated.has( id ) || other.ids.has( id ) ) continue;
+			const parent = $( input ).parent();
+			const children = parent.children().toArray();
+			const labels = children.filter( node => node.tagName === 'label' && node.attribs.for === id );
+			const label = labels[ 0 ];
+			if ( labels.length !== 1 || ! label || ! $( label ).text().trim() || $( label ).children().length ) continue;
+			const path: { tag: string; id?: string; index: number }[] = [];
+			let anchor: string | undefined;
+			for ( let node = parent.get( 0 ); node && node.tagName !== 'body'; node = $( node ).parent().get( 0 ) ) {
+				const { id: ancestorId } = node.attribs;
+				if ( ancestorId && ! repeated.has( ancestorId ) && ids.get( ancestorId ) === node && other.ids.has( ancestorId ) ) {
+					anchor = ancestorId;
+					break;
+				}
+				path.push( { tag: node.tagName, id: ancestorId, index: $( node ).index() } );
+			}
+			if ( ! anchor ) continue;
+			if ( ids.get( id ) === input ) {
+				// A shared attribute must not collapse only one half of a pair.
+				pairedNodes.add( input );
+				pairedNodes.add( label );
+			}
+			// An extra hint prevents renaming, but the label still travels with its field.
+			if ( children.length !== 2 ) continue;
+			const attributes = ( node: Element, excluded: string ) => Object.entries( node.attribs )
+				.filter( ( [ name ] ) => name !== excluded && name !== NODE_ID_ATTRIBUTE && name !== RECONCILE_NODE_ATTRIBUTE && name !== 'class' )
+				.sort( ( [ left ], [ right ] ) => left.localeCompare( right ) );
+			const form = $( input ).closest( 'form' );
+			const owner = [ 'id', 'name', 'action', 'method', 'enctype' ].map( name => form.attr( name ) );
+			const key = JSON.stringify( [ anchor, owner, path.map( ( { tag, id } ) => [ tag, id ] ), children.indexOf( label ), attributes( input, 'id' ), attributes( label, 'for' ), $( label ).text() ] );
+			// The only occurrences allowed are the input ID and its own label.
+			const safe = ids.get( id ) === input && ! otherHtml.includes( id ) &&
+				html.split( id ).length === 3;
+			const matches = fields.get( key ) ?? [];
+			matches.push( { id, input, label, safe, positions: path.map( entry => entry.index ) } );
+			fields.set( key, matches );
+		}
+		return fields;
+	};
+
+	const desktopFields = candidates( desktop, mobile, documents.desktop, documents.mobile );
+	const mobileFields = candidates( mobile, desktop, documents.mobile, documents.desktop );
+	const renames: { id: string; mobileId: string; input: Element; label: Element }[] = [];
+	for ( const [ key, left ] of desktopFields ) {
+		const right = mobileFields.get( key );
+		if ( left.length !== 1 || right?.length !== 1 || ! left[ 0 ]!.safe || ! right[ 0 ]!.safe ) continue;
+		if ( left[ 0 ]!.positions.some( ( index, depth ) => index !== right[ 0 ]!.positions[ depth ] ) ) continue;
+		const { id } = left[ 0 ]!;
+		const { id: mobileId, input, label } = right[ 0 ]!;
+		renames.push( { id, mobileId, input, label } );
+		labelledInputs.add( id );
+		labelledInputs.add( mobileId );
+	}
+	// A stylesheet can prevent renaming without preventing page reconciliation.
+	if ( labelledInputs.size && stylesheetsReferenceIds( [ documents.desktop, documents.mobile ], labelledInputs, readLinkedStylesheet, 'all' ) ) {
+		return { labelledInputs: new Set< string >(), pairedNodes, preserveFieldIds: labelledInputs };
+	}
+	for ( const { id, mobileId, input, label } of renames ) {
+		input.attribs.id = id;
+		label.attribs.for = id;
+		// Let normal shared-identity projection retain the field's device classes.
+		mobile.ids.delete( mobileId );
+		mobile.ids.set( id, input );
+	}
+	return { labelledInputs, pairedNodes, preserveFieldIds: undefined };
 }
 
 /**
@@ -757,6 +1038,9 @@ function reconcileIdentityAncestry( indexed: ReturnType< typeof indexResponsiveI
 	return { shared, sharedIdCount, desktopOnlyIds, outermostMobileOnlyIds };
 }
 
+/** Shared components the device renders inside a device-only island, with their copy in the default tree. */
+type IslandComponents = Map< string, { island: cheerio.Cheerio< Element >; component: Element } >;
+
 /** Preserve device-only islands under the corresponding desktop parents. */
 function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdentities >, ancestry: NonNullable< ReturnType< typeof reconcileIdentityAncestry > >, deviceKey: string | undefined, cannotMerge: ( reason: string ) => undefined ) {
 	const { desktop: { $: $d, ids: desktopIds }, mobile: { $: $m, ids: mobileIds }, identityOf, nearestIdentityId } = indexed;
@@ -782,7 +1066,7 @@ function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdenti
 	// same position among id-less siblings. An unresolvable path ships the shared
 	// ancestor once per device, or keeps both documents without a device key,
 	// rather than misplacing the element.
-	type Insertion = { parent: cheerio.Cheerio< Element >; index: number; html: string };
+	type Insertion = { parent: cheerio.Cheerio< Element >; mobileParent: cheerio.Cheerio< Element >; island: Element; index: number; html: string };
 	const idlessChildren = ( $: cheerio.CheerioAPI, node: cheerio.Cheerio< Element > ) =>
 		node
 			.children()
@@ -844,18 +1128,79 @@ function placeIdentityIslands( indexed: ReturnType< typeof indexResponsiveIdenti
 		}
 		const element = $m( island );
 		element.addClass( RESPONSIVE_MOBILE_ONLY_CLASS );
-		insertions.push( { parent, index: element.index(), html: $m.html( element ) ?? '' } );
+		insertions.push( { parent, mobileParent, island, index: element.index(), html: $m.html( element ) ?? '' } );
 	}
+	if ( deviceKey ) hiddenDesktopOnly += hideIslandCounterparts( indexed, insertions );
 	// Descending sibling positions keep earlier insertions from shifting a
 	// later one's reference child.
 	insertions.sort( ( a, b ) => b.index - a.index );
+	const carried: IslandComponents = new Map();
 	for ( const insertion of insertions ) {
 		const parent = insertion.parent;
 		const children = parent.children();
-		if ( insertion.index < children.length ) children.eq( insertion.index ).before( insertion.html );
-		else parent.append( insertion.html );
+		const island = $d( insertion.html ) as cheerio.Cheerio< Element >;
+		if ( insertion.index < children.length ) children.eq( insertion.index ).before( island );
+		else parent.append( island );
+		const own = $m( insertion.island ).find( '*' ).toArray();
+		const copies = island.find( '*' ).toArray();
+		if ( own.length === copies.length ) own.forEach( ( node, index ) => {
+			const id = identityOf( node );
+			if ( id && shared( id ) ) carried.set( id, { island, component: copies[ index ]! } );
+		} );
 	}
-	return { hiddenDesktopOnly, inserted: insertions.length, unplacedIn };
+	return { hiddenDesktopOnly, inserted: insertions.length, unplacedIn, carried };
+}
+
+/** What a reader gets from a subtree: its text runs, media and controls, each with its count. */
+function renderedContent( roots: readonly Element[] ): Map< string, number > {
+	const content = new Map< string, number >();
+	const add = ( key: string ) => content.set( key, ( content.get( key ) ?? 0 ) + 1 );
+	const visit = ( node: AnyNode ): void => {
+		if ( node.type === 'text' ) {
+			const text = ( node.data ?? '' ).replace( /\s+/g, ' ' ).trim();
+			if ( text ) add( `text ${ text }` );
+		}
+		if ( ! isElementNode( node ) || UNRENDERED_TAGS.has( node.tagName ) ) return;
+		const reference = referenceOf( node );
+		if ( reference || CONTENT_TAGS.has( node.tagName ) ) add( `${ node.tagName } ${ reference }` );
+		childNodes( node ).forEach( visit );
+	};
+	roots.forEach( visit );
+	return content;
+}
+
+/**
+ * Hides, on this device, an id-less desktop element whose content the device
+ * renders inside an island placed beside it (a list the phone puts in a
+ * collapsible panel). The child walk cannot do this for device documents: it
+ * stops at the first wrapper whose classes differ, and hiding every child it
+ * leaves unmatched would drop content no island replaces. So the island must
+ * carry all of the element's content, and the device's other children of that
+ * parent must not carry it again.
+ */
+function hideIslandCounterparts( indexed: ReturnType< typeof indexResponsiveIdentities >, insertions: readonly { parent: cheerio.Cheerio< Element >; mobileParent: cheerio.Cheerio< Element >; island: Element }[] ): number {
+	const { desktop: { $: $d }, mobile: { ids: mobileIds }, identityOf } = indexed;
+	const placed = new Map< Element, { mobileParent: Element; islands: Set< Element > } >();
+	for ( const { parent, mobileParent, island } of insertions ) {
+		const entry = placed.get( parent.get( 0 )! ) ?? { mobileParent: mobileParent.get( 0 )!, islands: new Set< Element >() };
+		entry.islands.add( island );
+		placed.set( parent.get( 0 )!, entry );
+	}
+	let hidden = 0;
+	for ( const [ parent, { mobileParent, islands } ] of placed ) {
+		const carried = renderedContent( [ ...islands ] );
+		const elsewhere = renderedContent( childNodes( mobileParent ).filter( isElementNode ).filter( child => ! islands.has( child ) ) );
+		for ( const child of childNodes( parent ).filter( isElementNode ) ) {
+			const subtree = [ child, ...$d( child ).find( '*' ).toArray() ];
+			if ( identityOf( child ) || subtree.some( node => placed.has( node ) || mobileIds.has( identityOf( node ) ?? '' ) ) ) continue;
+			const content = [ ...renderedContent( [ child ] ) ];
+			if ( content.length === 0 || content.some( ( [ key, count ] ) => ( carried.get( key ) ?? 0 ) < count ) ) continue;
+			if ( content.every( ( [ key, count ] ) => ( elsewhere.get( key ) ?? 0 ) >= count ) ) continue;
+			$d( child ).addClass( RESPONSIVE_DESKTOP_ONLY_CLASS );
+			hidden++;
+		}
+	}
+	return hidden;
 }
 
 function responsiveClassAliases( $d: cheerio.CheerioAPI, desktopHtml: string, mobileHtml: string, deviceKey: string | undefined ) {
@@ -915,6 +1260,65 @@ function projectDeviceAttributes( d: cheerio.Cheerio< Element >, m: cheerio.Chee
 	return true;
 }
 
+/**
+ * Whether a class only one capture gives an element sizes a button inside it
+ * (a cover whose phone state shrinks its play button). A reader that resolves
+ * a control's box from the shared markup sees the default's classes alone, so
+ * such a component ships once per device. Only the component the
+ * button belongs to does, not one further out, and never with a form: its
+ * fields would repeat.
+ */
+function deviceClassSizesButton( options: IdentityProjectionOptions ): ( d: cheerio.Cheerio< Element >, m: cheerio.Cheerio< Element > ) => boolean {
+	const { desktop: { $: $d }, mobile: { $: $m } } = options.indexed;
+	const sizing: { desktop?: string[]; mobile?: string[] } = {};
+	const selectors = ( side: 'desktop' | 'mobile' ) => sizing[ side ] ??= styleBlocks( options.styles[ side ] ).flatMap( block => {
+		const found: string[] = [];
+		try {
+			parseCss( block ).walkDecls( /^(?:width|height)$/i, ( { parent } ) => { if ( parent?.type === 'rule' ) found.push( ...( parent as Rule ).selectors ); } );
+		} catch { /* Invalid CSS sizes nothing. */ }
+		return found;
+	} );
+	const tokens = ( node: cheerio.Cheerio< Element > ) => ( node.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean );
+	return ( d, m ) => {
+		const left = tokens( d ), right = tokens( m );
+		const sizes = ( side: 'desktop' | 'mobile', $: cheerio.CheerioAPI, node: cheerio.Cheerio< Element >, own: string[] ) => {
+			const buttons = own.length ? node.find( 'button' ).toArray().filter( button => $( button ).closest( '[id]' ).get( 0 ) === node.closest( '[id]' ).get( 0 ) ) : [];
+			return buttons.length > 0 && selectors( side ).some( selector => own.some( token => selector.includes( `.${ cssIdentifier( token ) }` ) ) &&
+				buttons.some( button => { try { return $( button ).is( selector ); } catch { return false; } } ) );
+		};
+		return ! d.closest( 'form' ).length && ! d.find( 'form' ).length &&
+			( sizes( 'desktop', $d, d, left.filter( token => ! right.includes( token ) ) ) || sizes( 'mobile', $m, m, right.filter( token => ! left.includes( token ) ) ) );
+	};
+}
+
+/**
+ * The still a player keeps beside its video and hides while the video plays.
+ * It paints on neither device and its inline style sizes its box, so one image
+ * serves both: `srcset` keeps the default's file for its pixel ratio and the
+ * device's for a denser screen. Splitting it would put two stills beside one video.
+ */
+function isHiddenVideoStill( node: cheerio.Cheerio< Element > ): boolean {
+	return node.get( 0 )?.tagName === 'img' && node.siblings( 'video' ).length === 1 && node.siblings( 'img,picture' ).length === 0 && hasInlineBox( node ) &&
+		inlineDeclarations( node.attr( 'style' ) ?? '' ).some( declaration => /^opacity\s*:\s*0(?:\.0+)?$/i.test( declaration ) );
+}
+
+function shareHiddenVideoStill( d: cheerio.Cheerio< Element >, m: cheerio.Cheerio< Element >, restores: Array< () => void > ): void {
+	if ( ! isHiddenVideoStill( d ) || ! isHiddenVideoStill( m ) || ! sameInlineStyle( d.attr( 'style' ), m.attr( 'style' ) ) ) return;
+	const [ own, other ] = [ d, m ].map( node => srcsetCandidates( node.attr( 'srcset' ) ?? '' ).sort( ( left, right ) => left.size - right.size ) ) as [ SrcsetCandidate[], SrcsetCandidate[] ];
+	if ( own.length < 2 || other.length < 2 || [ ...own, ...other ].some( ( { density } ) => ! density ) ) return;
+	const densest = other.at( -1 )!;
+	// The same base file is the same request.
+	if ( own[ 0 ]!.url !== other[ 0 ]!.url )
+		d.attr( 'srcset', [ ...own.filter( ( { size } ) => size < densest.size ), densest ].map( ( { url, size } ) => `${ url } ${ size }x` ).join( ', ' ) );
+	const target = m.get( 0 )!;
+	const set = ( name: string, value: string | undefined ) => { if ( value === undefined ) delete target.attribs[ name ]; else target.attribs[ name ] = value; };
+	for ( const name of [ 'src', 'srcset', 'sizes', 'width', 'height' ] ) {
+		const original = target.attribs[ name ];
+		restores.push( () => set( name, original ) );
+		set( name, d.attr( name ) );
+	}
+}
+
 interface IdentityProjectionOptions {
 	indexed: ReturnType< typeof indexResponsiveIdentities >;
 	shared: ( id: string ) => boolean;
@@ -931,6 +1335,8 @@ interface IdentityProjectionState {
 	divergedRoots: Set< string >;
 	/** Components a device holds under other shared parents; those parents still match. */
 	reparented: ReadonlySet< string >;
+	/** Components a device renders in another order among the same siblings; also in `divergedRoots`. */
+	reordered: ReadonlySet< string >;
 	deviceInlineRestores: Array< () => void >;
 	desktopRules: string[];
 	mobileRules: string[];
@@ -939,9 +1345,65 @@ interface IdentityProjectionState {
 	projectedElements: number;
 	anonymousMobileOnly: number;
 	hiddenDesktopOnly: number;
+	/** Device elements left without a counterpart: the component walked, then the identities inside, and how to ship the element where that is known. */
+	unpaired: { ids: string[]; place?: () => void }[];
 }
 
 type IdentityWalk = ( desktop: cheerio.Cheerio< Element >, mobile: cheerio.Cheerio< Element >, path: string ) => void;
+
+/**
+ * Shared siblings a device renders in another order (a phone stacking the text
+ * column above the picture the desktop starts with). One tree has one order, so
+ * the fewest siblings, by the text they hold, ship once per device. A sibling
+ * both stylesheets place themselves (a grid area, an absolute box) sits where
+ * they say in either order. Labels and fields keep their own pairing rules.
+ */
+function reorderedSiblings( indexed: ReturnType< typeof indexResponsiveIdentities >, styles: { desktop: string; mobile: string }, shared: ( id: string ) => boolean ): string[] {
+	const { desktop: { $: $d, ids: desktopIds }, mobile: { $: $m, ids: mobileIds } } = indexed;
+	const groups = new Map< Element, { id: string; index: number; weight: number }[] >();
+	for ( const [ id, node ] of mobileIds ) {
+		const own = desktopIds.get( id );
+		if ( ! own || ! shared( id ) || ! isElementNode( node.parent as AnyNode ) || [ 'label', 'input', 'select', 'textarea' ].includes( node.tagName ) ) continue;
+		const parent = node.parent as Element;
+		const group = groups.get( parent ) ?? [];
+		const first = group[ 0 ] && desktopIds.get( group[ 0 ].id );
+		if ( first && first.parent !== own.parent ) continue;
+		group.push( { id, index: $d( own ).index(), weight: 1 + $m( node ).text().trim().length } );
+		groups.set( parent, group );
+	}
+	const placing = ( html: string ) => styleBlocks( html ).flatMap( block => {
+		const selectors: string[] = [];
+		try {
+			parseCss( block ).walkDecls( declaration => {
+				const rule = declaration.parent;
+				if ( rule?.type !== 'rule' || rule.parent?.type !== 'root' ) return;
+				if ( /^grid-(?:area|row|row-start)$/i.test( declaration.prop ) ? ! /^auto\b/i.test( declaration.value ) : /^position$/i.test( declaration.prop ) && /^(?:absolute|fixed)\b/i.test( declaration.value ) )
+					selectors.push( ( rule as Rule ).selector );
+			} );
+		} catch { /* Invalid CSS places nothing. */ }
+		return selectors;
+	} );
+	let rules: { desktop: string[]; mobile: string[] } | undefined;
+	const places = ( $: cheerio.CheerioAPI, node: Element, selectors: string[] ) => selectors.some( selector => {
+		try { return $( node ).is( selector ); } catch { return false; }
+	} );
+	const moved: string[] = [];
+	for ( const group of groups.values() ) {
+		if ( group.every( ( { index }, position ) => position === 0 || index > group[ position - 1 ]!.index ) ) continue;
+		rules ??= { desktop: placing( styles.desktop ), mobile: placing( styles.mobile ) };
+		const { desktop, mobile } = rules;
+		const flowing = group.filter( ( { id } ) => ! places( $d, desktopIds.get( id )!, desktop ) || ! places( $m, mobileIds.get( id )!, mobile ) );
+		// Heaviest run both captures order alike; everything else moved.
+		const best: { weight: number; ids: string[] }[] = [];
+		for ( const [ position, { id, index, weight } ] of flowing.entries() ) {
+			const before = best.filter( ( _run, other ) => flowing[ other ]!.index < index ).reduce( ( left, right ) => right.weight > left.weight ? right : left, { weight: 0, ids: [] as string[] } );
+			best[ position ] = { weight: before.weight + weight, ids: [ ...before.ids, id ] };
+		}
+		const kept = new Set( best.reduce( ( left, right ) => right.weight > left.weight ? right : left, { weight: 0, ids: [] as string[] } ).ids );
+		moved.push( ...flowing.filter( ( { id } ) => ! kept.has( id ) ).map( ( { id } ) => id ) );
+	}
+	return moved;
+}
 
 /** Build the mutually recursive presentation and child-placement walks for one merge. */
 function identityProjection( options: IdentityProjectionOptions ) {
@@ -961,7 +1423,15 @@ function identityProjection( options: IdentityProjectionOptions ) {
 	// component ships once per viewport.
 	const divergedRoots = new Set< string >();
 	const reparented = new Set< string >();
+	const reordered = new Set< string >();
 	if ( deviceKey ) {
+		// A component library renames its generated classes in every release, and
+		// one can land between two device captures. Inside a form both render, a
+		// class only one capture uses therefore names no different container; the
+		// pair walk carries each device's own classes.
+		const classesIn = ( $: cheerio.CheerioAPI ) => new Set( $( '[class]' ).toArray().flatMap( node => node.attribs.class!.split( /\s+/ ) ) );
+		const desktopClasses = classesIn( $d ), mobileClasses = classesIn( $m );
+		const commonClasses = ( node: Element ) => ( node.attribs.class ?? '' ).split( /\s+/ ).filter( name => desktopClasses.has( name ) && mobileClasses.has( name ) ).join( ' ' );
 		// A wrapper with an identity only one device renders (a desktop page
 		// transition layer) stays in the tree and keeps rendering around the
 		// shared components it wraps, so it is not a placement difference.
@@ -970,21 +1440,28 @@ function identityProjection( options: IdentityProjectionOptions ) {
 			for ( let parent = node.parent; parent && isElementNode( parent ) && parent.tagName !== 'body'; parent = parent.parent ) {
 				const parentId = identityOf( parent );
 				if ( parentId && ! shared( parentId ) ) continue;
-				steps.unshift( parentId ?? `${ parent.tagName }.${ $( parent ).attr( 'class' ) ?? '' }` );
+				steps.unshift( parentId ?? `${ parent.tagName }.${ $( parent ).parents( 'form' ).toArray().some( form => shared( identityOf( form ) ?? '' ) ) ? commonClasses( parent ) : parent.attribs.class ?? '' }` );
 			}
 			return steps.join( '/' );
 		};
 		for ( const [ id, node ] of desktopIds ) {
 			const other = mobileIds.get( id );
 			if ( ! other ) continue;
-			if ( placement( $d, node ) !== placement( $m, other ) ) divergedRoots.add( id );
+			// A reconciled field already matched every wrapper tag and sibling position.
+			const field = node.tagName === 'label' ? node.attribs.for : id;
+			if ( ! indexed.labelledInputs.has( field ) && placement( $d, node ) !== placement( $m, other ) ) divergedRoots.add( id );
 			const parents = ( element: Element ) => identityChain( element ).filter( shared ).join( ' ' );
 			if ( parents( node ) !== parents( other ) ) reparented.add( id );
 		}
+		for ( const id of reorderedSiblings( indexed, options.styles, shared ) ) {
+			if ( divergedRoots.has( id ) ) continue;
+			divergedRoots.add( id );
+			reordered.add( id );
+		}
 	}
 	const state: IdentityProjectionState = {
-		divergedRoots, reparented, deviceInlineRestores: [], desktopRules: [], mobileRules: [], learnedPhoneRules: [],
-		incompatibleEntrance: false, projectedElements: 0, anonymousMobileOnly: 0, hiddenDesktopOnly: 0,
+		divergedRoots, reparented, reordered, deviceInlineRestores: [], desktopRules: [], mobileRules: [], learnedPhoneRules: [],
+		incompatibleEntrance: false, projectedElements: 0, anonymousMobileOnly: 0, hiddenDesktopOnly: 0, unpaired: [],
 	};
 	const projectPair = identityPairProjector( options, state, ( d, m, path ) => pairChildren( d, m, path ) );
 	const pairChildren = identityChildWalker( options, state, projectPair );
@@ -1026,7 +1503,9 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 	const { identityOf, isIdentityId, desktop: { $: $d } } = indexed;
 	const { classAliases, desktopClassTokens, retainedClassTokens, desktopClassAliases, desktopStyledClasses } = aliases;
 	const { divergedRoots, deviceInlineRestores, desktopRules, mobileRules, learnedPhoneRules } = state;
-	const phoneLearned = phoneLearnedRules( options.styles.desktop, options.styles.mobile, switchWidth );
+	// Device documents are chosen by request, not width, so no switch scopes their rules.
+	const sizesButton = deviceClassSizesButton( options );
+	const phoneLearned = deviceKey ? () => () => '' : phoneLearnedRules( options.styles.desktop, options.styles.mobile, switchWidth );
 	// Hook names derive from where an element sits below its nearest shared
 	// component, never from document order, so chrome repeated on every route
 	// serializes identically and stays recognizable as shared downstream.
@@ -1056,7 +1535,14 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 			}
 			return;
 		}
+		if ( deviceKey && sizesButton( d, m ) ) {
+			divergedRoots.add( path.split( '/' )[ 0 ] as string );
+			return;
+		}
+		if ( deviceKey ) shareHiddenVideoStill( d, m, deviceInlineRestores );
 		if ( deviceKey && ! projectDeviceAttributes( d, m, path, deviceKey, defaultKey, divergedRoots, deviceInlineRestores ) ) return;
+		const deviceSegment = deviceKey ? m.attr( 'data-blocks-engine-capture-fluid-segment' ) : undefined;
+		if ( deviceSegment ) d.attr( RECONCILE_SEGMENT_ATTRIBUTE, deviceSegment );
 		let artDirected = false;
 		if ( referenceOf( d.get( 0 )! ) !== referenceOf( m.get( 0 )! ) ) {
 			// An image each viewport renders from its own file (a builder that
@@ -1084,7 +1570,14 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 		}
 		if ( deviceKey && ( d.attr( VIEWPORT_ENTRANCE_ATTRIBUTE ) !== undefined || m.attr( VIEWPORT_ENTRANCE_ATTRIBUTE ) !== undefined ) ) {
 			const scope = defaultKey ? { left: [ defaultKey ], right: [ deviceKey ], all: [ defaultKey, deviceKey ] } : undefined;
-			const entrance = mergeViewportEntranceStates( d.attr( VIEWPORT_ENTRANCE_ATTRIBUTE ), m.attr( VIEWPORT_ENTRANCE_ATTRIBUTE ), scope );
+			const own = d.attr( VIEWPORT_ENTRANCE_ATTRIBUTE ), other = m.attr( VIEWPORT_ENTRANCE_ATTRIBUTE );
+			const entrance = mergeViewportEntranceStates( own, other, scope );
+			if ( entrance === undefined && usableViewportEntrance( own ) && usableViewportEntrance( other ) ) {
+				// One element replays one entrance. A component the devices animate
+				// differently ships once per device, not the whole page.
+				divergedRoots.add( path.split( '/' )[ 0 ] as string );
+				return;
+			}
 			if ( entrance === undefined ) state.incompatibleEntrance = true;
 			else d.attr( VIEWPORT_ENTRANCE_ATTRIBUTE, entrance );
 		}
@@ -1095,16 +1588,23 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 		if ( ! deviceKey ) {
 			reconcileTruncatedText( d.get( 0 )!, m.get( 0 )! );
 			mergedBreaks = mergeViewportLineBreaks( d.get( 0 )!, m.get( 0 )! );
+			if ( mergedBreaks ) {
+				state.hiddenDesktopOnly += d.find( `br.${ RESPONSIVE_DESKTOP_ONLY_CLASS }` ).length;
+				state.anonymousMobileOnly += d.find( `br.${ RESPONSIVE_MOBILE_ONLY_CLASS }` ).length;
+			}
 			adoptAuthoredInlineStyle( d, m );
 		}
 		const desktopStyle = d.attr( 'style' ) ?? '';
 		const mobileStyle = m.attr( 'style' ) ?? '';
-		if ( desktopStyle.trim() !== mobileStyle.trim() ) {
+		const restyled = desktopStyle.trim() !== mobileStyle.trim();
+		const learnedRules = phoneLearned( d, m );
+		// Learning strips the inline value it models, so equal inline styles can
+		// still hide geometry only the phone rules carry.
+		if ( restyled || learnedRules( '' ) ) {
 			const desktopSegment = d.attr( 'data-blocks-engine-capture-fluid-segment' );
 			const projectedMobileStyle = hasLearnedTransform( learnedTransforms, desktopSegment )
 				? withoutTransform( mobileStyle )
 				: mobileStyle;
-			const learnedRules = phoneLearned( d, m );
 			const id = d.attr( 'id' );
 			let selector: string;
 			if ( id && isIdentityId( id ) ) selector = `#${ id }`;
@@ -1124,15 +1624,15 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 			// The desktop inline style stays where the reference viewport reads it
 			// when mobile restates every property it sets; otherwise it would leak
 			// onto phones, so both sides move into width-scoped rules.
-			const keepsInline =
+			const keepsInline = ! restyled || (
 				! /!\s*important/i.test( desktopStyle ) &&
-				desktopDeclarations.every( ( declaration ) => mobileProperties.has( property( declaration ) ) );
+				desktopDeclarations.every( ( declaration ) => mobileProperties.has( property( declaration ) ) ) );
 			if ( ! keepsInline ) {
 				const desktopRule = importantRule( selector, desktopStyle );
 				if ( desktopRule ) desktopRules.push( desktopRule );
 				d.removeAttr( 'style' );
 			}
-			const mobileRule = importantRule( selector, projectedMobileStyle );
+			const mobileRule = restyled ? importantRule( selector, projectedMobileStyle ) : '';
 			if ( mobileRule ) mobileRules.push( mobileRule );
 			const learnedRule = learnedRules( selector );
 			if ( learnedRule ) learnedPhoneRules.push( learnedRule );
@@ -1205,14 +1705,16 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 	// layout, not a different element. Pairing nothing there would ship the
 	// siblings twice: inside the wrapper on one side, bare on the other. A bare
 	// copy of the wrapper takes them on the other side, so the walk pairs
-	// through it and the copy loses its box on that side of the switch.
+	// through it and the copy loses its box on that side of the switch. Device
+	// documents carry back per-device evidence only, so there just a wrapper the
+	// default renders pairs this way, boxless on the device through its style.
 	const wrapThroughDeviceWrapper = ( desktopChildren: Element[], mobileChildren: Element[] ): [ Element, Element ] | undefined => {
 		const key = ( node: Element ) => `${ node.tagName } ${ node.attribs.class ?? '' }`;
 		const sides = [
 			{ own: desktopChildren, other: mobileChildren, $own: $d, $other: $m, phone: false },
 			{ own: mobileChildren, other: desktopChildren, $own: $m, $other: $d, phone: true },
 		];
-		for ( const { own, other, $own, $other, phone } of sides ) {
+		for ( const { own, other, $own, $other, phone } of deviceKey ? sides.slice( 0, 1 ) : sides ) {
 			const ownKeys = new Set( own.map( key ) ), otherKeys = new Set( other.map( key ) );
 			for ( const [ index, wrapper ] of own.entries() ) {
 				if ( identityOf( wrapper ) || otherKeys.has( key( wrapper ) ) ) continue;
@@ -1238,10 +1740,11 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 					}
 					copy.attr( attributes ).addClass( RESPONSIVE_MOBILE_GROUP_CLASS );
 					if ( attributes[ NODE_ID_ATTRIBUTE ] ) copy.attr( NODE_ID_ATTRIBUTE, `mobile:${ attributes[ NODE_ID_ATTRIBUTE ] }` );
-				} else $own( wrapper ).addClass( RESPONSIVE_DESKTOP_GROUP_CLASS );
+				} else if ( deviceKey ) copy.attr( { ...wrapper.attribs, style: withoutBox( wrapper.attribs.style ) } );
+				else $own( wrapper ).addClass( RESPONSIVE_DESKTOP_GROUP_CLASS );
 				$other( matched[ 0 ] as Element ).before( copy );
 				copy.append( matched );
-				dropGroupBoxesAcrossSwitch();
+				if ( ! deviceKey ) dropGroupBoxesAcrossSwitch();
 				return phone ? [ copy.get( 0 )!, wrapper ] : [ wrapper, copy.get( 0 )! ];
 			}
 		}
@@ -1380,6 +1883,21 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 		desktopCells.forEach( ( cell, index ) => projectPair( $d( cell ), $m( mobileCells[ index ] as Element ), `${ path }/${ index }` ) );
 		return true;
 	};
+	// An empty element is only the box its styles give it. When each capture
+	// names it differently in an attribute its own stylesheet selects (a grid
+	// spacer keyed by the row it holds open), one element cannot take both
+	// boxes: the other device's rules would match nothing.
+	const empty = ( node: Element ) => ! CONTENT_TAGS.has( node.tagName ) && childNodes( node ).every( child => child.type === 'text' && ! child.data.trim() );
+	const selected = ( side: 'desktop' | 'mobile', name: string, value: string | undefined ) => Boolean( value ) &&
+		[ value, `"${ value }"`, `'${ value }'` ].some( operand => styleBlocks( options.styles[ side ] ).some( css => css.includes( `[${ name }=${ operand }]` ) ) );
+	const spacer = ( node: Element, side: 'desktop' | 'mobile' ): boolean => ! identityOf( node ) && ! UNRENDERED_TAGS.has( node.tagName ) && empty( node ) &&
+		Object.entries( node.attribs ).some( ( [ name, value ] ) => ! [ 'class', 'style', NODE_ID_ATTRIBUTE ].includes( name ) && selected( side, name, value ) );
+	const styledApart = ( desktopChild: Element, mobileChild: Element ): boolean => {
+		if ( ! empty( desktopChild ) || ! empty( mobileChild ) ) return false;
+		return Object.keys( mobileChild.attribs ).some( name => ! [ 'class', 'style', NODE_ID_ATTRIBUTE ].includes( name ) &&
+			desktopChild.attribs[ name ] !== mobileChild.attribs[ name ] &&
+			( selected( 'mobile', name, mobileChild.attribs[ name ] ) || selected( 'desktop', name, desktopChild.attribs[ name ] ) ) );
+	};
 	return (
 		d: cheerio.Cheerio< Element >,
 		m: cheerio.Cheerio< Element >,
@@ -1402,7 +1920,7 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 		let [ desktopChildren, mobileChildren ] = children();
 		if ( regroupRows( desktopChildren, mobileChildren, path ) ) return;
 		const wrapped = new Set< Element >();
-		for ( let pair = deviceKey ? undefined : wrapThroughDeviceWrapper( desktopChildren, mobileChildren ); pair; pair = wrapThroughDeviceWrapper( desktopChildren, mobileChildren ) ) {
+		for ( let pair = wrapThroughDeviceWrapper( desktopChildren, mobileChildren ); pair; pair = wrapThroughDeviceWrapper( desktopChildren, mobileChildren ) ) {
 			pair.forEach( node => wrapped.add( node ) );
 			[ desktopChildren, mobileChildren ] = children().map( list => list.filter( node => ! wrapped.has( node ) ) ) as [ Element[], Element[] ];
 			const [ desktopWrapper, mobileWrapper ] = pair;
@@ -1433,6 +1951,9 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 			const index = anchor ? desktopAnchors.indexOf( anchor ) : -1;
 			return index >= 0 && ( desktopChildren[ index ] as Element ).tagName === child.tagName ? index : -1;
 		} );
+		const positional = deviceKey
+			? positionalCounterparts( desktopChildren, mobileChildren, ( child, phone ) => anchorOf( phone ? $m : $d, child ) !== undefined )
+			: undefined;
 		for ( const [ position, mobileChild ] of mobileChildren.entries() ) {
 			const mobileAnchor = anchorOf( $m, mobileChild );
 			const bound = anchoredAt.slice( position + 1 ).find( ( index ) => index >= cursor ) ?? desktopChildren.length;
@@ -1444,7 +1965,7 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 				const candidate = desktopChildren[ index ] as Element;
 				if ( desktopAnchors[ index ] && mobileAnchor !== desktopAnchors[ index ] ) continue;
 				if ( candidate.tagName !== mobileChild.tagName ) continue;
-				if ( ( $d( candidate ).attr( 'class' ) ?? '' ) !== mobileClass && ( deviceKey || desktopChildren.length !== mobileChildren.length ) )
+				if ( ( $d( candidate ).attr( 'class' ) ?? '' ) !== mobileClass && ( positional ? positional.get( mobileChild ) !== candidate : desktopChildren.length !== mobileChildren.length ) )
 					continue;
 				match = index;
 			}
@@ -1460,7 +1981,60 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 				continue;
 			}
 			if ( identityOf( desktopChild ) ) continue;
+			if ( deviceKey && styledApart( desktopChild, mobileChild ) ) {
+				$d( desktopChild ).addClass( RESPONSIVE_DESKTOP_ONLY_CLASS )
+					.after( $m.html( $m( mobileChild ).clone().addClass( RESPONSIVE_MOBILE_ONLY_CLASS ) ) ?? '' );
+				state.hiddenDesktopOnly++;
+				state.anonymousMobileOnly++;
+				continue;
+			}
 			projectPair( $d( desktopChild ), $m( mobileChild ), `${ path }/${ match }` );
+		}
+		// What stays unpaired here ships as the default renders it. A sibling
+		// that only moved loses nothing, nor does a bare wrapper around
+		// identified components, which pair by themselves.
+		if ( deviceKey ) {
+			const rendering = ( node: Element ): string => identityOf( node ) ?? `[${ JSON.stringify( [ node.tagName, node.attribs.class ?? '', node.attribs.style ?? '', referenceOf( node ) ] ) }${
+				childNodes( node ).map( child => child.type === 'text' ? JSON.stringify( child.data.trim() ) : isElementNode( child ) && ! UNRENDERED_TAGS.has( child.tagName ) ? rendering( child ) : '' ).join( '' ) }]`;
+			const carries = ( node: Element ): boolean => ! identityOf( node ) && ! UNRENDERED_TAGS.has( node.tagName ) && ( ! [ 'div', 'span' ].includes( node.tagName ) || Boolean( node.attribs.class || node.attribs.style ) ||
+				childNodes( node ).some( child => child.type === 'text' ? child.data.trim() !== '' : isElementNode( child ) && carries( child ) ) );
+			const matched = new Set( pairedDesktop.values() );
+			// A spacer only one device renders is a box of its own there: the
+			// default's stays off this device, and the device's joins the tree.
+			for ( const child of desktopChildren ) if ( ! matched.has( child ) && spacer( child, 'desktop' ) ) {
+				$d( child ).addClass( RESPONSIVE_DESKTOP_ONLY_CLASS );
+				matched.add( child );
+				state.hiddenDesktopOnly++;
+			}
+			for ( const child of mobileChildren ) if ( ! pairedDesktop.has( child ) && ! settled.has( child ) && spacer( child, 'mobile' ) ) {
+				settled.add( child );
+				const island = $m.html( $m( child ).clone().addClass( RESPONSIVE_MOBILE_ONLY_CLASS ) ) ?? '';
+				const next = mobileChildren.slice( mobileChildren.indexOf( child ) + 1 ).map( sibling => pairedDesktop.get( sibling ) ).find( Boolean );
+				if ( next ) $d( next ).before( island );
+				else d.append( island );
+				state.anonymousMobileOnly++;
+			}
+			const unpaired = mobileChildren.filter( child => ! pairedDesktop.has( child ) && ! settled.has( child ) && carries( child ) && ! $m( child ).hasClass( RESPONSIVE_MOBILE_ONLY_CLASS ) );
+			const left = unpaired.length ? desktopChildren.filter( child => ! matched.has( child ) ) : [];
+			const moved = new Set( left.map( rendering ) );
+			const lost = unpaired.filter( child => ! moved.has( rendering( child ) ) );
+			// The device renders its own element in place of one default element
+			// (a gallery laid out by another component): each device keeps its own.
+			// Identified components inside either would need ids of their own.
+			const plain = ( child: Element, $: cheerio.CheerioAPI ) => ! [ child, ...$( child ).find( '*' ).toArray() ].some( node => identityOf( node ) );
+			const [ own ] = lost, [ replaced ] = left;
+			const place = lost.length === 1 && unpaired.length === 1 && left.length === 1 && plain( own!, $m ) && plain( replaced!, $d ) ? () => {
+				$d( replaced! ).addClass( RESPONSIVE_DESKTOP_ONLY_CLASS );
+				const island = $m.html( $m( own! ).clone().addClass( RESPONSIVE_MOBILE_ONLY_CLASS ) ) ?? '';
+				const next = mobileChildren.slice( mobileChildren.indexOf( own! ) + 1 ).map( sibling => pairedDesktop.get( sibling ) ).find( Boolean );
+				if ( next ) $d( next ).before( island );
+				else d.append( island );
+				state.hiddenDesktopOnly++;
+				state.anonymousMobileOnly++;
+			} : undefined;
+			for ( const child of lost ) state.unpaired.push( {
+				ids: [ path.split( '/' )[ 0 ] as string, ...$m( child ).find( '*' ).toArray().flatMap( node => identityOf( node ) ?? [] ) ], place,
+			} );
 		}
 		// An id-less sibling only one capture rendered (a phone menu toggle in
 		// place of the desktop link row) belongs to that side alone: it holds no
@@ -1484,6 +2058,32 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 			state.anonymousMobileOnly++;
 		} );
 	};
+}
+
+/**
+ * Device siblings that differ in class but are one element by position. Every
+ * device document pairs with the default without a width switch, so a wrong
+ * pairing would put one element's classes on another or ship its component
+ * twice. Position decides only when both captures render the same sequence of
+ * tags, no class list moved between the differing positions, and the two
+ * elements share a class token or the same element outline. Children placed as
+ * device-only islands, and the default children they replace, hold no position.
+ */
+function positionalCounterparts( desktopChildren: readonly Element[], mobileChildren: readonly Element[], anchored: ( child: Element, phone: boolean ) => boolean ): Map< Element, Element > {
+	const counterparts = new Map< Element, Element >();
+	const tokens = ( node: Element ) => ( node.attribs.class ?? '' ).split( /\s+/ ).filter( Boolean );
+	const key = ( node: Element ) => `${ node.tagName } ${ node.attribs.class ?? '' }`;
+	const desktop = desktopChildren.filter( child => ! tokens( child ).includes( RESPONSIVE_DESKTOP_ONLY_CLASS ) );
+	const mobile = mobileChildren.filter( child => ! tokens( child ).includes( RESPONSIVE_MOBILE_ONLY_CLASS ) );
+	if ( desktop.length !== mobile.length || desktop.some( ( child, index ) => child.tagName !== mobile[ index ]!.tagName ) ) return counterparts;
+	const differing = desktop.map( ( child, index ) => [ child, mobile[ index ]! ] as const ).filter( ( [ d, m ] ) => key( d ) !== key( m ) );
+	const desktopKeys = new Set( differing.map( ( [ d ] ) => key( d ) ) ), mobileKeys = new Set( differing.map( ( [ , m ] ) => key( m ) ) );
+	const outline = ( node: Element ): string => `${ node.tagName }(${ childNodes( node ).filter( isElementNode ).filter( child => ! UNRENDERED_TAGS.has( child.tagName ) ).map( outline ).join() })`;
+	for ( const [ d, m ] of differing ) {
+		if ( mobileKeys.has( key( d ) ) || desktopKeys.has( key( m ) ) || anchored( d, false ) || anchored( m, true ) ) continue;
+		if ( tokens( d ).some( token => tokens( m ).includes( token ) ) || outline( d ) === outline( m ) ) counterparts.set( m, d );
+	}
+	return counterparts;
 }
 
 interface EquivalentInlineProjection {
@@ -1609,12 +2209,15 @@ function equivalentInlineProjection(
 		adoptAuthoredInlineStyle( d, m );
 		const desktopStyle = d.attr( 'style' ) ?? '';
 		const mobileStyle = m.attr( 'style' ) ?? '';
-		if ( desktopStyle.trim() !== mobileStyle.trim() ) {
+		const restyled = desktopStyle.trim() !== mobileStyle.trim();
+		const learnedRules = phoneLearned( d, m );
+		// Learning strips the inline value it models, so equal inline styles can
+		// still hide geometry only the phone rules carry.
+		if ( restyled || learnedRules( '' ) ) {
 			const desktopSegment = d.attr( 'data-blocks-engine-capture-fluid-segment' );
 			const projectedMobileStyle = hasLearnedTransform( learnedTransforms, desktopSegment )
 				? withoutTransform( mobileStyle )
 				: mobileStyle;
-			const learnedRules = phoneLearned( d, m );
 			const id = d.attr( 'id' );
 			let selector: string;
 			if ( id && isStableIdentityId( id ) && idCounts.get( id ) === 1 ) selector = `#${ id }`;
@@ -1631,15 +2234,15 @@ function equivalentInlineProjection(
 				declaration.slice( 0, declaration.indexOf( ':' ) ).trim().toLowerCase();
 			const desktopDeclarations = inlineDeclarations( desktopStyle );
 			const mobileProperties = new Set( inlineDeclarations( projectedMobileStyle ).map( property ) );
-			const keepsInline =
+			const keepsInline = ! restyled || (
 				! /!\s*important/i.test( desktopStyle ) &&
-				desktopDeclarations.every( ( declaration ) => mobileProperties.has( property( declaration ) ) );
+				desktopDeclarations.every( ( declaration ) => mobileProperties.has( property( declaration ) ) ) );
 			if ( ! keepsInline ) {
 				const desktopRule = importantRule( selector, desktopStyle );
 				if ( desktopRule ) desktopRules.push( desktopRule );
 				d.removeAttr( 'style' );
 			}
-			const mobileRule = importantRule( selector, projectedMobileStyle );
+			const mobileRule = restyled ? importantRule( selector, projectedMobileStyle ) : '';
 			if ( mobileRule ) mobileRules.push( mobileRule );
 			const learnedRule = learnedRules( selector );
 			if ( learnedRule ) learnedPhoneRules.push( learnedRule );
@@ -1849,6 +2452,8 @@ const ID_REFERENCE_ATTRIBUTES = [ 'for', 'aria-labelledby', 'aria-describedby', 
  */
 /** Elements that render no box; neither capture's copy is a device-only island. */
 const UNRENDERED_TAGS = new Set( [ 'script', 'style', 'link', 'meta', 'noscript', 'template' ] );
+/** Elements that are content without any text of their own. */
+const CONTENT_TAGS = new Set( [ 'img', 'svg', 'canvas', 'video', 'audio', 'iframe', 'embed', 'object', 'input', 'select', 'textarea', 'button' ] );
 
 function isUnrenderedElement( element: Element ): boolean {
 	for ( let node: AnyNode | null = element; node; node = node.parent ) {
@@ -1862,7 +2467,6 @@ const BODY_PATH = 'body';
 
 /** Row wrappers only one viewport's grouping renders; they lose their box on the other side of the switch. */
 const RESPONSIVE_DESKTOP_GROUP_CLASS = `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }desktop-group`;
-const RESPONSIVE_MOBILE_GROUP_CLASS = `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }mobile-group`;
 
 function splitDivergedComponents(
 	$d: cheerio.CheerioAPI,
@@ -1871,19 +2475,34 @@ function splitDivergedComponents(
 	desktopIds: Map< string, Element >,
 	mobileIds: Map< string, Element >,
 	deviceKey?: string,
-	identityOf: ( node: Element ) => string | undefined = node => node.attribs.id
+	identityOf: ( node: Element ) => string | undefined = node => node.attribs.id,
+	{ reordered, reparented }: Pick< IdentityProjectionState, 'reordered' | 'reparented' > = { reordered: new Set(), reparented: new Set() },
+	carried: IslandComponents = new Map(),
+	relocatedMarkers?: ReadonlySet<string>
 ): number | undefined {
 	if ( roots.size === 0 ) return 0;
 	const outermostIn = ( $: cheerio.CheerioAPI, ids: Map< string, Element > ) => [ ...roots ].filter( ( id ) => {
 		const element = ids.get( id );
 		return element !== undefined && ! [ ...roots ].some( ( other ) => other !== id && $( ids.get( other ) as Element ).find( element ).length > 0 );
 	} );
+	// Whether an attribute names a component depends on what the rest of the
+	// page repeats, so an attribute-named wrapper in a header or footer has an
+	// identity on some routes only. Splitting there would give the same chrome
+	// another shape on those routes: in a landmark, only an authored id splits.
 	const sharedParent = ( id: string ): string | undefined => {
+		const inLandmark = $m( mobileIds.get( id )! ).parents( 'header,footer' ).filter( ( _i, node ) => desktopIds.has( identityOf( node ) ?? '' ) ).length > 0;
 		for ( let node = mobileIds.get( id )?.parent; node && isElementNode( node ); node = node.parent ) {
 			const parentId = identityOf( node );
-			if ( parentId && desktopIds.has( parentId ) ) return parentId;
+			if ( parentId && desktopIds.has( parentId ) && ( ! inLandmark || parentId === node.attribs.id || [ 'header', 'footer' ].includes( node.tagName ) ) ) return parentId;
 		}
 		return undefined;
+	};
+	/** A wrapper around another component is that component's, however alike the two wrappers are. */
+	const wrapsAnother = ( candidate: Element, step: Element ): boolean => {
+		const settled = ( $: cheerio.CheerioAPI, node: Element ) => $( node ).find( '*' ).toArray().flatMap( child => identityOf( child ) ?? [] )
+			.filter( id => desktopIds.has( id ) && mobileIds.has( id ) && ! reparented.has( id ) );
+		const held = settled( $d, candidate ), wanted = new Set( settled( $m, step ) );
+		return held.length > 0 && ! held.some( id => wanted.has( id ) );
 	};
 	/** The default document's counterpart of the parent the device renders a component in. */
 	const deviceParent = ( id: string ): cheerio.Cheerio< Element > | undefined => {
@@ -1897,7 +2516,7 @@ function splitDivergedComponents(
 		let parent = ancestorId ? $d( desktopIds.get( ancestorId )! ) : $d( 'body' ) as cheerio.Cheerio< Element >;
 		for ( const step of path ) {
 			const candidates = parent.children().filter( ( _i, node ) => node.tagName === step.tagName && ( $d( node ).attr( 'class' ) ?? '' ) === ( $m( step ).attr( 'class' ) ?? '' ) );
-			if ( candidates.length !== 1 ) return undefined;
+			if ( candidates.length !== 1 || wrapsAnother( candidates.get( 0 )!, step ) ) return undefined;
 			parent = candidates.first();
 		}
 		return parent;
@@ -1905,11 +2524,19 @@ function splitDivergedComponents(
 	let outermost = outermostIn( $d, desktopIds );
 	// A container only this device renders (a slider around a grid's items) has
 	// no place in the default tree, so the shared component around it ships
-	// once per device instead.
-	for ( let homeless; deviceKey && ( homeless = outermost.find( id => mobileIds.has( id ) && ! deviceParent( id ) ) ); outermost = outermostIn( $d, desktopIds ) ) {
+	// once per device instead. When the default renders the component elsewhere,
+	// that parent cannot hold both copies: the device's stays in the container's
+	// island, where it already ships.
+	const inIsland: IslandComponents = new Map();
+	for ( let homeless; deviceKey && ( homeless = outermost.find( id => mobileIds.has( id ) && ! inIsland.has( id ) && ! deviceParent( id ) ) ); outermost = outermostIn( $d, desktopIds ) ) {
 		const parentId = sharedParent( homeless );
-		if ( ! parentId || roots.has( parentId ) ) return undefined;
-		roots.add( parentId );
+		if ( parentId && ! roots.has( parentId ) && $d( desktopIds.get( parentId )! ).find( desktopIds.get( homeless )! ).length > 0 ) {
+			roots.add( parentId );
+			continue;
+		}
+		const copy = carried.get( homeless );
+		if ( ! copy ) return undefined;
+		inIsland.set( homeless, copy );
 	}
 	// A component that enters or leaves another split component on one side would
 	// be hidden with it, or ship twice.
@@ -1930,11 +2557,17 @@ function splitDivergedComponents(
 		const desktop = $d( desktopIds.get( id ) as Element );
 		const mobileElement = mobileIds.get( id );
 		if ( ! mobileElement ) return undefined;
-		const mobile = $m( mobileElement ).clone();
-		const idsIn = ( node: cheerio.Cheerio< Element >, $: cheerio.CheerioAPI ) => [ node, ...node.find( '[id]' ).toArray().map( ( child ) => $( child ) ) ].map( ( n ) => n.attr( 'id' ) ?? '' ).filter( Boolean );
-		const targeted = ( node: cheerio.Cheerio< Element >, $: cheerio.CheerioAPI ) =>
-			node.is( '[data-blocks-engine-capture-anchor-target]' ) || node.find( '[data-blocks-engine-capture-anchor-target]' ).length > 0 || idsIn( node, $ ).some( ( value ) => linkedFragments.has( value ) );
-		if ( targeted( desktop, $d ) || targeted( $m( mobileElement ), $m ) ) return undefined;
+		const placed = inIsland.get( id );
+		const mobile = placed ? $d( placed.component ) : $m( mobileElement ).clone();
+		const targeted = ( node: cheerio.Cheerio< Element >, allowRelocated = false ) =>
+			[ ...node.toArray(), ...node.find( '[id],[data-blocks-engine-capture-anchor-target]' ).toArray() ].some( ( { attribs } ) => {
+				const fragment = attribs[ 'data-blocks-engine-capture-anchor-target' ];
+				// The default marker keeps its id and place; the caller restores
+				// the removed device marker at its independently captured landing.
+				if ( allowRelocated && relocatedMarkers?.has( attribs[ RECONCILE_NODE_ATTRIBUTE ] ?? '' ) ) return false;
+				return fragment !== undefined || Boolean( attribs.id && linkedFragments.has( attribs.id ) );
+			} );
+		if ( targeted( desktop, true ) || targeted( $m( mobileElement ) ) ) return undefined;
 		const renamed = new Map< string, string >();
 		for ( const node of [ mobile, ...mobile.find( '[id]' ).toArray().map( ( child ) => $m( child ) ) ] ) {
 			const value = node.attr( 'id' );
@@ -1942,7 +2575,9 @@ function splitDivergedComponents(
 			renamed.set( value, `${ value }--data-blocks-engine-capture-${ deviceKey ?? 'mobile' }` );
 			node.attr( 'id', `${ value }--data-blocks-engine-capture-${ deviceKey ?? 'mobile' }` );
 		}
-		for ( const node of [ mobile, ...mobile.find( '*' ).toArray().map( ( child ) => $m( child ) ) ] ) {
+		// The rest of an island can name the component inside it.
+		const referring = placed?.island ?? mobile;
+		for ( const node of [ referring, ...referring.find( '*' ).toArray().map( ( child ) => $m( child ) ) ] ) {
 			for ( const attribute of ID_REFERENCE_ATTRIBUTES ) {
 				const value = node.attr( attribute );
 				if ( value === undefined ) continue;
@@ -1953,15 +2588,32 @@ function splitDivergedComponents(
 		// already live in the phone copy.
 		desktop.find( `.${ RESPONSIVE_MOBILE_ONLY_CLASS }` ).remove();
 		desktop.addClass( RESPONSIVE_DESKTOP_ONLY_CLASS );
+		if ( placed ) continue;
 		mobile.removeClass( RESPONSIVE_DESKTOP_ONLY_CLASS ).addClass( RESPONSIVE_MOBILE_ONLY_CLASS );
 		if ( deviceKey ) {
 			const parent = deviceParent( id );
 			if ( ! parent ) return undefined;
 			const position = $m( mobileElement ).index();
 			const children = parent.children();
+			if ( reordered.has( id ) ) {
+				// Its index counts siblings in the device's order, not this tree's.
+				const next = $m( mobileElement ).nextAll().toArray().map( node => identityOf( node ) ).find( other => other && ! roots.has( other ) && desktopIds.get( other )?.parent === parent.get( 0 ) );
+				if ( next ) $d( desktopIds.get( next )! ).before( $m.html( mobile ) ?? '' );
+				else parent.append( $m.html( mobile ) ?? '' );
+				continue;
+			}
 			if ( position < children.length ) children.eq( position ).before( $m.html( mobile ) ?? '' );
 			else parent.append( $m.html( mobile ) ?? '' );
 		} else desktop.after( $m.html( mobile ) ?? '' );
+	}
+	// A section only the default renders stays for the shared components in it.
+	// Once each of those ships per device, it is an empty box on this one.
+	if ( deviceKey ) for ( const id of outermost ) for ( const node of $d( desktopIds.get( id )! ).parents().toArray() ) {
+		const parentId = identityOf( node );
+		if ( ! parentId ) continue;
+		const rendered = ( child: Element ) => mobileIds.has( identityOf( child ) ?? '' ) && $d( child ).closest( `.${ RESPONSIVE_DESKTOP_ONLY_CLASS }` ).length === 0;
+		if ( mobileIds.has( parentId ) || $d( node ).find( '*' ).toArray().some( rendered ) ) break;
+		$d( node ).addClass( RESPONSIVE_DESKTOP_ONLY_CLASS );
 	}
 	return outermost.length;
 }
@@ -2085,6 +2737,9 @@ export interface ResponsiveAssemblyInput {
 	 * route ships one document when every range reconciles, otherwise all of them.
 	 */
 	portableMiddleHtml?: readonly ResponsiveWidthDocument[];
+	/** The route's URL, which its linked stylesheets resolve against. */
+	documentUrl?: string;
+	readLinkedStylesheet?: LinkedStylesheetReader;
 	/** Told when a mobile stylesheet could not be parsed and was left out of the assembly. */
 	onUnparseableStylesheet?: UnparseableStylesheetSink;
 }
@@ -2116,7 +2771,13 @@ export function assembleResponsiveCapture( input: ResponsiveAssemblyInput ): Res
 	if ( result.assembly.evidence?.outcome === 'dual-structural' ) {
 		const withoutClones = inputWithoutCarouselClones( input );
 		const retried = withoutClones && assemble( withoutClones );
-		if ( retried?.assembly.evidence && retried.assembly.evidence.outcome !== 'dual-structural' ) result = retried;
+		if ( retried?.assembly.evidence && retried.assembly.evidence.outcome !== 'dual-structural' ) {
+			const linkedSheet = ( href: string ) => {
+				const css = input.documentUrl ? input.readLinkedStylesheet?.( href ) : undefined;
+				return css === undefined ? undefined : { css, url: new URL( href, input.documentUrl ).href };
+			};
+			result = { ...retried, assembly: { ...retried.assembly, html: projectViewportClassRules( retried.assembly.html, linkedSheet ) } };
+		}
 	}
 	result.report();
 	return result.assembly;
@@ -2159,7 +2820,7 @@ function assembleDocuments( input: ResponsiveAssemblyInput ): ResponsiveAssembly
 	let incompleteDevice: 'mobile' | 'desktop' | undefined;
 	let prepared: ReturnType< typeof prepareResponsivePair > | undefined;
 	let folded: ReturnType< typeof foldedWidthRanges >;
-	const sourcePair = () => prepared ??= prepareResponsivePair( rawDesktopHtml, rawMobileHtml!, portableMobileHtml, switchWidth );
+	const sourcePair = () => prepared ??= prepareResponsivePair( rawDesktopHtml, rawMobileHtml!, portableMobileHtml, switchWidth, input.readLinkedStylesheet );
 	const decision = decideResponsiveStrategy( 'assembly', {
 		mobileCaptured: rawMobileHtml !== undefined,
 		get incompleteDevice() { return incompleteDevice = incompleteDeviceDocument( rawDesktopHtml, rawMobileHtml! )?.device; },
@@ -2167,7 +2828,7 @@ function assembleDocuments( input: ResponsiveAssemblyInput ): ResponsiveAssembly
 		get sourceDual() { return sourcePair().source.dual; },
 		middleRanges: middles.length,
 		get rangesReconcile() {
-			folded = foldedWidthRanges( portableDesktopHtml, sourcePair().portablePhone, switchWidth, middles, onUnparseableStylesheet );
+			folded = foldedWidthRanges( portableDesktopHtml, sourcePair().portablePhone, switchWidth, middles, onUnparseableStylesheet, input.readLinkedStylesheet );
 			return folded !== undefined;
 		},
 	} );
@@ -2187,7 +2848,7 @@ function assembleDocuments( input: ResponsiveAssemblyInput ): ResponsiveAssembly
 			return emittedAssembly( folded!, 'applied' );
 		case 'middle-document':
 		case 'structural-dual': {
-			const emitted = resolveResponsivePair( portableDesktopHtml, portablePhone, switchWidth, 'emitted' );
+			const emitted = resolveResponsivePair( portableDesktopHtml, portablePhone, switchWidth, 'emitted', input.readLinkedStylesheet );
 			return emittedAssembly( responsiveHtml( portableDesktopHtml, portablePhone, switchWidth, emitted, undefined, onUnparseableStylesheet, middles ), 'applied' );
 		}
 		case 'raw-collapse':
@@ -2197,6 +2858,138 @@ function assembleDocuments( input: ResponsiveAssemblyInput ): ResponsiveAssembly
 
 /** A projection hook or class alias this assembly generated, without a fold suffix. */
 const GENERATED_CLASS = new RegExp( `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }(?:(?:desktop-)?class-)?[0-9a-f]{12}(?![\\w-])`, 'g' );
+
+/**
+ * Compare the original ranges before a fold erases generated field ids.
+ * A later fold cannot restore a different caption or text elsewhere in the
+ * body. Compare text in order, including its position relative to the pair.
+ * For stable targets compare form text and adjacent instructions, leaving menus
+ * and other unrelated content to normal reconciliation. When targets
+ * change, forms, labels and controls must occupy the same sibling positions
+ * under the same wrappers in each range.
+ */
+function compatibleRangeFields( documents: string[] ): boolean {
+	if ( ! documents.some( html => /<label\b/i.test( html ) ) ) return true;
+	// In a pair, independently identified forms can travel as islands.
+	// Compare both sides against the original ids, and remove islands only
+	// from private copies so later export stages still see the full source.
+	const pair = documents.length === 2 ? responsiveIdentitySources(
+		responsiveBodyContent( documents[ 0 ] ) ?? '', responsiveBodyContent( documents[ 1 ] ) ?? '',
+		{ desktop: documents[ 0 ], mobile: documents[ 1 ] }
+	) : undefined;
+	const parsed = pair ? [ pair.desktop.$, pair.mobile.$ ] : documents.map( readDocument );
+	if ( pair ) {
+		const ids = parsed.map( $ => new Set( $( '[id]' ).toArray().map( node => node.attribs.id ) ) );
+		for ( const [ index, $ ] of parsed.entries() ) {
+			const other = ids[ 1 - index ];
+			for ( const form of $( 'form[id]' ).toArray() ) {
+				if ( ! pair.isIdentityId( form.attribs.id ) || other.has( form.attribs.id ) || pair.attributeOf( form ) ) continue;
+				const shared = $( form ).find( '[id],label[for]' ).toArray().some( node =>
+					other.has( node.attribs.id ) || other.has( node.attribs.for )
+				);
+				// Split labels and referenced instructions can be matched
+				// separately from the form. Keep them in the comparison.
+				if ( shared || $( form ).find( '[aria-describedby],[aria-labelledby]' ).length ) continue;
+				const attached = $( form ).find( 'label[for]' ).toArray().every( label =>
+					$( label ).siblings( 'input' ).toArray().some( field => field.attribs.id === label.attribs.for )
+				);
+				if ( attached ) $( form ).remove();
+			}
+		}
+	}
+	const ranges = parsed.map( $ => ( {
+		$, targets: $( 'label[for]' ).toArray().map( label => label.attribs.for! ),
+		forms: $( 'form' ).has( 'label' ).toArray().filter( isElementNode ),
+	} ) );
+	const changingTargets = new Set( ranges.map( range => JSON.stringify( range.targets ) ) ).size > 1;
+	const positions = new Map< string, number >();
+	let baseline: string | undefined;
+	for ( const { $, targets, forms } of ranges ) {
+		// Only sibling labels and inputs in a form travel together during
+		// identity reconciliation. Other changing references need their own document.
+		if ( changingTargets ) {
+			for ( const [ index, label ] of $( 'label[for]' ).toArray().entries() ) {
+				if ( ranges.every( range => range.targets[ index ] === targets[ index ] ) ) continue;
+				if ( ! $( label ).closest( 'form' ).length || $( label ).children().length || ! $( label ).text().trim() ||
+					! $( label ).siblings( 'input' ).toArray().some( input => input.attribs.id === targets[ index ] ) ) return false;
+			}
+		}
+		const labelled = new Map( targets.map( ( id, index ) => [ id, index ] ) );
+		const content: Array< string | ( string | number | undefined )[] > = [];
+		// Splitting a repeated id across documents can send every label to
+		// the hidden desktop copy. Leave ambiguous captions to the original
+		// reconciliation when their targets have not changed.
+		const ambiguous = new Set< string >();
+		if ( ! changingTargets && labelled.size < targets.length ) {
+			const seen = new Set< string >();
+			for ( const field of $( 'input[id],textarea[id],select[id]' ).toArray() ) {
+				const id = field.attribs.id;
+				if ( seen.has( id ) ) ambiguous.add( id );
+				seen.add( id );
+			}
+		}
+		const hintParents = new Set< AnyNode >();
+		if ( ! changingTargets ) {
+			for ( const label of $( 'label' ).toArray() ) {
+				for ( let parent = label.parent; parent && isElementNode( parent ) && parent.tagName !== 'body'; parent = parent.parent ) {
+					hintParents.add( parent );
+					if ( parent.tagName === 'form' ) break;
+				}
+			}
+		}
+		// Compare nested hints as words, so wrapping a sentence with a
+		// line break does not force another document. Only compare adjacent
+		// paragraphs present on both sides, leaving device-only islands alone.
+		if ( ! ambiguous.size ) {
+			for ( const [ index, form ] of forms.entries() ) {
+				const instruction = ( node: Element ) => {
+					const copy = $( node ).clone();
+					copy.find( 'script,style,noscript,template,[hidden],nav' ).remove();
+					// Captions are compared separately below.
+					copy.find( 'br,label' ).replaceWith( ' ' );
+					return copy.text().trim().replace( /\s+/g, ' ' );
+				};
+				if ( ! changingTargets ) content.push( [ form.attribs.id, instruction( form ) ] );
+				for ( const side of [ 'prev', 'next' ] as const ) {
+					if ( ranges.every( range => range.forms[ index ] && range.$( range.forms[ index ]! )[ side ]().is( 'p:not([hidden])' ) ) ) {
+						content.push( instruction( $( form )[ side ]().get( 0 )! ) );
+					}
+				}
+			}
+		}
+		// A pair can reconcile unrelated body content. A later fold cannot
+		// recover text erased by an earlier fold, so compare the whole body.
+		const local = changingTargets && ranges.length === 2 && forms.length > 0;
+		const pending: AnyNode[] = local ? [ ...forms ] : $( 'body' ).toArray();
+		while ( pending.length ) {
+			const node = pending.pop()!;
+			if ( node.type === 'text' ) {
+				const text = node.data.trim().replace( /\s+/g, ' ' );
+				if ( text && ( changingTargets || ( node.parent && hintParents.has( node.parent ) ) ) ) content.push( text );
+				continue;
+			}
+			if ( ! isElementNode( node ) || UNRENDERED_TAGS.has( node.tagName ) ) continue;
+			if ( node.tagName === 'label' && ! ambiguous.has( node.attribs.for ) ) content.push( [ 'label', $( node ).text().trim().replace( /\s+/g, ' ' ) ] );
+			const target = labelled.get( node.attribs.id );
+			if ( target !== undefined ) content.push( [ 'target', target ] );
+			for ( let i = node.children.length - 1; i >= 0; i-- ) pending.push( node.children[ i ]! );
+		}
+		if ( changingTargets ) {
+			for ( const [ index, field ] of $( 'form,label,input,textarea,select,button' ).toArray().entries() ) {
+				const { id, name, type, placeholder } = field.attribs;
+				if ( id && labelled.has( id ) ) {
+					if ( positions.has( id ) && positions.get( id ) !== index ) return false;
+					positions.set( id, index );
+				}
+				content.push( [ fieldPath( $, field ), name, type, placeholder ] );
+			}
+		}
+		const signature = JSON.stringify( content );
+		baseline ??= signature;
+		if ( signature !== baseline ) return false;
+	}
+	return true;
+}
 
 /**
  * Every width range of a source reconciled into one document. Ranges fold from
@@ -2213,17 +3006,19 @@ function foldedWidthRanges(
 	phoneHtml: string,
 	switchWidth: number,
 	middles: readonly ResponsiveWidthDocument[],
-	onUnparseable?: UnparseableStylesheetSink
+	onUnparseable?: UnparseableStylesheetSink,
+	readLinkedStylesheet?: LinkedStylesheetReader
 ): { html: string; evidence: ResponsiveVariantEvidence } | undefined {
 	// Linked CSS is projected for the desktop and phone body classes alone.
 	const rootClasses = ( html: string ) => bodyClassTokens( bodyAttributes( html ) ).sort().join( ' ' );
 	if ( middles.some( middle => rootClasses( middle.html ) !== rootClasses( desktopHtml ) ) ) return undefined;
+	if ( ! compatibleRangeFields( [ desktopHtml, ...middles.map( middle => middle.html ), phoneHtml ] ) ) return undefined;
 	let html = desktopHtml;
 	let evidence: ResponsiveVariantEvidence | undefined;
 	const narrower = [ ...middles.map( middle => ( { html: middle.html, boundary: middle.maxWidth, middle: true } ) ).reverse(), { html: phoneHtml, boundary: switchWidth, middle: false } ];
 	for ( const range of narrower ) {
 		if ( ! documentElement( html, 'body' ) || ! documentElement( range.html, 'body' ) ) return undefined;
-		const resolved = resolveResponsivePair( html, range.html, range.boundary, 'emitted' );
+		const resolved = resolveResponsivePair( html, range.html, range.boundary, 'emitted', readLinkedStylesheet );
 		if ( resolved.dual ) return undefined;
 		const { merge } = resolved;
 		if ( range.middle && merge && merge.desktopOnlyElements + merge.mobileOnlyElements + merge.divergedComponents > 0 ) return undefined;
@@ -2234,13 +3029,13 @@ function foldedWidthRanges(
 }
 
 /** Align build-equivalent class names before analyzing the raw pair. */
-function prepareResponsivePair( desktopHtml: string, rawPhone: string, portablePhone: string | undefined, switchWidth: number ) {
+function prepareResponsivePair( desktopHtml: string, rawPhone: string, portablePhone: string | undefined, switchWidth: number, readLinkedStylesheet?: LinkedStylesheetReader ) {
 	const buildRenames = buildEquivalentClassRenames( desktopHtml, rawPhone );
 	if ( buildRenames.size ) {
 		rawPhone = renameClassTokensInDocument( rawPhone, buildRenames );
 		if ( portablePhone !== undefined ) portablePhone = renameClassTokensInDocument( portablePhone, buildRenames );
 	}
-	return { rawPhone, portablePhone: portablePhone ?? rawPhone, source: resolveResponsivePair( desktopHtml, rawPhone, switchWidth, 'source' ) };
+	return { rawPhone, portablePhone: portablePhone ?? rawPhone, source: resolveResponsivePair( desktopHtml, rawPhone, switchWidth, 'source', readLinkedStylesheet ) };
 }
 
 function emittedAssembly(
@@ -2450,12 +3245,16 @@ export function projectResponsiveIdentityCss( source: string, renamed: ReadonlyM
 	return css.toString();
 }
 
+/** Names the device whose document a device-selected wrapper holds. */
+const DEVICE_DOCUMENT = 'data-blocks-engine-capture-device-document';
+
 export function routePhoneDocumentFragments( html: string, documentPath: string, identities?: FragmentIdentities, onUnparseable?: UnparseableStylesheetSink ): string {
 	// Named aliases need reconciliation even when the responsive source
 	// collapsed to a single document. Preserve the cheap path for other pages.
-	if ( ! html.includes( MOBILE_DOCUMENT_CLASS ) && ! /<a\b[^>]*\bname\s*=/i.test( html ) ) return html;
+	if ( ! html.includes( MOBILE_DOCUMENT_CLASS ) && ! html.includes( DEVICE_DOCUMENT ) && ! /<a\b[^>]*\bname\s*=/i.test( html ) ) return html;
 	const $ = cheerio.load( html );
-	// Every non-default document: the phone one, then middle width ranges.
+	// Every non-default document: the phone one, middle width ranges, then the
+	// other device-selected documents (a tablet's).
 	const variants: FragmentVariant[] = [
 		{ document: $( `.${ MOBILE_DOCUMENT_CLASS }` ).first() as cheerio.Cheerio< Element >, suffix: '--data-blocks-engine-capture-mobile' },
 	];
@@ -2465,6 +3264,9 @@ export function routePhoneDocumentFragments( html: string, documentPath: string,
 		if ( ! document.length ) break;
 		variants.push( { document, suffix: `--data-blocks-engine-capture-${ key }` } );
 	}
+	$( `[${ DEVICE_DOCUMENT }]` ).not( `.${ DESKTOP_DOCUMENT_CLASS },.${ MOBILE_DOCUMENT_CLASS }` ).each( ( _index, element ) => {
+		variants.push( { document: $( element ), suffix: `--data-blocks-engine-capture-${ $( element ).attr( DEVICE_DOCUMENT ) }`, linkedTargetsOnly: true } );
+	} );
 	$( '[data-blocks-engine-capture-svg-source-id]' ).each( ( _index, element ) => {
 		identities?.svgIds?.add( $( element ).attr( 'data-blocks-engine-capture-svg-source-id' )! );
 	} );
@@ -2514,7 +3316,7 @@ export function routePhoneDocumentFragments( html: string, documentPath: string,
 		return $( ( elementsById.get( id ) ?? [] ).filter( element => insideAny( element, roots ) ) );
 	};
 	let responsiveFragments = false;
-	const variantTarget = ( { document, suffix }: typeof variants[ number ], fragment: string ): boolean => {
+	const variantTarget = ( { document, suffix }: typeof variants[ number ], fragment: string, markTarget = true ): boolean => {
 		const variantId = `${ fragment }${ suffix }`;
 		const ownId = ( id: string ) => renamed.get( id )?.find( candidate => candidate.endsWith( suffix ) ) ?? id;
 		if ( withId( document, variantId ).length === 0 ) {
@@ -2544,7 +3346,7 @@ export function routePhoneDocumentFragments( html: string, documentPath: string,
 		}
 		const desktopTarget = $( ( elementsById.get( fragment ) ?? [] ).filter( element => insideAny( element, desktopRoots ) ) );
 		const ownTarget = withId( document, variantId );
-		if ( ownTarget.length === 1 ) {
+		if ( ownTarget.length === 1 && markTarget ) {
 			if ( desktopTarget.length === 1 ) desktopTarget.attr( 'data-blocks-engine-capture-responsive-fragment', fragment );
 			ownTarget.attr( 'data-blocks-engine-capture-responsive-fragment', fragment );
 			responsiveFragments = true;
@@ -2557,7 +3359,7 @@ export function routePhoneDocumentFragments( html: string, documentPath: string,
 		// every device copy unique, not just ids named by this page's links.
 		for ( const element of variant.document.find( '[id]' ).toArray() ) {
 			const id = $( element ).attr( 'id' )!;
-			if ( ( idCounts.get( id ) ?? 0 ) > 1 ) variantTarget( variant, id );
+			if ( ( idCounts.get( id ) ?? 0 ) > 1 ) variantTarget( variant, id, ! variant.linkedTargetsOnly );
 		}
 		// Register captured section targets independently of local links: another
 		// route may be the only place linking here. Other authored ids become
@@ -2584,7 +3386,12 @@ export function routePhoneDocumentFragments( html: string, documentPath: string,
 }
 
 type FragmentIdentities = { ids: Map<string, string | string[]>; namedAliases: boolean; svgIds?: Set<string> };
-type FragmentVariant = { document: cheerio.Cheerio< Element >; suffix: string };
+type FragmentVariant = {
+	document: cheerio.Cheerio< Element >;
+	suffix: string;
+	/** Rename every duplicated id, but mark only captured anchors and ids this page links to as fragment targets. */
+	linkedTargetsOnly?: boolean;
+};
 
 function projectVariantFragmentReferences( $: cheerio.CheerioAPI, variants: FragmentVariant[], renamed: Map< string, string[] >, aliases: Set< string >, identities?: FragmentIdentities, onUnparseable?: UnparseableStylesheetSink ): void {
 	if ( renamed.size > 0 || aliases.size > 0 ) {
@@ -2728,6 +3535,9 @@ function identitySubsetHtml( pair: RenderPair, identitySubset: ViewportTreeRecon
 	const desktopHtml = rewrite( pair.desktopHtml );
 	const mobileHtml = rewrite( pair.mobileHtml );
 	const mergedBody = rewrite( identitySubset.body );
+	// A middle range with no islands must not hide elements introduced
+	// later by the phone fold, which uses the same visibility classes.
+	const hasIslands = identitySubset.desktopOnlyElements + identitySubset.mobileOnlyElements + identitySubset.divergedComponents > 0;
 	const desktopBodyAliases = new Map( [ ...moved ].filter( ( [ , scope ] ) => scope === DESKTOP_DOCUMENT_CLASS ).map( ( [ token ] ) => [ token, `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }desktop-${ token }` ] ) );
 	const shared = sharedStyleContents( desktopHtml, mobileHtml );
 	// Projection and visibility rules are inserted before </head>; a document
@@ -2746,7 +3556,7 @@ function identitySubsetHtml( pair: RenderPair, identitySubset: ViewportTreeRecon
 			shared,
 			html => projectDesktopClassAliases( html, identitySubset.desktopClassAliases ?? new Map(), switchWidth, onUnparseable )
 		),
-		`${ identitySubsetVisibilityCss( switchWidth ) }${
+		`${ hasIslands ? identitySubsetVisibilityCss( switchWidth ) : '' }${
 			identitySubset.css ? `<style>${ identitySubset.css }</style>` : ''
 		}`
 	);
@@ -3123,7 +3933,8 @@ function resolveResponsivePair(
 	desktopHtml: string,
 	mobileHtml: string,
 	switchWidth: number,
-	role: ResponsivePairRole
+	role: ResponsivePairRole,
+	readLinkedStylesheet?: LinkedStylesheetReader
 ): ResolvedResponsivePair {
 	const gate = mobileBodyClassGatesDesktopCss(
 		desktopHtml,
@@ -3135,6 +3946,7 @@ function resolveResponsivePair(
 	const pairHtml = desktopHtml + mobileHtml;
 	const rootClasses = ( html: string ) => ( readDocument( html )( 'body' ).attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean ).sort().join( ' ' );
 	let merge: ViewportTreeReconciliation | undefined;
+	const fieldsCompatible = compatibleRangeFields( [ desktopHtml, mobileHtml ] ) && compatibleEmbeddedDocumentFrames( desktopHtml, mobileHtml );
 	const decision = decideResponsiveStrategy( 'pair', {
 		gate,
 		missingBody: desktopBody === undefined || mobileBody === undefined,
@@ -3146,11 +3958,15 @@ function resolveResponsivePair(
 				( /data-blocks-engine-capture-dialog-ancestor-state=/.test( pairHtml ) || disclosure( desktopHtml ) || disclosure( mobileHtml ) );
 		},
 		get nativeInlineCascade() { return requiresNativeInlineCascade( desktopHtml, mobileHtml ); },
-		get equivalent() { return responsiveBodySignature( desktopBody!, pairHtml ) === responsiveBodySignature( mobileBody!, pairHtml ); },
+		get equivalent() { return fieldsCompatible && responsiveBodySignature( desktopBody!, pairHtml ) === responsiveBodySignature( mobileBody!, pairHtml ); },
 		get reconciled() {
+			if ( ! fieldsCompatible ) return undefined;
 			// Correspondence is evidence about the pair that ships, not the raw tree.
-			return merge ??= identitySubsetMerge( desktopHtml, mobileHtml, switchWidth ) ??
-				( role === 'emitted' ? correspondenceMerge( desktopHtml, mobileHtml, switchWidth ) : undefined );
+			// Content correspondence would also discard the phone id and its label.
+			let preserveFieldIds: ReadonlySet< string > | undefined;
+			return merge ??= identitySubsetMerge( desktopHtml, mobileHtml, switchWidth, undefined,
+				( _reason, preserve ) => { preserveFieldIds = preserve; }, undefined, readLinkedStylesheet ) ??
+				( role === 'emitted' ? correspondenceMerge( desktopHtml, mobileHtml, switchWidth, preserveFieldIds ) : undefined );
 		},
 	} );
 	switch ( decision.strategy ) {

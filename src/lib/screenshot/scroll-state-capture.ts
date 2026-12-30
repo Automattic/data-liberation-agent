@@ -2,6 +2,7 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { Page } from 'playwright';
 import { documentCanScroll, settleDocument } from './page-helpers.js';
 import { orElse } from '../failure-class.js';
+import { INITIAL_SCROLL_CLASS_ATTRIBUTE } from './initial-document.js';
 import { SCROLL_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
 /**
@@ -24,7 +25,26 @@ const HEADER_BAND_PX = 400;
 const PROBE_OFFSET_PX = 200;
 /** Refinement offsets tried, in order, only when the generous probe found a change. */
 const REFINEMENT_OFFSETS_PX = [ 2, 20, 50, 100 ];
-const SETTLE_SAMPLE_INTERVAL_MS = 120;
+/** Controls pinned to the viewport that only show once the page has scrolled (a "back to top" button). */
+const MAX_FLOATING_CONTROLS = 2;
+/** Such a control waits for about a screenful, far past any header's activation offset. */
+const FLOATING_PROBE_SCREENS = 1.5;
+const FLOATING_PROBE_MIN_PX = 1_000;
+const FLOATING_SWEEP_STEPS = 10;
+const FLOATING_SCROLL_PAUSE_MS = 250;
+/** A recorded offset is a multiple of this on every page, so the length of a page does not show in it. */
+const FLOATING_THRESHOLD_GRID_PX = 10;
+/** How long a control may take to show at one offset of the refinement, unless it was seen to take longer. */
+const FLOATING_REVEAL_WAIT_MS = 500;
+const FLOATING_REVEAL_POLL_MS = 50;
+/** Far enough from the top for a scroll listener to notice, too near for a floating control. */
+const FLOATING_RETURN_NUDGE_PX = 40;
+/** Extra looks at a control that is still fading. */
+const FLOATING_RECHECKS = 6;
+/** How long a control may take to answer the return to the top, or to hide itself on its own timer. A time, not a number of looks: a fast host looks often. */
+const FLOATING_HIDE_WAIT_MS = 7_000;
+/** Longer than a throttled scroll listener takes to answer. */
+const SETTLE_SAMPLE_INTERVAL_MS = 250;
 const SETTLE_MAX_WAIT_MS = 1_500;
 
 export interface ScrollStyleTarget {
@@ -37,7 +57,15 @@ export interface ScrollStyleTarget {
 
 export interface ScrollToggle {
 	status: 'captured';
-	target: { selector: string; tag: string; id?: string };
+	target: {
+		selector: string;
+		tag: string;
+		id?: string;
+		/** The device document this was observed in, when the route serves one per device. */
+		documentScopeClass?: string;
+	};
+	/** What pressing the control does, when the probe saw it. */
+	activate?: 'scroll-top';
 	/** Smallest probed scrollY (px) at which the mutation was observed. Approximate. */
 	thresholdPx: number;
 	classes: { add: string[]; remove: string[] };
@@ -59,6 +87,8 @@ interface ContainerSnapshot {
 	id?: string;
 	top: number;
 	classList: string[];
+	/** Its own `style` attribute. */
+	style: string;
 	computed: Record< string, string >;
 	styleTargets: { selector: string; tag: string; id?: string; styleText: string }[];
 }
@@ -73,7 +103,11 @@ export async function captureScrollStates(
 	// it and flip forever. Each probe must hold the offset it asked for.
 	const pinned = await page.addStyleTag( { content: 'html,body{overflow-anchor:none!important}' } ).catch( orElse( null ) );
 	try {
-		return await probeScrollStates( page, sourceUrl );
+		const report = await probeScrollStates( page, sourceUrl );
+		const known = new Set( report.toggles.map( ( toggle ) => toggle.target.selector ) );
+		const floating = await probeFloatingControls( page ).catch( orElse( [] as ScrollToggle[] ) );
+		report.toggles.push( ...floating.filter( ( toggle ) => ! known.has( toggle.target.selector ) ) );
+		return report;
 	} finally {
 		await pinned?.evaluate( ( node ) => ( node as Element ).remove() ).catch( orElse( undefined ) );
 	}
@@ -161,62 +195,12 @@ async function probeScrollStates(
 		const after = byKeyScrolled.get( key );
 		if ( ! before || ! after ) continue;
 
-		const beforeSet = new Set( before.classList );
-		const afterSet = new Set( after.classList );
-		const add = after.classList.filter( ( cls ) => ! beforeSet.has( cls ) );
-		const remove = before.classList.filter( ( cls ) => ! afterSet.has( cls ) );
-
-		const styleTargets: ScrollStyleTarget[] = [];
-		const computedProperties: Record< string, { rest: string; scrolled: string } > = {};
-		const computedKeys = new Set( [
-			...Object.keys( before.computed ),
-			...Object.keys( after.computed ),
-		] );
-		for ( const property of computedKeys ) {
-			const rest = before.computed[ property ] ?? '';
-			const scrolled = after.computed[ property ] ?? '';
-			if ( rest !== scrolled ) computedProperties[ property ] = { rest, scrolled };
-		}
-		if ( Object.keys( computedProperties ).length > 0 ) {
-			styleTargets.push( {
-				selector: ':scope',
-				tag: before.tag,
-				...( before.id ? { id: before.id } : {} ),
-				properties: computedProperties,
-			} );
-		}
-		const afterStyleByKey = new Map(
-			after.styleTargets.map( ( target ) => [ target.selector, target ] )
-		);
-		for ( const beforeTarget of before.styleTargets ) {
-			const afterTarget = afterStyleByKey.get( beforeTarget.selector );
-			if ( ! afterTarget || afterTarget.styleText === beforeTarget.styleText ) continue;
-			const properties = diffInlineStyle( beforeTarget.styleText, afterTarget.styleText );
-			if ( Object.keys( properties ).length === 0 ) continue;
-			styleTargets.push( {
-				selector: beforeTarget.selector,
-				tag: beforeTarget.tag,
-				...( beforeTarget.id ? { id: beforeTarget.id } : {} ),
-				properties,
-			} );
-		}
-
-		if ( add.length === 0 && remove.length === 0 && styleTargets.length === 0 ) continue;
-
-		toggles.push( {
-			status: 'captured',
-			target: {
-				selector: before.selector,
-				tag: before.tag,
-				...( before.id ? { id: before.id } : {} ),
-			},
-			thresholdPx,
-			classes: { add, remove },
-			styleTargets,
-		} );
+		const toggle = scrollToggle( before, after, thresholdPx );
+		if ( toggle ) toggles.push( toggle );
 	}
 
-	await dropClassDerivedProperties( page, toggles );
+	await dropClassDerivedProperties( page, toggles, byKeyScrolled );
+	await dropOverriddenProperties( page, toggles );
 
 	return {
 		schema: SCROLL_STATES_SCHEMA,
@@ -227,6 +211,256 @@ async function probeScrollStates(
 			toggle.classes.add.length > 0 || toggle.classes.remove.length > 0 || toggle.styleTargets.length > 0
 		),
 	};
+}
+
+/** The observed difference between a container at rest and scrolled, or null when nothing replayable differs. */
+function scrollToggle( before: ContainerSnapshot, after: ContainerSnapshot, thresholdPx: number ): ScrollToggle | null {
+	const beforeSet = new Set( before.classList );
+	const afterSet = new Set( after.classList );
+	const add = after.classList.filter( ( cls ) => ! beforeSet.has( cls ) );
+	const remove = before.classList.filter( ( cls ) => ! afterSet.has( cls ) );
+
+	const styleTargets: ScrollStyleTarget[] = [];
+	const computedProperties: Record< string, { rest: string; scrolled: string } > = {};
+	const computedKeys = new Set( [
+		...Object.keys( before.computed ),
+		...Object.keys( after.computed ),
+	] );
+	for ( const property of computedKeys ) {
+		const rest = before.computed[ property ] ?? '';
+		const scrolled = after.computed[ property ] ?? '';
+		if ( rest !== scrolled ) computedProperties[ property ] = { rest, scrolled };
+	}
+	if ( Object.keys( computedProperties ).length > 0 ) {
+		styleTargets.push( {
+			selector: ':scope',
+			tag: before.tag,
+			...( before.id ? { id: before.id } : {} ),
+			properties: computedProperties,
+		} );
+	}
+	const afterStyleByKey = new Map(
+		after.styleTargets.map( ( target ) => [ target.selector, target ] )
+	);
+	for ( const beforeTarget of before.styleTargets ) {
+		const afterTarget = afterStyleByKey.get( beforeTarget.selector );
+		if ( ! afterTarget || afterTarget.styleText === beforeTarget.styleText ) continue;
+		const properties = diffInlineStyle( beforeTarget.styleText, afterTarget.styleText );
+		if ( Object.keys( properties ).length === 0 ) continue;
+		styleTargets.push( {
+			selector: beforeTarget.selector,
+			tag: beforeTarget.tag,
+			...( beforeTarget.id ? { id: beforeTarget.id } : {} ),
+			properties,
+		} );
+	}
+
+	if ( add.length === 0 && remove.length === 0 && styleTargets.length === 0 ) return null;
+
+	return {
+		status: 'captured',
+		target: { selector: before.selector, tag: before.tag, ...( before.id ? { id: before.id } : {} ) },
+		thresholdPx,
+		classes: { add, remove },
+		styleTargets,
+	};
+}
+
+/**
+ * Controls pinned to the viewport and hidden at rest that scrolling reveals.
+ * The header probe cannot see them: they are outside its band, invisible at the
+ * top, and wait for far more scroll than a header does.
+ */
+async function probeFloatingControls( page: Page ): Promise< ScrollToggle[] > {
+	if ( ! await documentCanScroll( page ) ) return [];
+	const offset = await page.evaluate( ( { screens, min } ) => Math.floor( Math.min(
+		document.documentElement.scrollHeight - innerHeight, Math.max( min, innerHeight * screens )
+	) ), { screens: FLOATING_PROBE_SCREENS, min: FLOATING_PROBE_MIN_PX } );
+	const settled = async (): Promise< Map< string, FloatingSnapshot > > => {
+		await settleDocument( page, 'scroll-state', { quietMs: FLOATING_SCROLL_PAUSE_MS, timeoutMs: SETTLE_MAX_WAIT_MS, animations: true } );
+		return floating();
+	};
+	let selectors: string[] | undefined;
+	const floating = async () => new Map( ( await snapshotFloating( page, selectors ) ).map( ( entry ) => [ entry.selector, entry ] ) );
+	const toggles: ScrollToggle[] = [];
+	/** Snapshot at the top once no control `waits` for is shown, or the wait runs out. */
+	const atRest = async ( waits: ( entry: FloatingSnapshot ) => boolean ) => {
+		await returnToTop( page );
+		let now = await settled();
+		// A throttled listener can drop the last scroll of the return, so scroll again while one still shows.
+		for ( const deadline = performance.now() + FLOATING_HIDE_WAIT_MS; performance.now() < deadline && [ ...now.values() ].some( ( entry ) => entry.shown && entry.control && waits( entry ) ); ) {
+			await scrollPage( page, FLOATING_RETURN_NUDGE_PX );
+			await page.waitForTimeout( FLOATING_SCROLL_PAUSE_MS );
+			await scrollPage( page, 0 );
+			now = await settled();
+		}
+		return now;
+	};
+	/** How long a control took to leave its resting state at an offset, or null when it kept it for the whole wait. */
+	const revealedAfter = async ( before: FloatingSnapshot, y: number, waitMs: number ): Promise< number | null > => {
+		await scrollPage( page, y );
+		for ( const start = performance.now(); ; await page.waitForTimeout( FLOATING_REVEAL_POLL_MS ) ) {
+			// Read the clock first: a slow look must not end the wait before it began.
+			const waited = performance.now() - start;
+			const now = ( await floating() ).get( before.selector );
+			if ( now?.shown || now?.classList.join( ' ' ) !== before.classList.join( ' ' ) ) return waited;
+			if ( waited >= waitMs ) return null;
+		}
+	};
+	/**
+	 * The deepest grid offset a control stays hidden at. The sweep does not wait
+	 * for a late control, so its offset can be steps too deep: step back until
+	 * the control stays hidden for a long wait, then go down the grid. Called
+	 * with the control at rest. Showing it is the expensive part (it may hide
+	 * only seconds later), so a prompt control is shown once.
+	 */
+	const settledThreshold = async ( before: FloatingSnapshot, sweptAt: number ): Promise< number > => {
+		const grid = ( y: number ) => Math.max( 0, Math.floor( y / FLOATING_THRESHOLD_GRID_PX ) * FLOATING_THRESHOLD_GRID_PX );
+		const step = Math.max( FLOATING_THRESHOLD_GRID_PX, offset / FLOATING_SWEEP_STEPS );
+		let hidden = grid( sweptAt ), waitMs = FLOATING_REVEAL_WAIT_MS, end = Math.min( offset, sweptAt + step );
+		while ( hidden > 0 ) {
+			const late = await revealedAfter( before, hidden, SETTLE_MAX_WAIT_MS );
+			if ( late === null ) break;
+			waitMs = Math.max( waitMs, late + FLOATING_SCROLL_PAUSE_MS );
+			end = hidden;
+			hidden = grid( hidden - step );
+			if ( ( await atRest( ( entry ) => entry.selector === before.selector ) ).get( before.selector )?.shown !== false ) return hidden;
+		}
+		for ( let y = hidden + FLOATING_THRESHOLD_GRID_PX; y < end && await revealedAfter( before, y, waitMs ) === null; y += FLOATING_THRESHOLD_GRID_PX ) hidden = y;
+		return hidden;
+	};
+	try {
+		// Capture has scrolled this page before: a control can still be shown from that.
+		// The sweep could only find a closed menu or its full-screen overlay to discard it.
+		// Anything else without a box yet measures zero and stays in.
+		const rest = [ ...( await atRest( ( entry ) => entry.scrolledClass ) ).values() ].filter( ( entry ) => ! entry.shown && entry.control );
+		if ( rest.length === 0 ) return [];
+		selectors = rest.map( ( entry ) => entry.selector );
+		// One sweep down, as a visitor scrolls. A control appears promptly but
+		// can fade out slowly, so its threshold is only read on the way down:
+		// the deepest offset still without it, which the replay must pass.
+		const hiddenAt = new Map< string, number >();
+		// A control can hide itself on a timer before the sweep ends, and the
+		// look after it then finds it fading out: remember it with its classes.
+		const restClasses = new Map( rest.map( ( entry ) => [ entry.selector, entry.classList.join( ' ' ) ] ) );
+		const reclassed = ( entry?: FloatingSnapshot ) => !! entry?.shown && entry.classList.join( ' ' ) !== restClasses.get( entry.selector );
+		const shownAs = new Map< string, FloatingSnapshot >();
+		for ( let step = 1; step <= FLOATING_SWEEP_STEPS; step++ ) {
+			const y = Math.floor( offset * step / FLOATING_SWEEP_STEPS );
+			await scrollPage( page, y );
+			await page.waitForTimeout( FLOATING_SCROLL_PAUSE_MS );
+			if ( step < FLOATING_SWEEP_STEPS ) for ( const [ selector, entry ] of await floating() ) {
+				// Hidden again after it was shown says nothing about where it appears.
+				if ( ! entry.shown && ! shownAs.has( selector ) ) hiddenAt.set( selector, y );
+				if ( reclassed( entry ) ) shownAs.set( selector, entry );
+			}
+		}
+		let scrolled = await settled();
+		// Turned visible but still transparent: it is fading in.
+		const fadingIn = () => rest.some( ( before ) => {
+			const now = scrolled.get( before.selector );
+			return now && ! now.shown && now.computed.visibility === 'visible' && Object.entries( now.computed ).some( ( [ property, value ] ) => value !== before.computed[ property ] );
+		} );
+		for ( let look = 0; look < FLOATING_RECHECKS && fadingIn(); look++ ) scrolled = await settled();
+		for ( const [ selector, entry ] of shownAs ) if ( ! reclassed( scrolled.get( selector ) ) ) scrolled.set( selector, entry );
+		const revealed = rest.filter( ( { selector } ) => scrolled.get( selector )?.shown && scrolled.get( selector )!.control ).slice( 0, MAX_FLOATING_CONTROLS );
+		if ( revealed.length === 0 ) return [];
+		const reverted = await atRest( ( entry ) => revealed.some( ( { selector } ) => selector === entry.selector ) );
+		for ( const before of revealed ) {
+			if ( reverted.get( before.selector )?.shown !== false ) continue; // irreversible
+			const toggle = scrollToggle( before, scrolled.get( before.selector )!, hiddenAt.get( before.selector ) ?? 0 );
+			if ( ! toggle ) continue;
+			// Refining an earlier control showed this one too.
+			if ( toggles.length > 0 ) await atRest( ( entry ) => entry.selector === before.selector );
+			toggle.thresholdPx = await settledThreshold( before, toggle.thresholdPx );
+			toggles.push( toggle );
+		}
+		await scrollPage( page, offset );
+		await settled();
+		await dropClassDerivedProperties( page, toggles, scrolled, offset );
+		for ( const toggle of toggles ) {
+			await scrollBackTo( page, offset );
+			await settled();
+			if ( await scrollsToTop( page, toggle.target.selector ) ) toggle.activate = 'scroll-top';
+		}
+		return toggles;
+	} finally {
+		await scrollPage( page, 0 ).catch( orElse( undefined ) );
+	}
+}
+
+/** Scrolling to where the page already is fires no event, so a control that has since hidden itself would stay hidden. */
+async function scrollBackTo( page: Page, y: number ): Promise< void > {
+	await scrollPage( page, y - FLOATING_RETURN_NUDGE_PX );
+	await page.waitForTimeout( FLOATING_SCROLL_PAUSE_MS );
+	await scrollPage( page, y );
+}
+
+/** In steps, as a visitor scrolls: a throttled listener can miss a single jump, or ignore a tiny one. */
+async function returnToTop( page: Page ): Promise< void > {
+	const from = await page.evaluate( () => window.scrollY );
+	for ( const share of from > 0 ? [ 0.6, 0.3, 0.1, 0 ] : [ 0 ] ) {
+		await scrollPage( page, Math.floor( from * share ) );
+		await page.waitForTimeout( FLOATING_SCROLL_PAUSE_MS );
+	}
+}
+
+/** Press a revealed control and report whether the page returned to its top. A control holding a link or a field is left alone. */
+async function scrollsToTop( page: Page, selector: string ): Promise< boolean > {
+	const pressed = await page.evaluate( ( path ) => {
+		const element = document.querySelector( path );
+		if ( ! element || element.querySelector( 'input,select,textarea,iframe' ) ) return false;
+		const links = [ element, ...element.querySelectorAll( '*' ) ].filter( ( node ) => node.matches( 'a[href]' ) );
+		if ( links.some( ( link ) => ! link.getAttribute( 'href' )!.startsWith( '#' ) ) ) return false;
+		const rect = element.getBoundingClientRect();
+		// A consent banner may still cover the control.
+		const hit = document.elementsFromPoint( rect.x + rect.width / 2, rect.y + rect.height / 2 ).find( ( node ) => element.contains( node ) );
+		if ( ! hit ) return false;
+		hit.dispatchEvent( new MouseEvent( 'click', { bubbles: true, cancelable: true, view: window } ) );
+		return true;
+	}, selector );
+	if ( ! pressed ) return false;
+	return page.waitForFunction( () => window.scrollY < 5, undefined, { timeout: SETTLE_MAX_WAIT_MS } ).then( () => true, orElse( false ) );
+}
+
+interface FloatingSnapshot extends ContainerSnapshot {
+	shown: boolean;
+	/** Control-sized: a banner or a full-screen layer is not a button. Nor is a modal site menu, which measures zero while closed. */
+	control: boolean;
+	/** Its classes are not the ones recorded at load. */
+	scrolledClass: boolean;
+}
+
+async function snapshotFloating( page: Page, selectors?: string[] ): Promise< FloatingSnapshot[] > {
+	await ensurePageHelpers( page );
+	return page.evaluate( ( { paths, attribute } ) => {
+		const pinned = ( element: Element ) => getComputedStyle( element ).position === 'fixed';
+		const elements = paths
+			? paths.flatMap( ( path ) => document.querySelector( path ) ?? [] )
+			: Array.from( document.body.querySelectorAll( '*' ) ).filter( pinned );
+		return elements
+			.filter( ( element ) => paths || ! elements.some( ( other ) => other !== element && other.contains( element ) ) )
+			.map( ( element ) => {
+				const selector = window.__dlaPage.selectorPath( element, { stop: document.body, prefix: 'body > ', id: 'target', index: 'if-repeated', escape: 'punctuation' } );
+				const style = getComputedStyle( element ), rect = element.getBoundingClientRect();
+				return {
+					key: selector,
+					selector,
+					tag: element.tagName.toLowerCase(),
+					...( element.id ? { id: element.id } : {} ),
+					top: rect.top,
+					classList: Array.from( element.classList ),
+					style: element.getAttribute( 'style' ) ?? '',
+					computed: { display: style.display, visibility: style.visibility, opacity: style.opacity, transform: style.transform, 'pointer-events': style.pointerEvents },
+					styleTargets: [],
+					shown: style.display !== 'none' && style.visibility === 'visible' && Number( style.opacity ) > 0.01
+						&& rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight && rect.left < innerWidth,
+					control: rect.width <= innerWidth / 2 && rect.height <= innerHeight / 2
+						&& ! element.matches( '[aria-modal="true"]:has(nav, [role="navigation"], [role="menu"])' ),
+					scrolledClass: element.hasAttribute( attribute ) && JSON.parse( element.getAttribute( attribute )! ) !== element.getAttribute( 'class' ),
+				};
+			} );
+	}, { paths: selectors, attribute: INITIAL_SCROLL_CLASS_ATTRIBUTE } );
 }
 
 /** A source's `scroll-behavior: smooth` would animate the jump and a snapshot would land mid-scroll. */
@@ -240,12 +474,17 @@ async function scrollPage( page: Page, y: number ): Promise< void > {
  * value to pin: the materialized class toggle already carries it, at every
  * viewport. Scrolled with transitions frozen, revert only the class change and
  * keep just the properties that do not return to rest.
+ *
+ * The page may have left the scrolled state by then: a control hides itself on
+ * a timer, a throttled listener has not answered yet. The state is then put
+ * back from what was `observed` (keyed by selector), classes and own inline
+ * style, so a value the script writes itself still does not return to rest.
  */
-async function dropClassDerivedProperties( page: Page, toggles: ScrollToggle[] ): Promise< void > {
+async function dropClassDerivedProperties( page: Page, toggles: ScrollToggle[], observed: Map< string, ContainerSnapshot >, offset = PROBE_OFFSET_PX ): Promise< void > {
 	const probes = toggles.flatMap( ( toggle, index ) => {
 		const self = toggle.styleTargets.find( ( target ) => target.selector === ':scope' );
 		if ( ! self || ( toggle.classes.add.length === 0 && toggle.classes.remove.length === 0 ) ) return [];
-		return [ { index, selector: toggle.target.selector, add: toggle.classes.add, remove: toggle.classes.remove, properties: self.properties } ];
+		return [ { index, selector: toggle.target.selector, add: toggle.classes.add, remove: toggle.classes.remove, style: observed.get( toggle.target.selector )?.style ?? '', properties: self.properties } ];
 	} );
 	if ( probes.length === 0 ) return;
 	const frames = () => page.evaluate( () => new Promise< void >( ( resolve ) => requestAnimationFrame( () => requestAnimationFrame( () => resolve() ) ) ) );
@@ -253,19 +492,37 @@ async function dropClassDerivedProperties( page: Page, toggles: ScrollToggle[] )
 	if ( ! freeze ) return;
 	let derived: string[][] = probes.map( () => [] );
 	try {
-		await scrollPage( page, PROBE_OFFSET_PX );
+		if ( offset > PROBE_OFFSET_PX ) {
+			await scrollBackTo( page, offset );
+			await page.waitForTimeout( FLOATING_SCROLL_PAUSE_MS );
+		} else {
+			await scrollPage( page, offset );
+		}
 		await frames();
 		derived = await page.evaluate( ( entries ) => entries.map( ( entry ) => {
 			const element = document.querySelector( entry.selector );
-			if ( ! element || ! entry.add.every( ( name ) => element.classList.contains( name ) ) || entry.remove.some( ( name ) => element.classList.contains( name ) ) ) return [];
-			const scrolled = element.getAttribute( 'class' )!;
+			if ( ! element ) return [];
+			const attributes = [ 'class', 'style' ].map( ( name ) => [ name, element.getAttribute( name ) ] as const );
+			const style = getComputedStyle( element );
+			const read = () => Object.fromEntries( Object.keys( entry.properties ).map( ( property ) => [ property, style.getPropertyValue( property ) ] ) );
+			let restored: Record< string, string > | undefined;
+			if ( ! entry.add.every( ( name ) => element.classList.contains( name ) ) || entry.remove.some( ( name ) => element.classList.contains( name ) ) ) {
+				element.setAttribute( 'style', entry.style );
+				element.classList.remove( ...entry.remove );
+				element.classList.add( ...entry.add );
+				restored = read();
+			}
 			element.classList.remove( ...entry.add );
 			element.classList.add( ...entry.remove );
-			const style = getComputedStyle( element );
+			const reverted = read();
+			// A property the state put back here leaves at rest changed for a reason outside the element: keep it.
 			const explained = Object.entries( entry.properties )
-				.filter( ( [ property, { rest } ] ) => style.getPropertyValue( property ) === rest )
+				.filter( ( [ property, { rest } ] ) => reverted[ property ] === rest && restored?.[ property ] !== rest )
 				.map( ( [ property ] ) => property );
-			element.setAttribute( 'class', scrolled );
+			for ( const [ name, value ] of attributes ) {
+				if ( value === null ) element.removeAttribute( name );
+				else if ( value !== element.getAttribute( name ) ) element.setAttribute( name, value );
+			}
 			return explained;
 		} ), probes );
 	} catch {
@@ -280,6 +537,51 @@ async function dropClassDerivedProperties( page: Page, toggles: ScrollToggle[] )
 		const self = toggle.styleTargets.find( ( target ) => target.selector === ':scope' )!;
 		for ( const property of derived[ position ] ?? [] ) delete self.properties[ property ];
 		if ( Object.keys( self.properties ).length === 0 ) toggle.styleTargets = toggle.styleTargets.filter( ( target ) => target !== self );
+	} );
+}
+
+/**
+ * An inline write the stylesheet overrides with `!important` changes nothing on
+ * screen: an image loader restates its crop on every scroll while the capture's
+ * own rule sizes the image. Replaying it would script an element that never
+ * moves, so keep only the properties whose scrolled value takes effect.
+ */
+async function dropOverriddenProperties( page: Page, toggles: ScrollToggle[] ): Promise< void > {
+	const probes = toggles.flatMap( ( toggle ) => toggle.styleTargets
+		.filter( ( target ) => target.selector !== ':scope' )
+		.map( ( target ) => ( { toggle, target } ) ) );
+	if ( probes.length === 0 ) return;
+	const freeze = await page.addStyleTag( { content: '*,*::before,*::after{transition:none!important;animation:none!important}' } ).catch( orElse( null ) );
+	if ( ! freeze ) return;
+	const overridden = await page.evaluate( ( entries ) => entries.map( ( entry ) => {
+		const root = document.querySelector( entry.root );
+		const element = root?.querySelector< HTMLElement >( entry.selector.startsWith( '#' ) ? entry.selector : `:scope > ${ entry.selector }` );
+		if ( ! root || ! element ) return [];
+		// Judge the write where it applies, under the scrolled classes.
+		const attributes = [ [ root, 'class', root.getAttribute( 'class' ) ], [ element, 'style', element.getAttribute( 'style' ) ] ] as const;
+		root.classList.remove( ...entry.classes.remove );
+		root.classList.add( ...entry.classes.add );
+		const computed = ( property: string, value: string ): string => {
+			const important = /\s*!important$/i;
+			element.style.removeProperty( property );
+			element.style.setProperty( property, value.replace( important, '' ), important.test( value ) ? 'important' : '' );
+			return getComputedStyle( element ).getPropertyValue( property );
+		};
+		const same = Object.entries( entry.properties ).filter( ( [ property, { rest, scrolled } ] ) => {
+			const value = computed( property, scrolled );
+			return value !== '' && value === computed( property, rest );
+		} ).map( ( [ property ] ) => property );
+		for ( const [ node, name, value ] of attributes ) {
+			if ( value === null ) node.removeAttribute( name );
+			else node.setAttribute( name, value );
+		}
+		return same;
+	} ), probes.map( ( { toggle, target } ) => ( { root: toggle.target.selector, classes: toggle.classes, selector: target.selector, properties: target.properties } ) ) )
+		.catch( orElse( [] as string[][] ) );
+	await freeze.evaluate( ( node ) => ( node as Element ).remove() ).catch( orElse( undefined ) );
+	probes.forEach( ( { toggle, target }, index ) => {
+		for ( const property of overridden[ index ] ?? [] ) delete target.properties[ property ];
+		if ( Object.keys( target.properties ).length === 0 ) toggle.styleTargets = toggle.styleTargets.filter( ( other ) => other !== target );
 	} );
 }
 
@@ -414,6 +716,7 @@ async function snapshotContainers( page: Page ): Promise< ContainerSnapshot[] > 
 					...( element.id ? { id: element.id } : {} ),
 					top: element.getBoundingClientRect().top,
 					classList: Array.from( element.classList ),
+					style: element.getAttribute( 'style' ) ?? '',
 					computed: chromeComputed( element ),
 					styleTargets,
 				};

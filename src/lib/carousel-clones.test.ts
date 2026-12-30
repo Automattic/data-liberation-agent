@@ -80,4 +80,53 @@ describe( 'carousel clones', () => {
 			await browser.close();
 		}
 	}, 60_000 );
+
+	describe( 'when the script marks the centred slide from 992px up only', () => {
+		const css = '.slide p{transform:scale(.75)}.slide.is-center p{transform:scale(1.2)}.slide:not(.is-center) img{opacity:.5}';
+		// The script marks the middle of its window, here the first authored slide, and the matching far clones.
+		const centred = wide.replace( /(<div class="slide)("[^>]*><a href="\/Alpha")/, '$1 is-center$2' );
+		const input = ( desktop: string, style: string ) => ( {
+			rawDesktopHtml: desktop, portableDesktopHtml: desktop.replace( '</head>', `${ style }</head>` ),
+			rawMobileHtml: phone, portableMobileHtml: phone.replace( '</head>', `${ style }</head>` ), switchWidth: 767,
+			portableMiddleHtml: [ { html: middle.replace( '</head>', `${ style }</head>` ), minWidth: 768, maxWidth: 991 } ],
+		} );
+
+		it( 'gives every document the same slide classes and records the ones in effect per view', () => {
+			const result = withoutCarouselClones( [ { html: centred, minWidth: 992 }, ...documents.slice( 1 ) ] )!;
+			const classes = result.map( html => cheerio.load( html )( '.slide' ).toArray().map( slide => slide.attribs.class ) );
+			expect( classes[ 1 ] ).toEqual( classes[ 0 ] );
+			expect( classes[ 2 ] ).toEqual( classes[ 0 ] );
+			const alias = classes[ 0 ][ 1 ].split( ' ' )[ 1 ];
+			expect( classes[ 0 ] ).toEqual( [ 'slide', `slide ${ alias }`, 'slide', 'slide', 'slide' ] );
+			expect( alias ).toMatch( /^data-blocks-engine-capture-width-class-[a-f0-9]{12}-is-center$/ );
+			expect( JSON.parse( cheerio.load( result[ 0 ] )( '.track' ).attr( CAROUSEL_VIEWS_ATTRIBUTE )! ) ).toEqual( [
+				{ width: 992, framesPerView: 3, start: 0, states: [ alias ] }, { width: 768, framesPerView: 2, start: 1, states: [] }, { width: 1, framesPerView: 1, start: 1, states: [] },
+			] );
+		} );
+
+		it.each( [ 'inline', 'linked' ] )( 'ships one document whose centred slide looks as the source does at every width (%s styles)', async kind => {
+			const result = assembleResponsiveCapture( {
+				...input( centred, kind === 'inline' ? `<style>${ css }</style>` : '<link rel="stylesheet" href="https://example.test/theme.css">' ),
+				documentUrl: 'https://example.test/press/',
+				readLinkedStylesheet: href => href === 'https://example.test/theme.css' ? css : undefined,
+			} );
+			expect( result.evidence ).toMatchObject( { variants: 1 } );
+			expect( result.html ).not.toContain( 'width-class-contracts' );
+			const browser = await chromium.launch();
+			try {
+				for ( const [ width, scale, opacity ] of [ [ 390, 0.75, '0.5' ], [ 768, 0.75, '0.5' ], [ 991, 0.75, '0.5' ], [ 992, 1.2, '1' ], [ 1440, 1.2, '1' ] ] as const ) {
+					const page = await browser.newPage( { viewport: { width, height: 600 } } );
+					await page.route( 'https://example.test/theme.css', route => route.fulfill( { contentType: 'text/css', body: css } ) );
+					await page.setContent( result.html );
+					expect( await page.evaluate( () => {
+						const slide = [ ...document.querySelectorAll( '.slide' ) ].find( node => node.textContent === 'Alpha' )!;
+						return [ new DOMMatrix( getComputedStyle( slide.querySelector( 'p' )! ).transform ).a, getComputedStyle( slide.querySelector( 'img' )! ).opacity ];
+					} ), `${ width }px` ).toEqual( [ scale, opacity ] );
+					await page.close();
+				}
+			} finally {
+				await browser.close();
+			}
+		}, 60_000 );
+	} );
 } );

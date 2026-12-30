@@ -1,9 +1,11 @@
+import { isEmbeddedDocumentPath } from './embedded-document-path.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { WebsiteInventory } from './website-inventory.js';
 import { join } from 'node:path';
 import * as cheerio from 'cheerio';
 import { cssUrlTokens } from './css-url-escapes.js';
 import { rewriteSrcset, srcsetReferences } from './srcset.js';
+import { isImagePlaceholder } from './portable-assets.js';
 
 // An empty data: URL is a *valid, zero-byte resource*: the browser loads it
 // successfully, so a stylesheet that lost its asset still reports a clean load
@@ -160,15 +162,17 @@ export function stripRemoteCssUrls( css: string ): string {
 	return omitEmptyFontFaceSrc( result + source.slice( offset ) );
 }
 
-function withoutRemoteSrcset( srcset: string ): string {
+function withoutRemoteSrcset( srcset: string, retainedImages: ReadonlySet< string > ): string {
 	if ( ! srcsetReferences( srcset ).length ) return '';
 	return rewriteSrcset( srcset, url =>
-		url === TRANSPARENT_IMAGE_PAYLOAD || /^data:image\/gif;base64(?:$|,$|,R0lGODlhAQAB)/i.test( url ) || isRemoteAssetUrl( url )
+		url === TRANSPARENT_IMAGE_PAYLOAD || /^data:image\/gif;base64(?:$|,$|,R0lGODlhAQAB)/i.test( url ) || ( isRemoteAssetUrl( url ) && ! retainedImages.has( url ) )
 			? null : url
 	);
 }
 
-export function stripRemoteAssetRequests( html: string ): string {
+/** `retainedImages` names the images whose download failed: `src` and `srcset`
+ * keep those URLs, so the reader still sees a picture capture could not fetch. */
+export function stripRemoteAssetRequests( html: string, retainedImages: ReadonlySet< string > = new Set() ): string {
 	const $ = cheerio.load( html );
 	$( 'link[href]' ).each( ( _, element ) => {
 		const node = $( element );
@@ -185,9 +189,10 @@ export function stripRemoteAssetRequests( html: string ): string {
 			const value = node.attr( attribute );
 			// A successful 1x1 poster suppresses the video frame and introduces a
 			// square intrinsic ratio. A failed source poster has neither behavior.
-			if (tag === 'video' && attribute === 'poster' && value === TRANSPARENT_IMAGE) { node.removeAttr(attribute); continue; }
+			if (tag === 'video' && attribute === 'poster' && isImagePlaceholder( value )) { node.removeAttr(attribute); continue; }
 			if ( ! value || ! isRemoteAssetUrl( value ) ) continue;
 			if ( tag === 'img' && attribute === 'src' ) {
+				if ( retainedImages.has( value ) ) continue;
 				node.attr( 'src', TRANSPARENT_IMAGE );
 			} else if (
 				attribute === 'src' &&
@@ -207,7 +212,7 @@ export function stripRemoteAssetRequests( html: string ): string {
 	} );
 	$( '[srcset]' ).each( ( _, element ) => {
 		const node = $( element );
-		const kept = withoutRemoteSrcset( node.attr( 'srcset' ) ?? '' );
+		const kept = withoutRemoteSrcset( node.attr( 'srcset' ) ?? '', retainedImages );
 		if ( kept ) node.attr( 'srcset', kept );
 		else node.removeAttr( 'srcset' );
 	} );
@@ -240,11 +245,11 @@ export function stripRemoteAssetRequests( html: string ): string {
 	return $.html();
 }
 
-export function selfContainWebsite( websiteDir: string, inventory = new WebsiteInventory( websiteDir ) ): void {
+export function selfContainWebsite( websiteDir: string, inventory = new WebsiteInventory( websiteDir ), retainedImages?: ReadonlySet< string > ): void {
 	for ( const file of inventory.traversalFiles ) {
 		const path = join( websiteDir, file.path );
-		if ( file.path.endsWith( '.html' ) ) {
-			writeFileSync( path, stripRemoteAssetRequests( readFileSync( path, 'utf8' ) ) );
+		if ( file.path.endsWith( '.html' ) && ! isEmbeddedDocumentPath( file.path ) ) {
+			writeFileSync( path, stripRemoteAssetRequests( readFileSync( path, 'utf8' ), retainedImages ) );
 			inventory.add( file.path );
 		} else if ( file.path.endsWith( '.css' ) ) {
 			writeFileSync( path, stripRemoteCssUrls( readFileSync( path, 'utf8' ) ) );

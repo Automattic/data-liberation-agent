@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { chromium, type BrowserContext } from 'playwright';
 import { describe, expect, vi } from 'vitest';
 import { it } from '../../../test/browser.js';
+import * as packageMetadata from '../../package-metadata.js';
 import * as staticServer from '../static-server.js';
 import { checkFidelity, type FidelityReport } from './check.js';
 import { createReferenceCollector, digest, type FidelityReference } from './reference.js';
@@ -155,5 +156,178 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 
 			rmSync( directory, { recursive: true, force: true } );
 		}
+	} );
+
+	// About 20 s: five comparisons of two one-screen routes.
+	it( 'reuses stored source observations until the website or client changes', { timeout: 120_000 }, async ( { serve, newPage } ) => {
+		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
+		const directory = mkdtempSync( join( parent, 'source-observations-' ) );
+		const sourceObservations = join( directory, 'observations' );
+		const { origin: external } = await serve( ( _req, res ) => { res.setHeader( 'content-type', 'image/svg+xml' ); res.end( '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><rect width="60" height="40"/></svg>' ); } );
+		// Cookies ignore ports, so a candidate opened where the source ran would read the source's.
+		const page = ( title: string, script = '' ) => `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>${ title }</title><h1>${ title }</h1><a href="/">Home</a> <a href="/about/">About</a><img src="${ external }/pixel.svg" alt="Remote"><p></p>
+<script>if(document.cookie.includes('seen='))document.querySelector('p').textContent='LEAKED';document.cookie='seen=1';${ script }</script>`;
+		// The title names the preview origin, whose port is new in every run.
+		const pages: Record<string, string> = { '/': page( 'Home' ), '/about/': page( 'About', 'document.title=location.origin' ) };
+		const html = ( request: { url?: string }, response: import( 'node:http' ).ServerResponse ) => { response.setHeader( 'content-type', 'text/html' ); response.end( pages[ request.url! ] ); };
+		const { origin: source } = await serve( html );
+		const { origin: candidateUrl } = await serve( html );
+		try {
+			const urls = Object.keys( pages ).map( route => `${ source }${ route }` );
+			const collector = createReferenceCollector( directory, urls[ 0 ]!, urls );
+			const receipt = join( directory, 'capture-receipt.json' );
+			for ( const [ route, body ] of Object.entries( pages ) ) {
+				await collector.observe( await newPage(), `${ source }${ route }`, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+				mkdirSync( join( directory, 'website', route ), { recursive: true } );
+				writeFileSync( join( directory, 'website', route, 'index.html' ), body );
+			}
+			writeFileSync( receipt, JSON.stringify( { source: { url: urls[ 0 ] }, websiteRoot: 'website', routes: Object.keys( pages ).map( route => ( { url: `${ source }${ route }`, path: `website${ route }index.html` } ) ) } ) );
+			collector.finalize( receipt );
+
+			let preview = '', rendered: string[] = [];
+			const start = staticServer.startStaticServer;
+			vi.spyOn( staticServer, 'startStaticServer' ).mockImplementation( async root => { const server = await start( root ); preview = server.url; return server; } );
+			const launch = chromium.launch.bind( chromium );
+			vi.spyOn( chromium, 'launch' ).mockImplementation( async options => {
+				const browser = await launch( options );
+				const open = browser.newPage.bind( browser );
+				vi.spyOn( browser, 'newPage' ).mockImplementation( async options => {
+					const page = await open( options );
+					page.on( 'request', request => { if ( request.isNavigationRequest() && request.url().startsWith( preview ) ) rendered.push( new URL( request.url() ).pathname ); } );
+					return page;
+				} );
+				return browser;
+			} );
+			const run = async () => {
+				rendered = [];
+				const report = await checkFidelity( { directory, candidateUrl, sourceObservations } );
+				expect( report.scores ).toHaveLength( 2 ); expect( report.pending ).toEqual( [] );
+				expect( report.scores[ 1 ]!.source.title ).toBe( preview );
+				return { report, rendered: rendered.sort() };
+			};
+			const both = [ '/', '/about/' ];
+			const first = await run();
+			expect( first.rendered ).toEqual( both );
+			// The remote image is the only failure: the candidate did not read the source's cookie.
+			expect( first.report.scores[ 0 ] ).toMatchObject( { failures: [ expect.stringContaining( new URL( external ).host ) ], source: { externalHosts: [ new URL( external ).host ], internalRoutes: [ { path: '/about/', outcome: 'reachable' } ] } } );
+			const entries = files( sourceObservations );
+			expect( Object.keys( entries ) ).toHaveLength( 2 );
+
+			// A read-only directory still serves its entries.
+			chmodSync( sourceObservations, 0o555 );
+			const second = await run();
+			expect( second.rendered ).toEqual( [] );
+			expect( semantics( second.report ) ).toEqual( semantics( first.report ) );
+
+			// Another client version misses; that its write fails only means "not stored".
+			const version = vi.spyOn( packageMetadata, 'packageMetadata' ).mockReturnValue( { name: 'data-liberation', version: '0.0.0-other' } );
+			const other = await run();
+			version.mockRestore();
+			chmodSync( sourceObservations, 0o755 );
+			// The missing image fails both cells, so each is checked twice; nothing was stored for the second.
+			expect( [ ...new Set( other.rendered ) ] ).toEqual( both );
+			expect( semantics( other.report ) ).toEqual( semantics( first.report ) );
+			// Root ignores the mode, so its write succeeds.
+			if ( process.getuid?.() !== 0 ) expect( files( sourceObservations ) ).toEqual( entries );
+
+			// A damaged entry is a miss, and is replaced.
+			const [ damaged ] = Object.keys( entries );
+			writeFileSync( join( sourceObservations, damaged! ), readFileSync( join( sourceObservations, damaged! ), 'utf8' ).replace( 'textChars', 'textChar5' ) );
+			expect( ( await run() ).rendered ).toHaveLength( 1 );
+			expect( files( sourceObservations ) ).toMatchObject( entries );
+
+			writeFileSync( join( directory, 'website/index.html' ), page( 'Changed' ) );
+			collector.finalize( receipt );
+			expect( ( await run() ).rendered ).toEqual( both );
+
+			await expect( checkFidelity( { directory, sourceObservations } ) ).rejects.toThrow( 'sourceObservations requires a materialization comparison' );
+		} finally {
+			vi.restoreAllMocks();
+			if ( existsSync( sourceObservations ) ) chmodSync( sourceObservations, 0o755 );
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	} );
+
+	// About 20 seconds: one frozen cell compared with four copies that play by themselves.
+	it( 'compares a copy whose slider plays by itself on the first slide', { timeout: 120_000 }, async ( { serve, newPage } ) => {
+		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
+		const directory = mkdtempSync( join( parent, 'frozen-autoplay-' ) );
+		const slider = ( colors: string[], { width = 480, script = '' } = {} ) => `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0}h1{font:20px Arial}.view{width:960px;overflow:hidden}.track{display:flex}.track>*{flex:0 0 ${ width }px;height:288px}</style>
+			<h1>Hotel rooms</h1><div role="region" aria-roledescription="carousel"><div class="view"><div class="track">${ colors.map( color => `<div style="background:${ color }"></div>` ).join( '' ) }</div></div></div><script>${ script }</script>`;
+		const colors = [ '#a00', '#0a0', '#00a', '#aa0', '#0aa', '#a0a' ];
+		const autoplay = 'let at = 0; setInterval(() => { at = (at + 1) % 5; document.querySelector(".view").scrollTo({ left: at * document.querySelector(".track > *").offsetWidth, behavior: "smooth" }); }, 1300);';
+		const { origin } = await serve( ( _req, res ) => { res.setHeader( 'content-type', 'text/html' ); res.end( slider( colors ) ); } );
+		let copy = '';
+		const { origin: candidateUrl } = await serve( ( _req, res ) => { res.setHeader( 'content-type', 'text/html' ); res.end( copy ); } );
+		try {
+			const url = `${ origin }/`;
+			const collector = createReferenceCollector( directory, url, [ url ] );
+			for ( const device of [ 'mobile', 'desktop' ] ) {
+				const mobile = device === 'mobile';
+				const page = await newPage( { isMobile: mobile, hasTouch: mobile } );
+				await collector.observe( page, url, device, [], { isMobile: mobile, hasTouch: mobile } );
+				await page.context().close();
+			}
+			mkdirSync( join( directory, 'website' ), { recursive: true } );
+			writeFileSync( join( directory, 'website/index.html' ), slider( colors ) );
+			const receipt = join( directory, 'capture-receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { source: { url }, websiteRoot: 'website', routes: [ { url, path: 'website/index.html' } ] } ) );
+			collector.finalize( receipt );
+			const failures = async ( html: string ) => {
+				copy = html;
+				const report = await checkFidelity( { directory, stage: 'materialization', candidateUrl, widths: [ 1440 ], settleMs: 2_000 } );
+				expect( report.pending ).toEqual( [] );
+				return report.scores.flatMap( score => score.failures );
+			};
+			expect( await failures( slider( colors, { script: autoplay } ) ) ).toEqual( [] );
+			const region = expect.arrayContaining( [ expect.stringContaining( 'pixel region' ) ] );
+			// The slides start one further, are the wrong size, or the copy opens on another one.
+			expect( await failures( slider( [ ...colors.slice( 1 ), colors[ 0 ] ], { script: autoplay } ) ) ).toEqual( region );
+			expect( await failures( slider( colors, { width: 384, script: autoplay } ) ) ).toEqual( region );
+			expect( await failures( slider( colors, { script: `document.querySelector(".view").scrollTo({ left: 480, behavior: "instant" }); ${ autoplay.replace( 'at = 0', 'at = 1' ) }` } ) ) ).toEqual( region );
+		} finally { rmSync( directory, { recursive: true, force: true } ); }
+	} );
+
+	// About 15 seconds: one frozen cell compared with two copies of a scrolled menu.
+	it( 'compares a sideways menu where the source page was seen to open it', { timeout: 120_000 }, async ( { serve, newPage } ) => {
+		const parent = join( process.cwd(), '.tmp-test' ); mkdirSync( parent, { recursive: true } );
+		const directory = mkdtempSync( join( parent, 'frozen-menu-' ) );
+		const menu = ( script = '' ) => `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;font:20px Arial}nav{display:flex;overflow-x:auto;scrollbar-width:none}nav a{flex:0 0 260px}</style>
+			<nav>${ [ 'Home', 'Rooms', 'Garden', 'Prices', 'Travel', 'Contact' ].map( text => `<a href="/">${ text }</a>` ).join( '' ) }</nav><h1>Contact the hotel</h1><script>${ script }</script>`;
+		const open = 'document.querySelector("nav").scrollLeft = 900;';
+		const { origin } = await serve( ( _req, res ) => { res.setHeader( 'content-type', 'text/html' ); res.end( menu( open ) ); } );
+		let copy = '';
+		let badLoads = 0;
+		const { origin: candidateUrl } = await serve( ( req, res ) => { res.setHeader( 'content-type', 'text/html' ); res.end( req.url === '/' && badLoads-- > 0 ? menu() : copy ); } );
+		try {
+			const url = `${ origin }/`;
+			const collector = createReferenceCollector( directory, url, [ url ] );
+			for ( const device of [ 'mobile', 'desktop' ] ) {
+				const mobile = device === 'mobile';
+				const page = await newPage( { isMobile: mobile, hasTouch: mobile } );
+				await collector.observe( page, url, device, [], { isMobile: mobile, hasTouch: mobile } );
+				await page.context().close();
+			}
+			// The captured site holds no scripts, so its menu rests at the origin.
+			mkdirSync( join( directory, 'website' ), { recursive: true } );
+			writeFileSync( join( directory, 'website/index.html' ), menu() );
+			const receipt = join( directory, 'capture-receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { source: { url }, websiteRoot: 'website', routes: [ { url, path: 'website/index.html' } ] } ) );
+			collector.finalize( receipt );
+			const compare = async ( html: string ) => {
+				copy = html;
+				const report = await checkFidelity( { directory, stage: 'materialization', candidateUrl, widths: [ 390 ], settleMs: 500 } );
+				expect( report.pending ).toEqual( [] );
+				return report.scores;
+			};
+			const failures = async ( html: string ) => ( await compare( html ) ).flatMap( score => score.failures );
+			expect( await failures( menu( open ) ) ).toEqual( [] );
+			expect( await failures( menu() ) ).toEqual( expect.arrayContaining( [ expect.stringContaining( 'text position differs' ) ] ) );
+			// One bad load is not a difference, but the report says it happened.
+			badLoads = 1;
+			const scores = await compare( menu( open ) );
+			expect( scores.flatMap( score => score.failures ) ).toEqual( [] );
+			expect( scores.flatMap( score => score.notes ).filter( note => note.startsWith( 'failed once' ) ) ).toEqual( [ expect.stringContaining( 'text position differs' ) ] );
+		} finally { rmSync( directory, { recursive: true, force: true } ); }
 	} );
 } );

@@ -1,7 +1,7 @@
 import * as cheerio from 'cheerio';
 import type { Element as CheerioElement } from 'domhandler';
 import postcss from 'postcss';
-import type { Page } from 'playwright';
+import type { Frame, Page } from 'playwright';
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import { isStackingArtifact } from './document-integrity.js';
 import { LEARNED_GEOMETRY_ATTRIBUTE } from './fluid-baseline.js';
@@ -9,7 +9,11 @@ import { RUNTIME_SHEET_PRUNED_ATTRIBUTE } from './fluid-runtime-sheets.js';
 import { WIDTH_CLASSES_ATTRIBUTE, projectViewportClassRules } from './viewport-class-states.js';
 import { VIEWPORT_WORK_KEY, type ViewportWork } from './viewport-work.js';
 
-const NODE = 'data-blocks-engine-capture-initial-node';
+/** Capture's mark on each element of the initial document; removed when the document is saved. */
+export const INITIAL_NODE_ATTRIBUTE = 'data-blocks-engine-capture-initial-node';
+const NODE = INITIAL_NODE_ATTRIBUTE;
+/** Properties whose inline value moved into load-width rules (`load-geometry.ts`), so learning's copy stays out; removed when the document is saved. */
+export const RELEASED_GEOMETRY_ATTRIBUTE = 'data-blocks-engine-capture-released-geometry';
 export const RUNTIME_STATE_CLASSES = 'data-blocks-engine-capture-runtime-state-classes';
 /** A video seen playing without an `autoplay` attribute: JSON `{muted, loop}`. */
 export const SELF_PLAYING_ATTRIBUTE = 'data-blocks-engine-capture-self-playing';
@@ -23,12 +27,15 @@ export const INITIAL_SCROLL_CLASS_ATTRIBUTE = 'data-blocks-engine-capture-initia
  * the viewport width it was recorded at.
  */
 interface InitialAnchoredChrome { width: number; elements: WeakSet<Element> }
+/** A fixed or sticky element at the initial mark, kept off-DOM so its record outlives its node. */
+interface InitialFixedElement { node: Element; parent: Element | null; classes: string | null }
 
 type InitialClassState = {
 	__dlaInitialScrollBody?: HTMLElement;
 	/** Runtime-state baseline: each element's classes before script changed them after load. */
 	__dlaInitialClasses?: WeakMap<Element, string | null>;
 	__dlaInitialAnchoredChrome?: InitialAnchoredChrome;
+	__dlaInitialFixedElements?: InitialFixedElement[];
 	__dlaAuthoredClasses?: { get( element: Element ): string | null | undefined; stop(): void };
 };
 
@@ -105,6 +112,7 @@ export async function markInitialScrollClasses(page: Page): Promise<void> {
 		const authored = state.__dlaAuthoredClasses;
 		authored?.stop();
 		const anchored = new WeakSet<Element>();
+		const fixedElements: InitialFixedElement[] = state.__dlaInitialFixedElements = [];
 		const chrome = (state.__dlaInitialAnchoredChrome = { width: window.innerWidth, elements: new WeakSet() }).elements;
 		for (const node of document.querySelectorAll('html,body,body *')) {
 			const initial = node.getAttribute('class');
@@ -120,9 +128,36 @@ export async function markInitialScrollClasses(page: Page): Promise<void> {
 				anchored.add(node);
 				if (window.__dlaPage.visible(node, { opacity: 'ancestors', geometry: 'viewport-overlap' })) chrome.add(node);
 			}
+			if (fixed) fixedElements.push({ node, parent: node.parentElement, classes: initial });
 			if (!node.hasAttribute(attribute) && fixed) node.setAttribute(attribute, JSON.stringify(initial));
 		}
 	}, { attribute: INITIAL_SCROLL_CLASS_ATTRIBUTE, workKey: VIEWPORT_WORK_KEY, settleMs: DOCUMENT_WORK_SETTLE_MS });
+}
+
+/**
+ * Pass the initial mark on to an element the source rendered in place of a
+ * marked one. A runtime that re-renders during the lazy-load sweep builds the
+ * new element in its scrolled state, so its own classes are not load evidence.
+ * It is the same element when it has the same tag and id (or, without an id,
+ * the same parent) and still carries every load class; a replacement styled
+ * differently (a placeholder giving way to its widget) keeps its own classes.
+ */
+export async function markReplacedFixedElements(page: Page | Frame): Promise<void> {
+	await page.evaluate(attribute => {
+		const state = window as unknown as InitialClassState;
+		const replaced = (state.__dlaInitialFixedElements ?? []).filter(({ node }) => !node.isConnected);
+		if (!replaced.length) return;
+		for (const node of document.querySelectorAll(`body *:not([${attribute}])`)) {
+			const at = replaced.findIndex(({ node: before, parent, classes }) => before.tagName === node.tagName && before.id === node.id &&
+				(node.id !== '' || parent === node.parentElement) && (classes ?? '').split(/\s+/).every(name => !name || node.classList.contains(name)));
+			if (at < 0 || !['fixed', 'sticky'].includes(getComputedStyle(node).position)) continue;
+			const [{ node: before, classes }] = replaced.splice(at, 1);
+			node.setAttribute(attribute, JSON.stringify(classes));
+			state.__dlaInitialClasses?.set(node, state.__dlaInitialClasses.get(before) ?? classes);
+			if (state.__dlaInitialAnchoredChrome?.elements.has(before)) state.__dlaInitialAnchoredChrome.elements.add(node);
+			state.__dlaInitialFixedElements!.push({ node, parent: node.parentElement, classes });
+		}
+	}, INITIAL_SCROLL_CLASS_ATTRIBUTE);
 }
 
 type OpenedSurfaceState = InitialClassState & { __dlaOpenedSurfaces?: Map<Element, string | null> };
@@ -138,6 +173,7 @@ type OpenedSurfaceState = InitialClassState & { __dlaOpenedSurfaces?: Map<Elemen
  */
 export async function closeOpenedFixedSurfaces(page: Page): Promise<string[]> {
 	await ensurePageHelpers(page);
+	await markReplacedFixedElements(page);
 	return page.evaluate(attribute => {
 		const state = window as unknown as OpenedSurfaceState;
 		const anchored = state.__dlaInitialAnchoredChrome;
@@ -310,6 +346,7 @@ export function projectInitialDocument(initial: string, learned: string, linkedS
 			applyWidthClasses(target);
 			// Source resize writes are not evidence of learned geometry.
 			const properties = new Set((source.attr(LEARNED_GEOMETRY_ATTRIBUTE) ?? '').split(' ').filter(Boolean));
+			for (const property of (target.attr(RELEASED_GEOMETRY_ATTRIBUTE) ?? '').split(' ')) properties.delete(property);
 			if (properties.size) {
 				target.attr('style', learnedStyle(target.attr('style') ?? '', source.attr('style') ?? '', properties));
 				for (const name of ['data-blocks-engine-capture-fluid-id', 'data-blocks-engine-capture-fluid-segment']) {
@@ -319,6 +356,7 @@ export function projectInitialDocument(initial: string, learned: string, linkedS
 			}
 		}
 		target.removeAttr(NODE);
+		target.removeAttr(RELEASED_GEOMETRY_ATTRIBUTE);
 		target.removeAttr(INITIAL_SCROLL_CLASS_ATTRIBUTE);
 	});
 	for (const node of later('style[data-blocks-engine-capture-fluid-rules],style[data-blocks-engine-capture-fluid-sheet-rules]').toArray()) $('head').append(later(node).toString());

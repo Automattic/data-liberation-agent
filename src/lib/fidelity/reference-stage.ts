@@ -29,7 +29,7 @@ async function runStage( directory: string, state: ReferenceHandoff, dependencie
 	const hooks = adapter?.liberation;
 	const collector = createReferenceCollector( directory, state.sourceUrl, state.sourceUrls, {
 		...state.options, handoff: state, adapterId: state.adapterId, trustedOrigins: state.trustedOrigins,
-		telemetryRequest: hooks?.telemetryRequest?.bind( hooks ), prepareCapture: hooks?.prepare,
+		telemetryRequest: hooks?.telemetryRequest?.bind( hooks ), prepareCapture: hooks?.prepare, engagementStats: hooks?.engagementStats,
 		initializePage: async page => {
 			if ( hooks?.loadDocument ) installSourceDocumentLoader( page, async ( url, timeout ) => {
 				const document = await hooks.loadDocument!( page, url, timeout );
@@ -41,7 +41,7 @@ async function runStage( directory: string, state: ReferenceHandoff, dependencie
 	// Aliased or withdrawn after capture observed it: no declared cell remains.
 	const jobs = state.jobs.filter( job => state.cells.some( cell => cell.sourceUrl === job.url && cell.profile === job.device ) );
 	await replayReferenceJobs( jobs, async ( page, job ) => {
-		await collector.observe( page, job.url, job.device, job.errors, job.browserProfile, job.profile, job.boundary );
+		await collector.observe( page, job.url, job.device, job.errors, job.browserProfile, job.profile, job.boundary, undefined, job.accessGate );
 		collector.checkpoint();
 	} );
 	const ready = state.cells.every( cell => state.entries.some( entry => entry.sourceUrl === cell.sourceUrl && entry.profile === cell.profile && entry.viewport === cell.viewport && entry.readiness.ready ) );

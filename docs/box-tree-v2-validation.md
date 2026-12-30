@@ -70,15 +70,45 @@ every node it keeps has an observation for each declared viewport.
   describes the phone document and is never merged.
 - Nodes without an observation in every declared viewport are dropped, and `children`
   point to the nearest kept descendants.
-- Assembled pages (`mobile:`, `middle:`, or `tablet:` identities in separate wrappers) serve
-  their desktop document only at desktop widths, so the sidecar declares `desktop` and
-  the desktop document's nodes keep the desktop capture's observations. Alternate
-  device identities and their wrappers stay unobserved.
+- Width-selected pages (`mobile:` or `middle:` identities in wrappers a media query
+  shows) serve their desktop document only at desktop widths, so the sidecar declares
+  `desktop` and the desktop document's nodes keep the desktop capture's observations.
+  Alternate identities and all wrappers stay unobserved.
+- Device-selected pages (wrappers with `data-blocks-engine-capture-device-document`)
+  serve each document whole, at every width, to the visitors its rule names. The sidecar
+  declares every captured viewport, and each `mobile:` or `tablet:` node carries its own
+  capture's observations. Only the wrappers stay unobserved.
 - Phone-only fragments grafted into a single served document
   (`data-blocks-engine-capture-mobile-only` outside any width-selected wrapper) carry
   the phone capture's IDs, so they are namespaced `mobile:` too. That keeps every ID
   unique, and the page still merges phone observations onto its desktop nodes.
+- Every other device document a route captures is observed at the same sizes, in
+  `box-tree/<slug>.<device>.json`. An element the shared document took from it (a
+  `data-blocks-engine-capture-device-only` island) is `<device>:<id>` and carries that
+  capture's observations, when both trees declare exactly the same viewports. Otherwise it
+  stays unobserved. The `middle` document is only served whole and has no sidecar.
 - Routes without a phone capture keep their declared viewports.
+
+## Widths where the live page rearranges itself
+
+A page script may move or remove elements when the viewport is resized. The live DOM at
+that width is then not the saved document, so capture leaves the width out, records
+`box_tree_viewport_dropped` on the profile, and lists the width under
+`rearranged_viewports` in the capture-root sidecar.
+
+After the browser pass, `src/lib/screenshot/rearranged-widths.ts` opens the saved document
+offline at those widths: captured resources only, no page scripts, the same device, and the
+same box, style and rule-match collectors. The width is added only when
+
+- the offline document first reproduces the live observation at the capture's own width
+  exactly (children, boxes, used styles, pseudos and rule matches; an outline of style
+  `none` paints nothing, so its width and color are not compared), and
+- every stylesheet, font and rendered image it asks for was captured.
+
+Otherwise, or when the time or byte limit (`DERIVED_MEASUREMENT_LIMITS`) is reached, the
+sidecar keeps the widths the live page gave and `rearranged_viewports` stays in it; the
+capture log names the reason. The diagnostic describes the live page, so it remains when
+the width was recovered.
 
 ## Rule match table (#2521)
 

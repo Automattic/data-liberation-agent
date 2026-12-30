@@ -4,6 +4,7 @@
  * both promote evidence through these rules.
  */
 import { type CapturedComponent } from './component-states.js';
+import { joinPanelBoxTrees } from './panel-box-trees.js';
 import { type CapturedDialogInteraction, type InteractionStatesReport } from './interaction-capture.js';
 
 const MAX_CAPTURED_DIALOGS = 8;
@@ -43,7 +44,7 @@ export function mergeInteractionReports(
 	const identity = ( state: CapturedDialogInteraction ) =>
 		`${ state.kind ?? 'dialog' }:${ state.trigger.id ?? state.trigger.selector }${state.gallery ? ':' + state.gallery.inline.viewport.width : ''}${ control( state.trigger.label ) }`;
 	const componentKey = ( component: CapturedComponent ) =>
-		`${ component.selector }${ control( component.states.find( state => state.evidence )?.evidence?.trigger.label ) }`;
+		`${ component.selector }${ component.clipped ? `:clipped:${ component.viewport?.width ?? '' }` : '' }${ control( component.states.find( state => state.evidence )?.evidence?.trigger.label ) }`;
 	const ofKind =
 		( kind: NonNullable< CapturedDialogInteraction[ 'kind' ] > | 'dialog' ) =>
 		( state: CapturedDialogInteraction ) =>
@@ -90,7 +91,7 @@ export function mergeInteractionReports(
 	);
 	const byIdentity = < T, >( prior: T[], next: T[], key: ( item: T ) => string ): T[] =>
 		keepPrevious ? [ ...prior, ...next.filter( item => ! prior.some( known => key( known ) === key( item ) ) ) ] : [ ...prior, ...next ];
-	return {
+	const merged: InteractionStatesReport = {
 		...( keepPrevious ? previous : latest ),
 		...( previous.coverage === 'partial' || latest.coverage === 'partial' ? { coverage: 'partial' as const } : {} ),
 		components: [ ...byIdentity( previous.components ?? [], latest.components ?? [], componentKey ).reduce( ( merged, component ) => {
@@ -104,6 +105,8 @@ export function mergeInteractionReports(
 			// As with states, a later pass refreshes captured evidence but never
 			// drops it: a state only the earlier pass reached keeps its transition.
 			const earlier = merged.get( key );
+			// An accordion, card or field one layout could not operate keeps what another captured.
+			if ( earlier?.accordion && ! next.accordion || earlier?.transformToggle && ! next.transformToggle || earlier?.fieldReveal && ! next.fieldReveal ) return merged;
 			const kept = earlier?.states.filter( state => state.evidence && ! next.states.some( known => known.id === state.id ) ) ?? [];
 			if ( earlier && kept.length ) next = { ...next,
 				states: [ ...next.states, ...kept ],
@@ -118,6 +121,9 @@ export function mergeInteractionReports(
 			.map( field => [ JSON.stringify( field ), field ] ) ).values() ] } : {} ),
 		...( initialDialogs.length > 0 ? { initialDialogs } : {} ),
 	};
+	// Whichever pass's markup was kept, each pass observed the panel at its own viewport.
+	joinPanelBoxTrees( merged, [ previous, latest ] );
+	return merged;
 }
 
 function mergeCapturedEvidenceInto< T extends { status: string } >(

@@ -239,7 +239,7 @@ export function dialogPresentation( facts: DialogCaptureFacts ): 'modal' | 'drop
 export function dialogDescriptor( facts: DialogCaptureFacts ): RevealedDialogDescriptor {
 	const role = dialogSurfaceRole( facts );
 	return {
-		selector: facts.id ? `#${ facts.escapedId }` : '[data-lib-interaction-dialog="captured"]',
+		selector: facts.escapedId !== null ? `#${ facts.escapedId }` : '[data-lib-interaction-dialog="captured"]',
 		tag: facts.tagName.toLowerCase(),
 		...( facts.id ? { id: facts.id } : {} ),
 		...( role ? { role } : {} ),

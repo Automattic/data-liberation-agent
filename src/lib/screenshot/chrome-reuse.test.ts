@@ -72,6 +72,26 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'chrome copies und
 		expect( retargetCurrentRoute( html, 'https://fixture/a', `https://fixture/${ route }/` ) ).toBe( expected );
 	} );
 
+	// Some builders put aria-current on the list item that wraps the link. A
+	// submenu's items rest in their own class, so they are no peers of the top level.
+	const marked = ( current?: string ) => {
+		const entry = ( path: string, level: string, submenu = '' ) => `<li class="item ${ level }${ path === current ? ' on" aria-current="page' : '' }"><div><a href="/${ path }">${ path }</a></div>${ submenu }</li>`;
+		return `<ul>${ [ 'a', 'b', 'c' ].map( path => entry( path, 'top' ) ).join( '' ) }${ entry( 'd', 'top', `<ul>${ [ 'e', 'f', 'g' ].map( path => entry( path, 'sub' ) ).join( '' ) }</ul>` ) }</ul>`;
+	};
+
+	it.each( [
+		[ 'moves it to the route\'s item', 'a', 'b', marked( 'b' ) ],
+		[ 'removes it on a route the menu does not list', 'a', 'z', marked() ],
+		[ 'moves it between items of one submenu', 'e', 'f', marked( 'f' ) ],
+		[ 'keeps it on the page it was probed on', 'a', 'a', marked( 'a' ) ],
+		[ 'refuses an item that rests in another look', 'a', 'e', null ],
+		[ 'refuses a submenu parent as the target', 'a', 'd', null ],
+		[ 'refuses to move it off a submenu parent', 'd', 'b', null ],
+		[ 'keeps a submenu parent marked on its own page', 'd', 'd', marked( 'd' ) ],
+	] )( 'a marking on the list item: %s', ( _label, from, route, expected ) => {
+		expect( retargetCurrentRoute( marked( from ), `https://fixture/${ from }`, `https://fixture/${ route }` ) ).toBe( expected );
+	} );
+
 	// One browser pass (~1 s): count actual style reads, not elapsed time.
 	it( 'reads styles only for structural candidates, once per root, and still rejects different paint', async ({ newPage }) => {
 
@@ -210,7 +230,7 @@ function page( path: string ): string {
 <button type="button" class="info" aria-haspopup="dialog" data-control="header">Info</button></header>`;
 	const main = `<main><h1>${ path || 'home' }</h1><div class="tabs"><div role="tablist"><button role="tab" aria-controls="tab-region" aria-selected="true" data-control="tab">Overview</button><button role="tab" aria-controls="tab-region" aria-selected="false" data-control="tab">Details</button><button role="tab" aria-controls="tab-region" aria-selected="false" data-control="tab">Pricing</button></div>
 <div id="tab-region" role="tabpanel" class="tab-region">The overview of ${ path || 'home' } is short.</div></div></main>`;
-	const footer = `<footer><div class="runtime-id"><span class="runtime-id">Footer</span></div><a href="/${ path === 'landing' ? 'terms' : 'privacy' }">Privacy</a><button type="button" data-control="footer">Subscribe to our Newsletter</button></footer>`;
+	const footer = `<footer><div class="runtime-id"><span class="runtime-id">Footer</span></div><a href="/${ path === 'landing' ? 'terms' : 'privacy' }">Privacy</a><button type="button" data-control="footer">Subscribe to our Newsletter</button><section><button type="button" class="place">Harbor Street</button><button type="button" class="top" onclick="window.scrollTo(0, 0)">Back to top</button></section></footer>`;
 	const body = path === '' ? `<div class="wrap"><div class="promo">Sale this week</div>${ header }${ main }${ footer }</div>` : `${ header }${ main }${ footer }`;
 	// The Info control's panel lives in the site chrome (its trigger is in the
 	// header) but renders as a body-level portal, outside the landmark.
@@ -220,6 +240,8 @@ body{margin:0;font:16px Arial}header{display:flex;gap:16px;align-items:center;he
 .products-menu{position:absolute;top:60px;left:0;background:#fff;padding:8px}.products-menu a{display:block}
 .contact-dialog{position:fixed;inset:0;background:#fff}[hidden]{display:none!important}main{min-height:1400px}
 </style></head><body>${ body }${ infoDialog }<script>
+// Some runtimes freeze window.open, so a probe must hook it before they start.
+Object.defineProperty(window, 'open', { configurable: false, writable: false, value: window.open });
 const instance = Math.random().toString(36).slice(2);
 for (const node of document.querySelectorAll('.runtime-id')) node.id = crypto.randomUUID();
 document.addEventListener('click', event => { const control = event.target.closest('[data-control]'); if (control) fetch('/__click?path=' + encodeURIComponent(location.pathname) + '&control=' + control.dataset.control + '&instance=' + instance); }, true);
@@ -329,6 +351,13 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'shared chrome cap
 		expect( clicksOn( 'about', 'footer' ) ).toEqual( [] );
 		expect( entries[ url( 'about' ) ]!.interactions!.states.find( state => state.trigger.label === 'Subscribe to our Newsletter' ) ).toBeUndefined();
 		expect( entries[ url( 'about' ) ]!.sharedChrome!.reusedOutcomes ).toBe( 4 );
+	} );
+
+	it( 'marks the footer button that does nothing on every route, and not one that acts', () => {
+		for ( const path of [ '', 'about', 'landing' ] ) {
+			const $ = cheerio.load( readFileSync( join( outputDir, entries[ url( path ) ]!.html! ), 'utf8' ) );
+			expect( $( 'footer [data-blocks-engine-capture-inert-control]' ).get().map( node => $( node ).text() ) ).toEqual( [ 'Harbor Street' ] );
+		}
 	} );
 
 	it( 'probes a route whose header and footer link differ in place', () => {
@@ -491,9 +520,13 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'shared chrome wit
 		expect( expanded.diagnostics ).toEqual( [] );
 		const entries = ( JSON.parse( readFileSync( join( outputDir, 'screenshots', 'manifest.json' ), 'utf8' ) ) as { entries: Record<string, ManifestEntry> } ).entries;
 		expect( expanded.pages ).toHaveLength( 2 );
+		// Export binds box-tree evidence by stamping panel markup and makes captured route links local; everything else ships as captured.
+		const localLinks = ( components: CapturedComponent[] ): CapturedComponent[] => JSON.parse( JSON.stringify( components ).replace( /(<a href=\\")(\/(?:privacy)?)(\\")/g, ( _, open, path, close ) => `${ open }${ path === '/' ? '' : path }/index.html${ close }` ) );
+		const withoutBoxTrees = ( components: CapturedComponent[] ): unknown => JSON.parse( JSON.stringify( components, ( key, value ) =>
+			key === 'boxTree' || key === 'htmlBytes' ? undefined : typeof value === 'string' ? value.replace( / data-blocks-engine-node-id="[^"]*"/g, '' ) : value ) );
 		for ( const page of expanded.pages ) {
 			expect( page.schema ).toBe( report.schema );
-			expect( page.components ).toEqual( routeComponents( entries[ page.sourceUrl! ]!.interactions! ) );
+			expect( withoutBoxTrees( page.components ) ).toEqual( withoutBoxTrees( localLinks( routeComponents( entries[ page.sourceUrl! ]!.interactions! ) ) ) );
 		}
 		expect( report.totals.component_count ).toBe( expanded.pages.reduce( ( count, page ) => count + page.components.length, 0 ) );
 		const shared = Object.entries( report.sharedComponents );

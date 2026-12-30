@@ -27,7 +27,7 @@ const fetchFacts = {
 };
 const lowYield = { ...fetchFacts, completedFetches: 500, completedFingerprints: 24 };
 const fetchErrorFacts = { stoppedBeforeStart: false, deadlinePassed: false, tooLarge: false };
-const response = { status: 200, contentType: 'text/html; charset=utf-8', notDocument: false, drifted: false };
+const response = { status: 200, contentType: 'text/html; charset=utf-8', notDocument: false, drifted: false, fragment: false };
 const frontier = { candidates: 4, round: 0, now: 0, deadline: 10, requiresCluster: false, hasCluster: false };
 const check = { size: 4, started: false, verifier: 'https://a.example/b', representativeCaptured: true, verifierCaptured: true };
 const stage = { blockedClient: false, acquisition: true, escalations: 0, sharedPass: false, derivationRan: true, acquireBrowserOmissions: false };
@@ -58,10 +58,12 @@ const ROWS: Row[] = [
 	row( 'grouping', 'an XHTML page is not fingerprinted', T.grouping.routeResponse, { ...response, contentType: 'application/xhtml+xml' }, 'response-not-html', 'not_html' ),
 	row( 'grouping', 'a markup body with no content type is not fingerprinted', T.grouping.routeResponse, { ...response, contentType: '' }, 'response-not-html', 'not_html' ),
 	row( 'grouping', 'a response for another route is not fingerprinted', T.grouping.routeResponse, { ...response, drifted: true }, 'response-redirected', 'redirected' ),
+	row( 'grouping', 'a piece of a page is not fingerprinted', T.grouping.routeResponse, { ...response, fragment: true }, 'response-fragment', 'html_fragment' ),
 	row( 'grouping', 'a 2xx HTML response for the route is fingerprinted', T.grouping.routeResponse, response, 'response-fingerprint', 'fingerprint' ),
 	row( 'grouping', 'a 404 response proves the route absent at the source', T.grouping.unfingerprintedRoute, { reason: 'http_status', httpStatus: 404 }, 'route-absent', 'absent' ),
 	row( 'grouping', 'a 410 response proves the route absent at the source', T.grouping.unfingerprintedRoute, { reason: 'http_status', httpStatus: 410 }, 'route-absent', 'absent' ),
 	row( 'grouping', 'a response with no page proves the route a file', T.grouping.unfingerprintedRoute, { reason: 'not_document' }, 'route-not-document', 'not_document' ),
+	row( 'grouping', 'a piece of a page proves the route no page', T.grouping.unfingerprintedRoute, { reason: 'html_fragment' }, 'route-not-document', 'not_document' ),
 	row( 'grouping', 'a page that is not text/html keeps the browser path', T.grouping.unfingerprintedRoute, { reason: 'not_html' }, 'route-browser', 'browser' ),
 	row( 'grouping', 'a 5xx response keeps the browser path', T.grouping.unfingerprintedRoute, { reason: 'http_status', httpStatus: 503 }, 'route-browser', 'browser' ),
 	row( 'grouping', 'a 429 response keeps the browser path', T.grouping.unfingerprintedRoute, { reason: 'http_status', httpStatus: 429 }, 'route-browser', 'browser' ),

@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { recordEntranceStartup } from '../entrance-startup.js';
 import { createReferenceCollector, priorFidelityReference, type FidelityReference } from './reference.js';
 
 describe( 'resumed reference collection', () => {
@@ -45,6 +46,48 @@ describe( 'resumed reference collection', () => {
 		expect( resumed.incompleteSavedProfile( sourceUrl, tablet, html ) ).toBe( true );
 		writeFileSync( html, '<p id="a" data-blocks-engine-capture-viewport-entrance-loss="Source CSS animation was cancelled before completion">A</p>' );
 		expect( resumed.incompleteSavedProfile( sourceUrl, tablet, html ) ).toBe( false );
+	} );
+
+	it( 'recaptures a saved profile that never learned the startup pose of a ready width', () => {
+		const directory = mkdtempSync( join( tmpdir(), 'reference-resume-startup-' ) );
+		const sourceUrl = 'https://example.com/';
+		const entries = [ 390, 768 ].map( viewport => ( { sourceUrl, viewport, viewportHeight: 900, device: 'desktop', profile: 'desktop', state: 'baseline', readiness: { ready: true, reasons: [] }, document: { path: `reference/${ viewport }.html`, sha256: 'abc' } } ) );
+		writeFileSync( join( directory, 'fidelity-reference.json' ), JSON.stringify( { schema: 'blocks-engine-capture/fidelity-reference/v1', captureId: 'first', sourceUrl, scope: { cells: [] }, entries } ) );
+		const resumed = createReferenceCollector( directory, sourceUrl, [ sourceUrl ], { resume: priorFidelityReference( directory, sourceUrl ) } );
+		const html = join( directory, 'index.html' );
+		const save = ( widths: number[] ) => writeFileSync( html, `<p id="a" data-blocks-engine-capture-viewport-entrance='${ JSON.stringify( {
+			attributes: { class: { before: null, after: 'done' } }, rootMargin: '0px', threshold: [ 0.5 ], repeat: false, cssAnimations: [ { name: 'reveal', timing: {}, frames: [] } ],
+			startupContexts: widths.map( width => ( { width, height: 900, started: false } ) ),
+		} ) }'>A</p>` );
+		const desktop = { id: 'desktop', width: 1440, height: 900 };
+		save( [ 768 ] );
+		expect( resumed.incompleteSavedProfile( sourceUrl, desktop, html ) ).toBe( true );
+		save( [ 390, 768 ] );
+		expect( resumed.incompleteSavedProfile( sourceUrl, desktop, html ) ).toBe( false );
+	} );
+
+	it( 'reloads a saved profile with no replay binding for CSS motion witnessed at startup', () => {
+		const directory = mkdtempSync( join( tmpdir(), 'reference-resume-binding-' ) );
+		const sourceUrl = 'https://example-bakery.test/';
+		const profile = { id: 'desktop', width: 1440, height: 900 };
+		const cell = { sourceUrl, profile: profile.id, viewport: profile.width, state: 'baseline' };
+		const entry = { ...cell, device: profile.id, viewportHeight: profile.height, readiness: { ready: true, reasons: [] }, document: { path: 'reference/desktop.html', sha256: 'abc' } };
+		writeFileSync( join( directory, 'fidelity-reference.json' ), JSON.stringify( { schema: 'blocks-engine-capture/fidelity-reference/v1', captureId: 'first', sourceUrl, scope: { cells: [ cell ] }, entries: [ entry ] } ) );
+		const resumed = createReferenceCollector( directory, sourceUrl, [ sourceUrl ], { resume: priorFidelityReference( directory, sourceUrl ) } );
+		const html = join( directory, 'saved.html' );
+		writeFileSync( html, '<p id="loaf">Fresh bread</p>' );
+		const record = ( id: string, started: boolean ) => recordEntranceStartup( directory, sourceUrl, profile.id, profile.width, { width: profile.width, height: profile.height, states: [ { id, started } ] } );
+		record( 'loaf', false );
+		expect( resumed.incompleteSavedProfile( sourceUrl, profile, html ) ).toBe( false );
+		record( 'not-in-saved-document', true );
+		expect( resumed.incompleteSavedProfile( sourceUrl, profile, html ) ).toBe( false );
+		record( 'loaf', true );
+		// A separate load saw playback, but the saved capture saw a cancellation
+		// and explicitly settled the element rather than leaving it paused.
+		writeFileSync( html, '<p id="loaf" style="animation-name: none !important; color: brown;">Fresh bread</p>' );
+		expect( resumed.incompleteSavedProfile( sourceUrl, profile, html ) ).toBe( false );
+		writeFileSync( html, '<p id="loaf">Fresh bread</p>' );
+		expect( resumed.incompleteSavedProfile( sourceUrl, profile, html ) ).toBe( true );
 	} );
 
 	it( 'recaptures a resumed profile whose source document timed out before it arrived', () => {

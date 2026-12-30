@@ -24,8 +24,11 @@ export interface CapturedDropdownAncestorState {
 	} >;
 	/** Class-token deltas, addressed within the authored trigger; empty selector is self. */
 	trigger?: Array< { selector: string; tag: string; closed: { class: string }; opened: { class: string }; classTokensOnly: true } >;
+	/** The trigger's own text at rest and while the panel is open, when they differ and closing restored the first. */
+	triggerLabel?: { closed: string; opened: string };
 	placement?: {
 		parentSelector: string;
+		/** Steps up from the trigger; 0 when the mount slot is outside its ancestors. */
 		parentDepth: number;
 		beforeSelector: string | null;
 		position: string;
@@ -33,6 +36,7 @@ export interface CapturedDropdownAncestorState {
 }
 
 interface AncestorSnapshot {
+	trigger?: { node: Element; label: string };
 	placement?: { parent: Element; before: Element | null };
 	rows: Array< {
 		node: Element;
@@ -58,6 +62,7 @@ export async function rememberDropdownAncestors( page: Page, triggerSelector: st
 		const allowed = new RegExp( pattern );
 		const snapshot: AncestorSnapshot = { rows: [] };
 		globals.__dlaDropdownAncestors = snapshot;
+		snapshot.trigger = { node: trigger, label: ( trigger.textContent ?? '' ).replace( /\s+/g, ' ' ).trim() };
 		const nodes = [ trigger, ...trigger.querySelectorAll( '*' ) ];
 		if ( nodes.length > 128 ) { snapshot.reason = 'trigger-node-limit'; return; }
 		for ( const node of nodes ) {
@@ -105,6 +110,14 @@ export async function observeDropdownAncestors( page: Page, panelSelector: strin
 		if ( !snapshot || snapshot.reason ) {
 			return { ...result, reason: snapshot?.reason ?? 'ancestor-snapshot-unavailable' };
 		}
+		// Text a control swaps while open (a menu glyph) has no class to record it.
+		if ( snapshot.trigger?.node.isConnected ) {
+			const closed = snapshot.trigger.label, opened = ( snapshot.trigger.node.textContent ?? '' ).replace( /\s+/g, ' ' ).trim();
+			if ( closed && opened && closed !== opened && bytes( closed ) <= 512 && bytes( opened ) <= 512 ) result.triggerLabel = { closed, opened };
+		}
+		// A framework that mounts another icon component replaces the trigger's
+		// children. Their class deltas are gone with them; the ancestors' are not.
+		if ( snapshot.rows.some( row => row.relativeSelector && !row.node.isConnected ) ) snapshot.rows = snapshot.rows.filter( row => !row.relativeSelector );
 		for ( const row of snapshot.rows ) {
 			if ( !row.node.isConnected ) return { ...result, reason: 'ancestor-replaced' };
 			const opened: Record< string, string | null > = {};
@@ -147,7 +160,13 @@ export async function observeDropdownAncestors( page: Page, panelSelector: strin
 				if ( new TextEncoder().encode( JSON.stringify( result ) ).length > 32768 ) return { ...result, ancestors: [], trigger: [], reason: 'ancestor-state-byte-limit' };
 			}
 		}
-		const parent = snapshot.rows.find( row => row.node === panel.parentElement );
+		// Some sites mount every menu in one empty element kept for that, beside the
+		// page content, and position it from there. That slot rested in the source
+		// too, so it is as proven as an ancestor.
+		const mount = panel.parentElement;
+		const mountSelector = mount ? globals.__dlaPanelSelectors?.get( mount ) : undefined;
+		const parent = snapshot.rows.find( row => row.node === mount ) ??
+			( mount && mountSelector ? { node: mount, selector: mountSelector, depth: 0 } : undefined );
 		const before = panel.nextElementSibling;
 		const beforeSelector = before ? globals.__dlaPanelSelectors?.get( before ) : null;
 		if ( !parent || before && !beforeSelector ) return requirePlacement ? { ...result, reason: 'panel-slot-unproven' } : result;
@@ -166,6 +185,19 @@ export async function observeDropdownAncestors( page: Page, panelSelector: strin
  * least one ancestor change must be restored, and every trigger change must be.
  */
 export async function verifyDropdownRestoration( page: Page, state: CapturedDropdownAncestorState, panelSelector: string ): Promise< CapturedDropdownAncestorState > {
+	const verified = await verifyAncestorRestoration( page, state, panelSelector );
+	if ( ! verified.triggerLabel ) return verified;
+	// A label closing left changed is dropped alone: the ancestors stand without it.
+	const restored = verified.status === 'verified' && await page.evaluate( closed => {
+		const node = ( globalThis as CaptureGlobals ).__dlaDropdownAncestors?.trigger?.node;
+		return Boolean( node?.isConnected ) && ( node!.textContent ?? '' ).replace( /\s+/g, ' ' ).trim() === closed;
+	}, verified.triggerLabel.closed ).catch( orElse( false ) );
+	if ( restored ) return verified;
+	const { triggerLabel: _triggerLabel, ...rest } = verified;
+	return rest;
+}
+
+async function verifyAncestorRestoration( page: Page, state: CapturedDropdownAncestorState, panelSelector: string ): Promise< CapturedDropdownAncestorState > {
 	if ( state.reason ) return state;
 	const probe = ( { selector, settled }: { selector: string; settled: boolean } ) => {
 		const snapshot = ( globalThis as CaptureGlobals ).__dlaDropdownAncestors;
@@ -176,7 +208,7 @@ export async function verifyDropdownRestoration( page: Page, state: CapturedDrop
 		};
 		const panelVisible = Array.from( document.querySelectorAll( selector ) ).some( panel =>
 			window.__dlaPage.visible( panel, { geometry: 'viewport-overlap', minSize: 8, opacity: 'all-ancestors' } ) );
-		if ( !snapshot || panelVisible || snapshot.placement?.before && !( snapshot.placement.before.isConnected && snapshot.placement.before.parentElement === snapshot.placement.parent ) ) return false;
+		if ( !snapshot || panelVisible || snapshot.placement && !snapshot.placement.parent.isConnected || snapshot.placement?.before && !( snapshot.placement.before.isConnected && snapshot.placement.before.parentElement === snapshot.placement.parent ) ) return false;
 		const persisted: Array< { depth: number; name: string; current: string | null } > = [];
 		for ( const row of snapshot.rows ) {
 			if ( !row.node.isConnected || document.querySelectorAll( row.selector ).length !== 1 || document.querySelector( row.selector ) !== row.node ) return false;

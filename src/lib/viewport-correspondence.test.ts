@@ -5,6 +5,7 @@ import { describe, expect } from 'vitest';
 import { it } from '../../test/browser.js';
 import { resolveDocumentReferences } from './document-resource-base.js';
 import { assembleResponsiveCapture } from './responsive-assembly.js';
+import { withViewportEntrances } from './viewport-entrances.js';
 import { correspondenceMerge, RESPONSIVE_DESKTOP_ONLY_CLASS, RESPONSIVE_MOBILE_ONLY_CLASS } from './viewport-correspondence.js';
 
 describe( 'viewport URL correspondence', () => {
@@ -224,13 +225,135 @@ describe( 'viewport URL correspondence', () => {
 		expect( cheerio.load( merged!.body )( '#Image3_img' ).length ).toBe( 1 );
 	} );
 
+	// A phone menu script wraps the list it slides in a track and adds a back
+	// link; the desktop load leaves the same markup alone.
+	it( 'ships a page once when a phone script wraps shared content in its own element', async ( { newPage } ) => {
+		const css = '<style>body{margin:0}.menu{padding:10px;display:flex;gap:7px}.track{padding:30px;background:#eee}ul{margin:0}</style>';
+		const list = ( back = '' ) => `<ul class="links">${ back }<li><a href="/one">First link</a></li><li><a href="/two">Second link</a></li></ul>`;
+		const page = ( menu: string ) => `<html><head>${ css }</head><body><nav id="menu" class="menu">${ menu }</nav><main><h1>Terms</h1><p>Shared paragraph.</p></main></body></html>`;
+		const desktop = page( `${ list() }<div class="note">Call us</div>` );
+		const mobile = page( `<div class="track">${ list( '<li><a data-action="back">Back</a></li>' ) }</div><div class="note">Call us</div>` );
+		const assembly = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+		expect( assembly.evidence ).toMatchObject( { variants: 1, outcome: 'collapsed-identity-subset', mobileOnlyElements: 1, desktopOnlyElements: 0 } );
+		const $ = cheerio.load( assembly.html );
+		expect( [ 'p', 'ul', 'a[href]', '.note' ].map( selector => $( selector ).length ) ).toEqual( [ 1, 1, 2, 1 ] );
+		// Captured interactions still find the desktop nodes by their old position.
+		const source = cheerio.load( desktop );
+		for ( const node of $( '#menu a[href], .note' ).toArray() ) {
+			expect( source( $( node ).attr( 'data-blocks-engine-capture-source-selector' )! ).text() ).toBe( $( node ).text() );
+		}
+		const tab = await newPage();
+		const boxes = ( html: string ) => tab.setContent( html ).then( () => tab.evaluate( () => Array.from( document.querySelectorAll( 'ul,a,.note,h1,p' ), node => {
+			const box = node.getBoundingClientRect();
+			return [ node.textContent, box.left, box.top, box.width, box.height ].join( ' ' );
+		} ).filter( box => ! box.endsWith( ' 0 0 0 0' ) ) ) );
+		const withoutBack = ( values: string[] ) => values.map( value => value.replace( /^Back(?=First)/, '' ) );
+		for ( const [ width, original ] of [ [ 1440, desktop ], [ 768, desktop ], [ 390, mobile ] ] as const ) {
+			await tab.setViewportSize( { width, height: 844 } );
+			expect( withoutBack( await boxes( assembly.html ) ), `${ width }px` ).toEqual( withoutBack( await boxes( original ) ) );
+		}
+	} );
+
+	it( 'keeps a scroll entrance only one capture recorded on that viewport alone', () => {
+		const entrance = JSON.stringify( { attributes: { class: { before: 'top', after: 'top shown' } }, rootMargin: '0px', threshold: [ 0 ], repeat: false } ).replace( /"/g, '&quot;' );
+		const page = ( recorded: boolean, menu = '' ) => `<html><head></head><body>${ menu }<main><h1>Shared</h1><p>Shared paragraph.</p></main><div class="top"${ recorded ? ` data-blocks-engine-capture-viewport-entrance="${ entrance }"` : '' }><b>Up</b></div></body></html>`;
+		for ( const onPhone of [ true, false ] ) {
+			const desktop = page( ! onPhone ), mobile = page( onPhone, '<nav>Phone menu</nav>' );
+			const assembly = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+			expect( assembly.evidence ).toMatchObject( { variants: 1 } );
+			const $ = cheerio.load( assembly.html );
+			const only = ( viewport: string ) => $( `.top.data-blocks-engine-capture-${ viewport }-only` ).toArray().map( node => node.attribs[ 'data-blocks-engine-capture-viewport-entrance' ] !== undefined );
+			expect( { desktop: only( 'desktop' ), mobile: only( 'mobile' ) } ).toEqual( { desktop: [ ! onPhone ], mobile: [ onPhone ] } );
+		}
+	} );
+
+	// The source removes its reveal classes after the entrance, so both captures
+	// save the element at rest, whatever each of them saw of the switch.
 	it.each( [
-		[ 'unmatched', '<ul><li>Birch</li><li>Amber</li><li>Phone only</li></ul>' ],
-		[ 'reparented', '<ul><li>Birch</li><li>Amber</li></ul><ul><li>Cedar</li></ul>' ],
-	] )( 'declines a permutation involving a sibling that is %s', ( _, mobileList ) => {
+		[ 'only the phone capture recorded the entrance', undefined, 'card rv in' ],
+		[ 'only the desktop capture recorded the entrance', 'card rv in', undefined ],
+		[ 'one capture read the entrance after its cleanup', 'card rv in', 'card' ],
+	] )( 'ships an element that rests alike on both devices once when %s', async ( _, desktopAfter, mobileAfter ) => {
+		const page = ( after: string | undefined, menu = '' ) => {
+			const entrance = JSON.stringify( { attributes: { class: { before: 'card rv', after } }, rootMargin: '0px', threshold: [ 0 ], repeat: false } ).replace( /"/g, '&quot;' );
+			return `<html><head></head><body>${ menu }<main><h1>Shared</h1><p>Shared paragraph.</p></main><div class="card"${ after ? ` data-blocks-engine-capture-viewport-entrance="${ entrance }"` : '' }><b>Card</b></div></body></html>`;
+		};
+		const desktop = page( desktopAfter ), mobile = page( mobileAfter, '<nav>Phone menu</nav>' );
+		const assembly = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+		expect( assembly.evidence ).toMatchObject( { variants: 1, desktopOnlyElements: 0, mobileOnlyElements: 1 } );
+		const $ = cheerio.load( withViewportEntrances( assembly.html ) );
+		expect( $( '.card' ).map( ( _index, node ) => $( node ).attr( 'class' ) ).get() ).toEqual( [ 'card rv in' ] );
+		expect( JSON.parse( $( '.card' ).attr( 'data-blocks-engine-capture-viewport-entrance' )! ).attributes.class ).toEqual( { before: 'card rv', after: 'card rv in' } );
+	} );
+
+	it( 'ships an element once per viewport when each switches different classes on scroll', async ( { newPage } ) => {
+		const css = '<style>body{margin:0}.top{position:fixed;bottom:0;width:40px;height:20px;visibility:hidden}.top.shown{visibility:visible}.top.detached{position:absolute;bottom:auto;top:3000px}</style>';
+		const page = ( before: string, after: string, menu = '' ) => {
+			const entrance = JSON.stringify( { attributes: { class: { before, after } }, rootMargin: '0px', threshold: [ 0 ], repeat: false } ).replace( /"/g, '&quot;' );
+			return `<html><head>${ css }</head><body>${ menu }<main><h1>Shared</h1><p>Shared paragraph.</p></main><div class="top" data-blocks-engine-capture-viewport-entrance="${ entrance }"><b>Up</b></div></body></html>`;
+		};
+		const desktop = page( 'top detached', 'top shown' );
+		const mobile = page( 'top', 'top shown', '<nav>Phone menu</nav>' );
+		const assembly = assembleResponsiveCapture( { rawDesktopHtml: desktop, rawMobileHtml: mobile, portableDesktopHtml: desktop, portableMobileHtml: mobile } );
+		expect( assembly.evidence ).toMatchObject( { variants: 1, outcome: 'collapsed-identity-subset' } );
+		const html = withViewportEntrances( assembly.html );
+		const $ = cheerio.load( html );
+		expect( [ $( 'p' ).length, $( '.top' ).length ] ).toEqual( [ 1, 2 ] );
+		const tab = await newPage();
+		for ( const [ width, shown ] of [ [ 1440, 0 ], [ 390, 1 ] ] as const ) {
+			await tab.setViewportSize( { width, height: 844 } );
+			await tab.setContent( html );
+			await expect.poll( () => tab.locator( '.top:visible' ).count(), { message: `${ width }px` } ).toBe( shown );
+		}
+	} );
+
+	it( 'keeps both documents when a phone wrapper gathers content from several parents', () => {
+		const page = ( content: string ) => `<html><body><main><h1>Shared</h1>${ content }</main></body></html>`;
+		const desktop = page( '<section><p>First</p></section><section><p>Second</p></section>' );
+		expect( correspondenceMerge( desktop, page( '<div><p>First</p><p>Second</p></div>' ), 767 ) ).toBeUndefined();
+	} );
+
+	it( 'keeps one page when a reordered list also swaps an item', () => {
+		const page = ( list: string ) => `<html><body><main><h1>Shared</h1><ul>${ list }</ul></main></body></html>`;
+		const merged = correspondenceMerge( page( '<li>Amber</li><li>Birch</li><li>Cedar</li>' ), page( '<li>Phone only</li><li>Birch</li><li>Amber</li>' ), 767 );
+		const items = cheerio.load( merged?.body ?? '' )( 'li' ).toArray().map( item => [ cheerio.load( item ).text(), item.attribs.class ] );
+		expect( items ).toEqual( [ [ 'Amber', undefined ], [ 'Birch', undefined ], [ 'Phone only', RESPONSIVE_MOBILE_ONLY_CLASS ], [ 'Cedar', RESPONSIVE_DESKTOP_ONLY_CLASS ] ] );
+	} );
+
+	// Each server response lists other cards around the shared one.
+	it.each( [
+		[ 'between shared cards', [ 'Amber', 'Cedar', 'Dogwood' ], [ 'Amber', 'Birch', 'Cedar' ] ],
+		[ 'before the shared card', [ 'Cedar', 'Dogwood' ], [ 'Birch', 'Cedar' ] ],
+	] )( 'keeps a phone-only card %s apart from a desktop-only card after them', ( _place, desktop, phone ) => {
+		const page = ( names: string[] ) => `<html><body><main><h1>Shared</h1><div>${ names.map( name => `<article><h3><a href="/${ name }/">${ name }</a></h3><div><p>About ${ name }</p></div></article>` ).join( '' ) }</div></main></body></html>`;
+		const merged = correspondenceMerge( page( desktop ), page( phone ), 767 );
+		const shown = ( hidden: string ) => {
+			const $ = cheerio.load( merged?.body ?? '' );
+			$( `.${ hidden }` ).remove();
+			return $( 'article' ).toArray().map( card => $( card ).text() );
+		};
+		const texts = ( names: string[] ) => names.map( name => `${ name }About ${ name }` );
+		expect( shown( RESPONSIVE_MOBILE_ONLY_CLASS ) ).toEqual( texts( desktop ) );
+		expect( shown( RESPONSIVE_DESKTOP_ONLY_CLASS ) ).toEqual( texts( phone ) );
+	} );
+
+	it( 'keeps sibling spacing rules on the cards each viewport shows', () => {
+		const page = ( names: string[], css: string ) => `<html><head><style>${ css }</style></head><body><main class="feed"><h1>Shared</h1><div>${ names.map( name => `<article class="card"><h3><a href="/${ name }/">${ name }</a></h3><div><p>About ${ name }</p></div></article>` ).join( '' ) }</div></main></body></html>`;
+		const spaced = ( css: string, hidden: string ) => {
+			const $ = cheerio.load( correspondenceMerge( page( [ 'Cedar', 'Dogwood' ], css ), page( [ 'Birch', 'Cedar' ], css ), 767 )?.body ?? '' );
+			return { copies: $( 'h3:contains(Cedar)' ).length, spaced: $( '.card + .card' ).filter( ( _i, card ) => $( card ).closest( `.${ hidden }` ).length === 0 ).find( 'h3' ).toArray().map( title => $( title ).text() ) };
+		};
+		// A hidden phone card before the shared one would push it down on desktop.
+		expect( spaced( '.feed .card + .card { padding-top: 1em }', RESPONSIVE_MOBILE_ONLY_CLASS ) ).toEqual( { copies: 2, spaced: [ 'Dogwood' ] } );
+		expect( spaced( '.feed .card + .card { padding-top: 1em }', RESPONSIVE_DESKTOP_ONLY_CLASS ) ).toEqual( { copies: 2, spaced: [ 'Cedar' ] } );
+		// Without such a rule the shared card still ships once.
+		expect( spaced( '.card { padding-top: 1em }', RESPONSIVE_MOBILE_ONLY_CLASS ).copies ).toBe( 1 );
+	} );
+
+	it( 'declines a permutation involving a reparented sibling', () => {
 		const page = ( list: string ) => `<html><body><main><h1>Shared</h1>${ list }</main></body></html>`;
 		const desktop = page( '<ul><li>Amber</li><li>Birch</li><li>Cedar</li></ul>' );
-		expect( correspondenceMerge( desktop, page( mobileList ), 767 ) ).toBeUndefined();
+		expect( correspondenceMerge( desktop, page( '<ul><li>Birch</li><li>Amber</li></ul><ul><li>Cedar</li></ul>' ), 767 ) ).toBeUndefined();
 	} );
 
 	it( 'refuses a mobile-only insertion that introduces a unique source id conflict', () => {

@@ -17,8 +17,9 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { relative } from 'node:path';
+import * as cheerio from 'cheerio';
 import { BOX_TREE_SCHEMA } from './diagnostics/schemas.js';
-import { boxTreePath, type BoxTree } from './screenshot/box-tree.js';
+import { boxTreePath, NODE_ID_ATTRIBUTE, type BoxTree } from './screenshot/box-tree.js';
 import { paintsBox } from './screenshot/serialize-document-decisions.js';
 
 /** Whether the capture measured this node id as a visible, painted box. */
@@ -32,12 +33,17 @@ function shorthand( value: string | undefined ): { width: string; style: string 
 	return { width, style };
 }
 
+/** One viewport's observation: a box with area that is not hidden. */
+function measuresShown( { border_box: box, used_styles: style }: Observation ): boolean {
+	return box.width > 0 && box.height > 0 && style.display !== 'none' &&
+		( style.visibility === undefined || style.visibility === 'visible' ) &&
+		( style.opacity === undefined || parseFloat( style.opacity ) > 0 );
+}
+
 /** One viewport's observation: a box with area that is shown and paints itself. */
 export function measuresPaint( observation: Observation ): boolean {
-	const { border_box: box, used_styles: style } = observation;
-	if ( ! ( box.width > 0 && box.height > 0 ) ) return false;
-	if ( style.display === 'none' || ( style.visibility !== undefined && style.visibility !== 'visible' ) ) return false;
-	if ( style.opacity !== undefined && ! ( parseFloat( style.opacity ) > 0 ) ) return false;
+	const { used_styles: style } = observation;
+	if ( ! measuresShown( observation ) ) return false;
 	const outline = shorthand( style.outline );
 	return paintsBox( {
 		backgroundImage: style[ 'background-image' ] ?? 'none',
@@ -61,24 +67,46 @@ export function paintedNodeIds( tree: Pick< BoxTree, 'nodes' > ): Set< string > 
 	return painted;
 }
 
-/** The painted node ids bound to one captured document, or none when its box tree does not bind. */
-function readPaintedNodeIds( outputDir: string, sourcePath: string, htmlPath: string ): Set< string > {
+/** The box tree bound to one captured document's exact bytes; undefined when none binds. */
+function readBoundBoxTree( outputDir: string, htmlPath: string ): BoxTree | undefined {
+	const sourcePath = relative( outputDir, htmlPath ).split( '\\' ).join( '/' );
 	const path = boxTreePath( outputDir, sourcePath );
-	if ( ! existsSync( path ) || ! existsSync( htmlPath ) ) return new Set();
+	if ( ! existsSync( path ) || ! existsSync( htmlPath ) ) return undefined;
 	try {
 		const tree = JSON.parse( readFileSync( path, 'utf8' ) ) as BoxTree;
-		if ( tree.schema !== BOX_TREE_SCHEMA || tree.source_path !== sourcePath || ! tree.nodes ) return new Set();
-		if ( tree.source_hash !== createHash( 'sha256' ).update( readFileSync( htmlPath ) ).digest( 'hex' ) ) return new Set();
-		return paintedNodeIds( tree );
+		if ( tree.schema !== BOX_TREE_SCHEMA || tree.source_path !== sourcePath || ! tree.nodes ) return undefined;
+		if ( tree.source_hash !== createHash( 'sha256' ).update( readFileSync( htmlPath ) ).digest( 'hex' ) ) return undefined;
+		return tree;
 	} catch {
 		// An unreadable sidecar is absent evidence, not a failed export.
-		return new Set();
+		return undefined;
 	}
+}
+
+/**
+ * Which body elements of a captured document were shown, and with which
+ * background image, at every viewport its box tree observed: one digest over
+ * document order. Two documents with the same elements and the same digest show
+ * the same content; a class that opens another section changes it. Undefined
+ * when no box tree binds, which proves nothing.
+ */
+export function shownContentDigest( outputDir: string, htmlPath: string ): string | undefined {
+	const tree = readBoundBoxTree( outputDir, htmlPath );
+	if ( ! tree ) return undefined;
+	const $ = cheerio.load( readFileSync( htmlPath, 'utf8' ) );
+	const viewports = Object.keys( tree.viewports ).sort();
+	const shown = $( 'body, body *' ).not( 'script,style,link,meta,title' ).toArray().map( element => {
+		const node = tree.nodes[ $( element ).attr( NODE_ID_ATTRIBUTE ) ?? '' ];
+		return viewports.map( viewport => {
+			const observation = node?.viewports[ viewport ];
+			return observation ? measuresShown( observation ) && ( observation.used_styles[ 'background-image' ] ?? 'none' ) : null;
+		} );
+	} );
+	return createHash( 'sha256' ).update( JSON.stringify( [ viewports, shown ] ) ).digest( 'hex' );
 }
 
 /** Lazy measured-paint lookup for the captured document at `htmlPath`, inside `outputDir`. */
 export function capturedPaintedNodes( outputDir: string, htmlPath: string ): PaintedNodes {
-	const sourcePath = relative( outputDir, htmlPath ).split( '\\' ).join( '/' );
 	let painted: Set< string > | undefined;
-	return ( nodeId ) => ( painted ??= readPaintedNodeIds( outputDir, sourcePath, htmlPath ) ).has( nodeId );
+	return ( nodeId ) => ( painted ??= paintedNodeIds( readBoundBoxTree( outputDir, htmlPath ) ?? { nodes: {} } ) ).has( nodeId );
 }

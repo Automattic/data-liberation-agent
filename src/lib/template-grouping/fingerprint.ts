@@ -14,7 +14,7 @@ import { probeCanonicalRouteAliases, type CanonicalRouteAlias } from '../route-a
 import { routeInScope } from '../url/route-scope.js';
 import { decide, progressiveOrder, TEMPLATE_DECISION_TABLE, TEMPLATE_GROUPING_LIMITS, type TemplateGroupingLimits, type TemplateGroupsSelection, type UnfingerprintedReason } from './decisions.js';
 import { TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
-import { nonHtmlDocumentError } from '../screenshot/absent-document.js';
+import { isHtmlFragment, nonHtmlDocumentError } from '../screenshot/absent-document.js';
 
 /**
  * Template grouping (#784, slice 0).
@@ -354,6 +354,8 @@ export interface TemplateGroupingInput {
 	urls: readonly string[];
 	routeScope?: SiteRouteScope;
 	limits?: Partial< TemplateGroupingLimits >;
+	/** Shared response byte usage when a caller divides one budget across batches. */
+	byteUsage?: { spent: number };
 	/** Platform-owned `<style>` aggregation for the divergence fingerprint. */
 	styleNormalization?: TemplateStyleNormalization;
 	templateIdentity?: TemplateIdentity;
@@ -363,6 +365,8 @@ export interface TemplateGroupingInput {
 	 * of the capture. Default: a governor of this pass alone.
 	 */
 	governors?: SourceRequestGovernors;
+	/** The site's entry page is a document, so a response that is only a fragment is no page (`isHtmlFragment`). */
+	entryIsDocument?: boolean;
 	/** Known routes against which frontier aliases can be excluded. */
 	canonicalAliasInventory?: readonly string[];
 }
@@ -384,7 +388,7 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 	const stop = new AbortController();
 	const admissionSignal = AbortSignal.any( [ deadline.signal, stop.signal ] );
 	const governor = input.governors?.forOrigin( input.sourceUrl, { concurrency: limits.concurrency } ) ?? new SourceRequestGovernor( new URL( input.sourceUrl ).origin, { concurrency: limits.concurrency } );
-	let bytes = 0;
+	const byteUsage = input.byteUsage ?? { spent: 0 };
 	let throttleEvents = 0;
 	let completedFetches = 0;
 	let completedFingerprints = 0;
@@ -408,7 +412,7 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 
 	function fetchAdmission() {
 		return decide( TEMPLATE_DECISION_TABLE.grouping.routeFetch, {
-			stopped: stop.signal.aborted, deadlinePassed: deadline.signal.aborted, bytesSpent: bytes, maxTotalBytes: limits.maxTotalBytes,
+			stopped: stop.signal.aborted, deadlinePassed: deadline.signal.aborted, bytesSpent: byteUsage.spent, maxTotalBytes: limits.maxTotalBytes,
 			completedFetches, completedFingerprints, minFetchesBeforeYieldCheck: limits.minFetchesBeforeYieldCheck, minFingerprintShare: limits.minFingerprintShare,
 		} ).outcome;
 	}
@@ -440,11 +444,11 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 		}
 		completedFetches++;
 		if ( input.canonicalAliasInventory ) responses.set( url, response );
-		bytes += response.body.length;
+		byteUsage.spent += response.body.length;
 		const contentType = response.headers.get( 'content-type' ) ?? '';
 		// Keyed on the requested origin, so a scheme-only redirect is neither drift nor another template.
 		const documentUrl = onSiteOrigin( response.finalUrl, url )?.href ?? response.finalUrl;
-		const verdict = decide( TEMPLATE_DECISION_TABLE.grouping.routeResponse, { status: response.status, contentType, notDocument: nonHtmlDocumentError( contentType, response.body ) !== undefined, drifted: isRouteDrift( documentUrl, url ) } ).outcome;
+		const verdict = decide( TEMPLATE_DECISION_TABLE.grouping.routeResponse, { status: response.status, contentType, notDocument: nonHtmlDocumentError( contentType, response.body ) !== undefined, drifted: isRouteDrift( documentUrl, url ), fragment: !! input.entryIsDocument && isHtmlFragment( contentType, response.body ) } ).outcome;
 		if ( verdict !== 'fingerprint' ) return { reason: verdict, ...( verdict === 'http_status' ? { httpStatus: response.status } : {} ) };
 		try {
 			const charset = /charset\s*=\s*["']?([^;\s"']+)/i.exec( contentType )?.[ 1 ] ?? 'utf-8';
@@ -513,8 +517,9 @@ function groupTemplates( sourceUrl: string, urls: string[], outcomes: RouteOutco
 }
 
 /**
- * Extend existing multi-member groups; browser-window callers may also admit
- * new groups (including singletons that can gain a verifier in a later wave).
+ * Add late routes to the groups that match them, singletons included: a route
+ * sharing a captured singleton's template is a member of it, not an ungrouped
+ * page. Browser-window callers may also admit new groups.
  * The late pass retains its own coverage/limits evidence.
  * Capture contains any stage-level failure, as it does initial grouping.
  */
@@ -523,7 +528,7 @@ export async function extendTemplateGroups( report: TemplateGroupsReport, input:
 		...input,
 		canonicalAliasInventory: input.canonicalAliasInventory ?? [ report.sourceUrl, ...report.groups.flatMap( group => group.members ), ...report.unfingerprinted.map( row => row.url ) ],
 	}, dependencies );
-	const byKey = new Map( report.groups.filter( group => admitNewGroups || group.size >= 2 ).map( group => [ group.key, group ] ) );
+	const byKey = new Map( report.groups.map( group => [ group.key, group ] ) );
 	const grouped = new Set( report.groups.flatMap( group => group.members ) );
 	let joined = 0;
 	for ( const lateGroup of frontier.groups ) {

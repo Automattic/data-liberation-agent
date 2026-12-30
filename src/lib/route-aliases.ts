@@ -24,7 +24,7 @@ import { mapPool } from './concurrency.js';
 import { safeFetch } from './media-fetch/safe-fetch.js';
 import { SOURCE_DOCUMENT_MAX_BYTES, SOURCE_DOCUMENT_MAX_TOTAL_BYTES, sourceDocumentBudgetExceeded } from './source-document-policy.js';
 import { documentRequestUrl } from './url/route-key.js';
-import { routeInScope } from './url/route-scope.js';
+import { routeInScope, scopedRouteKey } from './url/route-scope.js';
 import { isRouteDrift } from './screenshot/document-integrity.js';
 import type { DiagnosticCode } from './diagnostics/codes.js';
 
@@ -79,7 +79,7 @@ export interface RouteAliasProbeDetail extends RouteAliasProbeResult {
 
 const identity = ( url: string ): string | undefined => {
 	try {
-		return documentRequestUrl( url );
+		return scopedRouteKey( url );
 	} catch {
 		return undefined;
 	}
@@ -139,9 +139,8 @@ export function queryOnlyCanonicalTarget( url: string, canonical: string | undef
 		return undefined;
 	}
 	if ( ! route.search || target.origin !== route.origin || target.pathname !== route.pathname ) return undefined;
-	const key = documentRequestUrl( target.href );
-	if ( key === documentRequestUrl( route.href ) || ! routeInScope( key, routeScope ) ) return undefined;
-	return key;
+	if ( scopedRouteKey( target.href ) === scopedRouteKey( route.href ) || ! routeInScope( target.href, routeScope ) ) return undefined;
+	return documentRequestUrl( target.href );
 }
 
 /** First `<link rel="canonical">` of a server-HTML fragment, resolved against the response. */
@@ -261,7 +260,7 @@ export async function probeCanonicalRouteAliases(
 		const address = new URL( url );
 		if ( ! address.search || /<script\b|\sonload\s*=/i.test( body.toString( 'utf8' ) ) ) return undefined;
 		address.search = '';
-		const base = inventoryIdentities.get( documentRequestUrl( address.href ) );
+		const base = inventoryIdentities.get( scopedRouteKey( address.href ) );
 		if ( ! base || ! routeInScope( base, input.routeScope ) ) return undefined;
 		let baseDigest = baseDigests.get( base );
 		if ( ! baseDigest ) baseDigests.set( base, baseDigest = fetchDocument( base ).then( document => typeof document === 'string' ? undefined : digest( document.body ), () => undefined ) );

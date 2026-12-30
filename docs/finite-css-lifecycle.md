@@ -59,6 +59,18 @@ of an earlier sibling otherwise falsely reports a still-paused sibling as
 scroll-responsive. Public animation-name multiplicity remains the cross-document
 coverage check; lifecycle signatures and losses provide independent action proof.
 
+A page can settle without the script that plays its entrances ever starting. Such
+a load looks finished, so capture checks for rendered finite animations still
+paused at their first frame while no observer was attached to any of them. It
+waits up to five seconds, then loads the page once more in a fresh context. If
+the second load holds them too, the page is captured as it is and reported as
+`viewport_entrances_unwatched`; after two such pages the run stops reloading.
+
+A reference cell makes the same check, because its own load can miss the script
+that capture's load ran. Unless the capture page played no CSS entrance either,
+the cell is loaded once more; a second load that still holds them is accepted
+with a readiness diagnostic.
+
 ## Script entrances
 
 Entrances a script drives itself — inline styles written each frame (rAF

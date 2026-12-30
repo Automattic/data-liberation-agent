@@ -8,6 +8,28 @@ import { scoreViewport } from './score.js';
 
 const skipped = Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() );
 describe.skipIf( skipped )( 'image visibility', () => {
+	// About 10 s: two expired image reads.
+	it( 'reads an image file again when time ran out, and says when it never could', async ({ serve, newPage }) => {
+		const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100"/></svg>';
+		const reads: Record< string, number > = {};
+		const { origin } = await serve( ( request, response ) => {
+			const path = request.url!;
+			if ( request.headers[ 'sec-fetch-dest' ] === 'empty' ) {
+				reads[ path ] = ( reads[ path ] ?? 0 ) + 1;
+				if ( path === '/never.svg' || ( path === '/late.svg' && reads[ path ] === 1 ) ) return;
+			}
+			if ( path === '/gone.svg' ) { response.writeHead( 404 ); response.end(); return; }
+			response.writeHead( 200, { 'content-type': path.endsWith( '.svg' ) ? 'image/svg+xml' : 'text/html', 'cache-control': 'no-store' } );
+			response.end( path.endsWith( '.svg' ) ? svg : [ 'ready', 'late', 'never', 'gone' ].map( name => `<img src="/${ name }.svg" width="200" height="100" style="display:block">` ).join( '' ) );
+		} );
+		const page = await newPage( { viewport: { width: 390, height: 900 } } );
+		await page.goto( origin );
+		const { images } = await observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
+		expect( images.map( image => [ image.key, Boolean( image.assetHash ), image.unread ] ) ).toEqual( [
+			[ 'ready', true, undefined ], [ 'late', true, undefined ], [ 'never', false, true ], [ 'gone', false, undefined ],
+		] );
+		expect( reads ).toEqual( { '/ready.svg': 1, '/late.svg': 2, '/never.svg': 2, '/gone.svg': 1 } );
+	}, 45_000 );
 	it( 'ignores transparent copies but still reports a changed crop on the painted image', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 390, height: 900 } } );
 		const asset = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='274' height='212'%3E%3Crect width='274' height='212'/%3E%3C/svg%3E";
@@ -39,6 +61,19 @@ describe.skipIf( skipped )( 'image visibility', () => {
 		}
 		expect( checkImageGeometry( source, await observe( 'auto', 'position:absolute;left:10px;top:820px' ) ).failures?.[ 0 ] ).toContain( 'image geometry differs' );
 	} );
+	it( 'crops an image by its frame where the frame is painted, rotated or not', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		const asset = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='380' height='430'%3E%3Crect width='380' height='430'/%3E%3C/svg%3E";
+		const observe = async ( transform: string, figure: string ) => {
+			await page.setContent( `<div style="width:400px;height:480px;margin:80px;overflow:hidden;transform:${ transform }"><figure style="margin:10px;width:380px;${ figure }"><img style="display:block" src="${ asset }"></figure></div>` );
+			return observePage( page, page.url(), 1440, 0, null, undefined, undefined, true, true );
+		};
+		for ( const transform of [ 'none', 'rotate(-3deg)', 'scale(1.1)' ] ) {
+			const source = await observe( transform, 'height:430px' );
+			expect( checkImageGeometry( source, await observe( transform, 'height:430px;overflow:hidden' ) ).failures ?? [], transform ).toEqual( [] );
+			expect( checkImageGeometry( source, await observe( transform, 'height:300px;overflow:hidden' ) ).failures ?? [], transform ).toHaveLength( 1 );
+		}
+	} );
 	it( 'counts parked slides as missing even when the visible slide survives', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 390, height: 900 } } );
 		const slide = ( color: string ) => `<img width="240" height="120" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='240' height='120' fill='${ color }'/%3E%3C/svg%3E">`;
@@ -48,6 +83,37 @@ describe.skipIf( skipped )( 'image visibility', () => {
 		await page.setContent( slide( 'red' ) );
 		expect( scoreViewport( source, await observe() ).failures[ 0 ] ).toContain( 'images 2 of 3 missing' );
 	} );
+	it( 'accepts linked image icons redrawn as Social Icons, one for one and by destination', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 390, height: 900 } } );
+		const [ first, second ] = [ 'https://social.test/one/', 'https://social.test/two/' ];
+		const at = ( index: number, style = '' ) => `style="position:absolute;top:20px;left:${ 20 + index * 60 }px;${ style }"`;
+		const image = ( href: string, index: number ) => `<a href="${ href }" ${ at( index ) }><img width="51" height="51" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Ccircle r='${ 20 + index }'/%3E%3C/svg%3E"></a>`;
+		// 48px, under the 50px image floor, as the largest Social Icons size draws it.
+		const icon = ( href: string, index: number, { style = '', size = 48, item = 'wp-social-link' } = {} ) =>
+			`<div class="${ item }" ${ at( index, style ) }><a href="${ href }"><svg width="${ size }" height="${ size }"><circle r="20"/></svg></a></div>`;
+		const observe = async ( content: string[] ) => {
+			await page.setContent( content.join( '' ) );
+			return observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
+		};
+		const linked = [ image( first, 0 ), image( second, 1 ) ];
+		const oneMissing = [ 'images 1 of 2 missing' ];
+		const cases: Array< [ name: string, source: string[], copy: string[], failures: string[] ] > = [
+			[ 'both redrawn', linked, [ icon( first, 0 ), icon( second.slice( 0, -1 ), 1 ) ], [] ],
+			[ 'one icon gone', linked, [ icon( first, 0 ) ], oneMissing ],
+			[ 'another destination', linked, [ icon( first, 0 ), icon( 'https://social.test/other/', 1 ) ], oneMissing ],
+			[ 'two images against one icon', [ image( first, 0 ), image( first, 1 ) ], [ icon( first, 0 ) ], oneMissing ],
+			[ 'an icon the source already drew', [ icon( first, 1 ), ...linked ], [ icon( first, 1 ), icon( second, 1 ) ], oneMissing ],
+			[ 'invisible icon', linked, [ icon( first, 0 ), icon( second, 1, { style: 'opacity:0' } ) ], oneMissing ],
+			[ 'another size', linked, [ icon( first, 0 ), icon( second, 1, { size: 40 } ) ], oneMissing ],
+			[ 'moved icon', linked, [ icon( first, 0 ), icon( second, 3 ) ], [ 'image geometry differs for 1 matched' ] ],
+			[ 'other linked SVGs', linked, [ icon( first, 0, { item: '' } ), icon( second, 1, { item: '' } ) ], [ 'widest image none', 'images 2 of 2 missing' ] ],
+		];
+		for ( const [ name, before, after, expected ] of cases ) {
+			const source = await observe( before ), copy = await observe( after );
+			const failures = [ ...scoreViewport( source, copy ).failures, ...checkImageGeometry( source, copy ).failures ?? [] ];
+			expect( failures, name ).toEqual( expected.map( failure => expect.stringContaining( failure ) ) );
+		}
+	}, 30_000 );
 	it( 'compares an older frozen width against the same layout including transparent artwork', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 390, height: 900 } } );
 		await page.setContent( `<svg width="160" height="90"><rect width="160" height="90"/></svg>
@@ -59,6 +125,19 @@ describe.skipIf( skipped )( 'image visibility', () => {
 		expect( copy.widestImage ).toBe( 160 );
 		expect( scoreViewport( legacy, copy ).failures ).toEqual( [] );
 		expect( checkLayoutGeometry( legacy, copy ).failures ?? [] ).toEqual( [] );
+	} );
+	it( 'expects a CSS background only where its file loads', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 390, height: 900 } } );
+		const loads = 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=', dead = 'data:image/gif;base64,AA==';
+		const observe = async ( ...urls: string[] ) => {
+			await page.setContent( `<div style="width:300px;height:180px;background-image:${ urls.map( url => `url(${ url })` ).join() || 'none' }"></div>` );
+			return observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
+		};
+		const without = await observe();
+		expect( checkLayoutGeometry( await observe( dead ), without ).failures ?? [] ).toEqual( [] );
+		for ( const source of [ await observe( loads ), await observe( dead, loads ) ] )
+			for ( const copy of [ without, await observe( dead ) ] )
+				expect( checkLayoutGeometry( source, copy ).failures ).toEqual( [ expect.stringContaining( 'background geometry differs for 1' ) ] );
 	} );
 	it( 'compares CSS hero backgrounds with native cover images and detects a dropped or shrunken hero', async ({ newPage }) => {
 

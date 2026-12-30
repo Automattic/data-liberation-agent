@@ -46,7 +46,7 @@ export interface MemberGate {
 }
 
 export type MemberDerivation =
-	| { ok: true; html: string; stats: SlotStats; unobservedSlots: number }
+	| { ok: true; html: string; stats: SlotStats; unobservedSlots: number; references: string[] }
 	| { ok: false; gate: MemberGate };
 
 const isElement = ( node: AnyNode ): node is Element => node.type === 'tag' || node.type === 'script' || node.type === 'style';
@@ -59,6 +59,26 @@ const INLINE_ELEMENTS = new Set( [ 'a', 'abbr', 'b', 'bdi', 'bdo', 'br', 'cite',
 
 /** Attributes whose difference is authored content, per §3.1. */
 const SLOT_ATTRIBUTES = [ 'href', 'src', 'srcset', 'sizes', 'datetime', 'alt', 'id', 'class', 'aria-current' ] as const;
+
+/**
+ * A value that names a file or an address: absolute, rooted or dot-relative,
+ * or ending in a file name. A lightbox link keeps its full image in such an
+ * attribute (`data-href`), under any name its script chose.
+ */
+const REFERENCE = /^(?:https?:)?\/\/\S|^\.{0,2}\/\S|[^\s/]\.[a-z][a-z\d]{1,4}(?:[?#]\S*)?$/i;
+const namesReference = ( value: string ): boolean => {
+	const candidates = srcsetCandidates( value );
+	return REFERENCE.test( value.trim() ) || ( candidates.length > 0 && candidates.every( candidate => REFERENCE.test( candidate.url ) ) );
+};
+
+/** Other attributes that name one resource or link in `H_R` and another, or none, in `H_M`. */
+function referenceDiffs( rep: Element, member: Element ): Array< { attribute: string; value: string } > {
+	return [ ...new Set( [ ...Object.keys( rep.attribs ), ...Object.keys( member.attribs ) ] ) ].flatMap( attribute => {
+		if ( attribute === 'style' || attribute.startsWith( 'on' ) || ( SLOT_ATTRIBUTES as readonly string[] ).includes( attribute ) ) return [];
+		const values = [ rep.attribs[ attribute ] ?? '', member.attribs[ attribute ] ?? '' ];
+		return values[ 0 ] !== values[ 1 ] && values.every( value => value === '' || namesReference( value ) ) ? [ { attribute, value: values[ 1 ]! } ] : [];
+	} );
+}
 
 /**
  * Head slots: `<title>`, description, canonical, and the Open Graph, Twitter
@@ -113,8 +133,11 @@ interface Slot {
 	 * `subtree`: the member's child nodes, text included, replace the anchor's.
 	 * `text`: the member's own text nodes replace the anchor's, one for one, so
 	 * inline children (links, emphasis) stay in place and are walked as slots.
+	 * `reference`: attributes outside `SLOT_ATTRIBUTES` (`referenceDiffs`). Scripts
+	 * write such attributes too, so one follows the member only where capture
+	 * kept the server's value, and never decides whether the member derives.
 	 */
-	kind: 'element' | 'subtree' | 'text' | 'attribute';
+	kind: 'element' | 'subtree' | 'text' | 'attribute' | 'reference';
 	/** Member-side replacement: outer or inner HTML, own text nodes, or attribute map. */
 	replacement: string | string[] | Array< { attribute: string; value: string } >;
 	/** Bytes the member contributed; verification sampling orders members by this. */
@@ -369,6 +392,8 @@ function findServerSlots( repElement: Element, memberElement: Element, slots: Sl
 		attributeBytes += memberStyleUrls.join( '' ).length;
 	}
 	if ( attributeDiffs.length ) slots.push( { ...at, kind: 'attribute', replacement: attributeDiffs, bytes: attributeBytes } );
+	const references = referenceDiffs( repElement, memberElement );
+	if ( references.length ) slots.push( { ...at, kind: 'reference', replacement: references, bytes: 0 } );
 	const repChildren = slotChildren( repElement );
 	const memberChildren = slotChildren( memberElement );
 	const repOwn = ownTextNodes( repElement ).map( node => node.data );
@@ -566,7 +591,11 @@ function cartButton( $: cheerio.CheerioAPI ): Element | undefined {
 /** The identity a head-slot element is paired by, or null outside the transplant scope. */
 const headSlotKey = ( element: Element ): string | null => {
 	if ( element.name === 'link' ) {
-		return ( element.attribs.rel ?? '' ).split( /\s+/ ).some( value => value.toLowerCase() === 'canonical' ) ? 'link:canonical' : null;
+		const relations = ( element.attribs.rel ?? '' ).toLowerCase().split( /\s+/ );
+		if ( relations.includes( 'canonical' ) ) return 'link:canonical';
+		// A translation of this page. Alternates without a language (feeds) stay the representative's.
+		const language = ( element.attribs.hreflang ?? '' ).trim().toLowerCase();
+		return language && relations.includes( 'alternate' ) ? `link:alternate:${ language }` : null;
 	}
 	if ( element.name !== 'meta' ) return null;
 	const key = ( element.attribs.property ?? element.attribs.name ?? '' ).toLowerCase();
@@ -673,12 +702,13 @@ export function deriveMemberDocument( input: {
 	}
 	const documents = input.documents ?? 'server';
 	const keyDocuments = input.clusterKeyDocuments ?? { repServerHtml: input.repServerHtml, memberServerHtml: input.memberServerHtml };
+	const references: string[] = [];
 	const finish = ( html: string, stats: SlotStats, unobservedSlots: number ): MemberDerivation => {
 		const derivedHtml = withMemberFeaturedImage( withMemberScriptTokens( html, repScripts, memberScripts ), input.featuredImages, { representativeUrl: input.baseUrl, memberServerHtml: input.memberServerHtml } );
 		const rewritten = input.rewriteDerivedMedia ? input.rewriteDerivedMedia( { ...input, derivedHtml } ) : derivedHtml;
 		return rewritten === undefined
 			? { ok: false, gate: { code: 'runtime_media_unmapped', reason: 'member runtime media unavailable or unresolved in light render' } }
-			: { ok: true, html: rewritten, stats, unobservedSlots };
+			: { ok: true, html: rewritten, stats, unobservedSlots, references };
 	};
 	const keyOf = ( html: string ): string => {
 		let normalized = input.contentSlotSelector ? withEmptySlot( html, input.contentSlotSelector ) : html;
@@ -806,10 +836,11 @@ export function deriveMemberDocument( input: {
 	let unobservedSlots = 0;
 	const mapped: Array< { slot: Slot; anchor: SlotAnchor; node: Element } > = [];
 	for ( const { slot, anchor } of located ) {
-		const matchesText = ( candidate: Element ): boolean => slot.kind === 'attribute' || anchorText( candidate, mounts ) === anchorText( slot.repNode );
+		const matchesText = ( candidate: Element ): boolean => slot.kind === 'attribute' || slot.kind === 'reference' || anchorText( candidate, mounts ) === anchorText( slot.repNode );
 		const resolvable = capturedAnchor( slot.repNode, repBody, anchorCounts, unwrapped );
 		const node = resolvable && resolveAnchor( processedBody, resolvable, candidate => candidate.name === slot.repNode.name && matchesText( candidate ) );
 		if ( ! node || node.name !== slot.repNode.name ) {
+			if ( slot.kind === 'reference' ) continue;
 			return { ok: false, gate: { code: 'slot_anchor_unmapped', reason: `slot at ${ describeAnchor( anchor ) } has no matching anchor in the representative's captured document` } };
 		}
 		if ( ! matchesText( node ) ) {
@@ -829,6 +860,18 @@ export function deriveMemberDocument( input: {
 		mapped.push( { slot, anchor, node } );
 	}
 	for ( const { slot, anchor, node } of mapped ) {
+		if ( slot.kind === 'reference' ) {
+			for ( const { attribute, value } of slot.replacement as Array< { attribute: string; value: string } > ) {
+				const captured = resolveUrl( node.attribs[ attribute ] ?? '', input.baseUrl );
+				if ( captured !== resolveUrl( slot.repNode.attribs[ attribute ] ?? '', input.baseUrl ) ) continue;
+				if ( value === '' ) delete node.attribs[ attribute ];
+				else {
+					node.attribs[ attribute ] = value;
+					references.push( ...srcsetCandidates( value ).map( candidate => candidate.url ) );
+				}
+			}
+			continue;
+		}
 		if ( ! applySlot( repProcessed, node, slot ) ) {
 			return { ok: false, gate: { code: 'slot_anchor_unmapped', reason: `slot at ${ describeAnchor( anchor ) } has a different text layout in the representative's captured document` } };
 		}
@@ -870,7 +913,7 @@ export function deriveMemberDocument( input: {
 		else repProcessed( 'head' ).append( replacements.map( node => member.html( node ) ).join( '' ) );
 		originals.remove();
 	}
-	return finish( restoreIslands(), { slots: slots.length, subtreeSlots }, unobservedSlots );
+	return finish( restoreIslands(), { slots: mapped.length, subtreeSlots }, unobservedSlots );
 }
 
 /**
@@ -973,7 +1016,7 @@ function equivalentFluidStyles( left: string[], right: string[] ): boolean {
 
 /**
  * Compare a derived member against its real browser capture, on the six
- * acceptance checks of #784 phase 1: text, links, images, skeleton, fluid
+ * acceptance checks of #784 phase 1: text, links (reference attributes included), images, skeleton, fluid
  * rules and head styles. Runs offline, no browser: the checks diff the two
  * processed documents with the same normalization capture applies.
  */
@@ -1077,9 +1120,22 @@ export function compareDerivedWithCapture( input: {
 		const { skeleton: hash } = templateFingerprint( $.html(), input.baseUrl, undefined, undefined, input.runtimeStateClasses );
 		return hash;
 	};
+	// An attribute that names the member's own file or address in its server
+	// document, and still does in its real capture, must do so in the derived
+	// document. One a script rewrote in the capture proves nothing.
+	const referencesFollow = (): boolean => {
+		if ( input.repServerHtml === undefined || input.memberServerHtml === undefined ) return true;
+		const [ repBody, memberBody ] = [ input.repServerHtml, input.memberServerHtml ].map( html => cheerio.load( html )( 'body' ).get( 0 ) as Element );
+		const slots: Slot[] = [];
+		findServerSlots( repBody!, memberBody!, slots );
+		const expected = slots.flatMap( slot => slot.kind === 'reference' ? slot.replacement as Array< { attribute: string; value: string } > : [] ).filter( ( { value } ) => value !== '' );
+		const holds = ( $: cheerio.CheerioAPI, { attribute, value }: { attribute: string; value: string } ) => $( 'body, body *' ).toArray()
+			.some( element => resolveUrl( ( element as Element ).attribs[ attribute ] ?? '', input.baseUrl ) === resolveUrl( value, input.baseUrl ) );
+		return expected.every( reference => holds( derived, reference ) || ! holds( real, reference ) );
+	};
 	const checks = {
 		text: documentText( derived ) === documentText( real ),
-		links: collect( derived, 'a[href]', 'href' ).join( '\n' ) === collect( real, 'a[href]', 'href' ).join( '\n' ),
+		links: collect( derived, 'a[href]', 'href' ).join( '\n' ) === collect( real, 'a[href]', 'href' ).join( '\n' ) && referencesFollow(),
 		images: images( derived ) === images( real ),
 		skeleton: skeleton( derived ) === skeleton( real ),
 		headStyles: styles( derived, derivedInline ).join( '\n' ) === styles( real, realInline ).join( '\n' ) &&

@@ -5,10 +5,11 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 // sweep never sampled. Measuring only at the capture width would certify the
 // freeze we already shipped once.
 //
-import { existsSync, readFileSync, statSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import type { Frame, Page, Request } from 'playwright';
 import { mapPool } from '../concurrency.js';
+import { resolveLiberatedRun } from '../liberated-run.js';
 import { resolveInteractionComponents, type ComponentPage } from '../captured-interactions.js';
 import * as cheerio from 'cheerio';
 import { declaredRuntimeEmoji, findAdapter } from '../../adapters/index.js';
@@ -20,10 +21,12 @@ import { documentRequestUrl } from '../url/route-key.js';
 import { spreadSample } from '../route-budget.js';
 import { boundaryIdentity, validateExternalBoundary, type ExternalBoundary } from '../source-navigation.js';
 import type { CapturedRouteNavigation } from '../screenshot/interaction-capture.js';
+import { alignSourceMotion, observeMotionHold } from '../screenshot/motion-hold.js';
 import { startStaticServer } from '../static-server.js';
 import {
 	dismissOverlays,
 	settleDocument,
+	reportReadinessPart,
 	triggerLazyLoad,
 	lazyLoadScrollPose,
 	restoreTopScrollState,
@@ -38,24 +41,31 @@ import { observeViewportEntrances, visitPendingCssEntrances } from '../viewport-
 import { validateMotionContract, verifyCandidateMotion, type MotionContract, type MotionEvidence } from './candidate-motion.js';
 import { probeDialogs } from './dialog-probe.js';
 import { collectDocumentFacts, collectPageFacts, followFragments, hashImageSources } from './page-facts.js';
-import { completeMeasurement, decidePageFacts, imageHashSources, MAX_FRAGMENT_CLICKS, observedImages, unresolvedFragments } from './measure-decisions.js';
+import { completeMeasurement, decidePageFacts, imageHashRequests, MAX_FRAGMENT_CLICKS, observedImages, unresolvedFragments } from './measure-decisions.js';
+import { openSourceObservations, type SourceObservations } from './source-observations.js';
 import { checkInternalRoute, InternalRouteChecks, type InternalRouteOutcome } from './internal-route.js';
 import { attributedPixelRegionFailures, writePixelEvidence } from './evidence.js';
-import { captureFullPageScreenshot, captureViewportScreenshot } from './viewport-screenshot.js';
+import { captureFullPageRaster, captureViewportScreenshot, mayBePartlyUnpainted, setObservationViewport } from './viewport-screenshot.js';
 import { holdVideoFrames } from './video-hold.js';
+import { settleSameFileDensities } from './same-file-densities.js';
 import { checkSelfConsistency, type SelfConsistencyReport } from './self-consistency.js';
+import { restoreObservedScrollOffsets } from './replay-scroll-offsets.js';
 import { readFrozenObservation, readReferenceArtifact, type FidelityReference, type FidelityStage } from './reference.js';
 import {
 	scoreReport,
 	scoreViewport,
 	ambiguousRenderedImages,
 	imageGeometry,
+	missingOnlyUnread,
 	type LayoutObservation,
 	type ViewportScore,
 } from './score.js';
 import { CANDIDATE_MOTION_SCHEMA, COMPARE_OVERLAYS_SCHEMA, FIDELITY_REFERENCE_SCHEMA, SOURCE_INTERACTIVITY_SCHEMA } from '../diagnostics/schemas.js';
 
 const MAX_ROUTE_CHECKS = 32;
+
+/** Failed cells loaded a second time. More than this is a systematic difference, not one bad load. */
+const MAX_RECHECKED_CELLS = 12;
 
 /** Routes compared against the live source by default. Each costs a browser round trip. */
 const BROWSER_ROUTE_SAMPLE = 4;
@@ -89,7 +99,7 @@ const DEFAULT_CAPTURE_WIDTHS_FOR_CHECK = [ 390, 600, 768, 1024, 1280, 1440, 1920
  * still retains is counted by running that policy over it — dismissing the
  * same chrome first would eat the evidence that check exists to report.
  */
-const COMPARED_OVERLAY_KINDS: ReadonlyArray< OverlayTarget[ 'kind' ] > = [ 'takeover', 'consent' ];
+export const COMPARED_OVERLAY_KINDS: ReadonlyArray< OverlayTarget[ 'kind' ] > = [ 'takeover', 'consent' ];
 
 /** What one side dismissed before it was measured, for the compare evidence. */
 export interface OverlayRecord {
@@ -151,6 +161,12 @@ export interface FidelityCheckOptions {
 	 * candidate cannot serve at `candidateUrl` + route. Unmapped routes keep that default.
 	 */
 	candidateRoutes?: Record< string, string >;
+	/**
+	 * Directory of source observations shared by materialization comparisons of the
+	 * same frozen capture. A stored cell is reused instead of rendering the
+	 * portable capture; a missing one is rendered and stored. See `source-observations.ts`.
+	 */
+	sourceObservations?: string;
 	/** Explicit observable source/candidate interactions; never changes the static capture's diagnosis. */
 	motionContract?: MotionContract;
 }
@@ -201,7 +217,9 @@ export interface FidelityReport {
 	sourceBrokenImages?: Array<{ sourceUrl: string; profile?: string; viewport: number; state: string; url: string; status: number }>;
 	stage?: FidelityStage;
 	status?: 'proven' | 'failed' | 'unproven';
-	pending?: Array<{ stage: FidelityStage; route: string; viewport: number; state: string; profile?: string; reason: string; affectedViewports?: number[] }>;
+	pending?: Array<{ stage: FidelityStage; route: string; viewport: number; state: string; profile?: string; reason: string; affectedViewports?: number[];
+		/** Only this evidence of the view is unmeasured; its score holds the rest. */
+		evidence?: 'pixels' }>;
 	coverage?: { required: number; measured: number; observedOutcomes?: number; unknowns: string[]; profiles?: Record<string, { required: number; measured: number; pending: number }> };
 	/** Boundary proof is distinct from local document geometry/raster scores. */
 	outcomes?: Array<{ sourceUrl: string; viewport: number; state: string; profile?: string; kind: 'external-redirect' }>;
@@ -316,28 +334,6 @@ export function receiptCoversSourceUrl( receipt: CaptureReceipt, url: string ): 
 	);
 }
 
-export function resolveCheckDirectory( directory: string ): {
-	websiteDir: string;
-	receiptPath: string;
-} {
-	const absolute = resolve( directory );
-	if ( ! existsSync( absolute ) || ! statSync( absolute ).isDirectory() ) {
-		throw new Error( `Not a directory: ${ absolute }` );
-	}
-	const nestedReceipt = join( absolute, 'capture-receipt.json' );
-	const nestedWebsite = join( absolute, 'website' );
-	if ( existsSync( nestedReceipt ) && existsSync( nestedWebsite ) ) {
-		return { websiteDir: nestedWebsite, receiptPath: nestedReceipt };
-	}
-	const parentReceipt = join( absolute, '..', 'capture-receipt.json' );
-	if ( existsSync( parentReceipt ) ) {
-		return { websiteDir: absolute, receiptPath: parentReceipt };
-	}
-	throw new Error(
-		`No capture-receipt.json next to ${ absolute }. Point check at a liberated run directory.`
-	);
-}
-
 export function checkWidthsFor( sampled: number[] = DEFAULT_CAPTURE_WIDTHS_FOR_CHECK ): number[] {
 	return DEFAULT_CHECK_WIDTHS.filter( ( width ) => ! sampled.includes( width ) );
 }
@@ -407,6 +403,10 @@ export async function observePage(
 			if ( response && ! response.ok() ) throw new Error( `Observation HTTP ${ response.status() }: ${ url }` );
 			// Residue of the host serving this response, as capture removed it.
 			if ( cleanup && ! localOrigin ) cleanup = cleanupPolicyForResponse( cleanup, response, await Promise.resolve().then( () => response?.text() ).catch( () => undefined ) ?? '' );
+		} else {
+			// A caller observing its own navigation should install this before load.
+			// If it hasn't, still measure effects the document currently holds.
+			await page.evaluate( observeViewportEntrances );
 		}
 		await waitForStable( page );
 		await measurement.onStable?.();
@@ -414,7 +414,10 @@ export async function observePage(
 		// DOM and finite animations are already quiet is observed immediately,
 		// while a source still mutating keeps the full budget.
 		if ( settleMs > 0 ) await settleDocument( page, 'observation', { quietMs: OBSERVATION_QUIET_MS, timeoutMs: settleMs, animations: true } );
+		// A borrowed capture page is serialized later, so its markup stays as authored.
+		if ( ! skipScrollProbe ) await settleSameFileDensities( page );
 		if (cleanup) {
+			reportReadinessPart( page, 'source-cleanup' );
 			const report = await applySourceCleanup(page, cleanup);
 			if (localOrigin && report.removed) throw new Error('Liberated artifact retains advertising or source attribution');
 		}
@@ -426,13 +429,16 @@ export async function observePage(
 		// disappears is only what capture had already decided is not page
 		// content — a section the copy actually lost is neither fixed nor
 		// sticky, is never a dismissal target, and still fails.
+		reportReadinessPart( page, 'overlays' );
 		const dismissedOverlays = await dismissOverlays( page, { kinds: COMPARED_OVERLAY_KINDS } );
 		// Baseline capture already completed its lazy-load sweep. Repeating it
 		// while collecting frozen evidence can relatch scroll-driven page state;
 		// candidate baseline observation likewise preserves the visitor's pose.
 		// Drift observations keep the controlled sweep for lazy content/motion.
 		const sweepInterruption = skipScrollProbe ? null : await triggerLazyLoad( page, false, { expandContent: !captureSession } );
+		if ( measurement.visitCssEntrances ) reportReadinessPart( page, 'entrances' );
 		if ( measurement.visitCssEntrances && await visitPendingCssEntrances( page, measurement.visitCssEntrances === 'replay' ) ) await restoreTopScrollState( page );
+		reportReadinessPart( page, 'overlays' );
 		dismissedOverlays.push( ...( await dismissOverlays( page, { kinds: COMPARED_OVERLAY_KINDS } ) ) );
 		// Capture serializes runtime emoji replacements as text. Measure the same
 		// canonical DOM here or a faithful emoji runtime loses textChars and
@@ -448,7 +454,13 @@ export async function observePage(
 		// viewport-relative, so a page still parked where an interrupted sweep
 		// left it would be scored as every image having moved.
 		if ( ! skipScrollProbe ) {
-			const pose = await page.evaluate( lazyLoadScrollPose );
+			let pose = await page.evaluate( lazyLoadScrollPose );
+			// A page can scroll itself once, late (a member page brings its panel
+			// into view when it mounts). Only one that keeps doing so is refused.
+			if ( pose.x || pose.y || pose.innerY ) {
+				await restoreTopScrollState( page );
+				pose = await page.evaluate( lazyLoadScrollPose );
+			}
 			if ( pose.x || pose.y || pose.innerY ) throw new Error( `Observation pose unproven: lazy-load sweep left the document scrolled to (${ pose.x }, ${ pose.y }), inner scroller at ${ pose.innerY }${ sweepInterruption ? ` after it was interrupted: ${ sweepInterruption }` : '' }` );
 		}
 		if ( onBaseline ) {
@@ -468,11 +480,19 @@ export async function observePage(
 		const clickUnresolved = ! localOrigin && ! captureSession;
 		// The page reports facts; every decision over them is made here.
 		const decisions = decidePageFacts( await page.evaluate( collectPageFacts, { skipScrollProbe } ) );
-		const imageSources = imageHashSources( decisions.images );
-		const imageHashes = imageSources.length ? await page.evaluate( hashImageSources, imageSources ) : [];
+		const imageRequests = imageHashRequests( decisions.images );
+		const imageHashes = imageRequests.length ? await page.evaluate( hashImageSources, imageRequests ) : [];
+		// Every request passes through this process when the page is routed, so a
+		// busy moment here can time out all of a page's reads at once. It is over
+		// by the time the page answers: read those once more.
+		const unread = imageRequests.filter( ( _request, index ) => imageHashes[ index ]?.unread );
+		if ( unread.length ) {
+			const reread = await page.evaluate( hashImageSources, unread );
+			unread.forEach( ( request, index ) => { imageHashes[ imageRequests.indexOf( request ) ] = reread[ index ]!; } );
+		}
 		const fragments = clickUnresolved ? unresolvedFragments( decisions.hashTargets ) : [];
 		const clicked = fragments.length ? await page.evaluate( followFragments, { fragments, maxClicks: MAX_FRAGMENT_CLICKS } ) : [];
-		const measured = completeMeasurement( decisions, { sources: imageSources, hashes: imageHashes }, clicked, await page.evaluate( collectDocumentFacts ) );
+		const measured = completeMeasurement( decisions, { sources: imageRequests.map( request => request.src ), hashes: imageHashes }, clicked, await page.evaluate( collectDocumentFacts ) );
 		// The in-page scroll and fragment probes park the document back at its
 		// pose with a bare scrollTo: no settle, and a throttled or debounced
 		// scroll handler may still hold its scrolled state (a sticky header in
@@ -496,9 +516,12 @@ export async function observePage(
 			viewport,
 			title: measured.title,
 			textChars: measured.textChars,
+			drawnTextChars: decisions.drawnTextChars,
 			widestImage: measured.widestImage,
 			layoutWidestImage: decisions.layoutWidestImage,
 			images: observedImages( measured.images ),
+			socialIcons: decisions.socialIcons,
+			menuButtons: decisions.menuButtons,
 			backgrounds: measured.backgrounds,
 			typography: measured.typography,
 			animations: measured.animations,
@@ -579,7 +602,7 @@ async function verifyCapturedRouteTabs(
 	if ( ! tabs.size ) return [];
 	const failures: string[] = [];
 	const origin = new URL( localHref ).origin;
-	await page.setViewportSize( { width, height: 900 } );
+	await setObservationViewport( page, { width, height: 900 } );
 	for ( const [ label, target ] of [ ...tabs ].slice( 0, 4 ) ) {
 		await page.goto( localHref );
 		// Editable-block destination conversions nest each observed tab inside
@@ -648,13 +671,14 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 	if ( options.profiles && ( ! options.profiles.length || options.profiles.some( profile => ! /^[a-z][a-z0-9-]*$/.test( profile ) ) ) ) throw new Error( 'profiles requires valid source document identities' );
 	if ( stage === 'drift' && options.profiles ) throw new Error( 'Named source profile replay requires frozen evidence' );
 	if ( ! [ 'capture', 'materialization', 'drift' ].includes( stage ) ) throw new Error( 'Unknown fidelity stage' );
+	if ( options.sourceObservations && stage !== 'materialization' ) throw new Error( 'sourceObservations requires a materialization comparison (candidateUrl)' );
 	if ( stage !== 'drift' ) return checkFrozenFidelity( options, stage );
 	const log = options.log ?? ( () => {} );
-	const { websiteDir, receiptPath } = resolveCheckDirectory( options.directory );
+	const { runDir, websiteDir, receiptPath } = resolveLiberatedRun( options.directory );
 	const receipt = JSON.parse( readFileSync( receiptPath, 'utf8' ) ) as CaptureReceipt;
 	const motionPages = receipt.sourceInteractivity?.schema === SOURCE_INTERACTIVITY_SCHEMA
 		&& receipt.sourceInteractivity.path === 'source-interactivity.json'
-		? JSON.parse( readFileSync( join( dirname( receiptPath ), receipt.sourceInteractivity.path ), 'utf8' ) ) as { pages?: Array< { url: string; status: string; signals: string[] } > }
+		? JSON.parse( readFileSync( join( runDir, receipt.sourceInteractivity.path ), 'utf8' ) ) as { pages?: Array< { url: string; status: string; signals: string[] } > }
 		: undefined;
 	const unreproducedMotion = new Map( ( motionPages?.pages ?? [] )
 		.filter( ( page ) => page.status === 'unreproduced' )
@@ -668,7 +692,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 	const settleMs = options.settleMs ?? 4000;
 
 	const sources = routeSourceMap( receipt );
-	const interactionPath = join( dirname( receiptPath ), 'interaction-states.json' );
+	const interactionPath = join( runDir, 'interaction-states.json' );
 	const interactionReport = resolveInteractionComponents( existsSync( interactionPath )
 		? JSON.parse( readFileSync( interactionPath, 'utf8' ) ) as { pages?: Array<ComponentPage & { routeNavigation?: CapturedRouteNavigation[] }> }
 		: {} );
@@ -681,7 +705,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 	// rest: set it aside, compare every route whose cleanup is proven, and
 	// report the difference. Only a capture with no proven route is refused.
 	const unproven = receipt.cleanup && ! receipt.cleanup.complete
-		? cleanupUnprovenRoutes( receipt, dirname( receiptPath ), sources )
+		? cleanupUnprovenRoutes( receipt, runDir, sources )
 		: new Set< string >();
 	for ( const route of unproven ) sources.delete( route );
 	if ( receipt.cleanup && ! receipt.cleanup.complete && sources.size === 0 ) {
@@ -731,7 +755,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 	}
 
 	const candidate = options.candidateUrl === undefined ? null : candidateBase( options.candidateUrl );
-	const portable = candidate || options.motionContract ? null : readPortableMotion( dirname( receiptPath ), websiteDir );
+	const portable = candidate || options.motionContract ? null : readPortableMotion( runDir, websiteDir );
 	const motionContract = options.motionContract ?? portable?.contract;
 	if ( motionContract ) {
 		if ( ( ! candidate && ! portable ) || options.observe ) throw new Error( 'Motion contract requires a live --candidate browser comparison or a portable runtime receipt' );
@@ -752,7 +776,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 	const observeFor = ( page: Page | null, cleanupSink: CleanupReport[] ): ObservePair => options.observe ?? (
 		async ( sourceHref, localHref, viewport, sourceSettleMs = 0 ) => {
 			if ( ! page ) throw new Error( 'browser page missing' );
-			await page.setViewportSize( { width: viewport, height: 900 } );
+			await setObservationViewport( page, { width: viewport, height: 900 } );
 			let sourcePng: Buffer | undefined;
 			let liberatedPng: Buffer | undefined;
 			const source = await observePage( page, sourceHref, viewport, Math.max( settleMs, sourceSettleMs ), null, receipt.cleanup?.policy,
@@ -849,7 +873,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 				const pair = await observe( sourceHref, localHref, width, contract ? contract.ready.sourceSettleMs : undefined );
 				recordOverlays( routeOverlays, route, width, sourceHref, localHref, pair );
 				const evidenceDir = join(
-					dirname( receiptPath ),
+					runDir,
 					'compare',
 					evidenceSlug( route ),
 					String( width )
@@ -918,6 +942,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 					...observation,
 					title: 'x',
 					textChars: 0,
+					drawnTextChars: 0,
 					widestImage: null,
 					layoutWidestImage: null,
 					images: [],
@@ -968,7 +993,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 		}
 		await browser?.close();
 		await server?.close();
-		const evidenceDir = join(dirname(receiptPath), 'compare');
+		const evidenceDir = join(runDir, 'compare');
 		mkdirSync(evidenceDir, { recursive: true });
 		if (receipt.cleanup) {
 			writeFileSync(join(evidenceDir, 'cleanup-evidence.json'), JSON.stringify({ completed: comparisonCompleted, policy: receipt.cleanup.policy, source: cleanupReports }, null, 2));
@@ -986,7 +1011,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 
 	const summary = scoreReport( scores );
 	if (receipt.cleanup) {
-		const evidenceDir = join(dirname(receiptPath), 'compare');
+		const evidenceDir = join(runDir, 'compare');
 		log(`[compare] cleanup: ${cleanupReports.reduce((total, report) => total + report.removed, 0)} source removals; evidence: ${join(evidenceDir, 'cleanup-evidence.json')}`);
 	} else log('[compare] legacy capture: no cleanup policy was recorded; comparing the unnormalized source');
 	const dismissedBySide = ( side: OverlayRecord[ 'side' ] ): number =>
@@ -994,7 +1019,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 	log(
 		`[compare] overlays: ${ dismissedBySide( 'source' ) } dismissed on the source, ${ dismissedBySide(
 			'copy'
-		) } on the copy; evidence: ${ join( dirname( receiptPath ), 'compare', 'overlay-evidence.json' ) }`
+		) } on the copy; evidence: ${ join( runDir, 'compare', 'overlay-evidence.json' ) }`
 	);
 	summary.pass = summary.pass && selfConsistency.pass;
 	return {
@@ -1033,8 +1058,7 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	if ( options.sampleSize !== undefined ) throw new Error( 'sampleSize is drift-only; select explicit routes for bounded frozen comparison' );
 	if ( stage === 'materialization' && ! options.candidateUrl ) throw new Error( 'Materialization stage requires candidateUrl' );
 	if ( stage === 'capture' && options.candidateUrl ) throw new Error( 'candidateUrl requires materialization or drift stage' );
-	const { websiteDir, receiptPath } = resolveCheckDirectory( options.directory );
-	const directory = dirname( receiptPath );
+	const { runDir: directory, websiteDir, receiptPath } = resolveLiberatedRun( options.directory );
 	await finishDeferredReference( directory, options.log );
 	const receipt = JSON.parse( readFileSync( receiptPath, 'utf8' ) ) as CaptureReceipt;
 	const sources = routeSourceMap( receipt );
@@ -1145,17 +1169,19 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 	// Cache the promise before yielding: parallel cells must not launch competing
 	// servers/browsers. Keep startup lazy so wholly unproven scope needs neither.
 	let resources: Promise<void> | undefined;
+	let observations: SourceObservations | undefined;
 	const routeChecks = new InternalRouteChecks();
 	const startResources = () => resources ??= ( async () => {
 		server = await startStaticServer( websiteDir );
 		browser = await launchChromium();
+		if ( options.sourceObservations ) observations = await openSourceObservations( options.sourceObservations, { websiteDir, serverUrl: server.url, browserVersion: browser.version(), log: options.log } );
 	} )();
 	// Keep legacy evidence paths, including their last-writer semantics. Duplicate
 	// caller selections or slug aliases are not independent evidence writers.
 	const evidenceKeys = required.map( cell => JSON.stringify( [ evidenceSlug( cell.route ), cell.profile ? evidenceSlug( cell.profile ) : null, cell.viewport, cell.state ] ) );
 	const poolSize = new Set( evidenceKeys ).size === evidenceKeys.length ? concurrency : 1;
 	try {
-		const cellResults = await mapPool( required, poolSize, async cell => {
+		const checkCell = async ( cell: typeof required[number] ) => {
 			const { route, viewport, state, profile } = cell;
 			const attribution = { stage, ...cell };
 			let score: RouteScore | undefined;
@@ -1174,27 +1200,39 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 				await startResources();
 				const entry = entries[ 0 ]!;
 				if ( typeof entry.browserProfile?.isMobile !== 'boolean' || typeof entry.browserProfile?.hasTouch !== 'boolean' ) throw new Error( 'Source browser profile unproven' );
-				const page = await browser!.newPage( {
+				const contextOptions = {
 					...replayBrowserIdentity( entry.context ?? {} ),
 					viewport: { width: viewport, height: entry.viewportHeight },
 					deviceScaleFactor: entry.deviceScaleFactor ?? 1,
 					...( entry.userAgent ? { userAgent: entry.userAgent } : {} ),
 					isMobile: entry.browserProfile.isMobile,
 					hasTouch: entry.browserProfile.hasTouch,
-					serviceWorkers: 'block',
-				} );
+					serviceWorkers: 'block' as const,
+				};
+				const openPage = async (): Promise<Page> => {
+					const page = await browser!.newPage( contextOptions );
+					try {
+						await page.addInitScript( observeViewportEntrances );
+						await page.addInitScript( observeMotionHold );
+						// Portable replay cannot reach the origin, including redirects and media requests.
+						await page.context().route( '**/*', async request => {
+							const origin = new URL( request.request().url() ).origin;
+							if ( origin === new URL( server!.url ).origin || ( stage === 'materialization' && origin !== new URL( manifest!.sourceUrl ).origin ) ) await request.continue();
+							else await request.abort();
+						} );
+						return page;
+					} catch ( error ) { await page.context().close(); throw error; }
+				};
+				const page = await openPage();
 				try {
-					await page.addInitScript( observeViewportEntrances );
-					// Portable replay cannot reach the origin, including redirects and media requests.
 					const local = `${ server!.url }${ route }`;
 					const candidate = stage === 'materialization' ? candidateRoutes.get( route ) ?? `${ candidateBase( options.candidateUrl! ) }${ route }` : local;
-					await page.context().route( '**/*', async request => {
-						const origin = new URL( request.request().url() ).origin;
-						if ( origin === new URL( server!.url ).origin || ( stage === 'materialization' && origin !== new URL( manifest!.sourceUrl ).origin ) ) await request.continue();
-						else await request.abort();
-					} );
 					let source = frozen.observation;
-					const sourcePng = frozen.fullPagePng ?? frozen.png;
+					// An older client could freeze a tall page with tiles missing. Its
+					// pixels prove nothing about the copy; everything else it froze does.
+					const unpainted = frozen.fullPagePng && entry.fullPageReduction === undefined && mayBePartlyUnpainted( frozen.fullPagePng, entry.deviceScaleFactor ?? 1 );
+					const sourceFullPage = unpainted ? undefined : frozen.fullPagePng;
+					const sourcePng = sourceFullPage ?? frozen.png;
 					const deviceSelected = receipt.routes?.some( row => row.url === sources.get( route ) && row.documentSelection?.kind === 'device' );
 					const sourceDocument = cheerio.load( readReferenceArtifact( directory, entry.document! ).toString() );
 					// The captured website owns runtime authorization (the importer reads
@@ -1206,24 +1244,47 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					const capturedDocument = cheerio.load( readFileSync( resolve( websiteDir, capturedPath ), 'utf8' ) );
 					const runtimeEmoji = declaredRuntimeEmoji( capturedDocument( 'html' ).attr( 'data-blocks-engine-capture-runtime-emoji' ) );
 					let sourceViewport = entry.viewportMeta ?? sourceDocument?.( 'meta[name="viewport"]' ).attr( 'content' );
-					const readViewport = () => page.evaluate( () => document.querySelector( 'meta[name="viewport"]' )?.getAttribute( 'content' ) ?? undefined );
+					const readViewport = ( target = page ) => target.evaluate( () => document.querySelector( 'meta[name="viewport"]' )?.getAttribute( 'content' ) ?? undefined );
+					const settleMs = options.settleMs ?? 800;
 					const excludedMotion = ( entry.readiness.diagnostics ?? [] ).filter( diagnostic => diagnostic.startsWith( 'source perpetual motion excluded: ' ) ).map( diagnostic => diagnostic.slice( 'source perpetual motion excluded: '.length ) );
-					const measure = async ( url: string ): Promise<LayoutObservation> => {
-						return observePage( page, url, viewport, options.settleMs ?? 800, new URL( url ).origin, undefined, undefined, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay', routeChecks: { checks: routeChecks, identity: JSON.stringify( [ entry.context, entry.userAgent, entry.browserProfile ] ) } } );
+					const measure = async ( url: string, target = page, onBaseline?: () => Promise<void> ): Promise<LayoutObservation> => {
+						return observePage( target, url, viewport, settleMs, new URL( url ).origin, undefined, onBaseline, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay', routeChecks: { checks: routeChecks, identity: JSON.stringify( [ entry.context, entry.userAgent, entry.browserProfile ] ) } } );
 					};
 					if ( stage === 'materialization' ) {
-						source = await measure( local );
+						const cellKey = observations?.key( { route, sourceUrl: entry.sourceUrl, profile: entry.profile ?? entry.device, state, viewport, contextOptions, settleMs, runtimeEmoji } );
+						const stored = cellKey && observations!.read( cellKey );
+						if ( stored ) ( { source, sourceViewport } = stored );
+						else {
+							// The candidate is measured in a page that never loaded the source, so
+							// a cell that stores its source and one that reuses it measure alike:
+							// cookies, storage and unload requests of the source stay behind.
+							const sourcePage = cellKey ? await openPage() : page;
+							try {
+								source = await measure( local, sourcePage, () => sourcePage.evaluate( restoreObservedScrollOffsets, frozen.observation.typography ) );
+								if ( ! source.entranceUnrevealed?.length ) sourceViewport = await readViewport( sourcePage );
+							} finally { if ( sourcePage !== page ) await sourcePage.context().close(); }
+							if ( cellKey ) observations!.write( cellKey, { source, sourceViewport } );
+						}
 						// The frozen replay is the source here. If it left an entrance in its
 						// pending pose, the copy would be scored against content no visitor sees.
 						if ( source.entranceUnrevealed?.length ) return { entranceLosses: source.entranceUnrevealed };
-						sourceViewport = await readViewport();
 					}
 					const liberated = await measure( candidate );
 					if ( ambiguousRenderedImages( imageGeometry( source, liberated ).images, imageGeometry( liberated, source ).images ).length ) throw new Error( 'Repeated image correspondence ambiguous: structural role/state does not uniquely identify occurrences' );
+					const unreadImages = missingOnlyUnread( source, liberated );
+					if ( unreadImages ) throw new Error( `Images unmeasured: ${ unreadImages } image file(s) could not be read in time, so the images without a match cannot be called missing` );
+					// The reference rests a slider that plays by itself on its first slide.
+					await alignSourceMotion( page, undefined );
 					const evidenceDir = join( directory, 'compare', stage, evidenceSlug( route ), ...( profile ? [ evidenceSlug( profile ) ] : [] ), String( viewport ), state );
-					const regionEvidence = !! frozen.fullPagePng;
-					const candidatePng = regionEvidence ? await captureFullPageScreenshot( page, excludedMotion ) : options.screenshots ? await captureViewportScreenshot( page ) : undefined;
-					const pixelFailures = candidatePng && regionEvidence ? await attributedPixelRegionFailures( page, sourcePng, candidatePng, regionLabel ) : [];
+					// Take the candidate the way its reference was taken, so an older
+					// reference is still compared with a raster of the same layout, and
+					// text of both sides is drawn at one density.
+					const reduction = entry.fullPageReduction ?? 1;
+					const candidateFullPage = sourceFullPage ? await captureFullPageRaster( page, excludedMotion, entry.browserProfile.isMobile && entry.fullPageDeviceLayout, reduction ) : undefined;
+					const candidatePng = candidateFullPage?.png ?? ( options.screenshots ? await captureViewportScreenshot( page ) : undefined );
+					const pixelsUnmeasured = unpainted ? 'Full-page pixels unmeasured: this older reference may be missing parts of a page this tall; capture the source again to compare them'
+						: candidateFullPage && candidateFullPage.reduction !== reduction ? `Full-page pixels unmeasured: the candidate could not be rastered at the reference's density (reduced ${ candidateFullPage.reduction }x, reference ${ reduction }x)` : undefined;
+					const pixelFailures = candidateFullPage && ! pixelsUnmeasured ? await attributedPixelRegionFailures( page, sourcePng, candidateFullPage.png, regionLabel ) : [];
 					const checked = await runFidelityChecks( { ...attribution, sourceUrl: stage === 'capture' ? `frozen:${ entries[0]!.observation!.path }` : local, candidateUrl: candidate, source, candidate: liberated, evidenceDir } );
 					// The foreign document is outside scope, but authored links to the
 					// requested source route must retain their query/hash meaning in both stages.
@@ -1254,10 +1315,23 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 						checked.notes.push( 'score' in pixels ? `pixel evidence → ${ pixels.diffPath }` : pixels.error );
 					}
 					score = { ...attribution, source, liberated, pass: ! checked.failures.length, failures: checked.failures, notes: checked.notes };
-					return { score };
+					return { score, ...( pixelsUnmeasured ? { pending: { ...attribution, reason: pixelsUnmeasured, evidence: 'pixels' as const } } : {} ) };
 				} finally { await page.context().close(); }
 			} catch ( error ) { return { score, pending: { ...attribution, reason: String( error ) } }; }
-		} );
+		};
+		const cellResults = await mapPool( required, poolSize, checkCell );
+		// A busy machine can leave an image undecoded or part of a page unpainted
+		// in one load. Check failed cells again, alone: only what a second load
+		// shows too is a difference. Many failures are no accident of one load.
+		const failed = cellResults.flatMap( ( result, index ) => result.score?.pass === false ? [ index ] : [] );
+		if ( failed.length <= MAX_RECHECKED_CELLS ) for ( const index of failed ) {
+			const first = cellResults[ index ]!.score!;
+			options.log?.( `[compare] ${ stage } ${ first.route } @ ${ first.viewport }px failed; checking it again` );
+			const again = await checkCell( required[ index ]! );
+			if ( ! again.score || again.pending ) continue;
+			if ( again.score.pass ) again.score.notes.push( `failed once, not on a second load: ${ first.failures.join( '; ' ) }` );
+			cellResults[ index ] = again;
+		}
 		// Publication is input-ordered, never completion-ordered. Every cell catches
 		// its own failure, so the pool drains before shared resources are closed.
 		const entrances = new Map<string, NonNullable<FidelityReport['pending']>[number]>();
@@ -1280,11 +1354,12 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 			}
 		}
 	} finally { try { await browser?.close(); } finally { await server?.close(); } }
+	observations?.summarize();
 	if ( ! routes.length || ! widths.length || ! states.length ) pending.push( { stage, route: '/', viewport: 0, state: 'baseline', reason: 'Empty required scope' } );
 	const summary = scoreReport( scores );
 	const pass = summary.pass && selfConsistency.pass && pending.length === 0;
 	const profileCoverage = Object.fromEntries( [ ...new Set( [ ...required, ...pending, ...outcomes ].flatMap( cell => cell.profile ? [ cell.profile ] : [] ) ) ].map( profile => {
-		const unmeasured = pending.filter( cell => cell.profile === profile && ! cell.affectedViewports ).length +
+		const unmeasured = pending.filter( cell => cell.profile === profile && ! cell.affectedViewports && ! cell.evidence ).length +
 			blockedEntranceCells.filter( cell => cell.profile === profile ).length;
 		const measured = scores.filter( cell => cell.profile === profile ).length;
 		return [ profile, { required: measured + unmeasured + outcomes.filter( cell => cell.profile === profile ).length, measured, pending: unmeasured } ];

@@ -414,6 +414,109 @@ describe( 'planPortableMediaFamilies', () => {
 		expect( plan.families[ 0 ].admitted.map( entry => entry.candidate.sourceUrl ) ).toEqual( [ small.sourceUrl ] );
 	} );
 
+	describe( 'crops of one family', () => {
+		const rendition = ( dir: string, width: number, height: number, bytes: number, referenced = true ): PortableMediaCandidate => {
+			const name = `photo-${ width }x${ height }.jpg`;
+			const value = candidate( dir, name, `https://cdn.example/${ name }`, bytes, Math.max( width, height ), width % 251 );
+			if ( ! referenced ) value.exactReferences = [];
+			value.imageAsset = {
+				source_urls: [ value.sourceUrl ], references: [], resolved_original: value.sourceUrl,
+				original: { source_url: value.sourceUrl, content_type: 'image/jpeg', width, height,
+					sha256: createHash( 'sha256' ).update( readFileSync( value.localPath ) ).digest( 'hex' ) },
+			};
+			return value;
+		};
+		const run = ( name: string, budget: number, build: ( dir: string ) => PortableMediaCandidate[][] ) => {
+			const dir = tempDir( name );
+			const homepage = join( dir, 'home.html' );
+			writeFileSync( homepage, '<main></main>' );
+			const families = build( dir ).map( ( candidates, index ) => ( { family: `family-${ index }`, candidates } ) );
+			const plan = planPortableMediaFamilies( families, budget, homepage );
+			expect( plan.selectedBytes ).toBeLessThanOrEqual( budget );
+			const media = materializePortableMedia( {
+				websiteDir: join( dir, 'website' ), plan, maxBytes: budget, failedMedia: [],
+				retainedReferences: new Map( families.map( ( { family, candidates } ) => [ family, candidates.flatMap( value => value.exactReferences ) ] ) ),
+			} );
+			return {
+				media,
+				admitted: plan.families.map( decision => decision.admitted.map( entry => entry.candidate.dimension ) ),
+				replacement: ( size: string ) => media.mediaReplacements.get( `https://cdn.example/photo-${ size }.jpg` ),
+			};
+		};
+
+		it( 'reserves every referenced crop before upgrading any family', () => {
+			const { admitted, media, replacement } = run( 'media-crops-', 1000, dir => [
+				// Rendered near the wide crop's size, so one reservation would pick it.
+				[ rendition( dir, 894, 392, 500 ), rendition( dir, 300, 200, 100 ) ].map( value => ( { ...value, renderedDimension: 800 } ) ),
+				[ rendition( dir, 2000, 2000, 480 ), rendition( dir, 200, 200, 50 ) ],
+			] );
+			expect( admitted ).toEqual( [ [ 894, 300 ], [ 200 ] ] );
+			expect( replacement( '894x392' ) ).toBe( '/media/photo-894x392.jpg' );
+			expect( replacement( '300x200' ) ).toBe( '/media/photo-300x200.jpg' );
+			expect( replacement( '2000x2000' ) ).toBe( '/media/photo-200x200.jpg' );
+			expect( media.unresolvedMedia ).toEqual( [] );
+			expect( media.portableMedia.blanked_count ).toBe( 0 );
+		} );
+
+		it( 'reserves one rendition for same-aspect references and serves both from it beside a wider crop', () => {
+			const { admitted, replacement } = run( 'media-crop-sizes-', 450, dir => [
+				[ rendition( dir, 894, 392, 300 ), rendition( dir, 600, 400, 200 ), rendition( dir, 300, 200, 100 ) ],
+			] );
+			expect( admitted ).toEqual( [ [ 894, 300 ] ] );
+			expect( replacement( '600x400' ) ).toBe( '/media/photo-300x200.jpg' );
+		} );
+
+		it( 'upgrades a crop by replacing only its own reservation', () => {
+			const { admitted, replacement } = run( 'media-crop-upgrade-', 520, dir => [
+				[ rendition( dir, 894, 392, 300 ), rendition( dir, 600, 400, 200 ), rendition( dir, 300, 200, 100 ) ],
+			] );
+			expect( admitted ).toEqual( [ [ 894, 600 ] ] );
+			expect( replacement( '300x200' ) ).toBe( '/media/photo-600x400.jpg' );
+		} );
+
+		it( 'reserves nothing for a crop no page references', () => {
+			const { admitted } = run( 'media-crop-unreferenced-', 500, dir => [
+				[ rendition( dir, 894, 392, 300 ), rendition( dir, 300, 200, 100, false ) ],
+				[ rendition( dir, 2000, 2000, 900 ), rendition( dir, 200, 200, 50 ) ],
+			] );
+			expect( admitted ).toEqual( [ [ 894 ], [ 200 ] ] );
+		} );
+
+		it( 'blanks, reports and counts a referenced crop that does not fit', () => {
+			const { admitted, media, replacement } = run( 'media-crop-lost-', 150, dir => [
+				[ rendition( dir, 894, 392, 300 ), rendition( dir, 300, 200, 100 ) ],
+			] );
+			expect( admitted ).toEqual( [ [ 300 ] ] );
+			expect( replacement( '300x200' ) ).toBe( '/media/photo-300x200.jpg' );
+			expect( replacement( '894x392' ) ).toBe( TRANSPARENT_IMAGE_DATA_URL );
+			expect( media.unresolvedMedia ).toEqual( [ {
+				url: 'https://cdn.example/photo-894x392.jpg', error: 'blanked because the aggregate portable media limit was reached',
+			} ] );
+			expect( media.portableMedia.blanked_count ).toBe( 1 );
+			expect( media.portablePathsBySource.has( 'https://cdn.example/photo-894x392.jpg' ) ).toBe( false );
+		} );
+
+		it( 'admits exactly the selected files when they all fit, without room for an extra reservation', () => {
+			const { admitted, media } = run( 'media-crop-fits-', 400, dir => {
+				const wide = rendition( dir, 894, 392, 300 );
+				const card = rendition( dir, 300, 200, 100 );
+				const unreferenced = rendition( dir, 600, 400, 200, false );
+				for ( const value of [ card, unreferenced ] ) value.renderedDimension = 500;
+				return [ [ wide, unreferenced, card ] ];
+			} );
+			expect( admitted ).toEqual( [ [ 894, 300 ] ] );
+			expect( media.unresolvedMedia ).toEqual( [] );
+		} );
+
+		it( 'keeps one shared reservation for files without measured dimensions', () => {
+			const { admitted } = run( 'media-crop-unknown-', 250, dir => [
+				[ rendition( dir, 894, 392, 200 ), rendition( dir, 300, 200, 100 ) ].map( ( { imageAsset: _, ...value } ) => value ),
+				[ rendition( dir, 200, 200, 150 ) ],
+			] );
+			expect( admitted ).toEqual( [ [ 300 ], [ 200 ] ] );
+		} );
+	} );
+
 	it( 'rejects changed verified bytes even during baseline admission', () => {
 		const dir = tempDir( 'media-integrity-' );
 		const homepage = join( dir, 'home.html' );

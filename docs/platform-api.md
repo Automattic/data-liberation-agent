@@ -117,6 +117,10 @@ interface LiberationHooks {
    * scoped under the class `data-blocks-engine-capture-content-frame-<node id>`
    * on the inlined wrapper, so they survive destinations that keep classes. */
   contentFrameSelectors?: readonly string[];
+  /** Recognize parsed iframe URLs holding site-authored HTML, not third-party
+   * embeds. Capture copies each served document whole, so its scripts keep
+   * working. Prefer this unless the document loads files relative to itself. */
+  isEmbeddedDocument?(url: URL, pageUrl: URL): boolean;
   /** A source runtime that swaps emoji text for images. Capture restores the
    * text and the runtime writes `declaration` as
    * `data-blocks-engine-capture-runtime-emoji` on `<html>`; compare restores
@@ -244,7 +248,9 @@ An adapter can return `routeScope(sourceUrl)` to describe a customer site on a
 multi-tenant origin, for example `{ origin: 'https://builder.example',
 pathPrefixes: ['/customer'] }`. Prefixes are segment-bounded: `/customer` includes
 `/customer` and `/customer/about`, while `/customer-two` belongs elsewhere. Multiple
-prefixes compose one site; query renditions keep their exact request identity.
+prefixes compose one site; each query rendition is its own route. On every site, queries that
+differ only in parameter order are one route, requested at the first spelling the source
+published; repeated parameters keep their order.
 Optional `excludedPathPrefixes` subtracts segment-bounded document namespaces from
 those prefixes. Odoo uses `pathPrefixes: ['/']` with `excludedPathPrefixes: ['/web']`
 to exclude application pages without changing resource acquisition.

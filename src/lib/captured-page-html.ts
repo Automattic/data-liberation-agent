@@ -5,6 +5,8 @@ import { MAX_SOURCE_EVIDENCE_SCRIPTS, renderSourceData, sourceEvidenceScript, ty
 import { isSourcePromotion } from './source-cleanup.js';
 import { portableFormAction } from './url/form-action.js';
 import { portableVisualIframeFrameborder, portableVisualIframeWidth } from './visual-iframe-geometry.js';
+import { documentFetchKey, type EmbeddedDocumentLookup } from './embedded-document-assets.js';
+import { EMBEDDED_DOCUMENT_ATTRIBUTE, EMBEDDED_DOCUMENT_SANDBOX } from './embedded-document-path.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
 import type { PaintedNodes } from './painted-box-evidence.js';
 import type { AnyNode } from 'domhandler';
@@ -163,12 +165,18 @@ export function renderedHtml( html: string, painted?: PaintedNodes ): string {
 			/(?:^|\s)contentinfo(?:\s|$)/i.test( node.attr( 'role' ) ?? '' );
 		// A token names an overlay role (`ReactModalPortal`, `site-footer`);
 		// a state or behavior token (`has-popup`, `is-modal-open`) does not.
+		// Inside a content-info landmark, `footer` names the landmark the box
+		// belongs to (`footer-outer`), so only the other roles count there.
+		const inContentInfoLandmark = node.closest( 'footer,[role~="contentinfo" i]' ).length > 0;
+		const scaffoldingRole = inContentInfoLandmark
+			? /(?:account.*app|app.*account|modal|mount|portal|popup|toast)/i
+			: /(?:account.*app|app.*account|footer|modal|mount|portal|popup|toast)/i;
 		const namesScaffoldingRole = idAndClass
 			.split( /\s+/ )
 			.some(
 				( token ) =>
 					! /^(?:has|is)-/i.test( token ) &&
-					/(?:account.*app|app.*account|footer|modal|mount|portal|popup|toast)/i.test( token )
+					scaffoldingRole.test( token )
 			);
 		const detached = /(?:^|;)\s*(?:position\s*:\s*(?:fixed|absolute)|bottom\s*:)/i.test( style );
 		if ( ! detached && ( isContentInfoLandmark || ! namesScaffoldingRole ) ) return;
@@ -236,7 +244,7 @@ export function normalizedDeclarativeFormEmbeds( html: string ): string {
 	return $.html();
 }
 
-export function safeCapturedPageHtml( html: string, embeddedSources: ReadonlySet<string> = new Set(), pageUrl?: string ): { html: string; sourceData: SourceDataScript[]; diagnostics: Array<{ code: DiagnosticCode; reason: string }> } {
+export function safeCapturedPageHtml( html: string, embeddedSources: ReadonlySet<string> = new Set(), pageUrl?: string, documents?: Pick< EmbeddedDocumentLookup, 'get' | 'size' > ): { html: string; sourceData: SourceDataScript[]; diagnostics: Array<{ code: DiagnosticCode; reason: string }> } {
 	const $ = cheerio.load( html );
 	// Relative form actions resolve against the document base, which is removed below.
 	const baseUrl = documentBaseUrl( $( 'base[href]' ).first().attr( 'href' ), pageUrl );
@@ -292,7 +300,26 @@ export function safeCapturedPageHtml( html: string, embeddedSources: ReadonlySet
 	}
 	$( 'iframe' ).each( ( _index, element ) => {
 		const node = $( element );
-		const embeddedSource = node.attr( 'data-blocks-engine-capture-embedded-document' );
+		const embeddedSource = node.attr( EMBEDDED_DOCUMENT_ATTRIBUTE );
+		const frameSource = node.attr( 'src' );
+		let sourceUrl: URL | undefined;
+		try { if ( frameSource && documents?.size ) sourceUrl = new URL( frameSource, pageUrl ); } catch { /* Invalid frame URL. */ }
+		const document = sourceUrl && embeddedSource === '' && node.attr( 'srcdoc' ) === undefined && documents?.get( documentFetchKey( sourceUrl ) );
+		if ( document && sourceUrl ) {
+			for ( const attribute of Object.keys( element.attribs ) ) {
+				if ( /^on/i.test( attribute ) || attribute === 'srcdoc' || Object.values( VISUAL_IFRAME_EVIDENCE_ATTRIBUTES ).includes( attribute ) ) node.removeAttr( attribute );
+			}
+			if ( 'path' in document ) {
+				node.attr( 'src', `/${ document.path }` ).attr( 'sandbox', EMBEDDED_DOCUMENT_SANDBOX );
+			} else {
+				node.removeAttr( EMBEDDED_DOCUMENT_ATTRIBUTE );
+				const reason = `${ sourceUrl.origin }${ sourceUrl.pathname }: ${ document.reason }`;
+				if ( ! diagnostics.some( row => row.code === 'embedded_document_unavailable' && row.reason === reason ) ) diagnostics.push( { code: 'embedded_document_unavailable', reason } );
+			}
+			node.empty();
+			return;
+		}
+		node.removeAttr( EMBEDDED_DOCUMENT_ATTRIBUTE );
 		if ( embeddedSource && embeddedSources.has( embeddedSource ) ) {
 			const height = Number( node.attr( 'height' ) );
 			if ( ! Number.isFinite( height ) || height <= 0 ) { node.remove(); return; }

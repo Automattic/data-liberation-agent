@@ -312,6 +312,31 @@ describe( 'template-clusters (phase 1 transplant, #784)', () => {
 		}
 	} );
 
+	describe( 'alternate-language links (#2916)', () => {
+		const pair = ( slug: string, language = 'en' ): string => `<link rel="alternate" hreflang="ar" href="${ BASE }/ar/${ slug }/"><link rel="alternate" hreflang="${ language }" href="${ BASE }/en/${ slug }/">`;
+		const feed = ( slug: string ): string => `<link rel="alternate" type="application/rss+xml" href="${ BASE }/${ slug }/feed/">`;
+		const page = ( slug: string, head: string ): string => serverDocument( slug, undefined, head );
+		const alternates = ( repHead: string, memberHead: string ): string[] => {
+			const repHtml = page( 'post-1', repHead );
+			const derivation = deriveMemberDocument( { repServerHtml: repHtml, repProcessedHtml: repHtml, memberServerHtml: page( 'post-2', memberHead ), baseUrl: BASE } );
+			if ( ! derivation.ok ) throw new Error( derivation.gate.reason );
+			expect( derivation.html ).toContain( '<h1 class="post-title">post-2</h1>' );
+			const [ head ] = derivation.html.split( '</head>' );
+			return head!.match( /<link rel="alternate"[^>]*>/g ) ?? [];
+		};
+		const links = ( html: string ): string[] => html.match( /<link[^>]*>/g )!;
+
+		it.each( [
+			[ 'replaces the representative pair, matching hreflang in any case', pair( 'post-1', 'EN' ), pair( 'post-2' ), links( pair( 'post-2' ) ) ],
+			[ 'pairs by language, not by order', pair( 'post-1' ), links( pair( 'post-2' ) ).reverse().join( '' ), links( pair( 'post-2' ) ) ],
+			[ 'adds a pair only the member declares', '', pair( 'post-2' ), links( pair( 'post-2' ) ) ],
+			[ 'drops a pair only the representative declares', pair( 'post-1' ), '', [] ],
+			[ 'leaves alternates without a language alone', feed( 'post-1' ) + pair( 'post-1' ), feed( 'post-2' ) + pair( 'post-2' ), links( feed( 'post-1' ) + pair( 'post-2' ) ) ],
+		] )( '%s', ( _name, repHead, memberHead, expected ) => {
+			expect( alternates( repHead, memberHead ) ).toEqual( expected );
+		} );
+	} );
+
 	it( 'transplants responsive image attributes and detects stale srcsets (#1475)', () => {
 		const page = ( name: string, width: number, height: number ) => serverDocument( 'Post', `<div width="${ width }" height="${ height }"><picture><source srcset="/img/${ name }.webp 1x" sizes="${ width }px" width="${ width }" height="${ height }"><img src="/img/${ name }.jpg" srcset="/img/${ name }.jpg ${ width }w" sizes="${ width }px" width="${ width }" height="${ height }"></picture></div>` );
 		const repServerHtml = page( 'representative', 1672, 941 );
@@ -329,6 +354,35 @@ describe( 'template-clusters (phase 1 transplant, #784)', () => {
 		expect.soft( compareImages( memberServerHtml.replace( 'member.webp', 'representative.webp' ) ) ).toBe( false );
 		expect( compareImages( result.html ) ).toBe( true );
 		expect( compareImages( memberServerHtml, memberServerHtml.replaceAll( '/img/', `${ BASE }/img/` ) ) ).toBe( true );
+	} );
+
+	// A lightbox link names the full image in an attribute its script chose.
+	it( 'gives a member its own files and links in script-owned attributes, unless capture saw a script write them', () => {
+		const page = ( photo: string, extra = '' ) => serverDocument( 'Photo', `<a id="photo" data-zoom data-full="img/${ photo }-large.jpg" data-set="/img/${ photo }.jpg 1x, /img/${ photo }-large.jpg 2x" data-count="${ photo.length }"${ extra }><img src="img/${ photo }.jpg"></a>` );
+		const repServerHtml = page( 'first', ' data-next="/photos/second"' );
+		const memberServerHtml = page( 'second' );
+		const derive = ( repProcessedHtml: string ) => {
+			const result = deriveMemberDocument( { repServerHtml, repProcessedHtml, memberServerHtml, baseUrl: BASE } );
+			if ( ! result.ok ) throw new Error( result.gate.reason );
+			return result;
+		};
+		const derived = derive( repServerHtml );
+		expect( derived.html ).toContain( 'data-full="img/second-large.jpg" data-set="/img/second.jpg 1x, /img/second-large.jpg 2x" data-count="5"><img src="img/second.jpg">' );
+		expect( derived.references ).toEqual( [ 'img/second-large.jpg', '/img/second.jpg', '/img/second-large.jpg' ] );
+		// Written by a script: the captured value is not the server's, so it stays.
+		const written = derive( repServerHtml.replace( 'data-full="img/first-large.jpg"', 'data-full="blob:9f"' ) );
+		expect( written.html ).toContain( 'data-full="blob:9f"' );
+		// An element capture dropped does not cost the member its derivation.
+		const hint = ( photo: string ) => `<template-hint data-src-page="/photos/${ photo }"></template-hint>`;
+		const dropped = deriveMemberDocument( { repServerHtml: repServerHtml.replace( '</main>', `${ hint( 'first' ) }</main>` ), repProcessedHtml: repServerHtml, memberServerHtml: memberServerHtml.replace( '</main>', `${ hint( 'second' ) }</main>` ), baseUrl: BASE } );
+		expect( dropped.ok ).toBe( true );
+
+		const links = ( derivedHtml: string, realHtml: string ) => compareDerivedWithCapture( { derivedHtml, realHtml, repServerHtml, memberServerHtml, baseUrl: BASE } ).checks.links;
+		expect( links( derived.html, memberServerHtml ) ).toBe( true );
+		const stale = derived.html.replace( 'data-full="img/second-large.jpg"', 'data-full="img/first-large.jpg"' );
+		expect( links( stale, memberServerHtml ) ).toBe( false );
+		// The member's real capture no longer holds the server value either: no evidence.
+		expect( links( stale, memberServerHtml.replace( 'data-full="img/second-large.jpg"', 'data-full="blob:77"' ) ) ).toBe( true );
 	} );
 
 	it( 'derives member text and body classes when only volatile post IDs differ (#1455)', () => {

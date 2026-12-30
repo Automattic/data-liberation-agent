@@ -5,7 +5,9 @@
  * delayed swap can fall on either side of that moment: one document ships the
  * video, the other only its still. `observePlayerSwaps` (an init script)
  * records the swap itself: one DOM update that removes an image and adds a
- * video under the same parent. The still stays as the video's poster unless the
+ * video under the same parent. A framework re-rendering a whole section also
+ * removes images and adds videos: a section that already held a video, or an
+ * image that comes back with the new nodes, is not a swap. The still stays as the video's poster unless the
  * video names its own. A pass then reports the swaps its document
  * already holds and those the live page made after the document was taken. Only
  * a route where a swap was seen pays anything: route-capture.ts takes the
@@ -14,8 +16,16 @@
  *
  * The late reading is taken before interaction probing, so a click-to-play
  * still that a probe clicked never counts.
+ *
+ * A script can also replace a still with another site's player frame when it
+ * scrolls into view. Whether capture's own scrolling sets that off is timing,
+ * and what the frame paints is not the source's. `restoreFramedStills` puts the
+ * still a visitor arrives at back before the document is taken, when it links to
+ * the video, so nothing is lost without the script. A player mounted without
+ * scrolling stays. A reference restores the stills the captured document holds.
  */
-import type { Page } from 'playwright';
+import type { Frame, Page } from 'playwright';
+import { orElse } from '../failure-class.js';
 import { NODE_ID_ATTRIBUTE } from './box-tree.js';
 import { settleDocument } from './page-helpers.js';
 
@@ -59,23 +69,22 @@ export function observePlayerSwaps(): void {
 	if ( key in window ) return;
 	const swaps: ObservedSwap[] = [];
 	Object.defineProperty( window, key, { value: swaps } );
-	const within = ( nodes: Iterable<Node>, tag: 'img' | 'video' ): Element | undefined => {
-		for ( const node of nodes ) {
-			if ( ! ( node instanceof Element ) ) continue;
-			const found = node.matches( tag ) ? node : node.querySelector( tag );
-			if ( found ) return found;
-		}
-		return undefined;
-	};
+	const within = ( nodes: Iterable<Node>, tag: 'img' | 'video' ): Element[] => [ ...nodes ].flatMap( node =>
+		! ( node instanceof Element ) ? [] : node.matches( tag ) ? [ node ] : [ ...node.querySelectorAll( tag ) ] );
 	const videos = document.getElementsByTagName( 'video' );
 	new MutationObserver( records => {
 		if ( ! videos.length ) return;
 		for ( const target of new Set( records.map( record => record.target ) ) ) {
 			const own = records.filter( record => record.target === target );
-			const video = within( own.flatMap( record => [ ...record.addedNodes ] ), 'video' );
-			const still = video && within( own.flatMap( record => [ ...record.removedNodes ] ), 'img' );
+			const added = own.flatMap( record => [ ...record.addedNodes ] );
+			const [ video ] = within( added, 'video' );
+			if ( ! video ) continue;
+			const removed = own.flatMap( record => [ ...record.removedNodes ] );
+			if ( within( removed, 'video' ).length ) continue;
+			const kept = new Set( within( added, 'img' ).map( image => image.getAttribute( 'src' ) ) );
 			// A node moved within the page appears on both sides; it was not swapped.
-			if ( ! still || still.isConnected ) continue;
+			const still = within( removed, 'img' ).find( image => ! image.isConnected && ! kept.has( image.getAttribute( 'src' ) ) );
+			if ( ! still ) continue;
 			const swap = { still: still as HTMLImageElement, video: video as HTMLVideoElement };
 			swaps.push( swap );
 			// Set here, not before serialization: a swap can land in between.
@@ -110,4 +119,69 @@ export async function waitForPlayers( page: Page, expected: ExpectedPlayers ): P
 	await reached( true, PLAYER_FRAME_TIMEOUT_MS );
 	await settleDocument( page, 'stable', { quietMs: 500, timeoutMs: 5_000 } );
 	return true;
+}
+
+const FRAMED_STILLS_KEY = 'data-liberation.framed-stills';
+
+/** The nodes a script removed with a still, and what now stands in their place. */
+interface FramedStill { parent: Node; removed: Node[]; replacement: Set<Node>; scrolled: boolean }
+
+/** In-page init script: records stills removed in the DOM update that put something in their place. */
+export function observeFramedStills(): void {
+	const key = Symbol.for( 'data-liberation.framed-stills' );
+	if ( key in window ) return;
+	const swaps = new Set<FramedStill>();
+	let scrolled = false;
+	addEventListener( 'scroll', () => { scrolled ||= scrollY > 0; }, { capture: true, passive: true } );
+	Object.defineProperty( window, key, { value: swaps } );
+	const holdsImage = ( node: Node ) => node instanceof Element && ( node.matches( 'img' ) || node.querySelector( 'img' ) !== null );
+	new MutationObserver( records => {
+		for ( const parent of new Set( records.map( record => record.target ) ) ) {
+			const own = records.filter( record => record.target === parent );
+			const added = own.flatMap( record => [ ...record.addedNodes ] ).filter( node => node.parentNode === parent );
+			const removed = own.flatMap( record => [ ...record.removedNodes ] ).filter( node => ! node.isConnected );
+			if ( ! added.length || ! removed.length ) continue;
+			// A player API replaces its placeholder with the frame in a later update.
+			for ( const swap of swaps ) if ( removed.some( node => swap.replacement.has( node ) ) ) for ( const node of added ) swap.replacement.add( node );
+			if ( removed.some( holdsImage ) && ! added.some( holdsImage ) ) swaps.add( { parent, removed, replacement: new Set( added ), scrolled } );
+		}
+	} ).observe( document, { subtree: true, childList: true } );
+}
+
+/** Addresses of the images in the document. */
+export async function readStills( page: Page | Frame ): Promise<string[]> {
+	return page.evaluate( () => [ ...new Set( [ ...document.images ].map( image => image.src ).filter( src => /^https?:/i.test( src ) ) ) ] ).catch( orElse( [] ) );
+}
+
+/**
+ * Put back stills a script replaced with another site's frame: those among
+ * `stills`, or without it, linked ones replaced after the page scrolled.
+ * Returns how many.
+ */
+export async function restoreFramedStills( page: Page, stills?: readonly string[] ): Promise<number> {
+	return page.evaluate( ( { key, stills } ) => {
+		const swaps = ( window as unknown as Record<symbol, Set<FramedStill> | undefined> )[ Symbol.for( key ) ] ?? new Set();
+		const elsewhere = ( link: Element ) => {
+			const url = URL.parse( ( link as HTMLAnchorElement ).href );
+			return url !== null && /^https?:$/.test( url.protocol ) && url.href.split( '#' )[ 0 ] !== location.href.split( '#' )[ 0 ];
+		};
+		const foreign = ( frame: HTMLIFrameElement ) => {
+			const url = URL.parse( frame.src );
+			return url !== null && /^https?:$/.test( url.protocol ) && url.origin !== location.origin;
+		};
+		let restored = 0;
+		for ( const swap of swaps ) {
+			const standing = [ ...swap.replacement ].filter( ( node ): node is ChildNode => node.parentNode === swap.parent );
+			const elements = ( nodes: Node[], tag: string ) => nodes.flatMap( node => node instanceof Element ? [ ...node.matches( tag ) ? [ node ] : [], ...node.querySelectorAll( tag ) ] : [] );
+			const images = elements( swap.removed, 'img' ) as HTMLImageElement[];
+			const wanted = stills ? images.every( image => stills.includes( image.src ) )
+				: swap.scrolled && images.every( image => { const link = image.closest( 'a[href]' ) ?? ( swap.parent as Element ).closest?.( 'a[href]' ); return link ? elsewhere( link ) : false; } );
+			if ( ! wanted || ! ( elements( standing, 'iframe' ) as HTMLIFrameElement[] ).some( foreign ) ) continue;
+			standing[ 0 ]!.before( ...swap.removed );
+			for ( const node of standing ) node.remove();
+			swaps.delete( swap );
+			restored++;
+		}
+		return restored;
+	}, { key: FRAMED_STILLS_KEY, stills } );
 }

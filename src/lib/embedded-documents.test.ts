@@ -1,8 +1,13 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { describe, expect, beforeAll, afterEach } from 'vitest';
+import { describe, expect, beforeAll, afterEach, it as test, vi } from 'vitest';
+import { sanitizeFrozenHtml } from './screenshot/freeze.js';
+import { load } from 'cheerio';
+import { wixAdapter } from '../adapters/wix/index.js';
+import { acquireEmbeddedDocumentAssets } from './embedded-document-assets.js';
+import { exportWebsiteCapture } from './capture-export.js';
 import { it, type BrowserFixtures } from '../../test/browser.js';
 import { observeRuntimeRegions } from './runtime-regions.js';
 import { projectRuntimePresentation, stageRuntimeRegions } from './embedded-documents.js';
@@ -24,6 +29,92 @@ beforeAll(async () => {
 afterEach(() => {
 	for (const path of dirs.splice(0)) rmSync(path, { recursive: true, force: true });
 });
+
+it( 'exports authored iframe bytes once across routes and profiles, with diagnosed remote fallbacks', async ( { newPage } ) => {
+	const outputDir = mkdtempSync( join( tempRoot, 'authored-frames-' ) );
+	dirs.push( outputDir );
+	const origin = 'https://studio.example/';
+	const provider = 'https://synthetic.filesusr.com/html/';
+	const video = 'https://video.example/embed/demo';
+	const body = Buffer.from( '<!doctype html>\r\n<!--#include virtual="/not-a-page-part.html" --><p>Initial</p><script>document.querySelector("p").textContent = "Running";</script>\r\n' );
+	const frame = ( src: string, title: string ) => `<iframe src="${ src }" title="${ title }" height="190" width="85%" class="viewer" allow="fullscreen" loading="lazy" sandbox="allow-same-origin" data-blocks-engine-capture-visual-iframe-src="${ src }" data-blocks-engine-capture-visual-iframe-width="500" data-blocks-engine-capture-visual-iframe-height="190"></iframe>`;
+	const page = ( heading: string, contents: string ) => `<!doctype html><html><head><meta name="viewport" content="width=device-width"></head><body><main><h1>${ heading }</h1>${ contents }</main></body></html>`;
+	mkdirSync( join( outputDir, 'screenshots' ) );
+	writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries: {
+		[ origin ]: { slug: 'home', html: 'desktop.html', mobileHtml: 'mobile.html', profiles: { tablet: { html: 'tablet.html' } } },
+		[ `${ origin }other/` ]: { slug: 'other', html: 'other.html' },
+	} } ) );
+	writeFileSync( join( outputDir, 'desktop.html' ), page( 'Studio', frame( `${ provider }first`, 'Desktop' ) + frame( `${ provider }missing`, 'Missing' ) + frame( video, 'Video' ) ) );
+	const recognize = wixAdapter.liberation!.isEmbeddedDocument!;
+	const mobile = page( 'Studio', frame( `${ provider }first`, 'Mobile' ) + frame( `${ provider }relative`, 'Relative HTML' ) );
+	writeFileSync( join( outputDir, 'mobile.html' ), sanitizeFrozenHtml( mobile, src => recognize( new URL( src ), new URL( origin ) ) ) );
+	writeFileSync( join( outputDir, 'tablet.html' ), page( 'Studio', frame( `${ provider }alias`, 'Tablet' ) + frame( `${ provider }script-relative`, 'Relative script' ) ) );
+	writeFileSync( join( outputDir, 'other.html' ), page( 'Other page', frame( `${ provider }alias`, 'Other' ) ) );
+	const requested: string[] = [];
+	const request = vi.spyOn( globalThis, 'fetch' ).mockImplementation( async input => {
+		const src = String( input );
+		requested.push( src );
+		const html = src.endsWith( '/relative' ) ? '<link rel="stylesheet" href="./widget.css">' : src.endsWith( '/script-relative' ) ? '<script>fetch("/widget.json")</script>' : new Uint8Array( body );
+		return new Response( html, { status: src.endsWith( '/missing' ) ? 404 : 200, headers: { 'Content-Type': 'text/html' } } );
+	} );
+	const assets = await acquireEmbeddedDocumentAssets( outputDir, recognize ).finally( () => request.mockRestore() );
+	expect( requested.sort() ).toEqual( [ 'alias', 'first', 'missing', 'relative', 'script-relative' ].map( leaf => `${ provider }${ leaf }` ) );
+	const receiptPath = exportWebsiteCapture( { outputDir, sourceUrl: origin, platform: 'wix', embeddedDocumentAssets: assets, failures: [], summary: {}, resolveDocumentSelection: () => ( {
+		kind: 'device', id: 'example', documents: [ 'desktop', 'mobile', 'tablet' ], defaultDocument: 'desktop', evidence: 'Synthetic profiles', rules: [],
+	} ) } );
+	const receipt = JSON.parse( readFileSync( receiptPath, 'utf8' ) );
+	const hash = createHash( 'sha256' ).update( body ).digest( 'hex' );
+	const path = `/embedded-documents/${ hash }.html`;
+	expect( readdirSync( join( outputDir, 'website/embedded-documents' ) ) ).toEqual( [ `${ hash }.html` ] );
+	expect( readFileSync( join( outputDir, `website${ path }` ) ) ).toEqual( body );
+	expect( receipt.routes.map( ( route: { url: string } ) => route.url ) ).toEqual( [ origin, `${ origin }other/` ] );
+	const $ = load( readFileSync( join( outputDir, 'website/index.html' ), 'utf8' ) + readFileSync( join( outputDir, 'website/other/index.html' ), 'utf8' ) );
+	for ( const title of [ 'Desktop', 'Mobile', 'Tablet', 'Other' ] ) {
+		const copy = $( `iframe[title="${ title }"]` );
+		expect( copy.attr() ).toMatchObject( { src: path, sandbox: 'allow-scripts allow-forms allow-popups allow-downloads', width: '85%', height: '190', class: 'viewer', allow: 'fullscreen', loading: 'lazy', 'data-blocks-engine-capture-embedded-document': '' } );
+	}
+	for ( const [ title, src ] of [ [ 'Video', video ], [ 'Missing', `${ provider }missing` ], [ 'Relative HTML', `${ provider }relative` ], [ 'Relative script', `${ provider }script-relative` ] ] ) {
+		const fallback = $( `iframe[title="${ title }"]` );
+		expect( fallback.attr( 'src' ) ).toBe( src );
+		expect( fallback.attr( 'data-blocks-engine-capture-embedded-document' ) ).toBeUndefined();
+	}
+	expect( receipt.discoveryDiagnostics.filter( ( row: { code: string } ) => row.code === 'embedded_document_unavailable' ).map( ( row: { reason: string } ) => row.reason ) ).toEqual( expect.arrayContaining( [ expect.stringContaining( 'HTTP 404' ), expect.stringContaining( '/relative: Document depends' ), expect.stringContaining( '/script-relative: Document depends' ) ] ) );
+	const preview = await serveCapture( outputDir );
+	try {
+		const response = await fetch( `${ preview.url }${ path }` );
+		expect( response.headers.get( 'content-security-policy' ) ).toBe( 'sandbox allow-scripts allow-forms allow-popups allow-downloads' );
+		expect( Buffer.from( await response.arrayBuffer() ) ).toEqual( body );
+		const browserPage = await newPage();
+		await browserPage.route( url => url.origin !== preview.url, route => route.abort() );
+		await browserPage.goto( preview.url );
+		const framed = browserPage.frameLocator( 'iframe[title="Desktop"]' ).locator( 'p' );
+		await framed.filter( { hasText: 'Running' } ).waitFor();
+		expect( await framed.evaluate( () => self.origin ) ).toBe( 'null' );
+	} finally {
+		await preview.close();
+	}
+} );
+
+test( 'leaves an over-budget authored iframe at its source address', async () => {
+	const outputDir = mkdtempSync( join( tempRoot, 'framed-budget-' ) );
+	dirs.push( outputDir );
+	const url = 'https://studio.example/';
+	const src = 'https://synthetic.filesusr.com/html/viewer';
+	mkdirSync( join( outputDir, 'screenshots' ) );
+	writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries: { [ url ]: { html: 'page.html' } } } ) );
+	writeFileSync( join( outputDir, 'page.html' ), `<main><h1>Studio</h1><iframe src="${ src }"></iframe></main>` );
+	const body = '<script>/*' + ' '.repeat( 30_000 ) + '*/</script>';
+	const request = vi.spyOn( globalThis, 'fetch' ).mockImplementation( async () => new Response( body, { headers: { 'Content-Type': 'text/html' } } ) );
+	const assets = await acquireEmbeddedDocumentAssets( outputDir, wixAdapter.liberation!.isEmbeddedDocument! ).finally( () => request.mockRestore() );
+	const receiptPath = exportWebsiteCapture( { outputDir, sourceUrl: url, platform: 'wix', embeddedDocumentAssets: assets, failures: [], summary: {}, limits: { maxTotalBytes: 20_000 } } );
+	const receipt = JSON.parse( readFileSync( receiptPath, 'utf8' ) );
+	const $ = load( readFileSync( join( outputDir, 'website/index.html' ), 'utf8' ) );
+	expect( $( 'iframe' ).attr( 'src' ) ).toBe( src );
+	expect( $( 'iframe' ).attr( 'data-blocks-engine-capture-embedded-document' ) ).toBeUndefined();
+	expect( readdirSync( join( outputDir, 'website' ) ) ).not.toContain( 'embedded-documents' );
+	expect( receipt.exportBudget.withinBudget ).toBe( true );
+	expect( receipt.discoveryDiagnostics ).toContainEqual( expect.objectContaining( { code: 'embedded_document_unavailable', reason: expect.stringContaining( 'export budget' ) } ) );
+} );
 
 async function fixture({ newPage }: Pick<BrowserFixtures, 'newPage'>, border = '0', width = 768, partial = false, projection?: 'subtree', failedOnly = false) {
 	const outputDir = mkdtempSync(join(tempRoot, 'liberation-embedded-'));

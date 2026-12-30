@@ -27,12 +27,142 @@ const documentWithEntrance = ( evidence: unknown ) => {
 describe( 'device component reconciliation', () => {
 	const document = ( content: string ) => `<!doctype html><html><head><link rel="stylesheet" href="/layout.css"></head><body><main id="content"><p id="intro">Shared content</p>${ content }</main></body></html>`;
 
+	it.each( [ 'desktop', 'tablet' ] )( 'keeps one label before the field when only %s has a hint', hintDevice => {
+		const form = ( device: string ) => document( `<form><div><label for="${ device }-email">Email</label><input id="${ device }-email">${ device === hintDevice ? '<small>Required</small>' : '' }</div></form>` );
+		const result = reconcileDeviceDocuments( { desktop: form( 'desktop' ), tablet: form( 'tablet' ) }, selection, () => '.field{padding:1em}' );
+		const $ = cheerio.load( result.body );
+		$( '[data-blocks-engine-capture-device-hide="tablet"]' ).remove();
+		expect( $( 'form label, form input' ).toArray().map( node => [ node.tagName, node.attribs.for ?? node.attribs.id ] ) )
+			.toEqual( [ [ 'label', 'tablet-email' ], [ 'input', 'tablet-email' ] ] );
+	} );
+
+	it( 'ships one component when only one device links the phone number in its text', () => {
+		const contact = ( first: string, second: string ) => document( `<div id="details"><p>Registration 123456789</p><p>Phone: ${ first }, weekdays</p><p>Phone: ${ second }, weekdays</p></div>` );
+		const link = '<a href="tel:0123456789">0123456789</a>';
+		for ( const [ desktop, tablet ] of [ [ contact( '0123456789', '0123456789' ), contact( '0123456789', link ) ], [ contact( '0123456789', link ), contact( '0123456789', '0123456789' ) ] ] ) {
+			const $ = cheerio.load( reconcileDeviceDocuments( { desktop, tablet }, selection, () => '' ).body );
+			expect( $( '[data-blocks-engine-capture-device-only],[data-blocks-engine-capture-device-hide]' ).length ).toBe( 0 );
+			expect( $( '#details p' ).toArray().map( node => $( node ).html() ) ).toEqual( [ 'Registration 123456789', 'Phone: 0123456789, weekdays', `Phone: ${ link }, weekdays` ] );
+		}
+	} );
+
+	it( 'keeps the grid spacer each device\'s own rules hold open', () => {
+		const grid = ( rows: number, height: number, key = `spacer-${ rows }` ) => `<!doctype html><html><head><style>[data-box="spacer-${ rows }"]{height:${ height }px;grid-area:1/1/${ rows }/2}</style></head><body><main id="content"><div><p id="intro">Shared content</p><div data-box="${ key }"></div></div></main></body></html>`;
+		const rendered = ( tablet: string, device: string ) => {
+			const result = reconcileDeviceDocuments( { desktop: grid( 3, 175 ), tablet }, selection, () => '' );
+			expect( [ ...result.reconciled ] ).toEqual( [ 'tablet' ] );
+			const $ = cheerio.load( result.body );
+			$( `[data-blocks-engine-capture-device-hide~="${ device }"],[data-blocks-engine-capture-device-only]:not([data-blocks-engine-capture-device-only="${ device }"])` ).remove();
+			return $( '#content > div' ).children().toArray().map( node => node.attribs.id ?? node.attribs[ 'data-box' ] );
+		};
+		expect( rendered( grid( 11, 1328 ), 'desktop' ) ).toEqual( [ 'intro', 'spacer-3' ] );
+		expect( rendered( grid( 11, 1328 ), 'tablet' ) ).toEqual( [ 'intro', 'spacer-11' ] );
+		// One spacer both devices share stays one element.
+		expect( reconcileDeviceDocuments( { desktop: grid( 3, 175 ), tablet: grid( 3, 175 ) }, selection, () => '' ).body.match( /data-box/g ) ).toHaveLength( 1 );
+	} );
+
+	it( 'preserves tablet field order and hints when only desktop wraps the first row', () => {
+		const row = ( id: string, caption: string, hint = '' ) =>
+			`<div><label for="${ id }">${ caption }</label><input id="${ id }">${ hint }</div>`;
+		const desktop = document( `<form><section>${ row( 'input3', 'Email' ) }</section>${ row( 'input4', 'City' ) }<button>Send</button></form>` );
+		const tablet = document( `<form>${ row( 'input6', 'Email' ) }${ row( 'input7', 'City', '<small>Help</small>' ) }<button>Send</button></form>` );
+		const result = reconcileDeviceDocuments( { desktop, tablet }, selection, () => '.field{padding:1em}' );
+		const $ = cheerio.load( result.reconciled.has( 'tablet' ) ? result.body : tablet );
+		$( '[data-blocks-engine-capture-device-hide~="tablet"],[data-blocks-engine-capture-device-only="desktop"]' ).remove();
+		expect( $( 'label,input,small' ).toArray().map( node => node.attribs.id ?? $( node ).text() ) )
+			.toEqual( [ 'Email', 'input6', 'City', 'input7', 'Help' ] );
+	} );
+
+	const city = ( id: string ) => `<div><input id="${ id }"><label for="${ id }">City</label></div>`;
+	const email = '<div><input id="email"><label for="email">Email <span>*</span></label></div>';
+	const country = ( id: string ) => `<div><select id="${ id }"></select><label for="${ id }">Country</label></div>`;
+	it.each( [
+		{ kind: 'adds a field', desktop: city( 'input3' ), tablet: '<div><input id="input4"><label for="input4">Name</label></div>' + city( 'input5' ), expected: [ 'Name', 'City' ] },
+		{ kind: 'adds a select without an id', desktop: city( 'input3' ), tablet: '<div><label>Country<select name="Country"></select></label></div>' + city( 'input4' ), expected: [ 'Country', 'City' ] },
+		{ kind: 'keeps a required marker', desktop: city( 'input3' ) + email, tablet: city( 'input5' ) + email, expected: [ 'City', 'Email *' ] },
+		{ kind: 'formats a label', desktop: city( 'input3' ), tablet: city( 'input4' ).replace( 'City', '<b>City</b>' ), expected: [ 'City' ] },
+		{ kind: 'reorders a select', desktop: city( 'input3' ) + country( 'input4' ), tablet: country( 'input5' ) + city( 'input6' ), expected: [ 'Country', 'City' ] },
+	] )( 'keeps labels in order when a tablet $kind', ( { desktop, tablet, expected } ) => {
+		const result = reconcileDeviceDocuments( {
+			desktop: document( `<form>${ desktop }</form>` ),
+			tablet: document( `<form>${ tablet }</form>` ),
+		}, selection, () => '.field{padding:1em}' );
+		const $ = cheerio.load( result.body );
+		$( '[data-blocks-engine-capture-device-hide="tablet"]' ).remove();
+		expect( $( 'form input,form select' ).map( ( _, node ) =>
+			node.attribs.id ? $( `label[for="${ node.attribs.id }"]` ).text() : $( node ).closest( 'label' ).text()
+		).get() ).toEqual( expected );
+	} );
+
+	it.each( [
+		{ kind: 'inputs', names: [ 'Name', 'Email', 'Phone', 'Company' ], tags: [ 'input', 'input', 'input', 'input' ] },
+		{ kind: 'selects', names: [ 'Title', 'Email', 'Country' ], tags: [ 'select', 'input', 'select' ] },
+		{ kind: 'separate labels', names: [ 'Name', 'Email', 'Phone' ], tags: [ 'input', 'input', 'input' ] },
+		{ kind: 'a textarea', names: [ 'Topic', 'Name', 'Email', 'Message' ], tags: [ 'select', 'input', 'input', 'textarea' ] },
+	] )( 'keeps all fields when overlapping generated ids affect $kind', ( { kind, names, tags } ) => {
+		const form = ( start: number ) => document( `<form>${ names.map( ( name, index ) => {
+			const id = `input${ start + index }`;
+			const separate = kind === 'separate labels' && index !== 1;
+			const field = `<${ tags[ index ] } id="${ id }"${ separate ? '' : ` name="${ name }"` }>${ tags[ index ] === 'input' ? '' : `</${ tags[ index ] }>` }`;
+			return `<div>${ separate ? `<span>${ field }</span>` : field }<label for="${ id }">${ name }</label></div>`;
+		} ).join( '' ) }</form>` );
+		const result = reconcileDeviceDocuments( { desktop: form( 3 ), tablet: form( 2 + names.length ) }, selection, () => '.field{padding:1em}' );
+		expect( result.reconciled.has( 'tablet' ) ).toBe( true );
+		const $ = cheerio.load( result.body );
+		$( '[data-blocks-engine-capture-device-hide="tablet"]' ).remove();
+		expect( $( 'form input,form textarea,form select' ).map( ( _, node ) =>
+			node.attribs.name ?? $( `label[for="${ node.attribs.id }"]` ).text()
+		).get() ).toEqual( names );
+	} );
+
+	it.each( [
+		{ name: 'distinct label ids', count: 1, labelled: true },
+		{ name: 'repeated fields', count: 2, labelled: false },
+	] )( 'keeps each label attached to its original input for $name', ( { count, labelled } ) => {
+		const form = ( prefix: string ) => document( `<form>${ Array.from( { length: count }, ( _, i ) =>
+			`<div><input id="${ prefix }${ i }"><label ${ labelled ? `id="${ prefix }-label"` : '' } for="${ prefix }${ i }">Name</label></div>`
+		).join( '' ) }</form>` );
+		const result = reconcileDeviceDocuments( { desktop: form( 'wide' ), tablet: form( 'small' ) }, selection, () => '.field{padding:1em}' );
+		const $ = cheerio.load( result.body );
+		const fields = labelled ? [ 'small0', 'wide0' ] : [ 'small0', 'small1', 'wide0', 'wide1' ];
+		expect( $( 'input' ).map( ( _, node ) => node.attribs.id ).get().sort() ).toEqual( fields );
+		expect( $( 'label' ).map( ( _, node ) => node.attribs.for ).get().sort() ).toEqual( fields );
+		if ( labelled ) expect( $( 'label' ).map( ( _, node ) => node.attribs.id ).get().sort() ).toEqual( [ 'small-label', 'wide-label' ] );
+	} );
+
+	it.each( [
+		{ name: 'class styling', css: '.narrow{padding:1em}', merged: true },
+		{ name: 'a color condition', css: '@supports (color:#fff){.narrow{padding:1em}}', merged: true },
+		{ name: 'a label selector', css: 'label[for="input6"]{color:red}', merged: false },
+	] )( 'preserves the labelled field across devices with $name', ( { css, merged } ) => {
+		const form = ( id: string, style: string ) => document( `<form><input type="hidden" id="token"><div class="${ style }"><input class="${ style }" id="${ id }"><label class="label-${ style }" for="${ id }">Name</label></div></form>` );
+		const result = reconcileDeviceDocuments( {
+			desktop: form( 'input3', 'wide' ), tablet: form( 'input6', 'narrow' ),
+		}, selection, href => href === '/layout.css' ? css : undefined );
+		expect( result.reconciled.has( 'tablet' ) ).toBe( true );
+		const $ = cheerio.load( result.body );
+		const expected = merged ? [ 'input3' ] : [ 'input3', 'input6' ];
+		expect( $( 'form input:not([type=hidden])' ).map( ( _, node ) => node.attribs.id ).get().sort() ).toEqual( expected );
+		expect( $( 'label' ).map( ( _, node ) => node.attribs.for ).get().sort() ).toEqual( expected );
+		if ( ! merged ) return;
+		expect( $( 'label[for="input3"]' ).text() ).toBe( 'Name' );
+		expect( $( '#input3' ).attr( 'data-blocks-engine-capture-device-class' ) ).toBe( JSON.stringify( { desktop: 'wide', tablet: 'narrow' } ) );
+		expect( $( 'label' ).attr( 'data-blocks-engine-capture-device-class' ) ).toBe( JSON.stringify( { desktop: 'label-wide', tablet: 'label-narrow' } ) );
+	} );
+
 	it.each( [
 		[ 'text-align:right', 'text-align: right', false ],
 		[ 'text-align: right', 'text-align: left', true ],
 		// An empty style attribute declares nothing, exactly like an absent one.
 		[ undefined, '', false ],
 		[ undefined, 'text-align: left', true ],
+		// Independent declarations in another order are the same style.
+		[ 'position:relative; width:83px; height:30px', 'width: 83px; height: 30px; position: relative', false ],
+		[ 'position:relative; width:83px; height:30px', 'width: 84px; height: 30px; position: relative', true ],
+		// A later shorthand overwrites its longhand, whatever that is called.
+		[ 'margin:0; margin-top:4px', 'margin-top:4px; margin:0', true ],
+		[ 'inset:0; top:4px', 'top:4px; inset:0', true ],
+		[ 'all:unset; color:red', 'color:red; all:unset', true ],
 	] )( 'records device inline style only when declarations differ (%s / %s)', ( desktopStyle, tabletStyle, recorded ) => {
 		const list = ( style: string | undefined ) => `<ul id="menu"${ style === undefined ? '' : ` style="${ style }"` }><li id="item">Item</li></ul>`;
 		const result = reconcileDeviceDocuments( { desktop: document( list( desktopStyle ) ), tablet: document( list( tabletStyle ) ) }, selection );
@@ -99,6 +229,60 @@ describe( 'device component reconciliation', () => {
 	} );
 
 	it.each( [
+		{
+			kind: 'into a card only it has, in another section',
+			desktop: '<section id="welcome"><h2 id="greeting">Fresh bread</h2><div class="cell"><a id="order" href="/order/">Order</a></div></section><section id="breads"><p id="list">Our breads</p></section>',
+			tablet: '<section id="breads"><p id="list">Our breads</p><div id="card" aria-describedby="order"><p id="offer">Today only</p><a id="order" href="/order/">Order</a></div></section>',
+		},
+		{
+			// Left in the box, the item's own wrapper would hold open the space the item had.
+			kind: 'out of a box along with the wrapper around it',
+			desktop: '<div id="column"><div><p id="title">Our shop</p></div><div id="box" class="box"><p id="city">Old town</p><div><i id="mark">*</i></div></div></div>',
+			tablet: '<div id="column"><div><p id="title">Our shop</p></div><div id="box" class="box"><p id="city">Old town</p></div><div><i id="mark">*</i></div></div>',
+		},
+	] )( 'renders each device\'s own layout when one moves a shared item $kind', ( { desktop, tablet } ) => {
+		const documents = { desktop: document( desktop ), tablet: document( tablet ) };
+		const result = reconcileDeviceDocuments( documents, selection, () => 'p{margin:0}' );
+		expect( [ ...result.reconciled ] ).toEqual( [ 'tablet' ] );
+		expect( cheerio.load( result.body )( '#content, #intro' ) ).toHaveLength( 2 );
+		const layout = ( html: string ) => {
+			const $ = cheerio.load( html.replaceAll( '--data-blocks-engine-capture-tablet', '' ) );
+			$( '*' ).removeAttr( 'data-blocks-engine-capture-device-hide' ).removeAttr( 'data-blocks-engine-capture-device-only' );
+			$( '[class=""]' ).removeAttr( 'class' );
+			return $( 'body' ).html();
+		};
+		for ( const device of [ 'desktop', 'tablet' ] as const ) {
+			const $ = cheerio.load( result.body );
+			$( `[data-blocks-engine-capture-device-hide~="${ device }"],[data-blocks-engine-capture-device-only]:not([data-blocks-engine-capture-device-only="${ device }"])` ).remove();
+			expect( layout( $.html() ) ).toBe( layout( documents[ device ] ) );
+			const described = $( '[aria-describedby]' ).attr( 'aria-describedby' );
+			if ( described ) expect( $( `[id="${ described }"]` ) ).toHaveLength( 1 );
+		}
+		const ids = cheerio.load( result.body )( '[id]' ).toArray().map( node => node.attribs.id );
+		expect( new Set( ids ).size ).toBe( ids.length );
+	} );
+
+	it.each( [
+		[ 'hides the desktop list the phone puts in a panel', '<ul class="benefits"><li>Benefit</li></ul>', '<div class="fold"><button>Details</button><div id="panel-tablet"><ul class="benefits"><li>Benefit</li></ul></div></div>', [ 'Details', 'Benefit' ] ],
+		[ 'keeps desktop content the panel does not carry', '<ul><li>Benefit</li><li>Terms</li></ul>', '<div class="fold"><div id="panel-tablet">Benefit</div></div>', [ 'Benefit', 'Benefit', 'Terms' ] ],
+		[ 'keeps an element the phone renders beside its panel', '<p>Benefit</p>', '<p>Benefit</p><div class="fold"><div id="panel-tablet">Benefit</div></div>', [ 'Benefit', 'Benefit' ] ],
+	] )( 'beside a device-only island, %s', ( _case, desktop, tablet, expected ) => {
+		// The card's classes differ per device, so its children are never paired.
+		const card = ( device: string, content: string ) => document( `<div class="card ${ device }"><h2>Plan</h2>${ content }</div>` );
+		const documents = { desktop: card( 'wide', desktop ), tablet: card( 'narrow', tablet ), phone: card( 'wide', desktop ) };
+		const result = reconcileDeviceDocuments( documents, { ...selection, documents: [ 'desktop', 'tablet', 'phone' ] } );
+		const shown = ( device: string ) => {
+			const $ = cheerio.load( result.body );
+			$( `[data-blocks-engine-capture-device-hide~="${ device }"]` ).remove();
+			$( '[data-blocks-engine-capture-device-only]' ).not( `[data-blocks-engine-capture-device-only="${ device }"]` ).remove();
+			return $( '.card' ).find( 'li,button,p,[id^="panel"]' ).contents().toArray().flatMap( node => node.type === 'text' ? [ node.data ] : [] ).sort();
+		};
+		expect( [ ...result.reconciled ] ).toEqual( [ 'tablet', 'phone' ] );
+		expect( shown( 'tablet' ) ).toEqual( [ ...expected ].sort() );
+		for ( const device of [ 'desktop', 'phone' ] ) expect( shown( device ) ).toEqual( cheerio.load( desktop )( 'li,p' ).toArray().map( node => cheerio.load( node ).text() ).sort() );
+	} );
+
+	it.each( [
 		[ 'leaves', '<div id="a"><p id="b">B</p></div><div id="c"></div><div id="d"></div>', '<div id="c"><div id="a"></div></div><div id="d"><p id="b">B</p></div>' ],
 		[ 'enters', '<div id="a"></div><div id="c"></div><p id="b">B</p>', '<div id="c"><div id="a"><p id="b">B</p></div></div>' ],
 		[ 'swaps with', '<div id="a"><p>A</p><div id="b"><p>B</p></div></div>', '<div id="b"><p>B</p><div id="a"><p>A</p></div></div>' ],
@@ -118,6 +302,35 @@ describe( 'device component reconciliation', () => {
 		expect( $.html() ).not.toContain( 'class="tablet"' );
 	} );
 
+	it( 'splits a header one device lays out differently at the header, alike on every route', () => {
+		// `data-part` names components only where the rest of the page keeps it unique.
+		const page = ( menu: string, content: string ) => `<body><header id="top"><div class="bar" data-part="bar">${ menu }</div></header><main id="content">${ content }</main></body>`;
+		const headers = [ '<p data-part="hours">Hours</p>', '<p data-part="row">Bread</p><p data-part="row">Cakes</p>' ].map( content => {
+			const result = reconcileDeviceDocuments( {
+				desktop: page( '<div class="row"><a id="menu">Menu</a></div>', content ),
+				tablet: page( '<div class="fold"><a id="menu">Menu</a><div id="drawer">Drawer</div></div>', content ),
+			}, selection, () => 'p{margin:0}' );
+			expect( result.evidence.devices.tablet.outcome ).toBe( 'collapsed-identity-subset' );
+			return cheerio.load( result.body )( 'header' ).toArray().map( node => cheerio.load( node )( 'body' ).html() );
+		} );
+		expect( headers[ 0 ] ).toHaveLength( 2 );
+		expect( headers[ 0 ] ).toEqual( headers[ 1 ] );
+	} );
+
+	it( 'ships a form once when a component release between captures renames its wrapper classes', () => {
+		const field = ( release: string, name: string ) => `<div class="field ${ release }Field"><div class="${ release }Box"><input id="${ name }" name="${ name }"></div></div>`;
+		const form = ( release: string, rows: string[][] ) => document( `<section id="contact"><form id="order"><div>${
+			rows.map( names => `<div class="row">${ names.map( name => field( release, name ) ).join( '' ) }</div>` ).join( '' ) }</div><button>Send</button></form></section>` );
+		const rows = [ [ 'first', 'last' ], [ 'email' ] ];
+		const result = reconcileDeviceDocuments( { desktop: form( 'a1', rows ), tablet: form( 'b2', rows ), phone: form( 'b2', [ [ 'first' ], [ 'last' ], [ 'email' ] ] ) },
+			{ ...selection, documents: [ 'desktop', 'tablet', 'phone' ] }, () => '.row{display:grid}' );
+		const $ = cheerio.load( result.body );
+		expect( $( 'form' ) ).toHaveLength( 1 );
+		expect( $( 'form input' ).toArray().map( node => node.attribs.id ) ).toEqual( [ 'first', 'last', 'email' ] );
+		// Each device still selects the classes its own stylesheet styles.
+		expect( JSON.parse( $( '#last' ).parent().attr( 'data-blocks-engine-capture-device-class' )! ) ).toEqual( { desktop: 'a1Box', tablet: 'b2Box', phone: 'b2Box' } );
+	} );
+
 	it( 'collapses a component one device wraps in a device-only identified layer', () => {
 		const card = '<section id="card"><p id="card-text">Card</p></section>';
 		const result = reconcileDeviceDocuments( { desktop: document( `<div id="transition">${ card }</div>` ), tablet: document( card ) }, selection );
@@ -125,6 +338,34 @@ describe( 'device component reconciliation', () => {
 		const $ = cheerio.load( result.body );
 		expect( $( '#transition > #card' ) ).toHaveLength( 1 );
 		expect( $( '[id^="card--"]' ) ).toHaveLength( 0 );
+	} );
+
+	it.each( [
+		[ 'one wrapper', '<div class="card"><h2 class="title">Plans</h2></div>', '<div class="card card--compact"><h2 class="title title--compact">Plans</h2></div>', [ 'card card--compact', 'title title--compact' ], undefined ],
+		// Which default element each of two stands in for is a guess.
+		[ 'two elements without a counterpart', '<div class="card">Plans</div><div class="notice">Terms</div>', '<div class="list">Plans</div><p class="note">Terms</p>', [], 2 ],
+	] as const )( 'pairs id-less elements that differ in class by position, or reports them: %s', ( _name, desktop, tablet, projected, unpairedElements ) => {
+		const result = reconcileDeviceDocuments( { desktop: document( desktop ), tablet: document( tablet ) }, selection, () => '.card--compact{padding:1em}' );
+		const classes = cheerio.load( result.body )( '[data-blocks-engine-capture-device-class]' ).toArray().map( node => JSON.parse( node.attribs[ 'data-blocks-engine-capture-device-class' ]! ).tablet );
+		expect( classes ).toEqual( projected );
+		expect( result.evidence.devices.tablet.unpairedElements ).toBe( unpairedElements );
+	} );
+
+	it.each( [
+		[ 'a gallery laid out by another component', '<div><div class="slider"><img src="a.jpg"></div></div><p>After</p>', '<div class="column"><button>Play</button><img src="a.jpg"></div><p>After</p>' ],
+		// Position would put the notice's classes on the card.
+		[ 'classes that trade places', '<div class="card">Plans</div><div class="notice">Terms</div>', '<div class="notice">Terms</div><div class="card" style="padding:1em">Plans</div>' ],
+	] )( 'keeps the element each device renders in place of the other: %s', ( _name, desktop, tablet ) => {
+		const page = ( content: string ) => document( `<section id="work">${ content }</section>` );
+		const result = reconcileDeviceDocuments( { desktop: page( desktop ), tablet: page( tablet ) }, selection, () => '' );
+		expect( result.evidence.devices.tablet ).toMatchObject( { outcome: 'collapsed-identity-subset' } );
+		expect( result.evidence.devices.tablet.unpairedElements ).toBeUndefined();
+		for ( const [ device, source ] of [ [ 'desktop', desktop ], [ 'tablet', tablet ] ] ) {
+			const $ = cheerio.load( result.body );
+			$( `[data-blocks-engine-capture-device-hide~="${ device }"],[data-blocks-engine-capture-device-only]:not([data-blocks-engine-capture-device-only="${ device }"])` ).remove();
+			$( '*' ).removeAttr( 'data-blocks-engine-capture-device-hide' ).removeAttr( 'data-blocks-engine-capture-device-only' );
+			expect( $( '#work' ).html() ).toBe( source );
+		}
 	} );
 
 	it( 'keeps each device\'s anchor landing as its own copy of the fragment target', () => {
@@ -136,6 +377,21 @@ describe( 'device component reconciliation', () => {
 		expect( $( '#first > #story' ).attr( 'data-blocks-engine-capture-device-hide' ) ).toBe( 'tablet' );
 		expect( $( '#second > #story--data-blocks-engine-capture-tablet' ).attr( 'data-blocks-engine-capture-device-only' ) ).toBe( 'tablet' );
 		expect( $( '[data-blocks-engine-capture-responsive-fragment="story"]' ) ).toHaveLength( 2 );
+	} );
+
+	it( 'reconciles split chrome when its captured fragment lands in shared content on another device', () => {
+		const marker = ( section: string ) => `<span id="hours" data-blocks-engine-capture-anchor-target="hours" data-blocks-engine-capture-anchor-source-id="${ section }" aria-hidden="true"></span>`;
+		const page = ( compact: boolean ) => `<body><header id="top"><section id="banner">${ compact ? '' : marker( 'banner' ) }<div class="${ compact ? 'drawer' : 'bar' }"><a id="hours-link" href="#hours">Hours</a>${ compact ? '<button id="close">Close</button>' : '' }</div></section></header><main id="content"><section id="details">${ compact ? marker( 'details' ) : '' }<p id="opening">Opening times</p></section></main></body>`;
+		const result = reconcileDeviceDocuments( { desktop: page( false ), tablet: page( true ) }, selection );
+		expect( result.evidence.devices.tablet ).toMatchObject( { outcome: 'collapsed-identity-subset', divergedComponents: 1 } );
+		for ( const [ device, landing ] of [ [ 'desktop', 'banner' ], [ 'tablet', 'details' ] ] ) {
+			const $ = cheerio.load( result.body );
+			$( `[data-blocks-engine-capture-device-hide~="${ device }"],[data-blocks-engine-capture-device-only]:not([data-blocks-engine-capture-device-only="${ device }"])` ).remove();
+			const target = $( '[data-blocks-engine-capture-responsive-fragment="hours"]' );
+			expect( target ).toHaveLength( 1 );
+			expect( target.parent().attr( 'id' ) ).toBe( landing );
+			expect( $( 'header a' ).attr( 'href' ) ).toBe( '#hours' );
+		}
 	} );
 
 	it.each( [
@@ -166,7 +422,7 @@ describe( 'device entrance reconciliation', () => {
 		expect( JSON.parse( $( '#entrance' ).attr( ENTRANCE )! ).startupContexts ).toEqual( [ ...desktop.startupContexts, tablet.startupContexts[ 0 ] ] );
 	} );
 
-	for ( const difference of [ 'attributes', 'threshold', 'rootMargin', 'cssAnimations', 'repeat', 'conflicting-context', 'invalid' ] ) it( `retains a separate device for ${ difference } evidence`, () => {
+	for ( const difference of [ 'attributes', 'threshold', 'rootMargin', 'cssAnimations', 'repeat', 'conflicting-context' ] ) it( `ships only the entrance once per device for ${ difference } evidence`, () => {
 		const desktop = state( 1440, 900 ), tablet = state( 980, 1148 );
 		if ( difference === 'attributes' ) tablet.attributes[ 'data-active' ].before = 'pending';
 		if ( difference === 'threshold' ) tablet.threshold = [ 0.5 ];
@@ -174,12 +430,92 @@ describe( 'device entrance reconciliation', () => {
 		if ( difference === 'cssAnimations' ) tablet.cssAnimations[ 0 ].name = 'other';
 		if ( difference === 'repeat' ) tablet.repeat = true;
 		if ( difference === 'conflicting-context' ) tablet.startupContexts = [ { width: 1440, height: 900, started: true } ];
-		const tabletHtml = documentWithEntrance( difference === 'invalid' ? null : tablet );
-		const result = reconcileDeviceDocuments( { desktop: documentWithEntrance( desktop ), tablet: tabletHtml }, selection );
-		expect( result.reconciled.has( 'tablet' ) ).toBe( false );
-		expect( result.evidence.devices.tablet ).toMatchObject( { outcome: 'dual-structural', reason: expect.stringContaining( 'Viewport entrance evidence' ) } );
+		const result = reconcileDeviceDocuments( { desktop: documentWithEntrance( desktop ), tablet: documentWithEntrance( tablet ) }, selection );
+		expect( result.evidence.devices.tablet ).toMatchObject( { outcome: 'collapsed-identity-subset', divergedComponents: 1 } );
 		const $ = cheerio.load( result.body );
-		expect( JSON.parse( $( '#entrance' ).attr( ENTRANCE )! ) ).toEqual( desktop );
+		expect( $( 'main' ) ).toHaveLength( 1 );
+		const entrances = $( `[${ ENTRANCE }]` ).toArray().map( node => JSON.parse( node.attribs[ ENTRANCE ] ) );
+		expect( entrances ).toHaveLength( 2 );
+		for ( const source of [ desktop, tablet ] ) expect( entrances ).toContainEqual( expect.objectContaining( source ) );
+	} );
+
+	it( 'retains a separate device for invalid entrance evidence', () => {
+		const desktop = state( 1440, 900 );
+		const result = reconcileDeviceDocuments( { desktop: documentWithEntrance( desktop ), tablet: documentWithEntrance( null ) }, selection );
+		expect( result.evidence.devices.tablet ).toMatchObject( { outcome: 'dual-structural', reason: expect.stringContaining( 'Viewport entrance evidence' ) } );
+		expect( JSON.parse( cheerio.load( result.body )( '#entrance' ).attr( ENTRANCE )! ) ).toEqual( desktop );
+	} );
+
+	it( 'keeps one entrance whose devices differ only in the distance each canvas measured', () => {
+		const measured = ( width: number, height: number, left: string ) => {
+			const entrance = state( width, height );
+			const frames = entrance.cssAnimations[ 0 ].frames;
+			frames[ 0 ] = { ...frames[ 0 ], transform: `translateX(-${ left })` };
+			const style = `--slide-left: ${ left };`;
+			const $ = cheerio.load( documentWithEntrance( { ...entrance, customProperties: [ '--slide-left' ],
+				attributes: { ...entrance.attributes, style: { before: style, after: style } } } ) );
+			$( '#entrance' ).attr( 'style', style );
+			return $.html();
+		};
+		const result = reconcileDeviceDocuments( { desktop: measured( 1440, 900, '612.5px' ), tablet: measured( 980, 1148, '381.25px' ) }, selection );
+		expect( result.evidence.devices.tablet ).toMatchObject( { outcome: 'collapsed-identity-subset', divergedComponents: 0 } );
+		const $ = cheerio.load( result.body );
+		expect( $( `[${ ENTRANCE }]` ) ).toHaveLength( 1 );
+		// A replayed style pose would put the desktop distance on the tablet.
+		expect( JSON.parse( $( '#entrance' ).attr( ENTRANCE )! ).attributes ).toEqual( state( 1440, 900 ).attributes );
+		expect( `${ result.body }${ JSON.stringify( result ) }` ).toContain( '381.25px' );
+	} );
+
+	it( 'keeps the order and the spacer each device lays its flowing siblings out with', () => {
+		const page = ( css: string, content: string ) => `<html><head><style>#badge,#seal{position:absolute}${ css }</style></head><body><main id="content">${ content }</main></body></html>`;
+		const picture = '<div id="picture"><i></i></div>', copy = '<div id="copy">Bread baked every morning</div>', badge = '<b id="badge">New</b>', seal = '<b id="seal">Best</b>';
+		const result = reconcileDeviceDocuments( {
+			desktop: page( '', picture + copy + badge + seal ),
+			phone: page( '[data-gap="end"]{height:68px}', copy + picture + seal + badge + '<div data-gap="end"></div>' ),
+		}, { ...selection, documents: [ 'desktop', 'phone' ] } );
+		expect( result.evidence.devices.phone ).toMatchObject( { outcome: 'collapsed-identity-subset', divergedComponents: 1 } );
+		const $ = cheerio.load( result.body );
+		const shown = ( device: string ) => $( '#content' ).children().toArray()
+			.filter( node => ( node.attribs[ 'data-blocks-engine-capture-device-only' ] ?? device ) === device && ! ( node.attribs[ 'data-blocks-engine-capture-device-hide' ] ?? '' ).split( ' ' ).includes( device ) )
+			.map( node => node.attribs.id?.split( '--' )[ 0 ] ?? node.attribs[ 'data-gap' ] );
+		expect( shown( 'desktop' ) ).toEqual( [ 'picture', 'copy', 'badge', 'seal' ] );
+		// Placed siblings keep one copy; only the flowing order and the spacer are per device.
+		expect( shown( 'phone' ).filter( id => id !== 'badge' && id !== 'seal' ) ).toEqual( [ 'copy', 'picture', 'end' ] );
+	} );
+
+	it( 'keeps each regenerated field under its own label and a device-sized button once per device', () => {
+		const page = ( load: string, cover: string, country: string ) => `<html><head><style>[id^=oldHint-]{color:red}.play{width:50px}.cover--small .play{width:30px}</style></head><body><main id="content"><form id="order">${
+			[ 'Street', 'Town' ].map( name => `<div><div><label for="${ name }-${ load }">${ name }</label></div><div><span><input id="${ name }-${ load }" type="text"></span></div></div>` ).join( '' )
+		}<span>${ country }</span></form><div id="film" class="${ cover }"><button class="play">Play</button></div></main></body></html>`;
+		const result = reconcileDeviceDocuments( {
+			desktop: page( 'a1', 'cover', '<span class="popup" style="display:flex"><button type="button">Country</button><div><input id="search-a1" type="search"></div></span>' ),
+			phone: page( 'b2', 'cover cover--small', '<button type="button">Country</button>' ),
+		}, { ...selection, documents: [ 'desktop', 'phone' ] } );
+		expect( result.evidence.devices.phone ).toMatchObject( { outcome: 'collapsed-identity-subset' } );
+		const $ = cheerio.load( result.body );
+		expect( $( '#order input[type=text]' ).toArray().map( input => $( `label[for="${ input.attribs.id }"]` ).text() ) ).toEqual( [ 'Street', 'Town' ] );
+		// The phone has no popup around its one button, so the wrapper has no box there.
+		expect( $( '#order button' ) ).toHaveLength( 1 );
+		expect( JSON.parse( $( '.popup' ).attr( 'data-blocks-engine-capture-device-inline' )! ).phone ).toContain( 'display:contents' );
+		// A reader sizing the shared button from the markup would use the default's width.
+		expect( $( '[id^="film"]' ).toArray().map( film => film.attribs.class ).sort() ).toEqual( [ 'cover', 'cover cover--small' ] );
+	} );
+
+	it.each( [ [ 'hidden', 0, 1 ], [ 'visible', 1, 2 ] ] )( 'ships a %s still beside its video %#', ( _name, opacity, stills ) => {
+		const page = ( width: number ) => `<html><head></head><body><main id="content"><div id="player"><video id="film" src="/bread.mp4"></video><img id="still" src="/still-${ width }.avif" srcset="/still-${ width }.avif 1x, /still-${ width * 2 }.avif 2x" sizes="${ width }px" width="${ width }" height="${ width * 2 }" style="width: 100%; height: 100%; opacity: ${ opacity };"></div></main></body></html>`;
+		const result = reconcileDeviceDocuments( { desktop: page( 250 ), phone: page( 280 ) }, { ...selection, documents: [ 'desktop', 'phone' ] } );
+		const $ = cheerio.load( result.body );
+		expect( $( 'video' ) ).toHaveLength( 1 );
+		// Two stills beside one video read as a gallery; one nobody sees needs one element.
+		expect( $( '#player img' ) ).toHaveLength( stills );
+		// Each device still finds the file it requested for its own pixel ratio.
+		if ( stills === 1 ) expect( $( '#still' ).attr( 'srcset' ) ).toBe( '/still-250.avif 1x, /still-560.avif 2x' );
+	} );
+
+	it( 'collapses devices whose text holds a letter that lowercases to two code units', () => {
+		const page = '<!doctype html><html><head><title>İ</title></head><body><main id="content"><p id="intro">İstanbul bakery</p><script>1</script></main></body></html>';
+		const result = reconcileDeviceDocuments( { desktop: page, tablet: page }, selection );
+		expect( result.evidence.devices.tablet ).toMatchObject( { outcome: 'collapsed-identity-subset' } );
 	} );
 
 	it.each( [

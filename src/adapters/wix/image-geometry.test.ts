@@ -68,6 +68,42 @@ describe( 'wix beforeFluid image geometry', () => {
 		}
 	}, 30_000 );
 
+	it( 'carries a phone page background at the viewport height it follows, not the captured pixels', async ({ newPage }) => {
+		// The page is taller than the screen; the runtime sizes the background to the viewport plus 80px.
+		const html = `<!doctype html>${ page( 'fill' ) }`
+			.replace( '<section id="comp-a">', '<main style="height:2300px"></main><section id="comp-a" data-media-height-override-type="viewport" style="position:absolute;top:0;height:2300px">' )
+			.replace( 'height:40vw', 'height:100%' )
+			.replace( 'Math.round( box.height )', '( document.documentElement.clientHeight + 80 )' );
+		const tab = await newPage( { viewport: { width: 390, height: 660 } } );
+		await tab.setContent( html );
+		await tab.waitForFunction( () => document.querySelector( 'img' )?.style.height === '740px' );
+		await wixAdapter.liberation!.beforeFluid!( tab, { url: 'https://example.com/', viewport: 'mobile' } );
+		await learnAndApplyFluidGeometry( tab, { settleMs: 10 } );
+		for ( const [ width, height ] of [ [ 390, 900 ], [ 768, 500 ], [ 390, 660 ] ] as const ) {
+			await tab.setViewportSize( { width, height } );
+			expect( await tab.locator( 'img' ).evaluate( image => [ image.clientWidth, image.clientHeight ] ) ).toEqual( [ width, height + 80 ] );
+		}
+	} );
+
+	it( 'keeps the container-relative box when the runtime rewrites pixels from a timer queued before it', async ({ newPage }) => {
+		const tab = await newPage( { viewport: { width: 1440, height: 900 } } );
+		try {
+			await tab.setContent( page( 'fill' ) );
+			await tab.waitForFunction( () => document.querySelector( 'img' )?.style.width === `${ innerWidth }px` );
+			// As measured live: each layout is written again 250ms after the last resize.
+			await tab.evaluate( () => {
+				const host = document.querySelector( 'wow-image' ) as HTMLElement & { reLayout(): void };
+				setTimeout( () => { host.reLayout(); document.body.dataset.rewritten = ''; }, 250 );
+			} );
+			await wixAdapter.liberation!.beforeFluid!( tab, { url: 'https://example.com/', viewport: 'desktop' } );
+			expect( await tab.evaluate( () => 'rewritten' in document.body.dataset ) ).toBe( false );
+			await tab.waitForFunction( () => 'rewritten' in document.body.dataset );
+			expect( await tab.locator( 'img' ).getAttribute( 'style' ) ).toBe( 'width: 100%; height: 100%; object-fit: cover; object-position: 50% 50%;' );
+		} finally {
+			await tab.close();
+		}
+	}, 30_000 );
+
 	it( 'restores missing Wix image sources without changing hydrated images', async ({ newPage }) => {
 		const tab = await newPage();
 		try {
@@ -131,6 +167,15 @@ describe( 'serialized Wix image sources', () => {
 		expect( out ).toContain( `<picture><img src="https://static.wixstatic.com/media/${ media }/v1/fill/w_700,h_391,al_c,q_85,enc_avif,quality_auto/${ media }" data-blocks-engine-capture-original-src="https://static.wixstatic.com/media/${ media }" alt="Wrapped"></picture>` );
 		expect( out ).toContain( `<img src="https://static.wixstatic.com/media/${ media }" alt="Item" style="width: 700px; height: 391px; object-fit: contain;">` );
 		expect( out ).toContain( `<img src="https://static.wixstatic.com/media/${ media }/v1/fill/w_700,h_391,al_c,q_85,enc_avif,quality_auto/${ media }" data-blocks-engine-capture-original-src="https://static.wixstatic.com/media/${ media }" alt="Cover">` );
+	} );
+
+	// Wix's CSS blurs these until `data-load-done`, and the copy has no runtime to add it.
+	it( 'reveals a stored image whose fade-in had not finished', () => {
+		const host = ( image: string, blurred = ' data-animate-blur=""' ) => `<wow-image data-image-info="${ targeted }"${ blurred }>${ image }</wow-image>`;
+		const out = canonicalize( `<main>${ host( `<img src="${ blur }" alt="Placeholder">` ) }${ host( `<picture><img src="${ sharp }" alt="Fading"></picture>` ) }</main>` );
+		expect( out.match( /<img data-load-done=""/g ) ).toHaveLength( 2 );
+		const settled = `<main>${ host( `<img src="${ sharp }" alt="Done" data-load-done="">` ) }${ host( `<img src="${ sharp }" alt="Plain">`, '' ) }</main>`;
+		expect( canonicalize( settled ) ).toBe( settled );
 	} );
 
 	it( 'leaves hydrated, undeclared and unnamed images unchanged', () => {

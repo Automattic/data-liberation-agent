@@ -56,10 +56,12 @@ async function probeSiteDeviceMode( run: OpenCaptureRun, sharedChrome: SharedChr
 	const browser = run.browser.current;
 	const sessionContext = await sourceContextOptions( browser, entryUrl, { publicUrlsOnly: source.publicUrlsOnly, governors: source.governors } );
 	const requested = site.deviceMode ?? 'dual';
+	const { loadGeometry } = run.evidence;
 	const comparison: RouteComparison = {
 		sourceTelemetry: source.sourceTelemetry,
 		resourceStore: run.artifacts.resourceStore,
 		deviceEvidence: new RouteDeviceEvidence(),
+		loadGeometry,
 		identityHeaders: {},
 		desktop: run.profiles.contextOptions( desktopProfile, sessionContext ),
 		phone: run.profiles.contextOptions( phoneProfile, sessionContext ),
