@@ -1211,6 +1211,7 @@ export async function captureTriggeredDialogs(
 			const observe = ( picker: FileChooser ) => { pickers.push( picker ); };
 			let upload: CapturedUpload | undefined;
 			try {
+				await centreTrigger( page, trigger.probeSelector );
 				await activateTrigger( page, trigger.probeSelector, async () => {
 					before = await visibleDialogSelectors( page );
 					await markVisibleBeforeActivation( page );
@@ -2604,6 +2605,21 @@ async function completeMovedPress( page: Page, probeSelector: string ): Promise<
 		if ( press?.trigger !== trigger || press.clicked || press.top === undefined ) return;
 		const { top, left } = trigger.getBoundingClientRect();
 		if ( ( top !== press.top || left !== press.left ) && trigger.getAttribute( 'aria-expanded' ) !== 'true' ) trigger.click();
+	}, undefined, { timeout: DIALOG_WAIT_MS } ).catch( orElse( undefined ) );
+}
+
+/**
+ * Scroll the page so a trigger sits in the middle of the window, where the
+ * browser puts one it has to scroll into view. A menu script opens to the side
+ * that has room, so the side recorded for a trigger that was already in view
+ * would otherwise depend on where the previous probe left the page. Chrome that
+ * stays in place while the page scrolls is left alone.
+ */
+async function centreTrigger( page: Page, probeSelector: string ): Promise< void > {
+	await page.locator( probeSelector ).first().evaluate( element => {
+		for ( let node: Element | null = element; node; node = node.parentElement ) if ( /^(?:fixed|sticky)$/.test( getComputedStyle( node ).position ) ) return;
+		const { top, height } = element.getBoundingClientRect();
+		window.scrollBy( { top: top + ( height - window.innerHeight ) / 2, behavior: 'instant' } );
 	}, undefined, { timeout: DIALOG_WAIT_MS } ).catch( orElse( undefined ) );
 }
 
