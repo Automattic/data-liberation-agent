@@ -356,6 +356,12 @@ at another point of the movement, and a decaying swing never returns to it. Only
 motion that leaves layout alone qualifies, judged by untransformed geometry and by
 the page's own frames, however slowly those are painted. An element without a
 captured pose is hidden in both rasters instead (`source perpetual motion excluded`).
+Motion coverage counts finite named CSS animations that ran before measurement
+or are still held, including those paused at the first frame after the scroll
+probe. Replaying an animation on the same element does not increase coverage.
+Older frozen references and deferred handoffs remain valid because their source
+is measured again. Older cached source measurements are ignored.
+
 Image geometry and typography use resting authored styles: animation keyframes
 (including ancestor, infinite, and scroll-driven effects) are temporarily removed
 on both sides, with static transforms preserved. Original keyframes are restored

@@ -66,6 +66,12 @@ They share the namespace anyway, so no capture name falls outside it.
 - `original-src` on an `<img>` is the absolute or capture-relative URL of the original media behind an adapter-built rendition. It does not replace the rendered `src`.
 - `fallback-src` on an `<img>` is the captured source behind an adapter's replacement `src` that capture still has to acquire. It never reaches the exported site: export keeps `src` when its bytes were verified, restores `fallback-src` otherwise, and drops the attribute either way (`src/lib/fallback-sources.ts`).
 
+## Scripted links
+
+Capture probes href-less `role="link"` elements for same-origin navigation or a new-window destination. It also tries up to eight distinct plain buttons per captured profile, excluding controls with declared state, form submitters, and controls owned by other probes. Identical button markup is tried once; untested copies do not inherit a destination. The probe intercepts `window.open()` and can read a later assignment to the returned handle's location. It only accepts a single HTTP(S) popup with no observed action on the source page during the bounded observation window.
+
+Export projects proven popup destinations as ordinary `<a href target="_blank" rel="noopener">` links. It preserves the accessible name, children and resting button styles. Unresolved controls retain their original markup. The existing `scripted-link` attribute carries the original tag after lowering (including `button`), and `scripted-link-style` marks the fallback stylesheet. Blocks Engine needs no new attribute or runtime: preserve native link attributes and the exported styles.
+
 ## Root class width observations
 
 `root-class-contracts` on `<html>` contains a JSON array of `{root, class, minWidth, maxWidth, evidence}`. Evidence is the sorted `{width, html, body}` class-set samples from the open desktop page. Capture probes at most three intermediate fluid-ladder widths (768, 1024, 1280), then restores its original viewport; it never navigates for this observation. Probing precedes source observation, fluid learning and serialization hooks so capture-time mutations cannot hide resize-driven classes. Each width, including restoration, requires matching class sets across a 500ms quiet window after animation frames, bounded to 1.5s; an unstable width invalidates the whole ladder instead of bridging an unproven gap. Only contiguous observed runs absent at the wide capture are projected. The next absent sample bounds the run, so ranges are sampled approximations, not exact measured breakpoints; disjoint runs remain unknown.
@@ -109,7 +115,13 @@ opened nothing has `status: partial` and a `reason`, and `component_partial_coun
 includes it. A disclosure whose declared trigger is not rendered may carry `control`: the
 visible button proven, by operating it, to toggle the panel (`selector` in the captured
 document, the `panel` id, and `depth`/`path` from that panel). Its states and transitions
-then describe that button. A disclosure may instead describe a whole `accordion`, whose
+then describe that button. For a repeated `aria-controls` id, the nearest ancestor
+containing a single matching target establishes the panel; ambiguous peers are not
+interchangeable. A visible, vertically clipped panel is recorded with `clipped: true`
+only when activation expands the same content through a panel class or style change
+and dismissal restores the resting pose. Its `panel` selector identifies the authored
+slot, and observations from different viewport widths are retained separately.
+A disclosure may instead describe a whole `accordion`, whose
 items name no panel and mount it only while open: `selector` is the group, `item-<n>` is
 the panel observed for item `n`, and `accordion` records each item's resting state and
 panel position, and whether opening one was observed to close another (`exclusive`).
@@ -177,6 +189,12 @@ rather than silently leaving a live-looking inert filter.
 
 `tabs`, `component-runtime`, `component-disclosure` and
 `component-disclosure-runtime` and `component-carousel-runtime` are portable replay attributes.
+A `component-disclosure` value of `clipped-<n>` marks a control that expands a visible,
+clipped panel in place; several copies of one control can share it. Its panel is the only
+element with the id named by `aria-controls` within their nearest shared ancestor, and
+opening only changes attributes and classes. An importer has to keep the marker,
+`aria-controls`, the panel's `id` and the runtime; the surrounding tree may change. It is
+not a show/hide panel: the closed panel stays partly visible.
 `transform-toggle` marks an element a press turns between two resting transforms,
 showing content that faced away (`backface-visibility: hidden`). Its value is
 `{"poses":[resting, activated]}`. `transform-toggle-trigger` marks the element that is
@@ -226,6 +244,16 @@ A consumer retires or tolerates a capture helper script only when the sha256 of 
 |---|---|---|
 | Disclosure interpreter (`script[data-blocks-engine-capture-disclosure-runtime]`) | `5dd2db81c39f8f39c3756df8f8588fec6fe84e4a2ea2186fdf81b019f1aa2d6e` | Changed by #1194: replays class-token deltas on the trigger and its descendants. Supersedes the #1097 body (`086fc824…`). Blocks Engine must publish this body before recognizing it. Until then Blocks Engine keeps the captured runtime. |
 | Gallery helper (`script[data-blocks-engine-capture-gallery-runtime]`) | `456af76323601e51d851d3a4d6fe4ff6e3989c9969562f425fd72103c5c57c6b` | This producer's current helper, which includes the src-swap sequence cycle from #711. Blocks Engine's `capture-gallery-runtime.js` (`0a6bf62a…`) is the renamed pre-#711 helper. Before #787, Blocks Engine's digest `1321b380…` was also the pre-#711 body, so the two never matched after #711. To recognize the current helper, Blocks Engine should publish this body and digest. |
+
+## Site-authored iframe documents
+
+An iframe with the empty `data-blocks-engine-capture-embedded-document` attribute
+and `src="/embedded-documents/<sha256>.html"` references an opaque asset under
+`website/embedded-documents/`, named by the SHA-256 of its unchanged served
+bytes. It is not listed as a route. Its sandbox is exactly
+`allow-scripts allow-forms allow-popups allow-downloads` (never `allow-same-origin`).
+If capture cannot copy the document, including when it detects a dependency on a
+relative file, the iframe keeps its source URL and capture records a diagnostic.
 
 ## Migration
 

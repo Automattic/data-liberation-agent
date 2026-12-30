@@ -44,7 +44,7 @@ export function mergeInteractionReports(
 	const identity = ( state: CapturedDialogInteraction ) =>
 		`${ state.kind ?? 'dialog' }:${ state.trigger.id ?? state.trigger.selector }${state.gallery ? ':' + state.gallery.inline.viewport.width : ''}${ control( state.trigger.label ) }`;
 	const componentKey = ( component: CapturedComponent ) =>
-		`${ component.selector }${ control( component.states.find( state => state.evidence )?.evidence?.trigger.label ) }`;
+		`${ component.selector }${ component.clipped ? `:clipped:${ component.viewport?.width ?? '' }` : '' }${ control( component.states.find( state => state.evidence )?.evidence?.trigger.label ) }`;
 	const ofKind =
 		( kind: NonNullable< CapturedDialogInteraction[ 'kind' ] > | 'dialog' ) =>
 		( state: CapturedDialogInteraction ) =>

@@ -121,7 +121,7 @@ export const CONTENT_INDEX_SCHEMA = 'data-liberation-agent/content-index/v1';
 /** `media-stubs.json` media queue. */
 export const MEDIA_QUEUE_SCHEMA = 'data-liberation-agent/media-queue/v1';
 /** One reusable source observation in a `compare --source-observations` directory. */
-export const SOURCE_OBSERVATION_SCHEMA = 'data-liberation-agent/source-observation/v1';
+export const SOURCE_OBSERVATION_SCHEMA = 'data-liberation-agent/source-observation/v2';
 /** `template-clusters.json` receipt. */
 export const TEMPLATE_CLUSTERS_SCHEMA = 'data-liberation-agent/template-clusters/v1';
 /** Template-group fingerprints. */

@@ -9,7 +9,7 @@ import { baselineSteps, createBaselineState, type CapturePerViewportArgs } from 
 import { loadSourceBaseline } from './load-baseline.js';
 import { runSteps } from './capture-steps.js';
 import { createPostBaselineState, postBaselineSteps, retainPartialPostBaseline } from './post-baseline-steps.js';
-import { installReadOnlyProbeGuard, lockMainFrameNavigation } from './probe-guards.js';
+import { installReadOnlyProbeGuard, lockMainFrameNavigation, suppressProbeWindows } from './probe-guards.js';
 import { canonicalizeInteractionReport } from './canonicalize-interaction-report.js';
 import { SOURCE_SUBFRAME_RUNTIME_ERROR, watchSourceRuntimeErrors } from '../source-readiness.js';
 import { type InteractionStatesReport } from './interaction-capture.js';
@@ -107,7 +107,9 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 	if ( isDesktop || isMobile ) {
 		const releaseNavigationLock = await lockMainFrameNavigation( page );
 		try {
-			await probeInteractions();
+			const releaseWindows = baseline.scriptedLinkSignatures.length ? await suppressProbeWindows( page ) : undefined;
+			try { await probeInteractions(); }
+			finally { await releaseWindows?.(); }
 		} finally {
 			await releaseNavigationLock();
 		}

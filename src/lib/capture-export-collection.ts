@@ -38,6 +38,7 @@ import type { CaptureFluidEvidence, CaptureDocumentFluidEvidence } from './captu
 import { inspectSourceInteractivity, type SourceInteractivityPage } from './source-interactivity.js';
 import type { HttpExportInput } from './http-export-input.js';
 import { projectEmbeddedRegions, projectRuntimePresentation, mergeResponsiveEmbeddedRegions, loadEmbeddedDocuments } from './embedded-documents.js';
+import { markEmbeddedDocumentFrames, type EmbeddedDocumentLookup } from './embedded-document-assets.js';
 import { lowerScriptedLinks } from './screenshot/scripted-links.js';
 import { MIDDLE_PROFILE_ID, type MiddleLayout, type DeviceMode } from './screenshot/device-mode.js';
 import { decideResponsiveStrategy } from './responsive-strategy/decisions.js';
@@ -379,6 +380,7 @@ export interface CollectedRoute {
 export interface FailedRouteCollection { failed: { message: string; integrity: boolean } }
 
 export interface RouteCollectionContext {
+	embeddedDocumentLookup?: EmbeddedDocumentLookup;
 	sourceUrl: string; routeScope?: SiteRouteScope; failures: Array<{ url: unknown; error: unknown }>; structuredEntries?: StructuredContentEntry[];
 	deviceMode?: DeviceMode; input?: HttpExportInput; resolveDocumentSelection?: ( documents: Readonly<Record<string, string>> ) => DocumentSelection | undefined;
 	outputDir: string; embedded: ReturnType<typeof loadEmbeddedDocuments> | undefined; embeddedSources: Set<string>; hasHttpInput: boolean; siteSwitchWidth: number | undefined; phoneSwitchWidth: number | undefined;
@@ -402,6 +404,10 @@ export function captureCanonicalHost( entries: ScreenshotManifest['entries'], so
 export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, context: RouteCollectionContext, stageHtml: ( html: string ) => string ): CollectedRoute {
 	const { sourceUrl, routeScope, failures, structuredEntries, deviceMode: siteDeviceMode, input, resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, resourceManifest, routeFailureReasons, maxFileBytes, canonicalHost, documentReferences } = context;
 	const result: CollectedRoute = { diagnostics: [], switchWidths: [], deviceSelections: [], widthSelections: [], fluidReports: [] };
+	const markFrames = ( html: string, profile: string ) => {
+		const document = entry.documents?.[ profile ];
+		return context.embeddedDocumentLookup ? markEmbeddedDocumentFrames( html, document?.url ?? url, document?.baseUrl, context.embeddedDocumentLookup ) : html;
+	};
 	if ( ! routeMatchesSourceOrigin( url, sourceUrl ) || !routeInScope( url, routeScope ) ) {
 		result.excluded = true;
 		return result;
@@ -471,7 +477,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 	const acquiredDesktopHtml = readFileSync(capturedHtmlPath, 'utf8');
 	const desktopHash = createHash('sha256').update(acquiredDesktopHtml).digest('hex');
 	let rawDesktopHtml = embedded && input ? projectRuntimePresentation(projectEmbeddedRegions(acquiredDesktopHtml, url, input.desktopVariant, desktopHash, embedded.receipt.regions), url, input.desktopVariant, desktopHash, embedded.receipt) : acquiredDesktopHtml;
-	rawDesktopHtml = resolveDocumentReferences(rawDesktopHtml, entry.documents?.desktop?.url ?? url, entry.documents?.desktop?.baseUrl, documentReferences);
+	rawDesktopHtml = resolveDocumentReferences(markFrames( rawDesktopHtml, 'desktop' ), entry.documents?.desktop?.url ?? url, entry.documents?.desktop?.baseUrl, documentReferences);
 	// A builder's own logo is not the site's icon; owner-uploaded icons stay.
 	rawDesktopHtml = withoutPlatformDefaultIcons(rawDesktopHtml, entry.documents?.desktop?.url ?? url);
 	// Each profile's scripted links take the destinations observed in that profile.
@@ -507,7 +513,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 			: undefined;
 	const mobileHash = acquiredMobileHtml === undefined ? undefined : createHash('sha256').update(acquiredMobileHtml).digest('hex');
 	let rawMobileHtml = embedded && input?.mobileVariant && acquiredMobileHtml !== undefined ? projectRuntimePresentation(projectEmbeddedRegions(acquiredMobileHtml, url, input.mobileVariant, mobileHash!, embedded.receipt.regions), url, input.mobileVariant, mobileHash!, embedded.receipt) : acquiredMobileHtml;
-	if (rawMobileHtml !== undefined) rawMobileHtml = withoutPlatformDefaultIcons(resolveDocumentReferences(rawMobileHtml, entry.documents?.mobile?.url ?? url, entry.documents?.mobile?.baseUrl, documentReferences), entry.documents?.mobile?.url ?? url);
+	if (rawMobileHtml !== undefined) rawMobileHtml = withoutPlatformDefaultIcons(resolveDocumentReferences(markFrames( rawMobileHtml, 'mobile' ), entry.documents?.mobile?.url ?? url, entry.documents?.mobile?.baseUrl, documentReferences), entry.documents?.mobile?.url ?? url);
 	if (rawMobileHtml !== undefined) rawMobileHtml = withRecordedEntranceStartup(outputDir, url, 'mobile', lowerScriptedLinks(rawMobileHtml, entry.scriptedLinks?.mobile));
 	const sourceDocuments: Record<string, string> = { desktop: rawDesktopHtml, ...( rawMobileHtml === undefined ? {} : { mobile: rawMobileHtml } ) };
 	// Each document's measured paint, from the box tree bound to its captured file.
@@ -521,7 +527,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		if ( ! pathWithin( outputDir, path ) || ! existsSync( path ) ) throw new IntegrityError( `Device document is missing or outside capture: ${ key }` );
 		paintedNodes[ key ] = capturedPaintedNodes( outputDir, path );
 		const documentUrl = entry.documents?.[ key ];
-		sourceDocuments[ key ] = withRecordedEntranceStartup( outputDir, url, key, lowerScriptedLinks( withoutPlatformDefaultIcons( resolveDocumentReferences( readFileSync( path, 'utf8' ), documentUrl?.url ?? url, documentUrl?.baseUrl, documentReferences ), documentUrl?.url ?? url ), entry.scriptedLinks?.[ key ] ) );
+		sourceDocuments[ key ] = withRecordedEntranceStartup( outputDir, url, key, lowerScriptedLinks( withoutPlatformDefaultIcons( resolveDocumentReferences( markFrames( readFileSync( path, 'utf8' ), key ), documentUrl?.url ?? url, documentUrl?.baseUrl, documentReferences ), documentUrl?.url ?? url ), entry.scriptedLinks?.[ key ] ) );
 	}
 	const selection = resolveDocumentSelection?.( sourceDocuments );
 	if ( selection?.kind === 'width' ) {
@@ -649,8 +655,11 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 	normalizedDocuments.clear();
 	// safeCapturedPageHtml removes <base>; record its stylesheet semantics first.
 	const styleHoistContext = capturedStyleHoistContext( capturedHtml );
-	const sanitized = safeCapturedPageHtml( capturedHtml, embeddedSources, url );
-        result.diagnostics.push( ...sanitized.diagnostics.map( diagnostic => ( { ...diagnostic, url } ) ) );
+	const sanitized = safeCapturedPageHtml( capturedHtml, embeddedSources, url, context.embeddedDocumentLookup );
+        result.diagnostics.push( ...sanitized.diagnostics.map( diagnostic => ( {
+			...diagnostic, url,
+			...( diagnostic.code === 'embedded_document_unavailable' ? { unit: 'asset' as const, severity: 'warning' as const } : {} ),
+		} ) ) );
         const html = deviceAssembly ? installDeviceSelection( sanitized.html, deviceAssembly ) : sanitized.html;
 	assertPageWithinFileLimit( html, maxFileBytes );
 	// A route whose HTML was saved is captured even when a stage failed on it.
@@ -711,7 +720,8 @@ export function tryCollectCapturedRoute( url: string, entry: CaptureManifestEntr
 	}
 }
 
-export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failures, structuredEntries, deviceMode, input, resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, stagedHtmlDir, resourceManifest, routeFailureReasons, maxFileBytes, budget, exclusions, precollected }: {
+export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failures, structuredEntries, deviceMode, input, resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, stagedHtmlDir, resourceManifest, routeFailureReasons, maxFileBytes, budget, exclusions, precollected, embeddedDocumentLookup }: {
+ embeddedDocumentLookup?: EmbeddedDocumentLookup;
  entries: ScreenshotManifest['entries']; sourceUrl: string; routeScope?: SiteRouteScope; failures: Array<{ url: unknown; error: unknown }>; structuredEntries?: StructuredContentEntry[];
  deviceMode?: DeviceMode; input?: HttpExportInput; resolveDocumentSelection?: ( documents: Readonly<Record<string, string>> ) => DocumentSelection | undefined;
  outputDir: string; embedded: ReturnType<typeof loadEmbeddedDocuments> | undefined; embeddedSources: Set<string>; hasHttpInput: boolean; siteSwitchWidth: number | undefined; phoneSwitchWidth: number | undefined;
@@ -729,7 +739,7 @@ export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failure
 	const excludedRoutes: string[] = [];
 	const routeCaptureDiagnostics: RouteDiagnostic[] = [];
 	const redirectAliases: Array< { url: string; target: string } > = [];
-	const context: RouteCollectionContext = { sourceUrl, routeScope, failures, structuredEntries, deviceMode, input, resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, resourceManifest, routeFailureReasons, maxFileBytes,
+	const context: RouteCollectionContext = { embeddedDocumentLookup, sourceUrl, routeScope, failures, structuredEntries, deviceMode, input, resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, resourceManifest, routeFailureReasons, maxFileBytes,
 		canonicalHost: captureCanonicalHost( entries, sourceUrl, outputDir ), documentReferences: capturedDocumentReferences( entries, outputDir ) };
 	const responsiveBodyClassProjections: CapturedRoutes['responsiveBodyClassProjections'] = new Map();
 	const collapsedBodyClassProjections: CapturedRoutes['collapsedBodyClassProjections'] = new Map();
@@ -790,9 +800,10 @@ export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failure
 	return { capturedEntries, interactionPages, scrollStatesPages, excludedRoutes, redirectAliases, switchWidths, deviceSelections, widthSelections, fluidReports, responsiveBodyClassProjections, collapsedBodyClassProjections, diagnostics: routeCaptureDiagnostics };
 }
 
-export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl: siteUrl, mediaStubs, exclusions, maxFileBytes, catalogImages = [] }: {
- retainedEntries: CaptureEntry[]; outputDir: string; sourceUrl: string; mediaStubs: MediaStubStore; exclusions: ExportBudgetExclusions; maxFileBytes: number; catalogImages?: string[];
+export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl: siteUrl, mediaStubs, resourceManifest, exclusions, maxFileBytes, catalogImages = [] }: {
+ retainedEntries: CaptureEntry[]; outputDir: string; sourceUrl: string; mediaStubs: MediaStubStore; resourceManifest: CapturedResourceManifest; exclusions: ExportBudgetExclusions; maxFileBytes: number; catalogImages?: string[];
 } ): MediaCandidates {
+	const sourceDenied = new Set( resourceManifest.failures.filter( failure => failure.error === 'HTTP 403' ).map( failure => failure.url ) );
 	const routeCaptureDiagnostics: RouteDiagnostic[] = [];
 	const { rendered: renderedMediaReferences, retained: retainedMediaFamilies, dimensions: renderedMediaDimensions } =
 		retainedMediaReferenceInventory( retainedEntries );
@@ -871,7 +882,14 @@ export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl:
 		}
 		if ( ( stub.status === 'error' || ( imageAsset && ! imageAsset.original ) ) && isReferenced ) {
 			const error = stub.error ?? imageAsset?.error ?? 'media download failed';
-			failedMedia.push( { reason: failedDownloadReason( error ), family, sourceUrl, nonImage: imageAsset?.kind !== undefined && imageAsset.kind !== 'image', error, references } );
+			// A standalone download can be forbidden even when the page's browser
+			// can load the image. Require the resource capture to also record a
+			// denial for every known rendition, with no successful retrieval.
+			const renditions = imageAsset?.source_urls ?? [ sourceUrl ];
+			const deniedOnSource = renditions.length > 0 && renditions.every( url =>
+				sourceDenied.has( url ) && ! resourceManifest.resources[ url ] && mediaStubs.get( url )?.status !== 'success'
+			);
+			failedMedia.push( { reason: deniedOnSource ? 'source-denied' : failedDownloadReason( error ), family, sourceUrl, nonImage: imageAsset?.kind !== undefined && imageAsset.kind !== 'image', error, references } );
 			continue;
 		}
 		const localPath = imageAsset?.local_path ?? stub.localPath;

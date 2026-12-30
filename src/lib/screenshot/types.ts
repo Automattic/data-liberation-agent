@@ -152,6 +152,8 @@ export interface SourcePageConfig {
 	) => Promise< void >;
 	/** Adapter-declared iframes containing authored page content. */
 	contentFrameSelectors?: readonly string[];
+	/** Preserve adapter-declared frame surfaces when freezing mobile HTML. */
+	isEmbeddedDocument?: import('../../adapters/page-actions.js').LiberationHooks['isEmbeddedDocument'];
 	/** Adapter hook run before the baseline snapshot, without resizing. Best-effort. */
 	beforeSerialize?: (
 		page: import('playwright').Page,

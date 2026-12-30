@@ -68,17 +68,25 @@ describe( 'createPhaseLedger', () => {
 	it( 'sums what held each wait, keeps the longest, and leaves the readiness tallies alone', () => {
 		const ledger = createPhaseLedger( () => 0 );
 		const request = ( url: string, ms: number, limiterMs?: number ) => ( { method: 'GET', type: 'fetch', url, ms, pending: true, ...( limiterMs ? { limiterMs } : {} ) } );
-		ledger.wait( 'network-quiet', { reason: 'deadline', ms: 5000, held: [ request( '/a', 5000 ), request( '/b', 400 ), request( '/c', 300 ) ] } );
-		ledger.wait( 'network-quiet', { reason: 'quiet', ms: 900, held: [ { ...request( '/b', 700, 200 ), workerClosed: true } ] } );
+		ledger.wait( 'network-quiet', { reason: 'deadline', ms: 5000, held: [ request( '/a', 5000 ),
+			{ ...request( '/b', 400 ), responseReceived: true, worker: true, workerAlive: true, workerFinished: true }, request( '/c', 300 ),
+		] } );
+		ledger.wait( 'network-quiet', { reason: 'deadline', ms: 500, held: [
+			{ ...request( '/b', 200 ), responseReceived: true, worker: true, workerAlive: false, workerFinished: false },
+		] } );
+		ledger.wait( 'network-quiet', { reason: 'quiet', ms: 900, held: [
+			{ ...request( '/b', 700, 200 ), workerClosed: true },
+			{ ...request( '/c', 50 ), responseReceived: true },
+		] } );
 		ledger.wait( 'network-quiet', { reason: 'quiet', ms: 900, held: [ request( '/d', 10 ) ] } );
 		ledger.wait( 'stable', { reason: 'quiet', ms: 500 } );
 		expect( ledger.held() ).toEqual( { 'network-quiet': [
 			{ method: 'GET', type: 'fetch', url: '/a', count: 1, ms: 5000, deadline: 1 },
-			{ method: 'GET', type: 'fetch', url: '/b', count: 2, ms: 1100, deadline: 1, limiterMs: 200, workerClosed: 1 },
-			{ method: 'GET', type: 'fetch', url: '/c', count: 1, ms: 300, deadline: 1 },
+			{ method: 'GET', type: 'fetch', url: '/b', count: 3, ms: 1300, deadline: 2, limiterMs: 200, workerClosed: 1, responseReceived: 2, worker: 2, workerAlive: 1, workerFinished: 1 },
+			{ method: 'GET', type: 'fetch', url: '/c', count: 2, ms: 350, deadline: 1 },
 		] } );
 		expect( ledger.readiness() ).toEqual( {
-			'network-quiet': { count: 3, ms: 6800, deadline: 1 },
+			'network-quiet': { count: 4, ms: 7300, deadline: 2 },
 			stable: { count: 1, ms: 500, deadline: 0 },
 		} );
 	} );

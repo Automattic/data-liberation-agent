@@ -113,7 +113,7 @@ export interface LayoutObservation {
 	backgrounds?: Array< { x: number; y: number; width: number; height: number; transparent?: boolean } >;
 	/** Representative visible text runs and their computed rendering. */
 	typography?: RenderedTextStyle[];
-	/** Finite CSS animation names currently attached to rendered elements. */
+	/** Finite CSS animation names played or still held by elements on the measured page. */
 	animations?: string[];
 	/** Finite CSS animations that appeared, advanced, or changed play state
 	 * during a controlled scroll probe. */

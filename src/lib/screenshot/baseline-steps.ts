@@ -132,6 +132,7 @@ export interface CapturePerViewportArgs {
 	initScript?: ScreenshotOpts['initScript'];
 	beforeFluid?: ScreenshotOpts['beforeFluid'];
 	contentFrameSelectors?: ScreenshotOpts['contentFrameSelectors'];
+	isEmbeddedDocument?: ScreenshotOpts['isEmbeddedDocument'];
 	beforeSerialize?: (
 		page: import( 'playwright' ).Page,
 		ctx: import( '../../adapters/page-actions.js' ).LiberationContext
@@ -313,7 +314,12 @@ export function baselineSteps(
 		const projected = await resourceStore.withProfileStylesheets( page, projectRootClassContracts( releaseLineBreaks( projectInitialDocument( state.initialDocument, learned, linkedStylesheet ), state.releasedBreaks ), state.rootClassWidths, linkedStylesheet ), baseUrl );
 		const inlined = contentFrames ? inlineContentFrames( projected, contentFrames ) : projected;
 		const captured = typeof state.initialTitle === 'string' ? withDocumentTitle( inlined, state.initialTitle ) : inlined;
-		state.rawDocument = frozen ? sanitizeFrozenHtml( captured ) : captured;
+		const isAuthoredFrame = args.isEmbeddedDocument && ( ( src: string ) => {
+			let url: URL;
+			try { url = new URL( src, baseUrl ); } catch { return false; }
+			return /^https?:$/.test( url.protocol ) && ! url.username && ! url.password && args.isEmbeddedDocument!( url, new URL( documentUrl.url ) );
+		} );
+		state.rawDocument = frozen ? sanitizeFrozenHtml( captured, isAuthoredFrame ) : captured;
 		const html = canonicalize( state.rawDocument );
 		await resourceStore.captureDomDependencies( html, documentUrl.baseUrl );
 		return { html, documentUrl };
