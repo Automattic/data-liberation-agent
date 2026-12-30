@@ -92,6 +92,7 @@ async function adapterPageOptions( adapter: PlatformAdapter ) {
 		prepareCapture: liberation?.prepare,
 		readPreparation: liberation?.readPreparation?.bind( liberation ),
 		engagementStats: liberation?.engagementStats,
+		contentFrameSelectors: liberation?.contentFrameSelectors,
 		initializePage: sourcePageInitializer( adapter ),
 		clientErrorShellSelectors: liberation?.clientErrorShellSelectors,
 	};
@@ -174,7 +175,7 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 		resolveClientRedirect: liberation?.resolveClientRedirect,
 		beforeFluid: liberation?.beforeFluid,
 		beforeSerialize: liberation?.beforeSerialize,
-		contentFrameSelectors: liberation?.contentFrameSelectors,
+		contentFrameSelectors: page.contentFrameSelectors,
 		isEmbeddedDocument: liberation?.isEmbeddedDocument?.bind( liberation ),
 		restoreRuntimeEmoji: liberation?.runtimeEmoji?.restore,
 		deferSourceObservation: config.deferReference,
