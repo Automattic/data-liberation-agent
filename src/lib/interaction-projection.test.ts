@@ -33,6 +33,20 @@ it.each( [
 } );
 
 /**
+ * A share menu that rests in the page names its post's address and number.
+ * The member's own capture opens the same menu with the member's values.
+ */
+it( 'gives a member the share menu its own page holds, unless opening it changes something else', () => {
+	const menu = ( post: number, open = false, label = 'Mail' ) => `<ul id="share-${ post }" class="${ open ? 'menu open' : 'menu' }"${ open ? '' : ' data-blocks-engine-node-id="n2"' }${ open ? '' : ' hidden=""' } data-url="https://example.com/post/${ post }"><li data-href="https://share.test/${ post }?to=mail">${ label }</li></ul>`;
+	const page = ( post: number ) => `<html><body><button id="button-${ post }" data-blocks-engine-node-id="n1" aria-haspopup="menu" aria-controls="share-${ post }">Share</button>${ menu( post ) }</body></html>`;
+	const capture = ( post: number, label?: string ): InteractionStatesReport => ( { ...report( `button-${ post }`, 'faq' ), states: report( `button-${ post }`, 'faq' ).states.map( state => ( { ...state, dialog: { ...state.dialog!, selector: `#share-${ post }`, id: `share-${ post }`, html: menu( post, true, label ) } } ) ) } );
+	const projected = projectInteractionReport( page( 101 ), page( 102 ), capture( 101 ) );
+	expect( projected?.states[ 0 ]?.dialog?.html ).toBe( menu( 102, true ) );
+	expect( interactionReportMismatch( projected, capture( 102 ) ) ).toBeUndefined();
+	expect( interactionReportMismatch( projected, capture( 102, 'Letter' ) ) ).toMatch( /^states:/ );
+} );
+
+/**
  * Each post body carries its own FAQ accordion: different questions, a
  * different number of items. Every member item replays the representative's
  * observed toggle on the member's own question, addressed where it sits.

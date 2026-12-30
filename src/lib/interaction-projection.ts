@@ -223,10 +223,39 @@ function projectComponents( components: readonly CapturedComponent[], rep: cheer
 }
 
 /**
+ * A dialog observed on the representative, holding the member's own values
+ * where opening it changed nothing: a share menu names its page's address and
+ * post number. Only a panel that both documents hold at rest shows them.
+ */
+function withMemberValues( html: string, rep: cheerio.CheerioAPI, member: cheerio.CheerioAPI ): string {
+	const state = cheerio.load( html, null, false );
+	const observed = elementChildren( state.root()[ 0 ]! )[ 0 ];
+	const target = byId( member, observed?.attribs.id );
+	const node = target?.attribs[ NODE_ID ];
+	const source = node ? rep( `[${ NODE_ID }="${ node }"]` ).get( 0 ) as Element | undefined : undefined;
+	if ( ! observed || ! target || ! source ) return html;
+	let changed = false;
+	for ( const [ path, before ] of elementPaths( source ) ) {
+		const opened = atPath( observed, path );
+		const own = atPath( target, path );
+		if ( opened?.tagName !== before.tagName || own?.tagName !== before.tagName ) return html;
+		const [ from, to ] = [ pageAttributes( before ), pageAttributes( own ) ];
+		for ( const name of new Set( [ ...Object.keys( from ), ...Object.keys( to ) ] ) ) {
+			if ( from[ name ] === to[ name ] || opened.attribs[ name ] !== from[ name ] ) continue;
+			if ( name in to ) opened.attribs[ name ] = to[ name ]!;
+			else delete opened.attribs[ name ];
+			changed = true;
+		}
+	}
+	return changed ? state.html() : html;
+}
+
+/**
  * The representative's interaction report as it holds on a document derived
  * from it. Derivation keeps the representative's skeleton nodes; where one
  * now carries the member's own id (a per-post control id), every reference to
- * the representative's id in the report names the member's id instead, and
+ * the representative's id in the report names the member's id instead, a
+ * dialog takes the values the member's own panel holds at rest, and
  * components inside member markup replay their states on it.
  */
 export function projectInteractionReport( repHtml: string, derivedHtml: string, report: InteractionStatesReport | undefined ): InteractionStatesReport | undefined {
@@ -238,10 +267,14 @@ export function projectInteractionReport( repHtml: string, derivedHtml: string, 
 		if ( memberId !== undefined && memberId !== id ) renames.set( id, memberId );
 	}
 	const projected = renames.size ? JSON.parse( renameTokens( JSON.stringify( report ), renames ) ) as InteractionStatesReport : report;
-	if ( ! projected.components?.length ) return projected;
+	if ( ! projected.states.some( state => state.dialog ) && ! projected.components?.length ) return projected;
 	const rep = cheerio.load( repHtml );
 	const member = cheerio.load( derivedHtml );
-	return { ...projected, components: projectComponents( projected.components, rep, member ) };
+	return {
+		...projected,
+		states: projected.states.map( state => state.dialog ? { ...state, dialog: { ...state.dialog, html: withMemberValues( state.dialog.html, rep, member ) } } : state ),
+		...( projected.components?.length ? { components: projectComponents( projected.components, rep, member ) } : {} ),
+	};
 }
 
 /**
