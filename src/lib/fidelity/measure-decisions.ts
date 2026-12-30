@@ -649,9 +649,10 @@ export function completeMeasurement(
 /**
  * Portable image identity: the normalized loaded key plus the other
  * renditions the element declared. The file a viewport loaded is the
- * rendition, not the identity.
+ * rendition, not the identity. `mergedNames` lists, by the path a copy serves
+ * a file at, the source names the export saved as that file.
  */
-export function observedImages( images: MeasuredImage[] ): RenderedImage[] {
+export function observedImages( images: MeasuredImage[], mergedNames?: ReadonlyMap< string, readonly string[] > ): RenderedImage[] {
 	return images.map( image => {
 		const { srcsets, region, picture, ...observed } = image;
 		const key = normalizeImageKey( image.key );
@@ -661,6 +662,7 @@ export function observedImages( images: MeasuredImage[] ): RenderedImage[] {
 			if ( ! rendition || rendition === key || renditions.includes( rendition ) || rendition.startsWith( 'data:' ) || rendition.startsWith( 'blob:' ) ) continue;
 			renditions.push( rendition );
 		}
-		return { ...observed, key, renditions };
+		const merged = mergedNames?.size && URL.canParse( image.key ) ? mergedNames.get( new URL( image.key ).pathname ) : undefined;
+		return { ...observed, key, renditions, ...( merged ? { mergedNames: [ ...merged ] } : {} ) };
 	} );
 }
