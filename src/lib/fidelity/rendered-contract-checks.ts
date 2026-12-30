@@ -187,6 +187,46 @@ function matchedTextStyles(
 		}
 		pairs.push( { source: style, candidate: group.splice( nearest, 1 )[ 0 ] } );
 	}
+	const left = [ ...available.values() ].flat();
+	if ( ! left.length || pairs.length === source.length ) return pairs;
+	const matched = new Set( pairs.map( pair => pair.source ) );
+	return [ ...pairs, ...splitTextPairs( source, matched, candidate, new Set( left ) ) ];
+}
+
+/**
+ * Two elements on one line of the source, such as a field's label and the
+ * asterisk after it, can be one run in the copy. The reader sees the same
+ * text, so each part is matched with its share of the whole run. The whole run
+ * must hold exactly the parts' text; where it is wider or narrower than the
+ * parts together, every part's advance differs by that much.
+ */
+function splitTextPairs( source: RenderedTextStyle[], matched: Set< RenderedTextStyle >, candidate: RenderedTextStyle[], unmatched: Set< RenderedTextStyle > ): TextPair[] {
+	const letters = ( text: string ) => text.replace( /\s+/g, '' );
+	const pairs: TextPair[] = [];
+	for ( let start = 0; start < source.length; start++ ) {
+		const first = source[ start ];
+		const parts: RenderedTextStyle[] = [];
+		let text = '';
+		for ( let index = start; index < source.length; index++ ) {
+			const part = source[ index ];
+			const previous = parts.at( -1 );
+			if ( matched.has( part ) || part.top === undefined || part.left === undefined || first.left === undefined ) break;
+			if ( previous && ( part.top !== first.top || part.left < previous.left! + previous.advance - TYPOGRAPHY_METRIC_TOLERANCE_PX ) ) break;
+			parts.push( part );
+			text += letters( part.key );
+			const whole = parts.length > 1 && candidate.find( run => unmatched.has( run ) && letters( run.key ) === text );
+			if ( ! whole ) continue;
+			unmatched.delete( whole );
+			const width = part.left + part.advance - first.left;
+			// `left` is rounded to a pixel on both ends of that width.
+			const drift = Math.abs( whole.advance - width ) <= TYPOGRAPHY_METRIC_TOLERANCE_PX + 1 ? 0 : whole.advance - width;
+			for ( const own of parts ) {
+				pairs.push( { source: own, candidate: { ...whole, key: own.key, advance: own.advance + drift, left: whole.left === undefined ? undefined : whole.left + own.left! - first.left } } );
+			}
+			start = index;
+			break;
+		}
+	}
 	return pairs;
 }
 
