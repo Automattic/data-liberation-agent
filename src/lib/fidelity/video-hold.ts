@@ -42,17 +42,21 @@ export async function holdVideoFrames( page: Page ): Promise<void> {
 		if ( document.querySelector( 'video' ) ) await presented();
 		// Pausing a playing video on a busy machine can leave its last played frame
 		// on screen: the seek reports time 0, and so does requestVideoFrameCallback,
-		// but the paused video draws nothing newer until it seeks again. Leave the
-		// first frame and return to it, each once the seek before has been presented.
-		const seekTo = ( time: number ) => Promise.all( rewound.map( video => new Promise<void>( resolve => {
-			const finish = () => { clearTimeout( timer ); video.removeEventListener( 'seeked', finish ); resolve(); };
-			const timer = setTimeout( finish, 2_000 );
-			video.addEventListener( 'seeked', finish );
-			try { video.currentTime = time; } catch { finish(); }
-		} ) ) );
-		for ( const time of rewound.length ? [ 0.05, 0 ] : [] ) {
-			await seekTo( time );
-			await presented();
+		// but the paused video draws nothing newer. Seeking away and back does not
+		// help a file served without byte ranges, whose every seek lands on 0.
+		// Hiding the video for a frame makes the browser draw the current one.
+		if ( ! rewound.length ) return;
+		const styles = rewound.map( video => video.getAttribute( 'style' ) );
+		for ( const video of rewound ) {
+			video.style.setProperty( 'transition', 'none', 'important' );
+			video.style.setProperty( 'visibility', 'hidden', 'important' );
 		}
+		await presented();
+		rewound.forEach( ( video, index ) => {
+			const style = styles[ index ];
+			if ( style === null ) video.removeAttribute( 'style' );
+			else video.setAttribute( 'style', style );
+		} );
+		await presented();
 	} );
 }
