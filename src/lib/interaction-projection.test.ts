@@ -33,17 +33,27 @@ it.each( [
 } );
 
 /**
- * A share menu that rests in the page names its post's address and number.
- * The member's own capture opens the same menu with the member's values.
+ * A share menu that rests in the page names its post's address and number, and
+ * its script places it on the page. The member's own capture opens the same
+ * menu with the member's values, at the same offset from the button.
  */
 it( 'gives a member the share menu its own page holds, unless opening it changes something else', () => {
-	const menu = ( post: number, open = false, label = 'Mail' ) => `<ul id="share-${ post }" class="${ open ? 'menu open' : 'menu' }"${ open ? '' : ' data-blocks-engine-node-id="n2"' }${ open ? '' : ' hidden=""' } data-url="https://example.com/post/${ post }"><li data-href="https://share.test/${ post }?to=mail">${ label }</li></ul>`;
+	const menu = ( post: number, top?: number, label = 'Mail' ) => `<ul id="share-${ post }" ${ top === undefined ? 'class="menu" data-blocks-engine-node-id="n2" hidden=""' : `class="menu open" style="left: 24px; top: ${ top }px; display: block;"` } data-url="https://example.com/post/${ post }"><li data-href="https://share.test/${ post }?to=mail">${ label }</li></ul>`;
 	const page = ( post: number ) => `<html><body><button id="button-${ post }" data-blocks-engine-node-id="n1" aria-haspopup="menu" aria-controls="share-${ post }">Share</button>${ menu( post ) }</body></html>`;
-	const capture = ( post: number, label?: string ): InteractionStatesReport => ( { ...report( `button-${ post }`, 'faq' ), states: report( `button-${ post }`, 'faq' ).states.map( state => ( { ...state, dialog: { ...state.dialog!, selector: `#share-${ post }`, id: `share-${ post }`, html: menu( post, true, label ) } } ) ) } );
-	const projected = projectInteractionReport( page( 101 ), page( 102 ), capture( 101 ) );
-	expect( projected?.states[ 0 ]?.dialog?.html ).toBe( menu( 102, true ) );
-	expect( interactionReportMismatch( projected, capture( 102 ) ) ).toBeUndefined();
-	expect( interactionReportMismatch( projected, capture( 102, 'Letter' ) ) ).toMatch( /^states:/ );
+	const capture = ( post: number, top: number, { label, x = 0 }: { label?: string; x?: number } = {} ): InteractionStatesReport => {
+		const base = report( `button-${ post }`, 'faq' );
+		const html = menu( post, top, label );
+		return {
+			...base,
+			states: base.states.map( state => ( { ...state, dialog: { ...state.dialog!, selector: `#share-${ post }`, id: `share-${ post }`, html, anchor: { x, y: 0 } } } ) ),
+			components: [ { selector: `#button-${ post }`, kind: 'menu', initial: 'closed', states: [ { id: 'closed', html: '' }, { id: 'open', html } ], transitions: [], status: 'captured' } ],
+		};
+	};
+	const projected = projectInteractionReport( page( 101 ), page( 102 ), capture( 101, 275 ) );
+	expect( projected?.states[ 0 ]?.dialog?.html ).toBe( menu( 102, 275 ) );
+	expect( interactionReportMismatch( projected, capture( 102, 1070.5 ) ) ).toBeUndefined();
+	expect( interactionReportMismatch( projected, capture( 102, 275, { label: 'Letter' } ) ) ).toMatch( /^states:/ );
+	expect( interactionReportMismatch( projected, capture( 102, 275, { x: -176 } ) ) ).toMatch( /^states:/ );
 } );
 
 /**
