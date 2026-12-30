@@ -2493,7 +2493,7 @@ async function completeMovedPress( page: Page, probeSelector: string ): Promise<
 	}, undefined, { timeout: DIALOG_WAIT_MS } ).catch( orElse( undefined ) );
 }
 
-export async function activateTrigger( page: Page, probeSelector: string, baseline?: () => Promise< void > ): Promise< void > {
+export async function activateTrigger( page: Page, probeSelector: string, baseline?: () => Promise< void | boolean > ): Promise< void > {
 	const locator = page.locator( probeSelector ).first();
 	await locator.scrollIntoViewIfNeeded( { timeout: DIALOG_WAIT_MS } ).catch( orElse( undefined ) );
 	// Native activation scrolls nested containers as well as the window. Those
@@ -2502,7 +2502,7 @@ export async function activateTrigger( page: Page, probeSelector: string, baseli
 	// finish before the baseline so only the activation's own changes remain.
 	if ( baseline ) {
 		await settleScrollReveals( page );
-		await baseline();
+		if ( await baseline() === false ) return;
 	}
 	await page.evaluate( () => {
 		const preventSubmit = ( event: Event ) => event.preventDefault();
