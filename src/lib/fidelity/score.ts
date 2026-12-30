@@ -41,6 +41,8 @@ export interface RenderedImage {
 	contentHash?: string | null;
 	/** SHA-256 of the fetched resource bytes; stable across animation frames. */
 	assetHash?: string | null;
+	/** Reading the file timed out, so its identity is unknown rather than different. */
+	unread?: true;
 	/**
 	 * Perceptual hash of only the part of the file this image paints. A copy
 	 * that crops an original in CSS paints what the source painted from a file
@@ -504,6 +506,25 @@ export function imageGeometry( observation: LayoutObservation, other: LayoutObse
 		images: observation.images.filter( image => ! image.transparent ),
 		backgrounds: observation.backgrounds?.filter( box => ! box.transparent ),
 	};
+}
+
+/**
+ * How many image files went unread, when those alone could account for the
+ * images reported missing; otherwise 0. An unread copy image may be any missing
+ * one, and an unread source image may be any copy image left over. Losses beyond
+ * what these can pair are real, so they still fail.
+ */
+export function missingOnlyUnread( source: LayoutObservation, copy: LayoutObservation ): number {
+	const { pairs, iconPairs, missing } = matchImagesAndIcons( source, copy );
+	const tolerance = iconPairs.length ? 0 : MISSING_IMAGE_TOLERANCE;
+	if ( missing.length <= tolerance ) return 0;
+	const paired = new Set( pairs.map( pair => pair.candidate ) );
+	const extra = copy.images.filter( image => ! paired.has( image ) );
+	const unreadMissing = missing.filter( image => image.unread ).length;
+	const unreadExtra = extra.filter( image => image.unread ).length;
+	const pairedWithRead = Math.min( unreadMissing, extra.length - unreadExtra );
+	const explained = pairedWithRead + Math.min( missing.length - pairedWithRead, unreadExtra );
+	return missing.length - explained <= tolerance ? unreadMissing + unreadExtra : 0;
 }
 
 export function scoreViewport(

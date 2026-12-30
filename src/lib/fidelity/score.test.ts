@@ -6,6 +6,7 @@ import { observePage } from './check.js';
 import { checkImageGeometry } from './rendered-contract-checks.js';
 import {
 	matchRenderedImages,
+	missingOnlyUnread,
 	normalizeImageKey,
 	scoreReport,
 	scoreViewport,
@@ -254,6 +255,20 @@ describe( 'scoreViewport', () => {
 		const score = scoreViewport( at( 1600, { images: source } ), at( 1600, { images: copy } ) );
 		expect( score.pass ).toBe( true );
 		expect( score.notes ).toContain( 'images 1 extra in copy (not a failure)' );
+	} );
+
+	it( 'calls images missing unless unread files could account for them', () => {
+		const read = ( image: RenderedImage ) => ( { ...image, assetHash: image.key, contentHash: null } );
+		const unread = ( image: RenderedImage ) => ( { ...image, assetHash: null, contentHash: null, unread: true as const } );
+		const source = [ 'a.jpg', 'b.jpg', 'c.jpg' ].map( ( key, index ) => img( key, 0, index * 300, 300, 200 ) );
+		const renamed = source.map( image => ( { ...image, key: `media-${ image.key }` } ) );
+		const count = ( left: RenderedImage[], right: RenderedImage[] ) => missingOnlyUnread( at( 390, { images: left } ), at( 390, { images: right } ) );
+		expect( count( source.map( read ), renamed.map( unread ) ) ).toBe( 3 );
+		expect( count( source.map( unread ), renamed.map( read ) ) ).toBe( 3 );
+		// Read files that differ are missing, and so are images nothing stands in for.
+		expect( count( source.map( read ), renamed.map( read ) ) ).toBe( 0 );
+		expect( count( source.map( read ), renamed.slice( 0, 1 ).map( unread ) ) ).toBe( 0 );
+		expect( count( source.map( unread ), [] ) ).toBe( 0 );
 	} );
 
 	it( 'tolerates one missing image for lazy-load or carousel drift', () => {
