@@ -117,10 +117,11 @@ const CAPTCHA_WIDGET_RULE: CleanupRule = {
 };
 
 /** Last rule in the policy: a platform that names its own badge keeps the
- * attribution in the evidence, and this catches the platforms nobody named. */
+ * attribution in the evidence, and this catches the platforms nobody named.
+ * A link stands for the fixed box around it, wherever an app tree nests that. */
 const BUILDER_CHROME_RULE: CleanupRule = {
   id: 'builder-chrome', category: 'source-attribution', builderChrome: true,
-  selector: 'body > div,body > aside,body > a,body > span,footer > div',
+  selector: 'body > div,body > aside,body > a,body > span,footer > div,a[href]',
 };
 
 const TRACKING_IMAGE_RULE: CleanupRule = {
@@ -373,6 +374,14 @@ export function installCleanupInPage(args: { policy: CleanupPolicy; recovered?: 
     }
     return false;
   };
+  /** The badge a match stands for: itself at the top level, or the fixed box around a link to another host. */
+  const builderBadge = (match: Element): Element | null => {
+    let node: Element | null = match;
+    if (match instanceof HTMLAnchorElement && match.hostname !== location.hostname) {
+      while (node && node !== document.body && getComputedStyle(node).position !== 'fixed') node = node.parentElement;
+    }
+    return node && node !== document.body && builderChrome(node) ? node : null;
+  };
   const selectorFor = (node: Element) => window.__dlaPage.selectorPath(node, { index: 'child', id: 'ancestor', maxDepth: 6, maxIdLength: 120 });
   const eligible = (node: Element, rule: CleanupRule) => {
     if (rule.shadowSelector) {
@@ -410,7 +419,7 @@ export function installCleanupInPage(args: { policy: CleanupPolicy; recovered?: 
       return getComputedStyle(node).position === 'fixed' && text.length < 600 &&
         promotionText.test(text) && promotionSignup.test(text);
     }
-    if (rule.builderChrome) return builderChrome(node);
+    if (rule.builderChrome) return builderBadge(node) !== null;
     if (rule.credit) {
       const text = node.parentElement?.textContent ?? node.textContent ?? '';
       if (node.closest('article,main') && !node.closest('footer,[role="contentinfo"]')) return false;
@@ -469,7 +478,7 @@ export function installCleanupInPage(args: { policy: CleanupPolicy; recovered?: 
           }
           continue;
         }
-        let node = match;
+        let node = rule.builderChrome ? builderBadge(match) ?? match : match;
         if (rule.credit) {
           // Remove a dedicated credit line, but never the owner's whole footer.
           const parent = node.parentElement;

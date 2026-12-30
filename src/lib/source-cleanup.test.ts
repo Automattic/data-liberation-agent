@@ -626,6 +626,20 @@ it('removes the split-wordmark acquisition bar at every viewport, keeping owner 
   }
 }, 30_000);
 
+it('removes a builder badge nested in the app tree, keeping owner chrome and content around it', async ({ newPage }) => {
+  const page = await newPage({ viewport: { width: 390, height: 900 } });
+  await page.setContent(`<!doctype html><html><body><div id="app"><div id="shell" style="position:fixed;inset:0;overflow:auto">
+    <main><h1>Owner portfolio</h1><p id="prose">Made with <a href="https://framecraft.example/">Framecraft</a>, and a lot of patience. ${'Real owner content. '.repeat(12)}</p></main>
+    <div id="partner">Built with <a href="https://framecraft.example/partners">Framecraft</a></div>
+    <div id="cta" style="position:fixed;left:0;bottom:0"><a href="https://calendly.example/owner">Book a site made with care</a></div>
+    <div><div id="badge" style="position:fixed;right:0;bottom:0"><div><a href="https://framecraft.example/?ref=badge"><span>Made with</span> <span>Framecraft</span></a></div></div></div>
+  </div></div></body></html>`);
+  const report = await applySourceCleanup(page, cleanupPolicy());
+  expect(await page.locator('#badge').count()).toBe(0);
+  for (const id of ['#shell', '#prose a', '#partner a', '#cta a']) expect(await page.locator(id).count()).toBe(1);
+  expect(report.records).toMatchObject([{ rule: 'builder-chrome', selector: '#badge', action: 'remove' }]);
+}, 20_000);
+
 it('removes a fixed trial badge and provider credit text without removing owner content', async ({ serve, newPage }) => {
 
   {
