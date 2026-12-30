@@ -15,6 +15,8 @@ import { applySourceCleanup, cleanupPolicy, cleanupPolicyForResponse, readSource
 import { openAccessGateShell, placeAccessGatePlaceholder, reassertAccessGatePlaceholder, type AccessGateEvidence } from '../access-gate.js';
 import type { LayoutObservation } from './score.js';
 import { isRouteDrift, navigationDocumentUrl, matchClientErrorShell } from '../screenshot/document-integrity.js';
+import { readPageWithContentFrames } from '../screenshot/content-frames.js';
+import type { ProfileDiagnostic } from '../screenshot/manifest-queue.js';
 import { applyCaptureRemovals } from '../screenshot/apply-removals.js';
 import { dismissOverlays, installImageReachability, pendingScripts, stalledEmbeds, triggerLazyLoad, reportReadiness, reportReadinessPart, settleDocument, waitForImages, withEvaluateTimeout, type TelemetryRequest } from '../screenshot/page-helpers.js';
 import { closeOpenedFixedSurfaces, closePassingSurfaceParts, INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, observeAuthoredClasses, reopenFixedSurfaces } from '../screenshot/initial-document.js';
@@ -310,6 +312,8 @@ export interface ReferenceCollectorOptions {
 	readPreparation?: ( page: Page ) => Promise<unknown>;
 	/** The adapter's post counters, emptied in every cell as capture empties them. */
 	engagementStats?: EngagementStats;
+	/** The adapter's declared content frames. Capture inlines them, so each cell's document does too, from its own live page. */
+	contentFrameSelectors?: readonly string[];
 	/** The adapter's telemetry declaration; reference cells wait on the same quiet as capture. */
 	telemetryRequest?: TelemetryRequest;
 	/**
@@ -1240,7 +1244,14 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...unapplied.slice( 0, 10 ).map( href => `source stylesheet pending or failed: ${ href }` ) ];
 						}
 						if ( accessGate ) await checkAccessGate();
-						const html = await referencePage.content();
+						const frameFindings: ProfileDiagnostic[] = [];
+						const html = await readPageWithContentFrames( referencePage, options.contentFrameSelectors ?? [], {
+							readPageStylesheet: async ( _page, href ) => {
+								const response = stylesheets.get( href );
+								return response?.ok() ? response.text().catch( orElse( undefined ) ) : undefined;
+							},
+						}, frameFindings );
+						if ( frameFindings.length ) entry.readiness.diagnostics = [ ...entry.readiness.diagnostics ?? [], ...frameFindings.map( ( { code, reason } ) => `${ code }: ${ reason }` ) ];
 						const shell = matchClientErrorShell( html, options.clientErrorShellSelectors );
 						if ( shell ) entry.readiness.reasons.push( `source client error shell: ${ shell }` );
 						if ( isRouteDrift( referencePage.url(), navigationUrl ) && ! entry.readiness.reasons.includes( 'source route drift' ) ) entry.readiness.reasons.push( 'source route drift' );
