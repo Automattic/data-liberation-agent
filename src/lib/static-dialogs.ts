@@ -580,7 +580,7 @@ export function wireCapturedDialogs(
 				return;
 			}
 			if ( state.dialog?.role === 'menu' && ! state.gallery ) nameMenuControl( trigger );
-			const label = ( parent && state.trigger.label ) || trigger.attr( 'aria-label' ) || normalizedText( trigger.text() );
+			const label = ( parent && state.trigger.label ) || trigger.attr( 'aria-label' ) || renderedText( trigger );
 			const dropdown = state.dialog?.presentation === 'dropdown';
 			const observed = resolveObservedAncestors( $, trigger, state.dialog?.ancestorState, dropdown );
 			if ( state.dialog?.ancestorState && !observed ) trigger.attr( 'data-blocks-engine-capture-dialog-ancestor-unverified', state.dialog.ancestorState.reason ?? 'portable-owner-mismatch' );
@@ -940,7 +940,7 @@ function joinPanel( $: cheerio.CheerioAPI, control: cheerio.Cheerio< AnyNode >, 
 	if ( bindings.length ) control.attr( 'data-blocks-engine-capture-dialog-ancestor-state', JSON.stringify( bindings ) );
 	const panelState = owner.attr( 'data-blocks-engine-capture-dialog-panel-state' );
 	if ( panelState ) control.attr( 'data-blocks-engine-capture-dialog-panel-state', panelState );
-	const label = control.attr( 'aria-label' ) || normalizedText( control.text() );
+	const label = control.attr( 'aria-label' ) || renderedText( control );
 	if ( label ) control.attr( 'data-blocks-engine-capture-disclosure-label', label );
 	control.attr( 'data-blocks-engine-capture-dialog-trigger', panelId ).attr( 'aria-controls', panelId ).attr( 'aria-expanded', 'false' );
 	if ( ! control.attr( 'aria-haspopup' ) ) control.attr( 'aria-haspopup', 'dialog' );
@@ -1374,6 +1374,11 @@ function hrefNamesNoOtherDocument( href: string | undefined, documentUrl: string
 
 function normalizedText( value: string ): string {
 	return value.replace( /\s+/g, ' ' ).trim();
+}
+
+/** A control's text as a browser renders it: template, style and script contents are not shown. */
+function renderedText( control: cheerio.Cheerio< AnyNode > ): string {
+	return normalizedText( control.clone().find( 'template,style,script,noscript' ).remove().end().text() );
 }
 
 /** Site chrome: a landmark whose markup is the same on every route of a template. */
