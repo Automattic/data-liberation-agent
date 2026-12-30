@@ -33,6 +33,8 @@ The receipt's `reports` array lists the capture-root-relative JSON sidecars an i
 
 Report identities stay public relative paths (`website/index.html`, `semantic-evidence/shard-0001.json`). They do not contain the staging directory or its generation id.
 
+If the export budget drops only page box-tree sidecars, export removes them from the staged website and remeasures it. They are not receipt reports. Other exclusions require another build, with fresh copies of collected routes from the generation's scratch directory or from route workers. The publication cleans up its private snapshots on commit or abort. `exportBudget.passes` counts builds, not measurements.
+
 ## Asset evidence size contract
 
 `asset-evidence.json` uses compact JSON and an 8 MiB UTF-8 byte budget (including its trailing newline), below Static Site Importer's 10 MiB `max_file_bytes`. It retains the existing `assets[]` fields, including `id`, `sourceUrl`, outcomes and portable paths used by downstream projectors such as blocks-engine's `CapturedDialogProjector`.

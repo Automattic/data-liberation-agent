@@ -19,8 +19,8 @@ import { respellCapturedUrls } from './captured-url-spelling.js';
 import { resolveFallbackSources } from './fallback-sources.js';
 import { readAssets } from './image-assets.js';
 import { type DocumentSelection } from './document-selection.js';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { imageSize } from 'image-size';
 import { retainObservedImageRenditions, retainObservedPictureRenditions } from './observed-image-renditions.js';
@@ -55,6 +55,7 @@ import { loadEmbeddedDocuments, projectEmbeddedRegions } from './embedded-docume
 import { writeEmbeddedDocumentAssets, type EmbeddedDocumentAssets } from './embedded-document-assets.js';
 import {
 	EXPORT_PUBLICATION_BOUNDARIES,
+	EXPORT_PUBLICATION_SCRATCH,
 	exportPublicationBoundary,
 	publishExportGeneration,
 } from './export-publication.js';
@@ -313,18 +314,44 @@ export function exportWebsiteCapture( options: ExportCaptureOptions ): string {
 	const phoneSwitchWidth = httpInput ? undefined : fallbackResponsiveSwitchWidth( outputDir, COARSE_SWEEP_WIDTHS[ 2 ] );
 	const budget = resolveExportTotalBudget( options.limits );
 	const receiptPath = publishExportGeneration( outputDir, ( stageDir ) => {
+		const websiteDir = join( stageDir, 'website' );
+		// The publication owns the scratch directory on success and on failure.
+		const scratchDir = join( stageDir, EXPORT_PUBLICATION_SCRATCH );
+		const collectionCacheDir = join( scratchDir, 'collected' );
+		const stagedHtmlDir = join( scratchDir, 'build' );
+		mkdirSync( collectionCacheDir, { recursive: true } );
 		let exclusions = emptyExportBudgetExclusions();
-		for ( let pass = 1; ; pass++ ) {
-			if ( pass > 1 ) {
-				for ( const name of readdirSync( stageDir ) ) rmSync( join( stageDir, name ), { recursive: true, force: true } );
-				capture.entries = loadCapture().entries;
-				if ( httpInput ) httpInput.entries = capture.entries as typeof httpInput.entries;
+		let passes = 0;
+		let built: ExportBuild | undefined;
+		for ( ; ; ) {
+			if ( ! built ) {
+				if ( passes ) {
+					for ( const name of readdirSync( stageDir ) ) {
+						if ( name !== EXPORT_PUBLICATION_SCRATCH ) rmSync( join( stageDir, name ), { recursive: true, force: true } );
+					}
+					rmSync( stagedHtmlDir, { recursive: true, force: true } );
+					capture.entries = loadCapture().entries;
+					if ( httpInput ) httpInput.entries = capture.entries as typeof httpInput.entries;
+				}
+				built = withParsedDocuments( () => buildExportCapture( options, outputDir, capture, httpInput, embedded, embeddedSources, siteSwitchWidth, phoneSwitchWidth, stageDir, stagedHtmlDir, collectionCacheDir, budget, exclusions ) );
+				passes++;
 			}
-			const built = withParsedDocuments( () => buildExportCapture( options, outputDir, capture, httpInput, embedded, embeddedSources, siteSwitchWidth, phoneSwitchWidth, stageDir, budget, exclusions ) );
-			const plan = planExportBudget( { websiteDir: join( stageDir, 'website' ), budget, ...built, exclusions } );
-			if ( plan.withinBudget || ! plan.next ) {
-				recordExportBudget( stageDir, budget, plan, exclusions, pass );
+			const plan = planExportBudget( { websiteDir, budget, ...built, exclusions } );
+			if ( ! plan.next ) {
+				recordExportBudget( stageDir, budget, plan, exclusions, passes );
 				break;
+			}
+			if ( plan.boxTreesOnly ) {
+				// Nothing in the staged website or reports depends on these files.
+				for ( const path of plan.next.boxTrees.keys() ) {
+					if ( exclusions.boxTrees.has( path ) ) continue;
+					const file = join( websiteDir, path );
+					unlinkSync( file );
+					built.inventory.remove( path );
+					for ( let dir = dirname( file ); dir !== websiteDir && readdirSync( dir ).length === 0; dir = dirname( dir ) ) rmdirSync( dir );
+				}
+			} else {
+				built = undefined;
 			}
 			exclusions = plan.next;
 		}
@@ -361,6 +388,8 @@ function buildExportCapture(
 	siteSwitchWidth: number | undefined,
 	phoneSwitchWidth: number | undefined,
 	stageDir: string,
+	stagedHtmlDir: string,
+	collectionCacheDir: string,
 	budget: ExportTotalBudget,
 	exclusions: ExportBudgetExclusions,
 ): ExportBuild {
@@ -375,7 +404,6 @@ function buildExportCapture(
 	validateMaxFileBytes( options.limits?.maxFileBytes );
 	const maxFileBytes = options.limits?.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
 	const websiteDir = join( stageDir, 'website' );
-	const stagedHtmlDir = join( stageDir, '.capture-export-html' );
 	mkdirSync( websiteDir, { recursive: true } );
 	mkdirSync( stagedHtmlDir, { recursive: true } );
 
@@ -393,7 +421,7 @@ function buildExportCapture(
 	const embeddedDocumentLookup = documentAssets && new Map( [ ...documentAssets.byUrl ].map( ( [ url, value ] ) => [ url,
 		exclusions.assets.has( url ) ? { reason: 'Embedded document dropped by the export budget' } : value,
 	] ) );
-	const { capturedEntries, interactionPages, scrollStatesPages, excludedRoutes, redirectAliases, switchWidths, deviceSelections, widthSelections, fluidReports, responsiveBodyClassProjections, collapsedBodyClassProjections, diagnostics: capturedRouteDiagnostics } = collectCapturedRoutes( { entries: capture.entries, sourceUrl: options.sourceUrl, routeScope: options.routeScope, failures: options.failures, structuredEntries: options.structuredContent?.entries, deviceMode: options.deviceMode, input: options.input, resolveDocumentSelection: options.resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput: Boolean( httpInput ), siteSwitchWidth, phoneSwitchWidth, stagedHtmlDir, resourceManifest, routeFailureReasons, maxFileBytes, budget, exclusions, precollected: options.precollectedRoutes, embeddedDocumentLookup } );
+	const { capturedEntries, interactionPages, scrollStatesPages, excludedRoutes, redirectAliases, switchWidths, deviceSelections, widthSelections, fluidReports, responsiveBodyClassProjections, collapsedBodyClassProjections, diagnostics: capturedRouteDiagnostics } = collectCapturedRoutes( { entries: capture.entries, sourceUrl: options.sourceUrl, routeScope: options.routeScope, failures: options.failures, structuredEntries: options.structuredContent?.entries, deviceMode: options.deviceMode, input: options.input, resolveDocumentSelection: options.resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput: Boolean( httpInput ), siteSwitchWidth, phoneSwitchWidth, stagedHtmlDir, resourceManifest, routeFailureReasons, maxFileBytes, budget, exclusions, precollected: options.precollectedRoutes, collectionCacheDir, embeddedDocumentLookup } );
 	routeCaptureDiagnostics.push( ...capturedRouteDiagnostics );
 
 	const {

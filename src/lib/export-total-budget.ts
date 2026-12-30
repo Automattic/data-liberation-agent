@@ -174,6 +174,8 @@ export interface ExportBudgetPlan {
 	withinBudget: boolean;
 	/** Exclusions for the next generation; undefined when nothing more can be dropped. */
 	next?: ExportBudgetExclusions;
+	/** The next exclusions can be applied to the existing website without rebuilding it. */
+	boxTreesOnly?: boolean;
 }
 
 const TEXT_EXTENSIONS = new Set( [ '.html', '.htm', '.css', '.js', '.mjs', '.cjs', '.json', '.webmanifest', '.svg', '.xml', '.txt', '.map' ] );
@@ -432,6 +434,7 @@ export function planExportBudget( input: ExportBudgetPlanInput ): ExportBudgetPl
 		}
 	}
 
+	let needsBuild = progressed;
 	// Optional geometry evidence ranks below every unique content asset and route.
 	const droppedPaths = new Set< string >();
 	for ( const { path, bytes } of measured.files.filter( file => isBoxTreeSidecar( file.path ) && ! next.boxTrees.has( file.path ) )
@@ -454,7 +457,7 @@ export function planExportBudget( input: ExportBudgetPlanInput ): ExportBudgetPl
 		droppedPaths.add( asset.path );
 		excessBytes -= asset.bytes;
 		excessFiles -= 1;
-		progressed = true;
+		needsBuild = progressed = true;
 	}
 
 	if ( ! satisfied() ) {
@@ -479,7 +482,7 @@ export function planExportBudget( input: ExportBudgetPlanInput ): ExportBudgetPl
 			next.routes.set( route.url, bytes );
 			excessBytes -= bytes;
 			excessFiles -= count;
-			progressed = true;
+			needsBuild = progressed = true;
 		}
 	}
 	// The media plan's own selection, not every file it shares a directory with.
@@ -487,7 +490,7 @@ export function planExportBudget( input: ExportBudgetPlanInput ): ExportBudgetPl
 	const droppedMedia = planned.filter( path => droppedPaths.has( path ) || renditionDroppedPaths.has( path ) );
 	const bytesOf = ( paths: string[] ) => paths.reduce( ( sum, path ) => sum + files.get( path )!.bytes, 0 );
 	if ( droppedMedia.length ) next.mediaBytes = bytesOf( planned ) - bytesOf( droppedMedia );
-	return { ...result, withinBudget: false, ...( progressed ? { next } : {} ) };
+	return { ...result, withinBudget: false, ...( progressed ? { next, boxTreesOnly: ! needsBuild && ! droppedMedia.length } : {} ) };
 }
 
 /** What `website/` weighs now, against the budget: the receipt's `exportBudget.final`. */
