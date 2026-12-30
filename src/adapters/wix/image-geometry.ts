@@ -291,10 +291,10 @@ export function revealWixLoadedImages( html: string ): string {
  */
 const WIX_FILL_BOX_HEIGHT = /^(?:\d+(?:\.\d+)?(?:%|px|r?em|s?vh|[ld]vh|vw|vmin|vmax)|(?:max|min|clamp|calc)\([^;]*\))$/;
 
-/** Long edge of the whole-frame rendition requested for a background `fill` image. */
-const WIX_FILL_FRAME_MAX_WIDTH = 1920;
+/** Widest whole-frame rendition requested for a background `fill` image, and the least height it may have. */
+const WIX_FILL_FRAME_MAX_EDGE = 1920;
 
-const WIX_FILL_FRAME = /^(https:\/\/static\.wixstatic\.com\/media\/[^/?#]+\/v1\/fill\/)([^/?#]+)\/([^/?#]+)$/;
+const WIX_FILL_FRAME = /^(https:\/\/static\.wixstatic\.com\/media\/[^/?#]+\/v1\/)fill\/([^/?#]+)\/([^/?#]+)$/;
 const WIX_FILL_RENDITION = /^https:\/\/static\.wixstatic\.com\/media\/([^/?#]+)\/v1\/fill\/w_(\d+),h_(\d+)[,/]/;
 
 /**
@@ -382,16 +382,21 @@ export function wixFillFrameSource( imageInfo: string, image: { src: string; sty
 	if ( Math.abs( renditionAspect / aspect - 1 ) <= 0.01 ) return null;
 	const frame = WIX_FILL_FRAME.exec( image.src );
 	if ( ! frame ) return null;
-	const frameWidth = Math.max( 1, Math.round( Math.min( width, WIX_FILL_FRAME_MAX_WIDTH ) ) );
-	const frameHeight = Math.max( 1, Math.round( frameWidth / aspect ) );
-	// The rendition's own parameters, sized to the original's aspect. Wix
+	const frameWidth = WIX_FILL_FRAME_MAX_EDGE;
+	// A `fit` scales the whole file into these bounds and never crops it. The
+	// declared size cannot say what the whole file is: a photo swapped into a
+	// template keeps the size of the picture it replaced (1100x702 declared for
+	// a 679x291 file), and a `fill` of that size is one more crop. Bounds, not a
+	// size: a portrait keeps its full width.
+	const frameHeight = Math.max( WIX_FILL_FRAME_MAX_EDGE, Math.round( frameWidth / aspect ) );
+	// The rendition's own parameters within those bounds. Wix
 	// negotiates `enc_auto` with the request's Accept header, and media
 	// acquisition asks for any type, which returns the original PNG at full
 	// size; the file name's extension fixes the encoding instead.
 	const params = frame[ 2 ]!.split( ',' )
 		.filter( param => ! /^(?:w_|h_|enc_)/.test( param ) && param !== 'quality_auto' );
 	const file = /\.[a-z0-9]+$/i.test( frame[ 3 ]! ) ? frame[ 3 ]!.replace( /\.[a-z0-9]+$/i, '.avif' ) : `${ frame[ 3 ] }.avif`;
-	return `${ frame[ 1 ] }${ [ `w_${ frameWidth }`, `h_${ frameHeight }`, ...params ].join( ',' ) }/${ file }`;
+	return `${ frame[ 1 ] }fit/${ [ `w_${ frameWidth }`, `h_${ frameHeight }`, ...params ].join( ',' ) }/${ file }`;
 }
 
 // The `<img>` directly inside the host, or inside a `<picture>` with no

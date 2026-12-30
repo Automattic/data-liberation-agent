@@ -196,7 +196,7 @@ describe( 'serialized Wix image sources', () => {
 		const host = ( src: string, style = 'object-fit: cover;width: 100%;height: 100%' ) =>
 			`<wow-image id="bgImg_comp-a" data-image-info="${ background }"><img alt="hero" style="${ style }" src="${ src }" width="738" height="658"></wow-image>`;
 		const out = canonicalize( `<main>${ host( crop( 738, 658 ) ) }</main>` );
-		const frame = `https://static.wixstatic.com/media/${ media }/v1/fill/w_1920,h_1280,fp_0.50_0.50,q_90/hero.avif`;
+		const frame = `https://static.wixstatic.com/media/${ media }/v1/fit/w_1920,h_1920,fp_0.50_0.50,q_90/hero.avif`;
 		expect( out ).toBe( `<main><wow-image id="bgImg_comp-a" data-image-info="${ background }"><img alt="hero" style="object-fit: cover;width: 100%;height: 100%" src="${ frame }" data-blocks-engine-capture-fallback-src="${ crop( 738, 658 ) }"></wow-image></main>` );
 		expect( canonicalize( out ) ).toBe( out );
 		// Not a centred cover of the whole box: left as captured.
@@ -234,12 +234,26 @@ describe( 'serialized Wix image sources', () => {
 		const host = ( height: string ) =>
 			`<main><wow-image id="bgImg_comp-s" data-image-info="${ background }"><img alt="" style="object-fit: cover;width: 100%;height: ${ height }" src="${ crop }"></wow-image></main>`;
 		const out = canonicalize( host( 'max(455px, 50vw)' ) );
-		const frame = `https://static.wixstatic.com/media/${ media }/v1/fill/w_1024,h_793,fp_0.50_0.50,q_85/hero.avif`;
+		const frame = `https://static.wixstatic.com/media/${ media }/v1/fit/w_1920,h_1920,fp_0.50_0.50,q_85/hero.avif`;
 		expect( out ).toBe( `<main><wow-image id="bgImg_comp-s" data-image-info="${ background }"><img alt="" style="object-fit: cover;width: 100%;height: max(455px, 50vw)" src="${ frame }" data-blocks-engine-capture-fallback-src="${ crop }"></wow-image></main>` );
 		expect( canonicalize( out ) ).toBe( out );
 		expect( canonicalize( host( '480px' ) ) ).toContain( `src="${ frame }"` );
 		// A height that follows the image's own aspect would change with the file: left as captured.
 		for ( const height of [ 'auto', 'fit-content', 'inherit' ] ) expect( canonicalize( host( height ) ) ).toBe( host( height ) );
+	} );
+
+	// A photo swapped into a template keeps the size of the picture it replaced,
+	// so a `fill` of the declared size crops the file once more. A `fit` never
+	// crops, whatever the declaration says.
+	it( 'asks for the whole frame without relying on the declared size', () => {
+		const frameOf = ( width: number, height: number ) => {
+			const background = attr( { containerId: 'comp-a', alignType: 'center', displayMode: 'fill', imageData: { width, height, uri: media, name: '', displayMode: 'fill' } } );
+			const out = canonicalize( `<main><wow-image data-image-info="${ background }"><img alt="" style="width: 100%; height: 100%; object-fit: cover; object-position: 50% 50%;" src="https://static.wixstatic.com/media/${ media }/v1/fill/w_1100,h_536,al_c,q_85,enc_avif,quality_auto/hero.jpg"></wow-image></main>` );
+			return / src="[^"]*\/v1\/([^"]*)\/hero\.avif"/.exec( out )?.[ 1 ];
+		};
+		expect( frameOf( 1100, 702 ) ).toBe( 'fit/w_1920,h_1920,al_c,q_85' );
+		// A portrait keeps its full width.
+		expect( frameOf( 1100, 2304 ) ).toBe( 'fit/w_1920,h_4022,al_c,q_85' );
 	} );
 
 	// A responsive image component declares `fill` only on its image data and
@@ -252,7 +266,7 @@ describe( 'serialized Wix image sources', () => {
 		const host = ( attributes: string ) =>
 			`<main><wow-image id="img-comp-b" data-image-info="${ component }"${ attributes } class="_wowImage"><picture><img role="presentation" alt="" style="object-fit: cover;width: 100%" src="${ crop }"></picture></wow-image></main>`;
 		const out = canonicalize( host( ' data-is-responsive="true"' ) );
-		const frame = `https://static.wixstatic.com/media/${ media }/v1/fill/w_1920,h_1920,al_c,q_85,usm_0.66_1.00_0.01/Group%20A.avif`;
+		const frame = `https://static.wixstatic.com/media/${ media }/v1/fit/w_1920,h_1920,al_c,q_85,usm_0.66_1.00_0.01/Group%20A.avif`;
 		expect( out ).toContain( `<picture><img role="presentation" alt="" style="object-fit: cover;width: 100%" src="${ frame }" data-blocks-engine-capture-fallback-src="${ crop }"></picture>` );
 		expect( canonicalize( out ) ).toBe( out );
 		// Without the responsive component layout the box may follow the image: left as captured.
