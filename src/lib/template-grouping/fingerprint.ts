@@ -389,8 +389,9 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 	const timer = setTimeout( () => deadline.abort(), limits.timeBudgetMs );
 	// Cancel queued admissions on throttle without aborting requests already on the wire.
 	const stop = new AbortController();
-	const admissionSignal = AbortSignal.any( [ deadline.signal, stop.signal ] );
 	const governor = input.governors?.forOrigin( input.sourceUrl, { concurrency: limits.concurrency } ) ?? new SourceRequestGovernor( new URL( input.sourceUrl ).origin, { concurrency: limits.concurrency } );
+	const stopped = AbortSignal.any( [ stop.signal, governor.throttlePauseSignal ] );
+	const admissionSignal = AbortSignal.any( [ deadline.signal, stopped ] );
 	const byteUsage = input.byteUsage ?? { spent: 0 };
 	let throttleEvents = 0;
 	let completedFetches = 0;
@@ -415,7 +416,7 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 
 	function fetchAdmission() {
 		return decide( TEMPLATE_DECISION_TABLE.grouping.routeFetch, {
-			stopped: stop.signal.aborted, deadlinePassed: deadline.signal.aborted, bytesSpent: byteUsage.spent, maxTotalBytes: limits.maxTotalBytes,
+			stopped: stopped.aborted, deadlinePassed: deadline.signal.aborted, bytesSpent: byteUsage.spent, maxTotalBytes: limits.maxTotalBytes,
 			completedFetches, completedFingerprints, minFetchesBeforeYieldCheck: limits.minFetchesBeforeYieldCheck, minFingerprintShare: limits.minFingerprintShare,
 		} ).outcome;
 	}
@@ -441,7 +442,7 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 			} ) );
 		} catch ( error ) {
 			if ( error === lowYield ) return { reason: 'low_yield' };
-			const reason = decide( TEMPLATE_DECISION_TABLE.grouping.routeFetchError, { stoppedBeforeStart: ! started && stop.signal.aborted, deadlinePassed: deadline.signal.aborted, tooLarge: error instanceof BodyTooLargeError } ).outcome;
+			const reason = decide( TEMPLATE_DECISION_TABLE.grouping.routeFetchError, { stoppedBeforeStart: ! started && stopped.aborted, deadlinePassed: deadline.signal.aborted, tooLarge: error instanceof BodyTooLargeError } ).outcome;
 			if ( started && reason !== 'time_budget' ) completedFetches++;
 			return { reason };
 		}

@@ -333,7 +333,7 @@ export interface RouteDeadlineAbandonment {
  * (`routeProfileTimeoutDiagnostic`). Routes that finish in time are unaffected.
  */
 export class RouteDeadlines {
-	private readonly timers = new Map< string, NodeJS.Timeout >();
+	private readonly timers = new Map< string, () => void >();
 	private readonly current = new Map< string, RouteDeadlineAbandonment >();
 	private readonly profilePhases = new Map< string, Record< string, string > >();
 	private readonly abandoned = new Map< string, RouteDeadlineAbandonment >();
@@ -343,7 +343,7 @@ export class RouteDeadlines {
 	private navigationAbandonments = 0;
 	private stall = false;
 
-	constructor( readonly deadlineMs: number, private readonly abandon: ( url: string, abandonment: RouteDeadlineAbandonment ) => void, private readonly entrypoint?: string ) {}
+	constructor( readonly deadlineMs: number, private readonly abandon: ( url: string, abandonment: RouteDeadlineAbandonment ) => void, private readonly entrypoint?: string, private readonly scheduleTimeout?: ( url: string, callback: () => void, ms: number ) => () => void ) {}
 
 	/** Admission stays closed once repeated navigation abandonments prove a stall. */
 	get stalled(): boolean {
@@ -375,9 +375,12 @@ export class RouteDeadlines {
 		// Disabled, the promise settles only when the route finishes: the caller
 		// races it against the route to free the slot, so it must never settle first.
 		if ( ! this.enabled ) return expiry;
-		const timer = setTimeout( () => this.fire( url ), this.deadlineMs );
-		timer.unref?.();
-		this.timers.set( url, timer );
+		const fire = () => this.fire( url );
+		const cancel = this.scheduleTimeout?.( url, fire, this.deadlineMs ) ?? (() => {
+			const timer = setTimeout( fire, this.deadlineMs ).unref();
+			return () => clearTimeout( timer );
+		})();
+		this.timers.set( url, cancel );
 		return expiry;
 	}
 
@@ -417,7 +420,7 @@ export class RouteDeadlines {
 	finish( url: string ): void {
 		const timer = this.timers.get( url );
 		if ( timer ) {
-			clearTimeout( timer );
+			timer();
 			this.timers.delete( url );
 		}
 		this.current.delete( url );

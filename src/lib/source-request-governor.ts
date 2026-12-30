@@ -30,11 +30,11 @@
  * `DOCUMENT_ADMISSION_RUN + 1`. Otherwise admission is in arrival order. Order
  * never changes the rate. The ceiling, episode
  * count and stop reason are receipt evidence.
- * Documents the source keeps refusing after
- * the capture has slowed down end the capture with `source_blocked_client`
- * and bounded evidence (first refusal time and request count) for the
- * receipt. An explicit throttle status is the source's own answer; ambiguous
- * transport resets are first confirmed by escalating probes.
+ * Documents still refused after slowing down trigger shared origin cooldowns
+ * when an explicit throttle can be waited out within the capture budget.
+ * One probe per cooldown tests recovery; an exhausted schedule or budget
+ * ends with `source_blocked_client`. Ambiguous transport resets still use
+ * their own shorter confirmation probes.
  *
  * The governor is owned by the capture. Light renders and navigations wait a
  * transient episode out instead of reporting members unavailable or routes
@@ -99,7 +99,7 @@ export function parseRetryAfter( header: string | null | undefined, options: { f
 }
 
 /** Earlier response, three consecutive document refusals, and at least two route paths are required. */
-export const SOURCE_REFUSAL_DEFAULTS = { consecutive: 3, probeAtMs: [2000, 8000, 20000, 60000], probeTimeoutMs: 3000 } as const;
+export const SOURCE_REFUSAL_DEFAULTS = { consecutive: 3, probeAtMs: [2000, 8000, 20000, 60000], probeTimeoutMs: 3000, throttlePausesMs: [60_000, 180_000, 300_000], homepageReserveMs: 60_000 } as const;
 
 export type SourceRequestCategory = 'document' | 'device-check' | 'asset-original' | 'subresource' | 'refusal-probe' | 'retry';
 export type SourceRequestCounts = Record<SourceRequestCategory, number>;
@@ -119,14 +119,19 @@ interface PendingAdmission {
 
 export class SourceBlockedClientError extends Error {
 	readonly code = 'source_blocked_client' satisfies DiagnosticCode;
-	constructor(readonly evidence: { origin: string; requestsBeforeFirstRefusal: number; firstRefusalAt: string; refusal?: 'throttle' | 'transport'; requestCounts?: SourceRequestCounts }) {
-		super(`source_blocked_client: The source ${evidence.origin} blocked this network; retry later or from another network.`);
+	constructor(readonly evidence: { origin: string; requestsBeforeFirstRefusal: number; firstRefusalAt: string; refusal?: 'throttle' | 'transport'; requestCounts?: SourceRequestCounts; throttleWaitMs?: number }) {
+		const waited = evidence.throttleWaitMs === undefined ? '' : ` The capture waited ${Math.round(evidence.throttleWaitMs / 1000)} seconds for the source.`;
+		super(`source_blocked_client: The source ${evidence.origin} blocked this network; retry later or from another network.${waited}`);
 	}
 }
 
 export interface SourceRequestGovernorOptions {
 	/** Confirmation offsets, injectable for local fixtures; capped by maxRetryAfterMs. */
 	refusalProbeAtMs?: readonly number[];
+	/** The existing capture window's `abandonAt`, not an individual request timeout. */
+	captureDeadline?: number;
+	/** Escalating pauses before explicit-throttle probes, injectable for local fixtures. */
+	throttlePausesMs?: readonly number[];
 	concurrency?: number;
 	maxRetryAfterMs?: number;
 	fallbackRetryAfterMs?: number;
@@ -206,6 +211,8 @@ export interface SourceRequestGovernorStats {
 	/** Whether the ceiling still paces requests when the stats were read. */
 	rateCeilingActive?: boolean;
 	stopReason?: Registered<'source_blocked_client'>;
+	/** Wall time spent in shared throttle recovery, counted once per origin. */
+	throttleWaitMs?: number;
 	/** Requests per second since the first request; logs only. */
 	sustainedRate: number;
 }
@@ -239,6 +246,37 @@ export class SourceRequestGovernor {
 	private confirmation?: Promise<void>;
 	private responseWake?: () => void;
 	private readonly probeAtMs: readonly number[];
+	private readonly captureDeadline?: number;
+	private readonly throttlePausesMs: readonly number[];
+	private readonly throttlePause = new AbortController();
+	private throttleWaitStartedAt?: number;
+	private completedThrottleWaitMs = 0;
+	private nextThrottlePause = 0;
+	private throttleRetryAfterUntil = 0;
+	/** Optional work should stop rather than join or resume after a cooldown. */
+	get throttlePauseSignal(): AbortSignal { return this.throttlePause.signal; }
+	get hasCaptureDeadline(): boolean { return this.captureDeadline !== undefined; }
+	/** Clock for local timeouts only. The outer capture deadline stays on wall time. */
+	activeTime(): number { return Date.now() - this.throttleWaitMs; }
+
+	/** Schedule a local timeout without charging an origin-wide cooldown. */
+	scheduleTimeout(callback: () => void, ms: number): () => void {
+		const deadline = this.activeTime() + ms;
+		let cancelled = false;
+		let timer: ReturnType<typeof setTimeout>;
+		const check = () => {
+			if (cancelled) return;
+			const remaining = deadline - this.activeTime();
+			if (remaining <= 0) callback();
+			else if (this.throttleWaitStartedAt !== undefined) void this.confirmation?.then(check);
+			else timer = setTimeout(check, remaining).unref();
+		};
+		timer = setTimeout(check, ms).unref();
+		return () => { cancelled = true; clearTimeout(timer); };
+	}
+	get throttleWaitMs(): number {
+		return this.completedThrottleWaitMs + (this.throttleWaitStartedAt === undefined ? 0 : Date.now() - this.throttleWaitStartedAt);
+	}
 	blockedClient?: SourceBlockedClientError;
 	/**
 	 * The origin hung up on a Node request before any response while it carried
@@ -255,9 +293,20 @@ export class SourceRequestGovernor {
 
 	get isConfirmingRefusal(): boolean { return this.confirmation !== undefined; }
 
-	async admitSourceRequest(): Promise<void> {
-		await this.confirmation;
+	async admitSourceRequest(signal?: AbortSignal): Promise<void> {
+		await this.waitForConfirmation(signal);
 		if (this.blockedClient) throw this.blockedClient; // failure-class: operational
+	}
+
+	private async waitForConfirmation(signal?: AbortSignal): Promise<void> {
+		const confirmation = this.confirmation;
+		if (!confirmation || !signal) return confirmation;
+		if (signal.aborted) throw abortReason(signal); // failure-class: operational
+		await new Promise<void>((resolve, reject) => {
+			const abort = () => reject(abortReason(signal)); // failure-class: operational
+			signal.addEventListener('abort', abort, { once: true });
+			void confirmation.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+		});
 	}
 
 	/** Response headers from the browser, ahead of its finished or failed body. */
@@ -271,17 +320,22 @@ export class SourceRequestGovernor {
 	 * document is refusal evidence, like a transport reset, and subresources
 	 * neither prove nor disprove access to pages.
 	 */
-	private observeAccess(status: number | undefined, error: unknown, category: SourceRequestCategory, routeUrl?: string, admission?: number): void {
+	private observeAccess(status: number | undefined, error: unknown, category: SourceRequestCategory, routeUrl?: string, admission?: number, retryAfter?: string | null): void {
 		if (status !== undefined) this.hadResponse = true;
-		if (!DOCUMENT_CATEGORIES.has(category)) return;
+		if (this.hasCaptureDeadline && status !== undefined && THROTTLE_STATUSES.has(status)) {
+			const delay = parseRetryAfter(retryAfter, { fallbackMs: 0, maxMs: Infinity });
+			this.throttleRetryAfterUntil = Math.max(this.throttleRetryAfterUntil, Date.now() + delay);
+		}
+		// Late outcomes from the previous burst cannot decide a cooldown probe.
+		if (!DOCUMENT_CATEGORIES.has(category) || this.throttleWaitStartedAt !== undefined) return;
 		if (status === 403 && this.hadResponse && this.learnedRateCeiling !== undefined) {
 			// A document denied after source pressure is a confirmed client block;
 			// an ordinary first-load/authentication 403 is not.
 			this.firstRefusal ??= { requestsBeforeFirstRefusal: this.requests - 1, firstRefusalAt: new Date().toISOString() };
-			this.blockedClient ??= new SourceBlockedClientError({ origin: this.origin, ...this.firstRefusal, refusal: 'throttle', requestCounts: this.stats().requestCounts });
+			this.blockedClient ??= this.blockError({ origin: this.origin, ...this.firstRefusal, refusal: 'throttle' });
 			this.wake();
 		} else if (status !== undefined && !THROTTLE_STATUSES.has(status)) this.reachable();
-		else if (status !== undefined) this.observeRefusal('throttle', routeUrl, admission);
+		else if (status !== undefined) this.observeRefusal('throttle', routeUrl, admission, retryAfter);
 		else if (isSourceTransportThrottle(error, true)) this.observeRefusal('transport', routeUrl, admission);
 	}
 
@@ -299,7 +353,7 @@ export class SourceRequestGovernor {
 		return this.browserThrottled && this.limit === 1 && Date.now() >= this.pausedUntil ? this.throttles : undefined;
 	}
 
-	private observeRefusal(refusal: 'throttle' | 'transport', routeUrl?: string, admission?: number): void {
+	private observeRefusal(refusal: 'throttle' | 'transport', routeUrl?: string, admission?: number, retryAfter?: string | null): void {
 		if (!this.hadResponse || this.confirmation || this.blockedClient) return;
 		this.firstRefusal ??= { requestsBeforeFirstRefusal: this.requests - 1, firstRefusalAt: new Date().toISOString() };
 		// Failures from the original fan-out (or an older backoff) are pressure,
@@ -309,17 +363,60 @@ export class SourceRequestGovernor {
 		if (routeUrl) this.refusalRoutes.add(new URL(routeUrl).pathname);
 		if (this.refusalCount < SOURCE_REFUSAL_DEFAULTS.consecutive || this.refusalRoutes.size < 2) return;
 		const evidence = { origin: this.origin, ...this.firstRefusal, refusal };
-		if (refusal === 'throttle') {
-			// Already admitted one at a time after each Retry-After: no probe can say more.
-			this.blockedClient = new SourceBlockedClientError({ ...evidence, requestCounts: this.stats().requestCounts });
+		const url = routeUrl ?? this.origin;
+		if (refusal === 'throttle' && this.captureDeadline === undefined) {
+			this.blockedClient = this.blockError(evidence);
 			this.wake();
 			return;
 		}
-		const generation = this.responseGeneration;
-		this.confirmation = this.confirmRefusal(routeUrl ?? this.origin, generation, evidence).finally(() => {
+		const confirmation = refusal === 'throttle'
+			? this.confirmThrottle(url, retryAfter, evidence)
+			: this.confirmRefusal(url, this.responseGeneration, evidence);
+		this.confirmation = confirmation.finally(() => {
 			this.confirmation = undefined;
 			this.wake();
 		});
+	}
+
+	private blockError(evidence: SourceBlockedClientError['evidence']): SourceBlockedClientError {
+		return new SourceBlockedClientError({ ...evidence, requestCounts: { ...this.requestCounts },
+			...(evidence.refusal === 'throttle' && this.captureDeadline !== undefined ? { throttleWaitMs: this.throttleWaitMs } : {}) });
+	}
+
+	private async confirmThrottle(url: string, retryAfter: string | null | undefined, evidence: SourceBlockedClientError['evidence']): Promise<void> {
+		const { homepageReserveMs, probeTimeoutMs } = SOURCE_REFUSAL_DEFAULTS;
+		const latestProbe = this.captureDeadline! - homepageReserveMs - probeTimeoutMs;
+		try {
+			while (this.nextThrottlePause < this.throttlePausesMs.length) {
+				const pause = this.throttlePausesMs[this.nextThrottlePause++]!;
+				const delay = parseRetryAfter(retryAfter, { fallbackMs: this.fallbackRetryAfterMs, maxMs: Infinity });
+				let probeAt = Math.max(Date.now() + Math.max(pause, delay), this.nextAdmissionAt(), this.throttleRetryAfterUntil);
+				if (probeAt > latestProbe) break;
+				this.throttleWaitStartedAt ??= Date.now();
+				this.throttlePause.abort();
+				this.nextRequestAt = Math.max(this.nextRequestAt, Date.now() + this.paceMs());
+				do {
+					await this.sleep(Math.max(0, probeAt - Date.now()));
+					probeAt = Math.max(probeAt, this.nextAdmissionAt(), this.throttleRetryAfterUntil);
+				} while (probeAt > Date.now() && probeAt <= latestProbe);
+				if (Date.now() > latestProbe || probeAt > latestProbe) break;
+				try {
+					this.recordRequest('refusal-probe', { phase: 'refusal-probe', url });
+					this.nextRequestAt = Date.now() + this.paceMs();
+					const response = await fetch(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(probeTimeoutMs) });
+					await response.body?.cancel();
+					if (response.status >= 200 && response.status < 400) {
+						this.reachable();
+						return;
+					}
+					retryAfter = response.headers.get('retry-after');
+				} catch { retryAfter = undefined; }
+			}
+			this.blockedClient = this.blockError(evidence);
+		} finally {
+			this.completedThrottleWaitMs = this.throttleWaitMs;
+			this.throttleWaitStartedAt = undefined;
+		}
 	}
 
 	private async confirmRefusal(url: string, generation: number, evidence: SourceBlockedClientError['evidence']): Promise<void> {
@@ -420,6 +517,8 @@ export class SourceRequestGovernor {
 		this.recoveryWindowMs = Math.max( 0, options.recoveryWindowMs ?? SOURCE_REQUEST_GOVERNOR_DEFAULTS.recoveryWindowMs );
 		this.limit = this.maxConcurrency;
 		this.probeAtMs = options.refusalProbeAtMs ?? SOURCE_REFUSAL_DEFAULTS.probeAtMs;
+		this.captureDeadline = options.captureDeadline;
+		this.throttlePausesMs = options.throttlePausesMs ?? SOURCE_REFUSAL_DEFAULTS.throttlePausesMs;
 	}
 
 	/** Throttle responses seen by every caller of this governor. */
@@ -434,7 +533,7 @@ export class SourceRequestGovernor {
 
 	stats(): SourceRequestGovernorStats {
 		const elapsed = this.firstRequestAt === undefined ? 0 : ( Date.now() - this.firstRequestAt ) / 1000;
-		return { ...(this.learnedRateCeiling !== undefined ? { learnedRateCeiling: this.learnedRateCeiling, throttleEpisodes: this.episodes, rateCeilingActive: this.isPaced } : {}), ...(this.blockedClient ? { stopReason: 'source_blocked_client' as const } : {}), origin: this.origin, requests: this.requests, requestCounts: { ...this.requestCounts }, throttleEvents: this.throttles, concurrency: this.limit, sustainedRate: elapsed > 0 ? this.requests / elapsed : 0 };
+		return { ...(this.learnedRateCeiling !== undefined ? { learnedRateCeiling: this.learnedRateCeiling, throttleEpisodes: this.episodes, rateCeilingActive: this.isPaced } : {}), ...(this.blockedClient ? { stopReason: 'source_blocked_client' as const } : {}), ...(this.throttlePause.signal.aborted || this.blockedClient?.evidence.throttleWaitMs !== undefined ? { throttleWaitMs: this.throttleWaitMs } : {}), origin: this.origin, requests: this.requests, requestCounts: { ...this.requestCounts }, throttleEvents: this.throttles, concurrency: this.limit, sustainedRate: elapsed > 0 ? this.requests / elapsed : 0 };
 	}
 
 	/**
@@ -463,42 +562,48 @@ export class SourceRequestGovernor {
 			const refusalAdmission = this.refusalAdmission();
 			// Requests already in flight when the identity switches carried the declared one.
 			const declaredIdentity = !this.declaredIdentityRefused;
+			const category = isDocument ? options.category ?? 'document' : 'subresource';
 			let response: T;
 			try {
-				this.recordRequest(options.category ?? 'document', options.attribution ?? { url: options.routeUrl }, attempt > 1);
-				response = await governedIdentityRefused.run( ! declaredIdentity, () => task( attempt ) );
-			} catch (error) {
-				if (declaredIdentity && isClosedBeforeResponse(error)) {
-					this.declaredIdentityRefused = true;
+				try {
+					this.recordRequest(options.category ?? 'document', options.attribution ?? { url: options.routeUrl }, attempt > 1);
+					response = await governedIdentityRefused.run( ! declaredIdentity, () => task( attempt ) );
+				} catch (error) {
+					if (declaredIdentity && isClosedBeforeResponse(error)) {
+						this.declaredIdentityRefused = true;
+						continue;
+					}
+					if (!isSourceTransportThrottle(error)) throw error; // failure-class: operational
+					this.observeAccess(undefined, error, category, options.routeUrl, refusalAdmission);
+					throttles++;
+					this.recordThrottle(this.fallbackRetryAfterMs);
+					options.onThrottle?.(undefined);
+					if (options.signal?.aborted) throw abortReason(options.signal); // failure-class: operational
+					if (this.confirmation) await this.admitSourceRequest(options.signal);
+					else if (attempt >= maxAttempts) throw error; // failure-class: operational
 					continue;
 				}
-				if (!isSourceTransportThrottle(error)) throw error; // failure-class: operational
-				this.observeAccess(undefined, error, options.category ?? 'document', options.routeUrl, refusalAdmission);
+				// Process the response before releasing the slot, so a queued request
+				// cannot slip through just as a cooldown begins.
+				const retryAfter = response.headers?.get('retry-after');
+				const routeUrl = options.routeUrl ?? (this.hasCaptureDeadline && THROTTLE_STATUSES.has(response.status) ? options.attribution?.url : undefined);
+				this.observeAccess(response.status, undefined, category, routeUrl, refusalAdmission, retryAfter);
+				if (!THROTTLE_STATUSES.has(response.status)) {
+					this.recordSuccess();
+					return { response, attempts: attempt, throttles };
+				}
 				throttles++;
-				this.recordThrottle(this.fallbackRetryAfterMs);
-				options.onThrottle?.(undefined);
-				if (options.signal?.aborted) throw abortReason(options.signal); // failure-class: operational
-				if (this.confirmation) {
-					await this.admitSourceRequest();
-					// Confirmation recovered: retry this interrupted acquisition, even
-					// when the caller delegates ordinary retries to navigation.
-					continue;
+				this.recordThrottle(parseRetryAfter(retryAfter, { fallbackMs: this.fallbackRetryAfterMs, maxMs: this.maxRetryAfterMs }));
+				options.onThrottle?.(response.status);
+			} finally { this.release(); }
+			// The next acquire rejects once the signal has aborted.
+			if ( attempt >= maxAttempts && (this.throttleWaitStartedAt === undefined || options.signal?.aborted) ) {
+				if (this.captureDeadline !== undefined && this.blockedClient) {
+					await discardThrottledBody(response);
+					throw this.blockedClient; // failure-class: operational
 				}
-				if (attempt >= maxAttempts) throw error; // failure-class: operational
-				continue;
-			} finally {
-				this.release();
-			}
-			this.observeAccess(response.status, undefined, options.category ?? 'document', options.routeUrl, refusalAdmission);
-			if ( ! THROTTLE_STATUSES.has( response.status ) ) {
-				this.recordSuccess();
 				return { response, attempts: attempt, throttles };
 			}
-			throttles++;
-			this.recordThrottle( parseRetryAfter( response.headers.get( 'retry-after' ), { fallbackMs: this.fallbackRetryAfterMs, maxMs: this.maxRetryAfterMs } ) );
-			options.onThrottle?.( response.status );
-			// The next acquire rejects once the signal has aborted.
-			if ( attempt >= maxAttempts ) return { response, attempts: attempt, throttles };
 			await discardThrottledBody( response );
 		}
 	}
@@ -519,8 +624,8 @@ export class SourceRequestGovernor {
 		this.episodeEndsAt = Math.max( this.episodeEndsAt, this.pausedUntil + this.recoveryWindowMs );
 	}
 
-	/** A throttle in a second episode makes pacing last for the rest of the capture. */
-	get isRateCeilingPersistent(): boolean { return this.episodes > 1; }
+	/** A second episode or a cooldown makes pacing last for the rest of capture. */
+	get isRateCeilingPersistent(): boolean { return this.episodes > 1 || this.throttlePause.signal.aborted; }
 
 	/** True while the learned ceiling paces admissions: during a throttle episode, or for good after a repeated one. */
 	get isPaced(): boolean {
@@ -551,7 +656,7 @@ export class SourceRequestGovernor {
 	/** Outcomes observed by the browser's native network stack. */
 	observeBrowserOutcome(status?: number, retryAfter?: string | null, error?: unknown, routeUrl?: string, admission?: number, category: SourceRequestCategory = 'document', attribution?: SourceRequestAttribution): void {
 		this.recordRequest(category, attribution);
-		this.observeAccess(status, error, category, routeUrl, admission);
+		this.observeAccess(status, error, attribution?.document === false ? 'subresource' : category, routeUrl, admission, retryAfter);
 		if ((status !== undefined && THROTTLE_STATUSES.has(status)) || isSourceTransportThrottle(error)) {
 			this.recordThrottle(parseRetryAfter(retryAfter, { fallbackMs: this.fallbackRetryAfterMs, maxMs: this.maxRetryAfterMs }));
 		} else if (status !== undefined) this.recordSuccess();
@@ -560,8 +665,11 @@ export class SourceRequestGovernor {
 	/** True from a throttle until concurrency recovers; governs browser-flagged `run()` callers. */
 	get isBrowserThrottled(): boolean { return this.browserThrottled; }
 
-	/** Spacing at the learned ceiling, bounded like any source-requested wait. */
-	private paceMs(): number { return Math.min(this.maxRetryAfterMs, 1000 / this.learnedRateCeiling!); }
+	/** Spacing at the learned ceiling; legacy unbudgeted callers retain their wait cap. */
+	private paceMs(): number {
+		const spacing = 1000 / this.learnedRateCeiling!;
+		return this.hasCaptureDeadline ? Math.ceil(spacing) : Math.min(this.maxRetryAfterMs, spacing);
+	}
 
 	/** Waits for the next request start allowed by the learned rate ceiling; `document` marks a top-level page document. */
 	async pace(signal?: AbortSignal, document = false): Promise<void> {
@@ -570,7 +678,7 @@ export class SourceRequestGovernor {
 	}
 
 	private recordSuccess() {
-		if ( !this.browserThrottled && this.limit >= this.maxConcurrency ) return;
+		if ( this.throttleWaitStartedAt !== undefined || (!this.browserThrottled && this.limit >= this.maxConcurrency) ) return;
 		if ( ++this.successes < this.recoveryStep ) return;
 		this.successes = 0;
 		this.limit = Math.min(this.maxConcurrency, this.limit + 1);
@@ -582,7 +690,6 @@ export class SourceRequestGovernor {
 
 	/** Waits for a free slot, any pause and the learned rate ceiling, then takes the slot. */
 	async acquire( signal?: AbortSignal, browser = false, document = false ): Promise< void > {
-		await this.admitSourceRequest();
 		await this.enqueue( document, { browser }, signal );
 	}
 
@@ -620,8 +727,8 @@ export class SourceRequestGovernor {
 
 	/** Whether only time keeps this request from starting. */
 	private canStart( { slot }: PendingAdmission ): boolean {
+		if ( this.throttleWaitStartedAt !== undefined || (slot && this.confirmation) ) return false;
 		if ( ! slot ) return true;
-		if ( this.confirmation ) return false;
 		return ( slot.browser && ! this.browserThrottled ) || this.active < this.limit;
 	}
 
@@ -649,7 +756,7 @@ export class SourceRequestGovernor {
 		clearTimeout( this.admissionTimer );
 		if ( this.blockedClient ) {
 			// Loads that hold no slot are left to the browser, as before the block.
-			for ( const entry of this.pending.filter( ( { slot } ) => slot ) ) {
+			for ( const entry of this.pending.filter( ( { slot } ) => slot || this.blockedClient?.evidence.throttleWaitMs !== undefined ) ) {
 				this.pending.splice( this.pending.indexOf( entry ), 1 );
 				entry.reject( this.blockedClient ); // failure-class: operational
 			}
