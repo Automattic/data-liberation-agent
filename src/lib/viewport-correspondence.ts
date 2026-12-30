@@ -681,6 +681,16 @@ export function correspondenceMerge(
 			for ( const element of mKids ) if ( ! mobileToDesktop.has( element ) ) mobileOnlyInsertions.push( { parent: pd, element, before } );
 			return;
 		}
+		// How many matched siblings come before each child. Children with another
+		// count lie on different sides of a shared sibling, so they are not the
+		// same item: fusing them would move one capture's content past it.
+		const placesOf = ( kids: Element[], matched: Set< Element > ): Map< Element, number > => {
+			let place = 0;
+			return new Map( kids.map( kid => [ kid, matched.has( kid ) ? place++ : place ] ) );
+		};
+		const matchedKids = dKids.filter( dKid => desktopToMobile.has( dKid ) );
+		const dPlaces = placesOf( dKids, new Set( matchedKids ) );
+		const mPlaces = placesOf( mKids, new Set( matchedKids.map( dKid => desktopToMobile.get( dKid )! ) ) );
 		let i = 0;
 		let j = 0;
 		while ( i < dKids.length || j < mKids.length ) {
@@ -699,7 +709,10 @@ export function correspondenceMerge(
 			if ( j >= mKids.length ) return; // remaining desktop children are one-sided; the classification pass marks them
 			const dKid = dKids[ i ];
 			const mKid = mKids[ j ];
-			if ( ! protectedField( dKid ) && ! protectedField( mKid ) && ( sameIdentity( dKid, mKid ) || reconcileTruncatedText( dKid, mKid ) ) ) {
+			const offset = dPlaces.get( dKid )! - mPlaces.get( mKid )!;
+			// A wrapper of shared content cannot ship once per viewport, so it still pairs.
+			const apart = offset !== 0 && ! desktopWraps.has( dKid ) && ! mobileWraps.has( mKid );
+			if ( ! apart && ! protectedField( dKid ) && ! protectedField( mKid ) && ( sameIdentity( dKid, mKid ) || reconcileTruncatedText( dKid, mKid ) ) ) {
 				pair( dKid, mKid );
 				i++;
 				j++;
@@ -717,11 +730,11 @@ export function correspondenceMerge(
 				i++;
 				continue;
 			}
-			if ( dKids.length - i > mKids.length - j ) {
+			if ( offset < 0 || ( offset === 0 && dKids.length - i > mKids.length - j ) ) {
 				i++;
 				continue;
 			}
-			if ( dKids.length - i < mKids.length - j ) {
+			if ( offset > 0 || dKids.length - i < mKids.length - j ) {
 				mobileOnlyInsertions.push( { parent: pd, element: mKid } );
 				j++;
 				continue;

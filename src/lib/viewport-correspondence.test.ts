@@ -320,6 +320,23 @@ describe( 'viewport URL correspondence', () => {
 		expect( items ).toEqual( [ [ 'Amber', undefined ], [ 'Birch', undefined ], [ 'Phone only', RESPONSIVE_MOBILE_ONLY_CLASS ], [ 'Cedar', RESPONSIVE_DESKTOP_ONLY_CLASS ] ] );
 	} );
 
+	// Each server response lists other cards around the shared one.
+	it.each( [
+		[ 'between shared cards', [ 'Amber', 'Cedar', 'Dogwood' ], [ 'Amber', 'Birch', 'Cedar' ] ],
+		[ 'before the shared card', [ 'Cedar', 'Dogwood' ], [ 'Birch', 'Cedar' ] ],
+	] )( 'keeps a phone-only card %s apart from a desktop-only card after them', ( _place, desktop, phone ) => {
+		const page = ( names: string[] ) => `<html><body><main><h1>Shared</h1><div>${ names.map( name => `<article><h3><a href="/${ name }/">${ name }</a></h3><div><p>About ${ name }</p></div></article>` ).join( '' ) }</div></main></body></html>`;
+		const merged = correspondenceMerge( page( desktop ), page( phone ), 767 );
+		const shown = ( hidden: string ) => {
+			const $ = cheerio.load( merged?.body ?? '' );
+			$( `.${ hidden }` ).remove();
+			return $( 'article' ).toArray().map( card => $( card ).text() );
+		};
+		const texts = ( names: string[] ) => names.map( name => `${ name }About ${ name }` );
+		expect( shown( RESPONSIVE_MOBILE_ONLY_CLASS ) ).toEqual( texts( desktop ) );
+		expect( shown( RESPONSIVE_DESKTOP_ONLY_CLASS ) ).toEqual( texts( phone ) );
+	} );
+
 	it( 'declines a permutation involving a reparented sibling', () => {
 		const page = ( list: string ) => `<html><body><main><h1>Shared</h1>${ list }</main></body></html>`;
 		const desktop = page( '<ul><li>Amber</li><li>Birch</li><li>Cedar</li></ul>' );
