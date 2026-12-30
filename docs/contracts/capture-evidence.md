@@ -209,6 +209,13 @@ showing content that faced away (`backface-visibility: hidden`). Its value is
 pressed: the same one or an ancestor. The relation is proven by pressing twice with a real
 pointer; a card that does not return to its resting pose is reported as `partial` and is not
 marked. `transform-toggle-runtime` marks the script that replays it, by pointer and keyboard.
+`field-reveal-trigger` marks a button whose press opens no panel, but shows and focuses a
+text field already in the page through classes of the elements around both. Each of those
+elements is marked `field-reveal`, with the value `{"add":[tokens],"remove":[tokens]}` the open
+state changes. The field is the first text field of the nearest marked element above the
+button. It is recorded only when the source returned to its resting classes once the field
+lost focus or the page beside it was pressed. Replay closes it when focus or a press goes elsewhere; a second press does not.
+`field-reveal-runtime` marks the script that replays it.
 `component-visibility` marks the stylesheet that keeps `hidden` effective on panels
 controlled by captured tabs, even when author classes set `display`. `initial-node`
 is private correspondence used during geometry projection and removed before export.

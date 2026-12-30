@@ -85,6 +85,7 @@ export const CAPTURE_EVIDENCE_NAMES = {
 		'capture-error': 'a', 'video-frame': 'a', 'session-image': 'a', 'squarespace-video': 'a', 'wix-video': 'a',
 		'unsupported': 'a', 'tabs': 'a', 'component-runtime': 'a', 'initial-node': 'a', 'released-geometry': 'a', 'cancelled-link': 'a', 'initial-scroll-class': 'a', 'component-disclosure': 'a', 'component-disclosure-runtime': 'a', 'component-carousel-runtime': 'a',
 		'transform-toggle': 'a', 'transform-toggle-trigger': 'a', 'transform-toggle-runtime': 'a', 'component-visibility': 'a',
+		'field-reveal': 'a', 'field-reveal-trigger': 'a', 'field-reveal-runtime': 'a',
 		slideshow: 'c', 'slideshow-track': 'c', 'slideshow-css': 'i', 'wix-captured-slideshow-css': 'i',
 		'wix-video-player': 'c', 'wix-video-overlay': 'c', 'wix-video-css': 'i',
 	},
