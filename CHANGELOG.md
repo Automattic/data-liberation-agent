@@ -15,6 +15,12 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.67.19] - 2026-12-30
+
+### Fixed
+- centre a card list's columns as the source does
+- compare a repeated menu without the capture's own numbering
+
 ## [0.67.18] - 2026-12-30
 
 ### Fixed
