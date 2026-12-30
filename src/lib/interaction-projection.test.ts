@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { interactionReportMismatch, projectInteractionReport } from './interaction-projection.js';
+import { interactionReportMismatch, omittedInteractions, partitionInteractions, projectInteractionReport } from './interaction-projection.js';
 import type { InteractionStatesReport } from './screenshot/interaction-capture.js';
 
 /**
@@ -124,4 +124,57 @@ it( 'keeps dialog projection when upload and trigger ids change between loads', 
 		uploads: [ { trigger: 'form > span', triggerId: `button-${ id }`, selector: 'form > input', label: 'Add document', id, name: 'attachment', multiple: false, accept: '' } ],
 	} );
 	expect( interactionReportMismatch( capture( 'upload-1' ), capture( 'upload-2' ) ) ).toBeUndefined();
+} );
+
+/**
+ * A post holds the same share menu behind a button above and one below its
+ * text, and the theme hides one of them on some pages. Every menu names its
+ * post's address and number, also in the observation that export replays.
+ */
+const shareMenu = ( post: number, open = false, node = true ) => `<ul id="share-${ post }"${ node && ! open ? ' data-blocks-engine-node-id="n2"' : '' } class="menu${ open ? ' open' : '' }"><li data-href="https://share.test/post/${ post }">Mail post ${ post }</li></ul>`;
+const post = ( id: number, { node = true, menu = shareMenu( id, false, node ) } = {} ) => {
+	const button = ( name: string ) => `<div><button${ node ? ` data-blocks-engine-node-id="${ name }"` : '' } id="button-${ id }" aria-haspopup="menu" aria-controls="share-${ id }">Share</button>${ menu }</div>`;
+	return `<html><body><article${ node ? ' data-blocks-engine-node-id="n0"' : '' }>${ button( 'n1' ) }<p>Text ${ id }</p>${ button( 'n3' ) }</article><button data-blocks-engine-node-id="n9" id="help" aria-haspopup="dialog">Help</button></body></html>`;
+};
+const TOP = 'body > article > div:nth-of-type(1) > button';
+const BOTTOM = 'body > article > div:nth-of-type(2) > button';
+const HELP = 'body > button';
+const opened = ( id: number, popups: Record< string, string | undefined > ): InteractionStatesReport => {
+	const states = Object.entries( popups ).map( ( [ selector, html ] ): InteractionStatesReport[ 'states' ][ number ] => {
+		const trigger = { selector, tag: 'button', id: selector === HELP ? 'help' : `button-${ id }`, ariaHaspopup: 'menu', label: selector === HELP ? 'Help' : 'Share', dataBindings: {} };
+		return html === undefined ? { status: 'no-dialog', trigger } : { status: 'captured', trigger, dialog: { selector: 'ul', tag: 'ul', role: 'menu', ariaModal: false, html, htmlBytes: 1, htmlTruncated: false, ...( selector === HELP ? {} : { id: `share-${ id }`, anchor: { x: 0, y: selector === TOP ? 20 : -90 } } ) } };
+	} );
+	return {
+		schema: 'blocks-engine-capture/interaction-states/v2', sourceUrl: `https://example.com/post/${ id }`, viewport: { width: 1440, height: 900 }, capturedAt: '',
+		states: states.filter( ( state, index ) => index === 0 || ! state.dialog ),
+		components: states.map( state => ( { selector: state.trigger.selector, kind: 'menu', initial: 'closed', status: state.dialog ? 'captured' : 'partial', states: [ { id: 'closed', html: '' }, ...( state.dialog ? [ { id: 'open', html: state.dialog.html, evidence: state } ] : [] ) ], transitions: [] } ) ),
+	};
+};
+const buttons = ( report: InteractionStatesReport | undefined ) => ( report?.components ?? [] ).map( component => component.selector );
+
+it.each( [
+	{ name: 'a popup that differs takes no other with it', verifier: { [ TOP ]: shareMenu( 102, true ), [ BOTTOM ]: shareMenu( 102, true ), [ HELP ]: '<p>Office closed</p>' }, verified: [ TOP, BOTTOM ] },
+	{ name: 'a second button hidden there opens the menu that the first one proved', verifier: { [ TOP ]: shareMenu( 102, true ), [ HELP ]: '<p>Call us</p>' }, verified: [ TOP, BOTTOM, HELP ] },
+	{ name: 'a second button that opened nothing there proves nothing', verifier: { [ TOP ]: shareMenu( 102, true ), [ BOTTOM ]: undefined, [ HELP ]: '<p>Call us</p>' }, verified: [ TOP, HELP ] },
+	{ name: 'a menu that no button opened there is not proved', verifier: { [ HELP ]: '<p>Call us</p>' }, verified: [ HELP ] },
+] )( 'judges each popup on its own: $name', ( { verifier, verified } ) => {
+	const report = opened( 101, { [ TOP ]: shareMenu( 101, true ), [ BOTTOM ]: shareMenu( 101, true ), [ HELP ]: '<p>Call us</p>' } );
+	const parts = partitionInteractions( post( 101 ), post( 102 ), report, opened( 102, verifier ) );
+	expect( parts.mismatch ).toBeDefined();
+	expect( buttons( parts.verified ) ).toEqual( verified );
+	expect( buttons( parts.unverified ) ).toEqual( [ TOP, BOTTOM, HELP ].filter( selector => ! verified.includes( selector ) ) );
+} );
+
+it.each( [
+	{ name: 'its own menu', member: post( 103 ), kept: [ TOP, BOTTOM, HELP ] },
+	{ name: 'its own menu in content without node numbers', member: post( 103, { node: false } ), kept: [ TOP, BOTTOM, HELP ] },
+	{ name: 'no menu when its own has another entry', member: post( 103, { menu: shareMenu( 103 ).replace( '</ul>', '<li>Print</li></ul>' ) } ), kept: [ HELP ] },
+	{ name: 'no menu when it holds none', member: post( 103, { menu: '' } ), kept: [ HELP ] },
+] )( 'never gives a derived page the links of another post: $name', ( { member, kept } ) => {
+	const report = opened( 101, { [ TOP ]: shareMenu( 101, true ), [ BOTTOM ]: shareMenu( 101, true ), [ HELP ]: '<p>Call us</p>' } );
+	const projected = projectInteractionReport( post( 101 ), member, report );
+	expect( buttons( projected ) ).toEqual( kept );
+	expect( omittedInteractions( report, projected ) ).toEqual( [ TOP, BOTTOM ].filter( selector => ! kept.includes( selector ) ).map( selector => `popup "Share" (${ selector })` ) );
+	expect( JSON.stringify( projected?.states ) + JSON.stringify( projected?.components ) ).not.toContain( '101' );
+	if ( kept.includes( TOP ) ) expect( projected!.components![ 0 ]!.states[ 1 ]!.evidence!.dialog!.html ).toBe( shareMenu( 103, true ) );
 } );
