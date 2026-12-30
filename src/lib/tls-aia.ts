@@ -1,7 +1,8 @@
 import * as tls from 'node:tls';
 import { X509Certificate } from 'node:crypto';
 import { isIP } from 'node:net';
-import { assertPublicHttpUrl, safeFetch } from './media-fetch/safe-fetch.js';
+import { safeFetch } from './media-fetch/safe-fetch.js';
+import { assertPublicHttpUrl, isTrustedSourceOrigin, sourceConnection, SsrfBlockedError } from './source-address.js';
 
 const MISSING_ISSUER = new Set( [ 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ] );
 const inFlight = new Map<string, Promise<void>>();
@@ -13,9 +14,9 @@ const TIMEOUT_MS = 8000;
  */
 function peerChain( url: URL, ca: string[] | undefined, inspect: boolean, signal: AbortSignal ): Promise<X509Certificate[]> {
 	return new Promise( ( resolve, reject ) => {
-		const host = url.hostname.replace( /^\[|\]$/g, '' );
+		const { host, lookup } = sourceConnection( url );
 		const socket = tls.connect( {
-			host, port: Number( url.port || 443 ),
+			host, lookup, port: Number( url.port || 443 ),
 			servername: isIP( host ) ? undefined : host, rejectUnauthorized: ! inspect, ca,
 		} );
 		const abort = () => socket.destroy( new Error( 'TLS preflight timed out' ) );
@@ -57,6 +58,7 @@ async function preflight( url: URL ): Promise<void> {
 		await peerChain( url, undefined, false, signal );
 		return;
 	} catch ( error ) {
+		if ( error instanceof SsrfBlockedError ) throw error; // failure-class: operational
 		if ( ! MISSING_ISSUER.has( ( error as NodeJS.ErrnoException ).code ?? '' ) ) return;
 	}
 	try {
@@ -91,7 +93,8 @@ async function preflight( url: URL ): Promise<void> {
 			added.push( issuer.toString() );
 			last = issuer;
 		}
-	} catch {
+	} catch ( error ) {
+		if ( error instanceof SsrfBlockedError ) throw error; // failure-class: operational
 		// Recovery is best effort. The capture's normal request reports the
 		// original verification/network failure; no trust is changed on failure.
 	}
@@ -108,10 +111,11 @@ export async function completeSourceTlsChain( rawUrl: string, failure: unknown )
 	if ( ! [ ...codes ].some( code => MISSING_ISSUER.has( code ) ) ) return false;
 	const url = assertPublicHttpUrl( rawUrl );
 	if ( url.protocol !== 'https:' ) return false;
-	let pending = inFlight.get( url.origin );
+	const key = `${ url.origin } ${ isTrustedSourceOrigin( url ) }`;
+	let pending = inFlight.get( key );
 	if ( ! pending ) {
-		pending = preflight( url ).finally( () => inFlight.delete( url.origin ) );
-		inFlight.set( url.origin, pending );
+		pending = preflight( url ).finally( () => inFlight.delete( key ) );
+		inFlight.set( key, pending );
 	}
 	await pending;
 	return true;

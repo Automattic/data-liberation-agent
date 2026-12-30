@@ -2,6 +2,10 @@ import { createServer } from 'node:http';
 import { SOURCE_USER_AGENT } from '../browser-kit/source-identity.js';
 import type { AddressInfo } from 'node:net';
 import { describe, it, expect } from 'vitest';
+import { allowLoopbackForTests, isInternalAddress, runWithSourceResolver, sourceLookup } from '../source-address.js';
+import { SourceRequestGovernors } from '../source-request-governor.js';
+import { fetchSourceHttp } from './source-http.js';
+
 import {
   assertPublicHttpUrl,
   safeFetch,
@@ -10,6 +14,8 @@ import {
   BodyTooLargeError,
   MAX_DOWNLOAD_BYTES,
 } from './safe-fetch.js';
+
+allowLoopbackForTests(false);
 
 /** Minimal Response-shaped mock for safeFetch's injected fetch. */
 function mockResponse(opts: {
@@ -33,8 +39,8 @@ function mockResponse(opts: {
 }
 
 describe('assertPublicHttpUrl', () => {
-  it('rejects the cloud metadata link-local address', () => {
-    expect(() => assertPublicHttpUrl('http://169.254.169.254/latest/meta-data/'))
+  it('rejects an IPv4 link-local address', () => {
+    expect(() => assertPublicHttpUrl('http://169.254.10.20/resource'))
       .toThrow(SsrfBlockedError);
   });
   it('rejects localhost', () => {
@@ -81,8 +87,7 @@ describe('assertPublicHttpUrl', () => {
     expect(() => assertPublicHttpUrl('data:text/html,<script>1</script>')).toThrow(SsrfBlockedError);
   });
   it('allows a normal public https URL', () => {
-    expect(() => assertPublicHttpUrl('https://fonts.gstatic.com/s/x.woff2')).not.toThrow();
-    expect(() => assertPublicHttpUrl('https://cdn.shopify.com/Larsseit.woff')).not.toThrow();
+    expect(() => assertPublicHttpUrl('https://static.example.com/font.woff2')).not.toThrow();
   });
 });
 
@@ -287,8 +292,8 @@ describe('network failures', () => {
     const server = createServer((req) => { req.socket.destroy(); });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     try {
-      const url = `http://localtest.me:${(server.address() as AddressInfo).port}/`;
-      const error = await safeFetch(url, { timeoutMs: 5_000 }).then(() => undefined, (caught: unknown) => caught);
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+      const error = await runWithTrustedOrigins([url], () => safeFetch(url, { timeoutMs: 5_000 })).catch((caught: unknown) => caught);
       expect(error).toBeInstanceOf(TypeError);
       expect((error as Error).message).toBe('fetch failed: other side closed (UND_ERR_SOCKET)');
       // The original cause stays attached for callers that inspect it.
@@ -306,8 +311,8 @@ describe('network failures', () => {
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     try {
-      const url = `http://localtest.me:${(server.address() as AddressInfo).port}/`;
-      const error = await safeFetch(url, { timeoutMs: 5_000 }).then(() => undefined, (caught: unknown) => caught);
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+      const error = await runWithTrustedOrigins([url], () => safeFetch(url, { timeoutMs: 5_000 })).catch((caught: unknown) => caught);
       expect(error).toBeInstanceOf(TypeError);
       expect((error as Error).message).toBe('terminated: other side closed (UND_ERR_SOCKET)');
     } finally {
@@ -331,7 +336,8 @@ describe('network failures', () => {
     try {
       const origin = `http://localtest.me:${(server.address() as AddressInfo).port}`;
       const fetchBody = (path: string, body?: { idleMs: number; maxMs: number }) =>
-        safeFetch(`${origin}${path}`, { timeoutMs: 400, body }).then((result) => result.body.toString(), (error: Error) => error.name);
+        runWithTrustedOrigins([origin], () => safeFetch(`${origin}${path}`, { timeoutMs: 400, body }))
+          .then((result) => result.body.toString(), (error: Error) => error.name);
       expect(await fetchBody('/slow', { idleMs: 300, maxMs: 5_000 })).toBe('xxxxxxxx');
       expect(await fetchBody('/stalled', { idleMs: 300, maxMs: 5_000 })).toBe('TimeoutError');
       // The hard limit still ends a body that never stops trickling.
@@ -365,4 +371,70 @@ describe('network failures', () => {
     const fakeFetch = (async () => { throw timeout; }) as unknown as typeof fetch;
     await expect(safeFetch('https://source.example.com/', { fetchImpl: fakeFetch })).rejects.toBe(timeout);
   });
+});
+
+
+it.each([
+  '0.1.2.3', '10.1.2.3', '100.127.1.2', '127.1.2.3', '169.254.1.2', '172.31.1.2',
+  '192.0.0.1', '192.0.2.1', '192.88.99.1', '192.168.1.2', '198.19.1.2', '198.51.100.1',
+  '203.0.113.1', '224.1.2.3', '240.1.2.3', '::', '0:0:0:0:0:0:0:1', 'fd00::1', 'febf::1',
+  'ff02::1', '::ffff:127.0.0.1', '0:0:0:0:0:ffff:7f00:1', '::127.0.0.1', '64:ff9b::7f00:1',
+  '2002:7f00:1::1', '64:ff9b::127.0.0.1',
+])('classifies %s as internal', address => {
+  expect(isInternalAddress(address)).toBe(true);
+  expect(() => assertPublicHttpUrl(`http://${address.includes(':') ? `[${address}]` : address}`)).toThrow(SsrfBlockedError);
+});
+
+it.each(['100.128.0.1', '172.32.0.1', '2600::1', '::ffff:172.32.0.1', '::ac20:1', '64:ff9b::ac20:1', '2002:ac20:1::'])('classifies %s as public', address => {
+  expect(isInternalAddress(address)).toBe(false);
+});
+
+it('passes only public addresses to the connector', async () => {
+  const addresses = [{ address: '172.32.0.1', family: 4 }, { address: '2600::1', family: 6 }];
+  const lookup = sourceLookup(false, async () => [{ address: '127.0.0.1', family: 4 }, ...addresses]);
+  await expect(new Promise((resolve, reject) => lookup('source.test', { all: true }, (error, found) => error ? reject(error) : resolve(found)))).resolves.toEqual(addresses);
+});
+
+it('checks the origin again when native fetch follows a redirect', async () => {
+  let hits = 0;
+  const other = createServer((_req, res) => { hits++; res.end('other'); });
+  await new Promise<void>(resolve => other.listen(0, '127.0.0.1', resolve));
+  const location = `http://127.0.0.1:${(other.address() as AddressInfo).port}`;
+  const source = createServer((_req, res) => res.writeHead(302, { location }).end());
+  await new Promise<void>(resolve => source.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${(source.address() as AddressInfo).port}`;
+  try {
+    await expect(runWithTrustedOrigins([origin], () => fetchSourceHttp(origin))).rejects.toBeInstanceOf(SsrfBlockedError);
+    expect(hits).toBe(0);
+  } finally {
+    for (const server of [source, other]) {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  }
+});
+
+it('checks each new fetch connection and stops on an internal address', async () => {
+  let hits = 0;
+  const server = createServer((_req, res) => { hits++; res.end('local'); });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const url = `http://lookup.localtest.me:${(server.address() as AddressInfo).port}`;
+    let lookups = 0;
+    const governors = new SourceRequestGovernors();
+    await runWithSourceResolver(async () => ++lookups === 1
+      ? [{ address: '2001:db8::1', family: 6 }]
+      : [{ address: '127.0.0.1', family: 4 }], async () => {
+      await expect(safeFetch(url, { timeoutMs: 300, governors: null })).rejects.not.toBeInstanceOf(SsrfBlockedError);
+      expect(lookups).toBe(1);
+      await expect(safeFetch(url, { timeoutMs: 3_000, governors })).rejects.toBeInstanceOf(SsrfBlockedError);
+      expect(lookups).toBe(2);
+      expect(hits).toBe(0);
+      expect((await runWithTrustedOrigins([url], () => safeFetch(url))).body.toString()).toBe('local');
+      await expect(safeFetch(url)).rejects.toBeInstanceOf(SsrfBlockedError);
+    });
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });

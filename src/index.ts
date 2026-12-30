@@ -87,6 +87,7 @@ export type { CleanupRule, CleanupPolicy, CleanupReport, CleanupRecord } from '.
 export { registerPublishTarget, unregisterPublishTarget, findPublishTarget, publishTargetNames, PublishError } from './lib/publish/index.js';
 export type { PublishTarget, PublishOptions, PublishResult } from './lib/publish/types.js';
 export { publishSite } from './ui/publish.js';
+export { runWithTrustedOrigins } from './lib/source-address.js';
 export type { PublishCliOptions as PublishSiteOptions } from './ui/publish.js';
 export type { InspectOptions, InspectionIssue, SourceInspection } from './lib/inspect.js';
 export { SOURCE_CAPABILITIES } from './lib/inspect-rendered.js';

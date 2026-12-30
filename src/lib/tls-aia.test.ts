@@ -8,7 +8,10 @@ import { createServer as httpsServer } from 'node:https';
 import type { Server } from 'node:net';
 import * as tls from 'node:tls';
 import { completeSourceTlsChain } from './tls-aia.js';
-import { runWithTrustedOrigins, safeFetch } from './media-fetch/safe-fetch.js';
+import { runWithTrustedOrigins, safeFetch, SsrfBlockedError } from './media-fetch/safe-fetch.js';
+import { allowLoopbackForTests, runWithSourceResolver } from './source-address.js';
+
+allowLoopbackForTests(false);
 
 const supported = typeof tls.setDefaultCACertificates === 'function';
 const listen = ( server: Server ): Promise<number> => new Promise( resolve => server.listen( 0, '127.0.0.1', () => resolve( ( server.address() as { port: number } ).port ) ) );
@@ -75,9 +78,21 @@ describe.skipIf( ! supported )( 'capture/tls-incomplete-chain-aia', () => {
 		const before = issuerRequests;
 		expect( await completeSourceTlsChain( origin, new Error( 'unrelated' ) ) ).toBe( false );
 		const failure = await fetch( origin ).catch( error => error );
-		await runWithTrustedOrigins( [ origin ], () => completeSourceTlsChain( origin, failure ) );
+		await expect( runWithTrustedOrigins( [ origin ], () => completeSourceTlsChain( origin, failure ) ) ).rejects.toBeInstanceOf( SsrfBlockedError );
 		expect( issuerRequests ).toBe( before );
 		await expect( fetch( origin ) ).rejects.toThrow();
+	} );
+
+	it( 'checks the address used to inspect the peer certificate', async () => {
+		const url = new URL( origin );
+		url.hostname = 'source.fixture.test';
+		const failure = { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' };
+		let lookups = 0;
+		await expect( runWithSourceResolver( async () => {
+			lookups++;
+			return [ { address: '127.0.0.1', family: 4 } ];
+		}, () => completeSourceTlsChain( url.href, failure ) ) ).rejects.toBeInstanceOf( SsrfBlockedError );
+		expect( lookups ).toBe( 1 );
 	} );
 
 	it( 'rejects expired leaves even with a trusted root', async () => {

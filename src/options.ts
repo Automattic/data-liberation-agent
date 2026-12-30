@@ -58,6 +58,7 @@ export const options: Record<Verb, OptionDescriptor[]> = {
     { key: 'portableMotion', flag: 'portable-motion', type: 'json', help: 'Author a portable runtime from hash-pinned independent scripts, verified against the live source before export.' },
   ],
   inspect: [
+    { key: 'trustedOrigins', flag: 'trusted-origin', type: 'strings', repeat: true, default: () => [], help: 'Vouch for an exact origin you own (scheme, host, port), e.g. http://localhost:8884. Repeatable. Other internal hosts and redirects stay blocked.' },
     { key: 'rendered', flag: 'http-only', type: 'boolean', invert: true, default: true, help: 'Skip rendered observations; complexity remains unknown.' },
     integer('discoveryLimit', 'discovery-limit', 'Maximum routes inventoried (1-100, default 50).', 1, 100),
     integer('sampleLimit', 'sample-limit', 'Maximum routes fetched for observations (1-10, default 5).', 1, 10),

@@ -1,4 +1,5 @@
 import type { APIResponse, BrowserContext, Page, Request, Route } from 'playwright';
+import { checkSourceResponse } from './source-document-address.js';
 import { isSourceTransportThrottle } from '../source-request-governor.js';
 import type { SourceRequestAttribution, SourceReplayOutcome, SourceRequestCategory, SourceRequestGovernors } from '../source-request-governor.js';
 import { platformNavigationHeaders } from '../../platform/registry.js';
@@ -341,7 +342,7 @@ export async function getSourceResponse(context: BrowserContext, url: string, op
  */
 async function governedResponse(context: BrowserContext, url: string, task: (timeout: number | undefined) => Promise<APIResponse>, maxAttempts: number, routeUrl: string | undefined = url, category: SourceRequestCategory = traffic.get(context)?.category ?? 'document', timeout?: number, request?: Request): Promise<APIResponse> {
   const governor = sourceGovernorFor(context, url);
-  if (!governor) return task(timeout);
+  if (!governor) return task(timeout).then(checkSourceResponse);
   const requestAttribution = { ...attribution(context, request), url, document: countedDocumentLoad(context, request, url) };
   const bounded = timeout !== undefined && timeout > 0;
   const deadline = bounded ? governor.activeTime() + timeout : undefined;
@@ -351,7 +352,7 @@ async function governedResponse(context: BrowserContext, url: string, task: (tim
   const cancel = bounded ? governor.scheduleTimeout(() => abort.abort(new DOMException('Source request timed out', 'TimeoutError')), timeout) : undefined;
   try {
     const result = await governor.run(async () => {
-      const response = await task(deadline === undefined ? timeout : Math.max(1, deadline - governor.activeTime()));
+      const response = await task(deadline === undefined ? timeout : Math.max(1, deadline - governor.activeTime())).then(checkSourceResponse);
       const headers = new Headers(response.headersArray().map(({ name, value }): [string, string] => [name, value]));
       return { status: response.status(), headers, response, body: { cancel: () => response.dispose() } };
     }, { browser: true, maxAttempts, routeUrl, category, signal: abort.signal, attribution: requestAttribution });
@@ -394,6 +395,6 @@ export async function fetchSourceRoute(route: Route, options: NonNullable<Parame
   const requested = options.headers ?? route.request().headers();
   const headers = isTopLevelNavigation(route.request()) ? withNavigationFetchMetadata(requested) : requested;
   const fetchOptions = { ...options, headers: withNavigationHeaders(route.request(), url, headers) };
-  if (!state || new URL(url).origin !== state.origin) return route.fetch(fetchOptions);
+  if (!state || new URL(url).origin !== state.origin) return route.fetch(fetchOptions).then(checkSourceResponse);
   return governedResponse(context, url, timeout => route.fetch({ ...fetchOptions, timeout, maxRetries: 0, maxRedirects: 0 }), maxAttempts, owningDocumentUrl(route.request()), route.request().resourceType() === 'document' ? state.category ?? 'document' : 'subresource', options.timeout, route.request());
 }

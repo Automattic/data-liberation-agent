@@ -1,4 +1,5 @@
 import type { Browser, BrowserContext, BrowserContextOptions, Page, Route } from 'playwright';
+import { checkSourceDocumentAddresses } from './source-document-address.js';
 import { attributeSourceDevice, continueSourceRoute, fetchSourceRoute, governSourceContext, sourceGovernorFor, sourceNavigationHeaders } from './source-traffic.js';
 import { SourceBlockedClientError, declaredIdentityRefused, isSourceTransportThrottle, type SourceRequestGovernors } from '../source-request-governor.js';
 import { installProbeIntrinsics } from './probe-intrinsics.js';
@@ -183,6 +184,7 @@ export function closeCrashedPages(context: BrowserContext): void {
 export async function createSourceContext(browser: Browser, options: BrowserContextOptions = {}, traffic?: { governors?: SourceRequestGovernors; sourceUrl: string; sourceTelemetry?: import('../../platform/types.js').Platform['sourceTelemetry'] }): Promise<BrowserContext> {
   const context = await browser.newContext({ ...options, ...SOURCE_CONTEXT_POLICY });
   closeCrashedPages(context);
+  checkSourceDocumentAddresses(context);
   try {
     const governors = traffic?.governors;
     const sourceUrl = traffic?.sourceUrl ?? options.baseURL;

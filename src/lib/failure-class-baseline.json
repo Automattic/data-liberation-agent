@@ -159,13 +159,6 @@
 		"src/lib/media-fetch/safe-fetch.ts": {
 			"throw new Error(`redirect ${res.status} with no Location header`)": 1,
 			"throw new Error(`too many redirects (> ${maxRedirects})`)": 1,
-			"throw new SsrfBlockedError('URL has no host')": 1,
-			"throw new SsrfBlockedError(`bare single-label hostname not allowed: ${host}`)": 1,
-			"throw new SsrfBlockedError(`disallowed URL scheme \"${url.protocol}\" (only http/https)`)": 1,
-			"throw new SsrfBlockedError(`internal/loopback IP address not allowed: ${host}`)": 1,
-			"throw new SsrfBlockedError(`loopback hostname not allowed: ${host}`)": 1,
-			"throw new SsrfBlockedError(`mDNS/.local hostname not allowed: ${host}`)": 1,
-			"throw new SsrfBlockedError(`unparseable URL: ${String(rawUrl).slice(0, 200)}`)": 1,
 			"throw withNetworkCause(error)": 1
 		},
 		"src/lib/media-fetch/svg-raster.ts": {

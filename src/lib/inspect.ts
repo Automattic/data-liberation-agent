@@ -2,7 +2,7 @@ import * as cheerio from 'cheerio';
 import { classifyUrl, isNonDocumentUrl } from './extraction/sitemap.js';
 import { fetchSitemapWithDiagnostics } from './extraction/sitemap.js';
 import { extractNavLinks } from './html-extract/index.js';
-import { BodyTooLargeError, safeFetch } from './media-fetch/safe-fetch.js';
+import { BodyTooLargeError, runWithTrustedOrigins, safeFetch } from './media-fetch/safe-fetch.js';
 import { detectFromDocument } from './detect-platform/index.js';
 import { resolvePlatform } from '../platform/registry.js';
 import { createRenderedInspector, sourceComplexity, SOURCE_CAPABILITIES, INSPECT_DOCUMENT_MAX_BYTES, type RenderedInspection, type SourceComplexity } from './inspect-rendered.js';
@@ -19,6 +19,7 @@ const DEFAULT_OVERALL_TIMEOUT_MS = 30_000;
 const MEDIA_COUNT_LIMIT = 1000;
 
 export interface InspectOptions {
+  trustedOrigins?: readonly string[];
   /** Render sampled routes by default; false retains the lightweight HTTP lane. */
   rendered?: boolean;
   discoveryLimit?: number;
@@ -142,6 +143,10 @@ function observe(html: string, baseUrl: string) {
 }
 
 export async function inspectSource(url: string, options: InspectOptions = {}): Promise<SourceInspection> {
+  return runWithTrustedOrigins(options.trustedOrigins, () => inspectSourceInScope(url, options));
+}
+
+async function inspectSourceInScope(url: string, options: InspectOptions): Promise<SourceInspection> {
   const discoveryLimit = boundedInteger(options.discoveryLimit, 'discoveryLimit', DEFAULT_DISCOVERY_LIMIT, 1, 100);
   const sampleLimit = boundedInteger(options.sampleLimit, 'sampleLimit', DEFAULT_SAMPLE_LIMIT, 1, 10);
   const requestTimeoutMs = boundedInteger(options.requestTimeoutMs, 'requestTimeoutMs', DEFAULT_REQUEST_TIMEOUT_MS, 1_000, 30_000);
