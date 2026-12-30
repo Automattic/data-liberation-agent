@@ -383,7 +383,7 @@ export function customPropertyRegimes( samples: readonly GeometrySample[] ): { s
 	const segments: FluidModelSegment[] = [];
 	let unmodelled = 0;
 	const constantPx = ( value: number ): ViewportFluidModel => {
-		const rounded = Math.round( value * 100 ) / 100;
+		const rounded = Math.round( value * 10_000 ) / 10_000;
 		return { kind: 'constant', css: `${ rounded }px`, value: rounded };
 	};
 	regimes.forEach( ( run, index ) => {
