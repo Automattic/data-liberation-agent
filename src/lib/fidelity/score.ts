@@ -27,6 +27,8 @@ export interface RenderedImage {
 	decoded?: boolean;
 	/** Intersects the observation viewport; absent in older evidence. */
 	inViewport?: boolean;
+	/** Size of the viewport a fixed image is placed in; absent when it scrolls with the page. */
+	fixedViewport?: { width: number; height: number };
 	x: number;
 	y: number;
 	width: number;
