@@ -289,12 +289,23 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('Next.js-shaped public 
  it.for([
   ['while routes can still start', 60_000, 2],
   ['once route admission has closed', -1, 6],
- ] as const)('limits concurrent asset downloads %s', async ([_name, closesIn, expected], { serve }) => {
+ ] as const)('fills available catalog download slots %s even with a shared route image', async ([_name, closesIn, expected], { serve }) => {
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"><rect width="4" height="2"/></svg>';
+  const hits: string[] = [];
   let inFlight = 0, most = 0;
-  const { server } = await serve((_request, response) => {
+  let sharedInFlight = false, sharedOverlapped = false;
+  const { server } = await serve((request, response) => {
+   hits.push(request.url!);
+   const shared = request.url === '/0.svg';
+   if (shared) sharedInFlight = true;
    most = Math.max(most, ++inFlight);
-   setTimeout(() => { inFlight--; response.writeHead(200, { 'content-type': 'image/svg+xml' }); response.end(svg); }, 100);
+   if (sharedInFlight && inFlight > 1) sharedOverlapped = true;
+   setTimeout(() => {
+    if (shared) sharedInFlight = false;
+    inFlight--;
+    response.writeHead(200, { 'content-type': 'image/svg+xml' });
+    response.end(svg);
+   }, 100);
   });
 
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
@@ -302,13 +313,17 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('Next.js-shaped public 
   const root = mkdtempSync(join(process.cwd(), '.tmp-test', 'asset-queue-'));
   try {
    mkdirSync(join(root, 'html'), { recursive: true });
-   writeFileSync(join(root, 'html/index.html'), Array.from({ length: 8 }, (_, i) => `<img src="/${i}.svg">`).join(''));
+   writeFileSync(join(root, 'html/index.html'), '<img src="/0.svg">');
+   const paths = Array.from({ length: 8 }, (_, i) => `/${i}.svg`);
    await runWithTrustedOrigins([url], async () => {
     const queue = new AssetAcquisitionQueue(root, Date.now() + 60_000, undefined, undefined, Date.now() + closesIn);
     queue.enqueueRoute(url, ['html/index.html']);
-    await queue.drain();
+    queue.enqueueCatalog(url, paths.map(path => new URL(path, url).href));
+    expect((await queue.drain()).size).toBe(0);
    });
    expect(most).toBe(expected);
+   expect(sharedOverlapped).toBe(true);
+   expect(hits.sort()).toEqual(paths);
   } finally {
 
    rmSync(root, { recursive: true, force: true });
@@ -401,7 +416,7 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('Next.js-shaped public 
    const imageBytes = Buffer.byteLength(svg.replace('<rect', '<!--/a.svg--><rect'));
    const limits = captureExportLimits({ maxTotalBytes: imageBytes * 4 });
    const deadline = Date.now() + 30_000;
-   const queue = new AssetAcquisitionQueue(root, deadline, undefined, 2, undefined, resolvePortableMediaTotalBytes(limits));
+   const queue = new AssetAcquisitionQueue(root, deadline, undefined, 1, undefined, resolvePortableMediaTotalBytes(limits));
    await runWithTrustedOrigins([url], async () => {
     queue.enqueueCatalog(url, catalog);
     const omitted = await queue.drain();
@@ -425,7 +440,7 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('Next.js-shaped public 
     });
     const content = JSON.parse(readFileSync(join(root, 'website/content-index.json'), 'utf8'));
     expect(content.products[0].images).toEqual([
-     { src: 'media/a.svg', alt: 'a' }, { src: 'media/c.svg', alt: 'c' }, { src: `${url}d.svg`, alt: 'd' },
+     { src: 'media/a.svg', alt: 'a' }, { src: 'media/c.svg', alt: 'c' },
     ]);
     expect(content.products[1].images[1]).toEqual({ src: 'media/e.svg', alt: 'e' });
     expect(readFileSync(join(root, 'website/index.html'), 'utf8')).toContain('/media/e.svg');

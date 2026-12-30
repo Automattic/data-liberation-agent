@@ -36,7 +36,7 @@ into them.
 | `sku` | Optional stock-keeping unit. |
 | `stock_status` | `instock` or `outofstock`. |
 | `variants` | Optional per-option rows with the same price, SKU and stock fields plus `attributes` (`key`, `label`, `value`, `value_label`). |
-| `images` | `{ src, alt }` list, primary first; localized `src` values are relative to the website root. |
+| `images` | `{ src, alt }` list, primary first; `src` is relative to the website root. |
 | `source_path` | Exported route of the product's page, when one was allocated. |
 
 Rows may carry `currency`, an optional ISO 4217 code applying to all prices and
@@ -51,11 +51,12 @@ fetches product primaries before galleries and stops starting catalog downloads
 once stored catalog bytes reach the portable media budget. This does not stop
 acquisition for images referenced by captured pages.
 
-Localized image sources are relative to the website root, such as `media/beans.svg`.
-If the queue skipped the catalog image because it reached the media budget and
-no portable file is available, the row keeps the source URL and export records
-`product_image_omitted` with the budget reason. Other unavailable or excluded
-images are dropped from the row with a `product_image_omitted` diagnostic.
+Catalog-only images participate in portable media selection, byte limits, hashing
+and deduplication. Emitted image sources are relative to the website root, like
+every other content-index path, such as `media/beans.svg`. An unavailable or
+excluded image is omitted with a `product_image_omitted` export diagnostic; no
+remote URL is shipped in its place. For images skipped by the acquisition queue,
+the diagnostic names the portable media budget.
 
 Fixture evidence for #2103:
 

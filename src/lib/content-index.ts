@@ -67,11 +67,9 @@ export function structuredContentIndex( entries: StructuredContentEntry[], route
 		const localized = images?.flatMap(image => {
 			const path = mediaPaths.get(image.src);
 			if (!path) {
-				if ( catalogImagesOmitted?.has( image.src ) ) {
-					diagnostic( image.src, 'Catalog image was not acquired because the portable media budget was reached' );
-					return [ image ];
-				}
-				diagnostic(image.src, 'Catalog image could not be materialized within portable limits');
+				diagnostic( image.src, catalogImagesOmitted?.has( image.src )
+					? 'Catalog image was not acquired because the portable media budget was reached'
+					: 'Catalog image could not be materialized within portable limits' );
 				return [];
 			}
 			const src = path.replace(/^\/?website\//, '').replace(/^\//, '');

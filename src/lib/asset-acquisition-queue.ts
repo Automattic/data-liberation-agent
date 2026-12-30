@@ -19,11 +19,11 @@ export function catalogImageHtml( sources: readonly string[] ): string {
  * are saved, so bytes arrive while later routes are still in the browser
  * instead of after the time budget is spent. Fetches go through the source
  * origin's governor and land in the MediaStubStore under media/, where
- * `captureAssets()` reuses URL-owned local bytes. At most `concurrency`
- * fetches run at once, below the governor's limit, so route navigation keeps
- * priority on the source. Once stored catalog bytes reach the media allowance,
- * the queue drops only the remaining catalog references. Verification, decoding
- * and portability stay with `captureAssets()`; this queue only fetches.
+ * `captureAssets()` reuses URL-owned local bytes. Concurrency stays below the
+ * governor's limit until route admission closes, so navigation keeps priority.
+ * Once stored catalog bytes reach the media allowance, only catalog downloads
+ * already in flight may finish; route acquisition is unaffected. Verification,
+ * decoding and portability stay with `captureAssets()`; this queue only fetches.
  */
 export class AssetAcquisitionQueue {
 	private readonly mediaDir: string;
@@ -36,7 +36,6 @@ export class AssetAcquisitionQueue {
 	private readonly catalogOmitted = new Set< string >();
 	private readonly countedCatalogPaths = new Set< string >();
 	private catalogBytes = 0;
-	private catalogPending = false;
 	private readonly pending = new Map< string, Promise< void > >();
 	private fetched = 0;
 	private failed = 0;
@@ -111,33 +110,31 @@ export class AssetAcquisitionQueue {
 		while ( this.pending.size < limit && this.waiting.length ) {
 			this.start( this.waiting.shift()! );
 		}
-		// Don't speculate about sizes: one catalog fetch can cross the limit,
-		// but no next catalog fetch starts until its stored size is known.
-		if ( this.catalogPending || this.pending.size >= limit ) return;
+		// Use free slots in catalog order. Only downloads already in flight
+		// can add more bytes once stored catalog media reaches the limit.
 		for ( const [ source, aliases ] of this.catalog ) {
-			// A route fetch of this same original may already be in flight.
-			if ( this.catalogBytes < this.catalogByteLimit && this.pending.has( source ) ) return;
-			this.catalog.delete( source );
+			// Leave in-flight originals (including shared route fetches) to count on completion.
+			if ( this.pending.has( source ) ) continue;
 			if ( this.catalogBytes >= this.catalogByteLimit ) {
+				this.catalog.delete( source );
 				for ( const alias of aliases ) this.catalogOmitted.add( alias );
 				continue;
 			}
+			if ( this.pending.size >= limit ) break;
 			if ( this.seen.has( source ) || this.stubs.get( source )?.status === 'success' ) {
+				this.catalog.delete( source );
 				this.countStoredCatalogBytes( source );
 				continue;
 			}
 			this.seen.add( source );
-			this.catalogPending = true;
-			this.start( source, true );
-			break;
+			this.start( source );
 		}
 	}
 
-	private start( source: string, catalog = false ): void {
+	private start( source: string ): void {
 		const task = this.fetch( source ).then( () => {
-			if ( catalog ) this.countStoredCatalogBytes( source );
+			if ( this.catalog.delete( source ) ) this.countStoredCatalogBytes( source );
 		} ).finally( () => {
-			if ( catalog ) this.catalogPending = false;
 			this.pending.delete( source );
 			this.pump();
 		} );
