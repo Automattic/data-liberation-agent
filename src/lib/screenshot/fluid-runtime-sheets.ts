@@ -12,7 +12,7 @@
 // scoped exactly like it.
 //
 import type { Page } from 'playwright';
-import { interpolateSamples, learnFluidModel, learnSegmentedFluidModel, segmentedCss, type FluidModelSegment, type GeometrySample } from './fluid-model.js';
+import { followSamples, interpolateSamples, learnFluidModel, learnSegmentedFluidModel, segmentedCss, type FluidModelSegment, type GeometrySample } from './fluid-model.js';
 
 /** Marks the learned sibling of a runtime-owned stylesheet. It is source-owned CSS, scoped per document. */
 export const RUNTIME_SHEET_RULES_ATTRIBUTE = 'data-blocks-engine-capture-fluid-sheet-rules';
@@ -40,7 +40,7 @@ export interface RuntimeSheetRule {
 export function offsetSegments( samples: readonly GeometrySample[], allowSignedAffine = false ): FluidModelSegment[] | null {
 	const whole = learnFluidModel( samples );
 	if ( whole.kind === 'constant' || whole.kind === 'container' ) return null;
-	if ( whole.kind !== 'breakpoint' ) return [ { model: whole, minWidth: null, maxWidth: null } ];
+	if ( whole.kind !== 'breakpoint' ) return [ { model: followSamples( whole, samples ), minWidth: null, maxWidth: null } ];
 	return learnSegmentedFluidModel( samples, { holdUnfitted: true, holdNarrowForBoundedAffine: true, allowSignedAffine } )?.segments ?? null;
 }
 

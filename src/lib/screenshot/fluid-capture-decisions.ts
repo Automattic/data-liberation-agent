@@ -7,6 +7,7 @@
 import { learnClipPath, parseClipPath } from './fluid-clip-path.js';
 import {
 	breakpointsFrom,
+	followSamples,
 	learnFluidModel,
 	learnOffsetModel,
 	learnSegmentedFluidModel,
@@ -300,7 +301,7 @@ export function translationSegments( x: GeometrySample[], y: GeometrySample[], c
 		const fit = ( samples: GeometrySample[] ) => learnFluidModel( samples.map( ( { viewport, value } ) => ( { viewport, value } ) ) );
 		const xm = fit( xs ), ym = fit( ys );
 		if ( xm.kind !== 'breakpoint' && ym.kind !== 'breakpoint' ) {
-			result.push( { minWidth, maxWidth, model: { kind: 'constant', value: 0, css: `translate(${ xm.css }, ${ ym.css })${ suffix }` } } );
+			result.push( { minWidth, maxWidth, model: { kind: 'constant', value: 0, css: `translate(${ followSamples( xm, xs ).css }, ${ followSamples( ym, ys ).css })${ suffix }` } } );
 			continue;
 		}
 		// No single fit: follow each stretch whose samples share a line, and hold
@@ -314,7 +315,7 @@ export function translationSegments( x: GeometrySample[], y: GeometrySample[], c
 				const xRun = learnOffsetModel( run.map( pair => pair.horizontal ) );
 				const yRun = xRun && learnOffsetModel( run.map( pair => pair.vertical ) );
 				if ( ! xRun || ! yRun ) continue;
-				css = `translate(${ xRun.css }, ${ yRun.css })${ suffix }`;
+				css = `translate(${ followSamples( xRun, run.map( pair => pair.horizontal ) ).css }, ${ followSamples( yRun, run.map( pair => pair.vertical ) ).css })${ suffix }`;
 				break;
 			}
 			const { horizontal, vertical } = pairs[ start ]!;
@@ -377,7 +378,7 @@ export function customPropertyRegimes( samples: readonly GeometrySample[] ): { s
 		}
 		const model = learnFluidModel( run.map( ( { viewport, value } ) => ( { viewport, value } ) ) );
 		if ( model.kind !== 'breakpoint' ) {
-			segments.push( { model, minWidth, maxWidth } );
+			segments.push( { model: followSamples( model, run ), minWidth, maxWidth } );
 			return;
 		}
 		const segmented = learnSegmentedFluidModel( run, { holdUnfitted: true, holdNarrowForBoundedAffine: true } );
@@ -570,7 +571,7 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 			learned.push( {
 				// Keep the scale owner identifiable during final-state validation;
 				// segmented rules, not this inline placeholder, own its value.
-				id, property: 'transform', css: model.kind === 'breakpoint' || model.kind === 'container' ? 'scale(1)' : `scale(calc(${ model.css } / 1000px))`,
+				id, property: 'transform', css: model.kind === 'breakpoint' || model.kind === 'container' ? 'scale(1)' : `scale(calc(${ followSamples( model, samples ).css } / 1000px))`,
 				fallbackCss: null, containerRelative: false, sampledCss: null,
 				segmentedCss: segmented ? segmentedCss( `[${ SEGMENT_ATTRIBUTE }="${ id }"]`, 'transform', segmented.segments.map( segment => ( {
 					...segment, model: { ...segment.model, css: `scale(calc(${ segment.model.css } / 1000px))` },
@@ -697,7 +698,7 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 						? null
 						: segmentedCss( `[${ SEGMENT_ATTRIBUTE }="${ id }"]`, property, [
 								{
-									model,
+									model: followSamples( model, modelSamples ),
 									minWidth: modelSamples[ 0 ]!.viewport,
 									maxWidth: null,
 								},
@@ -811,19 +812,21 @@ export function learnFluidDeclarations( input: FluidLearningInput ): FluidLearni
 			if ( sampled !== null ) {
 				sampledCss = segmentedCss( `[${ SEGMENT_ATTRIBUTE }="${ id }"]`, property, sampled.segments );
 			} else if ( viewportOnly.kind !== 'breakpoint' ) {
-				fallbackCss = viewportOnly.css;
+				fallbackCss = viewportOnly.kind === 'constant' ? viewportOnly.css : followSamples( viewportOnly, viewportSamples ).css;
 			}
 		}
 		// A captured runtime can give a parent a definite height that disappears
 		// when its scripts are removed. A viewport fit keeps a learned height
 		// definite in the static document instead of collapsing to 0px.
-		const css = property === 'height' && fallbackCss !== null ? fallbackCss : model.css;
+		// A constant is left to the frozen value it repeats.
+		const own = model.kind === 'constant' ? model.css : followSamples( model, samples ).css;
+		const css = property === 'height' && fallbackCss !== null ? fallbackCss : own;
 		learned.push( {
 			id,
 			property,
 			css,
 			fallbackCss,
-			containerRelative: model.kind === 'container' && css === model.css,
+			containerRelative: model.kind === 'container' && css === own,
 			segmentedCss: null,
 			sampledCss,
 			kind: model.kind,
