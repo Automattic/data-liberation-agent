@@ -141,7 +141,9 @@ Each GitHub Release attaches the package's `npm pack` tarball, **`data-blocks-en
 
 ## Operations and failure behavior
 
-Capture checks the addresses used by Node and browser source connections. For a name with both public and internal addresses, only the public addresses are used unless the caller has vouched for the exact origin. Captured copies served by this process are available on their registered loopback ports while those servers are running.
+Node source requests filter addresses in the connection's lookup. When a name resolves to both public and internal addresses, Node uses only the public ones. Chromium makes its own connections; capture checks the peer address on each top-level document response, including redirects, before using the document.
+
+For a local source you control, pass `trustedOrigins` to `captureWebsite`, or wrap runtime calls in `runWithTrustedOrigins([origin], () => …)`. Trust matches the exact scheme, host, and port. Captured copies served by this process are available on their registered loopback ports while those servers are running.
 
 | Operation | Inputs | Result and failure contract |
 | --- | --- | --- |

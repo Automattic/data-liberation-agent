@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
+import { requestSourceDocument } from '../browser-kit/source-api-request.js';
 import * as cheerio from 'cheerio';
 import { resolveDocumentReferences } from '../document-resource-base.js';
 import postcss from 'postcss';
@@ -101,9 +102,12 @@ async function stylesheetTexts( page: Page ): Promise< string[] | null > {
 			continue;
 		}
 		if ( ! sheet.href ) return null;
-		const response = await page.request.get( sheet.href ).catch( orElse( null ) );
-		if ( ! response?.ok() ) return null;
-		texts.push( await response.text() );
+		const response = await requestSourceDocument( page.context(), sheet.href, {} ).catch( orElse( null ) );
+		if ( ! response ) return null;
+		try {
+			if ( ! response.ok() ) return null;
+			texts.push( await response.text() );
+		} finally { await response.dispose(); }
 	}
 	return texts;
 }

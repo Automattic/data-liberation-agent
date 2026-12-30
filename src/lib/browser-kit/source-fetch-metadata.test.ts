@@ -3,6 +3,7 @@ import { chromium } from 'playwright';
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
+import { runWithTrustedOrigins } from '../source-address.js';
 import { navigateSourceDocument } from '../source-navigation.js';
 import { desktopContextOptions } from './browser-kit.js';
 import { createSourceContext } from './source-identity.js';
@@ -27,7 +28,8 @@ it.skipIf(skipBrowser)('sends Fetch Metadata with Node-side document requests', 
   });
   const options = await desktopContextOptions(browser);
   expect(options.userAgent).toMatch(/\bChrome\//);
-  const context = await createSourceContext(browser, options, { governors: new SourceRequestGovernors(), sourceUrl: `${source.origin}/` });
+  const context = await runWithTrustedOrigins([source.origin], () =>
+    createSourceContext(browser, options, { governors: new SourceRequestGovernors(), sourceUrl: `${source.origin}/` }));
   try {
     const page = await context.newPage();
     // Capture's guarded document navigation fetches the document in Node.

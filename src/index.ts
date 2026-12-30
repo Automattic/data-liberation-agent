@@ -29,6 +29,7 @@ export { registerHost, registeredHosts, unregisterHost, detectHosts, hostResidue
 export type { Host, HostDetection, HostResidueRule, DetectedHost } from './platform/host.js';
 
 export { detect as detectPlatform, detectFromUrl, detectFromHttp } from './lib/detect-platform/index.js';
+export { runWithTrustedOrigins } from './lib/source-address.js';
 export { inspectSource, InspectError, INSPECTION_SCHEMA_VERSION } from './lib/inspect.js';
 export type { AssetRecord, AssetReference } from './lib/image-assets.js';
 export { captureWebsite, IncompleteCaptureError } from './lib/capture.js';
