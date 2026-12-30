@@ -72,6 +72,8 @@ export const CAPTURED_RESOURCE_TIMEOUT_MS = 10_000;
 // allowed to be — a stalled connection must not hang a capture run
 // indefinitely just because the resource was permitted a wide byte ceiling.
 export const CAPTURED_RESOURCE_TIMEOUT_CEILING_MS = 90_000;
+// How long a large media body may go without a byte before it counts as stalled.
+export const CAPTURED_MEDIA_IDLE_MS = 10_000;
 // Conservative assumed minimum throughput used to scale a resource's read
 // timeout with the bytes it may need to transfer. This only sets an UPPER
 // bound on patience — a fast response still returns as soon as it arrives.
@@ -567,6 +569,12 @@ export class CapturedResourceStore {
 				attribution: { phase: 'media' },
 				maxBytes,
 				timeoutMs,
+				// A resource allowed more than the flat timeout is large media. A
+				// video that arrives slower than the assumed throughput is still
+				// arriving: only a stall, or the hard ceiling, ends it.
+				...( timeoutMs > CAPTURED_RESOURCE_TIMEOUT_MS
+					? { body: { idleMs: CAPTURED_MEDIA_IDLE_MS, maxMs: CAPTURED_RESOURCE_TIMEOUT_CEILING_MS } }
+					: {} ),
 				headers: resourceRequestHeaders( url ),
 				headersForOrigin: async ( origin ) => {
 					const cookie = await sourceSessionCookieHeader( origin );
