@@ -185,6 +185,15 @@ describe( 'learnFluidDeclarations', () => {
 		expect( css.match( /@media/g ) ).toHaveLength( 4 );
 	} );
 
+	it( 'follows a scale closely enough for the box it scales', () => {
+		// A form laid out 576px wide and scaled to a frame that follows the curve.
+		const scale = ( width: number ) => curve( width ) * 1.5 / 576;
+		const samples = curveWidths.map( viewport => ( { viewport, value: scale( viewport ) * 1000, transformOrigin: '0px 0px' } ) );
+		const css = learnFluidDeclarations( input( { 'a:transform-scale': samples } ) ).learned[ 0 ]!.segmentedCss!.replace( /scale\(calc\((.*) \/ 1000px\)\)/g, '$1' );
+		for ( const width of curveWidths )
+			expect( Math.abs( ruleValue( css, width, 'transform' ) / 1000 - scale( width ) ) * 576, `right edge at ${ width }` ).toBeLessThanOrEqual( 0.1 );
+	} );
+
 	it( 'keeps one rule for a custom property a single relationship reproduces', () => {
 		const decision = learnFluidDeclarations( input( { 'a:--bar': series( width => width * 0.12 + 37.5 ) } ) );
 		expect( decision.byKind ).toEqual( { affine: 1 } );

@@ -121,6 +121,12 @@ function predictContinuous( model: Exclude< FluidModel, { kind: 'breakpoint' } >
 
 /** How far a fitted run may miss its own samples before its value is corrected. */
 const RESIDUAL_PX = 0.5;
+/**
+ * The same for a scale, which is fitted as thousandths. Its miss grows with the
+ * box it scales: half a thousandth moves the far edge of a wide form by most of
+ * a pixel, and every glyph in between.
+ */
+export const SCALE_RESIDUAL = 0.05;
 
 /**
  * Follow the samples a tolerant fit only approximates.
@@ -133,7 +139,7 @@ const RESIDUAL_PX = 0.5;
  * correction keeps its end value, so a width nobody measured is never moved
  * further than the nearest sample was.
  */
-export function followSamples< Model extends FluidModel >( model: Model, samples: readonly GeometrySample[] ): Model {
+export function followSamples< Model extends FluidModel >( model: Model, samples: readonly GeometrySample[], residual = RESIDUAL_PX ): Model {
 	// A percentage follows its parent, and whole-pixel steps are already exact.
 	if ( model.kind === 'breakpoint' || model.kind === 'container' || model.css.includes( 'round(' ) ) return model;
 	const misses = samples
@@ -143,13 +149,13 @@ export function followSamples< Model extends FluidModel >( model: Model, samples
 			miss: sample.value - ( model.kind === 'constant' ? Number.parseFloat( model.css ) : predictContinuous( model, sample ) ),
 		} ) )
 		.sort( ( a, b ) => a.viewport - b.viewport );
-	// A model fitted to other samples than these is not theirs to correct; its
-	// written floor, cap or constant may be rounded by up to half a pixel.
-	if ( ! misses.every( ( { miss } ) => Math.abs( miss ) <= TOLERANCE_PX + 0.5 ) || misses.every( ( { miss } ) => Math.abs( miss ) <= RESIDUAL_PX ) ) return model;
+	// A model fitted to other samples than these is not theirs to correct; half a
+	// pixel of room keeps one that only just fits.
+	if ( ! misses.every( ( { miss } ) => Math.abs( miss ) <= TOLERANCE_PX + 0.5 ) || misses.every( ( { miss } ) => Math.abs( miss ) <= residual ) ) return model;
 	// Fewest steps: split a span only where a line across it leaves a sample out.
 	const span = ( from: number, to: number ): number[] => {
 		const [ low, high ] = [ misses[ from ]!, misses[ to ]! ];
-		let worst = from, most = RESIDUAL_PX;
+		let worst = from, most = residual;
 		for ( let index = from + 1; index < to; index++ ) {
 			const { viewport, miss } = misses[ index ]!;
 			const off = Math.abs( low.miss + ( high.miss - low.miss ) * ( viewport - low.viewport ) / ( high.viewport - low.viewport ) - miss );
@@ -587,11 +593,11 @@ export function learnSegmentedFluidModel( samples: readonly GeometrySample[], op
 	return fitted && { ...fitted, segments: fitted.segments.map( ( segment ) => ( {
 		...segment,
 		model: followSamples( segment.model, samples.filter( ( sample ) => Number.isFinite( sample.value ) &&
-			( segment.minWidth === null || sample.viewport >= segment.minWidth ) && ( segment.maxWidth === null || sample.viewport <= segment.maxWidth ) ) ),
+			( segment.minWidth === null || sample.viewport >= segment.minWidth ) && ( segment.maxWidth === null || sample.viewport <= segment.maxWidth ) ), options.residual ),
 	} ) ) };
 }
 
-interface SegmentOptions { holdUnfitted?: boolean; holdNarrowForBoundedAffine?: boolean; preserveAbsence?: boolean; allowSignedAffine?: boolean }
+interface SegmentOptions { holdUnfitted?: boolean; holdNarrowForBoundedAffine?: boolean; preserveAbsence?: boolean; allowSignedAffine?: boolean; residual?: number }
 
 function fitSegments( samples: readonly GeometrySample[], options: SegmentOptions ): SegmentedFluidModel | null {
 	// Missing inline pixels are a real regime: remove the captured declaration
