@@ -25,6 +25,7 @@ import { staticWixRepeaters } from './repeater-grid.js';
 import { annotateWixInteractionEvidence } from './interaction-evidence.js';
 import { waitForWixHydration } from './hydration.js';
 import { WIX_LIKE_CONTROLS, withoutWixLikeControls } from './like-controls.js';
+import { annotateWixAuthorProfiles, wixMemberProfileCandidate, wixMemberProfileOmission } from './member-profiles.js';
 
 /**
  * The Wix Blog per-post counters (views, comments). The server document holds
@@ -905,6 +906,7 @@ export function installWixGallerySlideshow( { compId, markup, stylesheet }: { co
 }
 
 export const capture: LiberationHooks = {
+	routeOmission: { candidate: wixMemberProfileCandidate, inspect: wixMemberProfileOmission },
 	isEmbeddedDocument: url => /^https?:$/.test( url.protocol ) && url.hostname.endsWith( '.filesusr.com' ) && url.pathname.startsWith( '/html/' ),
 	initScript: async ( page ) => {
 		await page.addInitScript( () => {
@@ -933,7 +935,8 @@ export const capture: LiberationHooks = {
 		const cleaned = withRestoredTabindex( withoutWixLikeControls( withoutWixMenuA11yIndication( html ) ) );
 		// Background crops become the original's whole frame (see image-geometry.ts).
 		const restored = frameWixFillRenditions( revealWixLoadedImages( restoreWixBlurredImageSources( preserveWixCollections( cleaned ) ) ) );
-		return annotateWixCommentForm( annotateWixInteractionEvidence( canonicalizeWixCapturedHtml( restored, document ) ) );
+		const canonical = annotateWixInteractionEvidence( canonicalizeWixCapturedHtml( restored, document ) );
+		return annotateWixAuthorProfiles( annotateWixCommentForm( canonical ) );
 	},
   cleanupRules: [
     // Wix publishes the measured height of its own banner into these, and its

@@ -54,6 +54,7 @@ export type RouteAdmissionCode =
 	| 'route_excluded_action_url'
 	/** A platform runtime path was excluded from routes. */
 	| 'route_excluded_platform_runtime'
+	| 'route_omitted_platform_page'
 	/** A linked URL is not an HTML document. */
 	| 'non_document_url'
 	/** A route only shows one image of the page that links to it; its links open that image (`template-grouping/image-views.ts`). */

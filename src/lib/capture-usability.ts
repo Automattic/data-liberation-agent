@@ -59,6 +59,15 @@ export const USABLE_PARTIAL_CAPTURE_POLICY = {
 	version: 3,
 } as const;
 
+/** A platform-generated page confirmed from its own source document, not a capture failure. */
+export const ROUTE_OMITTED_PLATFORM_PAGE = 'route_omitted_platform_page' as const satisfies DiagnosticCode;
+
+export function platformOmittedRoutes( diagnostics: ReadonlyArray< { code?: unknown; url?: unknown } > = [] ): string[] {
+	return [ ...new Set( diagnostics.flatMap( row =>
+		row.code === ROUTE_OMITTED_PLATFORM_PAGE && typeof row.url === 'string' && URL.canParse( row.url ) ? [ row.url ] : []
+	) ) ];
+}
+
 const isMissingRouteCode = ( code: unknown ): code is MissingRoute['code'] =>
 	( MISSING_ROUTE_CODES as readonly unknown[] ).includes( code );
 

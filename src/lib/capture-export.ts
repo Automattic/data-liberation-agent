@@ -31,7 +31,8 @@ import { renderRoutePages, projectPortableWebsite } from './capture-export-rende
 import { materializeSharedStylesheets } from './shared-stylesheets.js';
 import { allocateCaptureRoutes, type RouteDiagnostic } from './capture-export-routes.js';
 import { renderSourceData, type SourceDataScript } from './source-data.js';
-import { routeInScope, validateRouteScope } from './url/route-scope.js';
+import { platformOmittedRoutes } from './capture-usability.js';
+import { routeInScope, scopedRouteKey, validateRouteScope } from './url/route-scope.js';
 import type { SiteRouteScope } from '../platform/types.js';
 import { planPortableMediaFamilies } from './portable-media-plan.js';
 import { catalogImageSources } from './product-row.js';
@@ -417,6 +418,14 @@ function buildExportCapture(
 	const embeddedDocumentLookup = documentAssets && new Map( [ ...documentAssets.byUrl ].map( ( [ url, value ] ) => [ url,
 		exclusions.assets.has( url ) ? { reason: 'Embedded document dropped by the export budget' } : value,
 	] ) );
+	// Resume can retain files from an older run that captured these platform pages.
+	const platformOmissions = platformOmittedRoutes( options.discoveryDiagnostics );
+	if ( platformOmissions.length ) {
+		const omittedKeys = new Set( platformOmissions.map( url => scopedRouteKey( url, options.routeScope ) ) );
+		for ( const url of Object.keys( capture.entries ) ) {
+			if ( omittedKeys.has( scopedRouteKey( url, options.routeScope ) ) ) delete capture.entries[ url ];
+		}
+	}
 	const { capturedEntries, interactionPages, scrollStatesPages, excludedRoutes, redirectAliases, switchWidths, deviceSelections, widthSelections, fluidReports, responsiveBodyClassProjections, collapsedBodyClassProjections, diagnostics: capturedRouteDiagnostics } = collectCapturedRoutes( { entries: capture.entries, sourceUrl: options.sourceUrl, routeScope: options.routeScope, failures: options.failures, structuredEntries: options.structuredContent?.entries, deviceMode: options.deviceMode, input: options.input, resolveDocumentSelection: options.resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput: Boolean( httpInput ), siteSwitchWidth, phoneSwitchWidth, stagedHtmlDir, resourceManifest, routeFailureReasons, maxFileBytes, budget, exclusions, precollected: options.precollectedRoutes, collectionCacheDir, embeddedDocumentLookup } );
 	routeCaptureDiagnostics.push( ...capturedRouteDiagnostics );
 
@@ -655,7 +664,7 @@ function buildExportCapture(
 			slug: entry.slug, url: entry.url, routePath: routePathOf( entry.url ),
 			identityHtmlPath: entry.identityHtmlPath!, hasMobileDocument: entry.hasMobileDocument,
 		} ) ),
-		routes: { retained: routes, links: sourceRouteLinks, excluded: excludedRoutes, duplicates: duplicateRoutes },
+		routes: { retained: routes, links: sourceRouteLinks, excluded: [ ...new Set( [ ...excludedRoutes, ...platformOmissions ] ) ], duplicates: duplicateRoutes },
 		states: { interactions: interactionPages, scroll: scrollStatesPages, localizeBoxTreeUrl },
 		layout: { fluidReports, switchWidths, deviceSelections, widthSelections },
 		assets: {
