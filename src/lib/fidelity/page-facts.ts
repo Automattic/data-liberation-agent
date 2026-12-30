@@ -480,9 +480,6 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 				hidden: getComputedStyle( svg ).visibility === 'hidden' || ! horizontallyVisible( svg ),
 				socialLink: svg.closest( '.wp-social-link a[href]' )?.getAttribute( 'href' ) ?? undefined,
 			} ) );
-			// innerText is the stream textNodes are matched against, so it is read in
-			// the same rest pose: a finite exit (an intro overlay filling to
-			// visibility:hidden) must not count or drop text by wall-clock phase.
 			// A closed panel holding the site navigation, named by a control outside it. A
 			// control inside a navigation opens a submenu; one inside its panel closes it.
 			const controlsNavigation = ( element: Element ): boolean =>
@@ -491,6 +488,9 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 					const panel = id ? document.getElementById( id ) : null;
 					return panel !== null && ! panel.contains( element ) && ( panel.matches( 'nav,[role="navigation"]' ) || panel.querySelector( 'nav,[role="navigation"]' ) !== null );
 				} );
+			// innerText is the stream textNodes are matched against, so it is read in
+			// the same rest pose: a finite exit (an intro overlay filling to
+			// visibility:hidden) must not count or drop text by wall-clock phase.
 			const menuButtons: MenuButtonFact[] = [ ...document.querySelectorAll( 'button,summary,label,a,[role="button"],[aria-expanded],[aria-haspopup]' ) ].flatMap( element => {
 				const rect = croppedRect( element, element.getBoundingClientRect() );
 				if ( getComputedStyle( element ).visibility === 'hidden' || transparent( element ) || ! horizontallyVisible( element ) || rect.width <= 0 || rect.height <= 0 || rect.y + rect.height + scrollY <= 0 ) return [];
