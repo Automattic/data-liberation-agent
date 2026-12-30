@@ -24,7 +24,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'never requests the acco
 		response.end( `<!doctype html><title>${ request.url }</title><main><h1>${ request.url }</h1>${ links }</main>` );
 	} );
 	const origin = `http://127.0.0.1:${ ( server.address() as { port: number } ).port }`;
-	const outputDir = mkdtempSync( join( tmpdir(), 'dla-wix-scope-' ) );
+	const outputDir = mkdtempSync( join( tmpdir(), 'wix-scope-' ) );
 	try {
 		const routeScope = { ...wixAdapter.routeScope!( 'https://owner.wixsite.com/site' )!, origin };
 		const result = await captureScreenshots( {
