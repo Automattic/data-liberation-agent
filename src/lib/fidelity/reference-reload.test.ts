@@ -255,17 +255,17 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 		}
 	}, 60_000 );
 
-	it( 'leaves the platform post counters out of the frozen reference as capture does', async ({ serve, newContext }) => {
+	it( 'leaves platform counters and account-only controls out of the frozen reference as capture does', async ({ serve, newContext }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-counters-' ) );
 		const { origin } = await serve( ( _request, response ) => {
 			response.writeHead( 200, { 'content-type': 'text/html' } );
-			response.end( '<!doctype html><h1>Post</h1><div class="stats"></div><button>Like</button><script>addEventListener("load", () => { document.querySelector(".stats").innerHTML = "<span>87 views</span>"; });</script>' );
+			response.end( '<!doctype html><h1>Post</h1><div class="stats"></div><button class="source-reaction">Like</button><button>Share</button><script>addEventListener("load", () => { document.querySelector(".stats").innerHTML = "<span>87 views</span>"; });</script>' );
 		} );
 		const url = `${ origin }/`;
 		const context = await newContext();
 		try {
-			const collector = createReferenceCollector( directory, url, [ url ], { engagementStats: { provider: 'acme', selector: '.stats' } } );
+			const collector = createReferenceCollector( directory, url, [ url ], { engagementStats: { provider: 'acme', selector: '.stats', omitControlSelector: '.source-reaction' } } );
 			await collector.observe( await context.newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
 			const receipt = join( directory, 'receipt.json' );
 			writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
@@ -274,7 +274,8 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			const frozen = readFileSync( join( directory, entry.document!.path ), 'utf8' );
 			expect( frozen ).toContain( 'data-blocks-engine-capture-engagement-stats="acme"></div>' );
 			expect( JSON.stringify( readFrozenObservation( directory, entry ) ) ).not.toContain( '87 views' );
-			expect( frozen ).toContain( '<button>Like</button>' );
+			expect( frozen ).not.toContain( 'source-reaction' );
+			expect( frozen ).toContain( '<button>Share</button>' );
 		} finally {
 			await context.close();
 			rmSync( directory, { recursive: true, force: true } );

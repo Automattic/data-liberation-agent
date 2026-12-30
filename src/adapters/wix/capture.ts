@@ -23,6 +23,7 @@ import { normalizeWixGalleryStrips } from './gallery-strip-geometry.js';
 import { staticWixRepeaters } from './repeater-grid.js';
 import { annotateWixInteractionEvidence } from './interaction-evidence.js';
 import { waitForWixHydration } from './hydration.js';
+import { WIX_LIKE_CONTROLS, withoutWixLikeControls } from './like-controls.js';
 
 /**
  * The Wix Blog per-post counters (views, comments). The server document holds
@@ -31,8 +32,7 @@ import { waitForWixHydration } from './hydration.js';
 export const WIX_ENGAGEMENT_STATS = {
 	provider: 'wix',
 	selector: '[data-hook="post-stats"]',
-	// The export drops this span too: see withoutWixLikeCounts.
-	countSelector: 'span.like-button-with-count__like-count',
+	omitControlSelector: WIX_LIKE_CONTROLS,
 };
 
 /**
@@ -827,7 +827,7 @@ export const WIX_PROBE_EXCLUSIONS = [
 	},
 	{
 		id: 'wix-blog-engagement',
-		selector: '[data-hook="post-main-actions__stats"], button:has([data-hook="like-button"])',
+		selector: `[data-hook="post-main-actions__stats"], ${ WIX_LIKE_CONTROLS }`,
 		reason: 'Wix Blog post engagement actions are platform runtime',
 	},
 ] as const;
@@ -848,23 +848,6 @@ const WIX_MENU_A11Y_INDICATION = /<([a-z]+)\b[^>]*\sid="[^"]*-hiddenA11ySubMenuI
 
 function withoutWixMenuA11yIndication( html: string ): string {
 	return html.includes( '-hiddenA11ySubMenuIndication' ) ? html.replace( WIX_MENU_A11Y_INDICATION, '' ) : html;
-}
-
-/**
- * Wix Blog like counts: the count beside a like button's heart and the count
- * sentence its live label leads with ("1 j'aime. Vous n'aimez plus ce post").
- * The number is the platform's per-post state, and no destination can carry
- * it (Jetpack Likes are per-user records and have no settable count). A
- * template-derived post would also show its representative's count. Every
- * like button therefore rests as a zero-like post renders it: no count span
- * and a label without the count sentence.
- */
-const WIX_LIKE_COUNT = /<span\b[^>]*\sclass="[^"]*\blike-button-with-count__like-count\b[^"]*"[^>]*>[^<]*<\/span>/gi;
-const WIX_LIKE_LABEL = /(<span\b(?=[^>]*\sid="[^"]*-like-button-)(?=[^>]*\saria-live=)[^>]*>)\s*\d[\d.,\s\u00a0\u202f]*[^<.]*\.\s*([^<]*<\/span>)/gi;
-
-export function withoutWixLikeCounts( html: string ): string {
-	if ( ! html.includes( 'like-button' ) ) return html;
-	return html.replace( WIX_LIKE_COUNT, '' ).replace( WIX_LIKE_LABEL, '$1$2' );
 }
 
 /**
@@ -946,7 +929,7 @@ export const capture: LiberationHooks = {
   resolveClientRedirect: resolveEventFormRedirect,
   rewriteDerivedMedia: rewriteWixDerivedMedia,
   canonicalizeHtml: ( html, document ) => {
-		const cleaned = withRestoredTabindex( withoutWixLikeCounts( withoutWixMenuA11yIndication( html ) ) );
+		const cleaned = withRestoredTabindex( withoutWixLikeControls( withoutWixMenuA11yIndication( html ) ) );
 		// Background crops become the original's whole frame (see image-geometry.ts).
 		const restored = frameWixFillRenditions( revealWixLoadedImages( restoreWixBlurredImageSources( preserveWixCollections( cleaned ) ) ) );
 		return annotateWixInteractionEvidence( canonicalizeWixCapturedHtml( restored, document ) );
@@ -1430,8 +1413,8 @@ export const capture: LiberationHooks = {
 		// for the destination to point at its own login (see member-login.ts).
 		// Last of all, so a scroll-driven rerender cannot drop the marker
 		// before the freeze.
-		// Post counters are the destination's feature, not content (see
-		// engagement-stats.ts); emptied last, after any scroll-driven rerender.
+		// Clear post counters and omit source-account like buttons after any
+		// scroll-driven rerender. The frozen reference does the same cleanup.
 		await emptyEngagementStats( page, WIX_ENGAGEMENT_STATS );
 		await page.evaluate( markMemberLoginControls, {
 			...WIX_MEMBER_LOGIN, memberPaths: wixMemberPaths( ctx.url ),

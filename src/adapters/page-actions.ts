@@ -49,8 +49,8 @@ export interface LiberationHooks {
   /** Recognize parsed iframe URLs holding site-authored HTML, not third-party embeds.
    * Capture copies the served document whole, so its scripts keep working. */
   isEmbeddedDocument?(url: URL, pageUrl: URL): boolean;
-  /** The platform's per-post counters (see `lib/engagement-stats.ts`): capture
-   * leaves their values out of the copy, so the frozen reference does too. */
+  /** Platform engagement cleanup (see `lib/engagement-stats.ts`): capture and
+   * the frozen reference empty per-post counters and omit account-only controls. */
   engagementStats?: import('../lib/engagement-stats.js').EngagementStats;
   /** CSS selectors removed from the DOM before portable artifacts are produced. */
   removeSelectors?: string[];
