@@ -44,7 +44,8 @@
  * Reports record throttle counts only; rates go to `[timing]` logs.
  */
 
-import './source-network.js';
+import { fetchSourceHttp } from './media-fetch/source-http.js';
+import { SsrfBlockedError } from './source-address.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { DiagnosticCode, Registered } from './diagnostics/codes.js';
 import { SourceDocumentLoads } from './source-document-loads.js';
@@ -150,7 +151,7 @@ export function sourceTransportFailure(message: string): 'connection_refused' | 
 
 /** Transport refusals are source pressure signals, including nested Node fetch causes. */
 export function isSourceTransportThrottle(error: unknown, refusalOnly = false): boolean {
-	if (!error || typeof error !== 'object') return false;
+	if (!error || typeof error !== 'object' || error instanceof SsrfBlockedError) return false;
 	const value = error as { message?: string; code?: string; cause?: unknown };
 	const failure = sourceTransportFailure(`${value.code ?? ''} ${value.message ?? ''}`);
 	return !!(failure && (!refusalOnly || failure === 'connection_refused' || failure === 'connection_dropped'))
@@ -403,14 +404,17 @@ export class SourceRequestGovernor {
 				try {
 					this.recordRequest('refusal-probe', { phase: 'refusal-probe', url });
 					this.nextRequestAt = Date.now() + this.paceMs();
-					const response = await fetch(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(probeTimeoutMs) });
+					const response = await fetchSourceHttp(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(probeTimeoutMs) });
 					await response.body?.cancel();
 					if (response.status >= 200 && response.status < 400) {
 						this.reachable();
 						return;
 					}
 					retryAfter = response.headers.get('retry-after');
-				} catch { retryAfter = undefined; }
+				} catch (error) {
+					if (error instanceof SsrfBlockedError) return;
+					retryAfter = undefined;
+				}
 			}
 			this.blockedClient = this.blockError(evidence);
 		} finally {
@@ -433,7 +437,7 @@ export class SourceRequestGovernor {
 			if (this.responseGeneration !== generation) return;
 			try {
 				this.recordRequest('refusal-probe', { phase: 'refusal-probe', url });
-				const response = await fetch(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(Math.max(1, Math.min(SOURCE_REFUSAL_DEFAULTS.probeTimeoutMs, deadline - Date.now()))) });
+				const response = await fetchSourceHttp(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(Math.max(1, Math.min(SOURCE_REFUSAL_DEFAULTS.probeTimeoutMs, deadline - Date.now()))) });
 				await response.body?.cancel();
 				this.reachable();
 				return;
@@ -569,6 +573,7 @@ export class SourceRequestGovernor {
 					this.recordRequest(options.category ?? 'document', options.attribution ?? { url: options.routeUrl }, attempt > 1);
 					response = await governedIdentityRefused.run( ! declaredIdentity, () => task( attempt ) );
 				} catch (error) {
+					if (error instanceof SsrfBlockedError) throw error; // failure-class: operational
 					if (declaredIdentity && isClosedBeforeResponse(error)) {
 						this.declaredIdentityRefused = true;
 						continue;

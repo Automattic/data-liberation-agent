@@ -48,6 +48,7 @@ async function withDeadline(promise, label, timeoutMs = MCP_TIMEOUT_MS) {
 
 try {
   mkdirSync(consumerDir);
+  run(npm, ['run', 'build']);
   const commit = run('git', ['rev-parse', 'HEAD']).stdout.trim();
   const statusBefore = run('git', ['status', '--porcelain', '--untracked-files=all']).stdout;
   const diffBefore = run('git', ['diff', '--binary', 'HEAD']).stdout;

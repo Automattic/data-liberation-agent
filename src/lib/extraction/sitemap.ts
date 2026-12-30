@@ -1,3 +1,4 @@
+import { fetchSourceHttp } from '../media-fetch/source-http.js';
 import * as cheerio from 'cheerio';
 import { gunzipSync } from 'node:zlib';
 import { sourceFetch } from '../media-fetch/capture-requests.js';
@@ -590,7 +591,7 @@ async function crawlLinkedPages(baseUrl: string, baseOrigin: string, seeds: stri
     requested.add(url);
     // safeFetch owns governor admission and retries; entering sourceFetch here
     // holds two slots and deadlocks after a throttle reduces concurrency to one.
-    return fetch(url, init);
+    return fetchSourceHttp(url, init);
   };
 
   for (; position < queue.length; position++) {

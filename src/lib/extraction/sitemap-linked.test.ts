@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fetchSitemapWithDiagnostics } from './sitemap.js';
 import { discoverWebflow } from '../../adapters/webflow/discover.js';
 import { sourceRequestContext, SourceRequestGovernors } from '../source-request-governor.js';
+import { allowLoopbackForTests, runWithTrustedOrigins } from '../source-address.js';
 
 // Transport real bodies/statuses locally without disabling the URL guard.
 const origin = 'http://fixture.test';
@@ -108,7 +109,7 @@ describe('bounded linked-page fallback', () => {
       if (req.url === '/large') { res.setHeader('content-length', 3 * 1024 * 1024); return void res.end(); }
       if (['/escape', '/private', '/alias', '/second-alias'].includes(req.url ?? '')) {
         res.statusCode = 302;
-        res.setHeader('location', req.url === '/escape' ? 'http://external.test/page' : req.url === '/private' ? 'http://127.0.0.1/private' : '/target/');
+        res.setHeader('location', req.url === '/escape' ? 'http://external.test/page' : req.url === '/private' ? 'http://10.0.0.1/private' : '/target/');
         return void res.end();
       }
       if (req.url === '/target/') return void res.end('<a href="child">child</a>');
@@ -230,11 +231,13 @@ describe('bounded linked-page fallback', () => {
     port = (server.address() as { port: number }).port;
     const publicOrigin = `http://localtest.me:${port}`;
     try {
-      const result = await fetchSitemapWithDiagnostics(publicOrigin);
+      allowLoopbackForTests(false);
+      const result = await runWithTrustedOrigins([publicOrigin], () => fetchSitemapWithDiagnostics(publicOrigin));
       expect(result.urls).toEqual([`${publicOrigin}/child`]);
       expect(privateRequests).toBe(0);
       expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'fallback_link_closure', reason: expect.stringContaining('entry rendering attempted: true') }));
     } finally {
+      allowLoopbackForTests(true);
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     }

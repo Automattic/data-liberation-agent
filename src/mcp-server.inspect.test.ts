@@ -56,7 +56,7 @@ function inspectViaMcp(url: string, env = process.env): Promise<unknown> {
     child.on('error', reject);
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1' } } })}\n`);
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
-    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'inspect', arguments: { url, discoveryLimit: 2, sampleLimit: 1 } } })}\n`);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'inspect', arguments: { url, trustedOrigins: [url], discoveryLimit: 2, sampleLimit: 1 } } })}\n`);
   });
 }
 
@@ -76,7 +76,7 @@ describe('MCP inspect', () => {
     };`);
     const env = { ...process.env, DATA_LIBERATION_PLATFORMS: modulePath };
     const cli = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-      const child = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('./cli.ts', import.meta.url)), 'inspect', url, '--http-only'], { env });
+      const child = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('./cli.ts', import.meta.url)), 'inspect', url, '--trusted-origin', url, '--http-only'], { env });
       let stdout = '';
       let stderr = '';
       child.stdout.on('data', (chunk) => { stdout += chunk; });

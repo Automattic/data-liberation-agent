@@ -31,7 +31,7 @@ const server = createServer((request, response) => {
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const url = `http://localtest.me:${server.address().port}/`;
 
-try {
+async function verifyRuntime() {
   runtime.registerPlatform({
     id: 'runtime-fixture',
     detection: { httpSignals: [{ header: 'x-runtime-fixture', value: 'true', signal: 'Fixture response header' }] },
@@ -193,6 +193,10 @@ try {
   assert.equal(await readFile(join(outputDir, 'website', 'index.html'), 'utf8'), canonical);
   await assert.rejects(stat(staging), { code: 'ENOENT' });
   process.stdout.write(`Runtime workflow passed (${browserless ? 'browserless' : 'rendered inspect → capture → compare → publish'})\n`);
+}
+
+try {
+  await runtime.runWithTrustedOrigins([url], verifyRuntime);
 } finally {
   server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));

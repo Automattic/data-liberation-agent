@@ -1,4 +1,6 @@
 import type { Browser, BrowserContext, BrowserContextOptions, Page, Route } from 'playwright';
+import { checkSourceDocumentAddresses, refuseSourcePage } from './source-document-address.js';
+import { SsrfBlockedError } from '../source-address.js';
 import { attributeSourceDevice, continueSourceRoute, fetchSourceRoute, governSourceContext, sourceGovernorFor, sourceNavigationHeaders } from './source-traffic.js';
 import { SourceBlockedClientError, declaredIdentityRefused, isSourceTransportThrottle, type SourceRequestGovernors } from '../source-request-governor.js';
 import { installProbeIntrinsics } from './probe-intrinsics.js';
@@ -111,7 +113,12 @@ export async function installSourceIdentity(context: BrowserContext, options: Br
   await context.route('**/*', async route => {
     try { await applyIdentity(route); }
     catch (error) {
-      if (error instanceof SourceBlockedClientError) {
+      if (error instanceof SsrfBlockedError && route.request().isNavigationRequest()) {
+        let frame;
+        try { frame = route.request().frame(); } catch { /* A popup may not have a frame yet. */ }
+        if (frame && !frame.parentFrame()) refuseSourcePage(frame.page(), error);
+      }
+      if (error instanceof SourceBlockedClientError || error instanceof SsrfBlockedError) {
         await route.abort('blockedbyclient').catch(() => {});
         return;
       }
@@ -183,6 +190,7 @@ export function closeCrashedPages(context: BrowserContext): void {
 export async function createSourceContext(browser: Browser, options: BrowserContextOptions = {}, traffic?: { governors?: SourceRequestGovernors; sourceUrl: string; sourceTelemetry?: import('../../platform/types.js').Platform['sourceTelemetry'] }): Promise<BrowserContext> {
   const context = await browser.newContext({ ...options, ...SOURCE_CONTEXT_POLICY });
   closeCrashedPages(context);
+  checkSourceDocumentAddresses(context);
   try {
     const governors = traffic?.governors;
     const sourceUrl = traffic?.sourceUrl ?? options.baseURL;

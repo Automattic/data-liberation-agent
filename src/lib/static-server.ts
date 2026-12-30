@@ -12,6 +12,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, normalize, relative, resolve, extname, sep } from 'node:path';
 import { EMBEDDED_DOCUMENT_SANDBOX, isEmbeddedDocumentPath } from './embedded-document-path.js';
 import { createResolvedPageCache } from './site-includes.js';
+import { registerServedPort } from './source-address.js';
 
 export interface StaticServer {
   url: string;
@@ -130,10 +131,13 @@ export function startStaticServer(root: string): Promise<StaticServer> {
     server.listen(0, '127.0.0.1', () => {
       const port = (server.address() as { port: number }).port;
       const url = `http://127.0.0.1:${port}`;
+      const unregister = registerServedPort(port);
+      server.once('close', unregister);
       resolvePromise({
         url,
         port,
         close: () => new Promise<void>((r) => {
+          unregister();
           server.close(() => r());
           // Browsers can preconnect without sending a request. Such sockets
           // are not idle HTTP connections and can hold close() open forever.

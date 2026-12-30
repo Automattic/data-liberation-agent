@@ -141,6 +141,10 @@ Each GitHub Release attaches the package's `npm pack` tarball, **`data-blocks-en
 
 ## Operations and failure behavior
 
+Node source requests use only allowed addresses from the connection’s lookup. Source browser contexts check the peer address of main-frame documents, and Playwright API responses are checked before their content is used. Chromium applies its own address-space checks to subresources.
+
+For a local source you control, pass `trustedOrigins` to `captureWebsite` or `inspectSource`, or wrap runtime calls in `runWithTrustedOrigins([origin], () => …)`. Trust matches the exact scheme, host, and port. Copies served by this process are allowed on their registered loopback origins while their servers are running.
+
 | Operation | Inputs | Result and failure contract |
 | --- | --- | --- |
 | `inspectSource(url, options?)` | Bounded discovery/rendering options; `rendered: false` selects HTTP-only | `SourceInspection`, including complexity factors, coverage, unknowns and issues. Missing browser support becomes `browser-unavailable` and unknown complexity. Invalid input or an unrecoverable entry request rejects. |
