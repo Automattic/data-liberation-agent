@@ -28,11 +28,11 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'freezes a declared cont
 		await runReferenceStage( directory, { findAdapter: () => adapter } );
 
 		const [ entry ] = ( JSON.parse( readFileSync( join( directory, 'fidelity-reference.json' ), 'utf8' ) ) as FidelityReference ).entries;
-		expect( entry!.readiness ).toMatchObject( { ready: true, diagnostics: [ expect.stringMatching( /^content_frame_unproven: .*no rendered document/ ) ] } );
 		const $ = load( readFileSync( join( directory, entry!.document!.path ), 'utf8' ) );
 		expect( $( 'input[type="text"], textarea' ) ).toHaveLength( 2 );
 		expect( $( 'iframe' ).toArray().map( frame => $( frame ).attr( 'src' ) ) ).toEqual( [ '/empty', '/form' ] );
 		expect( $( '[data-blocks-engine-node-id]' ) ).toHaveLength( 0 );
+		expect( entry!.readiness ).toMatchObject( { ready: true, diagnostics: [ expect.stringMatching( /^content_frame_unproven: .*no rendered document/ ) ] } );
 	} finally {
 		rmSync( directory, { recursive: true, force: true } );
 	}
