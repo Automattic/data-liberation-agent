@@ -221,9 +221,10 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		// Reused chrome stays marked while this route probes: a panel holding it
 		// (a phone drawer around the matched nav) must not record the marks.
 		const states = c.state.dialogStates, popupTriggers = c.state.popupTriggers, opensElsewhere = chromeOpensElsewhere( c.page, c.sharedChrome, c.state.chrome );
+		const onRoutesIncomplete = ( diagnostic: ProfileDiagnostic ) => c.diagnostics?.push( diagnostic );
 		c.state.interactions = withoutChromeMarks( skip
-			? await captureTriggeredDialogs( c.page, c.url, { skip, disclosedSkip, navigationSkip: SkipSet.of( c.state.excluded.skip, c.componentBaseline.skip ).selector() ?? '', states, popupTriggers, opensElsewhere } )
-			: await captureTriggeredDialogs( c.page, c.url, { states, popupTriggers, opensElsewhere } ) );
+			? await captureTriggeredDialogs( c.page, c.url, { skip, disclosedSkip, navigationSkip: SkipSet.of( c.state.excluded.skip, c.componentBaseline.skip ).selector() ?? '', states, popupTriggers, opensElsewhere, onRoutesIncomplete } )
+			: await captureTriggeredDialogs( c.page, c.url, { states, popupTriggers, opensElsewhere, onRoutesIncomplete } ) );
 		if ( c.state.chrome?.states.length ) c.state.interactions.states.push( ...c.state.chrome.states );
 		c.state.chromeProbed.dialogs = true;
 	}, partial: c => {

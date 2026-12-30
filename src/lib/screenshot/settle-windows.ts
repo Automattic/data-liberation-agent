@@ -4,6 +4,10 @@
  * see `test/settle-windows.ts`.
  */
 export const SETTLE_WINDOWS = {
+	/** Further wait for a navigation control's click to change the URL before the next control is clicked. */
+	lateNavigationMs: 1_000,
+	/** Total of those further waits one route probe spends on controls that never navigate. */
+	lateNavigationTotalMs: 5_000,
 	/** Observe a scripted link or button through delayed effects and page transitions. */
 	scriptedPressMs: 1_200,
 	/** Wait for a neighbouring disclosure panel to answer a press. */
