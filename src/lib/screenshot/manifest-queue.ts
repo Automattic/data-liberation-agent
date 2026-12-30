@@ -193,6 +193,15 @@ export class ManifestQueue {
     return p;
   }
 
+  /** Forget a stored route that is no longer one. */
+  removeEntry(url: string): Promise<void> {
+    const p = this.chain.then(() => {
+      delete this.manifest.entries[url];
+    });
+    this.chain = p;
+    return p;
+  }
+
   recordFailure(f: FailureEntry): Promise<void> {
     const p = this.chain.then(() => {
       this.failures.push(f);

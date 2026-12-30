@@ -58,6 +58,7 @@ url → detect platform → discover routes → capture each route in a browser
 - `src/lib/source-request-governor.ts` — one per-origin request governor: concurrency, `Retry-After`, throttle episodes, readiness accounting, and the Node-side source identity (`sourceUserAgent`).
 - `src/lib/hydration-classes.ts` — pre-hydration class tokens for HTTP-acquired routes (`template-grouping/fallback.ts`): removed classes learned site-wide from up to three browser-captured routes' server HTML vs captured DOM, applied by identity (unique id or tag plus a kept class), never by template; still-hidden `main` content reports `http_route_content_hidden`.
 - `src/lib/template-grouping/` — template grouping; `decisions.ts` holds `TEMPLATE_DECISION_TABLE`, one test row per rule.
+- `src/lib/template-grouping/image-views.ts` — proves from server HTML that a route only shows one image of the page linking to it (`route_image_view`), and points links at the image (`docs/generic-discovery.md`).
 - `src/lib/diagnostics/` — `codes.ts`, the typed `DiagnosticCode` union of every emitted code by owning stage; `schemas.ts`, every sidecar `schema` version string. Codes and schema strings are a contract: never rename one, add a new one.
 - `src/lib/fidelity/` — the gate. See below.
 - `src/lib/publish/` — the destination boundary.
