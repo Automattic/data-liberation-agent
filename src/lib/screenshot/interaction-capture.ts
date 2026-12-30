@@ -40,7 +40,7 @@ import { MAX_PANEL_BOX_NODES, panelBoxTree, type PanelBoxTree } from './panel-bo
 import { INTERACTION_STATES_SCHEMA, LEGACY_INTERACTION_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
 const MAX_TRIGGERS = 8;
-/** Triggers probed when those past `MAX_TRIGGERS` each name a panel of their own already in the page, as the share menus of a post listing do. With the initially open dialogs, this is what Blocks Engine projects per page. */
+/** Triggers probed when those past `MAX_TRIGGERS` are form dropdowns, or each name a panel of their own already in the page, as the share menus of a post listing do. With the initially open dialogs, this is what Blocks Engine projects per page. */
 const MAX_PANEL_TRIGGERS = 40;
 /** Plain buttons with no popup semantics that may still open a dialog; probed last. */
 const MAX_PLAIN_BUTTON_PROBES = 4;
@@ -1077,15 +1077,16 @@ export async function captureTriggeredDialogs(
 			if ( ! ordered.includes( element ) ) ordered.push( element );
 		}
 		const panels = new Set< Element >();
+		const isFormDropdown = ( element: Element ) => element.matches( 'form [role="combobox"],form [aria-haspopup="listbox"]' );
 		const probed = ordered.filter( ( element, index ) => {
 			const panel = document.getElementById( element.getAttribute( 'aria-controls' ) ?? '' );
 			const own = panel?.matches( '[role="menu"],[role="listbox"],[role="dialog"],dialog' ) && element.hasAttribute( 'aria-haspopup' ) && ! panels.has( panel );
 			if ( panel ) panels.add( panel );
-			return index < limit || own;
+			return index < limit || own || isFormDropdown( element );
 		} ).slice( 0, panelLimit );
 		// A form cannot be answered without a dropdown's options, so when the
 		// time budget is short those come before every popup but the site menus.
-		const dropdowns = probed.filter( element => element.matches( 'form [role="combobox"],form [aria-haspopup="listbox"]' ) );
+		const dropdowns = probed.filter( isFormDropdown );
 		const others = probed.filter( element => ! dropdowns.includes( element ) );
 		const chrome = others.findIndex( element => ! element.closest( chromeSelector ) );
 		others.splice( chrome < 0 ? others.length : chrome, 0, ...dropdowns );
