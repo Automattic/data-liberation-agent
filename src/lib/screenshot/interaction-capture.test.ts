@@ -117,6 +117,23 @@ it.skipIf( skipBrowserTests )( 'records where script placed a menu against its b
 	expect( wired.match( /data-blocks-engine-capture-dialog-anchor="[^"]*"/g ) ).toEqual( [ 'data-blocks-engine-capture-dialog-anchor="{&quot;x&quot;:-205,&quot;y&quot;:29}"' ] );
 }, 30_000 );
 
+it.skipIf( skipBrowserTests )( 'records one side for a menu that opens where the window has room, on every row of a list', async ({ newPage }) => {
+	const page = await newPage( { viewport: { width: 1000, height: 800 } } );
+	const row = ( id: string ) => `<article><button id="${ id }" aria-haspopup="menu" aria-expanded="false" aria-label="Share ${ id }">+</button><ul id="${ id }-menu" role="menu" hidden><li role="menuitem">Copy link</li></ul></article>`;
+	await page.setContent( `<!doctype html><style>
+		body{margin:0}article{height:360px}article button{width:24px;height:24px}
+		ul{position:absolute;margin:0;width:200px;height:200px;background:#fff}
+		</style><main>${ [ 'one', 'two', 'three', 'four' ].map( row ).join( '' ) }<div style="height:900px"></div></main>
+		<script>for(const button of document.querySelectorAll('button')){const menu=document.getElementById(button.id+'-menu');
+		const close=()=>{menu.hidden=true;button.setAttribute('aria-expanded','false');};
+		button.addEventListener('click',()=>{if(!menu.hidden)return close();const at=button.getBoundingClientRect();
+		const top=at.bottom+200<=innerHeight?at.top:at.bottom-200;
+		menu.style.left=at.left+'px';menu.style.top=top+scrollY+'px';menu.hidden=false;button.setAttribute('aria-expanded','true');});
+		document.addEventListener('keydown',event=>{if(event.key==='Escape')close();});}</script>` );
+	const report = await captureTriggeredDialogs( page, 'https://example.test/' );
+	expect( report.states.map( state => [ state.trigger.id, state.dialog?.anchor ] ) ).toEqual( [ 'one', 'two', 'three', 'four' ].map( id => [ id, { x: 0, y: 0 } ] ) );
+}, 30_000 );
+
 // The header button is also a route candidate, and a framework mounts the menu
 // and swaps the icon component on each press, so nothing rests in the page.
 it.skipIf( skipBrowserTests )( 'captures and replays an in-flow menu whose button was first probed as a route control', async ({ newPage }) => {
