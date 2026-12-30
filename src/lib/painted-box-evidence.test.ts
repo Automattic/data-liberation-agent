@@ -74,3 +74,54 @@ describe( 'a measured, painted background layer', () => {
 		expect( exported( boxTree )( '#bgLayers_SITE_HEADER' ) ).toHaveLength( 1 );
 	} );
 } );
+
+// A builder publishes the homepage again at its page number, where the menu's
+// Home item points. Both documents name the `www` homepage as canonical; the
+// second differs in one class and one inline style, and its `#` link resolves
+// to its own address. A wrong canonical naming
+// the homepage is common too, so what each route was measured showing decides.
+describe( 'a second address of the homepage', () => {
+	const page = ( { list = 'list list-copy', button = '', open = 'one', text = 'Welcome', canonical = 'https://www.example.com/' } ) => '<!doctype html><html><head><title>Shop</title>' +
+		`<link rel="canonical" href="${ canonical }"><style>section{display:none}.open{display:block}</style></head>` +
+		'<body data-blocks-engine-node-id="n1"><nav data-blocks-engine-node-id="n2"><a href="/1001.html" data-blocks-engine-node-id="n3">Home</a><a href="#" data-blocks-engine-node-id="n9">Menu</a></nav>' +
+		`<main data-blocks-engine-node-id="n4"><section class="${ open === 'one' ? 'open' : '' }" data-blocks-engine-node-id="n5">${ text }</section>` +
+		`<section class="${ open === 'two' ? 'open' : '' }" data-blocks-engine-node-id="n6">Contact us</section></main>` +
+		`<div class="${ list }" data-blocks-engine-node-id="n7">News</div><button${ button } data-blocks-engine-node-id="n8">Send</button></body></html>`;
+	const exported = ( routes: Record< string, Parameters< typeof page >[ 0 ] & { unmeasured?: boolean } > ) => {
+		const fixture = exportFixture( { directories: [ 'html', 'screenshots' ] } );
+		Object.entries( routes ).forEach( ( [ route, options ], index ) => {
+			const html = page( options );
+			fixture.page( route, html );
+			if ( options.unmeasured ) return;
+			const shown = ( id: string ) => id !== ( ( options.open ?? 'one' ) === 'one' ? 'n6' : 'n5' );
+			fixture.json( `box-tree/page-${ index }.json`, {
+				schema: BOX_TREE_SCHEMA, source_path: `html/page-${ index }.html`, source_hash: createHash( 'sha256' ).update( html ).digest( 'hex' ),
+				viewports: { desktop: { width: 1440, height: 900 } },
+				nodes: Object.fromEntries( [ 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7', 'n8', 'n9' ].map( id => [ id, { children: [], viewports: { desktop: observed( { display: shown( id ) ? 'block' : 'none' } ) } } ] ) ),
+			} );
+		} );
+		const outputDir = fixture.build();
+		const receipt = JSON.parse( readFileSync( exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'test', summary: {}, failures: [] } ), 'utf8' ) );
+		return {
+			paths: receipt.routes.map( ( route: { path: string } ) => route.path ), duplicates: receipt.duplicateRoutes,
+			homeLink: cheerio.load( readFileSync( join( outputDir, 'website/index.html' ), 'utf8' ) )( 'a' ).first().attr( 'href' ),
+		};
+	};
+	const copy = { list: 'list', button: ' style="color:rgb(1, 2, 3)"' };
+
+	it( 'ships once, and links to it reach the homepage', () => {
+		expect( exported( { '/': {}, '/1001.html': copy } ) ).toEqual( {
+			paths: [ 'website/index.html' ], homeLink: '/index.html',
+			duplicates: [ { url: 'https://example.com/1001.html', canonicalUrl: 'https://example.com/', path: 'website/index.html' } ],
+		} );
+	} );
+
+	it.each( [
+		[ 'its own text under the homepage canonical', { ...copy, text: 'About us' } ],
+		[ 'another section of the same markup under the homepage canonical', { ...copy, open: 'two' } ],
+		[ 'its own canonical', { ...copy, canonical: 'https://www.example.com/1001' } ],
+		[ 'no measured evidence', { ...copy, unmeasured: true } ],
+	] )( 'keeps a page with %s', ( _name, options ) => {
+		expect( exported( { '/': {}, '/1001.html': options } ) ).toMatchObject( { paths: [ 'website/index.html', 'website/1001.html' ], homeLink: '/1001.html', duplicates: [] } );
+	} );
+} );

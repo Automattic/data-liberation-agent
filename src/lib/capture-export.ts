@@ -61,6 +61,7 @@ import {
 } from './export-publication.js';
 import { extractSharedChrome } from './shared-chrome.js';
 import { writeExportBoxTrees } from './export-box-trees.js';
+import { shownContentDigest } from './painted-box-evidence.js';
 import type { DiagnosticCode } from './diagnostics/codes.js';
 
 export interface ExportLimits {
@@ -427,7 +428,8 @@ function buildExportCapture(
 		[ ...routeCaptureDiagnostics, ...( options.discoveryDiagnostics ?? [] ) ],
 		options.canonicalAliases ?? [],
 		options.nonContentAttributes,
-		options.routeScope
+		options.routeScope,
+		url => capture.entries[ url ]?.html ? shownContentDigest( outputDir, resolve( outputDir, capture.entries[ url ].html ) ) : undefined
 	);
 	// Like a route_export_failed route, a path-dropped route keeps only its allocation finding.
 	const droppedUrls = new Set( pathDiagnostics.map( diagnostic => diagnostic.url ) );
