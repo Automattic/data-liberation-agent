@@ -226,7 +226,7 @@ export const RESPONSIVE_DECISION_TABLE = {
 		{ id: 'switch-no-boundaries', when: f => f.boundaries === 0, strategy: 'skip', reason: 'the source stylesheets declare no width boundary' },
 		{ id: 'switch-probe', when: always, strategy: 'probe', reason: 'the same HTML renders differently per identity; find the width where the phone document stops' },
 	] as ResponsiveRule< SwitchProbeFacts, 'skip' | 'probe' >[],
-	/** `observeSwitchWidth`: the phone identity just above one boundary, nearest the phone first. */
+	/** `observeSwitchWidth`: the phone identity just above one boundary. */
 	switchBoundary: [
 		{ id: 'boundary-phone', when: f => f.rendered === 'phone', strategy: 'next-boundary', reason: 'the phone document still renders above this boundary' },
 		{ id: 'boundary-desktop', when: f => f.rendered === 'desktop', strategy: 'switch', reason: 'the desktop document renders above this boundary' },

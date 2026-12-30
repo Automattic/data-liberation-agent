@@ -52,6 +52,11 @@ describe( 'device-mode evidence', () => {
 		expect( probed ).toEqual( [ 800, 1280 ] );
 		expect( await observeSwitchWidth( [ 799 ], { phone: 390, desktop: 1440 }, renders( [ [ 800, 'other' ] ] ), same ) )
 			.toEqual( { switchWidth: 799, middleLayout: { minWidth: 800 } } );
+		// The switch is found among many narrower boundaries, in a few loads.
+		probed.length = 0;
+		const many = [ 399, 400, 420, 479, 500, 529, 600, 749, 766, 767, 768, 799, 899, 958, 959, 999, 1023, 1099, 1199, 1299 ];
+		expect( await observeSwitchWidth( many, { phone: 390, desktop: 1440 }, renders( [ [ 768, 'desktop' ] ] ), same ) ).toEqual( { switchWidth: 767 } );
+		expect( probed.length ).toBeLessThanOrEqual( 5 );
 		// An identity that renders the phone document at every width observes no switch.
 		expect( await observeSwitchWidth( [ 767, 1279 ], { phone: 402, desktop: 1440 }, async () => ( { rendered: 'phone' as const, rendering: 'phone' } ), same ) ).toBeUndefined();
 	} );
@@ -72,7 +77,7 @@ describe( 'device-mode evidence', () => {
 		probed.length = 0;
 		expect( await observeSwitchWidth( [ 799, 999, 1279 ], { phone: 375, desktop: 1440 }, probe, same ) )
 			.toEqual( { switchWidth: 799, middleLayout: { minWidth: 800, maxWidth: 1279 } } );
-		expect( probed ).toEqual( [ 800, 1000, 1280 ] );
+		expect( [ ...probed ].sort( ( a, b ) => a - b ) ).toEqual( [ 800, 1000, 1280 ] );
 		// No later boundary changes it: the range stays unbounded.
 		expect( await observeSwitchWidth( [ 799, 999 ], { phone: 375, desktop: 1440 }, probe, same ) )
 			.toEqual( { switchWidth: 799, middleLayout: { minWidth: 800 } } );
