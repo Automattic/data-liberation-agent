@@ -26,7 +26,7 @@ import { shareResourceReplay } from '../screenshot/resource-capture.js';
 import type { CleanupPolicy } from '../source-cleanup.js';
 import { releaseScriptedFocus } from './scripted-focus.js';
 import { captureFullPageRaster, captureViewportScreenshot, setObservationViewport } from './viewport-screenshot.js';
-import { holdVideoFrames } from './video-hold.js';
+import { holdVideoFrames, startAutoplayVideos } from './video-hold.js';
 import { attributeSourceDocuments, requireFreshSourceDocument, shareSourceTraffic } from '../browser-kit/source-traffic.js';
 import { navigateSlowSourceDocument, reuseSourceDocument, routeSourceDocuments, storeExternalBoundary, SOURCE_NAVIGATION_SLOW, boundaryIdentity, type ExternalBoundary } from '../source-navigation.js';
 import { lockMainFrameNavigation } from '../screenshot/probe-guards.js';
@@ -64,6 +64,8 @@ const SOURCE_EMBED_STALLED = 'source embed still loading';
 const SOURCE_ENTRANCES_UNWATCHED = 'source entrances held and nothing plays them';
 const SOURCE_WIDGET_UNFINISHED = 'source widget still loading';
 const SOURCE_TEXT_ABSENT = 'source view lacks most of the captured text';
+/** An autoplay video the source shows never began in this load, or its first frame never came. */
+const SOURCE_VIDEO_UNREADY = 'source video still loading';
 const SOURCE_UNSETTLED = 'source document did not settle';
 const SOURCE_MOTION_DISAGREES = 'source motion disagrees with capture';
 /** A reference cell whose navigation the source's security service refused; diagnostics.json names it. */
@@ -267,7 +269,7 @@ function evaluateTimedOut( entry: ReferenceEntry ): boolean {
  */
 function loadDependent( entry: ReferenceEntry ): boolean {
 	return ! entry.readiness.ready && ( evaluateTimedOut( entry ) || navigationTimedOut( entry ) ||
-		entry.readiness.reasons.some( reason => reason === REFERENCE_BUDGET_EXCEEDED || reason === SOURCE_UNSETTLED ) );
+		entry.readiness.reasons.some( reason => reason === REFERENCE_BUDGET_EXCEEDED || reason === SOURCE_UNSETTLED || reason.startsWith( SOURCE_VIDEO_UNREADY ) ) );
 }
 
 /** One profile's observation of one route, replayable without the page capture used. */
@@ -644,6 +646,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 	const widgetRetried = new WeakSet<ReferenceCell>();
 	/** Cells already loaded once more because most of the captured text was absent. */
 	const textRetried = new WeakSet<ReferenceCell>();
+	const videoRetried = new WeakSet<ReferenceCell>();
 	const describeFailedFace = ( face: FailedFace ): string =>
 		`source font did not load${ loadsElsewhere( face ) ? ' although this capture loaded it elsewhere' : '' }: ${ face.label }${ face.urls.length ? ` (${ face.urls.join( ', ' ) })` : '' }`;
 	const rejectFonts = ( entry: ReferenceEntry, faces: FailedFace[] ): void => {
@@ -1049,6 +1052,16 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							// the strict check below still rejects failures/timeouts.
 							steps.enter( 'images' );
 							await timedWait( 'swapped-images', SOURCE_DEADLINES.swappedMs, waitForImages( referencePage!, SOURCE_DEADLINES.swappedMs ) );
+							steps.enter( 'videos' );
+							const lateVideos = await startAutoplayVideos( referencePage! );
+							if ( lateVideos.length ) {
+								const reason = `${ SOURCE_VIDEO_UNREADY }: ${ lateVideos.join( ', ' ) }`;
+								if ( ! videoRetried.has( cell ) ) {
+									videoRetried.add( cell );
+									throw new Error( reason );
+								}
+								entry.readiness.reasons.push( reason );
+							}
 							// Stability bounds its font wait tightly; a face still in
 							// flight for painted text gets longer before it is measured.
 							steps.enter( 'fonts' );
@@ -1273,6 +1286,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						entry.fullPageScreenshot = freeze( `${ stem }-full.png`, fullPage.png );
 						entry.fullPageDeviceLayout = true;
 						entry.fullPageReduction = fullPage.reduction;
+						if ( fullPage.lateVideos.length && ! entry.readiness.reasons.some( reason => reason.startsWith( SOURCE_VIDEO_UNREADY ) ) ) entry.readiness.reasons.push( `${ SOURCE_VIDEO_UNREADY }: ${ fullPage.lateVideos.join( ', ' ) }` );
 						recordRuntimeErrors();
 						entry.readiness.ready = entry.readiness.reasons.length === 0;
 					} catch ( error ) {
@@ -1331,6 +1345,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							timing.retries.push( SOURCE_ENTRANCES_UNWATCHED );
 						} else if ( reasons.some( reason => reason.startsWith( `Error: ${ SOURCE_WIDGET_UNFINISHED }` ) ) ) {
 							timing.retries.push( SOURCE_WIDGET_UNFINISHED );
+						} else if ( reasons.some( reason => reason.startsWith( `Error: ${ SOURCE_VIDEO_UNREADY }` ) ) ) {
+							timing.retries.push( SOURCE_VIDEO_UNREADY );
 						} else if ( reasons.includes( `Error: ${ SOURCE_TEXT_ABSENT }` ) ) {
 							timing.retries.push( SOURCE_TEXT_ABSENT );
 						} else if ( motionRetry && reasons.length === 1 && reasons[ 0 ] === SOURCE_MOTION_DISAGREES ) {
