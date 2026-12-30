@@ -17,7 +17,8 @@ import { wixDocumentSelection, wixAdditionalProfiles } from './document-selectio
 import { preserveWixCollections } from './collections.js';
 import { markMemberLoginControls, MEMBER_LOGIN_ATTRIBUTE, MEMBER_LOGIN_CLASS_PREFIX } from '../../lib/member-login.js';
 import { emptyEngagementStats } from '../../lib/engagement-stats.js';
-import { portWixRuntimeEmbeds, WIX_AI_ASSISTANT_LAYER, WIX_CHAT_LAUNCHER_LAYER } from './embeds.js';
+import { portWixRuntimeEmbeds, WIX_AI_ASSISTANT_LAYER } from './embeds.js';
+import { WIX_CHAT_LAUNCHER_LAYER, WIX_CHAT_QUICK_ACTIONS, withoutWixChatControls } from './chat-controls.js';
 import { portWixVideoPlayers, portWixBackgroundVideos, portWixPlayableVideos } from './video.js';
 import { frameWixFillRenditions, loadWixPlaceholderImages, normalizeWixImageGeometry, normalizeWixImageSources, ORIGINAL_SRC_ATTRIBUTE, restoreWixBlurredImageSources, revealWixLoadedImages } from './image-geometry.js';
 import { normalizeWixGalleryStrips } from './gallery-strip-geometry.js';
@@ -932,7 +933,8 @@ export const capture: LiberationHooks = {
   resolveClientRedirect: resolveEventFormRedirect,
   rewriteDerivedMedia: rewriteWixDerivedMedia,
   canonicalizeHtml: ( html, document ) => {
-		const cleaned = withRestoredTabindex( withoutWixLikeControls( withoutWixMenuA11yIndication( html ) ) );
+		const controlsOmitted = withoutWixChatControls( withoutWixLikeControls( withoutWixMenuA11yIndication( html ) ) );
+		const cleaned = withRestoredTabindex( controlsOmitted );
 		// Background crops become the original's whole frame (see image-geometry.ts).
 		const restored = frameWixFillRenditions( revealWixLoadedImages( restoreWixBlurredImageSources( preserveWixCollections( cleaned ) ) ) );
 		const canonical = annotateWixInteractionEvidence( canonicalizeWixCapturedHtml( restored, document ) );
@@ -965,6 +967,9 @@ export const capture: LiberationHooks = {
     { id: 'wix-captcha', category: 'provider-service', selector: '.wixui-captcha' },
     { id: 'wix-ai-assistant', category: 'provider-service', selector: WIX_AI_ASSISTANT_LAYER },
     { id: 'wix-chat-launcher', category: 'provider-service', selector: WIX_CHAT_LAUNCHER_LAYER },
+    // Unlike likes, these rows leave no spacer. Source cleanup also catches
+    // rows the viewer mounts only when the quick-action menu opens.
+    { id: 'wix-chat-quick-action', category: 'provider-service', selector: WIX_CHAT_QUICK_ACTIONS },
     // Wix mirrors its response headers into <meta http-equiv="X-Wix-…">: the
     // owner's metaSiteId, the app instance id and the published revision. They
     // are Wix account identifiers, not page metadata, and a copy would publish
