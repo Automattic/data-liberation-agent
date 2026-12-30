@@ -15,6 +15,13 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.67.23] - 2026-12-30
+
+### Fixed
+- give a derived page the popups its own page holds
+- wait out a source's 429 while there is time left
+- point a derived page's controls at its own elements
+
 ## [0.67.22] - 2026-12-30
 
 ### Fixed
