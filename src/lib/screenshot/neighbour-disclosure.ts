@@ -100,7 +100,7 @@ export async function exploreNeighbourDisclosures(page: Page, viewport: Captured
 	const probe = await page.evaluateHandle(collectNeighbours, { skip: [skip, ...attempted].filter(Boolean).join(','), limit: MAX_PROBES - attempted.size });
 	try {
 		const triggers = await probe.evaluate(state => state.triggers);
-		for (const [index, trigger] of triggers.entries()) {
+		for (const [index, trigger] of (Array.isArray(triggers) ? triggers : []).entries()) {
 			if (Date.now() >= deadline) break;
 			attempted.add(trigger);
 			const drive = await exploreNeighbour(index, trigger).catch(orElse('stop' as const));
