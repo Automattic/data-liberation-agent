@@ -149,6 +149,21 @@ trigger.addEventListener('click',function(event){var control=event.target.closes
 trigger.addEventListener('keydown',function(event){if(event.target!==trigger||trigger.matches('button')||event.key!=='Enter'&&event.key!==' ')return;event.preventDefault();if(!event.repeat)toggle();});
 });}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();`;
 
+/**
+ * Shows and focuses a field that rests clipped in the page, through the classes
+ * the source gave the elements around it, until focus or a press goes elsewhere.
+ */
+const FIELD_REVEAL_RUNTIME = `(function(){function ready(){document.querySelectorAll('[data-blocks-engine-capture-field-reveal-trigger]').forEach(function(trigger){
+var rows=[];for(var node=trigger.parentElement;node;node=node.parentElement){var value=node.getAttribute('data-blocks-engine-capture-field-reveal');if(value!==null)try{rows.push([node,JSON.parse(value)]);}catch(_){}}
+if(!rows.length)return;
+var scope=rows[0][0],field=scope.querySelector('input[type="search"],input[type="text"],input:not([type]),textarea'),open=false;
+if(!field)return;
+function set(next){if(open===next)return;open=next;rows.forEach(function(row){var list=row[0].classList;list.remove.apply(list,row[1][open?'remove':'add']);list.add.apply(list,row[1][open?'add':'remove']);});}
+trigger.addEventListener('click',function(){set(true);field.focus();});
+scope.addEventListener('focusout',function(event){if(event.relatedTarget&&!scope.contains(event.relatedTarget))set(false);});
+document.addEventListener('pointerdown',function(event){if(!scope.contains(event.target))set(false);});
+});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();`;
+
 /** A clipped panel is the only element its trigger controls within their nearest shared ancestor; ids repeat between copies. */
 const CLIPPED_DISCLOSURE_RUNTIME = `(function(){
 var marker='data-blocks-engine-capture-component-disclosure',groups=__GROUPS__,rested=new WeakMap();
@@ -292,6 +307,7 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 	let wired = false;
 	let accordions = false;
 	let cards = false;
+	let fields = false;
 	const tabPanels = new Set<string>();
 	let collections = false;
 	const carousels: Array<{ selector: string; initial: string; states: Record<string, string>; transitions: CapturedComponent['transitions'] }> = [];
@@ -323,6 +339,19 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 		}
 		if (component.accordion) {
 			if (component.status === 'captured') { wireAccordion($, component, component.accordion); accordions = true; }
+			continue;
+		}
+		if (component.fieldReveal) {
+			const trigger = $(component.selector).first();
+			const parents = trigger.parents();
+			const rows = component.fieldReveal.ancestors.map(({ depth, add, remove }) => ({ node: parents.eq(depth - 1), add, remove }));
+			const value = ({ add, remove }: { add: string[]; remove: string[] }) => JSON.stringify({ add, remove });
+			// The document must still rest as observed, and one element replays one change.
+			if (!rows.length || !rows.every(row => row.node.length && !row.node.is('body,html') && row.remove.every(name => row.node.hasClass(name)) && !row.add.some(name => row.node.hasClass(name))
+				&& [undefined, value(row)].includes(row.node.attr('data-blocks-engine-capture-field-reveal')))) continue;
+			for (const row of rows) row.node.attr('data-blocks-engine-capture-field-reveal', value(row));
+			trigger.attr('data-blocks-engine-capture-field-reveal-trigger', '');
+			fields = true;
 			continue;
 		}
 		if (component.transformToggle) {
@@ -496,6 +525,7 @@ document.addEventListener('keydown',function(event){
 	}
 	if (wired) $('head').append(`<script data-blocks-engine-capture-component-runtime>(function(){function ready(){document.querySelectorAll('[data-blocks-engine-capture-tabs]').forEach(function(root){var tabs=Array.from(root.querySelectorAll('[role="tab"]'));tabs.forEach(function(tab){tab.addEventListener('click',function(event){var link=event.target.closest('a[href]');if(link&&link.getAttribute('href').charAt(0)!=='#')event.preventDefault();tabs.forEach(function(other){var selected=other===tab;other.setAttribute('aria-selected',String(selected));other.tabIndex=selected?0:-1;var panel=document.getElementById(other.getAttribute('aria-controls'));if(panel)panel.hidden=!selected;});});});});}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',ready);else ready();})();</script>`);
 	if (cards) $('head').append(`<script data-blocks-engine-capture-transform-toggle-runtime>${TRANSFORM_TOGGLE_RUNTIME}</script>`);
+	if (fields) $('head').append(`<script data-blocks-engine-capture-field-reveal-runtime>${FIELD_REVEAL_RUNTIME}</script>`);
 	const clipped = wireClippedDisclosures($, components);
-	return clipped || wired || accordions || cards || collections || disclosures.length || carousels.length ? $.html() : html;
+	return clipped || wired || accordions || cards || fields || collections || disclosures.length || carousels.length ? $.html() : html;
 }

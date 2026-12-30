@@ -24,6 +24,7 @@ import { inPlaceViewProbe, MAIN_REGION_SELECTOR } from './in-place-views.js';
 import { DIALOG_CONTENT_MOUNT_MS, waitForDialogContent } from './chrome-hydration.js';
 import { sweepSourceCleanup } from '../source-cleanup.js';
 import { rootClasses, rootClassDelta, rootClassesRestored, type CapturedRootClassState } from './root-class-state.js';
+import { observeFieldReveal, rememberFieldRest, type FieldReveal } from './field-reveal.js';
 import { rememberDropdownAncestors, observeDropdownAncestors, verifyDropdownRestoration, type CapturedDropdownAncestorState } from './dropdown-ancestor-state.js';
 import { orElse } from '../failure-class.js';
 import { parseCss, projectStylesheet } from '../css-scope.js';
@@ -201,13 +202,15 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 		try {
 			await markRestingSurfaces( page );
 			await views?.mark();
+			if ( ! candidate.anchor ) await rememberFieldRest( page, candidate.selector );
 			await clickRouteControl( page, candidate.selector, candidate.anchor, candidate.dispatch );
 			await page.waitForFunction( ( before: string ) => location.href !== before, sourceUrl, { timeout: 500 } ).catch( orElse( undefined ) );
 			const after = new URL( page.url() );
 			if ( after.origin !== original.origin || after.href === original.href || after.pathname === original.pathname && after.search === original.search ) {
 				// A click that opened a surface instead of navigating must not leave
 				// it for the next candidate (or for initial-dialog capture); stop
-				// probing a page it cannot restore.
+				// probing a page it cannot restore. A field it widened is closed too.
+				if ( ! candidate.anchor ) await observeFieldReveal( page );
 				if ( ! await closeOpenedSurfaces( page, candidate.selector ) ) break;
 				if ( await closeOpenedDrawer( page, candidate.selector ) ) continue;
 				if ( after.origin !== original.origin || candidate.href ) continue;
@@ -437,6 +440,8 @@ export interface CapturedDialogInteraction {
 		label?: string;
 		dataBindings: Record< string, string >;
 	};
+	/** The press opened no dialog, but showed and focused a field already in the page. */
+	fieldReveal?: FieldReveal;
 	/** Further controls observed to open this same dialog with the same markup. */
 	sharedTriggers?: CapturedDialogInteraction[ 'trigger' ][];
 	dialog?: {
@@ -1114,6 +1119,7 @@ export async function captureTriggeredDialogs(
 					before = await visibleDialogSelectors( page );
 					await markVisibleBeforeActivation( page );
 					await rememberDropdownAncestors( page, trigger.probeSelector );
+					await rememberFieldRest( page, trigger.probeSelector );
 					// A control an earlier probe activated can open its surface late
 					// (a lazily loaded sign-in modal after a non-navigating route
 					// click) and lock the page roots. Opening this trigger is measured
@@ -1180,7 +1186,8 @@ export async function captureTriggeredDialogs(
 				if ( upload && pickers.length === 1 && await pickers[ 0 ]!.element().evaluate( ( input, path ) =>
 					window === window.top && input instanceof HTMLInputElement && input.matches( 'input[type=file]:enabled' ) && input.isConnected && input.matches( path ) && document.querySelectorAll( path ).length === 1,
 				upload.selector ).catch( orElse( false ) ) ) uploads.push( upload );
-				states.push( { status: 'no-dialog', trigger: triggerRecord( trigger ) } );
+				const fieldReveal = await observeFieldReveal( page );
+				states.push( { status: 'no-dialog', trigger: triggerRecord( trigger ), ...( fieldReveal ? { fieldReveal } : {} ) } );
 				await page.keyboard.press( 'Escape' ).catch( orElse( undefined ) );
 				await restoreToggledPageState( page, trigger.probeSelector, pageBefore );
 				if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
@@ -1295,7 +1302,7 @@ export async function captureTriggeredDialogs(
 			if ( ! trigger.menuTriggerSelector ) {
 				const recorded = states.length;
 				await probeTrigger( trigger );
-				if ( states.length > recorded && states.at( -1 )!.status === 'no-dialog' && await earnsRetry( trigger ) ) {
+				if ( states.length > recorded && states.at( -1 )!.status === 'no-dialog' && ! states.at( -1 )!.fieldReveal && await earnsRetry( trigger ) ) {
 					states.pop();
 					await probeTrigger( trigger );
 					if ( states.at( -1 )?.status === 'no-dialog' ) fruitlessRetries++;

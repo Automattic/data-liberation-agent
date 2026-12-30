@@ -674,7 +674,7 @@ export function phoneProbeRoots( args: { evidence: SharedChromeEvidence; landmar
 
 /** Reused outcomes that replay a state, tagged with the evidence they came from. */
 export function replayedChromeStates( reused: readonly ChromeReuseCandidate[], url: string ): CapturedDialogInteraction[] {
-	return reused.filter( candidate => candidate.state.status === 'captured' || candidate.state.status === 'observed-incomplete' )
+	return reused.filter( candidate => candidate.state.status === 'captured' || candidate.state.status === 'observed-incomplete' || candidate.state.fieldReveal )
 		.map( candidate => ( { ...candidate.state, reusedFrom: url } ) );
 }
 
