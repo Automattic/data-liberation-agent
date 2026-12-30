@@ -358,8 +358,54 @@ export function svgDeclaredSize( bytes: Buffer ): { width: number; height: numbe
 	return { width: Math.max( 1, Math.round( width ) ), height: Math.max( 1, Math.round( height ) ) };
 }
 
+/** Only skip the pixel check for formats that cannot encode transparency in these bytes. */
+function needsAlphaCheck( bytes: Buffer, detectedType: string ): boolean {
+	if ( detectedType === 'image/jpeg' ) return false;
+	if ( detectedType === 'image/png' ) {
+		if ( bytes.length < 33 || bytes.readUInt32BE( 8 ) !== 13 || bytes.toString( 'latin1', 12, 16 ) !== 'IHDR' ) return true;
+		// Grayscale, RGB and indexed color have no alpha channel, but can use tRNS.
+		const colorType = bytes[ 25 ];
+		if ( colorType !== 0 && colorType !== 2 && colorType !== 3 ) return true;
+		let hasImageData = false;
+		for ( let offset = 33; offset + 12 <= bytes.length; ) {
+			const size = bytes.readUInt32BE( offset );
+			const next = offset + 12 + size; // Length, type, payload, CRC.
+			if ( next > bytes.length ) return true;
+			const chunk = bytes.toString( 'latin1', offset + 4, offset + 8 );
+			// Animation can composite a frame against a transparent background.
+			if ( chunk === 'tRNS' || chunk === 'acTL' || chunk === 'fcTL' || chunk === 'fdAT' ) return true;
+			if ( chunk === 'IDAT' ) hasImageData = true;
+			if ( chunk === 'IEND' ) return ! hasImageData || size !== 0;
+			offset = next;
+		}
+	}
+	if ( detectedType === 'image/webp' ) {
+		const end = 8 + bytes.readUInt32LE( 4 );
+		if ( end > bytes.length ) return true;
+		let hasLossyData = false;
+		let offset = 12;
+		for ( ; offset + 8 <= end; ) {
+			const chunk = bytes.toString( 'latin1', offset, offset + 4 );
+			const size = bytes.readUInt32LE( offset + 4 );
+			const next = offset + 8 + size + ( size % 2 ); // RIFF pads odd-sized chunks.
+			if ( next > end ) return true;
+			if ( chunk === 'VP8X' ) {
+				if ( offset !== 12 || size !== 10 || ( bytes[ offset + 8 ] & 0x12 ) !== 0 ) return true; // Alpha or animation.
+			} else if ( chunk === 'VP8 ' ) {
+				hasLossyData = true;
+			} else if ( chunk !== 'ICCP' && chunk !== 'EXIF' && chunk !== 'XMP ' ) {
+				// Includes ALPH, lossless VP8L, animation and unknown chunks.
+				return true;
+			}
+			offset = next;
+		}
+		return ! hasLossyData || offset !== end;
+	}
+	return true;
+}
+
 async function decodeImage( page: import('playwright').Page, bytes: Buffer, contentType: string ) {
-	return page.evaluate( async ( { data, downscale, maxBytes, maxDimension } ) => {
+	return page.evaluate( async ( { data, checkAlpha, downscale, maxBytes, maxDimension } ) => {
 		const image = new Image();
 		image.src = data;
 		let timer: ReturnType<typeof setTimeout> | undefined;
@@ -379,6 +425,11 @@ async function decodeImage( page: import('playwright').Page, bytes: Buffer, cont
 		const overBound = image.width * image.height > 40_000_000;
 		if ( overBound && ! ( downscale && scale < 1 ) )
 			throw new Error( 'image dimensions outside decode bound' ); // failure-class: operational
+		if ( ! checkAlpha && ! ( downscale && scale < 1 ) ) {
+			const { width, height } = image;
+			image.removeAttribute( 'src' );
+			return { width, height, alpha: false };
+		}
 		let source: CanvasImageSource = image;
 		if ( overBound ) {
 			const binary = atob( data.slice( data.indexOf( ',' ) + 1 ) );
@@ -421,6 +472,7 @@ async function decodeImage( page: import('playwright').Page, bytes: Buffer, cont
 			image.removeAttribute( 'src' );
 		}
 	}, { data: `data:${ contentType };base64,${ bytes.toString( 'base64' ) }`,
+		checkAlpha: needsAlphaCheck( bytes, contentType ),
 		downscale: contentType !== 'image/svg+xml' && bytes.length > MAX_PORTABLE_MEDIA_BYTES,
 		maxBytes: MAX_PORTABLE_MEDIA_BYTES, maxDimension: MAX_PORTABLE_MEDIA_DIMENSION } );
 }
