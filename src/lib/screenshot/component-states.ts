@@ -245,7 +245,9 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 	}
 	const owned = [skip, options.neighbourSkip, baseline.skip, ...components.map(component => component.selector)].filter(Boolean).join(',');
 	const attempted = new Set<string>();
-	for (const viewport of candidates) {
+	// Each profile costs a relayout, so a page without a button skips them all.
+	const pressable = await page.evaluate(() => document.querySelector('button') !== null).catch(orElse(false)) === true;
+	for (const viewport of pressable ? candidates : []) {
 		if (Date.now() >= deadline) break;
 		const size = page.viewportSize();
 		if (size?.width !== viewport.width || size?.height !== viewport.height) await page.setViewportSize({ width: viewport.width, height: viewport.height });
