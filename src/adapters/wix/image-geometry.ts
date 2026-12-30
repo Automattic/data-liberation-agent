@@ -303,7 +303,7 @@ const WIX_FILL_RENDITION = /^https:\/\/static\.wixstatic\.com\/media\/([^/?#]+)\
  * image is not such a crop.
  *
  * A `<wow-image>` that declares `displayMode: fill` on the host itself is a
- * container background: Wix re-requests a centred cover crop of the original
+ * container background: Wix re-requests a cover crop of the original
  * sized to the box at every width, so the captured file holds only the part
  * of the original visible at the capture viewport (`w_738,h_658` of a
  * 1920x1280 original at 390). At a width whose box has another aspect the
@@ -326,9 +326,13 @@ const WIX_FILL_RENDITION = /^https:\/\/static\.wixstatic\.com\/media\/([^/?#]+)\
  * the same way, 701x793 served at 390 and 768x455 at 768, so it gets the
  * whole frame as well (#2526).
  *
- * Only the centred cover of the whole box is that rendering, so a declared
- * crop, an off-centre focal point or alignment, a responsive candidate list
- * or any other fit leaves the image as captured.
+ * An aligned background (`alignType: top`) is the same cover from another
+ * edge: Wix crops from that edge and writes it as the image's
+ * `object-position`, which places the whole frame just as it places the crop.
+ *
+ * Only that cover of the whole box is the rendering, so a declared crop, an
+ * off-centre focal point, a position that is not the declared alignment, a
+ * responsive candidate list or any other fit leaves the image as captured.
  */
 export function wixFillFrameSource( imageInfo: string, image: { src: string; style: string; srcset?: string | null }, host: { responsive?: boolean } = {} ): string | null {
 	if ( image.srcset ) return null;
@@ -345,7 +349,8 @@ export function wixFillFrameSource( imageInfo: string, image: { src: string; sty
 	const background = info.displayMode === 'fill' && ( data.displayMode === undefined || data.displayMode === 'fill' );
 	const component = host.responsive === true && info.displayMode === undefined && data.displayMode === 'fill';
 	if ( ! background && ! component ) return null;
-	if ( info.alignType !== undefined && info.alignType !== 'center' ) return null;
+	const alignType = info.alignType ?? 'center';
+	if ( typeof alignType !== 'string' || ! Object.hasOwn( OBJECT_POSITION, alignType ) ) return null;
 	if ( data.crop !== undefined ) return null;
 	const focus = data.focalPoint;
 	if ( focus !== undefined && focus !== null && ( Number( focus.x ) !== 50 || Number( focus.y ) !== 50 ) ) return null;
@@ -359,7 +364,9 @@ export function wixFillFrameSource( imageInfo: string, image: { src: string; sty
 	const boxHeight = declarations.get( 'height' );
 	if ( declarations.get( 'object-fit' ) !== 'cover' || declarations.get( 'width' ) !== '100%' ) return null;
 	if ( ! ( boxHeight !== undefined && WIX_FILL_BOX_HEIGHT.test( boxHeight ) ) && ! ( component && boxHeight === undefined ) ) return null;
-	if ( ! [ undefined, 'center', 'center center', '50% 50%' ].includes( declarations.get( 'object-position' ) ) ) return null;
+	const position = declarations.get( 'object-position' );
+	const centred = alignType === 'center' && [ undefined, 'center', 'center center' ].includes( position );
+	if ( ! centred && position !== OBJECT_POSITION[ alignType ] ) return null;
 	const rendition = WIX_FILL_RENDITION.exec( image.src );
 	if ( ! rendition ) return null;
 	let renditionUri: string;

@@ -206,6 +206,24 @@ describe( 'serialized Wix image sources', () => {
 		expect( canonicalize( offCentre ) ).toBe( offCentre );
 	} );
 
+	// The same background aligned to an edge: Wix crops from that edge at every
+	// width, and the image's `object-position` names it.
+	it( 'carries an aligned background fill crop as the original\'s whole frame', () => {
+		const crop = ( token: string ) => `https://static.wixstatic.com/media/${ media }/v1/fill/w_1440,h_702,${ token },q_85,enc_avif,quality_auto/hero.jpg`;
+		const page = ( alignType: string, position: string, token: string ) => {
+			const background = attr( { containerId: 'comp-a', alignType, displayMode: 'fill', targetWidth: 980, targetHeight: 702, imageData: { width: 2615, height: 1549, uri: media, name: '', displayMode: 'fill' } } );
+			return `<main><wow-image data-image-info="${ background }"><img alt="" style="width: 100%; height: 100%; object-fit: cover; object-position: ${ position };" src="${ crop( token ) }"></wow-image></main>`;
+		};
+		for ( const [ alignType, position, token ] of [ [ 'top', '50% 0%', 'al_t' ], [ 'top_left', '0% 0%', 'al_tl' ] ] as const ) {
+			const out = canonicalize( page( alignType, position, token ) );
+			expect( out ).toContain( `data-blocks-engine-capture-fallback-src="${ crop( token ) }"` );
+			expect( out ).not.toContain( ` src="${ crop( token ) }"` );
+			expect( out ).toContain( `object-position: ${ position };` );
+		}
+		// The position on the page is not the declared alignment, or the alignment is unknown: left as captured.
+		for ( const html of [ page( 'top', '50% 50%', 'al_t' ), page( 'custom', '50% 0%', 'al_t' ) ] ) expect( canonicalize( html ) ).toBe( html );
+	} );
+
 	// A strip background sizes its image to the viewport (`height: max(455px,
 	// 50vw)`) rather than to the host, so its box changes aspect with the width
 	// just the same: 701x793 served at 390, 720x720 at 1440, 768x455 at 768.
