@@ -385,6 +385,22 @@ describe( 'template-clusters (phase 1 transplant, #784)', () => {
 		expect( links( stale, memberServerHtml.replace( 'data-full="img/second-large.jpg"', 'data-full="blob:77"' ) ) ).toBe( true );
 	} );
 
+	it( 'points a member\'s controls and named anchors at its own elements, unless capture saw a script write them', () => {
+		const page = ( post: number ) => serverDocument( 'Post', `<a name="${ post }"></a><button aria-controls="share-${ post }" aria-owns="share-${ post }">Share</button><ul id="share-${ post }"><li>Mail</li></ul><label for="mail-${ post }">Mail</label><input id="mail-${ post }">` );
+		const derive = ( repProcessedHtml: string ) => {
+			const result = deriveMemberDocument( { repServerHtml: page( 101 ), repProcessedHtml, memberServerHtml: page( 102 ), baseUrl: BASE } );
+			if ( ! result.ok ) throw new Error( result.gate.reason );
+			return result;
+		};
+		const derived = derive( page( 101 ) );
+		expect( derived.html ).toContain( '<a name="102"></a><button aria-controls="share-102" aria-owns="share-102">Share</button><ul id="share-102">' );
+		expect( derived.html ).toContain( '<label for="mail-102">' );
+		expect( derived.references ).toEqual( [] );
+		expect( derive( page( 101 ).replace( 'aria-controls="share-101"', 'aria-controls="popover-7"' ) ).html ).toContain( 'aria-controls="popover-7" aria-owns="share-102"' );
+		const stale = derived.html.replace( 'aria-controls="share-102"', 'aria-controls="share-101"' );
+		expect( compareDerivedWithCapture( { derivedHtml: stale, realHtml: page( 102 ), repServerHtml: page( 101 ), memberServerHtml: page( 102 ), baseUrl: BASE } ).equal ).toBe( false );
+	} );
+
 	it( 'derives member text and body classes when only volatile post IDs differ (#1455)', () => {
 		const page = ( id: number, text: string ) => `<html><head><title>Post</title></head><body class="postid-${ id }"><article><p>${ text }</p></article><script>window.siteReady = true;</script></body></html>`;
 		const repServerHtml = page( 750, 'Representative article' );

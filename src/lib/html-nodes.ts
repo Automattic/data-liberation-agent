@@ -13,3 +13,6 @@ export function isYuiRuntimeId( id: string ): boolean {
 export function isElementNode( node: AnyNode ): node is Element {
 	return node.type === 'tag' || node.type === 'script' || node.type === 'style';
 }
+
+/** Attributes that name other elements by id, so a renamed subtree keeps its own references. */
+export const ID_REFERENCE_ATTRIBUTES = [ 'for', 'aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-activedescendant', 'aria-details', 'aria-errormessage', 'list', 'form', 'headers' ];
