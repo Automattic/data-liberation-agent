@@ -50,6 +50,16 @@ export function isNavigationTimeout(error: unknown): boolean {
 	if (error instanceof SourceNavigationError) return error.message === 'Source navigation time budget exhausted';
 	return error.name === 'TimeoutError' || /\bTimeout \d+ms exceeded\b/.test(error.message);
 }
+/** Pause before asking again: the browser shows its error page first, which would interrupt an immediate navigation. */
+const CONNECTION_RETRY_DELAY_MS = 1_000;
+/**
+ * True when the operating system gave up on the connection itself (`read
+ * ETIMEDOUT`): the peer stopped acknowledging before the navigation budget ran
+ * out. Only the message's own line counts; the call log below it names URLs.
+ */
+function isConnectionTimeout(error: unknown): boolean {
+	return error instanceof Error && /\b(?:read|connect) ETIMEDOUT\b/.test(error.message.split('\n')[0]!);
+}
 /** Diagnostic code for a delivered source document whose `load` event did not fire within the navigation budget. */
 export const SOURCE_LOAD_INCOMPLETE = 'source_load_incomplete' as const satisfies DiagnosticCode;
 /** Diagnostic code for a delivered document whose script re-navigated to its own route with a different query. */
@@ -388,7 +398,10 @@ type SourceNavigationResult = {response: Response | null; loadIncomplete?: true;
  * slow-source retry capture navigation also gives it, at
  * `SLOW_SOURCE_BUDGET_FACTOR` times the budget. A cold server-rendered origin
  * that capture accepted on its slow retry must not leave the reference of the
- * same route unready. Only timeouts retry; policy and transport failures do not.
+ * same route unready. A connection that died under the request says nothing
+ * about the source's speed: it is asked once more, on a new connection, at the
+ * same budget. Policy failures do not retry, and the origin governor already
+ * retries refused and reset connections.
  * `slow` reports the timed-out first attempt as evidence.
  */
 export async function navigateSlowSourceDocument(page: Page, requestedUrl: string, options: SourceNavigationOptions = {}): Promise<SourceNavigationResult & {slow?: {budgetMs: number; retryBudgetMs: number; error: string}}> {
@@ -396,6 +409,10 @@ export async function navigateSlowSourceDocument(page: Page, requestedUrl: strin
 	try {
 		return await navigateSourceDocument(page, requestedUrl, {...options, timeoutMs: budgetMs});
 	} catch (error) {
+		if (isConnectionTimeout(error)) {
+			await new Promise(resolve => setTimeout(resolve, CONNECTION_RETRY_DELAY_MS));
+			return navigateSourceDocument(page, requestedUrl, {...options, timeoutMs: budgetMs});
+		}
 		if (!isNavigationTimeout(error)) throw error; // failure-class: operational
 		const retryBudgetMs = budgetMs * SLOW_SOURCE_BUDGET_FACTOR;
 		const result = await navigateSourceDocument(page, requestedUrl, {...options, timeoutMs: retryBudgetMs});
