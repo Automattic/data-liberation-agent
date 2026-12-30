@@ -50,6 +50,8 @@ import { captureFullPageRaster, captureViewportScreenshot, mayBePartlyUnpainted,
 import { holdVideoFrames } from './video-hold.js';
 import { settleSameFileDensities } from './same-file-densities.js';
 import { checkSelfConsistency, type SelfConsistencyReport } from './self-consistency.js';
+import { applyPhoneOrder } from './reordered-lists.js';
+import type { ReorderedList } from '../reordered-lists.js';
 import { breakRefusedImages, refusedImages } from './refused-images.js';
 import { restoreObservedScrollOffsets } from './replay-scroll-offsets.js';
 import { readFrozenObservation, readReferenceArtifact, type FidelityReference, type FidelityStage } from './reference.js';
@@ -264,7 +266,7 @@ interface CaptureReceipt {
 	sourceInteractivity?: { schema: string; path: string; unreproduced_route_count: number };
 	source?: { url?: string; platform?: string };
 	websiteRoot?: string;
-	routes?: Array< { url?: string; path?: string; documentSelection?: { kind: string }; accessGate?: unknown } >;
+	routes?: Array< { url?: string; path?: string; documentSelection?: { kind: string }; accessGate?: unknown; responsiveVariants?: { reorderedLists?: ReorderedList[] } } >;
 	duplicateRoutes?: Array< { url?: string; canonicalUrl?: string; path?: string } >;
 	assets?: Array< { kind?: string; path?: string; source_urls?: string[] } >;
 }
@@ -1276,9 +1278,11 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 						return observePage( target, url, viewport, settleMs, new URL( url ).origin, undefined, onBaseline, true, false, { runtimeEmoji, navigate: true, visitCssEntrances: 'replay', routeChecks: { checks: routeChecks, identity: JSON.stringify( [ entry.context, entry.userAgent, entry.browserProfile ] ) }, ...( stage === 'capture' ? { mergedImageNames: mergedNames } : {} ) } );
 					};
 					const refusals = refusedImages( entry.readiness.sourceBrokenImages, receipt.assets, receipt.websiteRoot );
+					const reordered = receipt.routes?.find( row => row.url === sources.get( route ) )?.responsiveVariants?.reorderedLists?.filter( list => viewport <= list.maxWidth ) ?? [];
 					const accepted: { notes: string[]; failures: string[] } = { notes: [], failures: [] };
 					// Puts the replayed capture in the state its source was in.
-					const alignCapture = refusals.length ? async ( target: Page ) => {
+					const alignCapture = refusals.length || reordered.length ? async ( target: Page ) => {
+						if ( reordered.length ) accepted.notes.push( ...await applyPhoneOrder( target, reordered ) );
 						const { notes, failures } = await breakRefusedImages( target, refusals );
 						accepted.notes.push( ...notes );
 						accepted.failures.push( ...failures );

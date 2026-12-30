@@ -6,6 +6,7 @@ import { isElementNode, isYuiRuntimeId } from './html-nodes.js';
 import { positionalSelectorPath } from './positional-selector.js';
 import { FLUID_RULES_STYLE_ATTRIBUTE } from './screenshot/fluid-capture.js';
 import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
+import { LIST_ITEM_SKIPPED_TAGS, listItemDigest, type ReorderedList } from './reordered-lists.js';
 import { adoptableEntrance, entrancePosesDiffer, entranceWithClass, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
 import { documentElementTags } from './screenshot/document-integrity.js';
 
@@ -227,12 +228,14 @@ export interface ViewportTreeReconciliation {
 	divergedComponents: number;
 	/** Elements of a device document that matched nothing in the default: their content and presentation are not in the body. */
 	unpairedElements?: number;
+	/** Lists the captures order differently, kept in desktop order. */
+	reorderedLists?: ReorderedList[];
 	/** Which identity signal anchored the match, for the receipt reason. */
 	identityBasis: 'ids' | 'content';
 }
 
 /** Inert containers whose per-viewport copies carry no content identity. */
-const RECONCILE_SKIP = new Set( [ 'script', 'style', 'noscript', 'template' ] );
+const RECONCILE_SKIP = new Set( LIST_ITEM_SKIPPED_TAGS );
 const RECONCILE_SKIP_TAGS = [ ...RECONCILE_SKIP ];
 const SOURCE_SELECTOR_ATTRIBUTE = 'data-blocks-engine-capture-source-selector';
 
@@ -271,6 +274,10 @@ function ownText( element: Element ): string {
 		.replace( /\s+/g, ' ' )
 		.trim();
 }
+
+/** All text an element holds, without inert containers. */
+const fullText = ( node: AnyNode ): string => node.type === 'text' ? node.data ?? ''
+	: isElementNode( node ) && ! RECONCILE_SKIP.has( node.tagName ) ? childNodes( node ).map( fullText ).join( '' ) : '';
 
 /** Reconcile a runtime-truncated leaf only with positive, equal line evidence. */
 export function reconcileTruncatedText( desktop: Element, mobile: Element ): boolean {
@@ -623,6 +630,7 @@ export function correspondenceMerge(
 	// visibility on the tree; a mismatch correspondence cannot settle declines
 	// the merge.
 	const mobileOnlyInsertions: Array< { parent: Element; element: Element; before?: Element } > = [];
+	const reorderedLists: ReorderedList[] = [];
 	let declined = false;
 	// Elements still holding a matched descendant, one set per side. Computed
 	// once: a node hanging under an unmatched element never gains a matched
@@ -710,6 +718,7 @@ export function correspondenceMerge(
 				return mKid ? ! sameIdentity( dKid, mKid ) : desktopWraps.has( dKid );
 			} ) || mKids.some( mKid => ! mobileToDesktop.has( mKid ) && mobileWraps.has( mKid ) );
 			if ( declined ) return;
+			reorderedLists.push( { maxWidth: switchWidth, phoneOrder: mKids.map( item => listItemDigest( fullText( item ) ) ) } );
 			// Phone order is gone here. Inside the list, a hidden phone item leaves
 			// desktop first-child, last-child and sibling spacing rules alone.
 			const before = dKids.at( -1 );
@@ -1025,6 +1034,7 @@ export function correspondenceMerge(
 		classAliases,
 		retainedClassTokens,
 		divergedComponents: 0,
+		...( reorderedLists.length ? { reorderedLists } : {} ),
 		identityBasis: 'content',
 	};
 }
