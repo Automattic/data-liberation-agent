@@ -326,12 +326,6 @@ const WIX_FILL_RENDITION = /^https:\/\/static\.wixstatic\.com\/media\/([^/?#]+)\
  * the same way, 701x793 served at 390 and 768x455 at 768, so it gets the
  * whole frame as well (#2526).
  *
- * The frame is asked for as a `fit`, which scales the whole file into the
- * given bounds and never crops it. The declared size cannot say what the whole
- * file is: a photo swapped into a template keeps the size of the picture it
- * replaced (1100x702 declared for a 679x291 file), and a `fill` of that size
- * is one more crop.
- *
  * Only the centred cover of the whole box is that rendering, so a declared
  * crop, an off-centre focal point or alignment, a responsive candidate list
  * or any other fit leaves the image as captured.
@@ -382,7 +376,11 @@ export function wixFillFrameSource( imageInfo: string, image: { src: string; sty
 	const frame = WIX_FILL_FRAME.exec( image.src );
 	if ( ! frame ) return null;
 	const frameWidth = WIX_FILL_FRAME_MAX_EDGE;
-	// Bounds, not a size: a portrait keeps its full width.
+	// A `fit` scales the whole file into these bounds and never crops it. The
+	// declared size cannot say what the whole file is: a photo swapped into a
+	// template keeps the size of the picture it replaced (1100x702 declared for
+	// a 679x291 file), and a `fill` of that size is one more crop. Bounds, not a
+	// size: a portrait keeps its full width.
 	const frameHeight = Math.max( WIX_FILL_FRAME_MAX_EDGE, Math.round( frameWidth / aspect ) );
 	// The rendition's own parameters within those bounds. Wix
 	// negotiates `enc_auto` with the request's Accept header, and media
