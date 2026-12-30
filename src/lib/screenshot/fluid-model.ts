@@ -151,8 +151,8 @@ export function followSamples< Model extends FluidModel >( model: Model, samples
 			miss: sample.value - ( model.kind === 'constant' ? Number.parseFloat( model.css ) : predictContinuous( model, sample ) ),
 		} ) )
 		.sort( ( a, b ) => a.viewport - b.viewport );
-	// A model fitted to other samples than these is not theirs to correct; half a
-	// pixel of room keeps one that only just fits.
+	// A model fitted to other samples than these is not theirs to correct; its
+	// written floor, cap or constant may be rounded by up to half a pixel.
 	if ( ! misses.every( ( { miss } ) => Math.abs( miss ) <= TOLERANCE_PX + 0.5 ) || misses.every( ( { miss } ) => Math.abs( miss ) <= RESIDUAL_PX ) ) return model;
 	// Fewest steps: split a span only where a line across it leaves a sample out.
 	const span = ( from: number, to: number ): number[] => {
