@@ -246,11 +246,15 @@ const MAX_NESTED_INSET = 24;
 /**
  * The panel's rendered insets and text-to-button gap, when its own padding and
  * the margins of the text and button do not explain them. A container capped by a `max-width` insets
- * its content by the viewport's free space, which no fixed padding describes.
+ * its content by the viewport's free space, which no fixed padding describes: where it is centred in a
+ * full-width panel, `padding` leaves that space out and `content_max_width` records the content's width.
  */
-export function consentInsets( geometry: ConsentGeometryFacts, direction: 'row' | 'column' ): { padding: string; gap: string } | undefined {
+export function consentInsets( geometry: ConsentGeometryFacts, direction: 'row' | 'column' ): { padding: string; gap: string; content_max_width?: number } | undefined {
 	const { surface, button, content, leaves, actions, typography } = geometry;
-	if ( leaves.length === 0 || geometry.maxWidths.some( value => value.endsWith( 'px' ) && parseFloat( value ) < surface.box.width ) ) return undefined;
+	if ( leaves.length === 0 ) return undefined;
+	const capped = geometry.containers.find( ( { maxWidth } ) => maxWidth.endsWith( 'px' ) && parseFloat( maxWidth ) < surface.box.width )?.box;
+	const free = capped ? capped.left - surface.box.left : 0;
+	if ( capped && ( geometry.close || Math.abs( free - ( surface.box.right - capped.right ) ) > 2 || Math.abs( surface.box.width - geometry.viewport ) > 1 ) ) return undefined;
 	const drawn = union( leaves );
 	const start = content.box.left + parseFloat( content.style.borderLeftWidth! ) + parseFloat( content.style.paddingLeft! );
 	const end = content.box.right - parseFloat( content.style.borderRightWidth! ) - parseFloat( content.style.paddingRight! );
@@ -270,6 +274,13 @@ export function consentInsets( geometry: ConsentGeometryFacts, direction: 'row' 
 		? ( parseFloat( content.style.rowGap! ) || 0 ) + textMargin[ 2 ] + buttonMargin[ 0 ]
 		: ( parseFloat( content.style.columnGap! ) || 0 ) + textMargin[ 1 ] + buttonMargin[ 3 ];
 	const gap = direction === 'column' && above.length ? controls.top - union( above ).bottom : declaredGap;
+	if ( capped ) {
+		// The free space replaces the panel's own side padding, which a narrower viewport shows again.
+		const [ right, left ] = [ insets[ 1 ]! - free + own[ 1 ], insets[ 3 ]! - free + own[ 3 ] ];
+		if ( Math.abs( right - left ) > 2 || right < 0 || left < 0 ) return undefined;
+		return { padding: [ insets[ 0 ]!, right, insets[ 2 ]!, left ].map( pixels ).join( ' ' ), gap: pixels( Math.max( 0, gap ) ),
+			content_max_width: Math.round( surface.box.width - insets[ 1 ]! - insets[ 3 ]! ) };
+	}
 	if ( gap - declaredGap <= 2
 		&& insets.every( ( inset, side ) => Math.abs( inset - own[ side ]! ) <= 2 + Math.max( textMargin[ side ]!, buttonMargin[ side ]! ) ) ) return undefined;
 	return { padding: insets.map( pixels ).join( ' ' ), gap: pixels( Math.max( 0, gap ) ) };
