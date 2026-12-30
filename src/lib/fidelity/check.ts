@@ -47,6 +47,7 @@ import { checkInternalRoute, InternalRouteChecks, type InternalRouteOutcome } fr
 import { attributedPixelRegionFailures, writePixelEvidence } from './evidence.js';
 import { captureFullPageRaster, captureViewportScreenshot, mayBePartlyUnpainted, setObservationViewport } from './viewport-screenshot.js';
 import { holdVideoFrames } from './video-hold.js';
+import { settleSameFileDensities } from './same-file-densities.js';
 import { checkSelfConsistency, type SelfConsistencyReport } from './self-consistency.js';
 import { restoreObservedScrollOffsets } from './replay-scroll-offsets.js';
 import { readFrozenObservation, readReferenceArtifact, type FidelityReference, type FidelityStage } from './reference.js';
@@ -413,6 +414,8 @@ export async function observePage(
 		// DOM and finite animations are already quiet is observed immediately,
 		// while a source still mutating keeps the full budget.
 		if ( settleMs > 0 ) await settleDocument( page, 'observation', { quietMs: OBSERVATION_QUIET_MS, timeoutMs: settleMs, animations: true } );
+		// A borrowed capture page is serialized later, so its markup stays as authored.
+		if ( ! skipScrollProbe ) await settleSameFileDensities( page );
 		if (cleanup) {
 			reportReadinessPart( page, 'source-cleanup' );
 			const report = await applySourceCleanup(page, cleanup);
