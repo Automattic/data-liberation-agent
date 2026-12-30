@@ -229,6 +229,23 @@ describe( 'checkFidelity', () => {
 		}
 	}, 90_000 );
 
+	it.skipIf( skipBrowserTests )( 'accepts a carousel whose link controls became buttons, but not a lost link to a place', async ({ serve }) => {
+		const page = ( controls: string, top: string ) => `<!doctype html><html><head><title>Home</title></head><body><main id="top"><h1>Home</h1><div id="slides"><p>First slide</p>${ controls }</div><p>${ top }</p></main></body></html>`;
+		const source = page( '<a href="#slides" role="button" data-slide="next">Next</a>', '<a href="#top">Back to top</a>' );
+		const candidate = page( '<button type="button">Next</button>', 'Back to top' );
+		const { server } = await serve(( request, response ) => {
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( request.headers.host?.startsWith( 'localhost' ) ? candidate : source );
+		});
+
+		const port = ( server.address() as { port: number } ).port;
+		const directory = liberatedRun();
+		writeFileSync( join( directory, 'website', 'index.html' ), source );
+		writeFileSync( join( directory, 'capture-receipt.json' ), JSON.stringify( { source: { url: `http://127.0.0.1:${ port }/` }, websiteRoot: 'website', routes: [ { url: `http://127.0.0.1:${ port }/`, path: 'website/index.html' } ] } ) );
+		const report = await checkFidelity( { directory, candidateUrl: `http://localhost:${ port }`, widths: [ 1600 ], settleMs: 0 } );
+		expect( report.scores[ 0 ].failures.filter( ( failure ) => failure.startsWith( 'nav' ) ) ).toEqual( [ 'nav 1 same-page anchor(s) missing: #top' ] );
+	}, 90_000 );
+
 	it.skipIf( skipBrowserTests )( 'accepts tab links that became tab buttons, but not a lost tab, panel or ordinary link', async ({ serve }) => {
 		const page = ( tabs: string, panels: string, more: string ) => `<!doctype html><html><head><title>Home</title></head><body><main><h1>Home</h1><div role="tablist">${ tabs }</div>${ panels }<p>${ more }</p></main></body></html>`;
 		const panel = ( id: string ) => `<div role="tabpanel" id="${ id }">Text of ${ id }</div>`;
