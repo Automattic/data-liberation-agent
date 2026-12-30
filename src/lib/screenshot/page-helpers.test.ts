@@ -1,9 +1,12 @@
 import { EventEmitter } from 'node:events';
+import { PNG } from 'pngjs';
 import { describe, expect, vi } from 'vitest';
 import { it } from '../../../test/browser.js';
 
+import { captureFullPageScreenshot, captureViewportScreenshot } from '../fidelity/viewport-screenshot.js';
 import { observeViewportWork } from './viewport-work.js';
 import {
+  installImageReachability,
   waitForStable,
   triggerLazyLoad,
   lazyLoadScrollPose,
@@ -15,11 +18,15 @@ import {
   settleDocument,
   reportReadiness,
   waitForDeclaredLoadingState,
+  waitForEmbeddedLoadingState,
+  waitForNetworkQuiet,
+  type SettleOutcome,
 } from './page-helpers.js';
 
 type MockPage = {
   context: () => { addInitScript: () => Promise<void> };
   waitForLoadState: ReturnType<typeof vi.fn>;
+  frames: ReturnType<typeof vi.fn>;
   evaluate: ReturnType<typeof vi.fn>;
 };
 
@@ -27,6 +34,7 @@ function makePage(): MockPage {
   return {
     context: () => ({ addInitScript: async () => {} }),
     waitForLoadState: vi.fn().mockResolvedValue(undefined),
+    frames: vi.fn(() => []),
     evaluate: vi.fn().mockResolvedValue(undefined),
   };
 }
@@ -337,6 +345,54 @@ describe('declared loading state', () => {
   });
 });
 
+describe('waitForEmbeddedLoadingState', () => {
+  const embed = (body: string) => `<iframe width="600" height="400" srcdoc="${ body.replaceAll('"', '&quot;') }"></iframe>`;
+
+  it('waits for a widget that says it is loading inside its own frame', async ({ newPage }) => {
+    const page = await newPage();
+    await page.setContent(embed('<div class="loading">Loading 3D models</div><script>setTimeout(() => { document.querySelector(".loading").style.display = "none"; document.body.insertAdjacentHTML("beforeend", "<p>Model</p>"); }, 1200)</script>'));
+    await waitForEmbeddedLoadingState(page, 5_000);
+    expect(await page.frameLocator('iframe').locator('p').count()).toBe(1);
+  });
+
+  // A member page's widget: three dots pulse until its list arrives and the frame grows.
+  const dots = (iterations: string, count = 3) => `<style>@keyframes pulse{0%,to{opacity:0}60%{opacity:1}}i{display:inline-block;width:10px;height:10px;background:#000;animation:pulse 1s ${ iterations }}i+i{animation-delay:.33s}</style><div class="row">${ '<i></i>'.repeat(count) }</div>`;
+
+  it('waits for a widget whose spinner is a row of dots that pulse without end', async ({ newPage }) => {
+    const page = await newPage();
+    await page.setContent(embed(`${ dots('infinite') }<script>setTimeout(() => { document.querySelector(".row").outerHTML = "<p>List</p>"; }, 1200)</script>`));
+    await waitForEmbeddedLoadingState(page, 5_000);
+    expect(await page.frameLocator('iframe').locator('p').count()).toBe(1);
+  });
+
+  it('does not take dots that stop, or a single one, for a spinner', async ({ newPage }) => {
+    const page = await newPage();
+    for (const body of [dots('2'), dots('infinite', 1)]) {
+      await page.setContent(embed(body));
+      const started = Date.now();
+      await waitForEmbeddedLoadingState(page, 10_000);
+      expect(Date.now() - started).toBeLessThan(1_500);
+    }
+  });
+
+  it('waits only once for a notice that never leaves', async ({ newPage }) => {
+    const page = await newPage();
+    await page.setContent(embed('<div aria-busy="true">Loading</div>'));
+    await waitForEmbeddedLoadingState(page, 1_500);
+    const started = Date.now();
+    await waitForEmbeddedLoadingState(page, 10_000);
+    expect(Date.now() - started).toBeLessThan(1_500);
+  });
+
+  it('does not wait for a hidden notice or an empty element with a loading class', async ({ newPage }) => {
+    const page = await newPage();
+    await page.setContent(embed('<div class="loading" style="display:none">Loading</div><div class="loading" style="height:20px"></div>'));
+    const started = Date.now();
+    await waitForEmbeddedLoadingState(page, 10_000);
+    expect(Date.now() - started).toBeLessThan(1_500);
+  });
+});
+
 describe('triggerLazyLoad', () => {
 
   it('scrolls and waits, does not throw', async () => {
@@ -355,6 +411,26 @@ describe('triggerLazyLoad', () => {
       // Leave a little scheduling headroom under a busy browser-test worker;
       // the old quiet-window + restore pause alone required at least 900ms.
       expect(Date.now() - started).toBeLessThan(800);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('waits for a back-to-top button that answers the return to the top late', async ({ newPage }) => {
+    const page = await newPage({ viewport: { width: 800, height: 600 } });
+    try {
+      await page.setContent(`<!doctype html><style>
+        body { margin:0; height:3000px; }
+        #top { position:fixed; right:0; bottom:0; width:40px; height:40px; visibility:hidden; opacity:0; transition:opacity .5s, visibility .5s; }
+        #top.on { visibility:visible; opacity:1; }
+      </style><div id="top">Up</div><script>
+        let timer;
+        addEventListener('scroll', () => { clearTimeout(timer); const on = scrollY > 300; timer = setTimeout(() => document.getElementById('top').classList.toggle('on', on), on ? 0 : 1400); });
+      </script>`);
+      const revealed = page.waitForFunction(() => document.querySelector('#top.on'));
+      await triggerLazyLoad(page);
+      await revealed;
+      expect(await page.evaluate(() => getComputedStyle(document.getElementById('top')!).visibility)).toBe('hidden');
     } finally {
       await page.close();
     }
@@ -387,6 +463,78 @@ describe('triggerLazyLoad', () => {
       await page.close();
     }
   }, 30_000);
+
+  it('returns a phone screen to the top of a page laid out wider than the screen', async ({ newPage }) => {
+    // The wide row gives a 532x1228 layout viewport, which the 390x900 screen can move within.
+    const page = await newPage({ viewport: { width: 390, height: 900 }, isMobile: true, hasTouch: true });
+    try {
+      await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+        body { margin:0; background:white; } main { height:2500px; } div { width:532px; height:1px; }
+        header { position:fixed; top:0; left:0; width:150px; height:40px; background:blue; }
+      </style><header></header><main></main><div></div>`);
+      await triggerLazyLoad(page);
+      expect(await page.evaluate(lazyLoadScrollPose)).toEqual({ x: 0, y: 0, innerY: 0 });
+      expect(await page.evaluate(() => window.visualViewport!.pageTop)).toBe(0);
+      for (const png of [await captureViewportScreenshot(page), await captureFullPageScreenshot(page, [], true)]) {
+        const { data, width } = PNG.sync.read(png);
+        const blue = (y: number) => data[(y * width + 20) * 4] === 0;
+        expect([0, 20, 38, 42, 300, 600].map(blue)).toEqual([true, true, true, false, false, false]);
+      }
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
+  it('loads and waits for lazy images when the body scrolls instead of the document', async ({ newPage }) => {
+    const page = await newPage({ viewport: { width: 390, height: 600 } });
+    try {
+      // Answered late: the images settle only if readiness waits for them.
+      await page.route('https://assets.test/*.svg', async route => {
+        await new Promise(resolve => setTimeout(resolve, 700));
+        await route.fulfill({
+          contentType: 'image/svg+xml',
+          body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"/>',
+        });
+      });
+      await page.setContent(`<!doctype html><style>
+        html,body { height:100%; margin:0; overflow:auto; }
+        img { display:block; width:100%; height:auto; }
+      </style><div style="height:3000px"></div>
+        <img loading="lazy" src="https://assets.test/middle.svg">
+        <h2>After the image</h2><div style="height:3000px"></div>
+        <img loading="lazy" src="https://assets.test/end.svg">`);
+      const headingTop = () => page.locator('h2').evaluate(element => element.getBoundingClientRect().top);
+      const collapsed = await headingTop();
+      await triggerLazyLoad(page);
+      expect(await page.locator('img').evaluateAll(images => images.map(image => (image as HTMLImageElement).naturalWidth))).toEqual([300, 300]);
+      expect(await headingTop() - collapsed).toBe(260);
+      expect(await page.locator('body').evaluate(element => element.scrollTop)).toBe(0);
+      expect(await page.evaluate(lazyLoadScrollPose)).toEqual({ x: 0, y: 0, innerY: 0 });
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
+
+  it('gates readiness on pending lazy images the inner-scroller sweep reaches', async ({ newPage }) => {
+    const page = await newPage({ viewport: { width: 390, height: 600 } });
+    try {
+      await page.route('https://assets.test/**', () => { /* never answered */ });
+      await page.setContent(`<!doctype html><style>
+        html,body { height:100%; margin:0; overflow:auto; }
+        .rail { width:300px; overflow:hidden; } .rail img { margin-left:4000px; }
+      </style><div style="height:5000px"></div>
+        <img id="reached" loading="lazy" width="100" height="100" src="https://assets.test/a.svg">
+        <div class="rail"><img id="clipped" loading="lazy" width="100" height="100" src="https://assets.test/b.svg"></div>`);
+      await triggerLazyLoad(page);
+      const key = await installImageReachability(page);
+      const unreachable = (id: string) => page.locator(id).evaluate((image, key) =>
+        (window as unknown as Record<symbol, (image: Element) => boolean>)[Symbol.for(key)](image), key);
+      expect(await unreachable('#reached')).toBe(false);
+      expect(await unreachable('#clipped')).toBe(true);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
 
   it('preserves asynchronous body state and content revealed during lazy-load scrolling', async ({ newPage }) => {
     const page = await newPage();
@@ -576,6 +724,55 @@ describe('triggerLazyLoad', () => {
     }
   });
 
+  it('waits for a header whose delayed scroll handler restores its height at the top', async ({ newPage }) => {
+    const page = await newPage({ viewport: { width: 800, height: 600 } });
+    await page.setContent(`<style>body{margin:0}header{position:fixed;top:0;width:100%;height:120px;transition:height 300ms linear}header.scrolled{height:60px}</style>
+      <header>Menu</header><main style="height:3000px">Content</main>
+      <script>
+        const header = document.querySelector('header');
+        window.shrinks = 0;
+        let timer;
+        addEventListener('scroll', () => {
+          clearTimeout(timer);
+          if (scrollY > 0) { if (!header.classList.contains('scrolled')) shrinks++; header.classList.add('scrolled'); }
+          else timer = setTimeout(() => header.classList.remove('scrolled'), 370);
+        });
+      </script>`);
+    const header = () => page.evaluate(() => ({
+      height: document.querySelector('header')!.getBoundingClientRect().height,
+      shrinks: (window as unknown as { shrinks: number }).shrinks,
+    }));
+    await triggerLazyLoad(page);
+    expect(await header()).toEqual({ height: 120, shrinks: 1 });
+
+    // A caller that parked the page at the top itself, like the fidelity scroll probe.
+    await page.evaluate(async () => {
+      scrollTo(0, 900);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      scrollTo(0, 0);
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    expect(await header()).toEqual({ height: 60, shrinks: 2 });
+    await restoreTopScrollState(page);
+    expect(await header()).toEqual({ height: 120, shrinks: 2 });
+  });
+
+  it('waits for a page at rest to drop the scrolling class our own event made it add', async ({ newPage }) => {
+    const page = await newPage({ viewport: { width: 800, height: 600 } });
+    await page.setContent(`<style>body{margin:0}</style><main style="height:3000px">Content</main><script>
+      let timer;
+      addEventListener('scroll', () => {
+        clearTimeout(timer);
+        document.body.classList.add('disable-hover');
+        timer = setTimeout(() => document.body.classList.remove('disable-hover'), 450);
+      });
+    </script>`);
+    await restoreTopScrollState(page);
+    await page.waitForTimeout(600);
+    await restoreTopScrollState(page);
+    expect(await page.evaluate(() => document.body.className)).toBe('');
+  });
+
   it('stops scroll preparation at the reachable viewport bottom without overscroll waits', async ({ newPage }) => {
     const page = await newPage({ viewport: { width: 800, height: 900 } });
     try {
@@ -664,6 +861,40 @@ describe('triggerLazyLoad', () => {
     }
   }, 30_000);
 
+  for (const [when, codeMs] of [['is ready', 0], ['arrives behind the sweep', 1200]] as const) it(`loads every page of a feed whose code ${when}`, async ({ newPage, serve }) => {
+    const { origin } = await serve((req, res) => {
+      if (req.url === '/feed') return void setTimeout(() => res.end('[]'), 500);
+      if (req.url === '/feed.js') {
+        res.setHeader('Content-Type', 'text/javascript');
+        return void setTimeout(() => res.end(`
+          let pages = 1, loading = false;
+          new IntersectionObserver(async ([entry]) => {
+            if (!entry.isIntersecting || loading || pages === 6) return;
+            loading = true;
+            await fetch('/feed');
+            append();
+            pages++;
+            loading = false;
+          }).observe(document.getElementById('end'));`), codeMs);
+      }
+      res.setHeader('Content-Type', 'text/html');
+      res.end(`<style>body{margin:0}article{height:330px}#end{height:40px}footer{height:1200px}</style>
+        <main></main><div id="end"></div><footer>Footer</footer>
+        <script>
+          const append = () => { for (let i = 0; i < 5; i++) document.querySelector('main').append(document.createElement('article')); };
+          append();
+          document.head.append(Object.assign(document.createElement('script'), { src: '/feed.js' }));
+        </script>`);
+    });
+    const page = await newPage({ viewport: { width: 402, height: 874 } });
+    await page.addInitScript(observeViewportWork);
+    reportReadiness(page, () => {});
+    await page.goto(origin, { waitUntil: codeMs ? 'commit' : 'load' });
+    await page.locator('footer').waitFor();
+    await triggerLazyLoad(page);
+    expect(await page.locator('article').count()).toBe(30);
+  }, 30_000);
+
   it('terminates on a page that grows without bound (infinite scroll)', async ({ newPage }) => {
     // A sentinel at the bottom that appends more content every time it is
     // observed never lets the document finish growing. triggerLazyLoad must
@@ -706,15 +937,16 @@ describe('triggerLazyLoad', () => {
 });
 
 describe('waitForRenderIdle', () => {
-  it('waits for render resources but not background fetches', async () => {
+  it('waits for render resources but not background fetches', async ({ onTestFinished }) => {
     vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
     vi.setSystemTime( new Date( '2026-08-29T00:00:00Z' ) );
     const page = Object.assign( new EventEmitter(), { url: () => 'https://example.com/page' } );
-    const image = { resourceType: () => 'image' };
-    const analytics = {
-      resourceType: () => 'fetch',
-      url: () => 'https://analytics.example/collect',
-    };
+    const request = (type: string, url: string) => ({
+      resourceType: () => type, url: () => url, method: () => 'GET', headers: () => ({}), existingResponse: () => null,
+    });
+    const image = request('image', 'https://example.com/image.png');
+    const analytics = request('fetch', 'https://analytics.example/collect');
     const waiting = waitForRenderIdle(
       page as never,
       async () => {
@@ -737,7 +969,53 @@ describe('waitForRenderIdle', () => {
     const before = listeners();
     await expect( waitForRenderIdle( page as never, async () => {}, 500, 5_000 ) ).resolves.toBeUndefined();
     expect( listeners() ).toBe( before );
-    vi.useRealTimers();
+  });
+});
+
+describe('requests of web workers', () => {
+  // `leaves` is the open request the wait is about.
+  it.for([
+    { name: 'terminated with a request open', worker: `onmessage = () => fetch('/never')`, leaves: '/never', terminate: true, workerClosed: true },
+    { name: 'closed right after the response headers', worker: `onmessage = () => fetch('/headers-only').then(() => close())`, leaves: '/headers-only', terminate: false, workerClosed: true },
+    { name: 'alive with a slow request', worker: `onmessage = () => fetch('/slow')`, leaves: '/slow', terminate: false, workerClosed: false },
+  ])('holds the network wait only while its worker lives: $name', { timeout: 30_000 }, async ({ worker, leaves, terminate, workerClosed }, { newPage, serve }) => {
+    const slowMs = 2_000;
+    const { origin } = await serve((request, response) => {
+      switch (request.url) {
+        case '/':
+          response.setHeader('content-type', 'text/html');
+          response.end('<!doctype html><link rel="icon" href="data:,"><h1>Worker</h1>');
+          return;
+        case '/worker.js':
+          response.setHeader('content-type', 'text/javascript');
+          response.end(worker);
+          return;
+        case '/never': return;
+        case '/headers-only': response.write('x'); return;
+        case '/slow': setTimeout(() => response.end('ok'), slowMs); return;
+        default: response.statusCode = 404; response.end();
+      }
+    });
+    const page = await newPage();
+    const waits: SettleOutcome[] = [];
+    reportReadiness(page, (wait, outcome) => { if (wait === 'network-quiet') waits.push(outcome); });
+    await page.goto(origin, { waitUntil: 'load' });
+    const opened = page.waitForEvent('request', request => request.url() === origin + leaves);
+    const started = page.waitForEvent('worker');
+    const handle = await page.evaluateHandle(() => new Worker('/worker.js'));
+    // Attribution attaches as the worker starts and cannot pause it. Two round trips to
+    // the worker put its request after that, whatever the machine's load.
+    const target = await started;
+    for (let trip = 0; trip < 2; trip++) await target.evaluate(() => 0);
+    await handle.evaluate(target => target.postMessage('start'));
+    await opened;
+    if (terminate) await handle.evaluate(target => target.terminate());
+    await waitForNetworkQuiet(page, 'network-quiet');
+
+    expect(waits).toMatchObject([{ reason: 'quiet', held: [{ url: origin + leaves, pending: false }] }]);
+    expect(waits[0]!.held![0]!.workerClosed).toBe(workerClosed || undefined);
+    if (workerClosed) expect(waits[0]!.ms).toBeLessThan(3_000);
+    else expect(waits[0]!.held![0]!.ms).toBeGreaterThanOrEqual(slowMs - 50);
   });
 });
 

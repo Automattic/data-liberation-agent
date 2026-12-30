@@ -1,9 +1,11 @@
+import * as cheerio from 'cheerio';
 import { isNonDocumentUrl } from './extraction/sitemap.js';
 import type { Browser, Page } from 'playwright';
 import { desktopContextOptions, launchChromium, sourceSessionCookieHeader } from './browser-kit/browser-kit.js';
 import { createSourceContext } from './browser-kit/source-identity.js';
 import { safeFetch, assertPublicHttpUrl } from './media-fetch/safe-fetch.js';
 import { SOURCE_CAPABILITY_VOCABULARY } from './diagnostics/schemas.js';
+import { INLINE_SCRIPT_SELECTOR, SCRIPT_SCAN_MAX_BYTES, scriptDestinations, type ScriptDestinations } from './script-destinations.js';
 
 /**
  * The capability vocabulary is a public contract, not an implementation
@@ -71,6 +73,11 @@ export interface RenderedInspection {
    * auditable rather than invisible.
    */
   mediaLinks: number;
+  /**
+   * External origins named in this page's script code, which does NOT mean they
+   * receive form data. Its limits never affect `limited`, `unknowns` or complexity.
+   */
+  scriptDestinations: ScriptDestinations;
   requests: number;
   bytes: number;
   limited: boolean;
@@ -114,6 +121,22 @@ function perOriginLimiter(limit: number) {
   };
 }
 
+/**
+ * Executable inline scripts of the document as served, so a script that removes
+ * itself is still read. Host surfaces are left out where markup alone can
+ * identify them; a `shadowSelector` rule needs the rendered DOM.
+ */
+function servedInlineScripts(html: string, residue: HostResidue[]): string[] {
+  const $ = cheerio.load(html);
+  // Template content is inert, except in a declarative shadow root.
+  $('template:not([shadowrootmode])').remove();
+  for (const rule of residue) {
+    if (rule.shadowSelector) continue;
+    try { $(rule.selector).remove(); } catch { /* a selector only the browser supports */ }
+  }
+  return $(INLINE_SCRIPT_SELECTOR).toArray().map((element) => $(element).text());
+}
+
 /** A bounded browser reader. Every network response is fetched through the same
  * size/redirect guard as HTTP inspection, including script-initiated requests.
  * POSTs and service workers are blocked; inspection never activates controls. */
@@ -145,6 +168,8 @@ export async function createRenderedInspector(signal: AbortSignal, requestTimeou
       let bytes = 0;
       let limited = false;
       const unknowns = new Set<string>();
+      let servedHtml = '';
+      const fetchedScripts: string[] = [];
       const sampleSignal = AbortSignal.any([signal, AbortSignal.timeout(requestTimeoutMs)]);
       const abortSample = () => { void context.close().catch(() => undefined); };
       sampleSignal.addEventListener('abort', abortSample, { once: true });
@@ -180,6 +205,8 @@ export async function createRenderedInspector(signal: AbortSignal, requestTimeou
             if (request.isNavigationRequest() && response.finalUrl !== request.url()) {
               throw new Error('Rendered navigation redirect requires separate inspection');
             }
+            if (request.isNavigationRequest() && request.frame() === page.mainFrame()) servedHtml = response.body.toString('utf8');
+            if (request.resourceType() === 'script' && response.status >= 200 && response.status < 300) fetchedScripts.push(response.body.toString('utf8'));
             const headers = Object.fromEntries(response.headers);
             delete headers['content-encoding'];
             delete headers['content-length'];
@@ -192,7 +219,7 @@ export async function createRenderedInspector(signal: AbortSignal, requestTimeou
         const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: requestTimeoutMs });
         if (!response?.ok()) throw new Error(`Rendered entry returned HTTP ${response?.status() ?? 'unknown'}`);
         await page.waitForTimeout(300);
-        const observed = await page.evaluate(({ rules, residue, linkLimit }) => {
+        const observed = await page.evaluate(({ rules, residue, linkLimit, scriptSelector, scriptLimit }) => {
           // Surfaces the deployment host injected are facts about the host.
           // They are subtracted from what the source is said to contain, and
           // reported, so an exclusion is auditable rather than invisible.
@@ -232,21 +259,41 @@ export async function createRenderedInspector(signal: AbortSignal, requestTimeou
             .map((a) => (a as HTMLAnchorElement).href).filter((href) => {
               try { return new URL(href).origin === location.origin; } catch { return false; }
             }))];
+          // Reading stops once the scan limit is passed, which marks the result truncated.
+          const inlineScripts: Array<{ text: string; injected: boolean }> = [];
+          let scriptCharacters = 0;
+          for (const script of document.querySelectorAll(scriptSelector)) {
+            if (scriptCharacters > scriptLimit) break;
+            const text = script.textContent ?? '';
+            scriptCharacters += text.length;
+            inlineScripts.push({ text: text.slice(0, scriptLimit + 1), injected: injected.has(script) });
+          }
           return { url: location.href, elements: authored.length,
             textCharacters: (document.body?.innerText ?? '').trim().length, counts, capabilities,
             excluded: excluded.filter((rule) => rule.matched > 0),
-            links: links.slice(0, linkLimit), linksLimited: links.length > linkLimit };
-        }, { rules: [...GENERIC_RULES, ...rules].slice(0, 64), residue: residue.slice(0, 64), linkLimit: LINK_LIMIT });
+            links: links.slice(0, linkLimit), linksLimited: links.length > linkLimit,
+            inlineScripts, scriptsLimited: scriptCharacters > scriptLimit };
+        }, { rules: [...GENERIC_RULES, ...rules].slice(0, 64), residue: residue.slice(0, 64), linkLimit: LINK_LIMIT,
+          scriptSelector: INLINE_SCRIPT_SELECTOR, scriptLimit: SCRIPT_SCAN_MAX_BYTES });
         sampleSignal.throwIfAborted();
         // Media is filtered before the navigation cap, not after. A gallery links
         // straight to its own files, and those links would otherwise spend the
         // whole budget and leave the real menu undiscovered.
-        const { links, linksLimited, ...facts } = observed;
+        const { links, linksLimited, inlineScripts, scriptsLimited, ...facts } = observed;
         const documents = links.filter((href) => !isNonDocumentUrl(href));
         const navigationLimited = linksLimited || documents.length > NAVIGATION_LIMIT;
         if (linksLimited) unknowns.add(`Rendered link inventory reached ${LINK_LIMIT} same-origin links`);
         if (documents.length > NAVIGATION_LIMIT) unknowns.add(`Rendered navigation inventory reached ${NAVIGATION_LIMIT} links`);
+        const hostScripts = new Set(inlineScripts.filter((script) => script.injected).map((script) => script.text));
+        // A set, so a script present both as served and as rendered is scanned once.
+        const scripts = new Set([
+          ...inlineScripts.filter((script) => !script.injected).map((script) => script.text),
+          ...servedInlineScripts(servedHtml, residue.slice(0, 64)).filter((text) => !hostScripts.has(text)),
+          ...fetchedScripts,
+        ]);
+        const destinations = scriptDestinations(scripts, new URL(url).origin);
         return { ...facts, navigation: documents.slice(0, NAVIGATION_LIMIT), mediaLinks: links.length - documents.length,
+          scriptDestinations: { ...destinations, truncated: destinations.truncated || scriptsLimited },
           requests, bytes, limited: limited || navigationLimited, unknowns: [...unknowns] };
       } finally {
         sampleSignal.removeEventListener('abort', abortSample);

@@ -88,6 +88,24 @@ describe( 'wireCapturedDialogs', () => {
 		expect( $( 'button' ).attr( 'aria-controls' ) ).toBe( $( 'nav' ).attr( 'id' ) );
 		expect( portable ).not.toContain( 'data-blocks-engine-capture-source-selector' );
 	} );
+	it( 'adopts the renamed resting panel of a reconciled device instead of duplicating it', () => {
+		const menu = ( id: string, gate = '' ) => `<button id="open" ${ gate }>Open Menu</button><section><div id="${ id }" ${ gate } role="dialog" aria-modal="true" tabindex="-1" hidden><p>Closed menu</p></div></section>`;
+		const state: CapturedDialogInteraction = {
+			...captured,
+			trigger: { ...captured.trigger, id: 'open', selector: '#open' },
+			dialog: { ...captured.dialog!, id: 'menu', device: 'mobile', presentation: 'modal', html: '<div id="menu" role="dialog" aria-modal="true" tabindex="-1"><p>Opened menu</p></div>' },
+		};
+		const $ = cheerio.load( wireCapturedDialogs( menu( 'menu--data-blocks-engine-capture-mobile', 'data-blocks-engine-capture-device-only="mobile"' ), [ state ] ) );
+		const separate = cheerio.load( wireCapturedDialogs( `<div class="data-blocks-engine-capture-mobile-document">${ menu( 'menu' ) }</div>`, [ state ] ) );
+		expect( $( '#open' ).attr( 'aria-controls' ) ).toBe( separate( '#open' ).attr( 'aria-controls' ) );
+		const panel = $( '[data-blocks-engine-capture-dialog-panel]' );
+		expect( panel.children( '[role="dialog"]' ) ).toHaveLength( 1 );
+		expect( panel.text() ).toBe( 'Closed menu' );
+		expect( $( '#menu--data-blocks-engine-capture-mobile' ) ).toHaveLength( 1 );
+		expect( $( 'section' ).children() ).toHaveLength( 0 );
+		expect( JSON.parse( $( '#open' ).attr( 'data-blocks-engine-capture-dialog-panel-state' )! ).html ).toContain( 'Opened menu' );
+	} );
+
 	it( 'removes unused source selectors when no dialogs were captured', () => {
 		const portable = wireCapturedDialogs( '<html><body><nav data-blocks-engine-capture-source-selector="body > nav">Menu</nav></body></html>', [] );
 		expect( portable ).not.toContain( 'data-blocks-engine-capture-source-selector' );
@@ -136,6 +154,31 @@ describe( 'wireCapturedDialogs', () => {
 			trigger: { ...captured.trigger, selector: '#\\31 ', id: '1', tag: 'a', ariaHaspopup: 'menu', label: 'Open menu' },
 		} ] ) );
 		expect( $( '[data-blocks-engine-capture-dialog-trigger]' ).toArray().map( node => $( node ).attr( 'id' ) ) ).toEqual( [ '6' ] );
+	} );
+	// ~1 second: a "More" submenu whose closed state is authored CSS (#2545).
+	it( 'exports an adopted dropdown closed without its runtime, and still opens it with one', async ({ newPage }) => {
+		const portable = wireCapturedDialogs( `<html><head><style>.drop{visibility:hidden;position:absolute}.drop.shown{visibility:visible}</style></head><body>
+			<nav><div id="more" role="button" tabindex="0" aria-haspopup="menu">More</div><div id="drop" class="drop"></div></nav></body></html>`, [ {
+			...captured,
+			trigger: { ...captured.trigger, selector: '#more', id: 'more', tag: 'div', ariaHaspopup: 'menu', label: 'More' },
+			dialog: { ...captured.dialog!, selector: '#drop', id: 'drop', presentation: 'dropdown',
+				html: '<div id="drop" class="drop shown" style="inset: 30px auto auto 10px; display: block !important; visibility: visible !important;"><a href="/contact/">Contact</a></div>' },
+		} ] );
+		const panel = cheerio.load( portable )( '#drop' );
+		expect( panel.hasClass( 'shown' ) ).toBe( false );
+		expect( panel.attr( 'style' ) ).toBeUndefined();
+
+		const page = await newPage();
+		const link = page.locator( '#drop a' );
+		await page.setContent( portable.replace( /<script[\s\S]*?<\/script>/g, '' ) );
+		expect( await link.isVisible(), 'closed when scripts are inert' ).toBe( false );
+		await page.setContent( portable );
+		for ( let repeat = 0; repeat < 2; repeat++ ) {
+			expect( await link.isVisible() ).toBe( false );
+			await page.locator( '#more' ).click();
+			expect( await link.isVisible() ).toBe( true );
+			await page.keyboard.press( 'Escape' );
+		}
 	} );
 	// ~1 second: reduced mebenedetto.com /jujuy-2022/ dual-document tree.
 	it( 'restores duplicate source panel IDs inside synthesized responsive menus', async ({ newPage }) => {
@@ -200,7 +243,7 @@ describe( 'wireCapturedDialogs', () => {
 	it( 'wires observed source controls rather than matching IDs copied into earlier popup snapshots', async ({ newPage }) => {
 		const controls = '<button id="first" aria-haspopup="dialog">First gallery</button><button id="second" aria-haspopup="dialog">Second gallery</button>';
 		let nested = controls;
-		for ( let depth = 0; depth < 16; ++depth ) nested = `<div>${ nested }</div>`;
+		for ( let depth = 0; depth < 72; ++depth ) nested = `<div>${ nested }</div>`;
 		const source = `<!doctype html><html><head><style>body{margin:0}.panel{position:absolute;top:50px;left:0;width:260px;height:180px;background:white;z-index:100}button{min-height:30px}</style></head><body><main><h1>Unrelated heading</h1>${ nested }</main><footer>Unrelated footer</footer><script>
 		for(const id of ['first','second'])document.getElementById(id).addEventListener('click',()=>{
 			const old=document.getElementById('panel-'+id);if(old){old.remove();return;}
@@ -903,6 +946,20 @@ describe( 'wireCapturedDialogs', () => {
 		expect( html ).toContain( 'role="option"' );
 		expect( html ).toContain( 'Canada +1' );
 		expect( html ).toContain( 'data-blocks-engine-capture-listbox-runtime' );
+	} );
+
+	it( 'keeps a combobox input a text field when wiring its listbox', () => {
+		const html = wireCapturedDialogs(
+			'<html><head></head><body><input id="country" type="text" role="combobox" aria-haspopup="listbox" aria-label="Country"></body></html>',
+			[ {
+				status: 'captured',
+				trigger: { selector: '#country', tag: 'input', ariaHaspopup: 'listbox', label: 'Country', dataBindings: {} },
+				dialog: { selector: '[role="listbox"]', tag: 'div', role: 'listbox', ariaModal: false, html: '<div role="listbox"><div role="option">Canada</div></div>', htmlBytes: 55, htmlTruncated: false },
+			} ]
+		);
+		const input = html.match( /<input[^>]*>/ )![ 0 ];
+		expect( input ).toContain( 'data-blocks-engine-capture-listbox-trigger' );
+		expect( input ).toContain( 'type="text"' );
 	} );
 } );
 

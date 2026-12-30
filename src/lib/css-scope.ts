@@ -8,6 +8,8 @@ export interface ScopeOpts {
   scope: string;
   /** Classes carried by the scoped root (for example, source body classes). */
   rootClasses?: readonly string[];
+  /** Surrogate html/body selectors for an embedded document inside the scope. */
+  documentRoots?: { html: string; body: string };
   /** Stable short id (used later for @keyframes namespacing). */
   scopeId?: string;
   /** Rewrite url(...) targets; return null to leave unchanged. */
@@ -54,6 +56,20 @@ export function projectStylesheet<T>(project: () => T, onUnparseable?: Unparseab
   }
 }
 
+/**
+ * The start and length of a custom property declaration with whitespace inside
+ * its name (`--alpha -bg:1`) that holds `offset`. Browsers drop only that
+ * declaration. Values that could hide a `;` in a string or function don't match.
+ */
+function spacedCustomProperty(css: string, offset: number): [number, number] | undefined {
+  const before = css.slice(0, offset);
+  // Outside a block, `;` does not end an invalid statement.
+  if (before.lastIndexOf('{') <= before.lastIndexOf('}')) return undefined;
+  const start = Math.max(before.lastIndexOf(';'), before.lastIndexOf('{')) + 1;
+  const declaration = /^\s*--[\w-]+\s+[\w-][\w\s-]*:[^;{}"'()\\]*(?:;|(?=\}))/.exec(css.slice(start));
+  return declaration && start + declaration[0].length > offset ? [start, declaration[0].length] : undefined;
+}
+
 /** Parse captured CSS, recovering only proven browser-ignored fragments. */
 export function parseCss(css: string) {
   let recovered = css;
@@ -65,8 +81,12 @@ export function parseCss(css: string) {
       if (error.line === undefined || error.column === undefined) throw error;
       const offset = errorOffset(recovered, error.line, error.column);
       if (offset < 0) throw error;
+      let start = offset;
       let length: number;
-      if (/^Unknown word [)\]]$/.test(error.reason) && /[)\]]/.test(recovered[offset])) {
+      const property = spacedCustomProperty(recovered, offset);
+      if (property) {
+        [start, length] = property;
+      } else if (/^Unknown word [)\]]$/.test(error.reason) && /[)\]]/.test(recovered[offset])) {
         length = 1;
       } else if (/^Unknown word !important$/i.test(error.reason)
         && /[;{]\s*$/.test(recovered.slice(0, offset))
@@ -78,7 +98,7 @@ export function parseCss(css: string) {
       } else {
         throw error;
       }
-      recovered = recovered.slice(0, offset) + recovered.slice(offset + length);
+      recovered = recovered.slice(0, start) + recovered.slice(start + length);
     }
   }
 }
@@ -108,7 +128,7 @@ export function parseSelectorList(selector: string): selectorParser.Root | undef
   }
 }
 
-function scopeSelector(selector: string, scope: string, rootClasses: ReadonlySet<string>): string | undefined {
+function scopeSelector(selector: string, scope: string, rootClasses: ReadonlySet<string>, documentRoots?: ScopeOpts['documentRoots']): string | undefined {
   // Wrap the scope in :where() so it contributes ZERO specificity. The carried
   // source CSS then keeps its ORIGINAL internal cascade exactly — critical because
   // the same reset/component rules are emitted in both the site sheet (scope
@@ -121,6 +141,14 @@ function scopeSelector(selector: string, scope: string, rootClasses: ReadonlySet
   const whereScope = `:where(${scope})`;
   const scoped = selectorParser((selectors) => {
     selectors.each((sel) => {
+      if (documentRoots) {
+        sel.walk(node => {
+          const root = node.type === 'tag' && node.value.toLowerCase() === 'body' ? documentRoots.body
+            : (node.type === 'tag' && node.value.toLowerCase() === 'html') || (node.type === 'pseudo' && node.value === ':root') ? documentRoots.html
+              : undefined;
+          if (root) node.replaceWith(selectorParser.string({ value: `:where(${root})` }));
+        });
+      }
       const first = sel.first;
       if (
         first &&
@@ -192,7 +220,7 @@ const scopedCssMemo = new CssProjectionMemo();
 export function scopeCss(css: string, opts: ScopeOpts): string {
   // A URL rewriter is caller state, not part of the key.
   if (opts.rewriteUrl) return scopeCssUncached(css, opts);
-  return scopedCssMemo.run(css, [opts.scope, opts.rootClasses ?? [], opts.scopeId ?? null], () => scopeCssUncached(css, opts));
+  return scopedCssMemo.run(css, [opts.scope, opts.rootClasses ?? [], opts.scopeId ?? null, opts.documentRoots ?? null], () => scopeCssUncached(css, opts));
 }
 
 function scopeCssUncached(css: string, opts: ScopeOpts): string {
@@ -210,7 +238,7 @@ function scopeCssUncached(css: string, opts: ScopeOpts): string {
     // Only hoist TOP-LEVEL root font-size; leave @media/@supports/@keyframes-nested
     // rules to the normal scoping pass so a responsive root-font-size breakpoint
     // stays conditional instead of applying unconditionally.
-    if (rule.parent?.type !== 'root') return;
+    if (opts.documentRoots || rule.parent?.type !== 'root') return;
     const isRootSel = rule.selectors.some((s) => ROOT_ANCHOR.has(s.trim()));
     if (!isRootSel) return;
     rule.walkDecls(/^font-size$/i, (decl) => {
@@ -227,7 +255,7 @@ function scopeCssUncached(css: string, opts: ScopeOpts): string {
       /keyframes$/i.test((rule.parent as { name?: string }).name ?? '')
     )
       return;
-    const scoped = rule.selectors.map((s) => scopeSelector(s, opts.scope, rootClasses));
+    const scoped = rule.selectors.map((s) => scopeSelector(s, opts.scope, rootClasses, opts.documentRoots));
     // Leave a browser-dropped rule as authored; it stays inert.
     if (scoped.every((selector) => selector !== undefined)) rule.selector = scoped.join(', ');
   });

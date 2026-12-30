@@ -59,6 +59,18 @@ of an earlier sibling otherwise falsely reports a still-paused sibling as
 scroll-responsive. Public animation-name multiplicity remains the cross-document
 coverage check; lifecycle signatures and losses provide independent action proof.
 
+A page can settle without the script that plays its entrances ever starting. Such
+a load looks finished, so capture checks for rendered finite animations still
+paused at their first frame while no observer was attached to any of them. It
+waits up to five seconds, then loads the page once more in a fresh context. If
+the second load holds them too, the page is captured as it is and reported as
+`viewport_entrances_unwatched`; after two such pages the run stops reloading.
+
+A reference cell makes the same check, because its own load can miss the script
+that capture's load ran. Unless the capture page played no CSS entrance either,
+the cell is loaded once more; a second load that still holds them is accepted
+with a readiness diagnostic.
+
 ## Script entrances
 
 Entrances a script drives itself — inline styles written each frame (rAF
@@ -76,7 +88,14 @@ script animation that holds its end pose by fill is committed to inline style.
 CSS animations are only moved to their end on the clock; nothing is written for
 them.
 
-A scroll-scrubbed style (#1158) that ever moves while scrolling and resizing have
-both stopped is time-driven, so its in-view pose is never stamped over its rest
-pose. A return to an earlier pose counts as scroll evidence only when a scroll
+Endless motion spends that budget and no more. Elements whose inline opacity has
+only risen and is still rising when it ends are unfinished entrances: they alone
+get one bounded extension, and any that outlast it are reported as
+`script_entrance_pending` instead of being saved silently.
+
+One animation tick may write several inline properties. Those records count as
+one pose change; only a later batch returning to an earlier pose is scroll-scrub
+evidence. A scroll-scrubbed style (#1158) that ever moves while scrolling and
+resizing have both stopped is time-driven, so its in-view pose is never stamped
+over its rest pose. A return to an earlier pose counts as scroll evidence only when a scroll
 caused it, never when a resize remount did.

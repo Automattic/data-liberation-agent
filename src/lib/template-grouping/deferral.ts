@@ -77,8 +77,9 @@ export interface TemplateClusterDeferralInput {
 	deadline?: number;
 }
 
-function documentKey( url: string, source: MemberDocumentSource, profile: RenderProfile | undefined ): string {
-	return `${ source }${ source === 'rendered' && profile ? `:${ profile.id }` : '' } ${ normalizedUrl( url ) }`;
+/** `variant` is a light render's profile id, or the user agent a server document was requested with. */
+function documentKey( url: string, source: MemberDocumentSource, variant?: string ): string {
+	return `${ source }${ variant ? `:${ variant }` : '' } ${ normalizedUrl( url ) }`;
 }
 
 export class TemplateClusterDeferral {
@@ -167,9 +168,17 @@ export class TemplateClusterDeferral {
 
 	/** A member's slot document, memoized: post-capture derivation reuses the check's document. */
 	document( url: string, source: MemberDocumentSource, profile?: RenderProfile ): Promise< MemberDocument > {
-		const key = documentKey( url, source, profile );
+		return source === 'server' ? this.serverDocument( url ) : this.memoized( documentKey( url, source, profile?.id ), () => this.render( url, profile ) );
+	}
+
+	/** A route's server document, memoized per user agent like every document the check reads. */
+	private serverDocument( url: string, userAgent?: string ): Promise< MemberDocument > {
+		return this.memoized( documentKey( url, 'server', userAgent ), () => this.fetch( url, userAgent ) );
+	}
+
+	private memoized( key: string, load: () => Promise< MemberDocument > ): Promise< MemberDocument > {
 		let document = this.documents.get( key );
-		if ( ! document ) this.documents.set( key, document = source === 'server' ? this.fetch( url ) : this.render( url, profile ) );
+		if ( ! document ) this.documents.set( key, document = load() );
 		return document;
 	}
 
@@ -178,13 +187,13 @@ export class TemplateClusterDeferral {
 	 * with the light-render window, so post-capture derivation fetches a
 	 * server document the deferral does not hold within its own deadline.
 	 */
-	held( url: string, source: MemberDocumentSource, profile?: RenderProfile ): Promise< MemberDocument > | undefined {
-		return this.documents.get( documentKey( url, source, profile ) );
+	held( url: string, source: MemberDocumentSource, variant?: string ): Promise< MemberDocument > | undefined {
+		return this.documents.get( documentKey( url, source, variant ) );
 	}
 
 	/** Drop a consumed document. */
-	release( url: string, source: MemberDocumentSource, profile?: RenderProfile ): void {
-		this.documents.delete( documentKey( url, source, profile ) );
+	release( url: string, source: MemberDocumentSource, variant?: string ): void {
+		this.documents.delete( documentKey( url, source, variant ) );
 	}
 
 	/** Stop: no further render starts, running ones end with the browser. */
@@ -252,7 +261,7 @@ export class TemplateClusterDeferral {
 						continue;
 					}
 					const [ memberServer, render ] = await Promise.all( [
-						this.fetch( url, profile.server.userAgent ),
+						this.serverDocument( url, profile.server.userAgent ),
 						this.input.rewriteDerivedMedia ? this.document( url, 'rendered', profile.render ) : undefined,
 					] );
 					if ( ! ( 'html' in memberServer ) ) return false;
@@ -312,7 +321,7 @@ export class TemplateClusterDeferral {
 			if ( ! file || ! existsSync( file ) ) continue;
 			const { userAgent } = profile;
 			if ( repServerHtml !== undefined && userAgent && ! servers.has( userAgent ) ) {
-				servers.set( userAgent, this.fetch( representative, userAgent ).then( fetched => 'html' in fetched && compareServerHtml( repServerHtml, fetched.html ) === 'different' ? fetched.html : undefined ) );
+				servers.set( userAgent, this.serverDocument( representative, userAgent ).then( fetched => 'html' in fetched && compareServerHtml( repServerHtml, fetched.html ) === 'different' ? fetched.html : undefined ) );
 			}
 			const server = userAgent ? await servers.get( userAgent ) : undefined;
 			documents.push( {

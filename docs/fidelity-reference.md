@@ -12,13 +12,23 @@ load from the source, because whether each one loads is part of the evidence. A
 cell asks the source for the document again when it is a retry, when the outcome
 is an external boundary, when a page script reloaded the captured document, or
 when the response declares it varies by viewport. Each captured route has reference cells at 390 (mobile context),
-768 and 1440 CSS pixels, height 900, in `baseline` state. Ready cells include
+768 and 1440 CSS pixels, height 900, in `baseline` state, unless its adapter declares
+other widths (`liberation.referenceWidths`, see [document-selection.md](document-selection.md)). Ready cells include
 reference PNGs even when optional capture screenshots are disabled.
 
 Inline observation gets at most a quarter of the current profile's share of the
 remaining route time, capped at 60 seconds. When that budget runs out, capture
 closes the reference sessions, keeps finished cells, and records unfinished cells
 as not ready (`reference observation exceeded its budget`) before continuing.
+
+A busy machine can fail a healthy page this way, or with `evaluate timeout`, a
+navigation timeout or `source document did not settle`. A stalled connection fails
+it with `source images pending or failed` when an image request got no response at
+all and no other pending image failed, was refused or was never requested. After the last route,
+capture observes those cells once more, one at a time, for at most two minutes
+per route profile and within the capture's time budget. Ready cells are kept. A
+cell that fails again stays not ready with the reason the last attempt gave.
+Other reasons, such as a source runtime error, are not observed again.
 In sandboxes with a memory limit of 4 GiB or less, inline observation closes
 one reference width's browser context before starting the next width of that
 profile. All declared widths still share the same observation budget.
@@ -52,6 +62,24 @@ a re-run keeps ready cells and retries the rest. It never rediscovers routes or
 picks a new moment. Unlike in-capture cells, a deferred cell cannot feed
 viewport-entrance startup poses back into the already-exported site.
 
+Each profile's observation, inline or deferred, prints one `[timing] reference-views`
+line on stderr. Every view (width) carries `ready`, its duration `ms`, the `steps`
+that add up to it over all its attempts, its `waits` (`count`, `ms`, and how many
+ended at their `deadline`), and one reason per entry in `retries`. `parts.clean` splits
+the `clean` step into `scroll-classes`, `source-cleanup`, `overlays` (both passes), the
+lazy-load `sweep`, `sweep-data` (only when scrolling requested data), `sweep-images`, `render-quiet`, `app-widgets`, `late-images`,
+`scroll-restore` and `entrances`, which add up to it (time before the first part is
+`other`). The `network-quiet` and `render-quiet` waits list in `held` the three requests
+that held them longest: those still blocking when a bound fired, and the last one that kept
+a wait open when it ended quiet. Each has its `method`, resource `type`, `url` without
+query or fragment, the waits it held (`count`, `deadline`), the summed time it had been
+pending (`ms`) and, of that, the time the capture's own origin limiter held it
+(`limiterMs`). `workerClosed` counts the waits a request stopped holding because its
+web worker had closed. A cell that borrows the capture page reports neither parts nor
+these waits. A view that
+fails or runs out of budget reports the steps it reached. The line is log output
+only; no timing is written to a reference file.
+
 Responsive image renditions do not depend on the reference. On a route that
 ships one document, export retains image renditions the source runtime selected
 at the other widths capture's viewport-class and fluid sweeps visited (and, when
@@ -84,11 +112,31 @@ existing public entry point and check registry. New options:
 | `widths?: number[]` | Frozen stages default to `[390, 768, 1440]`. A required width absent from the manifest is pending. Drift retains the unsampled-width baseline. |
 | `routes?: string[]` | Frozen stages default to **all receipt routes plus declared uncaptured source routes**. Explicit routes select a bounded scope, whose counts are reported; unknown routes are pending. Route paths are portable paths, not source-origin paths. |
 | `concurrency?: number` | Frozen cells in flight: integer from 1 to 4, default 3. Use 1 for serial comparison. Drift remains serial. |
+| `candidateRoutes?: Record<string, string>` | Source route → absolute URL that serves it on the candidate. Requires `candidateUrl`; see below. |
+| `sourceObservations?: string` | Directory of reusable source observations. Requires a materialization comparison; see [Reusing source observations](#reusing-source-observations). |
 
 Existing `directory`, `candidateUrl`, `settleMs`, `screenshots`, and `log` work in
 both frozen stages. `candidateUrl` is an HTTP(S) base without query, credentials or
 fragment; the portable route is appended, preserving a candidate base subpath.
-`materialization` requires it; `capture` rejects it. `sampleSize` and injected
+`materialization` requires it; `capture` rejects it.
+
+`candidateRoutes` names the routes a candidate serves somewhere else, such as a
+WordPress tag archive available only at its permalink:
+
+```json
+{ "/topics/news/": "https://candidate.example/tag/news/" }
+```
+
+Keys are portable route paths, as in `routes`. Values are absolute URLs on the
+`candidateUrl` origin; a query is allowed, credentials and fragments are not. An
+unmapped route is still visited at `candidateUrl` + route. A key that was not
+captured, a route mapped twice, or an invalid URL is an error. The map applies to
+materialization and to drift with a candidate, including drift's route-tab
+destinations. Scores, pending cells and evidence paths stay keyed by the source
+route, and the report's `candidateRoutes` lists each compared route that was
+visited at a mapped URL (absent when there were none).
+
+`sampleSize` and injected
 `observe`/`motionContract` are live drift options (frozen stages reject observation
 injection and motion contracts). Use explicit `routes` to bound frozen work.
 
@@ -101,6 +149,23 @@ Neither frozen stage navigates to the source. Portable requests are restricted t
 the preview origin; candidate requests to the recorded source origin are blocked.
 Browser imports remain lazy. Missing references return unproven before a browser
 is needed; an old capture requires recapture to obtain frozen evidence.
+
+With `--resume`, a saved desktop, phone or additional-profile document that still
+carries `CSS viewport lifecycle was not observed` is also recaptured, and every
+width of that profile is observed again so the new document learns its startup
+contexts. If a repeated observation comes back unready, the earlier verified cell
+and its artifacts are kept.
+
+Each reference cell also records which CSS entrances had already started at its
+canvas, in `reference/entrance-startup/`. Export adds those poses to its copy of
+the captured document. A cell observed again after the browser pass, or kept while
+its document is recaptured, therefore still supplies its startup context. With
+`--resume`, a profile from an older capture that has a ready cell but no startup
+pose for it is recaptured.
+
+A `--resume` also keeps the routes an earlier run derived from a template cluster.
+They have no reference cells, so the receipt reports them as
+`route_template_derived` again, not as captured routes missing their reference.
 
 On browser capture with `--resume`, a saved desktop or phone document with
 fewer native form selects than its ready, verified reference at the same
@@ -129,6 +194,36 @@ registered check contexts carry `stage`, `route`, `viewport`, and `state`. A
 capture-stage check receives a `frozen:` artifact reference as `sourceUrl`, not a
 live origin URL. Contributed checks must respect this evidence boundary and use
 the supplied observations rather than revisiting a live source.
+
+### Reusing source observations
+
+Materialization renders the portable capture as its source, once per cell. When
+one capture is compared many times, `sourceObservations` (CLI
+`--source-observations <dir>`) names a directory that keeps those observations:
+a cell found there is not rendered, a cell not found is rendered and stored. The
+report is the same either way; the log says how many cells were reused.
+
+A stored cell is reused only when all of these are unchanged:
+
+- the client: its version and its code;
+- the browser version, and the host's platform, installed fonts, time zone and locale;
+- the bytes and relative path of every file in the website, hashed once per comparison;
+- the manifest cell: route, source URL, profile, state, viewport, height, scale and browser identity;
+- the settle budget.
+
+Anything else, including an unreadable or damaged entry, is a miss. A render that
+failed, left an entrance unrevealed, ran out of time reading an image file or could
+not finish an internal-route check is not stored. The directory may be read-only and may be shared by concurrent
+comparisons: entries are renamed into place, and a failed write only means the
+cell is rendered again. Old entries are never removed; delete the directory to
+reclaim space.
+
+What third-party hosts serve to a page that embeds them cannot be part of the key.
+An entry keeps what they served when it was stored; use a new directory to observe
+them again.
+
+With the option, each source is rendered in a browser context of its own, so the
+candidate never sees cookies the source set, whether or not the cell was reused.
 
 ## Results and evidence
 
@@ -175,7 +270,14 @@ other, so glyph-advance rounding that moves a text run by one pixel is not a def
 `page height` check and pixel comparison covers the overlap; the diff covers that
 overlap while source/copy PNGs retain their original dimensions. Aggregate pixel
 scores remain human evidence, never a pass/fail threshold. Older references without
-`fullPageScreenshot` retain structural checks and optional viewport evidence. A materialization pass proves only that
+`fullPageScreenshot` retain structural checks and optional viewport evidence.
+Chromium leaves part of a raster blank once its tiles pass 512 MiB, so a tall page is
+rastered at a reduced density and, where that is not enough, in vertical parts that are
+joined. `fullPageReduction` records the density divisor and the candidate uses the same.
+An older reference without it, of a page above the raster limit, may be partly blank:
+its pixel regions are not scored, and `pending[]` names the view with `evidence: 'pixels'`
+while its score keeps every other check. The same happens when the candidate cannot be
+rastered at the reference's density. A materialization pass proves only that
 relationship; callers compose both stage results for their acceptance policy.
 
 The exported `FidelityReference`, `ReferenceEntry`, `ReferenceArtifact`, and
@@ -192,6 +294,22 @@ source runtime errors, and pending/failed visible images or fonts are unproven.
 Comparison replays the recorded emulation options; references without that profile remain unproven.
 This is an integrity record, not a signature: preserve/hash the manifest itself in
 the caller's immutable evidence store with the rest of the run.
+
+A cell whose load lacks more than half of the text the capture page holds is
+loaded once more: an application can answer one load with its own error page, at the
+right address and with a 200. If the second load lacks it too, the cell is kept and
+carries the diagnostic `source view lacks most of the captured text`.
+
+A cell never freezes fallback text for a web font the source can serve. Faces that
+painted text uses get up to 10 seconds to finish loading; `unicode-range` faces no
+text uses are neither loaded nor waited for. If such a face is still loading or
+failed, the cell is loaded again in a fresh document, at most twice. A 4xx font is
+the source's own limit (`sourceBrokenFonts`) only when two page loads show it and no
+other cell of the capture loaded that font file or the same stylesheet's same face:
+a font service can answer one stylesheet URL with different, partly missing files.
+Otherwise the cell stays unready with `source fonts pending or failed`, a diagnostic
+naming the face, and no screenshots. A cell whose page answered an evaluation too
+late is also loaded once more.
 
 Readiness is bounded to the settled layout, cleanup audit, decoded visible media,
 fonts and observed runtime errors. Fresh reference and candidate navigations run
@@ -231,6 +349,19 @@ a held resize checks for responsive swaps first. The cell watches remaining
 candidates within the same 30-second alignment bound, which can span a full
 carousel cycle. Only reversals count as rotation, so static width differences
 do not block agreement.
+An element a script moves every frame (a pendulum, a marquee) is measured,
+frozen and screenshotted at the inline `transform`/`opacity` capture serialized,
+listed as `source scripted motion held at its captured pose: <path>`: each load is
+at another point of the movement, and a decaying swing never returns to it. Only
+motion that leaves layout alone qualifies, judged by untransformed geometry and by
+the page's own frames, however slowly those are painted. An element without a
+captured pose is hidden in both rasters instead (`source perpetual motion excluded`).
+Motion coverage counts finite named CSS animations that ran before measurement
+or are still held, including those paused at the first frame after the scroll
+probe. Replaying an animation on the same element does not increase coverage.
+Older frozen references and deferred handoffs remain valid because their source
+is measured again. Older cached source measurements are ignored.
+
 Image geometry and typography use resting authored styles: animation keyframes
 (including ancestor, infinite, and scroll-driven effects) are temporarily removed
 on both sides, with static transforms preserved. Original keyframes are restored
@@ -250,6 +381,12 @@ motion remain explicit unknowns. Requesting those states cannot certify a pass.
 Downstream acceptance must declare every required state via `states` (for example,
 `['baseline', 'dialog', 'zoom', 'motion']`) or keep those requirements pending in
 its own policy. A default baseline pass does not satisfy interaction acceptance.
+
+Image counts include transparent slides that still occupy layout space. Width
+and geometry use only artwork that paints at rest, including partially opaque
+images. When either observation predates opacity evidence, both sides use
+layout boxes and widths, including transparent artwork, for compatibility.
+
 Repeated filename/content media requires unique semantic ancestor role/label and
 image-label correspondence. DOM sibling indices and nearest geometry do not
 establish correspondence; lost/duplicate roles become ambiguous/unproven.
@@ -346,6 +483,8 @@ CLI equivalents (the same four product verbs remain):
 ```sh
 data-liberation compare ./run --screenshots
 data-liberation compare ./run --candidate https://candidate.example/base/
+data-liberation compare ./run --candidate https://candidate.example/ --candidate-routes routes.json
+data-liberation compare ./run --candidate https://candidate.example/ --source-observations ./observations
 data-liberation compare ./run --stage drift
 ```
 

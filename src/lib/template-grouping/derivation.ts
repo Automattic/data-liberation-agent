@@ -3,13 +3,14 @@ import { dirname, join, resolve } from 'node:path';
 import type { StructuredContentEntry, StructuredContentSource, SiteRouteScope, Platform } from '../../platform/types.js';
 import type { HttpAcquisitionProfile } from '../../platform/acquisition.js';
 import type { LiberationHooks } from '../../adapters/page-actions.js';
+import type { CanonicalRouteAlias } from '../route-aliases.js';
 import type { RouteDiagnostic } from '../capture-export-routes.js';
 import { fetchTemplateDocument } from './fetch.js';
 import { pathWithin } from '../portable-assets.js';
 import { ROUTE_OMITTED_BY_BUDGET, ROUTE_OMITTED_BY_TEMPLATE_SAMPLING } from '../route-budget.js';
 import type { SourceRequestGovernors } from '../source-request-governor.js';
 import { documentRequestUrl, normalizedUrl } from '../url/route-key.js';
-import { routeInScope, scopedRouteKey } from '../url/route-scope.js';
+import { RouteSpellings, routeInScope } from '../url/route-scope.js';
 import { onSiteOrigin } from '../screenshot/same-origin.js';
 import {
 	decide, feedCohort, feedPostSamples, frontierGroupingLimits, frontierRoundLimits, maxDerivedMembers, postCaptureFrontierBounds,
@@ -33,7 +34,7 @@ import type { DiagnosticCode, TemplateGateCode } from '../diagnostics/codes.js';
  * failure yields one `template_grouping_unavailable` discovery diagnostic and
  * no representatives, so the budget falls back to discovery order.
  */
-export async function groupInventoryTemplates( input: { contentEntries?: StructuredContentEntry[]; sourceUrl: string; urls: string[]; routeScope?: SiteRouteScope; styleNormalization?: TemplateStyleNormalization; templateIdentity?: TemplateIdentity; runtimeStateClasses?: readonly RegExp[]; outputDir: string; timeBudgetMs?: number; wholeInventory: boolean; governors: SourceRequestGovernors } ): Promise< {
+export async function groupInventoryTemplates( input: { contentEntries?: StructuredContentEntry[]; sourceUrl: string; urls: string[]; routeScope?: SiteRouteScope; styleNormalization?: TemplateStyleNormalization; templateIdentity?: TemplateIdentity; runtimeStateClasses?: readonly RegExp[]; outputDir: string; timeBudgetMs?: number; wholeInventory: boolean; entryIsDocument?: boolean; governors: SourceRequestGovernors } ): Promise< {
 	report?: TemplateGroupsReport;
 	representatives?: string[];
 	diagnostic?: { code: DiagnosticCode; url: string; reason: string };
@@ -49,7 +50,7 @@ export async function groupInventoryTemplates( input: { contentEntries?: Structu
 		const feedUrls = input.urls.filter( url => feedPosts.has( url ) );
 		const postSamples = feedPostSamples( feedUrls );
 		const groupingUrls = input.urls.filter( url => ! feedPosts.has( url ) || postSamples.includes( url ) );
-		let report = await buildTemplateGroups( { sourceUrl: input.sourceUrl, urls: groupingUrls, routeScope: input.routeScope, limits: templateGroupingLimits( input ), governors: input.governors, templateIdentity: input.templateIdentity, runtimeStateClasses: input.runtimeStateClasses, ...( input.styleNormalization ? { styleNormalization: input.styleNormalization } : {} ) } );
+		let report = await buildTemplateGroups( { sourceUrl: input.sourceUrl, urls: groupingUrls, routeScope: input.routeScope, limits: templateGroupingLimits( input ), governors: input.governors, entryIsDocument: input.entryIsDocument, templateIdentity: input.templateIdentity, runtimeStateClasses: input.runtimeStateClasses, ...( input.styleNormalization ? { styleNormalization: input.styleNormalization } : {} ) } );
 		const sampled = ( group: { members: string[] } ) => postSamples.filter( url => group.members.includes( url ) ).length;
 		const stopped = report.throttle.events > 0;
 		const cohort = stopped ? undefined : feedCohort( report.groups, postSamples );
@@ -68,7 +69,7 @@ export async function groupInventoryTemplates( input: { contentEntries?: Structu
 			}
 			report.unfingerprinted = input.urls.flatMap( url => unfingerprinted.get( url ) ?? [] );
 		} else if ( ! cohort && groupingUrls.length !== input.urls.length ) {
-			report = await buildTemplateGroups( { sourceUrl: input.sourceUrl, urls: input.urls, routeScope: input.routeScope, limits: templateGroupingLimits( input ), governors: input.governors, templateIdentity: input.templateIdentity, runtimeStateClasses: input.runtimeStateClasses, styleNormalization: input.styleNormalization } );
+			report = await buildTemplateGroups( { sourceUrl: input.sourceUrl, urls: input.urls, routeScope: input.routeScope, limits: templateGroupingLimits( input ), governors: input.governors, entryIsDocument: input.entryIsDocument, templateIdentity: input.templateIdentity, runtimeStateClasses: input.runtimeStateClasses, styleNormalization: input.styleNormalization } );
 		}
 		if ( cohort ) {
 			cohort.representative = postSamples.find( url => cohort.members.includes( url ) )!;
@@ -127,7 +128,16 @@ export const ROUTE_TEMPLATE_DERIVED = 'route_template_derived' as const satisfie
 export const ROUTE_TEMPLATE_ESCALATED = 'route_template_escalated' as const satisfies DiagnosticCode;
 export const TEMPLATE_SLOT_RUNTIME_UNOBSERVED = 'template_slot_runtime_unobserved' as const satisfies DiagnosticCode;
 
+/** Where derived documents are written; a manifest entry held here is a derivative, not a capture. */
+const DERIVED_DOCUMENT_DIRECTORY = 'screenshots/derived/';
+
+/** The clusters an earlier run recorded in this directory; none when its receipt is missing or unreadable. */
+function priorTemplateClusters( path: string ): TemplateClusterRecord[] {
+	try { return ( JSON.parse( readFileSync( path, 'utf8' ) ) as TemplateClustersReceipt ).clusters; } catch { return []; }
+}
+
 export interface TemplateClusterDerivation {
+	canonicalAliases: CanonicalRouteAlias[];
 	summary: { derived: number; derivedUrls: string[]; escalated: number; unavailable: number; httpAcquired: number; httpAcquiredUrls: string[] };
 	/** Findings projected into `capture-findings.json` and the receipt. */
 	diagnostics: RouteDiagnostic[];
@@ -162,6 +172,8 @@ export async function deriveTemplateClusterMembers( input: {
 	outputDir: string;
 	report: TemplateGroupsReport;
 	routeScope?: SiteRouteScope;
+	/** The capture's published route addresses; a derivation given none starts its own. */
+	routeSpellings?: RouteSpellings;
 	timeBudgetMs?: number;
 	/** The caller asked for every route (`routeLimit: 'all'`): late frontier rounds run until no new linked route remains. */
 	allRoutes?: boolean;
@@ -176,6 +188,8 @@ export async function deriveTemplateClusterMembers( input: {
 	browserSample?: ReadonlySet< string >;
 	/** Normalized identities of confirmed canonical aliases; their canonical route holds the document. */
 	aliasUrls?: ReadonlySet< string >;
+	/** `TemplateGroupingInput.entryIsDocument`. */
+	entryIsDocument?: boolean;
 	governors: SourceRequestGovernors;
 	styleNormalization?: TemplateStyleNormalization;
 	templateIdentity?: TemplateIdentity;
@@ -186,7 +200,7 @@ export async function deriveTemplateClusterMembers( input: {
 	resolveImageOriginal?: Platform['resolveImageOriginal'];
 	/** Capture supplies one shared pass for escalations and browser-budget omissions. */
 	/** `lateSampled`: template-sample omissions the post-capture frontier found and did not derive. */
-	acquireRemaining?: ( members: readonly EscalatedMember[], lateSampled: readonly RouteDiagnostic[] ) => Promise< EscalationFallback >;
+	acquireRemaining?: ( members: readonly EscalatedMember[], lateSampled: readonly RouteDiagnostic[], aliasUrls: ReadonlySet< string > ) => Promise< EscalationFallback >;
 	/** The adapter's HTTP acquisition profile: escalated members fall back to it instead of being omitted. */
 	acquisition?: HttpAcquisitionProfile;
 	/** The adapter's source cleanup policy, applied to every HTTP-acquired member document. */
@@ -214,6 +228,12 @@ export async function deriveTemplateClusterMembers( input: {
 		} catch ( error ) {
 			return { unavailable: error instanceof Error ? error.message : String( error ) };
 		}
+	};
+	// The deferral's check already read most cluster documents. Those are the ones
+	// it verified, so they are used before asking the source for them again.
+	const serverDocument = async ( url: string, userAgent?: string ) => {
+		const held = await input.deferral?.held( url, 'server', userAgent );
+		return held && 'html' in held ? held : sourceDocument( url, userAgent );
 	};
 	const { CapturedResourceStore } = await import( '../screenshot/resource-capture.js' );
 	const { ManifestQueue } = await import( '../screenshot/manifest-queue.js' );
@@ -245,12 +265,27 @@ export async function deriveTemplateClusterMembers( input: {
 	const documentIdentities = new Map( [ ...documentUrls ].map( url => [ normalizedUrl( url ), url ] ) );
 	const capturedEntry = ( url: string ) => queue.getEntry( documentIdentities.get( normalizedUrl( url ) ) ?? documentRequestUrl( url ) );
 	const isCaptured = ( url: string ) => Boolean( capturedEntry( url )?.html );
+	// A resumed capture keeps the members an earlier run derived. They are still
+	// derivatives: never evidence for their own template, and reported as derived
+	// again, or consumers read them as captured routes with no frozen reference.
+	const reusedUrls = [ ...documentUrls ].filter( url => queue.getEntry( url )?.html?.startsWith( DERIVED_DOCUMENT_DIRECTORY ) );
+	const reusedClusters = reusedUrls.length ? priorTemplateClusters( join( input.outputDir, TEMPLATE_CLUSTERS_FILE ) ) : [];
+	for ( const url of reusedUrls ) {
+		const cluster = reusedClusters.find( record => record.derived.some( member => member.url === url ) );
+		diagnostics.push( {
+			code: ROUTE_TEMPLATE_DERIVED, url, unit: 'route', severity: 'warning',
+			reason: cluster ? `derived from cluster ${ cluster.id } representative ${ cluster.representative } by an earlier run` : 'derived from its template cluster by an earlier run',
+		} );
+		derivedUrls.push( url );
+	}
 	const canDerive = ( url: string ) => ! isCaptured( url ) && ! input.browserSample?.has( normalizedUrl( url ) );
 	const { sameOriginPageAnchors } = await import( '../screenshot/unscheduled-anchors.js' );
 	const { stateChangingAction } = await import( '../url/action-url.js' );
 	const { isNonDocumentUrl } = await import( '../extraction/sitemap.js' );
 	const { resolveDocumentReferences, authoredBaseUrl } = await import( '../document-resource-base.js' );
 	const offered = new Set< string >();
+	const spellings = input.routeSpellings ?? new RouteSpellings( input.routeScope, documentUrls );
+	const frontierAliases = new Map< string, CanonicalRouteAlias >();
 	// Every in-scope linked route the rounds saw; omissions are decided once they end.
 	const linkedTargets = new Map< string, string >();
 	const lateLimits = frontierGroupingLimits( input.timeBudgetMs );
@@ -278,7 +313,7 @@ export async function deriveTemplateClusterMembers( input: {
 				const document = path === entry.html ? entry.documents?.desktop : entry.documents?.mobile;
 				const html = resolveDocumentReferences( readFileSync( file, 'utf8' ), document?.url ?? url, document?.baseUrl );
 				for ( const anchor of sameOriginPageAnchors( html, url ) ) {
-					if ( routeInScope( anchor, input.routeScope ) && ! stateChangingAction( anchor ) && ! isNonDocumentUrl( anchor ) ) targets.add( scopedRouteKey( anchor, input.routeScope ) );
+					if ( routeInScope( anchor, input.routeScope ) && ! stateChangingAction( anchor ) && ! isNonDocumentUrl( anchor ) ) targets.add( spellings.of( anchor ) );
 				}
 			}
 		}
@@ -288,12 +323,14 @@ export async function deriveTemplateClusterMembers( input: {
 		remainingRoutes -= candidates.length;
 		if ( decide( TEMPLATE_DECISION_TABLE.grouping.frontierRound, { candidates: candidates.length, round, maxRounds, now: Date.now(), deadline: lateDeadline, requiresCluster: true, hasCluster: input.report.groups.some( group => group.size >= 2 ) } ).outcome === 'extend' ) {
 			await extendTemplateGroups( input.report, {
-				sourceUrl: input.sourceUrl, urls: candidates, routeScope: input.routeScope,
+				sourceUrl: input.sourceUrl, urls: candidates, routeScope: input.routeScope, entryIsDocument: input.entryIsDocument,
 				templateIdentity: input.templateIdentity, runtimeStateClasses: input.runtimeStateClasses, styleNormalization: input.styleNormalization, governors: input.governors,
 				// Never use the whole-inventory override for extra frontier work:
 				// retain the default route/byte caps and the capture-budget fraction.
 				limits: frontierRoundLimits( lateLimits, candidates.length, lateDeadline, Date.now() ),
 			} );
+			// Each round replaces report.frontier. Keep its proofs for export.
+			for ( const alias of input.report.frontier?.canonicalAliases ?? [] ) frontierAliases.set( normalizedUrl( alias.url ), alias );
 		}
 	} catch ( error ) {
 		process.stderr.write( `[template-groups] frontier grouping unavailable: ${ error instanceof Error ? error.message : String( error ) }\n` );
@@ -353,12 +390,11 @@ export async function deriveTemplateClusterMembers( input: {
 					unavailableCount += members.length;
 					diagnostics.push( { code: ROUTE_TEMPLATE_ESCALATED, url, reason: `cluster ${ group.id } derivation ${ why }`, metrics: { clusterSize: group.size } } );
 				};
-				const repFetch = await sourceDocument( group.representative );
-				if ( 'unavailable' in repFetch ) {
-					sourceUnavailable( group.representative, `representative ${ repFetch.unavailable }` );
-					continue;
-				}
-				let repServerHtml = repFetch.html;
+				const repFetch = await serverDocument( group.representative );
+				// A missing server document ends the cluster unless light renders the
+				// run already holds verify it below.
+				let missing = 'unavailable' in repFetch ? { url: group.representative, reason: `representative ${ repFetch.unavailable }` } : undefined;
+				let repServerHtml = 'html' in repFetch ? repFetch.html : '';
 				// Where members' documents come from: server HTML, or light renders
 				// once the cluster verified only from rendered documents.
 				let rendered = false;
@@ -384,11 +420,11 @@ export async function deriveTemplateClusterMembers( input: {
 				// agent; the desktop pair still decides cluster identity.
 				const profileServers = new Map< string, { userAgent: string; html: string; render: RenderProfile } >();
 				const byUserAgent = new Map< string, string | undefined >();
-				for ( const key of repProcessedMobileHtml === undefined ? [] : [ 'mobile', ...repWidthDocuments.map( document => document.key ) ] ) {
+				for ( const key of missing || repProcessedMobileHtml === undefined ? [] : [ 'mobile', ...repWidthDocuments.map( document => document.key ) ] ) {
 					const userAgent = repEntry.profiles?.[ key ]?.userAgent;
 					if ( ! userAgent ) continue;
 					if ( ! byUserAgent.has( userAgent ) ) {
-						const fetched = await sourceDocument( group.representative, userAgent );
+						const fetched = await serverDocument( group.representative, userAgent );
 						byUserAgent.set( userAgent, 'html' in fetched && compareServerHtml( repServerHtml, fetched.html ) === 'different' ? fetched.html : undefined );
 					}
 					const html = byUserAgent.get( userAgent );
@@ -427,21 +463,18 @@ export async function deriveTemplateClusterMembers( input: {
 					let verifiedHtml = '';
 					const realHtml = readFileSync( resolve( input.outputDir, realEntry.html! ), 'utf8' );
 					const verificationFeed = feedEntries.get( normalizedUrl( verificationUrl ) );
-					feedVerified = feedVerified && Boolean( verificationFeed && feedBodyEquivalent( realHtml, verificationFeed ) );
+					feedVerified = feedVerified && ! missing && Boolean( verificationFeed && feedBodyEquivalent( realHtml, verificationFeed ) );
 					const feedHtml = feedVerified && repFeed && verificationFeed ? await feedMemberDocument( repServerHtml, repFeed, verificationFeed ) : undefined;
-					const verificationFetch = feedHtml === undefined ? await sourceDocument( verificationUrl ) : { html: feedHtml };
-					if ( 'unavailable' in verificationFetch ) {
-						sourceUnavailable( verificationUrl, `verification member ${ verificationFetch.unavailable }` );
-						continue;
-					}
-					const media = input.rewriteDerivedMedia ? await input.deferral?.document( verificationUrl, 'rendered' ) : undefined;
+					const verificationFetch = feedHtml !== undefined ? { html: feedHtml } : missing ? undefined : await serverDocument( verificationUrl );
+					if ( verificationFetch && 'unavailable' in verificationFetch ) missing = { url: verificationUrl, reason: `verification member ${ verificationFetch.unavailable }` };
+					const media = input.rewriteDerivedMedia && ! missing ? await input.deferral?.document( verificationUrl, 'rendered' ) : undefined;
 					const mediaContext = { rewriteDerivedMedia: input.rewriteDerivedMedia, memberRenderedHtml: media && 'html' in media ? media.html : undefined };
-					let memberHtml = verificationFetch.html;
-					let derivation = deriveMemberDocument( { ...mediaContext, repServerHtml, repProcessedHtml, memberServerHtml: memberHtml, baseUrl: group.representative, templateIdentity: input.templateIdentity, styleNormalization: input.styleNormalization, featuredImages: { representative: repFeed?.image, member: verificationFeed?.image }, ...( feedHtml ? { contentSlotSelector, memberHeadSlotSelector: contentSource?.memberHeadSlotSelector } : {} ) } );
-					if ( feedHtml && ( ! derivation.ok || ! compareDerivedWithCapture( { derivedHtml: derivation.html, realHtml, repServerHtml, memberServerHtml: memberHtml, styleNormalization: input.styleNormalization, runtimeStateClasses: input.runtimeStateClasses, baseUrl: group.representative } ).equal ) ) {
+					let memberHtml = verificationFetch && 'html' in verificationFetch ? verificationFetch.html : '';
+					let derivation = missing ? undefined : deriveMemberDocument( { ...mediaContext, repServerHtml, repProcessedHtml, memberServerHtml: memberHtml, baseUrl: group.representative, templateIdentity: input.templateIdentity, styleNormalization: input.styleNormalization, featuredImages: { representative: repFeed?.image, member: verificationFeed?.image }, ...( feedHtml ? { contentSlotSelector, memberHeadSlotSelector: contentSource?.memberHeadSlotSelector } : {} ) } );
+					if ( feedHtml && derivation && ( ! derivation.ok || ! compareDerivedWithCapture( { derivedHtml: derivation.html, realHtml, repServerHtml, memberServerHtml: memberHtml, styleNormalization: input.styleNormalization, runtimeStateClasses: input.runtimeStateClasses, baseUrl: group.representative } ).equal ) ) {
 						feedVerified = false;
 						diagnostics.push( { code: ROUTE_TEMPLATE_ESCALATED, url: verificationUrl, reason: 'feed template verification mismatch; using governed page acquisition for this cluster' } );
-						const fallback = await sourceDocument( verificationUrl );
+						const fallback = await serverDocument( verificationUrl );
 						if ( 'unavailable' in fallback ) {
 							sourceUnavailable( verificationUrl, `verification member ${ fallback.unavailable }` );
 							continue;
@@ -449,7 +482,7 @@ export async function deriveTemplateClusterMembers( input: {
 						memberHtml = fallback.html;
 						derivation = deriveMemberDocument( { ...mediaContext, repServerHtml, repProcessedHtml, memberServerHtml: memberHtml, baseUrl: group.representative, templateIdentity: input.templateIdentity, styleNormalization: input.styleNormalization, featuredImages: { representative: repFeed?.image, member: verificationFeed?.image } } );
 					}
-					if ( derivation.ok ) {
+					if ( derivation?.ok ) {
 						const comparison = compareDerivedWithCapture( { derivedHtml: derivation.html, realHtml, repServerHtml, memberServerHtml: memberHtml, styleNormalization: input.styleNormalization, runtimeStateClasses: input.runtimeStateClasses, baseUrl: group.representative } );
 						verificationRecord = { url: verificationUrl, captured: true, checks: { ...comparison.checks, ...( repFeed ? { feedBody: feedVerified } : {} ) }, equal: comparison.equal };
 						serverCheck = { equal: comparison.equal, failing: Object.entries( comparison.checks ).filter( ( [ , ok ] ) => ! ok ).map( ( [ name ] ) => name ) };
@@ -460,7 +493,7 @@ export async function deriveTemplateClusterMembers( input: {
 							clusterFailure = { code: 'cluster_verification_mismatch', reason: `derived-vs-real comparison failed (${ failing })` };
 							failureReason = `cluster verification failed its derived-vs-real comparison (${ failing })`;
 						}
-					} else {
+					} else if ( derivation ) {
 						verificationRecord = { url: verificationUrl, captured: true };
 						serverCheck = { gate: derivation.gate.code };
 						clusterFailure = derivation.gate;
@@ -472,7 +505,9 @@ export async function deriveTemplateClusterMembers( input: {
 					// derived from them equals its real capture, every member derives
 					// from its own light render.
 					if ( ! verified ) {
-						const [ repRender, memberRender ] = input.deferral ? await Promise.all( [ input.deferral.document( group.representative, 'rendered' ), input.deferral.document( verificationUrl, 'rendered' ) ] ) : [];
+						// A source that stopped answering gets no new renders.
+						const render = ( url: string ) => missing ? input.deferral?.held( url, 'rendered' ) : input.deferral?.document( url, 'rendered' );
+						const [ repRender, memberRender ] = await Promise.all( [ render( group.representative ), render( verificationUrl ) ] );
 						if ( repRender && memberRender && 'html' in repRender && 'html' in memberRender ) {
 							const renderedDerivation = deriveMemberDocument( { ...mediaContext, documents: 'rendered', repServerHtml: repRender.html, repProcessedHtml, memberServerHtml: memberRender.html, baseUrl: group.representative, templateIdentity: input.templateIdentity, styleNormalization: input.styleNormalization } );
 							const comparison = renderedDerivation.ok ? compareDerivedWithCapture( { derivedHtml: renderedDerivation.html, realHtml, repServerHtml: repRender.html, memberServerHtml: memberRender.html, styleNormalization: input.styleNormalization, baseUrl: group.representative } ) : undefined;
@@ -490,6 +525,10 @@ export async function deriveTemplateClusterMembers( input: {
 						interactionsVerified = mismatch === undefined;
 						if ( mismatch ) process.stderr.write( `[template-clusters] ${ group.representative } interaction states did not verify (${ mismatch }); derived members keep site-chrome states only\n` );
 					}
+				}
+				if ( missing && ! verified ) {
+					sourceUnavailable( missing.url, missing.reason );
+					continue;
 				}
 				// The verdict is final here: record it so a failed cluster is visible
 				// in the receipt, not only in the diagnostics.
@@ -536,7 +575,7 @@ export async function deriveTemplateClusterMembers( input: {
 					const memberSource = rendered ? 'rendered' : 'server';
 					// The deferral may have verified from the other source (a source whose
 					// server HTML varies per request), so it need not hold this one.
-					const response = feedHtml ? { html: feedHtml } : rendered ? await input.deferral!.document( url, 'rendered' ) : await ( input.deferral?.held( url, 'server' ) ?? sourceDocument( url ) );
+					const response = feedHtml ? { html: feedHtml } : rendered ? await input.deferral!.document( url, 'rendered' ) : await serverDocument( url );
 					const media = input.rewriteDerivedMedia ? await input.deferral?.document( url, 'rendered' ) : undefined;
 					const mediaContext = { rewriteDerivedMedia: input.rewriteDerivedMedia, memberRenderedHtml: media && 'html' in media ? media.html : undefined };
 					input.deferral?.release( url, memberSource );
@@ -562,7 +601,7 @@ export async function deriveTemplateClusterMembers( input: {
 					if ( desktopDerivation.ok && ! feedHtml && ! rendered ) {
 						const fetched = new Map< string, Promise< { html: string } | { unavailable: string } > >();
 						for ( const [ key, server ] of profileServers ) {
-							if ( ! fetched.has( server.userAgent ) ) fetched.set( server.userAgent, sourceDocument( url, server.userAgent ) );
+							if ( ! fetched.has( server.userAgent ) ) fetched.set( server.userAgent, serverDocument( url, server.userAgent ) );
 							const document = await fetched.get( server.userAgent )!;
 							if ( 'unavailable' in document ) { profileUnavailable = `${ key } server document ${ document.unavailable }`; break; }
 							memberProfileServers.set( key, { repServerHtml: server.html, memberServerHtml: document.html, clusterKeyDocuments: { repServerHtml, memberServerHtml } } );
@@ -572,7 +611,8 @@ export async function deriveTemplateClusterMembers( input: {
 							}
 						}
 					}
-					for ( const render of profileRenders( url ) ) input.deferral?.release( url, 'rendered', render );
+					for ( const render of profileRenders( url ) ) input.deferral?.release( url, 'rendered', render.id );
+					for ( const { userAgent } of profileServers.values() ) input.deferral?.release( url, 'server', userAgent );
 					if ( profileUnavailable ) {
 						record.unavailable.push( { url, reason: profileUnavailable } );
 						unavailableCount++;
@@ -606,21 +646,21 @@ export async function deriveTemplateClusterMembers( input: {
 					// media resolves against that base, as the browser's baseURI does.
 					const dependencyBase = authoredBaseUrl( derivation.html, url );
 					await store.captureDomDependencies( derivation.html, dependencyBase, { deferMedia } );
-					const memberPath = `screenshots/derived/${ slugify( url ) }.html`;
+					const memberPath = `${ DERIVED_DOCUMENT_DIRECTORY }${ slugify( url ) }.html`;
 					const memberFile = resolve( input.outputDir, memberPath );
 					mkdirSync( dirname( memberFile ), { recursive: true } );
 					writeFileSync( memberFile, derivation.html );
 					let memberMobilePath: string | undefined;
 					if ( mobileDerivation?.ok ) {
 						await store.captureDomDependencies( mobileDerivation.html, dependencyBase, { deferMedia } );
-						memberMobilePath = `screenshots/derived/${ slugify( url ) }.mobile.html`;
+						memberMobilePath = `${ DERIVED_DOCUMENT_DIRECTORY }${ slugify( url ) }.mobile.html`;
 						writeFileSync( resolve( input.outputDir, memberMobilePath ), mobileDerivation.html );
 					}
 					const widthProfiles: NonNullable< import('../screenshot/manifest-queue.js').ManifestEntry[ 'profiles' ] > = {};
 					for ( const { key, profile, derivation: widthDerivation } of widthDerivations ) {
 						if ( ! widthDerivation.ok ) continue;
 						await store.captureDomDependencies( widthDerivation.html, dependencyBase, { deferMedia } );
-						const widthPath = `screenshots/derived/${ slugify( url ) }.${ key }.html`;
+						const widthPath = `${ DERIVED_DOCUMENT_DIRECTORY }${ slugify( url ) }.${ key }.html`;
 						writeFileSync( resolve( input.outputDir, widthPath ), widthDerivation.html );
 						widthProfiles[ key ] = { ...profile, html: widthPath };
 					}
@@ -643,6 +683,10 @@ export async function deriveTemplateClusterMembers( input: {
 						html: memberPath,
 						...( memberMobilePath ? { mobileHtml: memberMobilePath } : {} ),
 						capturedAt: capturedAtNow,
+						// As for a captured document: export resolves references against
+						// this base. Without it `//host/font.woff2` stays relative, and a
+						// style every other route shares ships inline in this one.
+						documents: Object.fromEntries( [ 'desktop', ...( memberMobilePath ? [ 'mobile' ] : [] ), ...Object.keys( widthProfiles ) ].map( key => [ key, { url, baseUrl: dependencyBase } ] ) ),
 						...( repProfile ? { profiles: { desktop: { ...repProfile, html: memberPath }, ...( repMobileProfile ? { mobile: { ...repMobileProfile, html: memberMobilePath } } : {} ), ...widthProfiles } } : {} ),
 						...( memberMobilePath && repEntry.deviceMode ? { deviceMode: repEntry.deviceMode } : {} ),
 						...( memberMobilePath && repEntry.fluidMobile ? { fluidMobile: repEntry.fluidMobile } : {} ),
@@ -690,13 +734,12 @@ export async function deriveTemplateClusterMembers( input: {
 	// Under a template sample, a grouped member is a sampling omission, not a budget one.
 	const sampleMembers = new Set( input.browserSample ? input.report.groups.flatMap( group => group.members.map( normalizedUrl ) ) : [] );
 	const lateSampled: RouteDiagnostic[] = [];
+	const budgetOmissions = new Map< string, string >();
 	for ( const [ identity, url ] of linkedTargets ) {
 		// A route grouping proved a file is a link to a resource, never a page (#2598).
 		if ( ! capturedEntry( url ) && ! input.aliasUrls?.has( identity ) && ! sourceNonDocument( input.report, url ) ) {
 			if ( sampleMembers.has( identity ) ) lateSampled.push( { code: ROUTE_OMITTED_BY_TEMPLATE_SAMPLING, url: documentRequestUrl( url ), reason: TEMPLATE_SAMPLE_OMISSION.member } );
-			else diagnostics.push( { code: ROUTE_OMITTED_BY_BUDGET, url: documentRequestUrl( url ), reason: input.browserSample
-				? 'post-capture linked route was not grouped within the frontier grouping limits'
-				: 'post-capture linked route exceeds the browser capture budget' } );
+			else budgetOmissions.set( identity, url );
 		}
 	}
 	diagnostics.push( ...lateSampled );
@@ -704,7 +747,7 @@ export async function deriveTemplateClusterMembers( input: {
 
 	// Escalated members fall back to the adapter's governed HTTP acquisition
 	// and ship as HTTP-captured routes; only a failed fallback stays omitted.
-	const httpAcquiredUrls: string[] = [];
+	const acquiredSet = new Set< string >();
 	const fallbackFailures = new Map< string, string >();
 	const runtimeResults = new Map< string, { observed: boolean; reason?: string } >();
 	const fallbackStage = decide( TEMPLATE_DECISION_TABLE.fallback.stage, {
@@ -716,13 +759,19 @@ export async function deriveTemplateClusterMembers( input: {
 		const fallbackQueue = new ManifestQueue( manifestPath );
 		await fallbackQueue.init();
 		try {
-			const fallback = input.acquireRemaining ? await input.acquireRemaining( escalations, lateSampled ) : await acquireEscalatedMembers( {
+			// A canonical target queued for this same HTTP pass can still fail.
+			// Only skip a fallback request when its destination is already held.
+			const heldAliases = new Set< string >();
+			for ( const [ identity, alias ] of frontierAliases ) {
+				if ( isCaptured( alias.canonicalUrl ) ) heldAliases.add( identity );
+			}
+			const fallback = input.acquireRemaining ? await input.acquireRemaining( escalations, lateSampled, heldAliases ) : await acquireEscalatedMembers( {
 				outputDir: input.outputDir, sourceUrl: input.sourceUrl, routeScope: input.routeScope, profile: input.acquisition,
 				governors: input.governors, members: escalations, queue: fallbackQueue, maxTotalBytes: input.maxTotalBytes,
 				runtimeRenderBudgetMs: input.runtimeRenderBudgetMs ?? runtimeRenderBudgetMs( input.timeBudgetMs ),
 				cleanupPolicy: input.cleanupPolicy,
 			} );
-			httpAcquiredUrls.push( ...fallback.acquired );
+			for ( const url of fallback.acquired ) acquiredSet.add( url );
 			for ( const [ url, result ] of fallback.runtime ) runtimeResults.set( url, result );
 			for ( const [ url, reason ] of fallback.failed ) fallbackFailures.set( url, reason );
 			diagnostics.push( ...fallback.diagnostics );
@@ -732,13 +781,29 @@ export async function deriveTemplateClusterMembers( input: {
 			if ( ! input.acquireRemaining ) await fallbackQueue.flush().catch( () => {} );
 		}
 	}
-	const acquiredSet = new Set( httpAcquiredUrls );
+	// HTTP fallback writes to a separate manifest queue. Its successful writes
+	// can supply a canonical target or settle a link in their own right.
+	const acquiredIdentities = new Set( [ ...acquiredSet ].map( normalizedUrl ) );
+	const canonicalAliases: CanonicalRouteAlias[] = [];
+	for ( const [ identity, url ] of budgetOmissions ) {
+		if ( acquiredIdentities.has( identity ) ) continue;
+		const alias = frontierAliases.get( identity );
+		if ( alias && ( isCaptured( alias.canonicalUrl ) || acquiredIdentities.has( normalizedUrl( alias.canonicalUrl ) ) ) ) {
+			canonicalAliases.push( alias );
+			continue;
+		}
+		diagnostics.push( { code: ROUTE_OMITTED_BY_BUDGET, url: documentRequestUrl( url ), reason: input.browserSample
+			? 'post-capture linked route was not grouped within the frontier grouping limits'
+			: 'post-capture linked route exceeds the browser capture budget' } );
+	}
+	const httpAcquiredUrls: string[] = [];
 	for ( const member of escalations ) {
 		const isRuntimeGate = member.gate === 'runtime_mount_member_keyed';
 		const runtime = runtimeResults.get( member.url ) ?? ( isRuntimeGate ? { observed: false, reason: `unobserved runtime mount: ${ member.reason }; runtime render unavailable` } : undefined );
 		const gate = `failed the ${ member.gate } gate: ${ member.reason }${ runtime && ! runtime.observed ? `; ${ runtime.reason }` : '' }`;
 		const entry = member.record.escalated.find( row => row.url === member.url );
 		if ( acquiredSet.has( member.url ) ) {
+			httpAcquiredUrls.push( member.url );
 			if ( entry ) entry.fallback = { acquired: true, ...( runtime ? { reason: runtime.observed ? 'runtime mount observed through bounded browser render' : runtime.reason } : {} ) };
 			diagnostics.push( { code: ROUTE_TEMPLATE_ESCALATED, url: member.url, reason: `${ gate }; ${ runtime ? runtime.observed ? 'runtime mount observed through bounded browser render' : runtime.reason : `captured through governed HTTP acquisition (${ input.acquisition!.id })` }`, unit: 'route', severity: 'warning', metrics: { clusterSize: member.clusterSize } } );
 			continue;
@@ -746,6 +811,15 @@ export async function deriveTemplateClusterMembers( input: {
 		const failure = input.acquisition ? fallbackFailures.get( member.url ) ?? 'source client blocked' : undefined;
 		if ( entry && ( failure || runtime ) ) entry.fallback = { acquired: false, reason: [ failure, runtime?.reason ].filter( Boolean ).join( '; ' ) };
 		diagnostics.push( { code: ROUTE_TEMPLATE_ESCALATED, url: member.url, reason: failure ? `${ gate }; HTTP fallback failed: ${ failure }` : gate, metrics: { clusterSize: member.clusterSize } } );
+	}
+
+	// The receipt this run writes replaces the one that listed reused members.
+	for ( const prior of reusedClusters ) {
+		const reused = prior.derived.filter( member => reusedUrls.includes( member.url ) );
+		if ( ! reused.length ) continue;
+		const record = clusters.find( cluster => cluster.key === prior.key && cluster.shape === prior.shape );
+		if ( record ) record.derived.unshift( ...reused );
+		else clusters.push( { ...prior, derived: reused, escalated: [], unavailable: [] } );
 	}
 
 	const receipt: TemplateClustersReceipt = {
@@ -761,6 +835,7 @@ export async function deriveTemplateClusterMembers( input: {
 	writeTemplateClusters( input.outputDir, receipt );
 	return {
 		summary: { derived: derivedUrls.length, derivedUrls, escalated, unavailable: unavailableCount, httpAcquired: httpAcquiredUrls.length, httpAcquiredUrls },
+		canonicalAliases,
 		diagnostics,
 		receipt,
 		receiptSummary: { report: TEMPLATE_CLUSTERS_FILE, derived: derivedUrls.length, escalated, httpAcquired: httpAcquiredUrls.length, unavailable: unavailableCount, clusters: clusters.length },

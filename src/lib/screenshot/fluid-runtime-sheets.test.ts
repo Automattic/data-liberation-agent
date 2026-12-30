@@ -141,7 +141,11 @@ describe( 'runtime-written stylesheet offsets', () => {
 		[ 'drops a fitted size the authored cascade reproduces', eager( authored ), false, 1, scaled ],
 		[ 'drops a shrink-only fitted size after probe resizes', shrinking( true ), true, 1, scaled ],
 		[ 'empties a shrink-only sheet first created at a probe width', shrinking( false ), true, undefined, scaled ],
-		[ 'keeps a fitted size that shrank the text', eager( 'innerWidth>=1536?34:30' ), false, undefined, [ [ 390, '30px' ], [ 1440, '30px' ], [ 1600, '30px' ] ] ],
+		[ 'keeps a fitted size that shrank the text, at the widths it was written for', eager( 'innerWidth>=1536?34:30' ), false, 1, [ [ 390, '30px' ], [ 1440, '30px' ], [ 1600, '34px' ] ] ],
+		[ 'applies a fitted size only where the runtime shrank the text', eager( `innerWidth>=1280&&innerWidth<1536?30:${ authored }` ), false, 1, [ [ 390, '40px' ], [ 1024, '40px' ], [ 1440, '30px' ], [ 1600, '64px' ] ] ],
+		[ 'keeps one fitted size where a shrink-only runtime never recovers', `let last=30;const sheet=document.head.appendChild(document.createElement('style'));
+			const update=()=>{ last=Math.min(last,innerWidth<500?20:30); sheet.textContent='#t { font-size: '+last+'px !important; }'; };
+			addEventListener('resize',update);update();`, false, undefined, [ [ 390, '30px' ], [ 1440, '30px' ], [ 1600, '30px' ] ] ],
 	] as const )( '%s', { timeout: 60_000 }, async ( [ _label, fitter, probed, pruned, expected ], { newPage } ) => {
 		const source = `<style>body{margin:0}#t{font-size:40px}@media (min-width:1280px){#t{font-size:62px}}@media (min-width:1536px){#t{font-size:64px}}</style>
 			<h1 id="t">Estrategia</h1>

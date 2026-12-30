@@ -1,11 +1,17 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { RouteSpellings } from '../url/route-scope.js';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { connectBrowser, createSourceContext } from '../browser-kit/index.js';
 import { describe, expect, it, vi } from 'vitest';
+import { defaultAdapter } from '../../adapters/default/index.js';
+import { selectRoutes } from '../capture/route-plan.js';
+import { deriveTemplateRoutes } from '../capture/template-derivation.js';
 import { deriveTemplateClusterMembers } from './derivation.js';
+import { exportWebsiteCapture } from '../capture-export.js';
 import * as fetching from '../media-fetch/safe-fetch.js';
 import { SourceRequestGovernors } from '../source-request-governor.js';
+import { normalizedUrl } from '../url/route-key.js';
 import { TemplateClusterDeferral, templateFingerprint, TEMPLATE_GROUPING_LIMITS } from './index.js';
 import { INTERACTION_STATES_SCHEMA, TEMPLATE_GROUPS_SCHEMA } from '../diagnostics/schemas.js';
 import { captureRunConfig } from '../capture/config.js';
@@ -171,7 +177,50 @@ describe( 'failed template cluster HTTP fallback', () => {
 			expect( result.summary ).toMatchObject( { derived: 1, escalated: 0 } );
 			const member = JSON.parse( readFileSync( join( outputDir, 'screenshots/manifest.json' ), 'utf8' ) ).entries[ urls[ 2 ]! ];
 			const shipped = Object.fromEntries( Object.entries( member.profiles as Record< string, { html: string } > ).map( ( [ key, { html } ] ) => [ key, readFileSync( join( outputDir, html ), 'utf8' ) ] ) );
+			expect( member.documents ).toEqual( Object.fromEntries( Object.keys( layouts ).map( key => [ key, { url: urls[ 2 ], baseUrl: urls[ 2 ] } ] ) ) );
 			expect( shipped ).toEqual( { desktop: page( urls[ 2 ]!, layouts.desktop ), mobile: page( urls[ 2 ]!, layouts.mobile ), middle: page( urls[ 2 ]!, layouts.middle ) } );
+		} finally {
+			fetch.mockRestore();
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	} );
+
+	// Export resolves a document's references against its recorded base. A member
+	// without one kept `//cdn` relative, so its copy of a shared style stayed inline.
+	it( 'shares a protocol-relative style between captured and derived routes', async () => {
+		const parent = join( process.cwd(), '.tmp-test' );
+		mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'cluster-shared-style-' ) );
+		mkdirSync( join( outputDir, 'screenshots' ) );
+		const urls = [ 'representative', 'verification', 'member' ].map( slug => `https://fixture.example/${ slug }/` );
+		const page = ( url: string ) => `<html><head><title>Fixture</title><style id="chrome">nav{background:url('//cdn.example/bar.png')}</style></head><body><nav>Menu</nav><article id="post"><h1>${ new URL( url ).pathname }</h1><p>Complete post content.</p></article></body></html>`;
+		const entries = Object.fromEntries( urls.slice( 0, 2 ).map( ( url, i ) => {
+			writeFileSync( join( outputDir, `screenshots/${ i }.html` ), page( url ) );
+			return [ url, { slug: `post-${ i }`, html: `screenshots/${ i }.html`, capturedAt: new Date().toISOString(), documents: { desktop: { url, baseUrl: url } } } ];
+		} ) );
+		writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+		const fetch = vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async url => ( String( url ).startsWith( 'https://fixture.example/' )
+			? { body: Buffer.from( page( String( url ) ) ), status: 200, finalUrl: String( url ), headers: new Headers( { 'content-type': 'text/html' } ) }
+			: { body: Buffer.from( '' ), status: 404, finalUrl: String( url ), headers: new Headers() } ) );
+		try {
+			await deriveTemplateClusterMembers( {
+				sourceUrl: urls[ 0 ]!, outputDir, frontierUrls: [], governors: new SourceRequestGovernors(),
+				report: {
+					schema: TEMPLATE_GROUPS_SCHEMA, sourceUrl: urls[ 0 ]!, fingerprint: { version: 1, maxSkeletonDepth: 8 },
+					limits: { ...TEMPLATE_GROUPING_LIMITS }, throttle: { events: 0 }, unfingerprinted: [],
+					coverage: { routes: 3, fingerprinted: 3, unfingerprinted: 0, groups: 1, singletons: 0 },
+					groups: [ { id: 't1', ...templateFingerprint( page( urls[ 0 ]! ), urls[ 0 ]! ), representative: urls[ 0 ]!, size: 3, members: urls } ],
+				},
+			} );
+			exportWebsiteCapture( { outputDir, sourceUrl: urls[ 0 ]!, platform: 'fake', summary: {}, failures: [] } );
+			const sheets = [ 'representative', 'verification', 'member' ].map( slug => {
+				const file = [ `website/${ slug }/index.html`, 'website/index.html' ].map( path => join( outputDir, path ) ).find( path => existsSync( path ) )!;
+				const html = readFileSync( file, 'utf8' );
+				expect( html ).not.toContain( '<style id="chrome"' );
+				return /assets\/css\/capture-\w+\.css/.exec( html )?.[ 0 ];
+			} );
+			expect( sheets[ 2 ] ).toBeDefined();
+			expect( new Set( sheets ).size ).toBe( 1 );
 		} finally {
 			fetch.mockRestore();
 			rmSync( outputDir, { recursive: true, force: true } );
@@ -375,6 +424,62 @@ describe( 'failed template cluster HTTP fallback', () => {
 } );
 
 describe( 'post-capture linked route derivation', () => {
+	it( 'keeps post-capture aliases through HTTP fallback and hands them to export once', async () => {
+		const parent = join( process.cwd(), '.tmp-test' );
+		mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'late-alias-' ) );
+		const html = '<main><a href="/?view=list">List</a><a href="/later">Later</a><a href="/later?view=list">Later list</a><a href="/other">Other</a><a href="/other?view=list">Other list</a><a href="/gone">Gone</a><a href="/gone?view=list">Working list</a></main>';
+		const requests: string[] = [];
+		const server = createServer( ( req, res ) => {
+			requests.push( req.url! );
+			res.setHeader( 'content-type', 'text/html' );
+			const { pathname, search } = new URL( req.url!, 'http://localhost' );
+			if ( req.url === '/gone' ) res.statusCode = 404;
+			const canonical = search ? `<link rel="canonical" href="${ pathname }">` : '';
+			res.end( canonical + ( pathname === '/other' || pathname === '/later' ? '<aside>Other</aside>' : html ) );
+		} );
+		await new Promise< void >( done => server.listen( 0, '127.0.0.1', done ) );
+		const origin = `http://127.0.0.1:${ ( server.address() as import('node:net').AddressInfo ).port }`;
+		const sourceUrl = origin + '/';
+		const urls = [ sourceUrl, origin + '/second' ];
+		const governors = new SourceRequestGovernors();
+		try {
+			await fetching.runWithTrustedOrigins( [ origin ], async () => {
+				const config = await captureRunConfig( { url: sourceUrl, outputDir, routeLimit: 'templates' } );
+				const source = {
+					sourceUrl, entryHtml: '<nav><a href="/second">Second</a></nav>', scopeDiagnostics: [],
+					detection: { platform: 'unknown', confidence: 'low' as const, signals: [] },
+					adapter: { ...defaultAdapter, acquisition: { id: 'fixture', variants: [ { id: 'desktop' } ], prepare: ( html: string ) => ( { html } ) } },
+				};
+				const plan = await selectRoutes( config.routes, source, {
+					inventoryUrls: urls, prunedInventoryUrls: urls, aliases: [], spellings: new RouteSpellings(), contentEntries: [], diagnostics: [],
+				}, governors );
+				const later = origin + '/later';
+				const gone = origin + '/gone';
+				const working = gone + '?view=list';
+				for ( const url of [ sourceUrl + '?view=list', later, gone, working ] ) {
+					plan.discoveryDiagnostics.push( { code: 'route_omitted_by_template_sampling', url, reason: 'sampled out' } );
+				}
+				mkdirSync( join( outputDir, 'screenshots' ) );
+				writeFileSync( join( outputDir, 'screenshots/page.html' ), html );
+				const entries = Object.fromEntries( urls.map( ( url, i ) => [ url, { slug: `page-${ i }`, html: 'screenshots/page.html', capturedAt: new Date().toISOString() } ] ) );
+				writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+				const result = await deriveTemplateRoutes( config.derivation, source, plan, {
+					screenshotResult: { urls }, derivationContract: {},
+				}, governors, Date.now() );
+				expect( result.budgetHttp.acquired ).toEqual( [ later, working ] );
+				expect( requests.filter( path => path === '/?view=list' ) ).toHaveLength( 1 );
+				expect( plan.aliases ).toEqual( [ sourceUrl, later ].map( canonicalUrl => ( { url: canonicalUrl + '?view=list', canonicalUrl } ) ) );
+				expect( plan.discoveryDiagnostics.filter( row => row.code === 'route_alias_canonical' ).map( row => row.url ) ).toEqual( plan.aliases.map( alias => alias.url ) );
+				expect( result.derived?.diagnostics.filter( row => row.code === 'route_omitted_by_budget' ).map( row => row.url ) ).toEqual( [ origin + '/other', origin + '/other?view=list', gone ] );
+			} );
+		} finally {
+			server.closeAllConnections();
+			await new Promise< void >( done => server.close( () => done() ) );
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	} );
+
 	// A paginated listing past the browser frontier: each page links only to the
 	// next, so every derived page discovers one more uncaptured route. A route the
 	// browser already settled (a failure, a redirect) is never a budget omission.
@@ -424,6 +529,56 @@ describe( 'post-capture linked route derivation', () => {
 			} );
 			expect( result.summary.derivedUrls ).toEqual( Array.from( { length: derived }, ( _, i ) => pageUrl( i + 3 ) ) );
 			expect( result.diagnostics.filter( row => row.code === 'route_omitted_by_budget' ).map( row => row.url ) ).toEqual( omitted.map( pageUrl ) );
+		} finally {
+			fetch.mockRestore();
+			rmSync( outputDir, { recursive: true, force: true } );
+		}
+	} );
+
+	// A derived page is the first to link two archives: one shares the template
+	// of the only archive the browser captured, the other matches no group.
+	it( 'counts a late route matching a captured singleton as a sampled group member', async () => {
+		const parent = join( process.cwd(), '.tmp-test' );
+		mkdirSync( parent, { recursive: true } );
+		const outputDir = mkdtempSync( join( parent, 'late-singleton-' ) );
+		mkdirSync( join( outputDir, 'screenshots' ) );
+		const at = ( path: string ) => `https://example-bakery.test${ path }`;
+		const posts = [ '/post/1/', '/post/2/', '/post/3/' ].map( at );
+		const [ held, late, unmatched ] = [ '/topic/bread/', '/topic/cake/', '/gallery/' ].map( at );
+		const document = ( url: string ) => {
+			const { pathname } = new URL( url );
+			const body = pathname.startsWith( '/post/' )
+				? `<article id="post"><h1>${ pathname }</h1><p>Post text.</p><a href="${ url === posts[ 2 ] ? late : held }">Topic</a><a href="${ url === posts[ 2 ] ? unmatched : held }">More</a></article>`
+				: pathname.startsWith( '/topic/' ) ? `<section class="topic"><h2>${ pathname }</h2><ul><li>Entry</li></ul></section>`
+				: '<div class="gallery"><figure><img src="/a.png" alt=""></figure></div>';
+			return `<html><head><title>Fixture</title></head><body>${ body }</body></html>`;
+		};
+		const captured = [ posts[ 0 ]!, posts[ 1 ]!, held! ];
+		const entries = Object.fromEntries( captured.map( ( url, i ) => {
+			writeFileSync( join( outputDir, `screenshots/${ i }.html` ), document( url ) );
+			return [ url, { slug: `page-${ i }`, html: `screenshots/${ i }.html`, capturedAt: new Date().toISOString() } ];
+		} ) );
+		writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
+		const fetch = vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async url => ( { body: Buffer.from( document( String( url ) ) ), status: 200, finalUrl: String( url ), headers: new Headers( { 'content-type': 'text/html' } ) } ) );
+		const report: Parameters< typeof deriveTemplateClusterMembers >[ 0 ][ 'report' ] = {
+			schema: TEMPLATE_GROUPS_SCHEMA, sourceUrl: posts[ 0 ]!, fingerprint: { version: 1, maxSkeletonDepth: 8 },
+			limits: { ...TEMPLATE_GROUPING_LIMITS }, throttle: { events: 0 }, unfingerprinted: [],
+			coverage: { routes: 4, fingerprinted: 4, unfingerprinted: 0, groups: 2, singletons: 1 },
+			groups: [
+				{ id: 't1', ...templateFingerprint( document( posts[ 0 ]! ), posts[ 0 ]! ), representative: posts[ 0 ]!, size: 3, members: [ ...posts ] },
+				{ id: 't2', ...templateFingerprint( document( held! ), held! ), representative: held!, size: 1, members: [ held! ] },
+			],
+		};
+		try {
+			const result = await deriveTemplateClusterMembers( {
+				sourceUrl: posts[ 0 ]!, outputDir, frontierUrls: [], governors: new SourceRequestGovernors(), report,
+				browserSample: new Set( captured.map( url => normalizedUrl( url ) ) ),
+			} );
+			expect( result.summary.derivedUrls ).toEqual( [ posts[ 2 ] ] );
+			expect( report.groups[ 1 ]!.members ).toEqual( [ held, late ] );
+			const omitted = ( code: string ) => result.diagnostics.filter( row => row.code === code ).map( row => row.url );
+			expect( omitted( 'route_omitted_by_template_sampling' ) ).toEqual( [ late ] );
+			expect( omitted( 'route_omitted_by_budget' ) ).toEqual( [ unmatched ] );
 		} finally {
 			fetch.mockRestore();
 			rmSync( outputDir, { recursive: true, force: true } );

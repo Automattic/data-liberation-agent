@@ -1,4 +1,4 @@
-import type { Page, BrowserContext } from 'playwright';
+import type { Frame, Page, BrowserContext } from 'playwright';
 
 type EscapeFallback = 'punctuation' | 'raw' | 'native-only';
 type TagSpelling = 'lowercase' | 'tagName' | 'localName';
@@ -164,7 +164,19 @@ function createPageHelpers() {
     return rect.width <= 1 || rect.height <= 1 || !visible(element, { geometry: 'none', display: false });
   }
 
-  return { cssEscape, nthOfType, selectorStep, selectorPath, visible, hiddenBodyFrame };
+  // A repeated id is meaningful only where the trigger has one unambiguous
+  // local target. Do not guess between peers at the same ancestor level.
+  function controlledPanel(trigger: Element, id: string): Element | null {
+    if (!id) return null;
+    const selector = '#' + cssEscape(id);
+    for (let root = trigger.parentElement; root; root = root.parentElement) {
+      const matches = root.querySelectorAll(selector);
+      if (matches.length) return matches.length === 1 && !matches[0]!.contains(trigger) && !trigger.contains(matches[0]!) ? matches[0]! : null;
+    }
+    return null;
+  }
+
+  return { cssEscape, nthOfType, selectorStep, selectorPath, visible, hiddenBodyFrame, controlledPanel };
 }
 
 /**
@@ -187,7 +199,7 @@ export const PAGE_HELPERS_SCRIPT = `(() => {
 })()`;
 
 const registrations = new WeakMap<BrowserContext, Promise<void>>();
-const ready = new WeakMap<Page, Promise<void>>();
+const ready = new WeakMap<Page | Frame, Promise<void>>();
 
 /** Register once per context for future documents, including frames. */
 export function installPageHelpers(context: BrowserContext): Promise<void> {
@@ -203,9 +215,9 @@ export function installPageHelpers(context: BrowserContext): Promise<void> {
   return registration;
 }
 
-/** Also bootstrap the current document for consumers given an already-loaded Page. */
-export async function ensurePageHelpers(page: Page): Promise<void> {
-  await installPageHelpers(page.context());
+/** Also bootstrap the current document for consumers given an already-loaded page or frame. */
+export async function ensurePageHelpers(page: Page | Frame): Promise<void> {
+  await installPageHelpers(('context' in page ? page : page.page()).context());
   let current = ready.get(page);
   if (!current) {
     current = page.evaluate(PAGE_HELPERS_SCRIPT).then(() => {}).catch(error => {

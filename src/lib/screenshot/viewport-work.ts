@@ -5,8 +5,10 @@
  * The caller arms the tracker immediately before it changes the viewport
  * (resizes or scrolls) and releases it once the rendering update that
  * dispatched the resulting events, with the media-query, ResizeObserver and
- * animation-frame callbacks it runs, has finished. Every timeout scheduled in
- * between is pending viewport work: a debounced resize handler is a timeout
+ * animation-frame callbacks it runs, has finished. A starved renderer can
+ * deliver that update late: `release` stops waiting for it, but the update
+ * itself stays pending, and what it schedules is still attributed. Every
+ * timeout scheduled in between is pending viewport work: a debounced resize handler is a timeout
  * set from a resize listener. A pending timeout's own callback may schedule
  * further timeouts (a debounce rescheduling its trailing call), which stay
  * pending for a bounded number of generations so a poller caught in the
@@ -25,9 +27,9 @@ export const VIEWPORT_WORK_KEY = 'data-liberation.viewport-work';
 export interface ViewportWork {
 	/** Timeouts scheduled from now until `release` are viewport work. */
 	arm(): void;
-	/** Stop attributing timeouts once the next rendering update has finished. */
+	/** Stop attributing timeouts once the next rendering update has finished; waits a bounded time for it. */
 	release(): Promise< void >;
-	/** Viewport-work timeouts that have neither run nor been cleared. */
+	/** Viewport-work timeouts that have neither run nor been cleared, and a released rendering update still to come. */
 	pending(): number;
 	/** Sleep without being counted as viewport work. */
 	sleep( ms: number ): Promise< void >;
@@ -58,6 +60,10 @@ export function observeViewportWork(): void {
 	const intervals = new Map<number, number>();
 	// 0 outside viewport work; otherwise the generation of what is running.
 	let generation = 0;
+	// Identifies the latest arm, so an update that arrives after the next arm
+	// neither ends that arm's attribution nor stands for its own update.
+	let armed = 0;
+	let undelivered = false;
 	// Short timeouts scheduled outside viewport work: the document's own work.
 	// Only a settle waits for them, and only for those pending when it began
 	// and their descendants, so a poller started later cannot hold it.
@@ -120,19 +126,29 @@ export function observeViewportWork(): void {
 	};
 	const sleep = ( ms: number ) => new Promise< void >( resolve => { nativeSet.call( window, resolve, ms ); } );
 	const work: ViewportWork = {
-		arm() { if ( generation === 0 ) generation = 1; },
+		arm() {
+			armed++;
+			undelivered = false;
+			if ( generation === 0 ) generation = 1;
+		},
 		async release() {
 			// Resize and scroll events are dispatched before animation-frame
 			// callbacks, and ResizeObserver callbacks after them in the same update.
-			// The bound covers a page that renders no frames.
+			// The bound covers a page that renders no frames; until one comes, the
+			// viewport change may not have reached the page and stays pending.
 			const frame = () => new Promise< void >( resolve => requestAnimationFrame( () => resolve() ) );
-			await Promise.race( [ frame().then( frame ), sleep( 200 ) ] );
-			await sleep( 0 );
-			generation = 0;
+			const releasing = armed;
+			undelivered = true;
+			const delivered = frame().then( frame ).then( () => sleep( 0 ) ).then( () => {
+				if ( releasing !== armed ) return;
+				undelivered = false;
+				generation = 0;
+			} );
+			await Promise.race( [ delivered, sleep( 200 ) ] );
 		},
 		pending: () => {
 			for ( const [ id, deadline ] of intervals ) if ( performance.now() >= deadline ) intervals.delete( id );
-			return pending.size + intervals.size;
+			return pending.size + intervals.size + ( undelivered ? 1 : 0 );
 		},
 		sleep,
 		async settleDocumentWork( maxMs ) {

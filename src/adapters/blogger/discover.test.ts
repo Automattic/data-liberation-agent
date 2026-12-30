@@ -330,4 +330,28 @@ describe('Blogger discovery', () => {
 		expect(inventory.counts.homepage).toBe(1);
 		expect(inventory.diagnostics?.some((diagnostic) => diagnostic.code === 'sitemap_absent')).toBe(true);
 	});
+
+	it.each([
+		['a sitemap and no feed', true, []],
+		['no sitemap and a truncated feed', false, [1, 2, 3, 4, 5]],
+		['no sitemap and no feed', false, []],
+	])('finds posts only the Older Posts pager links, given %s', async (_case, sitemap, feedPosts) => {
+		const older = (id: number) => `<a class="blog-pager-older-link" href="${origin}/search?updated-max=2026-01-0${id}T00:00:00Z&max-results=1">Older Posts</a>`;
+		vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+			const url = new URL(String(input));
+			if (url.pathname === '/sitemap.xml' && sitemap) return response(`<urlset>${[1, 2, 3, 4, 5].map(id => `<url><loc>${origin}/2026/01/post-${id}.html</loc></url>`).join('')}</urlset>`, 200, 'application/xml');
+			if (url.pathname === '/feeds/posts/default' && feedPosts.length && !url.searchParams.get('start-index')?.startsWith('6')) return response(atomFeed({ total: 8, start: 1, posts: feedPosts }), 200, 'application/atom+xml');
+			if (url.pathname === '/') return response(`<link rel="alternate" type="application/atom+xml" href="/feeds/posts/default">${older(3)}`);
+			const page = url.pathname === '/search' && url.searchParams.get('updated-max')?.slice(9, 10);
+			if (page === '3') return response(`<a href="/2025/12/old-1.html">One</a>${older(2)}`);
+			if (page === '2') return response(`<a href="/2025/12/old-2.html#comments">Two</a>${older(1)}`);
+			// The source may answer a listing with an anti-bot page on another origin.
+			if (page === '1') return new Response('', { status: 302, headers: { location: 'https://antibot.example.test/' } });
+			return response('', 404);
+		}));
+
+		const inventory = await discover(`${origin}/`, {});
+		expect(inventory.urls.map(entry => entry.url)).toEqual(expect.arrayContaining([`${origin}/2025/12/old-1.html`, `${origin}/2025/12/old-2.html`]));
+		expect(inventory.diagnostics).toContainEqual(expect.objectContaining({ code: 'fallback_fetch_omitted', url: expect.stringContaining('/search?updated-max=2026-01-01') }));
+	});
 });

@@ -3,6 +3,7 @@ import { gunzipSync } from 'node:zlib';
 import { sourceFetch } from '../media-fetch/capture-requests.js';
 import { createSourcePage, launchChromium, sourceContextOptions } from '../browser-kit/browser-kit.js';
 import { assertPublicHttpUrl, safeFetch } from '../media-fetch/safe-fetch.js';
+import { cancelsNavigation } from '../url/cancelled-navigation.js';
 
 function decodeXml(value: string): string {
   return value.replace(/&(?:amp|lt|gt|quot|apos);|&#(?:x[\da-f]+|\d+);/gi, (entity) => {
@@ -672,7 +673,7 @@ export function extractSameOriginLinks(html: string, baseUrl: string, baseOrigin
   const seen = new Set<string>();
   $('a[href]').each((_, el) => {
     const href = $(el).attr('href')?.trim();
-    if (!href || href.startsWith('#')) return;
+    if (!href || href.startsWith('#') || cancelsNavigation($(el).attr('onclick'))) return;
     const resolved = resolvePageLink(href, baseUrl, baseOrigin);
     if (resolved && !seen.has(resolved)) {
       seen.add(resolved);
@@ -712,11 +713,12 @@ async function crawlRenderedNavLinks(baseUrl: string, baseOrigin: string, signal
     await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
     if (new URL(page.url()).origin !== baseOrigin) throw new Error('rendered navigation leaves the entry origin');
 
-    const hrefs = await page.locator('a[href]').evaluateAll((links) =>
-      links.map((link) => (link as HTMLAnchorElement).href),
+    const links = await page.locator('a[href]').evaluateAll((elements) =>
+      elements.map((link) => ({ href: (link as HTMLAnchorElement).href, onclick: link.getAttribute('onclick') })),
     );
     const seen = new Set<string>();
-    const urls = hrefs.flatMap((href) => {
+    const urls = links.flatMap(({ href, onclick }) => {
+      if (cancelsNavigation(onclick)) return [];
       const resolved = resolvePageLink(href, baseUrl, baseOrigin);
       if (!resolved || seen.has(resolved)) return [];
       seen.add(resolved);

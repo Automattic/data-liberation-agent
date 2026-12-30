@@ -5,6 +5,14 @@ import { withEvaluateTimeout } from './screenshot/page-helpers.js';
 
 export const VIEWPORT_ENTRANCE_ATTRIBUTE = 'data-blocks-engine-capture-viewport-entrance';
 
+/** Whether a saved document holds an entrance its capture never saw play. */
+export function hasUnobservedViewportEntrance( html: string ): boolean {
+	return cheerio.load( html )( `[${ VIEWPORT_ENTRANCE_ATTRIBUTE }-loss="CSS viewport lifecycle was not observed"]` ).length > 0;
+}
+
+/** Which CSS entrances one source load had started before any scroll, on its own canvas. */
+export interface EntranceStartupSnapshot { width: number; height: number; states: Array<{ id: string; started: boolean }> }
+
 interface EntranceState {
 	attributes: Record<string, { before: string | null; after: string | null }>;
 	rootMargin: string;
@@ -35,24 +43,67 @@ export interface ScriptMotion {
 	resizes: number;
 }
 
-/** Install before hydration. Observe the source's own viewport trigger rather than guessing selectors. */
+/** One named finite CSS effect's phase for the controlled scroll probe. */
+export interface AnimationFact { key: number; name: string; time: string; state: string; clock: boolean }
+
+export interface CssAnimationSnapshot {
+	live: AnimationFact[];
+	names: Map<Element, Map<string, string>>;
+}
+
+/** Install before hydration. Observe native CSS playback and the source's own viewport triggers. */
 export function observeViewportEntrances(): void {
 	const named = globalThis as typeof globalThis & { __name?: ( fn: unknown ) => unknown };
 	named.__name ??= fn => fn;
 	const scope = window as typeof window & { __dlaEntrances?: {
 		stamp(): void;
+		withoutCutShortMarks(): () => void;
 		restoredScrollClasses( element: Element ): string | null | undefined;
+		strayed: Element[];
 		visitPendingCss( budgetMs: number, recordReplayLoss: boolean ): Promise<boolean>;
 		awaitsCssEntry( element: Element ): boolean;
 		classTokens( element: Element ): Set<string>;
 		transitions: string[];
+		cssAnimationSnapshot(beforeProbe?: CssAnimationSnapshot): CssAnimationSnapshot;
 		startup: Array<{ id: string; started: boolean }>;
 		losses: Array<{ id: string; reason: string }>;
 		startupContexts?: Record<string, EntranceState['startupContexts']>;
 		motion: ScriptMotion;
+		unwatched: string[];
 	} };
 	if ( scope.__dlaEntrances || ! window.IntersectionObserver ) return;
 	const native = window.IntersectionObserver;
+	// The same element can replay an entrance on scroll with a new Animation
+	// object. Count its name once per element and pseudo-element, not per play.
+	const played = new Map<Element, Map<string, string>>();
+	const identities = new WeakMap<Animation, number>();
+	let nextIdentity = 0;
+	const animationKey = ( pseudo: string, name: string ) => JSON.stringify( [ pseudo, name ] );
+	const finiteCss = ( animation: Animation ): animation is CSSAnimation => animation instanceof CSSAnimation &&
+		!! animation.animationName && animation.animationName !== 'none' && animation.effect instanceof KeyframeEffect &&
+		Number.isFinite( animation.effect.getComputedTiming().iterations );
+	const recordPlayback = ( event: AnimationEvent ) => {
+		const element = event.target;
+		if ( ! event.isTrusted || ! ( element instanceof Element ) || ! event.animationName || event.animationName === 'none' ) return;
+		if ( event.type === 'animationstart' && ! element.getAnimations().some( animation => finiteCss( animation ) &&
+			animation.animationName === event.animationName && ( ( animation.effect as KeyframeEffect ).pseudoElement ?? '' ) === event.pseudoElement &&
+			// Chromium also dispatches animationstart for a held first frame.
+			! ( animation.playState === 'paused' && animation.currentTime === 0 ) ) ) return;
+		// A no-fill effect can be absent by the time either event is delivered.
+		// An end with positive elapsed time proves finite playback; for a zero
+		// elapsed time, exclude infinite zero-duration effects via computed CSS.
+		if ( event.type === 'animationend' && event.elapsedTime === 0 ) {
+			const style = getComputedStyle( element, event.pseudoElement || null );
+			const iterations = style.animationIterationCount.split( ', ' );
+			if ( ! style.animationName.split( ', ' ).some( ( name, index ) =>
+				( name === event.animationName || name === JSON.stringify( event.animationName ) ) && iterations[ index % iterations.length ] !== 'infinite' ) ) return;
+		}
+		const names = played.get( element ) ?? new Map<string, string>();
+		names.set( animationKey( event.pseudoElement, event.animationName ), event.animationName );
+		played.set( element, names );
+	};
+	document.addEventListener( 'animationstart', recordPlayback, true );
+	document.addEventListener( 'animationend', recordPlayback, true );
 	const targets = new Map<Element, {
 		before: Record<string, string>;
 		state: EntranceState;
@@ -69,8 +120,14 @@ export function observeViewportEntrances(): void {
 		confirmed: boolean;
 		supported: boolean;
 		scrollDriven?: boolean;
+		/** A scroll-driven target seen fixed to the viewport. */
+		fixed?: boolean;
 		/** A scroll-promoted target that returned to its before pose with no scroll: autonomous motion (a carousel slide), not an entrance. */
 		timeDriven?: boolean;
+		/** The last visit could not bring it on screen: it lies beyond a side the page cannot scroll to. */
+		beyondSide?: boolean;
+		/** The entrance was running when its element was taken off the page with whatever holds it. */
+		cutShort?: boolean;
 	}>();
 	// Attribute delivery precedes transitionrun. Keep candidates separate from
 	// entrance state: an exit or unrelated mutation must never acquire an after pose.
@@ -83,7 +140,14 @@ export function observeViewportEntrances(): void {
 	// load pose. Keep the original parent and class until the source moves it back.
 	const scrollMoves = new WeakMap<Element, { parent: Node; classes: string | null; revealed: boolean }>();
 	const restoredMoves = new Map<Element, { classes: string | null }>();
+	// Every node a script moved to another parent since the first scroll, with its first
+	// parent. Unlike `scrollMoves` it has no time window: a throttled handler moves it late.
+	const homes = new Map<Element, Node>();
 	const transitions = new Map<Element, Map<string, string>>();
+	// Entrances the source cancelled before they started. Runtimes that play an
+	// entrance once per session do this on a later page load: the element stays
+	// in its resting pose and no entrance ever comes.
+	const withdrawn = new Set<Element>();
 	// Scroll-scrubbed inline styles (#1158): a style written in the frame after a
 	// scroll, which later returns to a value it held before, is a function of scroll
 	// position. Its settled pose is the last one written while its centre was in view.
@@ -129,10 +193,18 @@ export function observeViewportEntrances(): void {
 	};
 	new MutationObserver( mutations => {
 		const batch = ++batches;
+		const read = new Set<Element>();
 		for ( const mutation of mutations ) {
 			const element = mutation.target;
 			if ( ! ( element instanceof HTMLElement ) ) continue;
 			if ( movesInline( mutation.oldValue ?? '', element.getAttribute( 'style' ) ?? '' ) ) noteMotion();
+			// One tick that writes opacity and then transform delivers two records,
+			// and both read the final style. The batch is one pose change, from the
+			// first record's old value: reading the second record too would find that
+			// style already seen and take an entrance's every frame for a return to
+			// an earlier pose.
+			if ( read.has( element ) ) continue;
+			read.add( element );
 			let record = scrubbed.get( element );
 			if ( ! record ) {
 				if ( performance.now() - scrolledAt > 100 ) continue;
@@ -168,6 +240,18 @@ export function observeViewportEntrances(): void {
 			/^(class|style|data-.+)$/.test( attribute.name ) && ! attribute.name.startsWith( 'data-blocks-engine-capture-' ) && attribute.name !== 'data-blocks-engine-node-id'
 		).map( attribute => [ attribute.name, attribute.value ] )
 	);
+	// A virtualized gallery fades a slide in where it reuses the element. Both of
+	// its resting styles show it, so the switch moves it and reveals nothing.
+	const onlyMoves = ( { attributes: { style, ...switched } }: EntranceState ) => {
+		if ( ! style || Object.keys( switched ).length ) return false;
+		const [ before, after ] = [ style.before, style.after ].map( value => {
+			const { style: inline } = document.createElement( 'div' );
+			inline.cssText = value ?? '';
+			return inline;
+		} );
+		return [ ...before, ...after ].every( name => /^(?:top|right|bottom|left|width|height)$/.test( name ) ||
+			before.getPropertyValue( name ) === after.getPropertyValue( name ) );
+	};
 	window.IntersectionObserver = class extends native {
 		constructor( callback: IntersectionObserverCallback, options?: IntersectionObserverInit ) {
 			super( ( entries, observer ) => {
@@ -196,9 +280,11 @@ export function observeViewportEntrances(): void {
 			if ( existing && ( existing.state.rootMargin !== this.rootMargin || JSON.stringify( existing.state.threshold ) !== JSON.stringify( this.thresholds ) || existing.supported !== ( this.root === null ) ) ) {
 				existing.loss = 'Multiple viewport observers have ambiguous lifecycle ownership';
 			}
-			// An initially transparent target with finite authored transitions is an
-			// entrance candidate; only an actual viewport-triggered transition confirms it.
-			if ( ! targets.has( element ) && ( cssPending || Number( style.opacity ) === 0 && style.transitionDuration.split( ',' ).some( value => parseFloat( value ) > 0 ) ) ) {
+			if ( cssPending ) withdrawn.delete( element );
+			// An initially transparent target is an entrance candidate; only an actual
+			// viewport-triggered transition confirms it. The transition may be declared
+			// on the shown state alone, so the hidden pose need not carry one.
+			if ( ! targets.has( element ) && ( cssPending || Number( style.opacity ) === 0 ) ) {
 				targets.set( element, { before: attributes( element ), entered: false, ratio: 0, qualified: false, cssStarted: false, cssComplete: false, cssCandidate: cssPending, effects: new Set(), finished: new Set(), startup: false, confirmed: false, supported: this.root === null,
 					state: { attributes: {}, rootMargin: this.rootMargin, threshold: [ ...this.thresholds ], repeat: false } } );
 			}
@@ -232,12 +318,29 @@ export function observeViewportEntrances(): void {
 						( target.state.cssAnimations ??= [] ).push( { name: this.animationName, timing: effect!.getTiming(), frames } );
 						void this.finished.then( () => {
 							target.finished.add( this ); queueMicrotask( () => captureState( element! ) );
-						}, () => { target.loss = 'Source CSS animation was cancelled before completion'; } );
+						}, () => {
+							// Hiding an element, or anything around it, cancels its CSS animations.
+							if ( ! target.loss && ! element!.getClientRects().length ) target.cutShort = true;
+							target.loss = 'Source CSS animation was cancelled before completion';
+						} );
 					}
 				}
 			}
 		} catch { /* Observing never changes the source operation. */ }
 		return play.call( this );
+	};
+	const cancel = Animation.prototype.cancel;
+	Animation.prototype.cancel = function(): void {
+		const effect = this.effect;
+		const element = effect instanceof KeyframeEffect && ! effect.pseudoElement ? effect.target : null;
+		const target = element ? targets.get( element ) : undefined;
+		const pending = this instanceof CSSAnimation && target?.cssCandidate && ! target.cssStarted && ! target.loss &&
+			this.playState === 'paused' && this.currentTime === 0;
+		cancel.call( this );
+		if ( pending && ! element!.getAnimations().some( animation => animation instanceof CSSAnimation ) ) {
+			targets.delete( element! );
+			withdrawn.add( element! );
+		}
 	};
 	const captureState = ( element: Element ) => {
 		const target = targets.get( element );
@@ -281,6 +384,7 @@ export function observeViewportEntrances(): void {
 					const now = attributes( element );
 					if ( Object.keys( target.state.attributes ).every( key => ( now[ key ] ?? null ) === target.state.attributes[ key ].before ) ) target.timeDriven = true;
 				}
+				if ( target.scrollDriven && ! target.fixed ) target.fixed = getComputedStyle( element ).position === 'fixed';
 				captureState( element );
 				continue;
 			}
@@ -291,7 +395,7 @@ export function observeViewportEntrances(): void {
 		// once in a callback. No layout reads for unrelated scroll-time mutations.
 		for ( const mutation of [ ...mutations ].reverse() ) {
 			const pose = before.get( mutation.target as Element );
-			if ( ! pose || ! mutation.attributeName ) continue;
+			if ( ! pose || ! mutation.attributeName || ! /^(class|style|data-.+)$/.test( mutation.attributeName ) || mutation.attributeName.startsWith( 'data-blocks-engine-capture-' ) ) continue;
 			if ( mutation.oldValue === null ) delete pose[ mutation.attributeName ];
 			else pose[ mutation.attributeName ] = mutation.oldValue;
 		}
@@ -303,6 +407,8 @@ export function observeViewportEntrances(): void {
 				if ( ! ( node instanceof Element ) || ! node.isConnected || moved.has( node ) ) continue;
 				moved.add( node );
 				if ( node.parentNode === mutation.target ) continue;
+				if ( homes.get( node ) === node.parentNode ) homes.delete( node );
+				else if ( ! homes.has( node ) && scrolledAt > -Infinity ) homes.set( node, mutation.target );
 				const move = scrollMoves.get( node );
 				if ( move && node.parentNode === move.parent ) {
 					scrollMoves.delete( node );
@@ -361,7 +467,7 @@ export function observeViewportEntrances(): void {
 			const box = element.getBoundingClientRect();
 			if ( ! ( box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < innerHeight && box.right > 0 && box.left < innerWidth ) ) { scrollCandidates.delete( element ); return; }
 			target = { before: candidate.before, entered: true, ratio: 0, qualified: true, cssStarted: false, cssComplete: false, cssCandidate: false,
-				effects: new Set(), finished: new Set(), startup: false, confirmed: false, supported: true, scrollDriven: true,
+				effects: new Set(), finished: new Set(), startup: false, confirmed: false, supported: true, scrollDriven: true, fixed: getComputedStyle( element ).position === 'fixed',
 				state: { attributes: {}, rootMargin: '0px', threshold: [ 0 ], repeat: false } };
 			targets.set( element, target );
 			scrollCandidates.delete( element );
@@ -370,6 +476,9 @@ export function observeViewportEntrances(): void {
 		if ( ! target.entered || target.cssStarted ) return;
 		captureState( element );
 		if ( Object.keys( target.state.attributes ).length === 0 ) return;
+		// The event proves the entrance ran. A frame later than the transition's end
+		// delivers it once the finished effect has left getAnimations().
+		if ( event.isTrusted ) target.confirmed = true;
 		for ( const effect of element.getAnimations() ) {
 			if ( ! ( effect instanceof CSSTransition ) || effect.transitionProperty !== event.propertyName ) continue;
 			const timing = effect.effect?.getTiming();
@@ -386,6 +495,17 @@ export function observeViewportEntrances(): void {
 			transitions.set( element, observed );
 		}
 	} );
+	// An element fixed to the viewport is on screen at every offset, so one that
+	// a scroll showed (a back-to-top button) follows the scroll position. Nothing
+	// entered the viewport, and a replayed entrance would show it at the top.
+	// Its script may dock it (`absolute`) above the footer or at the top. A section
+	// pinned only while it scrolls is back in the flow at rest, and does enter.
+	const followsScroll = ( element: Element ) => {
+		const target = targets.get( element );
+		if ( ! target?.scrollDriven ) return false;
+		const { position } = getComputedStyle( element );
+		return position === 'fixed' || position === 'absolute' && Boolean( target.fixed );
+	};
 	scope.__dlaEntrances = {
 		// A fixed-step lazy-load sweep can pass a target without ever satisfying
 		// its observer's threshold. Visit the remaining native CSS candidates
@@ -401,7 +521,14 @@ export function observeViewportEntrances(): void {
 			try {
 				for ( const [ element, target ] of pending ) {
 					if ( performance.now() >= deadline ) break;
-					if ( target.cssStarted || ! element.isConnected ) continue;
+					// The source may cancel one entrance while another is visited, which
+					// settles it. Waiting for a play that cannot come would spend the
+					// budget of the entrances still pending.
+					// So would a replay that lost its lifecycle: it already settled on
+					// the after pose, leaving no animation to play.
+					const settledLoss = () => element.hasAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) && ! element.getAnimations().length;
+					const awaiting = () => targets.get( element ) === target && ! target.cssStarted && element.isConnected && ! settledLoss();
+					if ( ! awaiting() ) continue;
 					for ( let parent = element.parentElement; parent; parent = parent.parentElement ) {
 						if ( parent !== document.scrollingElement && ! scrollers.has( parent ) &&
 							( parent.scrollHeight > parent.clientHeight || parent.scrollWidth > parent.clientWidth ) ) {
@@ -409,8 +536,18 @@ export function observeViewportEntrances(): void {
 						}
 					}
 					element.scrollIntoView( { block: 'center', inline: 'center', behavior: 'instant' } );
+					// No visitor at this width can reach it, so its observer never fires.
+					const box = element.getBoundingClientRect();
+					target.beyondSide = box.width > 0 && ( box.right <= 0 || box.left >= innerWidth );
+					if ( target.beyondSide ) continue;
+					// The entrance starts from observer and animation events, which a page
+					// delivers with its frames. A copy rendering slowly can spend 500ms on
+					// one frame, so a replay is also owed enough frames to deliver them.
 					const visitDeadline = Math.min( deadline, performance.now() + 500 );
-					while ( ! target.cssStarted && element.isConnected && performance.now() < visitDeadline ) {
+					let frames = 0;
+					const countFrame = () => { frames++; if ( awaiting() ) requestAnimationFrame( countFrame ); };
+					requestAnimationFrame( countFrame );
+					while ( awaiting() && ( performance.now() < visitDeadline || recordReplayLoss && frames < 10 && performance.now() < deadline ) ) {
 						await new Promise( resolve => setTimeout( resolve, 16 ) );
 					}
 				}
@@ -426,12 +563,25 @@ export function observeViewportEntrances(): void {
 			}
 			return true;
 		},
+		// Entrances held paused at their first frame while no observer was ever
+		// attached to one: the script that plays them has not run on this load.
+		get unwatched() {
+			if ( withdrawn.size || Array.from( targets.values() ).some( target => target.cssCandidate || target.cssStarted ) ) return [];
+			const held = new Set<Element>();
+			for ( const animation of document.getAnimations() ) {
+				const effect = animation.effect;
+				if ( ! ( animation instanceof CSSAnimation && effect instanceof KeyframeEffect ) || effect.pseudoElement || ! effect.target ) continue;
+				if ( animation.timeline !== document.timeline || animation.playState !== 'paused' || animation.currentTime !== 0 || effect.getComputedTiming().iterations === Infinity ) continue;
+				if ( effect.target.isConnected && effect.target.getClientRects().length ) held.add( effect.target );
+			}
+			return Array.from( held, element => element.id ? `#${ element.id }` : element.localName );
+		},
 		awaitsCssEntry( element ) {
 			const target = targets.get( element );
 			return !! target?.cssCandidate && ! target.cssStarted;
 		},
 		get motion() { return { at: motion.at, quietMs: performance.now() - motion.at, scrollTriggered: motion.scrollTriggered, resizes: motion.resizes }; },
-		get transitions() { return Array.from( transitions.values() ).flatMap( observed => Array.from( observed.values() ) ).sort(); },
+		get transitions() { return Array.from( transitions ).flatMap( ( [ element, observed ] ) => followsScroll( element ) ? [] : Array.from( observed.values() ) ).sort(); },
 		get startup() { return Array.from( targets ).filter( ([ element, target ]) => element.isConnected && element.id && target.cssCandidate &&
 			Array.from( document.querySelectorAll( '[id]' ) ).filter( node => node.id === element.id ).length === 1 )
 			.map( ([ element, target ]) => ( { id: element.id, started: target.cssStarted && target.startup } ) ); },
@@ -444,8 +594,62 @@ export function observeViewportEntrances(): void {
 			const after = new Set( ( poses?.after ?? '' ).split( /\s+/ ).filter( Boolean ) );
 			return new Set( [ ...before, ...after ].filter( token => before.has( token ) !== after.has( token ) ) );
 		},
+		/** Nodes a script moved out of their parent after a scroll and left unpainted. */
+		get strayed() {
+			return Array.from( homes ).flatMap( ( [ element, home ] ) => element.isConnected && home.isConnected &&
+				! element.checkVisibility( { opacityProperty: true, visibilityProperty: true } ) ? [ element ] : [] );
+		},
+		cssAnimationSnapshot( beforeProbe ) {
+			const names: CssAnimationSnapshot['names'] = new Map();
+			// Keep what was present before the probe even if scrolling removes it.
+			for ( const [ element, effects ] of beforeProbe?.names ?? [] ) names.set( element, new Map( effects ) );
+			for ( const [ element, effects ] of played ) {
+				// Discard dismantled startup surfaces at the first snapshot, not
+				// entrances that played and disappeared during the probe.
+				if ( ! beforeProbe && ! element.isConnected ) {
+					played.delete( element );
+					continue;
+				}
+				const observed = names.get( element ) ?? new Map<string, string>();
+				for ( const [ key, name ] of effects ) observed.set( key, name );
+				names.set( element, observed );
+			}
+			const live: AnimationFact[] = [];
+			for ( const animation of document.getAnimations() ) {
+				if ( ! finiteCss( animation ) ) continue;
+				const effect = animation.effect as KeyframeEffect;
+				if ( ! effect.target ) continue;
+				const name = animation.animationName;
+				const effects = names.get( effect.target ) ?? new Map<string, string>();
+				effects.set( animationKey( effect.pseudoElement ?? '', name ), name );
+				names.set( effect.target, effects );
+				// Scroll responsiveness still compares actual effect instances:
+				// replacing a same-name effect must not alias a paused sibling.
+				if ( ! identities.has( animation ) ) identities.set( animation, nextIdentity++ );
+				live.push( { key: identities.get( animation )!, name, time: animation.currentTime?.toString() ?? 'null', state: animation.playState, clock: animation.timeline === document.timeline } );
+			}
+			return { live, names };
+		},
 		restoredScrollClasses( element ) {
 			return scrollMoves.has( element ) ? undefined : restoredMoves.get( element )?.classes;
+		},
+		withoutCutShortMarks() {
+			// While what holds it is closed it has not entered: without the marks its entrance
+			// left, it matches the same element where nothing was opened. The live page needs
+			// them back, because the source plays the entrance only once and shows a reopened
+			// menu by those marks.
+			const removed: Array<{ element: Element; name: string; value: string }> = [];
+			for ( const [ element, target ] of targets ) {
+				if ( ! target.cutShort || ! element.isConnected || element.getClientRects().length ) continue;
+				for ( const { name, value } of Array.from( element.attributes ) ) {
+					if ( ! name.startsWith( 'data-' ) || name.startsWith( 'data-blocks-engine-' ) || name in target.before ) continue;
+					removed.push( { element, name, value } );
+					element.removeAttribute( name );
+				}
+			}
+			return () => {
+				for ( const { element, name, value } of removed ) if ( ! element.hasAttribute( name ) ) element.setAttribute( name, value );
+			};
 		},
 		stamp() {
 			for ( const element of restoredMoves.keys() ) {
@@ -457,9 +661,37 @@ export function observeViewportEntrances(): void {
 				if ( ! element.isConnected || ! record.reverted || record.timeDriven || record.settled === undefined || element.getBoundingClientRect().top < innerHeight ) continue;
 				if ( element.getAttribute( 'style' ) !== record.settled ) element.setAttribute( 'style', record.settled );
 			}
+			for ( const element of withdrawn ) {
+				if ( ! element.isConnected || ! ( element instanceof HTMLElement || element instanceof SVGElement ) || getComputedStyle( element ).animationName === 'none' ) continue;
+				if ( element.getAnimations().some( animation => animation instanceof CSSAnimation ) ) {
+					// Authored CSS started over after the cancel: pending again, unwitnessed.
+					element.setAttribute( 'data-blocks-engine-capture-viewport-entrance-loss', 'CSS viewport lifecycle was not observed' );
+					continue;
+				}
+				// Cancelling left the authored rule in place, so a copy would restart
+				// it, paused on its hidden first frame. Keep the pose the source shows.
+				element.style.setProperty( 'animation-name', 'none', 'important' );
+				if ( element.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) === 'CSS viewport lifecycle was not observed' ) element.removeAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' );
+			}
 			for ( const [ element, target ] of targets ) {
-				if ( ! element.isConnected || target.timeDriven ) continue;
+				if ( ! element.isConnected || target.timeDriven || followsScroll( element ) ) continue;
 				captureState( element );
+				if ( target.scrollDriven && onlyMoves( target.state ) ) continue;
+				if ( target.beyondSide && target.cssCandidate && ! target.cssStarted && ! target.loss && ( element instanceof HTMLElement || element instanceof SVGElement ) ) {
+					// There is no entrance to witness. Export it shown rather than paused
+					// on its hidden first frame, in case a wider copy does reach it.
+					element.style.setProperty( 'animation-name', 'none', 'important' );
+					if ( element.getAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' ) === 'CSS viewport lifecycle was not observed' ) element.removeAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' );
+					continue;
+				}
+				if ( target.cutShort ) {
+					// It started when a menu or dialog around it opened, and closing that took it
+					// off the page. Nothing was lost: it is at rest whether that is open or closed.
+					element.removeAttribute( 'data-blocks-engine-capture-viewport-entrance-loss' );
+					continue;
+				}
+				// A transparent target that never showed an entrance has none to lose.
+				if ( ! target.cssCandidate && ! target.cssStarted && ! target.confirmed ) continue;
 				if ( target.loss || target.cssCandidate && ! target.cssComplete ) {
 					element.setAttribute( 'data-blocks-engine-capture-viewport-entrance-loss', target.loss ?? ( target.cssStarted ? 'CSS entrance has no observed terminal attribute switch' : 'CSS viewport lifecycle was not observed' ) );
 					continue;
@@ -476,6 +708,9 @@ export function observeViewportEntrances(): void {
 }
 
 const CSS_ENTRANCE_VISIT_BUDGET_MS = 3_000;
+// A replay reports what it did not see start as a loss, so running out of time
+// must not decide that for a page whose entrances are merely slow to visit.
+const CSS_ENTRANCE_REPLAY_BUDGET_MS = 20_000;
 export const CSS_ENTRANCE_VISIT_TIMEOUT_MS = CSS_ENTRANCE_VISIT_BUDGET_MS + 2_000;
 
 /** Recover candidates that the coarse scroll sweep missed. Returns whether to settle the restored pose. */
@@ -483,7 +718,30 @@ export async function visitPendingCssEntrances( page: Page, recordReplayLoss = f
 	return withEvaluateTimeout( page.evaluate( ( { budget, recordReplayLoss } ) => {
 		const observer = ( window as typeof window & { __dlaEntrances?: { visitPendingCss( ms: number, report: boolean ): Promise<boolean> } } ).__dlaEntrances;
 		return observer?.visitPendingCss( budget, recordReplayLoss ) ?? false;
-	}, { budget: CSS_ENTRANCE_VISIT_BUDGET_MS, recordReplayLoss } ), CSS_ENTRANCE_VISIT_TIMEOUT_MS );
+	}, { budget: recordReplayLoss ? CSS_ENTRANCE_REPLAY_BUDGET_MS : CSS_ENTRANCE_VISIT_BUDGET_MS, recordReplayLoss } ), recordReplayLoss ? CSS_ENTRANCE_REPLAY_BUDGET_MS + 2_000 : CSS_ENTRANCE_VISIT_TIMEOUT_MS );
+}
+
+/** How long a source gets to attach the observer its paused entrances wait for. */
+const ENTRANCE_WATCH_TIMEOUT_MS = 5_000;
+
+/** Whether an observed page has played no CSS entrance; false when the page was not observed. */
+export async function playsNoCssEntrance( page: Page, evaluateTimeoutMs = 5_000 ): Promise<boolean> {
+	return withEvaluateTimeout( page.evaluate( () =>
+		( window as typeof window & { __dlaEntrances?: { startup: unknown[] } } ).__dlaEntrances?.startup.length === 0 ), evaluateTimeoutMs );
+}
+
+/** The paused entrances nothing watches once a bounded wait ends; empty when the source plays its own, or has none. */
+export async function unwatchedCssEntrances( page: Page, evaluateTimeoutMs = 5_000 ): Promise<string[]> {
+	return withEvaluateTimeout( page.evaluate( async timeoutMs => {
+		const read = () => ( window as typeof window & { __dlaEntrances?: { unwatched: string[] } } ).__dlaEntrances?.unwatched ?? [];
+		const deadline = performance.now() + timeoutMs;
+		let unwatched = read();
+		while ( unwatched.length && performance.now() < deadline ) {
+			await new Promise( resolve => setTimeout( resolve, 100 ) );
+			unwatched = read();
+		}
+		return unwatched;
+	}, ENTRANCE_WATCH_TIMEOUT_MS ), ENTRANCE_WATCH_TIMEOUT_MS + evaluateTimeoutMs );
 }
 
 export async function stampViewportEntrances( page: Page, evaluateTimeoutMs = 5_000 ): Promise<void> {
@@ -496,7 +754,7 @@ export async function stampViewportEntrances( page: Page, evaluateTimeoutMs = 5_
  * Stable source IDs are a bounded binding; ambiguous/unidentified targets do not
  * gain startup evidence. Session credentials never enter the portable payload.
  */
-export async function collectViewportEntranceStartup( source: Page, capture: Page, evaluateTimeoutMs = 5_000 ): Promise<void> {
+export async function collectViewportEntranceStartup( source: Page, capture: Page, evaluateTimeoutMs = 5_000 ): Promise<EntranceStartupSnapshot> {
 	const snapshot = await withEvaluateTimeout( source.evaluate( () => ( { width: document.documentElement.clientWidth, height: document.documentElement.clientHeight,
 		states: ( window as typeof window & { __dlaEntrances?: { startup: Array<{ id: string; started: boolean }> } } ).__dlaEntrances?.startup ?? [],
 	} ) ), evaluateTimeoutMs );
@@ -515,6 +773,47 @@ export async function collectViewportEntranceStartup( source: Page, capture: Pag
 			if ( ! previous ) poses.push( { width: snapshot.width, height: snapshot.height, started: state.started } );
 		}
 	}, snapshot ), evaluateTimeoutMs );
+	return snapshot;
+}
+
+/** How many canvases the document's best-observed CSS entrance knows; undefined without one. */
+export function viewportEntranceStartupCanvases( $: cheerio.CheerioAPI ): number | undefined {
+	const counts = $( `[${ VIEWPORT_ENTRANCE_ATTRIBUTE }]` ).toArray().flatMap( element => {
+		const state = parseViewportEntranceState( $( element ).attr( VIEWPORT_ENTRANCE_ATTRIBUTE ) );
+		return state?.cssAnimations ? [ state.startupContexts?.length ?? 0 ] : [];
+	} );
+	return counts.length ? Math.max( ...counts ) : undefined;
+}
+
+/**
+ * Add observed startup poses to a captured document's CSS entrances. A snapshot
+ * replaces the pose the document holds for the same canvas: without snapshots,
+ * capture stamps its own page's pose, which the reference cell supersedes.
+ */
+export function withStartupContexts( html: string, snapshots: readonly EntranceStartupSnapshot[] ): string {
+	if ( ! snapshots.length ) return html;
+	const $ = cheerio.load( html );
+	const ids = new Map<string, number>();
+	$( '[id]' ).each( ( _, element ) => { const id = $( element ).attr( 'id' )!; ids.set( id, ( ids.get( id ) ?? 0 ) + 1 ); } );
+	let changed = false;
+	$( `[${ VIEWPORT_ENTRANCE_ATTRIBUTE }]` ).each( ( _, element ) => {
+		const id = $( element ).attr( 'id' );
+		const state = parseViewportEntranceState( $( element ).attr( VIEWPORT_ENTRANCE_ATTRIBUTE ) );
+		if ( ! id || ids.get( id ) !== 1 || ! state?.cssAnimations ) return;
+		const contexts = [ ...state.startupContexts ?? [] ];
+		for ( const { width, height, states } of snapshots ) {
+			const observed = states.find( candidate => candidate.id === id );
+			if ( ! observed ) continue;
+			const known = contexts.findIndex( pose => pose.width === width && pose.height === height );
+			if ( known !== -1 && contexts[ known ].started === observed.started ) continue;
+			contexts.splice( known === -1 ? contexts.length : known, known === -1 ? 0 : 1, { width, height, started: observed.started } );
+			changed = true;
+		}
+		if ( ! contexts.length ) return;
+		state.startupContexts = contexts;
+		$( element ).attr( VIEWPORT_ENTRANCE_ATTRIBUTE, JSON.stringify( state ) );
+	} );
+	return changed ? $.html() : html;
 }
 
 /** Replay the observed state switch; authored CSS owns time, easing and reduced motion. */
@@ -530,96 +829,131 @@ function replayViewportEntrances(): void {
 	const signature = ( value: unknown ) => JSON.stringify( value, ( _key, field: unknown ) => field && typeof field === 'object' && ! Array.isArray( field )
 		? Object.fromEntries( Object.entries( field ).sort( ( [ left ], [ right ] ) => left < right ? -1 : left > right ? 1 : 0 ) )
 		: typeof field === 'number' ? precise( field ) : typeof field === 'string' ? field.replace( /\d*\.\d+/g, number => String( precise( Number( number ) ) ) ) : field );
-	for ( const element of document.querySelectorAll( '[data-blocks-engine-capture-viewport-entrance]' ) ) {
-		const state = JSON.parse( element.getAttribute( 'data-blocks-engine-capture-viewport-entrance' )! ) as EntranceState;
-		if ( element.closest( '[data-blocks-engine-capture-device-document]' ) && ! element.getClientRects().length ) continue;
-		const apply = ( pose: 'before' | 'after' ) => {
-			for ( const [ name, values ] of Object.entries( state.attributes ) ) {
-				const value = values[ pose ];
-				if ( value === null ) element.removeAttribute( name );
-				else element.setAttribute( name, value );
-			}
-		};
-		// An entrance the source plays only on some devices settles on the others.
-		const selected = document.documentElement.getAttribute( 'data-blocks-engine-capture-selected-document' );
-		const offDevice = Array.isArray( state.devices ) && selected !== null && ! state.devices.includes( selected );
-		if ( reduced.matches || ! window.IntersectionObserver || offDevice ) { apply( 'after' ); continue; }
-		apply( 'before' );
-		const inline = ( element as HTMLElement ).style;
-		const transition = inline.getPropertyValue( 'transition' );
-		const priority = inline.getPropertyPriority( 'transition' );
-		if ( ! state.cssAnimations ) inline.setProperty( 'transition', 'none', 'important' );
-		// Establish the pending pose before the observer can switch it; this creates
-		// real CSS transitions even for entrances already in the initial viewport.
-		getComputedStyle( element ).opacity;
-		if ( ! state.cssAnimations ) {
-			if ( transition ) inline.setProperty( 'transition', transition, priority );
-			else inline.removeProperty( 'transition' );
-		}
-		let running = false, complete = false;
-		// A lost lifecycle settles on the after pose: the before pose is a
-		// hidden pending state, and nothing will ever play it to completion.
-		const lose = ( reason: string ) => {
-			element.setAttribute( 'data-blocks-engine-capture-viewport-entrance-loss', reason );
-			observer.disconnect(); running = false; complete = true; apply( 'after' );
-		};
-		const start = () => {
-			if ( running || complete ) return;
-			const effects = element.getAnimations().filter( ( animation ): animation is CSSAnimation => animation instanceof CSSAnimation &&
-				animation.timeline === document.timeline && state.cssAnimations!.some( binding => binding.name === animation.animationName ) );
-			const signatures = effects.map( effect => signature( { name: effect.animationName, timing: effect.effect?.getTiming(), frames: ( effect.effect as KeyframeEffect ).getKeyframes() } ) ).sort();
-			if ( JSON.stringify( signatures ) !== JSON.stringify( state.cssAnimations!.map( binding => signature( binding ) ).sort() ) ||
-				effects.some( effect => effect.playState !== 'paused' || effect.currentTime !== 0 ) ) {
-				lose( 'authored paused CSS animation binding changed' ); return;
-			}
-			running = true;
-			effects.forEach( effect => effect.play() );
-			void Promise.all( effects.map( effect => effect.finished ) ).then( () => {
-				apply( 'after' ); complete = true; running = false;
-				if ( ! state.repeat ) observer.unobserve( element );
-			}, () => lose( 'CSS entrance completion was interrupted' ) );
-		};
-		const observer = new IntersectionObserver( entries => {
-			for ( const entry of entries ) {
-				if ( entry.isIntersecting && ( ! state.cssAnimations || entry.intersectionRatio >= state.threshold[ 0 ] ) ) {
-					if ( state.cssAnimations ) start();
-					else { apply( 'after' ); if ( ! state.repeat ) observer.unobserve( element ); }
-				} else if ( ! entry.isIntersecting && state.repeat && ! running &&
-					( ! state.repeatSides || state.repeatSides.includes( entry.boundingClientRect.top >= ( entry.rootBounds?.top ?? 0 ) ? 'below' : 'above' ) ) ) { apply( 'before' ); complete = false; }
-			}
-		}, { rootMargin: state.rootMargin, threshold: state.threshold } );
-		observer.observe( element );
-		if ( state.repeat ) {
-			// A scroll jump can cross the entire viewport with ratio zero at both
-			// ends. IO then emits no entry; re-arm it when the outside side changes.
-			const side = () => {
-				const box = element.getBoundingClientRect();
-				return box.bottom <= 0 ? 'above' : box.top >= innerHeight ? 'below' : undefined;
-			};
-			let previousSide = side();
-			addEventListener( 'scroll', () => {
-				const currentSide = side();
-				if ( previousSide && currentSide && previousSide !== currentSide ) {
-					observer.unobserve( element ); observer.observe( element );
+	const replay = () => {
+		for ( const element of document.querySelectorAll( '[data-blocks-engine-capture-viewport-entrance]' ) ) {
+			const state = JSON.parse( element.getAttribute( 'data-blocks-engine-capture-viewport-entrance' )! ) as EntranceState;
+			if ( element.closest( '[data-blocks-engine-capture-device-document]' ) && ! element.getClientRects().length ) continue;
+			const apply = ( pose: 'before' | 'after' ) => {
+				for ( const [ name, values ] of Object.entries( state.attributes ) ) {
+					const value = values[ pose ];
+					if ( value === null ) element.removeAttribute( name );
+					else element.setAttribute( name, value );
 				}
-				previousSide = currentSide;
-			}, { passive: true } );
+			};
+			// An entrance the source plays only on some devices settles on the others.
+			const selected = document.documentElement.getAttribute( 'data-blocks-engine-capture-selected-document' );
+			const offDevice = Array.isArray( state.devices ) && selected !== null && ! state.devices.includes( selected );
+			if ( reduced.matches || ! window.IntersectionObserver || offDevice ) { apply( 'after' ); continue; }
+			apply( 'before' );
+			const inline = ( element as HTMLElement ).style;
+			// The shorthand reads empty when only a longhand is inline, and removing it
+			// clears them all: a staggered card keeps its `transition-delay` this way.
+			const authored = element.getAttribute( 'style' );
+			if ( ! state.cssAnimations ) inline.setProperty( 'transition', 'none', 'important' );
+			// Establish the pending pose before the observer can switch it; this creates
+			// real CSS transitions even for entrances already in the initial viewport.
+			getComputedStyle( element ).opacity;
+			if ( ! state.cssAnimations ) {
+				if ( authored === null ) element.removeAttribute( 'style' );
+				else element.setAttribute( 'style', authored );
+			}
+			let running = false, complete = false;
+			// A lost lifecycle settles on the after pose: the before pose is a
+			// hidden pending state, and nothing will ever play it to completion.
+			const lose = ( reason: string ) => {
+				element.setAttribute( 'data-blocks-engine-capture-viewport-entrance-loss', reason );
+				observer.disconnect(); running = false; complete = true; apply( 'after' );
+			};
+			// Keyframes that read a property the source measured (an edge slide's
+			// `100vw - var(--motion-left)`) resolve to other lengths at each canvas.
+			const bound = ( value: unknown ) => state.customProperties?.length ? signature( value ).replace( /-?\d+(?:\.\d+)?px/g, 'px' ) : signature( value );
+			const start = () => {
+				if ( running || complete ) return;
+				const effects = element.getAnimations().filter( ( animation ): animation is CSSAnimation => animation instanceof CSSAnimation &&
+					animation.timeline === document.timeline && state.cssAnimations!.some( binding => binding.name === animation.animationName ) );
+				const signatures = effects.map( effect => bound( { name: effect.animationName, timing: effect.effect?.getTiming(), frames: ( effect.effect as KeyframeEffect ).getKeyframes() } ) ).sort();
+				if ( JSON.stringify( signatures ) !== JSON.stringify( state.cssAnimations!.map( binding => bound( binding ) ).sort() ) ||
+					effects.some( effect => effect.playState !== 'paused' || effect.currentTime !== 0 ) ) {
+					lose( 'authored paused CSS animation binding changed' ); return;
+				}
+				running = true;
+				effects.forEach( effect => effect.play() );
+				void Promise.all( effects.map( effect => effect.finished ) ).then( () => {
+					apply( 'after' ); complete = true; running = false;
+					if ( ! state.repeat ) observer.unobserve( element );
+				}, () => lose( 'CSS entrance completion was interrupted' ) );
+			};
+			const observer = new IntersectionObserver( entries => {
+				for ( const entry of entries ) {
+					if ( entry.isIntersecting && ( ! state.cssAnimations || entry.intersectionRatio >= state.threshold[ 0 ] ) ) {
+						if ( state.cssAnimations ) start();
+						else { apply( 'after' ); if ( ! state.repeat ) observer.unobserve( element ); }
+					} else if ( ! entry.isIntersecting && state.repeat && ! running &&
+						( ! state.repeatSides || state.repeatSides.includes( entry.boundingClientRect.top >= ( entry.rootBounds?.top ?? 0 ) ? 'below' : 'above' ) ) ) { apply( 'before' ); complete = false; }
+				}
+			}, { rootMargin: state.rootMargin, threshold: state.threshold } );
+			observer.observe( element );
+			if ( state.repeat ) {
+				// A scroll jump can cross the entire viewport with ratio zero at both
+				// ends. IO then emits no entry; re-arm it when the outside side changes.
+				const side = () => {
+					const box = element.getBoundingClientRect();
+					return box.bottom <= 0 ? 'above' : box.top >= innerHeight ? 'below' : undefined;
+				};
+				let previousSide = side();
+				addEventListener( 'scroll', () => {
+					const currentSide = side();
+					if ( previousSide && currentSide && previousSide !== currentSide ) {
+						observer.unobserve( element ); observer.observe( element );
+					}
+					previousSide = currentSide;
+				}, { passive: true } );
+			}
+			if ( state.cssAnimations && state.startupContexts ) {
+				const startup = state.startupContexts.find( pose => pose.width === document.documentElement.clientWidth && pose.height === document.documentElement.clientHeight );
+				if ( startup?.started ) start();
+				else if ( ! startup ) element.setAttribute( 'data-blocks-engine-capture-viewport-entrance-loss', 'CSS startup context was not observed' );
+			}
+			reduced.addEventListener( 'change', event => {
+				if ( event.matches ) { observer.disconnect(); apply( 'after' ); }
+			} );
 		}
-		if ( state.cssAnimations && state.startupContexts ) {
-			const startup = state.startupContexts.find( pose => pose.width === document.documentElement.clientWidth && pose.height === document.documentElement.clientHeight );
-			if ( startup?.started ) start();
-			else if ( ! startup ) element.setAttribute( 'data-blocks-engine-capture-viewport-entrance-loss', 'CSS startup context was not observed' );
-		}
-		reduced.addEventListener( 'change', event => {
-			if ( event.matches ) { observer.disconnect(); apply( 'after' ); }
-		} );
-	}
+	};
+	// A stylesheet whose media a script switches on does not hold this script
+	// back. Until it applies there is no animation to bind and no final layout to
+	// observe, and an entrance started now would be lost for good.
+	const loading = document.readyState === 'complete' ? [] : Array.from( document.querySelectorAll<HTMLLinkElement>( 'link[rel~="stylesheet"][href]' ) )
+		.filter( link => ! link.sheet && ! link.disabled && matchMedia( link.media || 'all' ).matches );
+	if ( ! loading.length ) { replay(); return; }
+	void Promise.race( [
+		Promise.all( loading.map( link => new Promise( resolve => { link.addEventListener( 'load', resolve ); link.addEventListener( 'error', resolve ); } ) ) ),
+		// A sheet that failed before this script ran sends no further event.
+		new Promise( resolve => addEventListener( 'load', resolve ) ),
+		new Promise( resolve => setTimeout( resolve, 3_000 ) ),
+	] ).then( replay );
+}
+
+/**
+ * One device's lifecycle without what its own canvas measured. A runtime that
+ * measures an entrance into inline custom properties (a glide's distance to the
+ * edge) resolves the same keyframes to other lengths on each device, and the
+ * replay binds those frames whatever their lengths. A `style` whose two poses
+ * differ only in serialized precision switches nothing: it is each device's
+ * inline style, which the assembly keeps per device.
+ */
+function deviceIndependentLifecycle( { attributes, cssAnimations, ...state }: EntranceState, measured: boolean ) {
+	const { style, ...switched } = attributes;
+	const precise = ( value: string | null ) => ( value ?? '' ).replace( /\d*\.\d+/g, number => String( Math.round( Number( number ) * 100 ) / 100 ) );
+	const constant = style && precise( style.before ) === precise( style.after ) && Object.keys( switched ).length > 0;
+	return { ...state, attributes: constant ? switched : attributes,
+		cssAnimations: measured ? JSON.stringify( cssAnimations ).replace( /-?\d+(?:\.\d+)?px/g, 'px' ) : cssAnimations };
 }
 
 /**
  * Combine only equivalent lifecycles with nonconflicting observed canvas sizes.
  * With a device scope, an entrance one side's devices never play keeps
- * playing only on the devices that do, instead of conflicting.
+ * playing only on the devices that do, instead of conflicting, and one whose
+ * devices differ only in what each canvas measured stays one entrance.
  */
 export function mergeViewportEntranceStates( left: string | undefined, right: string | undefined, scope?: EntranceDeviceScope ): string | undefined {
 	const a = parseViewportEntranceState( left ), b = parseViewportEntranceState( right );
@@ -632,7 +966,14 @@ export function mergeViewportEntranceStates( left: string | undefined, right: st
 	if ( ! a || ! b ) return undefined;
 	const { startupContexts: aContexts, devices: aDevices, repeatSides: aSides, customProperties: aProperties, ...aLifecycle } = a;
 	const { startupContexts: bContexts, devices: bDevices, repeatSides: bSides, customProperties: bProperties, ...bLifecycle } = b;
-	if ( ! isDeepStrictEqual( aLifecycle, bLifecycle ) ) return undefined;
+	let lifecycle = aLifecycle;
+	if ( ! isDeepStrictEqual( aLifecycle, bLifecycle ) ) {
+		if ( ! scope || ! aLifecycle.cssAnimations || ! bLifecycle.cssAnimations ) return undefined;
+		const measured = Boolean( aProperties?.length && bProperties?.length );
+		const shared = deviceIndependentLifecycle( aLifecycle, measured );
+		if ( ! isDeepStrictEqual( shared, deviceIndependentLifecycle( bLifecycle, measured ) ) ) return undefined;
+		lifecycle = { ...aLifecycle, attributes: shared.attributes };
+	}
 	if ( ! scope && ! isDeepStrictEqual( aDevices, bDevices ) ) return undefined;
 	const contexts: NonNullable<EntranceState['startupContexts']> = [];
 	for ( const context of [ ...( aContexts ?? [] ), ...( bContexts ?? [] ) ] ) {
@@ -643,9 +984,62 @@ export function mergeViewportEntranceStates( left: string | undefined, right: st
 	// Missing side evidence retains the legacy two-sided lifecycle.
 	const repeatSides = aSides && bSides ? [ ...new Set( [ ...aSides, ...bSides ] ) ].sort() : undefined;
 	const customProperties = [ ...new Set( [ ...( aProperties ?? [] ), ...( bProperties ?? [] ) ] ) ].sort();
-	const merged = { ...aLifecycle, ...( repeatSides ? { repeatSides } : {} ), ...( aContexts || bContexts ? { startupContexts: contexts } : {} ),
+	const merged = { ...lifecycle, ...( repeatSides ? { repeatSides } : {} ), ...( aContexts || bContexts ? { startupContexts: contexts } : {} ),
 		...( customProperties.length ? { customProperties } : {} ) };
 	return scope ? scoped( merged, [ ...( aDevices ?? scope.left ), ...( bDevices ?? scope.right ) ] ) : JSON.stringify( { ...merged, ...( aDevices ? { devices: aDevices } : {} ) } );
+}
+
+type ElementAttributes = Record<string, string | undefined>;
+const poseValue = ( name: string, value: string | null | undefined ) => name === 'class' ? ( value ?? '' ).split( /\s+/ ).filter( Boolean ).sort().join( ' ' ) : value ?? null;
+
+/** Whether evidence switches classes or data attributes only, so it holds nothing one canvas measured. */
+function switchesTokensOnly( state: EntranceState | undefined ): boolean {
+	return ! state || ! state.cssAnimations && ! state.attributes.style;
+}
+
+/**
+ * Whether two captures of one element switch different classes or data
+ * attributes on entry, or only one of them switches any. Inline styles are left
+ * out: they carry each viewport's own measurements.
+ *
+ * Captures that rest alike, past the hidden pose, do not differ: one of them
+ * only missed the switch, or read it after the source had cleaned it up.
+ */
+export function entrancePosesDiffer( left: ElementAttributes, right: ElementAttributes ): boolean {
+	const rawA = left[ VIEWPORT_ENTRANCE_ATTRIBUTE ], rawB = right[ VIEWPORT_ENTRANCE_ATTRIBUTE ];
+	const a = parseViewportEntranceState( rawA ), b = parseViewportEntranceState( rawB );
+	// Evidence that does not parse says nothing about what the element switches.
+	if ( ( rawA !== undefined && ! a ) || ( rawB !== undefined && ! b ) ) return false;
+	const switched = ( state: EntranceState | undefined ) => Object.entries( state?.attributes ?? {} ).filter( ( [ name ] ) => name !== 'style' ).sort( ( [ x ], [ y ] ) => x < y ? -1 : 1 );
+	const poses = ( state: EntranceState | undefined ) => switched( state ).map( ( [ name, { before, after } ] ) => [ name, poseValue( name, before ), poseValue( name, after ) ] );
+	if ( isDeepStrictEqual( poses( a ), poses( b ) ) ) return false;
+	if ( ! switchesTokensOnly( a ) || ! switchesTokensOnly( b ) ) return true;
+	const restsAlike = [ 'style', ...switched( a ).map( ( [ name ] ) => name ), ...switched( b ).map( ( [ name ] ) => name ) ]
+		.every( name => poseValue( name, left[ name ] ) === poseValue( name, right[ name ] ) );
+	const hidden = [ a, b ].some( state => state && switched( state ).every( ( [ name, { before } ] ) => poseValue( name, left[ name ] ) === poseValue( name, before ) ) );
+	return ! restsAlike || hidden;
+}
+
+/** The entrance one shared element replays when only `other` recorded it. */
+export function adoptableEntrance( own: ElementAttributes, other: ElementAttributes ): string | undefined {
+	if ( own[ VIEWPORT_ENTRANCE_ATTRIBUTE ] !== undefined ) return undefined;
+	const raw = other[ VIEWPORT_ENTRANCE_ATTRIBUTE ];
+	const state = parseViewportEntranceState( raw );
+	return state && switchesTokensOnly( state ) ? raw : undefined;
+}
+
+/** The entrance replay sets the whole `class`, so a class the assembly adds has to be in both poses. */
+export function entranceWithClass( raw: string, token: string ): string {
+	const state = parseViewportEntranceState( raw );
+	const poses = state?.attributes.class;
+	if ( ! state || ! poses ) return raw;
+	const add = ( value: string | null ) => `${ value ?? '' } ${ token }`.trim();
+	return JSON.stringify( { ...state, attributes: { ...state.attributes, class: { before: add( poses.before ), after: add( poses.after ) } } } );
+}
+
+/** Whether an element's entrance evidence is absent or well formed. */
+export function usableViewportEntrance( raw: string | undefined ): boolean {
+	return raw === undefined || parseViewportEntranceState( raw ) !== undefined;
 }
 
 function parseViewportEntranceState( raw: string | undefined ): EntranceState | undefined {

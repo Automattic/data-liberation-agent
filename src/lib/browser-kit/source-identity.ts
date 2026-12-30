@@ -13,7 +13,7 @@ export const SOURCE_USER_AGENT = 'Mozilla/5.0 (compatible; DataLiberation/1.0)';
  * user agent and hand an unknown client legacy TTF faces; the stored sheet
  * must be the one a visitor's browser receives.
  */
-export const BROWSER_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36';
+export const BROWSER_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/161.0.0.0 Safari/537.36';
 
 /**
  * The User-Agent of a Node-side request to a source origin: the declared
@@ -70,20 +70,28 @@ export async function installSourceIdentity(context: BrowserContext, options: Br
     platformVersion: platform === 'Windows' ? '10.0.0' : (userAgent.match(/(?:Android |Mac OS X |(?:iPhone )?OS )([\d_\.]+)/)?.[1] ?? '').replaceAll('_', '.'),
     wow64: false,
   };
+  // After a navigation Chromium applies the overrides of the session attached
+  // last, so every session on this context declares the identity. One that did
+  // not would return the page to the browser's own platform (#3137).
+  const { newCDPSession } = context;
+  context.newCDPSession = async target => {
+    const session = await newCDPSession.call(context, target);
+    await session.send('Network.setUserAgentOverride', {
+      userAgent,
+      acceptLanguage: options.locale ?? 'en-US',
+      platform: platform === 'iOS' ? 'iPhone' : platform === 'macOS' ? 'MacIntel' : platform === 'Windows' ? 'Win32' : platform === 'Android' ? 'Linux armv8l' : 'Linux x86_64',
+      // Omitting metadata disables Chromium's UA hints for WebKit identities.
+      ...(chrome ? { userAgentMetadata: metadata } : {}),
+    });
+    return session;
+  };
   const configured = new WeakMap<Page, Promise<void>>();
   const configure = (page: Page): Promise<void> => {
     let pending = configured.get(page);
     if (!pending) {
       pending = (async () => {
-        const session = await context.newCDPSession(page);
-        await session.send('Network.setUserAgentOverride', {
-          userAgent,
-          acceptLanguage: options.locale ?? 'en-US',
-          platform: platform === 'iOS' ? 'iPhone' : platform === 'macOS' ? 'MacIntel' : platform === 'Windows' ? 'Win32' : platform === 'Android' ? 'Linux armv8l' : 'Linux x86_64',
-          // Omitting metadata disables Chromium's UA hints for WebKit identities.
-          ...(chrome ? { userAgentMetadata: metadata } : {}),
-        });
         // Keep the session alive for the target's lifetime.
+        await context.newCDPSession(page);
       })();
       configured.set(page, pending);
     }
@@ -163,9 +171,18 @@ export async function installSourceIdentity(context: BrowserContext, options: Br
   });
 }
 
+/**
+ * Playwright leaves calls in flight on a killed renderer (out of memory, say)
+ * pending forever. Closing the page rejects them, so the caller can retry.
+ */
+export function closeCrashedPages(context: BrowserContext): void {
+  context.on('page', page => page.once('crash', () => { void page.close().catch(() => {}); }));
+}
+
 /** Source contexts must use this factory, not just spread identity options. */
 export async function createSourceContext(browser: Browser, options: BrowserContextOptions = {}, traffic?: { governors?: SourceRequestGovernors; sourceUrl: string; sourceTelemetry?: import('../../platform/types.js').Platform['sourceTelemetry'] }): Promise<BrowserContext> {
   const context = await browser.newContext({ ...options, ...SOURCE_CONTEXT_POLICY });
+  closeCrashedPages(context);
   try {
     const governors = traffic?.governors;
     const sourceUrl = traffic?.sourceUrl ?? options.baseURL;

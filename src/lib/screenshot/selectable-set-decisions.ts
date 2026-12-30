@@ -6,7 +6,7 @@
 // lives here, where a fixture test covers it without a browser. A decision
 // that feeds a later in-page mutation runs between two evaluates.
 //
-import type { CapturedDialogInteraction } from './interaction-capture.js';
+import type { CapturedDialogInteraction, ChoiceEffect } from './interaction-capture.js';
 
 export const SELECTABLE_SET_KIND = 'selectable-set' as const;
 export const CHOICE_GROUP_KIND = 'choice-group' as const;
@@ -49,6 +49,8 @@ export interface RawSelectableRecord {
 		replayReason?: string;
 		restoration: 'verified' | 'unverified';
 		coverage: 'complete' | 'partial';
+		scroller?: { selector: string; tag: string; children: number[] };
+		effects?: ChoiceEffect[];
 	};
 	error?: string;
 	restoreSelector?: string;
@@ -294,7 +296,14 @@ export function historyReplay( state: ReplayState, name: string, fact: HistoryRe
  */
 export function finalizeChoiceRecords(
 	records: RawSelectableRecord[],
-	{ replay, restored, coverage, fallback }: { replay: ReplayState; restored: boolean; coverage: 'complete' | 'partial'; fallback: RawSelectableRecord }
+	{ replay, restored, coverage, fallback, scroller, effects }: {
+		replay: ReplayState;
+		restored: boolean;
+		coverage: 'complete' | 'partial';
+		fallback: RawSelectableRecord;
+		scroller?: NonNullable< RawSelectableRecord[ 'choiceGroup' ] >[ 'scroller' ];
+		effects?: ChoiceEffect[];
+	}
 ): RawSelectableRecord[] {
 	if ( records.length === 0 ) {
 		return [ { ...fallback, error: replay.replayReason ?? 'choice group could not be restored for capture' } ];
@@ -308,6 +317,8 @@ export function finalizeChoiceRecords(
 				replayReason: replay.replayReason,
 				restoration: restored ? 'verified' : 'unverified',
 				coverage,
+				...( scroller ? { scroller } : {} ),
+				...( effects?.length ? { effects } : {} ),
 			},
 		}
 		: record );
@@ -390,6 +401,8 @@ export function selectableInteraction(
 							: {} ),
 						restoration: record.choiceGroup.restoration,
 						coverage: record.choiceGroup.coverage,
+						...( record.choiceGroup.scroller ? { scroller: record.choiceGroup.scroller } : {} ),
+						...( record.choiceGroup.effects ? { effects: record.choiceGroup.effects } : {} ),
 					},
 			  }
 			: {} ),

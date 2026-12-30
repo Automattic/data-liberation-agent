@@ -29,7 +29,7 @@ export interface RuntimeStyleWrites {
 	written( element: Element ): boolean;
 	/** Script registered something that can react to a viewport change. */
 	viewportReactive(): boolean;
-	/** Distinct inline transforms written after layout settled, without an intervening viewport resize or scroll. A finished fade-in entrance is not motion. */
+	/** Distinct inline transforms written after layout settled, without an intervening viewport resize or scroll. Corrections made while the page loads are layout. A finished fade-in entrance is not motion. */
 	movingTransform( element: Element ): boolean;
 	/** Drain and begin/end style-mutation evidence for a height-only probe. */
 	heightProbe( active: boolean ): Element[];
@@ -38,6 +38,12 @@ export interface RuntimeStyleWrites {
 	 * the first resize. A sheet inserted at another width reads as empty.
 	 */
 	loadSheets(): { width: number; sheets: Array< [ HTMLStyleElement, string ] > } | null;
+	/**
+	 * Capture copied a sheet's applied rules into its text. If that text was
+	 * still the load-time text, the copy becomes the load-time record: the old
+	 * text never held rules the source added with `insertRule`.
+	 */
+	sheetTextSynced( style: HTMLStyleElement, before: string, after: string ): void;
 }
 
 export function observeRuntimeStyleWrites(): void {
@@ -56,6 +62,11 @@ export function observeRuntimeStyleWrites(): void {
 	const later = window.setTimeout.bind( window );
 	/** How long a relayout may keep correcting an element after its first write. */
 	const layoutSettleMs = 100;
+	/** How long after `load` a page may still correct its first layout for a font or image that just arrived. */
+	const loadSettleMs = 1000;
+	// Corrections made while the page loads are layout however far apart they
+	// are. The first resize ends this too, for a page whose `load` never fires.
+	let loading = document.readyState !== 'complete';
 	let transformWidth = innerWidth;
 	let transformHeight = innerHeight;
 	let transformScrollX = scrollX;
@@ -69,12 +80,13 @@ export function observeRuntimeStyleWrites(): void {
 	let loadSheets: Array< [ HTMLStyleElement, string ] > | null = null;
 	const bornElsewhere = new Set< HTMLStyleElement >();
 	window.addEventListener( 'resize', () => {
+		loading = false;
 		loadSheets ??= [ ...document.querySelectorAll( 'style' ) ].map( style => [ style, style.textContent ?? '' ] );
 	}, { once: true } );
 	// A timer, not a timestamp: passes in one task or frame stay one layout
 	// however long a busy main thread takes to run them.
 	const settle = () => {
-		if ( ! settling.length ) return;
+		if ( loading || ! settling.length ) return;
 		const written = settling;
 		settling = [];
 		later( () => {
@@ -85,7 +97,8 @@ export function observeRuntimeStyleWrites(): void {
 	const record = ( mutations: MutationRecord[] ) => {
 		// Start a new observation window on resize, before its delayed handlers
 		// write geometry. The first write is layout, and so are the corrections
-		// a multi-pass layout makes right after it (place, measure, place again);
+		// a multi-pass layout makes right after it (place, measure, place again)
+		// or while the page is still loading;
 		// a distinct transform at this same viewport once that has settled is
 		// motion, not a width sample. A scroll-linked transform (parallax) is a
 		// function of the scroll offset, so capture's own lazy-load sweep starts a
@@ -133,6 +146,7 @@ export function observeRuntimeStyleWrites(): void {
 		settle();
 	};
 	const observer = new MutationObserver( record );
+	window.addEventListener( 'load', () => later( () => { loading = false; record( observer.takeRecords() ); }, loadSettleMs ), { once: true } );
 	observer.observe( document, { subtree: true, childList: true, attributes: true, attributeFilter: [ 'style' ], attributeOldValue: true } );
 	document.addEventListener( 'DOMContentLoaded', () => { record( observer.takeRecords() ); ready = true; }, { once: true } );
 
@@ -192,6 +206,10 @@ export function observeRuntimeStyleWrites(): void {
 		loadSheets() {
 			record( observer.takeRecords() );
 			return loadSheets && { width: loadWidth, sheets: [ ...loadSheets, ...[ ...bornElsewhere ].map( style => [ style, '' ] as [ HTMLStyleElement, string ] ) ] };
+		},
+		sheetTextSynced( style, before, after ) {
+			const entry = loadSheets?.find( ( [ recorded ] ) => recorded === style );
+			if ( entry && entry[ 1 ] === before ) entry[ 1 ] = after;
 		},
 	};
 	Object.defineProperty( window, key, { configurable: true, value: tracker } );

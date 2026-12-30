@@ -1,3 +1,4 @@
+import { load } from 'cheerio';
 import { resolveInteractionComponents, type ComponentPage } from '../captured-interactions.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -25,6 +26,22 @@ function partialCollection(): CapturedComponent {
 		},
 	};
 }
+
+test('keeps collection links inside their table cells after export is parsed', () => {
+	const row = (key: string) => `<tr><td><strong><a href="/${key}">${key}</a></strong></td></tr>`;
+	const body = `<tbody>${row('a')}</tbody>`;
+	const page = `<div><a href="/help">Help</a><table>${body}</table></div><button>More</button>`;
+	const component = partialCollection();
+	component.selector = 'tbody';
+	component.states[0].html = body;
+	const collection = component.collection!;
+	collection.controls = ['button'];
+	collection.members = ['a', 'b'].map(key => ({ key, text: key, html: row(key) }));
+	collection.states.push({ id: 'more', members: ['a', 'b'], trigger: { selector: 'button', action: 'click' } });
+
+	const $ = load(wireCapturedComponents(page, [component]));
+	expect($('div > table > tbody > tr > td > strong > a').map((_, link) => $(link).attr('href')).get()).toEqual(['/a', '/b']);
+});
 
 test('leaves HTML unchanged for a partial collection with only its initial state', () => {
 	expect(wireCapturedComponents(collectionHtml, [partialCollection()])).toBe(collectionHtml);
@@ -157,6 +174,27 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('does not treat a probe-exclu
 	}
 });
 
+// ~1 second: one page, static markup; only discovery runs.
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('claims a list toolbar but not site navigation', async ({ newPage }) => {
+	const page = await newPage();
+	const list = '<section id="services"><div><h2><a href="/a">Service A</a></h2><p>Copy</p></div><div><h2><a href="/b">Service B</a></h2><p>Copy</p></div></section>';
+	const menu = '<button type="button" aria-label="Toggle navigation" aria-expanded="false">Menu</button>';
+	const links = '<a href="/">Brand</a><ul><li><a href="/x">X</a></li><li><a href="/y">Y</a></li></ul>';
+	const filters = '<button>All</button><button>News</button>';
+	const rows: Array<[name: string, html: string, claimed: boolean]> = [
+		['site nav menu toggle', `<div id="page"><nav>${links}${menu}</nav><div class="content">${list}</div></div>`, false],
+		['nav inside a linked site header', `<div id="page"><header><a href="/">Brand</a><nav><button>Menu</button></nav></header><main>${list}</main></div>`, false],
+		['site header with only a menu toggle', `<div id="page"><header>${menu}</header><div>${list}</div></div>`, false],
+		['section header toolbar', `<main><section><header><h2><a href="/all">Services</a></h2>${filters}</header>${list}</section></main>`, true],
+		['unsectioned nav of filter buttons', `<div id="page"><nav>${filters}</nav>${list}</div>`, true],
+		['explicit aria-controls from site nav', `<div id="page"><nav>${links}<button aria-controls="services" aria-expanded="true">News</button></nav><div>${list}</div></div>`, true],
+	];
+	for (const [name, html, claimed] of rows) {
+		await page.setContent(html);
+		expect((await collectionRegions(page)).map(region => region.selector), name).toEqual(claimed ? ['#services'] : []);
+	}
+});
+
 // ~1 second: an unrelated booking form must not open a disposable probe document.
 it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('ignores an unrelated booking form beside a static grid', async ({ serve, newContext }) => {
 	const source = '<main><div class="grid"><article><a href="/a">A</a></article><article><a href="/b">B</a></article></div><section class="booking"><form><select><option>1</option><option>2</option><option>3</option></select><button type="submit">Send</button></form></section></main>';
@@ -263,3 +301,18 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS)).for([1, 2])('isolates control
 		expect(evidence.states.filter(state => state.trigger?.selector === '#filter').map(state => [state.trigger?.value, state.members.length])).toEqual([['all', 2], ['a', 1]]);
 	}
 });
+
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('keeps cards in the source language when a language switch sits beside a growing list', async ({ newContext }) => {
+	const page = await (await newContext()).newPage();
+	const html = `<meta charset="utf-8"><main><section><div class="lang"><button data-lang="pt">PT</button><button data-lang="en">EN</button></div><h2>Serviços</h2><div id="grid"></div><button id="more">Load more</button></section></main><script>
+		const words = { pt: ['Um', 'Dois', 'Três'], en: ['One', 'Two', 'Three'] }; let lang = 'pt', shown = 2;
+		const draw = () => { document.querySelector('#grid').innerHTML = words[lang].slice(0, shown).map((word, i) => '<article><a href="/' + i + '">' + word + '</a></article>').join(''); };
+		document.querySelectorAll('[data-lang]').forEach(button => { button.onclick = () => { lang = button.dataset.lang; draw(); }; });
+		document.querySelector('#more').onclick = () => { shown = 3; draw(); }; draw();</script>`;
+	await page.context().route('https://list.test/**', route => route.fulfill({ contentType: 'text/html', body: html }));
+	await page.goto('https://list.test/');
+	const components = await captureCollections(page);
+	expect(components[0]?.collection?.members.map(member => member.text)).toContain('Three');
+	const $ = load(wireCapturedComponents(await page.content(), components));
+	expect($('#grid a').map((_, link) => $(link).text()).get()).toEqual(['Um', 'Dois', 'Três']);
+}, 30_000);

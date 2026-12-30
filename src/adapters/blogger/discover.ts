@@ -1,6 +1,6 @@
 import * as cheerio from 'cheerio';
 import { bloggerLabel } from './template-content.js';
-import { classifyUrl, routeKey } from '../../lib/extraction/sitemap.js';
+import { classifyUrl, resolvePageLink, routeKey, type SitemapDiagnostic } from '../../lib/extraction/sitemap.js';
 import type { InventoryUrl } from '../shared.js';
 import { extractSiteMetadata } from '../site-metadata.js';
 import { extractNavLinks } from '../../lib/html-extract/index.js';
@@ -65,6 +65,53 @@ export function bloggerListingLinks(html: string, baseUrl: string): string[] {
 	return urls;
 }
 
+const POST_PATH = /^\/\d{4}\/\d{2}\/[^/]+\.html$/;
+const PAGER_PAGE_LIMIT = 100;
+const PAGER_TIME_LIMIT_MS = 60_000;
+
+/**
+ * Posts linked from the post index's older pages. Those pages are not routes
+ * (see `routeScope`), so a post only they link must enter the inventory here.
+ * An unreadable page, such as an anti-bot redirect, ends the walk with a finding.
+ */
+async function pagerPosts(html: string, baseUrl: string): Promise<{ posts: string[]; diagnostics: SitemapDiagnostic[] }> {
+	const origin = new URL(baseUrl).origin;
+	const posts = new Set<string>();
+	const visited = new Set<string>();
+	const diagnostics: SitemapDiagnostic[] = [];
+	const deadline = AbortSignal.timeout(PAGER_TIME_LIMIT_MS);
+	for (let pageHtml = html; ;) {
+		const $ = cheerio.load(pageHtml);
+		const links = $('a[href]').toArray().flatMap(element => {
+			const link = resolvePageLink($(element).attr('href')!, baseUrl, origin);
+			return link ? [new URL(link)] : [];
+		});
+		for (const link of links) if (POST_PATH.test(link.pathname)) posts.add(link.origin + link.pathname);
+		const older = links.find(link => link.pathname === '/search' && link.searchParams.has('updated-max') &&
+			!link.searchParams.has('reverse-paginate') && !link.searchParams.has('q'))?.href;
+		if (!older || visited.has(older)) break;
+		if (visited.size >= PAGER_PAGE_LIMIT) {
+			diagnostics.push({ code: 'fallback_budget_omitted', url: older, reason: `Older Posts pager stopped after ${PAGER_PAGE_LIMIT} pages` });
+			break;
+		}
+		visited.add(older);
+		try {
+			const response = await safeFetch(older, {
+				signal: deadline, timeoutMs: 15_000, maxBytes: 8 * 1024 * 1024,
+				authorizeUrl: target => {
+					if (new URL(target).origin !== origin) throw new Error('Older Posts page redirected off the blog'); // failure-class: operational
+				},
+			});
+			if (response.status < 200 || response.status >= 300) throw new Error(`HTTP ${response.status}`); // failure-class: operational
+			pageHtml = response.body.toString('utf8');
+		} catch (error) {
+			diagnostics.push({ code: 'fallback_fetch_omitted', url: older, reason: error instanceof Error ? error.message : 'Older Posts page fetch failed' });
+			break;
+		}
+	}
+	return { posts: [...posts], diagnostics };
+}
+
 async function fetchHomepage(url: string): Promise<string> {
 	try {
 		const response = await safeFetch(url, {
@@ -108,6 +155,13 @@ export async function discover(url: string, opts: Record<string, unknown>): Prom
 			url: absent[0],
 			reason: `${absent.length} enumerated feed posts are absent from sitemap and homepage discovery; sitemap routes were retained and feed URLs were not merged`,
 		});
+	}
+	// A closed linked-page crawl already followed the pager.
+	const linksClosed = diagnostics.some((diagnostic) => diagnostic.code === 'fallback_link_closure');
+	if (!linksClosed && (feed.unavailable || absent.length > 0 || (sitemapMissing && !feed.complete))) {
+		const pager = await pagerPosts(homepageHtml, normalized);
+		urls = addRoutes(urls, pager.posts);
+		diagnostics.push(...pager.diagnostics);
 	}
 	const labelled = urls.map(entry => bloggerLabel(entry.url) === undefined ? entry : { ...entry, type: 'term-archive' as const });
 	return {

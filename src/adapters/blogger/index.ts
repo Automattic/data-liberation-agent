@@ -21,6 +21,10 @@ export const bloggerAdapter: PlatformAdapter = {
 		// `m=1` stays distinct because it is the phone document. Its links are
 		// normalized before serialization (phone-rendition.ts).
 		ignoredQueryParams: [ 'updated-max', 'updated-min', 'max-results', 'start', 'by-date', 'reverse-paginate', 'm=0' ],
+		// Bare /search lists the same post index as the homepage, only with a
+		// different page length; Blogger's own "Newer Posts" link there is `/`.
+		// `/search?q=` and `/search/label/<label>` stay routes of their own.
+		pathAliases: { '/search': '/' },
 	} ),
 	acquisition: bloggerAcquisition,
 	structuredContent: bloggerStructuredContent,
@@ -40,6 +44,7 @@ export const bloggerAdapter: PlatformAdapter = {
 				hosts: ['blogger.com'], pathPrefixes: ['/comment/frame/', '/followers/frame/'],
 			},
 			{ id: 'blogger-comment-editor', category: 'provider-service', selector: 'a#comment-editor-src' },
+			{ id: 'blogger-comment-reply', category: 'provider-service', selector: 'a.comment-reply', evidence: 'A reply link only moves the hosted comment form under its comment.' },
 			// Blogger's own widget types, named by the platform in every theme.
 			// Each needs a Blogger account, feed or runtime a copy cannot serve.
 			{ id: 'blogger-followers', category: 'provider-service', selector: '.widget.Followers', evidence: 'Blogger serves followers from its account runtime.' },

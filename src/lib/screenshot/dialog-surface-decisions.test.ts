@@ -141,7 +141,7 @@ describe( 'slidIntoView', () => {
 
 const captured = ( overrides: Partial< DialogCaptureFacts > = {} ): DialogCaptureFacts => ( {
 	tagName: 'DIV', id: '', escapedId: null, semanticRole: null, role: null, ariaModal: null, ariaLabel: null, navigation: false, links: false,
-	trigger: null, modalOpen: false, fixed: false, width: 100, height: 100, viewport: { width: 1000, height: 1000 }, html: '<div></div>', ...overrides,
+	trigger: null, modalOpen: false, hidesPage: false, fixed: false, width: 100, height: 100, viewport: { width: 1000, height: 1000 }, html: '<div></div>', ...overrides,
 } );
 
 describe( 'dialogSurfaceRole', () => {
@@ -180,6 +180,9 @@ describe( 'dialogPresentation', () => {
 		{ name: 'an open modal dialog', facts: captured( { modalOpen: true } ), expected: 'modal' },
 		{ name: 'a fixed panel covering 60% of the viewport', facts: captured( { fixed: true, width: 600, height: 1000 } ), expected: 'modal' },
 		{ name: 'a smaller fixed panel', facts: captured( { fixed: true, width: 599, height: 1000 } ), expected: 'dropdown' },
+		{ name: 'a side drawer that hides the page', facts: captured( { role: 'dialog', hidesPage: true, fixed: true, width: 300, height: 1000 } ), expected: 'modal' },
+		{ name: 'a menu that hides the page', facts: captured( { role: 'menu', hidesPage: true, fixed: true } ), expected: 'dropdown' },
+		{ name: 'an in-flow dialog that hides the page', facts: captured( { role: 'dialog', hidesPage: true } ), expected: 'dropdown' },
 		{ name: 'a large in-flow panel', facts: captured( { width: 1000, height: 1000 } ), expected: 'dropdown' },
 	] )( '$name', ( { facts, expected } ) => {
 		expect( dialogPresentation( facts ) ).toBe( expected );

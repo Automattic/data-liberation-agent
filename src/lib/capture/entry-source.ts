@@ -21,13 +21,13 @@ import { safeFetch } from '../media-fetch/safe-fetch.js';
 import { isNavigationTimeout, maxSourceNavigationBudgetMs, SOURCE_NAVIGATION_LIMITS, SOURCE_NAVIGATION_SLOW } from '../source-navigation.js';
 import { THROTTLE_STATUSES, type SourceRequestGovernors } from '../source-request-governor.js';
 import { completeSourceTlsChain } from '../tls-aia.js';
-import { routeInScope, scopedRouteKey, validateRouteScope } from '../url/route-scope.js';
+import { RouteSpellings, routeInScope, validateRouteScope } from '../url/route-scope.js';
 import type { EntrySourceConfig } from './config.js';
 
 export class UnsupportedCapturePlatformError extends Error {}
 
 export interface EntrySource {
-	/** The entry URL after redirects, keyed to the route scope. */
+	/** The entry URL after redirects, normalized to the route scope. */
 	sourceUrl: string;
 	entryHtml: string;
 	detection: DetectionResult;
@@ -62,7 +62,7 @@ export async function resolveEntrySource( config: EntrySourceConfig, dependencie
 	if ( routeScope ) {
 		validateRouteScope( routeScope );
 		if ( !routeInScope( sourceUrl, routeScope ) ) throw new Error( 'Source URL is outside its adapter route scope' ); // failure-class: programmer
-		sourceUrl = scopedRouteKey( sourceUrl, routeScope );
+		sourceUrl = new RouteSpellings( routeScope ).of( sourceUrl );
 	}
 	// failure-class: programmer
 	if ( ! browser && ! adapter.acquisition ) throw new UnsupportedCapturePlatformError( `Platform ${ adapter.id } has no HTTP acquisition profile` );

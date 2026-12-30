@@ -1,10 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, beforeAll, afterAll } from 'vitest';
+import { load } from 'cheerio';
 import { it, type BrowserFixtures } from '../../../test/browser.js';
 import { type Browser, type Page } from 'playwright';
 import { CapturedResourceStore } from './resource-capture.js';
 import { capturePageHtml } from './page-serialization.js';
+import { markInitialDocument, projectInitialDocument } from './initial-document.js';
 import { preserveStreamedVideoPosters } from './streamed-video.js';
 
 const PAGE_URL = 'https://streamed-video.test/';
@@ -189,4 +191,58 @@ describe( 'stream-backed (MSE) video capture', () => {
 		expect( await page.evaluate( () => document.querySelector( 'video' )!.currentSrc ) ).toMatch( /^blob:/ );
 		await page.close();
 	} );
+} );
+
+// One browser page for every case; expected wall time is about a second.
+it( 'records a video the page plays by itself as evidence, never as autoplay', async ( { newPage } ) => {
+	const attribute = 'data-blocks-engine-capture-self-playing';
+	// The clip is short, so the playing case that does not loop runs slowly.
+	const cases = [
+		{ id: 'muted', attributes: 'muted', script: 'video.playbackRate = 0.0625; video.play();', evidence: { muted: true, loop: false } },
+		{ id: 'loop', attributes: '', script: 'video.muted = video.loop = true; video.play();', evidence: { muted: true, loop: true } },
+		{ id: 'finished', attributes: 'muted', script: 'video.play();', evidence: { muted: true, loop: false } },
+		// These keep their current markup: nothing played, or `autoplay` already says so.
+		{ id: 'waiting', attributes: 'muted loop', script: '', evidence: undefined },
+		{ id: 'stopped', attributes: 'muted loop', script: 'video.play().then( () => video.pause() );', evidence: undefined },
+		{ id: 'blocked', attributes: '', script: 'video.play().catch( () => {} );', evidence: undefined },
+		{ id: 'broken', attributes: 'muted', src: '/missing.webm', script: 'video.play().catch( () => {} );', evidence: undefined },
+		{ id: 'authored', attributes: 'muted loop autoplay', script: '', evidence: undefined },
+	];
+	const page = await newPage();
+	await page.route( `${ PAGE_URL }**`, route => {
+		const { pathname } = new URL( route.request().url() );
+		if ( pathname === '/film.webm' ) return route.fulfill( { contentType: 'video/webm', path: 'test/fixtures/resource-assets/movie.webm' } );
+		if ( pathname !== '/' ) return route.fulfill( { status: 404 } );
+		return route.fulfill( {
+			contentType: 'text/html',
+			body: `<!doctype html><body>${ cases.map( ( { id, attributes, src = '/film.webm', script } ) =>
+				`<video id="${ id }" ${ attributes } playsinline src="${ src }"></video><script>{ const video = document.getElementById( '${ id }' ); ${ script } }</script>` ).join( '' ) }</body>`,
+		} );
+	} );
+	await page.goto( PAGE_URL );
+	await page.waitForFunction( () => {
+		const video = ( id: string ) => document.getElementById( id ) as HTMLVideoElement;
+		return video( 'finished' ).ended && video( 'broken' ).error && video( 'stopped' ).paused && video( 'stopped' ).played.length &&
+			[ 'muted', 'loop', 'authored' ].every( id => video( id ).played.length );
+	} );
+	const read = ( html: string ) => {
+		const $ = load( html );
+		return cases.map( ( { id } ) => {
+			const video = $( `#${ id }` );
+			const value = video.attr( attribute );
+			return { id, evidence: value && JSON.parse( value ), autoplay: video.attr( 'autoplay' ) !== undefined };
+		} );
+	};
+	const expected = cases.map( ( { id, evidence, attributes } ) => ( { id, evidence, autoplay: attributes.includes( 'autoplay' ) } ) );
+
+	await markInitialDocument( page );
+	const initial = await capturePageHtml( page );
+	expect( read( initial ) ).toEqual( expected );
+	expect( await page.locator( `[${ attribute }]` ).count() ).toBe( 0 );
+
+	// A video started after the baseline did not play by itself.
+	await page.evaluate( () => document.querySelector< HTMLVideoElement >( '#waiting' )!.play() );
+	const later = await capturePageHtml( page );
+	expect( read( later ).find( video => video.id === 'waiting' )?.evidence ).toEqual( { muted: true, loop: true } );
+	expect( read( projectInitialDocument( initial, later ) ) ).toEqual( expected );
 } );

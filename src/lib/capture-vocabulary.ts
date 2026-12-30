@@ -33,7 +33,7 @@ export const CAPTURE_SCHEMA_NAMESPACE = 'blocks-engine-capture/';
  */
 export const CAPTURE_EVIDENCE_NAMES = {
 	dialogs: {
-		'dialog-trigger': 'a', 'dialog-panel': 'a', 'dialog-close': 'a', 'dialog-panel-state': 'a', 'dialog-ancestor-state': 'a', 'dialog-trigger-state': 'a',
+		'menu-item': 'a', 'dialog-trigger': 'a', 'dialog-panel': 'a', 'dialog-close': 'a', 'dialog-panel-state': 'a', 'dialog-ancestor-state': 'a', 'dialog-trigger-state': 'a', 'dialog-trigger-label': 'a', 'dialog-anchor': 'a',
 		'dialog-ancestor-unverified': 'a', 'dialog-css': 'a', 'existing-panel': 'a', 'observed-placement': 'a', 'resting-panel': 'a',
 		dialog: 'c', dropdown: 'c', 'initial-dialog': 'c', 'generated-close': 'c',
 	},
@@ -42,14 +42,15 @@ export const CAPTURE_EVIDENCE_NAMES = {
 		'disclosure-open-class': 'a', 'disclosure-closed-class': 'a', 'disclosure-open-style': 'a', 'disclosure-closed-style': 'a',
 		'local-disclosure': 'a', 'local-disclosure-runtime': 'a', 'exclusive-disclosures': 'a', 'hydrated-disclosure': 'a', 'inert-control': 'a',
 	},
+	uploads: { upload: 'a' },
 	listboxAndChoices: {
-		'listbox-trigger': 'a', 'listbox-panel': 'a', 'listbox-runtime': 'a', 'choice-group': 'a', 'choice-index': 'a', 'choice-runtime': 'a',
+		'listbox-trigger': 'a', 'listbox-panel': 'a', 'listbox-runtime': 'a', 'choice-group': 'a', 'choice-scroller': 'a', 'choice-effect': 'a', 'choice-index': 'a', 'choice-runtime': 'a',
 	},
 	documents: {
 		'document-scope': 'a', 'device-document': 'a', 'device-style': 'a', 'device-body': 'a', 'device-selection': 'a',
-		'device-visibility': 'a', 'device-unavailable': 'a', 'document-unavailable': 'a', 'selected-document': 'a',
+		'device-visibility': 'a', 'document-unavailable': 'a', 'selected-document': 'a',
 		'source-media': 'a', 'compat-mode': 'a',
-		'device-only': 'a', 'device-hide': 'a', 'device-inline': 'a', 'device-class': 'a', 'reconcile-node': 'a', 'source-selector': 'a',
+		'device-only': 'a', 'device-hide': 'a', 'device-inline': 'a', 'device-class': 'a', 'reconcile-node': 'a', 'reconcile-segment': 'a', 'source-selector': 'a',
 		'desktop-document': 'c', 'mobile-document': 'c', 'desktop-only': 'c', 'mobile-only': 'c',
 		/** Wrapper of a source's middle width-range layout, between the phone and desktop documents (#1379). */
 		'middle-document': 'c',
@@ -57,15 +58,20 @@ export const CAPTURE_EVIDENCE_NAMES = {
 		mobile: 'i',
 		/** Id suffix of the middle copy (`<id>--data-blocks-engine-capture-middle`). */
 		middle: 'i',
+		/** Surrogate `<html>`/`<body>` wrappers of an inlined adapter-declared content frame. */
+		'frame-html': 'c', 'frame-body': 'c',
 	},
 	responsive: {
 		'root-class-contracts': 'a',
 		'responsive-source': 'a', 'responsive-fragment': 'a', 'responsive-fragments': 'a', 'embedded-responsive': 'a', 'embedded-document': 'a',
 		'anchor-fragment': 'a', 'anchor-target': 'a', 'anchor-source-id': 'a', 'svg-source-id': 'a', 'anchor-alias': 'a', 'anchor-unresolved': 'a', 'anchor-opener': 'a', 'anchor-menu': 'a',
-		'scripted-link': 'a', 'scripted-link-style': 'a',
+		'scripted-link': 'a', 'scripted-link-style': 'a', action: 'a',
+		'action-media': 'a', 'media-key': 'a', 'media-cover': 'a',
+		/** Baseline-only stamps resolved and stripped during export. */
+		'media-probe': 'a', 'media-cover-probe': 'a',
 		/** Captured `[content height, line height]` of a truncated text leaf; assembly clamps matching viewport truncations to that line count. */
 		'text-lines': 'a',
-		'fluid-id': 'a', 'fluid-segment': 'a', 'fluid-rules': 'a', 'fluid-sheet-rules': 'a', 'fluid-sheet-pruned': 'a', 'fluid-ignore-padding': 'a', 'fluid-release': 'a', 'fluid-specificity': 'i', 'viewport-height': 'a', 'viewport-height-lifted': 'a', 'width-classes': 'a', 'width-class-contracts': 'a', 'width-class-rules': 'a', 'width-class-source': 'a',
+		'fluid-id': 'a', 'fluid-segment': 'a', 'fluid-rules': 'a', 'fluid-sheet-rules': 'a', 'fluid-sheet-pruned': 'a', 'fluid-ignore-padding': 'a', 'fluid-stated': 'a', 'fluid-release': 'a', 'fluid-specificity': 'i', 'viewport-height': 'a', 'viewport-height-lifted': 'a', 'width-classes': 'a', 'width-class-contracts': 'a', 'width-class-rules': 'a', 'width-class-source': 'a',
 		'learned-geometry': 'a', 'geometry-id': 'a', 'current-src': 'a', 'visual-iframe-src': 'a', 'visual-iframe-width': 'a', 'visual-iframe-height': 'a',
 	},
 	collections: {
@@ -78,9 +84,11 @@ export const CAPTURE_EVIDENCE_NAMES = {
 		gallery: 'a', 'gallery-direction': 'a', 'gallery-index': 'a', 'gallery-initial': 'a', 'gallery-sequence': 'a', 'gallery-slot': 'a',
 		'gallery-stage': 'a', 'gallery-source': 'a', 'gallery-frame': 'a', 'gallery-image': 'a', 'gallery-full-image': 'a', 'gallery-text': 'a',
 		'gallery-display': 'a', 'gallery-close': 'a', 'gallery-capture-width': 'a', 'gallery-runtime': 'a', 'gallery-visibility': 'a',
-		'captured-slide': 'a', 'captured-slideshow': 'a', 'captured-slide-count': 'a', 'expected-slide-count': 'a',
+		'carousel-views': 'a', 'captured-slide': 'a', 'captured-slideshow': 'a', 'captured-slide-count': 'a', 'expected-slide-count': 'a',
 		'capture-error': 'a', 'video-frame': 'a', 'session-image': 'a', 'squarespace-video': 'a', 'wix-video': 'a',
-		'unsupported': 'a', 'tabs': 'a', 'component-runtime': 'a', 'initial-node': 'a', 'initial-scroll-class': 'a', 'component-disclosure': 'a', 'component-disclosure-runtime': 'a', 'component-carousel-runtime': 'a', 'component-visibility': 'a',
+		'unsupported': 'a', 'tabs': 'a', 'component-runtime': 'a', 'initial-node': 'a', 'released-geometry': 'a', 'cancelled-link': 'a', 'initial-scroll-class': 'a', 'component-disclosure': 'a', 'component-disclosure-runtime': 'a', 'component-carousel-runtime': 'a',
+		'transform-toggle': 'a', 'transform-toggle-trigger': 'a', 'transform-toggle-runtime': 'a', 'component-visibility': 'a',
+		'field-reveal': 'a', 'field-reveal-trigger': 'a', 'field-reveal-runtime': 'a',
 		slideshow: 'c', 'slideshow-track': 'c', 'slideshow-css': 'i', 'wix-captured-slideshow-css': 'i',
 		'wix-video-player': 'c', 'wix-video-overlay': 'c', 'wix-video-css': 'i',
 	},
@@ -88,14 +96,16 @@ export const CAPTURE_EVIDENCE_NAMES = {
 		'glyph-color': 'a', 'glyph-pending': 'a', 'glyph-probe': 'a', 'glyph-probe-candidate': 'a', 'glyph-probe-style': 'a',
 		'native-control-state': 'a', 'native-control-runtime': 'a', 'native-effects': 'a', 'native-node': 'a', 'native-profile': 'a',
 		'native-losses': 'a', 'native-runtime-loss': 'a', 'native-view-timeline-runtime': 'a', 'runtime-emoji': 'a',
-		'runtime-state-classes': 'a', 'interaction-host': 'a', 'original-src': 'a', 'fallback-src': 'a',
+		'runtime-state-classes': 'a', 'interaction-host': 'a', 'scroll-direction': 'a', 'original-src': 'a', 'fallback-src': 'a',
+		/** Video seen playing before any interaction with no `autoplay` attribute: JSON `{muted, loop}`. */
+		'self-playing': 'a',
 		'viewport-entrance': 'a', 'viewport-entrances': 'a', 'viewport-entrance-loss': 'a', 'source-canvas': 'a',
 		replica: 'c', 'content-desktop': 'c', 'content-mobile': 'c', 'content-mobile-inner': 'c',
 	},
 	platform: {
 		'access-gate': 'a', 'member-login': 'a', 'engagement-stats': 'a', 'source-evidence': 'a', 'reclaimed-space': 'a', 'cleanup-hidden': 'a', 'constructed-stylesheet': 'a',
-		'ported-embed': 'a', 'unported-embed': 'a', 'squarespace-header-style': 'a', 'squarespace-fill-style': 'a', 'squarespace-fill': 'a', 'squarespace-header-visible': 'i', 'check-route-tab': 'a',
-		'google-map-marker': 'a', 'google-map-embed': 'c', 'google-map-rules': 'a',
+		'ported-embed': 'a', 'ported-text': 'a', 'unported-embed': 'a', 'squarespace-header-style': 'a', 'squarespace-fill-style': 'a', 'squarespace-fill': 'a', 'squarespace-crop-style': 'a', 'squarespace-crop': 'a', 'squarespace-text-size-style': 'a', 'squarespace-text-size': 'a', 'squarespace-header-visible': 'i', 'check-route-tab': 'a',
+		'google-map-marker': 'a', 'google-map-embed': 'c', 'google-map-grayscale': 'c', 'google-map-rules': 'a',
 		'runtime-owner': 'a', 'runtime-owner-script': 'a', 'runtime-owner-data': 'a',
 	},
 } as const;
@@ -106,6 +116,8 @@ export const CAPTURE_EVIDENCE_NAMES = {
  */
 export const CAPTURE_EVIDENCE_FAMILIES = {
 	'<profile>-document': 'c',
+	/** Style scope of an inlined adapter-declared content frame, keyed by the iframe's node id. */
+	'content-frame-<node id>': 'c',
 	'responsive-<hash>': 'c',
 	'responsive-class-<hash>': 'c',
 	'width-class-<hash>': 'c',
@@ -122,6 +134,14 @@ export const CAPTURE_EVIDENCE_FAMILIES = {
 	'gallery-<n>': 'i',
 	'probe-<uuid>': 'a',
 } as const;
+
+/**
+ * Names binding an opened state's box-tree evidence inside `interaction-states.json`.
+ * `reportKey` is the report's evidence table, `stateKey` a state's reference into
+ * it, and `nodeIdPrefix` starts every node id stamped in state markup
+ * (`state-<hash>:n<index>`), which no page document id does.
+ */
+export const STATE_BOX_TREE_NAMES = { reportKey: 'stateBoxTrees', stateKey: 'boxTree', nodeIdPrefix: 'state-' } as const;
 
 /** Producer-neutral schemas shared with Blocks Engine (registered in `diagnostics/schemas.ts`). */
 export const SHARED_CAPTURE_SCHEMAS: readonly string[] = SIDECAR_SCHEMAS.filter( schema => schema.startsWith( 'blocks-engine/' ) );

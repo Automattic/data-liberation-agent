@@ -447,7 +447,10 @@ function viewportModelForRun( run: readonly GeometrySample[], allowBoundedAffine
 		}
 		return null;
 	}
-	const model = learnFluidModel( run );
+	// Without the containers: a run whose parent grows alongside it would
+	// otherwise be recognized as a share of that parent and refused, although
+	// the viewport describes it just as well.
+	const model = learnFluidModel( run.map( ( { viewport, value } ) => ( { viewport, value } ) ) );
 	// Clip coordinates are offsets, not sizes: negative intercepts and slopes
 	// are meaningful inside an observed regime. Never use an unfitted hold.
 	if ( allowSignedAffine && model.kind === 'breakpoint' ) {

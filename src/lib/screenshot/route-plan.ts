@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { cleanupPolicy } from '../source-cleanup.js';
 import { slugify } from '../url/index.js';
 import { announce } from './capture-log.js';
-import { publicCaptureProfile, validateCaptureProfile } from './capture-profiles.js';
+import { publicCaptureProfile, resolveReferenceWidths, savedProfileStands, validateCaptureProfile, type CaptureProfile } from './capture-profiles.js';
 import type { CaptureRun } from './capture-run.js';
 import { checkRouteDeviceMode } from './device-mode-probe.js';
 import { MIDDLE_PROFILE_ID, middleLayoutSampleWidth, type RouteDeviceDecision } from './device-mode.js';
@@ -18,6 +18,7 @@ import { decideResponsiveStrategy } from '../responsive-strategy/decisions.js';
 import type { FailureEntry, ManifestEntry } from './manifest-queue.js';
 import { planArtifacts, planDocumentArtifacts, type ArtifactPlan, type CapturePlan } from './output-layout.js';
 import type { Viewport } from './types.js';
+import type { ExpectedPlayers, PlayerSwaps } from './player-swap.js';
 
 export interface RouteClaim {
 	url: string;
@@ -61,6 +62,10 @@ export interface RouteCapture {
 	failures: FailureEntry[];
 	/** Profiles merged into `entry`: complete evidence the per-route deadline keeps. */
 	merged: Set< string >;
+	/** Player swaps seen by each built-in profile, by profile id. */
+	playerSwaps: Map< string, PlayerSwaps >;
+	/** Set once a page swapped a still for a video: every later pass of the route waits for it. */
+	expectedPlayers?: ExpectedPlayers;
 }
 
 export const capturedAt = (): string => new Date().toISOString();
@@ -129,9 +134,10 @@ export function planRouteProfiles( run: CaptureRun, claim: RouteClaim, device: R
 	const { captureImages, incompleteSavedProfile } = run.config.profile;
 	const { declareSourceProfile, withdrawSourceProfile } = run.config.evidence;
 	const routeViewports = device.decision?.mode === 'reflow-only' ? run.site.reflowViewports! : run.profiles.viewports;
-	const profiles: Viewport[] = routeViewports.map( profile => ( { ...publicCaptureProfile( profile ),
-		referenceWidths: profile.referenceWidths ?? referenceWidths ?? ( profile.id === 'mobile' ? [ 390 ] : profile.id === 'desktop' ? [ 768, 1440 ] : [ profile.width ] ),
-	} ) );
+	// A reflow route's desktop document also freezes the phone-width reference cell.
+	const onlyDocument = device.decision?.mode === 'reflow-only';
+	const planned = ( profile: CaptureProfile ): Viewport => ( { ...publicCaptureProfile( profile ), referenceWidths: resolveReferenceWidths( profile, referenceWidths, onlyDocument ) } );
+	const profiles: Viewport[] = routeViewports.map( planned );
 	// A dual route whose source renders a bounded third layout between its
 	// phone and desktop documents captures that layout too: one desktop-identity
 	// viewport inside the range, assembled as the middle document (#1379).
@@ -149,7 +155,7 @@ export function planRouteProfiles( run: CaptureRun, claim: RouteClaim, device: R
 			validateCaptureProfile( profile );
 			// failure-class: programmer
 			if ( profiles.some( other => other.id === profile.id ) ) throw new Error( `Duplicate source capture profile: ${ profile.id }` );
-			profiles.push( { ...publicCaptureProfile( profile ), referenceWidths: profile.referenceWidths ?? referenceWidths ?? [ profile.width ] } );
+			profiles.push( planned( profile ) );
 		}
 	};
 	if ( ! force && existing?.html && existsSync( join( outputDir, existing.html ) ) ) declareAdditional( readFileSync( join( outputDir, existing.html ), 'utf8' ) );
@@ -165,10 +171,17 @@ export function planRouteProfiles( run: CaptureRun, claim: RouteClaim, device: R
 	// while that desktop document stands, the phone identity is not reloaded.
 	const reusedPhoneSentTo = reusedDesktop ? existing?.phoneSentTo : undefined;
 	const mobilePlan = reusedPhoneSentTo ? { ...plan.mobile, needsLoad: false } : plan.mobile;
-	const planFor = ( profile: Viewport ): ArtifactPlan => profile.id === 'desktop' ? plan.desktop : profile.id === 'mobile' ? mobilePlan : planDocumentArtifacts( {
-		outputDir, slug, id: profile.id, captureImages,
-		force: force || ! existing?.profiles?.[ profile.id ]?.html || JSON.stringify( existing.profiles?.[ profile.id ]?.recipe ) !== JSON.stringify( profile ),
-	} );
+	const additionalPlans = new Map<string, ArtifactPlan>();
+	const additionalPlan = ( profile: Viewport ): ArtifactPlan => {
+		const planned = additionalPlans.get( profile.id );
+		if ( planned ) return planned;
+		const planDocument = ( forced: boolean ) => planDocumentArtifacts( { outputDir, slug, id: profile.id, captureImages, force: forced } );
+		const saved = planDocument( force || ! existing?.profiles?.[ profile.id ]?.html || ! savedProfileStands( existing.profiles[ profile.id ]!.recipe, profile ) );
+		const repaired = repairProfile( profile, saved, saved.paths.html, () => planDocument( true ) );
+		additionalPlans.set( profile.id, repaired );
+		return repaired;
+	};
+	const planFor = ( profile: Viewport ): ArtifactPlan => profile.id === 'desktop' ? plan.desktop : profile.id === 'mobile' ? mobilePlan : additionalPlan( profile );
 	for ( const profile of profiles ) declareSourceProfile?.( url, profile );
 	if ( reusedPhoneSentTo ) withdrawSourceProfile?.( url, 'mobile' );
 	return {

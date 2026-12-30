@@ -28,6 +28,7 @@ url → detect platform → discover routes → capture each route in a browser
 - `src/lib/screenshot/` — the browser work: rendering, settling, DOM capture, CSS aggregation, interaction capture, fluid learning.
 - `src/lib/capture-export.ts` — captured routes → the portable `website/` tree; published by `export-publication.ts` (`docs/export-publication.md`).
 - `src/lib/portable-media-plan.ts`, `portable-media.ts`, `portable-resources.ts` — the media plan, admitted-media copying, and captured-resource copying/rewriting.
+- `src/lib/captured-url-spelling.ts` — names each captured URL in staged pages, stylesheets and interaction states as capture stored it, before any lookup by spelling.
 - `src/lib/fallback-sources.ts` — an adapter's replacement image source ships only once acquired; otherwise the captured source it kept is restored at export.
 - `src/lib/shared-stylesheets.ts` — shared inline stylesheets hoisted, localized and deduplicated across staged routes.
 - `src/lib/capture-export-evidence.ts` — the single owner of evidence, report and receipt projection.
@@ -35,14 +36,22 @@ url → detect platform → discover routes → capture each route in a browser
 - `src/lib/responsive-assembly.ts` — renders the selected document assembly and records its evidence (`docs/document-selection.md`).
 - `src/lib/screenshot/device-mode.ts` — gathers `dual` / `reflow-only` and width-switch evidence (`docs/document-selection.md`).
 - `src/lib/screenshot/fluid-capture.ts`, `fluid-baseline.ts` — execute the fluid width sweep against the in-page baseline (`docs/document-selection.md`).
+- `src/lib/screenshot/load-geometry.ts` — inline geometry a script writes once from its load width, measured with fresh loads and carried as width-scoped rules (`docs/document-selection.md`).
 - `src/lib/screenshot/runtime-widgets.ts` — third-party runtime widget removal and runtime-owned region marking.
 - `src/lib/screenshot/motion-hold.ts` — holds source motion so `website/` and the frozen reference show one moment.
+- `src/lib/screenshot/player-swap.ts` — players that swap a still for a `<video>` after load; a document taken before the swap is captured again.
 - `src/lib/screenshot/scripted-links.ts` — scripted `[role=link]` destinations, lowered to `<a href>` at export.
 - `src/lib/screenshot/dynamic-content.ts`, `selectable-set-capture.ts`, `layout-geometry-capture.ts`, `interaction-capture.ts`, `page-helpers.ts` (consent banners), `screenshotter.ts` (`capturePageHtml` document serialization) — interaction and layout probes, each split into `*-facts.ts` collectors and `*-decisions.ts` (see "Page facts and decisions").
+- `src/lib/screenshot/stepped-flow-capture.ts` — walks quizzes, wizards and multi-step forms on a disposable page (`disposable-probe.ts`) and records each step and observed ending (`docs/contracts/capture-evidence.md`).
+- `src/lib/screenshot/closed-worker-requests.ts` — attributes requests to web workers over CDP, so the network wait drops those a closed worker left open.
+- `src/lib/screenshot/disclosure-control.ts` — when a disclosure's declared trigger is not rendered, finds and proves the visible button that toggles its panel.
+- `src/lib/screenshot/forbidden-routes.ts` — after the pool, records a 401/403 only some non-entry routes answer as absent (`route_not_found`), not failed.
 - `src/lib/screenshot/chrome-reuse.ts` — shared-chrome popup states probed once at the entrypoint and reused on matching routes.
-- `src/lib/self-contain.ts` — strips anything that would still reach the network.
+- `src/lib/self-contain.ts` — strips anything that would still reach the network, except images whose download failed: those keep their source URL unless the source answered 404 or 410.
 - `src/lib/screenshot/rule-match-facts.ts`, `rule-match-decisions.ts`, `rule-matches.ts` — the box-tree sidecar's per-viewport author-rule match table (`docs/box-tree-v2-validation.md`).
+- `src/lib/screenshot/panel-box-trees.ts`, `src/lib/export-state-box-trees.ts` — an opened panel's box-tree evidence, recorded per pass and bound to the state markup in `interaction-states.json` (`docs/contracts/capture-evidence.md`).
 - `src/lib/painted-box-evidence.ts` — measured paint from a document's bound box tree; export's empty-scaffolding prune (`renderedHtml`) never removes a box the capture measured painting.
+- `src/lib/liberated-run.ts` — resolves the run or `website/` directory argument for `compare`, `publish` and `serveCapture`; rejects a directory without a receipt.
 - `src/lib/static-server.ts` — the include-aware preview server shared by `--serve`, `compare` and self-consistency; `src/lib/css-scope.ts` — CSS parsing, selector scoping and stylesheet projection for export.
 - `src/lib/shared-chrome.ts` — the final export step: shared landmark ranges become `website/parts/` include resources.
 - `src/lib/site-includes.ts` — the include grammar and bounded resolver for preview serving and offline fidelity.
@@ -97,6 +106,8 @@ To add a built-in platform: create `src/adapters/<platform>/` with an `index.ts`
 - **Self-consistency** (`src/lib/fidelity/self-consistency.ts`) — every route, offline, milliseconds. Anchors resolving to exactly one target, internal links landing on a real file, no asset still pointing at the origin. Links resolve through the same resolver the preview server uses, so a dangling link it reports is one a reader would hit.
 - **Frozen fidelity** (`src/lib/fidelity/check.ts`) — all receipt routes by default, in a browser, against capture-session source evidence at 390/768/1440 in baseline state. Missing/stale/ambiguous evidence stays unproven. A candidate selects portable capture → candidate materialization; only explicit `--stage drift` revisits the live source with route sampling, unsampled widths and interaction checks. See `docs/fidelity-reference.md`.
 
+`src/lib/fidelity/source-observations.ts` — the reusable source observations of `--source-observations`; its key must hold every input that can change an observation.
+
 An observation splits page work from decisions: `src/lib/fidelity/page-facts.ts` holds self-contained in-page collectors that only read the live document (geometry, computed style, painted ranges, font checks, fetched image bytes, scroll and click responses) and return plain facts; `src/lib/fidelity/measure-decisions.ts` turns those facts into the measured observation in Node (thresholds, filters, text reconciliation, link targets, hashes). Put new thresholds and comparisons in the decision module, where a fixture test covers them without a browser.
 
 By default capture records the homepage's alignment evidence in `reference-stage.json` rather than running reference cells. `compare` or `data-liberation reference <dir>` freezes the reference on demand; `--reference-sample <n|all>` opts into freezing it inline. See `docs/fidelity-reference.md`.
@@ -141,6 +152,7 @@ Reuse is opt-in: a plain re-run recaptures, and `--resume` is what reports `reus
 - Guidance goes to stderr; stdout stays the machine-readable result.
 - `validateOutputDir` rejects paths containing `..` or outside `process.cwd()`. Tests use a cwd-local `.tmp-test/` directory rather than `os.tmpdir()`.
 - Same-origin enforcement: an entry URL off the `url` argument's origin throws `SameOriginViolation` (an `IntegrityError`); any other discovered URL off that origin is dropped before capture as a `route_off_origin` finding.
+- Test fixtures use `http://localtest.me:<port>` because loopback URLs are refused. `test/localtest.mjs` (a vitest setup file) resolves that name to 127.0.0.1 for Node, child processes and every launched Chromium; do not pass `--host-resolver-rules` by hand.
 - Media filename collisions use numeric suffixes (`-2`, `-3`), not hashes.
 - `detect-platform` uses domain-level URL patterns and HTTP fingerprinting — no path-based detection. Sites detecting as `unknown` resolve to the `default` adapter via `resolveAdapter`, so "No adapter available" is unreachable.
 - Scrolled-state screenshots are skipped silently when a page is too short to have a distinct scrolled state.
@@ -170,3 +182,7 @@ Claims about behaviour should come from a command that was actually run. Documen
 ## Test cost
 
 Ship a fix with the cheapest test that fails when the fix is reverted, usually a unit test of the pure function. Add a real-Chromium end-to-end test when the behavior exists only end to end. Reuse an existing pipeline run in the same file with `beforeAll` where possible, run one browser pass per behavior rather than per parameter value, and state the expected wall time in the PR. This keeps coverage focused: 81 browser-test files accounted for more than 99% of test time, and PR CI grew from about 2 minutes in mid-September to about 19 minutes on Oct 8.
+
+CI adds up the time of every test file and fails when the total passes the budget in `.github/scripts/check-test-time.mjs`; the job summary lists the slowest files. Make the new tests cheaper first. If the coverage is worth the time, raise the budget in the same PR and say why.
+
+Capture waits for sources that react late (`src/lib/screenshot/settle-windows.ts`). `test/settle-windows.ts` shortens those waits in every test, because fixtures answer at once. A test whose fixture reacts late on purpose calls `useShippedSettleWindows()` first. Add new waits of this kind to `SETTLE_WINDOWS`, not as a local constant.

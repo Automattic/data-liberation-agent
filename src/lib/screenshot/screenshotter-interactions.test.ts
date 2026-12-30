@@ -36,6 +36,7 @@ vi.mock( './interaction-capture.js', async ( importOriginal ) => ( {
 vi.mock( './collection-capture.js', () => ( { captureCollections: vi.fn().mockResolvedValue( [] ) } ) );
 
 // Typed search drives real inputs; this file is about dialog evidence.
+vi.mock( './scroll-state-capture.js', () => ( { captureScrollStates: vi.fn().mockResolvedValue( undefined ) } ) );
 vi.mock( './typed-search-capture.js', () => ( { captureTypedSearchStates: vi.fn().mockResolvedValue( [] ) } ) );
 
 const LOCAL_TMP = join( process.cwd(), '.tmp-test' );
@@ -79,6 +80,7 @@ function makePage() {
 			return { status: () => 200, text: async () => '<html><body></body></html>' };
 		} ),
 		url: () => currentUrl,
+		mainFrame: () => ( { childFrames: () => [] } ),
 		viewportSize: () => null,
 		locator: vi.fn().mockReturnValue( { count: vi.fn().mockResolvedValue( 0 ) } ),
 		content: vi.fn().mockResolvedValue( '<html><body>Tianna Wolfson</body></html>' ),
@@ -88,6 +90,7 @@ function makePage() {
 			const source = String( fn );
 			if ( source.includes( 'baseUrl: document.baseURI' ) ) return { url: currentUrl, baseUrl: currentUrl };
 			if ( source.includes( 'glyphs.push' ) ) return [];
+			if ( source.includes( 'swap.still' ) ) return [];
 			if ( source.includes( 'ViewTimeline' ) ) return [];
 			// The serializer sweeps source cleanup in its own task, so match it first.
 			if ( source.includes( 'DOCTYPE' ) ) return { html: '<html><body>Tianna Wolfson</body></html>', findings: [] };
@@ -215,7 +218,7 @@ describe( 'captureScreenshots interactions', () => {
 				} );
 				expect( result.failed ).toBe( 0 );
 				expect( captureDialogs ).toHaveBeenCalledTimes( expectedCalls );
-				expect( captureDialogs ).toHaveBeenCalledWith( mobilePage, 'https://example.com/tianna', { states: expect.any( Array ) } );
+				expect( captureDialogs ).toHaveBeenCalledWith( mobilePage, 'https://example.com/tianna', { states: expect.any( Array ), popupTriggers: [], onRoutesIncomplete: expect.any( Function ) } );
 				expect( triggerClicks ).toBe( 1 );
 				expect( mobilePage.screenshot.mock.invocationCallOrder.at( -1 ) ).toBeLessThan(
 					captureDialogs.mock.invocationCallOrder.at( -1 )!
@@ -369,8 +372,8 @@ describe( 'captureScreenshots interactions', () => {
 			} );
 			expect( result.failed ).toBe( 0 );
 			expect( captureDialogs ).toHaveBeenCalledTimes( 2 );
-			expect( captureDialogs ).toHaveBeenCalledWith( desktopPage, 'https://example.com/third-document', { states: expect.any( Array ) } );
-			expect( captureDialogs ).toHaveBeenCalledWith( mobilePage, 'https://example.com/third-document', { states: expect.any( Array ) } );
+			expect( captureDialogs ).toHaveBeenCalledWith( desktopPage, 'https://example.com/third-document', { states: expect.any( Array ), popupTriggers: [], onRoutesIncomplete: expect.any( Function ) } );
+			expect( captureDialogs ).toHaveBeenCalledWith( mobilePage, 'https://example.com/third-document', { states: expect.any( Array ), popupTriggers: [], onRoutesIncomplete: expect.any( Function ) } );
 			const manifest = JSON.parse(
 				readFileSync( join( outputDir, 'screenshots', 'manifest.json' ), 'utf8' )
 			) as { entries: Record<string, { interactions?: unknown; profiles: Record<string, { interactions?: unknown; html?: string }> }> };

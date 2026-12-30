@@ -1,10 +1,8 @@
 import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
-import { attributeSourceDocuments } from '../browser-kit/source-traffic.js';
-import { reuseSourceDocument, routeSourceDocuments } from '../source-navigation.js';
-import { installResourceReplay, type CapturedResourceStore } from './resource-capture.js';
+import { openDisposableProbe, type RecordBlockedRequest } from './disposable-probe.js';
+import type { CapturedResourceStore } from './resource-capture.js';
 import type { Page } from 'playwright';
 import type { CapturedComponent } from './component-states.js';
-import type { Registered } from '../diagnostics/codes.js';
 
 export interface CollectionMember { key: string; url?: string; text: string; html: string }
 export interface CollectionEvidence {
@@ -35,11 +33,19 @@ async function collectionCandidates(page: Page, skip?: string) {
 				return node;
 			};
 			const regionBranch = branch(root);
+			// Site chrome: an unsectioned header/footer/nav that navigates, by its links or by this control's
+			// disclosure. A section's own toolbar, or a nav holding only filter buttons, can still own a list.
+			const siteChrome = (control: Element): boolean => {
+				let landmark: Element | null = null;
+				for (let node = control.closest('header,footer,nav'); node; node = node.parentElement?.closest('header,footer,nav') ?? null) landmark = node;
+				return !!landmark && !landmark.closest(boundary) && (control.hasAttribute('aria-expanded') || !!landmark.querySelector('a[href]'));
+			};
 			return Array.from(owner.querySelectorAll('button,input[type="search"],select')).filter(control => {
 				if (Array.from(root.children).some(member => member.contains(control)) || excluded && control.matches(excluded)) return false;
 				// Explicit ownership is stronger than layout proximity, including for forms.
 				const targets = (control.getAttribute('aria-controls') ?? '').split(/\s+/).filter(Boolean);
 				if (targets.length) return targets.some(id => document.getElementById(id) === root);
+				if (siteChrome(control)) return false;
 				const controlBranch = branch(control);
 				// Never borrow controls from an independent section or a nested form.
 				for (let node: Element | null = control; node && node !== owner; node = node.parentElement) {
@@ -79,24 +85,10 @@ async function collectionCandidates(page: Page, skip?: string) {
  * Probe a disposable document: exploratory state can never overwrite the initial route tree.
  * Every control click is exploratory, so the probe page only ever sends read-only requests.
  */
-export async function captureCollections(page: Page, skip?: string, record?: (diagnostic: { code: Registered<'interaction_request_blocked'>; reason: string }) => void, resourceStore?: CapturedResourceStore): Promise<CapturedComponent[]> {
+export async function captureCollections(page: Page, skip?: string, record?: RecordBlockedRequest, resourceStore?: CapturedResourceStore): Promise<CapturedComponent[]> {
 	const regions = await collectionRegions(page, skip);
 	if (!regions.length) return [];
-	const probe = await page.context().newPage();
-	if (resourceStore) await installResourceReplay(probe, resourceStore);
-	await probe.route('**/*', async route => {
-		const request = route.request();
-		if (['GET', 'HEAD', 'OPTIONS'].includes(request.method())) { await route.fallback(); return; }
-		record?.({ code: 'interaction_request_blocked', reason: `${request.method()} ${new URL(request.url()).pathname} blocked during collection probing` });
-		await route.fulfill({ status: 204, body: '' });
-	});
-	// Each probe starts from a fresh render of the document the route capture loaded.
-	attributeSourceDocuments(probe, 'collection-probe', page.url());
-	await routeSourceDocuments(probe);
-	const open = () => {
-		reuseSourceDocument(page, probe);
-		return probe.goto(page.url(), { waitUntil: 'load', timeout: 15_000 });
-	};
+	const { probe, open } = await openDisposableProbe(page, { label: 'collection', purpose: 'collection-probe', record, resourceStore });
 	const result: CapturedComponent[] = [];
 	const limits = { pages: 20, members: 200, controls: 24 };
 	const deadline = Date.now() + 60_000;

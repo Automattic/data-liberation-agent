@@ -17,6 +17,18 @@ cover Weebly menu anchors, so its navigation-specific parser is not needed by
 discovery. `seeds(html)` is available for additional platform-specific links;
 its results pass through the same page-link filter and normalization.
 
+A link is route evidence unless its inline `onclick` only cancels navigation
+(`return false`, `event.preventDefault()`). A handler that also runs other code,
+or cancels conditionally, keeps the link. Listeners attached by scripts are not
+inspected. This applies to raw, rendered and linked-page discovery alike; another
+link to the same address still makes it a route.
+
+Before capture, a query variant whose server HTML has no script and is
+byte-identical to its query-less inventory route is recorded as an alias of that
+route (`route_alias_identical_document`), like one whose `rel=canonical` names it
+(`route_alias_canonical`). A variant whose page runs a script is captured: a
+client-rendered app serves one shell and reads the query in the browser.
+
 The legacy rich `DefaultInventory` type remains for Blogger and tenant-site
 adapters. Blogger reconstructs its existing rich fields from the homepage it
 already fetches; feed selection, enumeration and counting remain specialized.

@@ -3,7 +3,7 @@ import { isIntegrityError } from '../failure-class.js';
 import { withReadOnlyProbes } from './probe-guards.js';
 import type { createPhaseBudget } from './phase-budget.js';
 import type { PhaseLedger } from './phase-ledger.js';
-import { withEvaluateTimeout } from './page-helpers.js';
+import { isEvaluateTimeout, withEvaluateTimeout } from './page-helpers.js';
 
 export interface CaptureStep<C> {
 	id: string;
@@ -25,10 +25,12 @@ export interface CaptureStep<C> {
  */
 export async function runSteps<C extends { page: Page }>(
 	steps: readonly CaptureStep<C>[], ctx: C,
-	{ ledger, budget, rendererCrashed }: {
+	{ ledger, budget, rendererCrashed, onTimeout }: {
 		ledger?: PhaseLedger;
 		budget?: ReturnType<typeof createPhaseBudget>;
 		rendererCrashed: () => boolean;
+		/** An evaluate timeout ended a step that has no `partial` to record it. */
+		onTimeout?: ( step: string, error: unknown ) => void;
 	},
 ): Promise<boolean> {
 	for ( const step of steps ) {
@@ -47,7 +49,8 @@ export async function runSteps<C extends { page: Page }>(
 		} catch ( error ) {
 			if ( isIntegrityError( error ) || step.onFailure === 'throw' ) throw error; // failure-class: integrity
 			ledger?.fail( step.id );
-			step.partial?.( ctx, error );
+			if ( step.partial ) step.partial( ctx, error );
+			else if ( isEvaluateTimeout( error ) ) onTimeout?.( step.id, error );
 			if ( step.onFailure === 'drop-profile' ) return false;
 		}
 	}

@@ -1,7 +1,7 @@
 import * as cheerio from 'cheerio';
 import { ownDocument, readDocument } from './parsed-documents.js';
 import type { Element } from 'domhandler';
-import postcss from 'postcss';
+import postcss, { type Container, type Rule } from 'postcss';
 import selectorParser from 'postcss-selector-parser';
 import { CssProjectionMemo, cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss, type UnparseableStylesheetSink } from './css-scope.js';
 import { reconcileDeviceDocuments, deviceIslandCss, RESPONSIVE_FRAGMENT, type DeviceReconciliationEvidence, type LinkedStylesheetReader } from './device-reconciliation.js';
@@ -49,7 +49,6 @@ export interface DeviceAssembly {
 	selection: DeviceDocumentSelection;
 	viewports: Record<string, Record<string, string>>;
 	roots: Record<string, { html: Record<string, string>; body: Record<string, string> }>;
-	missing: string[];
 	evidence?: DeviceReconciliationEvidence;
 }
 
@@ -88,7 +87,36 @@ function rootCssUncached( css: string, bodyClasses: readonly string[] ): string 
 		} );
 		if ( selectors.length && ! invalid ) rule.selectors = selectors; else rule.remove();
 	} );
+	// A condition left without rules says nothing; an empty layer still sets layer order.
+	const dropEmpty = ( parent: Container ): void => void parent.each( node => {
+		if ( node.type !== 'atrule' || ! node.nodes ) return;
+		dropEmpty( node );
+		if ( ! node.nodes.length && node.name !== 'layer' ) node.remove();
+	} );
+	dropEmpty( root );
 	return root.toString();
+}
+
+/**
+ * Learned geometry is written as one conditional block per element, property
+ * and width range, so a page of fluid boxes repeats a few conditions thousands
+ * of times. State each condition once and each element once inside it. The
+ * ranges of one element's property never overlap, so their order is free.
+ */
+function joinWidthRules( css: string ): string {
+	const conditions = new Map< string, Map< string, string[] > >();
+	for ( const node of parseCss( css ).nodes ) {
+		const rules = node.type === 'atrule' && node.name === 'media' ? node.nodes ?? [] : [ node ];
+		if ( ! rules.every( ( rule ): rule is Rule => rule.type === 'rule' ) ) return css;
+		const condition = node.type === 'atrule' ? node.params : '';
+		const selectors = conditions.get( condition ) ?? new Map< string, string[] >();
+		conditions.set( condition, selectors );
+		for ( const rule of rules ) selectors.set( rule.selector, [ ...selectors.get( rule.selector ) ?? [], ...rule.nodes.map( String ) ] );
+	}
+	return [ ...conditions ].map( ( [ condition, selectors ] ) => {
+		const rules = [ ...selectors ].map( ( [ selector, declarations ] ) => `${ selector }{${ declarations.join( ';' ) }}` ).join( '\n' );
+		return condition ? `@media ${ condition }{${ rules }}` : rules;
+	} ).join( '\n' );
 }
 
 /** Preserve each document's cascade and body flags, sharing only proven identities. */
@@ -135,7 +163,8 @@ export function assembleDeviceDocuments( documents: Record<string, string>, sele
 		const rootClasses = ( body.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean );
 		for ( const node of source( 'style,link[rel~="stylesheet"]' ).toArray() ) {
 			const original = source( node );
-			const css = original.is( 'style' ) ? original.text() : undefined;
+			const text = original.is( 'style' ) ? original.text() : undefined;
+			const css = text !== undefined && original.is( '[data-blocks-engine-capture-fluid-rules]' ) ? joinWidthRules( text ) : text;
 			const media = original.attr( 'media' ) ?? 'all';
 			const projection = css === undefined ? undefined : projectStylesheet( () => ( {
 				scoped: scopeCss( css, { scope: sentinelScope, rootClasses } ),
@@ -192,6 +221,11 @@ export function assembleDeviceDocuments( documents: Record<string, string>, sele
 							if ( alternatives.length ) node.replaceWith( selectorParser().astSync( `:is(${ [ node.toString(), ...alternatives.map( id => `#${ cssIdentifier( id ) }` ) ].join( ',' ) })` ).first.first! );
 						} );
 						selectors.walkAttributes( node => {
+							if ( node.attribute === 'data-blocks-engine-capture-fluid-segment' && node.value ) {
+								const shared = new Set( sheet.keys.map( key => reconciliation.sharedSegments.get( key )?.get( node.value! ) ).filter( segment => segment && segment !== node.value ) );
+								if ( shared.size ) node.replaceWith( selectorParser().astSync( `:is(${ [ node.toString(), ...[ ...shared ].map( segment => `[${ node.attribute }=${ JSON.stringify( segment ) }]` ) ].join( ',' ) })` ).first.first! );
+								return;
+							}
 							if ( node.attribute !== 'id' || node.operator !== '=' || node.insensitive || ! node.value ) return;
 							const alternatives = islandIds( node.value );
 							if ( alternatives.length ) node.replaceWith( selectorParser().astSync( `:is(${ [ node.toString(), ...alternatives.map( id => `[id=${ JSON.stringify( id ) }]` ) ].join( ',' ) })` ).first.first! );
@@ -211,16 +245,13 @@ export function assembleDeviceDocuments( documents: Record<string, string>, sele
 	// block editor canvas is the one that matters — would otherwise keep every
 	// device document at display:none and show nothing at all, so the default
 	// document stands in until the runtime names one.
-	const visibility = '[data-blocks-engine-capture-device-document]{display:none!important}[data-blocks-engine-capture-device-unavailable]{display:none}' +
+	const visibility = '[data-blocks-engine-capture-device-document]{display:none!important}' +
 		`html:not([data-blocks-engine-capture-selected-document]) [data-blocks-engine-capture-device-document="${ selection.defaultDocument }"]{display:contents!important}` +
-		Object.keys( viewports ).map( key => `html[data-blocks-engine-capture-selected-document="${ key }"] [data-blocks-engine-capture-device-document="${ wrapperKey( key ) }"]{display:contents!important}` ).join( '' ) +
-		'html[data-blocks-engine-capture-document-unavailable] [data-blocks-engine-capture-device-unavailable]{display:block!important}';
+		Object.keys( viewports ).map( key => `html[data-blocks-engine-capture-selected-document="${ key }"] [data-blocks-engine-capture-device-document="${ wrapperKey( key ) }"]{display:contents!important}` ).join( '' );
 	head.prepend( $( '<style data-blocks-engine-capture-device-visibility>' ).text( visibility + deviceIslandCss( Object.keys( viewports ), selection.defaultDocument ) ) );
-	const missing = selection.documents.filter( key => ! documents[ key ] );
-	if ( missing.length ) $( 'body' ).append( '<p data-blocks-engine-capture-device-unavailable role="status">This source device document was not captured.</p>' );
 	// Per-device anchor landings share one fragment; resolve to the rendered copy.
 	if ( $( `[${ RESPONSIVE_FRAGMENT }]` ).length ) $( 'body' ).append( `<script data-blocks-engine-capture-responsive-fragments>${ RESPONSIVE_FRAGMENT_RUNTIME }</script>` );
-	return { html: $.html(), selection, viewports, roots, missing, evidence: reconciliation.evidence };
+	return { html: $.html(), selection, viewports, roots, evidence: reconciliation.evidence };
 }
 
 /** Shared by the parser-time html/body overlays, without a host-specific contract.

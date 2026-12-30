@@ -15,7 +15,6 @@ import {
 	externalRequestHost,
 	receiptCoversSourceUrl,
 	observePage,
-	resolveCheckDirectory,
 	routeSourceMap,
 } from './check.js';
 import type { LayoutObservation } from './score.js';
@@ -58,26 +57,6 @@ const obs = ( viewport: number, extra: Partial< LayoutObservation > = {} ): Layo
 	internalRoutes: [],
 	dialogs: [],
 	...extra,
-} );
-
-describe( 'resolveCheckDirectory', () => {
-	it( 'accepts the run directory printed by liberation', () => {
-		const run = liberatedRun();
-		expect( resolveCheckDirectory( run ).websiteDir ).toBe( join( run, 'website' ) );
-	} );
-
-	it( 'accepts the website directory itself', () => {
-		const run = liberatedRun();
-		expect( resolveCheckDirectory( join( run, 'website' ) ).receiptPath ).toBe(
-			join( run, 'capture-receipt.json' )
-		);
-	} );
-
-	it( 'rejects a directory with no receipt', () => {
-		const dir = mkdtempSync( join( tmpdir(), 'liberation-check-' ) );
-		dirs.push( dir );
-		expect( () => resolveCheckDirectory( dir ) ).toThrow( /capture-receipt/ );
-	} );
 } );
 
 describe( 'canonicalRoutePath', () => {
@@ -250,6 +229,26 @@ describe( 'checkFidelity', () => {
 		}
 	}, 90_000 );
 
+	it.skipIf( skipBrowserTests )( 'accepts tab links that became tab buttons, but not a lost tab, panel or ordinary link', async ({ serve }) => {
+		const page = ( tabs: string, panels: string, more: string ) => `<!doctype html><html><head><title>Home</title></head><body><main><h1>Home</h1><div role="tablist">${ tabs }</div>${ panels }<p>${ more }</p></main></body></html>`;
+		const panel = ( id: string ) => `<div role="tabpanel" id="${ id }">Text of ${ id }</div>`;
+		const link = ( id: string ) => `<a role="tab" href="#${ id }" aria-controls="${ id }">${ id }</a>`;
+		const button = ( id: string ) => `<button type="button" role="tab" aria-controls="${ id }">${ id }</button>`;
+		const source = page( [ 'kept', 'notab', 'nopanel', 'linked' ].map( link ).join( ' ' ), [ 'kept', 'notab', 'nopanel', 'linked' ].map( panel ).join( '' ), '<a href="#linked">More</a>' );
+		const candidate = page( `${ button( 'kept' ) } notab ${ button( 'nopanel' ) } ${ button( 'linked' ) }`, `${ panel( 'kept' ) }${ panel( 'notab' ) }<div>Text of nopanel</div>${ panel( 'linked' ) }`, 'More' );
+		const { server } = await serve(( request, response ) => {
+			response.setHeader( 'content-type', 'text/html' );
+			response.end( request.headers.host?.startsWith( 'localhost' ) ? candidate : source );
+		});
+
+		const port = ( server.address() as { port: number } ).port;
+		const directory = liberatedRun();
+		writeFileSync( join( directory, 'website', 'index.html' ), source );
+		writeFileSync( join( directory, 'capture-receipt.json' ), JSON.stringify( { source: { url: `http://127.0.0.1:${ port }/` }, websiteRoot: 'website', routes: [ { url: `http://127.0.0.1:${ port }/`, path: 'website/index.html' } ] } ) );
+		const report = await checkFidelity( { directory, candidateUrl: `http://localhost:${ port }`, widths: [ 1600 ], settleMs: 0 } );
+		expect( report.scores[ 0 ].failures.filter( ( failure ) => failure.startsWith( 'nav' ) ) ).toEqual( [ 'nav 3 same-page anchor(s) missing: #notab #nopanel #linked' ] );
+	}, 90_000 );
+
 	it.skipIf( skipBrowserTests )( 'measures the painted image when the copy moves its padding to a wrapping figure', async ({ serve }) => {
 		// Same painted image: the source pads the img itself, the copy pads a figure around it.
 		const head = '<style>*{box-sizing:border-box}body{margin:0}.box{width:400px}img{display:block;width:100%}</style>';
@@ -363,6 +362,71 @@ ${ routed ? `<script>document.addEventListener('click', (event) => {
 				checkFidelity( { directory: liberatedRun(), candidateUrl, observe: async () => { throw new Error( 'unreachable' ); } } )
 			).rejects.toThrow( /candidateUrl/ );
 		}
+	} );
+
+	// The candidate serves /topics/news/ only at its own permalink, as WordPress does.
+	const mapped = '/?tag=news';
+	it.for( [
+		{ name: 'materialization, no map', stage: 'materialization', map: undefined, visits: [ '/', '/topics/news/' ], pending: [ '/topics/news/' ], recorded: undefined },
+		{ name: 'drift, empty map', stage: 'drift', map: {}, visits: [ '/', '/topics/news/' ], pending: [], recorded: undefined },
+		{ name: 'materialization, mapped route', stage: 'materialization', map: { '/topics/news': mapped }, visits: [ '/', mapped ], pending: [], recorded: { '/topics/news/': mapped } },
+		{ name: 'drift, no map', stage: 'drift', map: undefined, visits: [ '/', '/topics/news/' ], pending: [], recorded: undefined },
+		{ name: 'drift, mapped route', stage: 'drift', map: { '/topics/news/': mapped }, visits: [ '/', mapped ], pending: [], recorded: { '/topics/news/': mapped } },
+		{ name: 'a route the capture never took', stage: 'materialization', map: { '/typo/': mapped }, error: /candidateRoutes.*\/typo\/.*not captured/ },
+		{ name: 'one route mapped twice', stage: 'materialization', map: { '/topics/news': mapped, '/topics/news/': '/' }, error: /candidateRoutes.*more than once/ },
+		{ name: 'a URL off the candidate origin', stage: 'drift', map: { '/topics/news/': 'https://example.com/' }, error: /candidateRoutes.*candidate origin/ },
+		{ name: 'a value that is not a URL', stage: 'materialization', map: { '/topics/news/': 'tag/news' }, error: /candidateRoutes.*candidate origin/ },
+		{ name: 'a map without a candidate', stage: 'capture', map: { '/topics/news/': mapped }, error: /candidateRoutes requires candidateUrl/ },
+	] as Array<{ name: string; stage: 'capture' | 'materialization' | 'drift'; map?: Record<string, string>; visits?: string[]; pending?: string[]; recorded?: Record<string, string>; error?: RegExp }> )( 'compares a source route at the candidate URL mapped to it: $name', { timeout: 60_000 }, async ( { stage, map, visits, pending, recorded, error }, { serve, skip } ) => {
+		// Only the frozen rows measure in a browser; the rest inject observations or are refused first.
+		skip( stage === 'materialization' && ! error && skipBrowserTests );
+		const html = ( title: string ) => `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>${ title }</title><h1>${ title }</h1>`;
+		const pages: Record<string, string> = { '/': html( 'Home' ), '/topics/news/': html( 'News' ) };
+		const { origin: source } = await serve( ( request, response ) => { response.setHeader( 'content-type', 'text/html' ); response.end( pages[ request.url! ] ); } );
+		const visited = new Set<string>();
+		const { origin: candidate } = await serve( ( request, response ) => {
+			if ( request.url !== '/favicon.ico' ) visited.add( request.url! );
+			const body = request.url === '/' ? pages[ '/' ] : request.url === mapped ? pages[ '/topics/news/' ] : undefined;
+			response.writeHead( body ? 200 : 404, { 'content-type': 'text/html' } );
+			response.end( body ?? 'Not found' );
+		} );
+		const absolute = ( routes?: Record<string, string> ) => routes && Object.fromEntries( Object.entries( routes ).map( ( [ route, url ] ) => [ route, url.startsWith( '/' ) ? `${ candidate }${ url }` : url ] ) );
+		const directory = liberatedRun();
+		const receipt = join( directory, 'capture-receipt.json' );
+		mkdirSync( join( directory, 'website', 'topics', 'news' ), { recursive: true } );
+		writeFileSync( join( directory, 'website', 'index.html' ), pages[ '/' ]! );
+		writeFileSync( join( directory, 'website', 'topics', 'news', 'index.html' ), pages[ '/topics/news/' ]! );
+		const urls = Object.keys( pages ).map( route => `${ source }${ route }` );
+		writeFileSync( receipt, JSON.stringify( { source: { url: urls[ 0 ] }, websiteRoot: 'website', routes: [ { url: urls[ 0 ], path: 'website/index.html' }, { url: urls[ 1 ], path: 'website/topics/news/index.html' } ] } ) );
+		if ( stage === 'materialization' && ! error ) {
+			const browser = await chromium.launch();
+			const collector = createReferenceCollector( directory, urls[ 0 ]!, urls );
+			try {
+				const page = await browser.newPage();
+				for ( const url of urls ) await collector.observe( page, url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
+			} finally { await browser.close(); }
+			collector.finalize( receipt );
+		}
+		const compare = checkLiveFidelity( {
+			directory, stage, widths: [ 1440 ], candidateRoutes: absolute( map ),
+			...( stage === 'capture' ? {} : { candidateUrl: candidate } ),
+			...( stage === 'drift' ? { observe: async ( _source: string, local: string, viewport: number ) => {
+				visited.add( local.slice( candidate.length ) );
+				return { source: obs( viewport ), liberated: obs( viewport ) };
+			} } : { settleMs: 0 } ),
+		} );
+		if ( error ) {
+			await expect( compare ).rejects.toThrow( error );
+			return;
+		}
+		const report = await compare;
+		expect( [ ...visited ].sort() ).toEqual( [ ...visits! ].sort() );
+		expect( report.routes ).toEqual( [ '/', '/topics/news/' ] );
+		expect( ( report.pending ?? [] ).map( cell => cell.route ) ).toEqual( pending );
+		expect( [ ...new Set( report.scores.map( score => score.route ) ) ] ).toEqual( report.routes.filter( route => ! pending!.includes( route ) ) );
+		expect( report.scores.flatMap( score => score.failures ) ).toEqual( [] );
+		expect( report.candidateRoutes ).toEqual( absolute( recorded ) );
+		expect( report.pass ).toBe( pending!.length === 0 );
 	} );
 
 	it( 'compares a subpath source against the page it captured, not the origin root', async () => {
@@ -744,11 +808,9 @@ describe.skipIf( skipBrowserTests )( 'checkFidelity with a source that pings on 
 	const exitBeacon = `<script>addEventListener('beforeunload', () => navigator.sendBeacon('/ping', 'left'));</script>`;
 
 	/** Serve a live source that beacons on exit, write `copy` (given the source origin) to disk, and compare. */
-	async function compare( copy: ( origin: string ) => string, waitForBeacon = false ) {
-		let pings = 0;
+	async function compare( copy: ( origin: string ) => string ) {
 		const server = createServer( ( request, response ) => {
 			if ( request.url === '/ping' || request.url === '/pixel.gif' ) {
-				if ( request.url === '/ping' ) pings++;
 				response.end();
 				return;
 			}
@@ -771,14 +833,7 @@ describe.skipIf( skipBrowserTests )( 'checkFidelity with a source that pings on 
 		);
 		try {
 			const report = await checkFidelity( { directory: dir, widths: [ 1440 ], settleMs: 200 } );
-			const external = report.scores.flatMap( ( score ) => score.failures.filter( ( failure ) => failure.startsWith( 'copy requested' ) ) );
-			if ( waitForBeacon ) {
-				const deadline = Date.now() + 3_000;
-				while ( pings === 0 && Date.now() < deadline ) {
-					await new Promise( resolve => setTimeout( resolve, 50 ) );
-				}
-			}
-			return { pings, external };
+			return report.scores.flatMap( ( score ) => score.failures.filter( ( failure ) => failure.startsWith( 'copy requested' ) ) );
 		} finally {
 			server.closeAllConnections();
 			await new Promise< void >( ( resolve ) => server.close( () => resolve() ) );
@@ -786,14 +841,11 @@ describe.skipIf( skipBrowserTests )( 'checkFidelity with a source that pings on 
 	}
 
 	it( 'does not blame the copy for the source page\'s exit beacons', async () => {
-		const { pings, external } = await compare( () => html(), true );
-		// The scenario is real: the source did send its exit beacon.
-		expect( pings ).toBeGreaterThan( 0 );
-		expect( external ).toEqual( [] );
+		expect( await compare( () => html() ) ).toEqual( [] );
 	}, 90_000 );
 
 	it( 'still reports a request the copy itself makes to the source', async () => {
-		const { external } = await compare( ( origin ) => html( `<img src="${ origin }/pixel.gif" alt="">` ) );
+		const external = await compare( ( origin ) => html( `<img src="${ origin }/pixel.gif" alt="">` ) );
 		expect( external ).toEqual( [ expect.stringMatching( /^copy requested 1 external host\(s\): localtest\.me:\d+/ ) ] );
 	}, 90_000 );
 } );

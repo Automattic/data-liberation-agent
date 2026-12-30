@@ -5,6 +5,8 @@ import type { AnyNode, Element } from 'domhandler';
 import { isElementNode, isYuiRuntimeId } from './html-nodes.js';
 import { positionalSelectorPath } from './positional-selector.js';
 import { FLUID_RULES_STYLE_ATTRIBUTE } from './screenshot/fluid-capture.js';
+import { NODE_ID_ATTRIBUTE } from './screenshot/box-tree.js';
+import { adoptableEntrance, entrancePosesDiffer, entranceWithClass, VIEWPORT_ENTRANCE_ATTRIBUTE } from './viewport-entrances.js';
 import { documentElementTags } from './screenshot/document-integrity.js';
 
 /**
@@ -28,6 +30,8 @@ export const RESPONSIVE_MOBILE_ONLY_CLASS = 'data-blocks-engine-capture-mobile-o
 export const RESPONSIVE_DESKTOP_ONLY_CLASS = 'data-blocks-engine-capture-desktop-only';
 /** Hook class for an id-less element whose per-viewport inline style is projected into width-scoped rules. */
 export const RESPONSIVE_PROJECTION_CLASS_PREFIX = 'data-blocks-engine-capture-responsive-';
+/** Wrappers only the phone renders around shared content; they lose their box above the switch. */
+export const RESPONSIVE_MOBILE_GROUP_CLASS = `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }mobile-group`;
 
 /** Id grammar a stable source identity must satisfy. */
 export const RESPONSIVE_SOURCE_ID = /^[A-Za-z][A-Za-z0-9_-]{0,79}$/;
@@ -53,19 +57,77 @@ export function isStableIdentityId( id: string ): boolean {
 	return RESPONSIVE_SOURCE_ID.test( id ) && ! isUnstableResponsiveId( id );
 }
 
-export function learnedTransformSelectors( html: string ): string[] {
-	const selectors: string[] = [];
+function walkLearnedRules( html: string, visit: ( rule: postcss.Rule ) => void ): void {
 	for ( const match of html.matchAll( /<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi ) ) {
 		if ( ! FLUID_RULES_STYLE_ATTRIBUTE.test( match[ 1 ] ?? '' ) ) continue;
 		try {
-			postcss.parse( match[ 2 ] ?? '' ).walkRules( ( rule ) => {
-				if ( rule.nodes?.some( ( node ) => node.type === 'decl' && node.prop.toLowerCase() === 'transform' ) ) selectors.push( rule.selector );
-			} );
+			postcss.parse( match[ 2 ] ?? '' ).walkRules( visit );
 		} catch {
 			// Malformed capture-owned CSS is not evidence of a usable model.
 		}
 	}
+}
+
+export function learnedTransformSelectors( html: string, value = /(?:)/ ): string[] {
+	const selectors: string[] = [];
+	walkLearnedRules( html, ( rule ) => {
+		if ( rule.nodes?.some( ( node ) => node.type === 'decl' && node.prop.toLowerCase() === 'transform' && value.test( node.value ) ) ) selectors.push( rule.selector );
+	} );
 	return selectors;
+}
+
+/** Declarations a capture learned for one element, each with the media it holds in. */
+type LearnedDeclarations = Map< string, Array< { property: string; value: string; media: string } > >;
+
+function learnedDeclarations( html: string ): LearnedDeclarations {
+	const learned: LearnedDeclarations = new Map();
+	walkLearnedRules( html, ( rule ) => {
+		const segment = /\[data-blocks-engine-capture-fluid-segment="([^"]+)"\]/.exec( rule.selector )?.[ 1 ];
+		if ( ! segment ) return;
+		const parent = rule.parent;
+		const media = parent?.type === 'atrule' ? ( parent as postcss.AtRule ).params : '';
+		rule.walkDecls( ( { prop, value } ) => {
+			learned.set( segment, [ ...( learned.get( segment ) ?? [] ), { property: prop.toLowerCase(), value, media } ] );
+		} );
+	} );
+	return learned;
+}
+
+/** The inclusive width range a learned rule's media holds in. */
+function mediaWidths( media: string ): [ number, number ] {
+	return [ Number( /\(min-width:\s*([\d.]+)px\)/.exec( media )?.[ 1 ] ?? 0 ), Number( /\(max-width:\s*([\d.]+)px\)/.exec( media )?.[ 1 ] ?? Infinity ) ];
+}
+
+/** Whether the ranges together hold at every width from `from` to `to`. */
+function widthsCovered( ranges: ReadonlyArray< [ number, number ] >, from: number, to: number ): boolean {
+	let next = from;
+	for ( const [ min, max ] of [ ...ranges ].sort( ( a, b ) => a[ 0 ] - b[ 0 ] ) ) if ( min <= next ) next = Math.max( next, max + 1 );
+	return next > to;
+}
+
+/**
+ * Rules only the phone capture learned for a pair of elements.
+ *
+ * The merged element keeps the desktop capture's segment, so the phone's rules
+ * no longer match it. They move to `selector`, or the box would lose the
+ * geometry its phone rendering had. A phone rule is left out only where the
+ * desktop learned the property at every phone width the rule holds in: a model
+ * can start above the switch or skip a stretch of widths. Where the two
+ * overlap, the desktop rule's higher specificity keeps it in charge.
+ */
+export function phoneLearnedRules( desktopHtml: string, mobileHtml: string, switchWidth: number ): ( desktop: cheerio.Cheerio< Element >, mobile: cheerio.Cheerio< Element > ) => ( selector: string ) => string {
+	const desktopLearned = learnedDeclarations( desktopHtml );
+	const mobileLearned = learnedDeclarations( mobileHtml );
+	const learnedFor = ( learned: LearnedDeclarations, element: cheerio.Cheerio< Element > ) => learned.get( element.attr( 'data-blocks-engine-capture-fluid-segment' ) ?? '' ) ?? [];
+	return ( desktop, mobile ) => {
+		const covering = learnedFor( desktopLearned, desktop );
+		const kept = learnedFor( mobileLearned, mobile ).filter( ( { property, media } ) => {
+			const [ from, to ] = mediaWidths( media );
+			return from <= switchWidth && ! widthsCovered( covering.filter( rule => rule.property === property ).map( rule => mediaWidths( rule.media ) ), from, Math.min( to, switchWidth ) );
+		} );
+		return ( selector ) => kept.map( ( { property, value, media } ) =>
+			`@media(max-width:${ switchWidth }px)${ media ? ` and ${ media }` : '' }{${ selector }{${ property }:${ value }!important}}` ).join( '' );
+	};
 }
 
 export function hasLearnedTransform( selectors: string[], segment: string | undefined ): boolean {
@@ -163,6 +225,8 @@ export interface ViewportTreeReconciliation {
 	desktopClassAliases?: ReadonlyMap<string, string>;
 	/** Shared components the phone layout re-parents; node correspondence declines instead of splitting, so it always returns 0. */
 	divergedComponents: number;
+	/** Elements of a device document that matched nothing in the default: their content and presentation are not in the body. */
+	unpairedElements?: number;
 	/** Which identity signal anchored the match, for the receipt reason. */
 	identityBasis: 'ids' | 'content';
 }
@@ -170,6 +234,7 @@ export interface ViewportTreeReconciliation {
 /** Inert containers whose per-viewport copies carry no content identity. */
 const RECONCILE_SKIP = new Set( [ 'script', 'style', 'noscript', 'template' ] );
 const RECONCILE_SKIP_TAGS = [ ...RECONCILE_SKIP ];
+const SOURCE_SELECTOR_ATTRIBUTE = 'data-blocks-engine-capture-source-selector';
 
 const SOURCE_REFERENCE_ATTRIBUTES: Record< string, readonly string[] > = {
 	a: [ 'href' ],
@@ -434,6 +499,39 @@ function collectKeys( body: Element ): ContentKeys {
 	return { keys: all };
 }
 
+/** Selectors that depend on an element's siblings, as `:first-child` and `.card + .card` do. */
+function siblingSelectors( html: string ): string[] {
+	const selectors = new Set< string >();
+	for ( const [ , css ] of html.matchAll( /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi ) ) {
+		try {
+			postcss.parse( css ?? '' ).walkRules( rule => {
+				for ( const selector of rule.selectors ) if ( /[+~](?!=)|:(?:first|last|only|nth)-/i.test( selector ) ) selectors.add( selector.replace( /::[\w-]+|:(?:before|after)\b/gi, '' ) );
+			} );
+		} catch { /* Invalid CSS selects nothing. */ }
+	}
+	return [ ...selectors ];
+}
+
+/** Whether placing the other capture's items in a list changes which selectors its own elements match. */
+function siblingRulesChange( $: cheerio.CheerioAPI, list: Element, counterparts: ReadonlyMap< Element, Element >, foreign: Element[], selectors: string[] ): boolean {
+	const own = new Set< unknown >( $( list ).find( '*' ).toArray() );
+	const matched = () => selectors.map( selector => {
+		try { return $( selector ).toArray().filter( node => own.has( node ) ); } catch { return []; }
+	} );
+	const before = matched();
+	const placed = foreign.map( element => {
+		const siblings = childElements( parentOf( element )! );
+		const next = siblings.slice( siblings.indexOf( element ) + 1 ).map( node => counterparts.get( node ) ).find( node => node !== undefined && parentOf( node ) === list );
+		const copy = $( element ).clone();
+		if ( next ) $( next ).before( copy );
+		else $( list ).append( copy );
+		return copy;
+	} );
+	const after = matched();
+	for ( const copy of placed ) copy.remove();
+	return before.some( ( nodes, index ) => nodes.length !== after[ index ]!.length || nodes.some( ( node, at ) => node !== after[ index ]![ at ] ) );
+}
+
 /**
  * Reconciles two responsive captures into one body by node correspondence.
  *
@@ -443,12 +541,12 @@ function collectKeys( body: Element ): ContentKeys {
  * the merged header. Under each matched pair, remaining children pair in
  * document order when their identity agrees, and otherwise ship for one width
  * only: desktop-only elements stay with width-scoped visibility, mobile-only
- * elements are inserted under their matched parent with it. A permutation of
- * fully identity-matched siblings keeps desktop order. Matched nodes
+ * elements are inserted under their matched parent with it. Reordered
+ * identity-matched siblings keep desktop order. Matched nodes
  * carry their per-viewport presentation as width-scoped rules — inline styles,
  * mobile-only class tokens (aliased so they cannot meet desktop rules) and
  * image `sizes`. Any disagreement correspondence cannot settle — nesting that
- * differs, a phone-only wrapper around matched content, an inserted id the
+ * differs, a phone-only wrapper around content from several parents, an inserted id the
  * merged tree already uses — returns undefined so the caller keeps both
  * documents. Requires at least one content-identity anchor: without one the
  * captures carry different content, and `dual-structural` is the honest
@@ -457,12 +555,14 @@ function collectKeys( body: Element ): ContentKeys {
 export function correspondenceMerge(
 	desktopHtml: string,
 	mobileHtml: string,
-	switchWidth: number
+	switchWidth: number,
+	preserveFieldIds?: ReadonlySet< string >
 ): ViewportTreeReconciliation | undefined {
 	const desktopBody = bodyContent( desktopHtml );
 	const mobileBody = bodyContent( mobileHtml );
 	if ( desktopBody === undefined || mobileBody === undefined ) return undefined;
 	const learnedTransforms = learnedTransformSelectors( desktopHtml );
+	const phoneLearned = phoneLearnedRules( desktopHtml, mobileHtml, switchWidth );
 	const $d = cheerio.load( `<body>${ desktopBody }</body>` );
 	const $m = cheerio.load( `<body>${ mobileBody }</body>` );
 	const bodyD = $d( 'body' ).get( 0 );
@@ -471,8 +571,10 @@ export function correspondenceMerge(
 
 	const desktopToMobile = new Map< Element, Element >();
 	const mobileToDesktop = new Map< Element, Element >();
+	const protectedField = ( node: Element ) => preserveFieldIds?.has( node.tagName === 'label' ? node.attribs.for : node.attribs.id );
 	const pair = ( desktopElement: Element, mobileElement: Element ): boolean => {
 		if ( desktopToMobile.has( desktopElement ) || mobileToDesktop.has( mobileElement ) ) return false;
+		if ( protectedField( desktopElement ) || protectedField( mobileElement ) ) return false;
 		// Children can establish a container correspondence, but must not erase
 		// that container's own destination (including viewport-specific bases).
 		if ( referenceOf( desktopElement ) !== referenceOf( mobileElement ) ) return false;
@@ -520,7 +622,7 @@ export function correspondenceMerge(
 	// order when their identity agrees. One-sided children become width-scoped
 	// visibility on the tree; a mismatch correspondence cannot settle declines
 	// the merge.
-	const mobileOnlyInsertions: Array< { parent: Element; element: Element } > = [];
+	const mobileOnlyInsertions: Array< { parent: Element; element: Element; before?: Element } > = [];
 	let declined = false;
 	// Elements still holding a matched descendant, one set per side. Computed
 	// once: a node hanging under an unmatched element never gains a matched
@@ -542,12 +644,50 @@ export function correspondenceMerge(
 	const sameIdentity = ( d: Element, m: Element ): boolean =>
 		d.tagName === m.tagName && ownText( d ) === ownText( m ) && referenceOf( d ) === referenceOf( m );
 
+	// A script that runs only on phones wraps a container's children in an
+	// element of its own (a sliding menu track). The wrapper joins the tree
+	// around the desktop children it holds and keeps its box on phones only.
+	// A script moves the source's own elements inside a component both captures
+	// identify, so they keep their classes; a phone layout built from other
+	// elements (#1407), or equal text under an anonymous parent, still declines.
+	let phoneWrappers = 0;
+	const adoptPhoneWrapper = ( pd: Element, pm: Element ): void => {
+		if ( ! isStableIdentityId( pd.attribs.id ?? '' ) || pd.attribs.id !== pm.attribs.id ) return;
+		const dKids = childElements( pd );
+		for ( const wrapper of childElements( pm ) ) {
+			if ( mobileToDesktop.has( wrapper ) || ! mobileWraps.has( wrapper ) ) continue;
+			if ( ( wrapper.tagName !== 'div' && wrapper.tagName !== 'span' ) || wrapper.attribs.id || ownText( wrapper ) || referenceOf( wrapper ) ) continue;
+			const held = childElements( wrapper ).flatMap( node => mobileToDesktop.get( node ) ?? [] );
+			if ( held.some( node => [ 'class', 'id' ].some( name => node.attribs[ name ] !== desktopToMobile.get( node )!.attribs[ name ] ) ) ) continue;
+			const start = dKids.indexOf( held[ 0 ] );
+			if ( start < 0 || held.some( ( node, offset ) => dKids[ start + offset ] !== node ) ) continue;
+			// Captured interactions address desktop nodes by position, which the
+			// wrapper changes for everything under this parent.
+			for ( const node of $d( pd ).find( '*' ).toArray().filter( isElementNode ) ) {
+				if ( node.attribs.id || node.attribs[ SOURCE_SELECTOR_ATTRIBUTE ] ) continue;
+				node.attribs[ SOURCE_SELECTOR_ATTRIBUTE ] = positionalSelectorPath( node, { stop: bodyD, prefix: 'body > ', index: 'if-repeated', unindexedTags: RECONCILE_SKIP_TAGS } );
+			}
+			const copy = $d( `<${ wrapper.tagName }>` ) as cheerio.Cheerio< Element >;
+			copy.attr( Object.fromEntries( Object.entries( wrapper.attribs ).filter( ( [ name ] ) => name !== 'class' && name !== 'style' ) ) );
+			if ( wrapper.attribs[ NODE_ID_ATTRIBUTE ] ) copy.attr( NODE_ID_ATTRIBUTE, `mobile:${ wrapper.attribs[ NODE_ID_ATTRIBUTE ] }` );
+			copy.addClass( RESPONSIVE_MOBILE_GROUP_CLASS );
+			$d( held[ 0 ] ).before( copy );
+			copy.append( held );
+			pair( copy.get( 0 )!, wrapper );
+			phoneWrappers++;
+			return;
+		}
+	};
+
+	/** Lists whose one-sided items were kept apart by the shared items between them. */
+	const splitLists = new Set< Element >();
 	const reconcileChildren = ( pd: Element, pm: Element ): void => {
+		adoptPhoneWrapper( pd, pm );
 		const dKids = childElements( pd );
 		const mKids = childElements( pm );
-		// Keep desktop order for a pure permutation. Require a complete
-		// same-parent match established by content anchors (or their ancestry),
-		// before positional fill can pair any of these siblings.
+		// Keep desktop order for siblings the captures list in another order.
+		// Only matches established by content anchors (or their ancestry) count;
+		// positional fill never pairs siblings of a reordered list.
 		let reordered = false;
 		let cursor = -1;
 		for ( const dKid of dKids ) {
@@ -562,14 +702,30 @@ export function correspondenceMerge(
 			cursor = index;
 		}
 		if ( reordered ) {
-			// Matches are one-to-one and each matched child was found under pm.
-			// Equal counts and a match for every desktop child prove a bijection.
-			declined = dKids.length !== mKids.length || dKids.some( dKid => {
+			// Matches are one-to-one and each matched child was found under pm. An
+			// item only one capture lists ships for its own width, unless it holds
+			// content the other capture placed elsewhere.
+			declined = dKids.some( dKid => {
 				const mKid = desktopToMobile.get( dKid );
-				return ! mKid || ! sameIdentity( dKid, mKid );
-			} );
+				return mKid ? ! sameIdentity( dKid, mKid ) : desktopWraps.has( dKid );
+			} ) || mKids.some( mKid => ! mobileToDesktop.has( mKid ) && mobileWraps.has( mKid ) );
+			if ( declined ) return;
+			// Phone order is gone here. Inside the list, a hidden phone item leaves
+			// desktop first-child, last-child and sibling spacing rules alone.
+			const before = dKids.at( -1 );
+			for ( const element of mKids ) if ( ! mobileToDesktop.has( element ) ) mobileOnlyInsertions.push( { parent: pd, element, before } );
 			return;
 		}
+		// How many matched siblings come before each child. Children with another
+		// count lie on different sides of a shared sibling, so they are not the
+		// same item: fusing them would move one capture's content past it.
+		const placesOf = ( kids: Element[], matched: Set< Element > ): Map< Element, number > => {
+			let place = 0;
+			return new Map( kids.map( kid => [ kid, matched.has( kid ) ? place++ : place ] ) );
+		};
+		const matchedKids = dKids.filter( dKid => desktopToMobile.has( dKid ) );
+		const dPlaces = placesOf( dKids, new Set( matchedKids ) );
+		const mPlaces = placesOf( mKids, new Set( matchedKids.map( dKid => desktopToMobile.get( dKid )! ) ) );
 		let i = 0;
 		let j = 0;
 		while ( i < dKids.length || j < mKids.length ) {
@@ -588,7 +744,11 @@ export function correspondenceMerge(
 			if ( j >= mKids.length ) return; // remaining desktop children are one-sided; the classification pass marks them
 			const dKid = dKids[ i ];
 			const mKid = mKids[ j ];
-			if ( sameIdentity( dKid, mKid ) || reconcileTruncatedText( dKid, mKid ) ) {
+			const offset = dPlaces.get( dKid )! - mPlaces.get( mKid )!;
+			// A wrapper of shared content cannot ship once per viewport, so it still pairs.
+			const apart = offset !== 0 && ! desktopWraps.has( dKid ) && ! mobileWraps.has( mKid );
+			if ( apart && sameIdentity( dKid, mKid ) ) splitLists.add( pd );
+			if ( ! apart && ! protectedField( dKid ) && ! protectedField( mKid ) && ( sameIdentity( dKid, mKid ) || reconcileTruncatedText( dKid, mKid ) ) ) {
 				pair( dKid, mKid );
 				i++;
 				j++;
@@ -606,11 +766,11 @@ export function correspondenceMerge(
 				i++;
 				continue;
 			}
-			if ( dKids.length - i > mKids.length - j ) {
+			if ( offset < 0 || ( offset === 0 && dKids.length - i > mKids.length - j ) ) {
 				i++;
 				continue;
 			}
-			if ( dKids.length - i < mKids.length - j ) {
+			if ( offset > 0 || dKids.length - i < mKids.length - j ) {
 				mobileOnlyInsertions.push( { parent: pd, element: mKid } );
 				j++;
 				continue;
@@ -635,6 +795,50 @@ export function correspondenceMerge(
 		}
 	}
 	if ( declined ) return undefined;
+
+	/** Ships a matched element, and everything matched in it, once per viewport. */
+	const shipPerViewport = ( desktopElement: Element, mobileElement: Element ): boolean => {
+		const parent = mobileToDesktop.get( parentOf( mobileElement )! );
+		if ( ! parent ) return false;
+		for ( const node of [ desktopElement, ...$d( desktopElement ).find( '*' ).toArray().filter( isElementNode ) ] ) {
+			const counterpart = desktopToMobile.get( node );
+			if ( counterpart ) mobileToDesktop.delete( counterpart );
+			desktopToMobile.delete( node );
+			desktopWraps.delete( node );
+			// Phone-only content placed inside it already lives in the phone copy.
+			for ( let index = mobileOnlyInsertions.length - 1; index >= 0; index-- ) if ( mobileOnlyInsertions[ index ].parent === node ) mobileOnlyInsertions.splice( index, 1 );
+		}
+		mobileOnlyInsertions.push( { parent, element: mobileElement } );
+		return true;
+	};
+
+	// A hidden item still counts as a sibling. Where that would change which
+	// rules a shared item meets (`.card + .card`), the list ships per viewport.
+	for ( const list of splitLists ) {
+		const phoneList = desktopToMobile.get( list );
+		if ( ! phoneList || $m( phoneList ).find( '[id]' ).addBack( '[id]' ).length ) continue;
+		const inserted = new Set( mobileOnlyInsertions.filter( ( { parent } ) => parent === list ).map( ( { element } ) => element ) );
+		if ( siblingRulesChange( $d, list, mobileToDesktop, childElements( phoneList ).filter( kid => inserted.has( kid ) ), siblingSelectors( desktopHtml ) ) ||
+			siblingRulesChange( $m, phoneList, desktopToMobile, childElements( list ).filter( kid => ! desktopToMobile.has( kid ) ), siblingSelectors( mobileHtml ) ) ) shipPerViewport( list, phoneList );
+	}
+
+	// One element replays one scroll entrance. When the captures switch it
+	// between different classes, it ships once per viewport, each with its own.
+	for ( const [ desktopElement, mobileElement ] of [ ...desktopToMobile ] ) {
+		if ( ! desktopToMobile.has( desktopElement ) ) continue;
+		if ( ! entrancePosesDiffer( desktopElement.attribs, mobileElement.attribs ) ) {
+			const entrance = adoptableEntrance( desktopElement.attribs, mobileElement.attribs );
+			if ( entrance !== undefined ) desktopElement.attribs[ VIEWPORT_ENTRANCE_ATTRIBUTE ] = entrance;
+			continue;
+		}
+		if ( ! shipPerViewport( desktopElement, mobileElement ) ) return undefined;
+	}
+	/** Shows an element at one viewport only, also while its entrance replays. */
+	const showOnly = ( node: cheerio.Cheerio< Element >, token: string ): void => {
+		node.addClass( token );
+		const entrance = node.attr( VIEWPORT_ENTRANCE_ATTRIBUTE );
+		if ( entrance !== undefined ) node.attr( VIEWPORT_ENTRANCE_ATTRIBUTE, entranceWithClass( entrance, token ) );
+	};
 
 	// Class aliases: a class token only the mobile capture rendered must not
 	// meet desktop rules in the merged DOM, so it travels under an alias the
@@ -666,7 +870,7 @@ export function correspondenceMerge(
 		if ( ! isElementNode( node ) ) continue;
 		if ( RECONCILE_SKIP.has( node.tagName ) ) continue;
 		if ( desktopToMobile.has( node ) || desktopWraps.has( node ) ) continue;
-		$d( node ).addClass( RESPONSIVE_DESKTOP_ONLY_CLASS );
+		showOnly( $d( node ), RESPONSIVE_DESKTOP_ONLY_CLASS );
 		desktopOnlyElements++;
 	}
 
@@ -696,14 +900,14 @@ export function correspondenceMerge(
 		// a second copy when the desktop ancestry has a different shape.
 		for ( const node of [ insertion.element, ...$m( insertion.element ).find( '*' ).toArray().filter( isElementNode ) ] ) {
 			if ( node.attribs.id ) continue;
-			$m( node ).attr( 'data-blocks-engine-capture-source-selector', positionalSelectorPath( node, { stop: bodyM, prefix: 'body > ', index: 'if-repeated', unindexedTags: RECONCILE_SKIP_TAGS } ) );
+			$m( node ).attr( SOURCE_SELECTOR_ATTRIBUTE, positionalSelectorPath( node, { stop: bodyM, prefix: 'body > ', index: 'if-repeated', unindexedTags: RECONCILE_SKIP_TAGS } ) );
 		}
-		$m( insertion.element ).addClass( RESPONSIVE_MOBILE_ONLY_CLASS );
+		showOnly( $m( insertion.element ), RESPONSIVE_MOBILE_ONLY_CLASS );
 		// Raw sibling indexes include viewport-only and inert nodes. Anchor to
 		// the next corresponding sibling instead, preserving the phone order.
 		const siblings = childElements( parentOf( insertion.element )! );
 		const following = siblings.slice( siblings.indexOf( insertion.element ) + 1 );
-		const before = following.map( node => mobileToDesktop.get( node ) )
+		const before = insertion.before ?? following.map( node => mobileToDesktop.get( node ) )
 			.find( node => node !== undefined && parentOf( node ) === insertion.parent );
 		insertions.push( {
 			parent: insertion.parent,
@@ -723,6 +927,7 @@ export function correspondenceMerge(
 	// `sizes` answers per viewport.
 	const desktopRules: string[] = [];
 	const mobileRules: string[] = [];
+	const learnedPhoneRules: string[] = [];
 	let projectedElements = 0;
 	const idCounts = new Map< string, number >();
 	for ( const node of $d( '[id]' ).toArray() ) {
@@ -735,7 +940,11 @@ export function correspondenceMerge(
 		let projected = false;
 		const desktopStyle = d.attr( 'style' ) ?? '';
 		const mobileStyle = m.attr( 'style' ) ?? '';
-		if ( desktopStyle.trim() !== mobileStyle.trim() ) {
+		const restyled = desktopStyle.trim() !== mobileStyle.trim();
+		const learnedRules = phoneLearned( d, m );
+		// Learning strips the inline value it models, so equal inline styles can
+		// still hide geometry only the phone rules carry.
+		if ( restyled || learnedRules( '' ) ) {
 			const desktopSegment = d.attr( 'data-blocks-engine-capture-fluid-segment' );
 			const projectedMobileStyle = hasLearnedTransform( learnedTransforms, desktopSegment )
 				? withoutTransform( mobileStyle )
@@ -746,7 +955,7 @@ export function correspondenceMerge(
 			else {
 				// Equal hooks must project equal rules, independent of document order.
 				const hook = `${ RESPONSIVE_PROJECTION_CLASS_PREFIX }${ createHash( 'sha256' )
-					.update( JSON.stringify( [ switchWidth, desktopStyle, projectedMobileStyle ] ) )
+					.update( JSON.stringify( [ switchWidth, desktopStyle, projectedMobileStyle, ...( learnedRules( '' ) ? [ learnedRules( '' ) ] : [] ) ] ) )
 					.digest( 'hex' )
 					.slice( 0, 12 ) }`;
 				d.addClass( hook );
@@ -759,16 +968,18 @@ export function correspondenceMerge(
 			// The desktop inline style stays where the reference viewport reads it
 			// when mobile restates every property it sets; otherwise it would leak
 			// onto phones, so both sides move into width-scoped rules.
-			const keepsInline =
+			const keepsInline = ! restyled || (
 				! /!\s*important/i.test( desktopStyle ) &&
-				desktopDeclarations.every( ( declaration ) => mobileProperties.has( property( declaration ) ) );
+				desktopDeclarations.every( ( declaration ) => mobileProperties.has( property( declaration ) ) ) );
 			if ( ! keepsInline ) {
 				const desktopRule = importantRule( selector, desktopStyle );
 				if ( desktopRule ) desktopRules.push( desktopRule );
 				d.removeAttr( 'style' );
 			}
-			const mobileRule = importantRule( selector, projectedMobileStyle );
+			const mobileRule = restyled ? importantRule( selector, projectedMobileStyle ) : '';
 			if ( mobileRule ) mobileRules.push( mobileRule );
+			const learnedRule = learnedRules( selector );
+			if ( learnedRule ) learnedPhoneRules.push( learnedRule );
 			projected = true;
 		}
 		const desktopClasses = ( d.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean );
@@ -797,11 +1008,13 @@ export function correspondenceMerge(
 			( element.attr( 'class' ) ?? '' ).split( /\s+/ ).filter( Boolean ).map( ( token ) => retainedClassTokens.has( token ) && element.closest( `.${ RESPONSIVE_MOBILE_ONLY_CLASS }` ).length === 0 ? token : classAliases.get( token ) ?? token ).join( ' ' )
 		);
 	} );
+	if ( phoneWrappers > 0 ) desktopRules.push( `.${ RESPONSIVE_MOBILE_GROUP_CLASS }{display:contents!important}` );
 	const css =
 		( desktopRules.length > 0
 			? `@media(min-width:${ switchWidth + 1 }px){${ desktopRules.join( '' ) }}`
 			: '' ) +
-		( mobileRules.length > 0 ? `@media(max-width:${ switchWidth }px){${ mobileRules.join( '' ) }}` : '' );
+		( mobileRules.length > 0 ? `@media(max-width:${ switchWidth }px){${ mobileRules.join( '' ) }}` : '' ) +
+		learnedPhoneRules.join( '' );
 	return {
 		body: $d( 'body' ).html() ?? desktopBody,
 		matchedNodes: desktopToMobile.size,

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import * as cheerio from 'cheerio';
 import { expect, it, vi } from 'vitest';
 // @ts-ignore TS6059: test fixture lives outside production rootDir.
 import { exportFixture } from '../../test/export-fixture.js';
@@ -8,8 +9,11 @@ import { exportWebsiteCapture } from './capture-export.js';
 import type { BoxTree } from './screenshot/box-tree.js';
 import { scriptlessHash } from './screenshot/scriptless-hash.js';
 import { compactBoxTree, namespaceExportBoxTreeIds, projectExportBoxTree, writeExportBoxTrees, type CompactExportBoxTree, type ExportBoxTree } from './export-box-trees.js';
+import type { CapturedDialogInteraction } from './screenshot/interaction-capture.js';
+import { wireCapturedDialogs } from './static-dialogs.js';
 import { WebsiteInventory } from './website-inventory.js';
-import { BOX_TREE_SCHEMA, RULE_MATCH_SCHEMA } from './diagnostics/schemas.js';
+import type { ScrollStatesReport } from './screenshot/scroll-state-capture.js';
+import { BOX_TREE_SCHEMA, RULE_MATCH_SCHEMA, SCROLL_STATES_SCHEMA } from './diagnostics/schemas.js';
 
 const source: BoxTree = {
 	schema: BOX_TREE_SCHEMA, source_path: 'html/home.html', source_hash: 'raw',
@@ -239,6 +243,51 @@ it('namespaces grafted phone-only fragments so desktop nodes keep evidence at bo
 	expect(tree.nodes.n2.children).toEqual(['n3']);
 });
 
+it('namespaces reconciled device-only islands so the default document keeps its evidence', () => {
+	// Each device numbered its own copy n3/n4, IDs the desktop capture gave its wrapper and text.
+	const desktopHtml = '<html data-blocks-engine-node-id="n0"><body data-blocks-engine-node-id="n1"><main data-blocks-engine-node-id="n2"><div data-blocks-engine-node-id="n3"><p data-blocks-engine-node-id="n4">Hi</p></div></main></body></html>';
+	const island = (device: string) => `<nav data-blocks-engine-capture-device-only="${device}" data-blocks-engine-node-id="n3"><a data-blocks-engine-node-id="n4">Menu</a></nav>`;
+	const assembled = namespaceExportBoxTreeIds(desktopHtml.replace('</main>', `${island('mobile')}${island('tablet')}</main>`));
+	const ids = [...assembled.matchAll(/data-blocks-engine-node-id="([^"]+)"/g)].map(match => match[1]);
+	expect(ids).toEqual(['n0', 'n1', 'n2', 'n3', 'n4', 'mobile:n3', 'mobile:n4', 'tablet:n3', 'tablet:n4']);
+	expect(namespaceExportBoxTreeIds(assembled)).toBe(assembled);
+	const fixture = exportFixture();
+	const root = fixture.build();
+	fixture.file('html/home.html', desktopHtml);
+	fixture.file('website/index.html', assembled);
+	fixture.json('box-tree/home.json', captured('html/home.html', 'desktop', { width: 1440, height: 900 }, { n0: ['n1'], n1: ['n2'], n2: ['n3'], n3: ['n4'], n4: [] }, 100));
+	writeExportBoxTrees(root, join(root, 'website'), [{ sourcePath: 'html/home.html', path: 'index.html' }], new WebsiteInventory(join(root, 'website')));
+	const tree = readSidecar(join(root, 'website/box-tree/index.json'));
+	expect(Object.keys(tree.nodes).sort()).toEqual(['n0', 'n1', 'n2', 'n3', 'n4']);
+	expect(tree.nodes.n2.children).toEqual(['n3']);
+});
+
+it('gives every copy of a dialog that several buttons open the evidence of the captured dialog', () => {
+	const dialog = '<dialog id="contact" data-blocks-engine-node-id="n4"><p data-blocks-engine-node-id="n5">Ask us</p></dialog>';
+	const page = (buttons: string) => `<html data-blocks-engine-node-id="n0"><body data-blocks-engine-node-id="n1">${buttons}</body></html>`;
+	const button = (id: string) => `<button data-blocks-engine-node-id="${id}">Contact</button>`;
+	const state = (nth: number): CapturedDialogInteraction => ({
+		kind: 'dialog', status: 'captured',
+		trigger: { selector: `body > button:nth-of-type(${nth})`, tag: 'button', label: 'Contact', ariaHaspopup: '', dataBindings: {} },
+		dialog: { selector: '#contact', id: 'contact', role: 'dialog', tag: 'dialog', ariaModal: true, ariaLabel: '', html: dialog.replace('<dialog', '<dialog open'), htmlBytes: 100, htmlTruncated: false },
+	});
+	const wired = wireCapturedDialogs(page(button('n2') + button('n3') + dialog), [state(1), state(2)]);
+	const html = namespaceExportBoxTreeIds(wired);
+	const $ = cheerio.load(html);
+	const copies = $('[data-blocks-engine-capture-dialog-panel] p').toArray().map(element => $(element).attr('data-blocks-engine-node-id'));
+	expect(copies).toEqual(['n5', 'n5.copy2']);
+	// The markup saved for replay names the same elements as the copy it opens.
+	expect($('[data-blocks-engine-capture-dialog-panel-state]').toArray().map(element => $(element).attr('data-blocks-engine-capture-dialog-panel-state')!.match(/node-id=\\"(n5[^\\]*)/)![1])).toEqual(copies);
+	expect(namespaceExportBoxTreeIds(html)).toBe(html);
+	const fixture = exportFixture();
+	const root = fixture.build();
+	fixture.file('website/index.html', html);
+	fixture.json('box-tree/home.json', captured('html/home.html', 'desktop', { width: 1440, height: 900 }, { n0: ['n1'], n1: ['n2', 'n3', 'n4'], n2: [], n3: [], n4: ['n5'], n5: [] }, 100));
+	writeExportBoxTrees(root, join(root, 'website'), [{ sourcePath: 'html/home.html', path: 'index.html' }], new WebsiteInventory(join(root, 'website')));
+	const tree = readSidecar(join(root, 'website/box-tree/index.json'));
+	for (const id of copies) expect(tree.nodes[id!]?.viewports).toEqual({ desktop: observation(100) });
+});
+
 it('observes grafted phone-only fragments with the phone capture\'s evidence of the same element', () => {
 	// The phone capture observed its document at both widths. The grafted fragment is
 	// that document's cart; desktop has no counterpart, so only the phone capture knows it.
@@ -263,6 +312,65 @@ it('observes grafted phone-only fragments with the phone capture\'s evidence of 
 	expect(tree.nodes).not.toHaveProperty(['mobile:n5']);
 	// Desktop nodes with the fragment's phone numbers keep their own evidence.
 	expect(tree.nodes.n4.viewports.desktop).toEqual(observation(100));
+});
+
+it('binds every device-selected document to its own capture and gives each copy its own ids', () => {
+	const fixture = exportFixture();
+	const outputDir = fixture.build();
+	// Nothing in the three documents reconciles, so the export ships each one whole.
+	const documents = { desktop: 'main', mobile: 'section', tablet: 'article' };
+	const size = { desktop: { width: 1440, height: 900 }, tablet: { width: 768, height: 1024 }, mobile: { width: 402, height: 874 } };
+	const width = { desktop: 100, mobile: 40, tablet: 70 };
+	for (const [device, tag] of Object.entries(documents) as Array<[keyof typeof documents, string]>) {
+		const path = device === 'desktop' ? 'html/home.html' : `html-${device}/home.html`;
+		fixture.file(path, `<html data-blocks-engine-node-id="n0"><head><meta name="viewport" content="width=device-width"><title>Home</title></head><body data-blocks-engine-node-id="n1"><${tag} data-blocks-engine-node-id="n2"><p id="frame" data-blocks-engine-node-id="n3">Copy for ${device}</p></${tag}></body></html>`);
+		const tree = captured(path, 'desktop', size.desktop, { n0: ['n1'], n1: ['n2'], n2: ['n3'], n3: [] }, width[device]);
+		tree.viewports = size;
+		for (const node of Object.values(tree.nodes)) node.viewports = Object.fromEntries(Object.keys(size).map(name => [name, observation(width[device])]));
+		fixture.json(`box-tree/home${device === 'desktop' ? '' : `.${device}`}.json`, tree);
+	}
+	fixture.manifest({ version: 1, entries: { 'https://example.com/': { html: 'html/home.html', mobileHtml: 'html-mobile/home.html', profiles: { tablet: { html: 'html-tablet/home.html' } } } } });
+	exportWebsiteCapture({ outputDir, sourceUrl: 'https://example.com/', platform: 'generic', summary: {}, failures: [],
+		resolveDocumentSelection: () => ({ kind: 'device', id: 'test', defaultDocument: 'desktop', documents: ['desktop', 'mobile', 'tablet'], evidence: 'test',
+			rules: [{ document: 'tablet', userAgent: 'iPad' }, { document: 'mobile', userAgent: 'iPhone' }] }) });
+	const html = readFileSync(join(outputDir, 'website/index.html'), 'utf8');
+	const tree = readSidecar(join(outputDir, 'website/box-tree/index.json'));
+	expect(tree.viewports).toEqual(size);
+	for (const [device, prefix] of [['desktop', ''], ['mobile', 'mobile:'], ['tablet', 'tablet:']] as const) {
+		const observed = observation(width[device]);
+		expect(tree.nodes[`${prefix}n2`]).toEqual({ children: [`${prefix}n3`], viewports: { desktop: observed, tablet: observed, mobile: observed } });
+	}
+	const ids = [...html.matchAll(/ id="(frame[^"]*)"/g)].map(match => match[1]);
+	expect(ids).toEqual(['frame', 'frame--data-blocks-engine-capture-mobile', 'frame--data-blocks-engine-capture-tablet']);
+	// Nothing links to the tablet's copy, so it is not a fragment target.
+	expect(html).not.toMatch(/<p[^>]*capture-tablet"[^>]*responsive-fragment/);
+});
+
+it('reports the scroll states of a device-selected phone document, naming that document', () => {
+	const exported = (mobileHtml: string | undefined, desktopHtml = '<main><div id="bar">Bar</div></main>') => {
+		const fixture = exportFixture();
+		const outputDir = fixture.build();
+		const page = (content: string) => `<html><head><meta name="viewport" content="width=device-width"><title>Home</title></head><body>${content}</body></html>`;
+		const states = (width: number, selector: string) => ({ scrollStates: { schema: SCROLL_STATES_SCHEMA, sourceUrl: 'https://example.com/', viewport: { width, height: 800 }, capturedAt: '',
+			toggles: [{ status: 'captured', target: { selector, tag: 'div', id: selector.slice(1) }, thresholdPx: 2, classes: { add: ['on'], remove: [] }, styleTargets: [] }] } });
+		const desktop = states(1440, '#bar');
+		fixture.file('html/home.html', page(desktopHtml));
+		if (mobileHtml) fixture.file('html-mobile/home.html', page(mobileHtml));
+		// Capture records no dual decision for a site whose selection is declared.
+		fixture.manifest({ version: 1, entries: { 'https://example.com/': { html: 'html/home.html', ...(mobileHtml ? { mobileHtml: 'html-mobile/home.html' } : {}), ...desktop,
+			profiles: { desktop: { html: 'html/home.html', ...desktop }, mobile: { viewport: { width: 402, height: 681 }, ...(mobileHtml ? { html: 'html-mobile/home.html' } : {}), ...states(402, '#top') } } } } });
+		exportWebsiteCapture({ outputDir, sourceUrl: 'https://example.com/', platform: 'generic', summary: {}, failures: [],
+			...(mobileHtml ? { resolveDocumentSelection: () => ({ kind: 'device' as const, id: 'test', defaultDocument: 'desktop', documents: ['desktop', 'mobile'], evidence: 'test', rules: [{ document: 'mobile', userAgent: 'iPhone' }] }) } : {}) });
+		const { pages } = JSON.parse(readFileSync(join(outputDir, 'scroll-states.json'), 'utf8')) as { pages: ScrollStatesReport[] };
+		return pages[0]!.toggles.map(({ target }) => [target.selector, target.documentScopeClass]);
+	};
+	expect(exported('<section><div id="top">Top</div><p>Phone copy</p></section>')).toEqual([['#bar', undefined], ['#top', 'data-blocks-engine-capture-mobile-document']]);
+	// One shipped document keeps the first pass that saw its chrome change.
+	expect(exported(undefined)).toEqual([['#bar', undefined]]);
+	// Merged into one document, the phone's own control keeps its toggle and a shared element does not get a second one.
+	const shared = '<header id="SITE_HEADER"><h1 id="t">Site</h1></header><main id="PAGES"><div id="bar">Bar</div><p id="a">One</p><p id="b">Two</p></main>';
+	expect(exported(`${shared}<div id="top">Top</div>`, shared)).toEqual([['#bar', undefined], ['#top', undefined]]);
+	expect(exported(shared.replace('id="b"', 'id="top"'), shared.replace('id="b"', 'id="top"'))).toEqual([['#bar', undefined]]);
 });
 
 it('uses nearest observed descendants through new wrappers without inventing observations', () => {
@@ -374,4 +482,16 @@ it('observes a phone rendering adopted in place of a desktop placeholder with th
 	// The desktop placeholder's own observations are not attributed to the adopted control.
 	expect(tree.nodes).not.toHaveProperty('n3');
 	expect(tree.nodes).not.toHaveProperty('n4');
+});
+
+it('drops rule matches whose class the collapsed document renamed', () => {
+	const hash = (token: string) => createHash('sha256').update(token).digest('hex').slice(0, 12);
+	const alias = `data-blocks-engine-capture-responsive-desktop-class-${hash('c12')}-1023`;
+	const html = `<html><body><main data-blocks-engine-node-id="n1"><h4 class="${alias} lit" data-blocks-engine-node-id="n2">A</h4><p class="c12" data-blocks-engine-node-id="n3">B</p></main></body></html>`;
+	const rules = ['.c12', '.lit', 'main .c12', '[data-open]'].map((text, index) => ({ sheet: 0, path: [index], selector: text, selectors: [{ text }] }));
+	const tree = { schema: BOX_TREE_SCHEMA, viewports: { desktop: { width: 1440, height: 900 } },
+		nodes: Object.fromEntries(['n1', 'n2', 'n3'].map(id => [id, { children: [], viewports: { desktop: observation(100) } }])),
+		rule_matches: { schema: RULE_MATCH_SCHEMA, sheets: [{ inline: 0 }], rules, viewports: { desktop: [[['n2', 'n3']], [['n2']], [['n2', 'n3']], [['n2']]] } } } as unknown as BoxTree;
+	// `[data-open]` was script state the capture browser saw; no class was renamed, so it stands.
+	expect(projectExportBoxTree(html, tree, 'index.html', Buffer.from(html)).rule_matches?.viewports.desktop).toEqual([[['n3']], [['n2']], [['n3']], [['n2']]]);
 });

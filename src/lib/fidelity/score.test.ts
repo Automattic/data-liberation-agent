@@ -6,6 +6,7 @@ import { observePage } from './check.js';
 import { checkImageGeometry } from './rendered-contract-checks.js';
 import {
 	matchRenderedImages,
+	missingOnlyUnread,
 	normalizeImageKey,
 	scoreReport,
 	scoreViewport,
@@ -116,6 +117,19 @@ describe( 'scoreViewport', () => {
 		if ( fails ) expect( score.failures[ 0 ] ).toMatch( /same-page anchor\(s\) missing: #team/ );
 	} );
 
+	it.each( [
+		{ name: 'a tab for the same panel replaces a tab link', tab: true, tabPanels: [ 'team' ], fails: false },
+		{ name: 'an older observation cannot tell a tab link from another link', tab: undefined, tabPanels: [ 'team' ], fails: false },
+		{ name: 'the tab or its panel is gone', tab: true, tabPanels: [ 'other' ], fails: true },
+		{ name: 'an ordinary link to a panel is lost while its tab remains', tab: false, tabPanels: [ 'team' ], fails: true },
+	] )( 'scores a missing same-page link against the tabs of the copy: $name', ( { tab, tabPanels, fails } ) => {
+		const score = scoreViewport(
+			at( 1440, { hashTargets: [ { fragment: 'team', resolved: true, targets: 1, tab } ] } ),
+			at( 1440, { tabPanels } )
+		);
+		expect( score.failures ).toEqual( fails ? [ 'nav 1 same-page anchor(s) missing: #team' ] : [] );
+	} );
+
 	it( 'fails when a hash resolves in the copy but to more places than the source', () => {
 		const score = scoreViewport(
 			at( 1440, { hashTargets: [ { fragment: 'about', resolved: true, targets: 1 } ] } ),
@@ -179,6 +193,13 @@ describe( 'scoreViewport', () => {
 		expect( scoreViewport( at( 1440 ), at( 1440, { title: 'Other' } ) ).pass ).toBe( false );
 	} );
 
+	it( 'reads text drawn with CSS like text in the page, unless older evidence never counted it', () => {
+		const text = ( textChars: number, drawnTextChars?: number ) => at( 1440, { textChars, drawnTextChars } );
+		expect( scoreViewport( text( 9, 0 ), text( 8, 1 ) ).pass ).toBe( true );
+		expect( scoreViewport( text( 9, 0 ), text( 8, 0 ) ).pass ).toBe( false );
+		expect( scoreViewport( text( 8 ), text( 8, 1 ) ).pass ).toBe( true );
+	} );
+
 	it.each( [
 		{ name: 'empty source title, derived copy title', source: '', copy: 'About - Site', pass: true, note: true },
 		{ name: 'whitespace-only source title', source: '  \n ', copy: 'About - Site', pass: true, note: true },
@@ -234,6 +255,20 @@ describe( 'scoreViewport', () => {
 		const score = scoreViewport( at( 1600, { images: source } ), at( 1600, { images: copy } ) );
 		expect( score.pass ).toBe( true );
 		expect( score.notes ).toContain( 'images 1 extra in copy (not a failure)' );
+	} );
+
+	it( 'calls images missing unless unread files could account for them', () => {
+		const read = ( image: RenderedImage ) => ( { ...image, assetHash: image.key, contentHash: null } );
+		const unread = ( image: RenderedImage ) => ( { ...image, assetHash: null, contentHash: null, unread: true as const } );
+		const source = [ 'a.jpg', 'b.jpg', 'c.jpg' ].map( ( key, index ) => img( key, 0, index * 300, 300, 200 ) );
+		const renamed = source.map( image => ( { ...image, key: `media-${ image.key }` } ) );
+		const count = ( left: RenderedImage[], right: RenderedImage[] ) => missingOnlyUnread( at( 390, { images: left } ), at( 390, { images: right } ) );
+		expect( count( source.map( read ), renamed.map( unread ) ) ).toBe( 3 );
+		expect( count( source.map( unread ), renamed.map( read ) ) ).toBe( 3 );
+		// Read files that differ are missing, and so are images nothing stands in for.
+		expect( count( source.map( read ), renamed.map( read ) ) ).toBe( 0 );
+		expect( count( source.map( read ), renamed.slice( 0, 1 ).map( unread ) ) ).toBe( 0 );
+		expect( count( source.map( unread ), [] ) ).toBe( 0 );
 	} );
 
 	it( 'tolerates one missing image for lazy-load or carousel drift', () => {
@@ -312,6 +347,20 @@ describe( 'scoreViewport', () => {
 		const between = { ...img( 'e', 0, 0, 100, 100 ), contentHash: 'ffff0000ffff0003', assetHash: 'f' };
 		const neighbour = { ...img( 'g', 0, 0, 100, 100 ), contentHash: 'ffff0000ffff0007', assetHash: 't' };
 		expect( matchRenderedImages( [ ...source, neighbour ], [ between ] ) ).toEqual( [] );
+	} );
+
+	it( 'matches a rendition with another crop by the part of the file it paints', () => {
+		// The server cropped the source's file to its box; the copy crops the original in CSS.
+		const source = [ { ...img( 'abc-mv2', 0, 0, 289, 162 ), contentHash: 'ffff0000ffff0000', assetHash: 's', paintedHash: '00ff00ff00ff00ff' } ];
+		const original = { ...img( 'post', 0, 0, 289, 162 ), contentHash: '0f0f0f0f0f0f0f0f', assetHash: 'c', paintedHash: '00ff00ff00ff00fe' };
+		const other = { ...img( 'other', 300, 0, 289, 162 ), contentHash: 'f0f0f0f0f0f0f0f0', assetHash: 'd', paintedHash: 'ff00ff00ff00ff00' };
+		expect( matchRenderedImages( source, [ other, original ] ).map( pair => pair.candidate ) ).toEqual( [ original ] );
+		expect( matchRenderedImages( source, [ { ...original, paintedHash: source[ 0 ].paintedHash } ] ) ).toHaveLength( 1 );
+		expect( matchRenderedImages( source, [ other ] ) ).toEqual( [] );
+		// Two different pictures about equally near stay unpaired.
+		expect( matchRenderedImages( source, [ original, { ...other, paintedHash: '00ff00ff00ff00fc' } ] ) ).toEqual( [] );
+		// Older evidence has no painted hash.
+		expect( matchRenderedImages( source, [ { ...original, paintedHash: undefined } ] ) ).toEqual( [] );
 	} );
 
 	it( 'uses exact resource bytes to distinguish same-named images with colliding perceptual hashes', () => {
@@ -405,6 +454,14 @@ describe( 'normalizeImageKey', () => {
 		expect( normalizeImageKey( '/wp-content/uploads/2026/08/hero-2.jpg' ) ).toBe( 'hero' );
 		expect( normalizeImageKey( 'https://a.example.com/img/hero-1024x576.jpg' ) ).toBe( 'hero' );
 		expect( normalizeImageKey( 'https://a.example.com/img/HERO-scaled.jpg' ) ).toBe( 'hero' );
+	} );
+
+	it( 'pairs a sized rendition with the original the copy saved', () => {
+		// Without a picture hash the name is the only identity left.
+		const source = [ 'plum-tart=w1400', 'fig-cake=w1400' ].map( ( name, index ) => img( normalizeImageKey( `https://images.example.com/${ name }` ), 15, 100 + index * 300, 360, 152 ) );
+		const copy = [ 'plum-tart-s0.webp', 'fig-cake-s0.webp' ].map( ( name, index ) => img( normalizeImageKey( `/media/${ name }` ), 15, 100 + index * 300, 360, 152 ) );
+		expect( scoreViewport( at( 390, { images: source } ), at( 390, { images: copy } ) ).failures ).toEqual( [] );
+		expect( normalizeImageKey( '/media/galaxy-s9.jpg' ) ).toBe( 'galaxy-s9' );
 	} );
 
 	it( 'survives a re-encoded, tilde-folded Wix media id', () => {

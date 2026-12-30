@@ -116,7 +116,9 @@ export function collectFluidFinalGeometryFacts( state: FluidBaselineState, ids: 
  */
 export function tagFluidElements( state: FluidBaselineState, { attribute, properties, prefix }: { attribute: string; properties: string[]; prefix: string } ): number {
 	let index = 0;
-	for ( const element of document.querySelectorAll< HTMLElement >( '[style]' ) ) {
+	// An adapter that states an element's geometry at every width owns it. A fit
+	// of what the script writes while the page resizes would override it.
+	for ( const element of document.querySelectorAll< HTMLElement >( '[style]:not([data-blocks-engine-capture-fluid-stated])' ) ) {
 		const ignorePadding = element.hasAttribute( 'data-blocks-engine-capture-fluid-ignore-padding' );
 		element.removeAttribute( 'data-blocks-engine-capture-fluid-ignore-padding' );
 		// Match the declarations the measurement pass can actually learn.
@@ -225,6 +227,8 @@ export interface FluidVerificationFacts {
 	frozenWidths: number[];
 	/** Indexes of container fits replaced by their sampled-size rules. */
 	sampled: number[];
+	/** Indexes of regimes whose percentage reproduces the capture width. */
+	regimes: number[];
 	/** The inline value each entry now carries, by index. */
 	appliedCss: string[];
 }
@@ -244,6 +248,7 @@ export function applyFluidDeclarations(
 	let frozenCount = 0;
 	const frozenWidths: number[] = [];
 	const sampledEntries: number[] = [];
+	const regimes: number[] = [];
 	// Accepted rules stay applied while later entries are measured; the
 	// capture-owned stylesheet written after this loop replaces them.
 	const probes: HTMLStyleElement[] = [];
@@ -254,6 +259,13 @@ export function applyFluidDeclarations(
 		const entry = entries[ index ]!;
 		const element = state.element( entry.id );
 		if ( ! element ) continue;
+		if ( entry.regime !== undefined ) {
+			// A shrink-to-fit parent collapses the percentage, and a capture width
+			// outside its regime never matches it: both keep the viewport rules.
+			const width = element.getBoundingClientRect().width;
+			element.style.setProperty( entry.property, entry.regime.percentage );
+			if ( Math.abs( element.getBoundingClientRect().width - width ) <= tolerance ) regimes.push( index );
+		}
 		if ( entry.segmentedCss !== null ) {
 			// The rules live in a stylesheet keyed by the persistent
 			// attribute, so the runtime's inline pixels must go — an
@@ -319,7 +331,7 @@ export function applyFluidDeclarations(
 		frozenCount++;
 	}
 	for ( const probe of probes ) probe.remove();
-	return { reverted: revertedCount, frozen: frozenCount, frozenWidths, sampled: sampledEntries, appliedCss: entries.map( entry => entry.css ) };
+	return { reverted: revertedCount, frozen: frozenCount, frozenWidths, sampled: sampledEntries, regimes, appliedCss: entries.map( entry => entry.css ) };
 }
 
 /** One inline length marked as a viewport-height candidate, at the capture height. */
@@ -697,7 +709,7 @@ export function readFluidRestStart( state: FluidBaselineState ): FluidRestStartF
 export async function awaitFluidRest(
 	state: FluidBaselineState,
 	{ reuse, lazy, settleMs }: { reuse: boolean; lazy: boolean; settleMs: number }
-): Promise< { swept: boolean; ended: 'quiet' | 'deadline' } > {
+): Promise< { swept: boolean; ended: 'quiet' | 'deadline'; unanswered: boolean } > {
 	const run = state as FluidRestState;
 	const rest = run.rest!;
 	const { work, timing } = rest;
@@ -752,10 +764,16 @@ export async function awaitFluidRest(
 		const currentContent = rest.content();
 		const changedImages = [ ...currentContent.sources ].filter( ( [ image, source ] ) =>
 			source !== sweptContent.sources.get( image ) && ! rest.renditionSwap( image ) && ! rest.isAppended( image ) );
+		// `currentSrc` stays empty until the image's size is known. Its first
+		// value is the load the sweep started, not a replacement to visit.
+		const started = ( image: HTMLImageElement, source: string ) => {
+			const [ prior, ...declared ] = JSON.parse( sweptContent.sources.get( image ) ?? '[]' );
+			return prior === '' && JSON.stringify( declared ) === JSON.stringify( JSON.parse( source ).slice( 1 ) );
+		};
 		const currentHeight = rest.capturedHeight();
 		visitedHeight = Math.max( visitedHeight, currentHeight );
 		if ( lazy && ( rest.revealedPending( currentContent, sweptContent ) ||
-			changedImages.some( ( [ image ] ) => ! image.complete && rest.offscreenLazy( image ) ) || currentHeight > sweptHeight ) ) {
+			changedImages.some( ( [ image, source ] ) => ! image.complete && rest.offscreenLazy( image ) && ! started( image, source ) ) || currentHeight > sweptHeight ) ) {
 			// Finite delayed resize/image work can introduce another offscreen
 			// tail after the first sweep. Observe it before declaring readiness.
 			sweptContent = currentContent;
@@ -802,5 +820,5 @@ export async function awaitFluidRest(
 	// last sweep actually observed is what they compare against.
 	if ( lazy ) run.swept = { height: visitedHeight, content: sweptContent };
 	run.rest = undefined;
-	return { swept, ended };
+	return { swept, ended, unanswered: work.pending() > 0 };
 }

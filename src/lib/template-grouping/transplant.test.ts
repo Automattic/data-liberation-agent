@@ -312,6 +312,31 @@ describe( 'template-clusters (phase 1 transplant, #784)', () => {
 		}
 	} );
 
+	describe( 'alternate-language links (#2916)', () => {
+		const pair = ( slug: string, language = 'en' ): string => `<link rel="alternate" hreflang="ar" href="${ BASE }/ar/${ slug }/"><link rel="alternate" hreflang="${ language }" href="${ BASE }/en/${ slug }/">`;
+		const feed = ( slug: string ): string => `<link rel="alternate" type="application/rss+xml" href="${ BASE }/${ slug }/feed/">`;
+		const page = ( slug: string, head: string ): string => serverDocument( slug, undefined, head );
+		const alternates = ( repHead: string, memberHead: string ): string[] => {
+			const repHtml = page( 'post-1', repHead );
+			const derivation = deriveMemberDocument( { repServerHtml: repHtml, repProcessedHtml: repHtml, memberServerHtml: page( 'post-2', memberHead ), baseUrl: BASE } );
+			if ( ! derivation.ok ) throw new Error( derivation.gate.reason );
+			expect( derivation.html ).toContain( '<h1 class="post-title">post-2</h1>' );
+			const [ head ] = derivation.html.split( '</head>' );
+			return head!.match( /<link rel="alternate"[^>]*>/g ) ?? [];
+		};
+		const links = ( html: string ): string[] => html.match( /<link[^>]*>/g )!;
+
+		it.each( [
+			[ 'replaces the representative pair, matching hreflang in any case', pair( 'post-1', 'EN' ), pair( 'post-2' ), links( pair( 'post-2' ) ) ],
+			[ 'pairs by language, not by order', pair( 'post-1' ), links( pair( 'post-2' ) ).reverse().join( '' ), links( pair( 'post-2' ) ) ],
+			[ 'adds a pair only the member declares', '', pair( 'post-2' ), links( pair( 'post-2' ) ) ],
+			[ 'drops a pair only the representative declares', pair( 'post-1' ), '', [] ],
+			[ 'leaves alternates without a language alone', feed( 'post-1' ) + pair( 'post-1' ), feed( 'post-2' ) + pair( 'post-2' ), links( feed( 'post-1' ) + pair( 'post-2' ) ) ],
+		] )( '%s', ( _name, repHead, memberHead, expected ) => {
+			expect( alternates( repHead, memberHead ) ).toEqual( expected );
+		} );
+	} );
+
 	it( 'transplants responsive image attributes and detects stale srcsets (#1475)', () => {
 		const page = ( name: string, width: number, height: number ) => serverDocument( 'Post', `<div width="${ width }" height="${ height }"><picture><source srcset="/img/${ name }.webp 1x" sizes="${ width }px" width="${ width }" height="${ height }"><img src="/img/${ name }.jpg" srcset="/img/${ name }.jpg ${ width }w" sizes="${ width }px" width="${ width }" height="${ height }"></picture></div>` );
 		const repServerHtml = page( 'representative', 1672, 941 );

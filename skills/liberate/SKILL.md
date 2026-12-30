@@ -53,7 +53,7 @@ This runs two tiers, and the report says which found what.
 
 **Frozen source fidelity, in a browser.** Does the copy match the cleaned source observed during capture — text and geometry at 390, 768 and 1440 pixels, over all receipt routes by default. Replay never visits the source. Missing, stale or ambiguous evidence is unproven and prevents a pass. Old runs need recapture to obtain frozen evidence.
 
-`--candidate <url>` selects materialization: portable capture → candidate. Compose that result with capture-stage verification for chain acceptance. Only explicit `--stage drift` revisits today's live source, sampling routes and unsampled widths; motion contracts require drift. Baseline evidence excludes dialogs, zoom and motion. Report those as unknown; downstream acceptance requiring them must request the states through the API or keep them pending. See `docs/fidelity-reference.md` for the exact API and scope.
+`--candidate <url>` selects materialization: portable capture → candidate. When the candidate serves a route at another URL, `--candidate-routes <json>` maps source routes to absolute candidate URLs. Compose that result with capture-stage verification for chain acceptance. Only explicit `--stage drift` revisits today's live source, sampling routes and unsampled widths; motion contracts require drift. Baseline evidence excludes dialogs, zoom and motion. Report those as unknown; downstream acceptance requiring them must request the states through the API or keep them pending. See `docs/fidelity-reference.md` for the exact API and scope.
 
 **Exit 0 proves the reported scope. Exit 1 means report failed or unproven evidence.** Each failure names what diverged:
 

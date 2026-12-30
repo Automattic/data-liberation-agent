@@ -13,6 +13,8 @@
  *   section media   asset verification and section media (capture/section-media.ts)
  *   derivation      template-cluster derivation and the HTTP fallback for
  *                   budget omissions (capture/template-derivation.ts)
+ *   box-tree widths widths a page's script denied the live capture, observed on
+ *                   the saved document (capture/rearranged-widths.ts)
  *   outcome         diagnostics and counters; with `checkpoint`, a resumable
  *                   receipt instead of an export (capture/outcome.ts)
  *   export          `website/` and the amended receipt (capture/export-site.ts)
@@ -44,6 +46,7 @@ import { CaptureProgressClock } from './capture/progress.js';
 import { discoverRoutes, selectRoutes, type RoutePlan } from './capture/route-plan.js';
 import { collectSectionMedia } from './capture/section-media.js';
 import { deriveTemplateRoutes } from './capture/template-derivation.js';
+import { observeRearrangedWidths } from './capture/rearranged-widths.js';
 
 export interface CaptureProgress {
 	unit?: 'routes' | 'documents';
@@ -182,7 +185,7 @@ export interface CaptureOptions {
 	 * profiles and each lost profile is a `route_profile_capture_timeout` (and,
 	 * at export, `route_profile_uncaptured`) row. Default: derived from
 	 * `timeBudgetMs` and the admitted concurrency, never below
-	 * `ROUTE_DEADLINE_MIN_MS` (10 min); without `timeBudgetMs`, that floor
+	 * `ROUTE_DEADLINE_MIN_MS` (15 min); without `timeBudgetMs`, that floor
 	 * applies on its own. `0` disables the deadline.
 	 */
 	routeDeadlineMs?: number;
@@ -354,6 +357,7 @@ async function runCaptureWebsite(
 	const pass = await runBrowserPass( config.browser, source, plan, governors, progress );
 	const mediaStartedAt = await collectSectionMedia( config.media, source, pass, governors, progress );
 	const derivation = await deriveTemplateRoutes( config.derivation, source, plan, pass, governors, mediaStartedAt );
+	await observeRearrangedWidths( config.media );
 	const exportStartedAt = Date.now();
 	progress.emit( { phase: 'finalizing', current: pass.screenshotResult.captured, total: pass.screenshotResult.urls.length } );
 	const outcome = summarizeCapture( config.completion, source, plan, pass, derivation, governors );

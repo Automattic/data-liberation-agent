@@ -1,7 +1,6 @@
 import type { APIResponse, BrowserContext, Page, Request, Route } from 'playwright';
 import { isSourceTransportThrottle } from '../source-request-governor.js';
 import type { SourceRequestAttribution, SourceReplayOutcome, SourceRequestCategory, SourceRequestGovernors } from '../source-request-governor.js';
-import { closingConnection } from './api-request-connection.js';
 import { platformNavigationHeaders } from '../../platform/registry.js';
 
 /** The step that needs a document, and the route it needs it for (default: the document's own URL). */
@@ -119,6 +118,14 @@ export function requireFreshSourceDocument(context: BrowserContext, url: string)
   forgetSourceDocument(traffic.get(context)?.governors, url);
 }
 
+/**
+ * Session recorders. They draw nothing on the page, but re-serialize it after
+ * every resize and mutation from a debounced timeout, which readiness cannot
+ * tell from the source's own resize work: Clarity's 500 ms debounce was waited
+ * out at every sampled width.
+ */
+const SESSION_RECORDER = /^https:\/\/(?:[\w-]+\.)*clarity\.ms\//;
+
 /** Capture-owned state; contexts outside capture and third-party origins stay unchanged. */
 export async function governSourceContext(context: BrowserContext, governors: SourceRequestGovernors, sourceUrl: string, sourceTelemetry?: import('../../platform/types.js').Platform['sourceTelemetry']): Promise<void> {
   traffic.set(context, { governors, origin: new URL(sourceUrl).origin });
@@ -142,6 +149,10 @@ export async function governSourceContext(context: BrowserContext, governors: So
   };
   context.on('requestfinished', request => finish(request, false));
   context.on('requestfailed', request => finish(request, true));
+  await context.route(SESSION_RECORDER, async route => {
+    governors.forOrigin(sourceUrl).attributeRequest({ ...attribution(context, route.request()), outcome: 'blocked:telemetry' });
+    await route.abort('blockedbyclient').catch(() => {});
+  });
   if (sourceTelemetry?.length) await context.route('**/*', async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -201,8 +212,9 @@ function recordPacedLoad(request: Request, ms: number): void {
   } catch { /* Service workers have no owning page. */ }
 }
 
-const heldRequests = new WeakSet<Request>();
-const releasedRequests = new WeakMap<Request, number>();
+/** When the limiter took each request it is holding. */
+const heldRequests = new WeakMap<Request, number>();
+const releasedRequests = new WeakMap<Request, { at: number; heldMs: number }>();
 
 /**
  * Whether this capture's own origin limiter is still holding a request the
@@ -215,7 +227,13 @@ export function sourceRequestHeld(request: Request): boolean {
 
 /** When the origin limiter released a request it held to the source, if it held it. */
 export function sourceRequestReleasedAt(request: Request): number | undefined {
-  return releasedRequests.get(request);
+  return releasedRequests.get(request)?.at;
+}
+
+/** Milliseconds the origin limiter has held a request, or held it before release; 0 when it passed straight through. */
+export function sourceRequestHeldMs(request: Request): number {
+  const since = heldRequests.get(request);
+  return since === undefined ? releasedRequests.get(request)?.heldMs ?? 0 : Date.now() - since;
 }
 
 const nativeRequests = new WeakMap<Request, {
@@ -240,7 +258,8 @@ export async function continueSourceRoute(route: Route, context: BrowserContext,
   const governor = sourceGovernorFor(context, request.url());
   if (!governor) return route.continue(options);
   const requestAttribution = { ...attribution(context, request), document: countedDocumentLoad(context, request) };
-  heldRequests.add(request);
+  const heldFrom = Date.now();
+  heldRequests.set(request, heldFrom);
   const abort = new AbortController();
   const close = () => abort.abort();
   context.once('close', close);
@@ -248,11 +267,12 @@ export async function continueSourceRoute(route: Route, context: BrowserContext,
   try {
     await governor.admitSourceRequest();
     pacingStartedAt = Date.now();
-    await governor.pace(abort.signal);
+    await governor.pace(abort.signal, isTopLevelNavigation(request));
   } finally {
     context.off('close', close);
     heldRequests.delete(request);
-    releasedRequests.set(request, Date.now());
+    const releasedAt = Date.now();
+    releasedRequests.set(request, { at: releasedAt, heldMs: releasedAt - heldFrom });
     if (pacingStartedAt !== undefined) recordPacedLoad(request, Date.now() - pacingStartedAt);
   }
   nativeRequests.set(request, { governor, attribution: requestAttribution, category: request.resourceType() === 'document' ? traffic.get(context)?.category ?? 'document' : 'subresource', routeUrl: owningDocumentUrl(request), refusalAdmission: governor.refusalAdmission() });
@@ -287,7 +307,7 @@ export async function sourceDocumentHtml(context: BrowserContext, url: string, h
 
 /** Document-only re-sampling uses the same context identity and origin admission. */
 export async function getSourceResponse(context: BrowserContext, url: string, options: NonNullable<Parameters<BrowserContext['request']['get']>[1]> = {}): Promise<APIResponse> {
-  const response = await governedResponse(context, url, timeout => context.request.get(url, { ...options, headers: closingConnection(options.headers), timeout }), 4, url, 'device-check', options.timeout);
+  const response = await governedResponse(context, url, timeout => context.request.get(url, { ...options, timeout }), 4, url, 'device-check', options.timeout);
   if (options.headers && response.ok()) await rememberSourceDocument(context, url, options.headers, {
     url, status: response.status(), headers: response.headers(), body: await response.body(),
   });
@@ -345,7 +365,7 @@ function withNavigationHeaders(request: Request, url: string, headers: Record<st
 export async function fetchSourceRoute(route: Route, options: NonNullable<Parameters<Route['fetch']>[0]> = {}, maxAttempts = 4, context = route.request().frame().page().context()): Promise<APIResponse> {
   const state = traffic.get(context);
   const url = options.url ?? route.request().url();
-  const fetchOptions = { ...options, headers: closingConnection(withNavigationHeaders(route.request(), url, options.headers ?? route.request().headers())) };
+  const fetchOptions = { ...options, headers: withNavigationHeaders(route.request(), url, options.headers ?? route.request().headers()) };
   if (!state || new URL(url).origin !== state.origin) return route.fetch(fetchOptions);
   return governedResponse(context, url, timeout => route.fetch({ ...fetchOptions, timeout, maxRetries: 0, maxRedirects: 0 }), maxAttempts, owningDocumentUrl(route.request()), route.request().resourceType() === 'document' ? state.category ?? 'document' : 'subresource', options.timeout, route.request());
 }

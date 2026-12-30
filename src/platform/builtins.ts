@@ -9,11 +9,14 @@
 // Adding a built-in platform = create src/adapters/<platform>/ (declaring its
 // own detection signals) and add its adapter to the builtins list below.
 // No enum, no switch, no separate detection table.
+// Before any adapter or stage parses HTML.
+import '../lib/bulk-html-text.js';
 import type { Platform } from './types.js';
 import { registerPlatform } from './registry.js';
 import { registerHost } from './host.js';
 import { netlifyHost } from '../hosts/netlify.js';
 import { boltHost } from '../hosts/bolt.js';
+import { manusHost } from '../hosts/manus.js';
 import { nextjsAdapter } from '../adapters/nextjs/index.js';
 import { atombioAdapter } from '../adapters/atombio/index.js';
 import { amebaOwndAdapter } from '../adapters/ameba-ownd/index.js';
@@ -97,6 +100,6 @@ for ( const platform of builtins ) {
 // Deployment hosts register through the same public API, and are deliberately
 // a separate list: a host is not a platform, and detecting one says nothing
 // about what built the site.
-for ( const host of [ netlifyHost, boltHost ] ) {
+for ( const host of [ netlifyHost, boltHost, manusHost ] ) {
 	registerHost( host );
 }

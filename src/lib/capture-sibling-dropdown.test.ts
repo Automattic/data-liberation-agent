@@ -2,9 +2,15 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { expect } from 'vitest';
-import { it, test } from '../../test/browser.js';
+import { it } from '../../test/browser.js';
 import { captureWebsite } from '../index.js';
 import { readResolvedPage } from './site-includes.js';
+
+const quickActions = `<style>
+.quick-actions{position:fixed;right:12px;bottom:12px}.quick-actions > div{display:none}.quick-actions.open > div{display:block}
+</style><aside class="quick-actions"><button aria-label="Quick actions"><svg aria-hidden="true" width="16" height="16"><circle cx="8" cy="8" r="6"/></svg></button>
+<div class="quick-panel"><a href="tel:+100">Phone</a><a href="mailto:a@example.com">Email</a></div></aside>
+<script>document.querySelector('.quick-actions button').onclick=event=>event.currentTarget.parentElement.classList.toggle('open');</script>`;
 
 // One public capture, then portable replay at phone and desktop widths (~15s).
 it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('adopts sibling dropdowns in each responsive document through public capture and export', async ({ serve, newPage }) => {
@@ -17,7 +23,10 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('adopts sibling dropdowns in 
 		if (request.url?.includes('sitemap')) { response.writeHead(404).end(); return; }
 		response.setHeader('Content-Type', 'text/html');
 		const phone = /Mobile/.test(request.headers['user-agent'] ?? '');
-		response.end(request.url === '/copy/' && copy ? copy : phone ? source.replace('<body>', '<body class="phone">').replace('Portable navigation fixture.', '<section><h2>Phone layout</h2><p>Additional phone content</p></section>') : source);
+		const phoneSource = source.replace('<body>', '<body class="phone">')
+			.replace('Portable navigation fixture.', '<section><h2>Phone layout</h2><p>Additional phone content</p></section>')
+			.replace('</body>', `${quickActions}</body>`);
+		response.end(request.url === '/copy/' && copy ? copy : phone ? phoneSource : source);
 	});
 
 	const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
@@ -56,6 +65,16 @@ it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('adopts sibling dropdowns in 
 			await page.keyboard.press('Escape');
 			await expect.poll(() => links.first().isVisible()).toBe(false);
 			expect(await page.locator('nav.drawer').count()).toBe(2);
+			const quick = page.getByRole('button', { name: 'Quick actions' });
+			const actions = page.locator('.quick-panel');
+			expect(await quick.isVisible()).toBe(widthIsPhone);
+			expect(await actions.isVisible()).toBe(false);
+			if (widthIsPhone) {
+				await quick.click();
+				expect(await actions.isVisible()).toBe(true);
+				await quick.click();
+				expect(await actions.isVisible()).toBe(false);
+			}
 		}
 	} finally {
 

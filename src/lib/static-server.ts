@@ -9,7 +9,8 @@
 //
 import { createServer, type Server } from 'node:http';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { join, normalize, resolve, extname, sep } from 'node:path';
+import { join, normalize, relative, resolve, extname, sep } from 'node:path';
+import { EMBEDDED_DOCUMENT_SANDBOX, isEmbeddedDocumentPath } from './embedded-document-path.js';
 import { createResolvedPageCache } from './site-includes.js';
 
 export interface StaticServer {
@@ -113,8 +114,12 @@ export function startStaticServer(root: string): Promise<StaticServer> {
         return;
       }
       try {
-        const body = extname(file) === '.html' ? readPage(file) : readFileSync(file);
-        res.writeHead(200, { 'Content-Type': MIME[extname(file)] ?? 'application/octet-stream' });
+        const embedded = isEmbeddedDocumentPath(relative(absRoot, file).split(sep).join('/'));
+        const body = extname(file) === '.html' && !embedded ? readPage(file) : readFileSync(file);
+        res.writeHead(200, embedded ? {
+          'Content-Type': 'text/html',
+          'Content-Security-Policy': `sandbox ${EMBEDDED_DOCUMENT_SANDBOX}`,
+        } : { 'Content-Type': MIME[extname(file)] ?? 'application/octet-stream' });
         res.end(body);
       } catch (error) {
         res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });

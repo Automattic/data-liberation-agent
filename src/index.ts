@@ -80,7 +80,7 @@ export type {
 } from './platform/types.js';
 export type { LiberationHooks, LiberationContext } from './adapters/page-actions.js';
 export type { DeviceDocumentSelection, DocumentSelection } from './lib/document-selection.js';
-export type { CaptureProfile } from './lib/screenshot/capture-profiles.js';
+export type { CaptureProfile, ReferenceWidths } from './lib/screenshot/capture-profiles.js';
 export type { ReplayBrowserIdentity } from './lib/screenshot/capture-profiles.js';
 export { cleanupPolicy, providerCreditRules } from './lib/source-cleanup.js';
 export type { CleanupRule, CleanupPolicy, CleanupReport, CleanupRecord } from './lib/source-cleanup.js';
@@ -91,6 +91,7 @@ export type { PublishCliOptions as PublishSiteOptions } from './ui/publish.js';
 export type { InspectOptions, InspectionIssue, SourceInspection } from './lib/inspect.js';
 export { SOURCE_CAPABILITIES } from './lib/inspect-rendered.js';
 export type { CapabilityRule, SourceCapability, RenderedInspection, SourceComplexity, ExcludedSurface } from './lib/inspect-rendered.js';
+export type { ScriptDestinations } from './lib/script-destinations.js';
 export { materializeHttpDocuments, type HttpMaterializationOptions } from './lib/http-materialization.js';
 export { observeRuntimeRegions } from './lib/runtime-regions.js';
 export type { RuntimeRegionNode, RuntimeRegionObservation } from './lib/runtime-regions.js';

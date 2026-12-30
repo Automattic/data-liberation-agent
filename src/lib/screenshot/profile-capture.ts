@@ -2,11 +2,13 @@
  * Profile phase: capture one route profile in its own browser context.
  *
  *   attempt: open context → profile pass (profile-pass.ts) → record profile → settle and close context
- *   retry:   a crashed renderer, client error shell, failed stylesheet, empty
- *            linked render or pass cut short by the page reloading itself gets
+ *   retry:   a crashed renderer, client error shell, stalled page, page that
+ *            never played its entrances, failed stylesheet, empty linked render, phone document lost to an
+ *            evaluate timeout or pass cut short by the page reloading itself gets
  *            one fresh context (after a browser relaunch when the browser itself
  *            disconnected)
  */
+import { observeWindowOpens } from './probe-guards.js';
 import { rmSync } from 'node:fs';
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright';
 import { createSourceContext, sourceContextOptions } from '../browser-kit/index.js';
@@ -19,13 +21,15 @@ import { isSourceCaptureUrl } from './absent-document.js';
 import { CLIENT_ERROR_SHELL_FAILURE, type CapturePerViewportArgs } from './baseline-steps.js';
 import { isRouteDrift } from './document-integrity.js';
 import { sendLog } from './capture-log.js';
-import { replayBrowserIdentity } from './capture-profiles.js';
+import { ENTRANCES_UNWATCHED_FAILURE, PAGE_STALLED_FAILURE, WIDGET_UNFINISHED_FAILURE } from './load-baseline.js';
+import { renditionWidths, replayBrowserIdentity } from './capture-profiles.js';
 import type { CaptureRun } from './capture-run.js';
-import { servedWidthRange } from './device-mode.js';
+import { desktopDocumentFrom, servedWidthRange } from './device-mode.js';
+import { freshLoadMeasurement } from './device-mode-probe.js';
 import type { FailureEntry, ManifestEntry, ProfileDiagnostic } from './manifest-queue.js';
 import { observeMotionHold } from './motion-hold.js';
 import { planArtifacts, type ArtifactPlan } from './output-layout.js';
-import { dismissOverlays, reportReadiness, waitForStable } from './page-helpers.js';
+import { dismissOverlays, namesEvaluateTimeout, reportReadiness, waitForStable } from './page-helpers.js';
 import { guardPageErrors, PAGE_ERROR_STORM } from './page-error-guard.js';
 import { createPhaseLedger, type PhaseLedger } from './phase-ledger.js';
 import { capturePerViewport } from './profile-pass.js';
@@ -33,8 +37,10 @@ import { capturedAt, type RouteCapture } from './route-plan.js';
 import { observeRuntimeStyleWrites } from './runtime-style-writes.js';
 import { observeAuthoredClasses } from './initial-document.js';
 import { installRuntimeWidgetAttribution } from './runtime-widgets.js';
+import { SCRIPT_LOAD_FAILURE, trackScriptLoads } from './script-load.js';
 import { STYLESHEET_LOAD_FAILURE, observeStylesheetLoadErrors, stylesheetLoadFailure, trackStylesheetLoads } from './stylesheet-load.js';
 import type { Viewport } from './types.js';
+import { observeFramedStills, observePlayerSwaps, type PlayerSwaps } from './player-swap.js';
 import { observeViewportWork } from './viewport-work.js';
 
 export interface ProfileResult {
@@ -42,6 +48,8 @@ export interface ProfileResult {
 	failures: FailureEntry[];
 	/** A profile beyond the built-in desktop and phone ones. */
 	additional: boolean;
+	/** Stills this profile's page swapped for videos (`player-swap.ts`). */
+	playerSwaps?: PlayerSwaps;
 }
 
 /** One profile's evidence, kept across its attempts. */
@@ -56,6 +64,7 @@ interface ProfileState {
 	reloadedPage?: Page;
 	identity?: ReturnType< typeof replayBrowserIdentity >;
 	contextOptions?: BrowserContextOptions;
+	playerSwaps?: PlayerSwaps;
 }
 
 /** One attempt's browser, context and guards. */
@@ -98,8 +107,9 @@ export async function captureProfile( run: CaptureRun, route: RouteCapture, view
 		if ( state.reloadedPage ) resetProfileEntry( state, slug );
 		state.failures.length = attempt.failuresBefore;
 		state.profileEntry.blockLosses = undefined;
+		state.playerSwaps = undefined;
 	}
-	return { profileEntry: state.profileEntry, failures: state.failures, additional: state.additional };
+	return { profileEntry: state.profileEntry, failures: state.failures, additional: state.additional, playerSwaps: state.playerSwaps };
 }
 
 function startAttempt( run: CaptureRun, route: RouteCapture, state: ProfileState, retry: boolean ): ProfileAttempt {
@@ -177,11 +187,15 @@ async function openProfilePage( run: CaptureRun, url: string, state: ProfileStat
 	await context.addInitScript( observeViewportEntrances );
 	await context.addInitScript( observeRuntimeStyleWrites );
 	await context.addInitScript( observeAuthoredClasses );
+	await context.addInitScript( observeWindowOpens );
 	await context.addInitScript( observeViewportWork );
 	await context.addInitScript( observeMotionHold );
+	await context.addInitScript( observePlayerSwaps );
+	await context.addInitScript( observeFramedStills );
 	await context.addInitScript( observeStylesheetLoadErrors );
 	const page = await context.newPage();
 	trackStylesheetLoads( page );
+	trackScriptLoads( page );
 	trackCaptureResizes( page );
 	if ( state.reloadedPage ) reuseReloadedDocument( state.reloadedPage, page );
 	await pageConfig.initScript?.( page ).catch( orElse( undefined ) );
@@ -241,7 +255,15 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		sourceContextOptions: contextOptions,
 		sourceTraffic: { governors: source.governors, sourceUrl: entryUrl, sourceTelemetry: source.sourceTelemetry },
 		rootClassEvidence: evidence.rootClassEvidence,
+		rootClassLoad: viewport.id === 'desktop' && state.plan.captureHtml ? freshLoadMeasurement( {
+			browser: attempt.browser, url, resourceStore: artifacts.resourceStore,
+			publicUrlsOnly: source.publicUrlsOnly, routeScope: source.routeScope, governors: source.governors, sourceTelemetry: source.sourceTelemetry,
+			cleanupPolicy: pageConfig.cleanupPolicy, removeSelectors: pageConfig.removeSelectors, prepareCapture: pageConfig.prepareCapture,
+			initScript: pageConfig.initScript, telemetryRequest: pageConfig.telemetryRequest,
+		} ) : undefined,
 		routeMotion: evidence.routeMotion,
+		expectedPlayers: route.expectedPlayers,
+		onPlayerSwaps: swaps => { state.playerSwaps = swaps; },
 		requireNonEmptyDocument: linked,
 		refuseSignInGate: ! linked,
 		absentDocument: linked ? absentDocumentProbe( run, url, attempt ) : undefined,
@@ -255,6 +277,7 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		rendererCrashed: () => attempt.rendererCrashed || Boolean( attempt.errorGuard?.stopped() ),
 		browserProfile: { isMobile: contextOptions!.isMobile ?? false, hasTouch: contextOptions!.hasTouch ?? false },
 		viewport: { ...viewport, context: identity },
+		renditionWidths: renditionWidths( viewport, run.config.site.referenceWidths, routeDevice?.mode === 'reflow-only' ),
 		plan: state.plan,
 		url,
 		slug,
@@ -284,7 +307,26 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		...( profile.fluidWidths ? { fluidWidths: profile.fluidWidths } : {} ),
 		// #2210: each dual document sweeps only the widths export serves it at.
 		fluidWidthRange: servedWidthRange( routeDevice ?? {}, viewport.id ),
+		// Without a per-route check, a route can only repeat what the entrypoint showed.
+		...( viewport.id === 'desktop' && ( routeDevice?.loadGeometry?.rules.length || run.site.deviceMode?.loadGeometry?.rules.length )
+			? { loadGeometry: { rules: routeDevice?.loadGeometry?.rules, checked: ! routeDevice?.inheritedFrom, covering: evidence.loadGeometry, from: desktopDocumentFrom( routeDevice ?? run.site.deviceMode ?? { mode: 'dual' }, phoneProfile?.width ) } }
+			: {} ),
 		prepareCapture: pageConfig.prepareCapture,
+		reloadUnwatchedEntrances: () => {
+			if ( ! attempt.retry ) return evidence.heldEntrances.confirmed < HELD_ENTRANCE_CONFIRMATIONS;
+			evidence.heldEntrances.confirmed++;
+			return false;
+		},
+		reloadUnfinishedWidgets: () => {
+			if ( ! attempt.retry ) return evidence.unfinishedWidgets.confirmed < UNFINISHED_WIDGET_CONFIRMATIONS;
+			evidence.unfinishedWidgets.confirmed++;
+			return false;
+		},
+		reloadLostScripts: () => {
+			if ( ! attempt.retry ) return evidence.lostScripts.confirmed < LOST_SCRIPT_CONFIRMATIONS;
+			evidence.lostScripts.confirmed++;
+			return false;
+		},
 		sharedChrome: run.site.sharedChrome.for( viewport ),
 		consentViewports: run.profiles.viewports,
 		...( routeDevice?.mode === 'reflow-only' && viewport.id === 'desktop' && phoneProfile
@@ -295,6 +337,8 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		canonicalQueryAlias: ! primaryRef || documentRequestUrl( url ) !== documentRequestUrl( primaryRef ),
 		beforeFluid: pageConfig.beforeFluid,
 		beforeSerialize: pageConfig.beforeSerialize,
+		contentFrameSelectors: pageConfig.contentFrameSelectors,
+		isEmbeddedDocument: pageConfig.isEmbeddedDocument,
 		restoreRuntimeEmoji: pageConfig.restoreRuntimeEmoji,
 		observeSource: pageConfig.observeSource,
 		deferSourceObservation: pageConfig.deferSourceObservation,
@@ -321,6 +365,7 @@ function recordProfile( run: CaptureRun, route: RouteCapture, state: ProfileStat
 			...( documentUrl ? { documentUrl } : {} ),
 			fluid: viewport.id === 'desktop' ? profileEntry.fluid : profileEntry.fluidMobile,
 			nativeViewTimelines: profileEntry.nativeViewTimelines,
+			...( profileEntry.loadGeometry ? { loadGeometry: profileEntry.loadGeometry } : {} ),
 			interactions: profileEntry.interactions, scrollStates: profileEntry.scrollStates,
 			...( profileEntry.sharedChrome ? { sharedChrome: profileEntry.sharedChrome } : {} ),
 			...( attempt.diagnostics.length ? { diagnostics: attempt.diagnostics } : {} ),
@@ -390,19 +435,32 @@ function resetProfileEntry( state: ProfileState, slug: string ): void {
 	Object.assign( state.profileEntry, { slug, capturedAt: capturedAt() } );
 }
 
+const EMPTY_RENDER_FAILURE = 'rendered document is empty';
+/** Failures a second load can clear. A busy machine or a slow widget can stall one page for a few seconds. */
+const RETRIED_FAILURES = [ EMPTY_RENDER_FAILURE, STYLESHEET_LOAD_FAILURE, SCRIPT_LOAD_FAILURE, CLIENT_ERROR_SHELL_FAILURE, PAGE_STALLED_FAILURE, ENTRANCES_UNWATCHED_FAILURE, WIDGET_UNFINISHED_FAILURE ];
+/** Second loads that change nothing before a run accepts that its source holds animations paused. */
+const HELD_ENTRANCE_CONFIRMATIONS = 2;
+/** Second loads that change nothing before a run accepts that its source never finishes a widget. */
+const UNFINISHED_WIDGET_CONFIRMATIONS = 2;
+/** Second loads that change nothing before a run accepts that its source never delivers a script. */
+const LOST_SCRIPT_CONFIRMATIONS = 2;
+
 /** Whether the failed attempt gets one fresh context; relaunches a disconnected browser first. */
 async function retryProfile( run: CaptureRun, route: RouteCapture, state: ProfileState, attempt: ProfileAttempt ): Promise< boolean > {
 	const failed = state.failures.length > attempt.failuresBefore;
 	if ( ! failed || attempt.retry || attempt.errorGuard?.stopped() ) return false;
 	if ( ! attempt.browser.isConnected() ) return run.browser.replaceCrashed( attempt.browser );
 	const failures = attemptFailures( state, attempt );
-	const shellCrashed = failures.some( failure => failure.error.startsWith( CLIENT_ERROR_SHELL_FAILURE ) );
-	const stylesheetFailed = failures.some( failure => failure.error.startsWith( STYLESHEET_LOAD_FAILURE ) );
-	const emptyRender = failures.some( failure => failure.error === 'rendered document is empty' );
-	if ( ! attempt.rendererCrashed && ! shellCrashed && ! stylesheetFailed && ! emptyRender && ! state.reloadedPage ) return false;
+	// A lost main document fails the route, and route-pool.ts captures that again.
+	const lostDocument = state.plan.captureMobileHtml && ! state.profileEntry.mobileHtml;
+	const reason = attempt.rendererCrashed ? 'renderer crashed'
+		: RETRIED_FAILURES.find( prefix => failures.some( failure => failure.error.startsWith( prefix ) ) ) ??
+			( lostDocument ? failures.find( namesEvaluateTimeout )?.error : undefined ) ??
+			( state.reloadedPage ? 'source reloaded its document' : undefined );
+	if ( ! reason ) return false;
 	// The source governor retains Retry-After admission deadlines. Add
 	// the normal first-attempt backoff for failures it does not pace.
-	if ( stylesheetFailed || emptyRender ) await new Promise( resolve => setTimeout( resolve, 1000 ) );
-	sendLog( run.config.run.server, `[retry] ${ emptyRender ? 'rendered document is empty' : stylesheetFailed ? STYLESHEET_LOAD_FAILURE : attempt.rendererCrashed ? 'renderer crashed' : shellCrashed ? CLIENT_ERROR_SHELL_FAILURE : 'source reloaded its document' } for ${ route.claim.url } (${ state.viewport.id }); using a fresh context` );
+	if ( reason === STYLESHEET_LOAD_FAILURE || reason === SCRIPT_LOAD_FAILURE || reason === EMPTY_RENDER_FAILURE ) await new Promise( resolve => setTimeout( resolve, 1000 ) );
+	sendLog( run.config.run.server, `[retry] ${ reason } for ${ route.claim.url } (${ state.viewport.id }); using a fresh context` );
 	return true;
 }

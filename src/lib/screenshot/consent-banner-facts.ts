@@ -37,6 +37,11 @@ export interface ConsentElementFacts {
 	href: string | null;
 	/** Matches `button, [role="button"], input[type="button"], input[type="submit"], a`. */
 	control: boolean;
+	/**
+	 * Generic markup that sets a pointer cursor of its own and holds no other
+	 * control: a widget's action drawn as a bare `<div>` with a click listener.
+	 */
+	clickable: boolean;
 	/** A heading element or `[role="heading"]`. */
 	heading: boolean;
 	/** Inside `button, [role="button"], a`. */
@@ -49,7 +54,9 @@ export interface ConsentElementFacts {
 	button: boolean;
 	/** Matches `a`. */
 	anchor: boolean;
-	/** Rendered text, aria-label and string value; read for controls, links and headings only. */
+	/** An image or form field: it paints without text of its own. */
+	media: boolean;
+	/** Rendered text, aria-label and string value; read for controls, clickables, links and headings only. */
 	innerText: string;
 	ariaLabel: string;
 	value: string;
@@ -107,7 +114,10 @@ export function collectConsentElementFacts( probe: ConsentBannerProbe ): { docum
 		// An SVG anchor's href is not a URL string; it never navigates as a link here.
 		const resolved: unknown = node.matches( 'a[href]' ) ? ( node as HTMLAnchorElement ).href : null;
 		const href = typeof resolved === 'string' ? resolved : null;
-		const labelled = control || heading || href !== null;
+		const interactive = 'button, [role="button"], input, select, textarea, label, a, summary';
+		const clickable = index > 0 && style.cursor === 'pointer' && getComputedStyle( node.parentElement! ).cursor !== 'pointer'
+			&& ! node.closest( interactive ) && ! node.querySelector( interactive );
+		const labelled = control || clickable || heading || href !== null;
 		const value = ( node as HTMLInputElement ).value;
 		return {
 			parent: index === 0 ? -1 : positions.get( node.parentElement! ) ?? 0,
@@ -116,12 +126,13 @@ export function collectConsentElementFacts( probe: ConsentBannerProbe ): { docum
 				.map( child => child.textContent ?? '' ).join( '' ).trim().length,
 			display: style.display,
 			paint: { backgroundColor: style.backgroundColor, borderStyle: style.borderStyle, borderWidth: style.borderWidth, boxShadow: style.boxShadow },
-			href, control, heading,
+			href, control, clickable, heading,
 			inControl: !! node.closest( 'button, [role="button"], a' ),
 			proseExcluded: !! node.closest( 'button, [role="button"], input, label, a, script, style' ),
 			nonProse: node.matches( 'input, label, script, style' ),
 			button: node.matches( 'button, [role="button"]' ),
 			anchor: node.matches( 'a' ),
+			media: node.matches( 'img, svg, video, canvas, input, select, textarea' ),
 			innerText: labelled ? node.innerText ?? '' : '',
 			ariaLabel: labelled ? node.getAttribute( 'aria-label' ) ?? '' : '',
 			value: labelled && typeof value === 'string' ? value : '',
@@ -160,12 +171,19 @@ export interface ConsentGeometryFacts {
 	viewport: number;
 	innerHeight: number;
 	surface: { box: ConsentBox; style: Record< string, string > };
-	button: { box: ConsentBox; style: Record< string, string > };
+	button: { box: ConsentBox; style: Record< string, string >; /** Rendered height of its label. */ textHeight: number };
 	typography: Record< string, string >;
 	content: { box: ConsentBox; style: Record< string, string > };
 	prose: ConsentBox | null;
 	title: Record< string, string > | null;
 	link: string | null;
+	/** Boxes of everything the panel shows except its close control. */
+	leaves: ConsentBox[];
+	/** Boxes of the accept, reject and settings controls, accept first. */
+	actions: ConsentBox[];
+	close: { box: ConsentBox; color: string } | null;
+	/** Boxes and computed `max-width` of the containers between the surface and the controls, innermost first. */
+	containers: { box: ConsentBox; maxWidth: string }[];
 }
 
 /** Which banner elements (by index) to measure, and the computed properties to read from each. */
@@ -177,6 +195,11 @@ export interface ConsentGeometryRequest {
 	prose: number | null;
 	title: number | null;
 	policy: number | null;
+	leaves: number[];
+	actions: number[];
+	/** The close control, and the element that draws it. */
+	close: { control: number; mark: number } | null;
+	containers: number[];
 	properties: { surface: string[]; button: string[]; typography: string[]; content: string[]; title: string[] };
 }
 
@@ -192,15 +215,21 @@ export function collectConsentGeometry( probe: ConsentBannerProbe, request: Cons
 		return Object.fromEntries( properties.map( property => [ property, String( style[ property ] ) ] ) );
 	};
 	const { properties } = request;
+	const label = document.createRange();
+	label.selectNodeContents( elements[ request.accept ]! );
 	return {
 		viewport: document.documentElement.clientWidth || innerWidth,
 		innerHeight,
 		surface: { box: box( request.surface ), style: read( request.surface, properties.surface ) },
-		button: { box: box( request.accept ), style: read( request.accept, properties.button ) },
+		button: { box: box( request.accept ), style: read( request.accept, properties.button ), textHeight: label.getBoundingClientRect().height },
 		typography: read( request.typography, properties.typography ),
 		content: { box: box( request.content ), style: read( request.content, properties.content ) },
 		prose: request.prose === null ? null : box( request.prose ),
 		title: request.title === null ? null : read( request.title, properties.title ),
 		link: request.policy === null ? null : getComputedStyle( elements[ request.policy ]! ).color,
+		leaves: request.leaves.map( box ),
+		actions: request.actions.map( box ),
+		close: request.close && { box: box( request.close.mark ), color: getComputedStyle( elements[ request.close.control ]! ).color },
+		containers: request.containers.map( index => ( { box: box( index ), maxWidth: getComputedStyle( elements[ index ]! ).maxWidth } ) ),
 	};
 }

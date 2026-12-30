@@ -34,7 +34,7 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 		for ( const entry of reference.entries ) {
 			expect( entry.readiness.ready ).toBe( true );
 			expect( entry.readiness.reasons ).toEqual( [] );
-			expect( entry.readiness.diagnostics?.some( diagnostic => diagnostic.startsWith( 'source perpetual motion excluded: html:nth-child(1) > body:nth-child(2) > main:nth-child(1) > div:nth-child(3)' ) ) ).toBe( true );
+			expect( entry.readiness.diagnostics?.some( diagnostic => diagnostic.startsWith( 'source scripted motion held at its captured pose: html:nth-child(1) > body:nth-child(2) > main:nth-child(1) > div:nth-child(3)' ) ) ).toBe( true );
 			expect( entry.readiness.diagnostics ).toContain( `source runtime error: ${ message }` );
 			expect( () => readFrozenObservation( root, entry ) ).not.toThrow();
 		}
@@ -71,3 +71,37 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.e
 		rmSync( root, { recursive: true, force: true } );
 	}
 }, 240_000 );
+
+// A source script can throw on one load of a page and not on the next. Capture
+// met the fault on one device only; the other device's reference met it too.
+it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'admits a reference fault that capture met on another device of the same route', async ( { serve, newPage } ) => {
+	mkdirSync( '.tmp-test', { recursive: true } );
+	const root = mkdtempSync( join( process.cwd(), '.tmp-test/reference-intermittent-' ) );
+	const fault = 'source runtime error: Neutral intermittent fault';
+	const { origin } = await serve( ( _, response ) => {
+		response.setHeader( 'Content-Type', 'text/html' );
+		response.end( '<!doctype html><html><head><title>Archive</title></head><body><main><h1>Archive</h1></main><script>addEventListener("load", () => { throw new Error("Neutral intermittent fault"); });</script></body></html>' );
+	} );
+	try {
+		const [ shared, alone ] = [ `${ origin }/shared`, `${ origin }/alone` ];
+		const collector = createReferenceCollector( root, shared, [ shared, alone ] );
+		const page = await newPage();
+		const observe = ( url: string, id: 'mobile' | 'desktop', errors: string[] ) => {
+			const width = id === 'mobile' ? 390 : 1440;
+			return collector.observe( page, url, id, errors, { isMobile: false, hasTouch: false }, { id, width, height: 900, referenceWidths: [ width ] } );
+		};
+		await observe( shared, 'mobile', [] );
+		await observe( shared, 'desktop', [ fault ] );
+		await observe( alone, 'mobile', [] );
+		const receipt = join( root, 'receipt.json' );
+		writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
+		const { entries } = JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference;
+		const mobile = ( url: string ) => entries.find( entry => entry.sourceUrl === url && entry.viewport === 390 )!;
+		expect( mobile( shared ).readiness ).toMatchObject( { ready: true, reasons: [], diagnostics: [ fault ] } );
+		expect( () => readFrozenObservation( root, mobile( shared ) ) ).not.toThrow();
+		// Capture never met it on this route, so nothing says it is the source's own.
+		expect( mobile( alone ).readiness ).toMatchObject( { ready: false, reasons: [ fault ] } );
+	} finally {
+		rmSync( root, { recursive: true, force: true } );
+	}
+}, 120_000 );

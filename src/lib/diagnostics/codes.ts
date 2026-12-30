@@ -58,6 +58,8 @@ export type RouteAdmissionCode =
 	| 'non_document_url'
 	/** A route's rendered canonical points at another route; captured once there. */
 	| 'route_alias_canonical'
+	/** A query variant's script-free server HTML is byte-identical to its query-less route; captured once there. */
+	| 'route_alias_identical_document'
 	/** A route's own script moved it to another same-site route while loading; captured once there. */
 	| 'route_alias_client_redirect'
 	/** A route was left uncaptured by the route budget. */
@@ -216,16 +218,34 @@ export type CaptureCode =
 	| 'runtime_hidden_overlay_omitted'
 	/** Media mounts were still pending when the route was serialized. */
 	| 'media_mount_pending'
+	/** A player's still became a video in one capture of the route but not in this one (`player-swap.ts`). */
+	| 'player_video_unmounted'
+	/** The saved page's main visible content is still a frame served by the source (`content-frame-decisions.ts`). */
+	| 'source_hosted_content_frame'
+	/** A declared owner-content iframe was left at its source address. */
+	| 'embedded_document_unavailable'
+	/** A declared owner-content iframe or its stylesheet could not be projected. */
+	| 'content_frame_unproven'
 	/** Shared chrome had not finished hydrating when serialized. */
 	| 'chrome_hydration_pending'
+	/** A script entrance was still fading in when the bounded script-motion wait ended. */
+	| 'script_entrance_pending'
+	| 'viewport_entrances_unwatched'
+	| 'platform_widget_unfinished'
+	/** A script the page needs did not arrive on two loads. */
+	| 'source_script_lost'
 	/** The box tree could not be proven for the route. */
 	| 'box_tree_unproven'
 	/** A box-tree viewport was dropped as inconsistent with the capture. */
 	| 'box_tree_viewport_dropped'
+	/** An opened panel's box-tree evidence was not proven, or did not fit its file; the state ships without it. */
+	| 'interaction_box_tree_unproven'
 	/** The root-class source probe could not be proven. */
 	| 'root_class_source_probe_unproven'
 	/** The viewport class sweep stopped at its probe or time budget. */
 	| 'viewport_class_sweep_budget_exhausted'
+	/** Script-written geometry was not learned, or not proven at some widths. */
+	| 'fluid_geometry_unproven'
 	/** Native view timelines could not be proven (block loss). */
 	| 'native_timeline_unproven'
 	/** A device document was incomplete and was recovered or recaptured. */
@@ -239,6 +259,8 @@ export type CaptureCode =
 export type InteractionCode =
 	/** A probing phase exceeded its budget; remaining probes were skipped. */
 	| 'interaction_phase_budget_exceeded'
+	/** Navigation controls were left unprobed, so routes only they reach may be missing. */
+	| 'route_probe_incomplete'
 	/** A platform-runtime region was excluded from probing. */
 	| 'interaction_probe_region_excluded'
 	/** A state-changing request was blocked during probing. */
@@ -328,6 +350,22 @@ export type RouteOutcomeCode =
 	| 'device_document_uncaptured'
 	/** The source entrypoint was not captured (error `code`). */
 	| 'entrypoint_not_captured';
+
+/** Recorded cause of `entrypoint_not_captured`, serialized as `evidence.cause`. */
+export type EntrypointNotCapturedCause =
+	| 'security_service_rejection'
+	| 'login_required'
+	| 'sign_in_page'
+	| 'http_forbidden'
+	| 'http_not_found'
+	| 'http_server_error'
+	| 'non_html'
+	| 'dns_failure'
+	| 'connection_refused'
+	| 'connection_dropped'
+	| 'certificate_error'
+	| 'timeout'
+	| 'unknown';
 
 /** Export: assets, stylesheets, forms and budgets (`capture-export*.ts`, `portable-*`, `url/form-action.ts`). */
 export type ExportCode =

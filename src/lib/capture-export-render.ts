@@ -1,3 +1,4 @@
+import type { RespellCapturedUrls } from './captured-url-spelling.js';
 import { type CaptureEntry, type CapturedRoutes, type MediaCandidates, type RouteLinks, mediaFamily, mediaDimension } from './capture-export-collection.js';
 import type { RouteDiagnostic } from './capture-export-routes.js';
 import type { CatalogBrand, CatalogCategory, StructuredContentSource, StructuredContentEntry } from '../platform/types.js';
@@ -14,7 +15,6 @@ import { isElementNode, isYuiRuntimeId, RUNTIME_ID_TOKEN, YUI_RUNTIME_ID } from 
 import { projectResponsiveIdentityCss, projectResponsiveSvgCss, projectResponsiveBodyClassCss, projectCollapsedBodyClassCss, routePhoneDocumentFragments } from './responsive-assembly.js';
 import { selfContainWebsite } from './self-contain.js';
 import { wireCapturedDialogs, wireCapturedRouteNavigation } from './static-dialogs.js';
-import { wireCapturedComponents } from './static-components.js';
 import { routeComponents, componentReplayStates } from './screenshot/component-states.js';
 import { wireNativeViewTimelines } from './native-view-timelines.js';
 import { wireNativeControlState } from './native-control-state.js';
@@ -35,13 +35,13 @@ import { OMITTED_ROUTE_REASON } from './route-budget.js';
 import { routeInScope, scopedRouteKey } from './url/route-scope.js';
 import { pathWithin } from './portable-assets.js';
 import { IntegrityError } from './failure-class.js';
-import { localizeMetadataImageReferences } from './portable-references.js';
+import { localizeMetadataImageReferences, rewriteAroundText } from './portable-references.js';
 import { projectPortableResourceIntegrity } from './portable-resources.js';
 import { UNCAPTURED_ROUTE_REASON } from './capture-export-evidence.js';
 
 /** Strip correspondence used only during capture, before HTML is encoded as replay state. */
 function withoutCaptureBookkeeping( html: string ): string {
-	return html.replace( /\sdata-blocks-engine-capture-(?:geometry-id|initial-node)=(?:"[^"]*"|'[^']*')/g, '' );
+	return html.replace( /\sdata-blocks-engine-capture-(?:geometry-id|initial-node|cancelled-link)=(?:"[^"]*"|'[^']*')/g, '' );
 }
 
 function portableRedirectsFile( rules: Array< { from: string; to: string } > ): string {
@@ -72,7 +72,7 @@ interface PortableLinkContext {
 	documentPath: string;
 	servedPaths: Set< string >;
 	routeScope?: SiteRouteScope;
-	/** Selectable-set tab keys per captured document, keyed by `documentRequestUrl`. */
+	/** Selectable-set tab keys per captured document, keyed by `scopedRouteKey`. */
 	tabKeysByRoute?: Map< string, Set< string > >;
 	boundaryRoutes?: Set<string>;
 }
@@ -127,6 +127,42 @@ function rewriteCapturedRouteLinks(
 		phase && typeof phase === 'object' && 'html' in phase ? { ...phase, html: rewriteFragment( ( phase as { html: unknown } ).html ) } : phase,
 	] ) ) );
 	return $.html();
+}
+
+/**
+ * `rewriteRouteLinksIn` for one captured markup fragment, splicing the changed
+ * values into the source text. Interaction evidence is compared by string (a
+ * disclosure's state markup ends with its panel's) and can be truncated, so
+ * everything but the rewritten links stays byte-identical.
+ */
+function rewriteFragmentRouteLinks(
+	html: string,
+	documentUrl: string,
+	routes: Map< string, string >,
+	portable: PortableLinkContext
+): string {
+	if ( ! /<(?:a|area|link|option)\s/i.test( html ) ) return html;
+	const $ = cheerio.load( html, { sourceCodeLocationInfo: true }, false );
+	const links = $( 'a[href],area[href],link[href],option[value]' ).toArray().map( element => {
+		const attribute = element.tagName === 'option' ? 'value' : 'href';
+		return { element, attribute, before: element.attribs[ attribute ] };
+	} );
+	rewriteRouteLinksIn( $, documentUrl, routes, portable );
+	// Keyed by offset: the parser can build two elements from one source tag.
+	const edits = new Map< number, { end: number; text: string } >();
+	for ( const { element, attribute, before } of links ) {
+		const after = element.attribs[ attribute ];
+		const location = ( element.sourceCodeLocation as { attrs?: Record< string, { startOffset: number; endOffset: number } > } | null | undefined )?.attrs?.[ attribute ];
+		if ( after === before || ! location ) continue;
+		edits.set( location.startOffset, { end: location.endOffset, text: `${ attribute }="${ after.replace( /&/g, '&amp;' ).replace( /"/g, '&quot;' ) }"` } );
+	}
+	let result = '';
+	let offset = 0;
+	for ( const [ start, { end, text } ] of [ ...edits ].sort( ( [ left ], [ right ] ) => left - right ) ) {
+		result += html.slice( offset, start ) + text;
+		offset = end;
+	}
+	return result + html.slice( offset );
 }
 
 function rewriteRouteLinksIn(
@@ -185,7 +221,7 @@ function rewriteRouteLinksIn(
 		if ( isOption ) return;
 		// Discovery folds slash variants. Exact captured addresses above still
 		// take precedence for older inventories containing both spellings.
-		if (portable?.boundaryRoutes?.has(documentRequestUrl(resolved.href))) {
+		if (portable?.boundaryRoutes?.has(scopedRouteKey(resolved.href, portable.routeScope))) {
 			link.attr(attribute, resolved.href);
 			return;
 		}
@@ -199,7 +235,7 @@ function rewriteRouteLinksIn(
 		if ( resolved.search && portable?.tabKeysByRoute ) {
 			const base = new URL( resolved.href );
 			base.search = '';
-			const baseKey = documentRequestUrl( base.href );
+			const baseKey = scopedRouteKey( base.href, portable.routeScope );
 			const values = [ ...resolved.searchParams.values() ];
 			const baseRoute = routes.get( baseKey );
 			if ( baseRoute && values.length === 1 && portable.tabKeysByRoute.get( baseKey )?.has( values[ 0 ] ) ) {
@@ -390,24 +426,27 @@ export function bindPictureCurrentSources( html: string, isLocalAsset: ( path: s
 	} );
 }
 
+type QueuedOutsizes = ( url: string, standIn: string ) => boolean;
+
 // A captured interaction state carries the HTML of a revealed panel. That HTML
 // is serialized from the live DOM, so an image can name the exact CDN rendition
 // the runtime chose for the viewport at the moment of capture. That rendition
 // may never have been downloaded, but another rendition of the same image was.
-// Point such a reference at the portable file for its media family.
+// Point such a reference at the portable file for its media family, unless the
+// media queue holds its own, larger file.
 function localizeFamilyMediaUrls(
 	text: string,
-	portableUrlByFamily: Map< string, string >
+	portableUrlByFamily: Map< string, string >,
+	queuedOutsizes: QueuedOutsizes
 ): string {
 	if ( portableUrlByFamily.size === 0 || ! /\/\//.test( text ) ) return text;
 	// Serialized markup keeps an author's protocol-relative `//host/path` as
 	// written; it names the same media as its https spelling.
 	return text.replace( /(?:https?:\/\/|(?<=^|[\s"'=(,])\/\/)[^\s"'<>)\\]+/gi, ( match ) => {
 		try {
-			const portable = portableUrlByFamily.get(
-				mediaFamily( new URL( match.replace( /&amp;/g, '&' ), 'https://protocol-relative.invalid/' ).href )
-			);
-			return portable ?? match;
+			const url = new URL( match.replace( /&amp;/g, '&' ), 'https://protocol-relative.invalid/' ).href;
+			const portable = portableUrlByFamily.get( mediaFamily( url ) );
+			return portable && ! queuedOutsizes( url, portable ) ? portable : match;
 		} catch {
 			return match;
 		}
@@ -418,22 +457,26 @@ function localizeFamilyMediaUrls(
 // image it should load), or a link to the image file, keeps the source CDN
 // address after the image itself is localized. Point it at the local file for
 // the same picture.
-function localizeDataAttributeMedia( html: string, portableUrlByFamily: Map< string, string > ): string {
+function localizeDataAttributeMedia( html: string, portableUrlByFamily: Map< string, string >, queuedOutsizes: QueuedOutsizes ): string {
 	if ( portableUrlByFamily.size === 0 ) return html;
 	return html.replace(
 		/(\s(?:data-[\w-]+|href)\s*=\s*)(["'])(https?:\/\/[^"']+)\2/gi,
 		( match, prefix: string, quote: string, value: string ) => {
-			const local = localizeFamilyMediaUrls( value, portableUrlByFamily );
+			const local = localizeFamilyMediaUrls( value, portableUrlByFamily, queuedOutsizes );
 			return local === value ? match : `${ prefix }${ quote }${ local }${ quote }`;
 		}
 	);
 }
 
-function localizeStringsInPlace( value: unknown, localize: ( text: string ) => string ): void {
+/** The interaction-report fields that hold markup: `html`, `activeHtml`, `emptyHtml`, and the like. */
+const isMarkupField = ( key: string ): boolean => key === 'html' || key.endsWith( 'Html' );
+
+/** Rewrite the strings of a report, or only those in fields `accepts` names, keeping each `htmlBytes` true. */
+function localizeStringsInPlace( value: unknown, localize: ( text: string ) => string, accepts: ( key: string ) => boolean = () => true ): void {
 	if ( Array.isArray( value ) ) {
 		value.forEach( ( item, index ) => {
-			if ( typeof item === 'string' ) value[ index ] = localize( item );
-			else localizeStringsInPlace( item, localize );
+			if ( typeof item !== 'string' ) localizeStringsInPlace( item, localize, accepts );
+			else if ( accepts( '' ) ) value[ index ] = localize( item );
 		} );
 		return;
 	}
@@ -442,8 +485,8 @@ function localizeStringsInPlace( value: unknown, localize: ( text: string ) => s
 	const htmlBytesBefore =
 		typeof record.html === 'string' ? Buffer.byteLength( record.html ) : undefined;
 	for ( const [ key, item ] of Object.entries( record ) ) {
-		if ( typeof item === 'string' ) record[ key ] = localize( item );
-		else localizeStringsInPlace( item, localize );
+		if ( typeof item !== 'string' ) localizeStringsInPlace( item, localize, accepts );
+		else if ( accepts( key ) ) record[ key ] = localize( item );
 	}
 	// A region records the byte length of its html, and consumers reject a
 	// region whose length no longer matches. Keep a matching length matching.
@@ -591,23 +634,25 @@ function uncapturedRouteAnchors(
 	const capturedIdentities = new Set([...capturedRoutes].filter(url => !boundaryRoutes.has(url)).map(normalizedUrl));
 	return sameOriginPageAnchors( html, sourceUrl )
 		.filter( url => routeInScope( url, routeScope ) )
-		.map( url => scopedRouteKey( url, routeScope ) )
-		.filter( ( url ) => ! capturedRoutes.has(url) && ! capturedIdentities.has( normalizedUrl( url ) ) )
+		.map( url => ( { url, key: scopedRouteKey( url, routeScope ) } ) )
+		.filter( ( { key } ) => ! capturedRoutes.has( key ) && ! capturedIdentities.has( normalizedUrl( key ) ) )
 		// Resource-owned links (localized, downloaded as media, or classified as
 		// non-document URLs) already have localization or explicit acquisition
 		// diagnostics. Avoid duplicating those as missing HTML, without changing
 		// the independent required frontier or its frozen outcome obligations.
-		.filter( ( url ) => ! resourceInputs.has( url ) )
-		.map( ( url ) => ( {
+		.filter( ( { key } ) => ! resourceInputs.has( key ) )
+		.map( ( { url, key } ) => ( {
 		sourceUrl,
 		url,
-		reason: absentRoutes.has( url ) ? 'target route is absent at source' : omittedRoutes.has( url ) ? OMITTED_ROUTE_REASON : stateChangingAction( url ) ? ACTION_URL_REASON : UNCAPTURED_ROUTE_REASON,
+		reason: absentRoutes.has( key ) ? 'target route is absent at source' : omittedRoutes.has( key ) ? OMITTED_ROUTE_REASON : stateChangingAction( url ) ? ACTION_URL_REASON : UNCAPTURED_ROUTE_REASON,
 	} ) );
 }
 
 export interface RenderedRoutes { unresolvedAnchors: RouteLinks['unresolvedAnchors']; diagnostics: RouteDiagnostic[]; responsiveIdentities: { ids: Map<string, string | string[]>; namedAliases: boolean; svgIds: Set<string> } }
-export function renderRoutePages( { retainedEntries, websiteDir, resourceReplacements, portableUrlByFamily, mixedSrcsetReferences, portableMediaReplacements, replaceResources, replaceMedia, mediaMetadataPathsBySource, portablePathsBySource, routePathOf, capturedRouteKeys, absentRouteKeys, omittedRouteKeys, resourceInputKeys, routeScope, boundaryRoutes, verifiedRouteObservations, sourceRouteLinks, portableServedPaths }: {
- retainedEntries: CaptureEntry[]; websiteDir: string; resourceReplacements: Map<string, string>; portableUrlByFamily: Map<string, string>; mixedSrcsetReferences: MediaCandidates['mixedSrcsetReferences']; portableMediaReplacements: Map<string, string>;
+export function renderRoutePages( { retainedEntries, capturedEntries, respell, websiteDir, resourceReplacements, portableUrlByFamily, queuedOutsizes, mixedSrcsetReferences, portableMediaReplacements, replaceResources, replaceMedia, mediaMetadataPathsBySource, portablePathsBySource, routePathOf, capturedRouteKeys, absentRouteKeys, omittedRouteKeys, resourceInputKeys, routeScope, boundaryRoutes, verifiedRouteObservations, sourceRouteLinks, portableServedPaths }: {
+ retainedEntries: CaptureEntry[];
+ /** Every collected route, including aliases that ship no page but do ship interaction evidence. */
+ capturedEntries: CaptureEntry[]; respell: RespellCapturedUrls; websiteDir: string; resourceReplacements: Map<string, string>; portableUrlByFamily: Map<string, string>; queuedOutsizes: QueuedOutsizes; mixedSrcsetReferences: MediaCandidates['mixedSrcsetReferences']; portableMediaReplacements: Map<string, string>;
  replaceResources: ReturnType<typeof preparePortableReplacements>; replaceMedia: ReturnType<typeof preparePortableReplacements>; mediaMetadataPathsBySource: Map<string, string>; portablePathsBySource: Map<string, string>; routePathOf: (url: string) => string;
  capturedRouteKeys: Set<string>; absentRouteKeys: Set<string>; omittedRouteKeys: Set<string>; resourceInputKeys: Set<string>; routeScope?: SiteRouteScope; boundaryRoutes: Set<string>; verifiedRouteObservations: RouteLinks['verifiedRouteObservations']; sourceRouteLinks: Map<string, string>; portableServedPaths: Set<string>;
 } ): RenderedRoutes {
@@ -689,8 +734,9 @@ export function renderRoutePages( { retainedEntries, websiteDir, resourceReplace
 	);
 	const localizeInteractionMedia = ( text: string, documentUrl: string ): string =>
 		localizeFamilyMediaUrls(
-			withoutCaptureBookkeeping( replaceResources( replaceMedia( text, documentUrl ), documentUrl ) ),
-			portableUrlByFamily
+			withoutCaptureBookkeeping( replaceResources( replaceMedia( respell( text, documentUrl ), documentUrl ), documentUrl ) ),
+			portableUrlByFamily,
+			queuedOutsizes
 		);
 	for ( const entry of retainedEntries ) {
 		if ( entry.interactions ) localizeStringsInPlace( entry.interactions, text => localizeInteractionMedia( text, entry.url ) );
@@ -704,7 +750,7 @@ export function renderRoutePages( { retainedEntries, websiteDir, resourceReplace
 			const key = tabKeyOfTrigger( state.trigger );
 			if ( ! key ) continue;
 			( state.trigger as { tabKey?: string } ).tabKey = key;
-			const routeKey = documentRequestUrl( entry.url );
+			const routeKey = scopedRouteKey( entry.url, routeScope );
 			tabKeysByRoute.set( routeKey, ( tabKeysByRoute.get( routeKey ) ?? new Set() ).add( key ) );
 		}
 	}
@@ -717,6 +763,9 @@ export function renderRoutePages( { retainedEntries, websiteDir, resourceReplace
 			return false;
 		}
 	};
+	const linkContext = ( url: string ): PortableLinkContext => (
+		{ documentPath: `/${ routePathOf( url ) }`, servedPaths: portableServedPaths, routeScope, tabKeysByRoute, boundaryRoutes }
+	);
 	for ( const entry of retainedEntries ) {
 		const { url, htmlPath } = entry;
 		const routePath = routePathOf( url );
@@ -731,31 +780,34 @@ export function renderRoutePages( { retainedEntries, websiteDir, resourceReplace
 		// Rewrite route links once, after wiring dialogs below. A portable path
 		// can also name a source route that was allocated a different filename.
 		const identityHtml = distinguishSharedSrcsets( bindPictureCurrentSources( localizeMetadataImageReferences( originalHtml, url, metadataPathsBySource, content => truthfulSourceTypes( bindSrcsetShapedImageSrc(
-			localizeDataAttributeMedia(
+			rewriteAroundText( content, markup => localizeDataAttributeMedia(
 				replaceResources(
 					rewriteMediaUrls(
-						truthfulMixedSrcsets( content ),
+						truthfulMixedSrcsets( markup ),
 						portableMediaReplacements
 					),
 					url
 				),
-				portableUrlByFamily
-			)
+				portableUrlByFamily,
+				queuedOutsizes
+			) )
 		) ) ), isLocalAsset ) );
 		const normalizedHtml = routePhoneDocumentFragments(
 			rewriteCapturedRouteLinks(
 				wireCapturedRouteNavigation(
 					wireCapturedDialogs(
-						wireCapturedComponents( withoutCaptureBookkeeping( identityHtml ), entry.interactions ? routeComponents( entry.interactions ) : [] ),
+						withoutCaptureBookkeeping( identityHtml ),
 						entry.interactions ? componentReplayStates( routeComponents( entry.interactions ) ) : [],
-						entry.interactions?.initialDialogs ?? []
+						entry.interactions?.initialDialogs ?? [],
+						entry.interactions?.uploads,
+						entry.interactions ? routeComponents( entry.interactions ) : []
 					),
 					verifiedRouteObservations,
 					url
 				),
 				url,
 				sourceRouteLinks,
-				{ documentPath: `/${ routePath }`, servedPaths: portableServedPaths, routeScope: routeScope, tabKeysByRoute, boundaryRoutes }
+				linkContext( url )
 			),
 			`/${ routePath }`, responsiveIdentities,
 			reason => diagnostics.push( { code: 'stylesheet_unparseable', url, reason, unit: 'stylesheet', severity: 'warning', path: `website/${ routePath }` } )
@@ -767,16 +819,23 @@ export function renderRoutePages( { retainedEntries, websiteDir, resourceReplace
 		entry.identityHtmlPath = `${ htmlPath }.identity`;
 		writeFileSync( entry.identityHtmlPath, identityHtml );
 	}
+	// Only after the pages are wired: replay markup taken from these reports is
+	// rewritten with its page, and a portable path can also name a source route.
+	for ( const { interactions, url } of capturedEntries ) {
+		if ( interactions ) localizeStringsInPlace( interactions, html => rewriteFragmentRouteLinks( html, url, sourceRouteLinks, linkContext( url ) ), isMarkupField );
+	}
 	return { unresolvedAnchors, diagnostics, responsiveIdentities };
 }
 
-export function projectPortableWebsite( { websiteDir, stageDir, sourceUrl, responsiveIdentities, responsiveBodyClassProjections, collapsedBodyClassProjections, sourceHashesByPortablePath, retainedEntries, routePathOf, interactionPages, scrollStatesPages, structuredContent, routes, portableRedirects, productMediaPaths }: {
+export function projectPortableWebsite( { websiteDir, stageDir, sourceUrl, responsiveIdentities, responsiveBodyClassProjections, collapsedBodyClassProjections, sourceHashesByPortablePath, retainedEntries, routePathOf, interactionPages, scrollStatesPages, structuredContent, routes, portableRedirects, productMediaPaths, catalogImagesOmitted, retainedSourceUrls }: {
  websiteDir: string; stageDir: string; sourceUrl: string; responsiveIdentities: RenderedRoutes['responsiveIdentities']; responsiveBodyClassProjections: CapturedRoutes['responsiveBodyClassProjections']; collapsedBodyClassProjections: CapturedRoutes['collapsedBodyClassProjections']; sourceHashesByPortablePath: Map<string, string>;
- retainedEntries: CaptureEntry[]; routePathOf: (url: string) => string; interactionPages: CapturedRoutes['interactionPages']; scrollStatesPages: CapturedRoutes['scrollStatesPages']; structuredContent?: { source: StructuredContentSource; entries: StructuredContentEntry[]; categories?: CatalogCategory[]; brands?: CatalogBrand[] }; routes: RouteLinks['routes']; portableRedirects: Array<{ from: string; to: string }>; productMediaPaths?: Map<string, string>;
+ retainedEntries: CaptureEntry[]; routePathOf: (url: string) => string; interactionPages: CapturedRoutes['interactionPages']; scrollStatesPages: CapturedRoutes['scrollStatesPages']; structuredContent?: { source: StructuredContentSource; entries: StructuredContentEntry[]; categories?: CatalogCategory[]; brands?: CatalogBrand[] }; routes: RouteLinks['routes']; portableRedirects: Array<{ from: string; to: string }>; productMediaPaths?: Map<string, string>; catalogImagesOmitted?: ReadonlySet<string>;
+ /** Failed image downloads whose source URL stays in the pages. */
+ retainedSourceUrls?: ReadonlySet<string>;
 } ): { inventory: WebsiteInventory; diagnostics: RouteDiagnostic[] } {
  const diagnostics: RouteDiagnostic[] = [];
 	const inventory = new WebsiteInventory( websiteDir );
-	selfContainWebsite( websiteDir, inventory );
+	selfContainWebsite( websiteDir, inventory, retainedSourceUrls );
 	// Author identity selectors can live in linked/imported stylesheets, not
 	// only inline <style>. Project the localized copies with the same primitive.
 	if ( responsiveIdentities.ids.size || responsiveIdentities.namedAliases || responsiveIdentities.svgIds.size || responsiveBodyClassProjections.size || collapsedBodyClassProjections.size ) {
@@ -818,7 +877,7 @@ export function projectPortableWebsite( { websiteDir, stageDir, sourceUrl, respo
 	if ( structuredContent?.entries.length ) {
 		const { source, entries, categories, brands } = structuredContent;
 		const entrypoint = join( websiteDir, 'index.html' );
-		const content = structuredContentIndex( entries, routes, source, sourceUrl, productMediaPaths, (url, reason) => diagnostics.push({ code: 'product_image_omitted', url, reason, unit: 'asset', severity: 'warning' }), categories, brands, existsSync( entrypoint ) ? readFileSync( entrypoint, 'utf8' ) : '' );
+		const content = structuredContentIndex( entries, routes, source, sourceUrl, productMediaPaths, (url, reason) => diagnostics.push({ code: 'product_image_omitted', url, reason, unit: 'asset', severity: 'warning' }), categories, brands, existsSync( entrypoint ) ? readFileSync( entrypoint, 'utf8' ) : '', catalogImagesOmitted );
 		for ( const term of content.terms ) {
 			if ( routes.some( route => route.url === term.sourceUrl ) ) continue;
 			const page = cheerio.load( '<!doctype html><html><head><meta charset="utf-8"><title></title></head><body><main><h1></h1><ul></ul></main></body></html>' );

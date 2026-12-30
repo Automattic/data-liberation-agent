@@ -27,6 +27,7 @@ describe( 'runSteps', () => {
 		} ];
 		const run = runSteps( steps, ctx, { ledger, rendererCrashed: () => scenario === 'crash', budget: {
 			expired: () => expired,
+			remainingMs: () => 0,
 			run: async ( _phase, drive, partial ) => {
 				if ( scenario === 'expiry' ) { expired = true; return partial; }
 				return drive();
@@ -42,6 +43,18 @@ describe( 'runSteps', () => {
 		expect( phases.find( p => p.phase === 'first' )?.failed ).toBe( [ 'failure', 'drop-profile', 'evaluate-timeout' ].includes( scenario ) ? 1 : undefined );
 		if ( scenario === 'crash' ) expect( phases ).toEqual( [] );
 	} );
+} );
+
+it( 'reports a timed-out step that has nothing of its own to record it', async () => {
+	const lost: string[] = [];
+	const slow = { onFailure: 'best-effort' as const, bound: { evaluateMs: 5 }, run: () => new Promise<void>( () => {} ) };
+	const steps: CaptureStep<{ page: Page }>[] = [
+		{ ...slow, id: 'silent' },
+		{ ...slow, id: 'recorded', partial: () => {} },
+		{ id: 'broken', onFailure: 'best-effort', run: async () => { throw new Error( 'test' ); } },
+	];
+	expect( await runSteps( steps, { page: {} as Page }, { rendererCrashed: () => false, onTimeout: ( step, error ) => lost.push( `${ step }: ${ String( error ) }` ) } ) ).toBe( true );
+	expect( lost ).toEqual( [ 'silent: Error: evaluate timeout after 5ms' ] );
 } );
 
 it( 'SkipSet preserves every post-baseline selector combination', () => {

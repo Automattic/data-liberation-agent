@@ -52,6 +52,8 @@ export async function normalizeCaptureState(page: Page): Promise<void> {
 
 /** Longest a settle may wait, sweep included. */
 export const SCRIPT_MOTION_BUDGET_MS = 4_000;
+/** One more wait, only for elements still fading in when the budget ends. */
+export const SCRIPT_FADE_EXTENSION_MS = 4_000;
 /** Inline motion silence that counts as rest: several frames at any refresh rate. */
 const SCRIPT_MOTION_QUIET_MS = 150;
 
@@ -67,10 +69,17 @@ const SCRIPT_MOTION_QUIET_MS = 150;
  * script animations end. Finished script animations are then committed like
  * the baseline's. Before the script-motion wait, visit pending CSS entrances
  * that were missed by the sweep or mounted again after a resize.
+ *
+ * Endless motion (a marquee, a carousel) never goes quiet and simply spends the
+ * budget. An element whose inline opacity has only risen during the wait and is
+ * still rising is different: it is an unfinished entrance, and serializing it
+ * would keep content near-invisible. Only those elements get one bounded
+ * extension; any still unfinished after it are returned as `fading`.
  */
-export async function settleScriptMotion(page: Page, budgetMs = SCRIPT_MOTION_BUDGET_MS): Promise<{ swept: boolean; quiet: boolean }> {
+export async function settleScriptMotion(page: Page, budgetMs = SCRIPT_MOTION_BUDGET_MS, extensionMs = SCRIPT_FADE_EXTENSION_MS): Promise<{ swept: boolean; quiet: boolean; fading?: string[] }> {
+	await ensurePageHelpers(page);
 	if ( await visitPendingCssEntrances( page ) ) await restoreTopScrollState( page );
-	const outcome = await page.evaluate(async ({ budgetMs, quietMs }) => {
+	const outcome = await page.evaluate(async ({ budgetMs, extensionMs, quietMs }) => {
 		const scope = window as typeof window & { __dlaEntrances?: { motion?: ScriptMotion }; __dlaScriptMotionSettledResizes?: number };
 		const motion = () => scope.__dlaEntrances?.motion;
 		const initial = motion();
@@ -111,16 +120,47 @@ export async function settleScriptMotion(page: Page, budgetMs = SCRIPT_MOTION_BU
 		// Rest is both wall-clock silence and silent frames: a renderer busy
 		// decoding can space a spring's frames further apart than the silence.
 		let quiet = false, silentFrames = 0, lastMotion = NaN;
+		// Inline opacities, read only once the wait is long enough to matter.
+		const fades = new Map<HTMLElement, { opacity: number; changedAt: number; rose: boolean; fell: boolean }>();
+		const readFades = () => {
+			const now = performance.now();
+			for (const element of document.querySelectorAll<HTMLElement>('[style*="opacity"]')) {
+				const opacity = Number.parseFloat(element.style?.opacity ?? '');
+				if (Number.isNaN(opacity)) continue;
+				const fade = fades.get(element);
+				if (!fade) { fades.set(element, { opacity, changedAt: -Infinity, rose: false, fell: false }); continue; }
+				if (opacity === fade.opacity) continue;
+				if (opacity > fade.opacity) fade.rose = true; else fade.fell = true;
+				fade.opacity = opacity;
+				fade.changedAt = now;
+			}
+		};
+		// A pose that rests below full opacity stops changing; a loop also falls.
+		const fadingIn = () => [...fades].filter(([element, fade]) => element.isConnected && fade.rose && !fade.fell &&
+			fade.opacity > 0 && fade.opacity < 1 && performance.now() - fade.changedAt < 1_000).map(([element]) => element);
+		const fadesFrom = performance.now() + Math.min(1_000, budgetMs / 4);
 		while (!quiet && performance.now() < deadline) {
 			const state = motion();
 			silentFrames = state?.at === lastMotion ? silentFrames + 1 : 0;
 			lastMotion = state?.at ?? NaN;
 			quiet = (state?.quietMs ?? Infinity) >= quietMs && silentFrames >= 3 && !running();
+			if (!quiet && performance.now() >= fadesFrom) readFades();
 			if (!quiet) await Promise.race([frame(), wait(Math.max(0, deadline - performance.now()))]);
 		}
+		let fading = quiet ? [] : fadingIn();
+		const extended = performance.now() + extensionMs;
+		while (fading.length && performance.now() < extended) {
+			await Promise.race([frame(), wait(Math.max(0, extended - performance.now()))]);
+			readFades();
+			// Only the entrances that were unfinished at the deadline: slides that
+			// start fading in now belong to endless motion.
+			const current = new Set(fadingIn());
+			fading = fading.filter(element => current.has(element));
+		}
 		scope.__dlaScriptMotionSettledResizes = motion()?.resizes ?? initial.resizes;
-		return { swept, quiet };
-	}, { budgetMs, quietMs: SCRIPT_MOTION_QUIET_MS });
+		return { swept, quiet, ...(fading.length ? { fading: fading.map(element =>
+			window.__dlaPage.selectorPath(element, { id: 'target', tag: 'localName', index: 'child', detachedIndex: 1 })) } : {}) };
+	}, { budgetMs, extensionMs, quietMs: SCRIPT_MOTION_QUIET_MS });
 	await page.evaluate(finishDocumentAnimations);
 	return outcome;
 }

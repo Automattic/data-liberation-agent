@@ -47,6 +47,7 @@ const SNAPSHOT = `(async () => {
   const alignmentVerified=!!probe&&!!startTime&&!!currentTime&&startTime===probe.startTime?.toString()&&currentTime===probe.currentTime?.toString();
   result.push({target:identity(target),targetSourceId:target.id,subject:identity(subject),subjectSourceId:subject.id,source:source===document.scrollingElement?'root':identity(source),axis,
    inset:inset?Array.from(inset,value=>value.toString()).join(' '):'auto',insetReadable:!!inset,defaultInsetVerified,startOffset,endOffset,subjectExtent:extent(subject),sourceExtent:extent(source),viewport:{innerWidth,innerHeight,clientWidth:document.documentElement.clientWidth,clientHeight:document.documentElement.clientHeight,visualWidth:visualViewport?.width,visualHeight:visualViewport?.height},
+   cssAnimated:getComputedStyle(target).animationName!=='none'||(getComputedStyle(subject).viewTimelineName||'none')!=='none',
    frames:effect.getKeyframes(),timing:effect.getTiming(),composite:effect.composite,iterationComposite:effect.iterationComposite??'replace',pseudoElement:effect.pseudoElement,
    playbackRate:animation.playbackRate,playState:animation.playState,startTime,currentTime,alignmentVerified,rangeStart:range(animation.rangeStart),rangeEnd:range(animation.rangeEnd)});
  }

@@ -1,11 +1,116 @@
 import * as cheerio from 'cheerio';
 import { chromium } from 'playwright';
 import { expect, it } from 'vitest';
-import { popupComponents, routeComponents } from './component-states.js';
+import { exploreComponents, popupComponents, routeComponents, snapshotComponents } from './component-states.js';
+import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
+import { mergeInteractionReports } from './interaction-report-merge.js';
+import { it as browserIt } from '../../../test/browser.js';
 import type { CapturedDialogInteraction, InteractionStatesReport } from './interaction-capture.js';
 import { wireCapturedComponents } from '../static-components.js';
 import { projectInitialDocument } from './initial-document.js';
 import { WIDTH_CLASSES_ATTRIBUTE } from './viewport-class-states.js';
+
+browserIt('captures and replays clipped disclosure copies independently at desktop and phone widths', async ({ newPage }) => {
+	const page = await newPage();
+	await ensurePageHelpers(page);
+	const profiles = [{ id: 'desktop', width: 1200, height: 800 }, { id: 'mobile', width: 390, height: 800 }];
+	const report = (viewport: InteractionStatesReport['viewport'], components: InteractionStatesReport['components']): InteractionStatesReport => ({
+		schema: 'blocks-engine-capture/interaction-states/v2', sourceUrl: 'https://example.com', capturedAt: '', viewport, components, states: [],
+	});
+	const closed = `<html><head><style>
+		.content { max-height:120px; overflow:hidden }
+		.content.expanded { max-height:none; overflow:visible }
+		.content p { height:240px; margin:0 }
+		@media(max-width:600px) { .content { max-height:80px } }
+	</style></head><body><main>${['A', 'B'].map(name => `<article>
+		<div class="content" id="excerpt"><div><p><strong>Sample ${name}</strong></p></div></div>
+		<footer><button aria-expanded="false" aria-controls="excerpt"><span>Show more</span></button></footer>
+	</article>`).join('')}</main></body></html>`;
+	const sourceScript = `<script>for(const button of document.querySelectorAll('button'))button.onclick=()=>{
+		const panel=button.closest('article').querySelector('.content');
+		const open=panel.classList.toggle('expanded');
+		if (open) panel.style.color='rgb(1, 2, 3)'; else panel.removeAttribute('style');
+		button.classList.toggle(innerWidth < 600 ? 'phone-open' : 'wide-open',open);
+		button.setAttribute('aria-expanded',String(open));
+		button.firstElementChild.textContent=open?'Show less':'Show more';
+	}</script>`;
+	const reports = [];
+	for (const profile of profiles) {
+		await page.setViewportSize(profile);
+		await page.setContent(closed.replace('</body>', sourceScript + '</body>'));
+		const components = await exploreComponents(page, await snapshotComponents(page), undefined, [profile]);
+		expect(components).toHaveLength(2);
+		for (const [index, component] of components.entries()) {
+			expect(component).toMatchObject({ kind: 'disclosure', status: 'captured', clipped: true, viewport: profile });
+			expect(component.states.map(state => state.id)).toEqual(['closed', 'open']);
+			expect(component.transitions.map(edge => [edge.from, edge.to])).toEqual([['closed', 'open'], ['open', 'closed']]);
+			for (const state of component.states) expect(state.html).toContain(`Sample ${index === 0 ? 'A' : 'B'}`);
+		}
+		expect(await page.locator('button').allTextContents()).toEqual(['Show more', 'Show more']);
+		reports.push(report(profile, components));
+	}
+	const components = mergeInteractionReports(reports[0], reports[1]!).components;
+	expect(components).toHaveLength(4);
+	// Test both a shared tree and independently shipped profile documents.
+	const split = closed.replace(/<main>[\s\S]+<\/main>/, body => profiles.map(({ id }) =>
+		`<div class="data-blocks-engine-capture-${id}-document" data-blocks-engine-capture-document-scope>${body}</div>`).join(''))
+		.replace('</style>', `.data-blocks-engine-capture-mobile-document { display:none }
+		@media(max-width:600px) { .data-blocks-engine-capture-mobile-document { display:contents } .data-blocks-engine-capture-desktop-document { display:none } }</style>`);
+	// One reconciled tree holding a copy per device, so captured positions name other elements.
+	const spliced = split.replace(/<div class="data-blocks-engine-capture-(\w+)-document" data-blocks-engine-capture-document-scope>/g, '<div class="data-blocks-engine-capture-$1-document">')
+		.replace('<main>', '<main data-copy>').replace(/(<div class="data-blocks-engine-capture-desktop-document">)([\s\S]*?<\/main><\/div>)([\s\S]*?<\/main><\/div>)/, (_all, open, desktop, mobile) =>
+			`<div data-blocks-engine-capture-document-scope class="shared">${mobile.replaceAll('"excerpt"', '"excerpt--data-blocks-engine-capture-mobile"')}${open}${desktop}</div>`);
+	expect(spliced).toContain('excerpt--data-blocks-engine-capture-mobile');
+	for (const html of [closed, split, spliced]) {
+		const output = wireCapturedComponents(html, components);
+		for (const profile of profiles) {
+			await page.setViewportSize(profile);
+			await page.setContent(output);
+			const panels = page.locator('.content:visible');
+			const buttons = page.locator('button:visible');
+			const heights = () => panels.evaluateAll(nodes => nodes.map(node => node.clientHeight));
+			const restingHeight = profile.id === 'mobile' ? 80 : 120;
+			const restingMarkup = await panels.evaluateAll(nodes => nodes.map(node => node.outerHTML));
+			expect(await heights()).toEqual([restingHeight, restingHeight]);
+			await buttons.nth(1).locator('span').click();
+			expect(await heights()).toEqual([restingHeight, 240]);
+			expect(await panels.nth(1).getAttribute('style')).toContain('rgb(1, 2, 3)');
+			expect(await buttons.nth(1).getAttribute('aria-expanded')).toBe('true');
+			expect(await buttons.nth(1).getAttribute('class')).toBe(profile.id === 'mobile' ? 'phone-open' : 'wide-open');
+			await buttons.nth(0).click();
+			await buttons.nth(1).click();
+			expect(await heights()).toEqual([240, restingHeight]);
+			expect(await buttons.allTextContents()).toEqual(['Show less', 'Show more']);
+			await buttons.nth(0).click();
+			expect(await panels.evaluateAll(nodes => nodes.map(node => node.outerHTML))).toEqual(restingMarkup);
+		}
+	}
+}, 20_000);
+
+browserIt('keeps hidden disclosures on the existing reveal path and rejects a clipped no-op', async ({ newPage }) => {
+	const page = await newPage();
+	await ensurePageHelpers(page);
+	const source = `<style>.clipped { max-height:20px; overflow:hidden } .clipped p { height:80px; margin:0 }</style>
+		<section><button aria-controls="hidden-panel" aria-expanded="false">Notes</button><div id="hidden-panel" hidden>Notes text</div></section>
+		<section><div id="excerpt" class="clipped"><p>Excerpt text</p></div><button aria-controls="excerpt" aria-expanded="false">Excerpt</button></section>
+		<script>document.querySelector('button').onclick=event=>{
+			const button=event.currentTarget, panel=button.nextElementSibling;
+			panel.hidden=!panel.hidden;
+			button.setAttribute('aria-expanded',String(!panel.hidden));
+		};</script>`;
+	await page.setContent(source);
+	const components = await exploreComponents(page, await snapshotComponents(page));
+	expect(components[0]).toMatchObject({ status: 'captured', states: [{ id: 'closed' }, { id: 'open' }] });
+	expect(components[0]?.clipped).toBeUndefined();
+	expect(components[1]).toMatchObject({ status: 'partial', states: [{ id: 'closed' }], transitions: [] });
+	await page.setContent(wireCapturedComponents(source.replace(/<script>[\s\S]*<\/script>/, ''), components));
+	const notes = page.locator('#hidden-panel');
+	expect(await notes.isVisible()).toBe(false);
+	await page.getByRole('button', { name: 'Notes' }).click();
+	expect(await notes.isVisible()).toBe(true);
+	await page.getByRole('button', { name: 'Notes' }).click();
+	expect(await notes.isVisible()).toBe(false);
+});
 
 // One browser pass, about one second: the same swept node is filter-hidden
 // in the second tab, although it was visible at the sweep's capture width.
@@ -49,6 +154,13 @@ it('records an unclassified surface as unsupported and never materializes it', (
 	expect(nodes).toMatchObject([{ kind: 'unsupported', status: 'unsupported', initial: 'closed' }]);
 	const initial = '<html><body><button id="open">Open</button></body></html>';
 	expect(wireCapturedComponents(initial, nodes)).toBe(initial);
+});
+
+it.each([['#open'], ['body > div:nth-of-type(1) > button:nth-of-type(1)']])('reports a menu %s whose trigger opened nothing, or was not activated, as partial', selector => {
+	const menu = { selector, kind: 'menu' as const, initial: 'closed', states: [{ id: 'closed', html: '' }], transitions: [], status: 'captured' as const };
+	const other = { ...menu, selector: 'body > div:nth-of-type(2) > button:nth-of-type(1)' };
+	const state: CapturedDialogInteraction = { status: 'no-dialog', trigger: { selector: 'body > div:nth-of-type(1) > button', id: 'open', tag: 'button', ariaHaspopup: 'menu', dataBindings: {} } };
+	expect(popupComponents([state], [menu, other])).toEqual([{ ...menu, status: 'partial', reason: 'the trigger was activated but opened no panel' }, { ...other, status: 'partial', reason: 'the trigger was not activated' }]);
 });
 
 it('projects repeated popup evidence into one node without replacing its initial state', () => {

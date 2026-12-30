@@ -13,3 +13,11 @@ export function portableVisualIframeWidth( authored: string | undefined, atteste
 	const value = authored?.trim() ?? '';
 	return /^(?:\d+(?:\.\d+)?|\.\d+)%$/.test( value ) && parseFloat( value ) > 0 ? value : attested;
 }
+
+/**
+ * `frameborder` a portable visual iframe keeps: the authored value when it is
+ * a plain `0` or `1`. Without `0` the browser paints its default 2px inset border.
+ */
+export function portableVisualIframeFrameborder( authored: string | undefined ): string | undefined {
+	return authored === '0' || authored === '1' ? authored : undefined;
+}

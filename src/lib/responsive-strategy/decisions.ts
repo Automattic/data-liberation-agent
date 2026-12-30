@@ -132,6 +132,8 @@ export interface AssemblyFacts {
 	sourceDual: boolean;
 	/** Middle width ranges the route carries. */
 	middleRanges: number;
+	/** Every width range reconciles into one document. Read only when there is a middle range. */
+	rangesReconcile: boolean;
 }
 
 /** Export: one analysis of a desktop/mobile pair. */
@@ -169,7 +171,7 @@ export interface RenderFacts {
 // Strategies.
 // ---------------------------------------------------------------------------
 
-export type AssemblyStrategy = 'desktop-only' | 'substantive-document' | 'binding-gate-dual' | 'structural-dual' | 'middle-document' | 'raw-collapse';
+export type AssemblyStrategy = 'desktop-only' | 'substantive-document' | 'binding-gate-dual' | 'structural-dual' | 'width-range-collapse' | 'middle-document' | 'raw-collapse';
 export type PairStrategy = 'structural-dual' | 'missing-body' | 'raw-collapse' | 'identity-subset';
 export type RenderStrategy = 'desktop-only' | 'raw-collapse' | 'identity-subset' | 'middle-document' | 'structural-dual';
 export type FluidSweepStrategy = 'full-ladder' | 'phone-band' | 'middle-band';
@@ -285,6 +287,7 @@ export const RESPONSIVE_DECISION_TABLE = {
 		{ id: 'assembly-desktop-only', when: f => ! f.mobileCaptured, strategy: 'desktop-only', reason: 'no phone document was captured' },
 		{ id: 'assembly-incomplete', when: f => f.incompleteDevice !== undefined, strategy: 'substantive-document', reason: 'one captured document is a shell; only the substantive document ships' },
 		{ id: 'assembly-binding-gate', when: f => f.sourceGate !== undefined, strategy: 'binding-gate-dual', reason: f => dualReason( f.sourceGate ) },
+		{ id: 'assembly-middle-collapse', when: f => f.middleRanges > 0 && f.rangesReconcile, strategy: 'width-range-collapse', reason: 'the source selects a middle layout by width and every layout reconciles; one document ships' },
 		{ id: 'assembly-middle', when: f => f.middleRanges > 0, strategy: 'middle-document', reason: 'the source selects a middle layout by width; the portable pair renders every document' },
 		{ id: 'assembly-source-dual', when: f => f.sourceDual, strategy: 'structural-dual', reason: 'the source pair keeps two documents; the portable pair is analyzed again and rendered' },
 		{ id: 'assembly-raw-collapse', when: always, strategy: 'raw-collapse', reason: 'the source pair collapses; it renders from its own analysis before portable normalization' },
@@ -305,7 +308,7 @@ export const RESPONSIVE_DECISION_TABLE = {
 		},
 		{ id: 'pair-structural-dual', when: always, strategy: 'structural-dual', reason: dualReason( undefined ) },
 	] as ResponsiveRule< PairFacts, PairStrategy >[],
-	/** `assembleResponsiveHtml`: how an analyzed pair renders. A middle range never collapses. */
+	/** `assembleResponsiveHtml`: how an analyzed pair renders. Middle ranges reaching this stage did not reconcile, so they never collapse here. */
 	render: [
 		{ id: 'render-missing-body', when: f => f.missingBody, strategy: 'desktop-only', reason: MISSING_BODY_REASON },
 		{ id: 'render-raw-collapse', when: f => f.middleRanges === 0 && f.gate === undefined && ! f.dual && ! f.reconciled, strategy: 'raw-collapse', reason: f => f.pairReason },

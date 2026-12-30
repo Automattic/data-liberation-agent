@@ -21,7 +21,7 @@ import { orElse } from '../failure-class.js';
 import { inspectSourceDocument, SOURCE_LINK_PROBE_REQUEST_MS, SOURCE_NAVIGATION_LIMITS } from '../source-navigation.js';
 import { stateChangingAction } from '../url/action-url.js';
 import { slugify } from '../url/index.js';
-import { routeInScope, scopedRouteKey } from '../url/route-scope.js';
+import { routeInScope } from '../url/route-scope.js';
 import { documentRequestUrl } from '../url/route-key.js';
 import type { CaptureRun, RenderedDocument } from './capture-run.js';
 import { capturedAt } from './route-plan.js';
@@ -61,7 +61,7 @@ export async function expandDeferredLinks( run: CaptureRun, pool: RoutePool, def
 
 function collectLinkCandidates( run: CaptureRun, completedUrls: string[], rendered?: { url: string; document: RenderedDocument } ): LinkCandidates {
 	const { routeScope } = run.config.source;
-	const { frontier, urls, entryUrl } = run.inventory;
+	const { frontier, urls, entryUrl, spellings } = run.inventory;
 	const { serverLinks } = run.evidence;
 	// A scheme-only variant (http:// of an https route) is the same route: key
 	// every candidate on the entry origin so it collapses into the canonical one.
@@ -73,7 +73,7 @@ function collectLinkCandidates( run: CaptureRun, completedUrls: string[], render
 	const candidates: LinkCandidates = { urls: new Set(), depths: new Map() };
 	const addServerLinks = ( url: string ): void => {
 		for ( const serverLink of [ ...serverLinks.get( url ) ?? [] ].map( onEntryOrigin ) ) {
-			const link = routeInScope( serverLink, routeScope ) ? scopedRouteKey( serverLink, routeScope ) : serverLink;
+			const link = routeInScope( serverLink, routeScope ) ? spellings.of( serverLink ) : serverLink;
 			if ( routeInScope( link, routeScope ) && ! scheduled.has( documentRequestUrl( link ) ) ) {
 				candidates.urls.add( link );
 				candidates.depths.set( link, 1 + ( frontier?.depths.get( url ) ?? 0 ) );
@@ -83,7 +83,7 @@ function collectLinkCandidates( run: CaptureRun, completedUrls: string[], render
 	const addAnchors = ( url: string, anchors: string[] ): void => {
 		for ( const anchor of anchors.map( onEntryOrigin ) ) {
 			if (!routeInScope(anchor, routeScope)) continue;
-			const link = scopedRouteKey( anchor, routeScope );
+			const link = spellings.of( anchor );
 			if ( ! scheduled.has( documentRequestUrl( link ) ) ) {
 				candidates.urls.add(link);
 				candidates.depths.set(link, Math.min(candidates.depths.get(link) ?? Infinity, 1 + (frontier?.depths.get(url) ?? 0)));
@@ -140,27 +140,39 @@ async function admitLinkCandidates( run: CaptureRun, pool: RoutePool, candidates
 	}
 }
 
+/** A context that requests source documents as the capture's own browser does, without rendering them. */
+export async function createLinkProbeContext( run: CaptureRun ): Promise< BrowserContext > {
+	const { source } = run.config;
+	const { entryUrl } = run.inventory;
+	const browser = run.browser.current;
+	const context = await createSourceContext( browser, await sourceContextOptions( browser, entryUrl, { publicUrlsOnly: source.publicUrlsOnly, governors: source.governors } ), { governors: source.governors, sourceUrl: entryUrl, sourceTelemetry: source.sourceTelemetry } );
+	attributeSourceDocuments( context, 'link-probe' );
+	return context;
+}
+
+/** One document's status and redirect outcome, each request bounded. */
+export function inspectLink( run: CaptureRun, context: BrowserContext, url: string ): ReturnType< typeof inspectSourceDocument > {
+	const { source } = run.config;
+	return inspectSourceDocument(url, async (current, timeout) => {
+		const response = await getSourceResponse(context, current, {maxRedirects: 0, maxRetries: 0, timeout: Math.min(SOURCE_LINK_PROBE_REQUEST_MS, timeout)});
+		try { return {url: current, status: response.status(), headers: response.headers(), body: await response.text()}; }
+		finally { await response.dispose(); }
+	}, source.publicUrlsOnly, SOURCE_NAVIGATION_LIMITS.timeoutMs, source.routeScope);
+}
+
 /** Without a frontier, record which links are absent (404/410) or external so export can name them. */
 async function inspectLinkCandidates( run: CaptureRun, candidates: Set< string > ): Promise< void > {
-	const { source } = run.config;
 	const { manifest } = run.artifacts;
-	const { entryUrl } = run.inventory;
 	let context: BrowserContext | undefined;
 	try {
-		const browser = run.browser.current;
-		context = await createSourceContext( browser, await sourceContextOptions( browser, entryUrl, { publicUrlsOnly: source.publicUrlsOnly, governors: source.governors } ), { governors: source.governors, sourceUrl: entryUrl, sourceTelemetry: source.sourceTelemetry } );
-		attributeSourceDocuments( context, 'link-probe' );
+		context = await createLinkProbeContext( run );
 		// Inspecting an action URL performs the action; export names it instead.
 		for ( const url of [ ...candidates ].filter( url => ! stateChangingAction( url ) ).slice(0, 32) ) {
 			try {
 				// A plain rerun must not trust a prior probe when the source changed.
 				const prior = manifest.getEntry( url );
 				if ( prior ) await manifest.updateEntry( url, { ...prior, externalRedirect: undefined, sourceAbsentStatus: undefined } );
-				const inspected = await inspectSourceDocument(url, async (current, timeout) => {
-					const response = await getSourceResponse(context!, current, {maxRedirects: 0, maxRetries: 0, timeout: Math.min(SOURCE_LINK_PROBE_REQUEST_MS, timeout)});
-					try { return {url: current, status: response.status(), headers: response.headers(), body: await response.text()}; }
-					finally { await response.dispose(); }
-				}, source.publicUrlsOnly, SOURCE_NAVIGATION_LIMITS.timeoutMs, source.routeScope);
+				const inspected = await inspectLink( run, context, url );
 				if (inspected.status === 404 || inspected.status === 410) await manifest.updateEntry(url, {slug: prior?.slug ?? await manifest.claimSlug(slugify(url)), capturedAt: capturedAt(), sourceAbsentStatus: inspected.status});
 				else if (inspected.boundary) await manifest.updateEntry(url, {slug: prior?.slug ?? await manifest.claimSlug(slugify(url)), capturedAt: capturedAt(), externalRedirect: true});
 			} catch {

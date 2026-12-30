@@ -1,6 +1,7 @@
 /**
  * Merge phase: fold one completed profile pass into its route's manifest entry.
  */
+import { componentReplayStates } from './component-states.js';
 import { sendLog } from './capture-log.js';
 import { PHONE_REDIRECT_DESKTOP_ONLY, profileRedirectMerge } from './document-integrity.js';
 import { hasPromotableInteractionEvidence, mergeInteractionReports } from './interaction-report-merge.js';
@@ -51,6 +52,7 @@ function dropPhoneDocument( route: RouteCapture, viewport: Viewport, profileEntr
 	entry.mobileHtml = undefined; entry.mobile = undefined; entry.mobileScrolled = undefined; entry.fluidMobile = undefined;
 	if ( entry.profiles ) delete entry.profiles.mobile;
 	if ( entry.documents ) delete entry.documents.mobile;
+	if ( entry.imageRenditions ) delete entry.imageRenditions.mobile;
 	context.withdrawSourceProfile?.( url, viewport.id );
 }
 
@@ -61,6 +63,7 @@ function mergeProfileArtifacts( route: RouteCapture, viewport: Viewport, profile
 	const previousDocuments = entry.documents;
 	const previousNativeViewTimelines = entry.nativeViewTimelines;
 	const previousScriptedLinks = entry.scriptedLinks;
+	const previousImageRenditions = entry.imageRenditions;
 	const previousBlockLosses = entry.blockLosses ?? [];
 	const sourceDeadFragments = { ...entry.sourceDeadFragments, ...profileEntry.sourceDeadFragments };
 	const profileRecord = profileEntry.profiles?.[ viewport.id ];
@@ -81,8 +84,10 @@ function mergeProfileArtifacts( route: RouteCapture, viewport: Viewport, profile
 	if ( ! additional && profileEntry.nativeViewTimelines ) entry.nativeViewTimelines = { ...previousNativeViewTimelines, ...profileEntry.nativeViewTimelines };
 	// Each profile's document is lowered with its own observations.
 	entry.scriptedLinks = previousScriptedLinks || profileEntry.scriptedLinks ? { ...previousScriptedLinks, ...profileEntry.scriptedLinks } : undefined;
+	entry.imageRenditions = previousImageRenditions || profileEntry.imageRenditions ? { ...previousImageRenditions, ...profileEntry.imageRenditions } : undefined;
 	if ( ! additional ) {
 		const latest = profileEntry.interactions;
+		for ( const { dialog } of [ ...latest?.states ?? [], ...componentReplayStates( latest?.components ) ] ) if ( dialog ) dialog.device = viewport.id;
 		const accepted = latest && hasPromotableInteractionEvidence( previousInteractions, latest );
 		// A dual route's phone pass explored a different document.
 		const keepPrevious = viewport.id === 'mobile' && route.device.decision?.mode === 'dual';

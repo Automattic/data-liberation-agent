@@ -4,11 +4,15 @@ import * as cheerio from 'cheerio';
 import { extname, join } from 'node:path';
 import { documentRequestUrl, normalizedUrl } from './url/route-key.js';
 import { isSecurityServiceRejection } from './screenshot/navigation-rejection.js';
+import { SIGN_IN_GATE_FAILURE } from './screenshot/absent-document.js';
+import { sourceTransportFailure } from './source-request-governor.js';
 import { sameHttpSite } from './screenshot/same-origin.js';
 import type { CanonicalRouteAlias } from './route-aliases.js';
+import type { SiteRouteScope } from '../platform/types.js';
+import { scopedRouteKey } from './url/route-scope.js';
 import type { SourceDataScript } from './source-data.js';
 import { IntegrityError } from './failure-class.js';
-import type { DiagnosticCode, Registered } from './diagnostics/codes.js';
+import type { DiagnosticCode, EntrypointNotCapturedCause, Registered } from './diagnostics/codes.js';
 
 export interface RouteEntry {
 	url: string;
@@ -96,7 +100,7 @@ export interface RouteDiagnostic {
 	code: DiagnosticCode;
 	url: string;
 	reason: string;
-	unit?: 'route' | 'profile' | 'stylesheet' | 'block' | 'asset';
+	unit?: 'route' | 'profile' | 'page' | 'stylesheet' | 'block' | 'asset';
 	severity?: 'warning' | 'error';
 	/** The declared capture profile a `profile` finding is about. */
 	profile?: string;
@@ -129,66 +133,98 @@ function entrypointAbsenceReason(
 	capturedIdentities: ReadonlySet< string >,
 	redirectAliases: ReadonlyArray< { url: string; target: string } >,
 	routeDiagnostics: ReadonlyArray< RouteDiagnostic >
-): string | undefined {
+): { message: string; cause: EntrypointNotCapturedCause } | undefined {
 	const sourceIdentity = normalizedUrl( sourceUrl );
 	const routeRows = routeDiagnostics.filter( ( { scope } ) => scope !== 'origin' );
 	const originContext = routeDiagnostics
 		.filter( ( { scope, url } ) => scope === 'origin' && URL.canParse( url ) && new URL( url ).origin === new URL( sourceUrl ).origin )
 		.map( ( { reason } ) => reason );
-	const cause = entrypointAbsenceCause( sourceUrl, sourceIdentity, capturedIdentities, redirectAliases, routeRows );
-	return cause && originContext.length ? `${ cause } (source origin: ${ originContext.join( '; ' ) })` : cause;
+	const redirect = redirectAliases.find( ( { url } ) => documentIdentity( url ) === sourceIdentity );
+	const targetIdentity = redirect && documentIdentity( redirect.target );
+	const targetRecord = targetIdentity !== undefined && ! capturedIdentities.has( targetIdentity )
+		? routeRows.find( ( { url } ) => documentIdentity( url ) === targetIdentity )
+		: undefined;
+	const recorded = routeRows.find( ( { url } ) => documentIdentity( url ) === sourceIdentity );
+	const failure = entrypointAbsenceCause( ( targetRecord ?? recorded )?.reason );
+	let message: string;
+	if ( redirect && ( targetRecord || ! recorded ) ) {
+		const outcome = targetIdentity !== undefined && capturedIdentities.has( targetIdentity )
+			? 'captured as a separate route'
+			: `not captured${ targetRecord ? `: ${ targetRecord.reason }` : '' }`;
+		message = `Source homepage ${ sourceUrl } redirects to ${ redirect.target }, which was ${ outcome }`;
+	} else if ( recorded ) {
+		message = `Source homepage ${ sourceUrl } was not captured: ${ recorded.reason }`;
+		const advice = entrypointAbsenceAdvice( failure );
+		if ( advice ) message += `. ${ advice }`;
+	} else return undefined;
+	if ( originContext.length ) message += ` (source origin: ${ originContext.join( '; ' ) })`;
+	return { message, cause: failure.cause };
 }
 
 /**
  * The capture holds no single rendered page for the source URL, so there is
- * nothing to import. The message carries the recorded cause; `code` and
- * `evidence` let the CLI report it as a machine-readable error.
+ * nothing to import. `evidence.cause` reports the recorded failure separately
+ * from the human-readable message.
  */
 export class EntrypointNotCapturedError extends Error {
 	readonly code = 'entrypoint_not_captured' satisfies DiagnosticCode;
-	readonly evidence: { sourceUrl: string };
+	readonly evidence: { sourceUrl: string; cause: EntrypointNotCapturedCause };
 
-	constructor( message: string, sourceUrl: string ) {
+	constructor( message: string, sourceUrl: string, cause: EntrypointNotCapturedCause = 'unknown' ) {
 		super( message );
 		this.name = 'EntrypointNotCapturedError';
-		this.evidence = { sourceUrl };
+		this.evidence = { sourceUrl, cause };
 	}
 }
 
-function entrypointAbsenceCause(
-	sourceUrl: string,
-	sourceIdentity: string,
-	capturedIdentities: ReadonlySet< string >,
-	redirectAliases: ReadonlyArray< { url: string; target: string } >,
-	routeDiagnostics: ReadonlyArray< RouteDiagnostic >
-): string | undefined {
-	const recorded = routeDiagnostics.find( ( { url } ) => documentIdentity( url ) === sourceIdentity );
-	if ( recorded ) {
-		const failure = `Source homepage ${ sourceUrl } was not captured: ${ recorded.reason }`;
-		if ( isSecurityServiceRejection( recorded.reason ) )
-			return `${ failure }. The source's security service refused the request, so its content could not be captured. Try a publicly accessible URL or provide a supported HTML capture.`;
-		if ( /\bHTTP 401\b/.test( recorded.reason ) )
-			return `${ failure }. The page needs a login; send the published public URL or an export of the site.`;
-		if ( /\bHTTP 403\b/.test( recorded.reason ) )
-			return `${ failure }. The site refused the request; send a publicly accessible URL or an export.`;
-		if ( /\bHTTP (?:404|410)\b/.test( recorded.reason ) )
-			return `${ failure }. The page does not exist; check the URL or send the site's current homepage address.`;
-		if ( /\bHTTP 5\d\d\b/.test( recorded.reason ) )
-			return `${ failure }. The site's server failed; retry later or send an export.`;
-		const nonHtml = /Not an HTML document \(([^)]+)\)/.exec( recorded.reason );
-		if ( nonHtml )
-			return `${ failure }. The URL returns ${ nonHtml[ 1 ] }, not a web page; send the address of the site's HTML homepage.`;
-		return failure;
+type RecordedEntrypointFailure =
+	| { cause: Exclude< EntrypointNotCapturedCause, 'non_html' > }
+	| { cause: 'non_html'; contentType: string };
+
+function entrypointAbsenceCause( reason: string | undefined ): RecordedEntrypointFailure {
+	if ( ! reason ) return { cause: 'unknown' };
+	if ( isSecurityServiceRejection( reason ) ) return { cause: 'security_service_rejection' };
+	if ( /\bHTTP 401\b/.test( reason ) ) return { cause: 'login_required' };
+	if ( /\bHTTP 403\b/.test( reason ) ) return { cause: 'http_forbidden' };
+	if ( /\bHTTP (?:404|410)\b/.test( reason ) ) return { cause: 'http_not_found' };
+	if ( /\bHTTP 5\d\d\b/.test( reason ) ) return { cause: 'http_server_error' };
+	const nonHtml = /Not an HTML document \(([^)]+)\)/.exec( reason );
+	if ( nonHtml ) return { cause: 'non_html', contentType: nonHtml[ 1 ] };
+	if ( reason.includes( SIGN_IN_GATE_FAILURE ) ) return { cause: 'sign_in_page' };
+	if ( /^route capture deadline \d+ms: abandoned (?:during|before) /.test( reason ) ) return { cause: 'timeout' };
+
+	// Export keeps the first line of each browser failure as profile/stage: error.
+	// Classify navigation errors, not similarly worded render or export failures.
+	for ( const navigation of reason.matchAll( /(?:^|; )\w+\/goto: ([^\n]*?)(?=; \w+\/\w+: |$)/g ) ) {
+		const error = navigation[ 1 ].split( /(?: at |\s)https?:\/\//, 1 )[ 0 ];
+		if ( /\b(?:ERR_NAME_NOT_RESOLVED|ENOTFOUND|EAI_AGAIN)\b/.test( error ) ) return { cause: 'dns_failure' };
+		const certificateCode = /\b(?:ERR_CERT_[A-Z_]+|ERR_TLS_CERT_ALTNAME_INVALID|CERT_HAS_EXPIRED|CERT_NOT_YET_VALID|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_GET_ISSUER_CERT_LOCALLY|UNABLE_TO_VERIFY_LEAF_SIGNATURE)\b/;
+		const certificateMessage = /^(?:route\.fetch: )?(?:certificate has expired|self[- ]signed certificate|unable to verify the first certificate|unable to get local issuer certificate|Hostname\/IP does not match certificate's altnames)\b/i;
+		if ( certificateCode.test( error ) || certificateMessage.test( error ) ) return { cause: 'certificate_error' };
+		if ( /\b(?:ERR_(?:CONNECTION_)?TIMED_OUT|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|Timeout \d+ms exceeded|Navigation timeout of \d+ ms exceeded|Source navigation time budget exhausted)\b/.test( error ) ) return { cause: 'timeout' };
+		const transport = sourceTransportFailure( error );
+		if ( transport === 'connection_refused' ) return { cause: transport };
+		if ( transport === 'connection_dropped' || transport === 'socket_hang_up' ||
+			/\b(?:ERR_CONNECTION_CLOSED|ERR_EMPTY_RESPONSE|Client network socket disconnected before secure TLS connection was established)\b/.test( error ) ) return { cause: 'connection_dropped' };
 	}
-	const redirect = redirectAliases.find( ( { url } ) => documentIdentity( url ) === sourceIdentity );
-	if ( ! redirect ) return undefined;
-	const targetIdentity = documentIdentity( redirect.target );
-	if ( targetIdentity === undefined )
-		return `Source homepage ${ sourceUrl } redirects to ${ redirect.target }, which was not captured`;
-	if ( capturedIdentities.has( targetIdentity ) )
-		return `Source homepage ${ sourceUrl } redirects to ${ redirect.target }, which was captured as a separate route`;
-	const targetRecord = routeDiagnostics.find( ( { url } ) => documentIdentity( url ) === targetIdentity );
-	return `Source homepage ${ sourceUrl } redirects to ${ redirect.target }, which was not captured${ targetRecord ? `: ${ targetRecord.reason }` : '' }`;
+	return { cause: 'unknown' };
+}
+
+function entrypointAbsenceAdvice( failure: RecordedEntrypointFailure ): string | undefined {
+	switch ( failure.cause ) {
+		case 'security_service_rejection':
+			return "The source's security service refused the request, so its content could not be captured. Try a publicly accessible URL or provide a supported HTML capture.";
+		case 'login_required':
+			return 'The page needs a login; send the published public URL or an export of the site.';
+		case 'http_forbidden':
+			return 'The site refused the request; send a publicly accessible URL or an export.';
+		case 'http_not_found':
+			return "The page does not exist; check the URL or send the site's current homepage address.";
+		case 'http_server_error':
+			return "The site's server failed; retry later or send an export.";
+		case 'non_html':
+			return `The URL returns ${ failure.contentType }, not a web page; send the address of the site's HTML homepage.`;
+	}
 }
 
 export interface RouteStage<T extends RouteEntry> {
@@ -217,7 +253,8 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 	/** Routes skipped before capture because their rel=canonical is another inventory route (#835). */
 	preCaptureAliases: ReadonlyArray< CanonicalRouteAlias > = [],
 	/** Adapter-declared asset-loader or bookkeeping attributes, not page content. */
-	nonContentAttributes: readonly string[] = []
+	nonContentAttributes: readonly string[] = [],
+	routeScope?: SiteRouteScope
 ): RouteStage<T> {
 	const normalizedSourceUrl = normalizedUrl( sourceUrl );
 	const requestedEntrypointCandidates = capturedEntries.filter( ( { url } ) => documentRequestUrl( url ) === documentRequestUrl( sourceUrl ) );
@@ -255,7 +292,7 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 				routeDiagnostics
 			)
 			: undefined;
-		throw new EntrypointNotCapturedError( absence ?? `Capture does not identify one rendered homepage for the source URL: ${ sourceUrl }`, sourceUrl ); // failure-class: operational
+		throw new EntrypointNotCapturedError( absence?.message ?? `Capture does not identify one rendered homepage for the source URL: ${ sourceUrl }`, sourceUrl, absence?.cause ); // failure-class: operational
 	}
 	const entrypointUrl = entrypointCandidates[ 0 ].url;
 	const originRootCaptured = capturedOriginRoot( capturedEntries.map( ( entry ) => entry.url ), new URL( sourceUrl ).origin );
@@ -277,7 +314,8 @@ export function allocateCaptureRoutes<T extends RouteEntry>(
 	const pathKey = ( path: string ) => path.toLowerCase();
 	const reservedPaths = new Set( capturedEntries.map( ( entry ) => pathKey( naturalRoutePath( entry.url ) ) ) );
 	const entryForAddress = ( url: string ): T | undefined => {
-		const exact = capturedEntries.find( entry => documentRequestUrl( entry.url ) === documentRequestUrl( url ) );
+		const exact = capturedEntries.find( entry => documentRequestUrl( entry.url ) === documentRequestUrl( url ) )
+			?? capturedEntries.find( entry => scopedRouteKey( entry.url, routeScope ) === scopedRouteKey( url, routeScope ) );
 		if (exact) return exact;
 		const candidates = capturedEntries.filter( entry => normalizedUrl( entry.url ) === normalizedUrl( url ) );
 		return candidates.length === 1 ? candidates[ 0 ] : undefined;

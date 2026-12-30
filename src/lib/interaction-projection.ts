@@ -1,6 +1,7 @@
 import * as cheerio from 'cheerio';
 import type { AnyNode, Element } from 'domhandler';
 import { positionalSelectorPath } from './positional-selector.js';
+import { resolveDisclosureControl } from './screenshot/disclosure-control.js';
 import type { CapturedComponent } from './screenshot/component-states.js';
 import type { InteractionStatesReport } from './screenshot/interaction-capture.js';
 
@@ -10,13 +11,18 @@ const NODE_ID = 'data-blocks-engine-node-id';
 /**
  * Fields that describe the capture run, not the page's behaviour. `htmlBytes`
  * counts the panel HTML with its per-document capture numbering, which the
- * comparison strips from `html` itself.
+ * comparison strips from `html` itself. `boxTree` is measured geometry.
  */
-const RUN_FIELDS = new Set( [ 'capturedAt', 'sourceUrl', 'coverage', 'reusedFrom', 'htmlBytes' ] );
+const RUN_FIELDS = new Set( [ 'capturedAt', 'sourceUrl', 'coverage', 'reusedFrom', 'htmlBytes', 'boxTree' ] );
 
 /** Capture bookkeeping: per-document numbering and probe markers, not page markup. */
 const CAPTURE_ATTRIBUTE = /^data-(?:blocks-engine-[\w-]+|lib-(?:visible-before|offscreen-pos|motion-reveal))$/;
 const CAPTURE_ATTRIBUTE_MARKUP = / data-(?:blocks-engine-[\w-]+|lib-(?:visible-before|offscreen-pos|motion-reveal))="[^"]*"/g;
+
+/** Captured markup without its per-document capture bookkeeping. */
+export function withoutCaptureAttributes( html: string ): string {
+	return html.replace( CAPTURE_ATTRIBUTE_MARKUP, '' );
+}
 
 /** HTML attributes whose values are element ids. */
 const ID_REFERENCE = /\b(?:id|for|aria-controls|aria-labelledby|aria-describedby|aria-owns)=\\"([^\\"]+)\\"/g;
@@ -76,6 +82,11 @@ function shape( element: Element ): string {
 	return [ element.tagName, element.attribs.class, element.attribs.role, element.attribs[ 'data-hook' ] ].join( '|' );
 }
 
+/** An element's text and nested tags: what attribute changes alone cannot turn into another state. */
+function wording( $: cheerio.CheerioAPI, root: Element ): string {
+	return JSON.stringify( [ $( root ).text(), elementPaths( root ).map( ( [ path, element ] ) => [ path, element.tagName ] ) ] );
+}
+
 /**
  * One observed component state replayed on the member's own markup. The
  * state is serialized source elements (the trigger, then the panel it
@@ -95,7 +106,11 @@ function replayState( html: string, rep: cheerio.CheerioAPI, repRoot: Element, m
 		if ( ! source || ! target ) return undefined;
 		const clone = cheerio.load( member.html( target ), null, false );
 		const cloneRoot = elementChildren( clone.root()[ 0 ]! )[ 0 ]!;
-		for ( const [ path, before ] of elementPaths( source ) ) {
+		// An open trigger can carry another label or icon. A member with the same
+		// resting content shows that one; any other keeps its own.
+		const relabelled = index === 0 && wording( rep, source ) !== wording( state, observed );
+		if ( relabelled && withoutCaptureAttributes( rep( source ).html() ?? '' ) === withoutCaptureAttributes( member( target ).html() ?? '' ) ) clone( cloneRoot ).html( state( observed ).html() ?? '' );
+		for ( const [ path, before ] of relabelled ? [ [ [], source ] as [ number[], Element ] ] : elementPaths( source ) ) {
 			const after = atPath( observed, path );
 			if ( ! after || after.tagName !== before.tagName ) return undefined;
 			const from = pageAttributes( before );
@@ -124,6 +139,23 @@ function replayComponent( component: CapturedComponent, rep: cheerio.CheerioAPI,
 	return { ...readdressed, states: component.states.map( ( state, index ) => ( { id: state.id, html: states[ index ]! } ) ) };
 }
 
+/** A tablist can match verbatim while each page supplies different pane content. */
+function projectTabPanes( component: CapturedComponent, rep: cheerio.CheerioAPI, member: cheerio.CheerioAPI ): CapturedComponent | undefined {
+	const states: CapturedComponent[ 'states' ] = [];
+	for ( const state of component.states ) {
+		const id = cheerio.load( state.html, null, false )( '[role="tabpanel"]' ).first().attr( 'id' );
+		const target = byId( member, id );
+		const node = target?.attribs[ NODE_ID ];
+		const source = node ? rep( `[${ NODE_ID }="${ node }"]` ).get( 0 ) as Element | undefined : byId( rep, id );
+		if ( ! source || ! target ) return undefined;
+		const html = pageMarkup( rep, source ) === pageMarkup( member, target )
+			? state.html : replayState( state.html, rep, source, member, target );
+		if ( ! html ) return undefined;
+		states.push( { id: state.id, html } );
+	}
+	return { ...component, states };
+}
+
 /** An element and the region it controls, without capture bookkeeping. */
 function pageMarkup( $: cheerio.CheerioAPI, root: Element ): string {
 	return [ root, byId( $, root.attribs[ 'aria-controls' ] ) ].map( element => element ? $.html( element ).replace( CAPTURE_ATTRIBUTE_MARKUP, '' ) : '' ).join( '' );
@@ -143,9 +175,14 @@ function projectComponents( components: readonly CapturedComponent[], rep: cheer
 	const projected: CapturedComponent[] = [];
 	const widgets = new Map< string, Array< { component: CapturedComponent; root: Element } > >();
 	for ( const component of components ) {
+		if ( component.existingPanels && component.status === 'captured' ) {
+			const projectedTabs = projectTabPanes( component, rep, member );
+			if ( projectedTabs ) projected.push( projectedTabs );
+			continue;
+		}
 		let root: Element | undefined;
 		try {
-			root = component.status === 'captured' ? rep( component.selector ).get( 0 ) as Element | undefined : undefined;
+			root = component.status === 'captured' ? ( component.control ? resolveDisclosureControl( rep, component.control ) : rep( component.selector ) ).get( 0 ) as Element | undefined : undefined;
 		} catch {
 			root = undefined;
 		}
@@ -155,8 +192,15 @@ function projectComponents( components: readonly CapturedComponent[], rep: cheer
 		}
 		const node = root.attribs[ NODE_ID ];
 		const memberRoot = node ? member( `[${ NODE_ID }="${ node }"]` ).get( 0 ) as Element | undefined : undefined;
+		if ( component.accordion ) {
+			// Unmounted answers are in neither document, so only identical questions show they agree.
+			const shared = memberRoot && pageMarkup( rep, root ) === pageMarkup( member, memberRoot );
+			projected.push( shared ? component : { selector: component.selector, kind: component.kind, initial: component.initial, states: [ { id: component.initial, html: '' } ], transitions: [], status: 'partial', reason: 'answers were not observed on this page' } );
+			continue;
+		}
 		if ( memberRoot ) {
-			const kept = pageMarkup( rep, root ) === pageMarkup( member, memberRoot ) ? component : replayComponent( component, rep, root, member, memberRoot, component.selector );
+			// A proven control does not name its panel, so its own markup alone never shows the panels agree.
+			const kept = ! component.control && pageMarkup( rep, root ) === pageMarkup( member, memberRoot ) ? component : replayComponent( component, rep, root, member, memberRoot, component.selector );
 			if ( kept ) projected.push( kept );
 			continue;
 		}
@@ -233,6 +277,8 @@ export function interactionReportMismatch( projected: InteractionStatesReport | 
 	const evidence = ( report: InteractionStatesReport | undefined ): Record< string, string[] > => ( {
 		states: ( report?.states ?? [] ).filter( state => state.status === 'captured' ).map( canonical ).sort(),
 		components: ( report?.components ?? [] ).filter( component => component.status === 'captured' ).map( component => canonical( { ...component, states: component.states.map( state => ( { id: state.id, html: state.html } ) ) } ) ).sort(),
+		// Compare both ends of the association by position. Export still checks the exact trigger and input IDs.
+		uploads: ( report?.uploads ?? [] ).map( field => canonical( { ...field, id: undefined, triggerId: undefined } ) ).sort(),
 		'initial dialogs': ( report?.initialDialogs ?? [] ).map( canonical ).sort(),
 		'route navigation': ( report?.routeNavigation ?? [] ).map( canonical ).sort(),
 	} );

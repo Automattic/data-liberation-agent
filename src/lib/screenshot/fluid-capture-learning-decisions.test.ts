@@ -138,9 +138,9 @@ describe( 'learnFluidDeclarations', () => {
 		expect( Object.keys( decision.byKind ).filter( kind => decision.byKind[ kind ]! > 0 ) ).toEqual( kinds );
 	} );
 
-	// The value the learned rules resolve to at a width; every custom-property rule is media-scoped.
-	const ruleValue = ( css: string, width: number ): number => {
-		const matching = [ ...css.matchAll( /@media ([^{]+)\{[^{]*\{ --bar: ([^;]+) !important; \}/g ) ].filter( ( [ , media ] ) => {
+	// The value the learned rules resolve to at a width; every rule is media-scoped.
+	const ruleValue = ( css: string, width: number, property = '--bar' ): number => {
+		const matching = [ ...css.matchAll( new RegExp( `@media ([^{]+)\\{[^{]*\\{ ${ property }: ([^;]+) !important; \\}`, 'g' ) ) ].filter( ( [ , media ] ) => {
 			const bound = ( side: string ) => new RegExp( `\\(${ side }-width:(\\d+)px\\)` ).exec( media! )?.[ 1 ];
 			return width >= Number( bound( 'min' ) ?? 0 ) && width <= Number( bound( 'max' ) ?? Infinity );
 		} );
@@ -172,6 +172,40 @@ describe( 'learnFluidDeclarations', () => {
 		expect( decision.learned[ 0 ]!.segmentedCss!.match( /@media/g ) ).toHaveLength( 1 );
 	} );
 
+	describe( 'in-flow widths', () => {
+		const at = ( rows: Array< [ viewport: number, value: number, container: number ] > ) => rows.map( ( [ viewport, value, container ] ) => ( { viewport, value, container } ) );
+		const learn = ( samples: GeometrySample[] ) => learnFluidDeclarations( input( { 'a:width': samples } ) );
+		// Fills its parent from 1200 up, and fits no formula below.
+		const cover = at( [ [ 390, 1489, 390 ], [ 414, 1436, 414 ], [ 500, 1456, 500 ], [ 600, 1433, 600 ], [ 768, 1334, 768 ], [ 900, 1379, 900 ], [ 1024, 1320, 1024 ],
+			[ 1200, 1200, 1200 ], [ 1440, 1440, 1440 ], [ 1920, 1920, 1920 ] ] );
+
+		it( 'keep a percentage only where their samples support it', () => {
+			const { learned, unmodelled, byKind } = learn( cover );
+			expect( learned ).toHaveLength( 1 );
+			expect( learned[ 0 ]!.css ).toBe( '' );
+			expect( learned[ 0 ]!.segmentedCss ).not.toContain( '%' );
+			expect( learned[ 0 ]!.regime!.percentage ).toBe( '100%' );
+			expect( learned[ 0 ]!.regime!.css ).toMatch( /@media \(min-width:1200px\) \{[^@]*width: 100% !important/ );
+			expect( learned[ 0 ]!.regime!.css.match( /100%/g ) ).toHaveLength( 1 );
+			for ( const [ width, value ] of [ [ 390, 1489 ], [ 768, 1334 ], [ 1024, 1320 ] ] as const ) {
+				for ( const css of [ learned[ 0 ]!.segmentedCss!, learned[ 0 ]!.regime!.css ] ) {
+					expect( Math.abs( ruleValue( css, width, 'width' ) - value ), `width at ${ width }` ).toBeLessThanOrEqual( 2 );
+				}
+			}
+			expect( [ unmodelled, byKind.segmented, byKind.container ] ).toEqual( [ 0, 1, 0 ] );
+		} );
+
+		it.each( [
+			{ name: 'full width at every sample', samples: series( width => width, width => width ), css: '100%' },
+			{ name: 'a share of a fluid parent', samples: series( width => width * 0.4, width => width * 0.8 ), css: '50%' },
+			{ name: 'full width of a stepped parent', samples: at( [ [ 390, 351, 351 ], [ 600, 540, 540 ], [ 768, 720, 720 ], [ 1024, 960, 960 ], [ 1440, 1140, 1140 ] ] ), css: '100%' },
+			{ name: 'constant', samples: series( () => 240, width => width ), css: '240px' },
+		] )( 'stay one declaration: $name', ( { samples, css } ) => {
+			const { learned } = learn( samples );
+			expect( learned.map( entry => [ entry.css, entry.segmentedCss, entry.regime ] ) ).toEqual( [ [ css, null, undefined ] ] );
+		} );
+	} );
+
 	it( 'carries a uniform scale with its single observed origin', () => {
 		const scale = WIDTHS.map( viewport => ( { viewport, value: viewport, transformOrigin: '0px 0px' } ) );
 		const decision = learnFluidDeclarations( input( { 'a:transform-scale': scale } ) );
@@ -194,13 +228,19 @@ describe( 'verification folding', () => {
 			declaration( { id: 'c', kind: 'proportional' } ),
 			declaration( { id: 'd', property: 'height', kind: 'container', containerRelative: true } ),
 		];
-		const facts = { reverted: 1, frozen: 1, frozenWidths: [ 2 ], sampled: [ 1 ], appliedCss: [ '50vw', '', '100px', '80px' ] };
+		const facts = { reverted: 1, frozen: 1, frozenWidths: [ 2 ], sampled: [ 1 ], regimes: [], appliedCss: [ '50vw', '', '100px', '80px' ] };
 		adoptVerifiedDeclarations( learned, facts );
 		expect( learned.map( entry => entry.css ) ).toEqual( [ '50vw', '', '100px', '80px' ] );
 		expect( learnedSegmentedRules( learned ) ).toEqual( [ '@media{}' ] );
 		const byKind: Record< string, number > = { container: 4, proportional: 1 };
 		foldVerifiedKinds( byKind, learned, facts );
 		expect( byKind ).toEqual( { container: 1, proportional: 1, segmented: 1 } );
+	} );
+
+	it( 'takes the percentage regime only when it held at the capture width', () => {
+		const learned = [ 'a', 'b' ].map( id => declaration( { id, css: '', segmentedCss: 'sampled', regime: { percentage: '100%', css: 'regime' } } ) );
+		adoptVerifiedDeclarations( learned, { reverted: 0, frozen: 0, frozenWidths: [], sampled: [], regimes: [ 0 ], appliedCss: [ '', '' ] } );
+		expect( learnedSegmentedRules( learned ) ).toEqual( [ 'regime', 'sampled' ] );
 	} );
 
 	it( 'holds redundant minima removed alongside learned authority', () => {

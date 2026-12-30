@@ -8,7 +8,7 @@ import { createServer as httpsServer } from 'node:https';
 import type { Server } from 'node:net';
 import * as tls from 'node:tls';
 import { completeSourceTlsChain } from './tls-aia.js';
-import { runWithTrustedOrigins } from './media-fetch/safe-fetch.js';
+import { runWithTrustedOrigins, safeFetch } from './media-fetch/safe-fetch.js';
 
 const supported = typeof tls.setDefaultCACertificates === 'function';
 const listen = ( server: Server ): Promise<number> => new Promise( resolve => server.listen( 0, '127.0.0.1', () => resolve( ( server.address() as { port: number } ).port ) ) );
@@ -90,6 +90,25 @@ describe.skipIf( ! supported )( 'capture/tls-incomplete-chain-aia', () => {
 		source.setSecureContext( { key: pem( 'leaf.key' ), cert: pem( 'leaf.pem' ) } );
 	} );
 
+	it.each( [
+		{ name: 'mismatch', san: 'DNS:sites.old-host.example', trusted: true, expected: "(ERR_TLS_CERT_ALTNAME_INVALID). The HTTPS certificate was issued to sites.old-host.example, not 127.0.0.1; MOVED" },
+		{ name: 'long mismatch', san: `DNS:${ 'a'.repeat( 60 ) }.${ 'b'.repeat( 60 ) }.old-host.example`, trusted: true, expected: 'b.old-host.example, not 127.0.0.1; MOVED' },
+		{ name: 'implausible name', san: 'DNS:visit evil.example now', trusted: true, expected: "altnames (ERR_TLS_CERT_ALTNAME_INVALID). The HTTPS certificate does not cover 127.0.0.1; MOVED" },
+		{ name: 'self-signed', san: 'IP:127.0.0.1', trusted: false, expected: 'fix the certificate or send an export. A recent domain move to a new host can also cause this.' },
+	] )( 'explains a certificate a moved domain can leave behind: $name', async ( { san, trusted, expected } ) => {
+		openssl( 'req', '-x509', '-key', 'leaf.key', '-out', 'moved.pem', '-subj', '/CN=Default Certificate', '-days', '2', '-addext', `subjectAltName=${ san }` );
+		tls.setDefaultCACertificates( trusted ? [ ...defaults, pem( 'moved.pem' ) ] : defaults );
+		source.setSecureContext( { key: pem( 'leaf.key' ), cert: pem( 'moved.pem' ) } );
+		try {
+			const failure = await runWithTrustedOrigins( [ origin ], () => safeFetch( origin ) ).catch( error => error );
+			expect( failure.message ).toContain( expected.replace( 'MOVED', "the domain may have moved to a new host, so send the site's address on its original platform or an export." ) );
+			expect( failure.message ).not.toContain( 'evil' );
+			expect( failure.message.length ).toBeLessThan( 360 );
+		} finally {
+			source.setSecureContext( { key: pem( 'leaf.key' ), cert: pem( 'leaf.pem' ) } );
+		}
+	} );
+
 	it( 'completes the missing intermediate and leaves ordinary fetch strictly verified', async () => {
 		mode = 'valid';
 		tls.setDefaultCACertificates( [ ...defaults, pem( 'root.pem' ) ] );
@@ -97,5 +116,24 @@ describe.skipIf( ! supported )( 'capture/tls-incomplete-chain-aia', () => {
 		await recover();
 		expect( issuerRequests ).toBeGreaterThan( before );
 		expect( await ( await fetch( origin ) ).text() ).toBe( 'verified' );
+	} );
+
+	// Last: it trusts the intermediate, which the tests above must find by themselves.
+	it.each( [
+		{ name: 'another host', san: 'DNS:old-host.example', expected: 'certificate has expired (CERT_HAS_EXPIRED). The HTTPS certificate was issued to old-host.example, not 127.0.0.1, so renewing it will not help; install a certificate for 127.0.0.1 or send an export.' },
+		{ name: 'this host', san: 'IP:127.0.0.1', expected: "certificate has expired (CERT_HAS_EXPIRED). The site's HTTPS certificate is invalid (expired or self-signed); fix the certificate or send an export." },
+	] )( 'says whether an expired certificate belongs to $name', async ( { san, expected } ) => {
+		writeFileSync( join( dir, 'other.ext' ), `basicConstraints=critical,CA:FALSE\nsubjectAltName=${ san }\n` );
+		writeFileSync( join( dir, 'index.txt' ), '' );
+		openssl( 'ca', '-batch', '-config', 'ca.cnf', '-rand_serial', '-in', 'leaf.csr', '-out', 'other.pem', '-notext', '-startdate', '20000101000000Z', '-enddate', '20000102000000Z', '-extfile', 'other.ext' );
+		tls.setDefaultCACertificates( [ ...defaults, pem( 'root.pem' ), pem( 'intermediate.pem' ) ] );
+		source.setSecureContext( { key: pem( 'leaf.key' ), cert: pem( 'other.pem' ) } );
+		source.closeAllConnections();
+		try {
+			const failure = await runWithTrustedOrigins( [ origin ], () => safeFetch( origin ) ).catch( error => error );
+			expect( failure.message ).toBe( `fetch failed: ${ expected }` );
+		} finally {
+			source.setSecureContext( { key: pem( 'leaf.key' ), cert: pem( 'leaf.pem' ) } );
+		}
 	} );
 } );

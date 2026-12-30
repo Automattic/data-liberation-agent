@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { scopeCss } from './css-scope.js';
+import { parseCss, scopeCss } from './css-scope.js';
 
 describe('scopeCss — selectors', () => {
   // The scope is wrapped in :where() so it adds ZERO specificity — the carried
@@ -96,6 +96,18 @@ describe('scopeCss — combined-root + edge selectors', () => {
     expect(out).toContain('--bgDrop: #fff');
     expect(out).toContain('color: red');
   });
+
+  it.each([
+    ['.a{--tone:1;--tone -hover:1;--tone - edge:1;--tone-hover:2}', '.a{--tone:1;--tone-hover:2}'],
+    ['@media print { .a { color: red; --tone -hover: 1 } }', '@media print { .a { color: red;} }'],
+  ])('drops only a custom property with a space in its name, as a browser does: %s', (css, kept) => {
+    expect(parseCss(`${css} .next { opacity: .5 }`).toString()).toBe(`${kept} .next { opacity: .5 }`);
+  });
+
+  it.each(['--tone -hover: 1; .a { color: red }', '.a { --tone -hover: url(x;y) }'])(
+    'does not guess where an invalid declaration ends: %s', (css) => {
+      expect(() => parseCss(css)).toThrow();
+    });
 
   it('leaves no un-renamed animation reference after keyframe namespacing', () => {
     const css = '@keyframes spin { from {opacity:0} to {opacity:1} } .x { animation: spin 1s }';

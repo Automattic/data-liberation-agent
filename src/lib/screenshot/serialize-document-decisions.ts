@@ -194,6 +194,26 @@ export function closesParagraph( namespaceURI: string | null, localName: string 
 		'address article aside blockquote details dialog div dl fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr main menu nav ol p pre section table ul'.split( ' ' ).includes( localName );
 }
 
+/**
+ * The inline transforms a slider wrote on sibling slides, in the slides' own
+ * widths. A slider that pages by moving its slides leaves the same pixel offset
+ * on them: the current slide times the slide width at the capture viewport.
+ * Slides are fluid and the offset is not, so any other width shows parts of two
+ * slides. An offset that is a whole number of the slide's widths becomes that
+ * percentage, which rests on the same whole slide at every width. Siblings that
+ * share no such offset are placed, not paged, and stay as they are.
+ */
+export function slidePageOffsets( slides: Array< { transform: string; width: number } > ): Array< string | null > {
+	const pages = slides.map( ( { transform, width } ) => {
+		const offset = /^translate(?:x|3d)?\(\s*(-?\d+(?:\.\d+)?)px(?:\s*,\s*-?0(?:\.0+)?(?:px)?){0,2}\s*\)$/i.exec( transform.trim() );
+		if ( ! offset || ! ( width >= 1 ) ) return null;
+		const page = Math.round( Number( offset[ 1 ] ) / width );
+		return page !== 0 && Math.abs( Number( offset[ 1 ] ) - page * width ) <= 1 ? page : null;
+	} );
+	const paged = pages.some( ( page, index ) => page !== null && pages.indexOf( page ) !== index );
+	return pages.map( ( page ) => paged && page !== null ? `translateX(${ page * 100 }%)` : null );
+}
+
 /** The first sentinel property whose box-tree evidence disagrees with the styled baseline. */
 export function sentinelMismatch( properties: string[], styles: string[], evidence: Record< string, string > | undefined ): string | undefined {
 	return properties.find( ( property, index ) => evidence && evidence[ property ] !== styles[ index ] );
@@ -216,6 +236,7 @@ export const SERIALIZE_DOCUMENT_DECISIONS = {
 	revealBoxSignature,
 	isRawTextElement,
 	closesParagraph,
+	slidePageOffsets,
 	sentinelMismatch,
 };
 

@@ -2,7 +2,7 @@ import * as cheerio from 'cheerio';
 import { readDocument, releaseDocument, serializedDocument } from './parsed-documents.js';
 import { mapMetadataImages, metadataImageReferences } from './identity-resources.js';
 import { isInlineUrl, SOURCE_FAILED_CSS_URL } from './self-contain.js';
-import { isAudioLink, isDocumentDownloadLink, svgUseDocumentReferences } from './screenshot/resource-capture.js';
+import { isAudioLink, isDocumentDownloadLink, svgImageReferences, svgUseDocumentReferences } from './screenshot/resource-capture.js';
 import { cssUrlTokens, rewriteCssUrlReferences } from './css-url-escapes.js';
 import { isSrcsetShaped, rewriteMediaReferences, rewriteSrcset, srcsetCandidates, srcsetReferences, stripImageSetCandidates } from './srcset.js';
 import { URL_START_LOOKBEHIND, URL_TERMINATOR_LOOKAHEAD } from './streaming/media-url-rewrite.js';
@@ -98,6 +98,28 @@ export function preparePortableReplacements(
 		url => replaceUrl( url, documentUrl ),
 		other => other.replace( pattern, source => values.get( source ) ?? source )
 	);
+}
+
+/** Rewrite a page's markup but not the text its visitor reads: an address
+ * printed on the page is content, even when the file it names was saved. */
+export function rewriteAroundText( html: string, rewrite: ( markup: string ) => string ): string {
+	const markup = /<!--[\s\S]*?-->|<(script|style)\b[\s\S]*?<\/\1\s*>|<(?:[^"'>]|"[^"]*"|'[^']*')*>/gi;
+	let result = '';
+	let start = 0;
+	let end = 0;
+	const keep = ( until: number ) => {
+		const text = html.slice( end, until );
+		// Only an address could be rewritten: other text splits nothing.
+		if ( ! text.includes( '/' ) ) return;
+		result += rewrite( html.slice( start, end ) ) + text;
+		start = until;
+	};
+	for ( const match of html.matchAll( markup ) ) {
+		keep( match.index );
+		end = match.index + match[ 0 ].length;
+	}
+	keep( html.length );
+	return result + rewrite( html.slice( start ) );
 }
 
 /** Social images are inert metadata, not visual media: never apply image stubs
@@ -197,6 +219,7 @@ export function dependencyReferences(
 	let cssContent = searchableHtml;
 	const linkedFiles: string[] = [];
 	const svgUseDocuments: string[] = [];
+	const svgImages: string[] = [];
 	if ( ! cssOnly ) {
 		const $ = readDocument( html );
 		$( 'iframe[src]' ).each( ( _, element ) => { const source = $( element ).attr( 'src' ) ?? ''; if ( embeddedSources.has( source ) ) linkedFiles.push( source ); } );
@@ -207,6 +230,7 @@ export function dependencyReferences(
 		// Recorded without the fragment, so localizing the sprite file rewrites
 		// only its path and every `#symbol` reference into it survives.
 		svgUseDocuments.push( ...svgUseDocumentReferences( $, documentUrl ) );
+		svgImages.push( ...svgImageReferences( $ ) );
 		cssContent = [
 			...$( 'style' )
 				.map( ( _index, element ) => $( element ).html() ?? '' )
@@ -230,7 +254,8 @@ export function dependencyReferences(
 	for ( const reference of svgUseDocuments ) add( reference );
 	if ( ! cssOnly ) for ( const reference of metadataImageReferences( html ) ) add( reference );
 
-	const mediaReferences = new Set< string >();
+	const mediaReferences = new Set< string >( svgImages );
+	for ( const reference of svgImages ) add( reference );
 	const cssReferences = new Set< string >();
 	const stylesheetReferences = new Set< string >();
 	for ( const match of searchableHtml.matchAll(
@@ -331,6 +356,10 @@ export function localizedSrcsetRendition(
 export interface DanglingMediaSource {
 	reference: string;
 	url: string;
+	/** A failed download that keeps its source URL: only a captured rendition replaces it. */
+	retained?: boolean;
+	/** The image shown in its place. */
+	placeholder?: string;
 	/** Replacement state when this dependency failed, before later copies promote renditions. */
 	mediaReplacements: Map< string, string >;
 }
@@ -349,9 +378,9 @@ export function removeDanglingMediaSources(
 	// naming the same page).
 	const nonImageSources = nonImageMediaSources( html );
 	return rewriteAroundMetadataImages( html, content => {
-		for ( const { reference, url, mediaReplacements } of dependencies ) {
+		for ( const { reference, url, retained, placeholder, mediaReplacements } of dependencies ) {
 			const nonImageSource = nonImageSources.has( reference.replace( /&amp;/g, '&' ) );
-			content = removeDanglingVisualMediaSource( content, reference, url, mediaReplacements, rejectedKeys, nonImageSource );
+			content = removeDanglingVisualMediaSource( content, reference, url, mediaReplacements, rejectedKeys, nonImageSource, retained, placeholder );
 		}
 		return content;
 	} );
@@ -372,7 +401,9 @@ function removeDanglingVisualMediaSource(
 	resolvedUrl: string,
 	mediaReplacements: Map<string, string>,
 	rejectedKeys?: Set<string>,
-	nonImageSource = false
+	nonImageSource = false,
+	retained = false,
+	placeholder = TRANSPARENT_IMAGE_DATA_URL
 ): string {
 	const normalizedReference = reference.replace( /&amp;/g, '&' );
 	// A video/source/audio `src` that could not be localized must keep naming
@@ -401,7 +432,8 @@ function removeDanglingVisualMediaSource(
 							: attribute
 				);
 			}
-			return tag.replace( /\s+src\s*=\s*(["'])([\s\S]*?)\1/i, ` src="${ TRANSPARENT_IMAGE_DATA_URL }"` );
+			if ( retained ) return tag;
+			return tag.replace( /\s+src\s*=\s*(["'])([\s\S]*?)\1/i, ` src="${ placeholder }"` );
 		}
 		strippedNonImageSrc = true;
 		return tag.replace( /\s+src\s*=\s*(["'])([\s\S]*?)\1/i, ` src="${ resolvedUrl }"` );
@@ -411,7 +443,7 @@ function removeDanglingVisualMediaSource(
 	// contains `reference` as a trailing substring (a relative reference
 	// resolved against its document), and re-scanning would immediately
 	// mangle the replacement it just made.
-	if ( strippedNonImageSrc || nonImageSource ) return withoutSources;
+	if ( strippedNonImageSrc || nonImageSource || retained ) return withoutSources;
 	if ( ! isSubstitutableReplacementKey( normalizedReference ) ) {
 		rejectedKeys?.add( reference );
 		return withoutSources;
@@ -440,8 +472,8 @@ function removeDanglingVisualMediaSource(
 	);
 	return rewriteMediaReferences(
 		withoutSources,
-		url => variants.includes( url ) ? TRANSPARENT_IMAGE_DATA_URL : url,
-		other => other.replace( pattern, TRANSPARENT_IMAGE_DATA_URL )
+		url => variants.includes( url ) ? placeholder : url,
+		other => other.replace( pattern, placeholder )
 	);
 }
 

@@ -21,7 +21,11 @@
  * records them in the receipt keyed by route URL. A route's counts never come
  * from its document, so a document shared between routes cannot carry another
  * route's numbers.
+ *
+ * The frozen reference is emptied the same way: a screenshot showing a number
+ * the copy leaves out by design would fail every comparison of that page.
  */
+import type { Page } from 'playwright';
 import { ENGAGEMENT_STATS_SCHEMA } from './diagnostics/schemas.js';
 
 /** Marks an emptied engagement counter; the value names the provider. */
@@ -34,12 +38,17 @@ export interface EngagementStats {
 	provider: string;
 	/** The platform's per-post counter container. */
 	selector: string;
+	/**
+	 * Counts inside a control that stays, such as the number beside a like
+	 * button. They are hidden, not removed: the page's runtime owns the node.
+	 */
+	countSelector?: string;
 }
 
 /**
  * Serialized into the page. Empties every counter container and marks it,
- * keeping the element itself so the layout keeps its slot. Returns how many
- * containers were marked.
+ * keeping the element itself so the layout keeps its slot, and hides the
+ * counts of controls that stay. Returns how many containers were marked.
  */
 export function markEngagementStats( args: EngagementStats & { attribute: string; classPrefix: string } ): number {
 	let marked = 0;
@@ -50,7 +59,13 @@ export function markEngagementStats( args: EngagementStats & { attribute: string
 		element.setAttribute( args.attribute, args.provider );
 		marked++;
 	}
+	if ( args.countSelector ) for ( const count of document.querySelectorAll< HTMLElement >( args.countSelector ) ) count.style.setProperty( 'display', 'none', 'important' );
 	return marked;
+}
+
+/** Empty and mark the platform's counters on a live page. Best-effort. */
+export function emptyEngagementStats( page: Page, stats: EngagementStats ): Promise< number > {
+	return page.evaluate( markEngagementStats, { ...stats, attribute: ENGAGEMENT_STATS_ATTRIBUTE, classPrefix: ENGAGEMENT_STATS_CLASS_PREFIX } ).catch( () => 0 );
 }
 
 /** One route's source counters at capture time. */
