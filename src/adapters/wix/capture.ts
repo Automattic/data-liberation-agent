@@ -6,6 +6,7 @@ import { ensurePageHelpers } from '../../lib/browser-kit/page-helpers.js';
 //
 import type { LiberationHooks } from '../page-actions.js';
 import { mountWixComments, wixBlogStatsLoaded } from './comments-mount.js';
+import { annotateWixCommentForm } from './comment-form.js';
 import { rewriteWixDerivedMedia } from './derived-media.js';
 import { resolveEventFormRedirect } from './event-forms.js';
 import { providerCreditRules } from '../../lib/source-cleanup.js';
@@ -949,7 +950,7 @@ export const capture: LiberationHooks = {
 		const cleaned = withRestoredTabindex( withoutWixLikeCounts( withoutWixMenuA11yIndication( html ) ) );
 		// Background crops become the original's whole frame (see image-geometry.ts).
 		const restored = frameWixFillRenditions( revealWixLoadedImages( restoreWixBlurredImageSources( preserveWixCollections( cleaned ) ) ) );
-		return annotateWixInteractionEvidence( canonicalizeWixCapturedHtml( restored, document ) );
+		return annotateWixCommentForm( annotateWixInteractionEvidence( canonicalizeWixCapturedHtml( restored, document ) ) );
 	},
   cleanupRules: [
     // Wix publishes the measured height of its own banner into these, and its

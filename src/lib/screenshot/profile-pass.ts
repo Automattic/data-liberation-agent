@@ -137,10 +137,11 @@ export async function capturePerViewport( args: CapturePerViewportArgs ): Promis
 			diagnostics: args.diagnostics, scriptedLinkSignatures: baseline.scriptedLinkSignatures, routeRemainingMs: args.routeRemainingMs,
 			probeRemainingMs: budget.remainingMs, state, promote,
 		};
-		// Extra device documents need their own scripted-button evidence, but
-		// do not repeat the primary profiles' interaction discovery.
+		// Extra device documents need their own scripted-button evidence and
+		// the same platform exclusions, but not full interaction discovery.
 		const primary = isDesktop || isMobile;
-		await runSteps( primary ? postBaselineSteps : postBaselineSteps.filter( step => step.id === 'scripted-links' ), context, { ledger: args.phases, budget, rendererCrashed: args.rendererCrashed, onTimeout } );
+		const steps = primary ? postBaselineSteps : postBaselineSteps.filter( step => step.id === 'exclusions' || step.id === 'scripted-links' );
+		await runSteps( steps, context, { ledger: args.phases, budget, rendererCrashed: args.rendererCrashed, onTimeout } );
 		if ( primary && budget.expired() && ! args.rendererCrashed() ) retainPartialPostBaseline( context );
 	}
 
