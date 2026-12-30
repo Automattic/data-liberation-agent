@@ -68,6 +68,23 @@ describe( 'wix beforeFluid image geometry', () => {
 		}
 	}, 30_000 );
 
+	it( 'carries a phone page background at the viewport height it follows, not the captured pixels', async ({ newPage }) => {
+		// The page is taller than the screen; the runtime sizes the background to the viewport plus 80px.
+		const html = `<!doctype html>${ page( 'fill' ) }`
+			.replace( '<section id="comp-a">', '<main style="height:2300px"></main><section id="comp-a" data-media-height-override-type="viewport" style="position:absolute;top:0;height:2300px">' )
+			.replace( 'height:40vw', 'height:100%' )
+			.replace( 'Math.round( box.height )', '( document.documentElement.clientHeight + 80 )' );
+		const tab = await newPage( { viewport: { width: 390, height: 660 } } );
+		await tab.setContent( html );
+		await tab.waitForFunction( () => document.querySelector( 'img' )?.style.height === '740px' );
+		await wixAdapter.liberation!.beforeFluid!( tab, { url: 'https://example.com/', viewport: 'mobile' } );
+		await learnAndApplyFluidGeometry( tab, { settleMs: 10 } );
+		for ( const [ width, height ] of [ [ 390, 900 ], [ 768, 500 ], [ 390, 660 ] ] as const ) {
+			await tab.setViewportSize( { width, height } );
+			expect( await tab.locator( 'img' ).evaluate( image => [ image.clientWidth, image.clientHeight ] ) ).toEqual( [ width, height + 80 ] );
+		}
+	} );
+
 	it( 'keeps the container-relative box when the runtime rewrites pixels from a timer queued before it', async ({ newPage }) => {
 		const tab = await newPage( { viewport: { width: 1440, height: 900 } } );
 		try {
@@ -179,7 +196,7 @@ describe( 'serialized Wix image sources', () => {
 		const host = ( src: string, style = 'object-fit: cover;width: 100%;height: 100%' ) =>
 			`<wow-image id="bgImg_comp-a" data-image-info="${ background }"><img alt="hero" style="${ style }" src="${ src }" width="738" height="658"></wow-image>`;
 		const out = canonicalize( `<main>${ host( crop( 738, 658 ) ) }</main>` );
-		const frame = `https://static.wixstatic.com/media/${ media }/v1/fill/w_1920,h_1280,fp_0.50_0.50,q_90/hero.avif`;
+		const frame = `https://static.wixstatic.com/media/${ media }/v1/fit/w_1920,h_1920,fp_0.50_0.50,q_90/hero.avif`;
 		expect( out ).toBe( `<main><wow-image id="bgImg_comp-a" data-image-info="${ background }"><img alt="hero" style="object-fit: cover;width: 100%;height: 100%" src="${ frame }" data-blocks-engine-capture-fallback-src="${ crop( 738, 658 ) }"></wow-image></main>` );
 		expect( canonicalize( out ) ).toBe( out );
 		// Not a centred cover of the whole box: left as captured.
@@ -187,6 +204,24 @@ describe( 'serialized Wix image sources', () => {
 		expect( canonicalize( contained ) ).toBe( contained );
 		const offCentre = `<main>${ host( crop( 738, 658 ) ).replace( background, attr( { displayMode: 'fill', imageData: { width: 1920, height: 1280, uri: media, focalPoint: { x: 20, y: 50 } } } ) ) }</main>`;
 		expect( canonicalize( offCentre ) ).toBe( offCentre );
+	} );
+
+	// The same background aligned to an edge: Wix crops from that edge at every
+	// width, and the image's `object-position` names it.
+	it( 'carries an aligned background fill crop as the original\'s whole frame', () => {
+		const crop = ( token: string ) => `https://static.wixstatic.com/media/${ media }/v1/fill/w_1440,h_702,${ token },q_85,enc_avif,quality_auto/hero.jpg`;
+		const page = ( alignType: string, position: string, token: string ) => {
+			const background = attr( { containerId: 'comp-a', alignType, displayMode: 'fill', targetWidth: 980, targetHeight: 702, imageData: { width: 2615, height: 1549, uri: media, name: '', displayMode: 'fill' } } );
+			return `<main><wow-image data-image-info="${ background }"><img alt="" style="width: 100%; height: 100%; object-fit: cover; object-position: ${ position };" src="${ crop( token ) }"></wow-image></main>`;
+		};
+		for ( const [ alignType, position, token ] of [ [ 'top', '50% 0%', 'al_t' ], [ 'top_left', '0% 0%', 'al_tl' ] ] as const ) {
+			const out = canonicalize( page( alignType, position, token ) );
+			expect( out ).toContain( `data-blocks-engine-capture-fallback-src="${ crop( token ) }"` );
+			expect( out ).not.toContain( ` src="${ crop( token ) }"` );
+			expect( out ).toContain( `object-position: ${ position };` );
+		}
+		// The position on the page is not the declared alignment, or the alignment is unknown: left as captured.
+		for ( const html of [ page( 'top', '50% 50%', 'al_t' ), page( 'custom', '50% 0%', 'al_t' ) ] ) expect( canonicalize( html ) ).toBe( html );
 	} );
 
 	// A strip background sizes its image to the viewport (`height: max(455px,
@@ -199,12 +234,26 @@ describe( 'serialized Wix image sources', () => {
 		const host = ( height: string ) =>
 			`<main><wow-image id="bgImg_comp-s" data-image-info="${ background }"><img alt="" style="object-fit: cover;width: 100%;height: ${ height }" src="${ crop }"></wow-image></main>`;
 		const out = canonicalize( host( 'max(455px, 50vw)' ) );
-		const frame = `https://static.wixstatic.com/media/${ media }/v1/fill/w_1024,h_793,fp_0.50_0.50,q_85/hero.avif`;
+		const frame = `https://static.wixstatic.com/media/${ media }/v1/fit/w_1920,h_1920,fp_0.50_0.50,q_85/hero.avif`;
 		expect( out ).toBe( `<main><wow-image id="bgImg_comp-s" data-image-info="${ background }"><img alt="" style="object-fit: cover;width: 100%;height: max(455px, 50vw)" src="${ frame }" data-blocks-engine-capture-fallback-src="${ crop }"></wow-image></main>` );
 		expect( canonicalize( out ) ).toBe( out );
 		expect( canonicalize( host( '480px' ) ) ).toContain( `src="${ frame }"` );
 		// A height that follows the image's own aspect would change with the file: left as captured.
 		for ( const height of [ 'auto', 'fit-content', 'inherit' ] ) expect( canonicalize( host( height ) ) ).toBe( host( height ) );
+	} );
+
+	// A photo swapped into a template keeps the size of the picture it replaced,
+	// so a `fill` of the declared size crops the file once more. A `fit` never
+	// crops, whatever the declaration says.
+	it( 'asks for the whole frame without relying on the declared size', () => {
+		const frameOf = ( width: number, height: number ) => {
+			const background = attr( { containerId: 'comp-a', alignType: 'center', displayMode: 'fill', imageData: { width, height, uri: media, name: '', displayMode: 'fill' } } );
+			const out = canonicalize( `<main><wow-image data-image-info="${ background }"><img alt="" style="width: 100%; height: 100%; object-fit: cover; object-position: 50% 50%;" src="https://static.wixstatic.com/media/${ media }/v1/fill/w_1100,h_536,al_c,q_85,enc_avif,quality_auto/hero.jpg"></wow-image></main>` );
+			return / src="[^"]*\/v1\/([^"]*)\/hero\.avif"/.exec( out )?.[ 1 ];
+		};
+		expect( frameOf( 1100, 702 ) ).toBe( 'fit/w_1920,h_1920,al_c,q_85' );
+		// A portrait keeps its full width.
+		expect( frameOf( 1100, 2304 ) ).toBe( 'fit/w_1920,h_4022,al_c,q_85' );
 	} );
 
 	// A responsive image component declares `fill` only on its image data and
@@ -217,7 +266,7 @@ describe( 'serialized Wix image sources', () => {
 		const host = ( attributes: string ) =>
 			`<main><wow-image id="img-comp-b" data-image-info="${ component }"${ attributes } class="_wowImage"><picture><img role="presentation" alt="" style="object-fit: cover;width: 100%" src="${ crop }"></picture></wow-image></main>`;
 		const out = canonicalize( host( ' data-is-responsive="true"' ) );
-		const frame = `https://static.wixstatic.com/media/${ media }/v1/fill/w_1920,h_1920,al_c,q_85,usm_0.66_1.00_0.01/Group%20A.avif`;
+		const frame = `https://static.wixstatic.com/media/${ media }/v1/fit/w_1920,h_1920,al_c,q_85,usm_0.66_1.00_0.01/Group%20A.avif`;
 		expect( out ).toContain( `<picture><img role="presentation" alt="" style="object-fit: cover;width: 100%" src="${ frame }" data-blocks-engine-capture-fallback-src="${ crop }"></picture>` );
 		expect( canonicalize( out ) ).toBe( out );
 		// Without the responsive component layout the box may follow the image: left as captured.

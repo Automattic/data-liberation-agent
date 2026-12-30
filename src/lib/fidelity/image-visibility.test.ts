@@ -8,6 +8,28 @@ import { scoreViewport } from './score.js';
 
 const skipped = Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() );
 describe.skipIf( skipped )( 'image visibility', () => {
+	// About 10 s: two expired image reads.
+	it( 'reads an image file again when time ran out, and says when it never could', async ({ serve, newPage }) => {
+		const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100"/></svg>';
+		const reads: Record< string, number > = {};
+		const { origin } = await serve( ( request, response ) => {
+			const path = request.url!;
+			if ( request.headers[ 'sec-fetch-dest' ] === 'empty' ) {
+				reads[ path ] = ( reads[ path ] ?? 0 ) + 1;
+				if ( path === '/never.svg' || ( path === '/late.svg' && reads[ path ] === 1 ) ) return;
+			}
+			if ( path === '/gone.svg' ) { response.writeHead( 404 ); response.end(); return; }
+			response.writeHead( 200, { 'content-type': path.endsWith( '.svg' ) ? 'image/svg+xml' : 'text/html', 'cache-control': 'no-store' } );
+			response.end( path.endsWith( '.svg' ) ? svg : [ 'ready', 'late', 'never', 'gone' ].map( name => `<img src="/${ name }.svg" width="200" height="100" style="display:block">` ).join( '' ) );
+		} );
+		const page = await newPage( { viewport: { width: 390, height: 900 } } );
+		await page.goto( origin );
+		const { images } = await observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
+		expect( images.map( image => [ image.key, Boolean( image.assetHash ), image.unread ] ) ).toEqual( [
+			[ 'ready', true, undefined ], [ 'late', true, undefined ], [ 'never', false, true ], [ 'gone', false, undefined ],
+		] );
+		expect( reads ).toEqual( { '/ready.svg': 1, '/late.svg': 2, '/never.svg': 2, '/gone.svg': 1 } );
+	}, 45_000 );
 	it( 'ignores transparent copies but still reports a changed crop on the painted image', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 390, height: 900 } } );
 		const asset = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='274' height='212'%3E%3Crect width='274' height='212'/%3E%3C/svg%3E";
@@ -21,6 +43,23 @@ describe.skipIf( skipped )( 'image visibility', () => {
 		expect( copy.images.map( image => image.width ) ).toEqual( [ 288, 274, 300 ] );
 		expect( copy.widestImage ).toBe( 274 );
 		expect( checkImageGeometry( source, copy ).failures?.[ 0 ] ).toContain( 'source 274x198 at (8,8), copy 274x212 at (8,8)' );
+	} );
+	it( 'keeps a fixed image in place when only the page behind it stops overflowing the phone', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 390, height: 900 }, isMobile: true, hasTouch: true } );
+		const asset = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='60'%3E%3Crect width='60' height='60'/%3E%3C/svg%3E";
+		const observe = async ( overflow: string, place: string ) => {
+			await page.setContent( `<!doctype html><meta name="viewport" content="width=device-width"><style>body{margin:0}</style>
+				<div style="overflow-x:${ overflow }"><div style="width:460px;height:1200px"></div></div><img src="${ asset }" style="position:fixed;${ place }">` );
+			return observePage( page, page.url(), 390, 0, null, undefined, undefined, true, true );
+		};
+		const source = await observe( 'visible', 'left:10px;bottom:20px' );
+		const copy = await observe( 'auto', 'left:10px;bottom:20px' );
+		expect( source.images[ 0 ].y ).toBeGreaterThan( copy.images[ 0 ].y + 100 );
+		expect( checkImageGeometry( source, copy ) ).toEqual( {} );
+		for ( const moved of [ 'left:10px;bottom:60px', 'left:60px;bottom:20px', 'left:10px;top:20px' ] ) {
+			expect( checkImageGeometry( source, await observe( 'auto', moved ) ).failures?.[ 0 ], moved ).toContain( 'image geometry differs' );
+		}
+		expect( checkImageGeometry( source, await observe( 'auto', 'position:absolute;left:10px;top:820px' ) ).failures?.[ 0 ] ).toContain( 'image geometry differs' );
 	} );
 	it( 'crops an image by its frame where the frame is painted, rotated or not', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 1440, height: 900 } } );

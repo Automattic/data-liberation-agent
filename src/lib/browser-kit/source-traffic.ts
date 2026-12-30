@@ -118,6 +118,14 @@ export function requireFreshSourceDocument(context: BrowserContext, url: string)
   forgetSourceDocument(traffic.get(context)?.governors, url);
 }
 
+/**
+ * Session recorders. They draw nothing on the page, but re-serialize it after
+ * every resize and mutation from a debounced timeout, which readiness cannot
+ * tell from the source's own resize work: Clarity's 500 ms debounce was waited
+ * out at every sampled width.
+ */
+const SESSION_RECORDER = /^https:\/\/(?:[\w-]+\.)*clarity\.ms\//;
+
 /** Capture-owned state; contexts outside capture and third-party origins stay unchanged. */
 export async function governSourceContext(context: BrowserContext, governors: SourceRequestGovernors, sourceUrl: string, sourceTelemetry?: import('../../platform/types.js').Platform['sourceTelemetry']): Promise<void> {
   traffic.set(context, { governors, origin: new URL(sourceUrl).origin });
@@ -141,6 +149,10 @@ export async function governSourceContext(context: BrowserContext, governors: So
   };
   context.on('requestfinished', request => finish(request, false));
   context.on('requestfailed', request => finish(request, true));
+  await context.route(SESSION_RECORDER, async route => {
+    governors.forOrigin(sourceUrl).attributeRequest({ ...attribution(context, route.request()), outcome: 'blocked:telemetry' });
+    await route.abort('blockedbyclient').catch(() => {});
+  });
   if (sourceTelemetry?.length) await context.route('**/*', async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -253,7 +265,7 @@ export async function continueSourceRoute(route: Route, context: BrowserContext,
   context.once('close', close);
   let pacingStartedAt: number | undefined;
   try {
-    await governor.admitSourceRequest();
+    await governor.admitSourceRequest(abort.signal);
     pacingStartedAt = Date.now();
     await governor.pace(abort.signal, isTopLevelNavigation(request));
   } finally {
@@ -293,9 +305,30 @@ export async function sourceDocumentHtml(context: BrowserContext, url: string, h
   finally { await response.dispose(); }
 }
 
+/**
+ * The Fetch Metadata headers Chromium sends with a typed top-level navigation.
+ * Chromium adds them in its network stack, after routing, so neither
+ * `headers()` nor `allHeaders()` holds them in a route handler. A Node-side
+ * document request that stands in for a navigation must send them itself: an
+ * origin may refuse a Chrome identity that arrives without them.
+ */
+const NAVIGATION_FETCH_METADATA: Readonly<Record<string, string>> = {
+  'sec-fetch-dest': 'document',
+  'sec-fetch-mode': 'navigate',
+  'sec-fetch-site': 'none',
+  'sec-fetch-user': '?1',
+};
+
+/** Add the navigation's Fetch Metadata to `headers`; a header the caller set wins. */
+function withNavigationFetchMetadata(headers: Record<string, string> = {}): Record<string, string> {
+  const own = new Set(Object.keys(headers).map(name => name.toLowerCase()));
+  const metadata = Object.entries(NAVIGATION_FETCH_METADATA).filter(([name]) => !own.has(name));
+  return { ...headers, ...Object.fromEntries(metadata) };
+}
+
 /** Document-only re-sampling uses the same context identity and origin admission. */
 export async function getSourceResponse(context: BrowserContext, url: string, options: NonNullable<Parameters<BrowserContext['request']['get']>[1]> = {}): Promise<APIResponse> {
-  const response = await governedResponse(context, url, timeout => context.request.get(url, { ...options, timeout }), 4, url, 'device-check', options.timeout);
+  const response = await governedResponse(context, url, timeout => context.request.get(url, { ...options, headers: withNavigationFetchMetadata(options.headers), timeout }), 4, url, 'device-check', options.timeout);
   if (options.headers && response.ok()) await rememberSourceDocument(context, url, options.headers, {
     url, status: response.status(), headers: response.headers(), body: await response.body(),
   });
@@ -303,25 +336,30 @@ export async function getSourceResponse(context: BrowserContext, url: string, op
 }
 
 /**
- * A caller's `timeout` bounds the whole request, origin admission included: a
- * throttled governor must not queue a document past its navigation budget.
- * The task receives the budget left after admission.
+ * A caller's `timeout` includes ordinary origin admission, but not the shared
+ * throttle cooldown. The task receives the active budget left after admission.
  */
 async function governedResponse(context: BrowserContext, url: string, task: (timeout: number | undefined) => Promise<APIResponse>, maxAttempts: number, routeUrl: string | undefined = url, category: SourceRequestCategory = traffic.get(context)?.category ?? 'document', timeout?: number, request?: Request): Promise<APIResponse> {
   const governor = sourceGovernorFor(context, url);
   if (!governor) return task(timeout);
   const requestAttribution = { ...attribution(context, request), url, document: countedDocumentLoad(context, request, url) };
   const bounded = timeout !== undefined && timeout > 0;
-  const deadline = bounded ? Date.now() + timeout : undefined;
-  const signal = bounded ? AbortSignal.timeout(timeout) : undefined;
-  const result = await governor.run(async attempt => {
-    const response = await task(deadline === undefined ? timeout : Math.max(1, deadline - Date.now()));
-    const status = response.status();
-    const headers = new Headers(response.headersArray().map(({ name, value }): [string, string] => [name, value]));
-    if ((status === 429 || status === 503) && attempt < maxAttempts) await response.dispose();
-    return { status, headers, response };
-  }, { browser: true, maxAttempts, routeUrl, category, signal, attribution: requestAttribution });
-  return result.response.response;
+  const deadline = bounded ? governor.activeTime() + timeout : undefined;
+  const abort = new AbortController();
+  const close = () => abort.abort();
+  context.once('close', close);
+  const cancel = bounded ? governor.scheduleTimeout(() => abort.abort(new DOMException('Source request timed out', 'TimeoutError')), timeout) : undefined;
+  try {
+    const result = await governor.run(async () => {
+      const response = await task(deadline === undefined ? timeout : Math.max(1, deadline - governor.activeTime()));
+      const headers = new Headers(response.headersArray().map(({ name, value }): [string, string] => [name, value]));
+      return { status: response.status(), headers, response, body: { cancel: () => response.dispose() } };
+    }, { browser: true, maxAttempts, routeUrl, category, signal: abort.signal, attribution: requestAttribution });
+    return result.response.response;
+  } finally {
+    cancel?.();
+    context.off('close', close);
+  }
 }
 
 function isTopLevelNavigation(request: Request): boolean {
@@ -353,7 +391,9 @@ function withNavigationHeaders(request: Request, url: string, headers: Record<st
 export async function fetchSourceRoute(route: Route, options: NonNullable<Parameters<Route['fetch']>[0]> = {}, maxAttempts = 4, context = route.request().frame().page().context()): Promise<APIResponse> {
   const state = traffic.get(context);
   const url = options.url ?? route.request().url();
-  const fetchOptions = { ...options, headers: withNavigationHeaders(route.request(), url, options.headers ?? route.request().headers()) };
+  const requested = options.headers ?? route.request().headers();
+  const headers = isTopLevelNavigation(route.request()) ? withNavigationFetchMetadata(requested) : requested;
+  const fetchOptions = { ...options, headers: withNavigationHeaders(route.request(), url, headers) };
   if (!state || new URL(url).origin !== state.origin) return route.fetch(fetchOptions);
   return governedResponse(context, url, timeout => route.fetch({ ...fetchOptions, timeout, maxRetries: 0, maxRedirects: 0 }), maxAttempts, owningDocumentUrl(route.request()), route.request().resourceType() === 'document' ? state.category ?? 'document' : 'subresource', options.timeout, route.request());
 }

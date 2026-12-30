@@ -582,6 +582,23 @@ describe( 'learnSegmentedFluidModel', () => {
 	} );
 } );
 
+describe( 'a cap one sample shows', () => {
+	const rules = ( value: ( width: number ) => number ) => learnSegmentedFluidModel( [ 390, 768, 1200, 1280, 1366, 1440, 1536, 1840, 1920 ]
+		.map( viewport => ( { viewport, value: value( viewport ) } ) ), { holdUnfitted: true, holdNarrowForBoundedAffine: true } )!
+		.segments.map( ( { minWidth, maxWidth, model } ) => [ minWidth, maxWidth, model.css ] );
+	it( 'is the start of the next relationship when the wider samples keep growing from it', () => {
+		expect( rules( width => width < 1000 ? 300 : width < 1366 ? width * 1135 / 1366 : width / 2 + 452 ) ).toEqual( [
+			[ null, 1199, '300px' ], [ 1200, 1365, '83.09vw' ], [ 1366, null, 'calc(50vw + 452px)' ],
+		] );
+	} );
+	it( 'stays a cap when the wider samples hold it, or leave it for another layout', () => {
+		expect( rules( width => width < 1000 ? 300 : Math.min( 700, width / 2 ) ) ).toEqual( [ [ null, 1199, '300px' ], [ 1200, null, 'min(700px, 50vw)' ] ] );
+		expect( rules( width => width < 1000 ? 300 : width > 1500 ? 1100 : Math.min( 700, width / 2 ) ) ).toEqual( [
+			[ null, 1199, '300px' ], [ 1200, 1535, 'min(700px, 50vw)' ], [ 1536, null, '1100px' ],
+		] );
+	} );
+} );
+
 describe( 'interpolateSamples', () => {
 	const ladder = [ 390, 600, 767, 768, 769, 800, 1024, 1280, 1440 ];
 	it( 'fills skipped ladder widths on the line between their sampled neighbours, containers too', () => {

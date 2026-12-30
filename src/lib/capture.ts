@@ -326,12 +326,16 @@ export async function captureWebsite(
 	// acquisition and each redirect hop — sees exactly that set through the
 	// capture context. Malformed entries reject here, before any work starts.
 	normalizeTrustedOrigins( options.trustedOrigins );
-	const governors = new SourceRequestGovernors();
+	const config = await captureRunConfig( options );
+	const governors = new SourceRequestGovernors({ captureDeadline: config.browser.timeBudget?.abandonAt });
 	return sourceRequestContext.run(governors, async () => {
-		try { return await runWithTrustedOrigins( options.trustedOrigins, () => withInPlaceViews( () => runCaptureWebsite( options, dependencies, governors ) ) ); }
+		try { return await runWithTrustedOrigins( options.trustedOrigins, () => withInPlaceViews( () => runCaptureWebsite( config, dependencies, governors ) ) ); }
 		finally {
 			const attribution = governors.attribution();
-			process.stderr.write(`[source-requests] ${JSON.stringify(governors.stats())} attribution=${JSON.stringify(attribution.origins.map(({ origin, totals }) => ({ origin, totals })))}\n`);
+			const stats = governors.stats();
+			const waits = stats.flatMap(({ origin, throttleWaitMs }) => throttleWaitMs === undefined ? [] : [{ origin, throttleWaitMs }]);
+			if (waits.length) process.stderr.write(`[timing] source throttle recovery ${JSON.stringify(waits)}\n`);
+			process.stderr.write(`[source-requests] ${JSON.stringify(stats)} attribution=${JSON.stringify(attribution.origins.map(({ origin, totals }) => ({ origin, totals })))}\n`);
 			// Diagnostics must never turn an otherwise successful capture into a failure.
 			try {
 				mkdirSync(options.outputDir, { recursive: true });
@@ -342,11 +346,10 @@ export async function captureWebsite(
 }
 
 async function runCaptureWebsite(
-	options: CaptureOptions,
+	config: CaptureRunConfig,
 	dependencies: CaptureDependencies,
 	governors: SourceRequestGovernors
 ): Promise< CaptureResult > {
-	const config = await captureRunConfig( options );
 	const progress = new CaptureProgressClock( config.startedAt, config.onProgress );
 	const source = await resolveEntrySource( config.entry, dependencies, governors );
 	const discovered = await discoverRoutes( config.routes, source, governors, progress );
@@ -355,7 +358,7 @@ async function runCaptureWebsite(
 	if ( config.acquisition === 'http' ) return captureOverHttp( config, source, plan, governors, progress );
 
 	const pass = await runBrowserPass( config.browser, source, plan, governors, progress );
-	const mediaStartedAt = await collectSectionMedia( config.media, source, pass, governors, progress );
+	const mediaStartedAt = await collectSectionMedia( config.media, source, plan, pass, governors, progress );
 	const derivation = await deriveTemplateRoutes( config.derivation, source, plan, pass, governors, mediaStartedAt );
 	await observeRearrangedWidths( config.media );
 	const exportStartedAt = Date.now();

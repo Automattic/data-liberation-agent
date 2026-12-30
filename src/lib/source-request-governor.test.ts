@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isSourceTransportThrottle, parseRetryAfter, SOURCE_REQUEST_GOVERNOR_DEFAULTS, SourceRequestGovernor, SourceRequestGovernors } from './source-request-governor.js';
 
@@ -263,6 +264,69 @@ describe( 'SourceRequestGovernor admission order', () => {
 		else expect( Math.min( ...gaps ) ).toBeGreaterThanOrEqual( 1000 / ceiling );
 	} );
 } );
+
+describe( 'source throttle cooldown', () => {
+	it.each(['recovers', 'stays refused', 'short deadline', 'no deadline'])('%s', async outcome => {
+		const requests: { method: string; path: string; at: number }[] = [];
+		const server = createServer((req, res) => {
+			requests.push({ method: req.method!, path: req.url!, at: Date.now() });
+			const served = requests.length <= 40 || (outcome === 'recovers' && requests.length >= 45);
+			res.writeHead(served ? 200 : 429, { 'Retry-After': requests.length === 44 ? '0.12' : '0' });
+			res.end(served ? req.url : 'slow down');
+		});
+		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+		try {
+			const address = server.address() as { port: number };
+			const origin = `http://127.0.0.1:${address.port}`;
+			const governor = new SourceRequestGovernor(origin, {
+				captureDeadline: outcome === 'no deadline' ? undefined : Date.now() + (outcome === 'short deadline' ? 30_000 : 120_000),
+				throttlePausesMs: [80, 100, 140], fallbackRetryAfterMs: 0, maxRetryAfterMs: 60, recoveryWindowMs: 10,
+			});
+			const admissions: number[] = [];
+			const get = async (path: string, signal?: AbortSignal) => {
+				const { response } = await governor.run(() => {
+					admissions.push(Date.now());
+					return fetch(origin + path);
+				}, { routeUrl: origin + path, maxAttempts: 1, signal });
+				return { status: response.status, body: await response.text() };
+			};
+			await Promise.all(Array.from({ length: 40 }, () => get('/inventory')));
+			for (const path of ['/a', '/b', '/c']) expect((await get(path)).status).toBe(429);
+			const home = get('/');
+			if (outcome === 'recovers') {
+				await vi.waitFor(() => expect(governor.throttlePauseSignal.aborted).toBe(true), { interval: 5 });
+				const localTimeout = vi.fn();
+				const cancelTimeout = governor.scheduleTimeout(localTimeout, 70);
+				await new Promise(resolve => setTimeout(resolve, 80));
+				expect(localTimeout).not.toHaveBeenCalled();
+				cancelTimeout();
+				const signal = new AbortController();
+				const cancelled = expect(get('/cancelled', signal.signal)).rejects.toMatchObject({ name: 'AbortError' });
+				signal.abort();
+				await cancelled;
+				const pages = ['/waiting-a', '/waiting-b', '/waiting-c'];
+				const results = await Promise.all([home, ...pages.map(path => get(path))]);
+				expect(results).toEqual(['/', ...pages].map(body => ({ status: 200, body })));
+				expect(requests.slice(44).map(({ method }) => method)).toEqual(['HEAD', 'GET', 'GET', 'GET', 'GET']);
+				expect(requests[44]!.at - requests[43]!.at).toBeGreaterThanOrEqual(120);
+				const ceiling = governor.stats().learnedRateCeiling!;
+				for (let i = 45; i < admissions.length; i++) expect(admissions[i]! - admissions[i - 1]!).toBeGreaterThanOrEqual(Math.floor(1000 / ceiling) - 1);
+				expect(governor.stats()).toMatchObject({ rateCeilingActive: true, throttleWaitMs: expect.any(Number) });
+			} else {
+				if (outcome === 'no deadline') expect((await home).status).toBe(429);
+				else await expect(home).rejects.toMatchObject({ code: 'source_blocked_client', evidence: { throttleWaitMs: expect.any(Number) } });
+				await expect(get('/waiting-a')).rejects.toMatchObject({ code: 'source_blocked_client' });
+				expect(requests.slice(44).map(({ method }) => method)).toEqual(outcome === 'stays refused' ? ['HEAD', 'HEAD', 'HEAD'] : []);
+				if (outcome === 'stays refused') expect(governor.stats().throttleWaitMs).toBeGreaterThanOrEqual(360);
+				if (outcome === 'short deadline') expect(governor.stats().throttleWaitMs).toBe(0);
+				if (outcome === 'no deadline') expect(governor.stats().throttleWaitMs).toBeUndefined();
+			}
+		} finally {
+			server.closeAllConnections();
+			await new Promise<void>(resolve => server.close(() => resolve()));
+		}
+	});
+});
 
 describe( 'SourceRequestGovernors', () => {
 	it( 'hands every pass the same governor for one origin', () => {

@@ -590,6 +590,54 @@ describe( 'exportWebsiteCapture', () => {
 		expect( css ).not.toContain( 'example.net' );
 	} );
 
+	it( 'gives a scripted dropdown the choices of the same field\'s native select on a phone', () => {
+		const capture = exportFixture();
+		const outputDir = capture.build();
+		const field = ( id: string, caption: string, control: string ) => `<div><div id="caption-${ id }">${ caption }</div>${ control }</div>`;
+		const dropdown = ( id: string, name = `caption-${ id }` ) => `<button type="button" id="drop-${ id }" role="combobox" aria-expanded="false" aria-controls="popup-${ id }" aria-label="${ id }" aria-labelledby="${ name }"><span>Choose</span></button>`;
+		const select = ( id: string, options: string ) => `<select name="${ id }" aria-labelledby="caption-${ id }"><option value="" disabled selected></option>${ options }</select>`;
+		const page = ( fields: string ) => `<html><head></head><body><main><form>${ fields }<button type="submit">Send</button></form></main></body></html>`;
+		const colours = '<option value="r">Red</option><option value="b">Blue &amp; green</option>';
+		const trigger = ( id: string ) => ( { id: `drop-${ id }`, selector: `#drop-${ id }`, tag: 'button', role: 'combobox', label: id, ariaHaspopup: '', dataBindings: {} } );
+		const error = 'The probe budget ended before its popup was recorded.';
+		const recorded = '<div role="listbox"><div role="option" aria-selected="false">Recorded</div></div>';
+		const loss = ( id: string ) => ( { code: 'interaction_unreplayable', severity: 'warning', unit: 'block', profile: 'desktop', reason: `popup trigger "${ id }" (#drop-${ id }) has no recorded popup: ${ error }` } );
+		capture.page( 'https://example.com/', page(
+			field( 'colour', 'Colour', dropdown( 'colour' ) ) + field( 'size', 'Size', dropdown( 'size' ) ) + field( 'shape', 'Shape', dropdown( 'shape' ) ) +
+			// Another field took this caption's id on the phone, and two controls share the last caption.
+			field( 'moved', 'Finish', dropdown( 'moved' ) ) + field( 'shared', 'Shared', dropdown( 'shared' ) + dropdown( 'second', 'caption-shared' ) )
+		), { entry: {
+			mobileHtml: 'html-mobile/page-0.html', blockLosses: [ loss( 'colour' ), loss( 'moved' ) ],
+			interactions: { schema: 'blocks-engine-capture/interaction-states/v2', sourceUrl: 'https://example.com/', viewport: { width: 1440, height: 900 }, capturedAt: '', states: [
+				{ status: 'click-failed', trigger: trigger( 'colour' ), error },
+				{ status: 'click-failed', trigger: trigger( 'moved' ), error },
+				{ status: 'captured', trigger: trigger( 'shape' ), dialog: { selector: '[role=listbox]', tag: 'div', role: 'listbox', ariaModal: false, html: recorded, htmlBytes: recorded.length, htmlTruncated: false } },
+			] },
+		}, mobile: page(
+			field( 'colour', 'Colour', select( 'colour', colours ) ) + field( 'size', 'Size', select( 'size', '<option>Small</option><option disabled>Large</option>' ) ) + field( 'shape', 'Shape', select( 'shape', colours ) ) +
+			field( 'moved', 'Material', select( 'moved', colours ) ) + field( 'shared', 'Shared', select( 'shared', colours ) )
+		) } );
+		const receipt = JSON.parse( readFileSync( exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'default', summary: {}, failures: [] } ), 'utf8' ) );
+		const $ = cheerio.load( readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' ) );
+		const choices = ( id: string ) => {
+			const key = $( `#drop-${ id }` ).attr( 'data-blocks-engine-capture-listbox-trigger' );
+			return key === undefined ? undefined : $( `[data-blocks-engine-capture-listbox-panel="${ key }"][hidden] [role="option"]` ).toArray().map( option => $( option ).text() );
+		};
+		expect( Object.fromEntries( [ 'colour', 'size', 'shape', 'moved', 'shared', 'second' ].map( id => [ id, choices( id ) ] ) ) ).toEqual( {
+			colour: [ 'Red', 'Blue & green' ], size: [ 'Small', 'Large' ], shape: [ 'Recorded' ], moved: undefined, shared: undefined, second: undefined,
+		} );
+		// The choices are no longer reported lost; a dropdown still without them is.
+		const losses = JSON.stringify( receipt );
+		expect( losses ).not.toContain( '(#drop-colour) has no recorded popup' );
+		expect( losses ).toContain( '(#drop-moved) has no recorded popup' );
+
+		// A route whose probes recorded nothing has no interaction report to add them to.
+		capture.manifest( { version: 1, entries: { 'https://example.com/': { html: 'html/page-0.html', mobileHtml: 'html-mobile/page-0.html' } } } );
+		exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'default', summary: {}, failures: [] } );
+		const unprobed = cheerio.load( readFileSync( join( outputDir, 'website', 'index.html' ), 'utf8' ) );
+		expect( unprobed( '#drop-colour + [data-blocks-engine-capture-listbox-panel] [role="option"]' ).length ).toBe( 2 );
+	} );
+
 	it( 'resolves cross-page legacy anchor aliases to the visible responsive target', async () => {
 		const capture = exportFixture();
 		const outputDir = capture.build();

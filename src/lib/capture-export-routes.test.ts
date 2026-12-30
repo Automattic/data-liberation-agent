@@ -1,7 +1,8 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { allocateCaptureRoutes, type RouteEntry } from './capture-export-routes.js';
+import { allocateCaptureRoutes, EntrypointNotCapturedError, type RouteEntry } from './capture-export-routes.js';
+import { SIGN_IN_GATE_FAILURE } from './screenshot/absent-document.js';
 import { routeTimeoutDiagnostic } from './capture-time-budget.js';
 import { squarespaceAdapter } from '../adapters/squarespace/index.js';
 
@@ -342,6 +343,38 @@ describe( 'capture export route stage', () => {
 } );
 
 describe( 'entrypoint failure reporting', () => {
+	const sourceUrl = 'https://example.com/';
+
+	it.each( [
+		[ 'desktop/goto: HTTP 401; mobile/goto: HTTP 401', 'login_required' ],
+		[ `desktop/content: ${ SIGN_IN_GATE_FAILURE }`, 'sign_in_page' ],
+		[ 'desktop/goto: HTTP 403', 'http_forbidden' ],
+		[ 'desktop/goto: HTTP 403; blocked: cloudflare', 'security_service_rejection' ],
+		[ 'desktop/goto: HTTP 403; challenge: cf-mitigated=challenge', 'security_service_rejection' ],
+		[ 'HTTP 404', 'http_not_found' ],
+		[ 'desktop/goto: HTTP 410', 'http_not_found' ],
+		[ 'desktop/goto: HTTP 502', 'http_server_error' ],
+		[ 'desktop/goto: Not an HTML document (application/pdf)', 'non_html' ],
+		[ 'desktop/goto: route.fetch: getaddrinfo ENOTFOUND example.com', 'dns_failure' ],
+		[ 'desktop/goto: page.goto: net::ERR_NAME_NOT_RESOLVED at https://example.com/', 'dns_failure' ],
+		[ 'desktop/goto: route.fetch: connect ECONNREFUSED 127.0.0.1:8080', 'connection_refused' ],
+		[ 'desktop/goto: route.fetch: read ECONNRESET', 'connection_dropped' ],
+		[ 'desktop/goto: route.fetch: socket hang up', 'connection_dropped' ],
+		[ 'desktop/goto: page.goto: net::ERR_CONNECTION_CLOSED at https://example.com/', 'connection_dropped' ],
+		[ 'desktop/goto: route.fetch: certificate has expired', 'certificate_error' ],
+		[ 'desktop/goto: page.goto: net::ERR_CERT_AUTHORITY_INVALID at https://example.com/', 'certificate_error' ],
+		[ 'desktop/goto: route.fetch: Timeout 29990ms exceeded.', 'timeout' ],
+		[ 'desktop/goto: Source navigation time budget exhausted', 'timeout' ],
+		[ routeTimeoutDiagnostic( sourceUrl, 60000, { phase: 'settle' } ).reason, 'timeout' ],
+		[ 'desktop/goto: page.goto: net::ERR_ABORTED at https://example.com/ETIMEDOUT', 'unknown' ],
+		[ 'desktop/goto: route.fetch: body length mismatch', 'unknown' ],
+		[ 'capture completed without producing page HTML', 'unknown' ],
+	] )( 'reports the stable cause for %s', ( reason, cause ) => {
+		const capture = () => allocateCaptureRoutes( [], sourceUrl, [], [ { code: 'route_capture_failed', url: sourceUrl, reason } ] );
+		expect( capture ).toThrow( EntrypointNotCapturedError );
+		expect( capture ).toThrow( expect.objectContaining( { code: 'entrypoint_not_captured', evidence: { sourceUrl, cause } } ) );
+	} );
+
 	function stage( name: string ) {
 		mkdirSync( '.tmp-test', { recursive: true } );
 		const dir = mkdtempSync( join( '.tmp-test', name ) );
@@ -391,10 +424,13 @@ describe( 'entrypoint failure reporting', () => {
 		const about = entry( dir, 'about.html', 'https://example.com/about/', '<h1>About</h1>' );
 		expect( () => allocateCaptureRoutes(
 			[ about ],
-			'https://example.com/',
-			[ { url: 'https://example.com/', target: 'https://example.com/home/' } ],
+			sourceUrl,
+			[ { url: sourceUrl, target: 'https://example.com/home/' } ],
 			[ { code: 'route_capture_failed', url: 'https://example.com/home/', reason: 'desktop/goto: HTTP 500' } ]
-		) ).toThrow( 'Source homepage https://example.com/ redirects to https://example.com/home/, which was not captured: desktop/goto: HTTP 500' );
+		) ).toThrow( expect.objectContaining( {
+			message: 'Source homepage https://example.com/ redirects to https://example.com/home/, which was not captured: desktop/goto: HTTP 500',
+			evidence: { sourceUrl, cause: 'http_server_error' },
+		} ) );
 	} );
 
 	it( 'adopts the captured redirect target as the homepage when the source URL redirected to it', () => {
@@ -453,8 +489,10 @@ describe( 'entrypoint failure reporting', () => {
 		expect( () => allocateCaptureRoutes( [ about ], 'https://example.com/', [], [
 			{ code: 'route_capture_failed', url: 'https://example.com/other/', reason: 'desktop/goto: HTTP 500' },
 		] ) ).toThrow( 'Capture does not identify one rendered homepage for the source URL: https://example.com/' );
-		expect( () => allocateCaptureRoutes( [ about ], 'https://example.com/', [] ) )
-			.toThrow( 'Capture does not identify one rendered homepage for the source URL: https://example.com/' );
+		expect( () => allocateCaptureRoutes( [ about ], sourceUrl, [] ) ).toThrow( expect.objectContaining( {
+			message: 'Capture does not identify one rendered homepage for the source URL: https://example.com/',
+			evidence: { sourceUrl, cause: 'unknown' },
+		} ) );
 	} );
 
 	it( 'keeps the generic message when the source URL is ambiguous', () => {

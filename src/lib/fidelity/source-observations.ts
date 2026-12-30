@@ -11,8 +11,8 @@
 //   scores the candidate against a page that no longer exists.
 // - An entry that cannot be read, or does not carry its own key and digest, is
 //   a miss. A write that fails is "not stored". Neither is ever an error.
-// - Only a completed observation is stored. One with an unrevealed entrance or
-//   an internal route that timed out may be a symptom of load, so the next
+// - Only a completed observation is stored. One with an unrevealed entrance, or
+//   an image or internal route that timed out, may be a symptom of load, so the next
 //   comparison renders it again.
 // - Third-party hosts a page embeds are outside the key: their content cannot
 //   be hashed. A stored observation keeps what they served when it was taken.
@@ -93,7 +93,7 @@ async function hostIdentity(): Promise<unknown> {
 
 /** Whether a later render of the same inputs would observe the same. */
 function completed( { source }: SourceObservation ): boolean {
-	return ! source.entranceUnrevealed?.length && ! source.internalRoutes.some( route => route.outcome === 'timeout' || route.outcome === 'request-error' );
+	return ! source.entranceUnrevealed?.length && ! source.images.some( image => image.unread ) && ! source.internalRoutes.some( route => route.outcome === 'timeout' || route.outcome === 'request-error' );
 }
 
 /**

@@ -6,6 +6,7 @@ import { ensurePageHelpers } from '../../lib/browser-kit/page-helpers.js';
 //
 import type { LiberationHooks } from '../page-actions.js';
 import { mountWixComments, wixBlogStatsLoaded } from './comments-mount.js';
+import { annotateWixCommentForm } from './comment-form.js';
 import { rewriteWixDerivedMedia } from './derived-media.js';
 import { resolveEventFormRedirect } from './event-forms.js';
 import { providerCreditRules } from '../../lib/source-cleanup.js';
@@ -16,13 +17,16 @@ import { wixDocumentSelection, wixAdditionalProfiles } from './document-selectio
 import { preserveWixCollections } from './collections.js';
 import { markMemberLoginControls, MEMBER_LOGIN_ATTRIBUTE, MEMBER_LOGIN_CLASS_PREFIX } from '../../lib/member-login.js';
 import { emptyEngagementStats } from '../../lib/engagement-stats.js';
-import { portWixRuntimeEmbeds, WIX_AI_ASSISTANT_LAYER, WIX_CHAT_LAUNCHER_LAYER } from './embeds.js';
-import { portWixVideoPlayers, portWixBackgroundVideos } from './video.js';
+import { portWixRuntimeEmbeds, WIX_AI_ASSISTANT_LAYER } from './embeds.js';
+import { WIX_CHAT_LAUNCHER_LAYER, WIX_CHAT_QUICK_ACTIONS, withoutWixChatControls } from './chat-controls.js';
+import { portWixVideoPlayers, portWixBackgroundVideos, portWixPlayableVideos } from './video.js';
 import { frameWixFillRenditions, loadWixPlaceholderImages, normalizeWixImageGeometry, normalizeWixImageSources, ORIGINAL_SRC_ATTRIBUTE, restoreWixBlurredImageSources, revealWixLoadedImages } from './image-geometry.js';
 import { normalizeWixGalleryStrips } from './gallery-strip-geometry.js';
 import { staticWixRepeaters } from './repeater-grid.js';
 import { annotateWixInteractionEvidence } from './interaction-evidence.js';
 import { waitForWixHydration } from './hydration.js';
+import { WIX_LIKE_CONTROLS, withoutWixLikeControls } from './like-controls.js';
+import { annotateWixAuthorProfiles, wixMemberProfileCandidate, wixMemberProfileOmission } from './member-profiles.js';
 
 /**
  * The Wix Blog per-post counters (views, comments). The server document holds
@@ -31,8 +35,7 @@ import { waitForWixHydration } from './hydration.js';
 export const WIX_ENGAGEMENT_STATS = {
 	provider: 'wix',
 	selector: '[data-hook="post-stats"]',
-	// The export drops this span too: see withoutWixLikeCounts.
-	countSelector: 'span.like-button-with-count__like-count',
+	omitControlSelector: WIX_LIKE_CONTROLS,
 };
 
 /**
@@ -45,20 +48,21 @@ export const WIX_MEMBER_LOGIN = {
 	controls: '.wixui-login-social-bar [data-testid="handle-button"]',
 };
 
+/** The path a free `<user>.wixsite.com/<site>` serves its whole site under; undefined on a connected domain. */
+export function wixFreeSitePath( url: string ): string | undefined {
+	if ( ! URL.canParse( url ) ) return undefined;
+	const { hostname, pathname } = new URL( url );
+	const site = pathname.split( '/' ).filter( Boolean )[ 0 ];
+	return site && /(?:^|\.)wixsite\.com$/i.test( hostname ) ? `/${ site }` : undefined;
+}
+
 /**
  * Where the Wix members area lives for a captured route. A connected domain
  * serves it at `/account/`; a free `<user>.wixsite.com/<site>/` serves the
  * whole site under its first path segment, members area included.
  */
 export function wixMemberPaths( url: string ): string[] {
-	try {
-		const parsed = new URL( url );
-		const site = parsed.pathname.split( '/' ).filter( Boolean )[ 0 ];
-		if ( /(?:^|\.)wixsite\.com$/i.test( parsed.hostname ) && site ) return [ `/${ site }/account/` ];
-	} catch {
-		/* fall through to the connected-domain layout */
-	}
-	return [ '/account/' ];
+	return [ `${ wixFreeSitePath( url ) ?? '' }/account/` ];
 }
 
 /** Wix media ids look like `8e80e7_a1b2…`, stable across crops of one asset. */
@@ -826,7 +830,7 @@ export const WIX_PROBE_EXCLUSIONS = [
 	},
 	{
 		id: 'wix-blog-engagement',
-		selector: '[data-hook="post-main-actions__stats"], button:has([data-hook="like-button"])',
+		selector: `[data-hook="post-main-actions__stats"], ${ WIX_LIKE_CONTROLS }`,
 		reason: 'Wix Blog post engagement actions are platform runtime',
 	},
 ] as const;
@@ -847,23 +851,6 @@ const WIX_MENU_A11Y_INDICATION = /<([a-z]+)\b[^>]*\sid="[^"]*-hiddenA11ySubMenuI
 
 function withoutWixMenuA11yIndication( html: string ): string {
 	return html.includes( '-hiddenA11ySubMenuIndication' ) ? html.replace( WIX_MENU_A11Y_INDICATION, '' ) : html;
-}
-
-/**
- * Wix Blog like counts: the count beside a like button's heart and the count
- * sentence its live label leads with ("1 j'aime. Vous n'aimez plus ce post").
- * The number is the platform's per-post state, and no destination can carry
- * it (Jetpack Likes are per-user records and have no settable count). A
- * template-derived post would also show its representative's count. Every
- * like button therefore rests as a zero-like post renders it: no count span
- * and a label without the count sentence.
- */
-const WIX_LIKE_COUNT = /<span\b[^>]*\sclass="[^"]*\blike-button-with-count__like-count\b[^"]*"[^>]*>[^<]*<\/span>/gi;
-const WIX_LIKE_LABEL = /(<span\b(?=[^>]*\sid="[^"]*-like-button-)(?=[^>]*\saria-live=)[^>]*>)\s*\d[\d.,\s\u00a0\u202f]*[^<.]*\.\s*([^<]*<\/span>)/gi;
-
-export function withoutWixLikeCounts( html: string ): string {
-	if ( ! html.includes( 'like-button' ) ) return html;
-	return html.replace( WIX_LIKE_COUNT, '' ).replace( WIX_LIKE_LABEL, '$1$2' );
 }
 
 /**
@@ -920,6 +907,8 @@ export function installWixGallerySlideshow( { compId, markup, stylesheet }: { co
 }
 
 export const capture: LiberationHooks = {
+	routeOmission: { candidate: wixMemberProfileCandidate, inspect: wixMemberProfileOmission },
+	isEmbeddedDocument: url => /^https?:$/.test( url.protocol ) && url.hostname.endsWith( '.filesusr.com' ) && url.pathname.startsWith( '/html/' ),
 	initScript: async ( page ) => {
 		await page.addInitScript( () => {
 			document.addEventListener( 'DOMContentLoaded', () => {
@@ -944,10 +933,12 @@ export const capture: LiberationHooks = {
   resolveClientRedirect: resolveEventFormRedirect,
   rewriteDerivedMedia: rewriteWixDerivedMedia,
   canonicalizeHtml: ( html, document ) => {
-		const cleaned = withRestoredTabindex( withoutWixLikeCounts( withoutWixMenuA11yIndication( html ) ) );
+		const controlsOmitted = withoutWixChatControls( withoutWixLikeControls( withoutWixMenuA11yIndication( html ) ) );
+		const cleaned = withRestoredTabindex( controlsOmitted );
 		// Background crops become the original's whole frame (see image-geometry.ts).
 		const restored = frameWixFillRenditions( revealWixLoadedImages( restoreWixBlurredImageSources( preserveWixCollections( cleaned ) ) ) );
-		return annotateWixInteractionEvidence( canonicalizeWixCapturedHtml( restored, document ) );
+		const canonical = annotateWixInteractionEvidence( canonicalizeWixCapturedHtml( restored, document ) );
+		return annotateWixAuthorProfiles( annotateWixCommentForm( canonical ) );
 	},
   cleanupRules: [
     // Wix publishes the measured height of its own banner into these, and its
@@ -956,6 +947,12 @@ export const capture: LiberationHooks = {
     { id: 'wix-free-banner', category: 'source-attribution', selector: '#WIX_ADS',
       reclaimVariables: ['--wix-ads-height', '--wix-ads-top-height', '--sticky-offset'] },
     ...providerCreditRules('wix', ['wix.com'], 'Wix'),
+    // Wix's own invitation to open the site in its mobile app: a fixed bar over
+    // the header on phones, or a drawer inside a full-screen click catcher. The
+    // script inserts it after load and hides the bar again 18 seconds later, so
+    // whether a view shows it depends on when the view is recorded.
+    { id: 'wix-app-banner', category: 'advertisement',
+      selector: '#drawerBackdrop:has(> [data-hook="wix-app-banner"]), [data-hook="wix-app-banner"]' },
     // Wix Members login. It only works against Wix's own member accounts, so a
     // copy can only ship it as a dead form. On a members-only page the runtime
     // replaces the whole site container with it behind a blocking layer: that
@@ -970,6 +967,9 @@ export const capture: LiberationHooks = {
     { id: 'wix-captcha', category: 'provider-service', selector: '.wixui-captcha' },
     { id: 'wix-ai-assistant', category: 'provider-service', selector: WIX_AI_ASSISTANT_LAYER },
     { id: 'wix-chat-launcher', category: 'provider-service', selector: WIX_CHAT_LAUNCHER_LAYER },
+    // Unlike likes, these rows leave no spacer. Source cleanup also catches
+    // rows the viewer mounts only when the quick-action menu opens.
+    { id: 'wix-chat-quick-action', category: 'provider-service', selector: WIX_CHAT_QUICK_ACTIONS },
     // Wix mirrors its response headers into <meta http-equiv="X-Wix-…">: the
     // owner's metaSiteId, the app instance id and the published revision. They
     // are Wix account identifiers, not page metadata, and a copy would publish
@@ -1409,6 +1409,9 @@ export const capture: LiberationHooks = {
 		// `<video>`'s rendition is re-pointed at one a portable website can
 		// carry (see video.ts).
 		await portWixBackgroundVideos( page ).catch( () => 0 );
+		// The Playable player publishes no rendition list; a file too large to
+		// export steps down to a quality that is not (see video.ts).
+		await portWixPlayableVideos( page ).catch( () => 0 );
 		// Revealing a slideshow scrolls, so the chrome is settled after it.
 		await settleScrollReactiveChrome( page );
 		// Horizontal gallery strips re-lay out too late for the sweep to learn
@@ -1419,8 +1422,8 @@ export const capture: LiberationHooks = {
 		// for the destination to point at its own login (see member-login.ts).
 		// Last of all, so a scroll-driven rerender cannot drop the marker
 		// before the freeze.
-		// Post counters are the destination's feature, not content (see
-		// engagement-stats.ts); emptied last, after any scroll-driven rerender.
+		// Clear post counters and omit source-account like buttons after any
+		// scroll-driven rerender. The frozen reference does the same cleanup.
 		await emptyEngagementStats( page, WIX_ENGAGEMENT_STATS );
 		await page.evaluate( markMemberLoginControls, {
 			...WIX_MEMBER_LOGIN, memberPaths: wixMemberPaths( ctx.url ),

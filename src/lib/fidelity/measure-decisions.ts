@@ -7,15 +7,18 @@
 // Visible text reconciles innerText with painted control labels, inserts missing
 // input labels as separate text runs, and ignores zero-width format characters.
 //
+import type { AnimationFact } from '../viewport-entrances.js';
 import { srcsetReferences } from '../srcset.js';
 import { materializableInlineImage } from '../portable-assets.js';
-import { normalizeImageKey, type HashTarget, type RenderedImage, type RenderedTextStyle, type SocialIcon } from './score.js';
+import { normalizeImageKey, type HashTarget, type RenderedImage, type RenderedSubject, type RenderedTextStyle, type SocialIcon } from './score.js';
 
 export interface Box { x: number; y: number; width: number; height: number }
 
 interface ImageBox extends Box {
 	/** Zero opacity on this box or an ancestor at rest. */
 	transparent?: boolean;
+	/** Size of the viewport a fixed box is placed in; absent when it scrolls with the page. */
+	fixedViewport?: { width: number; height: number };
 }
 
 /** One <img>: its painted content box and the identity it declared. */
@@ -80,11 +83,15 @@ export interface TextNodeFact {
 	caseless?: boolean;
 }
 
-/** One named finite animation at one moment. */
-export interface AnimationFact { key: number; name: string; time: string; state: string; clock: boolean }
-
 /** One painted control, in document coordinates. `navigates` is a link to another place. */
-export interface MenuButtonFact extends ImageBox { name: string; navigates: boolean }
+export interface MenuButtonFact extends ImageBox {
+	name: string;
+	navigates: boolean;
+	/** The core Navigation block's open button, whose name WordPress translates. */
+	coreOpener: boolean;
+	/** Shows no text and declares a closed panel that holds a navigation. */
+	iconOpensNavigation: boolean;
+}
 
 export interface LinkFact { href: string; rendered: boolean; tab?: boolean }
 export interface AnchorFact { id: string; name: string | null }
@@ -99,8 +106,12 @@ export interface PageFacts {
 	fontFaceRules: FontFaceRuleFact[];
 	fontFaces: FontFaceFact[];
 	textNodes: TextNodeFact[];
+	/** Text drawn with CSS `content`, which innerText leaves out. */
+	drawnText: string;
 	bodyText: string;
 	title: string;
+	/** Finite CSS animation names played or still present at measurement. */
+	animations: string[];
 	animationsBefore: AnimationFact[];
 	/** Null when the scroll probe was skipped. */
 	animationsAfter: AnimationFact[] | null;
@@ -112,10 +123,16 @@ export interface PageFacts {
 }
 
 /** One file to fetch and digest, with the regions of it that images paint, as fractions of its size. */
+/**
+ * What a file shows inside a plain margin: 8x8 gray samples of the window
+ * around it, and that window as fractions of the file's size. The window can
+ * extend past the file, because the margin differs between renditions.
+ */
+export interface SubjectFact { grays: number[]; window: Box }
 export interface ImageHashRequest { src: string; regions: Box[] }
 
-/** Fetched bytes of one image: their digest, an 8x8 grayscale downscale, and one of each requested region. */
-export type ImageHashFact = { assetHash: string | null; grays: number[] | null; regionGrays?: number[][] } | null;
+/** Fetched bytes of one image: their digest, an 8x8 grayscale downscale, and one of each requested region. `unread` when time ran out. */
+export type ImageHashFact = { assetHash: string | null; grays: number[] | null; regionGrays?: number[][]; subject?: SubjectFact; unread?: true } | null;
 
 export interface EntranceAnimationFact { css: boolean; documentTimeline: boolean; state: string; currentTime: number | null; infinite: boolean }
 export interface EntranceTargetFact { id: string; loss: string; animations: EntranceAnimationFact[] }
@@ -144,6 +161,11 @@ export interface MeasuredImage extends ImageBox {
 	assetHash: string | null;
 	/** Perceptual hash of `region`. */
 	paintedHash?: string;
+	/** How the whole file is drawn, to place its subject on the page. */
+	picture?: PictureFact;
+	subject?: RenderedSubject;
+	/** Reading the file timed out. */
+	unread?: true;
 }
 
 export interface PageDecisions {
@@ -198,6 +220,7 @@ export function measuredImages( images: ImageFact[], innerHeight: number, locati
 				srcsets,
 				...( link && { link } ),
 				...( region && { region } ),
+				...( region && isWholeFile( region ) && { picture } ),
 				...roundedImageBox( box ),
 			};
 		} );
@@ -241,7 +264,20 @@ function positionOffset( value: string | undefined, space: number ): number {
  * so only this part is comparable. Null when the picture has no size or shows
  * nothing.
  */
-export function paintedRegion( visible: Box, { width, height, content, objectFit, objectPosition }: PictureFact ): Box | null {
+export function paintedRegion( visible: Box, picture: PictureFact ): Box | null {
+	const drawn = drawnFile( picture );
+	if ( ! drawn ) return null;
+	const { content } = picture;
+	const x0 = Math.max( drawn.x, content.x, visible.x ), x1 = Math.min( drawn.x + drawn.width, content.x + content.width, visible.x + visible.width );
+	const y0 = Math.max( drawn.y, content.y, visible.y ), y1 = Math.min( drawn.y + drawn.height, content.y + content.height, visible.y + visible.height );
+	if ( x1 <= x0 || y1 <= y0 ) return null;
+	const fraction = ( value: number ) => Math.round( value * 1e4 ) / 1e4;
+	return { x: fraction( ( x0 - drawn.x ) / drawn.width ), y: fraction( ( y0 - drawn.y ) / drawn.height ),
+		width: fraction( ( x1 - x0 ) / drawn.width ), height: fraction( ( y1 - y0 ) / drawn.height ) };
+}
+
+/** Where `object-fit` and `object-position` draw the whole file, before clipping. */
+function drawnFile( { width, height, content, objectFit, objectPosition }: PictureFact ): Box | null {
 	if ( ! ( width > 0 && height > 0 && content.width > 0 && content.height > 0 ) ) return null;
 	const stretch = { x: content.width / width, y: content.height / height };
 	const contain = Math.min( stretch.x, stretch.y );
@@ -251,14 +287,21 @@ export function paintedRegion( visible: Box, { width, height, content, objectFit
 				: objectFit === 'scale-down' ? Math.min( 1, contain ) : null;
 	const drawn = { width: width * ( uniform ?? stretch.x ), height: height * ( uniform ?? stretch.y ) };
 	const [ positionX, positionY ] = objectPosition.split( ' ' );
-	const left = content.x + positionOffset( positionX, content.width - drawn.width );
-	const top = content.y + positionOffset( positionY, content.height - drawn.height );
-	const x0 = Math.max( left, content.x, visible.x ), x1 = Math.min( left + drawn.width, content.x + content.width, visible.x + visible.width );
-	const y0 = Math.max( top, content.y, visible.y ), y1 = Math.min( top + drawn.height, content.y + content.height, visible.y + visible.height );
-	if ( x1 <= x0 || y1 <= y0 ) return null;
-	const fraction = ( value: number ) => Math.round( value * 1e4 ) / 1e4;
-	return { x: fraction( ( x0 - left ) / drawn.width ), y: fraction( ( y0 - top ) / drawn.height ),
-		width: fraction( ( x1 - x0 ) / drawn.width ), height: fraction( ( y1 - y0 ) / drawn.height ) };
+	return { ...drawn, x: content.x + positionOffset( positionX, content.width - drawn.width ), y: content.y + positionOffset( positionY, content.height - drawn.height ) };
+}
+
+const isWholeFile = ( { x, y, width, height }: Box ) => x === 0 && y === 0 && width === 1 && height === 1;
+
+/** The subject's identity, and where in the image's own box it is painted. */
+function renderedSubject( image: { x: number; y: number; picture?: PictureFact }, subject: SubjectFact | undefined ): RenderedSubject | null {
+	const drawn = image.picture && drawnFile( image.picture );
+	if ( ! drawn || ! subject || Math.max( ...subject.grays ) - Math.min( ...subject.grays ) < MIN_PAINTED_CONTRAST ) return null;
+	const { window } = subject;
+	return {
+		hash: perceptualHash( subject.grays ),
+		x: Math.round( drawn.x + window.x * drawn.width - image.x ), y: Math.round( drawn.y + window.y * drawn.height - image.y ),
+		width: Math.round( window.width * drawn.width ), height: Math.round( window.height * drawn.height ),
+	};
 }
 
 /**
@@ -320,12 +363,13 @@ export function identifiedImages( images: PageDecisions[ 'images' ], sources: st
 		const region = JSON.stringify( image.region );
 		const grays = image.region && fact?.regionGrays?.[ paintedRegions( images, image.key ).findIndex( other => JSON.stringify( other ) === region ) ];
 		const paintedHash = grays && Math.max( ...grays ) - Math.min( ...grays ) >= MIN_PAINTED_CONTRAST ? perceptualHash( grays ) : null;
-		return { ...image, ...imageIdentity( fact ), ...( paintedHash && { paintedHash } ) };
+		const subject = renderedSubject( image, fact?.subject );
+		return { ...image, ...imageIdentity( fact ), ...( paintedHash && { paintedHash } ), ...( subject && { subject } ), ...( fact?.unread && { unread: true as const } ) };
 	} );
 }
 
-function roundedImageBox( { x, y, width, height, transparent }: ImageBox ): ImageBox {
-	return { x: Math.round( x ), y: Math.round( y ), width: Math.round( width ), height: Math.round( height ), ...( transparent && { transparent } ) };
+function roundedImageBox( { x, y, width, height, transparent, fixedViewport }: ImageBox ): ImageBox {
+	return { x: Math.round( x ), y: Math.round( y ), width: Math.round( width ), height: Math.round( height ), ...( transparent && { transparent } ), ...( fixedViewport && { fixedViewport } ) };
 }
 
 /**
@@ -531,13 +575,14 @@ export function unresolvedFragments( hashTargets: HashTarget[] ): string[] {
 /** A control that says it opens the site menu, and nothing else: not a submenu, a close button or a page called Menu. */
 const MENU_BUTTON_NAME = /^(?:(?:open|toggle|show|the|site|main|primary|mobile|navigation|nav|hamburger)\s+)*(?:menu|navigation|nav|hamburger)(?:\s+(?:button|toggle|icon))?$/i;
 
+/** Names are in the site's language, so what a control is or opens identifies it too. */
 export function menuButtons( controls: MenuButtonFact[] ): ImageBox[] {
 	return controls
-		.filter( control => ! control.navigates && MENU_BUTTON_NAME.test( control.name.replace( /\s+/g, ' ' ).trim() ) )
+		.filter( control => ! control.navigates && ( control.coreOpener || control.iconOpensNavigation || MENU_BUTTON_NAME.test( control.name.replace( /\s+/g, ' ' ).trim() ) ) )
 		.map( ( { x, y, width, height } ) => ( { x: Math.round( x ), y: Math.round( y ), width: Math.round( width ), height: Math.round( height ) } ) );
 }
 
-export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWidestImage: number | null; socialIcons: SocialIcon[]; menuButtons: ImageBox[] } {
+export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWidestImage: number | null; socialIcons: SocialIcon[]; menuButtons: ImageBox[]; drawnTextChars: number } {
 	const images = measuredImages( facts.images, facts.innerHeight, facts.location );
 	const backgrounds = paintedBackgrounds( facts.backgrounds );
 	const vectors = paintedVectors( facts.vectors );
@@ -545,6 +590,7 @@ export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWid
 	return {
 		title: facts.title,
 		textChars: visibleTextChars( facts.bodyText, facts.textNodes ),
+		drawnTextChars: visibleTextChars( facts.drawnText, [] ),
 		widestImage: widestImage( images.filter( painted ), backgrounds.filter( painted ), vectors.filter( painted ) ),
 		layoutWidestImage: widestImage( images, backgrounds, vectors ),
 		socialIcons: socialIcons( facts.vectors, facts.location ),
@@ -552,7 +598,7 @@ export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWid
 		images,
 		backgrounds,
 		typography: typographyStyles( facts.typography, facts.fontFaceRules, facts.fontFaces ),
-		animations: facts.animationsBefore.map( animation => animation.name ).sort(),
+		animations: [ ...facts.animations ].sort(),
 		responsiveAnimations: responsiveAnimations( facts.animationsBefore, facts.animationsAfter ),
 		...linkTargets( facts.location, facts.links, facts.anchors ),
 		tabPanels: facts.tabPanels,
@@ -603,11 +649,12 @@ export function completeMeasurement(
 /**
  * Portable image identity: the normalized loaded key plus the other
  * renditions the element declared. The file a viewport loaded is the
- * rendition, not the identity.
+ * rendition, not the identity. `mergedNames` lists, by the path a copy serves
+ * a file at, the source names the export saved as that file.
  */
-export function observedImages( images: MeasuredImage[] ): RenderedImage[] {
+export function observedImages( images: MeasuredImage[], mergedNames?: ReadonlyMap< string, readonly string[] > ): RenderedImage[] {
 	return images.map( image => {
-		const { srcsets, region, ...observed } = image;
+		const { srcsets, region, picture, ...observed } = image;
 		const key = normalizeImageKey( image.key );
 		const renditions: string[] = [];
 		for ( const url of srcsets.flatMap( srcsetReferences ) ) {
@@ -615,6 +662,7 @@ export function observedImages( images: MeasuredImage[] ): RenderedImage[] {
 			if ( ! rendition || rendition === key || renditions.includes( rendition ) || rendition.startsWith( 'data:' ) || rendition.startsWith( 'blob:' ) ) continue;
 			renditions.push( rendition );
 		}
-		return { ...observed, key, renditions };
+		const merged = mergedNames?.size && URL.canParse( image.key ) ? mergedNames.get( new URL( image.key ).pathname ) : undefined;
+		return { ...observed, key, renditions, ...( merged ? { mergedNames: [ ...merged ] } : {} ) };
 	} );
 }

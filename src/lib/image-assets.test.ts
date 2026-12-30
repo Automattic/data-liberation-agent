@@ -7,12 +7,17 @@ import { it } from '../../test/browser.js';
 import { captureWebsite } from '../index.js';
 import { defaultAdapter } from '../adapters/default/index.js';
 import { nextjsAdapter } from '../adapters/nextjs/index.js';
-import { captureAssets, collectAssets as collectImageAssets, imageContentType, resourceContentType, resolvedImageOriginal, svgDeclaredSize } from './image-assets.js';
+import { captureAssets, collectAssets as collectImageAssets, imageContentType, readAssets, resourceContentType, resolvedImageOriginal, svgDeclaredSize } from './image-assets.js';
 import { AssetAcquisitionQueue, catalogImageHtml } from './asset-acquisition-queue.js';
+import { exportWebsiteCapture } from './capture-export.js';
+import { captureExportLimits, resolvePortableMediaTotalBytes } from './export-total-budget.js';
+import { catalogImageSources } from './product-row.js';
+import type { StructuredContentEntry } from '../platform/types.js';
 import { runWithTrustedOrigins } from './media-fetch/safe-fetch.js';
 import { downloadCaptureSectionMedia } from './capture/section-media.js';
 import { MediaStubStore } from './resume-state/index.js';
 import { SectionSpecsStore } from './replicate/section-specs-store.js';
+import { SourceRequestGovernors, sourceRequestContext } from './source-request-governor.js';
 
 it.each([
  ['commented viewBox before sizeless root', '<?xml version="1.0" encoding="utf-8"?><!-- <svg viewBox="0 0 100 100"> --><svg xmlns="http://www.w3.org/2000/svg"><line x2="100%" y2="100%" /></svg>', undefined],
@@ -34,6 +39,56 @@ it.each([
 ])('verifies document bytes as plain text only when safe: %s', (_name, bytes, path, expected) => {
  expect(resourceContentType(bytes, 'document', path)).toBe(expected);
 });
+
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('preserves capture records for opaque, transparent and corrupt images', async () => {
+ // Real 2×1 images. The RGB tRNS PNG marks its red pixel transparent;
+ // the two RGBA PNGs differ in whether that pixel is opaque.
+ const cases = [
+  ['opaque-jpeg', 'jpeg', false, '/9j//gAQTGF2YzYyLjExLjEwMAD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABaAAEBAAAAAAAAAAAAAAAAAAAABwEBAQEAAAAAAAAAAAAAAAAAAAIHEAAABwEAAAAAAAAAAAAAAAAAAgQDBbJ0NBEAAQUBAAAAAAAAAAAAAAAABgUDALQ2df/AABEIAAEAAgMBEgACEgADEgD/2gAMAwEAAhEDEQA/AJFId6vQ9cwSHer0PXMNqBMOL8NJpMwCYcX4aTSZkmewI+yp23YM9gR9lTtuz//Z'],
+  ['rgb-png', 'png', false, 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DA8J8BAAf/Af8Bf4mnAAAAAElFTkSuQmCC'],
+  ['trns-png', 'png', true, 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAABnRSTlMA/wAAAACkwsAdAAAAD0lEQVR4nGP4z8DA8J8BAAf/Af8Bf4mnAAAAAElFTkSuQmCC'],
+  ['opaque-rgba-png', 'png', false, 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8DwHwQBEPgD/U6VwW8AAAAASUVORK5CYII='],
+  ['transparent-rgba-png', 'png', true, 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEElEQVR4nGP4zwAE/xn+AwAL/QL+6O7ISQAAAABJRU5ErkJggg=='],
+  ['lossy-webp', 'webp', false, 'UklGRjoAAABXRUJQVlA4IC4AAACwAQCdASoCAAEAAgA0JaACdAEO/gLsAM4+b/zhItX/zYH/t5/4I96RV6u8gAAA'],
+  ['transparent-webp', 'webp', true, 'UklGRloAAABXRUJQVlA4WAoAAAAQAAAAAQAAAAAAQUxQSAMAAAAAAP8AVlA4IDAAAAAQAgCdASoCAAEAAgA0JaACdLoB+AH4AAPIAP7mad/7WgODVf5n//vvhRHbr/MUAAA='],
+  ['lossless-webp', 'webp', true, 'UklGRh4AAABXRUJQVlA4TBEAAAAvAQAAEA8w/xHzH4wKRPQ/AAA='],
+  ['corrupt-jpeg', 'jpeg', null, '/9j/'], // Truncated at the first marker.
+ ] as const;
+ const url = 'https://example.com/';
+ mkdirSync('.tmp-test', { recursive: true });
+ const root = mkdtempSync('.tmp-test/image-transparency-');
+ try {
+  mkdirSync(join(root, 'resources'));
+  const inputs = cases.map(([name, format, alpha, base64]) => {
+   // Neither the filename nor the captured MIME type describes the bytes.
+   const path = `resources/${name}.img`;
+   const source = `${url}${name}.img`;
+   const bytes = Buffer.from(base64, 'base64');
+   writeFileSync(join(root, path), bytes);
+   return { name, format, alpha, path, source, bytes };
+  });
+  writeFileSync(join(root, 'resources/manifest.json'), JSON.stringify({ resources: Object.fromEntries(
+   inputs.map(({ source, path }) => [source, { path, contentType: 'application/octet-stream' }]),
+  ) }));
+  const html = inputs.map(({ source }) => `<img src="${source}">`).join('');
+  const records = await captureAssets(root, [{ url, html }], Date.now() - 1);
+  const expected = inputs.map(({ name, source, format, alpha, bytes }, index) => ({
+   kind: 'image', destination_owner: 'media-library', source_urls: [source],
+   references: [{ kind: 'content', document_url: url, location: `image:${index}:src`, source_url: source }],
+   resolved_original: source,
+   ...(alpha === null ? {
+    original: null,
+    error: expect.stringContaining('The source image cannot be decoded'),
+   } : {
+    original: { source_url: source, content_type: `image/${format}`, width: 2, height: 1, alpha,
+     sha256: createHash('sha256').update(bytes).digest('hex') },
+    local_path: join(root, `media/${name}.${format === 'jpeg' ? 'jpg' : format}`),
+   }),
+  }));
+  expect(records).toEqual(expected);
+  expect(readFileSync(join(root, 'image-assets.json'), 'utf8')).toBe(JSON.stringify({ version: 1, images: records }, null, 2) + '\n');
+ } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30000);
 
 it('records stored JPEG dimensions and EXIF orientation through capture asset export', async () => {
  mkdirSync('.tmp-test', { recursive: true });
@@ -113,13 +168,18 @@ it('decodes an over-bound (>40 MP) JPEG original directly at a bounded rendition
    ctx.fillRect(0, 0, 4100, 2750);
    return canvas.toDataURL('image/jpeg', 0.9).split(',')[1];
   });
-  const bytes = Buffer.concat([Buffer.from(encoded, 'base64'), Buffer.alloc(5 * 1024 * 1024)]);
+  const jpeg = Buffer.from(encoded, 'base64');
+  const bytes = Buffer.concat([jpeg, Buffer.alloc(5 * 1024 * 1024)]);
   mkdirSync(join(root, 'resources'));
   writeFileSync(join(root, 'resources/huge.jpg'), bytes);
+  writeFileSync(join(root, 'resources/huge-without-rendition.jpg'), jpeg);
   writeFileSync(join(root, 'resources/manifest.json'), JSON.stringify({ resources: {
    'https://example.com/huge.jpg': { path: 'resources/huge.jpg', contentType: 'image/jpeg' },
+   'https://example.com/huge-without-rendition.jpg': { path: 'resources/huge-without-rendition.jpg', contentType: 'image/jpeg' },
   } }));
-  const [record] = await captureAssets(root, [{ url: 'https://example.com/', html: '<img src="/huge.jpg">' }], Date.now() - 1);
+  const [record, rejected] = await captureAssets(root, [{ url: 'https://example.com/', html: '<img src="/huge.jpg"><img src="/huge-without-rendition.jpg">' }], Date.now() - 1);
+  expect(rejected.original).toBeNull();
+  expect(rejected.error).toContain('image dimensions outside decode bound');
   expect(record.error).toBeUndefined();
   expect(record.original).toMatchObject({ content_type: 'image/jpeg', width: 8200, height: 5500, alpha: false });
   const rendition = record.renditions![0];
@@ -285,12 +345,23 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('Next.js-shaped public 
  it.for([
   ['while routes can still start', 60_000, 2],
   ['once route admission has closed', -1, 6],
- ] as const)('limits concurrent asset downloads %s', async ([_name, closesIn, expected], { serve }) => {
+ ] as const)('fills available catalog download slots %s even with a shared route image', async ([_name, closesIn, expected], { serve }) => {
   const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"><rect width="4" height="2"/></svg>';
+  const hits: string[] = [];
   let inFlight = 0, most = 0;
-  const { server } = await serve((_request, response) => {
+  let sharedInFlight = false, sharedOverlapped = false;
+  const { server } = await serve((request, response) => {
+   hits.push(request.url!);
+   const shared = request.url === '/0.svg';
+   if (shared) sharedInFlight = true;
    most = Math.max(most, ++inFlight);
-   setTimeout(() => { inFlight--; response.writeHead(200, { 'content-type': 'image/svg+xml' }); response.end(svg); }, 100);
+   if (sharedInFlight && inFlight > 1) sharedOverlapped = true;
+   setTimeout(() => {
+    if (shared) sharedInFlight = false;
+    inFlight--;
+    response.writeHead(200, { 'content-type': 'image/svg+xml' });
+    response.end(svg);
+   }, 100);
   });
 
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
@@ -298,13 +369,17 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('Next.js-shaped public 
   const root = mkdtempSync(join(process.cwd(), '.tmp-test', 'asset-queue-'));
   try {
    mkdirSync(join(root, 'html'), { recursive: true });
-   writeFileSync(join(root, 'html/index.html'), Array.from({ length: 8 }, (_, i) => `<img src="/${i}.svg">`).join(''));
+   writeFileSync(join(root, 'html/index.html'), '<img src="/0.svg">');
+   const paths = Array.from({ length: 8 }, (_, i) => `/${i}.svg`);
    await runWithTrustedOrigins([url], async () => {
     const queue = new AssetAcquisitionQueue(root, Date.now() + 60_000, undefined, undefined, Date.now() + closesIn);
     queue.enqueueRoute(url, ['html/index.html']);
-    await queue.drain();
+    queue.enqueueCatalog(url, paths.map(path => new URL(path, url).href));
+    expect((await queue.drain()).size).toBe(0);
    });
    expect(most).toBe(expected);
+   expect(sharedOverlapped).toBe(true);
+   expect(hits.sort()).toEqual(paths);
   } finally {
 
    rmSync(root, { recursive: true, force: true });
@@ -356,14 +431,135 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('Next.js-shaped public 
     const queue = new AssetAcquisitionQueue(root, Date.now() + 60_000, undefined, 1);
     queue.enqueueCatalog(url, catalog);
     queue.enqueueRoute(url, ['html/index.html']);
-    await queue.drain();
-    // The asset stage starts with the budget spent: only reused bytes verify.
+    expect((await queue.drain()).size).toBe(0);
+    // The asset stage starts with the time budget spent: only reused bytes verify.
     const records = await captureAssets(root, [{ url, html: catalogImageHtml(catalog) }], Date.now() - 1000);
     expect(records.map(record => [record.resolved_original, record.error, record.original?.width])).toEqual(catalog.map(source => [source, undefined, 40]));
    });
    expect(hits).toEqual(['/catalog/a.svg', '/route.svg', '/catalog/b.svg', '/catalog/c.svg']);
   } finally {
 
+   rmSync(root, { recursive: true, force: true });
+  }
+ });
+
+ for (const first of ['route', 'catalog']) it(`keeps one original when ${first} queues the image first`, async ({ serve }) => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"/>';
+  const hits: string[] = [];
+  const { origin: store } = await serve((request, response) => {
+   hits.push(`store:${request.url}`);
+   response.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end(svg);
+  });
+  const { origin: untrusted } = await serve((request, response) => {
+   hits.push(`untrusted:${request.url}`);
+   response.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end(svg);
+  });
+  const { origin: alternate } = await serve((request, response) => {
+   hits.push(`alternate:${request.url}`);
+   if (request.url === '/bad.svg') {
+    response.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end('Not an image');
+   } else if (request.url === '/blocked.svg') {
+    response.writeHead(302, { Location: `${untrusted}/blocked.svg` }).end();
+   } else {
+    response.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end(svg);
+   }
+  });
+  mkdirSync('.tmp-test', { recursive: true });
+  const root = mkdtempSync(join(process.cwd(), '.tmp-test', 'asset-queue-preferred-'));
+  const original = `${store}/picture.svg`;
+  const other = `${store}/fallback.svg`;
+  const blocked = `${store}/blocked.svg`;
+  const listed = `${alternate}/listed.svg`;
+  const resolve = (url: string) => url === listed ? original : undefined;
+  const preferredUrl = (url: string) => url === original ? listed : url === other ? `${alternate}/bad.svg` : `${alternate}/blocked.svg`;
+  const governors = new SourceRequestGovernors();
+  try {
+   const route = 'home.html';
+   writeFileSync(join(root, route), '<img src="/picture.svg">');
+   await runWithTrustedOrigins([store, alternate], () => sourceRequestContext.run(governors, async () => {
+    const queue = new AssetAcquisitionQueue(root, undefined, resolve, 1, undefined, undefined, preferredUrl);
+    if (first === 'route') queue.enqueueRoute(store, [route]);
+    queue.enqueueCatalog(store, [listed, other, blocked]);
+    if (first === 'catalog') queue.enqueueRoute(store, [route]);
+    const reused = downloadMedia(original, join(root, 'media'), new Map(), undefined, { preserveOriginal: true });
+    await queue.drain();
+    expect((await reused).url).toBe(original);
+    const stubs = MediaStubStore.load(root);
+    expect(stubs.get(original)).toMatchObject({ status: 'success', localPath: 'media/picture.svg' });
+    expect(stubs.get(other)).toMatchObject({ status: 'success', localPath: 'media/fallback.svg' });
+    expect(stubs.get(blocked)).toMatchObject({ status: 'success', localPath: 'media/blocked.svg' });
+    expect(stubs.get(listed)).toBeUndefined();
+   }));
+   expect(hits).toEqual(['alternate:/listed.svg', 'alternate:/bad.svg', 'store:/fallback.svg', 'alternate:/blocked.svg', 'store:/blocked.svg']);
+   expect(readdirSync(join(root, 'media')).sort()).toEqual(['blocked.svg', 'fallback.svg', 'picture.svg']);
+  } finally {
+   rmSync(root, { recursive: true, force: true });
+  }
+ });
+
+ it('stops catalog downloads and verification at the portable media budget without skipping page images', async ({ serve }) => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>';
+  const hits: string[] = [];
+  const { origin } = await serve((request, response) => {
+   hits.push(request.url!);
+   response.writeHead(200, { 'content-type': 'image/svg+xml' });
+   response.end(svg.replace('<rect', `<!--${request.url}--><rect`));
+  });
+  const url = `${origin}/`;
+  const entries: StructuredContentEntry[] = [['a', 'c', 'd'], ['b', 'e']].map(([primary, ...gallery]) => ({
+   kind: 'page', permalink: `${url}products/${primary}`, slug: primary, title: primary,
+   contentHtml: '', published: '', updated: '', author: '', terms: [],
+   product: {
+    name: primary, slug: primary, regular_price: '1.00', stock_status: 'instock',
+    images: [primary, ...gallery].map(name => ({ src: `${url}${name}.svg`, alt: name })),
+   },
+  }));
+  const catalog = catalogImageSources(entries.map(entry => entry.product)).sources;
+  mkdirSync('.tmp-test', { recursive: true });
+  const root = mkdtempSync(join(process.cwd(), '.tmp-test', 'asset-queue-catalog-budget-'));
+  try {
+   mkdirSync(join(root, 'html'));
+   mkdirSync(join(root, 'screenshots'));
+   writeFileSync(join(root, 'html/index.html'), '<!doctype html><html><head><title>Demo shop</title></head><body><img src="/e.svg"></body></html>');
+   writeFileSync(join(root, 'screenshots/manifest.json'), JSON.stringify({ version: 1, entries: { [url]: { html: 'html/index.html' } } }));
+   // 25% is reserved for post-export; the rest fits three stored files exactly.
+   const imageBytes = Buffer.byteLength(svg.replace('<rect', '<!--/a.svg--><rect'));
+   const limits = captureExportLimits({ maxTotalBytes: imageBytes * 4 });
+   const deadline = Date.now() + 30_000;
+   const queue = new AssetAcquisitionQueue(root, deadline, undefined, 1, undefined, resolvePortableMediaTotalBytes(limits));
+   await runWithTrustedOrigins([url], async () => {
+    queue.enqueueCatalog(url, catalog);
+    const omitted = await queue.drain();
+    expect(hits).toEqual(['/a.svg', '/b.svg', '/c.svg']);
+    expect([...omitted]).toEqual([`${url}d.svg`, `${url}e.svg`]);
+    expect(Date.now()).toBeLessThan(deadline);
+    await downloadCaptureSectionMedia(root, [url], deadline, undefined, catalog, undefined, omitted);
+    expect(hits).toEqual(['/a.svg', '/b.svg', '/c.svg', '/e.svg']);
+    expect(readAssets(root).map(record => [record.resolved_original, record.original?.width])).toEqual(
+     ['a', 'b', 'c', 'e'].map(name => [`${url}${name}.svg`, 40])
+    );
+    // Use the default export allowance here so the tiny acquisition fixture
+    // budget doesn't also have to fit the HTML and its portable sidecars.
+    exportWebsiteCapture({
+     outputDir: root, sourceUrl: url, platform: 'generic', summary: {}, failures: [],
+     catalogImagesOmitted: omitted,
+     structuredContent: { entries, source: {
+      enumerate: async () => ({ entries, diagnostics: [] }), bodyEquivalent: () => false,
+      memberDocument: () => undefined, termArchiveUrl: () => '', termName: () => undefined,
+     } },
+    });
+    const content = JSON.parse(readFileSync(join(root, 'website/content-index.json'), 'utf8'));
+    expect(content.products[0].images).toEqual([
+     { src: 'media/a.svg', alt: 'a' }, { src: 'media/c.svg', alt: 'c' },
+    ]);
+    expect(content.products[1].images[1]).toEqual({ src: 'media/e.svg', alt: 'e' });
+    expect(readFileSync(join(root, 'website/index.html'), 'utf8')).toContain('/media/e.svg');
+    const diagnostics = JSON.parse(readFileSync(join(root, 'diagnostics.json'), 'utf8'));
+    expect(diagnostics.discoveryDiagnostics.filter((record: { code: string }) => record.code === 'product_image_omitted')).toEqual([
+     expect.objectContaining({ url: `${url}d.svg`, reason: expect.stringContaining('portable media budget') }),
+    ]);
+   });
+  } finally {
    rmSync(root, { recursive: true, force: true });
   }
  });

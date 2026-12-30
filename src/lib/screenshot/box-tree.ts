@@ -97,13 +97,15 @@ export function observeBoxTree(snapshot: Element, properties: readonly string[],
 		}
 		return parts.join('>');
 	};
-	// Keep in step with captureOwned: generated map leaves use their stamped
-	// owner's box; capture-owned script/style elements have no box.
+	// Keep in step with captureOwned: generated map leaves and inlined frame
+	// content use their stamped owner's box; capture-owned script/style elements
+	// have no box.
 	const owned = (element: Element) => !element.hasAttribute(attribute) && (
 		((element.localName === 'script' || element.localName === 'style')
 			&& element.getAttributeNames().some(name => name.startsWith('data-blocks-engine-capture-')))
 		|| (element.localName === 'iframe' && element.hasAttribute('data-blocks-engine-capture-google-map-embed')
 			&& element.parentElement?.hasAttribute(attribute))
+		|| !!element.parentElement?.closest('[class*="data-blocks-engine-capture-content-frame-"]')?.hasAttribute(attribute)
 	);
 	// A successful response is not proof of application: reinsertion can leave
 	// a link loading, and titled alternate sets can leave it inactive. Do not
@@ -190,15 +192,25 @@ const CAPTURE_MARKER_PREFIX = 'data-blocks-engine-capture-';
  * Capture inserts non-rendering script/style elements (the native-control runtime,
  * width-class rules) after observation. They have no box, so every box-tree walk
  * skips them. A generated map iframe is also an unobserved leaf: it fills its
- * stamped owner's observed box. A source element without an id still fails.
+ * stamped owner's observed box. So is the content of a frame capture inlined:
+ * the page showed an iframe there, and its own document was not observed. A
+ * source element without an id still fails.
  */
 function captureOwned(element: AnyNode): boolean {
 	if (element.type !== 'tag' && element.type !== 'script' && element.type !== 'style') return false;
 	const { attribs, name, parent } = element as TagElement;
 	if (NODE_ID_ATTRIBUTE in attribs) return false;
-	if (element.type === 'script' || element.type === 'style') return Object.keys(attribs).some(name => name.startsWith(CAPTURE_MARKER_PREFIX));
-	return name === 'iframe' && 'data-blocks-engine-capture-google-map-embed' in attribs
-		&& !!parent && 'attribs' in parent && NODE_ID_ATTRIBUTE in parent.attribs;
+	if ((element.type === 'script' || element.type === 'style') && Object.keys(attribs).some(name => name.startsWith(CAPTURE_MARKER_PREFIX))) return true;
+	if (name === 'iframe' && 'data-blocks-engine-capture-google-map-embed' in attribs
+		&& !!parent && 'attribs' in parent && NODE_ID_ATTRIBUTE in parent.attribs) return true;
+	return inContentFrame(element);
+}
+
+function inContentFrame(element: AnyNode): boolean {
+	for (let node = element.parent; node && 'attribs' in node; node = node.parent) {
+		if (/(?:^|\s)data-blocks-engine-capture-content-frame-/.test(node.attribs.class ?? '')) return NODE_ID_ATTRIBUTE in node.attribs;
+	}
+	return false;
 }
 
 /**

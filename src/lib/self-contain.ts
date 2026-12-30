@@ -1,3 +1,4 @@
+import { isEmbeddedDocumentPath } from './embedded-document-path.js';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { WebsiteInventory } from './website-inventory.js';
 import { join } from 'node:path';
@@ -247,7 +248,7 @@ export function stripRemoteAssetRequests( html: string, retainedImages: Readonly
 export function selfContainWebsite( websiteDir: string, inventory = new WebsiteInventory( websiteDir ), retainedImages?: ReadonlySet< string > ): void {
 	for ( const file of inventory.traversalFiles ) {
 		const path = join( websiteDir, file.path );
-		if ( file.path.endsWith( '.html' ) ) {
+		if ( file.path.endsWith( '.html' ) && ! isEmbeddedDocumentPath( file.path ) ) {
 			writeFileSync( path, stripRemoteAssetRequests( readFileSync( path, 'utf8' ), retainedImages ) );
 			inventory.add( file.path );
 		} else if ( file.path.endsWith( '.css' ) ) {

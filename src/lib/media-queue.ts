@@ -11,6 +11,7 @@
  * fails or does not fit in the capture receipt's loss ledger. A re-run
  * resumes from the queue.
  */
+import { isEmbeddedDocumentPath } from './embedded-document-path.js';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -127,6 +128,13 @@ export function enqueueMedia( outputDir: string, urls: Iterable< string >, resol
 	}
 	if ( added ) writeMediaQueue( outputDir, queue );
 	return added;
+}
+
+/** Take references out of the queue: another stage acquires them. */
+export function dequeueMedia( outputDir: string, urls: ReadonlySet< string > ): void {
+	const queue = readMediaQueue( outputDir );
+	const entries = queue.entries.filter( entry => ! urls.has( entry.url ) );
+	if ( entries.length < queue.entries.length ) writeMediaQueue( outputDir, { ...queue, entries } );
 }
 
 /** Referenced URL → portable URL, for the export. */
@@ -301,7 +309,7 @@ function renameWebsiteReferences( outputDir: string, renames: ReadonlyMap< strin
 		for ( const entry of readdirSync( directory, { withFileTypes: true } ) ) {
 			const path = join( directory, entry.name );
 			if ( entry.isDirectory() ) { if ( entry.name !== DEFERRED_MEDIA_DIR ) visit( path ); continue; }
-			if ( ! entry.name.endsWith( '.html' ) ) continue;
+			if ( ! entry.name.endsWith( '.html' ) || isEmbeddedDocumentPath( relative( join( outputDir, 'website' ), path ).replace( /\\/g, '/' ) ) ) continue;
 			const html = readFileSync( path, 'utf8' );
 			const next = html.replace( new RegExp( `/${ DEFERRED_MEDIA_DIR }/[0-9a-f]{16}/[A-Za-z0-9_-]+(?![A-Za-z0-9._-])`, 'g' ), reference => renames.get( reference ) ?? reference );
 			if ( next === html ) continue;

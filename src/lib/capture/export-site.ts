@@ -34,13 +34,20 @@ async function writeWebsite( config: CompletionConfig, source: EntrySource, plan
 	const { contentSource, contentEntries, structuredContent } = plan;
 	const { exportWebsiteCapture } = await import( '../capture-export.js' );
 	const { precollectCapturedRoutes } = await import( '../capture-export-parallel.js' );
+	const recognizeDocument = adapter.liberation?.isEmbeddedDocument?.bind( adapter.liberation );
+	const embeddedDocumentAssets = recognizeDocument && ! outcome.blockedClient
+		? await ( await import( '../embedded-document-assets.js' ) ).acquireEmbeddedDocumentAssets( config.outputDir, recognizeDocument, config.limits, config.timeBudget?.abandonAt )
+		: undefined;
 	const exportOptions: ExportCaptureOptions = {
+		embeddedDocumentAssets,
+		catalogImagesOmitted: pass.catalogImagesOmitted,
 		...( contentSource && contentEntries.length ? { structuredContent: { source: contentSource, entries: contentEntries, categories: structuredContent?.categories, brands: structuredContent?.brands } } : {} ),
 		outputDir: config.outputDir,
 		sourceUrl,
 		platform: source.detection.platform,
 		nonContentAttributes: adapter.nonContentAttributes,
 		canonicalizeHtml: adapter.liberation?.canonicalizeHtml?.bind( adapter.liberation ),
+		linkImages: plan.imageViews?.linkImages.bind( plan.imageViews ),
 		routeScope: source.routeScope,
 		resolveDocumentSelection: adapter.liberation?.documentSelection,
 		...( screenshotResult.deviceMode ? { deviceMode: screenshotResult.deviceMode.mode } : {} ),

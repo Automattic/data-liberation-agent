@@ -27,6 +27,8 @@ export interface RenderedImage {
 	decoded?: boolean;
 	/** Intersects the observation viewport; absent in older evidence. */
 	inViewport?: boolean;
+	/** Size of the viewport a fixed image is placed in; absent when it scrolls with the page. */
+	fixedViewport?: { width: number; height: number };
 	x: number;
 	y: number;
 	width: number;
@@ -41,6 +43,8 @@ export interface RenderedImage {
 	contentHash?: string | null;
 	/** SHA-256 of the fetched resource bytes; stable across animation frames. */
 	assetHash?: string | null;
+	/** Reading the file timed out, so its identity is unknown rather than different. */
+	unread?: true;
 	/**
 	 * Perceptual hash of only the part of the file this image paints. A copy
 	 * that crops an original in CSS paints what the source painted from a file
@@ -49,12 +53,25 @@ export interface RenderedImage {
 	 */
 	paintedHash?: string;
 	/**
+	 * What the image shows inside the file's plain margin, and where that is
+	 * painted relative to this image's box. A server pads or trims the margin
+	 * per rendition, so the file and painted hashes of one product shot can
+	 * differ while the page looks the same. Absent for a picture that fills its
+	 * file, and in older evidence.
+	 */
+	subject?: RenderedSubject;
+	/**
 	 * Other normalized filenames this element declared as renditions of the
 	 * same asset (its srcset candidates). The file that loaded can change with
 	 * viewport width while the asset does not; the loaded basename is the
 	 * rendition, not the identity.
 	 */
 	renditions?: string[];
+	/**
+	 * Normalized source filenames the export saved as this one file, because
+	 * their bytes were equal. Only the copy can have them.
+	 */
+	mergedNames?: string[];
 	/** Destination of the enclosing link. Absent when unlinked and in older evidence. */
 	link?: string;
 }
@@ -67,6 +84,15 @@ export interface SocialIcon {
 	width: number;
 	height: number;
 	transparent?: boolean;
+}
+
+export interface RenderedSubject {
+	/** Perceptual hash of the subject alone. */
+	hash: string;
+	x: number;
+	y: number;
+	width: number;
+	height: number;
 }
 
 /** Computed typography for one visible text run. The text key survives DOM
@@ -97,6 +123,8 @@ export interface LayoutObservation {
 	title: string;
 	/** Visible text length after collapsing whitespace. */
 	textChars: number;
+	/** Visible text drawn with CSS `content`. Absent in older evidence. */
+	drawnTextChars?: number;
 	/** Widest visible image, in CSS pixels. Null when none. */
 	widestImage: number | null;
 	/** Width including parked artwork. Absent before opacity was recorded. */
@@ -113,7 +141,7 @@ export interface LayoutObservation {
 	backgrounds?: Array< { x: number; y: number; width: number; height: number; transparent?: boolean } >;
 	/** Representative visible text runs and their computed rendering. */
 	typography?: RenderedTextStyle[];
-	/** Finite CSS animation names currently attached to rendered elements. */
+	/** Finite CSS animation names played or still held by elements on the measured page. */
 	animations?: string[];
 	/** Finite CSS animations that appeared, advanced, or changed play state
 	 * during a controlled scroll probe. */
@@ -281,7 +309,8 @@ function identityKeys( image: RenderedImage ): string[] {
  *   asset under several names across pages and device variants, so the key
  *   can drift while the picture stays the same.
  *
- * Exact bytes precede perceptual content, and the URL key covers
+ * Exact bytes precede perceptual content. Next, a picture with a plain margin
+ * pairs by its subject. The URL key covers
  * whatever the hashes missed. Last, a perceptual hash a few bits away pairs
  * a renamed rendition at another resolution, only when each side is the
  * other's clearly nearest picture; the hash of the painted part then does the
@@ -329,6 +358,19 @@ export function matchRenderedImages( source: RenderedImage[], copy: RenderedImag
 		return group.shift()!;
 	};
 
+	const pairNearest = ( identity: PerceptualIdentity ) => {
+		const unpairedSource = () => source.filter( image => ! pairs.some( pair => pair.source === image ) );
+		const unpairedCopy = () => copy.filter( image => ! paired.has( image ) );
+		for ( const image of unpairedSource() ) {
+			const candidate = nearestPicture( image, unpairedCopy(), identity );
+			const back = candidate && nearestPicture( candidate, unpairedSource(), identity );
+			if ( ! back || perceptualIdentity( back, identity ) !== perceptualIdentity( image, identity ) ) continue;
+			if ( subjectsDiffer( image, candidate ) ) continue;
+			paired.add( candidate );
+			pairs.push( { source: image, candidate } );
+		}
+	};
+
 	// One photo shown large and as a thumbnail can ship as two renditions, so
 	// equal bytes may belong to the other occurrence. A role that names one
 	// occurrence on each side outranks them.
@@ -341,6 +383,10 @@ export function matchRenderedImages( source: RenderedImage[], copy: RenderedImag
 	// Exact bytes precede perceptual identity, which can collide or vary with a
 	// decoded animation frame. Repeated resources use roles, then document order.
 	for ( const identity of [ 'assetHash', 'contentHash' ] as const ) {
+		// Subjects precede whole-file hashes, which plain margins make collide, and
+		// names: a store can show a file named after one product on another's card,
+		// and a copy that names files by product reuses that very name.
+		if ( identity === 'contentHash' ) pairNearest( 'subject' );
 		const byHash = new Map< string, RenderedImage[] >();
 		for ( const image of copy ) {
 			const hash = image[ identity ];
@@ -354,7 +400,8 @@ export function matchRenderedImages( source: RenderedImage[], copy: RenderedImag
 			if ( ! hash || pairs.some( pair => pair.source === image ) ) continue;
 			const partner = partnerByRole( image );
 			if ( partner && partner[ identity ] !== hash ) continue;
-			const candidate = correspondingIn( byHash.get( hash ) ?? [], image, identity );
+			const group = ( byHash.get( hash ) ?? [] ).filter( other => ! paired.has( other ) && ( identity === 'assetHash' || ! subjectsDiffer( image, other ) ) );
+			const candidate = correspondingIn( group, image, identity );
 			if ( ! candidate ) continue;
 			paired.add( candidate );
 			pairs.push( { source: image, candidate } );
@@ -395,22 +442,56 @@ export function matchRenderedImages( source: RenderedImage[], copy: RenderedImag
 		pairs.push( { source: image, candidate } );
 	}
 
+	// The export keeps one file for uploads with equal bytes, under one of their
+	// names. The capture receipt records the others. Only images no name of their
+	// own paired get here, so a merged name never outranks a real one.
+	for ( const image of source ) {
+		if ( ! image.key || pairs.some( pair => pair.source === image ) ) continue;
+		const candidates = copy.filter( other => ! paired.has( other ) && other.mergedNames?.includes( image.key ) );
+		const candidate = candidates.find( other =>
+			Math.abs( other.width - image.width ) <= IMAGE_SIZE_TOLERANCE_PX &&
+			Math.abs( other.height - image.height ) <= IMAGE_SIZE_TOLERANCE_PX ) ?? candidates[ 0 ];
+		if ( ! candidate ) continue;
+		paired.add( candidate );
+		pairs.push( { source: image, candidate } );
+	}
+
 	// Tier 3: perceptual proximity. A renamed file at another resolution (the
 	// original where the source loaded a rendition) shares neither bytes nor a
 	// key, and resampling it to 8x8 can flip a near-mean bit. Pair it only when
 	// the picture on each side is the other's clearly nearest one.
-	const unpairedSource = () => source.filter( image => ! pairs.some( pair => pair.source === image ) );
-	const unpairedCopy = () => copy.filter( image => ! paired.has( image ) );
-	for ( const identity of [ 'contentHash', 'paintedHash' ] as const ) {
-		for ( const image of unpairedSource() ) {
-			const candidate = nearestPicture( image, unpairedCopy(), identity );
-			if ( ! candidate || nearestPicture( candidate, unpairedSource(), identity )?.[ identity ] !== image[ identity ] ) continue;
-			paired.add( candidate );
-			pairs.push( { source: image, candidate } );
-		}
-	}
+	pairNearest( 'contentHash' );
+	pairNearest( 'paintedHash' );
 
 	return pairs;
+}
+
+type PerceptualIdentity = 'contentHash' | 'paintedHash' | 'subject';
+
+function perceptualIdentity( image: RenderedImage, identity: PerceptualIdentity ): string | null | undefined {
+	return identity === 'subject' ? image.subject?.hash : image[ identity ];
+}
+
+/** Whether both images have a subject and it is another picture. Margins make unlike files hash alike. */
+function subjectsDiffer( source: RenderedImage, copy: RenderedImage ): boolean {
+	return !! source.subject && !! copy.subject && contentHashDistance( source.subject.hash, copy.subject.hash ) > NEAR_CONTENT_HASH_BITS;
+}
+
+/** Share of the image box the subject's edges may differ by between renditions. */
+const SUBJECT_PLACEMENT_TOLERANCE = 0.05;
+
+/**
+ * Whether one picture is drawn larger, smaller or elsewhere in its box: a file
+ * with another margin does that while both boxes agree. Compared as shares of
+ * each box; the boxes themselves are compared separately.
+ */
+export function subjectDrawnElsewhere( source: RenderedImage, copy: RenderedImage ): boolean {
+	const left = source.subject, right = copy.subject;
+	if ( ! left || ! right || subjectsDiffer( source, copy ) ) return false;
+	const far = ( a: number, size: number, b: number, otherSize: number ) =>
+		Math.abs( a / size - b / otherSize ) > Math.max( SUBJECT_PLACEMENT_TOLERANCE, IMAGE_SIZE_TOLERANCE_PX / size );
+	return far( left.x, source.width, right.x, copy.width ) || far( left.x + left.width, source.width, right.x + right.width, copy.width ) ||
+		far( left.y, source.height, right.y, copy.height ) || far( left.y + left.height, source.height, right.y + right.height, copy.height );
 }
 
 /**
@@ -470,12 +551,12 @@ function contentHashDistance( left: string | null | undefined, right: string | n
  * one picture. An exact content hash is left to the exact tier's decision; a
  * painted hash has no exact tier.
  */
-function nearestPicture( image: RenderedImage, group: RenderedImage[], identity: 'contentHash' | 'paintedHash' ): RenderedImage | null {
-	const distances = group.map( other => contentHashDistance( image[ identity ], other[ identity ] ) );
+function nearestPicture( image: RenderedImage, group: RenderedImage[], identity: PerceptualIdentity ): RenderedImage | null {
+	const distances = group.map( other => contentHashDistance( perceptualIdentity( image, identity ), perceptualIdentity( other, identity ) ) );
 	const nearest = Math.min( ...distances );
 	if ( ( nearest === 0 && identity === 'contentHash' ) || nearest > NEAR_CONTENT_HASH_BITS ) return null;
 	const match = group[ distances.indexOf( nearest ) ]!;
-	const rival = Math.min( ...group.map( ( other, index ) => other[ identity ] === match[ identity ] ? Infinity : distances[ index ]! ) );
+	const rival = Math.min( ...group.map( ( other, index ) => perceptualIdentity( other, identity ) === perceptualIdentity( match, identity ) ? Infinity : distances[ index ]! ) );
 	return rival >= Math.max( 1, nearest ) * NEAR_CONTENT_HASH_SEPARATION ? match : null;
 }
 
@@ -504,6 +585,25 @@ export function imageGeometry( observation: LayoutObservation, other: LayoutObse
 	};
 }
 
+/**
+ * How many image files went unread, when those alone could account for the
+ * images reported missing; otherwise 0. An unread copy image may be any missing
+ * one, and an unread source image may be any copy image left over. Losses beyond
+ * what these can pair are real, so they still fail.
+ */
+export function missingOnlyUnread( source: LayoutObservation, copy: LayoutObservation ): number {
+	const { pairs, iconPairs, missing } = matchImagesAndIcons( source, copy );
+	const tolerance = iconPairs.length ? 0 : MISSING_IMAGE_TOLERANCE;
+	if ( missing.length <= tolerance ) return 0;
+	const paired = new Set( pairs.map( pair => pair.candidate ) );
+	const extra = copy.images.filter( image => ! paired.has( image ) );
+	const unreadMissing = missing.filter( image => image.unread ).length;
+	const unreadExtra = extra.filter( image => image.unread ).length;
+	const pairedWithRead = Math.min( unreadMissing, extra.length - unreadExtra );
+	const explained = pairedWithRead + Math.min( missing.length - pairedWithRead, unreadExtra );
+	return missing.length - explained <= tolerance ? unreadMissing + unreadExtra : 0;
+}
+
 export function scoreViewport(
 	source: LayoutObservation,
 	liberated: LayoutObservation
@@ -527,8 +627,11 @@ export function scoreViewport(
 	} else if ( source.title !== liberated.title ) {
 		failures.push( `title "${ liberated.title }" !== source "${ source.title }"` );
 	}
-	if ( source.textChars !== liberated.textChars ) {
-		failures.push( `text ${ liberated.textChars } chars !== source ${ source.textChars }` );
+	// Text reads the same whether the page holds it or a stylesheet draws it.
+	const drawn = source.drawnTextChars !== undefined && liberated.drawnTextChars !== undefined;
+	const [ sourceChars, liberatedChars ] = [ source, liberated ].map( side => side.textChars + ( drawn ? side.drawnTextChars! : 0 ) );
+	if ( sourceChars !== liberatedChars ) {
+		failures.push( `text ${ liberatedChars } chars !== source ${ sourceChars }` );
 	}
 
 	const sourceWidth = imageGeometry( source, liberated ).widestImage;

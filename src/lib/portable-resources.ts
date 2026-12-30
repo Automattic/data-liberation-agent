@@ -11,6 +11,7 @@
  * `portable-assets.ts`; dependency and replacement semantics live in
  * `portable-references.ts`.
  */
+import { isEmbeddedDocumentPath } from './embedded-document-path.js';
 import { WebsiteInventory } from './website-inventory.js';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -128,7 +129,7 @@ export function projectPortableResourceIntegrity( websiteDir: string, sourceHash
 	}
 	if ( ! changedPaths.size ) return;
 	for ( const file of inventory.traversalFiles ) {
-		if ( file.isSymlink || ! file.path.endsWith( '.html' ) ) continue;
+		if ( file.isSymlink || isEmbeddedDocumentPath( file.path ) || ! file.path.endsWith( '.html' ) ) continue;
 		const path = join( websiteDir, file.path );
 		const html = readFileSync( path, 'utf8' );
 		const $ = cheerio.load( html, { sourceCodeLocationInfo: true } );

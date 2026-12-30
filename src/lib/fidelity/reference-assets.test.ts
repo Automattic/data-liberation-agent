@@ -407,9 +407,10 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			for ( const url of routes ) await collector.observe( await context.newPage(), url, 'desktop', [], { isMobile: false, hasTouch: false }, { id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] } );
 			const receipt = join( directory, 'receipt.json' ); writeFileSync( receipt, JSON.stringify( { routes: [] } ) );
 			const [ limited, failed, crossLimited, crossFailed, sheetLimited ] = routes.map( url => ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries.find( entry => entry.sourceUrl === url )! );
+			// Readiness first: an unready cell has no observation, and only its reasons say why.
+			expect( limited.readiness, JSON.stringify( limited.readiness ) ).toMatchObject( { ready: true } );
 			const observation = JSON.parse( readFileSync( join( directory, limited.observation!.path ), 'utf8' ) );
 			expect( observation.typography.every( ( text: { loaded: boolean } ) => ! text.loaded ) ).toBe( true );
-			expect( limited.readiness.ready, limited.readiness.reasons.join( ', ' ) ).toBe( true );
 			expect( limited.readiness.fontsReady ).toBe( true );
 			expect( limited.readiness.sourceBrokenFonts ).toEqual( expect.arrayContaining( [ 500, 700 ].map( weight => ( { url: `${ origin }/files/theme/fonts/Unite_${ weight }.otf?1`, status: 404 } ) ) ) );
 			expect( failed.readiness.ready ).toBe( false );

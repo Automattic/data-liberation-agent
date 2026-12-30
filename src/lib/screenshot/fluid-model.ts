@@ -45,8 +45,8 @@ export type FluidModel =
 	| { kind: 'floored'; css: string; ratio: number; floor: number }
 	/** Scales with the viewport but never above a ceiling. */
 	| { kind: 'capped'; css: string; ratio: number; cap: number }
-	/** Scales with the viewport plus a fixed offset: calc(a*vw + b px). */
-	| { kind: 'affine'; css: string; slope: number; intercept: number }
+	/** Scales with the viewport plus a fixed offset: calc(a*vw + b px), in whole-pixel steps possibly up to a ceiling. */
+	| { kind: 'affine'; css: string; slope: number; intercept: number; cap?: number }
 	/** No single relationship fits; the source changes behavior at a width. */
 	| { kind: 'breakpoint'; samples: GeometrySample[] };
 
@@ -119,6 +119,56 @@ function predictContinuous( model: Exclude< FluidModel, { kind: 'breakpoint' } >
 	}
 }
 
+/** How far a fitted run may miss its own samples before its value is corrected. */
+const RESIDUAL_PX = 0.5;
+
+/**
+ * Follow the samples a tolerant fit only approximates.
+ *
+ * A runtime that scales a layout to the space beside a fixed gutter moves it
+ * along a curve. A line or a cap through that curve is within TOLERANCE_PX of
+ * every sample, but the misses of nested boxes add up to a visible shift. The
+ * fit still says which rule holds where; this adds what it leaves over, as
+ * straight steps between the samples that need one. Outside the samples the
+ * correction keeps its end value, so a width nobody measured is never moved
+ * further than the nearest sample was.
+ */
+export function followSamples< Model extends FluidModel >( model: Model, samples: readonly GeometrySample[] ): Model {
+	// A percentage follows its parent, and whole-pixel steps are already exact.
+	if ( model.kind === 'breakpoint' || model.kind === 'container' || model.css.includes( 'round(' ) ) return model;
+	const misses = samples
+		.map( ( sample ) => ( {
+			viewport: sample.viewport,
+			// A constant's written value may differ from the sample it came from.
+			miss: sample.value - ( model.kind === 'constant' ? Number.parseFloat( model.css ) : predictContinuous( model, sample ) ),
+		} ) )
+		.sort( ( a, b ) => a.viewport - b.viewport );
+	// A model fitted to other samples than these is not theirs to correct; its
+	// written floor, cap or constant may be rounded by up to half a pixel.
+	if ( ! misses.every( ( { miss } ) => Math.abs( miss ) <= TOLERANCE_PX + 0.5 ) || misses.every( ( { miss } ) => Math.abs( miss ) <= RESIDUAL_PX ) ) return model;
+	// Fewest steps: split a span only where a line across it leaves a sample out.
+	const span = ( from: number, to: number ): number[] => {
+		const [ low, high ] = [ misses[ from ]!, misses[ to ]! ];
+		let worst = from, most = RESIDUAL_PX;
+		for ( let index = from + 1; index < to; index++ ) {
+			const { viewport, miss } = misses[ index ]!;
+			const off = Math.abs( low.miss + ( high.miss - low.miss ) * ( viewport - low.viewport ) / ( high.viewport - low.viewport ) - miss );
+			if ( off > most ) [ worst, most ] = [ index, off ];
+		}
+		return worst === from ? [ to ] : [ ...span( from, worst ), ...span( worst, to ) ];
+	};
+	const knots = [ 0, ...( misses.length > 1 ? span( 0, misses.length - 1 ) : [] ) ].map( ( index ) => misses[ index ]! );
+	const terms = Math.abs( knots[ 0 ]!.miss ) >= 0.01 ? [ `${ knots[ 0 ]!.miss < 0 ? '-' : '+' } ${ round( Math.abs( knots[ 0 ]!.miss ) ) }px` ] : [];
+	for ( let index = 1; index < knots.length; index++ ) {
+		const [ from, to ] = [ knots[ index - 1 ]!, knots[ index ]! ];
+		const change = to.miss - from.miss;
+		if ( Math.abs( change ) < 0.01 ) continue;
+		const slope = Math.abs( change ) / ( to.viewport - from.viewport );
+		terms.push( `${ change < 0 ? '-' : '+' } clamp(0px,${ round( slope * 100, 3 ) }vw - ${ round( slope * from.viewport ) }px,${ round( Math.abs( change ) ) }px)` );
+	}
+	return terms.length ? { ...model, css: `calc(${ model.css } ${ terms.join( ' ' ) })` } : model;
+}
+
 /** Find a line inside the one-pixel observation bands, not through their edges. */
 function quantizedAffine( samples: readonly GeometrySample[] ): FluidModel | null {
 	const min = Math.min( ...samples.map( sample => sample.value ) );
@@ -152,7 +202,12 @@ function quantizedAffine( samples: readonly GeometrySample[] ): FluidModel | nul
 			return bounded ? Math.min( max, Math.max( min, value ) ) : value;
 		};
 		if ( ! samples.every( sample => predict( sample.viewport ) === sample.value ) ) continue;
-		return { kind: 'affine', slope, intercept, css: bounded ? `clamp(${ min }px, ${ stepped }, ${ max }px)` : stepped };
+		// The widest sample is a ceiling only where the line would pass it.
+		const capped = bounded && samples.some( sample => Math.floor( slope * sample.viewport + intercept ) > max );
+		return {
+			kind: 'affine', slope, intercept, ...( capped ? { cap: max } : {} ),
+			css: capped ? `clamp(${ min }px, ${ stepped }, ${ max }px)` : bounded ? `max(${ min }px, ${ stepped })` : stepped,
+		};
 	}
 	return null;
 }
@@ -481,6 +536,23 @@ export function learnOffsetModel( run: readonly GeometrySample[] ): ViewportFlui
 }
 
 /**
+ * Whether a run's cap is only the first sample of the next relationship.
+ *
+ * A run that ends just past a change of slope has one sample below its line,
+ * which reads as a ceiling. It is none when the wider samples go on growing
+ * from it. A cap that two samples show, that nothing wider exceeds, or that
+ * ends in a jump to another layout is kept.
+ *
+ * @param end Index in `series` just past the run.
+ */
+export function endsInFalseCap( model: FluidModel, series: readonly GeometrySample[], end: number, fit: ( run: readonly GeometrySample[] ) => FluidModel | null ): boolean {
+	const cap = 'cap' in model ? model.cap : undefined;
+	const wider = series.slice( end - 1, end - 1 + MIN_SAMPLES );
+	return cap !== undefined && wider.length === MIN_SAMPLES &&
+		series[ end - 2 ]!.value < cap - TOLERANCE_PX && wider[ 1 ]!.value > cap + TOLERANCE_PX && fit( wider ) !== null;
+}
+
+/**
  * Recover the source's behavior as one rule per regime.
  *
  * Sources routinely obey one rule above their mobile breakpoint and another
@@ -510,10 +582,18 @@ export function learnOffsetModel( run: readonly GeometrySample[] ): ViewportFlui
  * Non-finite samples then leave a gap with no emitted declaration, rather
  * than allowing a fit to extend across widths where the runtime cleared it.
  */
-export function learnSegmentedFluidModel(
-	samples: readonly GeometrySample[],
-	options: { holdUnfitted?: boolean; holdNarrowForBoundedAffine?: boolean; preserveAbsence?: boolean; allowSignedAffine?: boolean } = {}
-): SegmentedFluidModel | null {
+export function learnSegmentedFluidModel( samples: readonly GeometrySample[], options: SegmentOptions = {} ): SegmentedFluidModel | null {
+	const fitted = fitSegments( samples, options );
+	return fitted && { ...fitted, segments: fitted.segments.map( ( segment ) => ( {
+		...segment,
+		model: followSamples( segment.model, samples.filter( ( sample ) => Number.isFinite( sample.value ) &&
+			( segment.minWidth === null || sample.viewport >= segment.minWidth ) && ( segment.maxWidth === null || sample.viewport <= segment.maxWidth ) ) ),
+	} ) ) };
+}
+
+interface SegmentOptions { holdUnfitted?: boolean; holdNarrowForBoundedAffine?: boolean; preserveAbsence?: boolean; allowSignedAffine?: boolean }
+
+function fitSegments( samples: readonly GeometrySample[], options: SegmentOptions ): SegmentedFluidModel | null {
 	// Missing inline pixels are a real regime: remove the captured declaration
 	// and emit nothing there, allowing authored CSS and intrinsic sizing to win.
 	if ( options.preserveAbsence && samples.some( sample => ! Number.isFinite( sample.value ) ) ) {
@@ -525,7 +605,7 @@ export function learnSegmentedFluidModel(
 			while ( end < ordered.length && Number.isFinite( ordered[ end ]!.value ) ) end++;
 			const run = ordered.slice( start, end );
 			const model = viewportModelForRun( run, options.holdNarrowForBoundedAffine, options.allowSignedAffine );
-			const fitted = model ? [ { model, minWidth: null, maxWidth: null } ] : learnSegmentedFluidModel( run, { ...options, preserveAbsence: false } )?.segments;
+			const fitted = model ? [ { model, minWidth: null, maxWidth: null } ] : fitSegments( run, { ...options, preserveAbsence: false } )?.segments;
 			if ( ! fitted ) return null;
 			segments.push( ...fitted.map( ( segment, index ) => ( {
 				...segment,
@@ -566,7 +646,7 @@ export function learnSegmentedFluidModel(
 			line.slope * switchWidth + line.intercept <= 0 ) continue;
 		// A narrow stretch with its own regimes is segmented like any other
 		// sweep before falling back to holding each observed value.
-		const nested = narrow === null ? learnSegmentedFluidModel( usable.slice( 0, split ), options )?.segments : undefined;
+		const nested = narrow === null ? fitSegments( usable.slice( 0, split ), options )?.segments : undefined;
 		const narrowSegments: FluidModelSegment[] = nested
 			? nested.map( ( segment, index ) => index === nested.length - 1 ? { ...segment, maxWidth: switchWidth - 1 } : segment )
 			: narrow === null
@@ -587,13 +667,14 @@ export function learnSegmentedFluidModel(
 		] };
 	}
 
+	const fit = ( run: readonly GeometrySample[] ) => viewportModelForRun( run, options.holdNarrowForBoundedAffine, options.allowSignedAffine );
 	const runs: Array< { model: ViewportFluidModel; start: number; end: number } > = [];
 	let start = 0;
 	while ( start < usable.length ) {
 		let matched: { model: ViewportFluidModel; end: number } | null = null;
 		for ( let end = usable.length; end > start + 1; end-- ) {
-			const model = viewportModelForRun( usable.slice( start, end ), options.holdNarrowForBoundedAffine, options.allowSignedAffine );
-			if ( model !== null ) {
+			const model = fit( usable.slice( start, end ) );
+			if ( model !== null && ! endsInFalseCap( model, usable, end, fit ) ) {
 				matched = { model, end };
 				break;
 			}
@@ -627,7 +708,14 @@ export function learnSegmentedFluidModel(
 			} );
 			break;
 		}
-		runs.push( { model: matched.model, start, end: matched.end } );
+		// Where this relationship also holds at the previous run's last sample,
+		// the two meet there, not at the next width that happened to be sampled.
+		const previous = runs.at( -1 );
+		const met = previous && previous.end - previous.start > 1 ? fit( usable.slice( start - 1, matched.end ) ) : null;
+		if ( met?.kind === matched.model.kind ) {
+			previous!.end--;
+			runs.push( { model: met, start: start - 1, end: matched.end } );
+		} else runs.push( { model: matched.model, start, end: matched.end } );
 		start = matched.end;
 	}
 

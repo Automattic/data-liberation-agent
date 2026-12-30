@@ -6,6 +6,7 @@ import { observePage } from './check.js';
 import { checkImageGeometry } from './rendered-contract-checks.js';
 import {
 	matchRenderedImages,
+	missingOnlyUnread,
 	normalizeImageKey,
 	scoreReport,
 	scoreViewport,
@@ -192,6 +193,13 @@ describe( 'scoreViewport', () => {
 		expect( scoreViewport( at( 1440 ), at( 1440, { title: 'Other' } ) ).pass ).toBe( false );
 	} );
 
+	it( 'reads text drawn with CSS like text in the page, unless older evidence never counted it', () => {
+		const text = ( textChars: number, drawnTextChars?: number ) => at( 1440, { textChars, drawnTextChars } );
+		expect( scoreViewport( text( 9, 0 ), text( 8, 1 ) ).pass ).toBe( true );
+		expect( scoreViewport( text( 9, 0 ), text( 8, 0 ) ).pass ).toBe( false );
+		expect( scoreViewport( text( 8 ), text( 8, 1 ) ).pass ).toBe( true );
+	} );
+
 	it.each( [
 		{ name: 'empty source title, derived copy title', source: '', copy: 'About - Site', pass: true, note: true },
 		{ name: 'whitespace-only source title', source: '  \n ', copy: 'About - Site', pass: true, note: true },
@@ -247,6 +255,20 @@ describe( 'scoreViewport', () => {
 		const score = scoreViewport( at( 1600, { images: source } ), at( 1600, { images: copy } ) );
 		expect( score.pass ).toBe( true );
 		expect( score.notes ).toContain( 'images 1 extra in copy (not a failure)' );
+	} );
+
+	it( 'calls images missing unless unread files could account for them', () => {
+		const read = ( image: RenderedImage ) => ( { ...image, assetHash: image.key, contentHash: null } );
+		const unread = ( image: RenderedImage ) => ( { ...image, assetHash: null, contentHash: null, unread: true as const } );
+		const source = [ 'a.jpg', 'b.jpg', 'c.jpg' ].map( ( key, index ) => img( key, 0, index * 300, 300, 200 ) );
+		const renamed = source.map( image => ( { ...image, key: `media-${ image.key }` } ) );
+		const count = ( left: RenderedImage[], right: RenderedImage[] ) => missingOnlyUnread( at( 390, { images: left } ), at( 390, { images: right } ) );
+		expect( count( source.map( read ), renamed.map( unread ) ) ).toBe( 3 );
+		expect( count( source.map( unread ), renamed.map( read ) ) ).toBe( 3 );
+		// Read files that differ are missing, and so are images nothing stands in for.
+		expect( count( source.map( read ), renamed.map( read ) ) ).toBe( 0 );
+		expect( count( source.map( read ), renamed.slice( 0, 1 ).map( unread ) ) ).toBe( 0 );
+		expect( count( source.map( unread ), [] ) ).toBe( 0 );
 	} );
 
 	it( 'tolerates one missing image for lazy-load or carousel drift', () => {
@@ -339,6 +361,16 @@ describe( 'scoreViewport', () => {
 		expect( matchRenderedImages( source, [ original, { ...other, paintedHash: '00ff00ff00ff00fc' } ] ) ).toEqual( [] );
 		// Older evidence has no painted hash.
 		expect( matchRenderedImages( source, [ { ...original, paintedHash: undefined } ] ) ).toEqual( [] );
+	} );
+
+	it( 'matches a picture the export saved under another upload\'s name', () => {
+		// Two uploads with equal bytes are one file in the copy. The source drew a narrow crop of each.
+		const source = [ img( 'first-mv2', 0, 0, 320, 480 ), img( 'second-mv2', 0, 500, 320, 960 ), img( 'second-mv2', 0, 1500, 320, 750 ) ];
+		const copy: ReturnType< typeof img >[] = source.map( image => ( { ...image, key: 'first-mv2', mergedNames: [ 'first-mv2', 'second-mv2' ] } ) );
+		expect( matchRenderedImages( source, copy ).map( pair => copy.indexOf( pair.candidate ) ) ).toEqual( [ 0, 1, 2 ] );
+		// Still one copy image each, and a file with no such record is another picture.
+		expect( matchRenderedImages( source, copy.slice( 0, 2 ) ) ).toHaveLength( 2 );
+		expect( matchRenderedImages( source, copy.map( ( { mergedNames: _merged, ...image } ) => image ) ) ).toHaveLength( 1 );
 	} );
 
 	it( 'uses exact resource bytes to distinguish same-named images with colliding perceptual hashes', () => {

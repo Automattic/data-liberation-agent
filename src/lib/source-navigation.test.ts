@@ -384,6 +384,61 @@ describe.skipIf(!!process.env.SKIP_BROWSER_TESTS || !existsSync(chromium.executa
 		expect((await navigateSlowSourceDocument(page, `${origin}/refused`, {timeoutMs: 1_000})).boundary).toBeDefined();
 		expect(requests).toBe(served);
 	}, 30_000);
+	it('asks once more for frozen source evidence when the connection died under the request', async ({ serve, newPage }) => {
+		const { origin } = await serve((_request, response) => { response.setHeader('content-type', 'text/html'); response.end('<h1 id="text">Second connection</h1>'); });
+		const page = await newPage();
+		// The kernel's own timeout takes minutes to provoke, so the first fetches report it.
+		let failures = 1;
+		let fetches = 0;
+		const route = page.route.bind(page);
+		page.route = (url, handler, options) => route(url, (intercepted, request) => {
+			const fetch = intercepted.fetch.bind(intercepted);
+			intercepted.fetch = async (...args) => {
+				fetches++;
+				if (failures-- > 0) throw new Error(`route.fetch: read ETIMEDOUT\nCall log:\n  - → GET ${request.url()}`);
+				return fetch(...args);
+			};
+			return handler(intercepted, request);
+		}, options);
+		const recovered = await navigateSlowSourceDocument(page, `${origin}/article`, {timeoutMs: 5_000});
+		expect(recovered.response?.status()).toBe(200);
+		expect(recovered.slow).toBeUndefined();
+		expect(await page.locator('#text').textContent()).toBe('Second connection');
+		expect(fetches).toBe(2);
+		// Bounded: a connection that dies twice is reported.
+		failures = 2;
+		await expect(navigateSlowSourceDocument(page, `${origin}/article`, {timeoutMs: 5_000})).rejects.toThrow('read ETIMEDOUT');
+		expect(fetches).toBe(4);
+	}, 30_000);
+	it('keeps the homepage navigation alive through a source cooldown longer than its timeout', async ({ serve, newContext }) => {
+		let refused = 0;
+		let probes = 0;
+		const { server } = await serve((request, response) => {
+			if (request.method === 'HEAD') probes++;
+			else if (!probes) {
+				refused++;
+				response.writeHead(429, {'retry-after': '0'}).end('Slow down');
+				return;
+			}
+			response.writeHead(200, {'content-type': 'text/html'}).end('<h1>Recovered homepage</h1>');
+		});
+		const origin = `http://127.0.0.1:${(server.address() as {port: number}).port}`;
+		const governors = new SourceRequestGovernors({captureDeadline: Date.now() + 120_000, throttlePausesMs: [1_200]});
+		const governor = governors.forOrigin(origin);
+		// Model successful inventory requests followed by a throttle across routes.
+		for (let i = 0; i < 100; i++) governor.observeBrowserOutcome(200);
+		governor.observeBrowserOutcome(429, '0', undefined, `${origin}/a`);
+		for (const path of ['/a', '/b']) governor.observeBrowserOutcome(429, '0', undefined, origin + path, governor.refusalAdmission());
+		const context = await newContext();
+		await governSourceContext(context, governors, origin);
+		const page = await context.newPage();
+		const result = await navigateSourceDocument(page, `${origin}/`, {timeoutMs: 900});
+		expect(result.response?.status()).toBe(200);
+		expect(await page.locator('h1').textContent()).toBe('Recovered homepage');
+		expect({ refused, probes }).toEqual({ refused: 1, probes: 1 });
+		expect(governor.stats().throttleWaitMs).toBeGreaterThanOrEqual(1_200);
+	}, 15_000);
+
 	it('bounds origin admission by the navigation budget while a throttled slot is held', async ({ serve, newContext }) => {
 		const { server } = await serve((_request, response) => { response.setHeader('content-type', 'text/html'); response.end('<h1>Admitted</h1>'); });
 

@@ -44,7 +44,7 @@ export function mergeInteractionReports(
 	const identity = ( state: CapturedDialogInteraction ) =>
 		`${ state.kind ?? 'dialog' }:${ state.trigger.id ?? state.trigger.selector }${state.gallery ? ':' + state.gallery.inline.viewport.width : ''}${ control( state.trigger.label ) }`;
 	const componentKey = ( component: CapturedComponent ) =>
-		`${ component.selector }${ control( component.states.find( state => state.evidence )?.evidence?.trigger.label ) }`;
+		`${ component.selector }${ component.clipped ? `:clipped:${ component.viewport?.width ?? '' }` : '' }${ control( component.states.find( state => state.evidence )?.evidence?.trigger.label ) }`;
 	const ofKind =
 		( kind: NonNullable< CapturedDialogInteraction[ 'kind' ] > | 'dialog' ) =>
 		( state: CapturedDialogInteraction ) =>
@@ -105,8 +105,8 @@ export function mergeInteractionReports(
 			// As with states, a later pass refreshes captured evidence but never
 			// drops it: a state only the earlier pass reached keeps its transition.
 			const earlier = merged.get( key );
-			// An accordion or card one layout could not operate keeps what another captured.
-			if ( earlier?.accordion && ! next.accordion || earlier?.transformToggle && ! next.transformToggle ) return merged;
+			// An accordion, card or field one layout could not operate keeps what another captured.
+			if ( earlier?.accordion && ! next.accordion || earlier?.transformToggle && ! next.transformToggle || earlier?.fieldReveal && ! next.fieldReveal ) return merged;
 			const kept = earlier?.states.filter( state => state.evidence && ! next.states.some( known => known.id === state.id ) ) ?? [];
 			if ( earlier && kept.length ) next = { ...next,
 				states: [ ...next.states, ...kept ],

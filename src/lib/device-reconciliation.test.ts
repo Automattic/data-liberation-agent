@@ -317,6 +317,20 @@ describe( 'device component reconciliation', () => {
 		expect( headers[ 0 ] ).toEqual( headers[ 1 ] );
 	} );
 
+	it( 'ships a form once when a component release between captures renames its wrapper classes', () => {
+		const field = ( release: string, name: string ) => `<div class="field ${ release }Field"><div class="${ release }Box"><input id="${ name }" name="${ name }"></div></div>`;
+		const form = ( release: string, rows: string[][] ) => document( `<section id="contact"><form id="order"><div>${
+			rows.map( names => `<div class="row">${ names.map( name => field( release, name ) ).join( '' ) }</div>` ).join( '' ) }</div><button>Send</button></form></section>` );
+		const rows = [ [ 'first', 'last' ], [ 'email' ] ];
+		const result = reconcileDeviceDocuments( { desktop: form( 'a1', rows ), tablet: form( 'b2', rows ), phone: form( 'b2', [ [ 'first' ], [ 'last' ], [ 'email' ] ] ) },
+			{ ...selection, documents: [ 'desktop', 'tablet', 'phone' ] }, () => '.row{display:grid}' );
+		const $ = cheerio.load( result.body );
+		expect( $( 'form' ) ).toHaveLength( 1 );
+		expect( $( 'form input' ).toArray().map( node => node.attribs.id ) ).toEqual( [ 'first', 'last', 'email' ] );
+		// Each device still selects the classes its own stylesheet styles.
+		expect( JSON.parse( $( '#last' ).parent().attr( 'data-blocks-engine-capture-device-class' )! ) ).toEqual( { desktop: 'a1Box', tablet: 'b2Box', phone: 'b2Box' } );
+	} );
+
 	it( 'collapses a component one device wraps in a device-only identified layer', () => {
 		const card = '<section id="card"><p id="card-text">Card</p></section>';
 		const result = reconcileDeviceDocuments( { desktop: document( `<div id="transition">${ card }</div>` ), tablet: document( card ) }, selection );
@@ -352,6 +366,22 @@ describe( 'device component reconciliation', () => {
 			$( '*' ).removeAttr( 'data-blocks-engine-capture-device-hide' ).removeAttr( 'data-blocks-engine-capture-device-only' );
 			expect( $( '#work' ).html() ).toBe( source );
 		}
+	} );
+
+	it.each( [
+		[ 'is not shipped', 'Colour', '<select aria-labelledby="caption"><option>Red</option></select><span class="arrow"></span>', undefined ],
+		[ 'is missing', 'Colour', '<span class="arrow"></span>', 'tablet' ],
+		[ 'belongs to another field', 'Finish', '<select aria-labelledby="caption"><option>Matt</option></select><span class="arrow"></span>', 'tablet' ],
+	] )( 'keeps a scripted dropdown on a device whose own select for the field is not shipped: select %s', ( _name, caption, control, hidden ) => {
+		const page = ( label: string, content: string ) => document( `<form id="order"><div><div id="caption">${ label }</div><div class="field"><div>${ content }</div></div></div></form>` );
+		const result = reconcileDeviceDocuments( {
+			desktop: page( 'Colour', '<div class="popover"><button type="button" id="drop" role="combobox" aria-labelledby="caption">Choose</button></div>' ),
+			tablet: page( caption, control ),
+		}, selection, () => '' );
+		const $ = cheerio.load( result.body );
+		expect( result.evidence.devices.tablet.outcome ).toBe( 'collapsed-identity-subset' );
+		expect( $( 'select' ) ).toHaveLength( 0 );
+		expect( $( '#drop' ).attr( 'data-blocks-engine-capture-device-hide' ) ).toBe( hidden );
 	} );
 
 	it( 'keeps each device\'s anchor landing as its own copy of the fragment target', () => {

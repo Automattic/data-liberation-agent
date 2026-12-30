@@ -211,6 +211,35 @@ describe( 'translationSegments', () => {
 		expect( at( 1100 ) ).toBe( 'translate(402px, 700px)' );
 	} );
 
+	it.each( [
+		[ 'three samples below the bend', [ 1200, 1280, 1366, 1440, 1536, 1840, 1920 ], [], 1300 ],
+		[ 'two samples below the bend', [ 1280, 1366, 1440, 1536, 1840, 1920 ], [], 1300 ],
+		[ 'a sibling cut after the bend', [ 1200, 1280, 1366, 1440, 1536, 1840, 1920 ], [ 1536 ], 1440 ],
+	] )( 'keeps moving past a bend only one sample shows before the next widths: %s', ( _name, widths, cuts, from ) => {
+		// Beside a centred column: a share of the screen, then half of it plus an offset.
+		const offset = ( width: number ) => width < 1366 ? width * 1135 / 1366 : width / 2 + 452;
+		const x = widths.map( viewport => ( { viewport, value: offset( viewport ) } ) );
+		const segments = translationSegments( x, flat( x ), cuts );
+		const at = ( width: number ) => {
+			const css = segments.find( ( { minWidth, maxWidth } ) => ( minWidth ?? 0 ) <= width && width <= ( maxWidth ?? Infinity ) )!.model.css;
+			const expression = css.slice( 'translate('.length, css.lastIndexOf( ', ' ) ).replace( /([\d.]+)vw/g, `($1 * ${ width } / 100)` ).replace( /px|calc/g, '' );
+			return Number( new Function( 'min', `return ${ expression }` )( Math.min ) );
+		};
+		for ( const width of [ 1300, 1366, 1400, 1440, 1500, 1535, 1536, 1700 ].filter( width => width >= from ) ) expect( Math.abs( at( width ) - offset( width ) ), `x at ${ width }` ).toBeLessThan( 1 );
+	} );
+
+	it( 'does not stop whole-pixel steps at the widest sample', () => {
+		const x = [ 1366, 1440, 1536, 1840, 1920 ].map( viewport => ( { viewport, value: viewport / 2 - 653 } ) );
+		expect( translationSegments( x, flat( x ), [] )[ 0 ]!.model.css ).toBe( 'translate(max(30px, round(down, calc(50vw - 652.5px), 1px)), 20px)' );
+	} );
+
+	it( 'keeps a cap that nothing wider exceeds, or that ends in another layout', () => {
+		const capped = series( { 1200: 600, 1280: 640, 1366: 683, 1440: 700, 1536: 700, 1920: 700 } );
+		expect( translationSegments( capped, flat( capped ), [] ).map( segment => segment.model.css ) ).toEqual( [ 'translate(min(700px, 50vw), 20px)' ] );
+		const jump = series( { 1200: 600, 1280: 640, 1366: 683, 1440: 700, 1536: 1100, 1840: 1100, 1920: 1100 } );
+		expect( translationSegments( jump, flat( jump ), [] )[ 0 ] ).toMatchObject( { maxWidth: 1535, model: { css: 'translate(min(700px, 50vw), 20px)' } } );
+	} );
+
 	it( 'never draws a line between two samples a breakpoint may separate', () => {
 		const x = series( { 390: 200, 768: 10, 1024: 400 } );
 		expect( translationSegments( x, flat( x ), [] ).map( segment => segment.model.css ) ).toEqual( [ 'translate(200px, 20px)', 'translate(10px, 20px)', 'translate(400px, 20px)' ] );

@@ -103,3 +103,19 @@ it.for( [
 		expect( documentsDiffer( await render({ newContext },  { userAgent: 'Desktop' } ), await render({ newContext },  phone ) ) ).toBe( differ );
 	}
 } );
+
+it( 'finds the switch past many narrower breakpoints and a popup that opens in between', { timeout: 60_000 }, async ( { serve, browser } ) => {
+	const boundaries = [ 399, 420, 479, 529, 600, 767, 1023, 1299 ].map( width => `@media(max-width:${ width }px){.w${ width }{margin:0}}` ).join( '' );
+	const { server } = await serve( ( _req, res ) => {
+		res.setHeader( 'content-type', 'text/html' );
+		res.end( `<!doctype html><meta name="viewport" content="width=device-width"><style>.popup{position:fixed;inset:0;visibility:hidden}${ boundaries }</style>
+<main><h1>Shop</h1></main><div class="popup"><p>Ten percent off</p></div><script>
+if (innerWidth < 768) document.querySelector('main').append(document.createElement('aside'), document.createElement('nav'));
+if (innerWidth > 480 && innerWidth < 700) document.querySelector('.popup').classList.add('popup-open');
+</script>` );
+	} );
+	const url = `http://127.0.0.1:${ ( server.address() as { port: number } ).port }/`;
+	const decision = await checkRouteDeviceMode( { browser, url, desktop: { userAgent: 'Desktop', viewport: { width: 1440, height: 900 } }, phone: devices[ 'iPhone 13' ]!, publicUrlsOnly: false } );
+	expect( decision ).toMatchObject( { mode: 'dual', switchWidth: 767 } );
+	expect( decision ).not.toHaveProperty( 'middleLayout' );
+} );
