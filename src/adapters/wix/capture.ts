@@ -45,20 +45,21 @@ export const WIX_MEMBER_LOGIN = {
 	controls: '.wixui-login-social-bar [data-testid="handle-button"]',
 };
 
+/** The path a free `<user>.wixsite.com/<site>` serves its whole site under; undefined on a connected domain. */
+export function wixFreeSitePath( url: string ): string | undefined {
+	if ( ! URL.canParse( url ) ) return undefined;
+	const { hostname, pathname } = new URL( url );
+	const site = pathname.split( '/' ).filter( Boolean )[ 0 ];
+	return site && /(?:^|\.)wixsite\.com$/i.test( hostname ) ? `/${ site }` : undefined;
+}
+
 /**
  * Where the Wix members area lives for a captured route. A connected domain
  * serves it at `/account/`; a free `<user>.wixsite.com/<site>/` serves the
  * whole site under its first path segment, members area included.
  */
 export function wixMemberPaths( url: string ): string[] {
-	try {
-		const parsed = new URL( url );
-		const site = parsed.pathname.split( '/' ).filter( Boolean )[ 0 ];
-		if ( /(?:^|\.)wixsite\.com$/i.test( parsed.hostname ) && site ) return [ `/${ site }/account/` ];
-	} catch {
-		/* fall through to the connected-domain layout */
-	}
-	return [ '/account/' ];
+	return [ `${ wixFreeSitePath( url ) ?? '' }/account/` ];
 }
 
 /** Wix media ids look like `8e80e7_a1b2…`, stable across crops of one asset. */
