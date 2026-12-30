@@ -990,7 +990,9 @@ export const capture: LiberationHooks = {
 		await ensurePageHelpers(page);
 		// Everything below reads or marks elements hydration may replace.
 		if ( await waitForWixHydration( page ) === 'pending' ) {
-			process.stderr.write( `[wix] ${ ctx.url } (${ ctx.viewport }): not hydrated within the wait; captured as server-rendered\n` );
+			process.stderr.write( `[wix] ${ ctx.url } (${ ctx.viewport }): not hydrated within the wait\n` );
+			// Text and links the runtime adds are missing until then.
+			ctx.unfinished?.( 'Wix page' );
 		}
 		// Keep the runtime-owned overflow control and resting link visibility.
 		// Generic interaction capture observes its panel after baseline artifacts
