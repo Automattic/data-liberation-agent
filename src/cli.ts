@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 import { HELP, version, parseCliOptions } from './options.js';
 import { loadExternalPlatforms } from './platform/load-external.js';
 import type { DiagnosticCode, EntrypointNotCapturedCause } from './lib/diagnostics/codes.js';
+import type { MissingRoute } from './lib/capture-usability.js';
 
 const args = process.argv.slice(2);
 const SUBCOMMANDS = ['inspect', 'compare', 'publish', 'media', 'reference', 'mcp'];
@@ -18,23 +19,58 @@ function isParseableUrl(candidate: string): boolean {
 // failure, coded or not, is reported in the JSON error shape on stderr.
 const jsonOutput = !SUBCOMMANDS.includes(args[0] ?? '') && args.includes('--json');
 
+const isMcp = args[0] === 'mcp';
+let reportingFailure = false;
+
+if (!isMcp) {
+  for (const event of ['uncaughtException', 'unhandledRejection'] as const) {
+    // Act as Node's fatal fallback, not as a second handler when a library
+    // already handles this event (for example, tolerating a socket error).
+    process.prependListener(event, (error: unknown) => {
+      if (process.listenerCount(event) === 1) reportFailure(error);
+    });
+  }
+}
+
 try {
-await main();
+  await main();
 } catch (error) {
-  const failure = error as { message?: string; code?: string; evidence?: unknown };
+  reportFailure(error);
+}
+
+function reportFailure(error: unknown): void {
+  if (reportingFailure) return;
+  reportingFailure = true;
+  const failure = error as { message?: string; code?: string; evidence?: unknown; stack?: string } | null | undefined;
   // A DOMException's numeric legacy `code` is not a stable error code.
-  const code = typeof failure.code === 'string' && failure.code ? failure.code : undefined;
-  process.stderr.write(jsonOutput || code || failure.evidence
-    ? `${JSON.stringify({ error: failure.message ?? String(error), ...(code ? { code } : {}), ...(failure.evidence ? { evidence: failure.evidence } : {}) })}\n`
-    : `${failure.message ?? String(error)}\n`,
+  const code = typeof failure?.code === 'string' && failure.code ? failure.code : undefined;
+  const message = failure?.message ?? String(error);
+  const evidence = failure?.evidence;
+  const stack = !isMcp && !code && failure?.stack ? `${failure.stack}\n` : '';
+  const line = jsonOutput || code || evidence
+    ? JSON.stringify({ error: message, ...(code ? { code } : {}), ...(evidence ? { evidence } : {}) })
+    : message;
+  process.stderr.write(`${stack}${line}\n`,
     // Open handles (sockets, timers, browsers) would otherwise keep a failed run
     // alive; exit only once the failure line has flushed, even to a pipe.
     () => process.exit(1));
   process.exitCode = 1;
 }
 
+// Limit only the CLI payload. The capture receipt retains the full inventory.
+function summarizeMissingRoutes(routes: MissingRoute[]) {
+  let bytes = 2; // Array brackets, plus one comma for each subsequent route.
+  let count = 0;
+  for (const route of routes) {
+    bytes += Buffer.byteLength(JSON.stringify(route)) + (count > 0 ? 1 : 0);
+    if (bytes > 256 * 1024) break;
+    count++;
+  }
+  return { missingRoutes: routes.slice(0, count), missingRoutesTotal: routes.length };
+}
+
 async function main(): Promise<void> {
-if (args[0] !== 'mcp') {
+if (!isMcp) {
   const { failed } = await loadExternalPlatforms();
   for (const { entry, error } of failed) console.error(`External platform ${entry}: ${error}`);
 }
@@ -168,10 +204,11 @@ if (args.includes('--help')) {
   });
 
   if (json) {
+    const missing = summarizeMissingRoutes(result.missingRoutes);
     if (!result.entrypointCaptured) {
       throw Object.assign(new Error(`Source entrypoint ${url} was not captured.`), {
         code: 'entrypoint_not_captured' satisfies DiagnosticCode,
-        evidence: { sourceUrl: url, cause: 'unknown' satisfies EntrypointNotCapturedCause, outputDir: resolve(result.outputDir), missingRoutes: result.missingRoutes },
+        evidence: { sourceUrl: url, cause: 'unknown' satisfies EntrypointNotCapturedCause, outputDir: resolve(result.outputDir), ...missing },
       });
     }
     process.stdout.write(`${JSON.stringify({
@@ -180,7 +217,7 @@ if (args.includes('--help')) {
       receipt: resolve(result.receipt),
       complete: result.complete,
       entrypointCaptured: result.entrypointCaptured,
-      missingRoutes: result.missingRoutes,
+      ...missing,
       routesDiscovered: result.routesDiscovered,
       routesCaptured: result.routesCaptured,
       routesSkipped: result.routesSkipped,
