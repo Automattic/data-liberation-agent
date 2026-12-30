@@ -46,11 +46,17 @@ If neither supplies a valid currency code, rows omit the field and enumeration
 reports `product_currency_unavailable`; no default currency is invented.
 
 Product image URLs join the existing capture asset verification and source
-request governors. Already verified page images are reused. Catalog-only images
-participate in portable media selection, byte limits, hashing and deduplication.
-Emitted image sources are relative to the website root, like every other
-content-index path, such as `media/beans.svg`. An unavailable or excluded image is omitted with a
-`product_image_omitted` export diagnostic; no remote URL is shipped in its place.
+request governors. Already verified page images are reused. The acquisition queue
+fetches product primaries before galleries and stops starting catalog downloads
+once stored catalog bytes reach the portable media budget. This does not stop
+acquisition for images referenced by captured pages.
+
+Catalog-only images participate in portable media selection, byte limits, hashing
+and deduplication. Emitted image sources are relative to the website root, like
+every other content-index path, such as `media/beans.svg`. An unavailable or
+excluded image is omitted with a `product_image_omitted` export diagnostic; no
+remote URL is shipped in its place. For images skipped by the acquisition queue,
+the diagnostic names the portable media budget.
 
 Fixture evidence for #2103:
 

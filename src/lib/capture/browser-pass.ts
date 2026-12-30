@@ -36,6 +36,7 @@ export interface BrowserPass {
 	deferral?: TemplateClusterDeferral;
 	/** Structured-content product images, verified with page images. */
 	catalogImages: string[];
+	catalogImagesOmitted: ReadonlySet< string >;
 	derivationContract: DerivationContract;
 }
 
@@ -120,7 +121,7 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 		...page,
 		referenceSample: config.referenceSample,
 	} );
-	const assetQueue = new AssetAcquisitionQueue( outputDir, timeBudget?.abandonAt, adapter.resolveImageOriginal?.bind( adapter ), undefined, timeBudget?.admitUntil );
+	const assetQueue = new AssetAcquisitionQueue( outputDir, timeBudget?.abandonAt, adapter.resolveImageOriginal?.bind( adapter ), undefined, timeBudget?.admitUntil, config.portableMediaTotalBytes );
 	const catalogImages = catalogImageSources( plan.contentEntries.map( entry => entry.product ) ).sources;
 	assetQueue.enqueueCatalog( sourceUrl, catalogImages );
 	const contract = derivationContract( adapter );
@@ -191,10 +192,10 @@ export async function runBrowserPass( config: BrowserPassConfig, source: EntrySo
 			waitForPendingRoute: () => deferral.waitForCheck(),
 		} : {} ),
 	} );
-	await assetQueue.drain();
+	const catalogImagesOmitted = await assetQueue.drain();
 	if ( ! config.deferReference ) await reference.reobserveUnready( timeBudget?.abandonAt );
 	process.stderr.write(
 		`[timing] browser-capture ${ screenshotResult.durationMs }ms (${ screenshotResult.captured } captured, ${ screenshotResult.failed } failed)\n`
 	);
-	return { screenshotResult, reference, deferral, catalogImages, derivationContract: contract };
+	return { screenshotResult, reference, deferral, catalogImages, catalogImagesOmitted, derivationContract: contract };
 }

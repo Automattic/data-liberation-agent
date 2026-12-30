@@ -107,6 +107,16 @@ export function resolveExportTotalBudget( limits: { maxTotalBytes?: number; maxF
 	};
 }
 
+const MAX_PORTABLE_MEDIA_TOTAL_BYTES = 160 * 1024 * 1024;
+
+/** The initial media allowance, before export makes room for other website files. */
+export function resolvePortableMediaTotalBytes( limits: Parameters< typeof resolveExportTotalBudget >[0] & { portableMediaTotalBytes?: number } = {}, budget = resolveExportTotalBudget( limits ) ): number {
+	// An explicit total budget lets media spend the whole allowance after reserves.
+	return Math.max( 0, Math.floor( limits.portableMediaTotalBytes ?? (
+		limits.maxTotalBytes !== undefined ? budget.maxTotalBytes - budget.reservedBytes : MAX_PORTABLE_MEDIA_TOTAL_BYTES
+	) ) );
+}
+
 export function assetExceedsTotalBudget( url: string, bytes: number, budget: ExportTotalBudget ): RouteDiagnostic {
 	return {
 		code: ASSET_EXCEEDS_TOTAL_BUDGET, url, unit: 'asset', severity: 'warning',

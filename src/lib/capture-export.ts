@@ -48,7 +48,7 @@ import { pathWithin, portableAssetUrl } from './portable-assets.js';
 import { materializePortableResources } from './portable-resources.js';
 import { projectWidthGatedFontFaces } from './width-gated-font-faces.js';
 import { assetExceedsFileLimit, DEFAULT_MAX_FILE_BYTES, validateMaxFileBytes } from './export-file-limit.js';
-import { assetExceedsTotalBudget, emptyExportBudgetExclusions, planExportBudget, redundantRenditionDropped, resolveExportTotalBudget, type DroppableAsset, type ExportBudgetExclusions, type ExportTotalBudget } from './export-total-budget.js';
+import { assetExceedsTotalBudget, emptyExportBudgetExclusions, planExportBudget, redundantRenditionDropped, resolveExportTotalBudget, resolvePortableMediaTotalBytes, type DroppableAsset, type ExportBudgetExclusions, type ExportTotalBudget } from './export-total-budget.js';
 import { collectAssetEvidenceReferences, writeCaptureEvidence, writeSemanticEvidence, type SemanticEvidencePage } from './capture-export-evidence.js';
 import { loadHttpExportInput, type HttpExportInput } from './http-export-input.js';
 import { loadEmbeddedDocuments, projectEmbeddedRegions } from './embedded-documents.js';
@@ -90,6 +90,8 @@ interface ExportBuild {
 export interface ExportCaptureOptions {
 	/** Adapter structured content (#1701): entry slugs, term archives, content index and redirects. */
 	structuredContent?: { source: import('../platform/types.js').StructuredContentSource; entries: import('../platform/types.js').StructuredContentEntry[]; categories?: import('../platform/types.js').CatalogCategory[]; brands?: import('../platform/types.js').CatalogBrand[] };
+	/** Catalog-only references skipped during byte acquisition. */
+	catalogImagesOmitted?: ReadonlySet< string >;
 	routeScope?: SiteRouteScope;
 	/** Adapter-declared non-content attributes for route alias proofs only. */
 	nonContentAttributes?: readonly string[];
@@ -177,8 +179,6 @@ function* semanticEvidencePages( outputDir: string, entries: ReadonlyArray< { ur
 		};
 	}
 }
-
-const MAX_PORTABLE_MEDIA_TOTAL_BYTES = 160 * 1024 * 1024;
 
 const DESKTOP_CAPTURE_WIDTH = 1440;
 
@@ -393,14 +393,7 @@ function buildExportCapture(
 	budget: ExportTotalBudget,
 	exclusions: ExportBudgetExclusions,
 ): ExportBuild {
-	// An explicit run budget (`--max-total-bytes`) is the single budget: media
-	// may spend all of it, and the export total budget still bounds the site.
-	const portableMediaTotalBytesLimit = Math.max(
-		0,
-		Math.min( Math.floor( options.limits?.portableMediaTotalBytes ?? (
-			options.limits?.maxTotalBytes !== undefined ? budget.maxTotalBytes - budget.reservedBytes : MAX_PORTABLE_MEDIA_TOTAL_BYTES
-		) ), exclusions.mediaBytes ?? Infinity )
-	);
+	const portableMediaTotalBytesLimit = Math.max( 0, Math.min( resolvePortableMediaTotalBytes( options.limits, budget ), exclusions.mediaBytes ?? Infinity ) );
 	validateMaxFileBytes( options.limits?.maxFileBytes );
 	const maxFileBytes = options.limits?.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES;
 	const websiteDir = join( stageDir, 'website' );
@@ -532,7 +525,7 @@ function buildExportCapture(
 	// before rendering and building the portable/identity geometry indexes.
 	for ( const entry of capturedEntries ) entry.evidenceDocuments.length = 0;
 	const catalogImages = catalogImageSources( options.structuredContent?.entries.map( entry => entry.product ) ?? [] );
-	const { mediaFamilies, failedMedia, mixedSrcsetReferences, interactionMediaReferences, retainedMediaFamilies, referencedImageAssets, imageByUrl, diagnostics: mediaCandidateDiagnostics } = collectMediaCandidates( { retainedEntries, outputDir, sourceUrl: options.sourceUrl, mediaStubs, resourceManifest, exclusions, maxFileBytes, catalogImages: catalogImages.sources } );
+	const { mediaFamilies, failedMedia, mixedSrcsetReferences, interactionMediaReferences, retainedMediaFamilies, referencedImageAssets, imageByUrl, diagnostics: mediaCandidateDiagnostics } = collectMediaCandidates( { retainedEntries, outputDir, sourceUrl: options.sourceUrl, mediaStubs, resourceManifest, exclusions, maxFileBytes, catalogImages: catalogImages.sources.filter( url => ! options.catalogImagesOmitted?.has( url ) ) } );
 	routeCaptureDiagnostics.push( ...mediaCandidateDiagnostics );
 	const portableMediaBudget = portableMediaTotalBytesLimit;
 	const portableMediaPlan = planPortableMediaFamilies(
@@ -620,7 +613,7 @@ function buildExportCapture(
 	routeCaptureDiagnostics.push( ...rendered.diagnostics );
 	// Variant face sets stay selectable by width once a consumer drops the import gate.
 	projectWidthGatedFontFaces( websiteDir, routes.map( route => join( websiteDir, route.path.replace( /^website\//, '' ) ) ) );
-	const { inventory, diagnostics: projectionDiagnostics } = projectPortableWebsite( { websiteDir, stageDir, sourceUrl: options.sourceUrl, responsiveIdentities: rendered.responsiveIdentities, responsiveBodyClassProjections, collapsedBodyClassProjections, sourceHashesByPortablePath: resourceStage.sourceHashesByPortablePath, retainedEntries, routePathOf, interactionPages, scrollStatesPages, structuredContent: options.structuredContent, routes, portableRedirects, productMediaPaths: portablePathsBySource, retainedSourceUrls } );
+	const { inventory, diagnostics: projectionDiagnostics } = projectPortableWebsite( { websiteDir, stageDir, sourceUrl: options.sourceUrl, responsiveIdentities: rendered.responsiveIdentities, responsiveBodyClassProjections, collapsedBodyClassProjections, sourceHashesByPortablePath: resourceStage.sourceHashesByPortablePath, retainedEntries, routePathOf, interactionPages, scrollStatesPages, structuredContent: options.structuredContent, routes, portableRedirects, productMediaPaths: portablePathsBySource, catalogImagesOmitted: options.catalogImagesOmitted, retainedSourceUrls } );
 	routeCaptureDiagnostics.push( ...projectionDiagnostics );
 	const framedAssets = documentAssets && embeddedDocumentLookup
 		? writeEmbeddedDocumentAssets( inventory, retainedEntries.map( entry => routePathOf( entry.url ) ), embeddedDocumentLookup, documentAssets.bytesByPath )
