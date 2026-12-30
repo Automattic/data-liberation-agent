@@ -45,8 +45,8 @@ export type FluidModel =
 	| { kind: 'floored'; css: string; ratio: number; floor: number }
 	/** Scales with the viewport but never above a ceiling. */
 	| { kind: 'capped'; css: string; ratio: number; cap: number }
-	/** Scales with the viewport plus a fixed offset: calc(a*vw + b px). */
-	| { kind: 'affine'; css: string; slope: number; intercept: number }
+	/** Scales with the viewport plus a fixed offset: calc(a*vw + b px), in whole-pixel steps possibly up to a ceiling. */
+	| { kind: 'affine'; css: string; slope: number; intercept: number; cap?: number }
 	/** No single relationship fits; the source changes behavior at a width. */
 	| { kind: 'breakpoint'; samples: GeometrySample[] };
 
@@ -202,7 +202,12 @@ function quantizedAffine( samples: readonly GeometrySample[] ): FluidModel | nul
 			return bounded ? Math.min( max, Math.max( min, value ) ) : value;
 		};
 		if ( ! samples.every( sample => predict( sample.viewport ) === sample.value ) ) continue;
-		return { kind: 'affine', slope, intercept, css: bounded ? `clamp(${ min }px, ${ stepped }, ${ max }px)` : stepped };
+		// The widest sample is a ceiling only where the line would pass it.
+		const capped = bounded && samples.some( sample => Math.floor( slope * sample.viewport + intercept ) > max );
+		return {
+			kind: 'affine', slope, intercept, ...( capped ? { cap: max } : {} ),
+			css: capped ? `clamp(${ min }px, ${ stepped }, ${ max }px)` : bounded ? `max(${ min }px, ${ stepped })` : stepped,
+		};
 	}
 	return null;
 }
@@ -531,6 +536,23 @@ export function learnOffsetModel( run: readonly GeometrySample[] ): ViewportFlui
 }
 
 /**
+ * Whether a run's cap is only the first sample of the next relationship.
+ *
+ * A run that ends just past a change of slope has one sample below its line,
+ * which reads as a ceiling. It is none when the wider samples go on growing
+ * from it. A cap that two samples show, that nothing wider exceeds, or that
+ * ends in a jump to another layout is kept.
+ *
+ * @param end Index in `series` just past the run.
+ */
+export function endsInFalseCap( model: FluidModel, series: readonly GeometrySample[], end: number, fit: ( run: readonly GeometrySample[] ) => FluidModel | null ): boolean {
+	const cap = 'cap' in model ? model.cap : undefined;
+	const wider = series.slice( end - 1, end - 1 + MIN_SAMPLES );
+	return cap !== undefined && wider.length === MIN_SAMPLES &&
+		series[ end - 2 ]!.value < cap - TOLERANCE_PX && wider[ 1 ]!.value > cap + TOLERANCE_PX && fit( wider ) !== null;
+}
+
+/**
  * Recover the source's behavior as one rule per regime.
  *
  * Sources routinely obey one rule above their mobile breakpoint and another
@@ -645,13 +667,14 @@ function fitSegments( samples: readonly GeometrySample[], options: SegmentOption
 		] };
 	}
 
+	const fit = ( run: readonly GeometrySample[] ) => viewportModelForRun( run, options.holdNarrowForBoundedAffine, options.allowSignedAffine );
 	const runs: Array< { model: ViewportFluidModel; start: number; end: number } > = [];
 	let start = 0;
 	while ( start < usable.length ) {
 		let matched: { model: ViewportFluidModel; end: number } | null = null;
 		for ( let end = usable.length; end > start + 1; end-- ) {
-			const model = viewportModelForRun( usable.slice( start, end ), options.holdNarrowForBoundedAffine, options.allowSignedAffine );
-			if ( model !== null ) {
+			const model = fit( usable.slice( start, end ) );
+			if ( model !== null && ! endsInFalseCap( model, usable, end, fit ) ) {
 				matched = { model, end };
 				break;
 			}
@@ -685,7 +708,14 @@ function fitSegments( samples: readonly GeometrySample[], options: SegmentOption
 			} );
 			break;
 		}
-		runs.push( { model: matched.model, start, end: matched.end } );
+		// Where this relationship also holds at the previous run's last sample,
+		// the two meet there, not at the next width that happened to be sampled.
+		const previous = runs.at( -1 );
+		const met = previous && previous.end - previous.start > 1 ? fit( usable.slice( start - 1, matched.end ) ) : null;
+		if ( met?.kind === matched.model.kind ) {
+			previous!.end--;
+			runs.push( { model: met, start: start - 1, end: matched.end } );
+		} else runs.push( { model: matched.model, start, end: matched.end } );
 		start = matched.end;
 	}
 
