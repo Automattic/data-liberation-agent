@@ -11,6 +11,7 @@ import { sanitizeFrozenHtml } from './freeze.js';
 import { captureTriggeredDialogs } from './interaction-capture.js';
 import { wireCapturedDialogs } from '../static-dialogs.js';
 import { isGoogleMapHost } from './rendered-google-maps.js';
+import { PORTABLE_WIDGET_OWNERSHIP_SOURCE } from './portable-widget-ownership.js';
 import { bindBoxTreeEvidence, captureBoxTree, stampNodeIds, type BoxTreeObservation } from './box-tree.js';
 
 it('keeps map runtime dialogs out of page panels while retaining a real site dialog', async ({ newPage }) => {
@@ -213,4 +214,35 @@ it('keeps a Squarespace map desaturated and pinned at its own location', async (
   const gray = 'data-blocks-engine-capture-google-map-grayscale';
   expect([captured('#gray iframe').hasClass(gray), captured('#water iframe').hasClass(gray)]).toEqual([true, false]);
   expect(captured('style').text()).toContain(`.${gray}{filter:grayscale(1)}`);
+});
+
+// Every probe asks this of every element after every press. Asking each ancestor
+// whether it hosts a map spent a quarter of the probe window on a long listing
+// without one, and its last menus were never recorded.
+it('finds what a map owns without testing every element for a map', async ({ newPage }) => {
+  const page = await newPage();
+  const owned = async (map: string) => {
+    await page.setContent(`<!doctype html><main><p id="before">Text</p>${map}<ul>${'<li><div><span>Item</span></div></li>'.repeat(200)}</ul></main>`);
+    return page.evaluate(source => {
+      const runtimeOwned = new Function(`return (${source})`)() as (element: Element) => boolean;
+      const matches = Element.prototype.matches;
+      let hostTests = 0;
+      Element.prototype.matches = function (this: Element, selector: string) {
+        if (selector.includes(':has(')) hostTests++;
+        return matches.call(this, selector);
+      } as typeof matches;
+      try {
+        const ids = [...document.querySelectorAll('*')].filter(runtimeOwned).map(element => element.id);
+        return { ids, hostTests };
+      } finally {
+        Element.prototype.matches = matches;
+      }
+    }, PORTABLE_WIDGET_OWNERSHIP_SOURCE);
+  };
+  expect(await owned('')).toEqual({ ids: [], hostTests: 0 });
+  const mapped = await owned('<section id="section"><div id="host"><div><div id="map" class="gm-style"><a id="link" href="#">View</a></div></div><dialog id="help"></dialog></div><p id="beside">Text</p></section>');
+  expect(mapped.ids).toEqual(['host', '', 'map', 'link', 'help']);
+  expect(mapped.hostTests).toBeLessThan(10);
+  // A map placed straight in a landmark owns itself, not the page around it.
+  expect((await owned('<div><div id="map" class="gm-style"></div></div>')).ids).toEqual(['map']);
 });
