@@ -33,7 +33,7 @@ import { orElse } from '../failure-class.js';
 import { sourceRequestHeld, sourceRequestHeldMs, sourceRequestReleasedAt } from '../browser-kit/source-traffic.js';
 import { watchClosedWorkerRequests, type ClosedWorkerRequests } from './closed-worker-requests.js';
 import { HELD_REQUESTS_KEPT, type HeldRequest } from './phase-ledger.js';
-import { SOURCE_DEADLINES } from './settle-windows.js';
+import { SETTLE_WINDOWS, SOURCE_DEADLINES } from './settle-windows.js';
 
 /** Slack given to an in-page step beyond its own budget before Node gives up on it. */
 const EVALUATE_GRACE_MS = 5_000;
@@ -2200,7 +2200,20 @@ export async function dismissOverlays(
             resizes++;
             opts.onConsentResize?.();
             await withEvaluateTimeout(page.setViewportSize(viewport), Math.max(1, deadline - Date.now()));
-            const sample = await withEvaluateTimeout(readConsentBanner(page, t), Math.max(1, deadline - Date.now()));
+            // A framework can move the banner to its new layout a few frames after
+            // the resize event, which is dispatched with the next frame: a sample
+            // counts once a later read agrees with it.
+            await withEvaluateTimeout(page.evaluate(() => new Promise<void>((resolve) => {
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            })), Math.max(1, deadline - Date.now()));
+            const read = () => withEvaluateTimeout(readConsentBanner(page, t), Math.max(1, deadline - Date.now()));
+            let sample = await read();
+            for (let settled = false; !settled && Date.now() < deadline;) {
+              await page.waitForTimeout(SETTLE_WINDOWS.consentLayoutQuietMs);
+              const next = await read();
+              settled = JSON.stringify(next) === JSON.stringify(sample);
+              sample = next;
+            }
             const layout = sample?.presentation?.layout?.[0];
             if (layout) layouts.push(layout);
             return layout;

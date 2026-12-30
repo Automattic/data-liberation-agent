@@ -16,6 +16,8 @@ export const SETTLE_WINDOWS = {
 	neighbourQuietMs: 100,
 	/** A debounced resize handler's quiet period before a box-tree width is read. */
 	resizeQuietMs: 400,
+	/** Unchanged consent banner facts needed before a banner width counts as laid out. */
+	consentLayoutQuietMs: 50,
 	/** Unchanged root classes needed before a width counts as observed. */
 	rootClassQuietMs: 500,
 	/** Lets a debounced resize handler answer before a load-width value counts as unmoved. */
