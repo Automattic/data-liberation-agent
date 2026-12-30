@@ -108,9 +108,10 @@ export interface CapturedRouteNavigation {
  * `href` is the identity export rewires on every page.
  *
  * A router may change the URL late (a busy page, a chunk to load). A control
- * that opened no surface gets `SETTLE_WINDOWS.lateNavigationMs` more, and
- * whatever URL the page shows before the next click belongs to the control
- * clicked last. The page is then taken back to `sourceUrl`; when it cannot be,
+ * that opened no surface gets `SETTLE_WINDOWS.lateNavigationMs` more, until
+ * controls that never navigate have used `lateNavigationTotalMs`, and whatever
+ * URL the page shows right before the next click belongs to the control clicked
+ * last. The page is then taken back to `sourceUrl`; when it cannot be,
  * probing stops and `onIncomplete` receives what was left unprobed.
  */
 export async function captureRouteNavigation( page: Page, sourceUrl: string, options: { skip?: string; onIncomplete?: ( diagnostic: ProfileDiagnostic ) => void } = {} ): Promise< CapturedRouteNavigation[] > {
@@ -211,36 +212,52 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 	};
 	/** The control clicked last, until its outcome is recorded. */
 	let clicked: typeof candidates[ number ] | undefined;
+	/** A menu may be rendered again until then; set by each click and return, so a menu that is gone is waited for once. */
+	let menuDeadline = 0;
 	/** Record the route the last click reached, however late, and return to the source; false when the page stays away. */
 	const settleClick = async (): Promise< boolean > => {
-		const control = clicked;
-		clicked = undefined;
 		if ( page.url() === sourceUrl ) return true;
 		const route = reachedRoute();
-		if ( control && route ) observed( control, route );
+		if ( clicked && route ) observed( clicked, route );
+		clicked = undefined;
 		if ( ! await returnToSource( page, sourceUrl ) ) return false;
+		menuDeadline = Date.now() + 1_000;
 		// A router may replace its navigation nodes on back; do not apply stale selectors.
 		await page.waitForTimeout( 200 );
 		await views?.mark();
 		return true;
 	};
+	/** Ready the page for a click: false when the control is gone, undefined when the page stays away from its source. */
+	const prepare = async ( candidate: typeof candidates[ number ] ): Promise< boolean | undefined > => {
+		// The last click's URL can still change while this waits and marks.
+		for ( let attempt = 0; attempt < 2; attempt++ ) {
+			if ( ! await settleClick() ) return undefined;
+			const named = await namesControl( page, candidate, menuDeadline );
+			if ( named ) {
+				await markRestingSurfaces( page );
+				await views?.mark();
+			}
+			if ( page.url() === sourceUrl ) return named;
+		}
+		return undefined;
+	};
+	let lateMs = SETTLE_WINDOWS.lateNavigationTotalMs;
 	const unprobed: string[] = [];
 	// A control with neither a label nor an href could not be wired at export.
 	const probes = candidates.filter( candidate => candidate.label || candidate.href );
 	let stopped = page.url() === sourceUrl ? undefined : 'the page was not at its source URL';
 	for ( const [ index, candidate ] of probes.entries() ) {
-		if ( ! stopped && ! await settleClick() ) stopped = 'the page did not return to its source URL';
+		const ready = stopped ? undefined : await prepare( candidate );
+		if ( ready === undefined ) stopped ??= 'the page did not return to its source URL';
 		if ( stopped ) {
 			unprobed.push( ...probes.slice( index ).map( control => control.label || control.href! ) );
 			break;
 		}
-		if ( ! await namesControl( page, candidate.selector, candidate.label ) ) {
+		if ( ! ready ) {
 			unprobed.push( candidate.label || candidate.href! );
 			continue;
 		}
 		try {
-			await markRestingSurfaces( page );
-			await views?.mark();
 			clicked = candidate;
 			await clickRouteControl( page, candidate.selector, candidate.anchor, candidate.dispatch );
 			await urlChanged( 500 );
@@ -253,8 +270,13 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 				continue;
 			}
 			if ( await closeOpenedDrawer( page, candidate.selector ) ) continue;
-			await urlChanged( SETTLE_WINDOWS.lateNavigationMs );
-			if ( reachedRoute() || candidate.href ) continue;
+			if ( lateMs > 0 ) {
+				const started = Date.now();
+				await urlChanged( Math.min( lateMs, SETTLE_WINDOWS.lateNavigationMs ) );
+				if ( reachedRoute() ) continue;
+				lateMs -= Date.now() - started;
+			}
+			if ( candidate.href ) continue;
 			if ( ! views || candidate.inMain ) {
 				await closeOpenedMenu( page, candidate.selector );
 				continue;
@@ -265,7 +287,10 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 				observed( candidate, view );
 				clicked = undefined;
 			} else if ( ! await closeOpenedMenu( page, candidate.selector ) ) unmoved.push( candidate );
-		} catch { /* A URL the failed click still reached is settled before the next one. */ }
+		} catch { /* A URL the failed click still reached is settled before the next one. */
+		} finally {
+			menuDeadline = Date.now() + 1_000;
+		}
 	}
 	if ( ! stopped ) await settleClick();
 	if ( unprobed.length ) options.onIncomplete?.( {
@@ -291,12 +316,17 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 /** The container whose anchor labels identify a route anchor's sibling group, at capture and at export. */
 export const ROUTE_ANCHOR_GROUP = 'ul,ol,[role="menu"],[role="menubar"],nav,[role="navigation"],header,[role="banner"]';
 
-/** Whether `selector` still names the control with this label, once a router has had time to put its menu back. */
-async function namesControl( page: Page, selector: string, label: string ): Promise< boolean > {
-	return page.waitForFunction( ( { selector, label } ) => {
-		const element = document.querySelector( selector );
-		return element !== null && ( element.getAttribute( 'aria-label' ) || element.textContent || '' ).replace( /\s+/g, ' ' ).trim() === label;
-	}, { selector, label }, { timeout: 1_000 } ).then( () => true, orElse( false ) );
+/** Whether the selector still names this control; a router has until `deadline` to put its menu back. */
+async function namesControl( page: Page, { selector, label, href }: { selector: string; label: string; href?: string }, deadline: number ): Promise< boolean > {
+	for ( ;; ) {
+		const named = await page.evaluate( ( { selector, label, href } ) => {
+			const element = document.querySelector( selector );
+			return element !== null && ( href === undefined || element.getAttribute( 'href' ) === href ) &&
+				( element.getAttribute( 'aria-label' ) || element.textContent || '' ).replace( /\s+/g, ' ' ).trim() === label;
+		}, { selector, label, href } ).catch( orElse( false ) );
+		if ( named || Date.now() >= deadline ) return named;
+		await page.waitForTimeout( 50 );
+	}
 }
 
 /** Go back to `sourceUrl`; a click may have pushed more than one history entry. */

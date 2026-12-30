@@ -7,7 +7,7 @@ import { onTestFinished } from 'vitest';
 import { SOURCE_DEADLINES, SETTLE_WINDOWS } from '../src/lib/screenshot/settle-windows.js';
 
 const shipped = { ...SETTLE_WINDOWS };
-const short: typeof SETTLE_WINDOWS = { lateNavigationMs: 100, neighbourDisclosureMs: 100, resizeQuietMs: 50, rootClassQuietMs: 100, loadGeometryResizeMs: 100, deviceRecheckMs: 200, switchPollMs: 50, switchQuietMs: 300 };
+const short: typeof SETTLE_WINDOWS = { lateNavigationMs: 100, lateNavigationTotalMs: 200, neighbourDisclosureMs: 100, resizeQuietMs: 50, rootClassQuietMs: 100, loadGeometryResizeMs: 100, deviceRecheckMs: 200, switchPollMs: 50, switchQuietMs: 300 };
 Object.assign( SETTLE_WINDOWS, short );
 
 /** Call first in a test to run it with the waits capture ships. */

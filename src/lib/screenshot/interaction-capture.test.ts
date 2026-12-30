@@ -316,6 +316,30 @@ it.skipIf( skipBrowserTests )( 'finds every route of a menu whose router changes
 		incomplete: [ 'route_probe_incomplete: 2 of 3 navigation controls were not probed for routes: the page did not return to its source URL (Work, Contact)' ] } );
 }, 30_000 );
 
+it.skipIf( skipBrowserTests )( 'credits a URL change that lands while the next control is awaited, and caps the late waits of dead controls', async ({ newPage }) => {
+	const origin = 'https://closing-menu.test';
+	const page = await newPage();
+	await page.route( `${ origin }/**`, route => route.fulfill( { contentType: 'text/html', body: '' } ) );
+	await page.goto( `${ origin }/` );
+	// The menu is gone from the click until the late navigation renders it again.
+	await page.setContent( `<nav></nav><script>
+		const nav = document.querySelector('nav');
+		const render = () => { nav.innerHTML = ['About', 'Work', 'A', 'B', 'C', 'D'].map(name => '<button>' + name + '</button>').join(''); };
+		nav.onclick = e => { const name = e.target.textContent; if (name.length === 1) return; nav.innerHTML = '';
+			setTimeout(() => { history.pushState({}, '', '/' + name.toLowerCase()); render(); }, 1000); };
+		render();</script>` );
+	const waits: number[] = [];
+	const waitForFunction = page.waitForFunction.bind( page ) as ( ...args: unknown[] ) => Promise< unknown >;
+	Object.assign( page, { waitForFunction: ( ...args: unknown[] ) => {
+		waits.push( ( args[ 2 ] as { timeout: number } ).timeout );
+		return waitForFunction( ...args );
+	} } );
+	const routes = await captureRouteNavigation( page, `${ origin }/` );
+	expect( routes.map( route => [ route.label, new URL( route.url ).pathname ] ) ).toEqual( [ [ 'About', '/about' ], [ 'Work', '/work' ] ] );
+	expect( waits.filter( timeout => timeout === 500 ) ).toHaveLength( 6 );
+	expect( waits.filter( timeout => timeout < 500 ).length ).toBeLessThan( 6 );
+}, 30_000 );
+
 describe( 'captureTriggeredDialogs', () => {
 	it.skipIf( skipBrowserTests )( 'captures an opening dialog once its entrance animation has finished', async ({ newPage }) => {
 		const page = await newPage( { viewport: { width: 1200, height: 800 } } );
