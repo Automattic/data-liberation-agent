@@ -286,7 +286,8 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		const owned = s.interactions?.states.filter( state => state.status === 'captured' ).flatMap( state => [ state.trigger, ...state.sharedTriggers ?? [] ].map( trigger => trigger.selector ) ) ?? [];
 		const routes = s.interactions?.routeNavigation?.map( route => route.selector ) ?? [];
 		const uploads = s.interactions?.uploads?.map( upload => upload.trigger ) ?? [];
-		const skip = SkipSet.of( s.skip.selector(), s.excluded.skip, c.componentBaseline.skip, collectionSkip( s ), steppedFlowSkip( c ), ...owned, ...routes, ...uploads ).selector();
+		const scrollActions = c.entry.scrollStates?.toggles.filter( toggle => toggle.activate ).map( toggle => toggle.target.selector ) ?? [];
+		const skip = SkipSet.of( s.skip.selector(), s.excluded.skip, c.componentBaseline.skip, collectionSkip( s ), steppedFlowSkip( c ), ...owned, ...routes, ...uploads, ...scrollActions ).selector();
 		const evidence = await probeScriptedLinks( c.page, c.scriptedLinkSignatures, Math.min( SCRIPTED_LINK_BUDGET_MS, c.routeRemainingMs() / 4 ), skip );
 		( c.entry.scriptedLinks ??= {} )[ c.viewport.id ] = evidence;
 		process.stderr.write( `[timing] scripted-links ${ JSON.stringify( { url: c.url, profile: c.viewport.id, durationMs: Date.now() - startedAt, candidates: evidence.candidates, resolved: evidence.resolved } ) }\n` );

@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { observeWindowOpens, suppressProbeWindows } from './screenshot/probe-guards.js';
+import { installReadOnlyProbeGuard, observeWindowOpens, suppressProbeWindows, withReadOnlyProbes } from './screenshot/probe-guards.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as cheerio from 'cheerio';
@@ -8,6 +8,7 @@ import { captureWebsite } from '../index.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { readResolvedPage } from './site-includes.js';
 import { it as browserTest } from '../../test/browser.js';
+import { useShippedSettleWindows } from '../../test/settle-windows.js';
 import { lowerScriptedLinks, probeScriptedLinks, stampScriptedLinkCandidates } from './screenshot/scripted-links.js';
 
 // A client-routed site whose links are scripted click targets (#1465): the
@@ -23,7 +24,8 @@ function render() {
 	app.innerHTML = '<h1>Page ' + current + '</h1>' +
 		'<div role="link" tabindex="0" id="push" class="card">Work</div>' +
 		'<div role="link" tabindex="0" id="assign" class="card" aria-label="About me"><span>About</span></div>' +
-		'<div role="link" tabindex="0" id="control" class="card">Nothing</div>';
+		'<div role="link" tabindex="0" id="control" class="card">Nothing</div>' +
+		'<button type="button" id="inert">Static button</button>';
 	app.querySelector('#push').onclick = () => setTimeout(() => { current = '/work'; history.pushState({}, '', '/work'); render(); }, 150);
 	app.querySelector('#assign').onclick = () => location.assign('/about');
 	app.querySelector('#control').onclick = () => { document.body.dataset.clicked = 'yes'; };
@@ -95,11 +97,12 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'exports scripted role=l
 			} );
 			expect( link.find( 'svg' ).length ).toBe( 1 );
 		}
+		expect( $( 'button#inert' ).attr( 'data-blocks-engine-capture-inert-control' ) ).toBe( 'true' );
 		const action = 'data-blocks-engine-capture-action';
 		expect( $( 'button#page-address' ).attr( action ) ).toBe( 'copy-page-address' );
 		expect( $( 'button#print-page' ).attr( action ) ).toBe( 'print' );
 		expect( home?.profiles.desktop ).toMatchObject( {
-			candidates: 8, resolved: 7, unresolved: 1, actions: { 'copy-page-address': 1, print: 1 },
+			candidates: 9, resolved: 7, unresolved: 2, actions: { 'copy-page-address': 1, print: 1 },
 		} );
 	} finally {
 		await new Promise< void >( resolve => server.close( () => resolve() ) );
@@ -192,6 +195,7 @@ browserTest( 'reads the address when the source froze window.open before the pro
 }, 20_000 );
 
 browserTest( 'judges each button on its own press, on a page an earlier popup left out of the tab order', async ( { newPage, serve } ) => {
+	useShippedSettleWindows();
 	const { origin } = await serve( ( _request, response ) => {
 		response.setHeader( 'Content-Type', 'text/html' );
 		// The first button is gone at probe time; the second leaves an effect that ends during the next press.
@@ -209,7 +213,8 @@ browserTest( 'judges each button on its own press, on a page an earlier popup le
 	} );
 	const evidence = await probeScriptedLinks( page, signatures );
 	expect( evidence.links ).toEqual( { 2: `${ origin }/external` } );
-	expect( evidence.reasons ).toMatchObject( { missing: 1, 'no-navigation': 1, 'page-effect': 1 } );
+	expect( evidence.reasons ).toMatchObject( { missing: 1, 'page-effect': 2 } );
+	expect( evidence.inertControls ).toBeUndefined();
 }, 20_000 );
 
 browserTest( 'records clipboard text, the normalized page address and print without replacing the buttons', async ( { newPage, serve } ) => {
@@ -251,7 +256,7 @@ browserTest( 'leaves ambiguous or mixed button effects unresolved', async ( { ne
 			<button onclick="navigator.clipboard.writeText('one'); navigator.clipboard.writeText('two')">Two writes</button>
 			<button onclick="navigator.clipboard.writeText('')">Empty text</button>
 			<button onclick="print(); print()">Two prints</button>
-			<button onclick="navigator.clipboard.writeText('one'); document.querySelector('form').requestSubmit()">Copy and submit</button>
+			<button onclick="navigator.clipboard.writeText('one'); document.querySelector('form').requestSubmit()">Copy and act</button>
 			<button onclick="print(); document.querySelector('dialog').show()">Print and dialog</button>
 		</main>` );
 	} );
@@ -263,6 +268,83 @@ browserTest( 'leaves ambiguous or mixed button effects unresolved', async ( { ne
 	expect( evidence.actions ).toBeUndefined();
 	expect( page.url() ).toBe( `${ origin }/` );
 }, 12_000 );
+
+browserTest( 'marks only individually observed inert buttons, retrying after an unrelated entrance', async ( { newPage, serve } ) => {
+	const { origin } = await serve( ( _request, response ) => {
+		response.setHeader( 'Content-Type', 'text/html' );
+		response.end( `<!doctype html><main>
+			<button id="animated" type="button">Details</button><div id="entrance"></div>
+			<button type="button">More</button><button type="button">More</button>
+			<button id="blocked" onclick="event.preventDefault()">Blocked</button>
+			<button id="refused" onclick="window.unsafePressed = true">Delete</button>
+			<button id="disabled" disabled>Disabled</button><button id="hidden" hidden>Hidden</button>
+			<button id="recorded" data-clipboard-text="already captured">Copy</button>
+			<script>
+				window.presses = 0;
+				document.querySelectorAll('button')[1].onclick = () => window.presses++;
+				document.querySelectorAll('button')[2].onclick = () => document.body.dataset.changed = 'true';
+				window.detailsPresses = 0;
+				document.querySelector('#animated').onclick = () => window.detailsPresses++;
+			</script></main>` );
+	} );
+	const page = await newPage();
+	await page.goto( origin );
+	const signatures = await stampScriptedLinkCandidates( page );
+	const html = await page.content();
+	await page.locator( '#entrance' ).evaluate( entrance => {
+		entrance.animate( [ { opacity: 0 }, { opacity: 1 } ], 330 ).onfinish = () => {
+			( entrance as HTMLElement ).dataset.done = 'true';
+		};
+	} );
+	const evidence = await probeScriptedLinks( page, signatures );
+	const $ = cheerio.load( lowerScriptedLinks( html, evidence ) );
+	const inert = 'data-blocks-engine-capture-inert-control';
+	expect( $( 'button' ).eq( 1 ).attr( inert ) ).toBe( 'true' );
+	expect( $( 'button' ).eq( 2 ).attr( inert ) ).toBeUndefined();
+	expect( $( '#animated' ).attr( inert ) ).toBe( 'true' );
+	expect( $( `[${ inert }]` ).length ).toBe( 2 );
+	expect( await page.evaluate( () => [ Reflect.get( window, 'presses' ), Reflect.get( window, 'detailsPresses' ), Reflect.get( window, 'unsafePressed' ) ] ) ).toEqual( [ 2, 3, undefined ] );
+	expect( await page.locator( '#entrance' ).getAttribute( 'data-done' ) ).toBe( 'true' );
+	expect( ( await probeScriptedLinks( page, signatures, 100 ) ).inertControls ).toBeUndefined();
+}, 20_000 );
+
+browserTest( 'does not mark buttons with observable effects, even when a request is blocked', async ( { newPage, serve } ) => {
+	const effects = [
+		"history.pushState({}, '', '/account')", "window.open('/popup')", "navigator.clipboard.writeText('hello')", 'print()',
+		"fetch('/account', {method:'POST'})", "alert('Sign in first')", "document.querySelector('dialog').showModal()", 'window.scrollTo(0, 100)',
+		"document.querySelector('#scroller').scrollTop = 20", "document.querySelector('input').focus()", "document.querySelector('input').checked = true",
+		"this.setAttribute('aria-pressed', 'true')", "setTimeout(() => document.querySelector('output').textContent = 'changed', 25)",
+		"const video = document.querySelector('video'); video.srcObject = document.querySelector('canvas').captureStream(); video.play()",
+	];
+	const { origin } = await serve( ( _request, response ) => {
+		response.setHeader( 'Content-Type', 'text/html' );
+		response.end( `<!doctype html><main style="height:200vh">
+			<input type="checkbox"><dialog>Account needed</dialog><output></output><video muted></video><canvas></canvas>
+			<div id="scroller" style="overflow:auto;height:20px"><div style="height:500px"></div></div>
+		</main>` );
+	} );
+	const page = await newPage();
+	const blocked = vi.fn();
+	await installReadOnlyProbeGuard( page, blocked );
+	// Two groups keep the probe's production button cap in force.
+	for ( let offset = 0; offset < effects.length; offset += 7 ) {
+		await page.goto( origin );
+		await page.evaluate( handlers => handlers.forEach( ( code, index ) => {
+			const button = document.createElement( 'button' );
+			button.type = 'button';
+			button.textContent = `Option ${ index }`;
+			button.onclick = new Function( `window.effects = (window.effects || 0) + 1; ${ code }` ) as GlobalEventHandlers['onclick'];
+			document.querySelector( 'main' )!.append( button );
+		} ), effects.slice( offset, offset + 7 ) );
+		const signatures = await stampScriptedLinkCandidates( page );
+		const html = await page.content();
+		const evidence = await withReadOnlyProbes( page, () => probeScriptedLinks( page, signatures ) );
+		expect( evidence.inertControls ).toBeUndefined();
+		expect( lowerScriptedLinks( html, evidence ) ).not.toContain( 'data-blocks-engine-capture-inert-control' );
+		expect( await page.evaluate( () => Reflect.get( window, 'effects' ) ) ).toBe( 7 );
+	}
+	expect( blocked ).toHaveBeenCalledWith( expect.objectContaining( { code: 'interaction_request_blocked' } ) );
+}, 30_000 );
 
 it( 'applies observed button actions to their matching device documents', () => {
 	const parent = join( process.cwd(), '.tmp-test' );
