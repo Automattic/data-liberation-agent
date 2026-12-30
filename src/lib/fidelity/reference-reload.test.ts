@@ -7,6 +7,7 @@ import { load } from 'cheerio';
 import { describe, expect, vi } from 'vitest';
 import { exportWebsiteCapture } from '../capture-export.js';
 import { observeViewportEntrances, stampViewportEntrances } from '../viewport-entrances.js';
+import { checkFidelity } from './check.js';
 import { createReferenceCollector, readFrozenObservation, type FidelityReference } from './reference.js';
 import { useShortSourceDeadlines } from '../../../test/settle-windows.js';
 
@@ -600,6 +601,58 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 			rmSync( directory, { recursive: true, force: true } );
 		}
 	}, 180_000 );
+
+	// A failed picture shrinks to its alt text, so its own box no longer says how much of the page it lost.
+	for ( const { name, captured, dies, ready, loads } of [
+		{ name: 'observes a cell again when its connection lost a picture capture has', captured: true, dies: ( view: number ) => view === 1, ready: true, loads: 2 },
+		{ name: 'observes a cell again when the screenshot itself lost a picture', captured: true, dies: ( view: number, request: number ) => view === 1 && request > 1, ready: true, loads: 2 },
+		{ name: 'does not freeze a cell that loses a picture capture has on both loads', captured: true, dies: () => true, ready: false, loads: 2 },
+		{ name: 'accepts a picture no load of the source ever got', captured: false, dies: () => true, ready: true, loads: 1 },
+	] ) it( name, async ( { serve, newPage } ) => {
+		useShortSourceDeadlines();
+		mkdirSync( '.tmp-test', { recursive: true } );
+		const directory = mkdtempSync( join( process.cwd(), '.tmp-test/reference-lost-picture-' ) );
+		const picture = new PNG( { width: 200, height: 300 } );
+		for ( let index = 0; index < picture.data.length; index += 4 ) picture.data.set( [ 200, 80, 40, 255 ], index );
+		const image = PNG.sync.write( picture );
+		const html = ( src: string ) => `<!doctype html><meta name="viewport" content="width=device-width"><h1>Harbour news</h1><img src="${ src }" srcset="${ src } 200w" sizes="200px" width="200" height="300" style="height:auto" alt="Boats at dusk"><p>Text below the picture.</p>`;
+		// 1 is the page capture itself loaded; each reference view adds one.
+		let view = 0;
+		let requests = 0;
+		const { origin } = await serve( ( request, response ) => {
+			if ( request.url !== '/boats.png' ) {
+				if ( request.headers[ 'sec-fetch-dest' ] === 'document' ) { view++; requests = 0; }
+				response.writeHead( 200, { 'content-type': 'text/html' } ).end( html( '/boats.png' ) );
+			} else if ( request.headers[ 'sec-fetch-dest' ] === 'image' && ( view > 1 ? dies( view - 1, ++requests ) : ! captured ) ) request.socket.destroy();
+			else response.writeHead( 200, { 'content-type': 'image/png', 'cache-control': 'no-store' } ).end( image );
+		} );
+		try {
+			const url = `${ origin }/`;
+			const page = await newPage();
+			await page.goto( url );
+			const collector = createReferenceCollector( directory, url, [ url ], { trustedOrigins: [ origin ] } );
+			await collector.observe( page, url, 'desktop', [], { isMobile: false, hasTouch: false },
+				{ id: 'desktop', width: 1440, height: 900, referenceWidths: [ 1440 ] }, undefined, 60_000 );
+			await collector.reobserveUnready();
+			expect( view - 1 ).toBe( loads );
+			mkdirSync( join( directory, 'website' ) );
+			const receipt = join( directory, 'capture-receipt.json' );
+			writeFileSync( receipt, JSON.stringify( { source: { url }, websiteRoot: 'website', routes: [ { url, path: 'website/index.html' } ] } ) );
+			writeFileSync( join( directory, 'website/boats.png' ), image );
+			writeFileSync( join( directory, 'website/index.html' ), html( '/boats.png' ) );
+			const [ entry ] = ( JSON.parse( readFileSync( collector.finalize( receipt ), 'utf8' ) ) as FidelityReference ).entries;
+			expect( entry.readiness.ready ).toBe( ready );
+			if ( ! ready ) expect( entry.readiness ).toMatchObject( { reasons: [ 'source images pending or failed' ], diagnostics: [ `source image did not load although this capture loaded it elsewhere: ${ origin }/boats.png` ] } );
+			if ( ! ready || ! captured ) return;
+			const compare = () => checkFidelity( { directory, stage: 'capture', widths: [ 1440 ] } );
+			expect( ( await compare() ).status ).toBe( 'proven' );
+			// The copy that really lost the picture still fails.
+			rmSync( join( directory, 'website/boats.png' ) );
+			expect( ( await compare() ).scores[ 0 ]!.pass ).toBe( false );
+		} finally {
+			rmSync( directory, { recursive: true, force: true } );
+		}
+	}, 120_000 );
 
 	it( 'exports the entrance startup pose of a cell observed again after its document was saved', async ({ serve, newPage }) => {
 		mkdirSync( '.tmp-test', { recursive: true } );
