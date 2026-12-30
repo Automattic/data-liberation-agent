@@ -1,5 +1,5 @@
 import type { FidelityCheckResult } from './checks.js';
-import { imageGeometry, matchImagesAndIcons, ambiguousRenderedImages, IMAGE_SIZE_TOLERANCE_PX } from './score.js';
+import { imageGeometry, matchImagesAndIcons, ambiguousRenderedImages, subjectDrawnElsewhere, IMAGE_SIZE_TOLERANCE_PX } from './score.js';
 import type { LayoutObservation, RenderedImage, RenderedTextStyle } from './score.js';
 
 export { IMAGE_SIZE_TOLERANCE_PX } from './score.js';
@@ -27,16 +27,23 @@ export function checkImageGeometry(
 			Math.abs( left.height - right.height ) > IMAGE_SIZE_TOLERANCE_PX
 		);
 	} );
-	if ( moved.length === 0 ) return {};
+	const redrawn = pairs.filter( pair => ! moved.includes( pair ) && subjectDrawnElsewhere( pair.source, pair.candidate ) );
+	if ( moved.length === 0 && redrawn.length === 0 ) return {};
 
 	return {
 		failures: [
-			`image geometry differs for ${ moved.length } matched image(s): ${ moved
+			...( moved.length ? [ `image geometry differs for ${ moved.length } matched image(s): ${ moved
 				.slice( 0, 3 )
 				.map( ( { source: left, candidate: right } ) =>
 					`${ left.key } source ${ left.width }x${ left.height } at (${ left.x },${ left.y }), copy ${ right.width }x${ right.height } at (${ right.x },${ right.y })`
 				)
-				.join( '; ' ) }`,
+				.join( '; ' ) }` ] : [] ),
+			...( redrawn.length ? [ `image geometry differs inside ${ redrawn.length } matched image box(es), picture drawn at another size or place: ${ redrawn
+				.slice( 0, 3 )
+				.map( ( { source: { key, x, y, subject: left }, candidate: { subject: right } } ) =>
+					`${ key } at (${ x },${ y }) source ${ left!.width }x${ left!.height } at +${ left!.x },+${ left!.y }, copy ${ right!.width }x${ right!.height } at +${ right!.x },+${ right!.y }`
+				)
+				.join( '; ' ) }` ] : [] ),
 		],
 	};
 }
