@@ -6,6 +6,8 @@ import { declaredPostalAddress, type PostalAddress } from './site-name.js';
 export interface ContentIndexTerm {
 	name: string;
 	kind: 'term-archive';
+	/** Absent for a tag. */
+	taxonomy?: 'category';
 	sourceUrl: string;
 	path: string;
 	/** The exporter wrote this archive for a term the source never rendered. */
@@ -30,9 +32,19 @@ export interface ContentIndex {
 	redirects: Array< { from: string; to: string } >;
 }
 
+/** An entry's terms with the taxonomy each belongs to: its categories, when declared apart, and its tags. */
+function entryTerms( entry: StructuredContentEntry ): Array< { name: string; taxonomy?: 'category' } > {
+	return [ ...( entry.categories ?? [] ).map( name => ( { name, taxonomy: 'category' as const } ) ), ...entry.terms.map( name => ( { name } ) ) ];
+}
+
 /** Each term's archive in the collection of every entry carrying it; the inventory's term routes. */
 export function structuredTermArchiveUrls( entries: StructuredContentEntry[], source: Pick< StructuredContentSource, 'termArchiveUrl' > ): string[] {
-	return [ ...new Set( entries.flatMap( entry => entry.terms.map( term => source.termArchiveUrl( term, entry.permalink ) ) ) ) ];
+	return [ ...new Set( entries.flatMap( entry => entryTerms( entry ).map( term => termArchiveUrl( source, entry, term ) ) ) ) ];
+}
+
+function termArchiveUrl( source: Pick< StructuredContentSource, 'termArchiveUrl' >, entry: StructuredContentEntry, term: { name: string; taxonomy?: 'category' } ): string {
+	// Entries that list no categories leave the platform to tell the kind.
+	return entry.categories ? source.termArchiveUrl( term.name, entry.permalink, term.taxonomy ?? 'tag' ) : source.termArchiveUrl( term.name, entry.permalink );
 }
 
 /**
@@ -40,22 +52,30 @@ export function structuredTermArchiveUrls( entries: StructuredContentEntry[], so
  * Paths come from the exporter's allocated routes; a term without a captured
  * archive gets a deterministic generated path and is marked `generated`.
  */
-export function structuredContentIndex( entries: StructuredContentEntry[], routes: Array< { url: string; path: string } >, source: Pick< StructuredContentSource, 'termArchiveUrl' | 'termName' | 'storePages' >, sourceUrl: string, mediaPaths: ReadonlyMap<string, string> = new Map(), diagnostic: (url: string, reason: string) => void = () => {}, categories: CatalogCategory[] = [], brands: CatalogBrand[] = [], entrypointHtml = '', catalogImagesOmitted?: ReadonlySet< string > ): ContentIndex {
+export function structuredContentIndex( entries: StructuredContentEntry[], routes: Array< { url: string; path: string } >, source: Pick< StructuredContentSource, 'termArchiveUrl' | 'termName' | 'termTaxonomy' | 'storePages' >, sourceUrl: string, mediaPaths: ReadonlyMap<string, string> = new Map(), diagnostic: (url: string, reason: string) => void = () => {}, categories: CatalogCategory[] = [], brands: CatalogBrand[] = [], entrypointHtml = '', catalogImagesOmitted?: ReadonlySet< string > ): ContentIndex {
 	const paths = new Map( routes.map( route => [ route.url, `/${ route.path.replace( /^website\//, '' ) }` ] ) );
 	// A term's archive belongs to the collection of the entries carrying it.
-	const archiveUrl = ( name: string ) => source.termArchiveUrl( name, entries.find( entry => entry.terms.includes( name ) )?.permalink ?? sourceUrl );
+	// A category and a tag of one name are two terms.
+	const key = ( term: { name: string; taxonomy?: 'category' } ) => `${ term.taxonomy ?? 'tag' }:${ term.name }`;
+	const archiveUrl = ( term: { name: string; taxonomy?: 'category' } ) => {
+		const entry = entries.find( entry => entryTerms( entry ).some( other => key( other ) === key( term ) ) );
+		return entry ? termArchiveUrl( source, entry, term ) : source.termArchiveUrl( term.name, sourceUrl, term.taxonomy );
+	};
 	const capturedTerms = new Map< string, ContentIndexTerm >();
 	for ( const route of routes ) {
 		const name = source.termName( route.url );
 		if ( name === undefined ) continue;
-		if ( ! capturedTerms.has( name ) || route.url === archiveUrl( name ) ) {
-			capturedTerms.set( name, { name, kind: 'term-archive', sourceUrl: route.url, path: paths.get( route.url )! } );
+		const term = { name, ...( source.termTaxonomy?.( route.url ) ? { taxonomy: 'category' as const } : {} ) };
+		if ( ! capturedTerms.has( key( term ) ) || route.url === archiveUrl( term ) ) {
+			capturedTerms.set( key( term ), { ...term, kind: 'term-archive', sourceUrl: route.url, path: paths.get( route.url )! } );
 		}
 	}
 	const terms = [ ...capturedTerms.values() ];
-	for ( const name of new Set( entries.flatMap( entry => entry.terms ) ) ) {
-		if ( terms.some( term => term.name === name ) ) continue;
-		terms.push( { name, kind: 'term-archive', sourceUrl: archiveUrl( name ), path: `/terms/${ createHash( 'sha256' ).update( name ).digest( 'hex' ) }.html`, generated: true } );
+	for ( const term of new Map( entries.flatMap( entryTerms ).map( term => [ key( term ), term ] ) ).values() ) {
+		if ( capturedTerms.has( key( term ) ) ) continue;
+		// A tag's generated path stays the hash of its name.
+		const hash = createHash( 'sha256' ).update( term.taxonomy ? key( term ) : term.name ).digest( 'hex' );
+		terms.push( { ...term, kind: 'term-archive', sourceUrl: archiveUrl( term ), path: `/terms/${ hash }.html`, generated: true } );
 	}
 	const posts = entries.filter( entry => paths.has( entry.permalink ) ).map( ( { contentHtml: _body, product: _product, ...entry } ) => ( { ...entry, path: paths.get( entry.permalink )! } ) );
 	const products = entries.flatMap(entry => {

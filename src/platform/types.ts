@@ -158,8 +158,10 @@ export interface StructuredContentEntry {
 	published: string;
 	updated: string;
 	author: string;
-	/** Source taxonomy terms (Blogger labels, tags, categories). */
+	/** Source taxonomy terms (Blogger labels, tags, categories). With `categories`, only the tags. */
 	terms: string[];
+	/** Category names, for a platform that keeps categories apart from tags. */
+	categories?: string[];
 	/** The item's featured image URL, when the source declares one. */
 	image?: string;
 }
@@ -231,10 +233,13 @@ export interface StructuredContentSource {
 	 */
 	memberShape?( entry: StructuredContentEntry ): string | undefined;
 	/** The source URL of a term's archive. `url` is the permalink of an entry
-	 * carrying the term, so the archive follows that entry's collection. */
-	termArchiveUrl( term: string, url: string ): string;
+	 * carrying the term, so the archive follows that entry's collection.
+	 * `taxonomy` says which list of the entry names the term, when known. */
+	termArchiveUrl( term: string, url: string, taxonomy?: 'category' | 'tag' ): string;
 	/** The term named by a term-archive URL, or undefined for other routes. */
 	termName( url: string ): string | undefined;
+	/** `category` for a category archive URL; any other term archive is a tag's. */
+	termTaxonomy?( url: string ): 'category' | undefined;
 	/** Storefront pages (cart, account) at platform routes capture never visits. */
 	storePages?: StorePage[];
 }

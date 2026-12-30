@@ -8,6 +8,11 @@ rows are independent of route coverage: `source_path` is present only when the
 product's permalink has an allocated exported route. Product data is not copied
 into `posts`.
 
+A platform that keeps categories apart from tags (Squarespace) lists a post's
+tags in `terms` and its categories in `categories`. Each category's archive is a
+term with `taxonomy: "category"`; a term without `taxonomy` is a tag. A category
+and a tag of the same name are two terms with two archives.
+
 The Shopify adapter maps the public catalog's titles, handles, descriptions,
 product types, tags and collection titles. Decimal prices come only from variant
 evidence; a higher compare-at price becomes regular price and price becomes sale

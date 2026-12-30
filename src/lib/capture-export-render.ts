@@ -881,7 +881,7 @@ export function projectPortableWebsite( { websiteDir, stageDir, sourceUrl, respo
 			if ( routes.some( route => route.url === term.sourceUrl ) ) continue;
 			const page = cheerio.load( '<!doctype html><html><head><meta charset="utf-8"><title></title></head><body><main><h1></h1><ul></ul></main></body></html>' );
 			page( 'title, h1' ).text( term.name );
-			for ( const post of content.posts.filter( post => post.terms.includes( term.name ) ) ) {
+			for ( const post of content.posts.filter( post => ( term.taxonomy ? post.categories : post.terms )?.includes( term.name ) ) ) {
 				const item = page( '<li><a></a></li>' );
 				item.find( 'a' ).attr( 'href', post.path ).text( post.title );
 				page( 'ul' ).append( item );
