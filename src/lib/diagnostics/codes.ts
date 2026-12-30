@@ -349,6 +349,22 @@ export type RouteOutcomeCode =
 	/** The source entrypoint was not captured (error `code`). */
 	| 'entrypoint_not_captured';
 
+/** Recorded cause of `entrypoint_not_captured`, serialized as `evidence.cause`. */
+export type EntrypointNotCapturedCause =
+	| 'security_service_rejection'
+	| 'login_required'
+	| 'sign_in_page'
+	| 'http_forbidden'
+	| 'http_not_found'
+	| 'http_server_error'
+	| 'non_html'
+	| 'dns_failure'
+	| 'connection_refused'
+	| 'connection_dropped'
+	| 'certificate_error'
+	| 'timeout'
+	| 'unknown';
+
 /** Export: assets, stylesheets, forms and budgets (`capture-export*.ts`, `portable-*`, `url/form-action.ts`). */
 export type ExportCode =
 	/** An asset exceeds the per-file limit and was not exported. */

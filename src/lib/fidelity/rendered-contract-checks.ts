@@ -240,9 +240,11 @@ function matchedAnimationCount( source: string[], candidate: string[] ): number 
 	return matched;
 }
 
+type MotionObservation = Pick< LayoutObservation, 'animations' | 'responsiveAnimations' | 'entranceTransitions' | 'entranceLosses' >;
+
 export function checkMotion(
-	source: LayoutObservation,
-	candidate: LayoutObservation
+	source: MotionObservation,
+	candidate: MotionObservation
 ): FidelityCheckResult {
 	const sourceAnimations = source.animations ?? [];
 	if ( candidate.entranceLosses?.length ) return { failures: candidate.entranceLosses.map( loss => `viewport animation lifecycle unproven: ${ loss }` ) };
