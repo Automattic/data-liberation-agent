@@ -305,9 +305,30 @@ export async function sourceDocumentHtml(context: BrowserContext, url: string, h
   finally { await response.dispose(); }
 }
 
+/**
+ * The Fetch Metadata headers Chromium sends with a typed top-level navigation.
+ * Chromium adds them in its network stack, after routing, so neither
+ * `headers()` nor `allHeaders()` holds them in a route handler. A Node-side
+ * document request that stands in for a navigation must send them itself: an
+ * origin may refuse a Chrome identity that arrives without them.
+ */
+const NAVIGATION_FETCH_METADATA: Readonly<Record<string, string>> = {
+  'sec-fetch-dest': 'document',
+  'sec-fetch-mode': 'navigate',
+  'sec-fetch-site': 'none',
+  'sec-fetch-user': '?1',
+};
+
+/** Add the navigation's Fetch Metadata to `headers`; a header the caller set wins. */
+function withNavigationFetchMetadata(headers: Record<string, string> = {}): Record<string, string> {
+  const own = new Set(Object.keys(headers).map(name => name.toLowerCase()));
+  const metadata = Object.entries(NAVIGATION_FETCH_METADATA).filter(([name]) => !own.has(name));
+  return { ...headers, ...Object.fromEntries(metadata) };
+}
+
 /** Document-only re-sampling uses the same context identity and origin admission. */
 export async function getSourceResponse(context: BrowserContext, url: string, options: NonNullable<Parameters<BrowserContext['request']['get']>[1]> = {}): Promise<APIResponse> {
-  const response = await governedResponse(context, url, timeout => context.request.get(url, { ...options, timeout }), 4, url, 'device-check', options.timeout);
+  const response = await governedResponse(context, url, timeout => context.request.get(url, { ...options, headers: withNavigationFetchMetadata(options.headers), timeout }), 4, url, 'device-check', options.timeout);
   if (options.headers && response.ok()) await rememberSourceDocument(context, url, options.headers, {
     url, status: response.status(), headers: response.headers(), body: await response.body(),
   });
@@ -365,7 +386,9 @@ function withNavigationHeaders(request: Request, url: string, headers: Record<st
 export async function fetchSourceRoute(route: Route, options: NonNullable<Parameters<Route['fetch']>[0]> = {}, maxAttempts = 4, context = route.request().frame().page().context()): Promise<APIResponse> {
   const state = traffic.get(context);
   const url = options.url ?? route.request().url();
-  const fetchOptions = { ...options, headers: withNavigationHeaders(route.request(), url, options.headers ?? route.request().headers()) };
+  const requested = options.headers ?? route.request().headers();
+  const headers = isTopLevelNavigation(route.request()) ? withNavigationFetchMetadata(requested) : requested;
+  const fetchOptions = { ...options, headers: withNavigationHeaders(route.request(), url, headers) };
   if (!state || new URL(url).origin !== state.origin) return route.fetch(fetchOptions);
   return governedResponse(context, url, timeout => route.fetch({ ...fetchOptions, timeout, maxRetries: 0, maxRedirects: 0 }), maxAttempts, owningDocumentUrl(route.request()), route.request().resourceType() === 'document' ? state.category ?? 'document' : 'subresource', options.timeout, route.request());
 }
