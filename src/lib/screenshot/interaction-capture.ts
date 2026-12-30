@@ -443,10 +443,16 @@ async function closeOpenedMenu( page: Page, triggerSelector: string ): Promise< 
 		const trigger = document.querySelector( triggerSelector );
 		const chrome = trigger?.closest( 'header,[role="banner"]' ) ?? trigger?.closest( 'nav,[role="navigation"]' )?.parentElement;
 		if ( ! resting || ! trigger || ! chrome ) return false;
-		const menu = Array.from( chrome.querySelectorAll( '*' ) ).find( element =>
+		const opens = ( element: Element ) =>
 			! resting.has( element ) && element.parentElement !== null && resting.has( element.parentElement ) &&
 			! element.contains( trigger ) && ! trigger.contains( element ) && ! element.closest( mainSelector ) &&
-			element.querySelector( 'a[href],button' ) !== null && window.__dlaPage.visible( element ) );
+			element.querySelector( 'a[href],button' ) !== null && window.__dlaPage.visible( element );
+		// A menu can also open beside the chrome, such as a drawer above the
+		// header that pushes the page down: the nearest one is the trigger's.
+		let menu: Element | undefined;
+		for ( let scope: Element | null = chrome; ! menu && scope && scope !== document.documentElement; scope = scope.parentElement ) {
+			menu = Array.from( scope.querySelectorAll( '*' ) ).find( opens );
+		}
 		menu?.setAttribute( 'data-lib-route-probe-menu', '' );
 		return menu !== undefined;
 	}, { triggerSelector, mainSelector: MAIN_REGION_SELECTOR } ).catch( orElse( false ) );
@@ -1048,12 +1054,13 @@ export async function captureTriggeredDialogs(
 		// Site builders also render a menu control as a plain element their
 		// runtime binds a click to. Its pointer cursor and menu label are the
 		// authored affordance; the observed revealed panel still decides capture.
+		// An `<a>` without `href` is such an element too: it is not a link.
 		// Landmarks and script-only focus targets (a skip link's page shell)
 		// contain a control; they do not own its click.
 		const landmarks = [ 'banner', 'navigation', 'main', 'region', 'complementary', 'contentinfo', 'presentation', 'none' ];
-		const interactiveOwner = 'a,button,label,form,dialog,select,summary,[tabindex]:not([tabindex="-1"]),' +
+		const interactiveOwner = 'a[href],button,label,form,dialog,select,summary,[tabindex]:not([tabindex="-1"]),' +
 			`[role]${ landmarks.map( role => `:not([role="${ role }"])` ).join( '' ) }`;
-		const pointerMenus = Array.from( document.querySelectorAll( 'div,span,p,li,img,svg' ) ).filter( element => {
+		const pointerMenus = Array.from( document.querySelectorAll( 'div,span,p,li,img,svg,a:not([href])' ) ).filter( element => {
 			if ( owned( element ) || ! visible( element ) ) return false;
 			if ( element.closest( interactiveOwner ) ) return false;
 			if ( element.querySelector( 'a,button,input,select,textarea,[role="button"]' ) ) return false;
