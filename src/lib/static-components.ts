@@ -319,7 +319,14 @@ export function wireCapturedComponents(html: string, components: CapturedCompone
 			const root = $(component.selector).first();
 			if (!root.length) continue;
 			root.empty();
+			// A control that only rewrites the cards in place (a language switch) adds none:
+			// keep the members of the initial run and of the controls that changed the list.
+			const runs = new Set([component.initial, 'all-pages', ...component.collection.states
+				.filter(({ id, trigger }) => trigger && !/-page-\d+$/.test(id) && observedControls.has(trigger.selector)).map(({ id }) => id)]);
+			const listed = new Set<string>(), rewritten = new Set<string>();
+			for (const { id, members } of component.collection.states) for (const key of members) (runs.has(id.replace(/-page-\d+$/, '')) ? listed : rewritten).add(key);
 			for (const member of component.collection.members) {
+				if (rewritten.has(member.key) && !listed.has(member.key)) continue;
 				// Document parsing discards standalone table rows and cells.
 				const parsed = cheerio.load(member.html, {}, false);
 				sanitizeState(parsed);
