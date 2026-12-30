@@ -155,8 +155,13 @@ capture's width; a phone-only item sits before the last desktop item, so the
 desktop list keeps its first and last item. A reparented sibling, or a one-sided item holding content the
 other capture placed elsewhere, does not qualify.
 
-Device documents (`kind: 'device'`) reconcile one component at a time, so a
-component one tree cannot serve ships once per device and the rest stays shared:
+Device documents (`kind: 'device'`) reconcile one component at a time. An
+anonymous ancestor's class change does not force a split when a shared component
+proves the same ordered subtree on both devices and the changed presentation can
+be replayed on the matched nodes. Ancestors outside that subtree must already
+agree. A changed child list does not qualify for this proof.
+
+A component one tree cannot serve ships once per device and the rest stays shared:
 
 - a sibling the device renders in another order, unless both stylesheets place it
   themselves (a grid area, an absolute box);

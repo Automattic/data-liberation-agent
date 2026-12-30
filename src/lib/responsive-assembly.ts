@@ -570,10 +570,11 @@ export function identitySubsetMerge(
 	const ancestry = reconcileIdentityAncestry( indexed, deviceKey, cannotMerge );
 	if ( ! ancestry ) return undefined;
 	const { shared, sharedIdCount } = ancestry;
+	const presentationPairs = deviceKey && defaultKey ? devicePresentationPairs( indexed ) : new Map< Element, Element >();
 	const islands = placeIdentityIslands( indexed, ancestry, deviceKey, cannotMerge );
 	if ( ! islands ) return undefined;
 	const { classAliases, retainedClassTokens, desktopClassAliases } = aliases;
-	const projection = identityProjection( { indexed, shared, switchWidth, deviceKey, defaultKey, learnedTransforms, aliases, styles: { desktop: desktopHtml, mobile: mobileHtml } } );
+	const projection = identityProjection( { indexed, shared, switchWidth, deviceKey, defaultKey, learnedTransforms, aliases, styles: { desktop: desktopHtml, mobile: mobileHtml } }, presentationPairs );
 	const { pairChildren, projectPair, state } = projection;
 	const { divergedRoots, deviceInlineRestores, desktopRules, mobileRules, learnedPhoneRules } = state;
 	islands.unplacedIn.forEach( id => divergedRoots.add( id ) );
@@ -1405,8 +1406,64 @@ function reorderedSiblings( indexed: ReturnType< typeof indexResponsiveIdentitie
 	return moved;
 }
 
+/**
+ * Prove positional correspondence before any projection changes the captures.
+ * A shared identity anchors the proof, but does not prove its surroundings:
+ * ancestors outside the walk must already agree, including class and style.
+ * Inside the walk, only presentation may differ. A failed subtree comparison
+ * contributes no pairs, so it cannot excuse a class-based placement difference.
+ */
+function devicePresentationPairs( { desktop, mobile, identityOf }: IdentityProjectionOptions['indexed'] ): ReadonlyMap< Element, Element > {
+	const captureAttributes = new Set( [ NODE_ID_ATTRIBUTE, RECONCILE_NODE_ATTRIBUTE, 'data-blocks-engine-capture-fluid-segment' ] );
+	const sameAttributes = ( d: Element, m: Element, project: boolean ) => {
+		const names = new Set( [ ...Object.keys( d.attribs ), ...Object.keys( m.attribs ) ] );
+		return [ ...names ].every( name => {
+			const left = d.attribs[ name ], right = m.attribs[ name ];
+			if ( left === right || captureAttributes.has( name ) ) return true;
+			// The overlay changes values, not attribute presence. For classes it
+			// writes tokens, so noncanonical strings cannot be restored exactly.
+			if ( ! project || left === undefined || right === undefined ) return false;
+			// Declaration-equivalent serializations are not replayed by the
+			// device overlay, so cannot prove identical attribute selectors.
+			if ( name === 'style' ) return ! sameInlineStyle( left, right );
+			if ( name !== 'class' || d.attribs[ RUNTIME_STATE_CLASSES ] ) return false;
+			const canonical = ( value: string ) => [ ...new Set( value.split( /\s+/ ).filter( Boolean ) ) ].join( ' ' ) === value;
+			return canonical( left ) && canonical( right );
+		} );
+	};
+	const samePosition = ( d: Element, m: Element ) => desktop.$( d ).index() === mobile.$( m ).index();
+	const sameSurroundings = ( d: Element, m: Element ): boolean => {
+		if ( ! samePosition( d, m ) ) return false;
+		const left = d.parent, right = m.parent;
+		if ( ! left || ! right || ! isElementNode( left ) || ! isElementNode( right ) || left.tagName !== right.tagName ) return false;
+		// Root presentation is handled separately by device selection.
+		return left.tagName === 'body' || ( identityOf( left ) === identityOf( right ) && sameAttributes( left, right, false ) && sameSurroundings( left, right ) );
+	};
+	const pairs = new Map< Element, Element >();
+	for ( const [ id, d ] of desktop.ids ) {
+		const m = mobile.ids.get( id );
+		if ( ! m || pairs.has( m ) || ! sameSurroundings( d, m ) ) continue;
+		const candidate = new Map< Element, Element >();
+		let changedAnonymousAncestor = false;
+		const compare = ( left: AnyNode, right: AnyNode, rendered = true ): boolean => {
+			if ( isElementNode( left ) && isElementNode( right ) ) {
+				const project = rendered && ! UNRENDERED_TAGS.has( left.tagName );
+				if ( left.tagName !== right.tagName || identityOf( left ) !== identityOf( right ) || ! sameAttributes( left, right, project ) ) return false;
+				if ( project ) {
+					candidate.set( right, left );
+					if ( ! identityOf( left ) && left.attribs.class !== right.attribs.class && left.children.some( isElementNode ) ) changedAnonymousAncestor = true;
+				}
+				return left.children.length === right.children.length && left.children.every( ( node, index ) => compare( node, right.children[ index ]!, project ) );
+			}
+			return ( left.type === 'text' || left.type === 'comment' ) && right.type === left.type && left.data === right.data;
+		};
+		if ( compare( d, m ) && changedAnonymousAncestor ) for ( const [ right, left ] of candidate ) pairs.set( right, left );
+	}
+	return pairs;
+}
+
 /** Build the mutually recursive presentation and child-placement walks for one merge. */
-function identityProjection( options: IdentityProjectionOptions ) {
+function identityProjection( options: IdentityProjectionOptions, presentationPairs: ReadonlyMap< Element, Element > ) {
 	const { indexed, shared, deviceKey } = options;
 	const { desktop: { $: $d, ids: desktopIds }, mobile: { $: $m, ids: mobileIds }, identityOf, identityChain } = indexed;
 	// One element now serves both viewports, but each capture rendered it with
@@ -1449,7 +1506,7 @@ function identityProjection( options: IdentityProjectionOptions ) {
 			if ( ! other ) continue;
 			// A reconciled field already matched every wrapper tag and sibling position.
 			const field = node.tagName === 'label' ? node.attribs.for : id;
-			if ( ! indexed.labelledInputs.has( field ) && placement( $d, node ) !== placement( $m, other ) ) divergedRoots.add( id );
+			if ( presentationPairs.get( other ) !== node && ! indexed.labelledInputs.has( field ) && placement( $d, node ) !== placement( $m, other ) ) divergedRoots.add( id );
 			const parents = ( element: Element ) => identityChain( element ).filter( shared ).join( ' ' );
 			if ( parents( node ) !== parents( other ) ) reparented.add( id );
 		}
@@ -1464,7 +1521,7 @@ function identityProjection( options: IdentityProjectionOptions ) {
 		incompatibleEntrance: false, projectedElements: 0, anonymousMobileOnly: 0, hiddenDesktopOnly: 0, unpaired: [],
 	};
 	const projectPair = identityPairProjector( options, state, ( d, m, path ) => pairChildren( d, m, path ) );
-	const pairChildren = identityChildWalker( options, state, projectPair );
+	const pairChildren = identityChildWalker( options, state, projectPair, presentationPairs );
 	return { pairChildren, projectPair, state };
 }
 
@@ -1681,7 +1738,7 @@ function identityPairProjector( options: IdentityProjectionOptions, state: Ident
 	};
 }
 
-function identityChildWalker( options: IdentityProjectionOptions, state: IdentityProjectionState, projectPair: IdentityWalk ): IdentityWalk {
+function identityChildWalker( options: IdentityProjectionOptions, state: IdentityProjectionState, projectPair: IdentityWalk, presentationPairs: ReadonlyMap< Element, Element > ): IdentityWalk {
 	const { indexed, shared, deviceKey } = options;
 	const { desktop: { $: $d }, mobile: { $: $m }, identityOf } = indexed;
 	const { divergedRoots, reparented } = state;
@@ -1903,6 +1960,15 @@ function identityChildWalker( options: IdentityProjectionOptions, state: Identit
 		m: cheerio.Cheerio< Element >,
 		path: string
 	): void => {
+		if ( presentationPairs.get( m.get( 0 )! ) === d.get( 0 ) ) {
+			// Identified children are projected by the outer identity walk.
+			for ( const child of m.children().toArray() ) {
+				const counterpart = presentationPairs.get( child );
+				if ( counterpart && ! identityOf( child ) )
+					projectPair( $d( counterpart ), $m( child ), `${ path }/${ $d( counterpart ).index() }` );
+			}
+			return;
+		}
 		// Descend through id-less children only while both captures agree on
 		// their shape; id-bearing children are paired by identity on their own.
 		// Components only one capture rendered are placed by identity, not by

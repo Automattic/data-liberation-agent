@@ -217,10 +217,30 @@ describe( 'device component reconciliation', () => {
 			.toEqual( [ [ 'left', 'tablet' ], [ 'right', 'hidden:tablet' ] ] );
 	} );
 
-	it.each( [
-		[ 'moves shared items into', '<div id="list"><div class="grid"><p id="item">Item</p></div></div>', '<div id="list"><div class="slider"><p id="item">Item</p></div></div>' ],
-		[ 'adds an item to', '<div id="list"><div class="a"><p id="item">Item</p></div><div class="b"></div></div>', '<div id="list"><div class="slider"><p id="item">Item</p><p id="extra">Extra</p></div></div>' ],
-	] )( 'ships only the component around a container one device %s twice', ( _case, desktop, tablet ) => {
+	it( 'shares nested component ids when the wrapper and its children only change presentation', () => {
+		const card = ( layout: string, gap: string, inset: string, note = '' ) => document( `<section id="card"><div class="${ layout }" style="gap:${ gap }"><span style="padding:${ inset }">Before</span><p id="item">Sample</p>${ note }</div></section>` );
+		const documents = {
+			desktop: card( 'roomy', '1rem', '4px' ), tablet: card( 'stacked', '2rem', '8px' ), phone: card( 'compact', '0', '2px' ),
+			other: card( 'other-layout', '3rem', '6px', '<p>Additional content</p>' ),
+		};
+		const result = reconcileDeviceDocuments( documents, { ...selection, documents: Object.keys( documents ) }, () => '#item{color:navy}.stacked #item{color:teal}' );
+		expect( [ ...result.reconciled ] ).toEqual( [ 'tablet', 'phone' ] );
+		// The linked stylesheet needs the authored id. With an extra child,
+		// the proof fails and this device keeps its native document instead.
+		expect( result.evidence.devices.other ).toMatchObject( { outcome: 'dual-structural', reason: expect.stringContaining( 'linked stylesheet' ) } );
+		const $ = cheerio.load( result.body );
+		expect( $( 'section, #item, #card span' ) ).toHaveLength( 3 );
+		const wrapper = $( '#item' ).parent();
+		expect( wrapper.attr( 'class' ) ).toBe( 'roomy' );
+		expect( wrapper.attr( 'style' ) ).toBe( 'gap:1rem' );
+		expect( JSON.parse( wrapper.attr( 'data-blocks-engine-capture-device-class' )! ) ).toEqual( { desktop: 'roomy', tablet: 'stacked', phone: 'compact' } );
+		expect( JSON.parse( wrapper.attr( 'data-blocks-engine-capture-device-inline' )! ) ).toEqual( { tablet: 'gap:2rem', phone: 'gap:0' } );
+		expect( JSON.parse( $( '#card span' ).attr( 'data-blocks-engine-capture-device-inline' )! ) ).toEqual( { tablet: 'padding:8px', phone: 'padding:2px' } );
+	} );
+
+	it( 'ships the surrounding component twice when the changed wrapper also has extra children', () => {
+		const desktop = '<div id="list"><div class="a"><p id="item">Item</p></div><div class="b"></div></div>';
+		const tablet = '<div id="list"><div class="slider"><p id="item">Item</p><p id="extra">Extra</p></div></div>';
 		const result = reconcileDeviceDocuments( { desktop: document( desktop ), tablet: document( tablet ) }, selection, () => 'p{margin:0}' );
 		const $ = cheerio.load( result.body );
 		expect( $( '#content, #intro' ) ).toHaveLength( 2 );
