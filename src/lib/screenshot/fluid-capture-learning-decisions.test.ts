@@ -181,7 +181,8 @@ describe( 'learnFluidDeclarations', () => {
 		for ( const width of [ 440, 550, 680, 850, 960, 1100, 1700 ] ) {
 			expect( Math.abs( ruleValue( css, width, 'width' ) - curve( width ) ), `width at ${ width }` ).toBeLessThanOrEqual( 4 );
 		}
-		expect( css.match( /@media/g ) ).toHaveLength( 3 );
+		// The regimes are the ones a tolerant fit already found.
+		expect( css.match( /@media/g ) ).toHaveLength( 4 );
 	} );
 
 	it( 'keeps one rule for a custom property a single relationship reproduces', () => {
