@@ -97,6 +97,8 @@ export interface LayoutObservation {
 	title: string;
 	/** Visible text length after collapsing whitespace. */
 	textChars: number;
+	/** Visible text drawn with CSS `content`. Absent in older evidence. */
+	drawnTextChars?: number;
 	/** Widest visible image, in CSS pixels. Null when none. */
 	widestImage: number | null;
 	/** Width including parked artwork. Absent before opacity was recorded. */
@@ -527,8 +529,11 @@ export function scoreViewport(
 	} else if ( source.title !== liberated.title ) {
 		failures.push( `title "${ liberated.title }" !== source "${ source.title }"` );
 	}
-	if ( source.textChars !== liberated.textChars ) {
-		failures.push( `text ${ liberated.textChars } chars !== source ${ source.textChars }` );
+	// Text reads the same whether the page holds it or a stylesheet draws it.
+	const drawn = source.drawnTextChars !== undefined && liberated.drawnTextChars !== undefined;
+	const [ sourceChars, liberatedChars ] = [ source, liberated ].map( side => side.textChars + ( drawn ? side.drawnTextChars! : 0 ) );
+	if ( sourceChars !== liberatedChars ) {
+		failures.push( `text ${ liberatedChars } chars !== source ${ sourceChars }` );
 	}
 
 	const sourceWidth = imageGeometry( source, liberated ).widestImage;

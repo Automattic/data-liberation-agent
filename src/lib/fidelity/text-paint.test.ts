@@ -127,6 +127,22 @@ describe.skipIf( skipped )( 'rendered text range visibility', () => {
 		}
 	}, 30_000 );
 
+	it( 'counts text drawn with CSS content like text in the page, but no glyph that stands for a picture', async ({ newPage }) => {
+		const page = await newPage( { viewport: { width: 1440, height: 900 } } );
+		for ( const [ name, css, html, painted ] of [
+			[ 'separator in the page', '', '<a href="/">Home</a><span> / </span><span>Lamp</span>', 'Home/Lamp' ],
+			[ 'separator drawn with CSS', '.s::before{content:" / ";white-space:pre}', '<a href="/">Home</a><span class="s"></span><span>Lamp</span>', 'Home/Lamp' ],
+			[ 'missing separator', '', '<a href="/">Home</a><span>Lamp</span>', 'HomeLamp' ],
+			[ 'label from an attribute, with alternative text', '.s::after{content:attr(title) "!" / "Spoken"}', '<b class="s" title="New">Lamp</b>', 'LampNew!' ],
+			[ 'unpainted text', '.s::before{content:"No";display:none}.t::before{content:"No";opacity:0}.u{opacity:0}.u::before{content:"No"}', '<b class="s">A</b><b class="t">B</b><b class="u"></b>', 'AB' ],
+			[ 'icon glyphs, symbols and bullets', '.s::before{content:"\\f101"}.t::before{content:"e";font-family:icons}.u::before{content:"→"}.v::before{content:"•"}', '<b class="s">A</b><b class="t">B</b><b class="u">C</b><b class="v">D</b>', 'ABCD' ],
+		] as const ) {
+			await page.setContent( `<!doctype html><style>${ css }</style><p>${ html }</p>` );
+			const observation = await observePage( page, page.url(), 1440, 0, null, undefined, undefined, true, true );
+			expect.soft( observation.textChars + observation.drawnTextChars!, name ).toBe( painted.length );
+		}
+	}, 30_000 );
+
 	it( 'excludes clipped capitalized labels that innerText reports in their rendered case', async ({ newPage }) => {
 
 		const page = await newPage( { viewport: { width: 1440, height: 900 } } );

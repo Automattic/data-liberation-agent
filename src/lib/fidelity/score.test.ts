@@ -192,6 +192,13 @@ describe( 'scoreViewport', () => {
 		expect( scoreViewport( at( 1440 ), at( 1440, { title: 'Other' } ) ).pass ).toBe( false );
 	} );
 
+	it( 'reads text drawn with CSS like text in the page, unless older evidence never counted it', () => {
+		const text = ( textChars: number, drawnTextChars?: number ) => at( 1440, { textChars, drawnTextChars } );
+		expect( scoreViewport( text( 9, 0 ), text( 8, 1 ) ).pass ).toBe( true );
+		expect( scoreViewport( text( 9, 0 ), text( 8, 0 ) ).pass ).toBe( false );
+		expect( scoreViewport( text( 8 ), text( 8, 1 ) ).pass ).toBe( true );
+	} );
+
 	it.each( [
 		{ name: 'empty source title, derived copy title', source: '', copy: 'About - Site', pass: true, note: true },
 		{ name: 'whitespace-only source title', source: '  \n ', copy: 'About - Site', pass: true, note: true },
