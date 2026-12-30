@@ -957,6 +957,12 @@ export const capture: LiberationHooks = {
     { id: 'wix-free-banner', category: 'source-attribution', selector: '#WIX_ADS',
       reclaimVariables: ['--wix-ads-height', '--wix-ads-top-height', '--sticky-offset'] },
     ...providerCreditRules('wix', ['wix.com'], 'Wix'),
+    // Wix's own invitation to open the site in its mobile app: a fixed bar over
+    // the header on phones, or a drawer inside a full-screen click catcher. The
+    // script inserts it after load and hides the bar again 18 seconds later, so
+    // whether a view shows it depends on when the view is recorded.
+    { id: 'wix-app-banner', category: 'advertisement',
+      selector: '#drawerBackdrop:has(> [data-hook="wix-app-banner"]), [data-hook="wix-app-banner"]' },
     // Wix Members login. It only works against Wix's own member accounts, so a
     // copy can only ship it as a dead form. On a members-only page the runtime
     // replaces the whole site container with it behind a blocking layer: that
