@@ -17,6 +17,7 @@ import { withReadOnlyProbes } from './probe-guards.js';
 import type { CapturedResourceStore } from './resource-capture.js';
 import { captureScrollStates } from './scroll-state-capture.js';
 import { probeScriptedLinks, SCRIPTED_LINK_BUDGET_MS } from './scripted-links.js';
+import { hasCoveredMediaCandidate, MEDIA_COVER_STAMP } from './scripted-media.js';
 import { captureSelectableSetStates } from './selectable-set-capture.js';
 import { captureSteppedFlows, steppedFlowControls, steppedFlowLoss } from './stepped-flow-capture.js';
 import { exploreTransformToggles } from './transform-toggles.js';
@@ -222,9 +223,15 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 		// (a phone drawer around the matched nav) must not record the marks.
 		const states = c.state.dialogStates, popupTriggers = c.state.popupTriggers, opensElsewhere = chromeOpensElsewhere( c.page, c.sharedChrome, c.state.chrome );
 		const onRoutesIncomplete = ( diagnostic: ProfileDiagnostic ) => c.diagnostics?.push( diagnostic );
-		c.state.interactions = withoutChromeMarks( skip
-			? await captureTriggeredDialogs( c.page, c.url, { skip, disclosedSkip, navigationSkip: SkipSet.of( c.state.excluded.skip, c.componentBaseline.skip ).selector() ?? '', states, popupTriggers, opensElsewhere, onRoutesIncomplete } )
-			: await captureTriggeredDialogs( c.page, c.url, { states, popupTriggers, opensElsewhere, onRoutesIncomplete } ) );
+		// A speculative dialog click can permanently remove a player's poster.
+		// Leave these stamped cover buttons for the final scripted press.
+		const mediaButtons = hasCoveredMediaCandidate( c.scriptedLinkSignatures ) ? `button[${ MEDIA_COVER_STAMP }]` : undefined;
+		c.state.interactions = withoutChromeMarks( await captureTriggeredDialogs( c.page, c.url, {
+			states, popupTriggers, opensElsewhere, onRoutesIncomplete,
+			...( skip ? { skip, disclosedSkip } : {} ),
+			...( mediaButtons ? { launcherSkip: mediaButtons } : {} ),
+			...( skip || mediaButtons ? { navigationSkip: SkipSet.of( c.state.excluded.skip, c.componentBaseline.skip, mediaButtons ).selector() ?? '' } : {} ),
+		} ) );
 		if ( c.state.chrome?.states.length ) c.state.interactions.states.push( ...c.state.chrome.states );
 		c.state.chromeProbed.dialogs = true;
 	}, partial: c => {

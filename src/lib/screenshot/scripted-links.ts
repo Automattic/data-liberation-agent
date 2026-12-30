@@ -3,7 +3,7 @@
 // Scripted links: href-less role=link targets that navigate, and plain buttons
 // that open an HTTP(S) window, copy text or print. The copy loses the handler,
 // so export lowers observed destinations to native `<a href>` elements (#1465)
-// and records clipboard and print actions on the original buttons. Two quiet,
+// and records clipboard, print and playback actions on the original buttons. Two quiet,
 // fully observed presses can also establish that a button is inert.
 //
 // Two steps, split around the baseline serialization:
@@ -34,6 +34,7 @@ import { orElse } from '../failure-class.js';
 import type { WindowOpenSeam } from './probe-guards.js';
 import { PORTABLE_WIDGET_OWNERSHIP_SOURCE } from './portable-widget-ownership.js';
 import { SETTLE_WINDOWS } from './settle-windows.js';
+import { ACTION_MEDIA, MEDIA_COVER, MEDIA_COVER_STAMP, MEDIA_COVERS_SOURCE, MEDIA_KEY, MEDIA_STAMP, STAMP_MEDIA_SOURCE, type MediaPress } from './scripted-media.js';
 
 /** Stamp naming a candidate in the captured document; on a lowered anchor, its original tag. */
 export const SCRIPTED_LINK_ATTRIBUTE = 'data-blocks-engine-capture-scripted-link';
@@ -66,7 +67,7 @@ export type ScriptedLinkUnresolvedReason =
 	| 'budget'
 	| 'unsupported';
 
-type ScriptedButtonAction = { kind: 'copy-page-address' | 'print' } | { kind: 'copy-text'; text: string };
+export type ScriptedButtonAction = { kind: 'copy-page-address' | 'print' } | { kind: 'copy-text'; text: string } | ( { kind: 'play-media' } & MediaPress );
 
 function normalizedAddress( value: string ): string | undefined {
 	const url = URL.parse( value );
@@ -126,7 +127,9 @@ const SIGNATURE_SOURCE = `(element) => {
 	const identity = (node) => node.nodeType === 1 ? [node.localName,
 		Array.from(node.attributes).filter(({name}) => !name.startsWith('data-blocks-engine-') && !name.startsWith('data-lib-') && !name.includes('tabindex')).map(({name, value}) => [name, value]).sort(),
 		Array.from(node.childNodes, identity)] : node.nodeValue;
-	return 'button|' + JSON.stringify(identity(element));
+	const player = Array.from(document.querySelectorAll('video[${ MEDIA_STAMP }]')).find(media => !media.autoplay && (${ MEDIA_COVERS_SOURCE })(element, media).length);
+	const key = player?.getAttribute('${ MEDIA_STAMP }');
+	return 'button|' + JSON.stringify(identity(element)) + (key ? '|' + key : '');
 }`;
 
 /**
@@ -138,7 +141,10 @@ const SIGNATURE_SOURCE = `(element) => {
  */
 export async function stampScriptedLinkCandidates( page: Page, timeoutMs = 5_000, previous: readonly string[] = [] ): Promise< string[] > {
 	try {
-		return await withEvaluateTimeout( page.evaluate( ( { attribute, tags, candidatesSource, signatureSource, runtimeSource, limit, buttonLimit, previous } ) => {
+		return await withEvaluateTimeout( page.evaluate( ( { attribute, tags, candidatesSource, signatureSource, runtimeSource, limit, buttonLimit, previous, stampMediaSource, mediaStamp, coverStamp, coversSource } ) => {
+			const media = Array.from( document.querySelectorAll< HTMLMediaElement >( 'video,audio' ) );
+			new Function( `return (${ stampMediaSource })` )()( media, mediaStamp );
+			const covers = new Function( `return (${ coversSource })` )() as ( button: Element, media: HTMLMediaElement ) => Element[];
 			const runtimeOwned = new Function( `return (${ runtimeSource })` )();
 			const candidates = ( new Function( `return (${ candidatesSource })` )() as ( tags: string[], owned: unknown ) => Element[] )( tags, runtimeOwned );
 			const signature = new Function( `return (${ signatureSource })` )() as ( element: Element ) => string;
@@ -157,6 +163,7 @@ export async function stampScriptedLinkCandidates( page: Page, timeoutMs = 5_000
 			}
 			const buttons = new Set( known.filter( value => value.startsWith( 'button|' ) ) );
 			const plainButtons = candidates.filter( element => element.localName === 'button' );
+			const covering = new Map( plainButtons.map( button => [ button, [ ...new Set( media.filter( node => ! node.autoplay ).flatMap( node => covers( button, node ) ) ) ] ] ) );
 			if ( plainButtons.length > buttonLimit ) {
 				const identity = ( element: Element ) => [ element.id, element.className, element.getAttribute( 'aria-label' ), element.getAttribute( 'title' ),
 					...( element.getAttribute( 'aria-labelledby' ) ?? '' ).split( /\s+/ ).map( id => document.getElementById( id )?.textContent ),
@@ -182,7 +189,7 @@ export async function stampScriptedLinkCandidates( page: Page, timeoutMs = 5_000
 					}
 				}
 				// Rank within the button slots; keep role=link slots unchanged.
-				const priority = ( button: Element ) => shareButtons.has( button ) ? 3 : iconRowButtons.has( button ) ? 2
+				const priority = ( button: Element ) => covering.get( button )?.length ? 4 : shareButtons.has( button ) ? 3 : iconRowButtons.has( button ) ? 2
 					: Number( /(?:^|[^a-z])(?:copy|print|shares?|sharing)(?:[^a-z]|$)/i.test( `${ identity( button ) } ${ button.textContent }` ) );
 				plainButtons.sort( ( a, b ) => priority( b ) - priority( a ) );
 				let next = 0;
@@ -200,8 +207,14 @@ export async function stampScriptedLinkCandidates( page: Page, timeoutMs = 5_000
 				element.setAttribute( attribute, String( known.length ) );
 				known.push( value );
 			}
+			for ( const node of document.querySelectorAll( `[${ coverStamp }]` ) ) node.removeAttribute( coverStamp );
+			let coverId = 0;
+			for ( const [ button, nodes ] of covering ) {
+				if ( ! button.hasAttribute( attribute ) ) continue;
+				for ( const node of nodes ) if ( ! node.hasAttribute( coverStamp ) ) node.setAttribute( coverStamp, String( coverId++ ) );
+			}
 			return known;
-		}, { attribute: SCRIPTED_LINK_ATTRIBUTE, tags: LOWERABLE_TAGS, candidatesSource: CANDIDATES_SOURCE, signatureSource: SIGNATURE_SOURCE, runtimeSource: PORTABLE_WIDGET_OWNERSHIP_SOURCE, limit: SCRIPTED_LINK_LIMIT, buttonLimit: SCRIPTED_BUTTON_LIMIT, previous: [ ...previous ] } ), timeoutMs );
+		}, { attribute: SCRIPTED_LINK_ATTRIBUTE, tags: LOWERABLE_TAGS, candidatesSource: CANDIDATES_SOURCE, signatureSource: SIGNATURE_SOURCE, runtimeSource: PORTABLE_WIDGET_OWNERSHIP_SOURCE, limit: SCRIPTED_LINK_LIMIT, buttonLimit: SCRIPTED_BUTTON_LIMIT, previous: [ ...previous ], stampMediaSource: STAMP_MEDIA_SOURCE, mediaStamp: MEDIA_STAMP, coverStamp: MEDIA_COVER_STAMP, coversSource: MEDIA_COVERS_SOURCE } ), timeoutMs );
 	} catch {
 		return [ ...previous ];
 	}
@@ -222,19 +235,23 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 	// including ones that never produce a Resource Timing entry.
 	const navigationWaitMs = SETTLE_WINDOWS.scriptedPressMs;
 	let requests = 0;
-	const onRequest = ( _request: Request ) => { requests++; };
+	let otherRequests = 0;
+	const onRequest = ( request: Request ) => {
+		requests++;
+		if ( request.resourceType() !== 'media' || ! /^(GET|HEAD)$/.test( request.method() ) ) otherRequests++;
+	};
 	const requestBinding = '__dlaScriptedLinkRequests';
 	const binding = signatures.some( value => value.startsWith( 'button|' ) )
-		? await page.exposeBinding( requestBinding, () => requests ).catch( orElse( undefined ) ) : undefined;
+		? await page.exposeBinding( requestBinding, () => ( { requests, otherRequests } ) ).catch( orElse( undefined ) ) : undefined;
 	if ( binding ) page.on( 'request', onRequest );
-	const observed = await withEvaluateTimeout( page.evaluate( async ( { attribute, tags, candidatesSource, buttonSource, signatureSource, runtimeSource, signatures, budgetMs, navigationWaitMs, restoreWaitMs, skip, requestBinding } ) => {
+	const observed = await withEvaluateTimeout( page.evaluate( async ( { attribute, tags, candidatesSource, buttonSource, signatureSource, runtimeSource, signatures, budgetMs, navigationWaitMs, restoreWaitMs, skip, requestBinding, mediaStamp, coverStamp, coversSource } ) => {
 		// tsx instruments nested functions with __name(); the built bundle does not.
 		const globalWithName = globalThis as typeof globalThis & { __name?: ( fn: unknown ) => unknown };
 		if ( typeof globalWithName.__name === 'undefined' ) globalWithName.__name = ( fn ) => fn;
 		type NavigateEvent = Event & { navigationType?: string; destination?: { url: string; sameDocument?: boolean } };
 		const navigation = ( window as unknown as { navigation?: EventTarget } ).navigation;
 		const links: Record< string, string > = {};
-		const buttonActions: Record< string, { copied: string } | { print: true } > = {};
+		const buttonActions: Record< string, { copied: string } | { print: true } | MediaPress > = {};
 		const reasons: Record< string, number > = {};
 		const newWindows: string[] = [];
 		const inertControls: string[] = [];
@@ -245,7 +262,8 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 		const runtimeOwned = new Function( `return (${ runtimeSource })` )() as ( element: Element ) => boolean;
 		const signature = new Function( `return (${ signatureSource })` )() as ( element: Element ) => string;
 		const eligible = new Function( `return (${ buttonSource })` )() as ( element: Element, owned: ( element: Element ) => boolean ) => boolean;
-		const requestCount = requestBinding ? ( window as unknown as Record< string, () => Promise< number > > )[ requestBinding ] : undefined;
+		const covers = new Function( `return (${ coversSource })` )() as ( button: Element, media: HTMLMediaElement ) => Element[];
+		const requestCount = requestBinding ? ( window as unknown as Record< string, () => Promise< { requests: number; otherRequests: number } > > )[ requestBinding ] : undefined;
 		const sleep = ( ms: number ) => new Promise( resolve => setTimeout( resolve, ms ) );
 		const frames = () => new Promise( resolve => requestAnimationFrame( () => requestAnimationFrame( resolve ) ) );
 		// The captured route renders the same candidates in the same order.
@@ -281,6 +299,8 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 		let blockedAction = false;
 		let prints = 0;
 		let writes: Array< { text?: string } > = [];
+		let mediaBefore = new Map< HTMLMediaElement, { paused: boolean; autoplay: boolean; time: number; muted: boolean; volume: number; source: HTMLMediaElement['srcObject']; cover: Element[] } >();
+		let plays = new Map< HTMLMediaElement, { rejected: boolean; eligible: boolean } >();
 		const markEffect = () => { if ( armed ) pageEffect = true; };
 		const blockAction = () => { if ( armed ) blockedAction = pageEffect = true; };
 		const recordWrite = ( text?: string ) => {
@@ -347,7 +367,24 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 				trap( window, 'prompt', () => { blockAction(); return null; } ),
 				trap( window, 'print', () => { if ( armed ) prints++; markEffect(); } ),
 				trap( HTMLFormElement.prototype, 'submit', blockAction ),
-				trap( HTMLMediaElement.prototype, 'play', function ( this: HTMLMediaElement ) { markEffect(); return play.call( this ); } ),
+				trap( HTMLMediaElement.prototype, 'play', function ( this: HTMLMediaElement ) {
+					if ( ! armed ) return play.call( this );
+					markEffect();
+					const before = mediaBefore.get( this );
+					const eligible = Boolean( before?.paused && ! before.autoplay && this.paused && ! this.autoplay );
+					const call = plays.get( this ) ?? { rejected: false, eligible };
+					plays.set( this, call );
+					try {
+						const result = play.call( this );
+						// Keep the source's promise intact. A pending load is evidence
+						// of intent, but a rejection observed during the press is not.
+						void result?.catch( () => { call.rejected = true; } );
+						return result;
+					} catch ( error ) {
+						call.rejected = true;
+						throw error; // failure-class: operational
+					}
+				} ),
 				...( [ 'show', 'showModal' ] as const ).map( name => {
 					const show = HTMLDialogElement.prototype[ name ];
 					return trap( HTMLDialogElement.prototype, name, function ( this: HTMLDialogElement ) { blockAction(); show.call( this ); } );
@@ -450,6 +487,8 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 				blockedAction = false;
 				prints = 0;
 				writes = [];
+				plays = new Map();
+				mediaBefore = new Map();
 				let ownEffect = false;
 				let ambientMutation = false;
 				const dialogs = new Set( button ? shownDialogs() : [] );
@@ -458,7 +497,13 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 				if ( performance.now() + navigationWaitMs > deadline ) return { element, seen: undefined, expired: true };
 				if ( button && ( ! element.isConnected || ! eligible( element, runtimeOwned ) ) ) return { element: null, seen: undefined };
 				const animated = button ? document.getAnimations().filter( animation => animation.playState === 'running' ) : [];
+				for ( const node of document.querySelectorAll< HTMLMediaElement >( 'video,audio' ) ) {
+					mediaBefore.set( node, { paused: node.paused, autoplay: node.autoplay, time: node.currentTime, muted: node.muted, volume: node.volume, source: node.srcObject,
+						cover: button ? covers( element, node ).filter( cover => cover.hasAttribute( coverStamp ) ) : [] } );
+				}
+				const changes: MutationRecord[] = [];
 				const checkMutations = ( records: MutationRecord[], synchronous = false ) => {
+					changes.push( ...records );
 					for ( const record of records ) {
 						// An already-running animation elsewhere can finish during a
 						// press. It contaminates the sample, but isn't a clean press.
@@ -475,10 +520,18 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 				const fields = button ? formState() : '';
 				let clickEvent: Event | undefined;
 				const delivered = ( event: Event ) => { if ( event.target === element ) clickEvent = event; };
+				const started = new Set< HTMLMediaElement >();
+				const onPlay = ( event: Event ) => {
+					if ( ! armed || ! ( event.target instanceof HTMLMediaElement ) ) return;
+					const before = mediaBefore.get( event.target );
+					if ( ! before || before.paused && ! before.autoplay ) started.add( event.target );
+				};
 				element.addEventListener( 'click', delivered, true );
+				window.addEventListener( 'play', onPlay, true );
 				if ( button ) for ( const event of stateEvents ) window.addEventListener( event, markEffect, true );
-				mutations.observe( document, { subtree: true, childList: true, attributes: true, characterData: true } );
+				mutations.observe( document, { subtree: true, childList: true, attributes: true, attributeOldValue: true, characterData: true } );
 				armed = true;
+				let otherRequest = false;
 				try {
 					const until = performance.now() + navigationWaitMs;
 					try { ( element as HTMLElement ).click(); } catch { blockAction(); }
@@ -490,20 +543,67 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 						if ( button && ! pageEffect && fields !== formState() ) markEffect();
 						await sleep( 25 );
 					}
-					if ( button && beforeRequests !== await requestCount?.() ) markEffect();
+					const afterRequests = button ? await requestCount?.() : undefined;
+					otherRequest = beforeRequests?.otherRequests !== afterRequests?.otherRequests;
+					if ( beforeRequests?.requests !== afterRequests?.requests ) markEffect();
 					checkMutations( mutations.takeRecords() );
 					if ( focus !== document.activeElement || history.state !== state || scroll[ 0 ] !== scrollX || scroll[ 1 ] !== scrollY || location.href !== route || button && fields !== formState() ) markEffect();
 				} finally {
 					armed = false;
 					mutations.disconnect();
 					element.removeEventListener( 'click', delivered, true );
+					window.removeEventListener( 'play', onPlay, true );
 					if ( button ) for ( const event of stateEvents ) window.removeEventListener( event, markEffect, true );
 				}
 				const seen = destination as { url: string; type: string; sameDocument: boolean } | undefined;
+				const vanished = ( cover: Element ) => ! cover.isConnected || ! cover.checkVisibility( { visibilityProperty: true, opacityProperty: true } );
+				const touched = new Set( [ ...plays.keys(), ...started ] );
+				const removedCovers: Element[] = [];
+				let media: MediaPress | undefined;
+				for ( const [ node, before ] of mediaBefore ) {
+					const call = plays.get( node );
+					if ( ! touched.has( node ) ) continue;
+					const gone = before.cover.filter( vanished );
+					removedCovers.push( ...gone );
+					const outer = gone.filter( cover => cover !== element && ! gone.some( other => other !== cover && other.contains( cover ) ) );
+					const key = node.getAttribute( mediaStamp );
+					if ( key && node.isConnected && call?.eligible && ! call.rejected ) {
+						const cover = outer.length === 1 ? outer[ 0 ].getAttribute( coverStamp ) : null;
+						media = { key, ...( cover === null ? {} : { cover } ) };
+					}
+				}
+				// Roll back mutations that removed or hid the cover. Reinsert the
+				// original nodes, not clones, so their handlers and stamps survive.
+				if ( touched.size ) {
+					for ( const record of changes.reverse() ) {
+						if ( record.type === 'attributes' && record.target instanceof Element &&
+							( touched.has( record.target as HTMLMediaElement ) || removedCovers.some( cover => record.target.contains( cover ) ) ) ) {
+							if ( record.oldValue === null ) record.target.removeAttribute( record.attributeName! );
+							else record.target.setAttribute( record.attributeName!, record.oldValue );
+						} else if ( record.type === 'childList' && Array.from( record.removedNodes ).some( node => removedCovers.some( cover => node.contains( cover ) ) ) ) {
+							for ( const node of record.addedNodes ) if ( node.parentNode === record.target ) record.target.removeChild( node );
+							const next = record.nextSibling?.parentNode === record.target ? record.nextSibling : null;
+							for ( const node of record.removedNodes ) record.target.insertBefore( node, next );
+						}
+					}
+					for ( const node of touched ) {
+						const before = mediaBefore.get( node );
+						if ( ! before || before.paused ) node.pause();
+						if ( before ) {
+							if ( node.srcObject !== before.source ) node.srcObject = before.source;
+							if ( before.paused && node.currentTime !== before.time ) node.currentTime = before.time;
+							node.muted = before.muted;
+							node.volume = before.volume;
+						}
+					}
+				}
+				if ( button && media && touched.size === 1 && clickEvent && ! seen && ! windows && ! blockedAction && ! writes.length && ! prints && ! otherRequest && location.href === route ) {
+					return { element, seen, styles, media };
+				}
 				// What an earlier press started can still end during this one. A button
 				// that opened an address and changed nothing as it was pressed gets a
 				// second press once the page is quiet.
-				if ( button && windows && ( pageEffect || ambientMutation ) && ! ownEffect && ! blockedAction && cleanPresses === 0 && ! writes.length && ! prints && attempt === 0 && performance.now() + navigationWaitMs + 1_000 < deadline ) {
+				if ( button && windows && ( pageEffect || ambientMutation ) && ! ownEffect && ! touched.size && ! blockedAction && cleanPresses === 0 && ! writes.length && ! prints && attempt === 0 && performance.now() + navigationWaitMs + 1_000 < deadline ) {
 					retriedPopup = true;
 					continue;
 				}
@@ -540,7 +640,7 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 				const button = signatures[ index ].startsWith( 'button|' );
 				const candidate = find( index );
 				if ( candidate && button && ( runtimeOwned( candidate ) || skip && candidate.closest( skip ) ) ) { count( 'owned' ); continue; }
-				const { element, seen, styles, expired, inert, ambientPopupEffect } = await click( index, button );
+				const { element, seen, styles, expired, inert, ambientPopupEffect, media } = await click( index, button );
 				if ( expired ) { count( 'budget', signatures.length - index ); break; }
 				if ( inert ) inertControls.push( String( index ) );
 				if ( ! element ) { count( 'missing' ); continue; }
@@ -553,9 +653,11 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 						newWindows.push( key );
 						if ( styles ) buttonStyles[ key ] = styles;
 					}
-				} else if ( button && ! seen && ! blockedAction && location.href === route && writes.length === 1 && writes[ 0 ].text && ! prints ) {
+				} else if ( media ) {
+					buttonActions[ String( index ) ] = media;
+				} else if ( button && ! plays.size && ! seen && ! blockedAction && location.href === route && writes.length === 1 && writes[ 0 ].text && ! prints ) {
 					buttonActions[ String( index ) ] = { copied: writes[ 0 ].text };
-				} else if ( button && ! seen && ! blockedAction && location.href === route && prints === 1 && ! writes.length ) {
+				} else if ( button && ! plays.size && ! seen && ! blockedAction && location.href === route && prints === 1 && ! writes.length ) {
 					buttonActions[ String( index ) ] = { print: true };
 				} else if ( button && ( seen || pageEffect ) ) count( 'page-effect' );
 				else if ( ! seen ) count( 'no-navigation' );
@@ -583,7 +685,7 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 		return { links, reasons, newWindows, buttonStyles, buttonActions, inertControls, route };
 	}, {
 		attribute: SCRIPTED_LINK_ATTRIBUTE, tags: LOWERABLE_TAGS, candidatesSource: CANDIDATES_SOURCE, buttonSource: BUTTON_ELIGIBLE_SOURCE, signatureSource: SIGNATURE_SOURCE,
-		requestBinding: binding ? requestBinding : undefined,
+		requestBinding: binding ? requestBinding : undefined, mediaStamp: MEDIA_STAMP, coverStamp: MEDIA_COVER_STAMP, coversSource: MEDIA_COVERS_SOURCE,
 		runtimeSource: PORTABLE_WIDGET_OWNERSHIP_SOURCE, skip, signatures: [ ...signatures ], budgetMs, navigationWaitMs, restoreWaitMs: RESTORE_WAIT_MS,
 	} ), budgetMs + navigationWaitMs + RESTORE_WAIT_MS + 5_000 ).catch( orElse( undefined ) ).finally( async () => {
 		if ( ! binding ) return;
@@ -594,7 +696,8 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 	const here = observed.route && normalizedAddress( observed.route );
 	const actions: Record< string, ScriptedButtonAction > = {};
 	for ( const [ index, action ] of Object.entries( observed.buttonActions ?? {} ) ) {
-		actions[ index ] = 'print' in action ? { kind: 'print' }
+		actions[ index ] = 'key' in action ? { kind: 'play-media', ...action }
+			: 'print' in action ? { kind: 'print' }
 			: here && normalizedAddress( action.copied ) === here ? { kind: 'copy-page-address' }
 				: { kind: 'copy-text', text: action.copied };
 	}
@@ -620,7 +723,7 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
  * element had, without outranking author CSS.
  */
 export function lowerScriptedLinks( html: string, evidence?: Pick< ScriptedLinkEvidence, 'links' | 'newWindows' | 'buttonStyles' | 'actions' | 'inertControls' > ): string {
-	if ( ! html.includes( SCRIPTED_LINK_ATTRIBUTE ) ) return html;
+	if ( ! html.includes( SCRIPTED_LINK_ATTRIBUTE ) && ! html.includes( MEDIA_STAMP ) ) return html;
 	const $ = cheerio.load( html );
 	const lowered = new Set< string >();
 	$( `[${ SCRIPTED_LINK_ATTRIBUTE }]` ).each( ( _index, node ) => {
@@ -633,7 +736,13 @@ export function lowerScriptedLinks( html: string, evidence?: Pick< ScriptedLinkE
 		if ( tag === 'button' && action ) {
 			element.removeAttr( SCRIPTED_LINK_ATTRIBUTE );
 			if ( action.kind === 'copy-text' ) element.attr( 'data-clipboard-text', action.text );
-			else element.attr( SCRIPTED_ACTION_ATTRIBUTE, action.kind );
+			else if ( action.kind === 'play-media' ) {
+				const media = $( 'video,audio' ).filter( ( _, node ) => $( node ).attr( MEDIA_STAMP ) === action.key );
+				if ( media.length !== 1 ) return;
+				element.attr( SCRIPTED_ACTION_ATTRIBUTE, action.kind ).attr( ACTION_MEDIA, action.key );
+				media.attr( MEDIA_KEY, action.key );
+				if ( action.cover !== undefined ) $( `[${ MEDIA_COVER_STAMP }]` ).filter( ( _, node ) => $( node ).attr( MEDIA_COVER_STAMP ) === action.cover ).attr( MEDIA_COVER, action.key );
+			} else element.attr( SCRIPTED_ACTION_ATTRIBUTE, action.kind );
 			return;
 		}
 		if ( ! href || ( tag === 'button' && ! newWindow ) || ! LOWERABLE_TAGS.includes( tag ) || element.parents( 'a[href]' ).length || element.find( 'a[href]' ).length ) {
@@ -656,6 +765,7 @@ export function lowerScriptedLinks( html: string, evidence?: Pick< ScriptedLinkE
 		if ( tag === 'button' && styles ) link.attr( 'style', `${ styles }${ link.attr( 'style' ) ?? '' }` );
 		lowered.add( tag );
 	} );
+	$( `[${ MEDIA_STAMP }],[${ MEDIA_COVER_STAMP }]` ).removeAttr( MEDIA_STAMP ).removeAttr( MEDIA_COVER_STAMP );
 	if ( lowered.size ) {
 		const selector = `a[${ SCRIPTED_LINK_ATTRIBUTE }]`;
 		const block = [ ...lowered ].filter( tag => BLOCK_TAGS.has( tag ) ).map( tag => `a[${ SCRIPTED_LINK_ATTRIBUTE }="${ tag }"]` );

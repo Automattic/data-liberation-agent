@@ -66,6 +66,9 @@ export const CAPTURE_EVIDENCE_NAMES = {
 		'responsive-source': 'a', 'responsive-fragment': 'a', 'responsive-fragments': 'a', 'embedded-responsive': 'a', 'embedded-document': 'a',
 		'anchor-fragment': 'a', 'anchor-target': 'a', 'anchor-source-id': 'a', 'svg-source-id': 'a', 'anchor-alias': 'a', 'anchor-unresolved': 'a', 'anchor-opener': 'a', 'anchor-menu': 'a',
 		'scripted-link': 'a', 'scripted-link-style': 'a', action: 'a',
+		'action-media': 'a', 'media-key': 'a', 'media-cover': 'a',
+		/** Baseline-only stamps resolved and stripped during export. */
+		'media-probe': 'a', 'media-cover-probe': 'a',
 		/** Captured `[content height, line height]` of a truncated text leaf; assembly clamps matching viewport truncations to that line count. */
 		'text-lines': 'a',
 		'fluid-id': 'a', 'fluid-segment': 'a', 'fluid-rules': 'a', 'fluid-sheet-rules': 'a', 'fluid-sheet-pruned': 'a', 'fluid-ignore-padding': 'a', 'fluid-stated': 'a', 'fluid-release': 'a', 'fluid-specificity': 'i', 'viewport-height': 'a', 'viewport-height-lifted': 'a', 'width-classes': 'a', 'width-class-contracts': 'a', 'width-class-rules': 'a', 'width-class-source': 'a',

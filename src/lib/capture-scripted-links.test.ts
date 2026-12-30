@@ -6,6 +6,7 @@ import * as cheerio from 'cheerio';
 import { expect, it, vi } from 'vitest';
 import { captureWebsite } from '../index.js';
 import { exportWebsiteCapture } from './capture-export.js';
+import { captureScreenshots } from './screenshot/screenshotter.js';
 import { readResolvedPage } from './site-includes.js';
 import { it as browserTest } from '../../test/browser.js';
 import { useShippedSettleWindows } from '../../test/settle-windows.js';
@@ -389,6 +390,156 @@ browserTest( 'reserves the bounded button slots for a share row after unrelated 
 		expect( await page.locator( '[role="group"] button[data-blocks-engine-capture-scripted-link]' ).count() ).toBe( 5 );
 	}
 } );
+
+const mediaFixture = readFileSync( new URL( './screenshot/fixtures/background-video.webm', import.meta.url ) );
+const mediaAttributes = {
+	action: 'data-blocks-engine-capture-action', target: 'data-blocks-engine-capture-action-media',
+	key: 'data-blocks-engine-capture-media-key', cover: 'data-blocks-engine-capture-media-cover',
+};
+const playerStyles = `<style>
+	.player { position: relative; width: 220px; height: 120px; }
+	.player video, .cover, .overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+	.overlay { display: grid; place-items: center; }
+</style>`;
+const coveredPlayer = ( id: string ) => `<section class="player" id="${ id }"><div><video playsinline preload="none" src="/clip.webm"></video></div>
+	<div class="cover"><picture><img alt="Poster"></picture><div class="overlay"><button type="button">Play</button></div></div></section>`;
+
+browserTest( 'exports lazy covered playback with the same key in three device documents', async ( { serve } ) => {
+	const { origin } = await serve( ( request, response ) => {
+		if ( request.url === '/clip.webm' ) { response.setHeader( 'Content-Type', 'video/webm' ); response.end( mediaFixture ); return; }
+		response.setHeader( 'Content-Type', 'text/html' );
+		response.end( `<!doctype html><meta name="viewport" content="width=device-width">${ playerStyles }
+			<main><h1></h1>${ Array.from( { length: 9 }, ( _, i ) => `<button type="button" aria-label="Copy ${ i }"></button>` ).join( '' ) }
+			<div style="height:110vh"></div><div id="mount" style="height:120px"></div></main><script>
+			const width = innerWidth;
+			document.querySelector('h1').textContent = width > 1000 ? 'Desktop' : width > 550 ? 'Tablet' : 'Phone';
+			const mount = document.querySelector('#mount');
+			new IntersectionObserver(([entry], observer) => {
+				if (!entry.isIntersecting) return;
+				observer.disconnect();
+				mount.innerHTML = ${ JSON.stringify( coveredPlayer( 'lazy' ) ) };
+				const video = mount.querySelector('video');
+				video.controls = width < 550;
+				mount.querySelector('button').onclick = () => {
+					mount.querySelector('.cover').remove();
+					video.play().catch(() => {});
+				};
+			}).observe(mount);
+		</script>` );
+	} );
+	const parent = join( process.cwd(), '.tmp-test' );
+	mkdirSync( parent, { recursive: true } );
+	const outputDir = mkdtempSync( join( parent, 'scripted-media-devices-' ) );
+	const sourceUrl = `${ origin }/`;
+	try {
+		const viewports = [ { id: 'desktop', width: 1440, height: 900 }, { id: 'mobile', width: 402, height: 681 }, { id: 'tablet', width: 768, height: 900 } ];
+		const result = await captureScreenshots( { urls: [ sourceUrl ], outputDir, viewports, settleMs: 0, captureImages: false, learnFluid: false } );
+		expect( result.failed ).toBe( 0 );
+		exportWebsiteCapture( {
+			outputDir, sourceUrl, platform: 'generic', summary: {}, failures: [],
+			resolveDocumentSelection: () => ( { kind: 'device', id: 'media', defaultDocument: 'desktop', documents: viewports.map( v => v.id ),
+				rules: [ { userAgent: 'Mobile', document: 'mobile' }, { userAgent: 'Tablet', document: 'tablet' } ], evidence: 'Fixture device identities' } ),
+		} );
+		const website = join( outputDir, 'website' );
+		const $ = cheerio.load( readResolvedPage( website, join( website, 'index.html' ) ) );
+		const keys = new Set< string >();
+		const players = $( 'section.player' );
+		expect( players.length ).toBe( 3 );
+		players.each( ( _, node ) => {
+			const player = $( node );
+			const button = player.find( 'button' );
+			const key = button.attr( mediaAttributes.target );
+			expect( button.attr( mediaAttributes.action ) ).toBe( 'play-media' );
+			expect( key ).toBeTruthy();
+			keys.add( key! );
+			expect( player.find( 'video' ).attr( mediaAttributes.key ) ).toBe( key );
+			expect( player.find( '.cover' ).attr( mediaAttributes.cover ) ).toBe( key );
+			expect( player.find( '.overlay' ).attr( mediaAttributes.cover ) ).toBeUndefined();
+		} );
+		expect( keys.size ).toBe( 1 );
+	} finally {
+		rmSync( outputDir, { recursive: true, force: true } );
+	}
+}, 90_000 );
+
+browserTest( 'records one playback target per press and restores removed and hidden covers', async ( { newPage, serve } ) => {
+	// Two seconds of silent PCM; the audio test can seek without a codec dependency.
+	const wav = Buffer.alloc( 44 + 32_000 );
+	wav.write( 'RIFF', 0 ); wav.writeUInt32LE( wav.length - 8, 4 ); wav.write( 'WAVEfmt ', 8 );
+	wav.writeUInt32LE( 16, 16 ); wav.writeUInt16LE( 1, 20 ); wav.writeUInt16LE( 1, 22 );
+	wav.writeUInt32LE( 8_000, 24 ); wav.writeUInt32LE( 16_000, 28 ); wav.writeUInt16LE( 2, 32 ); wav.writeUInt16LE( 16, 34 );
+	wav.write( 'data', 36 ); wav.writeUInt32LE( wav.length - 44, 40 );
+	const { origin } = await serve( ( request, response ) => {
+		if ( request.url === '/clip.webm' ) { response.setHeader( 'Content-Type', 'video/webm' ); response.end( mediaFixture ); return; }
+		if ( request.url === '/background.webm' ) { response.setHeader( 'Content-Type', 'video/webm' ); response.end( mediaFixture ); return; }
+		response.setHeader( 'Content-Type', 'text/html' );
+		response.end( `<!doctype html>${ playerStyles }<main>
+			${ coveredPlayer( 'first' ) }${ coveredPlayer( 'second' ) }
+			<video id="background" autoplay muted loop src="/background.webm"></video>
+			<audio id="audio" preload="auto" src="data:audio/wav;base64,${ wav.toString( 'base64' ) }"></audio><button id="listen">Listen</button>
+			<button id="two">Two targets</button><button id="navigate">Navigate too</button>
+			<video id="broken" preload="none" src="data:video/webm,invalid"></video><button id="reject">Broken video</button>
+			<button id="autoplay">Background playback</button><button id="mixed">Play and open dialog</button><dialog>Dialog</dialog>
+		</main><script>
+			const presses = [];
+			const play = node => node.play().catch(() => {});
+			const byId = id => document.getElementById(id);
+			for (const id of ['first', 'second']) {
+				const root = byId(id);
+				const video = root.querySelector('video');
+				video.muted = true;
+				root.querySelector('button').onclick = () => {
+					presses.push(id);
+					const cover = root.querySelector('.cover');
+					if (id === 'first') cover.remove(); else cover.hidden = true;
+					video.muted = false;
+					play(video);
+				};
+			}
+			byId('audio').addEventListener('loadeddata', () => { byId('audio').currentTime = 0.5; }, { once: true });
+			byId('listen').onclick = () => { presses.push('listen'); play(byId('audio')); };
+			byId('two').onclick = () => { play(byId('first').querySelector('video')); play(byId('second').querySelector('video')); };
+			byId('navigate').onclick = () => { play(byId('first').querySelector('video')); history.pushState({}, '', '/other'); };
+			byId('reject').onclick = () => play(byId('broken'));
+			byId('autoplay').onclick = () => play(byId('background'));
+			byId('mixed').onclick = () => { play(byId('audio')); const dialog = document.querySelector('dialog'); dialog.showModal(); dialog.close(); };
+		</script>` );
+	} );
+	const page = await newPage();
+	await page.goto( origin );
+	await expect.poll( () => page.locator( '#background' ).evaluate( node => ( node as HTMLMediaElement ).paused ) ).toBe( false );
+	await expect.poll( () => page.locator( '#audio' ).evaluate( node => ( node as HTMLMediaElement ).currentTime ) ).toBe( 0.5 );
+	const signatures = await stampScriptedLinkCandidates( page );
+	const html = await page.content();
+	const evidence = await probeScriptedLinks( page, signatures );
+	const $ = cheerio.load( lowerScriptedLinks( html, evidence ) );
+	const keys = [ 'first', 'second' ].map( id => {
+		const root = $( `#${ id }` );
+		const key = root.find( 'button' ).attr( mediaAttributes.target );
+		expect( root.find( 'button' ).attr( mediaAttributes.action ) ).toBe( 'play-media' );
+		expect( key ).toBeTruthy();
+		expect( root.find( 'video' ).attr( mediaAttributes.key ) ).toBe( key );
+		expect( root.find( '.cover' ).attr( mediaAttributes.cover ) ).toBe( key );
+		return key;
+	} );
+	expect( new Set( keys ).size ).toBe( 2 );
+	expect( $( '#listen' ).attr( mediaAttributes.action ) ).toBe( 'play-media' );
+	expect( $( '#audio' ).attr( mediaAttributes.key ) ).toBe( $( '#listen' ).attr( mediaAttributes.target ) );
+	expect( $( '#two,#navigate,#reject,#autoplay,#mixed' ).filter( `[${ mediaAttributes.action }]` ).length ).toBe( 0 );
+	expect( $( '[data-blocks-engine-capture-media-probe],[data-blocks-engine-capture-media-cover-probe]' ).length ).toBe( 0 );
+	expect( $( '#background' ).attr( mediaAttributes.key ) ).toBeUndefined();
+	expect( await page.locator( '.cover:not([hidden])' ).count() ).toBe( 2 );
+	expect( await page.locator( '.player video' ).evaluateAll( nodes => nodes.map( node => {
+		const video = node as HTMLVideoElement;
+		return [ video.paused, video.muted, video.currentTime ];
+	} ) ) ).toEqual( [ [ true, true, 0 ], [ true, true, 0 ] ] );
+	expect( await page.locator( '#audio' ).evaluate( node => {
+		const audio = node as HTMLMediaElement;
+		return [ audio.paused, audio.currentTime ];
+	} ) ).toEqual( [ true, 0.5 ] );
+	expect( await page.evaluate( 'presses' ) ).toEqual( [ 'first', 'second', 'listen' ] );
+	expect( page.url() ).toBe( `${ origin }/` );
+}, 20_000 );
 
 browserTest( 'only stamps a bounded number of distinct plain buttons', async ( { newPage } ) => {
 	const page = await newPage();
