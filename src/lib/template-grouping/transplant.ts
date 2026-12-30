@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as cheerio from 'cheerio';
 import type { AnyNode, Element } from 'domhandler';
+import { ID_REFERENCE_ATTRIBUTES } from '../html-nodes.js';
 import { srcsetCandidates } from '../srcset.js';
 import { stylesheetSourceUrl } from '../screenshot/profile-stylesheet.js';
 import { transplantProduct } from './product-jsonld.js';
@@ -71,12 +72,19 @@ const namesReference = ( value: string ): boolean => {
 	return REFERENCE.test( value.trim() ) || ( candidates.length > 0 && candidates.every( candidate => REFERENCE.test( candidate.url ) ) );
 };
 
-/** Other attributes that name one resource or link in `H_R` and another, or none, in `H_M`. */
+/**
+ * Attributes that name an element of the page: another element by its id, or
+ * a link target by its name. A post number in them is the member's own, as it
+ * is in the `id` they point to.
+ */
+const namesElement = ( element: Element, attribute: string ): boolean => ID_REFERENCE_ATTRIBUTES.includes( attribute ) || ( attribute === 'name' && element.name === 'a' );
+
+/** Other attributes that name one resource, link or element in `H_R` and another, or none, in `H_M`. */
 function referenceDiffs( rep: Element, member: Element ): Array< { attribute: string; value: string } > {
 	return [ ...new Set( [ ...Object.keys( rep.attribs ), ...Object.keys( member.attribs ) ] ) ].flatMap( attribute => {
 		if ( attribute === 'style' || attribute.startsWith( 'on' ) || ( SLOT_ATTRIBUTES as readonly string[] ).includes( attribute ) ) return [];
 		const values = [ rep.attribs[ attribute ] ?? '', member.attribs[ attribute ] ?? '' ];
-		return values[ 0 ] !== values[ 1 ] && values.every( value => value === '' || namesReference( value ) ) ? [ { attribute, value: values[ 1 ]! } ] : [];
+		return values[ 0 ] !== values[ 1 ] && ( namesElement( rep, attribute ) || values.every( value => value === '' || namesReference( value ) ) ) ? [ { attribute, value: values[ 1 ]! } ] : [];
 	} );
 }
 
@@ -867,7 +875,7 @@ export function deriveMemberDocument( input: {
 				if ( value === '' ) delete node.attribs[ attribute ];
 				else {
 					node.attribs[ attribute ] = value;
-					references.push( ...srcsetCandidates( value ).map( candidate => candidate.url ) );
+					if ( ! namesElement( node, attribute ) ) references.push( ...srcsetCandidates( value ).map( candidate => candidate.url ) );
 				}
 			}
 			continue;
@@ -1120,7 +1128,7 @@ export function compareDerivedWithCapture( input: {
 		const { skeleton: hash } = templateFingerprint( $.html(), input.baseUrl, undefined, undefined, input.runtimeStateClasses );
 		return hash;
 	};
-	// An attribute that names the member's own file or address in its server
+	// An attribute that names the member's own file, address or element in its server
 	// document, and still does in its real capture, must do so in the derived
 	// document. One a script rewrote in the capture proves nothing.
 	const referencesFollow = (): boolean => {

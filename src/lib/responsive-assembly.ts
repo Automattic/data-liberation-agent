@@ -22,7 +22,7 @@ import { cssIdentifier, parseCss, parseSelectorList, projectStylesheet, scopeCss
 import { FLUID_RULES_STYLE_ATTRIBUTE } from './screenshot/fluid-capture.js';
 import { documentElementTags } from './screenshot/document-integrity.js';
 import { projectViewportClassRules, VIEWPORT_CLASS_PREFIX, VIEWPORT_CLASS_RULES_ATTRIBUTE, VIEWPORT_CLASS_SOURCE_ATTRIBUTE } from './screenshot/viewport-class-states.js';
-import { isElementNode, isYuiRuntimeId } from './html-nodes.js';
+import { ID_REFERENCE_ATTRIBUTES, isElementNode, isYuiRuntimeId } from './html-nodes.js';
 import { CONSENT_OVERLAY_DIALOG_SELECTOR, CONSENT_VENDOR_RE, isConsentOverlayRoot } from './consent-overlay.js';
 import {
 	correspondenceMerge,
@@ -2435,9 +2435,6 @@ function projectDesktopClassAliases( html: string, aliases: ReadonlyMap<string, 
 		return projected === undefined ? match : `${ open }${ projected }${ close }`;
 	} );
 }
-
-/** Attributes that name other elements by id, so a renamed subtree keeps its own references. */
-const ID_REFERENCE_ATTRIBUTES = [ 'for', 'aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-activedescendant', 'aria-details', 'aria-errormessage', 'list', 'form', 'headers' ];
 
 /**
  * Ship each re-parented shared component once per viewport: the desktop
