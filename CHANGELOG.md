@@ -15,6 +15,16 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.67.0] - 2026-12-30
+
+### Added
+- preserve scripted media playback actions
+
+### Fixed
+- leave out reply links that only move the hosted comment form
+- size phone page backgrounds to the viewport they follow
+- remove the mobile app invitation from every captured view
+
 ## [0.66.8] - 2026-12-30
 
 ### Fixed
