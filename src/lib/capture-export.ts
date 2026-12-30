@@ -27,6 +27,7 @@ import { retainObservedImageRenditions, retainObservedPictureRenditions } from '
 import { recoverLoadingRegions } from './loading-region-recovery.js';
 import * as cheerio from 'cheerio';
 import type { WebsiteInventory } from './website-inventory.js';
+import { extractHeading } from './html-extract/index.js';
 import { renderRoutePages, projectPortableWebsite } from './capture-export-render.js';
 import { materializeSharedStylesheets } from './shared-stylesheets.js';
 import { allocateCaptureRoutes, type RouteDiagnostic } from './capture-export-routes.js';
@@ -90,6 +91,8 @@ export interface ExportCaptureOptions {
 	/** Adapter structured content (#1701): entry slugs, term archives, content index and redirects. */
 	structuredContent?: { source: import('../platform/types.js').StructuredContentSource; entries: import('../platform/types.js').StructuredContentEntry[]; categories?: import('../platform/types.js').CatalogCategory[]; brands?: import('../platform/types.js').CatalogBrand[] };
 	routeScope?: SiteRouteScope;
+	/** Adapter reading of the categories a captured post page states. */
+	postCategories?: import('../platform/types.js').Platform['postCategories'];
 	/** Adapter-declared non-content attributes for route alias proofs only. */
 	nonContentAttributes?: readonly string[];
 	resolveDocumentSelection?: ( documents: Readonly<Record<string, string>> ) => DocumentSelection | undefined;
@@ -586,13 +589,18 @@ function buildExportCapture(
 	const replaceResources = preparePortableReplacements( resourceReplacements, rejectedReplacementKeys );
 	const portableMediaReplacements = omitDegenerateReplacements( mediaReplacements, rejectedReplacementKeys );
 
-	const { routes, sourceRouteLinks, portableServedPaths, unresolvedAnchors, boundaryRoutes, capturedRouteKeys, absentRoutes, absentRouteKeys, omittedRouteKeys, resourceInputKeys, verifiedRouteObservations } = collectRouteLinks( { retainedEntries, routePathOf, structuredContent: options.structuredContent, sourceUrl: options.sourceUrl, routeScope: options.routeScope, canonicalRouteAliases, mediaReplacements, resourceReplacements, downloadedMedia: mediaStubs.list().flatMap( ( [ url, stub ] ) => stub.status === 'success' ? [ url ] : [] ), stylesheetServedPaths: stylesheetStage.servedPaths, entries: capture.entries, routeCaptureDiagnostics, outputDir, discoveryDiagnostics: options.discoveryDiagnostics, unresolvedDependencies, preCaptureAliases: options.canonicalAliases } );
+	const categorizedPosts = retainedEntries.flatMap( ( { htmlPath, url } ) => {
+		const html = options.postCategories ? readFileSync( htmlPath, 'utf8' ) : '';
+		const categories = options.postCategories?.( html, url ) ?? [];
+		return categories.length ? [ { url, title: extractHeading( html ) || url, categories } ] : [];
+	} );
+	const { routes, sourceRouteLinks, portableServedPaths, unresolvedAnchors, boundaryRoutes, capturedRouteKeys, absentRoutes, absentRouteKeys, omittedRouteKeys, resourceInputKeys, verifiedRouteObservations } = collectRouteLinks( { retainedEntries, routePathOf, structuredContent: options.structuredContent, categorizedPosts, sourceUrl: options.sourceUrl, routeScope: options.routeScope, canonicalRouteAliases, mediaReplacements, resourceReplacements, downloadedMedia: mediaStubs.list().flatMap( ( [ url, stub ] ) => stub.status === 'success' ? [ url ] : [] ), stylesheetServedPaths: stylesheetStage.servedPaths, entries: capture.entries, routeCaptureDiagnostics, outputDir, discoveryDiagnostics: options.discoveryDiagnostics, unresolvedDependencies, preCaptureAliases: options.canonicalAliases } );
 	const rendered = renderRoutePages( { retainedEntries, capturedEntries, respell, websiteDir, resourceReplacements, portableUrlByFamily, queuedOutsizes, mixedSrcsetReferences, portableMediaReplacements, replaceResources, replaceMedia, mediaMetadataPathsBySource: mediaStage.metadataPathsBySource, portablePathsBySource, routePathOf, capturedRouteKeys, absentRouteKeys, omittedRouteKeys, resourceInputKeys, routeScope: options.routeScope, boundaryRoutes, verifiedRouteObservations, sourceRouteLinks, portableServedPaths } );
 	unresolvedAnchors.push( ...rendered.unresolvedAnchors );
 	routeCaptureDiagnostics.push( ...rendered.diagnostics );
 	// Variant face sets stay selectable by width once a consumer drops the import gate.
 	projectWidthGatedFontFaces( websiteDir, routes.map( route => join( websiteDir, route.path.replace( /^website\//, '' ) ) ) );
-	const { inventory, diagnostics: projectionDiagnostics } = projectPortableWebsite( { websiteDir, stageDir, sourceUrl: options.sourceUrl, responsiveIdentities: rendered.responsiveIdentities, responsiveBodyClassProjections, collapsedBodyClassProjections, sourceHashesByPortablePath: resourceStage.sourceHashesByPortablePath, retainedEntries, routePathOf, interactionPages, scrollStatesPages, structuredContent: options.structuredContent, routes, portableRedirects, productMediaPaths: portablePathsBySource, retainedSourceUrls } );
+	const { inventory, diagnostics: projectionDiagnostics } = projectPortableWebsite( { websiteDir, stageDir, sourceUrl: options.sourceUrl, responsiveIdentities: rendered.responsiveIdentities, responsiveBodyClassProjections, collapsedBodyClassProjections, sourceHashesByPortablePath: resourceStage.sourceHashesByPortablePath, retainedEntries, routePathOf, interactionPages, scrollStatesPages, structuredContent: options.structuredContent, categorizedPosts, routes, portableRedirects, productMediaPaths: portablePathsBySource, retainedSourceUrls } );
 	routeCaptureDiagnostics.push( ...projectionDiagnostics );
 	const framedAssets = documentAssets && embeddedDocumentLookup
 		? writeEmbeddedDocumentAssets( inventory, retainedEntries.map( entry => routePathOf( entry.url ) ), embeddedDocumentLookup, documentAssets.bytesByPath )

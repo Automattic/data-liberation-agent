@@ -44,6 +44,7 @@ async function writeWebsite( config: CompletionConfig, source: EntrySource, plan
 		outputDir: config.outputDir,
 		sourceUrl,
 		platform: source.detection.platform,
+		postCategories: adapter.postCategories?.bind( adapter ),
 		nonContentAttributes: adapter.nonContentAttributes,
 		canonicalizeHtml: adapter.liberation?.canonicalizeHtml?.bind( adapter.liberation ),
 		routeScope: source.routeScope,

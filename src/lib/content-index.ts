@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto';
-import type { CatalogBrand, CatalogCategory, StorePage, StructuredContentEntry, StructuredContentSource } from '../platform/types.js';
+import type { CatalogBrand, CatalogCategory, PostCategory, StorePage, StructuredContentEntry, StructuredContentSource } from '../platform/types.js';
 import { CONTENT_INDEX_SCHEMA } from './diagnostics/schemas.js';
+import { documentRequestUrl } from './url/route-key.js';
 import { declaredPostalAddress, type PostalAddress } from './site-name.js';
 
 export interface ContentIndexTerm {
 	name: string;
 	kind: 'term-archive';
+	/** Absent for a tag. */
+	taxonomy?: 'category';
 	sourceUrl: string;
 	path: string;
 	/** The exporter wrote this archive for a term the source never rendered. */
@@ -24,10 +27,18 @@ export interface ContentIndex {
 	store_pages?: StorePage[];
 	/** The postal address the store's entrypoint declares for its organization. */
 	store_address?: PostalAddress;
-	/** Entry facts without their bodies: each post's body ships in its own exported document. */
-	posts: Array< Omit< StructuredContentEntry, 'contentHtml' | 'product' > & { path: string } >;
+	/** Entry facts without their bodies: each post's body ships in its own exported document.
+	 * A post known only from its captured page declares its categories; every other fact stays the page's own. */
+	posts: Array< Pick< StructuredContentEntry, 'permalink' | 'kind' > & Partial< Omit< StructuredContentEntry, 'contentHtml' | 'product' > > & { path: string; categories?: string[] } >;
 	terms: ContentIndexTerm[];
 	redirects: Array< { from: string; to: string } >;
+}
+
+/** A captured post page and the categories it states. `title` names it in a generated archive. */
+export interface CategorizedPost {
+	url: string;
+	title: string;
+	categories: PostCategory[];
 }
 
 /** Each term's archive in the collection of every entry carrying it; the inventory's term routes. */
@@ -88,4 +99,41 @@ export function structuredContentIndex( entries: StructuredContentEntry[], route
 		terms,
 		redirects: [ ...posts.map( post => ( { from: post.permalink, to: post.path } ) ), ...terms.map( term => ( { from: term.sourceUrl, to: term.path } ) ) ],
 	};
+}
+
+/**
+ * Adds the categories captured post pages state to an index, or starts one for a
+ * platform without structured content. As with tags, a category whose archive was
+ * not captured gets a deterministic generated path.
+ */
+export function withPostCategories( index: ContentIndex | undefined, posts: readonly CategorizedPost[], routes: ReadonlyArray< { url: string; path: string } > ): ContentIndex | undefined {
+	const paths = new Map( routes.map( route => [ documentRequestUrl( route.url ), `/${ route.path.replace( /^website\//, '' ) }` ] ) );
+	const categorized = posts.filter( post => post.categories.length && paths.has( documentRequestUrl( post.url ) ) );
+	if ( ! categorized.length ) return index;
+	const result: ContentIndex = index ? { ...index, posts: [ ...index.posts ], terms: [ ...index.terms ], redirects: [ ...index.redirects ] } : { schema: CONTENT_INDEX_SCHEMA, posts: [], terms: [], redirects: [] };
+	const terms = new Map< string, ContentIndexTerm >();
+	for ( const post of categorized ) {
+		const categories = new Set< string >();
+		for ( const { name, url } of post.categories ) {
+			const key = documentRequestUrl( url );
+			let term = terms.get( key );
+			if ( ! term ) {
+				const captured = paths.get( key );
+				term = { name, kind: 'term-archive', taxonomy: 'category', sourceUrl: url, path: captured ?? `/terms/${ createHash( 'sha256' ).update( `category:${ key }` ).digest( 'hex' ) }.html`, ...( captured ? {} : { generated: true as const } ) };
+				terms.set( key, term );
+				result.terms.push( term );
+				result.redirects.push( { from: term.sourceUrl, to: term.path } );
+			}
+			categories.add( term.name );
+		}
+		const known = result.posts.findIndex( entry => documentRequestUrl( entry.permalink ) === documentRequestUrl( post.url ) );
+		if ( known >= 0 ) {
+			result.posts[ known ] = { ...result.posts[ known ]!, categories: [ ...categories ] };
+			continue;
+		}
+		const path = paths.get( documentRequestUrl( post.url ) )!;
+		result.posts.push( { permalink: post.url, kind: 'post', categories: [ ...categories ], path } );
+		result.redirects.push( { from: post.url, to: path } );
+	}
+	return result;
 }
