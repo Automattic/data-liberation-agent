@@ -39,6 +39,56 @@ it.each([
  expect(resourceContentType(bytes, 'document', path)).toBe(expected);
 });
 
+it.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('preserves capture records for opaque, transparent and corrupt images', async () => {
+ // Real 2×1 images. The RGB tRNS PNG marks its red pixel transparent;
+ // the two RGBA PNGs differ in whether that pixel is opaque.
+ const cases = [
+  ['opaque-jpeg', 'jpeg', false, '/9j//gAQTGF2YzYyLjExLjEwMAD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABaAAEBAAAAAAAAAAAAAAAAAAAABwEBAQEAAAAAAAAAAAAAAAAAAAIHEAAABwEAAAAAAAAAAAAAAAAAAgQDBbJ0NBEAAQUBAAAAAAAAAAAAAAAABgUDALQ2df/AABEIAAEAAgMBEgACEgADEgD/2gAMAwEAAhEDEQA/AJFId6vQ9cwSHer0PXMNqBMOL8NJpMwCYcX4aTSZkmewI+yp23YM9gR9lTtuz//Z'],
+  ['rgb-png', 'png', false, 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DA8J8BAAf/Af8Bf4mnAAAAAElFTkSuQmCC'],
+  ['trns-png', 'png', true, 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAABnRSTlMA/wAAAACkwsAdAAAAD0lEQVR4nGP4z8DA8J8BAAf/Af8Bf4mnAAAAAElFTkSuQmCC'],
+  ['opaque-rgba-png', 'png', false, 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8DwHwQBEPgD/U6VwW8AAAAASUVORK5CYII='],
+  ['transparent-rgba-png', 'png', true, 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEElEQVR4nGP4zwAE/xn+AwAL/QL+6O7ISQAAAABJRU5ErkJggg=='],
+  ['lossy-webp', 'webp', false, 'UklGRjoAAABXRUJQVlA4IC4AAACwAQCdASoCAAEAAgA0JaACdAEO/gLsAM4+b/zhItX/zYH/t5/4I96RV6u8gAAA'],
+  ['transparent-webp', 'webp', true, 'UklGRloAAABXRUJQVlA4WAoAAAAQAAAAAQAAAAAAQUxQSAMAAAAAAP8AVlA4IDAAAAAQAgCdASoCAAEAAgA0JaACdLoB+AH4AAPIAP7mad/7WgODVf5n//vvhRHbr/MUAAA='],
+  ['lossless-webp', 'webp', true, 'UklGRh4AAABXRUJQVlA4TBEAAAAvAQAAEA8w/xHzH4wKRPQ/AAA='],
+  ['corrupt-jpeg', 'jpeg', null, '/9j/'], // Truncated at the first marker.
+ ] as const;
+ const url = 'https://example.com/';
+ mkdirSync('.tmp-test', { recursive: true });
+ const root = mkdtempSync('.tmp-test/image-transparency-');
+ try {
+  mkdirSync(join(root, 'resources'));
+  const inputs = cases.map(([name, format, alpha, base64]) => {
+   // Neither the filename nor the captured MIME type describes the bytes.
+   const path = `resources/${name}.img`;
+   const source = `${url}${name}.img`;
+   const bytes = Buffer.from(base64, 'base64');
+   writeFileSync(join(root, path), bytes);
+   return { name, format, alpha, path, source, bytes };
+  });
+  writeFileSync(join(root, 'resources/manifest.json'), JSON.stringify({ resources: Object.fromEntries(
+   inputs.map(({ source, path }) => [source, { path, contentType: 'application/octet-stream' }]),
+  ) }));
+  const html = inputs.map(({ source }) => `<img src="${source}">`).join('');
+  const records = await captureAssets(root, [{ url, html }], Date.now() - 1);
+  const expected = inputs.map(({ name, source, format, alpha, bytes }, index) => ({
+   kind: 'image', destination_owner: 'media-library', source_urls: [source],
+   references: [{ kind: 'content', document_url: url, location: `image:${index}:src`, source_url: source }],
+   resolved_original: source,
+   ...(alpha === null ? {
+    original: null,
+    error: expect.stringContaining('The source image cannot be decoded'),
+   } : {
+    original: { source_url: source, content_type: `image/${format}`, width: 2, height: 1, alpha,
+     sha256: createHash('sha256').update(bytes).digest('hex') },
+    local_path: join(root, `media/${name}.${format === 'jpeg' ? 'jpg' : format}`),
+   }),
+  }));
+  expect(records).toEqual(expected);
+  expect(readFileSync(join(root, 'image-assets.json'), 'utf8')).toBe(JSON.stringify({ version: 1, images: records }, null, 2) + '\n');
+ } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30000);
+
 it('records stored JPEG dimensions and EXIF orientation through capture asset export', async () => {
  mkdirSync('.tmp-test', { recursive: true });
  const root = mkdtempSync('.tmp-test/image-orientation-');
@@ -117,13 +167,18 @@ it('decodes an over-bound (>40 MP) JPEG original directly at a bounded rendition
    ctx.fillRect(0, 0, 4100, 2750);
    return canvas.toDataURL('image/jpeg', 0.9).split(',')[1];
   });
-  const bytes = Buffer.concat([Buffer.from(encoded, 'base64'), Buffer.alloc(5 * 1024 * 1024)]);
+  const jpeg = Buffer.from(encoded, 'base64');
+  const bytes = Buffer.concat([jpeg, Buffer.alloc(5 * 1024 * 1024)]);
   mkdirSync(join(root, 'resources'));
   writeFileSync(join(root, 'resources/huge.jpg'), bytes);
+  writeFileSync(join(root, 'resources/huge-without-rendition.jpg'), jpeg);
   writeFileSync(join(root, 'resources/manifest.json'), JSON.stringify({ resources: {
    'https://example.com/huge.jpg': { path: 'resources/huge.jpg', contentType: 'image/jpeg' },
+   'https://example.com/huge-without-rendition.jpg': { path: 'resources/huge-without-rendition.jpg', contentType: 'image/jpeg' },
   } }));
-  const [record] = await captureAssets(root, [{ url: 'https://example.com/', html: '<img src="/huge.jpg">' }], Date.now() - 1);
+  const [record, rejected] = await captureAssets(root, [{ url: 'https://example.com/', html: '<img src="/huge.jpg"><img src="/huge-without-rendition.jpg">' }], Date.now() - 1);
+  expect(rejected.original).toBeNull();
+  expect(rejected.error).toContain('image dimensions outside decode bound');
   expect(record.error).toBeUndefined();
   expect(record.original).toMatchObject({ content_type: 'image/jpeg', width: 8200, height: 5500, alpha: false });
   const rendition = record.renditions![0];

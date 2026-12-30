@@ -14,7 +14,7 @@ import { type ScreenshotOpts } from './types.js';
 import { carrySelectors, recordedSelectors, withCarriedSelectors, inlineRuntimeHash, externalScriptSources, observeSwitchWidth, RouteDeviceEvidence, retryRouteDeviceCheck, compareBodyClasses, compareServerHtml, compareStructure, decideRouteMode, decideSiteMode, replayableRequestHeaders, resampleSiteServerHtml, renderedBodyClasses, renderedElementPaths, renderedElementStructure, SERVER_HTML_IGNORED, shortScroll, STRUCTURE_IGNORED, stylesheetSwitchBoundaries, type ObservedSwitch, visibleControlPaths, type DeviceModeDecision, type DeviceModeRequest, type RouteDeviceDecision, switchProbeIdentity, type SwitchRendering, desktopDocumentFrom } from './device-mode.js';
 import { CHROME_ROOT_ATTRIBUTE, CHROME_REUSED_ATTRIBUTE, OUTSIDE_CHROME, type ChromeOpensElsewhere, type SharedChromeProbe } from './chrome-reuse.js';
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright';
-import { installReadOnlyProbeGuard, withReadOnlyProbes, lockMainFrameNavigation } from './probe-guards.js';
+import { installReadOnlyProbeGuard, lockMainFrameNavigation, observeWindowOpens, withReadOnlyProbes } from './probe-guards.js';
 import { canonicalizeInteractionReport } from './canonicalize-interaction-report.js';
 import { boundSharedChromeProbe, probeChromeOnPage } from './chrome-reuse.js';
 import { orElse } from '../failure-class.js';
@@ -146,6 +146,7 @@ export async function loadForComparison( args: Omit<DeviceComparisonArgs, 'deskt
 	attributeSourceDocuments( context, `device-${ mode }-${ viewport }`, args.url );
 	if ( args.resourceStore ) await installResourceReplay( context, args.resourceStore, args.publicUrlsOnly );
 	await context.addInitScript( "if(typeof globalThis.__name==='undefined')globalThis.__name=function(fn){return fn;};" );
+	if ( mode === 'probe' ) await context.addInitScript( observeWindowOpens );
 	const page = await context.newPage();
 	args.resourceStore?.observe( page, { replayOnly: true } );
 	await args.initScript?.(page);
