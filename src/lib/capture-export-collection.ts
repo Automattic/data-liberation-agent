@@ -45,7 +45,7 @@ import { lowerScriptedLinks } from './screenshot/scripted-links.js';
 import { MIDDLE_PROFILE_ID, type MiddleLayout, type DeviceMode } from './screenshot/device-mode.js';
 import { decideResponsiveStrategy } from './responsive-strategy/decisions.js';
 import { withoutPlatformDefaultIcons } from './platform-default-icons.js';
-import { structuredContentIndex } from './content-index.js';
+import { structuredContentIndex, withPostCategories, type CategorizedPost } from './content-index.js';
 import { normalizedDeclarativeFormEmbeds, renderedHtml, safeCapturedPageHtml } from './captured-page-html.js';
 import { withRecordedEntranceStartup } from './entrance-startup.js';
 import { capturedPaintedNodes, type PaintedNodes } from './painted-box-evidence.js';
@@ -1004,8 +1004,8 @@ export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl:
 	return { mediaFamilies, failedMedia, mixedSrcsetReferences, interactionMediaFamilies, interactionMediaReferences, probeReferences, retainedMediaFamilies, imageAssets, referencedImageAssets, imageByUrl, diagnostics: routeCaptureDiagnostics };
 }
 
-export function collectRouteLinks( { retainedEntries, routePathOf, structuredContent, sourceUrl, routeScope, canonicalRouteAliases, mediaReplacements, resourceReplacements, downloadedMedia = [], stylesheetServedPaths, entries, routeCaptureDiagnostics, outputDir, discoveryDiagnostics, unresolvedDependencies, preCaptureAliases = [] }: {
- retainedEntries: CaptureEntry[]; routePathOf: ( url: string ) => string; structuredContent?: { source: StructuredContentSource; entries: StructuredContentEntry[] }; sourceUrl: string; routeScope?: SiteRouteScope; canonicalRouteAliases: ReadonlyMap<string, string>;
+export function collectRouteLinks( { retainedEntries, routePathOf, structuredContent, categorizedPosts = [], sourceUrl, routeScope, canonicalRouteAliases, mediaReplacements, resourceReplacements, downloadedMedia = [], stylesheetServedPaths, entries, routeCaptureDiagnostics, outputDir, discoveryDiagnostics, unresolvedDependencies, preCaptureAliases = [] }: {
+ retainedEntries: CaptureEntry[]; routePathOf: ( url: string ) => string; structuredContent?: { source: StructuredContentSource; entries: StructuredContentEntry[] }; categorizedPosts?: readonly CategorizedPost[]; sourceUrl: string; routeScope?: SiteRouteScope; canonicalRouteAliases: ReadonlyMap<string, string>;
  mediaReplacements: ReadonlyMap<string, string>; resourceReplacements: ReadonlyMap<string, string>;
  /** Source URLs the capture downloaded as media, whether or not export shipped them. */
  downloadedMedia?: readonly string[]; stylesheetServedPaths: readonly string[]; entries: ScreenshotManifest['entries']; routeCaptureDiagnostics: readonly RouteDiagnostic[];
@@ -1033,6 +1033,9 @@ export function collectRouteLinks( { retainedEntries, routePathOf, structuredCon
 		for ( const term of structuredContentIndex( entries, routes, source, sourceUrl ).terms ) {
 			portableRouteLinks.set( documentRequestUrl( term.sourceUrl ), term.path );
 		}
+	}
+	for ( const term of withPostCategories( undefined, categorizedPosts, routes )?.terms ?? [] ) {
+		portableRouteLinks.set( documentRequestUrl( term.sourceUrl ), term.path );
 	}
 	for ( const [ aliasKey, routePath ] of canonicalRouteAliases ) {
 		if ( portableRouteLinks.has( aliasKey ) ) continue;

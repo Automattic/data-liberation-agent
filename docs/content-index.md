@@ -16,6 +16,17 @@ keys/values; Title/Default Title is simple. Missing prices or availability,
 ambiguous option identities and duplicate combinations omit the row with a
 `product_row_omitted` enumeration diagnostic, without dropping its page entry.
 
+## Post categories
+
+An adapter's `postCategories` hook reads the categories a captured page states
+for its own post. Export then writes the page into `posts` with `categories`,
+the names in page order, and each category into `terms` with
+`taxonomy: "category"`; a term without `taxonomy` is a tag. A category whose
+archive was not captured is `generated`, like an uncaptured tag. A platform
+without structured content gets an index with only these rows: the title, date
+and author stay the page's own. The Wix adapter reads the labelled list below a
+post, never the blog's category menu.
+
 ## Portable product contract
 
 A product row (`ProductRow` in `src/lib/product-row.ts`) is a published artifact

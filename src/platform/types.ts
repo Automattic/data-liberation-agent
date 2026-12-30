@@ -127,6 +127,9 @@ export interface Platform {
 	/** Content the platform publishes as structured data (a feed or API) for route discovery
 	 * and portable export. When enabled, template clusters can also derive members from it. */
 	structuredContent?: StructuredContentSource;
+	/** The categories a captured page states for its own post, in the page's order; empty when it states none.
+	 * Categories a menu or a listing names are not the post's. `url` is the category archive's address. */
+	postCategories?( html: string, url: string ): PostCategory[];
 	/** Read-only selectors identifying platform-owned application surfaces. */
 	inspection?: CapabilityRule[];
 	/**
@@ -143,6 +146,12 @@ export interface PlatformEntryResolver {
 	claims( url: URL ): boolean;
 	/** The URL capture should fetch for this link. */
 	resolve( url: string ): Promise< string >;
+}
+
+/** A category a post belongs to, as the source names and links it. */
+export interface PostCategory {
+	name: string;
+	url: string;
 }
 
 /** One content item a platform publishes as structured data. */
