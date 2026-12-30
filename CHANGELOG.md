@@ -15,6 +15,13 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.67.17] - 2026-12-30
+
+### Fixed
+- open gallery photos instead of capturing a page for each
+- freeze a timed prompt inside a fixed surface closed
+- measure a fixed image from the viewport edge it keeps
+
 ## [0.67.16] - 2026-12-30
 
 ### Fixed
