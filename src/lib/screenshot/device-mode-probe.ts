@@ -528,7 +528,7 @@ export async function probeDeviceMode( args: DeviceModeProbeArgs ): Promise< { d
 				if ( args.canonicalizeHtml ) report = canonicalizeInteractionReport( report, args.canonicalizeHtml );
 				// Initially visible dialogs are not phone-only; the desktop pass owns them.
 				const { initialDialogs: _initial, routeNavigation: _routes, ...phoneReport } = report;
-				const captured = phoneReport.states.filter( state => state.status === 'captured' ).length;
+				const captured = phoneReport.states.filter( state => state.status === 'captured' || state.fieldReveal ).length;
 				decision.phoneProbe = { status: captured ? 'captured' : 'none', triggers: phoneReport.states.length, captured };
 				if ( captured ) phoneInteractions = phoneReport;
 			} catch ( error ) {

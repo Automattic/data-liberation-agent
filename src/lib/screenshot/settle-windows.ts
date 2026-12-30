@@ -4,6 +4,8 @@
  * see `test/settle-windows.ts`.
  */
 export const SETTLE_WINDOWS = {
+	/** Observe a scripted link or button through delayed effects and page transitions. */
+	scriptedPressMs: 1_200,
 	/** Wait for a neighbouring disclosure panel to answer a press. */
 	neighbourDisclosureMs: 500,
 	/** Unchanged markup needed before an opened neighbouring panel counts as at rest. */

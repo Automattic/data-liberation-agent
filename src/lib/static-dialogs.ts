@@ -257,6 +257,54 @@ export function sharedPopup( trigger: PopupTrigger, states: readonly CapturedDia
 	return dialog;
 }
 
+/** A control that opens a menu of its own, with that menu's markup and place before any probe pressed anything. */
+export type AnnouncedTrigger = CapturedDialogInteraction[ 'trigger' ] & { closedMenu?: { selector: string; html: string; slot: MenuSlot } };
+type MenuSlot = Omit< NonNullable< CapturedDropdownAncestorState[ 'placement' ] >, 'position' >;
+
+/** Attributes in which two copies of one menu may differ: names, addresses and data, not what it says or looks like. */
+const COPY_ATTRIBUTE = /^(?:id|for|href|src|srcset|xlink:href|data-.*|aria-(?:controls|labelledby|describedby|owns|activedescendant))$/;
+
+/**
+ * A listing repeats one menu per entry (a share menu on each card). One the
+ * probe never pressed opens as an observed copy of it did, keeping its own
+ * content. Only what the press changed on the menu itself is carried over, so
+ * the two must say and look the same closed, and the press must have left the
+ * observed menu's content and surroundings as they were.
+ */
+export function repeatedMenu( trigger: AnnouncedTrigger, triggers: readonly AnnouncedTrigger[], states: readonly CapturedDialogInteraction[] ): CapturedDialogInteraction[ 'dialog' ] {
+	if ( ! trigger.closedMenu ) return undefined;
+	const root = ( html: string ) => cheerio.load( html, null, false ).root().children();
+	const content = ( menu: Element ): unknown[] => menu.childNodes.flatMap( node => node.type === 'text' ? node.data.trim() || [] : 'attribs' in node ? [ shape( node ) ] : [] );
+	const shape = ( element: Element ): unknown => [
+		element.tagName, Object.entries( element.attribs ).map( ( [ name, value ] ) => COPY_ATTRIBUTE.test( name ) ? [ name ] : [ name, value ] ).sort(), content( element ),
+	];
+	const same = ( a: unknown, b: unknown ) => JSON.stringify( a ) === JSON.stringify( b );
+	const menu = root( trigger.closedMenu.html );
+	if ( menu.length !== 1 ) return undefined;
+	for ( const { status, error, trigger: observed, dialog } of states ) {
+		if ( status !== 'captured' || error || ! dialog || dialog.role !== 'menu' || dialog.htmlTruncated || dialog.css ) continue;
+		if ( ( [ 'tag', 'role', 'label', 'ariaHaspopup' ] as const ).some( name => observed[ name ] !== trigger[ name ] ) ) continue;
+		const before = triggers.find( known => known.selector === observed.selector )?.closedMenu;
+		const around = dialog.ancestorState, place = around?.placement;
+		// Changes to an enclosing element, or an unread one, are the observed entry's own.
+		if ( ! before || ! around || around.ancestors.length || around.status !== 'verified' && around.reason !== 'panel-slot-unproven' ) continue;
+		if ( place && ( place.parentSelector !== before.slot.parentSelector || place.beforeSelector !== before.slot.beforeSelector || place.parentDepth !== trigger.closedMenu.slot.parentDepth ) ) continue;
+		const closed = root( before.html ), opened = root( dialog.html );
+		if ( closed.length !== 1 || opened.length !== 1 || closed.attr( 'id' ) !== opened.attr( 'id' ) ) continue;
+		if ( ! same( shape( closed[ 0 ]! ), shape( menu[ 0 ]! ) ) || ! same( content( closed[ 0 ]! ), content( opened[ 0 ]! ) ) ) continue;
+		const was = closed[ 0 ]!.attribs, is = opened[ 0 ]!.attribs;
+		for ( const name of Object.keys( { ...was, ...is } ) ) {
+			if ( ! COPY_ATTRIBUTE.test( name ) && was[ name ] !== is[ name ] ) menu.attr( name, is[ name ] ?? null );
+		}
+		const html = cheerio.load( '', null, false ).root().append( menu ).html()!;
+		// Box evidence belongs to the observed copy's own nodes.
+		const { boxTree: _boxTree, ...opening } = structuredClone( dialog );
+		if ( place ) opening.ancestorState = { ...around, placement: { ...trigger.closedMenu.slot, position: place.position } };
+		return { ...opening, selector: trigger.closedMenu.selector, id: menu.attr( 'id' ), html, htmlBytes: Buffer.byteLength( html ) };
+	}
+	return undefined;
+}
+
 /**
  * One panel serves every device. Where two devices styled the same selectors
  * differently, each version applies only while its own document is selected.

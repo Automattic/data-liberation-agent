@@ -69,7 +69,7 @@ They share the namespace anyway, so no capture name falls outside it.
 
 ## Scripted links
 
-Capture probes href-less `role="link"` elements for same-origin navigation or a new-window destination. It also tries up to eight distinct plain buttons per captured profile, excluding controls with declared state, form submitters, and controls owned by other probes. Identical button markup is tried once; untested copies do not inherit a destination. The probe intercepts `window.open()` and can read a later assignment to the returned handle's location. It only accepts a single HTTP(S) popup with no observed action on the source page during the bounded observation window.
+Capture probes href-less `role="link"` elements for same-origin navigation or a new-window destination. It also tries up to eight distinct plain buttons per captured profile, excluding controls with declared state, form submitters, and controls owned by other probes. Identical button markup is represented by one candidate; untested copies do not inherit a destination or an inert verdict. The probe intercepts `window.open()` and can read a later assignment to the returned handle's location. It only accepts a single HTTP(S) popup with no observed action on the source page during the bounded observation window.
 
 Export projects proven popup destinations as ordinary `<a href target="_blank" rel="noopener">` links. It preserves the accessible name, children and resting button styles. Unresolved controls retain their original markup. The existing `scripted-link` attribute carries the original tag after lowering (including `button`), and `scripted-link-style` marks the fallback stylesheet. Blocks Engine needs no new attribute or runtime: preserve native link attributes and the exported styles.
 
@@ -210,6 +210,13 @@ showing content that faced away (`backface-visibility: hidden`). Its value is
 pressed: the same one or an ancestor. The relation is proven by pressing twice with a real
 pointer; a card that does not return to its resting pose is reported as `partial` and is not
 marked. `transform-toggle-runtime` marks the script that replays it, by pointer and keyboard.
+`field-reveal-trigger` marks a button whose press opens no panel, but shows and focuses a
+text field already in the page through classes of the elements around both. Each of those
+elements is marked `field-reveal`, with the value `{"add":[tokens],"remove":[tokens]}` the open
+state changes. The field is the first text field of the nearest marked element above the
+button. It is recorded only when the source returned to its resting classes once the field
+lost focus or the page beside it was pressed. Replay closes it when focus or a press goes elsewhere; a second press does not.
+`field-reveal-runtime` marks the script that replays it.
 `component-visibility` marks the stylesheet that keeps `hidden` effective on panels
 controlled by captured tabs, even when author classes set `display`. `initial-node`
 is private correspondence used during geometry projection and removed before export.
@@ -277,4 +284,6 @@ This producer previously wrote these names. Consumers read only the new ones. Pr
 | schema `data-liberation/<name>/v<n>` | `blocks-engine-capture/<name>/v<n>` |
 | `website/capture-findings.json` (`data-liberation-agent/capture-findings/v1`) | `website/source-findings.json` (`static-site-importer/source-findings/v1`) |
 
-`data-blocks-engine-capture-inert-control="true"` records an activated pointer or declarative-hook control with no document mutation, URL/history, dialog/popup, or component visibility/geometry effect over a 400 ms settle window. It is evidence of static markup, not a replay instruction. Unprobed controls carry no such claim.
+`data-blocks-engine-capture-inert-control="true"` is evidence that the captured control has no observed behavior to replay. The disclosure probe uses it for pointer or declarative-hook controls with no mutation, URL/history, dialog/popup, or component visibility/geometry effect over its 400 ms settle window. The Duda adapter also uses it for links in a single-page pager.
+
+For plain buttons, the scripted-link probe requires two fully observed, effect-free presses on a settled page, each with a 1.2 s observation window. A mutation from an already-running entrance animation elsewhere can invalidate a sample; the probe retries after the page quiets, within the same route budget. Navigation, popups, clipboard or print actions, network requests, dialogs, media, scrolling, focus changes, form or ARIA changes, and click-caused DOM mutations all prevent an inert verdict. Untested, blocked, unsafe, hidden, disabled, or already-wired buttons are not marked by this probe. The marker applies only to the tested button in that captured profile.

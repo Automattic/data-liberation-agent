@@ -1425,6 +1425,13 @@ function identityProjection( options: IdentityProjectionOptions ) {
 	const reparented = new Set< string >();
 	const reordered = new Set< string >();
 	if ( deviceKey ) {
+		// A component library renames its generated classes in every release, and
+		// one can land between two device captures. Inside a form both render, a
+		// class only one capture uses therefore names no different container; the
+		// pair walk carries each device's own classes.
+		const classesIn = ( $: cheerio.CheerioAPI ) => new Set( $( '[class]' ).toArray().flatMap( node => node.attribs.class!.split( /\s+/ ) ) );
+		const desktopClasses = classesIn( $d ), mobileClasses = classesIn( $m );
+		const commonClasses = ( node: Element ) => ( node.attribs.class ?? '' ).split( /\s+/ ).filter( name => desktopClasses.has( name ) && mobileClasses.has( name ) ).join( ' ' );
 		// A wrapper with an identity only one device renders (a desktop page
 		// transition layer) stays in the tree and keeps rendering around the
 		// shared components it wraps, so it is not a placement difference.
@@ -1433,7 +1440,7 @@ function identityProjection( options: IdentityProjectionOptions ) {
 			for ( let parent = node.parent; parent && isElementNode( parent ) && parent.tagName !== 'body'; parent = parent.parent ) {
 				const parentId = identityOf( parent );
 				if ( parentId && ! shared( parentId ) ) continue;
-				steps.unshift( parentId ?? `${ parent.tagName }.${ $( parent ).attr( 'class' ) ?? '' }` );
+				steps.unshift( parentId ?? `${ parent.tagName }.${ $( parent ).parents( 'form' ).toArray().some( form => shared( identityOf( form ) ?? '' ) ) ? commonClasses( parent ) : parent.attribs.class ?? '' }` );
 			}
 			return steps.join( '/' );
 		};

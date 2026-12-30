@@ -59,6 +59,7 @@ export function observeViewportEntrances(): void {
 		stamp(): void;
 		withoutCutShortMarks(): () => void;
 		restoredScrollClasses( element: Element ): string | null | undefined;
+		strayed: Element[];
 		visitPendingCss( budgetMs: number, recordReplayLoss: boolean ): Promise<boolean>;
 		awaitsCssEntry( element: Element ): boolean;
 		classTokens( element: Element ): Set<string>;
@@ -139,6 +140,9 @@ export function observeViewportEntrances(): void {
 	// load pose. Keep the original parent and class until the source moves it back.
 	const scrollMoves = new WeakMap<Element, { parent: Node; classes: string | null; revealed: boolean }>();
 	const restoredMoves = new Map<Element, { classes: string | null }>();
+	// Every node a script moved to another parent since the first scroll, with its first
+	// parent. Unlike `scrollMoves` it has no time window: a throttled handler moves it late.
+	const homes = new Map<Element, Node>();
 	const transitions = new Map<Element, Map<string, string>>();
 	// Entrances the source cancelled before they started. Runtimes that play an
 	// entrance once per session do this on a later page load: the element stays
@@ -403,6 +407,8 @@ export function observeViewportEntrances(): void {
 				if ( ! ( node instanceof Element ) || ! node.isConnected || moved.has( node ) ) continue;
 				moved.add( node );
 				if ( node.parentNode === mutation.target ) continue;
+				if ( homes.get( node ) === node.parentNode ) homes.delete( node );
+				else if ( ! homes.has( node ) && scrolledAt > -Infinity ) homes.set( node, mutation.target );
 				const move = scrollMoves.get( node );
 				if ( move && node.parentNode === move.parent ) {
 					scrollMoves.delete( node );
@@ -587,6 +593,11 @@ export function observeViewportEntrances(): void {
 			const before = new Set( ( poses?.before ?? '' ).split( /\s+/ ).filter( Boolean ) );
 			const after = new Set( ( poses?.after ?? '' ).split( /\s+/ ).filter( Boolean ) );
 			return new Set( [ ...before, ...after ].filter( token => before.has( token ) !== after.has( token ) ) );
+		},
+		/** Nodes a script moved out of their parent after a scroll and left unpainted. */
+		get strayed() {
+			return Array.from( homes ).flatMap( ( [ element, home ] ) => element.isConnected && home.isConnected &&
+				! element.checkVisibility( { opacityProperty: true, visibilityProperty: true } ) ? [ element ] : [] );
 		},
 		cssAnimationSnapshot( beforeProbe ) {
 			const names: CssAnimationSnapshot['names'] = new Map();
