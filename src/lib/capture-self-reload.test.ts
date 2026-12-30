@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { expect, it } from 'vitest';
+import { useShippedSettleWindows } from '../../test/settle-windows.js';
 import { captureWebsite } from './capture.js';
 
 const skipBrowser = Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() );
@@ -28,6 +29,7 @@ const document = ( name: string, phone: boolean ) => `<!doctype html><html><head
 </script></body></html>`;
 
 it.skipIf( skipBrowser )( 'captures routes whose document reloads itself once the server knows the viewport width', async () => {
+	useShippedSettleWindows();
 	const parent = join( process.cwd(), '.tmp-test' );
 	mkdirSync( parent, { recursive: true } );
 	const root = mkdtempSync( join( parent, 'viewport-reload-' ) );
@@ -47,8 +49,11 @@ it.skipIf( skipBrowser )( 'captures routes whose document reloads itself once th
 		const captured = await captureWebsite( { url, outputDir } );
 		expect( captured.failures ).toEqual( [] );
 		expect( captured.summary.routesFailed ).toBe( 0 );
-		for ( const [ file, name ] of [ [ 'index.html', 'Home' ], [ 'about.html', 'About' ], [ 'news.html', 'News' ] ] ) {
-			expect( readFileSync( join( outputDir, 'website', file ), 'utf8' ) ).toContain( `layout of ${ name }.` );
+		const { entries } = JSON.parse( readFileSync( join( outputDir, 'screenshots/manifest.json' ), 'utf8' ) );
+		for ( const [ path, name ] of Object.entries( names ) ) {
+			const entry = entries[ new URL( path, url ).href ];
+			expect( readFileSync( join( outputDir, entry.html ), 'utf8' ) ).toContain( `Desktop layout of ${ name }.` );
+			expect( readFileSync( join( outputDir, entry.mobileHtml ), 'utf8' ) ).toContain( `Phone layout of ${ name }.` );
 		}
 	} finally {
 		await new Promise< void >( resolve => { server.close( () => resolve() ); server.closeAllConnections(); } );

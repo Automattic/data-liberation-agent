@@ -112,8 +112,9 @@ export async function cancelUnhandledLinks( page: Page, drive: () => Promise< vo
  * document requests leaves the current document in place; every other request
  * falls through to the capture's existing routing.
  *
- * `allowReload` replays a reload the source starts by itself; one that follows
- * capture resizing the page is held like any other navigation, without drift.
+ * `allowReload` replays a reload the source starts by itself. On a page passed
+ * to `trackCaptureResizes`, one that follows capture's own resize is held like
+ * any other navigation, without drift.
  */
 export async function lockMainFrameNavigation( page: Page, onAttempt?: ( destination: string ) => void | Promise< void >, allowReload = false ): Promise< () => Promise< void > > {
 	if ( ! page.route ) return async () => {};
@@ -124,15 +125,17 @@ export async function lockMainFrameNavigation( page: Page, onAttempt?: ( destina
 		// Let the read-only guard record and block unsafe form submissions too.
 		if ( readOnlyProbePages.get( page )?.active && ! READ_ONLY_METHODS.has( request.method() ) ) { await route.fallback(); return; }
 		if ( request.isNavigationRequest() && request.frame() === page.mainFrame() ) {
-			if (allowReload && request.method() === 'GET' && reloads < SOURCE_NAVIGATION_LIMITS.hops && Date.now() < deadline) {
+			if (allowReload && request.method() === 'GET') {
 				const current = new URL(page.url()); current.hash = '';
 				if (request.url() === current.href) {
 					// A page that reloads itself at a breakpoint answers capture's own
 					// resize: its replacement would be the document of another width.
 					if ( captureResized( page ) ) { await route.abort( 'aborted' ); return; }
-					reloads++;
-					try { await replaySourceReload(route, current.href, deadline - Date.now()); return; }
-					catch { /* A reload changing identity/outcome remains unexplained drift. */ }
+					if ( reloads < SOURCE_NAVIGATION_LIMITS.hops && Date.now() < deadline ) {
+						reloads++;
+						try { await replaySourceReload(route, current.href, deadline - Date.now()); return; }
+						catch { /* A reload changing identity/outcome remains unexplained drift. */ }
+					}
 				}
 			}
 			await onAttempt?.( request.url() );

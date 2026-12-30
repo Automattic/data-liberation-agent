@@ -4,9 +4,9 @@
  *   attempt: open context → profile pass (profile-pass.ts) → record profile → settle and close context
  *   retry:   a crashed renderer, client error shell, stalled page, page that
  *            never played its entrances, failed stylesheet, empty linked render, phone document lost to an
- *            evaluate timeout or pass cut short by the page reloading itself gets
- *            one fresh context (after a browser relaunch when the browser itself
- *            disconnected)
+ *            evaluate timeout or pass that saved no document after its page reloaded
+ *            itself gets one fresh context (after a browser relaunch when the
+ *            browser itself disconnected)
  */
 import { observeWindowOpens } from './probe-guards.js';
 import { rmSync } from 'node:fs';
@@ -60,7 +60,7 @@ interface ProfileState {
 	additional: boolean;
 	profileEntry: ManifestEntry;
 	failures: FailureEntry[];
-	/** The page whose own reload cut the previous attempt short. */
+	/** The previous attempt's page, when it reloaded itself during the pass. */
 	reloadedPage?: Page;
 	identity?: ReturnType< typeof replayBrowserIdentity >;
 	contextOptions?: BrowserContextOptions;
@@ -103,8 +103,9 @@ export async function captureProfile( run: CaptureRun, route: RouteCapture, view
 		if ( lifecycle.retired( url ) ) return undefined;
 		if ( attemptFailures( state, attempt ).some( failure => failure.error.startsWith( STYLESHEET_LOAD_FAILURE ) ) ) discardProfileArtifacts( state, slug );
 		if ( ! await retryProfile( run, route, state, attempt ) ) break;
-		// What the first pass recorded describes the document the reload replaced.
-		if ( state.reloadedPage ) resetProfileEntry( state, slug );
+		// The first pass may have recorded both documents. Its files stay: the
+		// retry overwrites its own, and the route's other profile writes beside them.
+		if ( state.reloadedPage && ! savedDocument( state ) ) resetProfileEntry( state, slug );
 		state.failures.length = attempt.failuresBefore;
 		state.profileEntry.blockLosses = undefined;
 		state.playerSwaps = undefined;
@@ -429,11 +430,14 @@ function discardProfileArtifacts( state: ProfileState, slug: string ): void {
 	resetProfileEntry( state, slug );
 }
 
-/** Forget what a replaced document recorded. Its files stay: the retry overwrites its own, and the route's other profile writes beside them. */
+/** Forget everything this profile recorded. */
 function resetProfileEntry( state: ProfileState, slug: string ): void {
 	for ( const key of Object.keys( state.profileEntry ) ) delete ( state.profileEntry as unknown as Record<string, unknown> )[ key ];
 	Object.assign( state.profileEntry, { slug, capturedAt: capturedAt() } );
 }
+
+/** A pass that saved its document outlived the reload: a later failure must not cost the route that document. */
+const savedDocument = ( { profileEntry }: ProfileState ): boolean => Boolean( profileEntry.html || profileEntry.mobileHtml );
 
 const EMPTY_RENDER_FAILURE = 'rendered document is empty';
 /** Failures a second load can clear. A busy machine or a slow widget can stall one page for a few seconds. */
@@ -456,7 +460,7 @@ async function retryProfile( run: CaptureRun, route: RouteCapture, state: Profil
 	const reason = attempt.rendererCrashed ? 'renderer crashed'
 		: RETRIED_FAILURES.find( prefix => failures.some( failure => failure.error.startsWith( prefix ) ) ) ??
 			( lostDocument ? failures.find( namesEvaluateTimeout )?.error : undefined ) ??
-			( state.reloadedPage ? 'source reloaded its document' : undefined );
+			( state.reloadedPage && ! savedDocument( state ) ? 'source reloaded its document' : undefined );
 	if ( ! reason ) return false;
 	// The source governor retains Retry-After admission deadlines. Add
 	// the normal first-attempt backoff for failures it does not pace.

@@ -126,6 +126,11 @@ const handedResponses = new WeakMap<Page, Map<string, RenderedResponse>>();
 /** Hints that let a source answer each viewport of one identity differently. */
 const VIEWPORT_VARIANCE = /\b(?:sec-ch-)?(?:viewport-width|viewport-height|width|dpr)\b|\*/i;
 
+/** A handed response sets no cookies: the session it belongs to already moved on. */
+function withoutSetCookie(response: RenderedResponse): RenderedResponse {
+	return { ...response, headers: Object.fromEntries(Object.entries(response.headers).filter(([name]) => name !== 'set-cookie')) };
+}
+
 /**
  * Let `target`'s next navigation render the source responses `source` was
  * rendered from, instead of asking the source for the same route again. Both
@@ -138,8 +143,7 @@ const VIEWPORT_VARIANCE = /\b(?:sec-ch-)?(?:viewport-width|viewport-height|width
 export function reuseSourceDocument(source: Page, target: Page): void {
 	const responses = [...pageResponses.get(source) ?? []];
 	if (!responses.length || responses.some(([, response]) => VIEWPORT_VARIANCE.test(response.headers.vary ?? ''))) return;
-	// The session already moved on from the cookies these responses set.
-	handedResponses.set(target, new Map(responses.map(([url, response]) => [url, { ...response, headers: Object.fromEntries(Object.entries(response.headers).filter(([name]) => name !== 'set-cookie')) }])));
+	handedResponses.set(target, new Map(responses.map(([url, response]) => [url, withoutSetCookie(response)])));
 }
 
 /** The document each page's own late reload fetched: what the source serves once it knows this viewport. */
@@ -156,7 +160,7 @@ export function sourceReloaded(page: Page): boolean { return reloadedDocuments.h
  */
 export function reuseReloadedDocument(source: Page, target: Page): void {
 	const response = reloadedDocuments.get(source);
-	if (response) handedResponses.set(target, new Map([[response.url, { ...response, headers: Object.fromEntries(Object.entries(response.headers).filter(([name]) => name !== 'set-cookie')) }]]));
+	if (response) handedResponses.set(target, new Map([[response.url, withoutSetCookie(response)]]));
 }
 
 /** Pages whose current document capture has shown at another size. */
