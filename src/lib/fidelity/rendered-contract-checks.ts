@@ -10,6 +10,8 @@ export const TYPOGRAPHY_METRIC_TOLERANCE_PX = 1;
 export const TYPOGRAPHY_COVERAGE_FLOOR = 0.8;
 export const MOTION_COVERAGE_FLOOR = 0.8;
 
+type PlacedBox = Pick< RenderedImage, 'x' | 'y' | 'width' | 'height' | 'fixedViewport' >;
+
 /**
  * How far a matched image moved along one axis. A phone lays fixed boxes out in
  * a viewport that grows with a page wider than the screen, so a button at the
@@ -17,10 +19,10 @@ export const MOTION_COVERAGE_FLOOR = 0.8;
  * wide table inside its column. A fixed image is where it was when it keeps its
  * distance from either edge.
  */
-function offset( source: RenderedImage, candidate: RenderedImage, start: 'x' | 'y', size: 'width' | 'height' ): number {
+function offset( source: PlacedBox, candidate: PlacedBox, start: 'x' | 'y', size: 'width' | 'height' ): number {
 	const fromStart = Math.abs( source[ start ] - candidate[ start ] );
 	if ( ! source.fixedViewport || ! candidate.fixedViewport ) return fromStart;
-	const toEnd = ( image: RenderedImage ) => ( image.fixedViewport?.[ size ] ?? 0 ) - image[ start ] - image[ size ];
+	const toEnd = ( image: PlacedBox ) => ( image.fixedViewport?.[ size ] ?? 0 ) - image[ start ] - image[ size ];
 	return Math.min( fromStart, Math.abs( toEnd( source ) - toEnd( candidate ) ) );
 }
 
