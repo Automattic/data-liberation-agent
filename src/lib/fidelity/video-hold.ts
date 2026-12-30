@@ -25,7 +25,9 @@ export async function startAutoplayVideos( page: Page, timeoutMs = VIDEO_START_M
 			if ( ! video.autoplay || ! inView( video ) || heard() ) return [];
 			let advanced = false, refused = false;
 			const onTime = () => { advanced ||= video.currentTime > 0; };
-			video.addEventListener( 'timeupdate', onTime );
+			// The clock runs on during the event. Read it before the page's own handler
+			// does: read after it, a handler that still saw zero would count as told.
+			video.addEventListener( 'timeupdate', onTime, true );
 			try {
 				let decided = 0;
 				while ( performance.now() < deadline ) {
@@ -45,7 +47,7 @@ export async function startAutoplayVideos( page: Page, timeoutMs = VIDEO_START_M
 					await frame();
 				}
 				return [ video.currentSrc ];
-			} finally { video.removeEventListener( 'timeupdate', onTime ); }
+			} finally { video.removeEventListener( 'timeupdate', onTime, true ); }
 		} ) );
 		return late.flat();
 	}, timeoutMs );
