@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as cheerio from 'cheerio';
-import { expect, it } from 'vitest';
+import { expect } from 'vitest';
+import { it } from '../../test/browser.js';
 import { exportFixture } from '../../test/export-fixture.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { MediaStubStore } from './resume-state/index.js';
@@ -204,4 +205,27 @@ it( 'keeps the source URL of an image whose download failed beside a localized i
 	for ( const url of [ failedUrl, failedLarge ] ) expect( unresolvedMedia ).toContainEqual( { url, error: 'HTTP 503' } );
 	expect( unresolvedMedia ).toContainEqual( { url: absentUrl, error: 'Error: HTTP 404' } );
 	expect( unresolvedMedia ).toContainEqual( { url: goneUrl, error: 'HTTP 410' } );
+} );
+
+// A source page with a dead image shows its alt text, one line high. A copy that
+// kept the declared size there would push everything below it down the page.
+it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'gives an image that is dead on the source the room it takes there', async ( { serve, newPage } ) => {
+	const { server } = await serve( ( _, response ) => { response.writeHead( 404 ).end(); } );
+	const deadUrl = `http://127.0.0.1:${ ( server.address() as { port: number } ).port }/cake.jpg`;
+	const page = ( src: string ) => `<!doctype html><html><head><title>Cake</title></head><body><main><h1>Cake</h1><img id="dead" alt="A plate of cake" width="770" height="513" style="height:auto;max-width:100%" src="${ src }"></main></body></html>`;
+	const capture = exportFixture();
+	const outputDir = capture.build();
+	capture.page( '/', page( deadUrl ) );
+	const stubs = MediaStubStore.load( outputDir );
+	stubs.markFailure( deadUrl, 'HTTP 404' );
+	stubs.flush();
+	exportWebsiteCapture( { outputDir, sourceUrl: 'https://example.com/', platform: 'generic', summary: {}, failures: [] } );
+	const browserPage = await newPage( { viewport: { width: 390, height: 800 } } );
+	const height = async ( html: string ) => {
+		await browserPage.setContent( html, { waitUntil: 'load' } );
+		return browserPage.locator( '#dead' ).evaluate( image => image.getBoundingClientRect().height );
+	};
+	const source = await height( page( deadUrl ) );
+	expect( source ).toBeLessThan( 40 );
+	expect( await height( readFileSync( join( outputDir, 'website/index.html' ), 'utf8' ) ) ).toBe( source );
 } );

@@ -1362,6 +1362,28 @@ describe( 'captureSelectableSetStates', () => {
 		}
 	}, 90_000 );
 
+	it.skipIf( skipBrowser )( 'records the elements outside a choice group that its choices hide, show or relabel', async ({ newPage }) => {
+		const form = `<form><div class="modes"><button type="button" class="mode on">Visit</button><button type="button" class="mode">Deliver</button></div><label class="address" hidden>Address<input name="address"></label><button type="submit" class="send">Book</button><output class="count">0</output></form>`;
+		const cases: Array< [ string, string, Array< { tag: string; hidden?: boolean[]; text?: string[] } > | undefined ] > = [
+			[ 'a hidden field and a relabelled button', "document.querySelector('.address').hidden = index === 0; document.querySelector('.send').textContent = index ? 'Send it' : 'Book';", [ { tag: 'label', hidden: [ true, false ] }, { tag: 'button', text: [ 'Book', 'Send it' ] } ] ],
+			[ 'text that depends on more than the choice', "document.querySelector('.count').textContent = ++count;", undefined ],
+			[ 'only the group changes', '', undefined ],
+		];
+		const page = await newPage( { viewport: { width: 800, height: 600 } } );
+		for ( const [ name, script, effects ] of cases ) {
+			await page.setContent( `<!doctype html><html><body><main>${ form }</main><script>{ let count = 0; const modes = [...document.querySelectorAll('.mode')]; modes.forEach((mode, index) => mode.onclick = () => { modes.forEach(item => item.classList.toggle('on', item === mode)); ${ script } }); }</script></body></html>` );
+			const states = await captureSelectableSetStates( page, { settleMs: 200, maxDriveMs: 15_000 } );
+			expect( states.map( state => state.choiceGroup?.replay ), name ).toEqual( Array( 2 ).fill( 'activation-determined' ) );
+			expect( states.map( state => state.choiceGroup?.effects?.map( ( { selector: _, ...effect } ) => effect ) ), name ).toEqual( Array( 2 ).fill( effects ) );
+			expect( await page.locator( '.address' ).isHidden(), name ).toBe( true );
+
+			await page.setContent( wireCapturedDialogs( `<html><head></head><body><main>${ form }</main></body></html>`, states ) );
+			const wired = await page.locator( '[data-blocks-engine-capture-choice-effect]' ).evaluateAll( nodes => nodes.map( node =>
+				[ node.className, JSON.parse( node.getAttribute( 'data-blocks-engine-capture-choice-effect' )! ) ] ) );
+			expect( wired, name ).toEqual( effects ? [ [ 'address', { group: 0, hidden: [ true, false ] } ], [ 'send', { group: 0, text: [ 'Book', 'Send it' ] } ] ] : [] );
+		}
+	}, 60_000 );
+
 	it.skipIf( skipBrowser )(
 		'records no-dialog with a reason when a weak button set does not mutate a region',
 		async ({ newPage }) => {

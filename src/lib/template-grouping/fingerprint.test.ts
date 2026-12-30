@@ -246,9 +246,15 @@ describe( 'buildTemplateGroups', () => {
 		expect( slow.requested.slice( 0, 2 ) ).toEqual( [ INVENTORY[ 0 ], INVENTORY[ middle ] ] );
 
 		const bytes = fixtureFetch();
-		const byBytes = await buildTemplateGroups( { sourceUrl: INVENTORY[ 0 ]!, urls: INVENTORY, limits: { maxTotalBytes: 1, concurrency: 1 } }, bytes );
+		const byteUsage = { spent: 0 };
+		const byteLimits = { maxTotalBytes: 1, concurrency: 1 };
+		const byBytes = await buildTemplateGroups( { sourceUrl: INVENTORY[ 0 ]!, urls: INVENTORY, limits: byteLimits, byteUsage }, bytes );
 		expect( bytes.requested ).toHaveLength( 1 );
 		expect( byBytes.unfingerprinted.every( row => row.reason === 'byte_budget' ) ).toBe( true );
+		const [ later ] = INVENTORY.slice( 1 );
+		const nextBatch = await buildTemplateGroups( { sourceUrl: INVENTORY[ 0 ]!, urls: [ later! ], limits: byteLimits, byteUsage }, bytes );
+		expect( bytes.requested ).toHaveLength( 1 );
+		expect( nextBatch.unfingerprinted ).toEqual( [ { url: later, reason: 'byte_budget' } ] );
 	} );
 } );
 

@@ -133,6 +133,8 @@ export interface SharedChromeProbe {
 	 * entrypoint evidence. Shared by every route of the profile.
 	 */
 	learned?: SharedChromeEvidence[];
+	/** Signatures of the entrypoint's footer buttons that did nothing (`probeInertFooterButtons`). */
+	inertFooterButtons?: string[];
 }
 
 /** Recorded per route and profile on the manifest. */
@@ -506,6 +508,22 @@ export function retargetCurrentRoute( html: string, from: string, to: string ): 
 	return $.html();
 }
 
+/**
+ * Keep each `htmlBytes` of a rewritten state true to its `html`. Consumers
+ * reject markup whose length differs from the recorded one as cut off. A length
+ * that did not match before the rewrite is left alone.
+ */
+function withHtmlBytes< T >( rewritten: T, observed: unknown ): T {
+	if ( ! rewritten || typeof rewritten !== 'object' || ! observed || typeof observed !== 'object' ) return rewritten;
+	const before = observed as Record< string, unknown >;
+	if ( Array.isArray( rewritten ) ) return rewritten.map( ( item, index ) => withHtmlBytes( item, before[ index ] ) ) as T;
+	const record = Object.fromEntries( Object.entries( rewritten ).map( ( [ key, item ] ) => [ key, withHtmlBytes( item, before[ key ] ) ] ) );
+	if ( typeof record.html === 'string' && typeof before.html === 'string' && before.htmlBytes === Buffer.byteLength( before.html ) ) {
+		record.htmlBytes = Buffer.byteLength( record.html );
+	}
+	return record as T;
+}
+
 /** Every `html` string of a state, retargeted to the route; `null` when one cannot be. */
 export function retargetChromeState< T >( state: T, from: string, to: string ): T | null {
 	let failed = false;
@@ -581,7 +599,7 @@ export function chromeReuseCandidates( evidence: SharedChromeEvidence, landmarks
 			if ( 'outside' in anchor ) return 'id' in anchor.outside ? { outside: { id: translateChromeNames( `#${ anchor.outside.id }`, names ).slice( 1 ) } } : anchor;
 			return { root: matched.get( anchor.root )!, path: anchor.path };
 		} );
-		return state ? { state, expected } : undefined;
+		return state ? { state: withHtmlBytes( state, item.state ), expected } : undefined;
 	} );
 }
 
@@ -658,7 +676,7 @@ export function phoneProbeRoots( args: { evidence: SharedChromeEvidence; landmar
 
 /** Reused outcomes that replay a state, tagged with the evidence they came from. */
 export function replayedChromeStates( reused: readonly ChromeReuseCandidate[], url: string ): CapturedDialogInteraction[] {
-	return reused.filter( candidate => candidate.state.status === 'captured' || candidate.state.status === 'observed-incomplete' )
+	return reused.filter( candidate => candidate.state.status === 'captured' || candidate.state.status === 'observed-incomplete' || candidate.state.fieldReveal )
 		.map( candidate => ( { ...candidate.state, reusedFrom: url } ) );
 }
 

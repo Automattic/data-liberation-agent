@@ -67,7 +67,7 @@ line on stderr. Every view (width) carries `ready`, its duration `ms`, the `step
 that add up to it over all its attempts, its `waits` (`count`, `ms`, and how many
 ended at their `deadline`), and one reason per entry in `retries`. `parts.clean` splits
 the `clean` step into `scroll-classes`, `source-cleanup`, `overlays` (both passes), the
-lazy-load `sweep`, `sweep-images`, `render-quiet`, `app-widgets`, `late-images`,
+lazy-load `sweep`, `sweep-data` (only when scrolling requested data), `sweep-images`, `render-quiet`, `app-widgets`, `late-images`,
 `scroll-restore` and `entrances`, which add up to it (time before the first part is
 `other`). The `network-quiet` and `render-quiet` waits list in `held` the three requests
 that held them longest: those still blocking when a bound fired, and the last one that kept
@@ -212,8 +212,8 @@ A stored cell is reused only when all of these are unchanged:
 - the settle budget.
 
 Anything else, including an unreadable or damaged entry, is a miss. A render that
-failed, left an entrance unrevealed or could not finish an internal-route check is
-not stored. The directory may be read-only and may be shared by concurrent
+failed, left an entrance unrevealed, ran out of time reading an image file or could
+not finish an internal-route check is not stored. The directory may be read-only and may be shared by concurrent
 comparisons: entries are renamed into place, and a failed write only means the
 cell is rendered again. Old entries are never removed; delete the directory to
 reclaim space.
@@ -295,6 +295,11 @@ Comparison replays the recorded emulation options; references without that profi
 This is an integrity record, not a signature: preserve/hash the manifest itself in
 the caller's immutable evidence store with the rest of the run.
 
+A cell whose load lacks more than half of the text the capture page holds is
+loaded once more: an application can answer one load with its own error page, at the
+right address and with a 200. If the second load lacks it too, the cell is kept and
+carries the diagnostic `source view lacks most of the captured text`.
+
 A cell never freezes fallback text for a web font the source can serve. Faces that
 painted text uses get up to 10 seconds to finish loading; `unicode-range` faces no
 text uses are neither loaded nor waited for. If such a face is still loading or
@@ -351,6 +356,12 @@ at another point of the movement, and a decaying swing never returns to it. Only
 motion that leaves layout alone qualifies, judged by untransformed geometry and by
 the page's own frames, however slowly those are painted. An element without a
 captured pose is hidden in both rasters instead (`source perpetual motion excluded`).
+Motion coverage counts finite named CSS animations that ran before measurement
+or are still held, including those paused at the first frame after the scroll
+probe. Replaying an animation on the same element does not increase coverage.
+Older frozen references and deferred handoffs remain valid because their source
+is measured again. Older cached source measurements are ignored.
+
 Image geometry and typography use resting authored styles: animation keyframes
 (including ancestor, infinite, and scroll-driven effects) are temporarily removed
 on both sides, with static transforms preserved. Original keyframes are restored

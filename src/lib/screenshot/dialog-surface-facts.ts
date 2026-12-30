@@ -25,6 +25,7 @@ export interface DialogSurfaceProbeOptions {
 	surfaceSelector: string;
 	semanticSelector: string;
 	triggerSelector: string;
+	controlledDisclosure?: boolean;
 }
 
 export interface DialogSurfaceProbe {
@@ -42,15 +43,16 @@ export interface DialogSurfaceProbe {
 	semanticSelector: string;
 	surfaceSelector: string;
 	triggerSelector: string;
+	controlledDisclosure?: boolean;
 }
 
-export function createDialogSurfaceProbe( { runtimeRoots, surfaceSelector, semanticSelector, triggerSelector }: DialogSurfaceProbeOptions ): DialogSurfaceProbe {
+export function createDialogSurfaceProbe( { runtimeRoots, surfaceSelector, semanticSelector, triggerSelector, controlledDisclosure }: DialogSurfaceProbeOptions ): DialogSurfaceProbe {
 	const runtimeOwned = new Function( 'return (' + runtimeRoots + ')' )() as ( element: Element ) => boolean;
 	const elements: Element[] = [];
 	const refs = new Map< Element, number >();
 	const visible = ( element: Element ) => ! runtimeOwned( element ) && window.__dlaPage.visible( element, { opacity: 'ancestors' } );
 	return {
-		elements, visible, semanticSelector, surfaceSelector, triggerSelector,
+		elements, visible, semanticSelector, surfaceSelector, triggerSelector, controlledDisclosure,
 		drawn: element => visible( element ) ? element : Array.from( element.querySelectorAll( '*' ) )
 			.find( node => getComputedStyle( node ).position === 'fixed' && visible( node ) ),
 		ref: element => {
@@ -100,8 +102,10 @@ export function collectDialogSurfaceFacts( probe: DialogSurfaceProbe ): DialogSu
 		}
 		return { spontaneous: changed, slideSet, restingChrome: restingChrome?.has( element ) ?? false, containsTrigger: trigger !== null && element.contains( trigger ) };
 	};
-	const controlled = ( trigger?.getAttribute( 'aria-controls' ) ?? '' ).split( /\s+/ )
-		.map( id => document.getElementById( id ) ).filter( ( element ): element is HTMLElement => element !== null );
+	const ids = trigger?.getAttribute( 'aria-controls' ) ?? '';
+	const controlled = ( probe.controlledDisclosure && trigger ? [ window.__dlaPage.controlledPanel( trigger, ids ) ]
+		: ids.split( /\s+/ ).map( id => document.getElementById( id ) ) )
+		.filter( ( element ): element is Element => element !== null );
 	facts.controlled = controlled.map( ( element ): DialogControlledFact => {
 		const semantic = element.matches( semanticSelector ) ? element : element.querySelector( semanticSelector );
 		return {
@@ -135,7 +139,7 @@ export function collectDialogSurfaceFacts( probe: DialogSurfaceProbe ): DialogSu
 		const height = Math.min( rect.bottom, window.innerHeight ) - Math.max( rect.top, 0 );
 		return {
 			ref: ref( element ), parent: element.parentElement ? offscreen.indexOf( element.parentElement ) : -1,
-			controlled: controlled.includes( element as HTMLElement ), semantic: element.matches( semanticSelector ),
+			controlled: controlled.includes( element ), semantic: element.matches( semanticSelector ),
 			pos: element.getAttribute( 'data-lib-offscreen-pos' ) ?? '', inTrigger: element.closest( '[data-lib-interaction-trigger]' ) !== null,
 			visible: visible( element ), viewportArea: Math.max( 0, width ) * Math.max( 0, height ),
 			position: style.position, transformed: style.transform !== 'none',
@@ -168,7 +172,7 @@ export function captureDialogSurface(
 	// panel would otherwise be the first match and be recorded again.
 	for ( const previous of Array.from( document.querySelectorAll( '[data-lib-interaction-dialog]' ) ) ) previous.removeAttribute( 'data-lib-interaction-dialog' );
 	// A repeated id finds its first element, which can be another, closed panel.
-	const addressable = dialog.id !== '' && [ null, dialog ].includes( document.getElementById( dialog.id ) );
+	const addressable = dialog.id !== '' && document.querySelectorAll( '#' + window.__dlaPage.cssEscape( dialog.id ) ).length === 1;
 	if ( ! addressable ) dialog.setAttribute( 'data-lib-interaction-dialog', 'captured' );
 	const clone = dialog.cloneNode( true ) as HTMLElement;
 	clone.removeAttribute( 'data-lib-interaction-dialog' );

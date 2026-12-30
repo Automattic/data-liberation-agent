@@ -240,9 +240,11 @@ function matchedAnimationCount( source: string[], candidate: string[] ): number 
 	return matched;
 }
 
+type MotionObservation = Pick< LayoutObservation, 'animations' | 'responsiveAnimations' | 'entranceTransitions' | 'entranceLosses' >;
+
 export function checkMotion(
-	source: LayoutObservation,
-	candidate: LayoutObservation
+	source: MotionObservation,
+	candidate: MotionObservation
 ): FidelityCheckResult {
 	const sourceAnimations = source.animations ?? [];
 	if ( candidate.entranceLosses?.length ) return { failures: candidate.entranceLosses.map( loss => `viewport animation lifecycle unproven: ${ loss }` ) };
@@ -265,7 +267,7 @@ export function checkMotion(
 			coverage < MOTION_COVERAGE_FLOOR
 				? `animation coverage ${ matched } of ${ sourceAnimations.length } (${ Math.round(
 					coverage * 100
-				) }%) is below ${ Math.round( MOTION_COVERAGE_FLOOR * 100 ) }%; copy registered ${ candidateAnimations.length } finite CSS animation(s)`
+				) }%) is below ${ Math.round( MOTION_COVERAGE_FLOOR * 100 ) }%; copy played or held ${ candidateAnimations.length } finite CSS animation(s)`
 				: responsiveCoverage < MOTION_COVERAGE_FLOOR ? `responsive animation coverage ${ responsiveMatched } of ${ sourceResponsive.length } (${ Math.round(
 					responsiveCoverage * 100
 				) }%) is below ${ Math.round( MOTION_COVERAGE_FLOOR * 100 ) }% after controlled scroll`

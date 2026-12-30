@@ -30,10 +30,16 @@
 // it chose — often a 1080p file larger than a portable media file may be. At
 // serialization that `src` alone is re-pointed at a portable rendition; the
 // background semantics, classes, styles and poster are left as authored.
+//
+// An older player component runs the Playable library: a plain `<video>` under
+// `wixui-video-player`, with no record of its renditions on the page. The one
+// URL it names carries the quality in its path, and the CDN answers for the
+// other published qualities at the same path. Only a file too large to export
+// is re-pointed, at the largest quality that is not.
 
 import type { Page } from 'playwright';
+import { DEFAULT_MAX_FILE_BYTES } from '../../lib/export-file-limit.js';
 import { MAX_PORTABLE_MEDIA_BYTES } from '../../lib/portable-media-limits.js';
-import { closingConnection } from '../../lib/browser-kit/api-request-connection.js';
 
 const VIDEO_MARKER = 'data-blocks-engine-capture-wix-video';
 /** Class on a player root whose source play affordance was kept. */
@@ -55,6 +61,12 @@ const PLAYER_CSS =
 const HEAD_TIMEOUT_MS = 10_000;
 /** A background video's `qualities[].url` is relative to Wix's video CDN. */
 const WIX_VIDEO_CDN = 'https://video.wixstatic.com/';
+
+/** The Playable player's own `<video>`, which names one progressive file. */
+const PLAYABLE_VIDEO = '[class*="wixui-video-player"] [data-playable-hook] video[src]';
+/** A progressive file's path: `/video/<id>/<quality>p/mp4/file.mp4`. */
+const QUALITY_PATH = /^(\/video\/[^/]+\/)(\d{3,4})p(\/mp4\/file\.mp4)$/;
+const WIX_VIDEO_QUALITIES = [ 1080, 720, 480, 360 ];
 
 export interface WixVideoRendition {
 	url: string;
@@ -182,7 +194,7 @@ async function renditionBytes( page: Page, url: string ): Promise< number | unde
 	// different renditions of the same video, so ask a second time.
 	for ( let attempt = 0; attempt < 2; attempt++ ) {
 		try {
-			const response = await page.request.head( url, { headers: closingConnection(), timeout: HEAD_TIMEOUT_MS, maxRetries: 0 } );
+			const response = await page.request.head( url, { timeout: HEAD_TIMEOUT_MS, maxRetries: 0 } );
 			if ( ! response.ok() ) continue;
 			const length = Number( response.headers()[ 'content-length' ] );
 			return Number.isFinite( length ) && length > 0 ? length : undefined;
@@ -377,4 +389,51 @@ export async function portWixBackgroundVideos( page: Page ): Promise< number > {
 		}
 		return updated;
 	}, { marker: VIDEO_MARKER, updates } );
+}
+
+/** The same video's URLs at each lower quality, largest first. */
+function lowerQualityUrls( src: string ): string[] {
+	const url = new URL( src );
+	const match = QUALITY_PATH.exec( url.pathname );
+	if ( ! match ) return [];
+	const [ , before, quality, after ] = match;
+	return WIX_VIDEO_QUALITIES.filter( ( lower ) => lower < Number( quality ) ).map( ( lower ) => {
+		const candidate = new URL( url );
+		candidate.pathname = `${ before }${ lower }p${ after }`;
+		return candidate.href;
+	} );
+}
+
+/**
+ * Re-point each Playable player whose file is over the per-file export limit
+ * at the largest lower quality within it. A quality is used only when the CDN
+ * confirms its size. Returns how many videos were updated.
+ */
+export async function portWixPlayableVideos( page: Page ): Promise< number > {
+	const sources = await page.evaluate( ( selector ) => [ ...new Set(
+		[ ...document.querySelectorAll< HTMLVideoElement >( selector ) ].map( ( video ) => video.src )
+	) ], PLAYABLE_VIDEO );
+	const replacements: Record< string, string > = {};
+	for ( const src of sources ) {
+		const lower = httpsUrl( src ) ? lowerQualityUrls( src ) : [];
+		if ( lower.length === 0 || ( await renditionBytes( page, src ) ?? 0 ) <= DEFAULT_MAX_FILE_BYTES ) continue;
+		for ( const url of lower ) {
+			const bytes = await renditionBytes( page, url );
+			if ( bytes === undefined || bytes > DEFAULT_MAX_FILE_BYTES ) continue;
+			replacements[ src ] = url;
+			break;
+		}
+	}
+	if ( Object.keys( replacements ).length === 0 ) return 0;
+
+	return page.evaluate( ( { selector, replacements } ) => {
+		let updated = 0;
+		for ( const video of document.querySelectorAll< HTMLVideoElement >( selector ) ) {
+			const src = replacements[ video.src ];
+			if ( ! src ) continue;
+			video.setAttribute( 'src', src );
+			updated++;
+		}
+		return updated;
+	}, { selector: PLAYABLE_VIDEO, replacements } );
 }

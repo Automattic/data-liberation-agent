@@ -4,6 +4,7 @@ import { snapshotCarousels, exploreCarousel, type Slideshow } from './carousel-c
 import { activateTrigger, captureControlledDisclosure, type CapturedDialogInteraction, type InteractionStatesReport } from './interaction-capture.js';
 import { disclosureControlCandidates, proveDisclosureControl, type DisclosureControl } from './disclosure-control.js';
 import { cancelUnhandledLinks } from './probe-guards.js';
+import { exploreNeighbourDisclosures } from './neighbour-disclosure.js';
 import { orElse } from '../failure-class.js';
 
 /** A route's stateful surfaces, not an inventory of individual trigger clicks. */
@@ -17,14 +18,20 @@ export interface CapturedComponent {
 	accordion?: import('./accordion-components.js').AccordionEvidence;
 	/** Activation turns `selector` between two resting transforms, showing content that faced away. */
 	transformToggle?: import('./transform-toggles.js').TransformToggleEvidence;
+	/** Activating `selector` shows and focuses a text field that is already in the page. */
+	fieldReveal?: import('./field-reveal.js').FieldReveal;
 	function?: 'slideshow';
 	slideshow?: Slideshow;
 	collection?: import('./collection-capture.js').CollectionEvidence;
 	steppedFlow?: import('./stepped-flow-capture.js').SteppedFlowEvidence;
 	kind: 'collection' | 'tabs' | 'disclosure' | 'dialog' | 'listbox' | 'carousel' | 'menu' | 'filter' | 'choice-group' | 'stepped-flow' | 'unsupported';
 	initial: string;
-	/** Tabs whose panels declare no role: initial region, either re-rendered or hidden on activation. */
+	/** Initial region for unlabelled tabs, or the resolved panel of a disclosure. */
 	panel?: string;
+	/** Classes the press adds to and removes from the panel's parent, which its stylesheet may open the panel through. */
+	container?: { add: string[]; remove: string[] };
+	/** An in-place disclosure whose resting panel clips unchanged content. */
+	clipped?: true;
 	/** Each pane is its own element, and activation exchanges which one shows. */
 	existingPanels?: boolean;
 	/** `boxTree` belongs to a state with no `evidence`, such as an initially open dialog. */
@@ -50,7 +57,7 @@ export async function snapshotComponents(page: Page): Promise<ComponentBaseline>
 		const controls: ComponentBaseline['controls'] = [];
 		const roots: string[] = carousels.map(node => node.selector);
 		for (const root of Array.from(document.querySelectorAll('[role="tablist"],details,[aria-roledescription="carousel"],[aria-expanded][aria-controls]:not([role="tab"]),[aria-haspopup]')).slice(0, 64)) {
-			const target = document.getElementById(root.getAttribute('aria-controls') ?? '');
+			const target = window.__dlaPage.controlledPanel(root, root.getAttribute('aria-controls') ?? '');
 			if (carousels.some(node => document.querySelector(node.selector)?.contains(root))) continue;
 			const surface = target?.matches('[role="dialog"],[role="listbox"],[role="menu"],dialog') ? target : target?.querySelector('[role="dialog"],[role="listbox"],[role="menu"],dialog');
 			const role = surface?.getAttribute('role') ?? (surface?.tagName === 'DIALOG' ? 'dialog' : root.getAttribute('aria-haspopup'));
@@ -168,12 +175,15 @@ const controlledPanel = ({ selector, initial, state }: { selector: string; initi
 	return { html: clone.outerHTML.slice(0, 512 * 1024), panel: window.__dlaPage.selectorPath(first, { stop: document.body, prefix: 'body > ', id: 'unique-target' }) };
 };
 
-/** Record the open state and its transitions of a closed disclosure driven by `trigger`. */
-async function exploreDisclosure(page: Page, component: CapturedComponent, trigger: string, openTrigger: () => Promise<string>): Promise<void> {
+/** Record the open state and its transitions of a closed disclosure driven by `trigger`. `provenTrigger` is its open markup when already observed. */
+async function exploreDisclosure(page: Page, component: CapturedComponent, trigger: string, provenTrigger?: string): Promise<void> {
 	try {
-		const { evidence, restored, dismissal } = await captureControlledDisclosure(page, trigger);
+		const { evidence, restored, dismissal, openTrigger, closedHtml, panel, clipped } = await captureControlledDisclosure(page, trigger);
 		if (evidence?.dialog) {
-			component.states.push({ id: 'open', html: await openTrigger() + evidence.dialog.html, evidence });
+			if (closedHtml && !provenTrigger) component.states[0] = { id: 'closed', html: closedHtml };
+			if (panel) component.panel = panel;
+			if (clipped) component.clipped = true;
+			component.states.push({ id: 'open', html: (provenTrigger ?? openTrigger ?? '') + evidence.dialog.html, evidence });
 			component.transitions.push({ from: 'closed', to: 'open', trigger: { selector: trigger, action: 'click' } });
 			if (restored && dismissal) component.transitions.push({ from: 'open', to: 'closed', trigger: dismissal });
 		}
@@ -201,7 +211,7 @@ async function exploreDisclosureControl(page: Page, component: CapturedComponent
 			return state.innerHTML;
 		}, { html: component.states[0].html, closed });
 		await relate(control.panel);
-		await exploreDisclosure(page, component, control.selector, async () => open);
+		await exploreDisclosure(page, component, control.selector, open);
 	} catch { component.status = 'partial'; component.reason = 'disclosure exploration failed'; }
 	finally { await relate(null).catch(orElse( undefined )); }
 }
@@ -216,7 +226,7 @@ const EXPLORATION_LIMIT = 'component exploration limit';
  * keeps the finished ones. No component starts that would, at the pace of the
  * slowest so far, run past `options.deadline`.
  */
-export async function exploreComponents(page: Page, baseline: ComponentBaseline, skip?: string, viewports: Array<{ id?: string; width: number; height: number }> = [], options: { deadline?: number; components?: CapturedComponent[] } = {}): Promise<CapturedComponent[]> {
+export async function exploreComponents(page: Page, baseline: ComponentBaseline, skip?: string, viewports: Array<{ id?: string; width: number; height: number }> = [], options: { deadline?: number; components?: CapturedComponent[]; neighbourSkip?: string } = {}): Promise<CapturedComponent[]> {
 	await ensurePageHelpers(page);
 	const components = structuredClone(baseline.components);
 	const deadline = options.deadline ?? Date.now() + COMPONENT_EXPLORATION_MS;
@@ -234,6 +244,24 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 		await explore(index, component, started + slowest > deadline);
 		slowest = Math.max(slowest, Date.now() - started);
 		recorded[index] = component;
+	}
+	const owned = [skip, options.neighbourSkip, baseline.skip, ...components.map(component => component.selector)].filter(Boolean).join(',');
+	// Each profile costs a relayout, so a page without such a button skips them all.
+	// Collapsed buttons come last with their own budget: a long list of questions,
+	// or one that does not close again, must not cost an undeclared button its probe.
+	for (const [kind, selector] of [['undeclared', 'button:not([aria-expanded])'], ['collapsed', 'button[aria-expanded="false"]:not([aria-controls],[aria-haspopup])']] as const) {
+		const attempted = new Set<string>();
+		const pressable = await page.evaluate(selector => document.querySelector(selector) !== null, selector).catch(orElse(false)) === true;
+		for (const viewport of pressable ? candidates : []) {
+			if (Date.now() >= deadline) break;
+			const size = page.viewportSize();
+			if (size?.width !== viewport.width || size?.height !== viewport.height) await page.setViewportSize({ width: viewport.width, height: viewport.height });
+			const canContinue = await exploreNeighbourDisclosures(page, viewport, owned, deadline, component => {
+				components.push(component);
+				recorded.push(component);
+			}, attempted, kind).catch(orElse(false));
+			if (!canContinue) break;
+		}
 	}
 	return components;
 	} finally {
@@ -297,11 +325,7 @@ export async function exploreComponents(page: Page, baseline: ComponentBaseline,
 			return;
 		}
 		if (component.kind === 'disclosure' && component.initial === 'closed' && await page.locator(component.selector).getAttribute('aria-controls')) {
-			await exploreDisclosure(page, component, component.selector, () => page.locator(component.selector).evaluate(root => {
-				const clone = root.cloneNode(true) as Element;
-				clone.setAttribute('aria-expanded', 'true');
-				return clone.outerHTML;
-			}));
+			await exploreDisclosure(page, component, component.selector);
 			return;
 		}
 		// Legacy caches without slideshow observations retain bounded exploration.
@@ -370,6 +394,15 @@ export function popupComponents(states: CapturedDialogInteraction[], initial: Ca
 	const result = [...initial];
 	for (const state of states) {
 		if (state.kind && state.kind !== 'dialog') continue;
+		if (state.fieldReveal) {
+			const selector = state.trigger.selector;
+			if (!result.some(component => component.selector === selector && component.fieldReveal)) result.push({
+				selector, kind: 'disclosure', initial: 'closed', fieldReveal: state.fieldReveal, status: 'captured',
+				states: [{ id: 'closed', html: '' }, { id: 'open', html: '' }],
+				transitions: [{ from: 'closed', to: 'open', trigger: { selector, action: 'click' } }],
+			});
+			continue;
+		}
 		if (state.status === 'no-dialog' && !state.dialog) {
 			// A classified popup whose trigger opened nothing holds only its resting state.
 			const unopened = result.find(component => ['menu', 'dialog', 'listbox'].includes(component.kind) && component.status === 'captured' && !component.transitions.length &&
@@ -389,9 +422,14 @@ export function popupComponents(states: CapturedDialogInteraction[], initial: Ca
 		node.kind = kind;
 		node.status = 'captured';
 		if (state.status !== 'captured') { node.status = 'partial'; node.reason = state.error ?? state.status; continue; }
+		delete node.reason;
 		if (node.initial !== 'open' && !node.states.some(item => item.id === 'open')) node.states.push({ id: 'open', html: state.dialog?.html ?? '', evidence: state });
 		else if (node.initial === 'open') node.states[0].evidence = state;
 		if (!node.transitions.some(edge => edge.to === 'open')) node.transitions.push({ from: 'closed', to: 'open', trigger: { selector, action: 'click' } });
+	}
+	for (const component of result) {
+		if (component.status !== 'captured' || component.transitions.length || component.initial !== 'closed' || !['menu', 'dialog', 'listbox'].includes(component.kind)) continue;
+		component.status = 'partial'; component.reason = 'the trigger was not activated';
 	}
 	return result;
 }
@@ -422,7 +460,9 @@ export function routeComponents(report: InteractionStatesReport): CapturedCompon
 			const gallery = evidence.gallery.inline;
 			component.states = gallery.frames.map((frame, index) => ({ id: `slide-${index}`, html: frame.html, ...(index === gallery.initial ? { evidence } : {}) }));
 			component.status = gallery.coverage === 'complete' ? 'captured' : 'partial';
-			component.transitions = gallery.frames.flatMap((_frame, index) => [
+			component.transitions = gallery.pager ? gallery.frames.flatMap((_frame, index) => gallery.pager!.slice(0, gallery.frames.length).flatMap((control, target) =>
+				target === index ? [] : [{ from: `slide-${index}`, to: `slide-${target}`, trigger: { selector: gallery.selector + ' ' + control.replace(/^:scope\s*/, ''), action: 'click' as const } }]
+			)) : gallery.frames.flatMap((_frame, index) => [
 				{ from: `slide-${index}`, to: `slide-${(index + 1) % gallery.frames.length}`, trigger: { selector: gallery.selector + ' ' + gallery.next.replace(/^:scope\s*/, ''), action: 'click' as const } },
 				{ from: `slide-${index}`, to: `slide-${(index + gallery.frames.length - 1) % gallery.frames.length}`, trigger: { selector: gallery.selector + ' ' + gallery.previous.replace(/^:scope\s*/, ''), action: 'click' as const } },
 			]);

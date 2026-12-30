@@ -19,16 +19,19 @@ import type { FileChooser, Page, Request, Response } from 'playwright';
 import { randomUUID } from 'node:crypto';
 import { PORTABLE_WIDGET_OWNERSHIP_SOURCE } from './portable-widget-ownership.js';
 import type { CapturedGallery } from './gallery-capture.js';
+import type { ProfileDiagnostic } from './manifest-queue.js';
 import { isTelemetryRequest, settleDocument } from './page-helpers.js';
+import { SETTLE_WINDOWS } from './settle-windows.js';
 import { inPlaceViewProbe, MAIN_REGION_SELECTOR } from './in-place-views.js';
 import { DIALOG_CONTENT_MOUNT_MS, waitForDialogContent } from './chrome-hydration.js';
 import { sweepSourceCleanup } from '../source-cleanup.js';
 import { rootClasses, rootClassDelta, rootClassesRestored, type CapturedRootClassState } from './root-class-state.js';
+import { observeFieldReveal, rememberFieldRest, type FieldReveal } from './field-reveal.js';
 import { rememberDropdownAncestors, observeDropdownAncestors, verifyDropdownRestoration, type CapturedDropdownAncestorState } from './dropdown-ancestor-state.js';
 import { orElse } from '../failure-class.js';
 import { parseCss, projectStylesheet } from '../css-scope.js';
 import { repairShorthandVarCollapse } from './css-shorthand-repair.js';
-import { declaresDialog, sharesPopupBinding } from '../static-dialogs.js';
+import { declaresDialog, declaresOptions, MAX_TRIGGERS_PER_PANEL, sharesPopupBinding, type AnnouncedTrigger } from '../static-dialogs.js';
 import { declaresPopup } from './chrome-reuse-decisions.js';
 import { captureDialogSurface, collectDialogSurfaceFacts, createDialogSurfaceProbe } from './dialog-surface-facts.js';
 import { chooseDialogSurface, dialogDescriptor, slidIntoView } from './dialog-surface-decisions.js';
@@ -37,10 +40,16 @@ import { MAX_PANEL_BOX_NODES, panelBoxTree, type PanelBoxTree } from './panel-bo
 import { INTERACTION_STATES_SCHEMA, LEGACY_INTERACTION_STATES_SCHEMA } from '../diagnostics/schemas.js';
 
 const MAX_TRIGGERS = 8;
+/** Triggers probed when those past `MAX_TRIGGERS` are form dropdowns, or each name a panel of their own already in the page, as the share menus of a post listing do. With the initially open dialogs, this is what Blocks Engine projects per page. */
+const MAX_PANEL_TRIGGERS = 40;
 /** Plain buttons with no popup semantics that may still open a dialog; probed last. */
 const MAX_PLAIN_BUTTON_PROBES = 4;
 /** Labelled header/nav buttons that may reveal a link panel on activation; probed after declared popups. */
 const MAX_NAV_DROPDOWN_PROBES = 6;
+/** Buttons inside `<details>` to probe, at most `MAX_PLAIN_BUTTON_PROBES` different labels among them. */
+const MAX_DISCLOSED_PROBES = 24;
+/** How long a repeated button may take to open the dialog its label already opened; a slower one is probed in full. */
+const REPEATED_DIALOG_WAIT_MS = 500;
 /** Largest side of an unlabelled icon control considered as a menu opener. */
 const MAX_ICON_OPENER_PX = 96;
 const MAX_INITIAL_DIALOGS = 8;
@@ -98,8 +107,15 @@ export interface CapturedRouteNavigation {
  * as `selectInPlaceView` activates a recorded control hidden at its width. A
  * click that does not change the document path records nothing. The recorded
  * `href` is the identity export rewires on every page.
+ *
+ * A router may change the URL late (a busy page, a chunk to load). A control
+ * that opened no surface gets `SETTLE_WINDOWS.lateNavigationMs` more, until
+ * controls that never navigate have used `lateNavigationTotalMs`, and whatever
+ * URL the page shows right before the next click belongs to the control clicked
+ * last. The page is then taken back to `sourceUrl`; when it cannot be,
+ * probing stops and `onIncomplete` receives what was left unprobed.
  */
-export async function captureRouteNavigation( page: Page, sourceUrl: string, options: { skip?: string } = {} ): Promise< CapturedRouteNavigation[] > {
+export async function captureRouteNavigation( page: Page, sourceUrl: string, options: { skip?: string; onIncomplete?: ( diagnostic: ProfileDiagnostic ) => void } = {} ): Promise< CapturedRouteNavigation[] > {
 	await ensurePageHelpers(page);
 	const candidates = await page.evaluate( ( { limit, fragmentLimit, skip, runtimeRoots, mainSelector, group }: { limit: number; fragmentLimit: number; skip?: string; runtimeRoots: string; mainSelector: string; group: string } ) => {
 		const runtimeOwned = new Function( 'return (' + runtimeRoots + ')' )() as (element: Element) => boolean;
@@ -190,40 +206,100 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 	const scroll = candidates.some( candidate => candidate.href ) ? await page.evaluate( () => [ scrollX, scrollY ] ).catch( orElse( undefined ) ) : undefined;
 	const unmoved: typeof candidates = [];
 	const observed = ( { inMain: _inMain, anchor: _anchor, dispatch: _dispatch, ...candidate }: typeof candidates[ number ], url: string ) => routes.push( { ...candidate, url } );
-	for ( const candidate of candidates ) {
-		if ( ! candidate.label && ! candidate.href || page.url() !== sourceUrl ) break;
+	const urlChanged = ( timeout: number ) => page.waitForFunction( ( before: string ) => location.href !== before, sourceUrl, { timeout } ).catch( orElse( undefined ) );
+	const reachedRoute = (): string | undefined => {
+		const after = new URL( page.url() );
+		return after.origin === original.origin && ( after.pathname !== original.pathname || after.search !== original.search ) ? after.href : undefined;
+	};
+	/** The control clicked last, until its outcome is recorded. */
+	let clicked: typeof candidates[ number ] | undefined;
+	/** A menu may be rendered again until then; set by each click and return, so a menu that is gone is waited for once. */
+	let menuDeadline = 0;
+	/** Record the route the last click reached, however late, and return to the source; false when the page stays away. */
+	const settleClick = async (): Promise< boolean > => {
+		if ( page.url() === sourceUrl ) return true;
+		const route = reachedRoute();
+		if ( clicked && route ) observed( clicked, route );
+		clicked = undefined;
+		if ( ! await returnToSource( page, sourceUrl ) ) return false;
+		menuDeadline = Date.now() + 1_000;
+		// A router may replace its navigation nodes on back; do not apply stale selectors.
+		await page.waitForTimeout( 200 );
+		await views?.mark();
+		return true;
+	};
+	/** Ready the page for a click: false when the control is gone, undefined when the page stays away from its source. */
+	const prepare = async ( candidate: typeof candidates[ number ] ): Promise< boolean | undefined > => {
+		// The last click's URL can still change while this waits and marks.
+		for ( let attempt = 0; attempt < 2; attempt++ ) {
+			if ( ! await settleClick() ) return undefined;
+			const named = await namesControl( page, candidate, menuDeadline );
+			if ( named ) {
+				await markRestingSurfaces( page );
+				await views?.mark();
+			}
+			if ( page.url() === sourceUrl ) return named;
+		}
+		return undefined;
+	};
+	let lateMs = SETTLE_WINDOWS.lateNavigationTotalMs;
+	const unprobed: string[] = [];
+	// A control with neither a label nor an href could not be wired at export.
+	const probes = candidates.filter( candidate => candidate.label || candidate.href );
+	let stopped = page.url() === sourceUrl ? undefined : 'the page was not at its source URL';
+	for ( const [ index, candidate ] of probes.entries() ) {
+		const ready = stopped ? undefined : await prepare( candidate );
+		if ( ready === undefined ) stopped ??= 'the page did not return to its source URL';
+		if ( stopped ) {
+			unprobed.push( ...probes.slice( index ).map( control => control.label || control.href! ) );
+			break;
+		}
+		if ( ! ready ) {
+			unprobed.push( candidate.label || candidate.href! );
+			continue;
+		}
 		try {
-			await markRestingSurfaces( page );
-			await views?.mark();
+			clicked = candidate;
+			if ( ! candidate.anchor ) await rememberFieldRest( page, candidate.selector );
 			await clickRouteControl( page, candidate.selector, candidate.anchor, candidate.dispatch );
-			await page.waitForFunction( ( before: string ) => location.href !== before, sourceUrl, { timeout: 500 } ).catch( orElse( undefined ) );
-			const after = new URL( page.url() );
-			if ( after.origin !== original.origin || after.href === original.href || after.pathname === original.pathname && after.search === original.search ) {
-				// A click that opened a surface instead of navigating must not leave
-				// it for the next candidate (or for initial-dialog capture); stop
-				// probing a page it cannot restore.
-				if ( ! await closeOpenedSurfaces( page, candidate.selector ) ) break;
-				if ( await closeOpenedDrawer( page, candidate.selector ) ) continue;
-				if ( after.origin !== original.origin || candidate.href ) continue;
-				if ( ! views || candidate.inMain ) {
-					await closeOpenedMenu( page, candidate.selector );
-					continue;
-				}
-				await settleDocument( page, 'in-place-view', { quietMs: 200, timeoutMs: 1_000 } ).catch( orElse( undefined ) );
-				const view = await views.observe( candidate.label, candidate.selector );
-				if ( view ) observed( candidate, view );
-				else if ( ! await closeOpenedMenu( page, candidate.selector ) ) unmoved.push( candidate );
+			await urlChanged( 500 );
+			if ( reachedRoute() ) continue;
+			// A click that opened a surface instead of navigating must not leave
+			// it for the next candidate (or for initial-dialog capture); stop
+			// probing a page it cannot restore. A field it widened is closed too.
+			if ( ! candidate.anchor ) await observeFieldReveal( page );
+			if ( ! await closeOpenedSurfaces( page, candidate.selector ) ) {
+				if ( ! reachedRoute() ) stopped = `"${ candidate.label }" opened a surface that did not close`;
 				continue;
 			}
-			observed( candidate, after.href );
-			await page.evaluate( () => history.back() );
-			await page.waitForURL( sourceUrl, { timeout: 1_000 } );
-			// A router may replace its navigation nodes on back; do not apply stale selectors.
-			await page.waitForTimeout( 200 );
-		} catch {
-			if ( page.url() !== sourceUrl ) break;
+			if ( await closeOpenedDrawer( page, candidate.selector ) ) continue;
+			if ( lateMs > 0 ) {
+				const started = Date.now();
+				await urlChanged( Math.min( lateMs, SETTLE_WINDOWS.lateNavigationMs ) );
+				if ( reachedRoute() ) continue;
+				lateMs -= Date.now() - started;
+			}
+			if ( candidate.href ) continue;
+			if ( ! views || candidate.inMain ) {
+				await closeOpenedMenu( page, candidate.selector );
+				continue;
+			}
+			await settleDocument( page, 'in-place-view', { quietMs: 200, timeoutMs: 1_000 } ).catch( orElse( undefined ) );
+			const view = await views.observe( candidate.label, candidate.selector );
+			if ( view ) {
+				observed( candidate, view );
+				clicked = undefined;
+			} else if ( ! await closeOpenedMenu( page, candidate.selector ) ) unmoved.push( candidate );
+		} catch { /* A URL the failed click still reached is settled before the next one. */
+		} finally {
+			menuDeadline = Date.now() + 1_000;
 		}
 	}
+	if ( ! stopped ) await settleClick();
+	if ( unprobed.length ) options.onIncomplete?.( {
+		code: 'route_probe_incomplete',
+		reason: `${ unprobed.length } of ${ probes.length } navigation controls were not probed for routes: ${ stopped ?? 'they left the page after an earlier click' } (${ unprobed.join( ', ' ).slice( 0, 300 ) })`,
+	} );
 	if ( views && ! views.resting() ) {
 		// A button that did nothing from the resting view may lead back to it.
 		for ( const candidate of unmoved ) {
@@ -242,6 +318,30 @@ export async function captureRouteNavigation( page: Page, sourceUrl: string, opt
 
 /** The container whose anchor labels identify a route anchor's sibling group, at capture and at export. */
 export const ROUTE_ANCHOR_GROUP = 'ul,ol,[role="menu"],[role="menubar"],nav,[role="navigation"],header,[role="banner"]';
+
+/** Whether the selector still names this control; a router has until `deadline` to put its menu back. */
+async function namesControl( page: Page, { selector, label, href }: { selector: string; label: string; href?: string }, deadline: number ): Promise< boolean > {
+	for ( ;; ) {
+		const named = await page.evaluate( ( { selector, label, href } ) => {
+			const element = document.querySelector( selector );
+			return element !== null && ( href === undefined || element.getAttribute( 'href' ) === href ) &&
+				( element.getAttribute( 'aria-label' ) || element.textContent || '' ).replace( /\s+/g, ' ' ).trim() === label;
+		}, { selector, label, href } ).catch( orElse( false ) );
+		if ( named || Date.now() >= deadline ) return named;
+		await page.waitForTimeout( 50 );
+	}
+}
+
+/** Go back to `sourceUrl`; a click may have pushed more than one history entry. */
+async function returnToSource( page: Page, sourceUrl: string ): Promise< boolean > {
+	for ( let step = 0; step < 3 && page.url() !== sourceUrl; step++ ) {
+		const from = page.url();
+		const left = await page.evaluate( () => history.back() )
+			.then( () => page.waitForURL( url => url.href !== from, { timeout: 3_000 } ) ).then( () => true, orElse( false ) );
+		if ( ! left ) break;
+	}
+	return page.url() === sourceUrl;
+}
 
 /**
  * Click a route candidate. For an anchor, a window bubble-phase click listener
@@ -392,6 +492,17 @@ const POPUP_SURFACE_SELECTOR =
 const SEMANTIC_POPUP_SELECTOR =
 	'dialog,[role="dialog"],[aria-modal="true"],[role="listbox"],[role="menu"],[role="tree"],[role="grid"]';
 
+/**
+ * An element outside a choice group whose state follows the selection:
+ * entry `i` is its `hidden` attribute, or its text, after choice `i`.
+ */
+export interface ChoiceEffect {
+	selector: string;
+	tag: string;
+	hidden?: boolean[];
+	text?: string[];
+}
+
 export interface CapturedDialogInteraction {
 	/** An opened surface whose bounded interaction proof is incomplete is not an absent dialog. */
 	status: 'captured' | 'observed-incomplete' | 'no-dialog' | 'click-failed' | 'unsupported';
@@ -420,6 +531,10 @@ export interface CapturedDialogInteraction {
 		label?: string;
 		dataBindings: Record< string, string >;
 	};
+	/** The press opened no dialog, but showed and focused a field already in the page. */
+	fieldReveal?: FieldReveal;
+	/** Further controls observed to open this same dialog with the same markup. */
+	sharedTriggers?: CapturedDialogInteraction[ 'trigger' ][];
 	dialog?: {
 		selector: string;
 		tag: string;
@@ -520,6 +635,8 @@ export interface CapturedDialogInteraction {
 		 * element child choice `i` scrolls it to. Its content does not change.
 		 */
 		scroller?: { selector: string; tag: string; children: number[] };
+		/** Elements outside the group that the choices hide, show or relabel. */
+		effects?: ChoiceEffect[];
 	};
 	/** Why the outcome is not whole. On a `captured` dialog: its recorded panel was still loading or empty at the bound. */
 	error?: string;
@@ -569,6 +686,8 @@ export interface InteractionStatesReport {
 }
 
 interface TriggerDescriptor {
+	/** Rests inside `<details>`; `toggle` is the control that renders those details, when they are hidden too. */
+	disclosed?: { toggle?: string };
 	uploadTriggerPath?: string;
 	menuTriggerSelector?: string;
 	index: number;
@@ -603,19 +722,32 @@ interface CloseControlDescriptor {
 }
 
 /**
- * Capture user-triggered dialogs after all baseline page artifacts are complete.
- * `skip` is a selector for controls another probe already owns; they are
- * never clicked, so the trigger budget goes to the rest.
+ * The trigger as it is now, marked expanded for a source that never says so.
+ * With `controls`, only while the selector still names that panel's trigger.
  */
+async function openTriggerMarkup( page: Page, selector: string, controls?: string ): Promise< string | undefined > {
+	return page.evaluate( ( { selector, controls } ) => {
+		const trigger = document.querySelector( selector );
+		if ( ! trigger || controls !== undefined && trigger.getAttribute( 'aria-controls' ) !== controls ) return undefined;
+		const clone = trigger.cloneNode( true ) as Element;
+		clone.setAttribute( 'aria-expanded', 'true' );
+		return clone.outerHTML;
+	}, { selector, controls } );
+}
+
 /** Explore an authored aria-controls disclosure using the popup evidence contract. */
 export async function captureControlledDisclosure( page: Page, selector: string ): Promise< {
 	evidence?: CapturedDialogInteraction;
 	restored: boolean;
 	dismissal?: { selector: string; action: 'click' | 'keyboard' };
+	/** The trigger's markup while the panel was open; present with `evidence`. */
+	openTrigger?: string;
+	closedHtml?: string;
+	panel?: string;
+	clipped?: true;
 } > {
 	await ensurePageHelpers(page);
 	await rememberBaselinePanels( page );
-	await markVisibleBeforeActivation( page );
 	await rememberDropdownAncestors( page, selector );
 	const closedRoots = await rootClasses( page );
 	const trigger = await page.locator( selector ).evaluate( element => ( {
@@ -627,19 +759,44 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 		dataBindings: Object.fromEntries( Array.from( element.attributes ).filter( attr => attr.name.startsWith( 'data-' ) && !attr.name.startsWith( 'data-lib-' ) ).map( attr => [ attr.name, attr.value ] ) ),
 	} ) );
 	trigger.selector = selector;
-	const baselinePanel = await page.locator( selector ).evaluate( element => {
-		const id = element.getAttribute( 'aria-controls' );
-		return id ? '#' + window.__dlaPage.cssEscape( id ) : undefined;
+	const baseline = await page.locator( selector ).evaluate( element => {
+		const panel = window.__dlaPage.controlledPanel( element, element.getAttribute( 'aria-controls' ) ?? '' );
+		if ( ! panel ) return null;
+		const path = window.__dlaPage.selectorPath( panel, { stop: document.body, prefix: 'body > ', id: 'unique-target' } );
+		return { selector: path, repeatedId: ! path.startsWith( '#' ), html: ( element.outerHTML + panel.outerHTML )
+			.replace( / data-lib-(?:visible-before|offscreen-pos|interaction-dialog)="[^"]*"/g, '' ).slice( 0, 512 * 1024 ) };
 	} );
-	await activateTrigger( page, selector, async () => {
-		if ( baselinePanel ) await panelFootprintRestored( page, baselinePanel, true );
-	} );
+	const baselinePanel = baseline?.selector;
+	const resting: { panel?: Awaited< ReturnType< typeof readDisclosurePanel > > } = {};
+	const remember = async () => {
+		await markVisibleBeforeActivation( page );
+		if ( baselinePanel ) {
+			await panelFootprintRestored( page, baselinePanel, true );
+			resting.panel = await readDisclosurePanel( page, baselinePanel );
+		}
+	};
+	await activateTrigger( page, selector, remember );
 	await page.waitForTimeout( 150 );
-	const revealed = await firstNewVisibleDialog( page, [], selector, true );
+	const before = resting.panel;
+	const clipped = before?.visible && before.clipped ? before : undefined;
+	const revealed = clipped && baselinePanel ? { selector: baselinePanel, role: undefined } : await firstNewVisibleDialog( page, [], selector, true );
 	if ( ! revealed ) return { restored: false };
 	await waitForDialogContentStable( page, revealed.selector );
-	const snapshot = await snapshotDialog( page, revealed.selector );
+	const closedClipping = async () => {
+		const current = await readDisclosurePanel( page, revealed.selector );
+		return Boolean( clipped && current?.visible && current.clipped && current.height === clipped.height &&
+			current.pose === clipped.pose && current.content === clipped.content && await page.locator( selector ).getAttribute( 'aria-expanded' ) === 'false' );
+	};
+	if ( clipped ) {
+		const opened = await readDisclosurePanel( page, revealed.selector );
+		if ( ! opened?.visible || opened.height <= clipped.height || opened.content !== clipped.content || opened.pose === clipped.pose || await page.locator( selector ).getAttribute( 'aria-expanded' ) !== 'true' ) {
+			if ( ! await closedClipping() ) await closeCapturedDialog( page, revealed.selector, selector, closedClipping );
+			return { restored: false };
+		}
+	}
+	const snapshot = await snapshotDialog( page, revealed.selector, undefined, Boolean( clipped ) );
 	if ( ! snapshot ) return { restored: false };
+	const openMarkup = await openTriggerMarkup( page, selector, trigger.ariaControls );
 	const panelSelector = await page.locator( revealed.selector ).evaluate( element =>
 		( globalThis as unknown as { __dlaPanelSelectors?: WeakMap< Element, string > } ).__dlaPanelSelectors?.get( element ) ?? null );
 	const ancestors = await observeDropdownAncestors( page, revealed.selector, true );
@@ -657,23 +814,42 @@ export async function captureControlledDisclosure( page: Page, selector: string 
 	} );
 	// A panel that opened below the fold changes nothing inside the viewport, so
 	// that footprint would call it closed at once. Watch its rendered boxes then.
-	const offscreen = Boolean( baselinePanel ) && await panelFootprintRestored( page, baselinePanel! );
-	const closed = () => baselinePanel
+	const offscreen = ! clipped && baselinePanel !== undefined && await panelFootprintRestored( page, baselinePanel );
+	const closed = clipped ? closedClipping : () => baselinePanel
 		? panelFootprintRestored( page, baselinePanel, false, offscreen )
 		: panelIntersectsViewport( page, revealed.selector ).then( visible => ! visible );
 	const dismissal = await closeCapturedDialog( page, revealed.selector, selector, closed );
 	const restored = await page.locator( selector ).getAttribute( 'aria-expanded' ) === 'false' && await closed();
 	const ancestorState = await verifyDropdownRestoration( page, ancestors, revealed.selector );
 	const rootsRestored = await rootClassesRestored( page, rootClassState, DIALOG_WAIT_MS );
-	return { restored, dismissal, evidence: {
+	// A page can take the trigger away while its panel is open; it is back by now.
+	const openTrigger = openMarkup ?? await openTriggerMarkup( page, selector );
+	if ( openTrigger === undefined ) return { restored: false };
+	const panel = snapshot.id === trigger.ariaControls ? baselinePanel : undefined;
+	return { restored, dismissal, openTrigger, ...( panel && baseline && ( clipped || baseline.repeatedId ) ? { panel, closedHtml: baseline.html } : {} ), ...( clipped ? { clipped: true as const } : {} ), evidence: {
 		status: 'captured', kind: 'disclosure', trigger,
 		dialog: {
 			...snapshot, ...( revealed.role ? { role: revealed.role } : {} ),
-			selector: panelSelector ?? revealed.selector, presentation,
+			selector: panel ?? panelSelector ?? revealed.selector, presentation,
 			html: bounded.html, htmlBytes: bounded.bytes, htmlTruncated: bounded.truncated,
 			ancestorState, ...( rootsRestored ? { rootClassState } : {} ), ...( css ? { css } : {} ), ...( baselineRules.length ? { baselineRules } : {} ),
 		},
 	} };
+}
+
+async function readDisclosurePanel( page: Page, selector: string ) {
+	return page.evaluate( selector => {
+		const panel = document.querySelector( selector );
+		if ( ! panel ) return null;
+		const style = getComputedStyle( panel );
+		return {
+			visible: window.__dlaPage.visible( panel, { opacity: 'ancestors' } ),
+			clipped: /^(hidden|clip|auto|scroll)$/.test( style.overflowY ) && panel.scrollHeight > panel.clientHeight + 1,
+			height: panel.getBoundingClientRect().height,
+			pose: JSON.stringify( [ panel.getAttribute( 'class' ), panel.getAttribute( 'style' ) ] ),
+			content: panel.innerHTML.replace( / data-lib-(?:visible-before|offscreen-pos)="[^"]*"/g, '' ),
+		};
+	}, selector );
 }
 
 // Keep node identities in the probe realm. Only a file click nested in this
@@ -719,11 +895,13 @@ async function watchUpload( page: Page, trigger: TriggerDescriptor ) {
  * a control that declares a popup but opened nothing is activated once more: on
  * a busy page the first click can outrun the source's handlers or the wait. So
  * is one that declares none but that `opensElsewhere` says another page opened.
+ * `disclosedSkip` replaces `skip` for buttons inside `<details>`: the
+ * component explorer owns a disclosure, but not the dialogs its buttons open.
  */
 export async function captureTriggeredDialogs(
 	page: Page,
 	sourceUrl: string,
-	options: { skip?: string; launcherSkip?: string; navigationSkip?: string; states?: CapturedDialogInteraction[]; popupTriggers?: CapturedDialogInteraction[ 'trigger' ][]; retryUnopened?: boolean; opensElsewhere?: ( trigger: CapturedDialogInteraction[ 'trigger' ] ) => Promise< boolean > } = {}
+	options: { skip?: string; disclosedSkip?: string; launcherSkip?: string; navigationSkip?: string; onRoutesIncomplete?: ( diagnostic: ProfileDiagnostic ) => void; states?: CapturedDialogInteraction[]; popupTriggers?: AnnouncedTrigger[]; retryUnopened?: boolean; opensElsewhere?: ( trigger: CapturedDialogInteraction[ 'trigger' ] ) => Promise< boolean > } = {}
 ): Promise< InteractionStatesReport > {
 	await ensurePageHelpers(page);
 	const viewport = page.viewportSize() ?? { width: 0, height: 0 };
@@ -737,27 +915,31 @@ export async function captureTriggeredDialogs(
 	// Route transitions and popup transitions share controls. Observe routes
 	// first, restore them, then exclude proven destinations from popup clicks.
 	const launcherSkip = [ options.launcherSkip, options.skip ].filter( Boolean ).join( ',' ) || undefined;
-	const routeNavigation = await captureRouteNavigation( page, sourceUrl, { skip: options.navigationSkip ?? launcherSkip } ).catch( orElse( [] ) );
+	const routeNavigation = await captureRouteNavigation( page, sourceUrl, { skip: options.navigationSkip ?? launcherSkip, onIncomplete: options.onRoutesIncomplete } ).catch( orElse( [] ) );
 	const skip = [ options.skip, ...routeNavigation.map( route => route.selector ) ].filter( Boolean ).join( ',' ) || undefined;
+	const disclosedSkip = options.disclosedSkip === undefined ? skip : [ options.disclosedSkip, ...routeNavigation.map( route => route.selector ) ].filter( Boolean ).join( ',' ) || undefined;
 	await rememberBaselinePanels( page );
-	const triggers = ( await page.evaluate( ( { limit, popupTypes, plainLimit, navLimit, iconMax, skip, launcherSkip, runtimeRoots }: { limit: number; popupTypes: string[]; plainLimit: number; navLimit: number; iconMax: number; skip?: string; launcherSkip?: string; runtimeRoots: string } ) => {
+	const triggers = ( await page.evaluate( ( { limit, panelLimit, popupTypes, plainLimit, navLimit, disclosedLimit, iconMax, skip, disclosedSkip, launcherSkip, runtimeRoots }: { limit: number; panelLimit: number; popupTypes: string[]; plainLimit: number; navLimit: number; disclosedLimit: number; iconMax: number; skip?: string; disclosedSkip?: string; launcherSkip?: string; runtimeRoots: string } ) => {
 		const runtimeOwned = new Function( 'return (' + runtimeRoots + ')' )() as (element: Element) => boolean;
 		const excluded = ( element: Element ): boolean => runtimeOwned( element ) || skip !== undefined && element.matches( skip );
 		const owned = ( element: Element ): boolean => excluded( element ) || launcherSkip !== undefined && element.matches( launcherSkip );
+		const ownedDisclosed = ( element: Element ): boolean => runtimeOwned( element ) || disclosedSkip !== undefined && element.matches( disclosedSkip ) || launcherSkip !== undefined && element.matches( launcherSkip );
 		const visible = (element: Element) => window.__dlaPage.visible(element, { opacity: 'own' });
-		const sourceSelector = (element: Element) => window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ', id: 'target', index: 'if-repeated', escape: 'punctuation' });
+		const sourceSelector = (element: Element) => window.__dlaPage.selectorPath(element, { stop: document.body, prefix: 'body > ', id: 'unique-target', index: 'if-repeated', escape: 'punctuation' });
 		const probeTriggers = new Map< string, Element >();
 		( globalThis as typeof globalThis & { __dlaProbeTriggers?: Map< string, Element > } ).__dlaProbeTriggers = probeTriggers;
 		for ( const input of document.querySelectorAll( 'form input[type=file]:enabled:not([form])' ) ) {
 			probeTriggers.set( 'file:' + window.__dlaPage.selectorPath( input, { stop: document.body, prefix: 'body > ' } ), input );
 		}
 		const probeSelector = ( element: Element, index: number ): string => {
-			if ( ! element.id ) element.setAttribute( 'data-lib-interaction-trigger', String( index ) );
-			const selector = element.id ? `#${ window.__dlaPage.cssEscape(element.id, 'punctuation') }` : `[data-lib-interaction-trigger="${ index }"]`;
+			const byId = element.id ? `#${ window.__dlaPage.cssEscape(element.id, 'punctuation') }` : '';
+			const named = byId !== '' && document.querySelectorAll( byId ).length === 1;
+			if ( ! named ) element.setAttribute( 'data-lib-interaction-trigger', String( index ) );
+			const selector = named ? byId : `[data-lib-interaction-trigger="${ index }"]`;
 			probeTriggers.set( selector, element );
 			return selector;
 		};
-		const isPlainActionButton = ( element: Element ): boolean => {
+		const isActionButton = ( element: Element ): boolean => {
 			if ( element.tagName !== 'BUTTON' && element.getAttribute( 'role' ) !== 'button' ) return false;
 			if ( element.hasAttribute( 'disabled' ) || element.getAttribute( 'aria-disabled' ) === 'true' ) return false;
 			// Controls that declare any state or relationship are probed (or captured) elsewhere.
@@ -770,11 +952,13 @@ export async function captureTriggeredDialogs(
 				( sibling ) => sibling.tagName === 'BUTTON' || sibling.getAttribute( 'role' ) === 'button'
 			);
 			if ( siblingButtons.length > 1 ) return false;
-			if ( ( element.textContent ?? '' ).replace( /\s+/g, '' ).length === 0 ) return false;
-			// Scroll-reveal sections start at opacity 0 until scrolled into view; the probe
-			// click scrolls them in, so only layout presence is required here.
-			return window.__dlaPage.visible( element );
+			return ( element.textContent ?? '' ).replace( /\s+/g, '' ).length > 0;
 		};
+		// Scroll-reveal sections start at opacity 0 until scrolled into view; the probe
+		// click scrolls them in, so only layout presence is required here. Closed
+		// `<details>` content keeps its layout boxes; it is probed with them open.
+		const isPlainActionButton = ( element: Element ): boolean => isActionButton( element ) && window.__dlaPage.visible( element ) &&
+			( ! element.matches( 'details:not([open]) *' ) || element.closest( 'summary' ) !== null );
 		// A navigation item that is a button rather than a link opens a panel of
 		// links (React-state dropdowns). It declares no popup semantics, so it is
 		// recognized by where it sits and by being a short text label. A chevron
@@ -892,7 +1076,47 @@ export async function captureTriggeredDialogs(
 		for ( const element of [ ...pointerMenus, ...navDropdowns, ...plain ] ) {
 			if ( ! ordered.includes( element ) ) ordered.push( element );
 		}
-		return ordered.slice( 0, limit ).map( ( element, index ) => {
+		const panels = new Set< Element >();
+		const isFormDropdown = ( element: Element ) => element.matches( 'form [role="combobox"],form [aria-haspopup="listbox"]' );
+		const probed = ordered.filter( ( element, index ) => {
+			const panel = document.getElementById( element.getAttribute( 'aria-controls' ) ?? '' );
+			const own = panel?.matches( '[role="menu"],[role="listbox"],[role="dialog"],dialog' ) && element.hasAttribute( 'aria-haspopup' ) && ! panels.has( panel );
+			if ( panel ) panels.add( panel );
+			return index < limit || own || isFormDropdown( element );
+		} ).slice( 0, panelLimit );
+		// A form cannot be answered without a dropdown's options, so when the
+		// time budget is short those come before every popup but the site menus.
+		const dropdowns = probed.filter( isFormDropdown );
+		const others = probed.filter( element => ! dropdowns.includes( element ) );
+		const chrome = others.findIndex( element => ! element.closest( chromeSelector ) );
+		others.splice( chrome < 0 ? others.length : chrome, 0, ...dropdowns );
+		// Buttons inside `<details>` are probed last, each with its disclosure open,
+		// first those that need no toggle pressed.
+		const disclosed = new Map< Element, { toggle?: Element } >();
+		const labels = new Set< string >();
+		const toggles = Array.from( document.querySelectorAll( 'button[aria-controls][aria-expanded="false"]' ) )
+			.filter( element => ! ownedDisclosed( element ) && ! element.closest( `form,details,[role="dialog"],dialog,${ chromeSelector }` ) && visible( element ) );
+		for ( const element of document.querySelectorAll( 'details button,details [role="button"]' ) ) {
+			if ( ownedDisclosed( element ) || others.includes( element ) || element.closest( 'summary,[aria-roledescription="carousel"]' ) ) continue;
+			if ( ! element.matches( ':enabled[aria-haspopup="dialog"]' ) && ! isActionButton( element ) ) continue;
+			let details = element.closest( 'details' )!;
+			for ( let outer: Element | null | undefined = details; outer; outer = outer.parentElement?.closest( 'details' ) ) details = outer as HTMLDetailsElement;
+			const toggle = visible( details ) ? undefined : toggles.find( control =>
+				control.getAttribute( 'aria-controls' )!.split( /\s+/ ).some( id => document.getElementById( id )?.contains( details ) ) );
+			if ( ! toggle && ! visible( details ) ) continue;
+			const label = ( element.textContent ?? '' ).replace( /\s+/g, ' ' ).trim();
+			if ( ! labels.has( label ) && labels.size >= plainLimit ) continue;
+			labels.add( label );
+			disclosed.set( element, { toggle } );
+			if ( disclosed.size >= disclosedLimit ) break;
+		}
+		others.push( ...[ ...disclosed.keys() ].sort( ( a, b ) => Number( Boolean( disclosed.get( a )!.toggle ) ) - Number( Boolean( disclosed.get( b )!.toggle ) ) ) );
+		const toggleSelector = ( element: Element ): string => {
+			const selector = window.__dlaPage.selectorPath( element, { stop: document.body, prefix: 'body > ' } );
+			probeTriggers.set( selector, element );
+			return selector;
+		};
+		return others.map( ( element, index ) => {
 			const dataBindings: Record< string, string > = {};
 			for ( const attribute of Array.from( element.attributes ) ) {
 				if (
@@ -902,8 +1126,10 @@ export async function captureTriggeredDialogs(
 					dataBindings[ attribute.name.toLowerCase() ] = attribute.value;
 				}
 			}
+			const toggle = disclosed.get( element )?.toggle;
 			return {
 				index,
+				...( disclosed.has( element ) ? { disclosed: toggle ? { toggle: toggleSelector( toggle ) } : {} } : {} ),
 				uploadTriggerPath: element.matches( 'form span[role=button]' ) && ! menuTriggers.has( element )
 					? window.__dlaPage.selectorPath( element, { stop: document.body, prefix: 'body > ' } ) : undefined,
 				...( menuTriggers.has( element ) ? { menuTriggerSelector: sourceSelector( menuTriggers.get( element )! ) } : {} ),
@@ -927,14 +1153,18 @@ export async function captureTriggeredDialogs(
 				dataBindings,
 			};
 		} );
-	}, { limit: MAX_TRIGGERS, popupTypes: POPUP_HASPOPUP, plainLimit: MAX_PLAIN_BUTTON_PROBES, navLimit: MAX_NAV_DROPDOWN_PROBES, iconMax: MAX_ICON_OPENER_PX, skip, launcherSkip: options.launcherSkip, runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE } ) ) as TriggerDescriptor[];
+	}, { limit: MAX_TRIGGERS, panelLimit: MAX_PANEL_TRIGGERS, popupTypes: POPUP_HASPOPUP, plainLimit: MAX_PLAIN_BUTTON_PROBES, navLimit: MAX_NAV_DROPDOWN_PROBES, disclosedLimit: MAX_DISCLOSED_PROBES, iconMax: MAX_ICON_OPENER_PX, skip, disclosedSkip, launcherSkip: options.launcherSkip, runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE } ) ) as TriggerDescriptor[];
 
 	// Observe one equivalent wait window without activation, not once per button.
 	// Autoplay and other independent changes are not evidence of a popup opening.
 	if ( triggers.length ) await observeSpontaneousPanelChanges( page );
 	const states: CapturedDialogInteraction[] = options.states ?? [];
 	// Announced up front, so a caller whose budget ends early knows which popups it never reached.
-	options.popupTriggers?.push( ...triggers.filter( trigger => declaresDialog( trigger ) || Object.keys( trigger.dataBindings ).length ).map( triggerRecord ) );
+	if ( options.popupTriggers ) {
+		const menus = await closedMenus( page, triggers );
+		options.popupTriggers.push( ...triggers.filter( trigger => declaresDialog( trigger ) || declaresOptions( trigger ) || Object.keys( trigger.dataBindings ).length || menus[ trigger.probeSelector ] )
+			.map( trigger => ( { ...triggerRecord( trigger ), ...( menus[ trigger.probeSelector ] ? { closedMenu: menus[ trigger.probeSelector ] } : {} ) } ) ) );
+	}
 	const restingPanels: Array< { candidate: number; dialog: NonNullable< CapturedDialogInteraction[ 'dialog' ] > } > = [];
 	// Keep navigation defaults suppressed for the complete popup probe transaction,
 	// including Escape/close-trigger restoration clicks. Source click handlers
@@ -985,6 +1215,7 @@ export async function captureTriggeredDialogs(
 					before = await visibleDialogSelectors( page );
 					await markVisibleBeforeActivation( page );
 					await rememberDropdownAncestors( page, trigger.probeSelector );
+					await rememberFieldRest( page, trigger.probeSelector );
 					// A control an earlier probe activated can open its surface late
 					// (a lazily loaded sign-in modal after a non-navigating route
 					// click) and lock the page roots. Opening this trigger is measured
@@ -1051,7 +1282,8 @@ export async function captureTriggeredDialogs(
 				if ( upload && pickers.length === 1 && await pickers[ 0 ]!.element().evaluate( ( input, path ) =>
 					window === window.top && input instanceof HTMLInputElement && input.matches( 'input[type=file]:enabled' ) && input.isConnected && input.matches( path ) && document.querySelectorAll( path ).length === 1,
 				upload.selector ).catch( orElse( false ) ) ) uploads.push( upload );
-				states.push( { status: 'no-dialog', trigger: triggerRecord( trigger ) } );
+				const fieldReveal = await observeFieldReveal( page );
+				states.push( { status: 'no-dialog', trigger: triggerRecord( trigger ), ...( fieldReveal ? { fieldReveal } : {} ) } );
 				await page.keyboard.press( 'Escape' ).catch( orElse( undefined ) );
 				await restoreToggledPageState( page, trigger.probeSelector, pageBefore );
 				if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
@@ -1063,7 +1295,7 @@ export async function captureTriggeredDialogs(
 			// Content that removed itself is not a dialog this trigger opened, and an
 			// unbounded wait for it would discard every state this page captured.
 			// Both reads are bounded; either one finding the panel gone means it was.
-			const snapshot = await snapshotDialog( page, dialog.selector );
+			const snapshot = await snapshotDialog( page, dialog.selector, trigger.probeSelector );
 			const baselineSelector = snapshot && await page.locator( dialog.selector ).first().evaluate( element =>
 				( globalThis as unknown as { __dlaPanelSelectors?: WeakMap< Element, string > } ).__dlaPanelSelectors?.get( element ) ?? null,
 			undefined, { timeout: DIALOG_WAIT_MS } ).catch( orElse( undefined ) );
@@ -1102,6 +1334,15 @@ export async function captureTriggeredDialogs(
 				if ( initiallyExpanded ) await restoreExpandedTrigger( page, trigger.probeSelector );
 				return;
 			}
+			// A page often repeats one button in every disclosure. A further button
+			// that opened a dialog already recorded, with the same markup, joins
+			// that record instead of adding a copy of the dialog.
+			const recorded = trigger.disclosed && ! incomplete && await stateToShare( page, states, surface );
+			if ( recorded ) {
+				( recorded.sharedTriggers ??= [] ).push( triggerRecord( trigger ) );
+				await closeCapturedDialog( page, dialog.selector, trigger.probeSelector );
+				return;
+			}
 			const addedCss = await rulesAddedSinceActivation( page );
 			const baselineRules = await baselineRulesStyling( page, dialog.selector );
 			// A modal can be shown by a class its runtime adds to an ancestor, such
@@ -1110,7 +1351,7 @@ export async function captureTriggeredDialogs(
 			const dropdown = dialog.presentation === 'dropdown';
 			const anchor = dropdown ? await observeDropdownAnchor( page, dialog.selector, trigger.probeSelector ) : undefined;
 			const observedAncestors = await observeDropdownAncestors( page, dialog.selector, dropdown );
-			const ancestorState = dropdown || observedAncestors.ancestors.length > 0 || observedAncestors.trigger?.length ? observedAncestors : undefined;
+			const ancestorState = dropdown || observedAncestors.ancestors.length > 0 || observedAncestors.trigger?.length || observedAncestors.triggerLabel ? observedAncestors : undefined;
 			const openRoots = await rootClasses( page );
 			let rootClassState = rootClassDelta( closedRoots, openRoots );
 			// Classes the page took before this opening (a surface that never
@@ -1153,10 +1394,11 @@ export async function captureTriggeredDialogs(
 			return ! declaresPopup( trigger ) && options.opensElsewhere?.( triggerRecord( trigger ) ).catch( orElse( false ) );
 		};
 		for ( const trigger of triggers ) {
+			if ( trigger.disclosed ) continue;
 			if ( ! trigger.menuTriggerSelector ) {
 				const recorded = states.length;
 				await probeTrigger( trigger );
-				if ( states.length > recorded && states.at( -1 )!.status === 'no-dialog' && await earnsRetry( trigger ) ) {
+				if ( states.length > recorded && states.at( -1 )!.status === 'no-dialog' && ! states.at( -1 )!.fieldReveal && await earnsRetry( trigger ) ) {
 					states.pop();
 					await probeTrigger( trigger );
 					if ( states.at( -1 )?.status === 'no-dialog' ) fruitlessRetries++;
@@ -1186,6 +1428,7 @@ export async function captureTriggeredDialogs(
 				if ( activated && await panelIntersectsViewport( page, menu ) ) await closeCapturedDialog( page, menu, trigger.menuTriggerSelector );
 			}
 		}
+		await probeDisclosedTriggers( page, triggers.filter( trigger => trigger.disclosed ), states, probeTrigger );
 		// One width sweep observes every captured panel's closed resting CSS.
 		const resting = await observeInlineRestingPanels( page, restingPanels.map( panel => panel.candidate ) );
 		for ( const panel of restingPanels ) {
@@ -1234,6 +1477,104 @@ export async function captureTriggeredDialogs(
 		...( uploads.length ? { uploads } : {} ),
 		...( initialDialogs.length > 0 ? { initialDialogs } : {} ),
 	};
+}
+
+/**
+ * Probe controls that rest inside `<details>`, each with its disclosure
+ * open, and put every disclosure back. A label that opened nothing once is not
+ * probed again: repeated buttons act alike, and each miss costs a full wait.
+ * One that opened a recorded dialog is only checked to open it again.
+ */
+async function probeDisclosedTriggers(
+	page: Page,
+	triggers: readonly TriggerDescriptor[],
+	states: readonly CapturedDialogInteraction[],
+	probe: ( trigger: TriggerDescriptor ) => Promise< void >
+): Promise< void > {
+	if ( ! triggers.length ) return;
+	const inert = new Set< string | undefined >();
+	const opened = new Map< string | undefined, CapturedDialogInteraction >();
+	const resting = await page.evaluateHandle( () => Array.from( document.querySelectorAll( 'details' ), details => ( { details, open: details.open } ) ) );
+	const restore = () => resting.evaluate( rows => { for ( const { details, open } of rows ) if ( details.open !== open ) details.open = open; } );
+	const expanded = ( toggle: string ) => page.locator( toggle ).first().getAttribute( 'aria-expanded', { timeout: DIALOG_WAIT_MS } );
+	let pressed: string | undefined;
+	const release = async () => {
+		const toggle = pressed;
+		pressed = undefined;
+		if ( toggle && await expanded( toggle ) === 'true' ) await activateTrigger( page, toggle );
+	};
+	try {
+		for ( const trigger of triggers ) {
+			if ( inert.has( trigger.label ) ) continue;
+			const recorded = states.length;
+			try {
+				const toggle = trigger.disclosed!.toggle;
+				if ( toggle !== pressed ) {
+					await release().catch( orElse( undefined ) );
+					if ( toggle ) {
+						pressed = toggle;
+						// One that cannot be pressed reveals nothing, and its buttons are skipped below.
+						await activateTrigger( page, toggle ).catch( orElse( undefined ) );
+					}
+				}
+				const revealed = await page.evaluate( selector => {
+					const control = ( globalThis as typeof globalThis & { __dlaProbeTriggers?: Map< string, Element > } ).__dlaProbeTriggers?.get( selector );
+					for ( let details = control?.closest( 'details' ); details; details = details.parentElement?.closest( 'details' ) ) details.open = true;
+					return control?.isConnected === true && window.__dlaPage.visible( control );
+				}, trigger.probeSelector );
+				if ( revealed ) {
+					const known = opened.get( trigger.label );
+					const shared = known && await stateToShare( page, states, known.dialog! );
+					if ( shared && await opensRecordedDialog( page, trigger.probeSelector, shared.dialog! ) ) ( shared.sharedTriggers ??= [] ).push( triggerRecord( trigger ) );
+					else await probe( trigger );
+				}
+			} finally {
+				await restore();
+			}
+			if ( states.length > recorded && states.at( -1 )!.status === 'no-dialog' ) inert.add( trigger.label );
+			const record = states.find( state => [ state.trigger, ...state.sharedTriggers ?? [] ].some( known => known.selector === trigger.selector ) );
+			if ( record?.status === 'captured' ) opened.set( trigger.label, record );
+		}
+	} finally {
+		await release().catch( orElse( undefined ) );
+		await resting.dispose().catch( orElse( undefined ) );
+	}
+}
+
+/** Activate a control and tell whether it opens this recorded modal with the recorded text; the modal is closed again. */
+async function opensRecordedDialog( page: Page, probeSelector: string, { selector, html }: NonNullable< CapturedDialogInteraction[ 'dialog' ] > ): Promise< boolean > {
+	const { opened, same } = await page.evaluate( async ( { probeSelector, selector, html, waitMs } ) => {
+		const control = ( globalThis as typeof globalThis & { __dlaProbeTriggers?: Map< string, Element > } ).__dlaProbeTriggers?.get( probeSelector );
+		const visible = () => window.__dlaPage.visible( document.querySelector( selector ), { opacity: 'own' } );
+		if ( ! ( control instanceof HTMLElement ) || visible() ) return { opened: false, same: false };
+		const template = document.createElement( 'template' );
+		template.innerHTML = html;
+		const text = ( node: Node | null ) => ( node?.textContent ?? '' ).replace( /\s+/g, ' ' ).trim();
+		const recorded = text( template.content );
+		const same = () => visible() && text( document.querySelector( selector ) ) === recorded;
+		control.click();
+		for ( const deadline = performance.now() + waitMs; ! same() && performance.now() < deadline; ) await new Promise( resolve => setTimeout( resolve, 20 ) );
+		return { opened: visible(), same: same() };
+	}, { probeSelector, selector, html, waitMs: REPEATED_DIALOG_WAIT_MS } );
+	if ( opened ) await closeCapturedDialog( page, selector, probeSelector );
+	return same;
+}
+
+/**
+ * The recorded modal a newly opened one repeats. Site chrome is reused on other
+ * routes, so its records never take on this page's controls.
+ */
+async function stateToShare( page: Page, states: readonly CapturedDialogInteraction[], opened: NonNullable< CapturedDialogInteraction[ 'dialog' ] > ): Promise< CapturedDialogInteraction | undefined > {
+	const same = states.filter( ( { status, error, dialog, sharedTriggers } ) => status === 'captured' && ! error && dialog && ! dialog.htmlTruncated &&
+		dialog.presentation === 'modal' && opened.presentation === 'modal' && dialog.selector === opened.selector && dialog.html === opened.html &&
+		( sharedTriggers?.length ?? 0 ) < MAX_TRIGGERS_PER_PANEL - 1 );
+	for ( const state of same ) {
+		if ( await page.evaluate( selector => {
+			const control = document.querySelector( selector );
+			return control !== null && ! control.closest( 'header,nav,footer,[role="banner"],[role="navigation"],[role="contentinfo"]' );
+		}, state.trigger.selector ).catch( orElse( false ) ) ) return state;
+	}
+	return undefined;
 }
 
 /**
@@ -1473,10 +1814,20 @@ async function findCloseControl(
 	} ).catch( orElse( undefined ) );
 }
 
+/** Rules an earlier opening of a dialog left in a style element, taken out so the page was serialized at rest. */
+export interface DroppedDialogRules { style: HTMLStyleElement; resting: string; opened: string; rules: string[] }
+
 /** Rules present now that were not present when the trigger was activated. */
 async function rulesAddedSinceActivation( page: Page ): Promise< string > {
 	const sheets = await page.evaluate( async () => {
 		const before = new Set( ( globalThis as unknown as { __dlaRulesBefore?: string[] } ).__dlaRulesBefore ?? [] );
+		// A rule an earlier opening left belongs to the dialog it styles, not to whichever opens first.
+		const elsewhere = new Set( ( ( globalThis as unknown as { __dlaDroppedDialogRules?: DroppedDialogRules[] } ).__dlaDroppedDialogRules ?? [] ).flatMap( dropped => {
+			const shown = dropped.rules.filter( rule => Array.from( dropped.style.sheet?.cssRules ?? [] ).some( present => present.cssText === rule && present instanceof CSSStyleRule &&
+				Array.from( document.querySelectorAll( present.selectorText ) ).some( element => window.__dlaPage.visible( element ) ) ) );
+			dropped.rules = dropped.rules.filter( rule => ! shown.includes( rule ) );
+			return dropped.rules;
+		} ) );
 		return Promise.all( Array.from( document.styleSheets ).map( async sheet => {
 			let rules: string[];
 			let text = '';
@@ -1493,7 +1844,7 @@ async function rulesAddedSinceActivation( page: Page ): Promise< string > {
 				rules = Array.from( readable.cssRules, rule => rule.cssText );
 				if ( sheet.media.mediaText && rules.length ) rules = [ `@media ${ sheet.media.mediaText }{${ rules.join( '\n' ) }}` ];
 			}
-			const added = rules.flatMap( ( rule, index ) => before.has( rule ) ? [] : [ index ] );
+			const added = rules.flatMap( ( rule, index ) => before.has( rule ) || elsewhere.has( rule ) ? [] : [ index ] );
 			// The CSSOM blanks a shorthand holding var() once a longhand overrides it; only the authored text still has it.
 			const blanked = added.some( index => /[{;]\s*[a-z-]+:\s*;/i.test( rules[ index ] ) );
 			const source = ! blanked ? '' : text ? text : sheet.href
@@ -1556,14 +1907,32 @@ async function baselineRulesStyling( page: Page, panelSelector: string ): Promis
 	return Buffer.byteLength( rules.join( '\n' ) ) <= MAX_DIALOG_HTML_BYTES ? rules : [];
 }
 
+/** The closed menu each trigger names as its own, as it stands before any probe. */
+async function closedMenus( page: Page, triggers: readonly TriggerDescriptor[] ): Promise< Record< string, NonNullable< AnnouncedTrigger[ 'closedMenu' ] > > > {
+	const menus = await page.evaluate( triggers => triggers.flatMap( ( { probeSelector, ariaControls } ) => {
+		const trigger = document.querySelector( probeSelector ), menu = document.getElementById( ariaControls ?? '' );
+		if ( ! menu?.matches( '[role="menu"]' ) || trigger?.getAttribute( 'aria-expanded' ) !== 'false' || ! trigger.hasAttribute( 'aria-haspopup' ) ) return [];
+		const selectorOf = ( node: Element | null ) => node && ( ( globalThis as unknown as { __dlaPanelSelectors?: WeakMap< Element, string > } ).__dlaPanelSelectors?.get( node ) ?? null );
+		const selector = selectorOf( menu ), parentSelector = selectorOf( menu.parentElement );
+		if ( ! selector || ! parentSelector ) return [];
+		let parentDepth = 0;
+		if ( menu.parentElement!.contains( trigger ) ) for ( let node: Element | null = trigger; node !== menu.parentElement; node = node!.parentElement ) parentDepth++;
+		return [ { probeSelector, menu: { selector, html: menu.outerHTML, slot: { parentSelector, parentDepth, beforeSelector: selectorOf( menu.nextElementSibling ) } } } ];
+	} ), triggers.map( ( { probeSelector, ariaControls } ) => ( { probeSelector, ariaControls } ) ) ).catch( orElse( [] ) );
+	if ( ! Array.isArray( menus ) ) return {};
+	return Object.fromEntries( menus.filter( ( { menu } ) => ! boundHtml( menu.html ).truncated ).map( ( { probeSelector, menu } ) => [ probeSelector, menu ] ) );
+}
+
 async function rememberBaselinePanels( page: Page ): Promise< void > {
 	await page.evaluate( () => {
 		// Record authored identities before activation can mount or reorder nodes.
 		// Temporary probe attributes are absent from the serialized baseline.
 		const selectors = new WeakMap< Element, string >();
 		selectors.set( document.body, 'body' );
+		const seen = new Set< string >(), repeated = new Set< string >();
+		for ( const { id } of document.querySelectorAll( '[id]' ) ) ( seen.has( id ) ? repeated : seen ).add( id );
 		for ( const element of document.body.querySelectorAll( '*' ) ) {
-			selectors.set( element, element.id ? `#${ window.__dlaPage.cssEscape( element.id ) }` :
+			selectors.set( element, element.id && ! repeated.has( element.id ) ? `#${ window.__dlaPage.cssEscape( element.id ) }` :
 				`${ selectors.get( element.parentElement! ) } > ${ window.__dlaPage.selectorStep(element) }` );
 		}
 		( globalThis as unknown as { __dlaPanelSelectors?: WeakMap< Element, string > } ).__dlaPanelSelectors = selectors;
@@ -1585,7 +1954,11 @@ async function markVisibleBeforeActivation( page: Page ): Promise< void > {
 				if ( sheet.href ) rules.push( sheet.href );
 			}
 		}
-		( globalThis as unknown as { __dlaRulesBefore?: string[] } ).__dlaRulesBefore = rules;
+		// The runtime that wrote a dropped rule does not write it again: it goes back in for the opening, as one that opening added.
+		const dropped = ( globalThis as unknown as { __dlaDroppedDialogRules?: DroppedDialogRules[] } ).__dlaDroppedDialogRules ?? [];
+		for ( const { style, resting, opened } of dropped ) if ( style.textContent === resting ) style.textContent = opened;
+		const pending = new Set( dropped.flatMap( entry => entry.rules ) );
+		( globalThis as unknown as { __dlaRulesBefore?: string[] } ).__dlaRulesBefore = rules.filter( rule => ! pending.has( rule ) );
 		for ( const element of document.querySelectorAll( '[data-lib-visible-before],[data-lib-offscreen-pos]' ) ) {
 			element.removeAttribute( 'data-lib-visible-before' );
 			element.removeAttribute( 'data-lib-offscreen-pos' );
@@ -1737,6 +2110,7 @@ async function firstNewVisibleDialog(
 	const probe = await page.evaluateHandle( createDialogSurfaceProbe, {
 		runtimeRoots: PORTABLE_WIDGET_OWNERSHIP_SOURCE,
 		triggerSelector,
+		controlledDisclosure,
 		surfaceSelector: POPUP_SURFACE_SELECTOR,
 		semanticSelector: SEMANTIC_POPUP_SELECTOR,
 	} );
@@ -1978,12 +2352,14 @@ async function observeDropdownAnchor( page: Page, selector: string, triggerSelec
 
 async function snapshotDialog(
 	page: Page,
-	selector: string
+	selector: string,
+	triggerSelector?: string,
+	inPlace = false
 ): Promise< DialogDescriptor | undefined > {
 	const snapshot = await page
 		.locator( selector )
 		.first()
-		.evaluate( ( dialog, { capturedSelector, attribute, properties, observerSource, maxNodes } ) => {
+		.evaluate( ( dialog, { capturedSelector, triggerSelector, attribute, properties, observerSource, maxNodes, inPlace } ) => {
 			const clone = dialog.cloneNode( true ) as HTMLElement;
 			// A fresh clone pairs with its source by position until nodes are removed below.
 			const sources = [ dialog, ...Array.from( dialog.querySelectorAll( '*' ) ) ];
@@ -2014,11 +2390,48 @@ async function snapshotDialog(
 			}
 			// The portable disclosure's block fallback must not collapse flex/grid
 			// layouts whose descendants rely on the opened root's layout mode.
-			clone.style.setProperty( 'display', getComputedStyle( dialog ).display, 'important' );
+			if ( ! inPlace ) clone.style.setProperty( 'display', getComputedStyle( dialog ).display, 'important' );
 			// A runtime-owned ancestor can gate the root's visibility in CSS.
 			// Preserve the observed opened root, just as we preserve its display;
 			// portable hidden/resting state still owns closing the captured panel.
-			clone.style.setProperty( 'visibility', getComputedStyle( dialog ).visibility, 'important' );
+			if ( ! inPlace ) clone.style.setProperty( 'visibility', getComputedStyle( dialog ).visibility, 'important' );
+			// The copy sits beside its trigger, outside the wrappers it opened in.
+			// Keep the values its styles read from custom properties they declare.
+			const wrapper = dialog.parentElement;
+			const destination = ( triggerSelector && document.querySelector( triggerSelector )?.parentElement ) || document.body;
+			if ( ! inPlace && wrapper && ! wrapper.contains( destination ) ) {
+				const read = new Set< string >();
+				const readFrom = ( css: string ) => { for ( const [ , name ] of css.matchAll( /var\(\s*(--[\w-]+)/g ) ) read.add( name! ); };
+				const readRules = ( rules: CSSRuleList ): void => {
+					for ( const rule of Array.from( rules ) ) {
+						if ( rule instanceof CSSStyleRule ) {
+							if ( ! rule.cssText.includes( 'var(' ) ) continue;
+							const plain = rule.selectorText.replace( /::?(?:before|after|hover|focus-visible|focus-within|focus|active)\b/g, '' );
+							try {
+								if ( dialog.matches( plain ) || dialog.querySelector( plain ) ) readFrom( rule.cssText );
+							} catch {
+								// A bare pseudo-element leaves no selector to match.
+							}
+						} else if ( 'cssRules' in rule ) readRules( rule.cssRules as CSSRuleList );
+					}
+				};
+				for ( const sheet of Array.from( document.styleSheets ) ) {
+					try {
+						readRules( sheet.cssRules );
+					} catch {
+						// A cross-origin sheet cannot be read.
+					}
+				}
+				for ( const element of sources ) readFrom( element.getAttribute( 'style' ) ?? '' );
+				const opened = getComputedStyle( wrapper );
+				const moved = getComputedStyle( destination );
+				const own = getComputedStyle( dialog );
+				for ( const name of read ) {
+					const value = opened.getPropertyValue( name );
+					// A value the panel sets for itself moves with it.
+					if ( value && value !== moved.getPropertyValue( name ) && value === own.getPropertyValue( name ) ) clone.style.setProperty( name, value );
+				}
+			}
 			for ( const unsafe of Array.from( clone.querySelectorAll( 'script,style,noscript,iframe' ) ) )
 				unsafe.remove();
 			const retained = [ clone, ...Array.from( clone.querySelectorAll( '*' ) ) ];
@@ -2063,7 +2476,7 @@ async function snapshotDialog(
 					: {} ),
 				html,
 			};
-		}, { capturedSelector: selector, attribute: NODE_ID_ATTRIBUTE, properties: BOX_TREE_STYLES, observerSource: observeBoxTree.toString(), maxNodes: MAX_PANEL_BOX_NODES }, { timeout: DIALOG_WAIT_MS } )
+		}, { capturedSelector: selector, triggerSelector, attribute: NODE_ID_ATTRIBUTE, properties: BOX_TREE_STYLES, observerSource: observeBoxTree.toString(), maxNodes: MAX_PANEL_BOX_NODES, inPlace }, { timeout: DIALOG_WAIT_MS } )
 		.catch( orElse( undefined ) );
 	if ( ! snapshot ) return undefined;
 	const { boxes, ...dialog } = snapshot;
@@ -2203,7 +2616,7 @@ async function completeMovedPress( page: Page, probeSelector: string ): Promise<
 	}, undefined, { timeout: DIALOG_WAIT_MS } ).catch( orElse( undefined ) );
 }
 
-export async function activateTrigger( page: Page, probeSelector: string, baseline?: () => Promise< void > ): Promise< void > {
+export async function activateTrigger( page: Page, probeSelector: string, baseline?: () => Promise< void | boolean > ): Promise< void > {
 	const locator = page.locator( probeSelector ).first();
 	await locator.scrollIntoViewIfNeeded( { timeout: DIALOG_WAIT_MS } ).catch( orElse( undefined ) );
 	// Native activation scrolls nested containers as well as the window. Those
@@ -2212,7 +2625,7 @@ export async function activateTrigger( page: Page, probeSelector: string, baseli
 	// finish before the baseline so only the activation's own changes remain.
 	if ( baseline ) {
 		await settleScrollReveals( page );
-		await baseline();
+		if ( await baseline() === false ) return;
 	}
 	await page.evaluate( () => {
 		const preventSubmit = ( event: Event ) => event.preventDefault();

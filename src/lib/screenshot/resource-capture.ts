@@ -1,6 +1,6 @@
 import { attributeSourceReplay } from '../browser-kit/source-traffic.js';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import * as cheerio from 'cheerio';
@@ -12,6 +12,7 @@ import { cssUrlTokens } from '../css-url-escapes.js';
 import { srcsetCandidates } from '../srcset.js';
 import { portableSrcsetRepresentative } from '../portable-media-limits.js';
 import { BROWSER_IMAGE_ACCEPT, BROWSER_USER_AGENT, createSourceContext } from '../browser-kit/source-identity.js';
+import { boundFilename } from '../media-fetch/media.js';
 import { MAX_REDIRECTS, assertPublicHttpUrl, safeFetch, type SafeFetchResult } from '../media-fetch/safe-fetch.js';
 import { uniqueAssetPath } from '../portable-assets.js';
 import type { BrowserContext, Page, Request, Response } from 'playwright';
@@ -363,6 +364,9 @@ function originRequestUrl( request: Request, fallback: URL ): URL {
 	}
 }
 
+/** Leaves room under the 255-byte name limit for the content hash `uniqueAssetPath` may add. */
+const MAX_SEGMENT_BYTES = 240;
+
 function resourcePath( url: URL, contentType = '', sourceOrigin?: string ): string {
 	let pathname: string;
 	try {
@@ -399,11 +403,13 @@ function resourcePath( url: URL, contentType = '', sourceOrigin?: string ): stri
 	const pathWithSuffix = /\.[a-z0-9]+$/i.test( cleanPath )
 		? cleanPath.replace( /(\.[a-z0-9]+)$/i, `${ querySuffix }${ extension ?? '$1' }` )
 		: undefined;
-	const path =
+	const fullPath =
 		pathWithSuffix ??
 		( extension
 			? `${ cleanPath }${ querySuffix }${ extension }`
 			: `${ cleanPath }${ querySuffix }` );
+	// A URL segment can exceed the filesystem's name limit, as image proxy tokens do.
+	const path = fullPath.split( '/' ).map( segment => boundFilename( segment, segment, MAX_SEGMENT_BYTES ) ).join( '/' );
 	return sourceOrigin && url.origin !== sourceOrigin
 		? `external/${ createHash( 'sha256' )
 				.update( url.origin )
@@ -1412,9 +1418,9 @@ export class CapturedResourceStore {
 		// Two different responses can share one declared-format name (`main.scss`
 		// and `main.css` both served as text/css; two CDN variants transcoded to
 		// WebP). Suffix the later one instead of overwriting the first.
-		const requestedPath = relativePath.replace( /\\/g, '/' );
+		const requestedPath = this.unblockedPath( relativePath.replace( /\\/g, '/' ) );
 		const storedPath = uniqueAssetPath( requestedPath, contentHash, this.storedPaths );
-		const target = storedPath === requestedPath ? destination : resolve( this.resourceDir, storedPath );
+		const target = storedPath === relativePath ? destination : resolve( this.resourceDir, storedPath );
 		this.reserveBytes( body.length, renderCritical );
 		mkdirSync( dirname( target ), { recursive: true } );
 		writeFileSync( target, body );
@@ -1423,6 +1429,20 @@ export class CapturedResourceStore {
 		this.storedContent.set( contentHash, { manifestPath, destination: target, contentType } );
 		this.manifest.resources[ url ] = { path: manifestPath, contentType };
 		this.replayResources.set( url, { path: target, contentType } );
+	}
+
+	/**
+	 * Image CDNs serve an original at `photo.png` and its renditions below it
+	 * (`photo.png/v1/fill/…`), which one disk path cannot be at once. Whichever
+	 * is stored second moves aside.
+	 */
+	private unblockedPath( path: string ): string {
+		const segments = path.split( '/' );
+		for ( let index = 0; index < segments.length - 1; index++ )
+			while ( this.storedPaths.has( segments.slice( 0, index + 1 ).join( '/' ) ) ) segments[ index ] += '-files';
+		const free = segments.join( '/' );
+		return statSync( resolve( this.resourceDir, free ), { throwIfNoEntry: false } )?.isDirectory()
+			? free.replace( /(\.[^./]+)?$/, '-original$1' ) : free;
 	}
 
 	/**

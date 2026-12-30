@@ -5,16 +5,18 @@
 // imported values or outer bindings. They read only what has to be read
 // from the live document — geometry, computed style, painted text ranges and
 // control labels, font checks, fetched bytes, scroll and click responses — and
-// return plain facts. Text paint checks use browser visibility as well as
-// geometry: a closed details panel can have layout rects without painting.
+// return plain facts. Motion reads played and held CSS effects from the
+// pre-navigation entrance observer, retaining effects removed by the scroll probe.
+// Text paint checks use browser visibility as well as geometry: a closed details
+// panel can have layout rects without painting.
 // Text hidden by closed details is omitted from the innerText search stream,
 // unlike text that is present in innerText but clipped by CSS.
 // Text a scroll container can bring into view is painted when the container is.
 // Image opacity is separate from layout visibility so parked slides remain countable.
 // Every decision over these facts is in measure-decisions.ts.
 //
+import type { CssAnimationSnapshot } from '../viewport-entrances.js';
 import type {
-	AnimationFact,
 	BackgroundFact,
 	DocumentFacts,
 	ImageFact,
@@ -48,6 +50,19 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		}
 		return values;
 	};
+	// CSS never says whether a background file loaded, so ask the image loader.
+	// One that gives no answer in time is not known to have failed.
+	const backgroundUrls = ( value: string ) => [ ...value.matchAll( /url\("((?:[^"\\]|\\.)*)"\)/g ) ].map( match => match[ 1 ].replace( /\\(.)/g, '$1' ) );
+	const failedBackgrounds = new Set< string >();
+	await Promise.race( [
+		new Promise( resolve => setTimeout( resolve, 3_000 ) ),
+		Promise.all( [ ...new Set( [ ...document.querySelectorAll( '*' ) ].flatMap( element => backgroundUrls( getComputedStyle( element ).backgroundImage ) ) ) ].map( url => new Promise< void >( resolve => {
+			const probe = new Image();
+			probe.onload = () => resolve();
+			probe.onerror = () => { failedBackgrounds.add( url ); resolve(); };
+			probe.src = url;
+		} ) ) ),
+	] );
 	const semanticRole = ( image: HTMLImageElement ): string => {
 		const parts: string[] = [];
 		for ( let element: Element | null = image; element; element = element.parentElement ) {
@@ -56,6 +71,16 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		}
 		return parts.join( '/' );
 	};
+	// A frame's padding box, taken inward from its painted edges: its layout size
+	// says nothing about where a rotated or scaled frame ends.
+	const paddingBox = ( frame: Element ) => {
+		const rect = frame.getBoundingClientRect();
+		const { offsetWidth = frame.clientWidth, offsetHeight = frame.clientHeight } = frame as Partial< HTMLElement >;
+		return {
+			left: rect.left + frame.clientLeft, right: rect.right - ( offsetWidth - frame.clientLeft - frame.clientWidth ),
+			top: rect.top + frame.clientTop, bottom: rect.bottom - ( offsetHeight - frame.clientTop - frame.clientHeight ),
+		};
+	};
 	const horizontallyVisible = ( element: Element ): boolean => {
 		const rect = element.getBoundingClientRect();
 		let left = Math.max( 0, rect.left ), right = Math.min( window.innerWidth, rect.right );
@@ -63,9 +88,9 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 			// display:contents generates no box, so its computed overflow clips nothing.
 			const style = getComputedStyle( parent );
 			if ( style.display === 'contents' || ! /^(auto|scroll|hidden|clip)$/.test( style.overflowX ) ) continue;
-			const box = parent.getBoundingClientRect();
-			left = Math.max( left, box.left + parent.clientLeft );
-			right = Math.min( right, box.left + parent.clientLeft + parent.clientWidth );
+			const frame = paddingBox( parent );
+			left = Math.max( left, frame.left );
+			right = Math.min( right, frame.right );
 		}
 		return left < right;
 	};
@@ -95,14 +120,14 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 			const cropX = paint || /^(hidden|clip)$/.test( style.overflowX );
 			const cropY = paint || /^(hidden|clip)$/.test( style.overflowY );
 			if ( ! cropX && ! cropY ) continue;
-			const frame = parent.getBoundingClientRect();
+			const frame = paddingBox( parent );
 			if ( cropX ) {
-				left = Math.max( left, frame.left + parent.clientLeft );
-				right = Math.min( right, frame.left + parent.clientLeft + parent.clientWidth );
+				left = Math.max( left, frame.left );
+				right = Math.min( right, frame.right );
 			}
 			if ( cropY ) {
-				top = Math.max( top, frame.top + parent.clientTop );
-				bottom = Math.min( bottom, frame.top + parent.clientTop + parent.clientHeight );
+				top = Math.max( top, frame.top );
+				bottom = Math.min( bottom, frame.bottom );
 			}
 		}
 		return new DOMRect( left, top, Math.max( 0, right - left ), Math.max( 0, bottom - top ) );
@@ -327,6 +352,20 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		const textNodes: TextNodeFact[] = [];
 		const closedSelect = ( element: Element ): element is HTMLSelectElement =>
 			element instanceof HTMLSelectElement && ! element.multiple && element.size <= 1;
+		// Text a stylesheet draws reads the same as text in the page, but innerText
+		// leaves it out. Pictures drawn with a character do not count, as a copy may
+		// draw them another way: icon-font glyphs, symbols and list bullets.
+		const generatedText = ( element: Element ): string => [ '::before', '::after' ].map( pseudo => {
+			const style = getComputedStyle( element, pseudo );
+			if ( ! style.content.includes( '"' ) || style.display === 'none' || style.visibility !== 'visible' || Number.parseFloat( style.opacity ) === 0 ||
+				Number.parseFloat( style.fontSize ) === 0 || colorless( style.webkitTextFillColor ) || style.fontFamily !== paintStyle( element ).fontFamily ) return '';
+			// Strings up to the slash that starts the alternative text.
+			const drawn = style.content.replace( /url\("(?:[^"\\]|\\.)*"\)/g, '' ).match( /^(?:[^"/]|"(?:[^"\\]|\\.)*")*/ )?.[ 0 ] ?? '';
+			const label = [ ...drawn.matchAll( /"((?:[^"\\]|\\.)*)"/g ) ].map( match => match[ 1 ].replace( /\\(.)/g, '$1' ) ).join( '' )
+				.replace( /[^\p{L}\p{M}\p{N}\p{P}|\s]|\u2022/gu, '' );
+			return label.trim() && paintedTextRects( element, element ).length ? label : '';
+		} ).join( '' );
+		let drawnText = '';
 		const textWalker = document.createTreeWalker( document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT );
 		let candidateText: Node | null;
 		while ( ( candidateText = textWalker.nextNode() ) ) {
@@ -343,7 +382,7 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 					const defaultLabel = candidateText.type === 'submit' ? 'Submit' : candidateText.type === 'reset' ? 'Reset' : '';
 					const label = candidateText.getAttribute( 'value' ) ?? defaultLabel;
 					if ( label ) textNodes.push( { text: null, clipped: ! paintedTextRects( candidateText, candidateText ).length, replacement: label } );
-				}
+				} else drawnText += generatedText( candidateText );
 				continue;
 			}
 			const select = candidateText.parentElement?.closest( 'select' );
@@ -365,7 +404,7 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 			const rendered = transform === 'uppercase' ? value.toLocaleUpperCase( lang ) : transform === 'lowercase' ? value.toLocaleLowerCase( lang ) : value;
 			textNodes.push( { text: rendered.length === value.length ? rendered : value, clipped: ! painted, caseless: transform === 'capitalize' } );
 		}
-		return { typography, fontFaceRules, fontFaces, textNodes };
+		return { typography, fontFaceRules, fontFaces, textNodes, drawnText };
 	};
 	const effects = document.getAnimations().flatMap( animation =>
 		animation.effect instanceof KeyframeEffect ? [ { animation, effect: animation.effect, frames: animation.effect.getKeyframes() } ] : [] );
@@ -416,7 +455,9 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 			for ( const element of document.querySelectorAll( '*' ) ) {
 				const style = getComputedStyle( element );
 				if ( style.backgroundImage === 'none' ) continue;
+				const urls = backgroundUrls( style.backgroundImage );
 				backgrounds.push( { ...box( element.getBoundingClientRect() ), backgroundImage: style.backgroundImage,
+					failed: urls.length > 0 && urls.every( url => failedBackgrounds.has( url ) ),
 					transparent: transparent( element ),
 					hidden: style.visibility === 'hidden' || ! horizontallyVisible( element ) } );
 			}
@@ -447,19 +488,9 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 	} )();
 
 
-	// Animation names are not identities. Removing an earlier same-name effect
-	// must not make a still-paused sibling look scroll-responsive.
-	const identities = new Map< Animation, number >();
-	const animationFacts = (): AnimationFact[] => document.getAnimations()
-		.filter( animation => animation.effect?.getComputedTiming().iterations !== Infinity )
-		.flatMap( animation => {
-			const name = ( animation as Animation & { animationName?: string } ).animationName;
-			if ( ! name || name === 'none' ) return [];
-			if ( ! identities.has( animation ) ) identities.set( animation, identities.size );
-			return [ { key: identities.get( animation )!, name, time: animation.currentTime?.toString() ?? 'null', state: animation.playState, clock: animation.timeline === document.timeline } ];
-		} );
-	const animationsBefore = animationFacts();
-	let animationsAfter: AnimationFact[] | null = null;
+	const observer = ( window as typeof window & { __dlaEntrances?: { cssAnimationSnapshot( beforeProbe?: CssAnimationSnapshot ): CssAnimationSnapshot } } ).__dlaEntrances;
+	const animationsBefore = observer?.cssAnimationSnapshot();
+	let animationsAfter: CssAnimationSnapshot | undefined;
 	if ( ! skipScrollProbe ) {
 		const originalScroll = { x: scrollX, y: scrollY };
 		const root = document.documentElement;
@@ -468,12 +499,25 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		window.scrollTo( 0, Math.min( document.documentElement.scrollHeight - innerHeight, innerHeight * 1.5 ) );
 		await new Promise( resolve => requestAnimationFrame( () => requestAnimationFrame( resolve ) ) );
 		await new Promise( resolve => setTimeout( resolve, 250 ) );
-		animationsAfter = animationFacts();
+		animationsAfter = observer?.cssAnimationSnapshot( animationsBefore );
 		window.scrollTo( originalScroll.x, originalScroll.y );
 		root.style.scrollBehavior = scrollBehavior;
 	}
+	// A button inside the element its own fragment names operates that element
+	// (a carousel's previous and next). It is a control, not a link to a place.
+	const controlsOwnTarget = ( link: HTMLAnchorElement ) => {
+		const fragment = ( link.getAttribute( 'href' ) ?? '' ).trim();
+		if ( fragment.length < 2 || ! fragment.startsWith( '#' ) || link.getAttribute( 'role' )?.trim().toLowerCase() !== 'button' ) return false;
+		let id = fragment.slice( 1 );
+		try {
+			id = decodeURIComponent( id );
+		} catch {
+			return false;
+		}
+		return document.getElementById( id )?.contains( link ) ?? false;
+	};
 	// A link a reader can see: it has a box and is not hidden.
-	const links = [ ...document.querySelectorAll< HTMLAnchorElement >( 'a[href]' ) ].map( link => {
+	const links = [ ...document.querySelectorAll< HTMLAnchorElement >( 'a[href]' ) ].filter( link => ! controlsOwnTarget( link ) ).map( link => {
 		const style = getComputedStyle( link );
 		return {
 			href: link.getAttribute( 'href' ) ?? '',
@@ -490,8 +534,10 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
 		...atRest,
 		// Read what describes this page before any probe click can change it.
 		title: document.title,
-		animationsBefore,
-		animationsAfter,
+		animations: Array.from( ( animationsAfter ?? animationsBefore )?.names.values() ?? [] )
+			.flatMap( effects => Array.from( effects.values() ) ),
+		animationsBefore: animationsBefore?.live ?? [],
+		animationsAfter: animationsAfter?.live ?? null,
 		location: location.href,
 		links,
 		anchors,
@@ -507,18 +553,20 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
  * as SVG, and that must not discard byte identity. Each requested region is
  * averaged from a larger downscale: sampling a big original straight to 8x8
  * aliases, and flips bits against a rendition the server already resized.
+ * A read that ran out of time is `unread`: it says nothing about the image.
  */
 export function hashImageSources( requests: ImageHashRequest[] ): Promise< ImageHashFact[] > {
 	return Promise.all( requests.map( async ( { src, regions } ): Promise< ImageHashFact > => {
 		let blob: Blob, assetHash: string | null;
+		const signal = AbortSignal.timeout( 5000 );
 		try {
-			const response = await fetch( src, { mode: 'cors', credentials: 'omit', signal: AbortSignal.timeout( 5000 ) } );
+			const response = await fetch( src, { mode: 'cors', credentials: 'omit', signal } );
 			if ( ! response.ok ) return null;
 			blob = await response.blob();
 			const digest = await globalThis.crypto?.subtle?.digest( 'SHA-256', await blob.arrayBuffer() );
 			assetHash = digest ? Array.from( new Uint8Array( digest ), byte => byte.toString( 16 ).padStart( 2, '0' ) ).join( '' ) : null;
 		} catch {
-			return null;
+			return signal.aborted ? { assetHash: null, grays: null, unread: true } : null;
 		}
 		try {
 			const bitmap = await createImageBitmap( blob );

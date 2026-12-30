@@ -15,6 +15,311 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.67.12] - 2026-12-30
+
+### Fixed
+- do not count a carousel's own link controls as same-page anchors
+
+## [0.67.11] - 2026-12-30
+
+### Fixed
+- keep the result of large captures and the reason for crashes
+
+## [0.67.10] - 2026-12-30
+
+### Changed
+- download catalog pictures from the CDN that lists them
+
+### Fixed
+- find the phone switch among many breakpoints and past an open popup
+
+## [0.67.9] - 2026-12-30
+
+### Fixed
+- measure one size for a file listed at several densities
+- stop fetching catalog pictures the export can't keep
+
+## [0.67.8] - 2026-12-30
+
+### Fixed
+- remove builder badges nested in the app tree
+
+## [0.67.7] - 2026-12-30
+
+### Changed
+- stop repeating the whole export to fit the budget
+
+### Fixed
+- record the insets of a width-capped consent banner
+
+## [0.67.6] - 2026-12-30
+
+### Fixed
+- mark shared footer buttons that do nothing as inert
+- read an image file again before calling the image missing
+
+## [0.67.5] - 2026-12-30
+
+### Changed
+- check opaque pictures without reading back their pixels
+
+## [0.67.4] - 2026-12-30
+
+### Changed
+- Keep two reference font tests stable and readable on a busy machine
+
+## [0.67.3] - 2026-12-30
+
+### Fixed
+- count text drawn with CSS content
+
+## [0.67.2] - 2026-12-30
+
+### Fixed
+- keep every form dropdown among the probed popups
+- keep a free site's capture inside its own path
+
+## [0.67.1] - 2026-12-30
+
+### Fixed
+- keep a list's cards in the source language beside a growing list
+
+## [0.67.0] - 2026-12-30
+
+### Added
+- preserve scripted media playback actions
+
+### Fixed
+- leave out reply links that only move the hosted comment form
+- size phone page backgrounds to the viewport they follow
+- remove the mobile app invitation from every captured view
+
+## [0.66.8] - 2026-12-30
+
+### Fixed
+- record consent banner insets, fixed button height, close and settings
+
+## [0.66.7] - 2026-12-30
+
+### Fixed
+- keep menu routes whose router changes the URL late
+
+## [0.66.6] - 2026-12-30
+
+### Changed
+- Ship a form once when its component library changes between device captures
+- look for Google Map owners from the maps on the page
+
+### Fixed
+- give a scripted dropdown the choices of its phone select
+- open repeated menus the probe had no time to press
+- record a button that shows and focuses a field already in the page
+- keep a phone-only list item where the phone shows it
+- bring back a header its script left hidden in body
+- export order and feedback forms instead of an empty iframe
+- step oversized Playable videos down to an exportable quality
+- learn layers the page corrects while it loads
+
+## [0.66.5] - 2026-12-30
+
+### Fixed
+- open menus whose buttons repeat an id
+
+## [0.66.4] - 2026-12-30
+
+### Fixed
+- mark buttons inert after two quiet presses
+
+## [0.66.3] - 2026-12-30
+
+### Fixed
+- preserve copy and print button actions
+
+## [0.66.2] - 2026-12-30
+
+### Changed
+- skip the scroll sweep when nothing hidden could be a floating control
+
+## [0.66.1] - 2026-12-30
+
+### Fixed
+- record a collapse button that names no panel
+
+## [0.66.0] - 2026-12-30
+
+### Added
+- record what a wait for captured text was missing
+
+## [0.65.0] - 2026-12-30
+
+### Added
+- report why the homepage was not captured as a stable cause
+
+### Fixed
+- replay plain buttons that reveal nearby panels
+
+## [0.64.1] - 2026-12-29
+
+### Changed
+- stop waiting on Microsoft Clarity, and wait for late site code and feeds
+
+### Fixed
+- retry a linked page that stalled during discovery
+
+## [0.64.0] - 2026-12-29
+
+### Added
+- preserve site-authored iframe documents as assets
+
+### Fixed
+- count the entrance animations a page has played
+
+## [0.63.1] - 2026-12-29
+
+### Fixed
+- replay clipped disclosures with repeated panel IDs
+
+## [0.63.0] - 2026-12-29
+
+### Added
+- record what a request that held a wait was doing
+
+### Fixed
+- preserve scripted links that open new windows
+- stop retrying image renditions denied by the source
+
+## [0.62.30] - 2026-12-29
+
+### Changed
+- stop holding quiet for a video that already shows a frame
+
+## [0.62.29] - 2026-12-29
+
+### Changed
+- Revert "fix(capture): keep the run's average route memory in the admission estimate (#3160)"
+
+## [0.62.28] - 2026-12-29
+
+### Fixed
+- Upgrade Playwright to 1.66 so a reused TLS socket cannot end a capture
+
+## [0.62.27] - 2026-12-29
+
+### Changed
+- Capture slideshows controlled only by pager dots
+
+## [0.62.26] - 2026-12-29
+
+### Fixed
+- bind dialog buttons inside disclosures
+
+## [0.62.25] - 2026-12-29
+
+### Fixed
+- load a page again when a script it needs was lost
+
+## [0.62.24] - 2026-12-29
+
+### Fixed
+- record elements a choice group hides, shows or relabels
+- open every share menu of a listing page
+- record the label a menu button shows while its panel is open
+
+## [0.62.23] - 2026-12-29
+
+### Fixed
+- give a page's popups the rest of the probe window
+- do not sweep again for a lazy image that is still downloading
+
+## [0.62.22] - 2026-12-29
+
+### Fixed
+- match a sized image to the original the copy saved
+
+## [0.62.21] - 2026-12-29
+
+### Fixed
+- accept a source fault capture met on another device of the same route
+- draw an image that is dead on the source as broken, not as blank space
+- expect a CSS background only where its file loads
+- install the same browser with every copy of one client version
+
+## [0.62.20] - 2026-12-29
+
+### Fixed
+- keep box-tree evidence for a dialog several buttons open
+
+## [0.62.19] - 2026-12-29
+
+### Fixed
+- retry a page whose renderer was killed instead of waiting out the route deadline
+
+## [0.62.18] - 2026-12-29
+
+### Fixed
+- keep the custom properties a moved panel inherits
+
+## [0.62.17] - 2026-12-29
+
+### Fixed
+- wait for an embedded widget whose spinner is a row of pulsing dots
+
+## [0.62.16] - 2026-12-29
+
+### Fixed
+- report form dropdowns recorded without their options
+- keep an opened menu's own rule out of the page saved at rest
+
+## [0.62.15] - 2026-12-29
+
+### Fixed
+- measure a rotated or scaled frame where it is painted
+
+## [0.62.14] - 2026-12-29
+
+### Fixed
+- load a view again when the source answered with its error page
+- record a disclosure trigger while its panel is open
+- keep one document when a reordered list also swaps an item
+- ignore cleaned-up elements when deriving members
+
+## [0.62.13] - 2026-12-29
+
+### Fixed
+- store responses whose URL segment is longer than a filename
+
+## [0.62.12] - 2026-12-28
+
+### Fixed
+- group late links by work spent, not by number of batches
+
+## [0.62.11] - 2026-12-28
+
+### Changed
+- read runs of HTML text at once instead of one character at a time
+
+## [0.62.10] - 2026-12-28
+
+### Fixed
+- follow script-placed layers between captured widths
+- record the size of a reused popup after its current-page marking moves
+
+## [0.62.9] - 2026-12-28
+
+### Fixed
+- keep a dismissed consent platform's host hidden
+
+## [0.62.8] - 2026-12-28
+
+### Fixed
+- store an image and the renditions served below its URL
+
+## [0.62.7] - 2026-12-28
+
+### Fixed
+- prefer the organization's spelling over an address label
+- do not click a menu button again when a busy page answers late
+
 ## [0.62.6] - 2026-12-28
 
 ### Fixed

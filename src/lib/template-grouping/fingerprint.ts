@@ -354,6 +354,8 @@ export interface TemplateGroupingInput {
 	urls: readonly string[];
 	routeScope?: SiteRouteScope;
 	limits?: Partial< TemplateGroupingLimits >;
+	/** Shared response byte usage when a caller divides one budget across batches. */
+	byteUsage?: { spent: number };
 	/** Platform-owned `<style>` aggregation for the divergence fingerprint. */
 	styleNormalization?: TemplateStyleNormalization;
 	templateIdentity?: TemplateIdentity;
@@ -386,7 +388,7 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 	const stop = new AbortController();
 	const admissionSignal = AbortSignal.any( [ deadline.signal, stop.signal ] );
 	const governor = input.governors?.forOrigin( input.sourceUrl, { concurrency: limits.concurrency } ) ?? new SourceRequestGovernor( new URL( input.sourceUrl ).origin, { concurrency: limits.concurrency } );
-	let bytes = 0;
+	const byteUsage = input.byteUsage ?? { spent: 0 };
 	let throttleEvents = 0;
 	let completedFetches = 0;
 	let completedFingerprints = 0;
@@ -410,7 +412,7 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 
 	function fetchAdmission() {
 		return decide( TEMPLATE_DECISION_TABLE.grouping.routeFetch, {
-			stopped: stop.signal.aborted, deadlinePassed: deadline.signal.aborted, bytesSpent: bytes, maxTotalBytes: limits.maxTotalBytes,
+			stopped: stop.signal.aborted, deadlinePassed: deadline.signal.aborted, bytesSpent: byteUsage.spent, maxTotalBytes: limits.maxTotalBytes,
 			completedFetches, completedFingerprints, minFetchesBeforeYieldCheck: limits.minFetchesBeforeYieldCheck, minFingerprintShare: limits.minFingerprintShare,
 		} ).outcome;
 	}
@@ -442,7 +444,7 @@ export async function buildTemplateGroups( input: TemplateGroupingInput, depende
 		}
 		completedFetches++;
 		if ( input.canonicalAliasInventory ) responses.set( url, response );
-		bytes += response.body.length;
+		byteUsage.spent += response.body.length;
 		const contentType = response.headers.get( 'content-type' ) ?? '';
 		// Keyed on the requested origin, so a scheme-only redirect is neither drift nor another template.
 		const documentUrl = onSiteOrigin( response.finalUrl, url )?.href ?? response.finalUrl;

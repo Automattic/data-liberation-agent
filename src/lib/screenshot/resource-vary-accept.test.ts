@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { chromium, type BrowserContext } from 'playwright';
 import { expect } from 'vitest';
 import { it } from '../../../test/browser.js';
+import { BROWSER_USER_AGENT, installSourceIdentity } from '../browser-kit/source-identity.js';
 import { CapturedResourceStore, installResourceReplay } from './resource-capture.js';
 
 const skipBrowser = Boolean(process.env.SKIP_BROWSER_TESTS) || !existsSync(chromium.executablePath());
@@ -34,6 +35,7 @@ it.skipIf(skipBrowser)('records the browser Accept header for Vary: Accept respo
     for (const replay of [false, true]) {
       const context = await newContext();
       contexts.push(context);
+      await installSourceIdentity(context, { userAgent: BROWSER_USER_AGENT });
       const page = await context.newPage();
       if (replay) await installResourceReplay(page, store);
       else store.observe(page);

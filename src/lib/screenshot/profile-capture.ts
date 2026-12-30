@@ -7,6 +7,7 @@
  *            evaluate timeout gets one fresh context (after a browser relaunch when
  *            the browser itself disconnected)
  */
+import { observeWindowOpens } from './probe-guards.js';
 import { rmSync } from 'node:fs';
 import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright';
 import { createSourceContext, sourceContextOptions } from '../browser-kit/index.js';
@@ -35,6 +36,7 @@ import { capturedAt, type RouteCapture } from './route-plan.js';
 import { observeRuntimeStyleWrites } from './runtime-style-writes.js';
 import { observeAuthoredClasses } from './initial-document.js';
 import { installRuntimeWidgetAttribution } from './runtime-widgets.js';
+import { SCRIPT_LOAD_FAILURE, trackScriptLoads } from './script-load.js';
 import { STYLESHEET_LOAD_FAILURE, observeStylesheetLoadErrors, stylesheetLoadFailure, trackStylesheetLoads } from './stylesheet-load.js';
 import type { Viewport } from './types.js';
 import { observeFramedStills, observePlayerSwaps, type PlayerSwaps } from './player-swap.js';
@@ -176,6 +178,7 @@ async function openProfilePage( run: CaptureRun, url: string, state: ProfileStat
 	await context.addInitScript( observeViewportEntrances );
 	await context.addInitScript( observeRuntimeStyleWrites );
 	await context.addInitScript( observeAuthoredClasses );
+	await context.addInitScript( observeWindowOpens );
 	await context.addInitScript( observeViewportWork );
 	await context.addInitScript( observeMotionHold );
 	await context.addInitScript( observePlayerSwaps );
@@ -183,6 +186,7 @@ async function openProfilePage( run: CaptureRun, url: string, state: ProfileStat
 	await context.addInitScript( observeStylesheetLoadErrors );
 	const page = await context.newPage();
 	trackStylesheetLoads( page );
+	trackScriptLoads( page );
 	await pageConfig.initScript?.( page ).catch( orElse( undefined ) );
 	attempt.errorGuard = guardPageErrors( page, reason => {
 		attempt.diagnostics.push( { code: PAGE_ERROR_STORM, reason } );
@@ -307,6 +311,11 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 			evidence.unfinishedWidgets.confirmed++;
 			return false;
 		},
+		reloadLostScripts: () => {
+			if ( ! attempt.retry ) return evidence.lostScripts.confirmed < LOST_SCRIPT_CONFIRMATIONS;
+			evidence.lostScripts.confirmed++;
+			return false;
+		},
 		sharedChrome: run.site.sharedChrome.for( viewport ),
 		consentViewports: run.profiles.viewports,
 		...( routeDevice?.mode === 'reflow-only' && viewport.id === 'desktop' && phoneProfile
@@ -318,6 +327,7 @@ function profilePassArgs( run: CaptureRun, route: RouteCapture, state: ProfileSt
 		beforeFluid: pageConfig.beforeFluid,
 		beforeSerialize: pageConfig.beforeSerialize,
 		contentFrameSelectors: pageConfig.contentFrameSelectors,
+		isEmbeddedDocument: pageConfig.isEmbeddedDocument,
 		restoreRuntimeEmoji: pageConfig.restoreRuntimeEmoji,
 		observeSource: pageConfig.observeSource,
 		deferSourceObservation: pageConfig.deferSourceObservation,
@@ -411,11 +421,13 @@ function discardProfileArtifacts( state: ProfileState, slug: string ): void {
 
 const EMPTY_RENDER_FAILURE = 'rendered document is empty';
 /** Failures a second load can clear. A busy machine or a slow widget can stall one page for a few seconds. */
-const RETRIED_FAILURES = [ EMPTY_RENDER_FAILURE, STYLESHEET_LOAD_FAILURE, CLIENT_ERROR_SHELL_FAILURE, PAGE_STALLED_FAILURE, ENTRANCES_UNWATCHED_FAILURE, WIDGET_UNFINISHED_FAILURE ];
+const RETRIED_FAILURES = [ EMPTY_RENDER_FAILURE, STYLESHEET_LOAD_FAILURE, SCRIPT_LOAD_FAILURE, CLIENT_ERROR_SHELL_FAILURE, PAGE_STALLED_FAILURE, ENTRANCES_UNWATCHED_FAILURE, WIDGET_UNFINISHED_FAILURE ];
 /** Second loads that change nothing before a run accepts that its source holds animations paused. */
 const HELD_ENTRANCE_CONFIRMATIONS = 2;
 /** Second loads that change nothing before a run accepts that its source never finishes a widget. */
 const UNFINISHED_WIDGET_CONFIRMATIONS = 2;
+/** Second loads that change nothing before a run accepts that its source never delivers a script. */
+const LOST_SCRIPT_CONFIRMATIONS = 2;
 
 /** Whether the failed attempt gets one fresh context; relaunches a disconnected browser first. */
 async function retryProfile( run: CaptureRun, route: RouteCapture, state: ProfileState, attempt: ProfileAttempt ): Promise< boolean > {
@@ -431,7 +443,7 @@ async function retryProfile( run: CaptureRun, route: RouteCapture, state: Profil
 	if ( ! reason ) return false;
 	// The source governor retains Retry-After admission deadlines. Add
 	// the normal first-attempt backoff for failures it does not pace.
-	if ( reason === STYLESHEET_LOAD_FAILURE || reason === EMPTY_RENDER_FAILURE ) await new Promise( resolve => setTimeout( resolve, 1000 ) );
+	if ( reason === STYLESHEET_LOAD_FAILURE || reason === SCRIPT_LOAD_FAILURE || reason === EMPTY_RENDER_FAILURE ) await new Promise( resolve => setTimeout( resolve, 1000 ) );
 	sendLog( run.config.run.server, `[retry] ${ reason } for ${ route.claim.url } (${ state.viewport.id }); using a fresh context` );
 	return true;
 }

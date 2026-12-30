@@ -560,7 +560,7 @@ describe( 'post-capture linked route derivation', () => {
 		} ) );
 		writeFileSync( join( outputDir, 'screenshots/manifest.json' ), JSON.stringify( { version: 1, entries } ) );
 		const fetch = vi.spyOn( fetching, 'safeFetch' ).mockImplementation( async url => ( { body: Buffer.from( document( String( url ) ) ), status: 200, finalUrl: String( url ), headers: new Headers( { 'content-type': 'text/html' } ) } ) );
-		const report = {
+		const report: Parameters< typeof deriveTemplateClusterMembers >[ 0 ][ 'report' ] = {
 			schema: TEMPLATE_GROUPS_SCHEMA, sourceUrl: posts[ 0 ]!, fingerprint: { version: 1, maxSkeletonDepth: 8 },
 			limits: { ...TEMPLATE_GROUPING_LIMITS }, throttle: { events: 0 }, unfingerprinted: [],
 			coverage: { routes: 4, fingerprinted: 4, unfingerprinted: 0, groups: 2, singletons: 1 },

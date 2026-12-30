@@ -230,7 +230,7 @@ function page( path: string ): string {
 <button type="button" class="info" aria-haspopup="dialog" data-control="header">Info</button></header>`;
 	const main = `<main><h1>${ path || 'home' }</h1><div class="tabs"><div role="tablist"><button role="tab" aria-controls="tab-region" aria-selected="true" data-control="tab">Overview</button><button role="tab" aria-controls="tab-region" aria-selected="false" data-control="tab">Details</button><button role="tab" aria-controls="tab-region" aria-selected="false" data-control="tab">Pricing</button></div>
 <div id="tab-region" role="tabpanel" class="tab-region">The overview of ${ path || 'home' } is short.</div></div></main>`;
-	const footer = `<footer><div class="runtime-id"><span class="runtime-id">Footer</span></div><a href="/${ path === 'landing' ? 'terms' : 'privacy' }">Privacy</a><button type="button" data-control="footer">Subscribe to our Newsletter</button></footer>`;
+	const footer = `<footer><div class="runtime-id"><span class="runtime-id">Footer</span></div><a href="/${ path === 'landing' ? 'terms' : 'privacy' }">Privacy</a><button type="button" data-control="footer">Subscribe to our Newsletter</button><section><button type="button" class="place">Harbor Street</button><button type="button" class="top" onclick="window.scrollTo(0, 0)">Back to top</button></section></footer>`;
 	const body = path === '' ? `<div class="wrap"><div class="promo">Sale this week</div>${ header }${ main }${ footer }</div>` : `${ header }${ main }${ footer }`;
 	// The Info control's panel lives in the site chrome (its trigger is in the
 	// header) but renders as a body-level portal, outside the landmark.
@@ -240,6 +240,8 @@ body{margin:0;font:16px Arial}header{display:flex;gap:16px;align-items:center;he
 .products-menu{position:absolute;top:60px;left:0;background:#fff;padding:8px}.products-menu a{display:block}
 .contact-dialog{position:fixed;inset:0;background:#fff}[hidden]{display:none!important}main{min-height:1400px}
 </style></head><body>${ body }${ infoDialog }<script>
+// Some runtimes freeze window.open, so a probe must hook it before they start.
+Object.defineProperty(window, 'open', { configurable: false, writable: false, value: window.open });
 const instance = Math.random().toString(36).slice(2);
 for (const node of document.querySelectorAll('.runtime-id')) node.id = crypto.randomUUID();
 document.addEventListener('click', event => { const control = event.target.closest('[data-control]'); if (control) fetch('/__click?path=' + encodeURIComponent(location.pathname) + '&control=' + control.dataset.control + '&instance=' + instance); }, true);
@@ -349,6 +351,13 @@ describe.skipIf( ! existsSync( chromium.executablePath() ) )( 'shared chrome cap
 		expect( clicksOn( 'about', 'footer' ) ).toEqual( [] );
 		expect( entries[ url( 'about' ) ]!.interactions!.states.find( state => state.trigger.label === 'Subscribe to our Newsletter' ) ).toBeUndefined();
 		expect( entries[ url( 'about' ) ]!.sharedChrome!.reusedOutcomes ).toBe( 4 );
+	} );
+
+	it( 'marks the footer button that does nothing on every route, and not one that acts', () => {
+		for ( const path of [ '', 'about', 'landing' ] ) {
+			const $ = cheerio.load( readFileSync( join( outputDir, entries[ url( path ) ]!.html! ), 'utf8' ) );
+			expect( $( 'footer [data-blocks-engine-capture-inert-control]' ).get().map( node => $( node ).text() ) ).toEqual( [ 'Harbor Street' ] );
+		}
 	} );
 
 	it( 'probes a route whose header and footer link differ in place', () => {

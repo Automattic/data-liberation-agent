@@ -58,7 +58,7 @@ import { readRestingChrome, type ChromeLandmark, type SharedChromeProbe } from '
 import { externalScriptSources, inlineRuntimeHash, MIDDLE_PROFILE_ID } from './device-mode.js';
 import type { GeometryCapture } from './layout-geometry-proof.js';
 import { captureLayoutGeometry } from './layout-geometry-capture.js';
-import { stampScriptedLinkCandidates } from './scripted-links.js';
+import { markInertFooterButtons, stampScriptedLinkCandidates } from './scripted-links.js';
 import {
 	type ScreenshotOpts,
 	type Viewport
@@ -82,6 +82,8 @@ export interface CapturePerViewportArgs {
 	reloadUnwatchedEntrances?: () => boolean;
 	/** Decides whether a load that left a platform widget unfinished is worth another one. */
 	reloadUnfinishedWidgets?: () => boolean;
+	/** Decides whether a load that lost a script its page needs is worth another one. */
+	reloadLostScripts?: () => boolean;
 	rootClassEvidence: RootClassEvidence;
 	rootClassLoad?: Pick<LoadGeometryMeasurement, 'open' | 'release' | 'stylesheetBoundaries'>;
 	/** The route moment shared by every profile's serialization (#2007). */
@@ -130,6 +132,7 @@ export interface CapturePerViewportArgs {
 	initScript?: ScreenshotOpts['initScript'];
 	beforeFluid?: ScreenshotOpts['beforeFluid'];
 	contentFrameSelectors?: ScreenshotOpts['contentFrameSelectors'];
+	isEmbeddedDocument?: ScreenshotOpts['isEmbeddedDocument'];
 	beforeSerialize?: (
 		page: import( 'playwright' ).Page,
 		ctx: import( '../../adapters/page-actions.js' ).LiberationContext
@@ -311,7 +314,12 @@ export function baselineSteps(
 		const projected = await resourceStore.withProfileStylesheets( page, projectRootClassContracts( releaseLineBreaks( projectInitialDocument( state.initialDocument, learned, linkedStylesheet ), state.releasedBreaks ), state.rootClassWidths, linkedStylesheet ), baseUrl );
 		const inlined = contentFrames ? inlineContentFrames( projected, contentFrames ) : projected;
 		const captured = typeof state.initialTitle === 'string' ? withDocumentTitle( inlined, state.initialTitle ) : inlined;
-		state.rawDocument = frozen ? sanitizeFrozenHtml( captured ) : captured;
+		const isAuthoredFrame = args.isEmbeddedDocument && ( ( src: string ) => {
+			let url: URL;
+			try { url = new URL( src, baseUrl ); } catch { return false; }
+			return /^https?:$/.test( url.protocol ) && ! url.username && ! url.password && args.isEmbeddedDocument!( url, new URL( documentUrl.url ) );
+		} );
+		state.rawDocument = frozen ? sanitizeFrozenHtml( captured, isAuthoredFrame ) : captured;
 		const html = canonicalize( state.rawDocument );
 		await resourceStore.captureDomDependencies( html, documentUrl.baseUrl );
 		return { html, documentUrl };
@@ -454,6 +462,7 @@ export function baselineSteps(
 				// Scripted links are numbered in the serialized document; their destinations
 				// are observed after the baseline, with the other interaction probes.
 				state.scriptedLinkSignatures = plan.captureHtml || plan.captureMobileHtml ? await stampScriptedLinkCandidates( page, evaluateTimeoutMs ) : [];
+				if ( args.sharedChrome?.inertFooterButtons ) await markInertFooterButtons( page, args.sharedChrome.inertFooterButtons, evaluateTimeoutMs ).catch( orElse( undefined ) );
 				await markInitialDocument( page );
 				await stampNodeIds( page );
 				// Another profile of this route owns its moment: wait for it, then wait

@@ -134,12 +134,21 @@ export interface SourceRequestGovernorOptions {
 	recoveryWindowMs?: number;
 }
 
+/** Transport evidence shared by request pacing and recorded navigation failures. */
+export function sourceTransportFailure(message: string): 'connection_refused' | 'connection_dropped' | 'socket_hang_up' | 'incomplete_response' | undefined {
+	const match = /\b(?:(?<refused>ECONNREFUSED|ERR_CONNECTION_REFUSED|connection refused)|ECONNRESET|ERR_CONNECTION_RESET|connection reset|UND_ERR_SOCKET|other side closed|(?<hangup>socket hang up)|(?<incomplete>[A-Z_]*CONTENT_LENGTH_MISMATCH|content length mismatch|body length mismatch))\b/i.exec(message);
+	if (!match) return undefined;
+	if (match.groups?.refused) return 'connection_refused';
+	if (match.groups?.hangup) return 'socket_hang_up';
+	return match.groups?.incomplete ? 'incomplete_response' : 'connection_dropped';
+}
+
 /** Transport refusals are source pressure signals, including nested Node fetch causes. */
 export function isSourceTransportThrottle(error: unknown, refusalOnly = false): boolean {
 	if (!error || typeof error !== 'object') return false;
 	const value = error as { message?: string; code?: string; cause?: unknown };
-	const match = /ECONNRESET|ECONNREFUSED|ERR_CONNECTION_(?:RESET|REFUSED)|connection (?:reset|refused)|UND_ERR_SOCKET|other side closed|(CONTENT_LENGTH_MISMATCH|content length mismatch|body length mismatch|socket hang up)/i.exec(`${value.code ?? ''} ${value.message ?? ''}`);
-	return !!(match && (!refusalOnly || !match[1]))
+	const failure = sourceTransportFailure(`${value.code ?? ''} ${value.message ?? ''}`);
+	return !!(failure && (!refusalOnly || failure === 'connection_refused' || failure === 'connection_dropped'))
 		|| (value.cause !== error && isSourceTransportThrottle(value.cause, refusalOnly));
 }
 

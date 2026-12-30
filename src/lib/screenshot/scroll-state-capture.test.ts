@@ -219,6 +219,18 @@ const BRIEFLY_SHOWN_FIXTURE = `<!doctype html><html><head><style>
 </body></html>`;
 
 describe( 'captureScrollStates', () => {
+	it(
+		'does not scroll the page looking for a control when all it hides is a full-screen layer and a closed menu',
+		async ( { newPage } ) => {
+			const page = await newPage( { viewport: { width: 390, height: 844 } } );
+			await page.setContent( `<!doctype html><body style="margin:0;height:6000px"><div style="position:fixed;inset:0;visibility:hidden">Overlay</div>
+				<div role="dialog" aria-modal="true" style="position:fixed;inset:0;display:none"><nav><a href="/about">About</a></nav></div>
+				<script>window.deepest = 0; addEventListener('scroll', () => { window.deepest = Math.max(window.deepest, scrollY); });</script></body>` );
+			expect( ( await captureScrollStates( page, 'https://example.test/' ) ).toggles ).toEqual( [] );
+			expect( await page.evaluate( () => ( window as unknown as { deepest: number } ).deepest ) ).toBeLessThan( 844 );
+		}
+	);
+
 	it.skipIf( process.env.SKIP_BROWSER_TESTS )(
 		'waits for a floating control that fades slowly and misses the last scroll of the return',
 		async ( { newPage } ) => {

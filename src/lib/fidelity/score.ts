@@ -41,6 +41,8 @@ export interface RenderedImage {
 	contentHash?: string | null;
 	/** SHA-256 of the fetched resource bytes; stable across animation frames. */
 	assetHash?: string | null;
+	/** Reading the file timed out, so its identity is unknown rather than different. */
+	unread?: true;
 	/**
 	 * Perceptual hash of only the part of the file this image paints. A copy
 	 * that crops an original in CSS paints what the source painted from a file
@@ -97,6 +99,8 @@ export interface LayoutObservation {
 	title: string;
 	/** Visible text length after collapsing whitespace. */
 	textChars: number;
+	/** Visible text drawn with CSS `content`. Absent in older evidence. */
+	drawnTextChars?: number;
 	/** Widest visible image, in CSS pixels. Null when none. */
 	widestImage: number | null;
 	/** Width including parked artwork. Absent before opacity was recorded. */
@@ -113,7 +117,7 @@ export interface LayoutObservation {
 	backgrounds?: Array< { x: number; y: number; width: number; height: number; transparent?: boolean } >;
 	/** Representative visible text runs and their computed rendering. */
 	typography?: RenderedTextStyle[];
-	/** Finite CSS animation names currently attached to rendered elements. */
+	/** Finite CSS animation names played or still held by elements on the measured page. */
 	animations?: string[];
 	/** Finite CSS animations that appeared, advanced, or changed play state
 	 * during a controlled scroll probe. */
@@ -212,7 +216,8 @@ export const MISSING_IMAGE_TOLERANCE = 1;
  *   `sanitizeMediaFilename` of the source basename: percent-decoded, with
  *   spaces and punctuation (`~`, parentheses) folded to hyphens. WordPress
  *   and our own collision handling also append numeric and generated-size
- *   suffixes.
+ *   suffixes. An image service can name the size in the last segment
+ *   (`photo=w1400`), and capture downloads the original (`photo=s0`).
  *
  * So `…~mv2.png` on wixstatic and `…-mv2-2.avif` in the copy are one image,
  * as are `hero.jpg`, `hero-2.jpg`, `hero-1024x576.jpg` and `hero-scaled.jpg`.
@@ -239,7 +244,7 @@ export function normalizeImageKey( src: string ): string {
 	}
 	const slugged = sanitizeMediaFilename( name ).toLowerCase();
 	const stem = slugged.replace( /\.[a-z0-9]+$/, '' );
-	const stripped = stem.replace( /-(?:\d+x\d+|scaled|\d+)$/, '' );
+	const stripped = stem.replace( /-(?:\d+x\d+|scaled|\d+|[swh](?:0|\d{2,4}))$/, '' );
 	return stripped || stem || slugged;
 }
 
@@ -503,6 +508,25 @@ export function imageGeometry( observation: LayoutObservation, other: LayoutObse
 	};
 }
 
+/**
+ * How many image files went unread, when those alone could account for the
+ * images reported missing; otherwise 0. An unread copy image may be any missing
+ * one, and an unread source image may be any copy image left over. Losses beyond
+ * what these can pair are real, so they still fail.
+ */
+export function missingOnlyUnread( source: LayoutObservation, copy: LayoutObservation ): number {
+	const { pairs, iconPairs, missing } = matchImagesAndIcons( source, copy );
+	const tolerance = iconPairs.length ? 0 : MISSING_IMAGE_TOLERANCE;
+	if ( missing.length <= tolerance ) return 0;
+	const paired = new Set( pairs.map( pair => pair.candidate ) );
+	const extra = copy.images.filter( image => ! paired.has( image ) );
+	const unreadMissing = missing.filter( image => image.unread ).length;
+	const unreadExtra = extra.filter( image => image.unread ).length;
+	const pairedWithRead = Math.min( unreadMissing, extra.length - unreadExtra );
+	const explained = pairedWithRead + Math.min( missing.length - pairedWithRead, unreadExtra );
+	return missing.length - explained <= tolerance ? unreadMissing + unreadExtra : 0;
+}
+
 export function scoreViewport(
 	source: LayoutObservation,
 	liberated: LayoutObservation
@@ -526,8 +550,11 @@ export function scoreViewport(
 	} else if ( source.title !== liberated.title ) {
 		failures.push( `title "${ liberated.title }" !== source "${ source.title }"` );
 	}
-	if ( source.textChars !== liberated.textChars ) {
-		failures.push( `text ${ liberated.textChars } chars !== source ${ source.textChars }` );
+	// Text reads the same whether the page holds it or a stylesheet draws it.
+	const drawn = source.drawnTextChars !== undefined && liberated.drawnTextChars !== undefined;
+	const [ sourceChars, liberatedChars ] = [ source, liberated ].map( side => side.textChars + ( drawn ? side.drawnTextChars! : 0 ) );
+	if ( sourceChars !== liberatedChars ) {
+		failures.push( `text ${ liberatedChars } chars !== source ${ sourceChars }` );
 	}
 
 	const sourceWidth = imageGeometry( source, liberated ).widestImage;

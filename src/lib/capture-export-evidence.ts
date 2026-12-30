@@ -14,6 +14,7 @@ import { join, resolve } from 'node:path';
 import type { MediaStubStore } from './resume-state/index.js';
 import type { CapturedResourceManifest } from './screenshot/resource-capture.js';
 import type { ManifestEntry } from './screenshot/manifest-queue.js';
+import type { ScriptedButtonAction } from './screenshot/scripted-links.js';
 import { buildLayoutGeometryProof, type GeometryCapture } from './screenshot/layout-geometry-proof.js';
 import type { SourceInteractivityPage } from './source-interactivity.js';
 import type { InteractionStatesReport } from './screenshot/interaction-capture.js';
@@ -771,13 +772,18 @@ export function writeCaptureEvidence( input: CaptureEvidenceInput ): string {
 		verification: 'source-observed; portable motion parity requires browser verification',
 	} : undefined;
 
-	// Scripted same-origin links (#1465): what each route profile offered and
-	// how many destinations capture observed for export to lower to anchors.
+	// Scripted links and button actions resolved per route profile. Report
+	// action counts, not clipboard contents, in the receipt.
 	const scriptedLinkPages = Object.entries( capture.entries ).flatMap( ( [ url, entry ] ) => {
 		const profiles = Object.entries( entry.scriptedLinks ?? {} ).filter( ( [ , row ] ) => row.candidates > 0 );
-		return profiles.length ? [ { url, profiles: Object.fromEntries( profiles.map( ( [ id, row ] ) => [ id, {
-			candidates: row.candidates, resolved: row.resolved, unresolved: row.unresolved, ...( row.reasons ? { reasons: row.reasons } : {} ),
-		} ] ) ) } ] : [];
+		return profiles.length ? [ { url, profiles: Object.fromEntries( profiles.map( ( [ id, row ] ) => {
+			const actions: Partial< Record< ScriptedButtonAction['kind'], number > > = {};
+			for ( const { kind } of Object.values( row.actions ?? {} ) ) actions[ kind ] = ( actions[ kind ] ?? 0 ) + 1;
+			return [ id, {
+				candidates: row.candidates, resolved: row.resolved, unresolved: row.unresolved,
+				...( Object.keys( actions ).length ? { actions } : {} ), ...( row.reasons ? { reasons: row.reasons } : {} ),
+			} ];
+		} ) ) } ] : [];
 	} );
 	const scriptedLinkTotal = ( key: 'candidates' | 'resolved' | 'unresolved' ) => scriptedLinkPages.reduce( ( sum, page ) => sum + Object.values( page.profiles ).reduce( ( total, row ) => total + row[ key ], 0 ), 0 );
 	const scriptedLinks = scriptedLinkPages.length ? {

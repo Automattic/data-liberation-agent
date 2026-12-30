@@ -5,10 +5,58 @@ import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
 import { observePage } from './check.js';
 import { createReferenceCollector } from './reference.js';
-import { checkImageGeometry } from './rendered-contract-checks.js';
+import { checkImageGeometry, checkMotion } from './rendered-contract-checks.js';
+import { collectPageFacts } from './page-facts.js';
+import { decidePageFacts } from './measure-decisions.js';
+import { observeViewportEntrances } from '../viewport-entrances.js';
 import { triggerLazyLoad, settleDocument } from '../screenshot/page-helpers.js';
 
 describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chromium.executablePath() ) )( 'settled motion evidence', () => {
+	it( 'counts short no-fill entrances before and after completion, without counting replays twice', async ( { serve, newPage } ) => {
+		const { origin } = await serve( ( request, response ) => {
+			response.setHeader( 'Content-Type', 'text/html' );
+			response.end( `<!doctype html><style>
+				body{height:2400px}
+				@keyframes fade{from{opacity:0}to{opacity:1}}
+				@keyframes held{from{opacity:.2}to{opacity:1}}
+				@keyframes unused{to{opacity:.5}}
+				@keyframes loop{to{opacity:.5}}
+				${ request.url === '/missing' ? '' : '.entrance{animation:fade 120ms}.held{animation:held 1s both paused}' }
+				@media(min-width:1000px){.entrance{animation:unused 1s}}
+				.loop{animation:loop 1s infinite}.zero-loop{animation:loop 0s infinite}
+				.unmatched{animation:unused 1s}
+			</style><p class="entrance">First</p><p class="entrance">Second</p><p class="held">Held</p>
+			<p class="loop">Loop</p><p class="zero-loop">Zero-duration loop</p>
+			<script>
+				const first = document.querySelector('.entrance');
+				first.addEventListener('animationend', () => { first.dataset.ends = Number(first.dataset.ends || 0) + 1; });
+				addEventListener('scroll', () => {
+					if (scrollY === 0 || first.dataset.replayed) return;
+					first.dataset.replayed = 'true';
+					first.style.animationName = 'none';
+					getComputedStyle(first).animationName;
+					first.style.animationName = '';
+				});
+			</script>` );
+		} );
+		const page = await newPage( { viewport: { width: 800, height: 400 } } );
+		await page.addInitScript( observeViewportEntrances );
+		const measure = async ( skipScrollProbe: boolean ) => decidePageFacts( await page.evaluate( collectPageFacts, { skipScrollProbe } ) );
+		await page.goto( `${ origin }/source` );
+		const expected = [ 'fade', 'fade', 'held' ];
+		expect( ( await measure( true ) ).animations ).toEqual( expected );
+		await page.waitForFunction( () => document.querySelector<HTMLElement>( '.entrance' )?.dataset.ends === '1' &&
+			! document.getAnimations().some( animation => animation instanceof CSSAnimation && animation.animationName === 'fade' ) );
+		const source = await measure( true );
+		expect( source.animations ).toEqual( expected );
+		expect( ( await measure( false ) ).animations ).toEqual( expected );
+		expect( await page.locator( '.entrance' ).first().getAttribute( 'data-ends' ) ).toBe( '2' );
+		const copy = await observePage( page, `${ origin }/copy`, 800, 0, origin, undefined, undefined, false, true );
+		expect( checkMotion( source, copy ) ).toEqual( {} );
+		const missing = await observePage( page, `${ origin }/missing`, 800, 0, origin, undefined, undefined, false, true );
+		expect( checkMotion( source, missing ).failures?.[ 0 ] ).toContain( 'animation coverage 0 of 3 (0%) is below 80%' );
+	}, 20_000 );
+
 	it( 'settles chained in-flight effects without spending the budget on paused entrances', async ({ newPage }) => {
 
 		{

@@ -240,6 +240,17 @@ describe( 'anchoring and reuse', () => {
 		expect( verifiedChromeCandidates( candidates as ChromeReuseCandidate[], [ [ { root: 0, path: [ 1 ] }, 'absent' ] ] ) ).toHaveLength( 0 );
 	} );
 
+	it( 'records the size of a panel whose current-page marking moved, and leaves a cut-off panel’s size alone', () => {
+		const html = '<ul><li class="on" aria-current="page"><a href="/a">A</a></li><li class=""><a href="/b">B</a></li><li class=""><a href="/c">C</a></li></ul>';
+		const reuse = ( htmlBytes: number, htmlTruncated: boolean ) => chromeReuseCandidates( { url: 'https://x/a', landmarks: [ landmark() ], unanchored: 0, states: [
+			{ root: 0, state: dialog( 'body > header > button', { dialog: { selector: 'body > header > ul', tag: 'ul', ariaModal: false, html, htmlBytes, htmlTruncated } } ), anchors: [ { root: 0, path: [ 0 ] } ] },
+		] }, [ landmark() ], new Map( [ [ 0, 0 ] ] ), 'https://x/elsewhere' )[ 0 ]!.state.dialog!;
+		const whole = reuse( Buffer.byteLength( html ), false );
+		expect( whole.html ).not.toContain( 'aria-current' );
+		expect( whole.htmlBytes ).toBe( Buffer.byteLength( whole.html ) );
+		expect( reuse( 9999, true ).htmlBytes ).toBe( 9999 );
+	} );
+
 	it( 'leaves a state whose current-route marking cannot move as undefined', () => {
 		const html = '<ul><li><a href="/a" aria-current="page">A</a></li><li><a href="/z">Z</a></li></ul>';
 		const evidence: SharedChromeEvidence = { url: 'https://x/a', landmarks: [ landmark() ], unanchored: 0, states: [

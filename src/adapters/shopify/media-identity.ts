@@ -1,3 +1,4 @@
+import type { ImageAcquisition } from '../../platform/types.js';
 import { MAX_PORTABLE_MEDIA_DIMENSION } from '../../lib/portable-media-limits.js';
 
 // One uploaded file is served under two host aliases:
@@ -27,7 +28,7 @@ export function shopifyStoreFileUrl( value: string, storeOrigin: string ): strin
 }
 
 /**
- * One fetch identity per Shopify image file: every `width`/`v` rendition resolves
+ * One original per Shopify image URL alias: every `width`/`v` rendition resolves
  * to the file at the shared portable dimension ceiling (the CDN never upscales),
  * so a page's srcset widths and a catalog row share one download.
  */
@@ -38,4 +39,23 @@ export function shopifyImageOriginal( value: string ): string | undefined {
 	const original = new URL( `${ url.origin }${ url.pathname }` );
 	original.searchParams.set( 'width', String( MAX_PORTABLE_MEDIA_DIMENSION ) );
 	return original.href === url.href ? undefined : original.href;
+}
+
+/** Keep the store alias as the identity even when a theme uses the listed CDN URL. */
+export function shopifyCatalogImageAcquisition( listed: ReadonlyMap<string, string> ): ImageAcquisition {
+	const preferred = new Map<string, string>();
+	const identities = new Map<string, string>();
+	for ( const [ store, cdn ] of listed ) {
+		const identity = shopifyImageOriginal( store ) ?? store;
+		const download = shopifyImageOriginal( cdn ) ?? cdn;
+		if ( ! preferred.has( identity ) ) preferred.set( identity, download );
+		identities.set( download, identity );
+	}
+	return {
+		resolveOriginal( url ) {
+			const original = shopifyImageOriginal( url ) ?? url;
+			return identities.get( original ) ?? ( original === url ? undefined : original );
+		},
+		preferredUrl: original => preferred.get( original ),
+	};
 }
