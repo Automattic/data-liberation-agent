@@ -17,7 +17,7 @@ import type { LayoutObservation } from './score.js';
 import { isRouteDrift, navigationDocumentUrl, matchClientErrorShell } from '../screenshot/document-integrity.js';
 import { applyCaptureRemovals } from '../screenshot/apply-removals.js';
 import { dismissOverlays, installImageReachability, pendingScripts, stalledEmbeds, triggerLazyLoad, reportReadiness, reportReadinessPart, settleDocument, waitForImages, withEvaluateTimeout, type TelemetryRequest } from '../screenshot/page-helpers.js';
-import { closeOpenedFixedSurfaces, INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, reopenFixedSurfaces } from '../screenshot/initial-document.js';
+import { closeOpenedFixedSurfaces, closePassingSurfaceParts, INITIAL_SCROLL_CLASS_ATTRIBUTE, markInitialScrollClasses, observeAuthoredClasses, reopenFixedSurfaces } from '../screenshot/initial-document.js';
 import { createPhaseLedger, routePhaseBreakdown, type PhaseLedger } from '../screenshot/phase-ledger.js';
 import { observeViewportWork } from '../screenshot/viewport-work.js';
 import { shareResourceReplay } from '../screenshot/resource-capture.js';
@@ -531,6 +531,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 	const entries: ReferenceEntry[] = options.handoff?.entries ?? options.resume?.entries ?? [];
 	const cells = new Map<string, ReferenceCell>( ( options.handoff?.cells ?? options.resume?.scope.cells ?? [] ).map( cell => [ JSON.stringify( cell ), cell ] ) );
 	const jobs: ReferenceHandoff['jobs'] = options.handoff?.jobs ?? [];
+	/** Parts of fixed surfaces the source was seen to close by itself (true) or keep shown (false), shared by every cell. */
+	const passingParts = new Map<string, boolean>();
 	/** Saved profiles this resumed run captures and observes again at every width. */
 	const recapturedProfiles = new Set<string>();
 	/** The earlier run stopped short of something only another load of the source can show. */
@@ -975,6 +977,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						await referencePage.addInitScript( observeMotionHold );
 						await referencePage.addInitScript( observeFramedStills );
 						await referencePage.addInitScript( observeViewportWork );
+						await referencePage.addInitScript( observeAuthoredClasses );
 						let referencePolicy = options.cleanupPolicy ?? cleanupPolicy();
 						if ( url !== 'about:blank' ) {
 							// Capture's own load of this route already carries the document
@@ -1016,7 +1019,11 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						steps.enter( 'stylesheets' );
 						await timedWait( 'stylesheets', STYLESHEET_READY_TIMEOUT_MS, unappliedStylesheets( referencePage, STYLESHEET_READY_TIMEOUT_MS ) );
 						const closedSurfaces = new Set<string>();
-						const closeOpenedSurfaces = async () => { for ( const surface of await closeOpenedFixedSurfaces( referencePage! ) ) closedSurfaces.add( surface ); };
+						const closeOpenedSurfaces = async ( held = false ) => {
+							const surfaces = [ ...await closeOpenedFixedSurfaces( referencePage! ), ...await closePassingSurfaceParts( referencePage!, passingParts, ! held ) ];
+							for ( const surface of surfaces ) closedSurfaces.add( surface );
+							return surfaces.length > 0;
+						};
 						releaseSurfaces = () => reopenFixedSurfaces( referencePage! ).catch( () => {} );
 						steps.enter( 'stable' );
 						const pinnedPoses = new Set<string>();
@@ -1046,7 +1053,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 							if ( await restoreFramedStills( referencePage!, capturedStills ) ) await waitForImages( referencePage!, SOURCE_DEADLINES.swappedMs );
 							// A consent banner can mount after the last dismissal.
 							await dismissOverlays( referencePage!, { kinds: COMPARED_OVERLAY_KINDS } );
-							await closeOpenedSurfaces();
+							if ( await closeOpenedSurfaces() ) await settleTransitions( referencePage! );
 							await releaseScriptedFocus( referencePage! );
 							if ( options.engagementStats ) await emptyEngagementStats( referencePage!, options.engagementStats );
 							// Scripted motion is measured at the pose capture exported.
@@ -1203,6 +1210,8 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// Document and screenshots describe one held moment, the one capture
 						// serialized: an autoplaying carousel shows the captured slide (#2007).
 						steps.enter( 'motion' );
+						// Learn now whether a part shown since the measurement passes: held timers cannot say.
+						await closeOpenedSurfaces();
 						const alignedFrom = Date.now();
 						const motion = await alignSourceMotion( referencePage, capturedMotion, paintedEarlier, MOTION_ALIGN_TIMEOUT_MS, MOTION_ALIGN_TIMEOUT_MS, { limitMs: motionLimit() } );
 						releaseMotion = motion.release;
@@ -1213,7 +1222,7 @@ export function createReferenceCollector( directory: string, sourceUrl: string, 
 						// The held page cannot reopen what closes now.
 						// A surface closed at the measurement can have reopened since, and one
 						// the page closed itself can still be fading, so always let the fade end.
-						await closeOpenedSurfaces();
+						await closeOpenedSurfaces( true );
 						// A script can also have set focus again since the measurement.
 						await releaseScriptedFocus( referencePage );
 						await settleTransitions( referencePage );
