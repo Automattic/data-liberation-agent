@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { deserialize, serialize } from 'node:v8';
 import { basename, join, resolve } from 'node:path';
 import * as cheerio from 'cheerio';
 import { nativeViewTimelinesAsCss } from './native-view-timelines.js';
@@ -8,6 +9,8 @@ import { readAssets, type AssetRecord } from './image-assets.js';
 import { readDocument } from './parsed-documents.js';
 import { canonicalLinkHref, entrypointCanonicalHost, rebaseCanonicalUrl } from './route-aliases.js';
 import { assembleDeviceDocuments, installDeviceSelection, type DocumentSelection } from './document-selection.js';
+import { withDeviceSelectChoices } from './device-select-choices.js';
+import { popupInteractionLosses } from './static-dialogs.js';
 import type { AccessGateEvidence } from './access-gate.js';
 import { capturedStyleHoistContext, type StyleHoistContext } from './shared-stylesheets.js';
 import type { RouteDiagnostic } from './capture-export-routes.js';
@@ -39,6 +42,7 @@ import type { CaptureFluidEvidence, CaptureDocumentFluidEvidence } from './captu
 import { inspectSourceInteractivity, type SourceInteractivityPage } from './source-interactivity.js';
 import type { HttpExportInput } from './http-export-input.js';
 import { projectEmbeddedRegions, projectRuntimePresentation, mergeResponsiveEmbeddedRegions, loadEmbeddedDocuments } from './embedded-documents.js';
+import { markEmbeddedDocumentFrames, type EmbeddedDocumentLookup } from './embedded-document-assets.js';
 import { lowerScriptedLinks } from './screenshot/scripted-links.js';
 import { MIDDLE_PROFILE_ID, type MiddleLayout, type DeviceMode } from './screenshot/device-mode.js';
 import { decideResponsiveStrategy } from './responsive-strategy/decisions.js';
@@ -380,6 +384,7 @@ export interface CollectedRoute {
 export interface FailedRouteCollection { failed: { message: string; integrity: boolean } }
 
 export interface RouteCollectionContext {
+	embeddedDocumentLookup?: Pick< EmbeddedDocumentLookup, 'get' | 'has' | 'size' >;
 	sourceUrl: string; routeScope?: SiteRouteScope; failures: Array<{ url: unknown; error: unknown }>; structuredEntries?: StructuredContentEntry[];
 	deviceMode?: DeviceMode; input?: HttpExportInput; resolveDocumentSelection?: ( documents: Readonly<Record<string, string>> ) => DocumentSelection | undefined;
 	outputDir: string; embedded: ReturnType<typeof loadEmbeddedDocuments> | undefined; embeddedSources: Set<string>; hasHttpInput: boolean; siteSwitchWidth: number | undefined; phoneSwitchWidth: number | undefined;
@@ -403,6 +408,10 @@ export function captureCanonicalHost( entries: ScreenshotManifest['entries'], so
 export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, context: RouteCollectionContext, stageHtml: ( html: string ) => string ): CollectedRoute {
 	const { sourceUrl, routeScope, failures, structuredEntries, deviceMode: siteDeviceMode, input, resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, resourceManifest, routeFailureReasons, maxFileBytes, canonicalHost, documentReferences } = context;
 	const result: CollectedRoute = { diagnostics: [], switchWidths: [], deviceSelections: [], widthSelections: [], fluidReports: [] };
+	const markFrames = ( html: string, profile: string ) => {
+		const document = entry.documents?.[ profile ];
+		return context.embeddedDocumentLookup ? markEmbeddedDocumentFrames( html, document?.url ?? url, document?.baseUrl, context.embeddedDocumentLookup ) : html;
+	};
 	if ( ! routeMatchesSourceOrigin( url, sourceUrl ) || !routeInScope( url, routeScope ) ) {
 		result.excluded = true;
 		return result;
@@ -472,10 +481,10 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 	const acquiredDesktopHtml = readFileSync(capturedHtmlPath, 'utf8');
 	const desktopHash = createHash('sha256').update(acquiredDesktopHtml).digest('hex');
 	let rawDesktopHtml = embedded && input ? projectRuntimePresentation(projectEmbeddedRegions(acquiredDesktopHtml, url, input.desktopVariant, desktopHash, embedded.receipt.regions), url, input.desktopVariant, desktopHash, embedded.receipt) : acquiredDesktopHtml;
-	rawDesktopHtml = resolveDocumentReferences(rawDesktopHtml, entry.documents?.desktop?.url ?? url, entry.documents?.desktop?.baseUrl, documentReferences);
+	rawDesktopHtml = resolveDocumentReferences(markFrames( rawDesktopHtml, 'desktop' ), entry.documents?.desktop?.url ?? url, entry.documents?.desktop?.baseUrl, documentReferences);
 	// A builder's own logo is not the site's icon; owner-uploaded icons stay.
 	rawDesktopHtml = withoutPlatformDefaultIcons(rawDesktopHtml, entry.documents?.desktop?.url ?? url);
-	// Each profile's scripted links take the destinations observed in that profile.
+	// Apply each profile's own observed scripted destinations and button actions.
 	rawDesktopHtml = lowerScriptedLinks(rawDesktopHtml, entry.scriptedLinks?.desktop);
 	rawDesktopHtml = withRecordedEntranceStartup(outputDir, url, 'desktop', rawDesktopHtml);
 	const sourceInteractivity = inspectSourceInteractivity( rawDesktopHtml, url, outputDir, resourceManifest );
@@ -508,7 +517,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 			: undefined;
 	const mobileHash = acquiredMobileHtml === undefined ? undefined : createHash('sha256').update(acquiredMobileHtml).digest('hex');
 	let rawMobileHtml = embedded && input?.mobileVariant && acquiredMobileHtml !== undefined ? projectRuntimePresentation(projectEmbeddedRegions(acquiredMobileHtml, url, input.mobileVariant, mobileHash!, embedded.receipt.regions), url, input.mobileVariant, mobileHash!, embedded.receipt) : acquiredMobileHtml;
-	if (rawMobileHtml !== undefined) rawMobileHtml = withoutPlatformDefaultIcons(resolveDocumentReferences(rawMobileHtml, entry.documents?.mobile?.url ?? url, entry.documents?.mobile?.baseUrl, documentReferences), entry.documents?.mobile?.url ?? url);
+	if (rawMobileHtml !== undefined) rawMobileHtml = withoutPlatformDefaultIcons(resolveDocumentReferences(markFrames( rawMobileHtml, 'mobile' ), entry.documents?.mobile?.url ?? url, entry.documents?.mobile?.baseUrl, documentReferences), entry.documents?.mobile?.url ?? url);
 	if (rawMobileHtml !== undefined) rawMobileHtml = withRecordedEntranceStartup(outputDir, url, 'mobile', lowerScriptedLinks(rawMobileHtml, entry.scriptedLinks?.mobile));
 	const sourceDocuments: Record<string, string> = { desktop: rawDesktopHtml, ...( rawMobileHtml === undefined ? {} : { mobile: rawMobileHtml } ) };
 	// Each document's measured paint, from the box tree bound to its captured file.
@@ -522,9 +531,18 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		if ( ! pathWithin( outputDir, path ) || ! existsSync( path ) ) throw new IntegrityError( `Device document is missing or outside capture: ${ key }` );
 		paintedNodes[ key ] = capturedPaintedNodes( outputDir, path );
 		const documentUrl = entry.documents?.[ key ];
-		sourceDocuments[ key ] = withRecordedEntranceStartup( outputDir, url, key, lowerScriptedLinks( withoutPlatformDefaultIcons( resolveDocumentReferences( readFileSync( path, 'utf8' ), documentUrl?.url ?? url, documentUrl?.baseUrl, documentReferences ), documentUrl?.url ?? url ), entry.scriptedLinks?.[ key ] ) );
+		sourceDocuments[ key ] = withRecordedEntranceStartup( outputDir, url, key, lowerScriptedLinks( withoutPlatformDefaultIcons( resolveDocumentReferences( markFrames( readFileSync( path, 'utf8' ), key ), documentUrl?.url ?? url, documentUrl?.baseUrl, documentReferences ), documentUrl?.url ?? url ), entry.scriptedLinks?.[ key ] ) );
 	}
 	const selection = resolveDocumentSelection?.( sourceDocuments );
+	const defaultDocument = selection?.kind === 'device' ? selection.defaultDocument : 'desktop';
+	const choices = withDeviceSelectChoices( sourceDocuments, defaultDocument, entry.interactions?.states ?? [] );
+	const interactions: InteractionStatesReport | undefined = choices.triggers.length
+		? { schema: INTERACTION_STATES_SCHEMA, sourceUrl: url, viewport: { width: 0, height: 0 }, capturedAt: '', ...entry.interactions, states: choices.states }
+		: entry.interactions;
+	// The route's merged states can leave out one its profile recorded.
+	const unopened = [ ...entry.interactions?.states ?? [], ...entry.profiles?.[ defaultDocument ]?.interactions?.states ?? [] ]
+		.filter( state => state.status !== 'captured' && choices.triggers.some( trigger => trigger.selector === state.trigger.selector ) );
+	const recoveredLosses = new Set( popupInteractionLosses( unopened ).map( loss => loss.reason ) );
 	if ( selection?.kind === 'width' ) {
 		if ( ! Number.isInteger( selection.switchWidth ) || selection.switchWidth <= 0 || ! selection.evidence ) throw new IntegrityError( 'Invalid observed document switch' );
 		result.widthSelections.push( { url, ...selection } );
@@ -650,8 +668,11 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 	normalizedDocuments.clear();
 	// safeCapturedPageHtml removes <base>; record its stylesheet semantics first.
 	const styleHoistContext = capturedStyleHoistContext( capturedHtml );
-	const sanitized = safeCapturedPageHtml( capturedHtml, embeddedSources, url );
-        result.diagnostics.push( ...sanitized.diagnostics.map( diagnostic => ( { ...diagnostic, url } ) ) );
+	const sanitized = safeCapturedPageHtml( capturedHtml, embeddedSources, url, context.embeddedDocumentLookup );
+        result.diagnostics.push( ...sanitized.diagnostics.map( diagnostic => ( {
+			...diagnostic, url,
+			...( diagnostic.code === 'embedded_document_unavailable' ? { unit: 'asset' as const, severity: 'warning' as const } : {} ),
+		} ) ) );
         const html = deviceAssembly ? installDeviceSelection( sanitized.html, deviceAssembly ) : sanitized.html;
 	assertPageWithinFileLimit( html, maxFileBytes );
 	// A route whose HTML was saved is captured even when a stage failed on it.
@@ -668,7 +689,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 	const degraded = stageFailures.filter( failure => ! uncapturedProfiles.includes( failure.profile ) );
 	if ( degraded.length ) result.diagnostics.push( { code: 'route_capture_degraded', url, reason: degraded.map( failure => failure.reason ).join( '; ' ), unit: 'route', severity: 'warning', metrics: { failedStages: degraded.length } } );
 	// Evidence blocks capture lost while it still saved the page.
-	for ( const loss of entry.blockLosses ?? [] ) result.diagnostics.push( { ...loss, url } );
+	for ( const loss of entry.blockLosses ?? [] ) if ( loss.profile !== defaultDocument || ! recoveredLosses.has( loss.reason ) ) result.diagnostics.push( { ...loss, url } );
 	const phoneMerged = ( deviceAssembly?.evidence?.devices.mobile ?? assembly.evidence )?.outcome === 'collapsed-identity-subset';
 	// Both are serialized documents, so an id is always written this way.
 	const hasId = ( document: string, id: string ) => document.includes( ` id="${ id }"` );
@@ -693,7 +714,7 @@ export function collectCapturedRoute( url: string, entry: CaptureManifestEntry, 
 		canonicalLinkUrl: canonicalMetadataUrl( canonicalLinkHref( desktopHtml, url ), url, routeScope, sourceUrl, canonicalHost ),
 		canonicalUrl: canonicalMetadataUrl( entry.metadata?.openGraph?.[ 'og:url' ] ?? openGraphUrl( html ), url, routeScope, sourceUrl, canonicalHost ),
 		sourceData: sanitized.sourceData,
-		interactions: entry.interactions,
+		interactions,
 		scrollStates: routeScrollStates( entry, phoneMerged
 			? { mergedOwnId: id => hasId( html, id ) && ! hasId( desktopHtml, id ) }
 			: assembly.hasMobileDocument ? 'shipped' : 'none' ),
@@ -712,13 +733,16 @@ export function tryCollectCapturedRoute( url: string, entry: CaptureManifestEntr
 	}
 }
 
-export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failures, structuredEntries, deviceMode, input, resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, stagedHtmlDir, resourceManifest, routeFailureReasons, maxFileBytes, budget, exclusions, precollected }: {
+export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failures, structuredEntries, deviceMode, input, resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, stagedHtmlDir, resourceManifest, routeFailureReasons, maxFileBytes, budget, exclusions, precollected, collectionCacheDir, embeddedDocumentLookup }: {
+ embeddedDocumentLookup?: EmbeddedDocumentLookup;
  entries: ScreenshotManifest['entries']; sourceUrl: string; routeScope?: SiteRouteScope; failures: Array<{ url: unknown; error: unknown }>; structuredEntries?: StructuredContentEntry[];
  deviceMode?: DeviceMode; input?: HttpExportInput; resolveDocumentSelection?: ( documents: Readonly<Record<string, string>> ) => DocumentSelection | undefined;
  outputDir: string; embedded: ReturnType<typeof loadEmbeddedDocuments> | undefined; embeddedSources: Set<string>; hasHttpInput: boolean; siteSwitchWidth: number | undefined; phoneSwitchWidth: number | undefined;
  stagedHtmlDir: string; resourceManifest: CapturedResourceManifest; routeFailureReasons: Map<string, Array<{ profile: string; reason: string }>>; maxFileBytes: number; budget: ExportTotalBudget; exclusions: ExportBudgetExclusions;
  /** Routes already collected (in parallel, see capture-export-parallel.ts), by manifest URL. */
  precollected?: ReadonlyMap<string, CollectedRoute | FailedRouteCollection>;
+ /** Private disk snapshots of routes collected inline, with the same collection inputs across builds. */
+ collectionCacheDir: string;
 } ): CapturedRoutes {
 	const switchWidths: number[] = [];
 	const deviceSelections: CapturedRoutes['deviceSelections'] = [];
@@ -730,30 +754,57 @@ export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failure
 	const excludedRoutes: string[] = [];
 	const routeCaptureDiagnostics: RouteDiagnostic[] = [];
 	const redirectAliases: Array< { url: string; target: string } > = [];
-	const context: RouteCollectionContext = { sourceUrl, routeScope, failures, structuredEntries, deviceMode, input, resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, resourceManifest, routeFailureReasons, maxFileBytes,
+	const context: RouteCollectionContext = { embeddedDocumentLookup, sourceUrl, routeScope, failures, structuredEntries, deviceMode, input, resolveDocumentSelection, outputDir, embedded, embeddedSources, hasHttpInput, siteSwitchWidth, phoneSwitchWidth, resourceManifest, routeFailureReasons, maxFileBytes,
 		canonicalHost: captureCanonicalHost( entries, sourceUrl, outputDir ), documentReferences: capturedDocumentReferences( entries, outputDir ) };
+	type RouteSnapshot = { route: CollectedRoute | FailedRouteCollection; frames: Map< string, NonNullable< ReturnType< EmbeddedDocumentLookup['get'] > > > };
 	const responsiveBodyClassProjections: CapturedRoutes['responsiveBodyClassProjections'] = new Map();
 	const collapsedBodyClassProjections: CapturedRoutes['collapsedBodyClassProjections'] = new Map();
-	for ( const [ url, entry ] of Object.entries( entries ) ) {
+	for ( const [ ordinal, [ url, entry ] ] of Object.entries( entries ).entries() ) {
 		// The total budget only ever drops a route an earlier build exported, never the entrypoint.
 		const budgetDropped = exclusions.routes.get( url );
 		if ( budgetDropped !== undefined && ! isSourceCaptureUrl( url, sourceUrl ) ) {
 			routeCaptureDiagnostics.push( routeExceedsTotalBudget( url, budgetDropped, budget ) );
 			continue;
 		}
-		// Every staged page is this build's own copy: later stages rewrite it.
-		const stageHtml = ( html: string ): string => {
-			const path = join( stagedHtmlDir, `${ capturedEntries.length }.html` );
-			writeFileSync( path, html );
-			return path;
-		};
-		const ready = precollected?.get( url );
+		const stagedPath = join( stagedHtmlDir, `${ capturedEntries.length }.html` );
+		const workerRoute = precollected?.get( url );
+		const snapshotPath = join( collectionCacheDir, `${ ordinal }.bin` );
+		const snapshot = ! workerRoute && existsSync( snapshotPath ) ? deserialize( readFileSync( snapshotPath ) ) as RouteSnapshot : undefined;
 		let route: CollectedRoute | FailedRouteCollection;
-		try {
-			route = ready ?? collectCapturedRoute( url, entry, context, stageHtml );
-		} catch ( error ) {
-			if ( isIntegrityError( error ) ) throw error; // failure-class: integrity
-			route = { failed: { message: ( error as Error ).message, integrity: false } };
+		if ( workerRoute ) {
+			// Export rewrites nested evidence, not just entry fields. Leave the
+			// caller's worker result and its staged document untouched.
+			route = structuredClone( workerRoute );
+		} else if ( snapshot && [ ...snapshot.frames ].every( ( [ key, previous ] ) => {
+			const current = embeddedDocumentLookup?.get( key );
+			return current && ( 'path' in previous ? 'path' in current && current.path === previous.path : 'reason' in current && current.reason === previous.reason );
+		} ) ) {
+			route = snapshot.route;
+		} else {
+			// A budget-dropped embedded document changes sanitization itself.
+			// Track only lookups that could change so unrelated routes still reuse collection.
+			const frames: RouteSnapshot['frames'] = new Map();
+			const lookup = embeddedDocumentLookup && {
+				size: embeddedDocumentLookup.size,
+				has: embeddedDocumentLookup.has.bind( embeddedDocumentLookup ),
+				get( key: string ) {
+					const value = embeddedDocumentLookup.get( key );
+					if ( value ) frames.set( key, value );
+					return value;
+				},
+			};
+			try {
+				route = collectCapturedRoute( url, entry, { ...context, embeddedDocumentLookup: lookup }, html => {
+					const path = join( collectionCacheDir, `${ ordinal }.html` );
+					writeFileSync( path, html );
+					return path;
+				} );
+			} catch ( error ) {
+				if ( isIntegrityError( error ) ) throw error; // failure-class: integrity
+				route = { failed: { message: ( error as Error ).message, integrity: false } };
+			}
+			// Snapshot before projection mutates the result; V8 preserves its Maps.
+			writeFileSync( snapshotPath, serialize( { route, frames } satisfies RouteSnapshot ) );
 		}
 		// One route's non-integrity failure drops that route, not the capture. Integrity
 		// errors still fail closed; a dropped entrypoint fails when routes are allocated.
@@ -773,9 +824,10 @@ export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failure
 		if ( route.responsiveProjection ) responsiveBodyClassProjections.set( ...route.responsiveProjection );
 		if ( route.collapsedProjection ) collapsedBodyClassProjections.set( ...route.collapsedProjection );
 		if ( ! route.entry ) continue;
-		capturedEntries.push( ready ? { ...route.entry, htmlPath: stageHtml( readFileSync( route.entry.htmlPath, 'utf8' ) ) } : route.entry );
-		// Report the collected entry's evidence objects: a worker-collected route
-		// carries copies, and export localizes and renames the copies in place.
+		// Every staged page is this build's own copy: later stages rewrite it.
+		copyFileSync( route.entry.htmlPath, stagedPath );
+		route.entry.htmlPath = stagedPath;
+		capturedEntries.push( route.entry );
 		const { interactions, scrollStates } = route.entry;
 		if (
 			interactions?.schema === INTERACTION_STATES_SCHEMA ||
@@ -791,9 +843,10 @@ export function collectCapturedRoutes( { entries, sourceUrl, routeScope, failure
 	return { capturedEntries, interactionPages, scrollStatesPages, excludedRoutes, redirectAliases, switchWidths, deviceSelections, widthSelections, fluidReports, responsiveBodyClassProjections, collapsedBodyClassProjections, diagnostics: routeCaptureDiagnostics };
 }
 
-export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl: siteUrl, mediaStubs, exclusions, maxFileBytes, catalogImages = [] }: {
- retainedEntries: CaptureEntry[]; outputDir: string; sourceUrl: string; mediaStubs: MediaStubStore; exclusions: ExportBudgetExclusions; maxFileBytes: number; catalogImages?: string[];
+export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl: siteUrl, mediaStubs, resourceManifest, exclusions, maxFileBytes, catalogImages = [] }: {
+ retainedEntries: CaptureEntry[]; outputDir: string; sourceUrl: string; mediaStubs: MediaStubStore; resourceManifest: CapturedResourceManifest; exclusions: ExportBudgetExclusions; maxFileBytes: number; catalogImages?: string[];
 } ): MediaCandidates {
+	const sourceDenied = new Set( resourceManifest.failures.filter( failure => failure.error === 'HTTP 403' ).map( failure => failure.url ) );
 	const routeCaptureDiagnostics: RouteDiagnostic[] = [];
 	const { rendered: renderedMediaReferences, retained: retainedMediaFamilies, dimensions: renderedMediaDimensions } =
 		retainedMediaReferenceInventory( retainedEntries );
@@ -872,7 +925,14 @@ export function collectMediaCandidates( { retainedEntries, outputDir, sourceUrl:
 		}
 		if ( ( stub.status === 'error' || ( imageAsset && ! imageAsset.original ) ) && isReferenced ) {
 			const error = stub.error ?? imageAsset?.error ?? 'media download failed';
-			failedMedia.push( { reason: failedDownloadReason( error ), family, sourceUrl, nonImage: imageAsset?.kind !== undefined && imageAsset.kind !== 'image', error, references } );
+			// A standalone download can be forbidden even when the page's browser
+			// can load the image. Require the resource capture to also record a
+			// denial for every known rendition, with no successful retrieval.
+			const renditions = imageAsset?.source_urls ?? [ sourceUrl ];
+			const deniedOnSource = renditions.length > 0 && renditions.every( url =>
+				sourceDenied.has( url ) && ! resourceManifest.resources[ url ] && mediaStubs.get( url )?.status !== 'success'
+			);
+			failedMedia.push( { reason: deniedOnSource ? 'source-denied' : failedDownloadReason( error ), family, sourceUrl, nonImage: imageAsset?.kind !== undefined && imageAsset.kind !== 'image', error, references } );
 			continue;
 		}
 		const localPath = imageAsset?.local_path ?? stub.localPath;

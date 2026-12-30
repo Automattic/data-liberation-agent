@@ -41,6 +41,7 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { BrowserContext, BrowserContextOptions } from 'playwright';
 import { captureTriggeredDialogs } from './interaction-capture.js';
 import { canonicalizeInteractionReport } from './canonicalize-interaction-report.js';
+import { probeInertFooterButtons } from './scripted-links.js';
 import { captureSelectableSetStates } from './selectable-set-capture.js';
 import { restoreTopScrollState, dismissOverlays, withEvaluateTimeout } from './page-helpers.js';
 import { CHROME_HYDRATION_LANDMARKS, CHROME_HYDRATION_TIMEOUT_MS, waitForChromePlaceholderLinks } from './chrome-hydration.js';
@@ -378,6 +379,8 @@ export async function learnSharedChrome( page: Page, probe: SharedChromeProbe, u
  * chrome no evidence covers (`probeUnmatchedChrome`).
  */
 export const SHARED_CHROME_PROBE_MS = 120_000;
+/** Upper bound on that probe's presses of plain footer buttons. */
+const FOOTER_BUTTONS_MS = 20_000;
 
 /**
  * Probe, on a route, the chrome no evidence covers before the route's own
@@ -411,13 +414,15 @@ export async function probeUnmatchedChrome( page: Page, url: string, chrome: Chr
  * `additionalStates` were recorded by another probe of a structurally
  * identical page (the reflow-only phone-only probe) and are anchored here too.
  * States stay as the entrypoint named them: a route translates them into its
- * own names, and they are canonicalized with that route's document.
+ * own names, and they are canonicalized with that route's document. Last, the
+ * footer's plain buttons no state explains are pressed to find the inert ones.
  */
 export async function probeChromeOnPage(
 	page: Page,
 	url: string,
 	options: { additionalStates?: CapturedDialogInteraction[] }
 ): Promise< Omit< SharedChromeProbe, 'durationMs' > > {
+	const startedAt = Date.now();
 	// Read the resting landmark identity before any exploration, once its
 	// runtime controls have hydrated: an unhydrated control (a cart link with no
 	// href yet) would give the entrypoint a signature no hydrated route matches,
@@ -444,7 +449,23 @@ export async function probeChromeOnPage(
 	const builderRoots = await builderChromeRoots( page, options.additionalStates ?? [] );
 	if ( builderRoots.length ) landmarks = await readChromeLandmarks( page, false, builderRoots );
 	const anchored = await anchorChromeStates( page, landmarks, [ ...states, ...( options.additionalStates ?? [] ) ] );
-	return { status: 'captured', evidence: { url, landmarks, unanchored: anchored.unanchored, states: anchored.states } };
+	const inertFooterButtons = landmarks.length ? await inertFooter( page, [ ...states, ...( options.additionalStates ?? [] ) ], startedAt ) : [];
+	return { status: 'captured', evidence: { url, landmarks, unanchored: anchored.unanchored, states: anchored.states }, ...( inertFooterButtons.length ? { inertFooterButtons } : {} ) };
+}
+
+/** Runs within the time the chrome probe has left, so it cannot cost the evidence already read. */
+async function inertFooter( page: Page, states: readonly CapturedDialogInteraction[], startedAt: number ): Promise< string[] > {
+	const acting = states.filter( state => state.status !== 'no-dialog' ).flatMap( state => [ state.trigger, ...state.sharedTriggers ?? [] ].map( trigger => trigger.selector ) );
+	const budgetMs = Math.min( FOOTER_BUTTONS_MS, ( SHARED_CHROME_PROBE_MS - ( Date.now() - startedAt ) ) / 4 );
+	const release = await lockMainFrameNavigation( page );
+	try {
+		return await withReadOnlyProbes( page, () => probeInertFooterButtons( page, budgetMs, acting.join( ',' ) || undefined ) );
+	} catch ( error ) {
+		return orElse< string[] >( [] )( error );
+	} finally {
+		await release();
+		await restoreTopScrollState( page ).catch( orElse( undefined ) );
+	}
 }
 
 export async function boundSharedChromeProbe( startedAt: number, probe: () => Promise< Omit< SharedChromeProbe, 'durationMs' > > ): Promise< SharedChromeProbe > {

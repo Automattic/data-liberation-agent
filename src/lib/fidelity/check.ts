@@ -47,6 +47,7 @@ import { checkInternalRoute, InternalRouteChecks, type InternalRouteOutcome } fr
 import { attributedPixelRegionFailures, writePixelEvidence } from './evidence.js';
 import { captureFullPageRaster, captureViewportScreenshot, mayBePartlyUnpainted, setObservationViewport } from './viewport-screenshot.js';
 import { holdVideoFrames } from './video-hold.js';
+import { settleSameFileDensities } from './same-file-densities.js';
 import { checkSelfConsistency, type SelfConsistencyReport } from './self-consistency.js';
 import { restoreObservedScrollOffsets } from './replay-scroll-offsets.js';
 import { readFrozenObservation, readReferenceArtifact, type FidelityReference, type FidelityStage } from './reference.js';
@@ -55,6 +56,7 @@ import {
 	scoreViewport,
 	ambiguousRenderedImages,
 	imageGeometry,
+	missingOnlyUnread,
 	type LayoutObservation,
 	type ViewportScore,
 } from './score.js';
@@ -401,6 +403,10 @@ export async function observePage(
 			if ( response && ! response.ok() ) throw new Error( `Observation HTTP ${ response.status() }: ${ url }` );
 			// Residue of the host serving this response, as capture removed it.
 			if ( cleanup && ! localOrigin ) cleanup = cleanupPolicyForResponse( cleanup, response, await Promise.resolve().then( () => response?.text() ).catch( () => undefined ) ?? '' );
+		} else {
+			// A caller observing its own navigation should install this before load.
+			// If it hasn't, still measure effects the document currently holds.
+			await page.evaluate( observeViewportEntrances );
 		}
 		await waitForStable( page );
 		await measurement.onStable?.();
@@ -408,6 +414,8 @@ export async function observePage(
 		// DOM and finite animations are already quiet is observed immediately,
 		// while a source still mutating keeps the full budget.
 		if ( settleMs > 0 ) await settleDocument( page, 'observation', { quietMs: OBSERVATION_QUIET_MS, timeoutMs: settleMs, animations: true } );
+		// A borrowed capture page is serialized later, so its markup stays as authored.
+		if ( ! skipScrollProbe ) await settleSameFileDensities( page );
 		if (cleanup) {
 			reportReadinessPart( page, 'source-cleanup' );
 			const report = await applySourceCleanup(page, cleanup);
@@ -474,6 +482,14 @@ export async function observePage(
 		const decisions = decidePageFacts( await page.evaluate( collectPageFacts, { skipScrollProbe } ) );
 		const imageRequests = imageHashRequests( decisions.images );
 		const imageHashes = imageRequests.length ? await page.evaluate( hashImageSources, imageRequests ) : [];
+		// Every request passes through this process when the page is routed, so a
+		// busy moment here can time out all of a page's reads at once. It is over
+		// by the time the page answers: read those once more.
+		const unread = imageRequests.filter( ( _request, index ) => imageHashes[ index ]?.unread );
+		if ( unread.length ) {
+			const reread = await page.evaluate( hashImageSources, unread );
+			unread.forEach( ( request, index ) => { imageHashes[ imageRequests.indexOf( request ) ] = reread[ index ]!; } );
+		}
 		const fragments = clickUnresolved ? unresolvedFragments( decisions.hashTargets ) : [];
 		const clicked = fragments.length ? await page.evaluate( followFragments, { fragments, maxClicks: MAX_FRAGMENT_CLICKS } ) : [];
 		const measured = completeMeasurement( decisions, { sources: imageRequests.map( request => request.src ), hashes: imageHashes }, clicked, await page.evaluate( collectDocumentFacts ) );
@@ -500,6 +516,7 @@ export async function observePage(
 			viewport,
 			title: measured.title,
 			textChars: measured.textChars,
+			drawnTextChars: decisions.drawnTextChars,
 			widestImage: measured.widestImage,
 			layoutWidestImage: decisions.layoutWidestImage,
 			images: observedImages( measured.images ),
@@ -925,6 +942,7 @@ export async function checkFidelity( options: FidelityCheckOptions ): Promise< F
 					...observation,
 					title: 'x',
 					textChars: 0,
+					drawnTextChars: 0,
 					widestImage: null,
 					layoutWidestImage: null,
 					images: [],
@@ -1253,6 +1271,8 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					}
 					const liberated = await measure( candidate );
 					if ( ambiguousRenderedImages( imageGeometry( source, liberated ).images, imageGeometry( liberated, source ).images ).length ) throw new Error( 'Repeated image correspondence ambiguous: structural role/state does not uniquely identify occurrences' );
+					const unreadImages = missingOnlyUnread( source, liberated );
+					if ( unreadImages ) throw new Error( `Images unmeasured: ${ unreadImages } image file(s) could not be read in time, so the images without a match cannot be called missing` );
 					// The reference rests a slider that plays by itself on its first slide.
 					await alignSourceMotion( page, undefined );
 					const evidenceDir = join( directory, 'compare', stage, evidenceSlug( route ), ...( profile ? [ evidenceSlug( profile ) ] : [] ), String( viewport ), state );

@@ -203,7 +203,8 @@ it( 'records a video the page plays by itself as evidence, never as autoplay', a
 		{ id: 'finished', attributes: 'muted', script: 'video.play();', evidence: { muted: true, loop: false } },
 		// These keep their current markup: nothing played, or `autoplay` already says so.
 		{ id: 'waiting', attributes: 'muted loop', script: '', evidence: undefined },
-		{ id: 'stopped', attributes: 'muted loop', script: 'video.play().then( () => video.pause() );', evidence: undefined },
+		// Paused before its first frame it would never have played, which a busy machine can do.
+		{ id: 'stopped', attributes: 'muted loop', script: 'video.ontimeupdate = () => video.played.length && video.pause(); video.play();', evidence: undefined },
 		{ id: 'blocked', attributes: '', script: 'video.play().catch( () => {} );', evidence: undefined },
 		{ id: 'broken', attributes: 'muted', src: '/missing.webm', script: 'video.play().catch( () => {} );', evidence: undefined },
 		{ id: 'authored', attributes: 'muted loop autoplay', script: '', evidence: undefined },

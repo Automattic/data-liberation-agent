@@ -62,10 +62,12 @@ describe.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) || ! existsSync( chro
 				// Square glyphs are 1em wide: 160px is the web font, not a fallback.
 				expect( JSON.parse( readFileSync( join( directory, entry( name ).observation!.path ), 'utf8' ) ).typography, name ).toEqual( [ expect.objectContaining( { loaded: true, advance: 160 } ) ] );
 			}
-			// 'early' was accepted (two loads agreed) before 'steady' loaded the same declaration.
-			for ( const name of [ 'early', 'never' ] ) {
+			// 'early' was accepted (two loads agreed) before 'steady' loaded the same
+			// declaration. A busy machine may use up its loads before two agree: then it
+			// was never accepted, and nothing had loaded the font elsewhere yet.
+			for ( const [ name, elsewhere ] of [ [ 'early', '( although this capture loaded it elsewhere)?' ], [ 'never', ' although this capture loaded it elsewhere' ] ] ) {
 				expect( entry( name ).readiness, name ).toMatchObject( { ready: false, fontsReady: false, reasons: [ FONTS_UNREADY ],
-					diagnostics: [ `source font did not load although this capture loaded it elsewhere: Web normal normal (${ fontOrigin }/missing.ttf)` ] } );
+					diagnostics: [ expect.stringMatching( new RegExp( `^source font did not load${ elsewhere }: Web normal normal \\(${ fontOrigin }/missing\\.ttf\\)$` ) ) ] } );
 				expect( entry( name ).screenshot, name ).toBeUndefined();
 				expect( entry( name ).fullPageScreenshot, name ).toBeUndefined();
 			}

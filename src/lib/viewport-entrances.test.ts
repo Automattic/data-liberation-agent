@@ -9,6 +9,7 @@ import { stampNodeIds } from './screenshot/box-tree.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { triggerLazyLoad } from './screenshot/page-helpers.js';
 import { capturePageHtml } from './screenshot/page-serialization.js';
+import { type ProfileDiagnostic } from './screenshot/manifest-queue.js';
 import { markInitialDocument } from './screenshot/initial-document.js';
 import * as cheerio from 'cheerio';
 import { startStaticServer } from './static-server.js';
@@ -468,5 +469,50 @@ addEventListener( 'scroll', () => {
 		}
 		expect( headers[ 1 ] ).not.toContain( 'data-blocks-engine-capture-viewport-entrance' );
 		expect( headers[ 1 ] ).toBe( headers[ 0 ] );
+	} );
+	// The bar goes home on `transitionend`. A jump to the top that beats its reveal
+	// leaves nothing to transition, so it stays hidden in <body> until the next scroll.
+	it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'returns a header its script left hidden in body to where it rests', { timeout: 20_000 }, async ( { newPage } ) => {
+		const page = await newPage( { viewport: { width: 390, height: 700 } } );
+		await page.addInitScript( observeViewportEntrances );
+		const body = `<!doctype html><html><head><style>
+body{margin:0} header{height:80px} .page{height:4000px}
+body.compact > header{position:fixed;inset:0 0 auto;transition:opacity .2s}
+</style></head><body><div id="home"><header><a href="/">Garden notes</a></header></div><main class="page">Content</main><script>
+const bar = document.querySelector( 'header' );
+let last = 0, up = false;
+bar.addEventListener( 'transitionend', () => {
+	if ( up ) return;
+	document.getElementById( 'home' ).append( bar );
+	document.body.classList.remove( 'compact' );
+	bar.removeAttribute( 'style' );
+} );
+addEventListener( 'scroll', () => {
+	const rising = scrollY > 80 && scrollY < last;
+	last = scrollY;
+	if ( rising && ! up ) {
+		up = true;
+		document.body.classList.add( 'compact' );
+		bar.style.opacity = '0';
+		setTimeout( () => { if ( up ) bar.style.opacity = '1'; }, 0 );
+		document.body.append( bar );
+	} else if ( ! rising ) {
+		up = false;
+		if ( bar.parentNode === document.body ) bar.style.opacity = '0';
+	}
+} );
+</script></body></html>`;
+		await page.route( 'https://chrome.test/**', route => route.fulfill( { contentType: 'text/html', body } ) );
+		await page.goto( 'https://chrome.test/' );
+		await page.evaluate( () => {
+			for ( const top of [ 2000, 1500, 0 ] ) { scrollTo( 0, top ); dispatchEvent( new Event( 'scroll' ) ); }
+		} );
+		expect( await page.locator( 'body.compact > header' ).count() ).toBe( 1 );
+		const diagnostics: ProfileDiagnostic[] = [];
+		const $ = cheerio.load( await capturePageHtml( page, diagnostics, body ) );
+		expect( $( '#home > header' ).text() ).toBe( 'Garden notes' );
+		expect( $( 'body' ).hasClass( 'compact' ) ).toBe( false );
+		expect( diagnostics.filter( entry => entry.code === 'runtime_hidden_overlay_omitted' ) ).toEqual( [] );
+		expect( await page.evaluate( () => scrollY ) ).toBe( 0 );
 	} );
 } );

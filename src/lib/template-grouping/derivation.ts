@@ -655,21 +655,21 @@ export async function deriveTemplateClusterMembers( input: {
 					// The derived document keeps the source's `<base href>`; its slot
 					// media resolves against that base, as the browser's baseURI does.
 					const dependencyBase = authoredBaseUrl( derivation.html, url );
-					await store.captureDomDependencies( derivation.html, dependencyBase, { deferMedia } );
+					await store.captureDomDependencies( derivation.html, dependencyBase, { deferMedia, references: derivation.references } );
 					const memberPath = `${ DERIVED_DOCUMENT_DIRECTORY }${ slugify( url ) }.html`;
 					const memberFile = resolve( input.outputDir, memberPath );
 					mkdirSync( dirname( memberFile ), { recursive: true } );
 					writeFileSync( memberFile, derivation.html );
 					let memberMobilePath: string | undefined;
 					if ( mobileDerivation?.ok ) {
-						await store.captureDomDependencies( mobileDerivation.html, dependencyBase, { deferMedia } );
+						await store.captureDomDependencies( mobileDerivation.html, dependencyBase, { deferMedia, references: mobileDerivation.references } );
 						memberMobilePath = `${ DERIVED_DOCUMENT_DIRECTORY }${ slugify( url ) }.mobile.html`;
 						writeFileSync( resolve( input.outputDir, memberMobilePath ), mobileDerivation.html );
 					}
 					const widthProfiles: NonNullable< import('../screenshot/manifest-queue.js').ManifestEntry[ 'profiles' ] > = {};
 					for ( const { key, profile, derivation: widthDerivation } of widthDerivations ) {
 						if ( ! widthDerivation.ok ) continue;
-						await store.captureDomDependencies( widthDerivation.html, dependencyBase, { deferMedia } );
+						await store.captureDomDependencies( widthDerivation.html, dependencyBase, { deferMedia, references: widthDerivation.references } );
 						const widthPath = `${ DERIVED_DOCUMENT_DIRECTORY }${ slugify( url ) }.${ key }.html`;
 						writeFileSync( resolve( input.outputDir, widthPath ), widthDerivation.html );
 						widthProfiles[ key ] = { ...profile, html: widthPath };

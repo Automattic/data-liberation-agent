@@ -7,6 +7,7 @@
 // Visible text reconciles innerText with painted control labels, inserts missing
 // input labels as separate text runs, and ignores zero-width format characters.
 //
+import type { AnimationFact } from '../viewport-entrances.js';
 import { srcsetReferences } from '../srcset.js';
 import { materializableInlineImage } from '../portable-assets.js';
 import { normalizeImageKey, type HashTarget, type RenderedImage, type RenderedTextStyle, type SocialIcon } from './score.js';
@@ -80,9 +81,6 @@ export interface TextNodeFact {
 	caseless?: boolean;
 }
 
-/** One named finite animation at one moment. */
-export interface AnimationFact { key: number; name: string; time: string; state: string; clock: boolean }
-
 /** One painted control, in document coordinates. `navigates` is a link to another place. */
 export interface MenuButtonFact extends ImageBox { name: string; navigates: boolean }
 
@@ -99,8 +97,12 @@ export interface PageFacts {
 	fontFaceRules: FontFaceRuleFact[];
 	fontFaces: FontFaceFact[];
 	textNodes: TextNodeFact[];
+	/** Text drawn with CSS `content`, which innerText leaves out. */
+	drawnText: string;
 	bodyText: string;
 	title: string;
+	/** Finite CSS animation names played or still present at measurement. */
+	animations: string[];
 	animationsBefore: AnimationFact[];
 	/** Null when the scroll probe was skipped. */
 	animationsAfter: AnimationFact[] | null;
@@ -114,8 +116,8 @@ export interface PageFacts {
 /** One file to fetch and digest, with the regions of it that images paint, as fractions of its size. */
 export interface ImageHashRequest { src: string; regions: Box[] }
 
-/** Fetched bytes of one image: their digest, an 8x8 grayscale downscale, and one of each requested region. */
-export type ImageHashFact = { assetHash: string | null; grays: number[] | null; regionGrays?: number[][] } | null;
+/** Fetched bytes of one image: their digest, an 8x8 grayscale downscale, and one of each requested region. `unread` when time ran out. */
+export type ImageHashFact = { assetHash: string | null; grays: number[] | null; regionGrays?: number[][]; unread?: true } | null;
 
 export interface EntranceAnimationFact { css: boolean; documentTimeline: boolean; state: string; currentTime: number | null; infinite: boolean }
 export interface EntranceTargetFact { id: string; loss: string; animations: EntranceAnimationFact[] }
@@ -144,6 +146,8 @@ export interface MeasuredImage extends ImageBox {
 	assetHash: string | null;
 	/** Perceptual hash of `region`. */
 	paintedHash?: string;
+	/** Reading the file timed out. */
+	unread?: true;
 }
 
 export interface PageDecisions {
@@ -320,7 +324,7 @@ export function identifiedImages( images: PageDecisions[ 'images' ], sources: st
 		const region = JSON.stringify( image.region );
 		const grays = image.region && fact?.regionGrays?.[ paintedRegions( images, image.key ).findIndex( other => JSON.stringify( other ) === region ) ];
 		const paintedHash = grays && Math.max( ...grays ) - Math.min( ...grays ) >= MIN_PAINTED_CONTRAST ? perceptualHash( grays ) : null;
-		return { ...image, ...imageIdentity( fact ), ...( paintedHash && { paintedHash } ) };
+		return { ...image, ...imageIdentity( fact ), ...( paintedHash && { paintedHash } ), ...( fact?.unread && { unread: true as const } ) };
 	} );
 }
 
@@ -537,7 +541,7 @@ export function menuButtons( controls: MenuButtonFact[] ): ImageBox[] {
 		.map( ( { x, y, width, height } ) => ( { x: Math.round( x ), y: Math.round( y ), width: Math.round( width ), height: Math.round( height ) } ) );
 }
 
-export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWidestImage: number | null; socialIcons: SocialIcon[]; menuButtons: ImageBox[] } {
+export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWidestImage: number | null; socialIcons: SocialIcon[]; menuButtons: ImageBox[]; drawnTextChars: number } {
 	const images = measuredImages( facts.images, facts.innerHeight, facts.location );
 	const backgrounds = paintedBackgrounds( facts.backgrounds );
 	const vectors = paintedVectors( facts.vectors );
@@ -545,6 +549,7 @@ export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWid
 	return {
 		title: facts.title,
 		textChars: visibleTextChars( facts.bodyText, facts.textNodes ),
+		drawnTextChars: visibleTextChars( facts.drawnText, [] ),
 		widestImage: widestImage( images.filter( painted ), backgrounds.filter( painted ), vectors.filter( painted ) ),
 		layoutWidestImage: widestImage( images, backgrounds, vectors ),
 		socialIcons: socialIcons( facts.vectors, facts.location ),
@@ -552,7 +557,7 @@ export function decidePageFacts( facts: PageFacts ): PageDecisions & { layoutWid
 		images,
 		backgrounds,
 		typography: typographyStyles( facts.typography, facts.fontFaceRules, facts.fontFaces ),
-		animations: facts.animationsBefore.map( animation => animation.name ).sort(),
+		animations: [ ...facts.animations ].sort(),
 		responsiveAnimations: responsiveAnimations( facts.animationsBefore, facts.animationsAfter ),
 		...linkTargets( facts.location, facts.links, facts.anchors ),
 		tabPanels: facts.tabPanels,

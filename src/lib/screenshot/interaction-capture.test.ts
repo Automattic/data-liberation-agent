@@ -2,7 +2,8 @@ import { existsSync } from 'node:fs';
 import { chromium as playwrightChromium } from 'playwright';
 import { describe, expect } from 'vitest';
 import { it } from '../../../test/browser.js';
-import { captureRouteNavigation, captureTriggeredDialogs } from './interaction-capture.js';
+import { useShippedSettleWindows } from '../../../test/settle-windows.js';
+import { captureRouteNavigation, captureTriggeredDialogs, type CapturedDialogInteraction } from './interaction-capture.js';
 import { runSteps } from './capture-steps.js';
 import { createPhaseBudget } from './phase-budget.js';
 import { createPostBaselineState, postBaselineSteps, retainPartialPostBaseline } from './post-baseline-steps.js';
@@ -290,6 +291,53 @@ it.skipIf( skipBrowserTests )( 'probes router-driven nav anchors that name no ot
 	] );
 	expect( page.url() ).toBe( `${ origin }/` );
 	expect( await page.evaluate( () => ( window as typeof window & { prepared?: boolean } ).prepared ) ).toBe( true );
+}, 30_000 );
+
+it.skipIf( skipBrowserTests )( 'finds every route of a menu whose router changes the URL late, and reports controls it could not probe', async ({ newPage }) => {
+	useShippedSettleWindows();
+	const origin = 'https://late-router.test';
+	const page = await newPage();
+	await page.route( `${ origin }/**`, route => route.fulfill( { contentType: 'text/html', body: '' } ) );
+	const probe = async ( push: string ) => {
+		await page.goto( `${ origin }/` );
+		// The router renders its menu again on every navigation.
+		await page.setContent( `<nav></nav><script>
+			const render = () => { document.querySelector('nav').innerHTML = ['About', 'Work', 'Contact'].map(name => '<button>' + name + '</button>').join(''); };
+			document.querySelector('nav').onclick = e => { const path = '/' + e.target.textContent.toLowerCase(); setTimeout(() => { ${ push }; render(); }, 900); };
+			addEventListener('popstate', () => setTimeout(render, 300)); render();</script>` );
+		const incomplete: string[] = [];
+		const routes = await captureRouteNavigation( page, `${ origin }/`, { onIncomplete: diagnostic => incomplete.push( `${ diagnostic.code }: ${ diagnostic.reason }` ) } );
+		return { routes: routes.map( route => [ route.label, new URL( route.url ).pathname ] ), incomplete };
+	};
+	expect( await probe( `history.pushState({}, '', path)` ) ).toEqual( { routes: [ [ 'About', '/about' ], [ 'Work', '/work' ], [ 'Contact', '/contact' ] ], incomplete: [] } );
+	expect( page.url() ).toBe( `${ origin }/` );
+	// This router refuses to go back, so the probe has to stop.
+	expect( await probe( `history.pushState({}, '', path); history.back = () => {}` ) ).toEqual( { routes: [ [ 'About', '/about' ] ],
+		incomplete: [ 'route_probe_incomplete: 2 of 3 navigation controls were not probed for routes: the page did not return to its source URL (Work, Contact)' ] } );
+}, 30_000 );
+
+it.skipIf( skipBrowserTests )( 'credits a URL change that lands while the next control is awaited, and caps the late waits of dead controls', async ({ newPage }) => {
+	const origin = 'https://closing-menu.test';
+	const page = await newPage();
+	await page.route( `${ origin }/**`, route => route.fulfill( { contentType: 'text/html', body: '' } ) );
+	await page.goto( `${ origin }/` );
+	// The menu is gone from the click until the late navigation renders it again.
+	await page.setContent( `<nav></nav><script>
+		const nav = document.querySelector('nav');
+		const render = () => { nav.innerHTML = ['About', 'Work', 'A', 'B', 'C', 'D'].map(name => '<button>' + name + '</button>').join(''); };
+		nav.onclick = e => { const name = e.target.textContent; if (name.length === 1) return; nav.innerHTML = '';
+			setTimeout(() => { history.pushState({}, '', '/' + name.toLowerCase()); render(); }, 1000); };
+		render();</script>` );
+	const waits: number[] = [];
+	const waitForFunction = page.waitForFunction.bind( page ) as ( ...args: unknown[] ) => Promise< unknown >;
+	Object.assign( page, { waitForFunction: ( ...args: unknown[] ) => {
+		waits.push( ( args[ 2 ] as { timeout: number } ).timeout );
+		return waitForFunction( ...args );
+	} } );
+	const routes = await captureRouteNavigation( page, `${ origin }/` );
+	expect( routes.map( route => [ route.label, new URL( route.url ).pathname ] ) ).toEqual( [ [ 'About', '/about' ], [ 'Work', '/work' ] ] );
+	expect( waits.filter( timeout => timeout === 500 ) ).toHaveLength( 6 );
+	expect( waits.filter( timeout => timeout < 500 ).length ).toBeLessThan( 6 );
 }, 30_000 );
 
 describe( 'captureTriggeredDialogs', () => {
@@ -1660,6 +1708,31 @@ it.skipIf( skipBrowserTests )( 'opens the share menu of every card in a listing'
 	}
 }, 60_000 );
 
+// Blog themes print one share menu above and below a post, both with the same ids.
+it.skipIf( skipBrowserTests )( 'opens each of two menus whose buttons and panels repeat their ids', async ({ newPage }) => {
+
+	const page = await newPage( { viewport: { width: 390, height: 800 } } );
+	try {
+		await page.setContent( `<!doctype html><style>ul{display:none}ul.open{display:block}</style><main></main><script>
+			for (const place of ['top', 'bottom']) {
+				const share = document.createElement('div');
+				share.innerHTML = '<button id="share-7" aria-haspopup="true" aria-expanded="false" aria-controls="menu-7">Share</button><ul id="menu-7" role="menu"><li><a href="/' + place + '">Copy link</a></li></ul>';
+				const button = share.querySelector('button'), menu = share.querySelector('ul');
+				const toggle = open => { button.setAttribute('aria-expanded', open); menu.classList.toggle('open', open); if (open) document.body.append(menu); };
+				button.addEventListener('click', () => toggle(button.getAttribute('aria-expanded') !== 'true'));
+				addEventListener('keydown', event => { if (event.key === 'Escape') toggle(false); });
+				document.querySelector('main').append(share);
+			}</script>` );
+		const { states } = await captureTriggeredDialogs( page, 'https://example.test/' );
+		expect( states.map( state => [ state.status, state.trigger.selector, state.dialog?.html.match( /href="([^"]+)/ )?.[ 1 ] ] ) ).toEqual( [
+			[ 'captured', 'body > main > div:nth-of-type(1) > button', '/top' ],
+			[ 'captured', 'body > main > div:nth-of-type(2) > button', '/bottom' ],
+		] );
+	} finally {
+		await page.close();
+	}
+}, 60_000 );
+
 it.skipIf( skipBrowserTests )( 'reports a load-more listing as unsupported without observing replay evidence for it', async ({ newPage }) => {
 
 	const page = await newPage( { viewport: { width: 1440, height: 900 } } );
@@ -1789,6 +1862,19 @@ it.skipIf( skipBrowserTests )( 'records form dropdowns before other popups and n
 	expect( popupTriggers.map( trigger => trigger.id ) ).toEqual( [ 'size', 'colour', 'offer' ] );
 }, 30_000 );
 
+it.skipIf( skipBrowserTests )( 'records every dropdown of a long form', async ( { newPage } ) => {
+	const page = await newPage( { viewport: { width: 1280, height: 1200 } } );
+	const ids = Array.from( { length: 10 }, ( _, index ) => `field-${ index }` );
+	await page.setContent( `<main><form>${ ids.map( id => `<button type="button" id="${ id }" role="combobox" style="display:block">Choose</button>` ).join( '' ) }</form></main>
+		<script>const close=()=>document.querySelector('[data-open]')?.remove();
+		document.querySelectorAll('button').forEach(button=>button.onclick=()=>{close();document.body.insertAdjacentHTML('beforeend','<div data-open role="listbox"><div role="option">'+button.id+'</div></div>')});
+		document.onkeydown=event=>{if(event.key==='Escape')close()};</script>` );
+	const popupTriggers: CapturedDialogInteraction[ 'trigger' ][] = [];
+	const { states } = await captureTriggeredDialogs( page, 'https://example.com/', { popupTriggers } );
+	expect( states.map( state => [ state.trigger.id, state.status ] ) ).toEqual( ids.map( id => [ id, 'captured' ] ) );
+	expect( popupTriggers.map( trigger => trigger.id ) ).toEqual( ids );
+}, 60_000 );
+
 // One popup, four openers. The first loses the click that loads its handler, the
 // second's fields arrive after the panel's first paint, the third's never do,
 // and the fourth declares the popup but is bound to nothing.
@@ -1827,7 +1913,7 @@ it.skipIf( skipBrowserTests )( 'records a popup whose handler or form arrives la
 	await hurried.goto( origin );
 	await hurried.evaluate( () => document.querySelectorAll( 'button' ).forEach( button => { button.dataset.popupid = button.id; } ) );
 	const entry: { blockLosses?: Array< { reason: string } > } = {};
-	const context = { page: hurried, url: origin, viewport: { id: 'desktop', width: 1280, height: 800 }, entry, componentBaseline: {}, state: createPostBaselineState(), promote: () => {} } as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ];
+	const context = { page: hurried, url: origin, viewport: { id: 'desktop', width: 1280, height: 800 }, entry, componentBaseline: {}, scriptedLinkSignatures: [], state: createPostBaselineState(), promote: () => {} } as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ];
 	const budget = createPhaseBudget( hurried, 16_000, () => {} );
 	await runSteps( postBaselineSteps.filter( step => step.id === 'dialogs' && step.guard ), context, { budget, rendererCrashed: () => false } );
 	expect( budget.expired() ).toBe( true );
@@ -1845,6 +1931,41 @@ it.skipIf( skipBrowserTests )( 'records a popup whose handler or form arrives la
 	] );
 }, 60_000 );
 
+// A listing repeats one share menu per entry, and the probe budget can end before each is pressed.
+it.skipIf( skipBrowserTests )( 'opens the menus a hurried probe never pressed as an observed copy opened, and names the others', async ( { newPage } ) => {
+	const page = await newPage( { viewport: { width: 1200, height: 800 } } );
+	const card = ( id: string, items = '', button = 'Share' ) => `<article><button id="b-${ id }" aria-haspopup="true" aria-expanded="false" aria-controls="m-${ id }">${ button }</button>
+		<ul id="m-${ id }" class="menu" role="menu" aria-hidden="true"><li><a href="/post-${ id }">Copy link</a></li>${ items }</ul></article>`;
+	await page.setContent( `<!doctype html><style>article{position:relative}.menu{display:none;position:absolute}.menu.open{display:block}</style><main>
+		${ card( 'one' ) }${ card( 'two' ) }${ card( 'three' ) }${ card( 'longer', '<li><a href="/print">Print</a></li>' ) }${ card( 'other', '', 'Rate' ) }</main><script>
+		const toggle = ( button, open ) => { const menu = document.getElementById( button.getAttribute( 'aria-controls' ) ); button.setAttribute( 'aria-expanded', open ); menu.setAttribute( 'aria-hidden', ! open ); menu.classList.toggle( 'open', open ); };
+		const buttons = [ ...document.querySelectorAll( 'button' ) ];
+		for ( const button of buttons ) button.onclick = () => toggle( button, button.getAttribute( 'aria-expanded' ) !== 'true' );
+		onkeydown = event => { if ( event.key === 'Escape' ) for ( const button of buttons ) toggle( button, false ); };</script>` );
+	const state = createPostBaselineState();
+	const { states } = await captureTriggeredDialogs( page, 'https://example.com/', { popupTriggers: state.popupTriggers } );
+	expect( states.map( item => item.status ) ).toEqual( Array( 5 ).fill( 'captured' ) );
+	const unreached = ( observed: CapturedDialogInteraction[] ) => {
+		const partial = { ...state, dialogStates: structuredClone( observed ) };
+		postBaselineSteps.find( step => step.id === 'dialogs' && step.guard )!.partial!( { url: 'https://example.com/', viewport: { width: 1200, height: 800 }, state: partial } as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ] );
+		return partial.dialogStates.slice( observed.length );
+	};
+	const rest = unreached( states.slice( 0, 1 ) );
+	expect( rest.map( item => [ item.trigger.id, item.status ] ) ).toEqual( [ [ 'b-two', 'captured' ], [ 'b-three', 'captured' ], [ 'b-longer', 'click-failed' ], [ 'b-other', 'click-failed' ] ] );
+	// What is filled in is what pressing it records.
+	for ( const index of [ 0, 1 ] ) {
+		const { dialog } = rest[ index ]!, pressed = states[ index + 1 ]!.dialog!;
+		expect( dialog ).toMatchObject( { selector: pressed.selector, id: pressed.id, html: pressed.html, htmlBytes: pressed.htmlBytes, presentation: pressed.presentation, ancestorState: pressed.ancestorState } );
+	}
+	expect( JSON.stringify( state.popupTriggers ) ).toContain( 'closedMenu' );
+	expect( JSON.stringify( rest ) ).not.toContain( 'closedMenu' );
+	// A press that rewrites the menu, or that recorded no menu, is evidence for no other.
+	const [ first ] = states;
+	const rewritten = { ...first!, dialog: { ...first!.dialog!, html: first!.dialog!.html.replace( 'Copy link', 'Copied' ) } };
+	const enclosing = { ...first!, dialog: { ...first!.dialog!, ancestorState: { ...first!.dialog!.ancestorState!, ancestors: [ { selector: 'main', tag: 'main', depth: 2, closed: { class: null }, opened: { class: 'dimmed' } } ] } } };
+	for ( const observed of [ rewritten, enclosing, { ...first!, status: 'no-dialog' as const, dialog: undefined } ] ) expect( unreached( [ observed ] ).map( item => item.status ) ).toEqual( Array( 4 ).fill( 'click-failed' ) );
+}, 60_000 );
+
 // Five popups that each take seconds to load outlast one phase's usual tenth of the route deadline.
 it.skipIf( skipBrowserTests )( 'gives a page of slow popups the rest of the probe window', async ( { newPage, serve } ) => {
 	const { origin } = await serve( ( request, response ) => {
@@ -1858,7 +1979,7 @@ it.skipIf( skipBrowserTests )( 'gives a page of slow popups the rest of the prob
 	} );
 	const page = await newPage( { viewport: { width: 1280, height: 800 } } );
 	await page.goto( origin );
-	const context = { page, url: origin, viewport: { id: 'desktop', width: 1280, height: 800 }, entry: {}, componentBaseline: {}, state: createPostBaselineState(), promote: () => {} } as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ];
+	const context = { page, url: origin, viewport: { id: 'desktop', width: 1280, height: 800 }, entry: {}, componentBaseline: {}, scriptedLinkSignatures: [], state: createPostBaselineState(), promote: () => {} } as unknown as Parameters< typeof retainPartialPostBaseline >[ 0 ];
 	const budget = createPhaseBudget( page, 120_000, () => {} );
 	await runSteps( postBaselineSteps.filter( step => step.id === 'dialogs' && step.guard ), context, { budget, rendererCrashed: () => false } );
 	expect( budget.expired() ).toBe( false );

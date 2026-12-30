@@ -40,8 +40,8 @@ const MIN_FREEZE_BYTES = 2048;
 
 /** Strip source code with the shared sanitizer, then reconstruct the fixed native
  *  control interpreter from inert facts. Preserve CSS and text-node boundaries. */
-export function sanitizeFrozenHtml(html: string): string {
-  if (!html.includes('data-blocks-engine-capture-visual-iframe-src')) {
+export function sanitizeFrozenHtml(html: string, isAuthoredFrame?: (src: string) => boolean): string {
+  if ((!isAuthoredFrame || !/<iframe\b/i.test(html)) && !html.includes('data-blocks-engine-capture-visual-iframe-src')) {
     return wireNativeControlState(sanitizeSourceHtml(html, { preserveEmptyComments: true }));
   }
   // Mobile carries use the strict skill-facing sanitizer, which drops every
@@ -57,6 +57,15 @@ export function sanitizeFrozenHtml(html: string): string {
   };
   $('iframe').each((_,element) => {
     const frame = $(element);
+    const authored = frame.attr('src');
+    if (authored && frame.attr('srcdoc') === undefined && isAuthoredFrame?.(authored)) {
+      for (const name of Object.keys(element.attribs)) if (/^on/i.test(name)) frame.removeAttr(name);
+      frame.empty();
+      const placeholder = `<template id="${randomUUID()}"></template>`;
+      frames.set(placeholder,$.html(frame));
+      frame.replaceWith(placeholder);
+      return;
+    }
     const src = frame.attr(evidence.src) ?? '';
     const width = frame.attr(evidence.width) ?? '';
     const height = frame.attr(evidence.height) ?? '';

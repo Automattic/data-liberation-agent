@@ -35,6 +35,7 @@ Emitters spell the full names, because many of them sit inside runtime script an
 |---|---|
 | Dialogs | attributes `menu-item` (the item ID and the menu panel IDs that can open its dialog), `dialog-trigger`, `dialog-panel`, `dialog-close`, `dialog-panel-state`, `dialog-ancestor-state`, `dialog-trigger-state`, `dialog-trigger-label` (JSON `{closed, opened}`: the trigger's own text at rest and while its panel is open, when they differ), `dialog-anchor` (JSON `{x, y}`: offset in CSS pixels of a dropdown's top-left corner from its trigger's, when source script placed it there), `dialog-ancestor-unverified`, `dialog-css`, `existing-panel`, `observed-placement`, `resting-panel`; classes `dialog`, `dropdown`, `initial-dialog`; ids `dialog-<n>` |
 | Disclosures | `disclosure`, `disclosure-base` (attribute and cascade layer), `disclosure-label`, `disclosure-runtime`, `shared-panel-runtime`, `disclosure-open-<svg attribute>`, `disclosure-closed-<svg attribute>`, `local-disclosure`, `local-disclosure-runtime`, `exclusive-disclosures`, `hydrated-disclosure`, `inert-control`; class `disclosure`; ids `disclosure-panel-<n>` |
+| Scripted button actions | `action` on a `<button>`: `copy-page-address` copies the visitor's current page address at press time; `print` prints the current page; `play-media` plays the `<video>` or `<audio>` whose `media-key` matches the button's `action-media`. An optional `media-cover` with the same key marks the captured cover to hide. Other observed non-empty clipboard text uses the unprefixed `data-clipboard-text` attribute. Capture records standalone actions, not presses that also navigate, open a window, submit a form or open a dialog. |
 | File choosers | `upload` names the file input by id on a trigger observed opening its native chooser. It supplies evidence only, with no standalone replay. |
 | Listbox, choice groups | `listbox-trigger`, `listbox-panel`, `listbox-runtime`, `choice-group`, `choice-index`, `choice-runtime`, `choice-scroller` (on the scroll container a choice group moves: that group's key; the group's runtime config lists, in `scrollChildren`, the zero-based element child each choice scrolls it to), `choice-effect` (on an element outside a choice group that the choices hide, show or relabel: JSON `{group, hidden?, text?}`, where `group` is that group's key and `hidden[i]` / `text[i]` is the element's `hidden` attribute / text after choice `i`; evidence only, with no standalone replay) |
 | Documents | attributes `document-scope`, `device-document`, `device-style`, `device-body`, `device-selection`, `device-visibility`, `document-unavailable`, `selected-document`, `source-media`; classes `desktop-document`, `mobile-document`, `middle-document` (a source's middle width-range layout, between the phone and desktop documents; see `docs/document-selection.md`), `<profile>-document`, `desktop-only`, `mobile-only`, `content-frame-<node id>` (style scope of an inlined adapter-declared content frame), `frame-html`, `frame-body` (that frame's surrogate `<html>`/`<body>` wrappers); id suffixes `--data-blocks-engine-capture-mobile`, `--data-blocks-engine-capture-middle` |
@@ -42,7 +43,7 @@ Emitters spell the full names, because many of them sit inside runtime script an
 | Collections | `collection`, `collection-item`, `collection-members`, `collection-category`, `collection-category-control`, `collection-index`, `collection-mode`, `collection-field`, `collection-empty`, `collection-status`, `collection-runtime`, `collection-visibility`, `status-template`, `status-hide-zero`; tokens `no-match`, `no-match-7f39b2`, `no-match-2c81e4`, `finite-probe`, `finite-probe-7f39b2`, `finite-follow-up` |
 | Galleries, slideshows | `gallery`, `gallery-direction`, `gallery-index`, `gallery-initial`, `gallery-sequence`, `gallery-slot`, `gallery-stage`, `gallery-source`, `gallery-frame`, `gallery-image`, `gallery-full-image`, `gallery-text`, `gallery-display`, `gallery-close`, `gallery-capture-width`, `gallery-runtime`, `gallery-visibility`, `carousel-views` (on a slide track, widest first: `{width, framesPerView, start}` at rest from `width` px up, plus `states` when slide classes differ between the widths: the names in effect at that width, which move with the window; a class in effect at some widths only is a `width-class-<hash>-<class>` alias on its slide), `captured-slide`, `captured-slideshow`, `captured-slide-count`, `expected-slide-count`, `capture-error`, `video-frame`, `squarespace-video`, `wix-video`; classes `slideshow` (also the keyframes name), `slideshow-track`, `wix-video-player`, `wix-video-overlay`; ids `gallery-<n>`, `slideshow-css`, `wix-captured-slideshow-css`, `wix-video-css` |
 | Presentation, motion | `glyph-color` ([glyph-color.md](glyph-color.md)), `glyph-probe`, `glyph-probe-style`, `native-control-state`, `native-control-runtime`, `native-effects`, `native-node`, `native-profile`, `native-losses`, `native-runtime-loss`, `native-view-timeline-runtime`, `runtime-emoji` (the adapter's `runtimeEmoji.declaration` on `<html>` — `wordpress` from the default adapter's WordPress-origin hooks — when the page exposes that emoji runtime or its emoji images were restored to text; retained if any assembled device document carries it), `self-playing`, `viewport-entrance`, `viewport-entrances`, `viewport-entrance-loss`, `source-canvas`; classes `replica`, `content-desktop`, `content-mobile`, `content-mobile-inner`, `page-<slug>` |
-| Platform evidence | `access-gate`, `member-login` (attribute; class `member-login-<provider>`), `source-evidence`, `reclaimed-space`, `cleanup-hidden`, `constructed-stylesheet`, `ported-embed`, `unported-embed`, `google-map-marker`, `google-map-embed` (also class), `google-map-rules`, `runtime-owner`, `squarespace-header-style`, `squarespace-crop` (on a banner image: its original size and focal point; empty on its frame), `squarespace-text-size` (on the parent of an image block's script-sized text: the font as a percentage of its width), `check-route-tab`; class `google-map-embed`; id `squarespace-header-visible` |
+| Platform evidence | `access-gate`, `member-login` (attribute; class `member-login-<provider>`), `comment-form`, `source-evidence`, `reclaimed-space`, `cleanup-hidden`, `constructed-stylesheet`, `ported-embed`, `unported-embed`, `google-map-marker`, `google-map-embed` (also class), `google-map-rules`, `runtime-owner`, `squarespace-header-style`, `squarespace-crop` (on a banner image: its original size and focal point; empty on its frame), `squarespace-text-size` (on the parent of an image block's script-sized text: the font as a percentage of its width), `check-route-tab`; class `google-map-embed`; id `squarespace-header-visible` |
 
 Some names never reach `website/`:
 - capture strips `geometry-id`, `glyph-probe`, `glyph-probe-style`, `visual-iframe-*` and `embedded-document` before export;
@@ -65,6 +66,18 @@ They share the namespace anyway, so no capture name falls outside it.
 - `self-playing` on a `<video>` without an `autoplay` attribute records that the page was playing it, or had played it to its end, at the baseline capture, before interaction probes. Its value is JSON `{"muted": boolean, "loop": boolean}`, the live state at that moment. It is evidence, not an instruction to autoplay. A video with an authored `autoplay` does not carry it, and absence does not prove a video never plays by itself.
 - `original-src` on an `<img>` is the absolute or capture-relative URL of the original media behind an adapter-built rendition. It does not replace the rendered `src`.
 - `fallback-src` on an `<img>` is the captured source behind an adapter's replacement `src` that capture still has to acquire. It never reaches the exported site: export keeps `src` when its bytes were verified, restores `fallback-src` otherwise, and drops the attribute either way (`src/lib/fallback-sources.ts`).
+
+## Comment composer
+
+`data-blocks-engine-capture-comment-form="true"` marks the outermost box of a post's top-level comment composer when the source accepts new comments. The marker appears on the resting box in each captured device document and travels with any copy inlined into the assembled page. It does not mark the comments heading, divider, existing comments, or reply controls. Closed comments have no marker. This is evidence for a consumer to put its native comment form in the same position, not wiring for the source editor.
+
+## Scripted links
+
+Capture probes href-less `role="link"` elements for same-origin navigation or a new-window destination. It also tries up to eight distinct plain buttons per captured profile, excluding controls with declared state, form submitters, and controls owned by other probes. Identical button markup is represented by one candidate unless distinct covered players distinguish the buttons; untested copies do not inherit a destination or an inert verdict. The probe intercepts `window.open()` and can read a later assignment to the returned handle's location. It only accepts a single HTTP(S) popup with no observed action on the source page during the bounded observation window.
+
+Export projects proven popup destinations as ordinary `<a href target="_blank" rel="noopener">` links. It preserves the accessible name, children and resting button styles. Unresolved controls retain their original markup. The existing `scripted-link` attribute carries the original tag after lowering (including `button`), and `scripted-link-style` marks the fallback stylesheet. For popup links, consumers only need to preserve native link attributes and the exported styles.
+
+Playback uses the same press, after the baseline lazy-load walk has mounted on-screen players. Buttons overlapping mounted video get priority within the eight slots. Capture requires a `play()` call on one previously paused, non-autoplaying media element; it does not require decoded frames. A rejection observed within the press window, multiple targets, or a competing action leaves the button unmarked. Media loads do not count as competing actions. Capture pauses the probed media at its earlier time and restores a removed or hidden cover. Export joins the button, media, and optional disappeared cover in each pre-press document using the attributes above. The key is unique to the player within a source document and shared by its matching device variants; consumers should act only within the visible variant.
 
 ## Root class width observations
 
@@ -109,7 +122,13 @@ opened nothing has `status: partial` and a `reason`, and `component_partial_coun
 includes it. A disclosure whose declared trigger is not rendered may carry `control`: the
 visible button proven, by operating it, to toggle the panel (`selector` in the captured
 document, the `panel` id, and `depth`/`path` from that panel). Its states and transitions
-then describe that button. A disclosure may instead describe a whole `accordion`, whose
+then describe that button. For a repeated `aria-controls` id, the nearest ancestor
+containing a single matching target establishes the panel; ambiguous peers are not
+interchangeable. A visible, vertically clipped panel is recorded with `clipped: true`
+only when activation expands the same content through a panel class or style change
+and dismissal restores the resting pose. Its `panel` selector identifies the authored
+slot, and observations from different viewport widths are retained separately.
+A disclosure may instead describe a whole `accordion`, whose
 items name no panel and mount it only while open: `selector` is the group, `item-<n>` is
 the panel observed for item `n`, and `accordion` records each item's resting state and
 panel position, and whether opening one was observed to close another (`exclusive`).
@@ -177,12 +196,33 @@ rather than silently leaving a live-looking inert filter.
 
 `tabs`, `component-runtime`, `component-disclosure` and
 `component-disclosure-runtime` and `component-carousel-runtime` are portable replay attributes.
+A named button without a declared disclosure relationship can also produce a `disclosure`
+component. Capture checks a bounded shortlist with non-empty concealed panels in a small
+local container. It records the observed viewport, panel selector, and closed/open markup
+only when two presses reveal and re-conceal the same existing panel. Form-associated
+buttons, link descendants, and controls already owned by another component are excluded.
+`container` lists the classes the press adds to and removes from the panel's parent, when any;
+replay toggles them with the panel.
+Export binds the two states to the panel's existing slot using the same component replay runtime.
+A `component-disclosure` value of `clipped-<n>` marks a control that expands a visible,
+clipped panel in place; several copies of one control can share it. Its panel is the only
+element with the id named by `aria-controls` within their nearest shared ancestor, and
+opening only changes attributes and classes. An importer has to keep the marker,
+`aria-controls`, the panel's `id` and the runtime; the surrounding tree may change. It is
+not a show/hide panel: the closed panel stays partly visible.
 `transform-toggle` marks an element a press turns between two resting transforms,
 showing content that faced away (`backface-visibility: hidden`). Its value is
 `{"poses":[resting, activated]}`. `transform-toggle-trigger` marks the element that is
 pressed: the same one or an ancestor. The relation is proven by pressing twice with a real
 pointer; a card that does not return to its resting pose is reported as `partial` and is not
 marked. `transform-toggle-runtime` marks the script that replays it, by pointer and keyboard.
+`field-reveal-trigger` marks a button whose press opens no panel, but shows and focuses a
+text field already in the page through classes of the elements around both. Each of those
+elements is marked `field-reveal`, with the value `{"add":[tokens],"remove":[tokens]}` the open
+state changes. The field is the first text field of the nearest marked element above the
+button. It is recorded only when the source returned to its resting classes once the field
+lost focus or the page beside it was pressed. Replay closes it when focus or a press goes elsewhere; a second press does not.
+`field-reveal-runtime` marks the script that replays it.
 `component-visibility` marks the stylesheet that keeps `hidden` effective on panels
 controlled by captured tabs, even when author classes set `display`. `initial-node`
 is private correspondence used during geometry projection and removed before export.
@@ -227,6 +267,16 @@ A consumer retires or tolerates a capture helper script only when the sha256 of 
 | Disclosure interpreter (`script[data-blocks-engine-capture-disclosure-runtime]`) | `5dd2db81c39f8f39c3756df8f8588fec6fe84e4a2ea2186fdf81b019f1aa2d6e` | Changed by #1194: replays class-token deltas on the trigger and its descendants. Supersedes the #1097 body (`086fc824…`). Blocks Engine must publish this body before recognizing it. Until then Blocks Engine keeps the captured runtime. |
 | Gallery helper (`script[data-blocks-engine-capture-gallery-runtime]`) | `456af76323601e51d851d3a4d6fe4ff6e3989c9969562f425fd72103c5c57c6b` | This producer's current helper, which includes the src-swap sequence cycle from #711. Blocks Engine's `capture-gallery-runtime.js` (`0a6bf62a…`) is the renamed pre-#711 helper. Before #787, Blocks Engine's digest `1321b380…` was also the pre-#711 body, so the two never matched after #711. To recognize the current helper, Blocks Engine should publish this body and digest. |
 
+## Site-authored iframe documents
+
+An iframe with the empty `data-blocks-engine-capture-embedded-document` attribute
+and `src="/embedded-documents/<sha256>.html"` references an opaque asset under
+`website/embedded-documents/`, named by the SHA-256 of its unchanged served
+bytes. It is not listed as a route. Its sandbox is exactly
+`allow-scripts allow-forms allow-popups allow-downloads` (never `allow-same-origin`).
+If capture cannot copy the document, including when it detects a dependency on a
+relative file, the iframe keeps its source URL and capture records a diagnostic.
+
 ## Migration
 
 This producer previously wrote these names. Consumers read only the new ones. Producer and consumers were released in lockstep (#787 option A), so there is no compatibility path in either direction.
@@ -240,4 +290,8 @@ This producer previously wrote these names. Consumers read only the new ones. Pr
 | schema `data-liberation/<name>/v<n>` | `blocks-engine-capture/<name>/v<n>` |
 | `website/capture-findings.json` (`data-liberation-agent/capture-findings/v1`) | `website/source-findings.json` (`static-site-importer/source-findings/v1`) |
 
-`data-blocks-engine-capture-inert-control="true"` records an activated pointer or declarative-hook control with no document mutation, URL/history, dialog/popup, or component visibility/geometry effect over a 400 ms settle window. It is evidence of static markup, not a replay instruction. Unprobed controls carry no such claim.
+`data-blocks-engine-capture-inert-control="true"` is evidence that the captured control has no observed behavior to replay. The disclosure probe uses it for pointer or declarative-hook controls with no mutation, URL/history, dialog/popup, or component visibility/geometry effect over its 400 ms settle window. The Duda adapter also uses it for links in a single-page pager.
+
+For plain buttons, the scripted-link probe requires two fully observed, effect-free presses on a settled page, each with a 1.2 s observation window. A mutation from an already-running entrance animation elsewhere can invalidate a sample; the probe retries after the page quiets, within the same route budget. Navigation, popups, clipboard or print actions, network requests, dialogs, media, scrolling, focus changes, form or ARIA changes, and click-caused DOM mutations all prevent an inert verdict. Untested, blocked, unsafe, hidden, disabled, or already-wired buttons are not marked by this probe. The marker applies only to the tested button in that captured profile.
+
+Buttons in the shared footer are pressed the same way, once per profile, by the entrypoint's shared-chrome probe, with the page scrolled away from both ends. Each route then marks its own footer button when its markup is identical and occurs once in the document; the route does not press it. A footer button beside form fields, or on an entrypoint too short to scroll, is not tested.
