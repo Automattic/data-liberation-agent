@@ -208,9 +208,12 @@ not carry per-member values. Capture removes them first: Wix empties its Blog
 view/comment counters and omits its source-account like controls. Capture and
 its frozen reference replace those controls with inert layout space;
 `canonicalizeHtml` removes any remaining controls from serialized documents.
-Source counts remain in the receipt, not in the page. Declare only
-runtime-owned regions, never authored content. Undeclared changes, fingerprints
-and real-member verification outside the islands remain strict.
+Source counts remain in the receipt, not in the page. Wix also omits its
+native chat launcher and quick-action rows from capture and the frozen reference.
+These rows leave no spacer, so the remaining actions reflow; links with a real
+`href` to other messaging services stay. Declare only runtime-owned regions,
+never authored content. Undeclared changes, fingerprints and real-member
+verification outside the islands remain strict.
 Derivation also applies the adapter's existing `canonicalizeHtml` to both server
 documents before comparing and mapping them, so capture-normalized control IDs
 have the same identity on both sides.
