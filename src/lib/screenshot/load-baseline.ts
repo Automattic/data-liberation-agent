@@ -6,6 +6,7 @@ import type { PhaseLedger } from './phase-ledger.js';
 import { lockMainFrameNavigation } from './probe-guards.js';
 import { sourceGovernorFor, sourcePacingDelayMs } from '../browser-kit/source-traffic.js';
 import { isSourceTransportThrottle } from '../source-request-governor.js';
+import { SsrfBlockedError } from '../source-address.js';
 import { onSiteOrigin, sameHttpSite } from './same-origin.js';
 import { externalNavigationMessage, navigateSourceDocument, reuseSourceDocument, storeExternalBoundary, isNavigationTimeout, maxSourceNavigationBudgetMs, SOURCE_LOAD_INCOMPLETE, SOURCE_SCRIPT_NAVIGATION, SOURCE_SCRIPT_REDIRECT, SOURCE_NAVIGATION_LIMITS, SOURCE_NAVIGATION_SLOW, SOURCE_NAVIGATION_PACED, SourceNavigationError } from '../source-navigation.js';
 import { resolveDocumentReferences } from '../document-resource-base.js';
@@ -240,7 +241,7 @@ async function loadSource( args: SourceLoadInput, onConsentResize?: () => void )
 				fail( 'goto', err, attempt );
 				return undefined;
 			}
-			if ( mayRetry() && !(err instanceof SourceNavigationError) ) {
+			if ( mayRetry() && !(err instanceof SourceNavigationError) && !(err instanceof SsrfBlockedError) ) {
 				// The governor paces one refusal; a sustained one also needs this
 				// backoff so the route outlasts a burst of resets. Answers to other
 				// routes clear the governor's count, so this route's own second

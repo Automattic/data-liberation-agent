@@ -14,6 +14,7 @@ import { captureExportLimits, resolvePortableMediaTotalBytes } from './export-to
 import { catalogImageSources } from './product-row.js';
 import type { StructuredContentEntry } from '../platform/types.js';
 import { runWithTrustedOrigins } from './media-fetch/safe-fetch.js';
+import { allowLoopbackForTests } from './source-address.js';
 import { downloadCaptureSectionMedia } from './capture/section-media.js';
 import { MediaStubStore } from './resume-state/index.js';
 import { SectionSpecsStore } from './replicate/section-specs-store.js';
@@ -473,6 +474,7 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('Next.js-shaped public 
   const resolve = (url: string) => url === listed ? original : undefined;
   const preferredUrl = (url: string) => url === original ? listed : url === other ? `${alternate}/bad.svg` : `${alternate}/blocked.svg`;
   const governors = new SourceRequestGovernors();
+  allowLoopbackForTests(false);
   try {
    const route = 'home.html';
    writeFileSync(join(root, route), '<img src="/picture.svg">');
@@ -493,6 +495,7 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('Next.js-shaped public 
    expect(hits).toEqual(['alternate:/listed.svg', 'alternate:/bad.svg', 'store:/fallback.svg', 'alternate:/blocked.svg', 'store:/blocked.svg']);
    expect(readdirSync(join(root, 'media')).sort()).toEqual(['blocked.svg', 'fallback.svg', 'picture.svg']);
   } finally {
+   allowLoopbackForTests(true);
    rmSync(root, { recursive: true, force: true });
   }
  });

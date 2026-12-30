@@ -12,6 +12,7 @@ import { acquireEscalatedMembers } from './template-grouping/index.js';
 import { ManifestQueue } from './screenshot/manifest-queue.js';
 import { normalizedUrl } from './url/route-key.js';
 import { cleanupPolicy } from './source-cleanup.js';
+import { allowLoopbackForTests, runWithSourceResolver } from './source-address.js';
 
 const directories: string[] = [];
 const source = 'https://acquisition.example/';
@@ -260,10 +261,24 @@ describe( 'HTTP document acquisition', () => {
 		const custom = { ...profile, variants: [ { id: 'desktop', headers: { authorization: 'neutral-fixture-token' } } ] };
 		await acquireHttpDocuments( { url: source, urls: [ source ], outputDir: directory(), profile: custom }, dependencies( fetchImpl ) );
 		const blocked = vi.fn<typeof fetch>( async () => new Response( '', { status: 302, headers: { location: 'http://127.0.0.1/' } } ) );
-		const result = await acquireHttpDocuments( { url: source, urls: [ source ], outputDir: directory(), profile: custom }, dependencies( blocked ) );
+		allowLoopbackForTests(false);
+		const result = await acquireHttpDocuments( { url: source, urls: [ source ], outputDir: directory(), profile: custom }, dependencies( blocked ) ).finally(() => allowLoopbackForTests(true));
 		expect( blocked ).toHaveBeenCalledTimes( 1 );
 		expect( result.documents[ 0 ] ).toMatchObject( { status: 'failed', attempts: 1 } );
 	} );
+
+	it('does not retry when the source lookup has no allowed address', async () => {
+		const resolve = vi.fn(async () => [{ address: '10.0.0.1', family: 4 }]);
+		const governors = new SourceRequestGovernors();
+		const result = await runWithSourceResolver(resolve, () => acquireHttpDocuments({
+			url: source, urls: [source], outputDir: directory(), governors, profile: { ...profile, variants: [{ id: 'desktop' }] },
+		}));
+		expect(result.documents[0]).toMatchObject({ status: 'failed', attempts: 1, error: expect.stringContaining('SsrfBlockedError') });
+		expect(resolve).toHaveBeenCalledTimes(1);
+		const stats = governors.forOrigin(source).stats();
+		expect(stats.throttleEvents).toBe(0);
+		expect(stats.requestCounts).toMatchObject({ retry: 0, 'refusal-probe': 0 });
+	});
 
 	it( 'rejects non-HTML, oversized bodies, empty preparation and malformed encoding visibly', async () => {
 		const custom: HttpAcquisitionProfile = { ...profile, variants: [ { id: 'desktop' } ], prepare: () => ( { html: '' } ) };

@@ -169,7 +169,7 @@ describe.skipIf(skipBrowser)('source connection addresses', () => {
     allowLoopbackForTests(false);
     local = createServer((req, res) => {
       hits.push(req.url!);
-      res.writeHead(200, { 'content-type': 'text/html', 'access-control-allow-origin': '*' }).end('<h1>Local document</h1>');
+      res.writeHead(req.url?.startsWith('/throttle-') ? 429 : 200, { 'content-type': 'text/html', 'access-control-allow-origin': '*' }).end('<h1>Local document</h1>');
     });
     local.on('upgrade', (req, socket) => { hits.push(req.url!); socket.destroy(); });
     destination = `http://local.localtest.me:${await listen(local)}`;
@@ -245,17 +245,23 @@ describe.skipIf(skipBrowser)('source connection addresses', () => {
   });
 
   it('refuses local Playwright responses before handing them to readers', async () => {
-    const context = await createSourceContext(browser);
+    const governors = new SourceRequestGovernors({ fallbackRetryAfterMs: 0 });
+    const context = await createSourceContext(browser, {}, { governors, sourceUrl: destination });
+    const from = hits.length;
     try {
-      await expect(getSourceResponse(context, `${destination}/request`)).rejects.toBeInstanceOf(SsrfBlockedError);
+      await expect(getSourceResponse(context, `${destination}/throttle-request`)).rejects.toBeInstanceOf(SsrfBlockedError);
       const page = await context.newPage();
-      await page.route(`${destination}/route`, async route => {
+      await page.route(`${destination}/throttle-route`, async route => {
         try {
           await expect(fetchSourceRoute(route)).rejects.toBeInstanceOf(SsrfBlockedError);
         } finally { await route.abort(); }
       });
-      await expect(page.goto(`${destination}/route`, { timeout: 5_000 })).rejects.toThrow(/ERR_FAILED/);
-      expect(hits).toEqual(expect.arrayContaining(['/request', '/route']));
+      await expect(page.goto(`${destination}/throttle-route`, { timeout: 5_000 })).rejects.toThrow(/ERR_FAILED/);
+      await expect(page.goto(`${destination}/throttle-document`, { timeout: 5_000 })).rejects.toBeInstanceOf(SsrfBlockedError);
+      expect(hits.slice(from)).toEqual(['/throttle-request', '/throttle-route', '/throttle-document']);
+      const stats = governors.forOrigin(destination).stats();
+      expect(stats.throttleEvents).toBe(0);
+      expect(stats.requestCounts).toMatchObject({ retry: 0, 'refusal-probe': 0 });
     } finally { await context.close(); }
   });
 

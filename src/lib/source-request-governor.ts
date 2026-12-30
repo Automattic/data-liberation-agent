@@ -404,14 +404,17 @@ export class SourceRequestGovernor {
 				try {
 					this.recordRequest('refusal-probe', { phase: 'refusal-probe', url });
 					this.nextRequestAt = Date.now() + this.paceMs();
-					const response = await fetch(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(probeTimeoutMs) });
+					const response = await fetchSourceHttp(url, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(probeTimeoutMs) });
 					await response.body?.cancel();
 					if (response.status >= 200 && response.status < 400) {
 						this.reachable();
 						return;
 					}
 					retryAfter = response.headers.get('retry-after');
-				} catch { retryAfter = undefined; }
+				} catch (error) {
+					if (error instanceof SsrfBlockedError) return;
+					retryAfter = undefined;
+				}
 			}
 			this.blockedClient = this.blockError(evidence);
 		} finally {
@@ -570,6 +573,7 @@ export class SourceRequestGovernor {
 					this.recordRequest(options.category ?? 'document', options.attribution ?? { url: options.routeUrl }, attempt > 1);
 					response = await governedIdentityRefused.run( ! declaredIdentity, () => task( attempt ) );
 				} catch (error) {
+					if (error instanceof SsrfBlockedError) throw error; // failure-class: operational
 					if (declaredIdentity && isClosedBeforeResponse(error)) {
 						this.declaredIdentityRefused = true;
 						continue;

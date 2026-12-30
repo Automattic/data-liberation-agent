@@ -36,6 +36,7 @@ function fakePage( documents: Record< string, string | ( () => string ) > ) {
 		const document = documents[ url ];
 		const body = userAgent === BROWSER_USER_AGENT ? typeof document === 'function' ? document() : document : phoneShell;
 		return {
+			url: () => url, serverAddr: async () => ({ ipAddress: '8.8.8.8', port: 443 }),
 			ok: () => body !== undefined, status: () => body === undefined ? 404 : 200,
 			headers: () => ( { 'content-type': 'text/html;charset=UTF-8' } ), headersArray: () => [],
 			text: async () => body ?? '', body: async () => Buffer.from( body ?? '' ), dispose: async () => {},
