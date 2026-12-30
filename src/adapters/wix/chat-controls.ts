@@ -6,8 +6,14 @@ const CHAT_ACTION = '[data-quick-action="action"][data-aid="chat"]:not([href])';
 export const WIX_CHAT_QUICK_ACTIONS = `li:has(> ${ CHAT_ACTION }), ${ CHAT_ACTION }:not(li > *)`;
 
 // The floating Chat app is mounted in the pinned layer, separate from the
-// quick-action bar. Identify the app by its frame source, not its title.
-export const WIX_CHAT_LAUNCHER_LAYER = '#pinnedBottomRight > [id$="-pinned-layer"]:has(iframe[src^="https://www.wix.com/_partials/wix-chat-widget/"])';
+// quick-action bar. Its frame is known by the app's server; the viewer's own
+// title for it covers a frame that has no address yet.
+const CHAT_FRAMES = [
+	'iframe[src^="https://engage.wixapps.net/chat-widget-server/"]',
+	'iframe[src^="https://www.wix.com/_partials/wix-chat-widget/"]',
+	'iframe[title="Wix Chat"]',
+].join( ', ' );
+export const WIX_CHAT_LAUNCHER_LAYER = `#pinnedBottomRight > [id$="-pinned-layer"]:has(${ CHAT_FRAMES })`;
 
 /** Fallback for server HTML and snapshots taken before live source cleanup. */
 export function withoutWixChatControls( html: string ): string {

@@ -79,3 +79,15 @@ browserTest( 'omits the closed chat row from the frozen phone reference', async 
 		rmSync( directory, { recursive: true, force: true } );
 	}
 }, 30_000 );
+
+it( 'removes the floating chat window by each address its frame can have, and nothing else in the pinned layer', () => {
+	const pinned = ( frame: string ) => `<!doctype html><div id="pinnedBottomRight"><div id="comp-a-pinned-layer">${ frame }</div><div id="comp-b-pinned-layer"><a href="#top">Top</a></div></div>`;
+	const without = '<!doctype html><div id="pinnedBottomRight"><div id="comp-b-pinned-layer"><a href="#top">Top</a></div></div>';
+	for ( const frame of [
+		'<iframe title="Support" src="https://engage.wixapps.net/chat-widget-server/renderChatWidget/index?pageId=masterPage&compId=comp-a"></iframe>',
+		'<iframe title="Support" src="https://www.wix.com/_partials/wix-chat-widget/?instance=synthetic"></iframe>',
+		'<iframe title="Wix Chat"></iframe>',
+	] ) expect( capture.canonicalizeHtml!( pinned( frame ) ) ).toBe( without );
+	const other = pinned( '<iframe title="Live chat" src="https://chat.example/widget"></iframe>' );
+	expect( capture.canonicalizeHtml!( other ) ).toBe( other );
+} );
