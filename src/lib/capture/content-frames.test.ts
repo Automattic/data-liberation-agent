@@ -7,6 +7,7 @@ import { it } from '../../../test/browser.js';
 import { bindBoxTreeEvidence } from '../screenshot/box-tree.js';
 import { captureContentFrames, inlineContentFrames } from '../screenshot/content-frames.js';
 import { captureWebsite } from '../../index.js';
+import { assembleResponsiveCapture } from '../responsive-assembly.js';
 import type { CapturedResourceStore } from '../screenshot/resource-capture.js';
 import { readResolvedPage } from '../site-includes.js';
 
@@ -132,13 +133,43 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'waits for a cross-origi
 	expect( load( snapshots.get( 'n1' ) ?? '' )( 'label input' ) ).toHaveLength( 1 );
 }, 30_000 );
 
-it( 'keeps each label on its own field when two frames number their controls alike', () => {
-	const form = '<style>.scope #f1{color:red}</style><form aria-labelledby="t1"><h2 id="t1">Order</h2><label for="f1">Email</label><input id="f1"></form>';
-	const $ = load( inlineContentFrames( '<iframe data-blocks-engine-node-id="n1"></iframe><iframe data-blocks-engine-node-id="n2"></iframe>', new Map( [ [ 'n1', form ], [ 'n2', form ] ] ) ) );
-	const ids = $( 'input' ).toArray().map( input => $( input ).attr( 'id' ) );
-	expect( ids ).toEqual( [ 'f1', 'f1--n2' ] );
-	expect( $( 'label' ).toArray().map( label => $( label ).attr( 'for' ) ) ).toEqual( ids );
-	expect( $( 'form' ).eq( 1 ).attr( 'aria-labelledby' ) ).toBe( $( 'h2' ).eq( 1 ).attr( 'id' ) );
-	expect( $( 'h2' ).eq( 1 ).attr( 'id' ) ).toBe( 't1--n2' );
-	expect( $( 'style' ).eq( 1 ).text() ).toBe( '.scope #f1--n2{color:red}' );
+const inline = ( host: string, ...frames: string[] ) => inlineContentFrames( host, new Map( frames.map( ( frame, index ) => [ `n${ index + 1 }`, frame ] ) ) );
+const FRAME = '<iframe data-blocks-engine-node-id="n1"></iframe>';
+
+it( 'keeps ids apart when two frames and their page use the same ones', () => {
+	const frame = `<style>.scope #f1{color:red}.scope [id^="t"]{fill:url(#t1)}</style><div id="root"><a href="#root">Top</a><form aria-labelledby="t1"><h2 id="t1">Order</h2>
+		<label for="f1">Email</label><input id="f1" name="email" list="l1"><datalist id="l1"></datalist></form></div>`;
+	const $ = load( inline( `<a href="#root">Skip</a><div id="root">${ FRAME }${ FRAME.replace( 'n1', 'n2' ) }</div>`, frame, frame ) );
+	const ids = $( '[id]' ).toArray().map( node => $( node ).attr( 'id' )! );
+	expect( new Set( ids ).size ).toBe( 9 );
+	expect( $( 'a' ).first().attr( 'href' ) ).toBe( '#root' );
+	expect( $( 'body > #root' ) ).toHaveLength( 1 );
+	for ( const form of $( 'form' ).toArray() ) {
+		const input = $( form ).find( 'input' );
+		expect( $( form ).find( 'label' ).attr( 'for' ) ).toBe( input.attr( 'id' ) );
+		expect( $( form ).find( 'datalist' ).attr( 'id' ) ).toBe( input.attr( 'list' ) );
+		expect( $( form ).attr( 'aria-labelledby' ) ).toBe( $( form ).find( 'h2' ).attr( 'id' ) );
+		expect( $( form ).prev( 'a' ).attr( 'href' ) ).toBe( `#${ $( form ).parent().attr( 'id' ) }` );
+		expect( input.attr( 'name' ) ).toBe( 'email' );
+		const [ email, title ] = [ input.attr( 'id' ), $( form ).attr( 'aria-labelledby' ) ];
+		expect( $( form ).parent().prev( 'style' ).text() ).toBe( `.scope #${ email }{color:red}.scope [id="${ title }"]{fill:url(#${ title })}` );
+	}
+} );
+
+it( 'ships one document when a frame mints new field ids and names on every load', () => {
+	const capture = ( first: number ) => {
+		const id = ( offset: number ) => `_r_${ ( first + offset ).toString( 32 ) }_`;
+		const radio = ( offset: number, caption: string ) => `<div><span><input type="radio" id="${ id( offset ) }" name="select-${ id( 4 ) }" value="${ caption }"></span><label for="${ id( offset ) }">${ caption }</label></div>`;
+		return `<html><head></head><body><div id="root"><header id="top"><a href="/">Home</a></header><main id="page">${ inline( FRAME, `<div id="root"><form aria-labelledby="${ id( 0 ) }">
+			<div><div><label for="${ id( 1 ) }">Email</label></div><div><input id="${ id( 1 ) }" name="email"></div></div>
+			<fieldset>${ radio( 5, 'Red' ) }${ radio( 7, 'Blue' ) }</fieldset>
+			<div><div><label for="${ id( 9 ) }">Note</label></div><div><textarea id="${ id( 9 ) }" name="note"></textarea></div></div><button>Send</button></form></div>` ).replace( /^[\s\S]*<body>|<\/body>[\s\S]*$/g, '' ) }</main></div></body></html>`;
+	};
+	// The phone's ids overlap the desktop's, but on other fields.
+	const [ desktop, phone ] = [ capture( 42 ), capture( 37 ) ];
+	const $ = load( assembleResponsiveCapture( { rawDesktopHtml: desktop, portableDesktopHtml: desktop, rawMobileHtml: phone, portableMobileHtml: phone, switchWidth: 767 } ).html );
+	expect( [ $( 'header' ).length, $( 'form' ).length, $( 'input,textarea' ).length ] ).toEqual( [ 1, 1, 4 ] );
+	expect( new Set( $( 'input[type="radio"]' ).toArray().map( node => $( node ).attr( 'name' ) ) ).size ).toBe( 1 );
+	expect( $( 'label' ).toArray().every( label => $( `[id="${ $( label ).attr( 'for' ) }"]` ).length === 1 ) ).toBe( true );
+	expect( load( desktop )( 'input[type="radio"]' ).attr( 'name' ) ).toBe( load( phone )( 'input[type="radio"]' ).attr( 'name' ) );
 } );
