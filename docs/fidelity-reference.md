@@ -212,8 +212,8 @@ A stored cell is reused only when all of these are unchanged:
 - the settle budget.
 
 Anything else, including an unreadable or damaged entry, is a miss. A render that
-failed, left an entrance unrevealed or could not finish an internal-route check is
-not stored. The directory may be read-only and may be shared by concurrent
+failed, left an entrance unrevealed, ran out of time reading an image file or could
+not finish an internal-route check is not stored. The directory may be read-only and may be shared by concurrent
 comparisons: entries are renamed into place, and a failed write only means the
 cell is rendered again. Old entries are never removed; delete the directory to
 reclaim space.

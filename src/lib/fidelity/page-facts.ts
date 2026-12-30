@@ -526,18 +526,20 @@ export async function collectPageFacts( { skipScrollProbe }: { skipScrollProbe: 
  * as SVG, and that must not discard byte identity. Each requested region is
  * averaged from a larger downscale: sampling a big original straight to 8x8
  * aliases, and flips bits against a rendition the server already resized.
+ * A read that ran out of time is `unread`: it says nothing about the image.
  */
 export function hashImageSources( requests: ImageHashRequest[] ): Promise< ImageHashFact[] > {
 	return Promise.all( requests.map( async ( { src, regions } ): Promise< ImageHashFact > => {
 		let blob: Blob, assetHash: string | null;
+		const signal = AbortSignal.timeout( 5000 );
 		try {
-			const response = await fetch( src, { mode: 'cors', credentials: 'omit', signal: AbortSignal.timeout( 5000 ) } );
+			const response = await fetch( src, { mode: 'cors', credentials: 'omit', signal } );
 			if ( ! response.ok ) return null;
 			blob = await response.blob();
 			const digest = await globalThis.crypto?.subtle?.digest( 'SHA-256', await blob.arrayBuffer() );
 			assetHash = digest ? Array.from( new Uint8Array( digest ), byte => byte.toString( 16 ).padStart( 2, '0' ) ).join( '' ) : null;
 		} catch {
-			return null;
+			return signal.aborted ? { assetHash: null, grays: null, unread: true } : null;
 		}
 		try {
 			const bitmap = await createImageBitmap( blob );

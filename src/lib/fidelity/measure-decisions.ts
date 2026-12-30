@@ -114,8 +114,8 @@ export interface PageFacts {
 /** One file to fetch and digest, with the regions of it that images paint, as fractions of its size. */
 export interface ImageHashRequest { src: string; regions: Box[] }
 
-/** Fetched bytes of one image: their digest, an 8x8 grayscale downscale, and one of each requested region. */
-export type ImageHashFact = { assetHash: string | null; grays: number[] | null; regionGrays?: number[][] } | null;
+/** Fetched bytes of one image: their digest, an 8x8 grayscale downscale, and one of each requested region. `unread` when time ran out. */
+export type ImageHashFact = { assetHash: string | null; grays: number[] | null; regionGrays?: number[][]; unread?: true } | null;
 
 export interface EntranceAnimationFact { css: boolean; documentTimeline: boolean; state: string; currentTime: number | null; infinite: boolean }
 export interface EntranceTargetFact { id: string; loss: string; animations: EntranceAnimationFact[] }
@@ -144,6 +144,8 @@ export interface MeasuredImage extends ImageBox {
 	assetHash: string | null;
 	/** Perceptual hash of `region`. */
 	paintedHash?: string;
+	/** Reading the file timed out. */
+	unread?: true;
 }
 
 export interface PageDecisions {
@@ -320,7 +322,7 @@ export function identifiedImages( images: PageDecisions[ 'images' ], sources: st
 		const region = JSON.stringify( image.region );
 		const grays = image.region && fact?.regionGrays?.[ paintedRegions( images, image.key ).findIndex( other => JSON.stringify( other ) === region ) ];
 		const paintedHash = grays && Math.max( ...grays ) - Math.min( ...grays ) >= MIN_PAINTED_CONTRAST ? perceptualHash( grays ) : null;
-		return { ...image, ...imageIdentity( fact ), ...( paintedHash && { paintedHash } ) };
+		return { ...image, ...imageIdentity( fact ), ...( paintedHash && { paintedHash } ), ...( fact?.unread && { unread: true as const } ) };
 	} );
 }
 

@@ -55,6 +55,7 @@ import {
 	scoreViewport,
 	ambiguousRenderedImages,
 	imageGeometry,
+	missingOnlyUnread,
 	type LayoutObservation,
 	type ViewportScore,
 } from './score.js';
@@ -478,6 +479,14 @@ export async function observePage(
 		const decisions = decidePageFacts( await page.evaluate( collectPageFacts, { skipScrollProbe } ) );
 		const imageRequests = imageHashRequests( decisions.images );
 		const imageHashes = imageRequests.length ? await page.evaluate( hashImageSources, imageRequests ) : [];
+		// Every request passes through this process when the page is routed, so a
+		// busy moment here can time out all of a page's reads at once. It is over
+		// by the time the page answers: read those once more.
+		const unread = imageRequests.filter( ( _request, index ) => imageHashes[ index ]?.unread );
+		if ( unread.length ) {
+			const reread = await page.evaluate( hashImageSources, unread );
+			unread.forEach( ( request, index ) => { imageHashes[ imageRequests.indexOf( request ) ] = reread[ index ]!; } );
+		}
 		const fragments = clickUnresolved ? unresolvedFragments( decisions.hashTargets ) : [];
 		const clicked = fragments.length ? await page.evaluate( followFragments, { fragments, maxClicks: MAX_FRAGMENT_CLICKS } ) : [];
 		const measured = completeMeasurement( decisions, { sources: imageRequests.map( request => request.src ), hashes: imageHashes }, clicked, await page.evaluate( collectDocumentFacts ) );
@@ -1257,6 +1266,8 @@ async function checkFrozenFidelity( options: FidelityCheckOptions, stage: 'captu
 					}
 					const liberated = await measure( candidate );
 					if ( ambiguousRenderedImages( imageGeometry( source, liberated ).images, imageGeometry( liberated, source ).images ).length ) throw new Error( 'Repeated image correspondence ambiguous: structural role/state does not uniquely identify occurrences' );
+					const unreadImages = missingOnlyUnread( source, liberated );
+					if ( unreadImages ) throw new Error( `Images unmeasured: ${ unreadImages } image file(s) could not be read in time, so the images without a match cannot be called missing` );
 					// The reference rests a slider that plays by itself on its first slide.
 					await alignSourceMotion( page, undefined );
 					const evidenceDir = join( directory, 'compare', stage, evidenceSlug( route ), ...( profile ? [ evidenceSlug( profile ) ] : [] ), String( viewport ), state );
