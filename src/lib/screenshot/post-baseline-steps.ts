@@ -1,7 +1,7 @@
 import type { Page } from 'playwright';
 import { exploreAccordions } from './accordion-components.js';
 import { isIntegrityError } from '../failure-class.js';
-import { choiceGroupInteractionLosses, popupInteractionLosses, sharedPopup } from '../static-dialogs.js';
+import { choiceGroupInteractionLosses, popupInteractionLosses, repeatedMenu, sharedPopup, type AnnouncedTrigger } from '../static-dialogs.js';
 import { SkipSet, type CaptureStep } from './capture-steps.js';
 import { PROBE_WINDOW_MS } from './phase-budget.js';
 import { chromeOpensElsewhere, clearChromeMarks, learnSharedChrome, probeUnmatchedChrome, reuseSharedChrome, SHARED_CHROME_PROBE_MS, withoutChromeMarks, type ChromeReuse, type ChromeLandmark, type SharedChromeProbe } from './chrome-reuse.js';
@@ -42,7 +42,7 @@ export interface PostBaselineState {
 	chromeStates: CapturedDialogInteraction[];
 	dialogStates: CapturedDialogInteraction[];
 	/** The popup triggers the dialog probe set out to activate. */
-	popupTriggers: CapturedDialogInteraction[ 'trigger' ][];
+	popupTriggers: AnnouncedTrigger[];
 	/** Set once the report has been merged into the route; expiry never merges it twice. */
 	promoted?: boolean;
 	skip: SkipSet;
@@ -229,10 +229,12 @@ export const postBaselineSteps: CaptureStep<PostBaselineContext>[] = [
 	}, partial: c => {
 		// Outcomes this probe completed before the budget expired are kept. A
 		// trigger it did not get to takes the popup another trigger of the same
-		// name opened; every other one is named rather than missing.
-		for ( const trigger of c.state.popupTriggers ) {
+		// name opened, and one of a listing's repeated menus opens as an observed
+		// copy did; every other one is named rather than missing.
+		for ( const announced of c.state.popupTriggers ) {
+			const { closedMenu: _closedMenu, ...trigger } = announced;
 			if ( c.state.dialogStates.some( state => [ state.trigger, ...state.sharedTriggers ?? [] ].some( known => known.selector === trigger.selector ) ) ) continue;
-			const dialog = sharedPopup( trigger, c.state.dialogStates );
+			const dialog = sharedPopup( trigger, c.state.dialogStates ) ?? repeatedMenu( announced, c.state.popupTriggers, c.state.dialogStates );
 			c.state.dialogStates.push( dialog ? { status: 'captured', trigger, dialog } : { status: 'click-failed', trigger, error: 'The probe budget ended before its popup was recorded.' } );
 		}
 		c.state.interactions = { schema: INTERACTION_STATES_SCHEMA, sourceUrl: c.url, viewport: { width: c.viewport.width, height: c.viewport.height }, capturedAt: new Date().toISOString(), states: withoutChromeMarks( [ ...c.state.dialogStates ] ) };
