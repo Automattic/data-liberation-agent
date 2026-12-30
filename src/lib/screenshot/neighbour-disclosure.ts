@@ -7,15 +7,22 @@ import { SETTLE_WINDOWS } from './settle-windows.js';
 
 const MAX_PROBES = 4;
 
+/** The longest a panel that answered a press may keep moving. */
+const NEIGHBOUR_MOTION_MS = 2_000;
+
+/** Buttons that name nothing they open, and buttons that declare a collapsed state but not the panel it belongs to. */
+export type NeighbourTriggers = 'undeclared' | 'collapsed';
+
 /**
  * Retain the original nodes in the probe realm: mounting a lookalike is not
  * revealing an existing panel. Only visibility observation polls in-page.
  */
-function collectNeighbours({ skip, limit }: { skip?: string; limit: number }) {
+function collectNeighbours({ skip, limit, kind }: { skip?: string; limit: number; kind: NeighbourTriggers }) {
 	const path = (node: Element) => window.__dlaPage.selectorPath(node, { stop: document.body, prefix: 'body > ', id: 'unique-target', index: 'if-repeated' });
 	const visible = (node: Element) => window.__dlaPage.visible(node, { opacity: 'ancestors', visibility: 'include-collapse' });
 	const eligible = (button: HTMLButtonElement) => !button.form &&
-		!button.matches(':disabled,[type="submit" i],[type="reset" i],[aria-controls],[aria-expanded],[aria-haspopup],[aria-pressed],[aria-checked],[aria-selected],[role]:not([role="button"]),[command],[commandfor],[popovertarget],[formaction],[data-href],[data-url]') &&
+		!button.matches(':disabled,[type="submit" i],[type="reset" i],[aria-controls],[aria-haspopup],[aria-pressed],[aria-checked],[aria-selected],[role]:not([role="button"]),[command],[commandfor],[popovertarget],[formaction],[data-href],[data-url]') &&
+		(kind === 'collapsed' ? button.getAttribute('aria-expanded') === 'false' : !button.hasAttribute('aria-expanded')) &&
 		!button.closest('a,form,label,details,dialog,[aria-disabled="true"],[inert]') && !(skip && button.matches(skip)) && visible(button);
 	const candidates: Array<{ trigger: string; button: HTMLButtonElement; panels: Array<{ selector: string; node: HTMLElement; resting?: string[] }> }> = [];
 	for (const button of document.querySelectorAll<HTMLButtonElement>('button')) {
@@ -31,6 +38,8 @@ function collectNeighbours({ skip, limit }: { skip?: string; limit: number }) {
 			for (const node of parent.children) {
 				if (node === member || !(node instanceof HTMLElement) || node.matches('script,style,template,noscript,dialog,[popover],[role="dialog"],[role="menu"],[role="listbox"],[data-blocks-engine-capture-hydrated-disclosure]') || skip && node.matches(skip)) continue;
 				if ((!node.textContent?.trim() && !node.querySelector('img[alt]:not([alt=""]),a[href][aria-label]')) || visible(node)) continue;
+				// Links a site-chrome button declares are a navigation submenu, which has its own evidence.
+				if (kind === 'collapsed' && button.closest('header,nav,footer,[role="navigation"],[role="banner"]') && node.querySelector('a[href]')) continue;
 				panels.push({ selector: path(node), node });
 			}
 			if (panels.length) break;
@@ -58,12 +67,24 @@ function collectNeighbours({ skip, limit }: { skip?: string; limit: number }) {
 		candidate.panels.forEach((panel, i) => { panel.node = nodes[i]!; });
 		return true;
 	};
-	const wait = async (index: number, open: boolean, ms: number) => {
+	const animating = (node: Element) => node.getAnimations({ subtree: true })
+		.some(animation => animation.playState === 'running' && animation.effect?.getComputedTiming().iterations !== Infinity);
+	// A panel that animates its height is visible from the first frame and
+	// hidden after the last, and only then sizes itself. An opened one is read
+	// at rest; a closing one still moving has answered the press.
+	const wait = async (index: number, open: boolean, { ms, quietMs, motionMs }: { ms: number; quietMs: number; motionMs: number }) => {
 		const candidate = candidates[index];
-		const until = performance.now() + ms;
+		const started = performance.now();
+		let pose = '', since = started;
 		while (intact(candidate)) {
+			const now = performance.now();
 			const shown = candidate.panels.flatMap(({ node }, i) => visible(node) ? [i] : []);
-			if (open === Boolean(shown.length) || performance.now() >= until) return shown;
+			const answered = open === Boolean(shown.length);
+			if (answered && !open) return shown;
+			const next = candidate.panels.map(({ node }) => node.outerHTML).join('');
+			if (next !== pose || candidate.panels.some(({ node }) => animating(node))) { pose = next; since = now; }
+			const still = now - since >= quietMs;
+			if (still && (answered || now - started >= ms) || now - started >= ms + motionMs) return shown;
 			await new Promise(resolve => setTimeout(resolve, 25));
 		}
 		return null;
@@ -95,9 +116,9 @@ function collectNeighbours({ skip, limit }: { skip?: string; limit: number }) {
 }
 
 /** Drive only a small local shortlist, after declared components have had priority. */
-export async function exploreNeighbourDisclosures(page: Page, viewport: CapturedComponent['viewport'], skip: string | undefined, deadline: number, append: (component: CapturedComponent) => void, attempted: Set<string>): Promise<boolean> {
+export async function exploreNeighbourDisclosures(page: Page, viewport: CapturedComponent['viewport'], skip: string | undefined, deadline: number, append: (component: CapturedComponent) => void, attempted: Set<string>, kind: NeighbourTriggers = 'undeclared'): Promise<boolean> {
 	if (attempted.size >= MAX_PROBES || Date.now() >= deadline) return false;
-	const probe = await page.evaluateHandle(collectNeighbours, { skip: [skip, ...attempted].filter(Boolean).join(','), limit: MAX_PROBES - attempted.size });
+	const probe = await page.evaluateHandle(collectNeighbours, { skip: [skip, ...attempted].filter(Boolean).join(','), limit: MAX_PROBES - attempted.size, kind });
 	try {
 		const triggers = await probe.evaluate(state => state.triggers);
 		for (const [index, trigger] of triggers.entries()) {
@@ -124,15 +145,15 @@ export async function exploreNeighbourDisclosures(page: Page, viewport: Captured
 			if (await press(trigger, baseline) || left || page.url() !== url) return 'stop';
 			const closed = resting.snapshot;
 			if (!closed) return;
-			const timing = { index, ms: SETTLE_WINDOWS.neighbourDisclosureMs };
-			const shown = await probe.evaluate((state, { index, ms }) => state.wait(index, true, ms), timing);
+			const timing = { index, windows: { ms: SETTLE_WINDOWS.neighbourDisclosureMs, quietMs: SETTLE_WINDOWS.neighbourQuietMs, motionMs: NEIGHBOUR_MOTION_MS } };
+			const shown = await probe.evaluate((state, { index, windows }) => state.wait(index, true, windows), timing);
 			if (!shown) return 'stop';
 			if (!shown.length) return;
 			const open = await probe.evaluate((state, { index, panel }) => state.opened(index, panel), { index, panel: shown[0] });
 			if (!open) return 'stop';
 			const address = await probe.evaluate((state, index) => state.address(index), index);
 			if (!address || await press(address) || left || page.url() !== url) return 'stop';
-			const restored = await probe.evaluate((state, { index, ms }) => state.wait(index, false, ms), timing);
+			const restored = await probe.evaluate((state, { index, windows }) => state.wait(index, false, windows), timing);
 			if (!restored || restored.length || left || page.url() !== url) return 'stop';
 			if (shown.length !== 1) return;
 			const { add, remove } = open.container;
