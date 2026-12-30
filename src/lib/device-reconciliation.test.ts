@@ -259,6 +259,20 @@ describe( 'device component reconciliation', () => {
 	} );
 
 	it.each( [
+		[ 'one image where the default file covers the phone', 'w_240,h_120', 'width:120px;height:60px', 1, undefined ],
+		[ 'one image with the phone\'s denser file', 'w_960,h_480', 'width:240px;height:120px', 1, 'https://cdn.test/a.png/v1/fill/w_480,h_240/a.png 1x, https://cdn.test/a.png/v1/fill/w_960,h_480/a.png 2x' ],
+		[ 'an image per device where the phone crops the picture', 'w_240,h_240', 'width:120px;height:120px', 2, undefined ],
+	] )( 'stores %s', ( _case, size, box, images, srcset ) => {
+		const component = ( container: string, file: string, style: string ) => document( `<div id="card"><div class="${ container }"><p id="cake">Cake</p><div><img alt="Cake" style="object-fit:cover;${ style }" src="https://cdn.test/a.png/v1/fill/${ file }/a.png"></div></div></div>` );
+		const { body } = reconcileDeviceDocuments( { desktop: component( 'wide', 'w_480,h_240', 'width:480px;height:240px' ), tablet: component( 'narrow', size, box ) }, selection, () => 'p{margin:0}' );
+		const $ = cheerio.load( body );
+		expect( $( 'p[id^="cake"]' ) ).toHaveLength( 1 );
+		expect( $( 'img' ) ).toHaveLength( images );
+		expect( $( 'img' ).attr( 'srcset' ) ).toBe( srcset );
+		expect( shownOn( body, 'tablet' )( 'img' ).attr( 'style' ) ).toBe( `object-fit:cover;${ box }` );
+	} );
+
+	it.each( [
 		[ 'once when the phone stacks the two columns', {}, 1 ],
 		[ 'per device when the phone\'s first column has a height of its own', { 'min-height': '200px' }, 2 ],
 	] )( 'stores a heading that ends one column on a phone and opens the next on a desktop %s', ( _case, firstColumn, copies ) => {

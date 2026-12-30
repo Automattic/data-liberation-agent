@@ -280,7 +280,7 @@ export function mediaDimension( sourceUrl: string ): number {
 }
 
 /** The pixel size a rendition URL names; an axis the URL leaves out is 0. */
-function namedRenditionSize( url: string ): { width: number; height: number } | undefined {
+export function namedRenditionSize( url: string ): { width: number; height: number } | undefined {
 	const { pathname, searchParams } = new URL( url, 'https://portable.invalid/' );
 	const suffix = /-(\d+)x(\d+)\.[^./]+$/.exec( pathname );
 	const transformation = finalTransformation( pathname ) ?? '';
