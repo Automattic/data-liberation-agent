@@ -48,7 +48,7 @@ function frames( html: string, documentUrl: string, baseUrl?: string ) {
 }
 
 /** Tag known frames before responsive assembly, so unlike documents do not collapse. */
-export function markEmbeddedDocumentFrames( html: string, documentUrl: string, baseUrl: string | undefined, documents: EmbeddedDocumentLookup ): string {
+export function markEmbeddedDocumentFrames( html: string, documentUrl: string, baseUrl: string | undefined, documents: Pick< EmbeddedDocumentLookup, 'has' | 'size' > ): string {
 	if ( ! /<iframe\b/i.test( html ) || ! documents.size ) return html;
 	const { $, candidates } = frames( html, documentUrl, baseUrl );
 	let marked = false;

@@ -244,7 +244,7 @@ export function normalizedDeclarativeFormEmbeds( html: string ): string {
 	return $.html();
 }
 
-export function safeCapturedPageHtml( html: string, embeddedSources: ReadonlySet<string> = new Set(), pageUrl?: string, documents?: EmbeddedDocumentLookup ): { html: string; sourceData: SourceDataScript[]; diagnostics: Array<{ code: DiagnosticCode; reason: string }> } {
+export function safeCapturedPageHtml( html: string, embeddedSources: ReadonlySet<string> = new Set(), pageUrl?: string, documents?: Pick< EmbeddedDocumentLookup, 'get' | 'size' > ): { html: string; sourceData: SourceDataScript[]; diagnostics: Array<{ code: DiagnosticCode; reason: string }> } {
 	const $ = cheerio.load( html );
 	// Relative form actions resolve against the document base, which is removed below.
 	const baseUrl = documentBaseUrl( $( 'base[href]' ).first().attr( 'href' ), pageUrl );
