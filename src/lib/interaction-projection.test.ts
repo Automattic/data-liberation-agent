@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { interactionReportMismatch, omittedInteractions, partitionInteractions, projectInteractionReport } from './interaction-projection.js';
+import { interactionReportMismatch, omittedPopups, partitionInteractions, projectInteractionReport } from './interaction-projection.js';
 import type { InteractionStatesReport } from './screenshot/interaction-capture.js';
 
 /**
@@ -172,9 +172,10 @@ it.each( [
 	{ name: 'no menu when it holds none', member: post( 103, { menu: '' } ), kept: [ HELP ] },
 ] )( 'never gives a derived page the links of another post: $name', ( { member, kept } ) => {
 	const report = opened( 101, { [ TOP ]: shareMenu( 101, true ), [ BOTTOM ]: shareMenu( 101, true ), [ HELP ]: '<p>Call us</p>' } );
-	const projected = projectInteractionReport( post( 101 ), member, report );
+	const carried = new Set< string >();
+	const projected = projectInteractionReport( post( 101 ), member, report, carried );
 	expect( buttons( projected ) ).toEqual( kept );
-	expect( omittedInteractions( report, projected ) ).toEqual( [ TOP, BOTTOM ].filter( selector => ! kept.includes( selector ) ).map( selector => `popup "Share" (${ selector })` ) );
+	expect( omittedPopups( report, carried ) ).toEqual( [ TOP, BOTTOM ].filter( selector => ! kept.includes( selector ) ).map( selector => `popup "Share" (${ selector })` ) );
 	expect( JSON.stringify( projected?.states ) + JSON.stringify( projected?.components ) ).not.toContain( '101' );
 	if ( kept.includes( TOP ) ) expect( projected!.components![ 0 ]!.states[ 1 ]!.evidence!.dialog!.html ).toBe( shareMenu( 103, true ) );
 } );

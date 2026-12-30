@@ -318,6 +318,10 @@ function observations( report: InteractionStatesReport ): CapturedDialogInteract
 	return [ ...report.states, ...( report.components ?? [] ).flatMap( component => component.states.flatMap( state => state.evidence ?? [] ) ) ];
 }
 
+export function openedPopups( report: InteractionStatesReport ): CapturedDialogInteraction[] {
+	return observations( report ).filter( state => state.status === 'captured' && state.dialog );
+}
+
 /**
  * The member's id for each id of the representative that a popup uses.
  * Skeleton nodes keep their number in a derived page. Content the member
@@ -382,11 +386,13 @@ function project( repHtml: string, derivedHtml: string, report: InteractionState
  * dialog takes the values the member's own panel holds at rest, and
  * components inside member markup replay their states on it. A dialog whose
  * panel the member does not hold is left out, never shown with the
- * representative's values.
+ * representative's values; `carried` collects the buttons of the others, as
+ * the representative addresses them.
  */
-export function projectInteractionReport( repHtml: string, derivedHtml: string, report: InteractionStatesReport | undefined ): InteractionStatesReport | undefined {
+export function projectInteractionReport( repHtml: string, derivedHtml: string, report: InteractionStatesReport | undefined, carried?: Set< string > ): InteractionStatesReport | undefined {
 	if ( ! report ) return undefined;
 	const { states, components, rest } = project( repHtml, derivedHtml, report );
+	for ( const { trigger } of openedPopups( { ...report, states: states.map( ( { index } ) => report.states[ index ]! ), components: components.map( ( { index } ) => report.components![ index ]! ) } ) ) carried?.add( trigger.selector );
 	return { ...rest, states: states.map( state => state.item ), ...( rest.components ? { components: components.map( component => component.item ) } : {} ) };
 }
 
@@ -486,11 +492,11 @@ export function partitionInteractions( repHtml: string, verifiedHtml: string, re
 		states: report.states.map( ( state, index ) => state.status !== 'captured' || proven( projected.states, index, item => actual.states.includes( canonical( item ) ) ) ),
 		components: ( report.components ?? [] ).map( ( component, index ) => component.status !== 'captured' || proven( projected.components, index, item => actual.components.includes( canonicalComponent( item ) ) ) ),
 	};
-	const popups = new Set( observations( {
+	const popups = new Set( openedPopups( {
 		...report,
 		states: projected.states.filter( ( { index } ) => matched.states[ index ] ).map( ( { item } ) => item ),
 		components: projected.components.filter( ( { index } ) => matched.components[ index ] ).map( ( { item } ) => item ),
-	} ).filter( state => state.status === 'captured' && state.dialog ).map( popupContent ) );
+	} ).map( popupContent ) );
 	const pressed = new Set( ( captured ? observations( captured ) : [] ).map( state => state.trigger.selector ) );
 	const verifier = cheerio.load( verifiedHtml );
 	const secondButton = ( state: CapturedDialogInteraction ) => Boolean( state.dialog ) && ! pressed.has( state.trigger.selector ) && popups.has( popupContent( state ) ) && byId( verifier, state.trigger.id ) !== undefined;
@@ -509,12 +515,8 @@ export function partitionInteractions( repHtml: string, verifiedHtml: string, re
 	return { mismatch, verified: part( true ), unverified: part( false ) };
 }
 
-/**
- * The representative's opened popups that a derived page does not get, by
- * button. Positions count, because a page's own ids replace the representative's.
- */
-export function omittedInteractions( report: InteractionStatesReport | undefined, member: InteractionStatesReport | undefined ): string[] {
-	const opened = ( source: InteractionStatesReport | undefined ) => new Map( ( source ? observations( source ) : [] ).filter( state => state.status === 'captured' && state.dialog ).map( state => [ state.trigger.selector, state.trigger ] ) );
-	const kept = opened( member );
-	return [ ...opened( report ) ].filter( ( [ selector ] ) => ! kept.has( selector ) ).map( ( [ selector, { label } ] ) => `popup "${ label ?? '' }" (${ selector })` );
+/** The report's opened popups whose button is not in `carried`, each named once. */
+export function omittedPopups( report: InteractionStatesReport | undefined, carried: ReadonlySet< string > ): string[] {
+	const omitted = ( report ? openedPopups( report ) : [] ).filter( ( { trigger } ) => ! carried.has( trigger.selector ) );
+	return [ ...new Set( omitted.map( ( { trigger } ) => `popup "${ trigger.label ?? '' }" (${ trigger.selector })` ) ) ];
 }
