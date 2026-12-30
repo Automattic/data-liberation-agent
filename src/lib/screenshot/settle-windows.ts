@@ -19,6 +19,10 @@ export const SETTLE_WINDOWS = {
 	/** Interval and quiet period of the switch probe: widgets a runtime mounts after `load` arrive seconds apart. */
 	switchPollMs: 500,
 	switchQuietMs: 4_000,
+	/** How long the second press of a button that did nothing may take to show an effect. */
+	inertButtonMs: 2_000,
+	/** Lets a page finish what scrolling it started (lazy images, entrances) before that press. */
+	inertScrollMs: 1_500,
 };
 
 /** The longest capture waits for source content that never finishes. */

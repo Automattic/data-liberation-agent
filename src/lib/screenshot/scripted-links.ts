@@ -5,6 +5,17 @@
 // so export lowers observed destinations to native `<a href>` elements (#1465)
 // and records clipboard and print actions on the original buttons.
 //
+// A button that did nothing is pressed again, after every candidate had its first
+// press, before export marks it inert: with the page scrolled away from both ends
+// (a "back to top" button does nothing at the top), settled, and with the whole
+// pointer sequence. Whatever the probe cannot judge stays unmarked: a button that
+// sent a request, one beside form fields (it may wait for an answer) and one
+// beside a button that works ("previous" on a first slide).
+//
+// Footer buttons repeat on every route, so the one-time chrome probe presses them
+// (`probeInertFooterButtons`) and routes mark those with the same markup. Without
+// that probe a route presses its own. Header and navigation buttons are left out.
+//
 // Two steps, split around the baseline serialization:
 //
 //   1. `stampScriptedLinkCandidates` numbers bounded candidates
@@ -31,17 +42,23 @@ import type { Page } from 'playwright';
 import { withEvaluateTimeout } from './page-helpers.js';
 import { orElse } from '../failure-class.js';
 import type { WindowOpenSeam } from './probe-guards.js';
+import { SETTLE_WINDOWS } from './settle-windows.js';
 import { PORTABLE_WIDGET_OWNERSHIP_SOURCE } from './portable-widget-ownership.js';
 
 /** Stamp naming a candidate in the captured document; on a lowered anchor, its original tag. */
 export const SCRIPTED_LINK_ATTRIBUTE = 'data-blocks-engine-capture-scripted-link';
 const SCRIPTED_ACTION_ATTRIBUTE = 'data-blocks-engine-capture-action';
+const INERT_CONTROL_ATTRIBUTE = 'data-blocks-engine-capture-inert-control';
 /** Candidates probed per route profile; the rest are reported unresolved. */
 export const SCRIPTED_LINK_LIMIT = 48;
 /** Upper bound on one profile's probe, before route-deadline scaling. */
 export const SCRIPTED_LINK_BUDGET_MS = 30_000;
 /** How long a click may take to start its navigation (page transitions delay it). */
 const NAVIGATION_WAIT_MS = 1_200;
+/** How late the browser may report a request a press sent. */
+const REQUEST_REPORT_MS = 250;
+/** Upper bound on the footer buttons of the one-time chrome probe. */
+const FOOTER_BUTTON_BUDGET_MS = 20_000;
 /** Separate cap so speculative button clicks cannot crowd out role=link. */
 const SCRIPTED_BUTTON_LIMIT = 8;
 /** How long a re-rendered document may take to show the captured route again. */
@@ -53,6 +70,7 @@ const BLOCK_TAGS = new Set( [ 'div', 'section', 'article', 'figure', 'p', 'h1', 
 
 export type ScriptedLinkUnresolvedReason =
 	| 'no-navigation'
+	| 'inert'
 	| 'off-origin'
 	| 'fragment'
 	| 'reload-or-traverse'
@@ -83,6 +101,8 @@ export interface ScriptedLinkEvidence {
 	links: Record< string, string >;
 	/** Stamp index → observed action on a button. */
 	actions?: Record< string, ScriptedButtonAction >;
+	/** Stamps of buttons that did nothing on either press. */
+	inert?: string[];
 	/** Subset of links whose activation opened a separate window. */
 	newWindows?: string[];
 	/** Stamp index → resting button styles that a change of tag would lose. */
@@ -93,8 +113,8 @@ export interface ScriptedLinkEvidence {
 /**
  * Browser-side candidate list, shared by stamping and probing so both name the
  * same elements: `[role=link]` without an `href`, in a position an anchor can
- * take, plus eligible plain buttons outside the site's shared header and footer,
- * whose controls are probed once for all routes. Exclude candidates nested in other
+ * take, plus eligible plain buttons outside the site's shared header, whose
+ * controls are probed once for all routes. Exclude candidates nested in other
  * controls or containing interactive content. Of nested scripted links, the
  * outermost is the candidate.
  */
@@ -103,7 +123,7 @@ const CANDIDATES_SOURCE = `(tags, runtimeOwned) => Array.from(document.querySele
 		if (runtimeOwned(element) || element.form && element.type !== 'button') return false;
 		if (element.matches(':disabled,[aria-disabled="true"],[aria-haspopup],[aria-expanded],[aria-controls],[aria-pressed],[aria-selected],[aria-checked],[popovertarget],[commandfor]')) return false;
 		if (element.hasAttribute('role') && !element.matches('[role="button"],[role="link"]')) return false;
-		if (element.closest('header,nav,footer:not(main footer,article footer),[role="contentinfo"],[role="banner"],[role="navigation"],[role="tablist"],[role="menu"],[role="listbox"],dialog,[role="dialog"],[hidden],[inert]')) return false;
+		if (element.closest('header,nav,[role="banner"],[role="navigation"],[role="tablist"],[role="menu"],[role="listbox"],dialog,[role="dialog"],[hidden],[inert]')) return false;
 		const labelled = (element.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean).map(id => document.getElementById(id)?.textContent || '').join(' ').trim();
 		const label = labelled || element.getAttribute('aria-label') || element.textContent.trim() || element.title;
 		if (/\\b(?:log[ -]?in|sign[ -]?in|sign[ -]?up)\\b/i.test(label)) return false;
@@ -114,6 +134,8 @@ const CANDIDATES_SOURCE = `(tags, runtimeOwned) => Array.from(document.querySele
 	if (element.parentElement && element.parentElement.closest('a[href],area[href],button,label,summary,[role="link"],[role="button"]')) return false;
 	return !element.querySelector('a[href],area[href],button,input,select,textarea,iframe,label,summary,[role="button"],[tabindex]');
 })`;
+
+const FOOTER = 'footer:not(main footer,article footer),[role="contentinfo"]';
 
 // An open popup takes the rest of the page out of the tab order, so that is no part of a button's identity.
 const SIGNATURE_SOURCE = `(element) => {
@@ -131,11 +153,11 @@ const SIGNATURE_SOURCE = `(element) => {
  * still name an element with the same signature keep their number, and
  * candidates rendered since (scroll reveals, width changes) are appended.
  */
-export async function stampScriptedLinkCandidates( page: Page, timeoutMs = 5_000, previous: readonly string[] = [] ): Promise< string[] > {
+export async function stampScriptedLinkCandidates( page: Page, timeoutMs = 5_000, previous: readonly string[] = [], within?: string ): Promise< string[] > {
 	try {
-		return await withEvaluateTimeout( page.evaluate( ( { attribute, tags, candidatesSource, signatureSource, runtimeSource, limit, buttonLimit, previous } ) => {
+		return await withEvaluateTimeout( page.evaluate( ( { attribute, tags, candidatesSource, signatureSource, runtimeSource, limit, buttonLimit, footer, within, previous } ) => {
 			const runtimeOwned = new Function( `return (${ runtimeSource })` )();
-			const candidates = ( new Function( `return (${ candidatesSource })` )() as ( tags: string[], owned: unknown ) => Element[] )( tags, runtimeOwned );
+			const candidates = ( new Function( `return (${ candidatesSource })` )() as ( tags: string[], owned: unknown ) => Element[] )( tags, runtimeOwned ).filter( element => ! within || element.closest( within ) );
 			const signature = new Function( `return (${ signatureSource })` )() as ( element: Element ) => string;
 			const known = previous.slice();
 			const kept = new Set< Element >();
@@ -177,7 +199,7 @@ export async function stampScriptedLinkCandidates( page: Page, timeoutMs = 5_000
 					}
 				}
 				// Rank within the button slots; keep role=link slots unchanged.
-				const priority = ( button: Element ) => shareButtons.has( button ) ? 3 : iconRowButtons.has( button ) ? 2
+				const priority = ( button: Element ) => button.closest( footer ) ? -1 : shareButtons.has( button ) ? 3 : iconRowButtons.has( button ) ? 2
 					: Number( /(?:^|[^a-z])(?:copy|print|shares?|sharing)(?:[^a-z]|$)/i.test( `${ identity( button ) } ${ button.textContent }` ) );
 				plainButtons.sort( ( a, b ) => priority( b ) - priority( a ) );
 				let next = 0;
@@ -196,7 +218,7 @@ export async function stampScriptedLinkCandidates( page: Page, timeoutMs = 5_000
 				known.push( value );
 			}
 			return known;
-		}, { attribute: SCRIPTED_LINK_ATTRIBUTE, tags: LOWERABLE_TAGS, candidatesSource: CANDIDATES_SOURCE, signatureSource: SIGNATURE_SOURCE, runtimeSource: PORTABLE_WIDGET_OWNERSHIP_SOURCE, limit: SCRIPTED_LINK_LIMIT, buttonLimit: SCRIPTED_BUTTON_LIMIT, previous: [ ...previous ] } ), timeoutMs );
+		}, { attribute: SCRIPTED_LINK_ATTRIBUTE, tags: LOWERABLE_TAGS, candidatesSource: CANDIDATES_SOURCE, signatureSource: SIGNATURE_SOURCE, runtimeSource: PORTABLE_WIDGET_OWNERSHIP_SOURCE, limit: SCRIPTED_LINK_LIMIT, buttonLimit: SCRIPTED_BUTTON_LIMIT, footer: FOOTER, within, previous: [ ...previous ] } ), timeoutMs );
 	} catch {
 		return [ ...previous ];
 	}
@@ -206,14 +228,18 @@ export async function stampScriptedLinkCandidates( page: Page, timeoutMs = 5_000
  * Observe same-origin route changes, popup-only activations, and standalone
  * clipboard and print actions without performing them. Buttons are never lowered for an in-page
  * navigation. Bounded by `budgetMs`; unvisited candidates report `budget`.
+ * With `inertFooterButtons`, the chrome probe's result, footer buttons are not pressed.
  */
-export async function probeScriptedLinks( page: Page, signatures: readonly string[], budgetMs = SCRIPTED_LINK_BUDGET_MS, skip?: string ): Promise< ScriptedLinkEvidence > {
+export async function probeScriptedLinks( page: Page, signatures: readonly string[], budgetMs = SCRIPTED_LINK_BUDGET_MS, skip?: string, inertFooterButtons?: readonly string[] ): Promise< ScriptedLinkEvidence > {
 	const empty = ( reason?: ScriptedLinkUnresolvedReason ): ScriptedLinkEvidence => ( {
 		candidates: signatures.length, resolved: 0, unresolved: signatures.length, links: {},
 		...( reason && signatures.length ? { reasons: { [ reason ]: signatures.length } } : {} ),
 	} );
 	if ( signatures.length === 0 ) return empty();
-	const observed = await withEvaluateTimeout( page.evaluate( async ( { attribute, tags, candidatesSource, signatureSource, runtimeSource, signatures, budgetMs, navigationWaitMs, restoreWaitMs, skip } ) => {
+	const requests: number[] = [];
+	const onRequest = () => { requests.push( Date.now() ); };
+	page.on( 'request', onRequest );
+	const observed = await withEvaluateTimeout( page.evaluate( async ( { attribute, tags, candidatesSource, signatureSource, runtimeSource, signatures, budgetMs, navigationWaitMs, inertWaitMs, scrollSettleMs, requestReportMs, restoreWaitMs, skip, footer, inertFooterButtons } ) => {
 		// tsx instruments nested functions with __name(); the built bundle does not.
 		const globalWithName = globalThis as typeof globalThis & { __name?: ( fn: unknown ) => unknown };
 		if ( typeof globalWithName.__name === 'undefined' ) globalWithName.__name = ( fn ) => fn;
@@ -223,6 +249,8 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 		const buttonActions: Record< string, { copied: string } | { print: true } > = {};
 		const reasons: Record< string, number > = {};
 		const newWindows: string[] = [];
+		const inert: string[] = [];
+		let unmoved: Array< { index: number; pressed: Array< [ number, number ] >; beside: number[] } > = [];
 		const buttonStyles: Record< string, string > = {};
 		const count = ( reason: string, by = 1 ) => { reasons[ reason ] = ( reasons[ reason ] ?? 0 ) + by; };
 		if ( ! navigation ) return { links, reasons: { unsupported: signatures.length } };
@@ -458,6 +486,119 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 			}
 			return { element: null, seen: undefined };
 		};
+		// A press can wait for an answer, or for the button beside it.
+		const regionOf = ( element: Element ) => element.closest( 'form,fieldset,[role="form"],[role="search"],section,article,main,footer' ) ?? document.body;
+		const alone = ( element: Element ) => {
+			const region = regionOf( element );
+			return ! region.matches( 'form,fieldset,[role="form"],[role="search"]' ) && ! region.querySelector( 'input:not([type="hidden"]),select,textarea,[contenteditable]:not([contenteditable="false"])' );
+		};
+		const beside = ( element: Element ) => {
+			const region = regionOf( element );
+			const group = element.parentElement?.parentElement;
+			return Array.from( ( group && region.contains( group ) ? group : region ).querySelectorAll( 'button,[role="button"]' ) ).filter( other => other !== element );
+		};
+		// Whether nothing at all happens while `press` is awaited. Unlike `click`,
+		// this also counts what leaves no trace in the document, except requests: a
+		// page can freeze or replace `fetch`, so the caller sees those in the browser.
+		const nothingHappens = async ( press: () => void, unscrolled: Map< Node, Map< string, string | null > > ) => {
+			let acted = false;
+			const act = () => { acted = true; };
+			const calls = undo.length;
+			const passOn = ( object: object, name: string ) => {
+				const native = ( object as Record< string, unknown > )[ name ];
+				return typeof native !== 'function' || trap( object, name, function ( this: unknown, ...args: unknown[] ) { act(); return native.apply( this, args ); } );
+			};
+			// What scrolling started can still end now: an attribute back at its value before the scroll.
+			const judge = ( records: MutationRecord[] ) => {
+				if ( records.some( ( { target, attributeName: name } ) => {
+					const before = name ? unscrolled.get( target )?.get( name ) : undefined;
+					const now = name ? ( target as Element ).getAttribute( name ) : undefined;
+					// Removing the last class leaves `class=""`.
+					return ! name || before === undefined || before !== now && ! ( [ 'class', 'style' ].includes( name ) && ! before && ! now );
+				} ) ) act();
+			};
+			const observer = new MutationObserver( judge );
+			const events = [ 'toggle', 'input', 'change', 'play', 'pause', 'volumechange', 'fullscreenchange', 'scroll' ];
+			const focus = document.activeElement;
+			const state = history.state;
+			destination = undefined;
+			activation++;
+			windows = prints = 0;
+			writes = [];
+			pageEffect = blockedAction = false;
+			try {
+				const observable = [
+					passOn( WebSocket.prototype, 'send' ),
+					passOn( HTMLInputElement.prototype, 'click' ), passOn( HTMLInputElement.prototype, 'showPicker' ), passOn( HTMLMediaElement.prototype, 'play' ), passOn( Element.prototype, 'requestFullscreen' ), passOn( Navigator.prototype, 'share' ),
+					...[ window, Element.prototype ].flatMap( object => [ 'scroll', 'scrollTo', 'scrollBy' ].map( name => passOn( object, name ) ) ), passOn( Element.prototype, 'scrollIntoView' ),
+				].every( Boolean );
+				if ( ! observable ) return false;
+				for ( const root of [ document, ...Array.from( document.querySelectorAll( '*' ), element => element.shadowRoot ) ] ) if ( root ) observer.observe( root, { subtree: true, childList: true, attributes: true, characterData: true } );
+				for ( const type of events ) window.addEventListener( type, act, true );
+				armed = true;
+				try { press(); } catch { act(); }
+				for ( const until = performance.now() + inertWaitMs; ! acted && performance.now() < until; ) await sleep( 25 );
+				judge( observer.takeRecords() );
+				return ! acted && ! destination && ! windows && ! prints && ! writes.length && ! blockedAction
+					&& focus === document.activeElement && state === history.state && location.href === route;
+			} finally {
+				armed = false;
+				observer.disconnect();
+				for ( const type of events ) window.removeEventListener( type, act, true );
+				for ( const restoreMethod of undo.splice( calls ).reverse() ) restoreMethod();
+			}
+		};
+		const pressLikeVisitor = ( element: Element ) => {
+			const { left, top, width, height } = element.getBoundingClientRect();
+			const touch = matchMedia( '(pointer: coarse)' ).matches;
+			const at = { bubbles: true, cancelable: true, composed: true, view: window, button: 0, clientX: left + width / 2, clientY: top + height / 2 };
+			const pointer = ( type: string, buttons: number ) => element.dispatchEvent( new PointerEvent( type, { ...at, buttons, isPrimary: true, pointerId: 1, pointerType: touch ? 'touch' : 'mouse' } ) );
+			const finger = ( type: string, touches: Touch[], changedTouches: Touch[] ) => element.dispatchEvent( new TouchEvent( type, { bubbles: true, cancelable: true, composed: true, touches, targetTouches: touches, changedTouches } ) );
+			const contact = touch && typeof Touch === 'function' ? [ new Touch( { identifier: 1, target: element, clientX: at.clientX, clientY: at.clientY } ) ] : undefined;
+			pointer( 'pointerover', 0 );
+			element.dispatchEvent( new MouseEvent( 'mouseover', at ) );
+			pointer( 'pointerdown', 1 );
+			if ( contact ) finger( 'touchstart', contact, contact );
+			element.dispatchEvent( new MouseEvent( 'mousedown', { ...at, buttons: 1 } ) );
+			pointer( 'pointerup', 0 );
+			if ( contact ) finger( 'touchend', [], contact );
+			element.dispatchEvent( new MouseEvent( 'mouseup', at ) );
+			( element as HTMLElement ).click();
+		};
+		// Press buttons that seemed to do nothing once more. Returns those that still
+		// do nothing, when each was pressed, and the buttons beside it.
+		const stayInert = async ( candidates: Array< { index: number; pressed: Array< [ number, number ] > } > ) => {
+			const dead = new Map< Element, typeof candidates[ number ] >();
+			const result = () => Array.from( dead, ( [ element, { index, pressed } ] ) => ( { index, pressed, beside: beside( element ).map( other => dead.get( other )?.index ?? -1 ) } ) );
+			if ( ! candidates.length || performance.now() + requestReportMs + scrollSettleMs + inertWaitMs > deadline ) return result();
+			// Images the scroll loads must not count as requests of the last press.
+			await sleep( requestReportMs );
+			const from = [ scrollX, scrollY ];
+			const unscrolled = new Map< Node, Map< string, string | null > >();
+			const remember = ( records: MutationRecord[] ) => {
+				for ( const { target, attributeName, oldValue } of records ) {
+					if ( ! attributeName ) continue;
+					const values = unscrolled.get( target ) ?? new Map< string, string | null >();
+					if ( ! values.has( attributeName ) ) values.set( attributeName, oldValue );
+					unscrolled.set( target, values );
+				}
+			};
+			const scrolling = new MutationObserver( remember );
+			scrolling.observe( document, { subtree: true, attributes: true, attributeOldValue: true } );
+			window.scrollTo( { left: from[ 0 ], top: ( document.documentElement.scrollHeight - innerHeight ) / 2, behavior: 'instant' } );
+			await sleep( scrollSettleMs );
+			await quiet( performance.now() + 1_000 );
+			remember( scrolling.takeRecords() );
+			scrolling.disconnect();
+			for ( const { index, pressed } of candidates ) {
+				const element = find( index );
+				const since = Date.now();
+				if ( performance.now() + inertWaitMs > deadline ) break;
+				if ( element && alone( element ) && await nothingHappens( () => pressLikeVisitor( element ), unscrolled ) ) dead.set( element, { index, pressed: [ ...pressed, [ since, Date.now() ] ] } );
+			}
+			window.scrollTo( { left: from[ 0 ], top: from[ 1 ], behavior: 'instant' } );
+			return result();
+		};
 		try {
 			// A runtime may have frozen `window.open`; the seam installed before it started still answers.
 			const seam = ( window as unknown as { __dlaWindowOpen?: WindowOpenSeam } ).__dlaWindowOpen;
@@ -472,12 +613,20 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 			// An earlier probe may have left the router showing another route
 			// under the captured address.
 			if ( ! signatures.some( ( _value, index ) => find( index ) ) && ! ( await restore( 0 ) ) ) return { links, reasons: { 'restore-failed': signatures.length } };
+			const quietButtons: Parameters< typeof stayInert >[ 0 ] = [];
 			for ( let index = 0; index < signatures.length; index++ ) {
 				if ( performance.now() + navigationWaitMs > deadline ) { count( 'budget', signatures.length - index ); break; }
 				const button = signatures[ index ].startsWith( 'button|' );
 				const candidate = find( index );
 				if ( candidate && button && ( runtimeOwned( candidate ) || skip && candidate.closest( skip ) ) ) { count( 'owned' ); continue; }
+				if ( inertFooterButtons && candidate && button && candidate.closest( footer ) ) {
+					const dead = inertFooterButtons.includes( signatures[ index ] );
+					if ( dead ) inert.push( String( index ) );
+					count( dead ? 'inert' : 'owned' );
+					continue;
+				}
 				if ( button ) await quiet( Math.min( deadline, performance.now() + 1_000 ) );
+				const since = Date.now();
 				const { element, seen, styles } = await click( index, button );
 				if ( ! element ) { count( 'missing' ); continue; }
 				if ( windows ) {
@@ -494,7 +643,10 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 				} else if ( button && ! seen && ! blockedAction && location.href === route && prints === 1 && ! writes.length ) {
 					buttonActions[ String( index ) ] = { print: true };
 				} else if ( button && ( seen || pageEffect ) ) count( 'page-effect' );
-				else if ( ! seen ) count( 'no-navigation' );
+				else if ( ! seen ) {
+					if ( button ) quietButtons.push( { index, pressed: [ [ since, Date.now() ] ] } );
+					else count( 'no-navigation' );
+				}
 				else if ( seen.type === 'reload' || seen.type === 'traverse' ) count( 'reload-or-traverse' );
 				else {
 					let target: URL | undefined;
@@ -511,17 +663,31 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 					break;
 				}
 			}
+			unmoved = await stayInert( quietButtons );
+			if ( quietButtons.length ) count( 'no-navigation', quietButtons.length );
 		} finally {
 			navigation.removeEventListener( 'navigate', onNavigate );
 			window.removeEventListener( 'submit', stopSubmit, true );
 			for ( const restoreMethod of undo.reverse() ) restoreMethod();
 		}
-		return { links, reasons, newWindows, buttonStyles, buttonActions, route };
+		return { links, reasons, newWindows, buttonStyles, buttonActions, inert, unmoved, route };
 	}, {
 		attribute: SCRIPTED_LINK_ATTRIBUTE, tags: LOWERABLE_TAGS, candidatesSource: CANDIDATES_SOURCE, signatureSource: SIGNATURE_SOURCE,
-		runtimeSource: PORTABLE_WIDGET_OWNERSHIP_SOURCE, skip, signatures: [ ...signatures ], budgetMs, navigationWaitMs: NAVIGATION_WAIT_MS, restoreWaitMs: RESTORE_WAIT_MS,
+		runtimeSource: PORTABLE_WIDGET_OWNERSHIP_SOURCE, skip, signatures: [ ...signatures ], budgetMs, navigationWaitMs: NAVIGATION_WAIT_MS, inertWaitMs: SETTLE_WINDOWS.inertButtonMs, scrollSettleMs: SETTLE_WINDOWS.inertScrollMs, requestReportMs: REQUEST_REPORT_MS, footer: FOOTER, inertFooterButtons: inertFooterButtons && [ ...inertFooterButtons ], restoreWaitMs: RESTORE_WAIT_MS,
 	} ), budgetMs + NAVIGATION_WAIT_MS + RESTORE_WAIT_MS + 5_000 ).catch( orElse( undefined ) );
+	page.off( 'request', onRequest );
 	if ( ! observed ) return empty( 'budget' );
+	const inert = [ ...observed.inert ?? [] ];
+	const silent = ( observed.unmoved ?? [] ).filter( ( { pressed } ) => ! pressed.some( ( [ since, until ] ) => requests.some( at => at >= since && at <= until + REQUEST_REPORT_MS ) ) );
+	const dead = new Set( silent.map( ( { index } ) => index ) );
+	const reasons = observed.reasons as Record< string, number >;
+	for ( const { index, beside } of silent ) {
+		// A button next to one that is not known to be dead may depend on it.
+		if ( ! beside.every( other => dead.has( other ) ) ) continue;
+		inert.push( String( index ) );
+		reasons.inert = ( reasons.inert ?? 0 ) + 1;
+		if ( ! --reasons[ 'no-navigation' ] ) delete reasons[ 'no-navigation' ];
+	}
 	const here = observed.route && normalizedAddress( observed.route );
 	const actions: Record< string, ScriptedButtonAction > = {};
 	for ( const [ index, action ] of Object.entries( observed.buttonActions ?? {} ) ) {
@@ -536,20 +702,30 @@ export async function probeScriptedLinks( page: Page, signatures: readonly strin
 		unresolved: signatures.length - resolved,
 		links: observed.links,
 		...( Object.keys( actions ).length ? { actions } : {} ),
+		...( inert.length ? { inert } : {} ),
 		...( observed.newWindows?.length ? { newWindows: observed.newWindows } : {} ),
 		...( observed.buttonStyles && Object.keys( observed.buttonStyles ).length ? { buttonStyles: observed.buttonStyles } : {} ),
 		...( Object.keys( observed.reasons ).length ? { reasons: observed.reasons as ScriptedLinkEvidence[ 'reasons' ] } : {} ),
 	};
 }
 
+/** Press the footer's plain buttons on the chrome probe's page; returns the signatures of those that do nothing. */
+export async function probeInertFooterButtons( page: Page, skip?: string ): Promise< string[] > {
+	const signatures = await stampScriptedLinkCandidates( page, undefined, [], FOOTER );
+	const { inert } = await probeScriptedLinks( page, signatures, FOOTER_BUTTON_BUDGET_MS, skip );
+	await page.evaluate( attribute => document.querySelectorAll( `[${ attribute }]` ).forEach( element => element.removeAttribute( attribute ) ), SCRIPTED_LINK_ATTRIBUTE );
+	return ( inert ?? [] ).map( index => signatures[ Number( index ) ] );
+}
+
 /**
  * Lower one profile's destinations to native anchors, apply observed button
- * actions in place, and drop stamps not used for anchor styling. The anchor keeps the element's attributes, classes and children
+ * actions in place, mark buttons that did nothing, and drop stamps not used for
+ * anchor styling. The anchor keeps the element's attributes, classes and children
  * except `role`; its original tag stays in the stamp attribute so a
  * zero-specificity rule restores the UA display, colour and decoration the
  * element had, without outranking author CSS.
  */
-export function lowerScriptedLinks( html: string, evidence?: Pick< ScriptedLinkEvidence, 'links' | 'newWindows' | 'buttonStyles' | 'actions' > ): string {
+export function lowerScriptedLinks( html: string, evidence?: Pick< ScriptedLinkEvidence, 'links' | 'newWindows' | 'buttonStyles' | 'actions' | 'inert' > ): string {
 	if ( ! html.includes( SCRIPTED_LINK_ATTRIBUTE ) ) return html;
 	const $ = cheerio.load( html );
 	const lowered = new Set< string >();
@@ -566,6 +742,7 @@ export function lowerScriptedLinks( html: string, evidence?: Pick< ScriptedLinkE
 			else element.attr( SCRIPTED_ACTION_ATTRIBUTE, action.kind );
 			return;
 		}
+		if ( tag === 'button' && evidence?.inert?.includes( index ) ) element.attr( INERT_CONTROL_ATTRIBUTE, 'true' );
 		if ( ! href || ( tag === 'button' && ! newWindow ) || ! LOWERABLE_TAGS.includes( tag ) || element.parents( 'a[href]' ).length || element.find( 'a[href]' ).length ) {
 			element.removeAttr( SCRIPTED_LINK_ATTRIBUTE );
 			return;

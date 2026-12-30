@@ -41,6 +41,7 @@ import { ensurePageHelpers } from '../browser-kit/page-helpers.js';
 import type { BrowserContext, BrowserContextOptions } from 'playwright';
 import { captureTriggeredDialogs } from './interaction-capture.js';
 import { canonicalizeInteractionReport } from './canonicalize-interaction-report.js';
+import { probeInertFooterButtons } from './scripted-links.js';
 import { captureSelectableSetStates } from './selectable-set-capture.js';
 import { restoreTopScrollState, dismissOverlays, withEvaluateTimeout } from './page-helpers.js';
 import { CHROME_HYDRATION_LANDMARKS, CHROME_HYDRATION_TIMEOUT_MS, waitForChromePlaceholderLinks } from './chrome-hydration.js';
@@ -427,11 +428,14 @@ export async function probeChromeOnPage(
 	await withReadOnlyProbes( page, () => dismissOverlays( page ) );
 	let landmarks = await readChromeLandmarks( page, true );
 	let states: CapturedDialogInteraction[] = [];
+	let inertFooterButtons: string[] = [];
 	if ( landmarks.length ) {
 		const release = await lockMainFrameNavigation( page );
 		try {
 			states = ( await withReadOnlyProbes( page, () => captureTriggeredDialogs( page, url, { launcherSkip: OUTSIDE_CHROME, retryUnopened: true } ) ) ).states;
 			states.push( ...await withReadOnlyProbes( page, () => captureSelectableSetStates( page, { skip: OUTSIDE_CHROME } ) ) );
+			const owned = states.filter( state => state.status === 'captured' ).map( state => state.trigger.selector ).join( ',' ) || undefined;
+			inertFooterButtons = await withReadOnlyProbes( page, () => probeInertFooterButtons( page, owned ) );
 		} finally {
 			await release();
 			await clearChromeMarks( page );
@@ -444,7 +448,7 @@ export async function probeChromeOnPage(
 	const builderRoots = await builderChromeRoots( page, options.additionalStates ?? [] );
 	if ( builderRoots.length ) landmarks = await readChromeLandmarks( page, false, builderRoots );
 	const anchored = await anchorChromeStates( page, landmarks, [ ...states, ...( options.additionalStates ?? [] ) ] );
-	return { status: 'captured', evidence: { url, landmarks, unanchored: anchored.unanchored, states: anchored.states } };
+	return { status: 'captured', evidence: { url, landmarks, unanchored: anchored.unanchored, states: anchored.states }, ...( inertFooterButtons.length ? { inertFooterButtons } : {} ) };
 }
 
 export async function boundSharedChromeProbe( startedAt: number, probe: () => Promise< Omit< SharedChromeProbe, 'durationMs' > > ): Promise< SharedChromeProbe > {

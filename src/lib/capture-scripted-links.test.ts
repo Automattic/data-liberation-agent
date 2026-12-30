@@ -7,8 +7,9 @@ import { expect, it, vi } from 'vitest';
 import { captureWebsite } from '../index.js';
 import { exportWebsiteCapture } from './capture-export.js';
 import { readResolvedPage } from './site-includes.js';
+import { useShippedSettleWindows } from '../../test/settle-windows.js';
 import { it as browserTest } from '../../test/browser.js';
-import { lowerScriptedLinks, probeScriptedLinks, stampScriptedLinkCandidates } from './screenshot/scripted-links.js';
+import { lowerScriptedLinks, probeInertFooterButtons, probeScriptedLinks, stampScriptedLinkCandidates } from './screenshot/scripted-links.js';
 
 // A client-routed site whose links are scripted click targets (#1465): the
 // router renders from its own state, so a cancelled pushState still replaces
@@ -45,7 +46,7 @@ document.addEventListener('click', event => {
 	if (button.id === 'share-two') { const handle = window.open('', '_blank'); setTimeout(() => handle.location = href, 50); }
 	if (button.id === 'share-three') window.open('about:blank').location.href = href;
 });
-</script></body></html>`;
+</script><footer><button type="button" id="place">Place</button></footer></body></html>`;
 
 it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'exports scripted role=link destinations as anchors to the portable routes through the public capture API', async () => {
 	const parent = join( process.cwd(), '.tmp-test' );
@@ -95,11 +96,16 @@ it.skipIf( Boolean( process.env.SKIP_BROWSER_TESTS ) )( 'exports scripted role=l
 			} );
 			expect( link.find( 'svg' ).length ).toBe( 1 );
 		}
+		// The shared-chrome probe pressed the footer button; both captured routes carry its mark.
+		for ( const route of [ '', 'work' ] ) {
+			const button = cheerio.load( readResolvedPage( website, join( website, route, 'index.html' ) ) )( 'button#place' );
+			expect( button.attr( 'data-blocks-engine-capture-inert-control' ), route ).toBe( 'true' );
+		}
 		const action = 'data-blocks-engine-capture-action';
 		expect( $( 'button#page-address' ).attr( action ) ).toBe( 'copy-page-address' );
 		expect( $( 'button#print-page' ).attr( action ) ).toBe( 'print' );
 		expect( home?.profiles.desktop ).toMatchObject( {
-			candidates: 8, resolved: 7, unresolved: 1, actions: { 'copy-page-address': 1, print: 1 },
+			candidates: 9, resolved: 7, unresolved: 2, actions: { 'copy-page-address': 1, print: 1 },
 		} );
 	} finally {
 		await new Promise< void >( resolve => server.close( () => resolve() ) );
@@ -263,6 +269,48 @@ browserTest( 'leaves ambiguous or mixed button effects unresolved', async ( { ne
 	expect( evidence.actions ).toBeUndefined();
 	expect( page.url() ).toBe( `${ origin }/` );
 }, 12_000 );
+
+browserTest( 'marks a button inert only after a second press also does nothing', async ( { newPage, serve } ) => {
+	useShippedSettleWindows();
+	const { origin } = await serve( ( _request, response ) => {
+		response.setHeader( 'Content-Type', 'text/html' );
+		response.end( `<!doctype html><style>main{height:3000px}</style><main>
+			<section><button id="top" onclick="scrollTo(0, 0)">To the top</button></section>
+			<section><button id="late" onclick="setTimeout(() => document.body.dataset.late = '1', 1800)">Late</button></section>
+			<section><button id="pointer">Pointer</button></section>
+			<section><button id="request" onclick="send('/ping')">Request</button></section>
+			<section><button id="answer">Next question</button><input></section>
+			<section><button id="previous">Previous</button><button id="next" onclick="this.dataset.count = '1'">Next</button></section>
+		</main><footer><div><button type="button" id="place" aria-label="Place"><svg width="9" height="9"></svg>Place</button></div></footer>
+		<script>window.send = window.fetch; Object.defineProperty(window, 'fetch', { value: window.fetch, writable: false, configurable: false });
+		document.querySelector('#pointer').addEventListener('pointerdown', () => { document.body.dataset.opened = '1'; });
+		addEventListener('scroll', () => { document.body.className = 'scrolled'; setTimeout(() => { document.body.className = ''; }, 3000); });
+		document.querySelector('#place').addEventListener('click', () => { window.presses = (window.presses || 0) + 1; });</script>` );
+	} );
+	const probe = async ( budgetMs?: number, known?: string[] ) => {
+		const page = await newPage();
+		await page.goto( origin );
+		const signatures = await stampScriptedLinkCandidates( page );
+		const html = await page.content();
+		const evidence = await probeScriptedLinks( page, signatures, budgetMs, undefined, known );
+		const $ = cheerio.load( lowerScriptedLinks( html, evidence ) );
+		return { evidence, presses: await page.evaluate( () => ( window as { presses?: number } ).presses ?? 0 ),
+			inert: $( '[data-blocks-engine-capture-inert-control="true"]' ).toArray().map( node => $( node ).attr( 'id' ) ) };
+	};
+	const first = await probe( 60_000 );
+	expect( first.inert ).toEqual( [ 'place' ] );
+	expect( first.presses ).toBe( 2 );
+	expect( first.evidence ).toMatchObject( { resolved: 0, reasons: { inert: 1, 'no-navigation': 5, 'page-effect': 2 } } );
+	// The chrome probe presses footer buttons once; a route marks its own only from that result.
+	const page = await newPage();
+	await page.goto( origin );
+	const dead = await probeInertFooterButtons( page );
+	expect( dead ).toHaveLength( 1 );
+	expect( await probe( 60_000, dead ) ).toMatchObject( { inert: [ 'place' ], presses: 0 } );
+	expect( await probe( 60_000, [] ) ).toMatchObject( { inert: [], presses: 0 } );
+	// Without time for a press, or for the second one, nothing is claimed.
+	expect( ( await probe( 1_000 ) ).inert ).toEqual( [] );
+}, 90_000 );
 
 it( 'applies observed button actions to their matching device documents', () => {
 	const parent = join( process.cwd(), '.tmp-test' );
