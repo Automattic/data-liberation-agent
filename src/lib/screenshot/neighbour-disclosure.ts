@@ -5,6 +5,9 @@ import { activateTrigger } from './interaction-capture.js';
 import { cancelUnhandledLinks, lockMainFrameNavigation } from './probe-guards.js';
 import { SETTLE_WINDOWS } from './settle-windows.js';
 
+// Probe a small shortlist after the declared components. An unanswered opening
+// gets one retry, but only from the same closed pose. Replay still requires
+// observing the same existing panel open and close.
 const MAX_PROBES = 4;
 
 /** The longest a panel that answered a press may keep moving. */
@@ -95,8 +98,9 @@ function collectNeighbours({ skip, limit, kind }: { skip?: string; limit: number
 		closed(index: number) {
 			const candidate = candidates[index];
 			if (!intact(candidate) || !eligible(candidate.button) || candidate.panels.some(({ node }) => visible(node))) return null;
-			for (const panel of candidate.panels) panel.resting = [...panel.node.parentElement!.classList];
-			return { trigger: markup(candidate.button), panels: candidate.panels.map(({ node }) => markup(node)) };
+			const classes = candidate.panels.map(({ node }) => [...node.parentElement!.classList]);
+			for (const [i, panel] of candidate.panels.entries()) panel.resting ??= classes[i];
+			return { trigger: markup(candidate.button), panels: candidate.panels.map(({ node }) => markup(node)), classes };
 		},
 		opened(index: number, panelIndex: number) {
 			const candidate = candidates[index];
@@ -115,7 +119,6 @@ function collectNeighbours({ skip, limit, kind }: { skip?: string; limit: number
 	};
 }
 
-/** Drive only a small local shortlist, after declared components have had priority. */
 export async function exploreNeighbourDisclosures(page: Page, viewport: CapturedComponent['viewport'], skip: string | undefined, deadline: number, append: (component: CapturedComponent) => void, attempted: Set<string>, kind: NeighbourTriggers = 'undeclared'): Promise<boolean> {
 	if (attempted.size >= MAX_PROBES || Date.now() >= deadline) return false;
 	const probe = await page.evaluateHandle(collectNeighbours, { skip: [skip, ...attempted].filter(Boolean).join(','), limit: MAX_PROBES - attempted.size, kind });
@@ -146,14 +149,29 @@ export async function exploreNeighbourDisclosures(page: Page, viewport: Captured
 			const closed = resting.snapshot;
 			if (!closed) return;
 			const timing = { index, windows: { ms: SETTLE_WINDOWS.neighbourDisclosureMs, quietMs: SETTLE_WINDOWS.neighbourQuietMs, motionMs: NEIGHBOUR_MOTION_MS } };
-			const shown = await probe.evaluate((state, { index, windows }) => state.wait(index, true, windows), timing);
-			if (!shown) return 'stop';
+			const wait = (open: boolean) => probe.evaluate((state, { index, windows, open }) => state.wait(index, open, windows), { ...timing, open });
+			let shown = await wait(true);
+			if (!shown || left || page.url() !== url) return 'stop';
+			if (!shown.length && Date.now() < deadline) {
+				const address = await probe.evaluate((state, index) => state.address(index), index);
+				if (!address) return 'stop';
+				// Activation settles scroll and animations before checking the baseline.
+				// If the first press answered in that interval, do not toggle it shut.
+				if (await press(address, async () => {
+					const current = await probe.evaluate((state, index) => state.closed(index), index);
+					return Date.now() < deadline && current !== null && current.trigger === closed.trigger &&
+						current.panels.every((panel, i) => panel === closed.panels[i]) &&
+						JSON.stringify(current.classes) === JSON.stringify(closed.classes);
+				}) || left || page.url() !== url) return 'stop';
+				shown = await wait(true);
+			}
+			if (!shown || left || page.url() !== url) return 'stop';
 			if (!shown.length) return;
 			const open = await probe.evaluate((state, { index, panel }) => state.opened(index, panel), { index, panel: shown[0] });
 			if (!open) return 'stop';
 			const address = await probe.evaluate((state, index) => state.address(index), index);
 			if (!address || await press(address) || left || page.url() !== url) return 'stop';
-			const restored = await probe.evaluate((state, { index, windows }) => state.wait(index, false, windows), timing);
+			const restored = await wait(false);
 			if (!restored || restored.length || left || page.url() !== url) return 'stop';
 			if (shown.length !== 1) return;
 			const { add, remove } = open.container;

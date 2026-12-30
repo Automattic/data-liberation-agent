@@ -205,8 +205,11 @@ rather than silently leaving a live-looking inert filter.
 A named button without a declared disclosure relationship can also produce a `disclosure`
 component. Capture checks a bounded shortlist with non-empty concealed panels in a small
 local container. It records the observed viewport, panel selector, and closed/open markup
-only when two presses reveal and re-conceal the same existing panel. Form-associated
-buttons, link descendants, and controls already owned by another component are excluded.
+only after observing a press reveal and a second press re-conceal the same existing panel.
+A missed opening gets one retry within the probe budget if the trigger and panels are still
+in their original closed state. If the first press answered late, capture uses that opening
+instead of pressing again. Form-associated buttons, link descendants, and controls already
+owned by another component are excluded.
 `container` lists the classes the press adds to and removes from the panel's parent, when any;
 replay toggles them with the panel.
 Export binds the two states to the panel's existing slot using the same component replay runtime.
