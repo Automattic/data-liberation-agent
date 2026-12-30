@@ -79,8 +79,8 @@ export interface PlatformDetection {
 export interface Platform {
 	/** Opaque, stable, unique id (e.g. 'wix', 'godaddy-wm', 'acme-builder'). */
 	id: string;
-	/** Adapter-owned document namespaces on a shared origin. Omitted means the whole site; never an asset policy. */
-	routeScope?( sourceUrl: string ): SiteRouteScope;
+	/** Adapter-owned document namespaces on a shared origin. Omitted or undefined means the whole site; never an asset policy. */
+	routeScope?( sourceUrl: string ): SiteRouteScope | undefined;
 	/** Segment-bounded path prefixes on the source origin that are runtime, never site documents. */
 	runtimePaths?: string[];
 	/** Source-origin telemetry to abort before network admission. Strings are pathname prefixes;
