@@ -25,10 +25,28 @@ specification](https://github.com/Automattic/static-site-importer/issues/2522)):
 ```
 
 Only `text` and `accept_label` are required payload fields. `reject_label` is
-optional when a reject control is observed. `text` is rendered notice prose,
+optional when a reject control is observed. `settings_label` is a button that
+opens the source's own cookie preferences (one inside the prose stays prose).
+`close_label` is a control that closes the banner. It says nothing about
+consent: a consumer must not record closing as acceptance. `text` is rendered notice prose,
 without controls, policy-link labels, or hidden text. Policy hrefs are absolute
 HTTP(S) URLs; colors are computed CSS colors. Position is `top`, `bottom`, or
 `center`, determined from the banner's viewport geometry.
+
+Each `presentation.layout` entry describes one viewport range. Where the panel's
+own padding and the text and button margins do not explain its rendered insets
+(a nested container pads the content), the entry records:
+
+- `padding`: the distance from the panel's four edges to its content, close
+  control excluded. It already includes the outer text and button margins.
+- `gap`: the space between the text and the buttons, margins included.
+
+A content container capped by a pixel `max-width` narrower than the panel records
+neither, because its inset is free space that grows with the viewport.
+`close` places the close control's icon, or the control itself when it has no
+image: `width`, `height`, `left` or `right` from the nearer inline edge, and
+`top` unless it is vertically centred. `colors.close` is its colour.
+`presentation.button.min_height` also records a button's fixed height.
 
 Capture recognizes generic consent signals, including `cc-window` / `cc-banner`,
 independently of takeover scoring. The first captured banner with readable text
