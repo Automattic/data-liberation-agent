@@ -15,6 +15,14 @@ Homeboy does not backfill history: the `0.2.1` and `0.2.2` entries below
 predate Homeboy adoption and were written by hand from their tag messages.
 Everything from the next release onward is Homeboy-generated.
 
+## [0.65.0] - 2026-12-30
+
+### Added
+- report why the homepage was not captured as a stable cause
+
+### Fixed
+- replay plain buttons that reveal nearby panels
+
 ## [0.64.1] - 2026-12-29
 
 ### Changed
