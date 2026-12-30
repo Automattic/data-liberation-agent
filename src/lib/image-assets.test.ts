@@ -17,6 +17,7 @@ import { runWithTrustedOrigins } from './media-fetch/safe-fetch.js';
 import { downloadCaptureSectionMedia } from './capture/section-media.js';
 import { MediaStubStore } from './resume-state/index.js';
 import { SectionSpecsStore } from './replicate/section-specs-store.js';
+import { SourceRequestGovernors, sourceRequestContext } from './source-request-governor.js';
 
 it.each([
  ['commented viewBox before sizeless root', '<?xml version="1.0" encoding="utf-8"?><!-- <svg viewBox="0 0 100 100"> --><svg xmlns="http://www.w3.org/2000/svg"><line x2="100%" y2="100%" /></svg>', undefined],
@@ -438,6 +439,60 @@ describe.skipIf(Boolean(process.env.SKIP_BROWSER_TESTS))('Next.js-shaped public 
    expect(hits).toEqual(['/catalog/a.svg', '/route.svg', '/catalog/b.svg', '/catalog/c.svg']);
   } finally {
 
+   rmSync(root, { recursive: true, force: true });
+  }
+ });
+
+ for (const first of ['route', 'catalog']) it(`keeps one original when ${first} queues the image first`, async ({ serve }) => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"/>';
+  const hits: string[] = [];
+  const { origin: store } = await serve((request, response) => {
+   hits.push(`store:${request.url}`);
+   response.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end(svg);
+  });
+  const { origin: untrusted } = await serve((request, response) => {
+   hits.push(`untrusted:${request.url}`);
+   response.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end(svg);
+  });
+  const { origin: alternate } = await serve((request, response) => {
+   hits.push(`alternate:${request.url}`);
+   if (request.url === '/bad.svg') {
+    response.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end('Not an image');
+   } else if (request.url === '/blocked.svg') {
+    response.writeHead(302, { Location: `${untrusted}/blocked.svg` }).end();
+   } else {
+    response.writeHead(200, { 'Content-Type': 'image/svg+xml' }).end(svg);
+   }
+  });
+  mkdirSync('.tmp-test', { recursive: true });
+  const root = mkdtempSync(join(process.cwd(), '.tmp-test', 'asset-queue-preferred-'));
+  const original = `${store}/picture.svg`;
+  const other = `${store}/fallback.svg`;
+  const blocked = `${store}/blocked.svg`;
+  const listed = `${alternate}/listed.svg`;
+  const resolve = (url: string) => url === listed ? original : undefined;
+  const preferredUrl = (url: string) => url === original ? listed : url === other ? `${alternate}/bad.svg` : `${alternate}/blocked.svg`;
+  const governors = new SourceRequestGovernors();
+  try {
+   const route = 'home.html';
+   writeFileSync(join(root, route), '<img src="/picture.svg">');
+   await runWithTrustedOrigins([store, alternate], () => sourceRequestContext.run(governors, async () => {
+    const queue = new AssetAcquisitionQueue(root, undefined, resolve, 1, undefined, undefined, preferredUrl);
+    if (first === 'route') queue.enqueueRoute(store, [route]);
+    queue.enqueueCatalog(store, [listed, other, blocked]);
+    if (first === 'catalog') queue.enqueueRoute(store, [route]);
+    const reused = downloadMedia(original, join(root, 'media'), new Map(), undefined, { preserveOriginal: true });
+    await queue.drain();
+    expect((await reused).url).toBe(original);
+    const stubs = MediaStubStore.load(root);
+    expect(stubs.get(original)).toMatchObject({ status: 'success', localPath: 'media/picture.svg' });
+    expect(stubs.get(other)).toMatchObject({ status: 'success', localPath: 'media/fallback.svg' });
+    expect(stubs.get(blocked)).toMatchObject({ status: 'success', localPath: 'media/blocked.svg' });
+    expect(stubs.get(listed)).toBeUndefined();
+   }));
+   expect(hits).toEqual(['alternate:/listed.svg', 'alternate:/bad.svg', 'store:/fallback.svg', 'alternate:/blocked.svg', 'store:/blocked.svg']);
+   expect(readdirSync(join(root, 'media')).sort()).toEqual(['blocked.svg', 'fallback.svg', 'picture.svg']);
+  } finally {
    rmSync(root, { recursive: true, force: true });
   }
  });

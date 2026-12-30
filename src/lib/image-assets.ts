@@ -9,7 +9,7 @@ import { srcsetCandidates } from './srcset.js';
 import { metadataImageReferences } from './identity-resources.js';
 import { readDocument, withParsedDocuments } from './parsed-documents.js';
 import { MAX_PORTABLE_MEDIA_BYTES, MAX_PORTABLE_MEDIA_DIMENSION, boundedResponsiveRenditions, portableSrcsetRepresentative } from './portable-media-limits.js';
-import { deriveFilenameFromUrl, downloadMedia, existingMediaNames, extensionFromContentType, resolveMediaPath, safeFilename, type DownloadResult } from './media-fetch/media.js';
+import { deriveFilenameFromUrl, downloadMedia, existingMediaNames, extensionFromContentType, imageContentType, resolveMediaPath, safeFilename, type DownloadResult } from './media-fetch/media.js';
 import { isIntegrityError } from './failure-class.js';
 import { launchChromium } from './browser-kit/index.js';
 import { logCaptureMemory } from './capture-memory.js';
@@ -73,16 +73,7 @@ export function resolvedImageOriginal( value: string, resolve?: ImageResolver ):
 	return value;
 }
 
-/** Signature identification is followed by real decode before a record is verified. */
-export function imageContentType( bytes: Buffer ): string | undefined {
-	if ( bytes.subarray( 0, 8 ).equals( Buffer.from( [ 137, 80, 78, 71, 13, 10, 26, 10 ] ) ) ) return 'image/png';
-	if ( bytes[ 0 ] === 255 && bytes[ 1 ] === 216 && bytes[ 2 ] === 255 ) return 'image/jpeg';
-	if ( /^GIF8[79]a$/.test( bytes.toString( 'ascii', 0, 6 ) ) ) return 'image/gif';
-	if ( bytes.toString( 'ascii', 0, 4 ) === 'RIFF' && bytes.toString( 'ascii', 8, 12 ) === 'WEBP' ) return 'image/webp';
-	if ( bytes.toString( 'ascii', 4, 8 ) === 'ftyp' && /avif|avis/.test( bytes.toString( 'ascii', 8, 32 ) ) ) return 'image/avif';
-	if ( /^(?:\s*<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)?<svg[\s>]/i.test( bytes.toString( 'utf8' ).trimStart() ) ) return 'image/svg+xml';
-	return undefined;
-}
+export { imageContentType } from './media-fetch/media.js';
 
 /** Fail closed on unknown signatures; response headers and extensions are not evidence. */
 export function resourceContentType( bytes: Buffer, kind: NonNullable<AssetRecord['kind']>, declaredPath?: string ): string | undefined {
@@ -518,7 +509,7 @@ interface Acquired {
  * Stub aliases are a compatibility projection, never evidence of rendition bytes.
  * Alternatives use the same download/signature/decode path and remain distinct records.
  */
-export async function captureAssets( root: string, documents: ImageDocuments, deadline?: number, resolve?: ImageResolver ): Promise<AssetRecord[]> {
+export async function captureAssets( root: string, documents: ImageDocuments, deadline?: number, resolve?: ImageResolver, preferredUrl?: import('../platform/types.js').ImageAcquisition['preferredUrl'] ): Promise<AssetRecord[]> {
 	const widths = new Map<string, { width: number; rendered: number }>();
 	// Preserve responsive hints while streaming documents through identity collection.
 	function* inventory(): ImageDocuments {
@@ -675,7 +666,7 @@ export async function captureAssets( root: string, documents: ImageDocuments, de
 						throw new Error( 'resource acquisition deadline reached' ); // failure-class: operational
 					if ( ! cachedPath ) {
 						// Download into a private directory; publication names it in media/.
-						const result = await downloadMedia( source, stageJob(), reserved, undefined, { preserveOriginal: true, deadline } );
+						const result = await downloadMedia( source, stageJob(), reserved, undefined, { preserveOriginal: true, deadline, preferredUrl: record.kind === 'image' ? preferredUrl?.( source ) : undefined } );
 						if ( ! result.localPath ) throw new Error( result.error ?? 'resource download failed' ); // failure-class: operational
 						staged = { path: result.localPath, filename: result.filename! };
 					}

@@ -1,3 +1,4 @@
+import type { ImageAcquisition } from '../platform/types.js';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve as resolvePath } from 'node:path';
 import { resolvePortableMediaTotalBytes } from './export-total-budget.js';
@@ -17,10 +18,10 @@ export function catalogImageHtml( sources: readonly string[] ): string {
  *
  * Each captured route enqueues its asset originals as soon as its documents
  * are saved, so bytes arrive while later routes are still in the browser
- * instead of after the time budget is spent. Fetches go through the source
- * origin's governor and land in the MediaStubStore under media/, where
- * `captureAssets()` reuses URL-owned local bytes. Concurrency stays below the
- * governor's limit until route admission closes, so navigation keeps priority.
+ * instead of after the time budget is spent. Fetches use each request URL's
+ * origin governor and land under media/ with stubs keyed by image identity,
+ * so `captureAssets()` reuses the URL-owned bytes. Concurrency stays below
+ * the governor's limit until route admission closes, so navigation keeps priority.
  * Once stored catalog bytes reach the media allowance, only catalog downloads
  * already in flight may finish; route acquisition is unaffected. Verification,
  * decoding and portability stay with `captureAssets()`; this queue only fetches.
@@ -52,7 +53,8 @@ export class AssetAcquisitionQueue {
 		private readonly concurrency = 2,
 		/** Epoch ms after which no route starts: downloads then take the origin's full concurrency. */
 		private readonly admissionClosesAt?: number,
-		private readonly catalogByteLimit = resolvePortableMediaTotalBytes()
+		private readonly catalogByteLimit = resolvePortableMediaTotalBytes(),
+		private readonly preferredUrl?: ImageAcquisition['preferredUrl']
 	) {
 		this.mediaDir = join( outputDir, 'media' );
 		this.names = existingMediaNames( this.mediaDir );
@@ -155,7 +157,7 @@ export class AssetAcquisitionQueue {
 	private async fetch( source: string ): Promise< void > {
 		if ( this.deadline !== undefined && Date.now() >= this.deadline ) return;
 		const startedAt = Date.now();
-		const result = await downloadMedia( source, this.mediaDir, this.names, undefined, { preserveOriginal: true, deadline: this.deadline } );
+		const result = await downloadMedia( source, this.mediaDir, this.names, undefined, { preserveOriginal: true, deadline: this.deadline, preferredUrl: this.preferredUrl?.( source ) } );
 		this.attempts++;
 		this.attemptMs += Date.now() - startedAt;
 		if ( ! result.localPath ) {

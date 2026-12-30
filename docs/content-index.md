@@ -49,7 +49,11 @@ Product image URLs join the existing capture asset verification and source
 request governors. Already verified page images are reused. The acquisition queue
 fetches product primaries before galleries and stops starting catalog downloads
 once stored catalog bytes reach the portable media budget. This does not stop
-acquisition for images referenced by captured pages.
+acquisition for images referenced by captured pages. When Shopify's catalog
+lists a picture on `cdn.shopify.com`, capture tries that address for the original,
+even if a page requests the picture first. The store's `/cdn/shop/` URL still
+identifies the file for reuse and export, and is the fallback if the CDN download
+fails.
 
 Catalog-only images participate in portable media selection, byte limits, hashing
 and deduplication. Emitted image sources are relative to the website root, like

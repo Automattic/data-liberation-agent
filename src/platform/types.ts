@@ -187,11 +187,20 @@ export interface CatalogBrand {
 
 export interface StructuredContentEnumeration {
 	entries: StructuredContentEntry[];
+	/** Capture-local image aliases and download preferences learned from the catalog. */
+	imageAcquisition?: ImageAcquisition;
 	/** Every catalog category the source lists, including those without captured pages. */
 	categories?: CatalogCategory[];
 	/** Every catalog brand a product names with its listing route. */
 	brands?: CatalogBrand[];
 	diagnostics: Array< { code: DiagnosticCode; url: string; reason: string } >;
+}
+
+export interface ImageAcquisition {
+	/** Extends the adapter's image resolver with catalog alias identities. */
+	resolveOriginal: NonNullable< Platform['resolveImageOriginal'] >;
+	/** Try this address first for the resolved original; fall back to the original URL. */
+	preferredUrl: ( original: string ) => string | undefined;
 }
 
 /**
